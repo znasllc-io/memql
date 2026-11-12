@@ -325,6 +325,10 @@ func analyzeOwnership(rep *Report, conflicts []memql.OwnershipConflict, ownDomai
 	for _, c := range conflicts {
 		scope := path.Join(DslRoot, c.File)
 		switch c.Taken {
+		case memql.TakenEngineExecutor:
+			rep.add(problemFrom(refuseScoped(CodeDslExecutorTaken, scope,
+				"builtin %q binds the executor %q, which the engine's builtin %q (%s) binds. A gate belongs to the construct, not to the executor, so a second builtin of that executor would reach it without the requirements the engine's builtin carries; a node leaves this domain out. Call the engine's builtin instead: import it with use, and remove this builtin.",
+				c.Name, c.Executor, c.OwnerName, c.OwnerFile), true))
 		case memql.TakenEngineName:
 			if c.Kind == "concept" {
 				rep.add(problemFrom(refuseScoped(CodeDslConstructNameTaken, scope,

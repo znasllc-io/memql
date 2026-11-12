@@ -42,6 +42,15 @@ func problemWithCode(rep *Report, code string, fragments ...string) *Problem {
 	return nil
 }
 
+// rebindingBuiltin is a package builtin binding the executor of the engine's
+// siteArchive (dsl/platform/builtins.memql), with no requirement of its own.
+const rebindingBuiltin = "/// Archives a site.\n" +
+	"@executor(\"integration.packages.archiveSite\")\n" +
+	"@args(profile=\"object\")\n" +
+	"builtin acmeArchiveSite {\n" +
+	"  siteId  string!  @description(\"The site.\")\n" +
+	"}\n"
+
 // unboundBuiltin binds an executor nothing of the engine's binds.
 const unboundBuiltin = "/// Asks an integration made for clients.\n" +
 	"@executor(\"integration.acmeclient.lookup\")\n" +
@@ -49,6 +58,47 @@ const unboundBuiltin = "/// Asks an integration made for clients.\n" +
 	"builtin acmeLookup {\n" +
 	"  key  string!  @description(\"What to look up.\")\n" +
 	"}\n"
+
+// callingEnginesBuiltin calls the engine's siteArchive through `use`.
+const callingEnginesBuiltin = "use platform.builtins.{ siteArchive }\n\n" +
+	"/// Archives one of the caller's sites through the engine's own builtin.\n" +
+	"logic acmeArchive {\n" +
+	"  args {\n    siteId  string!\n  }\n" +
+	"  archived := builtin siteArchive(siteId: args.siteId, confirmHostname: args.siteId)\n" +
+	"  return archived\n" +
+	"}\n"
+
+func TestABuiltinBindingAnEnginesExecutorIsRefused(t *testing.T) {
+	p := validPackage()
+	p["dsl/acme/builtins.memql"] = file(rebindingBuiltin)
+	rep, err := Analyze(p, Options{})
+	if err == nil || rep.OK {
+		t.Fatalf("a package builtin binding the executor of the engine's siteArchive was accepted (problems: %+v)", rep.Problems)
+	}
+	found := problemWithCode(rep, CodeDslExecutorTaken, "acmeArchiveSite", "integration.packages.archiveSite", "siteArchive", "platform/builtins.memql")
+	if found == nil || !found.Fatal {
+		t.Fatalf("want a fatal %s naming the builtin, the executor and the engine's construct to call instead: %+v", CodeDslExecutorTaken, rep.Problems)
+	}
+	if found.Scope != "dsl/acme/builtins.memql" {
+		t.Errorf("the problem must be scoped to the declaring file, got %q", found.Scope)
+	}
+}
+
+func TestAPackageCallingTheEnginesBuiltinThroughUseIsAccepted(t *testing.T) {
+	p := validPackage()
+	p["dsl/acme/logic.memql"] = file(callingEnginesBuiltin)
+	if rep, err := Analyze(p, Options{}); err != nil || !rep.OK {
+		t.Fatalf("a package calling the engine's builtin through use was refused: %v (problems: %+v)", err, rep.Problems)
+	}
+}
+
+func TestABuiltinBindingAnExecutorNothingOfTheEnginesBindsIsAccepted(t *testing.T) {
+	p := validPackage()
+	p["dsl/acme/builtins.memql"] = file(unboundBuiltin)
+	if rep, err := Analyze(p, Options{}); err != nil || !rep.OK {
+		t.Fatalf("a package binding an executor no engine construct binds was refused: %v (problems: %+v)", err, rep.Problems)
+	}
+}
 
 // takingPackages are packages each declaring one construct under the bare name
 // of an engine construct of the same registry, by kind.

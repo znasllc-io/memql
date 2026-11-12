@@ -1,8 +1,9 @@
 package memql
 
 // construct_ownership.go answers which constructs of a tree take what belongs
-// to another: a bare name the engine's own tree or a compiled pack declares, or
-// a bare name two other domains both declare.
+// to another: a bare name the engine's own tree or a compiled pack declares, an
+// executor one of their builtins binds, or a bare name two other domains both
+// declare.
 //
 // WHY BY BARE NAME, ACROSS NAMESPACES. Registries are keyed by namespace and
 // name (memql#3897), but a construct is reached by its bare name wherever no
@@ -13,6 +14,11 @@ package memql
 // a name the engine or a pack declares is theirs, and a name two other domains
 // declare is neither's.
 //
+// WHY AN EXECUTOR. A builtin's requirements -- @requiresCapability, an
+// organization target, @serverOnly -- belong to the construct, not to the Go
+// handler it binds. A second builtin binding the same handler would reach it
+// with none of them.
+//
 // The answer is a fact of the files: it is read from the declarations, where
 // every loader reads them, and the owner of a declaration is the layer of the
 // tree that serves its file (dsl.SourceOf), never a name its author chose.
@@ -21,7 +27,9 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"regexp"
 	"sort"
+	"strings"
 
 	languageAst "github.com/znasllc-io/memql/component/language/ast"
 	languageParser "github.com/znasllc-io/memql/component/language/parser"
@@ -37,6 +45,9 @@ const (
 	// own tree or by a compiled pack, in another namespace, for a construct
 	// found in the same registry.
 	TakenEngineName OwnershipTaken = "engine_name"
+	// TakenEngineExecutor: the builtin binds an executor a builtin of the
+	// engine's own tree or of a compiled pack binds.
+	TakenEngineExecutor OwnershipTaken = "engine_executor"
 	// TakenSharedName: the construct's bare name is declared, for a construct
 	// of the same registry, by another domain that is not the engine's or a
 	// pack's.
@@ -56,8 +67,10 @@ type OwnershipConflict struct {
 	Domain string
 	// Group is the registry the construct lands in (functions, shapes, ...).
 	Group string
+	// Executor is the executor a TakenEngineExecutor builtin binds.
+	Executor string
 	// OwnerKind, OwnerName and OwnerFile name the engine's or the pack's
-	// construct, for TakenEngineName.
+	// construct, for TakenEngineName and TakenEngineExecutor.
 	OwnerKind string
 	OwnerName string
 	OwnerFile string
@@ -109,8 +122,11 @@ func OwnershipKinds() []string {
 	return out
 }
 
+// executorAnnotation reads a builtin's `@executor("...")`.
+var executorAnnotation = regexp.MustCompile(`@executor\(\s*"([^"]+)"`)
+
 type ownedDeclaration struct {
-	kind, group, name, file, domain, namespace string
+	kind, group, name, file, domain, namespace, executor string
 	owner                                                bool
 }
 
@@ -125,9 +141,15 @@ func ConstructOwnershipConflicts(tree fs.FS) []OwnershipConflict {
 
 	type keyed struct{ group, name string }
 	byName := map[keyed][]ownedDeclaration{}
+	executors := map[string]ownedDeclaration{}
 	for _, d := range decls {
 		k := keyed{d.group, d.name}
 		byName[k] = append(byName[k], d)
+		if d.owner && d.executor != "" {
+			if _, seen := executors[d.executor]; !seen {
+				executors[d.executor] = d
+			}
+		}
 	}
 
 	var out []OwnershipConflict
@@ -165,6 +187,14 @@ func ConstructOwnershipConflicts(tree fs.FS) []OwnershipConflict {
 			}
 			sort.Strings(c.OtherDomains)
 			out = append(out, c)
+		}
+		if d.executor != "" {
+			if owner, taken := executors[d.executor]; taken {
+				c := base
+				c.Taken, c.Executor = TakenEngineExecutor, d.executor
+				c.OwnerKind, c.OwnerName, c.OwnerFile = owner.kind, owner.name, owner.file
+				out = append(out, c)
+			}
 		}
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -244,6 +274,11 @@ func readOwnedDeclarations(tree fs.FS) []ownedDeclaration {
 				}
 				d := base
 				d.kind, d.group, d.name = keyword, group, s.Name
+				if keyword == "builtin" {
+					if m := executorAnnotation.FindStringSubmatch(languageParser.BlankComments(s.Source)); m != nil {
+						d.executor = strings.TrimSpace(m[1])
+					}
+				}
 				out = append(out, d)
 			}
 		}

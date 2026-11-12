@@ -118,6 +118,12 @@ const (
 	// is written, so a name the engine uses is the engine's: a node leaves
 	// such a domain out, and analysis refuses it, scoped to the file.
 	CodeDslConstructNameTaken = "dsl_construct_name_taken"
+	// CodeDslExecutorTaken: a discovered domain declares a builtin binding an
+	// executor a builtin of the engine's own tree or of a compiled pack binds.
+	// A gate belongs to the construct, not to the executor, so the executor
+	// is reached only through the construct that owns it; the package calls
+	// that construct instead. A node leaves such a domain out.
+	CodeDslExecutorTaken = "dsl_executor_taken"
 	// CodeDslRefusesBoot: the package's DSL does not survive the Init-grade
 	// gates strict boot runs. Carries the construct-level errors boot would
 	// print.
