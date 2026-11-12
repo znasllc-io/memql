@@ -35,6 +35,12 @@ type Options struct {
 	Limits Limits
 	// Logger receives the DSL gate's own diagnostics. Optional.
 	Logger *slog.Logger
+	// OwnDomains are the DSL domains this package has deployed before
+	// (package.dslDomains). A deploy does not remove a domain the package no
+	// longer ships, so a construct whose name one of them already declares is
+	// told apart from one another package's domain declares: the repair is
+	// the package's own.
+	OwnDomains []string
 }
 
 // Analyze decides whether tree is a deployable package, and what deploying it
@@ -85,7 +91,7 @@ func Analyze(tree fs.FS, opts Options) (*Report, error) {
 		}
 	}
 	analyzeGoPacks(tree, rep)
-	analyzeDSL(tree, rep, opts.Logger)
+	analyzeDSL(tree, rep, opts)
 
 	if p := rep.FirstFatal(); p != nil {
 		return rep, &Refusal{Code: p.Code, Detail: p.Message, Scope: p.Scope}
@@ -194,7 +200,8 @@ func analyzeGoPacks(tree fs.FS, rep *Report) {
 
 // analyzeDSL discovers the package's DSL domains, counts what they hold, and
 // runs the Init-grade gates strict boot runs (D12).
-func analyzeDSL(tree fs.FS, rep *Report, logger *slog.Logger) {
+func analyzeDSL(tree fs.FS, rep *Report, opts Options) {
+	logger := opts.Logger
 	dslTree, err := fs.Sub(tree, DslRoot)
 	if err != nil {
 		return // no dsl/ -- an SPAs-only package, which is ordinary (D6)
@@ -230,7 +237,8 @@ func analyzeDSL(tree fs.FS, rep *Report, logger *slog.Logger) {
 	}
 
 	// An automation is found by its bare name across the whole cluster, so a
-	// name belongs to one automation.
+	// name belongs to one automation. This is the one check of an automation's
+	// name: analyzeOwnership below judges every other kind, and no automation.
 	for _, c := range result.AutomationNameConflicts {
 		scope := path.Join(DslRoot, c.File)
 		if c.Engine {
@@ -243,6 +251,8 @@ func analyzeDSL(tree fs.FS, rep *Report, logger *slog.Logger) {
 			"automation %q has a name another DSL domain on this cluster already declares. Automations are found by their name alone, so only one of the two could be the automation the name reaches. Rename the automation.",
 			c.Name), true))
 	}
+
+	analyzeOwnership(rep, result.OwnershipConflicts, opts.OwnDomains)
 
 	domains := make([]string, 0, len(result.Mounted)+len(result.SkippedCore))
 	domains = append(domains, result.Mounted...)
@@ -297,6 +307,52 @@ func analyzeDSL(tree fs.FS, rep *Report, logger *slog.Logger) {
 	// and a gate judged over a tree that does not load is judged over part of
 	// it.
 	analyzeAccessGates(rep, result.AccessGates)
+}
+
+// analyzeOwnership refuses every construct of the candidate that takes what is
+// another's (memql.ConstructOwnershipConflicts), scoped to the file that
+// declares it. An automation is not among them: its name is judged once,
+// above, by memql.AutomationNameConflicts (dsl_automation_name_taken).
+//
+// A name another installed domain declares is named only when that domain is
+// one this package deployed before: another package's domain is not this
+// package's to read.
+func analyzeOwnership(rep *Report, conflicts []memql.OwnershipConflict, ownDomains []string) {
+	own := make(map[string]struct{}, len(ownDomains))
+	for _, d := range ownDomains {
+		own[d] = struct{}{}
+	}
+	for _, c := range conflicts {
+		scope := path.Join(DslRoot, c.File)
+		switch c.Taken {
+		case memql.TakenEngineName:
+			if c.Kind == "concept" {
+				rep.add(problemFrom(refuseScoped(CodeDslConstructNameTaken, scope,
+					"a concept in %s assembles the id %q, which the engine's own concept in %s holds. A concept is held and found by its id, so the engine's must be the one the id reaches; a node leaves this domain out. Give the concept another name, or remove the namespace.pin that moves it into the engine's namespace.",
+					c.File, c.Name, c.OwnerFile), true))
+				continue
+			}
+			rep.add(problemFrom(refuseScoped(CodeDslConstructNameTaken, scope,
+				"%s %q has the name of the engine's own %s %q (%s). A construct is reached by its bare name wherever no namespace is written, so a name the engine uses is the engine's; a node leaves this domain out rather than let the name reach either. Rename the %s, or, if the engine's is what you meant, import it with use.",
+				c.Kind, c.Name, c.OwnerKind, c.OwnerName, c.OwnerFile, c.Kind), true))
+		case memql.TakenSharedName:
+			var mine []string
+			for _, d := range c.OtherDomains {
+				if _, ok := own[d]; ok {
+					mine = append(mine, d)
+				}
+			}
+			if len(mine) > 0 {
+				rep.add(problemFrom(refuseScoped(CodeDslConstructNameTaken, scope,
+					"%s %q has a name the DSL domain %s already declares, and that domain is one this package deployed before. A deploy does not remove a domain the package no longer ships, so both would be on the cluster and the name would reach neither. Keep the %s in the domain that has it, or give it a new name here.",
+					c.Kind, c.Name, strings.TrimSpace(namesPhrase("", "", mine)), c.Kind), true))
+				continue
+			}
+			rep.add(problemFrom(refuseScoped(CodeDslConstructNameTaken, scope,
+				"%s %q has a name another DSL domain on this cluster already declares. A construct is reached by its bare name wherever no namespace is written, so the name would reach neither. Rename the %s.",
+				c.Kind, c.Name, c.Kind), true))
+		}
+	}
 }
 
 // analyzeAccessGates binds the candidate's access gates to the package that

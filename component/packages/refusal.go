@@ -110,6 +110,14 @@ const (
 	// that declares it. Boot refuses nothing for it, which is why it is not
 	// CodeDslRefusesBoot.
 	CodeDslAutomationNameTaken = "dsl_automation_name_taken"
+	// CodeDslConstructNameTaken: a discovered domain declares a construct of
+	// another kind -- a query, a builtin, a concept, a shape, a prompt, ... --
+	// under a bare name the engine's own tree or a compiled pack declares for
+	// a construct found in the same registry, or one another installed domain
+	// declares. A construct is reached by its bare name wherever no namespace
+	// is written, so a name the engine uses is the engine's: a node leaves
+	// such a domain out, and analysis refuses it, scoped to the file.
+	CodeDslConstructNameTaken = "dsl_construct_name_taken"
 	// CodeDslRefusesBoot: the package's DSL does not survive the Init-grade
 	// gates strict boot runs. Carries the construct-level errors boot would
 	// print.

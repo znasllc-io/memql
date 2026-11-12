@@ -92,6 +92,15 @@ type PackageDSLResult struct {
 	// they "would refuse boot". The caller refuses the deploy for them under a
 	// code of their own.
 	AutomationNameConflicts []AutomationNameConflict
+
+	// OwnershipConflicts are the candidate's constructs that take what is
+	// another's (ConstructOwnershipConflicts): a bare name of an engine or
+	// pack construct, an executor one of their builtins binds, or a bare name
+	// another domain on this cluster declares. NOT in Diagnostics, for the
+	// reason AutomationNameConflicts is not: a node leaves such a construct's
+	// domain out rather than refusing to start. The caller refuses the deploy
+	// for each under a code of its own.
+	OwnershipConflicts []OwnershipConflict
 }
 
 // AnalyzePackageDSL validates the product-DSL half of a candidate package.
@@ -119,6 +128,7 @@ func AnalyzePackageDSL(logger *slog.Logger, root fs.FS) (PackageDSLResult, error
 	// Read from the candidate's own view, before anything is built: a name is
 	// a fact of the files, and the answer does not wait on the tree loading.
 	result.AutomationNameConflicts = AutomationNameConflicts(tree, baseloader.ReadAllFrom(tree, logger), mounted)
+	result.OwnershipConflicts = candidateOwnershipConflicts(ConstructOwnershipConflicts(tree), mounted)
 
 	concepts, origins, conceptSkips, err := buildUnifiedConceptsWithOrigins(logger, tree)
 
@@ -174,6 +184,22 @@ func AnalyzePackageDSL(logger *slog.Logger, root fs.FS) (PackageDSLResult, error
 	// engine will not read (memql#5357); the package author reads it once.
 	result.Diagnostics = dedupeDiagnostics(result.Diagnostics)
 	return result, nil
+}
+
+// candidateOwnershipConflicts keeps the conflicts of constructs written in one
+// of the candidate's own domains.
+func candidateOwnershipConflicts(all []OwnershipConflict, mounted []string) []OwnershipConflict {
+	own := make(map[string]struct{}, len(mounted))
+	for _, domain := range mounted {
+		own[domain] = struct{}{}
+	}
+	var out []OwnershipConflict
+	for _, c := range all {
+		if _, mine := own[c.Domain]; mine {
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 // candidateGates keeps the gates the candidate itself declares.
