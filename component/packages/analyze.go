@@ -2,12 +2,15 @@ package packages
 
 import (
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"path"
 	"sort"
+	"strconv"
 	"strings"
 
+	"github.com/znasllc-io/memql/component/automations"
 	languageAst "github.com/znasllc-io/memql/component/language/ast"
 	"github.com/znasllc-io/memql/component/memql"
 	"github.com/znasllc-io/memql/component/memql/dslimports"
@@ -236,6 +239,12 @@ func analyzeDSL(tree fs.FS, rep *Report, opts Options) {
 			d), true))
 	}
 
+	for _, p := range result.InvalidDomainNames {
+		rep.add(problemFrom(refuseScoped(CodeDslDomainNameInvalid, path.Join(DslRoot, p.Name),
+			"this package ships a DSL directory that cannot be a domain: %v. Nothing would be mounted under it. Rename the directory.",
+			p.Err), true))
+	}
+
 	// An automation is found by its bare name across the whole cluster, so a
 	// name belongs to one automation. This is the one check of an automation's
 	// name: analyzeOwnership below judges every other kind, and no automation.
@@ -253,6 +262,11 @@ func analyzeDSL(tree fs.FS, rep *Report, opts Options) {
 	}
 
 	analyzeOwnership(rep, result.OwnershipConflicts, opts.OwnDomains)
+
+	// The automation loader's own checks, by its own code, over the tree this
+	// pass validated: what a node's strict automation load would refuse, the
+	// analysis refuses (dsl_refuses_boot below).
+	result.Diagnostics = append(result.Diagnostics, candidateAutomationProblems(result, logger)...)
 
 	domains := make([]string, 0, len(result.Mounted)+len(result.SkippedCore))
 	domains = append(domains, result.Mounted...)
@@ -357,6 +371,41 @@ func analyzeOwnership(rep *Report, conflicts []memql.OwnershipConflict, ownDomai
 				c.Kind, c.Name, c.Kind), true))
 		}
 	}
+}
+
+// candidateAutomationProblems runs the automation loader's checks over the
+// tree the candidate pass validated and answers, as diagnostics, the problems
+// in the candidate's own domains.
+func candidateAutomationProblems(result memql.PackageDSLResult, logger *slog.Logger) []memql.LintDiagnostic {
+	if result.Tree == nil || result.Concepts == nil || len(result.Mounted) == 0 {
+		return nil
+	}
+	if logger == nil {
+		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
+	}
+	loader := automations.NewLoader(automations.LoaderOptions{Logger: logger, Registry: result.Concepts, Functions: result.Functions})
+	problems, err := loader.CheckTree(result.Tree)
+	own := make(map[string]struct{}, len(result.Mounted))
+	for _, d := range result.Mounted {
+		own[d] = struct{}{}
+	}
+	var out []memql.LintDiagnostic
+	if err != nil {
+		out = append(out, memql.LintDiagnostic{Message: "the automation loader could not read the tree: " + err.Error(), Severity: memql.LintSeverityError})
+	}
+	for _, p := range problems {
+		domain, _, _ := strings.Cut(path.Clean(p.Path), "/")
+		if _, mine := own[domain]; !mine {
+			continue
+		}
+		msg := "automation"
+		if p.Name != "" {
+			msg += " " + strconv.Quote(p.Name)
+		}
+		msg += " [" + p.Phase + "]: " + p.Err
+		out = append(out, memql.LintDiagnostic{File: p.Path, Message: msg, Severity: memql.LintSeverityError})
+	}
+	return out
 }
 
 // analyzeAccessGates binds the candidate's access gates to the package that

@@ -98,6 +98,73 @@ func (l *Loader) LoadFromUnifiedTree() ([]*Automation, error) {
 // edition-2026 migration's tests hand it the tree as the rewrites carry it
 // (migrated_tree_load_test.go, the steps package's automation corpus).
 func (l *Loader) LoadFromTree(tree fs.FS) ([]*Automation, error) {
+	out, problems, err := l.loadFromTree(tree)
+	if err != nil {
+		return out, err
+	}
+
+	// Strict automation boot (memql#2830). Before this gate every compile
+	// error was swallowed by a `continue` in the walk (loadFromTree, which
+	// CheckTree shares, so the package analysis and a node's admission of its
+	// runtime domains judge exactly what this refuses): a malformed automation
+	// was dropped with a WARN and the node booted green, silently missing
+	// the workflow. That is the pack-rot failure mode the DSL strict-boot
+	// gate already refuses for every other construct kind
+	// (component/memql/engine_bootstrap.go); automations were the one
+	// exemption. MEMQL_DSL_ALLOW_SKIPS is the same operator break-glass.
+	if len(problems) > 0 {
+		if !memql.DSLAllowSkips() {
+			// "load refused", not "boot refused": this error also surfaces at
+			// runtime through LoadByName -> MCP run_automation, where the
+			// process is already up and "boot" would be the wrong noun.
+			return out, fmt.Errorf("strict automation load refused: %d automation load problem(s) in the unified DSL tree; set %s=1 to load anyway (operator break-glass -- compile failures omit automations; uncovered cycles remain enabled).\n%s",
+				len(problems), memql.AllowSkipsEnvVar, formatAutomationProblems(problems))
+		}
+		if l.logger != nil {
+			l.logger.Error("MEMQL_DSL_ALLOW_SKIPS set: loading automations despite load problems (operator break-glass)",
+				"component", ComponentName,
+				"problems", len(problems),
+				"detail", formatAutomationProblems(problems))
+		}
+	}
+
+	if l.logger != nil {
+		l.logger.Info("unified automation loader: loaded",
+			"count", len(out))
+	}
+	return out, nil
+}
+
+// LoadProblem is one automation, or one whole file, the loader could not turn
+// into a runnable automation: what a strict load refuses.
+type LoadProblem struct {
+	// Path is the automations.memql file, tree-relative.
+	Path string
+	// Name is the automation's name, empty for a whole-file problem.
+	Name string
+	// Phase is read, edition, extract, compile or loops.
+	Phase string
+	// Err says what is wrong.
+	Err string
+}
+
+// CheckTree runs every check a load of tree runs -- the same read, extract,
+// compile, trigger-wiring and loop checks, by the same code -- and answers the
+// problems a strict load would refuse, without loading or registering
+// anything. The package analysis calls it, so what the analysis accepts a
+// node's strict load loads.
+func (l *Loader) CheckTree(tree fs.FS) ([]LoadProblem, error) {
+	_, problems, err := l.loadFromTree(tree)
+	out := make([]LoadProblem, 0, len(problems))
+	for _, p := range problems {
+		out = append(out, LoadProblem(p))
+	}
+	return out, err
+}
+
+// loadFromTree is LoadFromTree without the strict refusal: the automations it
+// could load and every problem it found.
+func (l *Loader) loadFromTree(tree fs.FS) ([]*Automation, []automationLoadProblem, error) {
 	var out []*Automation
 	// Hard load problems collected across the whole walk (memql#2830). We
 	// keep walking after the first one so the operator gets the COMPLETE
@@ -294,7 +361,7 @@ func (l *Loader) LoadFromTree(tree fs.FS) ([]*Automation, error) {
 		return nil
 	})
 	if err != nil {
-		return out, fmt.Errorf("walk unified DSL tree: %w", err)
+		return out, problems, fmt.Errorf("walk unified DSL tree: %w", err)
 	}
 
 	// A NAME BELONGS TO ONE AUTOMATION. Every registry an automation is found
@@ -327,34 +394,7 @@ func (l *Loader) LoadFromTree(tree fs.FS) ([]*Automation, error) {
 		l.logLoopCheck(nil, nil)
 	}
 
-	// Strict automation boot (memql#2830). Before this gate every compile
-	// error was swallowed by the `continue` above: a malformed automation
-	// was dropped with a WARN and the node booted green, silently missing
-	// the workflow. That is the pack-rot failure mode the DSL strict-boot
-	// gate already refuses for every other construct kind
-	// (component/memql/engine_bootstrap.go); automations were the one
-	// exemption. MEMQL_DSL_ALLOW_SKIPS is the same operator break-glass.
-	if len(problems) > 0 {
-		if !memql.DSLAllowSkips() {
-			// "load refused", not "boot refused": this error also surfaces at
-			// runtime through LoadByName -> MCP run_automation, where the
-			// process is already up and "boot" would be the wrong noun.
-			return out, fmt.Errorf("strict automation load refused: %d automation load problem(s) in the unified DSL tree; set %s=1 to load anyway (operator break-glass -- compile failures omit automations; uncovered cycles remain enabled).\n%s",
-				len(problems), memql.AllowSkipsEnvVar, formatAutomationProblems(problems))
-		}
-		if l.logger != nil {
-			l.logger.Error("MEMQL_DSL_ALLOW_SKIPS set: loading automations despite load problems (operator break-glass)",
-				"component", ComponentName,
-				"problems", len(problems),
-				"detail", formatAutomationProblems(problems))
-		}
-	}
-
-	if l.logger != nil {
-		l.logger.Info("unified automation loader: loaded",
-			"count", len(out))
-	}
-	return out, nil
+	return out, problems, nil
 }
 
 // automationLoadProblem is one automation (or one whole file) the unified

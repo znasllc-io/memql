@@ -48,6 +48,11 @@ func CandidateTree(root fs.FS) (tree fs.FS, domains, reserved []string, err erro
 			reserved = append(reserved, domain)
 			continue
 		}
+		// A name that cannot be a domain's is not mounted, exactly as the
+		// runtime mount leaves it out; InvalidDomainNames reports it.
+		if ValidateRuntimeDomainName(domain) != nil {
+			continue
+		}
 		if compiled[domain] {
 			return nil, nil, nil, fmt.Errorf("candidate domain %q is owned by a compiled-in pack and cannot be replaced by runtime DSL", domain)
 		}

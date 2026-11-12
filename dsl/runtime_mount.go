@@ -78,7 +78,22 @@ func MountRuntimeDomainsFromEnv(logger *slog.Logger) []string {
 			}
 			continue
 		}
-		registerTree(domain, os.DirFS(filepath.Join(root, domain)), true)
+		// A directory whose name cannot be a domain's is left out, and the
+		// node keeps starting: nothing a package ships may stop it.
+		if err := ValidateRuntimeDomainName(domain); err != nil {
+			if logger != nil {
+				logger.Error("MEMQL_DSL_PATH: runtime domain left out: its directory name cannot be a domain's",
+					"component", "dsl.runtimeMount", "domain", domain, "error", err.Error())
+			}
+			continue
+		}
+		if err := registerRuntimeTree(domain, os.DirFS(filepath.Join(root, domain))); err != nil {
+			if logger != nil {
+				logger.Error("MEMQL_DSL_PATH: runtime domain left out: it cannot be mounted",
+					"component", "dsl.runtimeMount", "domain", domain, "error", err.Error())
+			}
+			continue
+		}
 		mounted = append(mounted, domain)
 		if logger != nil {
 			logger.Info("MEMQL_DSL_PATH: mounted runtime product DSL domain",

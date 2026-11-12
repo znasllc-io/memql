@@ -214,6 +214,10 @@ func DetectDuplicateConstructs(files []baseloader.RawFile) []DuplicateConstruct 
 // its bare name across the whole tree. So two domains declaring one automation
 // name collide even though their namespaces differ: a name belongs to one
 // automation.
+//
+// This is the one check of an automation's name. Every other kind's bare name
+// across namespaces is ConstructOwnershipConflicts' (construct_ownership.go),
+// which reads no automation, so the two never judge the same case.
 type AutomationNameConflict struct {
 	// Name is the automation's name.
 	Name string

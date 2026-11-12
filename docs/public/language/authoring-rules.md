@@ -3419,12 +3419,25 @@ that ambient concept resolution and canonical-id assembly use, so a construct's
 namespace, a concept's namespace and the ambient scope are one answer to one
 question.
 
-**So a product DSL bundle may now declare a `shape`, `spec`, `query`, `trait`
-or any other flat-kind construct whose name a core construct already uses.**
-That was a load-time error the product could not resolve except by renaming its
-own construct — and since a product *is* a DSL bundle plus a client
-(memql#2472), it was the primary delivery path hitting a constraint with no way
-around it.
+**So the registries can hold two same-named flat-kind constructs of two
+namespaces.** Before this, a second one was a load-time error — and since a
+product *is* a DSL bundle plus a client (memql#2472), the primary delivery path
+met that constraint with no way around it but renaming.
+
+**That does not make the engine's names a product's to take.** A construct is
+still reached by its bare name wherever no namespace is written — a client's
+call, a generated tool's `@handler`, the engine's own Go, a prompt or a
+provider found by its name alone — and once two namespaces declare a name, the
+bare name resolves to neither (below). So a runtime domain — a product
+bundle at `MEMQL_DSL_PATH` or a package's staged DSL — may not declare a
+construct under a bare name a construct of the same registry in the engine's
+own tree or a compiled pack declares, nor a builtin binding an executor one of
+their builtins binds, and two runtime domains may not share a construct's bare
+name. The package analysis refuses each (`dsl_construct_name_taken`,
+`dsl_executor_taken`), and a node leaves such a domain out whole before it
+loads anything ([packages](../operate/packages.md)). The rule binds runtime
+domains only: it is never applied to a declaration of the engine's own tree or
+of a compiled pack (`component/memql/construct_ownership.go`).
 
 **And aliasing means something for these kinds now.** `use x.y.{ n as m }`
 (memql#3802) was inert here: two same-named flat constructs could not coexist,
@@ -3445,17 +3458,19 @@ resolving it to one of them would be exactly the silent capture memql#3802
 fixed for concepts.
 
 The S5 uniqueness gate (memql#2360) narrowed to match: the same name in two
-namespaces is legal; the same name twice in **one** namespace is still the
-silent last-wins overwrite it always was, and is still refused.
+namespaces is legal, subject to the runtime-domain rule above; the same name
+twice in **one** namespace is still the silent last-wins overwrite it always
+was, and is still refused.
 
 **An automation is not one of these kinds.** It is not held in a registry
 keyed by namespace: the scheduler, a call by name, a sub-automation step and a
 resume all find an automation by its bare name across the whole tree, so an
-automation's name belongs to one automation. The package analysis refuses a
-package automation whose name another domain's automation already holds
+automation's name belongs to one automation. Its name has its own rule rather
+than the runtime-domain rule above: the package analysis refuses a package
+automation whose name another domain's automation already holds
 (`dsl_automation_name_taken`, see [packages](../operate/packages.md)), and a
-node that finds one holding the name of an engine automation leaves the
-package's out and keeps starting.
+node that finds one holding the name of an engine automation leaves that one
+automation out, loads the rest of its domain, and keeps starting.
 
 ---
 

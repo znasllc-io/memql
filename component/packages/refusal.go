@@ -124,6 +124,11 @@ const (
 	// is reached only through the construct that owns it; the package calls
 	// that construct instead. A node leaves such a domain out.
 	CodeDslExecutorTaken = "dsl_executor_taken"
+	// CodeDslDomainNameInvalid: a discovered dsl/<domain>/ directory is named
+	// something that is not exactly a domain name -- surrounding space, upper
+	// case, a character a domain name does not take, or a near-copy of an
+	// engine or pack domain's name. Nothing is mounted under such a name.
+	CodeDslDomainNameInvalid = "dsl_domain_name_invalid"
 	// CodeDslRefusesBoot: the package's DSL does not survive the Init-grade
 	// gates strict boot runs. Carries the construct-level errors boot would
 	// print.
