@@ -46,6 +46,15 @@ local tabs used by Fleet machine views and other app pages.
 `view=pipeline-run-not-owned` opens another owner's failed run: steps and log tail, no Re-run,
 Cancel, Open in Files, follow-up or Library caption. `pipeline-run-failed` is the owner's own, for comparison.
 
+`view=review-polling`, `review-polling-active`, `review-polling-expired`,
+`review-polling-refused`, `review-polling-write-refused` and
+`review-polling-pending` exercise invitation polling in System automations.
+Add `click=fyloAskBuyersForReviews` to open its controls, then `|Start test`
+or `|Cancel test and restore 15 minutes` for the fixture action. Start and
+cancel change only the fixture in memory; these scenes never send invitations.
+Use `width=narrow`, light/dark and the theme options above. The scheduler's
+one-minute heartbeat and full scan interval are separate, as the page help explains.
+
 `view=pipeline-security-off`, `-on`, `-unavailable`, and `-refused` exercise
 Pipelines' security setting. Add `click=Security` to open its tab; the switch
 changes only the fixture's in-memory configuration. Verify an enable followed

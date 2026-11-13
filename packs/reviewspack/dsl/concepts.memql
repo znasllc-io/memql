@@ -149,3 +149,16 @@ concept reviewSettings {
   notifyEmail       string  @description("Where 'a review is waiting' goes: one email per review revision, carrying no review text and no writer data.")
   removalApproverUserId string  @description("v1:identity:user.id of the store's owner, the one person who can remove a published review or erase a writer's data. Named by the current owner or the cluster's operators, never by a moderator.")
 }
+
+// Cluster operations, separate from a merchant's whole-day invitation delay.
+@version("1.0.0")
+@description("One durable cluster-wide invitation polling clock at id cluster. Normal scans are 15 minutes apart. Only the pack's operator controls write a temporary interval; expiry is checked against server time on every admission. This is not a store setting or a buyer eligibility delay.")
+@serverWritten
+@rowAuthz(clusterOwner)
+@belongsTo(cluster)
+concept invitationPolling {
+  intervalMinutes int @description("0 means normal polling. A temporary override is 1 to 14 whole minutes and is effective only before its valid absolute expiresAt.")
+  startedAt datetime @description("Server time when the operator started the temporary override.")
+  expiresAt datetime @description("Absolute server deadline, at most 24 hours after startedAt. No browser or revert task is required for expiry.")
+  lastStartedAt datetime @description("UTC minute slot of the last scan admission, preserved across operator edits, cancellation, expiry and agent restarts. Minute precision prevents callback jitter skipping a whole polling interval.")
+}

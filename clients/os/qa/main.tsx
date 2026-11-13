@@ -15,6 +15,7 @@ import { fleetEquipmentScenes } from "./fleetEquipmentScenes";
 import { setupWizardScenes } from "./setupWizardScenes";
 import { profileScenes } from "./profileScenes";
 import { memorySearchScenes } from "./memorySearchScenes";
+import { reviewPollingScenes } from "./reviewPollingScenes";
 import { fleetDeviceScenes } from "./fleetDeviceScenes";
 import { mapScenes } from "./mapScenes";
 import { deployableStatisticsScenes } from "./deployableStatisticsScenes";
@@ -1080,6 +1081,7 @@ const VIEWS: Record<
   ...profileScenes(WindowBody),
   // Cluster > Settings > Memory search: `memory-search` and its states (memorySearchScenes.tsx).
   ...memorySearchScenes(WindowBody),
+  ...reviewPollingScenes(WindowBody),
   ...fleetDeviceScenes(WindowBody),
   "users-groups": usersWizardView("groups"),
   "users-roles": usersWizardView("roles"),

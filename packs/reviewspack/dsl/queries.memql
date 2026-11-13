@@ -11,10 +11,10 @@
 // gate in every future caller instead is exactly the mistake that ships a
 // storefront rendering reviews a merchant had switched off.
 
-use reviews.concepts.{ review, moderationAction, reviewSettings, reviewDecision, reviewRequest }
+use reviews.concepts.{ review, moderationAction, reviewSettings, reviewDecision, reviewRequest, invitationPolling }
 use shopify.generated.orderLineItem.{ orderLineItem, orderLineItemMirror }
 use shopify.generated.order.{ order, orderMirror }
-use reviews.shapes.{ reviewFull, reviewPublic, moderationActionFull, reviewSettingsFull, reviewDecisionFull, reviewRequestFull }
+use reviews.shapes.{ reviewFull, reviewPublic, moderationActionFull, reviewSettingsFull, reviewDecisionFull, reviewRequestFull, invitationPollingFull }
 
 @description("Every review for one product on one store, newest first -- the merchant's own list, including reviews a moderation decision hides. The operator read behind a moderation screen; the public read is the reviewsPublishedForProduct builtin.")
 @actor
@@ -211,4 +211,12 @@ query order reviewDueOrders {
   }
   filter  row => row.storeId == args.storeId && row.processedAt >= args.from && row.processedAt < args.to
   shape   orderMirror
+}
+
+@description("The one cluster-wide invitation polling row. The operator builtin checks authority before reading under the system actor.")
+@unbounded("singleton at the fixed cluster id")
+@actor
+query invitationPolling reviewInvitationPolling {
+  filter row => row.id == "cluster"
+  shape invitationPollingFull
 }
