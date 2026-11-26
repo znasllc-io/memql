@@ -363,11 +363,17 @@ Header fields:
   key different, so a random 12-byte nonce is used once per key.
 - **Associated data**: lines 1 and 2 byte for byte, so the header cannot be
   altered without the open failing.
+- **Layout of the rest**: the ciphertext followed by the 16-byte GCM tag
+  (what Go's `Seal` returns, and what OpenSSL's EVP API needs split off).
+  The salt and nonce in the header are standard base64 with padding
+  (RFC 4648 section 4).
 - **Fingerprint**: `component/backup.KeyFingerprint`, the HMAC-SHA256 of a
-  fixed label keyed with the master key's 64-character hex form exactly as
-  configured, which `memql backup export` already writes into its manifests:
-  one fingerprint per key across the product. It tells a restorer which key a
-  bundle needs without revealing anything about it.
+  fixed label, keyed with the master key's canonical form: its 64 hex
+  characters, trimmed and lower-cased, so the same key typed in another case
+  still opens its bundles. `memql backup export` writes the same function of
+  the variable as set, so the two agree for a lower-case key with no
+  surrounding whitespace, which is how keys are generated. It tells a
+  restorer which key a bundle needs without revealing anything about it.
 - **Why AES-256-GCM and not XChaCha20-Poly1305** **(my call)**: it is in Go's
   standard library and in OpenSSL 3, Python's `cryptography` and WebCrypto,
   so the format stays openable without MemQL; with a fresh key per bundle its
