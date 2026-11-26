@@ -3,9 +3,12 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
+	"io/fs"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -15,6 +18,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"gopkg.in/yaml.v3"
 
 	"github.com/znasllc-io/memql/component/backup"
 	"github.com/znasllc-io/memql/component/deploycontrol"
@@ -465,5 +470,276 @@ func TestRecoveryBundleSealOutsideAClusterIsExit4(t *testing.T) {
 	}
 	if e := oneJSONLine(t, stdout); e["ok"] != false || e["outcome"] != recoverybundle.OutcomeFailed {
 		t.Fatal("the envelope is not a failure")
+	}
+}
+
+// The open verb: a bundle and the master key to a restore tree. What open
+// writes is tested in component/recoverybundle; here, the flags, the
+// fingerprints printed before decrypting, the one JSON line and the exit code.
+
+// fxOpenPassword is the small bundle's one ordinary Secret value.
+const fxOpenPassword = "fx-open-password-5e2a"
+
+// openTestBundle is a small bundle sealed with fxRecoveryKey: a Secret whose
+// master key place was withheld (the key was stored with a trailing newline),
+// a Secret with a value that is not UTF-8, and one Namespace.
+func openTestBundle(t *testing.T) []byte {
+	t.Helper()
+	ns, err := recoverybundle.DecodeObject([]byte(`{"apiVersion":"v1","kind":"Namespace","metadata":{"name":"memql"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fp, err := recoverybundle.ObjectFingerprint(ns)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := recoverybundle.Payload{
+		Format: 1, CreatedAt: time.Date(2026, 11, 25, 3, 10, 0, 0, time.UTC), EngineVersion: "0.31.99-test",
+		Installation: recoverybundle.Installation{Namespace: "memql"},
+		MasterKey: recoverybundle.MasterKeyInfo{
+			Fingerprint: backup.KeyFingerprint(fxRecoveryKey),
+			Withheld: []recoverybundle.WithheldPlace{{
+				Namespace: "memql", Secret: "memql-secrets", Key: "MEMQL_MASTER_KEY", Suffix: []byte("\n"), Form: "hex-lower",
+			}},
+		},
+		Secrets: []recoverybundle.SecretEntry{
+			{Namespace: "memql", Name: "media", Type: "Opaque", Class: recoverybundle.ClassClusterOnly,
+				Data: map[string][]byte{"key": {0x00, 0x9f, 0xff}}},
+			{Namespace: "memql", Name: "memql-secrets", Type: "Opaque", Class: recoverybundle.ClassClusterOnly,
+				Data: map[string][]byte{"DATABASE_PASSWORD": []byte(fxOpenPassword)}},
+		},
+		LeftOut: []recoverybundle.LeftOutSecret{},
+		Objects: []recoverybundle.ObjectEntry{{
+			Kind: "Namespace", Version: "v1", Name: "memql", Set: recoverybundle.SetApply, Object: ns, Fingerprint: fp,
+		}},
+		Inventory: recoverybundle.Inventory{Nodes: []recoverybundle.NodeInfo{}, Workloads: []recoverybundle.WorkloadInfo{}, Applications: []recoverybundle.AppPin{}},
+	}
+	plain, err := json.Marshal(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, _, err := recoverybundle.Seal(fxRecoveryKey, plain, p.CreatedAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return file
+}
+
+// openInputs writes the small bundle, and the key with a trailing newline, to
+// files in a new directory.
+func openInputs(t *testing.T) (bundle, keyFile, dir string) {
+	t.Helper()
+	dir = t.TempDir()
+	bundle = filepath.Join(dir, "night.mrb")
+	if err := os.WriteFile(bundle, openTestBundle(t), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	keyFile = filepath.Join(dir, "master.key")
+	if err := os.WriteFile(keyFile, []byte(fxRecoveryKey+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return bundle, keyFile, dir
+}
+
+// openedValue reads one value of a Secret open wrote.
+func openedValue(t *testing.T, path, key string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var s struct {
+		Data map[string]string `yaml:"data"`
+	}
+	if err := yaml.Unmarshal(b, &s); err != nil {
+		t.Fatal("a written Secret does not parse")
+	}
+	v, err := base64.StdEncoding.DecodeString(s.Data[key])
+	if err != nil {
+		t.Fatal("a written value is not base64")
+	}
+	return v
+}
+
+func TestRecoveryBundleOpenWritesTheTree(t *testing.T) {
+	bundle, keyFile, dir := openInputs(t)
+	out := filepath.Join(dir, "restore")
+	code, stdout, stderr := runRecoveryBundleForTest([]string{"open", "--in=" + bundle, "--key-file=" + keyFile, "--out=" + out}, "", nil)
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, redactedCase([]string{stderr}, fxRecoveryKey))
+	}
+	fp := backup.KeyFingerprint(fxRecoveryKey)
+	e := oneJSONLine(t, stdout)
+	if want := map[string]any{"ok": true, "out": out, "files": float64(5), "keyFingerprint": fp, "withheld": float64(1)}; !maps.Equal(e, want) {
+		t.Fatalf("stdout = %v, want %v", e, want)
+	}
+	if !strings.HasPrefix(stdout, `{"ok":true,"out":`) {
+		t.Fatal("the JSON line's fields are not in the documented order")
+	}
+	// Both fingerprints are printed, and printed before anything is written.
+	if !strings.Contains(stderr, "fingerprint is "+fp) || !strings.Contains(stderr, "--key-file has fingerprint "+fp) {
+		t.Fatalf("stderr does not name the bundle's and the key's fingerprints:\n%s", stderr)
+	}
+	if strings.Index(stderr, fp) > strings.Index(stderr, "wrote ") {
+		t.Fatal("the fingerprints are printed after the tree was written")
+	}
+
+	if got := openedValue(t, filepath.Join(out, "secrets", "cluster-only", "memql", "memql-secrets.yaml"), "MEMQL_MASTER_KEY"); !bytes.Equal(got, []byte(fxRecoveryKey+"\n")) {
+		t.Fatal("the master key is not written back byte for byte")
+	}
+	if got := openedValue(t, filepath.Join(out, "secrets", "cluster-only", "memql", "media.yaml"), "key"); !bytes.Equal(got, []byte{0x00, 0x9f, 0xff}) {
+		t.Fatal("a value that is not UTF-8 is not written back byte for byte")
+	}
+	for _, name := range []string{"RESTORE.md", "manifest.json", "objects/core/namespace/_cluster/memql.yaml"} {
+		if _, err := os.Stat(filepath.Join(out, filepath.FromSlash(name))); err != nil {
+			t.Errorf("%s was not written", name)
+		}
+	}
+	if strings.Contains(stdout+stderr, fxRecoveryKey) || strings.Contains(stdout+stderr, fxOpenPassword) {
+		t.Fatal("the output carries the key or a value")
+	}
+}
+
+func TestRecoveryBundleOpenReadsTheKeyFromStdin(t *testing.T) {
+	bundle, _, dir := openInputs(t)
+	out := filepath.Join(dir, "restore")
+	code, stdout, stderr := runRecoveryBundleForTest([]string{"open", "--in=" + bundle, "--key-file=-", "--out=" + out, "--target-time=2026-11-25T02:30:00Z"},
+		"  "+strings.ToUpper(fxRecoveryKey)+"\n", nil)
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, redactedCase([]string{stderr}, strings.ToUpper(fxRecoveryKey)))
+	}
+	if e := oneJSONLine(t, stdout); e["ok"] != true {
+		t.Fatal("the JSON line is not a success")
+	}
+	if got := openedValue(t, filepath.Join(out, "secrets", "cluster-only", "memql", "memql-secrets.yaml"), "MEMQL_MASTER_KEY"); !bytes.Equal(got, []byte(fxRecoveryKey+"\n")) {
+		t.Fatal("the master key typed in upper case is not written back as it was stored")
+	}
+}
+
+func TestRecoveryBundleOpenWrongKeyIsExit3NamingBoth(t *testing.T) {
+	bundle, _, dir := openInputs(t)
+	other := strings.Repeat("7b2e", 16)
+	out := filepath.Join(dir, "restore")
+	code, stdout, stderr := runRecoveryBundleForTest([]string{"open", "--in=" + bundle, "--key-file=-", "--out=" + out}, other+"\n", nil)
+	if code != 3 {
+		t.Fatalf("exit %d, want 3", code)
+	}
+	e := oneJSONLine(t, stdout)
+	msg, _ := e["error"].(string)
+	for _, fp := range []string{backup.KeyFingerprint(fxRecoveryKey), backup.KeyFingerprint(other)} {
+		if !strings.Contains(msg, fp) || !strings.Contains(stderr, fp) {
+			t.Fatalf("the refusal does not name fingerprint %s in both the JSON line and stderr", fp)
+		}
+	}
+	if e["ok"] != false || e["keyFingerprint"] != backup.KeyFingerprint(fxRecoveryKey) {
+		t.Fatalf("the JSON line: ok %v, keyFingerprint %v; want a failure naming the bundle's key", e["ok"], e["keyFingerprint"])
+	}
+	if _, err := os.Stat(out); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatal("a refused open wrote --out")
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 2 {
+		t.Fatalf("a refused open left %d entries beside the inputs", len(entries)-2)
+	}
+	if strings.Contains(stdout+stderr, fxRecoveryKey) || strings.Contains(stdout+stderr, other) {
+		t.Fatal("the refusal prints a key")
+	}
+}
+
+// Every refusal is one JSON line naming no value: no key, no key's length, no
+// file's contents.
+func TestRecoveryBundleOpenRefusals(t *testing.T) {
+	bundle, keyFile, dir := openInputs(t)
+	key := fxRecoveryKey
+	write := func(name string, b []byte) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	notAKey := write("not-a-key", []byte("fx-not-a-master-key-7d3e\n"))
+	notABundle := write("not-a-bundle.mrb", []byte("fx-not-a-bundle-81c4\n"))
+	sealed := openTestBundle(t)
+	sealed[len(sealed)-20] ^= 0x01
+	tampered := write("tampered.mrb", sealed)
+	huge := filepath.Join(dir, "huge.mrb")
+	f, err := os.Create(huge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Truncate(recoverybundle.MaxFileBytes + 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	full := filepath.Join(dir, "full")
+	if err := os.Mkdir(full, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write("full/kept.txt", []byte("kept"))
+	fresh := func() string { return "--out=" + filepath.Join(t.TempDir(), "restore") }
+	in, kf := "--in="+bundle, "--key-file="+keyFile
+
+	for _, tc := range []struct {
+		name  string
+		args  []string
+		stdin string
+		code  int
+		says  string // in the JSON line's error: the refusal is for this reason
+	}{
+		{"no flags", nil, "", 2, "--in is required"},
+		{"no --in", []string{kf, fresh()}, "", 2, "--in is required"},
+		{"no --key-file", []string{in, fresh()}, "", 2, "--key-file is required"},
+		{"no --out", []string{in, kf}, "", 2, "--out is required"},
+		{"an empty flag", []string{in, kf, fresh(), "--target-time="}, "", 2, "--target-time is set to an empty value"},
+		{"a target time that is not one", []string{in, kf, fresh(), "--target-time=yesterday"}, "", 2, "--target-time is not an RFC 3339 time"},
+		{"the bundle from stdin", []string{"--in=-", kf, fresh()}, "", 2, "stdin (-) is for --key-file"},
+		{"the key as --key-file", []string{in, "--key-file=" + key, fresh()}, "", 2, "--key-file names a file"},
+		{"the key as --in", []string{"--in=" + key, kf, fresh()}, "", 2, "--in names a file"},
+		{"the key in --out", []string{in, kf, "--out=" + filepath.Join(t.TempDir(), "r-"+key)}, "", 2, "--out holds the form of a master key"},
+		{"the key as a target time", []string{in, kf, fresh(), "--target-time=" + key}, "", 2, "--target-time is not an RFC 3339 time"},
+		{"an unknown flag", []string{"--key=" + key}, "", 2, "flag provided but not defined"},
+		{"a key as a flag", []string{"--" + key}, "", 2, "a name no flag has"},
+		{"an argument", []string{in, kf, fresh(), key}, "", 2, "open takes flags only"},
+		{"a key file holding no key", []string{in, "--key-file=" + notAKey, fresh()}, "", 2, "does not hold a master key"},
+		{"stdin holding a key and more", []string{in, "--key-file=-", fresh()}, key + key, 2, "does not hold a master key"},
+		{"a key file that does not exist", []string{in, "--key-file=" + filepath.Join(dir, "absent"), fresh()}, "", 5, "the key file cannot be read"},
+		{"a bundle that does not exist", []string{"--in=" + filepath.Join(dir, "absent.mrb"), kf, fresh()}, "", 5, "the bundle file (--in) cannot be read"},
+		{"not a bundle", []string{"--in=" + notABundle, kf, fresh()}, "", 3, "not a recovery bundle"},
+		{"a changed byte", []string{"--in=" + tampered, kf, fresh()}, "", 3, "failed authentication"},
+		{"over 128 MiB", []string{"--in=" + huge, kf, fresh()}, "", 3, "is over 128 MiB"},
+		{"--out not empty", []string{in, kf, "--out=" + full}, "", 3, "--out is a directory that is not empty"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code, stdout, stderr := runRecoveryBundleForTest(append([]string{"open"}, tc.args...), tc.stdin, nil)
+			if code != tc.code {
+				t.Fatalf("exit %d, want %d", code, tc.code)
+			}
+			e := oneJSONLine(t, stdout)
+			if msg, ok := e["error"].(string); e["ok"] != false || !ok || !strings.Contains(msg, tc.says) {
+				t.Fatalf("the JSON line is not a failure saying %q", tc.says)
+			}
+			if strings.Contains(stdout+stderr, key) || strings.Contains(stdout+stderr, "fx-not-a-master-key") ||
+				strings.Contains(stdout+stderr, "fx-not-a-bundle") {
+				t.Fatal("a refusal echoes what it was given")
+			}
+			if strings.Contains(stdout+stderr, "got ") {
+				t.Fatal("a refusal says how long the input was")
+			}
+		})
+	}
+	if names, _ := os.ReadDir(full); len(names) != 1 {
+		t.Fatal("the refused --out was changed")
+	}
+}
+
+func TestRecoveryBundleOpenHelp(t *testing.T) {
+	code, _, stderr := runRecoveryBundleForTest([]string{"open", "--help"}, "", nil)
+	if code != 0 || !strings.Contains(stderr, "usage: memql recovery-bundle open") {
+		t.Fatalf("open --help: exit %d, usage printed %v", code, strings.Contains(stderr, "usage: memql recovery-bundle open"))
+	}
+	if _, _, stderr := runRecoveryBundleForTest([]string{"--help"}, "", nil); !strings.Contains(stderr, "  open ") {
+		t.Fatal("the verbs' usage does not list open")
 	}
 }

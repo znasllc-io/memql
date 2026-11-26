@@ -10,6 +10,8 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"syscall"
@@ -20,16 +22,18 @@ import (
 )
 
 // `memql recovery-bundle` -- the recovery bundle's verbs: `seal`, the nightly
-// run of deploy/k8s/components/recovery-bundle's CronJob, and `key-fingerprint`,
-// which checks an offline copy of the master key against the fingerprint the
-// night reports. What a bundle holds, how it is sealed and how a night runs:
-// component/recoverybundle; the design record is
-// docs/superpowers/specs/2026-11-25-recovery-bundle-design.md.
+// run of deploy/k8s/components/recovery-bundle's CronJob; `open`, which turns a
+// bundle and the master key into the files a restore applies and its
+// checklist; and `key-fingerprint`, which checks an offline copy of the master
+// key against the fingerprint the night reports. What a bundle holds, how it
+// is sealed and opened and how a night runs: component/recoverybundle; the
+// design record is docs/superpowers/specs/2026-11-25-recovery-bundle-design.md.
 //
 // AVAILABLE ON EVERY NODE BINARY, with no build tag and no database, mesh or
 // node boot, for the reason pipeline-deadline-priority and dsl-fetch are: it
 // needs nothing a node boots. The CronJob runs the engine image an installation
-// already pins, and the restore verbs must run from any public image.
+// already pins, and the restore verbs must run from any public image (design
+// record section 7: `docker run ... memql-bff:<version> recovery-bundle open`).
 //
 // OUTPUT IS THE CAPABILITY-SCRIPT CONVENTION: exactly one JSON line on stdout
 // for every run (help aside), human lines on stderr, exit 0 ok, 2 bad flag, 3
@@ -37,10 +41,11 @@ import (
 // flag's value: a master key pasted into the wrong flag would otherwise reach
 // the job's log, so every refusal names the flag instead. For the same reason
 // no flag ever carries a key: `seal` reads the master key through the
-// Kubernetes API, and `key-fingerprint` reads it from a file or stdin.
+// Kubernetes API, and `open` and `key-fingerprint` read it from a file or
+// stdin.
 
-// keyFileLimit bounds what key-fingerprint reads: a key file is 64 hex
-// characters and a line ending, so anything longer is not one.
+// keyFileLimit bounds what open and key-fingerprint read as a key: a key file
+// is 64 hex characters and a line ending, so anything longer is not one.
 const keyFileLimit = 4 << 10
 
 // refusedFlagBudget bounds the status write of a seal its flags stopped.
@@ -71,13 +76,15 @@ func runRecoveryBundleSubcommand(args []string) int {
 // client as parameters.
 func runRecoveryBundle(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, env func(string) string, newAPI newAPIFunc) int {
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "recovery-bundle: no verb; the verbs are seal and key-fingerprint")
+		fmt.Fprintln(stderr, "recovery-bundle: no verb; the verbs are seal, open and key-fingerprint")
 		printRecoveryBundleUsage(stderr)
 		return writeVerbRefusal(stdout, "no verb")
 	}
 	switch args[0] {
 	case "seal":
 		return runRecoveryBundleSeal(ctx, args[1:], stdout, stderr, env, newAPI)
+	case "open":
+		return runRecoveryBundleOpen(args[1:], stdin, stdout, stderr)
 	case "key-fingerprint":
 		return runRecoveryBundleKeyFingerprint(args[1:], stdin, stdout, stderr)
 	case "-h", "--help", "help":
@@ -85,7 +92,7 @@ func runRecoveryBundle(ctx context.Context, args []string, stdin io.Reader, stdo
 		return 0
 	}
 	// The verb is not quoted: it is whatever was typed first, a key included.
-	fmt.Fprintln(stderr, "recovery-bundle: unknown verb; the verbs are seal and key-fingerprint")
+	fmt.Fprintln(stderr, "recovery-bundle: unknown verb; the verbs are seal, open and key-fingerprint")
 	printRecoveryBundleUsage(stderr)
 	return writeVerbRefusal(stdout, "unknown verb")
 }
@@ -111,6 +118,8 @@ Verbs:
   seal              the nightly run: wait for the night's backup, read the
                     cluster, seal, write, prove, prune, copy off-site weekly,
                     and record the night in ConfigMap memql-recovery-bundle-status
+  open              open a bundle with the master key into apply-ready files
+                    and a restore checklist, RESTORE.md
   key-fingerprint   print a master key's fingerprint, to check an offline copy
                     against the one the night reports
 
@@ -414,32 +423,292 @@ func runRecoveryBundleKeyFingerprint(args []string, stdin io.Reader, stdout, std
 	if *keyFile == "" {
 		return fail(2, "--key-file is required: a file holding the master key, or - for stdin")
 	}
-	in := stdin
-	if *keyFile != "-" {
-		f, err := os.Open(*keyFile)
-		if err != nil {
-			return fail(4, "the key file cannot be read")
-		}
-		defer func() { _ = f.Close() }()
-		in = f
+	key, err := readKeyFile(*keyFile, stdin)
+	switch {
+	case errors.Is(err, errKeyFileUnreadable):
+		return fail(4, err.Error())
+	case err != nil:
+		return fail(2, err.Error())
 	}
-	raw, err := io.ReadAll(io.LimitReader(in, keyFileLimit+1))
+	fingerprint, err := recoverybundle.KeyFingerprintOf(key)
 	if err != nil {
-		return fail(4, "the key file cannot be read")
-	}
-	// Neither message says what was read or how much of it: ParseMasterKey's
-	// own error names the length, which is not printed either.
-	const notAKey = "the key file does not hold a master key (64 hex characters; surrounding whitespace is allowed)"
-	if len(raw) > keyFileLimit {
-		return fail(2, notAKey)
-	}
-	fingerprint, err := recoverybundle.KeyFingerprintOf(string(raw))
-	if err != nil {
-		return fail(2, notAKey)
+		return fail(2, errNotAKey.Error())
 	}
 	if err := json.NewEncoder(stdout).Encode(map[string]string{"keyFingerprint": fingerprint}); err != nil {
 		fmt.Fprintf(stderr, "recovery-bundle key-fingerprint: writing the fingerprint: %s\n", err)
 		return 5
 	}
 	return 0
+}
+
+// readKeyFile's two failures. Neither says what was read or how much of it:
+// ParseMasterKey's own error names the length, which is not printed either.
+var (
+	errKeyFileUnreadable = errors.New("the key file cannot be read")
+	errNotAKey           = errors.New("the key file does not hold a master key (64 hex characters; surrounding whitespace is allowed)")
+)
+
+// readKeyFile reads a master key from path, or from stdin when path is "-",
+// at most keyFileLimit bytes, and checks its form. The key is returned as
+// read, surrounding whitespace included: every function that takes it trims.
+func readKeyFile(path string, stdin io.Reader) (string, error) {
+	in := stdin
+	if path != "-" {
+		f, err := os.Open(path)
+		if err != nil {
+			return "", errKeyFileUnreadable
+		}
+		defer func() { _ = f.Close() }()
+		in = f
+	}
+	raw, err := io.ReadAll(io.LimitReader(in, keyFileLimit+1))
+	if err != nil {
+		return "", errKeyFileUnreadable
+	}
+	if len(raw) > keyFileLimit {
+		return "", errNotAKey
+	}
+	if _, err := recoverybundle.ParseMasterKey(string(raw)); err != nil {
+		return "", errNotAKey
+	}
+	return string(raw), nil
+}
+
+func printRecoveryBundleOpenUsage(w io.Writer) {
+	fmt.Fprintf(w, `usage: memql recovery-bundle open --in=<bundle> --key-file=<path|-> --out=<dir> [--target-time=<time>]
+
+Opens a recovery bundle with the master key and writes what a restore applies
+into a new directory: RESTORE.md (the restore checklist, filled in with this
+bundle's values), manifest.json (every name and digest, no value), secrets/,
+objects/, reference/ (kept for reading, never applied) and database/ (a
+recovery Cluster with no WAL archiver, and the ObjectStore it reads). Before
+decrypting it prints the fingerprint of the key the bundle needs and of the key
+given. Prints one JSON line.
+
+From any machine with Docker, with the engine image of this release or a later
+one:
+
+  docker run --rm -i --user "$(id -u):$(id -g)" -v "$PWD:/work" \
+    <registry>/memql-bff:<version> recovery-bundle open \
+    --in=/work/<bundle>.mrb --key-file=/work/master.key --out=/work/restore
+
+Flags:
+  --in=<path>            the bundle file
+  --key-file=<path|->    a file holding the master key, or - for stdin; never
+                         the key itself, which would land in shell history
+  --out=<dir>            the directory to write: it must not exist, or must be
+                         an empty directory, and its parent must exist
+  --target-time=<time>   recover the database to this moment, RFC 3339 with a
+                         zone (2026-11-25T02:30:00Z), instead of the latest
+
+The directory holds the installation's Secrets in the clear: keep it on
+encrypted storage, and delete it once the restore is done. A failed open writes
+nothing; an open killed while writing can leave .<dir>.opening-* beside --out,
+which holds Secrets too.
+
+Exit codes:
+  0  opened and written
+  2  bad flags, or --key-file does not hold a master key
+  3  refused: the key is not the one the bundle was sealed with; the bundle is
+     damaged, altered, over %d MiB or not a bundle this engine reads; --out is
+     not empty; an object does not match the fingerprint it was sealed with
+  5  anything else: a file that cannot be read or written
+`, recoverybundle.MaxFileBytes>>20)
+}
+
+// openFlags are open's flags as given.
+type openFlags struct {
+	in, keyFile, out, targetTime string
+}
+
+// parseOpenFlags reads open's flags, each a string checked here: the flag
+// package's own message for a value it cannot parse quotes the value. --help
+// returns flag.ErrHelp; every other error names the flag and quotes nothing.
+// A flag given an empty value is refused, as seal refuses one, and a path flag
+// holding a whole master key is refused before it is used as a path: that is
+// the key pasted where its file belongs. --out is checked by
+// recoverybundle.OpenOptions.Validate, which refuses one holding a key's form
+// anywhere, because --out is printed.
+func parseOpenFlags(args []string) (openFlags, error) {
+	fs := flag.NewFlagSet("recovery-bundle open", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	var f openFlags
+	fs.StringVar(&f.in, "in", "", "")
+	fs.StringVar(&f.keyFile, "key-file", "", "")
+	fs.StringVar(&f.out, "out", "", "")
+	fs.StringVar(&f.targetTime, "target-time", "", "")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return openFlags{}, err
+		}
+		_, reworded := flagParseError(err)
+		return openFlags{}, reworded
+	}
+	if fs.NArg() != 0 {
+		return openFlags{}, errors.New("open takes flags only, no arguments: the key is read from --key-file, never from the command line")
+	}
+	empty := ""
+	fs.Visit(func(fl *flag.Flag) {
+		if empty == "" && strings.TrimSpace(fl.Value.String()) == "" {
+			empty = fl.Name
+		}
+	})
+	if empty != "" {
+		return openFlags{}, fmt.Errorf("--%s is set to an empty value: give it one, or leave the flag out", empty)
+	}
+	for _, p := range []struct{ name, value string }{{"in", f.in}, {"key-file", f.keyFile}} {
+		if _, err := recoverybundle.ParseMasterKey(p.value); err == nil {
+			return openFlags{}, fmt.Errorf("--%s names a file, and this one has the form of a master key: a key never goes in a flag, so it is refused and not printed", p.name)
+		}
+	}
+	switch {
+	case f.in == "":
+		return openFlags{}, errors.New("--in is required: the bundle file to open")
+	case f.in == "-":
+		return openFlags{}, errors.New("--in names the bundle file; stdin (-) is for --key-file")
+	case f.keyFile == "":
+		return openFlags{}, errors.New("--key-file is required: a file holding the master key, or - for stdin")
+	}
+	if err := (recoverybundle.OpenOptions{OutDir: f.out, TargetTime: f.targetTime}).Validate(); err != nil {
+		return openFlags{}, err
+	}
+	return f, nil
+}
+
+// openEnvelope is open's one JSON line. Out is set only on success, after the
+// flags passed (OpenOptions.Validate refuses an --out holding a key's form);
+// KeyFingerprint is the bundle's, once its header has been read.
+type openEnvelope struct {
+	OK             bool   `json:"ok"`
+	Out            string `json:"out,omitempty"`
+	Files          int    `json:"files"`
+	KeyFingerprint string `json:"keyFingerprint,omitempty"`
+	Withheld       int    `json:"withheld"`
+	Error          string `json:"error,omitempty"`
+}
+
+// headerFingerprintShape is what a header's keyFingerprint must look like to
+// be printed: the header is read before anything has authenticated it.
+var headerFingerprintShape = regexp.MustCompile(`^[0-9a-f]{16}$`)
+
+// runRecoveryBundleOpen is the open verb (design record section 7): the flags,
+// the key, the bundle within its size limit, both fingerprints printed before
+// decrypting (a mismatch is exit 3 naming both, so a restorer holding several
+// retired keys knows which one to use), then recoverybundle.OpenToDir.
+func runRecoveryBundleOpen(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	var e openEnvelope
+	fail := func(code int, msg string) int {
+		fmt.Fprintf(stderr, "recovery-bundle open: %s\n", msg)
+		e.Error = msg
+		return writeOpenEnvelope(stdout, stderr, e, code)
+	}
+	f, err := parseOpenFlags(args)
+	if errors.Is(err, flag.ErrHelp) {
+		printRecoveryBundleOpenUsage(stderr)
+		return 0
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "recovery-bundle open: %s (see --help)\n", err)
+		e.Error = err.Error()
+		return writeOpenEnvelope(stdout, stderr, e, 2)
+	}
+
+	key, err := readKeyFile(f.keyFile, stdin)
+	switch {
+	case errors.Is(err, errKeyFileUnreadable):
+		return fail(5, "--key-file: "+err.Error())
+	case err != nil:
+		return fail(2, "--key-file: "+err.Error())
+	}
+	file, code, msg := readBundleFile(f.in)
+	if code != 0 {
+		return fail(code, msg)
+	}
+	header, err := recoverybundle.ReadHeader(file)
+	if err != nil {
+		return fail(3, err.Error()+"; nothing was written")
+	}
+	if !headerFingerprintShape.MatchString(header.KeyFingerprint) {
+		return fail(3, "the bundle's header names no key fingerprint of 16 hex characters, so it is not a bundle this engine opens; nothing was written")
+	}
+	e.KeyFingerprint = header.KeyFingerprint
+	given, err := recoverybundle.KeyFingerprintOf(key)
+	if err != nil {
+		return fail(2, "--key-file: "+errNotAKey.Error())
+	}
+	sealedAt := "an unrecorded time"
+	if !header.CreatedAt.IsZero() {
+		sealedAt = header.CreatedAt.UTC().Format(time.RFC3339)
+	}
+	fmt.Fprintf(stderr, "recovery-bundle open: the bundle was sealed at %s with the master key whose fingerprint is %s\n", sealedAt, header.KeyFingerprint)
+	fmt.Fprintf(stderr, "recovery-bundle open: the key in --key-file has fingerprint %s\n", given)
+	if given != header.KeyFingerprint {
+		return fail(3, "the key in --key-file has fingerprint "+given+", and this bundle was sealed with the key whose fingerprint is "+
+			header.KeyFingerprint+": open it with that key (`memql recovery-bundle key-fingerprint --key-file=<file>` prints a key's fingerprint); nothing was written")
+	}
+
+	out := filepath.Clean(f.out)
+	report, err := recoverybundle.OpenToDir(file, key, recoverybundle.OpenOptions{OutDir: out, TargetTime: f.targetTime})
+	if err != nil {
+		return fail(openExitCode(err), err.Error()+"; nothing was written")
+	}
+	e.OK, e.Out, e.Files, e.Withheld = true, out, report.Files, report.Withheld
+	fmt.Fprintf(stderr, "recovery-bundle open: wrote %d files to %s; the master key is written back into %d withheld place(s)\n", report.Files, out, report.Withheld)
+	fmt.Fprintf(stderr, "recovery-bundle open: %s holds the installation's Secrets in the clear: keep it on encrypted storage, and delete it once the restore is done\n", out)
+	fmt.Fprintf(stderr, "recovery-bundle open: next, follow %s\n", filepath.Join(out, "RESTORE.md"))
+	return writeOpenEnvelope(stdout, stderr, e, 0)
+}
+
+// readBundleFile reads --in within MaxFileBytes, refusing a larger file
+// before reading it when its size is known (a regular file) and while reading
+// it otherwise, so the 128 MiB limit holds before anything is decrypted. It
+// returns the exit code and message of a failure, or 0.
+func readBundleFile(path string) ([]byte, int, string) {
+	const unreadable = "the bundle file (--in) cannot be read"
+	tooLarge := fmt.Sprintf("the bundle file (--in) is over %d MiB, larger than any bundle, so it is refused before it is read further; nothing was written",
+		recoverybundle.MaxFileBytes>>20)
+	fh, err := os.Open(path)
+	if err != nil {
+		return nil, 5, unreadable
+	}
+	defer func() { _ = fh.Close() }()
+	if fi, err := fh.Stat(); err == nil && fi.Mode().IsRegular() && fi.Size() > recoverybundle.MaxFileBytes {
+		return nil, 3, tooLarge
+	}
+	file, err := io.ReadAll(io.LimitReader(fh, recoverybundle.MaxFileBytes+1))
+	if err != nil {
+		return nil, 5, unreadable
+	}
+	if len(file) > recoverybundle.MaxFileBytes {
+		return nil, 3, tooLarge
+	}
+	return file, 0, ""
+}
+
+// openExitCode is the exit code of an OpenToDir error, as the usage lists.
+func openExitCode(err error) int {
+	var fe *recoverybundle.FlagError
+	var re *recoverybundle.RefusedError
+	switch {
+	case errors.As(err, &fe):
+		return 2
+	case errors.As(err, &re),
+		errors.Is(err, recoverybundle.ErrWrongKey), errors.Is(err, recoverybundle.ErrTampered),
+		errors.Is(err, recoverybundle.ErrTooLarge), errors.Is(err, recoverybundle.ErrNotABundle),
+		errors.Is(err, recoverybundle.ErrUnsupported):
+		return 3
+	}
+	return 5
+}
+
+// writeOpenEnvelope prints the one JSON line and returns code; a line that
+// cannot be written fails an open that had succeeded.
+func writeOpenEnvelope(stdout, stderr io.Writer, e openEnvelope, code int) int {
+	if err := json.NewEncoder(stdout).Encode(e); err != nil {
+		fmt.Fprintf(stderr, "recovery-bundle open: writing the JSON line: %s\n", err)
+		if code == 0 {
+			return 5
+		}
+	}
+	return code
 }
