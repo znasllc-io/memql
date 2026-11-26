@@ -566,15 +566,18 @@ restore/
   RESTORE.md                  the checklist, filled in with this bundle's values
   manifest.json               everything but values: inventory, pairing, included and
                               left-out Secrets, classes, vault sources, fingerprints
-  secrets/cluster-only/       apply always
-  secrets/certificates/       apply to skip re-issuance
-  secrets/key-vault/          apply only if Key Vault is lost
-  objects/                    SecretStores, ExternalSecrets, ClusterIssuers,
+  secrets/cluster-only/<ns>/<name>.yaml   apply always
+  secrets/certificate/<ns>/<name>.yaml    apply to skip re-issuance
+  secrets/key-vault/<ns>/<name>.yaml      apply only if Key Vault is lost
+  objects/<group>/<kind>/<ns or _cluster>/<name>.yaml
+                              SecretStores, ExternalSecrets, ClusterIssuers,
                               ClusterSecretStores, AppProjects, Applications, Namespaces
-  reference/                  the Cluster as it ran, ScheduledBackup, Database, Backups,
-                              ObjectStore with status, Certificates, Ingresses
-  database/recovery-cluster.yaml
-  database/objectstore.yaml
+  reference/<group>/<kind>/<ns or _cluster>/<name>.yaml
+                              the Cluster as it ran, ScheduledBackup, Database, Backups,
+                              ObjectStore with status, Certificates, Ingresses,
+                              ServiceAccounts (never apply these)
+  database/<ns>/<cluster>/recovery-cluster.yaml
+  database/<ns>/<cluster>/objectstore.yaml
 ```
 
 **The recovery Cluster** is generated, not copied. It keeps the captured
