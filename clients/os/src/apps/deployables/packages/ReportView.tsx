@@ -1,9 +1,9 @@
 import { RecordList, RecordRow } from "../../../kit/RecordRow";
-import { AlertTriangle, Box, FileCode2, Package as PackageIcon, Zap } from "lucide-react";
+import { AlertTriangle, Box, FileCode2, Mail, Package as PackageIcon, Zap } from "lucide-react";
 
 import { Chip, Chips, Notice } from "../../../kit";
 import { copyFor } from "./refusals";
-import type { AnalysisReport, ReportProblem } from "./rows";
+import type { AnalysisReport, ReportEmail, ReportProblem } from "./rows";
 
 // The analysis report: what deploying this package would do.
 //
@@ -24,7 +24,12 @@ import type { AnalysisReport, ReportProblem } from "./rows";
 //     somebody concludes the platform ran their Go. It is reported, in place,
 //     as a thing that was left out on purpose.
 
-export function ReportView({ report, only }: { report: AnalysisReport | null; only?: string }) {
+export function ReportView({ report, only, organization }: {
+  report: AnalysisReport | null;
+  only?: string;
+  /** The name of the package's organization, which its emails are seeded into, when the caller knows it. */
+  organization?: string;
+}) {
   if (report === null) {
     return <p className="os-caption">No analysis has run for this deployment yet.</p>;
   }
@@ -151,6 +156,8 @@ export function ReportView({ report, only }: { report: AnalysisReport | null; on
         )}
       </section>
 
+      {report.email ? <EmailPart email={report.email} organization={organization} /> : null}
+
       {goPacks.length > 0 ? (
         <section className="os-report-part">
           <h4 className="os-report-heading">
@@ -176,6 +183,39 @@ export function ReportView({ report, only }: { report: AnalysisReport | null; on
         </div>
       ) : null}
     </div>
+  );
+}
+
+/**
+ * What the deploy seeds into the package's organization (email as code): its
+ * templates and brand kit, said once, and each file it will skip in the
+ * engine's words. A skipped file never blocks the deploy, so it is a warning
+ * beside the emails rather than a problem of the deploy.
+ */
+function EmailPart({ email, organization }: { email: ReportEmail; organization?: string }) {
+  const parts = [
+    email.templates > 0 ? `${email.templates} ${email.templates === 1 ? "template" : "templates"}` : "",
+    email.kit ? "a brand kit" : "",
+  ].filter((part) => part !== "");
+  const forWhom = organization && organization.trim() !== "" ? organization : "the package's organization";
+  const what = parts.length === 0 ? "Nothing to add" : parts.join(" and ");
+  const skipped = email.problems ?? [];
+  return (
+    <section className="os-report-part" aria-label="Emails">
+      <h4 className="os-report-heading">
+        <Mail size={12} aria-hidden /> Emails
+      </h4>
+      <p className="os-caption">{`${what.charAt(0).toUpperCase()}${what.slice(1)} for ${forWhom}.`}</p>
+      {skipped.length > 0 ? (
+        <Notice tone="warn" sentence={`${skipped.length} ${skipped.length === 1 ? "file" : "files"} will be skipped:`}>
+          <ul className="os-report-skipped">
+            {skipped.map((p) => (
+              <li key={p.path}>{`${p.path}: ${p.message}`}</li>
+            ))}
+          </ul>
+        </Notice>
+      ) : null}
+    </section>
   );
 }
 

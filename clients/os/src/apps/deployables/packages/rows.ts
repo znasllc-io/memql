@@ -325,8 +325,21 @@ export interface AnalysisReport {
    */
   dslChanges?: boolean;
   goPacks?: ReportGoPack[];
+  /**
+   * The package's email/ folder (email as code): what the deploy seeds into the
+   * package's organization, and each file it will skip. Absent for a package
+   * with no email/ folder. Its problems never block the deploy.
+   */
+  email?: ReportEmail;
   problems?: ReportProblem[];
   ok?: boolean;
+}
+
+export interface ReportEmail {
+  templates: number;
+  kit: boolean;
+  /** Each file the seed will skip, by its path in the package (email/...), with the engine's sentence. */
+  problems: { path: string; message: string }[];
 }
 
 export interface ReportDeployable {

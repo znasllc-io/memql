@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/znasllc-io/memql/component/automations"
+	"github.com/znasllc-io/memql/component/compose/emaildoc"
 	languageAst "github.com/znasllc-io/memql/component/language/ast"
 	"github.com/znasllc-io/memql/component/memql"
 	"github.com/znasllc-io/memql/component/memql/dslimports"
@@ -26,6 +27,10 @@ const DslRoot = "dsl"
 
 // GoPackDir is the one place a Go pack lives in a memql-project tree (D3).
 const GoPackDir = "bff"
+
+// EmailRoot is where a package's emails live (email as code): templates and a
+// brand kit as files, discovered like dsl/ and declared nowhere.
+const EmailRoot = "email"
 
 // Options tunes an analysis pass.
 type Options struct {
@@ -95,6 +100,7 @@ func Analyze(tree fs.FS, opts Options) (*Report, error) {
 	}
 	analyzeGoPacks(tree, rep)
 	analyzeDSL(tree, rep, opts)
+	analyzeEmail(tree, rep)
 
 	if p := rep.FirstFatal(); p != nil {
 		return rep, &Refusal{Code: p.Code, Detail: p.Message, Scope: p.Scope}
@@ -199,6 +205,36 @@ func analyzeGoPacks(tree fs.FS, rep *Report) {
 		Note:   note,
 	})
 	rep.add(problemFrom(refuseScoped(CodeGoPackNotDeployable, GoPackDir, "%s", note), false))
+}
+
+// analyzeEmail reads the package's email/ folder as the seed stage will
+// (emaildoc.ReadPackageEmail) and reports what it holds and each file it will
+// skip, by its path in the package. NEVER FATAL (see EmailReport). A folder
+// that cannot be read at all is one problem naming it, so the confirm gate
+// says why nothing will be seeded rather than saying nothing.
+func analyzeEmail(tree fs.FS, rep *Report) {
+	if !isDirIn(tree, EmailRoot) {
+		return // no email/ -- the package deploys exactly as before
+	}
+	email := &EmailReport{Problems: []EmailProblem{}}
+	rep.Email = email
+	sub, err := fs.Sub(tree, EmailRoot)
+	if err == nil {
+		var (
+			templates []emaildoc.PackageTemplate
+			kit       *emaildoc.PackageKit
+			problems  []emaildoc.PackageProblem
+		)
+		templates, kit, problems, err = emaildoc.ReadPackageEmail(sub)
+		email.Templates, email.Kit = len(templates), kit != nil
+		for _, p := range problems {
+			email.Problems = append(email.Problems, EmailProblem{Path: path.Join(EmailRoot, p.Path), Message: p.Message})
+		}
+	}
+	if err != nil {
+		email.Templates, email.Kit = 0, false
+		email.Problems = append(email.Problems, EmailProblem{Path: EmailRoot, Message: "The email folder can't be read, so no email will be seeded: " + err.Error()})
+	}
 }
 
 // analyzeDSL discovers the package's DSL domains, counts what they hold, and

@@ -21,7 +21,8 @@
   - Task 2: `4c4e125dc` (sync records, waiting versions and the builtins);
   - Task 3: `7ecc6794c` (seed, Use it and Dismiss), which also judges Use it on a ready template as publishing it (purpose and merge tags, which `main` gained after the branch).
 - **Done:** Task 4 (the export, `campaignExportEmail`). Its sync stamp records the revision the export READ, so a later, different file waits for Use it rather than replacing a person's exported template (see `package_export.go`).
-- **Not done:** Tasks 5 to 10. Nothing seeds a package's emails yet: the seed builtin refuses every caller without internal origin, and no deploy calls it until Task 6.
+- **Done:** Task 5 (analysis reports `email/`, and the deploy review shows it). The plan fingerprint names whether a deploy writes templates and a brand kit, not what they say, so an automatic deploy that edits a template confirms itself and one that first brings an `email/` folder or `brand.json` waits for a person.
+- **Not done:** Tasks 6 to 10. Nothing seeds a package's emails yet: the seed builtin refuses every caller without internal origin, and no deploy calls it until Task 6.
 
 ## Global Constraints
 
@@ -193,12 +194,12 @@
 - Modify: the confirm text, where the report renders for the person: "Emails: N templates and a brand kit for <organization>." plus one line per skipped file.
 - Tests: `analyze_test.go`.
 
-- [ ] **Step 1: Write the failing tests:**
+- [x] **Step 1: Write the failing tests:**
   - `TestAnalyzeReportsEmail`;
   - `TestAnalyzeEmailProblemsAreNotFatal`;
   - `TestAnalyzeWithoutEmailIsUnchanged`.
-- [ ] **Step 2:** Run them and confirm they fail. Then implement and run, and they must PASS.
-- [ ] **Step 3: Commit** (`packages: analysis reports a package's emails and the files it will skip`).
+- [x] **Step 2:** Run them and confirm they fail. Then implement and run, and they must PASS.
+- [x] **Step 3: Commit** (`packages: analysis reports a package's emails and the files it will skip`).
 
 ### Task 6: packages seeds on deploy
 

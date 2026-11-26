@@ -115,6 +115,18 @@ func PlanFingerprint(rep *Report) string {
 	}
 	sort.Strings(domains)
 	parts = append(parts, "dsl="+strings.Join(domains, ";"))
+	// WHETHER THE DEPLOY WRITES AN ORGANIZATION'S EMAILS, and its brand kit --
+	// not what they say. Seeding writes into the Email app of the package's
+	// organization (drafts, and newer versions that wait), so a push that
+	// first brings an email/ folder or a brand.json is a change somebody should
+	// read; a template edited, added or skipped is content, as a DSL domain's
+	// constructs are, and the seed never overwrites a person's work or
+	// publishes anything (package_seed.go), so it must not park every push. Only
+	// a package that has an email/ folder carries the part, which keeps every
+	// fingerprint recorded before email as code what it was.
+	if rep.Email != nil {
+		parts = append(parts, "email="+boolWord(rep.Email.Templates > 0, "templates", "none")+"|"+boolWord(rep.Email.Kit, "kit", "nokit"))
+	}
 	parts = append(parts, "ok="+boolWord(rep.OK, "yes", "no"))
 	return strings.Join(parts, " ")
 }

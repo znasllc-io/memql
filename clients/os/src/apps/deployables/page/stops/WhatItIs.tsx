@@ -1,4 +1,6 @@
 import { Caption, Fact, Facts } from "../../../../kit";
+import { accountName } from "../../../accounts/rows";
+import { useAccountOptions } from "../../../accounts/tie";
 import { ProblemNotice, ReportView } from "../../packages/ReportView";
 import type { DeploymentRow, PackageRow } from "../../packages/rows";
 import type { SiteRow } from "../../rows";
@@ -29,6 +31,7 @@ import type { RailProblem } from "../rail";
 
 export function WhatItIsStop({
   site,
+  pkg,
   run,
   refusal,
 }: {
@@ -39,6 +42,9 @@ export function WhatItIsStop({
 }) {
   const report = run?.report ?? null;
   const analyzing = run?.status === "analyzing";
+  // The organization a package's emails are seeded into: the package's own.
+  const accounts = useAccountOptions(report?.email !== undefined);
+  const organization = accounts.find((account) => account.id === (pkg?.accountId ?? site.accountId));
   // The report renders its own fatal problems as notices, so a refusal the
   // report already carries is not rendered twice on one stop.
   const reportCarries = refusal !== null && (report?.problems ?? []).some((p) => p.fatal && p.code === refusal.code);
@@ -52,7 +58,7 @@ export function WhatItIsStop({
       {analyzing ? (
         <Caption>Analyzing the source. The build plan will appear here.</Caption>
       ) : report !== null ? (
-          <ReportView report={report} only={site.packageDeployableName || undefined} />
+          <ReportView report={report} only={site.packageDeployableName || undefined} organization={organization ? accountName(organization) : undefined} />
       ) : null}
       {facts ? (
         <Facts>
