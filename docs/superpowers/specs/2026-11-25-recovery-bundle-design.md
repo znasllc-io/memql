@@ -1,6 +1,7 @@
 # Recovery bundle: a nightly sealed copy of what a rebuild needs
 
-Design record, 2026-11-25. Status: proposed, awaiting the owner's approval.
+Design record, 2026-11-25. Status: approved by the owner 2026-11-25, with the
+calls marked "my call" below; being built.
 Builds on the disaster recovery runbook (`docs/internal/ops/dr-runbook.md`)
 and the `cnpg-db` component (`deploy/k8s/components/cnpg-db/README.md`).
 Production is the first installation to use it; its facts are in memql-znas
@@ -515,9 +516,12 @@ just proved, to a bucket at a second provider.
 - **Cadence**: due when the last successful copy recorded in the status is
   absent or more than six days old, so a missed night is caught up the next
   night and the weekly rhythm holds.
-- **Proof**: the key cannot read, so the job verifies the upload by the
-  checksum it sends (`x-amz-checksum-sha256`) and the provider's answer, not
-  by reading it back.
+- **Proof**: the key cannot read, so the job verifies the upload by what the
+  provider checks before it accepts a write: the payload hash the request
+  signs (`x-amz-content-sha256`) and `Content-MD5`, both supported by every
+  S3-compatible provider named here. It does not read the copy back.
+- **Addressing**: path-style (`https://<endpoint>/<bucket>/<prefix><name>`),
+  which Backblaze B2, Cloudflare R2 and AWS S3 all accept.
 - **Retention**: the bucket's own lifecycle rule, 90 days, set by the owner;
   the job never deletes there.
 - **A failure** does not fail the night (the Azure bundle is written and
@@ -626,8 +630,10 @@ and the workspace does not carry it.
 
 - **ServiceAccount** `memql-recovery-bundle` with
   `automountServiceAccountToken: false`; the CronJob's pod turns it on.
-- **ClusterRole `memql-recovery-bundle-read`**: `get`, `list` on `secrets`
-  and on the namespaced kinds of section 2, and nothing else. It is bound by
+- **ClusterRole `memql-recovery-bundle-read`**: `get`, `list` on `secrets`,
+  on `serviceaccounts` (their workload identity client ids go in the restore
+  checklist) and on the namespaced kinds of section 2; `get` on the one
+  ConfigMap `memql-domain`; nothing else. It is bound by
   a **RoleBinding in each captured namespace**: the component ships the one for
   its own namespace, and an installation adds one per extra namespace.
   Production adds `argocd`, which its AppProject permits.
