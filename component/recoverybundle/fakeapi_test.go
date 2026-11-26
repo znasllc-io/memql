@@ -16,13 +16,17 @@ import (
 
 // fakeAPI is an in-memory Kubernetes API server for this package's tests:
 // discovery for the groups a test serves, lists (honouring limit, continue and
-// an equality labelSelector) and GETs of the objects a test puts, canned
+// an equality labelSelector) and GETs of the objects a test puts, creates
+// (POST to a collection) and updates (PUT to an object) of a served kind, canned
 // answers for exact paths, and a record of every request. Tests reach it
 // through the production client, deploycontrol.ClusterAPI, so an answer outside
 // 2xx arrives as the same *deploycontrol.StatusError the code sees in a pod.
 //
 // Like a real API server it answers a list of a served kind in any namespace,
-// an empty one included, and 404 only for a kind or group it does not serve.
+// an empty one included, and 404 only for a kind or group it does not serve. A
+// create or update stamps a new metadata.resourceVersion; an update naming a
+// resourceVersion other than the stored one is 409 Conflict, and one naming
+// none is unconditional, as on a real server.
 type fakeAPI struct {
 	srv *httptest.Server
 
@@ -33,6 +37,8 @@ type fakeAPI struct {
 	canned   map[string]fakeAnswer       // URL path -> answer, ahead of everything else
 	pageCap  map[string]int              // URL path -> most items one page holds
 	requests []string                    // "<method> <path>?<query>", in order
+	writes   []fakeWrite                 // every create and update the server accepted, in order
+	version  int                         // the last resourceVersion a write stamped
 
 	// intercept, when set, sees every request first (with the server's lock
 	// held, so it must not call the fake's methods) and answers it by
@@ -43,6 +49,13 @@ type fakeAPI struct {
 type fakeAnswer struct {
 	code int
 	body string
+}
+
+// fakeWrite is one accepted create or update: the method, the URL path and the
+// object as the client sent it.
+type fakeWrite struct {
+	method, path string
+	object       map[string]any
 }
 
 // fakeContinuePrefix makes every continue token carry characters a query
@@ -198,6 +211,25 @@ func (f *fakeAPI) requested() []string {
 	return slices.Clone(f.requests)
 }
 
+// written is every create and update the server accepted, in order.
+func (f *fakeAPI) written() []fakeWrite {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.writes)
+}
+
+// stored is the stored object of a kind with that namespace and name, or nil.
+func (f *fakeAPI) stored(group, plural, ns, name string) map[string]any {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, o := range f.objects[group+"/"+plural] {
+		if ons, oname := objectRef(o); ons == ns && oname == name {
+			return o
+		}
+	}
+	return nil
+}
+
 // requestsFor counts the requests whose path (query excluded) is path.
 func (f *fakeAPI) requestsFor(path string) int {
 	n := 0
@@ -224,7 +256,9 @@ func (f *fakeAPI) serve(w http.ResponseWriter, r *http.Request) {
 		writeRaw(w, a.code, a.body)
 		return
 	}
-	if r.Method != http.MethodGet {
+	switch r.Method {
+	case http.MethodGet, http.MethodPost, http.MethodPut:
+	default:
 		writeStatus(w, http.StatusMethodNotAllowed, "MethodNotAllowed")
 		return
 	}
@@ -271,6 +305,14 @@ func (f *fakeAPI) serve(w http.ResponseWriter, r *http.Request) {
 		writeStatus(w, http.StatusNotFound, "NotFound")
 		return
 	}
+	switch r.Method {
+	case http.MethodPost:
+		f.serveCreate(w, r, key, ns, name)
+		return
+	case http.MethodPut:
+		f.serveUpdate(w, r, key, ns, name)
+		return
+	}
 	if name != "" {
 		for _, o := range f.objects[key] {
 			if ons, oname := objectRef(o); ons == ns && oname == name {
@@ -282,6 +324,101 @@ func (f *fakeAPI) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	f.serveList(w, r, key, ns, group, version)
+}
+
+// writtenObject decodes a create's or an update's body and checks that it names
+// itself where it was sent: its name (from the path on an update), and its
+// namespace when it states one. It answers the refusal itself and returns nil.
+func writtenObject(w http.ResponseWriter, r *http.Request, ns, name string) map[string]any {
+	var obj map[string]any
+	if err := json.NewDecoder(r.Body).Decode(&obj); err != nil || obj == nil {
+		writeStatus(w, http.StatusBadRequest, "BadRequest")
+		return nil
+	}
+	meta, _ := obj["metadata"].(map[string]any)
+	got, _ := meta["name"].(string)
+	gotNS, _ := meta["namespace"].(string)
+	if got == "" || (name != "" && got != name) || (gotNS != "" && gotNS != ns) {
+		writeStatus(w, http.StatusBadRequest, "BadRequest")
+		return nil
+	}
+	meta["namespace"] = ns
+	return obj
+}
+
+// serveCreate is a POST to a collection: 409 AlreadyExists for a name taken,
+// else the object stored with a new resourceVersion and answered 201.
+func (f *fakeAPI) serveCreate(w http.ResponseWriter, r *http.Request, key, ns, name string) {
+	if name != "" {
+		writeStatus(w, http.StatusMethodNotAllowed, "MethodNotAllowed")
+		return
+	}
+	obj := writtenObject(w, r, ns, "")
+	if obj == nil {
+		return
+	}
+	_, objName := objectRef(obj)
+	for _, o := range f.objects[key] {
+		if ons, oname := objectRef(o); ons == ns && oname == objName {
+			writeStatus(w, http.StatusConflict, "AlreadyExists")
+			return
+		}
+	}
+	f.writes = append(f.writes, fakeWrite{method: r.Method, path: r.URL.Path, object: obj})
+	stored := f.stamped(obj)
+	f.objects[key] = append(f.objects[key], stored)
+	writeJSON(w, http.StatusCreated, stored)
+}
+
+// stamped is obj with a new resourceVersion, the object and its metadata
+// copied so the recorded write keeps what the client sent.
+func (f *fakeAPI) stamped(obj map[string]any) map[string]any {
+	out := make(map[string]any, len(obj))
+	for k, v := range obj {
+		out[k] = v
+	}
+	meta := map[string]any{}
+	for k, v := range obj["metadata"].(map[string]any) {
+		meta[k] = v
+	}
+	f.version++
+	meta["resourceVersion"] = strconv.Itoa(f.version)
+	out["metadata"] = meta
+	return out
+}
+
+// serveUpdate is a PUT to an object: 404 when it is not stored, 409 Conflict
+// when the body names a resourceVersion other than the stored one, else the
+// object replaced with a new resourceVersion.
+func (f *fakeAPI) serveUpdate(w http.ResponseWriter, r *http.Request, key, ns, name string) {
+	if name == "" {
+		writeStatus(w, http.StatusMethodNotAllowed, "MethodNotAllowed")
+		return
+	}
+	obj := writtenObject(w, r, ns, name)
+	if obj == nil {
+		return
+	}
+	for i, o := range f.objects[key] {
+		ons, oname := objectRef(o)
+		if ons != ns || oname != name {
+			continue
+		}
+		sentMeta, _ := obj["metadata"].(map[string]any)
+		haveMeta, _ := o["metadata"].(map[string]any)
+		sent, _ := sentMeta["resourceVersion"].(string)
+		have, _ := haveMeta["resourceVersion"].(string)
+		if sent != "" && sent != have {
+			writeStatus(w, http.StatusConflict, "Conflict")
+			return
+		}
+		f.writes = append(f.writes, fakeWrite{method: r.Method, path: r.URL.Path, object: obj})
+		stored := f.stamped(obj)
+		f.objects[key][i] = stored
+		writeJSON(w, http.StatusOK, stored)
+		return
+	}
+	writeStatus(w, http.StatusNotFound, "NotFound")
 }
 
 func (f *fakeAPI) serveDiscovery(w http.ResponseWriter, group string) {
