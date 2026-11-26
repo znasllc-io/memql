@@ -64,6 +64,9 @@ type WithheldPlace struct {
 	Key       string `json:"key"`
 	Prefix    []byte `json:"prefix,omitempty"`
 	Suffix    []byte `json:"suffix,omitempty"`
+	// Form is "hex-lower" or "hex-upper": the case the key was stored in, so
+	// a restore writes the original bytes back. Never a case pattern.
+	Form string `json:"form"`
 }
 
 // SecretEntry holds Data as []byte, which JSON carries as base64: values can
