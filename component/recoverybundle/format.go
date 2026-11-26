@@ -130,7 +130,7 @@ func Seal(masterKeyHex string, payload []byte, now time.Time) ([]byte, Header, e
 	}
 	h := Header{
 		CreatedAt:      now.UTC(),
-		KeyFingerprint: backup.KeyFingerprint(strings.TrimSpace(masterKeyHex)),
+		KeyFingerprint: backup.KeyFingerprint(canonicalKey(masterKeyHex)),
 		KDF:            KDFParams{Name: kdfName, Salt: make([]byte, saltBytes), Info: HKDFInfo},
 		AEAD:           AEADParams{Name: aeadName, Nonce: make([]byte, nonceBytes)},
 		Compression:    compName,
@@ -168,12 +168,17 @@ func Seal(masterKeyHex string, payload []byte, now time.Time) ([]byte, Header, e
 // split returns the header line and the offset where ciphertext begins.
 func split(file []byte) (line []byte, bodyOff int, err error) {
 	if !bytes.HasPrefix(file, []byte(Magic)) {
+		// Only a short run of digits ending in a newline is a later format.
+		// Anything else (a damaged newline, binary junk) is not a bundle, and
+		// the scan is bounded so no file can make the error large.
 		if bytes.HasPrefix(file, []byte(magicPrefix)) {
-			l := file
-			if i := bytes.IndexByte(l, '\n'); i >= 0 {
-				l = l[:i]
+			tail := file[len(magicPrefix):]
+			if len(tail) > 8 {
+				tail = tail[:8]
 			}
-			return nil, 0, fmt.Errorf("%w: format %q", ErrUnsupported, strings.TrimPrefix(string(l), magicPrefix))
+			if i := bytes.IndexByte(tail, '\n'); i > 0 && allDigits(tail[:i]) {
+				return nil, 0, fmt.Errorf("%w: format %q", ErrUnsupported, tail[:i])
+			}
 		}
 		return nil, 0, ErrNotABundle
 	}
@@ -193,6 +198,31 @@ func split(file []byte) (line []byte, bodyOff int, err error) {
 		return nil, 0, fmt.Errorf("%w: header over %d bytes", ErrTooLarge, MaxHeaderBytes)
 	}
 	return rest[:i], len(Magic) + i + 1, nil
+}
+
+func allDigits(b []byte) bool {
+	for _, c := range b {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// canonicalKey is the one spelling of a master key every fingerprint in this
+// package uses: trimmed, lower-case hex. The same key typed in either case
+// decrypts, so it must also fingerprint identically.
+func canonicalKey(masterKeyHex string) string {
+	return strings.ToLower(strings.TrimSpace(masterKeyHex))
+}
+
+// KeyFingerprintOf validates the key and returns the fingerprint Seal writes
+// and Open compares (the key-fingerprint subcommand must print exactly this).
+func KeyFingerprintOf(masterKeyHex string) (string, error) {
+	if _, err := ParseMasterKey(masterKeyHex); err != nil {
+		return "", err
+	}
+	return backup.KeyFingerprint(canonicalKey(masterKeyHex)), nil
 }
 
 // ReadHeader parses lines 1 and 2 only. It authenticates nothing; Open does.
@@ -239,7 +269,7 @@ func Open(file []byte, masterKeyHex string) (Header, []byte, error) {
 	if err != nil {
 		return h, nil, err
 	}
-	if h.KeyFingerprint != backup.KeyFingerprint(strings.TrimSpace(masterKeyHex)) {
+	if h.KeyFingerprint != backup.KeyFingerprint(canonicalKey(masterKeyHex)) {
 		return h, nil, ErrWrongKey
 	}
 	_, off, _ := split(file)

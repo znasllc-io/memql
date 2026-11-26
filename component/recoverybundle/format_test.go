@@ -190,7 +190,7 @@ func TestUnknownFormatOrAlgorithmIsErrUnsupported(t *testing.T) {
 	s, e := headerLine(t, file)
 
 	v2 := append([]byte("MEMQL-RECOVERY-BUNDLE 2\n"), file[len(Magic):]...)
-	if _, _, err := Open(v2, k); !errors.Is(err, ErrUnsupported) || !strings.Contains(err.Error(), "2") {
+	if _, _, err := Open(v2, k); !errors.Is(err, ErrUnsupported) || !strings.Contains(err.Error(), `format "2"`) {
 		t.Fatalf("format: %v", err)
 	}
 
@@ -222,5 +222,59 @@ func TestParseMasterKey(t *testing.T) {
 		if _, err := ParseMasterKey(bad); err == nil {
 			t.Fatalf("accepted %q", bad)
 		}
+	}
+}
+
+func TestDamagedLine1IsNotALaterFormat(t *testing.T) {
+	k := testKey(1)
+	file, _, _ := Seal(k, []byte("x"), testNow)
+
+	// Damaged newline after the version digit: damage, not a later format.
+	d := append([]byte(nil), file...)
+	d[len(Magic)-1] = '\v'
+	_, _, err := Open(d, k)
+	if !errors.Is(err, ErrNotABundle) || errors.Is(err, ErrUnsupported) || len(err.Error()) > 200 {
+		t.Fatalf("damaged newline: %v", err)
+	}
+	if _, err := ReadHeader(d); !errors.Is(err, ErrNotABundle) {
+		t.Fatalf("ReadHeader: %v", err)
+	}
+
+	// Changed version digit: a later format, named exactly.
+	v := append([]byte(nil), file...)
+	v[len(Magic)-2] = '2'
+	if _, err := ReadHeader(v); !errors.Is(err, ErrUnsupported) || !strings.Contains(err.Error(), `format "2"`) {
+		t.Fatalf("version digit: %v", err)
+	}
+
+	// Prefix and binary junk with no newline: bounded, not a bundle.
+	j := append([]byte(magicPrefix), bytes.Repeat([]byte{0xff}, 1<<20)...)
+	_, err = ReadHeader(j)
+	if !errors.Is(err, ErrNotABundle) || len(err.Error()) > 200 {
+		t.Fatalf("junk: %v", err)
+	}
+}
+
+func TestKeyCaseDoesNotMatter(t *testing.T) {
+	k := testKey(0xa0)
+	up := strings.ToUpper(k)
+	if up == k {
+		t.Fatal("test key has no letters")
+	}
+	file, _, _ := Seal(k, []byte("p"), testNow)
+	if _, got, err := Open(file, up); err != nil || string(got) != "p" {
+		t.Fatalf("upper-case key: %v", err)
+	}
+	a, err := KeyFingerprintOf(k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := KeyFingerprintOf(up)
+	c, _ := KeyFingerprintOf(" \n" + k + "\n")
+	if a != b || a != c || a != backup.KeyFingerprint(k) {
+		t.Fatalf("fingerprints differ: %s %s %s", a, b, c)
+	}
+	if _, err := KeyFingerprintOf("nope"); err == nil {
+		t.Fatal("accepted bad key")
 	}
 }
