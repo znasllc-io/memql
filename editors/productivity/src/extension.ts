@@ -3,6 +3,7 @@ import { setProblemOutput, showProblem } from "./problemUI.js";
 import * as vscode from "vscode";
 import type { EditorConnectionAPI } from "../../vscode/src/connection/api.js";
 import { Documents, isReadOnly, isZip, NEW_EMAIL_IS_A_PAGE, resourceFrom, type OpenDocument } from "./documents.js";
+import { EMAIL_COPY } from "./emailCopy.js";
 import { EmailEditor } from "./emailEditor.js";
 import { NewEmail } from "./newEmail.js";
 import { DocumentDictation } from "./dictation.js";
@@ -131,6 +132,10 @@ export async function activate(context: vscode.ExtensionContext) {
       try { await emails.show(mode, uri); } catch (error) { void showProblem(error, "open the email view"); }
     })),
     vscode.window.registerCustomEditorProvider("memql.productivity.newEmail", newEmail),
+    // Email as code: the template open in the email editor, written into the open package's email/ folder.
+    vscode.commands.registerCommand("memql.productivity.email.exportToPackage", async () => {
+      try { await emails.exportActive(); } catch (error) { void showProblem(error, EMAIL_COPY.host.operations.export); }
+    }),
     vscode.commands.registerCommand("memql.productivity.newEmail", async () => {
       try { await newEmail.open(); } catch (error) { void showProblem(error, "open New email"); }
     }),

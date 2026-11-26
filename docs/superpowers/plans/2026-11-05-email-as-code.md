@@ -24,7 +24,8 @@
 - **Done:** Task 5 (analysis reports `email/`, and the deploy review shows it). The plan fingerprint names whether a deploy writes templates and a brand kit, not what they say, so an automatic deploy that edits a template confirms itself and one that first brings an `email/` folder or `brand.json` waits for a person.
 - **Done:** Task 6 (the `seeding_email` stage). What the stage did is a line per file on the run's report, recorded again after the stage; a run that places only candidates does not seed. The plan's `email_seed_db_test.go` was not written: the stage is tested on the offline harness (`email_seed_test.go`) and the builtin it calls on the DB lane (`component/campaigns/package_seed_db_test.go`), with the same call rendering on both sides.
 - **Done:** Task 7 (MemQL OS). The brand page's notice stands under its title rather than over the preview, so a narrow window, where the preview sits below every group, still says why Use it and Dismiss are there. Export emails is offered once the Package section has loaded a package, whose name the export records.
-- **Not done:** Tasks 8 to 10. Nothing seeds a package's emails yet: the seed builtin refuses every caller without internal origin, and no deploy calls it until Task 6.
+- **Done:** Task 8 (VS Code). Use it and Dismiss are offered on a template opened as itself; a Library file published as a template says a version waits and to decide in the Email app, because acting there would part the file from its template. The extension has no Brand view, so Export to the package writes a template only.
+- **Not done:** Tasks 9 and 10. Nothing seeds a package's emails yet: the seed builtin refuses every caller without internal origin, and no deploy calls it until Task 6.
 
 ## Global Constraints
 
@@ -267,7 +268,7 @@
   - Never commit.
 - **The waiting version:** in the editor, the sentence once, with **Use it** and **Dismiss** on the bar.
 
-- [ ] **Steps:** failing tests, implement, then `npm test && npm run compile && npm run gallery && npm run gallery:shoot`. Look at the shots. Commit (`productivity: export an email to the package, and use or dismiss a newer version`).
+- [x] **Steps:** failing tests, implement, then `npm test && npm run compile && npm run gallery && npm run gallery:shoot`. Look at the shots. Commit (`productivity: export an email to the package, and use or dismiss a newer version`).
 
 ### Task 9: Docs
 
