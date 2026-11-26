@@ -6,10 +6,11 @@ never commit or share it, and delete it once the restore is done.
 `manifest.json` holds a digest of every value and the places of the master
 key: treat it like the Secrets.
 
-Apply only what a step names, from this directory. Never apply the whole
-directory, and never apply `reference/`: it keeps objects as they ran, among
-them every database Cluster with its WAL archiver, which would archive into
-the old server name.
+Run only what a step names, from this directory. Secrets and the database
+are created, never applied (steps 3 and 4 say why). Never apply or create the
+whole directory, and never apply `reference/`: it keeps objects as they ran,
+among them every database Cluster with its WAL archiver, which would archive
+into the old server name.
 
 ## 1. What this bundle is
 
@@ -66,12 +67,21 @@ the old server name.
 kubectl apply -R -f objects/core/namespace/
 {{- end}}
 {{- if .ClusterOnly}}
-kubectl apply -R -f secrets/cluster-only/
+kubectl create -R -f secrets/cluster-only/
 {{- end}}
 {{- if .Certificate}}
-kubectl apply -R -f secrets/certificate/   # optional: skips re-issuance and ACME rate limits
+kubectl create -R -f secrets/certificate/   # optional: skips re-issuance and ACME rate limits
 {{- end}}
 ```
+{{end}}
+{{- if or .ClusterOnly .Certificate .KeyVault}}
+Secrets are created, never applied: `create` refuses a Secret that already
+exists rather than merge into it, and stores no
+`kubectl.kubernetes.io/last-applied-configuration` copy of its data for a
+later three-way merge (Argo CD's install declaring `argocd-secret` empty, say)
+to empty it with; delete one that exists first when the bundle's copy must
+win. `objects/` is applied: it is configuration, which may already exist (a
+namespace an operator's install made) and which Argo CD manages afterwards.
 {{end}}
 {{- if .HasExternalSecrets}}
 Then the vault's mappings, so External Secrets recreates the `key-vault`
@@ -82,8 +92,14 @@ kubectl apply -R -f objects/external-secrets.io/
 ```
 {{end}}
 {{- if .KeyVault}}
-Apply `secrets/key-vault/` instead only if Key Vault is lost, then refill these
-vault entries by name:
+{{if .HasExternalSecrets}}Create `secrets/key-vault/` instead only if Key Vault is lost, then refill these
+vault entries by name:{{else}}The bundle holds no ExternalSecret that would recreate the `key-vault`
+Secrets from Key Vault, so create them from `secrets/key-vault/`. Their keys
+came from these vault entries:{{end}}
+
+```sh
+kubectl create -R -f secrets/key-vault/
+```
 {{range .VaultKeys}}
 - `{{.Secret}}` key `{{.Key}}`: {{.Source}}
 {{- end}}
@@ -102,22 +118,27 @@ Cluster `{{.Namespace}}/{{.Name}}`, image `{{if .Image}}{{.Image}}{{else}}none n
 
 ```sh
 {{- if .HasObjectStore}}
-kubectl apply -f {{.Dir}}objectstore.yaml
+kubectl create -f {{.Dir}}objectstore.yaml
 {{- end}}
-kubectl apply -f {{.Dir}}recovery-cluster.yaml
+kubectl create -f {{.Dir}}recovery-cluster.yaml
 kubectl -n {{.Namespace}} wait cluster/{{.Name}} --for=condition=Ready --timeout=4h
 ```
+
+Created, never applied: `create` refuses a Cluster that already exists, which
+`apply` would patch in place, turning its WAL archiver off and recovering
+nothing while `wait` reports it Ready at once. A recovery is never an in-place
+operation.
 {{- if not .HasObjectStore}}
 
-The bundle holds no ObjectStore `{{.ObjectStore}}`: apply it from the
-instance repository before the recovery Cluster.
+The bundle holds no ObjectStore `{{.ObjectStore}}`: create it, from the
+instance repository, before the recovery Cluster.
 {{- end}}
 {{- if not .Image}}
 
 WARNING: the Cluster names no `spec.imageName`, so CloudNativePG would recover
 it onto its default image, which does not load TimescaleDB. Set
 `spec.imageName` in `{{.Dir}}recovery-cluster.yaml` to the image the database
-ran before applying it.
+ran before creating it.
 {{- end}}
 
 Then, before anything else, verify the recovered database as the disaster
@@ -153,13 +174,15 @@ This bundle holds no Cluster to recover from an object store, so open wrote no
 
 Only once step 4 is done: install Argo CD at the recorded version (step 2),
 {{- if .RepositorySecrets}} with
-its repository Secrets, which step 3 applied or Key Vault holds:
+its repository Secrets, which step 3 created or Key Vault holds:
 {{range .RepositorySecrets}}
 - `{{.}}`
 {{- end}}
 
 Then
-{{- end}} apply the projects and Applications, which pin these revisions:
+{{- end}} apply the projects and Applications, at these revisions. A target
+that is a branch moves: the first sync takes the branch's newest commit, which
+may not be the one last synced.
 {{if .ArgoDirs}}
 ```sh
 {{- range .ArgoDirs}}

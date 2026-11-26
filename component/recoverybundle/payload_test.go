@@ -2,6 +2,8 @@ package recoverybundle
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -117,6 +119,51 @@ func TestFileNamesNeverCollide(t *testing.T) {
 			}
 			seen[f] = true
 		}
+	}
+}
+
+// Ruling R20: a Kubernetes name may be 253 characters, and a file name 255
+// bytes, so a name that would not fit with ".yaml" is shortened to its first
+// 200 bytes, a hyphen and 16 hex characters of the whole name's SHA-256.
+func TestFileNamesShortenALongName(t *testing.T) {
+	last := func(path string) string { return path[strings.LastIndexByte(path, '/')+1:] }
+	shortened := func(name string) string {
+		sum := sha256.Sum256([]byte(name))
+		return name[:200] + "-" + hex.EncodeToString(sum[:])[:16] + ".yaml"
+	}
+	fits := strings.Repeat("a", 250) // 250 + ".yaml" is 255 bytes exactly
+	for _, tc := range []struct {
+		name, want string
+	}{
+		{fits, fits + ".yaml"},
+		{fits + "b", shortened(fits + "b")},
+		{strings.Repeat("n", 253), shortened(strings.Repeat("n", 253))},
+	} {
+		for _, path := range []string{
+			SecretEntry{Class: ClassClusterOnly, Namespace: "ns", Name: tc.name}.FileName(),
+			ObjectEntry{Group: "argoproj.io", Kind: "Application", Namespace: "ns", Name: tc.name, Set: SetApply}.FileName(),
+			ObjectEntry{Kind: "Namespace", Name: tc.name, Set: SetReference}.FileName(),
+		} {
+			got := last(path)
+			if got != tc.want {
+				t.Errorf("a name of %d bytes is written as %q (%d bytes), want %d bytes", len(tc.name), got[:min(len(got), 40)]+"...", len(got), len(tc.want))
+			}
+			if len(got) > 255 {
+				t.Errorf("a name of %d bytes makes a file name of %d bytes", len(tc.name), len(got))
+			}
+		}
+	}
+
+	// Two long names that agree in their first 200 bytes still get two files,
+	// and neither is the file a name that fits would get.
+	a, b := strings.Repeat("x", 200)+strings.Repeat("a", 53), strings.Repeat("x", 200)+strings.Repeat("b", 53)
+	fa := SecretEntry{Class: ClassClusterOnly, Namespace: "ns", Name: a}.FileName()
+	fb := SecretEntry{Class: ClassClusterOnly, Namespace: "ns", Name: b}.FileName()
+	if fa == fb {
+		t.Fatal("two long names sharing their first 200 bytes are written to one file")
+	}
+	if len(last(fa)) != 222 {
+		t.Fatalf("a shortened file name is %d bytes, want 200 + 1 + 16 + 5", len(last(fa)))
 	}
 }
 

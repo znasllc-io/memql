@@ -14,6 +14,8 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -550,6 +552,59 @@ func TestRunSealReadBackMismatchFails(t *testing.T) {
 	if s.LastBundle != prior.LastBundle || s.LastBundleSha256 != prior.LastBundleSha256 ||
 		!hasIssue(s.Issues, "differs") || !hasIssue(s.Issues, IssueUnprovenDeleted) {
 		t.Fatalf("status: last bundle %q, issues %q", s.LastBundle, s.Issues)
+	}
+}
+
+// Ruling R20: a bundle the proof passes must open, so the proof renders the
+// restore tree open writes. A Secret whose name no file system path can hold
+// (a backslash, which no Kubernetes name has, from an API server that served
+// one anyway) seals and opens, but open could not write it: the night is not
+// proven, the bundle is deleted, and nothing the night records names it.
+func TestRunSealProofRendersTheRestoreTree(t *testing.T) {
+	r := newSealRun(t)
+	const badName = `fx-back\slash-6e1f`
+	r.f.put("", "secrets", fxSecret(fxAppNS, badName, "Opaque", map[string][]byte{"k": []byte("fx-unwritable-value-0b7d")}, nil))
+	e, code := r.run(sealOptions(t))
+	if code != 5 || e.OK || !strings.Contains(e.Error, "proving the bundle: it opens, but open could not make the restore tree's file of one of its Secrets") {
+		t.Fatalf("exit %d, ok %v, error %q; want exit 5, the restore tree does not render", code, e.OK, e.Error)
+	}
+	unproven := BlobName(sealStart, fxNightBackupID, 1)
+	if _, ok := r.store.blob(unproven); ok || !hasIssue(e.Issues, IssueUnprovenDeleted) {
+		t.Fatalf("the unproven bundle is still there, or issues %q do not say it was deleted", e.Issues)
+	}
+	if s := r.status(t); s.LastSuccessAt != nil {
+		t.Fatal("a night whose bundle does not open is recorded as a success")
+	}
+	recorded := string(envelopeJSON(t, e)) + string(r.statusData(t))
+	if strings.Contains(recorded, "slash-6e1f") {
+		t.Fatal("the envelope or the status record names the Secret open could not write")
+	}
+	if strings.Contains(recorded+r.logs.String(), "fx-unwritable-value-0b7d") {
+		t.Fatal("the night's output carries the Secret's value")
+	}
+	r.requireNoOutputValue(t, e)
+}
+
+// Ruling R20's other half: a Secret with a 253-character name, which
+// Kubernetes allows, is proven and opens, under its shortened file name.
+func TestRunSealProvesALongNameThatOpens(t *testing.T) {
+	r := newSealRun(t)
+	long := strings.Repeat("n", 253)
+	r.f.put("", "secrets", fxSecret(fxAppNS, long, "Opaque", map[string][]byte{"k": []byte("fx-long-name-value-3a9c")}, nil))
+	if e, code := r.run(sealOptions(t)); code != 0 {
+		t.Fatalf("exit %d: %s", code, e.Error)
+	}
+	b, ok := r.store.blob(BlobName(sealStart, fxNightBackupID, 1))
+	if !ok {
+		t.Fatal("no bundle was written")
+	}
+	out := filepath.Join(t.TempDir(), "out")
+	if _, err := OpenToDir(b.data, fxMasterKey, OpenOptions{OutDir: out}); err != nil {
+		t.Fatalf("a proven bundle does not open: %v", err)
+	}
+	file := SecretEntry{Class: ClassClusterOnly, Namespace: fxAppNS, Name: long}.FileName()
+	if _, err := os.Stat(filepath.Join(out, filepath.FromSlash(file))); err != nil {
+		t.Fatal("the long-named Secret was not written under its shortened file name")
 	}
 }
 

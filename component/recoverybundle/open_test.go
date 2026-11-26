@@ -48,11 +48,15 @@ func fxRecoverableCluster() map[string]any {
 			"annotations": map[string]any{"example.test/archive-cluster-uid": "uid-memql-db"},
 		}),
 		"spec": map[string]any{
-			"instances":  2,
-			"imageName":  fxDatabaseImage,
-			"enablePDB":  false,
-			"storage":    map[string]any{"size": "64Gi", "storageClass": "fast-ssd"},
-			"walStorage": map[string]any{"size": "16Gi", "storageClass": "fast-ssd"},
+			"instances":        2,
+			"imageName":        fxDatabaseImage,
+			"imagePullSecrets": []any{map[string]any{"name": "registry-pull"}},
+			"enablePDB":        false,
+			"storage":          map[string]any{"size": "64Gi", "storageClass": "fast-ssd"},
+			"walStorage":       map[string]any{"size": "16Gi", "storageClass": "fast-ssd"},
+			"tablespaces": []any{map[string]any{
+				"name": "archive", "storage": map[string]any{"size": "8Gi"}, "owner": map[string]any{"name": "memql"},
+			}},
 			"postgresql": map[string]any{
 				"shared_preload_libraries": []any{"timescaledb"},
 				"parameters":               map[string]any{"max_connections": "400"},
@@ -655,26 +659,107 @@ func TestOpenRefusesObjectFingerprintMismatch(t *testing.T) {
 }
 
 // A write that fails partway leaves nothing: no output directory, and no
-// temporary one beside it. A name of 253 characters, which Kubernetes allows,
-// is a file name of 258 with .yaml, over the 255 most filesystems take, so the
-// write of that Secret fails after the files sorted before it were written.
-func TestOpenFailureMidWriteLeavesNothing(t *testing.T) {
-	p := openPayload(t, newOpenFixture(t))
-	p.Secrets = append(p.Secrets, SecretEntry{
-		Namespace: fxAppNS, Name: strings.Repeat("n", 253), Type: "Opaque", Class: ClassClusterOnly,
-		Data: map[string][]byte{"k": []byte("fx-long-name-value-3a9c")},
-	})
-	file := sealForOpen(t, p)
+// temporary one beside it. The third file needs the second to be a directory,
+// so its write fails after two files were written. renderTree never makes such
+// a pair (a file name ends in .yaml, a directory's never does); writeTree is
+// given one to reach its own failure path.
+func TestWriteTreeFailurePartwayLeavesNothing(t *testing.T) {
 	parent := t.TempDir()
-	_, err := OpenToDir(file, fxMasterKey, OpenOptions{OutDir: filepath.Join(parent, "out")})
+	out := filepath.Join(parent, "out")
+	err := writeTree(out, false, []restoreFile{
+		{path: "RESTORE.md", data: []byte("checklist")},
+		{path: "a/b.yaml", data: []byte("fx-partway-value-3a9c")},
+		{path: "a/b.yaml/c.yaml", data: []byte("x")},
+	})
 	if err == nil {
-		t.Fatal("OpenToDir wrote a file name over 255 bytes")
+		t.Fatal("writeTree wrote a file under another file")
 	}
 	var re *RefusedError
-	if errors.As(err, &re) || !strings.Contains(err.Error(), "file name too long") {
-		t.Fatalf("OpenToDir: %v, want the write's own failure", err)
+	if errors.As(err, &re) {
+		t.Fatalf("a failed write is reported as a refusal: %v", err)
 	}
 	requireEmptyDir(t, parent)
+}
+
+// Ruling R20: a Secret and an object with 253-character names (the most a
+// Kubernetes name may have) open, under their shortened file names, and
+// manifest.json names those files.
+func TestOpenWritesALongName(t *testing.T) {
+	p := openPayload(t, newOpenFixture(t))
+	long := strings.Repeat("n", 253)
+	p.Secrets = append(p.Secrets, SecretEntry{
+		Namespace: fxAppNS, Name: long, Type: "Opaque", Class: ClassClusterOnly,
+		Data: map[string][]byte{"k": []byte("fx-long-name-value-3a9c")},
+	})
+	sa, err := DecodeObject([]byte(`{"apiVersion":"v1","kind":"ServiceAccount","metadata":{"name":"` + long + `","namespace":"` + fxAppNS + `"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fp, err := ObjectFingerprint(sa)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Objects = append(p.Objects, ObjectEntry{Kind: "ServiceAccount", Version: "v1", Namespace: fxAppNS, Name: long, Set: SetReference, Object: sa, Fingerprint: fp})
+	out := filepath.Join(t.TempDir(), "out")
+	if _, err := OpenToDir(sealForOpen(t, p), fxMasterKey, OpenOptions{OutDir: out}); err != nil {
+		t.Fatalf("OpenToDir: %v", err)
+	}
+	secretFile := p.Secrets[len(p.Secrets)-1].FileName()
+	objectFile := p.Objects[len(p.Objects)-1].FileName()
+	if _, data := readOpenedSecret(t, out, secretFile); string(data["k"]) != "fx-long-name-value-3a9c" {
+		t.Fatal("the long-named Secret is not its value")
+	}
+	if got := decodeOpenedManifest(t, out, objectFile); str(field(got, "metadata", "name")) != long {
+		t.Fatal("the long-named object is not itself")
+	}
+	b, err := os.ReadFile(filepath.Join(out, "manifest.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(b, []byte(`"file": "`+secretFile+`"`)) || !bytes.Contains(b, []byte(`"file": "`+objectFile+`"`)) {
+		t.Fatal("manifest.json does not name the shortened files")
+	}
+}
+
+// An encrypted volume mounted as --out: the tree would be written beside it,
+// on the parent's volume, so it is refused before the bundle is decrypted (a
+// wrong key is not even asked about), and nothing is written. deviceOf stands
+// in for the mount, which a test cannot make.
+func TestOpenRefusesAMountPoint(t *testing.T) {
+	_, file := fxBundle(t)
+	parent := t.TempDir()
+	out := filepath.Join(parent, "out")
+	if err := os.Mkdir(out, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	saved := deviceOf
+	t.Cleanup(func() { deviceOf = saved })
+	deviceOf = func(path string) (uint64, bool) {
+		if filepath.Clean(path) == out {
+			return 2, true
+		}
+		return 1, true
+	}
+	for _, key := range []string{fxMasterKey, keyHexFrom(0x52)} {
+		_, err := OpenToDir(file, key, OpenOptions{OutDir: out})
+		var re *RefusedError
+		if !errors.As(err, &re) || !strings.Contains(err.Error(), "mount point") || !strings.Contains(err.Error(), "--out=/Volumes/Vault/restore") {
+			t.Fatalf("--out on a volume of its own: %v, want a *RefusedError saying to give a directory inside it", err)
+		}
+	}
+	if entries, _ := os.ReadDir(parent); len(entries) != 1 {
+		t.Fatalf("the refusal left %d entries beside --out", len(entries)-1)
+	}
+	requireEmptyDir(t, out)
+
+	// A new directory inside the volume opens: its tree is written beside it,
+	// inside the volume.
+	if _, err := OpenToDir(file, fxMasterKey, OpenOptions{OutDir: filepath.Join(out, "restore")}); err != nil {
+		t.Fatalf("a new directory inside the volume: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(out, "restore", "RESTORE.md")); err != nil {
+		t.Fatal("the directory inside the volume was not written")
+	}
 }
 
 // Objects are written exactly: strings YAML would read as something else, a
@@ -763,6 +848,18 @@ func TestOpenWritesEveryObjectExactly(t *testing.T) {
 	if !bytes.Contains(read("tricky"), []byte("exp: 1e3")) {
 		t.Error("the number 1e3 was not written with the digits it was sealed with")
 	}
+	// yaml.v3 reads a bare yes, on or y back as a string, so the read-back above
+	// cannot tell; kubectl's YAML 1.1 reader would take them for booleans, and
+	// numbers, nulls and times for what they spell. The bytes must quote them.
+	written := read("tricky")
+	for k, v := range tricky {
+		switch v {
+		case "yes", "on", "Off", "y", "n", "0777", "1e3", "null", "~", "true", "2026-11-25T03:00:00Z", "1:20":
+			if !bytes.Contains(written, []byte(k+": \""+v.(string)+"\"")) {
+				t.Errorf("the string %q is not written quoted", v)
+			}
+		}
+	}
 }
 
 // A payload with no archiving Cluster writes no database/ directory, and
@@ -840,6 +937,17 @@ func TestChecklistNamesThisBundlesValues(t *testing.T) {
 		{"manifest.json", "`manifest.json` holds a digest of every value"},
 		{"the clear text", "holds the installation's Secrets in the clear"},
 		{"the warning on reference/", "never apply `reference/`"},
+		{"the cluster-only Secrets created", "kubectl create -R -f secrets/cluster-only/"},
+		{"the certificate Secrets created", "kubectl create -R -f secrets/certificate/"},
+		{"the key-vault Secrets created", "kubectl create -R -f secrets/key-vault/"},
+		{"the ObjectStore created", "kubectl create -f database/memql/memql-db/objectstore.yaml"},
+		{"the recovery Cluster created", "kubectl create -f database/memql/memql-db/recovery-cluster.yaml"},
+		{"why Secrets are created", "`create` refuses a Secret that already exists"},
+		{"why the database is created", "`create` refuses a Cluster that already exists"},
+		{"why objects are applied", "`objects/` is applied"},
+		{"the vault's other way", "Create `secrets/key-vault/` instead only if Key Vault is lost"},
+		{"revisions, not pins", "at these revisions"},
+		{"a branch moves", "A target that is a branch moves"},
 	} {
 		if !strings.Contains(oneSpaced(text), want.text) {
 			t.Errorf("RESTORE.md does not name %s (%q)", want.what, want.text)
@@ -876,6 +984,15 @@ func TestChecklistNamesThisBundlesValues(t *testing.T) {
 		t.Fatalf("the Argo CD line = %q, want its image and its workload", argo)
 	}
 
+	// Secrets and the database are never applied: apply would patch a Cluster
+	// that exists into one with no archiver and no recovery, and keep a copy of
+	// every Secret's data in an annotation.
+	for _, line := range strings.Split(text, "\n") {
+		if strings.Contains(line, "kubectl apply") && (strings.Contains(line, "secrets/") || strings.Contains(line, "database/")) {
+			t.Errorf("RESTORE.md applies Secrets or the database: %q", line)
+		}
+	}
+
 	requireNoValueIn(t, "RESTORE.md", []byte(text))
 }
 
@@ -893,6 +1010,26 @@ func TestChecklistPrintsNoRepositoryCredential(t *testing.T) {
 	}
 	if !strings.Contains(text, "`https://git.example.test/instance.git`") {
 		t.Fatal("RESTORE.md does not name the repository without its credential")
+	}
+}
+
+// With no ExternalSecret in the bundle nothing would recreate the key-vault
+// Secrets from the vault, so the checklist creates them, and says so without
+// an "instead" that would have nothing to refer to.
+func TestChecklistKeyVaultWithoutExternalSecrets(t *testing.T) {
+	p := openPayload(t, newOpenFixture(t))
+	p.Objects = slices.DeleteFunc(p.Objects, func(o ObjectEntry) bool { return o.Group == groupExternalSecrets })
+	text, err := RenderChecklist(p)
+	if err != nil {
+		t.Fatalf("RenderChecklist: %v", err)
+	}
+	flat := oneSpaced(text)
+	if strings.Contains(flat, "instead") || strings.Contains(flat, "objects/external-secrets.io/") {
+		t.Fatal("RESTORE.md offers the vault's mappings, or an alternative to them, that the bundle does not hold")
+	}
+	if !strings.Contains(flat, "holds no ExternalSecret that would recreate the `key-vault` Secrets") ||
+		!strings.Contains(flat, "kubectl create -R -f secrets/key-vault/") {
+		t.Fatal("RESTORE.md does not create the key-vault Secrets when nothing else would")
 	}
 }
 

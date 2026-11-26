@@ -35,7 +35,7 @@ const (
 
 // recoveryClusterFields are the spec fields a recovery keeps from the Cluster
 // as it ran, and nothing else of its spec: the brief's list (task 9), plus
-// inheritedMetadata.
+// inheritedMetadata, imagePullSecrets and tablespaces.
 //
 //   - imageName: the same image, digest included. The data files belong to
 //     one PostgreSQL major and one TimescaleDB build, and a recovery onto
@@ -55,14 +55,19 @@ const (
 //     and zero blobs, deploy/k8s/overlays/cloud/kustomization.yaml). The brief
 //     listed the first only; without the second the first is inert, so a
 //     recovery in the cloud would fail at the moment it is needed.
+//   - imagePullSecrets: the same image from a private registry; without them
+//     every instance waits in ImagePullBackOff. The Secrets they name are
+//     restored before the database (RESTORE.md step 3).
+//   - tablespaces: CloudNativePG restores a backup that holds tablespaces only
+//     into a Cluster that declares them.
 //
 // Dropped with the rest: monitoring, update strategies, timeouts, superuser
 // and certificate settings, managed roles and services. The instance
 // repository's Cluster restores them at the first GitOps sync, after the new
 // archive generation is recorded.
 var recoveryClusterFields = []string{
-	"imageName", "instances", "storage", "walStorage", "postgresql", "resources",
-	"affinity", "serviceAccountTemplate", "enablePDB", "inheritedMetadata",
+	"imageName", "imagePullSecrets", "instances", "storage", "walStorage", "tablespaces",
+	"postgresql", "resources", "affinity", "serviceAccountTemplate", "enablePDB", "inheritedMetadata",
 }
 
 // bootstrapForms are CloudNativePG's three bootstrap methods, in the order the

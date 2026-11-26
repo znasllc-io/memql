@@ -38,9 +38,11 @@ import (
 //  6. Scan the whole payload for the key once more, section by section (ruling
 //     R11), then seal it.
 //  7. Write it under a name nobody has used (attempts 1 to 5).
-//  8. Prove it: read it back, compare the bytes, open it with the same key and
-//     check every fingerprint and count against what was sealed. A bundle
-//     that fails its proof is deleted, best effort.
+//  8. Prove it: read it back, compare the bytes, open it with the same key,
+//     check every fingerprint and count against what was sealed, and render,
+//     in memory, the restore tree open would write from it (renderOpened, the
+//     function open runs; ruling R20: a bundle the proof passes must open). A
+//     bundle that fails its proof is deleted, best effort.
 //  9. Delete bundles past retention, which runs only once a bundle is proven.
 //  10. Copy it off-site when the weekly copy is due.
 //  11. Record the night (status.go), whatever the outcome, last. Options that
@@ -834,10 +836,14 @@ func (n *night) dropUnproven(ctx context.Context, store Store, name string) {
 }
 
 // proveBack is the proof: the blob read back must be the bytes sent, open
-// under the key that sealed it, and hold every fingerprint and count that was
-// sealed. The read is the store's like any other (an Entra ID refusal is still
-// a prerequisite, exit 4); a bundle that comes back different, does not open or
-// does not match is exit 5, whatever error said so.
+// under the key that sealed it, hold every fingerprint and count that was
+// sealed, and render into the restore tree open writes (renderOpened, writing
+// nothing: the master key goes back into the opened copy, every file is made
+// and read back, and each is let go as soon as it is checked, so the proof
+// holds one file of the tree at a time). The read is the store's like any
+// other (an Entra ID refusal is still a prerequisite, exit 4); a bundle that
+// comes back different, does not open, does not match or does not render is
+// exit 5, whatever error said so.
 func (n *night) proveBack(ctx context.Context, store Store, name string, file []byte, keyHex string, sealed sealedSummary) int {
 	back, err := store.Get(ctx, name)
 	if err != nil {
@@ -859,7 +865,24 @@ func (n *night) proveBack(ctx context.Context, store Store, name string, file []
 	if err := sealed.check(opened); err != nil {
 		return n.failText(5, "proving the bundle: "+err.Error())
 	}
+	if err := renderOpened(opened, keyHex, "", func(restoreFile) error { return nil }); err != nil {
+		return n.failText(5, "proving the bundle: "+proofFailureText(err))
+	}
 	return 0
+}
+
+// proofFailureText says why the proof could not render the restore tree. A
+// failure that concerns a Secret (its file, or the master key's places) is
+// said without its path or reason: both name the Secret, and the night's
+// record names no Secret it found by listing (design record section 9). The
+// bundle itself is deleted (dropUnproven); the same cluster fails the same way
+// every night, so the cause is found from the cluster, not from that file.
+func proofFailureText(err error) string {
+	var re *renderError
+	if errors.As(err, &re) && re.secret {
+		return "it opens, but open could not make the restore tree's file of one of its Secrets, or write the master key back into it"
+	}
+	return "it opens, but open could not make its restore tree: " + err.Error()
 }
 
 // check compares an opened payload with what was sealed. Messages name

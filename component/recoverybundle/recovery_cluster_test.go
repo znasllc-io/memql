@@ -36,11 +36,14 @@ func capturedCluster(t *testing.T) map[string]any {
 }
 
 // recoveryKeptFields is what a recovery keeps from the Cluster as it ran:
-// the brief's list, and inheritedMetadata, whose pod label is what makes the
-// workload identity in serviceAccountTemplate reach the recovery's pods.
+// the brief's list; inheritedMetadata, whose pod label is what makes the
+// workload identity in serviceAccountTemplate reach the recovery's pods;
+// imagePullSecrets, without which a private registry's image never pulls; and
+// tablespaces, which CloudNativePG needs declared to restore a backup holding
+// them.
 var recoveryKeptFields = []string{
-	"imageName", "instances", "storage", "walStorage", "postgresql", "resources",
-	"affinity", "serviceAccountTemplate", "enablePDB", "inheritedMetadata",
+	"imageName", "imagePullSecrets", "instances", "storage", "walStorage", "tablespaces",
+	"postgresql", "resources", "affinity", "serviceAccountTemplate", "enablePDB", "inheritedMetadata",
 }
 
 func TestRecoveryClusterHasNoArchiver(t *testing.T) {

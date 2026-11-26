@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -22,7 +23,8 @@ import (
 // the one before it succeeded:
 //
 //  1. Check the options, the key's form, and --out: absent, or an empty
-//     directory. Anything else is refused before the bundle is decrypted.
+//     directory that is not a mount point. Anything else is refused before
+//     the bundle is decrypted.
 //  2. Open the bundle (format.go: the fingerprint, then the authenticated
 //     decryption) and decode its payload with UseNumber (ruling R1).
 //  3. Check every object against the fingerprint it was sealed with, and
@@ -33,6 +35,9 @@ import (
 //     every file is known to be exact.
 //  5. Write the tree into a new directory beside --out and rename it into
 //     place, so --out either does not exist or holds the whole tree.
+//
+// Steps 3 and 4 are renderOpened, which the night's proof runs as well
+// (ruling R20), so a bundle the proof passes is one open can render.
 //
 // A failed open writes nothing: before step 5 nothing is on disk, and a
 // failure inside step 5 removes the directory it was writing. Only a process
@@ -113,11 +118,12 @@ const referenceHeader = "# A reference copy, as it ran when the bundle was seale
 //
 // Errors: a *FlagError for options Validate refuses and for a key that is not
 // one (naming key-file, never the key or its length); a *RefusedError for an
-// --out that exists and is not an empty directory, and for an object that does
-// not match its fingerprint; Open's errors as they are (ErrWrongKey,
-// ErrTampered, ErrTooLarge, ErrNotABundle, ErrUnsupported); ErrUnsupported for
-// a payload this engine does not read; anything else for a file that cannot be
-// read or written.
+// --out that exists and is not an empty directory or is a mount point, and for
+// an object that does not match its fingerprint; Open's errors as they are
+// (ErrWrongKey, ErrTampered, ErrTooLarge, ErrNotABundle, ErrUnsupported);
+// ErrUnsupported for a payload this engine does not read; a *renderError for a
+// file of the tree that cannot be made; anything else for a file that cannot
+// be read or written.
 func OpenToDir(file []byte, masterKeyHex string, opts OpenOptions) (OpenReport, error) {
 	if err := opts.Validate(); err != nil {
 		return OpenReport{}, err
@@ -141,24 +147,56 @@ func OpenToDir(file []byte, masterKeyHex string, opts OpenOptions) (OpenReport, 
 		// A decoder's error can quote the input it failed on.
 		return OpenReport{}, fmt.Errorf("%w: the opened payload does not decode as format 1", ErrUnsupported)
 	}
-	if p.Format != 1 {
-		return OpenReport{}, fmt.Errorf("%w: payload format %d", ErrUnsupported, p.Format)
-	}
-	if err := verifyObjects(p.Objects); err != nil {
+	var files []restoreFile
+	if err := renderOpened(p, masterKeyHex, opts.TargetTime, func(f restoreFile) error {
+		files = append(files, f)
+		return nil
+	}); err != nil {
 		return OpenReport{}, err
 	}
-	if err := ReinsertMasterKey(p.Secrets, p.MasterKey.Withheld, masterKeyHex); err != nil {
-		return OpenReport{}, fmt.Errorf("writing the master key back: %w", err)
-	}
-	files, err := restoreFiles(p, opts.TargetTime)
-	if err != nil {
-		return OpenReport{}, err
-	}
+	slices.SortFunc(files, func(a, b restoreFile) int { return strings.Compare(a.path, b.path) })
 	if err := writeTree(out, replace, files); err != nil {
 		return OpenReport{}, err
 	}
 	return OpenReport{KeyFingerprint: header.KeyFingerprint, Files: len(files), Withheld: len(p.MasterKey.Withheld)}, nil
 }
+
+// renderOpened is every step open takes on an opened payload before it writes
+// (steps 3 and 4 of the file comment), handing each file of the tree to emit:
+// the format, every object against its sealed fingerprint, the master key back
+// into its places, then renderTree. It is ALSO the night's proof (seal.go,
+// proveBack, ruling R20: a bundle the proof passes must open), which emits to
+// nothing, so the proof and open can never disagree about what opens. p's
+// Secrets hold the master key afterwards.
+func renderOpened(p *Payload, masterKeyHex, targetTime string, emit func(restoreFile) error) error {
+	if p.Format != 1 {
+		return fmt.Errorf("%w: payload format %d", ErrUnsupported, p.Format)
+	}
+	if err := verifyObjects(p.Objects); err != nil {
+		return err
+	}
+	if err := ReinsertMasterKey(p.Secrets, p.MasterKey.Withheld, masterKeyHex); err != nil {
+		return &renderError{what: "writing the master key back", secret: true, err: err}
+	}
+	return renderTree(p, targetTime, emit)
+}
+
+// renderError is one file of the tree, or the master key's places, that could
+// not be made. what names the file by its path (or says what failed); secret
+// says the path or the reason names a Secret, which the night's record must
+// not (design record section 9: it names no Secret a list discovered), so the
+// proof reports such a failure without it (proofFailureText).
+type renderError struct {
+	what   string
+	secret bool
+	err    error
+}
+
+func (e *renderError) Error() string { return e.what + ": " + e.err.Error() }
+func (e *renderError) Unwrap() error { return e.err }
+
+// deviceOf is statDevice, a variable so a test can stand in a mount point.
+var deviceOf = statDevice
 
 // checkOutDir says whether out is absent (false) or an empty directory the
 // finished tree replaces (true), and refuses anything else. Lstat, so a
@@ -166,6 +204,12 @@ func OpenToDir(file []byte, masterKeyHex string, opts OpenOptions) (OpenReport, 
 // out and renamed onto it, and a link would be replaced, not written through.
 // Its parent must be a directory, checked here so a typo is reported before
 // the bundle is decrypted.
+//
+// A mount point is refused too, on its device differing from its parent's: an
+// encrypted volume mounted as --out is how a restorer keeps the opened Secrets
+// off an unencrypted disk, and the tree written BESIDE --out would land on the
+// parent's volume, in the clear, before the rename onto the mount point failed
+// (EBUSY). The fix is a new directory inside the volume, which this says.
 func checkOutDir(out string) (replace bool, err error) {
 	parent, err := os.Stat(filepath.Dir(out))
 	if err != nil || !parent.IsDir() {
@@ -179,6 +223,12 @@ func checkOutDir(out string) (replace bool, err error) {
 		return false, fmt.Errorf("--out cannot be examined: %w", err)
 	case !fi.IsDir():
 		return false, &RefusedError{Why: "--out exists and is not a directory (a symbolic link is refused too); open writes only into a new or an empty directory"}
+	}
+	if dev, ok := deviceOf(out); ok {
+		if parentDev, ok := deviceOf(filepath.Dir(out)); ok && dev != parentDev {
+			return false, &RefusedError{Why: "--out is a mount point, a volume of its own: open writes the tree beside --out and renames it into place, which would put the Secrets on the volume --out is mounted in first; " +
+				"give a new directory inside the volume instead, such as --out=/Volumes/Vault/restore"}
+		}
 	}
 	empty, err := dirIsEmpty(out)
 	if err != nil {
@@ -226,31 +276,50 @@ type restoreFile struct {
 	data []byte
 }
 
-// restoreFiles renders the whole tree in memory, sorted by path. p's Secrets
-// already hold the master key again, so manifest.json fingerprints every value
-// as written (check --strict then matches the withheld place too).
-func restoreFiles(p *Payload, targetTime string) ([]restoreFile, error) {
-	var files []restoreFile
-	add := func(path string, v any, want, header string) error {
+// The fixed reasons renderTree gives for a path it will not write.
+var (
+	errNotLocal      = errors.New("is not a path a file system takes inside the tree (an empty, dot or dot-dot part, one over 255 bytes, a backslash or a NUL)")
+	errDuplicatePath = errors.New("would be written twice, by two entries of the bundle")
+)
+
+// renderTree renders every file of the tree, each manifest read back against
+// what it must hold (renderManifest), and hands each to emit in the order it is
+// made. p's Secrets must hold the master key again (renderOpened), so
+// manifest.json fingerprints every value as written and check --strict
+// matches the withheld place too. Every path is checked before it is emitted:
+// inside the tree, each part a file name a file system takes (localPath), and
+// no path twice.
+func renderTree(p *Payload, targetTime string, emit func(restoreFile) error) error {
+	seen := map[string]bool{}
+	put := func(path string, secret bool, data []byte) error {
+		if !localPath(path) {
+			return &renderError{what: strconv.Quote(path), secret: secret, err: errNotLocal}
+		}
+		if seen[path] {
+			return &renderError{what: path, secret: secret, err: errDuplicatePath}
+		}
+		seen[path] = true
+		return emit(restoreFile{path: path, data: data})
+	}
+	add := func(path string, secret bool, v any, want, header string) error {
 		b, err := renderManifest(v, want, header)
 		if err != nil {
-			return fmt.Errorf("%s cannot be written exactly: %w", path, err)
+			return &renderError{what: path, secret: secret, err: err}
 		}
-		files = append(files, restoreFile{path: path, data: b})
-		return nil
+		return put(path, secret, b)
 	}
 	// What open makes itself is checked against its own JSON form.
-	addMade := func(path string, v any) error {
+	addMade := func(path string, secret bool, v any) error {
 		want, err := fingerprintOf(v)
 		if err != nil {
-			return fmt.Errorf("%s cannot be written: %w", path, err)
+			return &renderError{what: path, secret: secret, err: err}
 		}
-		return add(path, v, want, "")
+		return add(path, secret, v, want, "")
 	}
 
 	for _, s := range p.Secrets {
-		if err := addMade(s.FileName(), secretManifestOf(s)); err != nil {
-			return nil, err
+		if err := addMade(s.FileName(), true, secretManifestOf(s)); err != nil {
+			return err
 		}
 	}
 	for _, o := range p.Objects {
@@ -258,8 +327,8 @@ func restoreFiles(p *Payload, targetTime string) ([]restoreFile, error) {
 		if o.Set == SetReference {
 			header = referenceHeader
 		}
-		if err := add(o.FileName(), o.Object, o.Fingerprint, header); err != nil {
-			return nil, err
+		if err := add(o.FileName(), false, o.Object, o.Fingerprint, header); err != nil {
+			return err
 		}
 	}
 	targets := databaseTargets(p)
@@ -269,51 +338,43 @@ func restoreFiles(p *Payload, targetTime string) ([]restoreFile, error) {
 		}
 		rc, err := RecoveryCluster(d.Cluster, d.ObjectStore, d.ServerName, targetTime)
 		if err != nil {
-			return nil, fmt.Errorf("the recovery Cluster for %s/%s: %w", d.Namespace, d.Name, err)
+			return &renderError{what: "the recovery Cluster for " + d.Namespace + "/" + d.Name, err: err}
 		}
-		if err := addMade(d.Dir()+"recovery-cluster.yaml", rc); err != nil {
-			return nil, err
+		if err := addMade(d.Dir()+"recovery-cluster.yaml", false, rc); err != nil {
+			return err
 		}
 		if d.Store != nil {
 			// Apply-ready: the status was kept for reference/ only.
-			if err := addMade(d.Dir()+"objectstore.yaml", CleanObject(d.Store, false)); err != nil {
-				return nil, err
+			if err := addMade(d.Dir()+"objectstore.yaml", false, CleanObject(d.Store, false)); err != nil {
+				return err
 			}
 		}
 	}
 
 	manifest, err := json.MarshalIndent(p.Manifest(), "", "  ")
 	if err != nil {
-		return nil, errors.New("manifest.json has no JSON form")
+		return &renderError{what: "manifest.json", err: errNoJSONForm}
 	}
-	files = append(files, restoreFile{path: "manifest.json", data: append(manifest, '\n')})
+	if err := put("manifest.json", false, append(manifest, '\n')); err != nil {
+		return err
+	}
 	text, err := renderChecklist(p, targetTime, targets)
 	if err != nil {
-		return nil, err
+		return &renderError{what: "RESTORE.md", err: err}
 	}
-	files = append(files, restoreFile{path: "RESTORE.md", data: []byte(text)})
-
-	seen := make(map[string]bool, len(files))
-	for _, f := range files {
-		if !localPath(f.path) {
-			return nil, errors.New("the bundle names a file that is not inside the output directory")
-		}
-		if seen[f.path] {
-			return nil, fmt.Errorf("two entries of the bundle would be written to %s", f.path)
-		}
-		seen[f.path] = true
-	}
-	slices.SortFunc(files, func(a, b restoreFile) int { return strings.Compare(a.path, b.path) })
-	return files, nil
+	return put("RESTORE.md", false, []byte(text))
 }
 
-// localPath says whether a FileName stays inside the tree: no empty, "." or
-// ".." segment and nothing a path would read as another separator. Kubernetes
-// names cannot break this, and the payload is authenticated; the check makes
-// the guarantee local rather than inherited.
+// localPath says whether a FileName stays inside the tree and can be written:
+// no empty, "." or ".." part, nothing a path would read as another separator,
+// and no part longer than a file system takes (maxFileNameBytes; FileName
+// shortens a long name, yamlFileName, so a Kubernetes name cannot reach it).
+// The payload is authenticated and Kubernetes names cannot break this; the
+// check makes the guarantee local rather than inherited, and the night's proof
+// runs it too, so a bundle with a path open could not write is never proven.
 func localPath(rel string) bool {
 	for _, seg := range strings.Split(rel, "/") {
-		if seg == "" || seg == "." || seg == ".." || strings.ContainsAny(seg, "\\\x00") {
+		if seg == "" || seg == "." || seg == ".." || len(seg) > maxFileNameBytes || strings.ContainsAny(seg, "\\\x00") {
 			return false
 		}
 	}
@@ -347,7 +408,9 @@ func writeTree(out string, replace bool, files []restoreFile) (err error) {
 			return &RefusedError{Why: "--out was an empty directory when it was checked and is not one now"}
 		}
 		if err := os.Remove(out); err != nil {
-			return fmt.Errorf("removing the empty --out the tree replaces: %w", err)
+			// A mount point that shares its parent's device number (a bind mount
+			// of the same file system) passes checkOutDir and stops here.
+			return fmt.Errorf("removing the empty --out the tree replaces (when --out is a mount point, give a new directory inside it): %w", err)
 		}
 	}
 	if err := os.Rename(tmp, out); err != nil {

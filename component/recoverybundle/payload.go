@@ -9,6 +9,7 @@ import (
 	"io"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // Class says where a Secret's value can come from again, which decides how a
@@ -204,12 +205,14 @@ func DecodeObject(data []byte) (map[string]any, error) {
 }
 
 // FileName is where a Secret is written (one directory level per part, so
-// names containing "--" cannot collide) by open and named by the manifest.
+// names containing "--" cannot collide) by open and named by the manifest. The
+// last part is yamlFileName's.
 func (s SecretEntry) FileName() string {
-	return "secrets/" + string(s.Class) + "/" + s.Namespace + "/" + s.Name + ".yaml"
+	return "secrets/" + string(s.Class) + "/" + s.Namespace + "/" + yamlFileName(s.Name)
 }
 
 // FileName is where an object is written by open and named by the manifest.
+// The last part is yamlFileName's.
 func (o ObjectEntry) FileName() string {
 	dir := "objects"
 	if o.Set == SetReference {
@@ -226,7 +229,39 @@ func (o ObjectEntry) FileName() string {
 	if ns == "" {
 		ns = "_cluster"
 	}
-	return dir + "/" + group + "/" + strings.ToLower(o.Kind) + "/" + ns + "/" + o.Name + ".yaml"
+	return dir + "/" + group + "/" + strings.ToLower(o.Kind) + "/" + ns + "/" + yamlFileName(o.Name)
+}
+
+const (
+	// maxFileNameBytes is the longest file name, one path part, that Linux
+	// and macOS file systems take (NAME_MAX).
+	maxFileNameBytes = 255
+	// fileNameKeepBytes is how much of an over-long name its file name keeps.
+	fileNameKeepBytes = 200
+)
+
+// yamlFileName is name + ".yaml" while that fits in maxFileNameBytes. A longer
+// one, which a Kubernetes name of 251 to 253 characters makes, is the first
+// fileNameKeepBytes bytes of name (fewer when a character would be cut, which
+// no Kubernetes name has), a hyphen, the first 16 hex characters of the
+// SHA-256 of the whole name, and ".yaml": 222 bytes. Without it such a name
+// sealed, proved and could never be opened (ENAMETOOLONG; ruling R20).
+//
+// Still collision-free: a name that fits keeps its own spelling, so it meets a
+// shortened one only by being that exact 217-character spelling, and two
+// shortened names meet only if their first 200 bytes agree and their SHA-256
+// agree in its first 64 bits. Open refuses a second file on one path rather
+// than write over the first (renderTree), so even that fails loudly.
+func yamlFileName(name string) string {
+	if len(name)+len(".yaml") <= maxFileNameBytes {
+		return name + ".yaml"
+	}
+	keep := fileNameKeepBytes
+	for keep > 0 && !utf8.RuneStart(name[keep]) {
+		keep--
+	}
+	sum := sha256.Sum256([]byte(name))
+	return name[:keep] + "-" + hex.EncodeToString(sum[:])[:16] + ".yaml"
 }
 
 // Manifest is the payload without values: it can be shown and checked without

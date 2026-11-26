@@ -497,7 +497,9 @@ Flags:
   --key-file=<path|->    a file holding the master key, or - for stdin; never
                          the key itself, which would land in shell history
   --out=<dir>            the directory to write: it must not exist, or must be
-                         an empty directory, and its parent must exist
+                         an empty directory, and its parent must exist; on an
+                         encrypted volume, a new directory inside it
+                         (--out=/Volumes/Vault/restore), never the mount point
   --target-time=<time>   recover the database to this moment, RFC 3339 with a
                          zone (2026-11-25T02:30:00Z), instead of the latest
 
@@ -511,8 +513,10 @@ Exit codes:
   2  bad flags, or --key-file does not hold a master key
   3  refused: the key is not the one the bundle was sealed with; the bundle is
      damaged, altered, over %d MiB or not a bundle this engine reads; --out is
-     not empty; an object does not match the fingerprint it was sealed with
-  5  anything else: a file that cannot be read or written
+     not empty or is a mount point; an object does not match the fingerprint
+     it was sealed with
+  4  prerequisite missing: --key-file or --in cannot be read
+  5  the operation failed: the tree cannot be made or written
 `, recoverybundle.MaxFileBytes>>20)
 }
 
@@ -613,10 +617,13 @@ func runRecoveryBundleOpen(args []string, stdin io.Reader, stdout, stderr io.Wri
 		return writeOpenEnvelope(stdout, stderr, e, 2)
 	}
 
+	// A file that cannot be read is a prerequisite missing (exit 4), as in
+	// key-fingerprint: the person's input is not there, not an operation that
+	// failed.
 	key, err := readKeyFile(f.keyFile, stdin)
 	switch {
 	case errors.Is(err, errKeyFileUnreadable):
-		return fail(5, "--key-file: "+err.Error())
+		return fail(4, "--key-file: "+err.Error())
 	case err != nil:
 		return fail(2, "--key-file: "+err.Error())
 	}
@@ -662,14 +669,15 @@ func runRecoveryBundleOpen(args []string, stdin io.Reader, stdout, stderr io.Wri
 // readBundleFile reads --in within MaxFileBytes, refusing a larger file
 // before reading it when its size is known (a regular file) and while reading
 // it otherwise, so the 128 MiB limit holds before anything is decrypted. It
-// returns the exit code and message of a failure, or 0.
+// returns the exit code and message of a failure, or 0: 4 for a file that
+// cannot be read (a prerequisite, as for --key-file), 3 for one too large.
 func readBundleFile(path string) ([]byte, int, string) {
 	const unreadable = "the bundle file (--in) cannot be read"
 	tooLarge := fmt.Sprintf("the bundle file (--in) is over %d MiB, larger than any bundle, so it is refused before it is read further; nothing was written",
 		recoverybundle.MaxFileBytes>>20)
 	fh, err := os.Open(path)
 	if err != nil {
-		return nil, 5, unreadable
+		return nil, 4, unreadable
 	}
 	defer func() { _ = fh.Close() }()
 	if fi, err := fh.Stat(); err == nil && fi.Mode().IsRegular() && fi.Size() > recoverybundle.MaxFileBytes {
@@ -677,7 +685,7 @@ func readBundleFile(path string) ([]byte, int, string) {
 	}
 	file, err := io.ReadAll(io.LimitReader(fh, recoverybundle.MaxFileBytes+1))
 	if err != nil {
-		return nil, 5, unreadable
+		return nil, 4, unreadable
 	}
 	if len(file) > recoverybundle.MaxFileBytes {
 		return nil, 3, tooLarge
