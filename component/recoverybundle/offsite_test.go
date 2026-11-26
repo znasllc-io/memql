@@ -1,10 +1,12 @@
 package recoverybundle
 
 import (
+	"bytes"
 	"context"
 	"crypto/md5" //nolint:gosec // matches Content-MD5
 	"encoding/base64"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -25,7 +27,7 @@ func TestReadOffsiteTargetAbsentIsOff(t *testing.T) {
 	f.answer("/api/v1/namespaces/ns/secrets/off", 404, `{"kind":"Status"}`)
 	got, err := ReadOffsiteTarget(context.Background(), f.api(), "ns", "off")
 	if err != nil || got != nil {
-		t.Fatalf("got %v, %v", got, err)
+		t.Fatalf("want nil, nil; got target-present=%v err=%v", got != nil, err)
 	}
 }
 
@@ -34,7 +36,7 @@ func TestReadOffsiteTargetOtherFailureIsError(t *testing.T) {
 	f.answer("/api/v1/namespaces/ns/secrets/off", 403, `{"kind":"Status"}`)
 	got, err := ReadOffsiteTarget(context.Background(), f.api(), "ns", "off")
 	if err == nil || got != nil {
-		t.Fatalf("got %v, %v", got, err)
+		t.Fatalf("want error and no target, got target-present=%v err=%v", got != nil, err)
 	}
 }
 
@@ -42,8 +44,11 @@ func TestReadOffsiteTargetReadsAndTrims(t *testing.T) {
 	f := newFakeAPI(t)
 	offsiteSecret(f, map[string]string{"endpoint": "s3.example.com\n", "region": "r", "bucket": "b", "accessKeyId": "id", "secretAccessKey": "sec"})
 	got, err := ReadOffsiteTarget(context.Background(), f.api(), "ns", "off")
-	if err != nil || got == nil || got.Endpoint != "s3.example.com" || got.Prefix != "" || got.SecretAccessKey != "sec" {
-		t.Fatalf("got %+v, %v", got, err)
+	if err != nil || got == nil {
+		t.Fatalf("got nil target or error: %v", err)
+	}
+	if got.Endpoint != "s3.example.com" || got.Prefix != "" || got.SecretAccessKey != "sec" {
+		t.Fatal("target fields not read and trimmed as expected")
 	}
 }
 
@@ -102,9 +107,9 @@ func TestPutOffsiteNon2xxIsErrorAndLeaksNothing(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 	msg := err.Error()
-	for _, bad := range []string{tg.SecretAccessKey, tg.AccessKeyID, sha256Hex([]byte("b"))} {
+	for i, bad := range []string{tg.SecretAccessKey, tg.AccessKeyID, sha256Hex([]byte("b"))} {
 		if strings.Contains(msg, bad) {
-			t.Fatalf("error leaks %q", bad)
+			t.Fatalf("error leaks credential-shaped value number %d of 3", i)
 		}
 	}
 	if hex64.MatchString(msg) {
@@ -140,5 +145,53 @@ func TestOffsiteDue(t *testing.T) {
 	}
 	if !OffsiteDue(ago(6*24*time.Hour+time.Minute), now) {
 		t.Error("6d1m")
+	}
+}
+
+func TestOffsiteDueBoundaryAtExactlySixDays(t *testing.T) {
+	now := time.Date(2026, 11, 25, 3, 0, 0, 0, time.UTC)
+	exact := now.Add(-6 * 24 * time.Hour)
+	if OffsiteDue(&exact, now) {
+		t.Error("exactly six days is not yet due (comparison is strict)")
+	}
+}
+
+func TestOffsiteTargetNeverPrintsTheSecret(t *testing.T) {
+	tg := OffsiteTarget{Endpoint: "s3.example.com", Region: "r", Bucket: "b", Prefix: "p/", AccessKeyID: "AKIDTEST1234567", SecretAccessKey: "SECRET-TEST-KEY"}
+	var buf bytes.Buffer
+	slog.New(slog.NewTextHandler(&buf, nil)).Info("target", "t", tg)
+	jb := &bytes.Buffer{}
+	slog.New(slog.NewJSONHandler(jb, nil)).Info("target", "t", tg)
+	outs := []string{fmt.Sprintf("%v", tg), fmt.Sprintf("%+v", tg), fmt.Sprintf("%#v", tg), fmt.Sprintf("%v", &tg), buf.String(), jb.String()}
+	for i, o := range outs {
+		if strings.Contains(o, tg.SecretAccessKey) || strings.Contains(o, tg.AccessKeyID) {
+			t.Fatalf("spelling %d prints a credential", i)
+		}
+		if !strings.Contains(o, "s3.example.com") || !strings.Contains(o, "AK...67") {
+			t.Fatalf("spelling %d lost endpoint or elided key id", i)
+		}
+	}
+}
+
+func TestPutOffsiteDoesNotFollowRedirects(t *testing.T) {
+	var plain int
+	insecure := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { plain++ }))
+	defer insecure.Close()
+	var hits int
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		http.Redirect(w, r, insecure.URL+"/x", http.StatusTemporaryRedirect)
+	}))
+	defer srv.Close()
+	client := srv.Client()
+	_, err := PutOffsite(context.Background(), client, testTarget(srv), "n", []byte("b"), time.Now())
+	if err == nil || !strings.Contains(err.Error(), "307") {
+		t.Fatalf("err = %v", err)
+	}
+	if hits != 1 || plain != 0 {
+		t.Fatalf("redirect followed: tls=%d plain=%d", hits, plain)
+	}
+	if client.CheckRedirect != nil {
+		t.Fatal("caller's client was modified")
 	}
 }

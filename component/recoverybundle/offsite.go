@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -41,6 +42,35 @@ const (
 // ReadOffsiteTarget; Prefix is the only optional field.
 type OffsiteTarget struct {
 	Endpoint, Region, Bucket, Prefix, AccessKeyID, SecretAccessKey string
+}
+
+// String, GoString and LogValue keep the secret out of every way a value gets
+// printed (%v, %+v, %#v, slog): endpoint, region, bucket and prefix show, the
+// key id keeps only its ends and the secret is never shown.
+func (t OffsiteTarget) String() string {
+	return fmt.Sprintf("OffsiteTarget{endpoint=%s region=%s bucket=%s prefix=%s accessKeyId=%s secretAccessKey=<redacted>}",
+		t.Endpoint, t.Region, t.Bucket, t.Prefix, elideKeyID(t.AccessKeyID))
+}
+
+// GoString is the %#v spelling.
+func (t OffsiteTarget) GoString() string { return t.String() }
+
+// LogValue is the slog spelling.
+func (t OffsiteTarget) LogValue() slog.Value {
+	return slog.GroupValue(
+		slog.String("endpoint", t.Endpoint), slog.String("region", t.Region),
+		slog.String("bucket", t.Bucket), slog.String("prefix", t.Prefix),
+		slog.String("accessKeyId", elideKeyID(t.AccessKeyID)),
+		slog.String("secretAccessKey", "<redacted>"))
+}
+
+// elideKeyID keeps the first and last two characters of an id long enough to
+// stay mostly hidden, and nothing of a short one.
+func elideKeyID(id string) string {
+	if len(id) < 10 {
+		return "<redacted>"
+	}
+	return id[:2] + "..." + id[len(id)-2:]
 }
 
 // ReadOffsiteTarget reads the settings Secret through the API. A Secret that
@@ -96,9 +126,10 @@ func ReadOffsiteTarget(ctx context.Context, api API, namespace, secret string) (
 	return &t, nil
 }
 
-// OffsiteDue is true when no copy is recorded or the last one is older than
-// six days, so a nightly job that misses one night still copies within the
-// week.
+// OffsiteDue is true when no copy is recorded or the last one is strictly
+// older than six days. The time is recorded at the end of a run, so a run that
+// starts earlier in the day than the previous one finds it just under six days
+// and skips that night: copies land about every seven days, not every six.
 func OffsiteDue(lastCopiedAt *time.Time, now time.Time) bool {
 	return lastCopiedAt == nil || now.Sub(*lastCopiedAt) > offsiteDueAfter
 }
@@ -143,7 +174,11 @@ func PutOffsite(ctx context.Context, client *http.Client, t OffsiteTarget, name 
 	req.Header.Set("Content-Type", "application/octet-stream")
 	SignV4(req, sha256Hex(body), t.AccessKeyID, t.SecretAccessKey, t.Region, "s3", now)
 
-	resp, err := client.Do(req)
+	// A redirect is never followed: it could lead to http:// (refused above for
+	// the endpoint) or another host. A 3xx is reported as a failure below.
+	noRedirect := *client
+	noRedirect.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := noRedirect.Do(req)
 	if err != nil {
 		var ue *url.Error
 		if errors.As(err, &ue) && ue.Err != nil {
