@@ -1616,6 +1616,24 @@ func TestPackageEmailBuiltinsAreDeclared(t *testing.T) {
 			t.Errorf("builtin %s: %+v %v", tc.builtin, fn, err)
 		}
 	}
+	// The seed, Use and Dismiss are the real handlers: none answers as the
+	// placeholder did ("not available yet"), even called with nothing.
+	worker := newTestWorker(t, &fakeEngine{}, &recordingSender{})
+	ctx := auth.ContextWithInternalOrigin(auth.ContextWithUserActor(context.Background(), testOwner))
+	real := map[string]bool{}
+	for _, c := range worker.Capabilities() {
+		switch c.Name {
+		case "seedPackageEmail", "usePackageVersion", "dismissPackageVersion":
+			_, err := c.Handler(ctx, map[string]any{}, 0)
+			if err == nil || strings.Contains(err.Error(), "not available yet") {
+				t.Errorf("%s still answers as the placeholder: %v", c.Name, err)
+			}
+			real[c.Name] = true
+		}
+	}
+	if len(real) != 3 {
+		t.Errorf("the capabilities name %v of the three handlers", real)
+	}
 	src, err := os.ReadFile("../../dsl/campaigns/builtins.memql")
 	if err != nil {
 		t.Fatal(err)

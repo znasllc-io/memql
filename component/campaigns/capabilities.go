@@ -85,8 +85,8 @@ func (w *Worker) Capabilities() []memql.IntegrationCapability {
 		{Name: "runComposition", Description: "Run an email composition, the step of the composeEmailRun template: file its material, hand it with three tools to the email composer on the Apps route, and settle the composition when the composer is done. Never publishes.", Handler: w.handleRunComposition},
 		{Name: "composeEmail", Description: "Start an email composition: create a draft template from a built-in layout with the organization's brand kit, marked writing, and open its goal on the Apps route, where MemQL writes the email in Claude Code on the caller's machine. Answers at once. Never publishes.", Handler: w.handleComposeEmail},
 		{Name: "seedPackageEmail", Description: "Sync a package's email files into an organization. Called only by the package deploy.", Handler: w.handleSeedPackageEmail},
-		{Name: "usePackageVersion", Description: "Make a waiting package version current.", Handler: w.handlePackageEmailNotYet},
-		{Name: "dismissPackageVersion", Description: "Set aside a waiting package version.", Handler: w.handlePackageEmailNotYet},
+		{Name: "usePackageVersion", Description: "Make a waiting package version current.", Handler: w.handleUsePackageVersion},
+		{Name: "dismissPackageVersion", Description: "Set aside a waiting package version.", Handler: w.handleDismissPackageVersion},
 		{Name: "exportEmail", Description: "Export an organization's emails as package files.", Handler: w.handlePackageEmailNotYet},
 		{Name: "cancelComposition", Description: "Cancel a writing email composition: ask its goal to stop and fail the composition as Cancelled. The draft stays.", Handler: w.handleCancelComposition},
 		{Name: "retryComposition", Description: "Start a failed email composition again with the request it recorded, under a new goal on the Apps route.", Handler: w.handleRetryComposition},
@@ -818,24 +818,9 @@ func resultRows(kind string, rows []map[string]any) ([]memorynodes.MemoryNode, e
 	return nodes, nil
 }
 
-// handlePackageEmailNotYet stands in for the four package-email builtins until
-// their handlers land: it refuses, so the engine boots strictly and nothing is
-// written.
+// handlePackageEmailNotYet stands in for the export builtin until its handler
+// lands: it refuses, so the engine boots strictly and nothing is written. The
+// seed, Use and Dismiss are package_seed.go.
 func (w *Worker) handlePackageEmailNotYet(context.Context, map[string]any, int) ([]memorynodes.MemoryNode, error) {
 	return nil, errors.New("campaigns: package email is not available yet")
-}
-
-// errSeedPackageEmailClientOrigin is the package seed reached by anything but
-// the package deploy. A builtin cannot carry @serverOnly (the loader refuses
-// it), so, as with ingestFeedback, the handler keys on origin and the DSL
-// declaration carries no @sdk.
-var errSeedPackageEmailClientOrigin = errors.New("campaigns.seedPackageEmail: package email is synced by the package deploy and refuses a call from a client")
-
-// handleSeedPackageEmail refuses a client before anything else, then refuses as
-// not available yet until the seed stage lands.
-func (w *Worker) handleSeedPackageEmail(ctx context.Context, args map[string]any, n int) ([]memorynodes.MemoryNode, error) {
-	if !auth.OriginFromContext(ctx).IsInternal() {
-		return nil, errSeedPackageEmailClientOrigin
-	}
-	return w.handlePackageEmailNotYet(ctx, args, n)
 }
