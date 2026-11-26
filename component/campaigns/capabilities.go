@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -87,7 +86,7 @@ func (w *Worker) Capabilities() []memql.IntegrationCapability {
 		{Name: "seedPackageEmail", Description: "Sync a package's email files into an organization. Called only by the package deploy.", Handler: w.handleSeedPackageEmail},
 		{Name: "usePackageVersion", Description: "Make a waiting package version current.", Handler: w.handleUsePackageVersion},
 		{Name: "dismissPackageVersion", Description: "Set aside a waiting package version.", Handler: w.handleDismissPackageVersion},
-		{Name: "exportEmail", Description: "Export an organization's emails as package files.", Handler: w.handlePackageEmailNotYet},
+		{Name: "exportEmail", Description: "Write an organization's templates and brand kit as the files of a package's email/ folder, and record on each the file it now is.", Handler: w.handleExportEmail},
 		{Name: "cancelComposition", Description: "Cancel a writing email composition: ask its goal to stop and fail the composition as Cancelled. The draft stays.", Handler: w.handleCancelComposition},
 		{Name: "retryComposition", Description: "Start a failed email composition again with the request it recorded, under a new goal on the Apps route.", Handler: w.handleRetryComposition},
 		{
@@ -816,11 +815,4 @@ func resultRows(kind string, rows []map[string]any) ([]memorynodes.MemoryNode, e
 		})
 	}
 	return nodes, nil
-}
-
-// handlePackageEmailNotYet stands in for the export builtin until its handler
-// lands: it refuses, so the engine boots strictly and nothing is written. The
-// seed, Use and Dismiss are package_seed.go.
-func (w *Worker) handlePackageEmailNotYet(context.Context, map[string]any, int) ([]memorynodes.MemoryNode, error) {
-	return nil, errors.New("campaigns: package email is not available yet")
 }

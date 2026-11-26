@@ -13707,6 +13707,28 @@ QueryClient.prototype.templatesBrowse = function (this: QueryClient, args: Templ
   return this.executeNamed("templatesBrowse", buildTemplatesBrowse(args), opts);
 };
 
+/** An organization's templates as an email export lists them, a page at a time: which template, its name, its lifecycle and its sync record, and none of its content, which the export reads one template at a time with templateById. Oldest first, so a template saved while the pages are read is met again rather than passed over. The concept's account tier answers an organization outside the caller's as none. Owned. */
+// Bound concept: v1:campaigns:template (machine-readable: BoundConcepts["templatesForAccount"] in generated_concepts.ts).
+export interface TemplatesForAccountArgs {
+  accountId: string;
+}
+
+export function buildTemplatesForAccount(args: TemplatesForAccountArgs): string {
+  const parts: string[] = [];
+  parts.push("accountId: " + renderMemQLValue(args.accountId));
+  return "query templatesForAccount(" + parts.join(", ") + ")";
+}
+
+declare module "./query.js" {
+  interface QueryClient {
+    templatesForAccount(args: TemplatesForAccountArgs, opts?: QueryCallOptions): Promise<Result>;
+  }
+}
+
+QueryClient.prototype.templatesForAccount = function (this: QueryClient, args: TemplatesForAccountArgs = {} as TemplatesForAccountArgs, opts?: QueryCallOptions): Promise<Result> {
+  return this.executeNamed("templatesForAccount", buildTemplatesForAccount(args), opts);
+};
+
 /** Territories for a store. */
 // Bound concept: v1:commerce:territory (machine-readable: BoundConcepts["territoriesForStore"] in generated_concepts.ts).
 export interface TerritoriesForStoreArgs {

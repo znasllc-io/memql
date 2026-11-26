@@ -15022,6 +15022,28 @@ func TemplatesBrowseBuild(args TemplatesBrowseArgs) string {
 	return b.String()
 }
 
+// TemplatesForAccount -- An organization's templates as an email export lists them, a page at a time: which template, its name, its lifecycle and its sync record, and none of its content, which the export reads one template at a time with templateById. Oldest first, so a template saved while the pages are read is met again rather than passed over. The concept's account tier answers an organization outside the caller's as none. Owned.
+//
+// Bound concept: v1:campaigns:template (machine-readable: BoundConcepts["templatesForAccount"] in generated_concepts.go).
+type TemplatesForAccountArgs struct {
+	AccountId string
+}
+
+// TemplatesForAccount calls the engine query templatesForAccount.
+func (qc *QueryClient) TemplatesForAccount(ctx context.Context, args TemplatesForAccountArgs) (*Result, error) {
+	call := TemplatesForAccountBuild(args)
+	return qc.executeNamed(ctx, "templatesForAccount", call)
+}
+
+func TemplatesForAccountBuild(args TemplatesForAccountArgs) string {
+	var b strings.Builder
+	b.WriteString("query templatesForAccount(")
+	b.WriteString("accountId: ")
+	b.WriteString(quoteMemQL(args.AccountId))
+	b.WriteString(")")
+	return b.String()
+}
+
 // TerritoriesForStore -- Territories for a store.
 //
 // Bound concept: v1:commerce:territory (machine-readable: BoundConcepts["territoriesForStore"] in generated_concepts.go).

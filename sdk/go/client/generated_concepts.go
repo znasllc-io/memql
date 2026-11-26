@@ -1142,6 +1142,7 @@ var BoundConcepts = map[string]string{
 	"templateForSource":                                "v1:campaigns:template",
 	"templates":                                        "v1:campaigns:template",
 	"templatesBrowse":                                  "v1:campaigns:template",
+	"templatesForAccount":                              "v1:campaigns:template",
 	"territoriesForStore":                              "v1:commerce:territory",
 	"todoById":                                         "v1:todos:todo",
 	"todos":                                            "v1:todos:todo",

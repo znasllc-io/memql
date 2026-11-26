@@ -20,7 +20,8 @@
   - Task 1: `99edaaf2e` (emaildoc package files) and `6b90c6ad1` (hostile files);
   - Task 2: `4c4e125dc` (sync records, waiting versions and the builtins);
   - Task 3: `7ecc6794c` (seed, Use it and Dismiss), which also judges Use it on a ready template as publishing it (purpose and merge tags, which `main` gained after the branch).
-- **Not done:** Tasks 4 to 10. Nothing seeds a package's emails yet: the seed builtin refuses every caller without internal origin, and no deploy calls it until Task 6. `campaignExportEmail` answers "not available yet" until Task 4.
+- **Done:** Task 4 (the export, `campaignExportEmail`). Its sync stamp records the revision the export READ, so a later, different file waits for Use it rather than replacing a person's exported template (see `package_export.go`).
+- **Not done:** Tasks 5 to 10. Nothing seeds a package's emails yet: the seed builtin refuses every caller without internal origin, and no deploy calls it until Task 6.
 
 ## Global Constraints
 
@@ -176,14 +177,14 @@
 - Stamp each exported row's `packageSource` with the written hash and the row's current revision, as a revision-checked write.
 - Build `asZip` with `archive/zip`, with the paths under `email/`.
 
-- [ ] **Step 1: Write the failing tests:**
+- [x] **Step 1: Write the failing tests:**
   - `TestExportWritesFilesAndPictures`
   - `TestExportThenSeedChangesNothing`: export, then seed the exported files as a package would, and expect "unchanged" for every file.
   - `TestExportSlugsAreStableAndUnique`
   - `TestExportRefusesAnUnreadablePicture`
   - `TestExportCapsTheAnswer`
-- [ ] **Step 2:** Run them and confirm they fail. Then implement and run, and they must PASS.
-- [ ] **Step 3: Commit** (`campaigns: the Email app exports templates and the brand kit as package files`).
+- [x] **Step 2:** Run them and confirm they fail. Then implement and run, and they must PASS.
+- [x] **Step 3: Commit** (`campaigns: the Email app exports templates and the brand kit as package files`).
 
 ### Task 5: packages analyses `email/`
 

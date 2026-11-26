@@ -128,6 +128,22 @@ query template templateForPackage {
   shape     templatePackageRef
 }
 
+/// An organization's templates as an email export lists them, a page at a time: which template, its
+/// name, its lifecycle and its sync record, and none of its content, which the export reads one
+/// template at a time with templateById. Oldest first, so a template saved while the pages are read
+/// is met again rather than passed over. The concept's account tier answers an organization outside
+/// the caller's as none. Owned.
+@actor
+query template templatesForAccount {
+  args {
+    accountId  string!
+  }
+  filter    row => row.accountId == args.accountId
+  sort      "row.createdAt", "asc"
+  paginate  100
+  shape     templatePackageRef
+}
+
 /// One email layout by id, for the organization's members. Backs the revision check
 /// campaignSaveLayout makes and the editors that open a saved layout. The id is not a capability:
 /// the concept's account tier answers a layout outside the caller's organizations as not found.

@@ -303,7 +303,7 @@ func (w *Worker) handleSeedPackageEmail(ctx context.Context, args map[string]any
 	if accountID == "" || callerUserID(ctx) == "" {
 		return nil, errSeedOrganization
 	}
-	if strings.TrimSpace(pkg) == "" || utf8.RuneCountInString(pkg) > maxPackageNameChars || strings.IndexFunc(pkg, unicode.IsControl) >= 0 {
+	if !validPackageName(pkg) {
 		return nil, errSeedPackage
 	}
 	list, ok := anyList(args["templates"])
