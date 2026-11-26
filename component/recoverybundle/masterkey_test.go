@@ -410,3 +410,103 @@ func TestReinsertEmptyNamespaceOrSecretIsRefusedByEmptiness(t *testing.T) {
 		}
 	}
 }
+
+func wrapSep(s string, n int, sep string) string {
+	var parts []string
+	for i := 0; i < len(s); i += n {
+		end := i + n
+		if end > len(s) {
+			end = len(s)
+		}
+		parts = append(parts, s[i:end])
+	}
+	return strings.Join(parts, sep)
+}
+
+func TestNonUTF8WrappedCopiesAreCaught(t *testing.T) {
+	k := testKeyHex()
+	raw, _ := hex.DecodeString(k)
+	std := func(b []byte) string { return base64.StdEncoding.EncodeToString(b) }
+	vals := map[string]string{
+		"ff+hex@60":        "\xff" + wrap(k, 60),
+		"ff+std(hex)@64":   "\xff" + wrap(std([]byte(k)), 64),
+		"fffe+std(raw)@11": "\xff\xfe" + wrap(std(raw), 11),
+		"latin1+hex@32":    "caf\xe9 cr\xe8me " + wrap(k, 32),
+	}
+	for n, v := range vals {
+		_, err := WithholdMasterKey(k, []SecretEntry{secretWith("ns", "s", "k", []byte(v))}, nil)
+		if ok, right := isEmbedded(err, "ns/s/k"); !ok || !right {
+			t.Fatalf("%s: not caught", n)
+		}
+	}
+}
+
+func TestWrappingSeparators(t *testing.T) {
+	k := testKeyHex()
+	raw, _ := hex.DecodeString(k)
+	for sn, sep := range map[string]string{"CRLF": "\r\n", "tab": "\t", "space": " ", "LF": "\n"} {
+		for vn, v := range map[string]string{
+			"hex":      wrapSep(k, 20, sep),
+			"std(hex)": wrapSep(base64.StdEncoding.EncodeToString([]byte(k)), 20, sep),
+			"std(raw)": wrapSep(base64.StdEncoding.EncodeToString(raw), 20, sep),
+		} {
+			_, err := WithholdMasterKey(k, []SecretEntry{secretWith("ns", "s", "k", []byte(v))}, nil)
+			if ok, right := isEmbedded(err, "ns/s/k"); !ok || !right {
+				t.Fatalf("%s %s: not caught", sn, vn)
+			}
+		}
+	}
+}
+
+// An object's strings are scanned as decoded text, so a newline inside a
+// wrapped base64 (the .env or Helm-values case) cannot hide it, including when
+// a wrapped line starts with "n" (which JSON-escape stripping once confused
+// with a backslash-n escape).
+func TestObjectStringsWithEmbeddedNewlines(t *testing.T) {
+	k := testKeyHex()
+	raw, _ := hex.DecodeString(k)
+	sawN := false
+	var encs []string
+	for i := 0; i < 6; i++ {
+		pad := strings.Repeat("x", i)
+		encs = append(encs,
+			base64.StdEncoding.EncodeToString([]byte(pad+k)),
+			base64.StdEncoding.EncodeToString(append([]byte(pad), raw...)))
+	}
+	for _, enc := range encs {
+		// One line break at every position, so some line starts with "n".
+		for p := 1; p < len(enc); p++ {
+			v := enc[:p] + "\n" + enc[p:]
+			if enc[p] == 'n' {
+				sawN = true
+			}
+			o := ObjectEntry{Kind: "K", Namespace: "n", Name: "o", Object: map[string]any{"env": v}}
+			_, err := WithholdMasterKey(k, nil, []ObjectEntry{o})
+			if ok, right := isEmbedded(err, "object:K/n/o"); !ok || !right {
+				t.Fatalf("break at %d: not caught", p)
+			}
+		}
+	}
+	if !sawN {
+		t.Fatal("no case started a wrapped line with n")
+	}
+}
+
+func TestPrePassMessagesRedactTheKey(t *testing.T) {
+	k := testKeyHex()
+	sc, _ := newKeyScanner(k)
+	for n, secs := range map[string][]SecretEntry{
+		"empty name, key in namespace": {secretWith(k, "", "x", []byte("v"))},
+		"empty namespace, key in name": {secretWith("", k, "x", []byte("v"))},
+		"duplicate, key in both":       {secretWith(k, k, "x", []byte("v")), secretWith(k, k, "y", []byte("v"))},
+		"empty key, key in namespace":  {secretWith(k, "s", "", []byte("v"))},
+	} {
+		_, err := WithholdMasterKey(k, secs, nil)
+		if err == nil {
+			t.Fatalf("%s: accepted", n)
+		}
+		if sc.contains([]byte(err.Error())) || !strings.Contains(err.Error(), redacted) {
+			t.Fatalf("%s: message carries key material or lacks the redaction", n)
+		}
+	}
+}

@@ -40,9 +40,10 @@ func (e *EmbeddedKeyError) Error() string {
 
 // KeyForms returns the exact spellings of the key: the raw 32 bytes, lower- and
 // upper-case hex, base64 of the raw bytes in the four standard encodings, and
-// base64 (StdEncoding) of the lower- and upper-case hex. They serve the
-// whole-value check; the substring scan uses alignment-stable cores (see
-// keyScanner), which also catch these inside longer text.
+// base64 (StdEncoding) of the lower- and upper-case hex. It is the exported
+// list of exact spellings, for callers and tests that need to plant or compare
+// one; WithholdMasterKey does not use it (its whole-value check compares only
+// the hex, and its substring scan uses alignment-stable cores, see keyScanner).
 func KeyForms(masterKeyHex string) ([][]byte, error) {
 	raw, err := ParseMasterKey(masterKeyHex)
 	if err != nil {
@@ -87,12 +88,14 @@ type keyScanner struct {
 }
 
 func newKeyScanner(masterKeyHex string) (*keyScanner, error) {
-	forms, err := KeyForms(masterKeyHex)
+	raw, err := ParseMasterKey(masterKeyHex)
 	if err != nil {
 		return nil, err
 	}
-	s := &keyScanner{lowerHex: forms[1], raw: forms[0]}
-	for _, src := range [][]byte{forms[0], forms[1], forms[2]} {
+	lower := []byte(hex.EncodeToString(raw))
+	upper := []byte(strings.ToUpper(string(lower)))
+	s := &keyScanner{lowerHex: lower, raw: raw}
+	for _, src := range [][]byte{raw, lower, upper} {
 		for a := 0; a < 3; a++ {
 			rest := src[(3-a)%3:]
 			core := rest[:len(rest)/3*3]
@@ -117,20 +120,56 @@ func (s *keyScanner) contains(h []byte) bool {
 	if s.containsText(h) {
 		return true
 	}
-	// JSON-encoded objects spell a newline as the two characters \n, so those
-	// escapes go too; neither alphabet used here contains a backslash.
-	orig := len(h)
-	for _, esc := range []string{`\n`, `\r`, `\t`} {
-		h = bytes.ReplaceAll(h, []byte(esc), nil)
-	}
-	stripped := bytes.Map(func(r rune) rune {
-		switch r {
+	// A byte loop, not bytes.Map: Map rewrites every invalid UTF-8 byte as the
+	// 3-byte U+FFFD, which would corrupt non-UTF-8 data and make any length
+	// comparison unreliable. The stripped copy is searched whenever it differs.
+	stripped := make([]byte, 0, len(h))
+	for _, b := range h {
+		switch b {
 		case ' ', '\t', '\r', '\n':
-			return -1
+		default:
+			stripped = append(stripped, b)
 		}
-		return r
-	}, h)
-	return len(stripped) != orig && s.containsText(stripped)
+	}
+	return len(stripped) != len(h) && s.containsText(stripped)
+}
+
+// containsTree scans a decoded object: every map key and every string (and
+// json.Number text) with the same scanner as a Data value, so no JSON escaping
+// sits between the scanner and what the object actually holds.
+func (s *keyScanner) containsTree(v any) (bool, error) {
+	switch x := v.(type) {
+	case nil, bool:
+		return false, nil
+	case string:
+		return s.contains([]byte(x)), nil
+	case json.Number:
+		return s.contains([]byte(x.String())), nil
+	case map[string]any:
+		for k, e := range x {
+			if s.contains([]byte(k)) {
+				return true, nil
+			}
+			if hit, err := s.containsTree(e); hit || err != nil {
+				return hit, err
+			}
+		}
+		return false, nil
+	case []any:
+		for _, e := range x {
+			if hit, err := s.containsTree(e); hit || err != nil {
+				return hit, err
+			}
+		}
+		return false, nil
+	default:
+		// Any other Go type (typed slices and maps, numbers): scan its JSON.
+		b, err := json.Marshal(x)
+		if err != nil {
+			return false, err
+		}
+		return s.contains(b), nil
+	}
 }
 
 func (s *keyScanner) containsText(h []byte) bool {
@@ -161,16 +200,16 @@ type withheldRef struct {
 	idx   int
 }
 
-// Place shapes (a component that itself holds key material is replaced by
-// "<redacted: contains the master key>"): <ns>/<secret> for a Secret's name,
-// <ns>/<secret>/<key>, <ns>/<secret>/annotation:<name>,
-// <ns>/<secret>/label:<name>, and object:<Kind>/<ns>/<name>.
-//
 // WithholdMasterKey removes, in place, every Data value that is the key in hex
 // with only whitespace around it, and returns those places sorted by
 // namespace, secret, key. Any other appearance (inside a longer value, a
 // label, an annotation, a whole value in a non-hex form, or an object's JSON)
 // returns an *EmbeddedKeyError naming the first location in the same order.
+// Place shapes (a component that itself holds key material is replaced by
+// "<redacted: contains the master key>"): <ns>/<secret> for a Secret's name,
+// <ns>/<secret>/<key>, <ns>/<secret>/annotation:<name>,
+// <ns>/<secret>/label:<name>, and object:<Kind>/<ns>/<name>.
+//
 // Names are scanned too (Secret, Data key, label and annotation keys, object
 // kind, namespace and name), and every scan also searches a whitespace-stripped
 // copy so line-wrapped encodings are caught. Two Secrets with one (namespace,
@@ -271,11 +310,11 @@ func WithholdMasterKey(masterKeyHex string, secrets []SecretEntry, objects []Obj
 	}
 	for _, o := range objects {
 		place := "object:" + red(sc, o.Kind) + "/" + red(sc, o.Namespace) + "/" + red(sc, o.Name)
-		b, err := json.Marshal(o.Object)
+		hit, err := sc.containsTree(o.Object)
 		if err != nil {
 			return nil, fmt.Errorf("%s cannot be scanned for the master key: %w", place, err)
 		}
-		if sc.contains(b) || place != "object:"+o.Kind+"/"+o.Namespace+"/"+o.Name {
+		if hit || place != "object:"+o.Kind+"/"+o.Namespace+"/"+o.Name {
 			return nil, &EmbeddedKeyError{Place: place}
 		}
 	}
