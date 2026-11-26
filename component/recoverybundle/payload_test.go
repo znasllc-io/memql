@@ -74,16 +74,86 @@ func TestDecodeObjectRefusesTrailingData(t *testing.T) {
 
 func TestFileNames(t *testing.T) {
 	s := SecretEntry{Namespace: "ns", Name: "n", Class: ClassKeyVault}
-	if s.FileName() != "secrets/key-vault/ns--n.yaml" {
+	if s.FileName() != "secrets/key-vault/ns/n.yaml" {
 		t.Fatal(s.FileName())
 	}
-	o := ObjectEntry{Kind: "ClusterRole", Name: "r", Set: SetApply}
-	if o.FileName() != "objects/clusterrole--cluster--r.yaml" {
+	o := ObjectEntry{Kind: "ClusterRole", Group: "rbac.authorization.k8s.io", Name: "r", Set: SetApply}
+	if o.FileName() != "objects/rbac.authorization.k8s.io/clusterrole/_cluster/r.yaml" {
 		t.Fatal(o.FileName())
 	}
-	o = ObjectEntry{Kind: "Cluster", Namespace: "db", Name: "pg", Set: SetReference}
-	if o.FileName() != "reference/cluster--db--pg.yaml" {
+	o = ObjectEntry{Kind: "Cluster", Group: "postgresql.cnpg.io", Namespace: "db", Name: "pg", Set: SetReference}
+	if o.FileName() != "reference/postgresql.cnpg.io/cluster/db/pg.yaml" {
 		t.Fatal(o.FileName())
+	}
+	o = ObjectEntry{Kind: "ConfigMap", Namespace: "x", Name: "c", Set: SetApply}
+	if o.FileName() != "objects/core/configmap/x/c.yaml" {
+		t.Fatal(o.FileName())
+	}
+}
+
+func TestFileNamesNeverCollide(t *testing.T) {
+	obj := func(g, k, ns, n string) string {
+		return ObjectEntry{Group: g, Kind: k, Namespace: ns, Name: n, Set: SetApply}.FileName()
+	}
+	sec := func(ns, n string) string {
+		return SecretEntry{Class: ClassClusterOnly, Namespace: ns, Name: n}.FileName()
+	}
+	pairs := [][2]string{
+		{obj("a.io", "Backup", "ns", "x"), obj("b.io", "Backup", "ns", "x")},
+		{obj("", "Role", "cluster", "x"), obj("", "Role", "", "x")},
+		{obj("", "Role", "a--b", "c"), obj("", "Role", "a", "b--c")},
+		{sec("a--b", "c"), sec("a", "b--c")},
+	}
+	for i, p := range pairs {
+		if p[0] == p[1] {
+			t.Fatalf("pair %d collides: %s", i, p[0])
+		}
+	}
+	seen := map[string]bool{}
+	for _, p := range pairs {
+		for _, f := range p {
+			if seen[f] {
+				t.Fatalf("duplicate %s", f)
+			}
+			seen[f] = true
+		}
+	}
+}
+
+func TestDecodeObjectKeepsFloatLiterals(t *testing.T) {
+	obj, err := DecodeObject([]byte(`{"a":1.5,"b":1e3}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := json.Marshal(obj)
+	if string(b) != `{"a":1.5,"b":1e3}` {
+		t.Fatal(string(b))
+	}
+}
+
+func TestDecodePayloadKeepsObjectFingerprints(t *testing.T) {
+	obj, err := DecodeObject([]byte(`{"big":9007199254740993,"f":1.5}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fp, _ := ObjectFingerprint(obj)
+	p := Payload{Format: 1, Objects: []ObjectEntry{{Kind: "ConfigMap", Name: "c", Set: SetApply, Object: obj, Fingerprint: fp}}}
+	b, err := json.Marshal(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := DecodePayload(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, o := range got.Objects {
+		f, _ := ObjectFingerprint(o.Object)
+		if f != fp || o.Fingerprint != fp {
+			t.Fatal("fingerprint changed after DecodePayload")
+		}
+	}
+	if _, err := DecodePayload(append(b, []byte(` {}`)...)); err == nil {
+		t.Fatal("trailing data accepted")
 	}
 }
 
@@ -108,7 +178,7 @@ func TestManifestCarriesNoValues(t *testing.T) {
 			t.Fatal("manifest lacks a fingerprint")
 		}
 	}
-	if !strings.Contains(s, "entry") || !strings.Contains(s, "objects/configmap--ns--c.yaml") {
+	if !strings.Contains(s, "entry") || !strings.Contains(s, "objects/core/configmap/ns/c.yaml") {
 		t.Fatal("manifest lacks source or object file")
 	}
 }

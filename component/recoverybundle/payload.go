@@ -167,6 +167,23 @@ func ObjectFingerprint(obj map[string]any) (string, error) {
 	return "sha256:" + hex.EncodeToString(sum[:]), nil
 }
 
+// DecodePayload decodes a whole payload keeping every number in
+// ObjectEntry.Object as json.Number (a plain json.Unmarshal would turn them
+// into float64 and break the fingerprint check at open time). It refuses
+// trailing data.
+func DecodePayload(data []byte) (*Payload, error) {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	var p Payload
+	if err := dec.Decode(&p); err != nil {
+		return nil, err
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return nil, errors.New("trailing data after JSON payload")
+	}
+	return &p, nil
+}
+
 // DecodeObject decodes one JSON object keeping numbers as json.Number, and
 // refuses trailing data. Every Kubernetes object and opened payload goes
 // through it so fingerprints agree on both sides.
@@ -183,9 +200,10 @@ func DecodeObject(data []byte) (map[string]any, error) {
 	return obj, nil
 }
 
-// FileName is where a Secret is written by open and named by the manifest.
+// FileName is where a Secret is written (one directory level per part, so
+// names containing "--" cannot collide) by open and named by the manifest.
 func (s SecretEntry) FileName() string {
-	return "secrets/" + string(s.Class) + "/" + s.Namespace + "--" + s.Name + ".yaml"
+	return "secrets/" + string(s.Class) + "/" + s.Namespace + "/" + s.Name + ".yaml"
 }
 
 // FileName is where an object is written by open and named by the manifest.
@@ -194,11 +212,18 @@ func (o ObjectEntry) FileName() string {
 	if o.Set == SetReference {
 		dir = "reference"
 	}
+	group := o.Group
+	if group == "" {
+		group = "core"
+	}
+	// "_cluster" cannot be a namespace name (underscore is not allowed), and
+	// Kubernetes names never contain "/", so one directory level per part
+	// leaves no two objects with the same path.
 	ns := o.Namespace
 	if ns == "" {
-		ns = "cluster"
+		ns = "_cluster"
 	}
-	return dir + "/" + strings.ToLower(o.Kind) + "--" + ns + "--" + o.Name + ".yaml"
+	return dir + "/" + group + "/" + strings.ToLower(o.Kind) + "/" + ns + "/" + o.Name + ".yaml"
 }
 
 // Manifest is the payload without values: it can be shown and checked without
