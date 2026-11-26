@@ -28,7 +28,7 @@ func TestWithholdWholeValue(t *testing.T) {
 	s := []SecretEntry{secretWith("ns", "s", "MEMQL_MASTER_KEY", []byte(k))}
 	places, err := WithholdMasterKey(k, s, nil)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatal("unexpected error (text withheld: it may hold key material)")
 	}
 	if _, ok := s[0].Data["MEMQL_MASTER_KEY"]; ok {
 		t.Fatal("value not removed")
@@ -45,13 +45,13 @@ func TestWithholdKeepsSurroundingWhitespace(t *testing.T) {
 	s := []SecretEntry{secretWith("ns", "s", "k", append([]byte(nil), orig...))}
 	places, err := WithholdMasterKey(k, s, nil)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatal("unexpected error (text withheld: it may hold key material)")
 	}
 	if string(places[0].Prefix) != " " || string(places[0].Suffix) != "\n" {
 		t.Fatal("prefix or suffix is not the surrounding whitespace")
 	}
 	if err := ReinsertMasterKey(s, places, k); err != nil {
-		t.Fatal(err)
+		t.Fatal("unexpected error (text withheld: it may hold key material)")
 	}
 	if !bytes.Equal(s[0].Data["k"], orig) {
 		t.Fatal("not byte-identical after reinsert")
@@ -161,7 +161,7 @@ func TestSecondWholeValueCopyIsWithheldToo(t *testing.T) {
 	}
 	places, err := WithholdMasterKey(k, s, nil)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatal("unexpected error (text withheld: it may hold key material)")
 	}
 	if len(places) != 2 || places[0].Namespace != "a" || places[1].Namespace != "z" {
 		t.Fatal("places are not the two namespaces in order")
@@ -174,13 +174,13 @@ func TestUpperCaseHexWholeValueRoundTrips(t *testing.T) {
 	s := []SecretEntry{secretWith("ns", "s", "k", append([]byte(nil), orig...))}
 	places, err := WithholdMasterKey(k, s, nil)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatal("unexpected error (text withheld: it may hold key material)")
 	}
 	if places[0].Form != "hex-upper" {
 		t.Fatalf("form = %q", places[0].Form)
 	}
 	if err := ReinsertMasterKey(s, places, k); err != nil {
-		t.Fatal(err)
+		t.Fatal("unexpected error (text withheld: it may hold key material)")
 	}
 	if !bytes.Equal(s[0].Data["k"], orig) {
 		t.Fatal("not byte-identical")
@@ -276,6 +276,7 @@ func TestNamesHoldingTheKeyStopTheRun(t *testing.T) {
 		"data key name":   {s: []SecretEntry{secretWith("ns", "s", k, []byte("v"))}},
 		"secret name":     {s: []SecretEntry{secretWith("ns", k, "x", []byte("v"))}},
 		"object name":     {o: []ObjectEntry{{Kind: "K", Namespace: "n", Name: k, Object: map[string]any{}}}},
+		"core-only name":  {s: []SecretEntry{secretWith("ns", "s", string(sc.cores[0]), []byte("v"))}},
 		"label name":      {s: []SecretEntry{{Namespace: "ns", Name: "s", Labels: map[string]string{k: "v"}}}},
 		"annotation name": {s: []SecretEntry{{Namespace: "ns", Name: "s", Annotations: map[string]string{k: "v"}}}},
 	}
@@ -322,5 +323,86 @@ func TestReinsertRefusals(t *testing.T) {
 		[]WithheldPlace{{Namespace: "ns", Secret: "s", Key: "k", Form: "base64"}}, k); err == nil ||
 		!strings.Contains(err.Error(), "unknown form") {
 		t.Fatal("unknown form not refused")
+	}
+}
+
+func wrap(s string, n int) string {
+	var b strings.Builder
+	for i := 0; i < len(s); i += n {
+		end := i + n
+		if end > len(s) {
+			end = len(s)
+		}
+		b.WriteString(s[i:end])
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
+func TestLineWrappedSpellingsAreCaught(t *testing.T) {
+	k := testKeyHex()
+	raw, _ := hex.DecodeString(k)
+	sc, _ := newKeyScanner(k)
+	vals := map[string]string{
+		"std(hex)@76": wrap(base64.StdEncoding.EncodeToString([]byte(k)), 76),
+		"std(hex)@64": wrap(base64.StdEncoding.EncodeToString([]byte(k)), 64),
+		"std(raw)@76": wrap(base64.StdEncoding.EncodeToString(raw), 76),
+		"std(raw)@64": wrap(base64.StdEncoding.EncodeToString(raw), 64),
+		"hex@60":      wrap(k, 60),
+		"hex@16":      wrap(k, 16),
+		"std(raw)@10": wrap(base64.StdEncoding.EncodeToString(raw), 10),
+	}
+	for n, v := range vals {
+		secs := map[string]SecretEntry{
+			"ns/s/k":            secretWith("ns", "s", "k", []byte(v)),
+			"ns/s/annotation:a": {Namespace: "ns", Name: "s", Annotations: map[string]string{"a": v}},
+		}
+		for place, s := range secs {
+			_, err := WithholdMasterKey(k, []SecretEntry{s}, nil)
+			if ok, right := isEmbedded(err, place); !ok || !right {
+				t.Fatalf("%s at %s: not caught", n, place)
+			}
+			if sc.contains([]byte(err.Error())) {
+				t.Fatalf("%s: message holds key material", n)
+			}
+		}
+		o := ObjectEntry{Kind: "K", Namespace: "n", Name: "o", Object: map[string]any{"x": v}}
+		_, err := WithholdMasterKey(k, nil, []ObjectEntry{o})
+		if ok, right := isEmbedded(err, "object:K/n/o"); !ok || !right {
+			t.Fatalf("%s in object: not caught", n)
+		}
+	}
+}
+
+func TestEmptyNamesAreRefusedAtSealTime(t *testing.T) {
+	k := testKeyHex()
+	for n, s := range map[string]SecretEntry{
+		"empty namespace": secretWith("", "s", "k", []byte(k)),
+		"empty name":      secretWith("ns", "", "k", []byte(k)),
+		"empty key":       secretWith("ns", "s", "", []byte(k)),
+	} {
+		in := []SecretEntry{s}
+		if _, err := WithholdMasterKey(k, in, nil); err == nil {
+			t.Fatalf("%s: accepted", n)
+		}
+		if len(in[0].Data) != 1 {
+			t.Fatalf("%s: mutated", n)
+		}
+	}
+}
+
+func TestReinsertEmptyNamespaceOrSecretIsRefusedByEmptiness(t *testing.T) {
+	k := testKeyHex()
+	for n, c := range map[string]struct {
+		s SecretEntry
+		p WithheldPlace
+	}{
+		"empty namespace": {secretWith("", "s", "x", nil), WithheldPlace{Namespace: "", Secret: "s", Key: "k", Form: "hex-lower"}},
+		"empty secret":    {secretWith("ns", "", "x", nil), WithheldPlace{Namespace: "ns", Secret: "", Key: "k", Form: "hex-lower"}},
+	} {
+		err := ReinsertMasterKey([]SecretEntry{c.s}, []WithheldPlace{c.p}, k)
+		if err == nil || !strings.Contains(err.Error(), "no complete Secret key") {
+			t.Fatalf("%s: not refused for emptiness", n)
+		}
 	}
 }

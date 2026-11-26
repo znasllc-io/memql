@@ -38,9 +38,11 @@ func (e *EmbeddedKeyError) Error() string {
 	return m
 }
 
-// KeyForms returns every spelling the key is searched for: the raw 32 bytes,
-// lower- and upper-case hex, base64 of the raw bytes in the four standard
-// encodings, and base64 (StdEncoding) of the lower- and upper-case hex.
+// KeyForms returns the exact spellings of the key: the raw 32 bytes, lower- and
+// upper-case hex, base64 of the raw bytes in the four standard encodings, and
+// base64 (StdEncoding) of the lower- and upper-case hex. They serve the
+// whole-value check; the substring scan uses alignment-stable cores (see
+// keyScanner), which also catch these inside longer text.
 func KeyForms(masterKeyHex string) ([][]byte, error) {
 	raw, err := ParseMasterKey(masterKeyHex)
 	if err != nil {
@@ -72,6 +74,12 @@ func KeyForms(masterKeyHex string) ([][]byte, error) {
 // multiple of 3 is encoded without padding, in the standard and the URL
 // alphabet. Any base64 text containing the key at that alignment contains
 // that core, whatever surrounds it. Cores are case-sensitive.
+//
+// Line-wrapped copies (GNU base64 at 76 columns, PEM at 64, xxd -p at 60) are
+// caught by also searching a copy of the haystack with ASCII whitespace
+// removed, for hex and cores; the raw-bytes search stays on the original.
+// Accepted limits, not searched: nested encodings (base64 of base64), base64
+// of mixed-case hex, and colon-separated hex.
 type keyScanner struct {
 	lowerHex []byte
 	raw      []byte
@@ -103,7 +111,30 @@ func (s *keyScanner) contains(h []byte) bool {
 	if len(h) == 0 {
 		return false
 	}
-	if bytes.Contains(bytes.ToLower(h), s.lowerHex) || bytes.Contains(h, s.raw) {
+	if bytes.Contains(h, s.raw) {
+		return true
+	}
+	if s.containsText(h) {
+		return true
+	}
+	// JSON-encoded objects spell a newline as the two characters \n, so those
+	// escapes go too; neither alphabet used here contains a backslash.
+	orig := len(h)
+	for _, esc := range []string{`\n`, `\r`, `\t`} {
+		h = bytes.ReplaceAll(h, []byte(esc), nil)
+	}
+	stripped := bytes.Map(func(r rune) rune {
+		switch r {
+		case ' ', '\t', '\r', '\n':
+			return -1
+		}
+		return r
+	}, h)
+	return len(stripped) != orig && s.containsText(stripped)
+}
+
+func (s *keyScanner) containsText(h []byte) bool {
+	if bytes.Contains(bytes.ToLower(h), s.lowerHex) {
 		return true
 	}
 	for _, c := range s.cores {
@@ -130,12 +161,22 @@ type withheldRef struct {
 	idx   int
 }
 
+// Place shapes (a component that itself holds key material is replaced by
+// "<redacted: contains the master key>"): <ns>/<secret> for a Secret's name,
+// <ns>/<secret>/<key>, <ns>/<secret>/annotation:<name>,
+// <ns>/<secret>/label:<name>, and object:<Kind>/<ns>/<name>.
+//
 // WithholdMasterKey removes, in place, every Data value that is the key in hex
 // with only whitespace around it, and returns those places sorted by
 // namespace, secret, key. Any other appearance (inside a longer value, a
 // label, an annotation, a whole value in a non-hex form, or an object's JSON)
 // returns an *EmbeddedKeyError naming the first location in the same order.
-// It scans first and mutates last, so an error leaves every input unchanged.
+// Names are scanned too (Secret, Data key, label and annotation keys, object
+// kind, namespace and name), and every scan also searches a whitespace-stripped
+// copy so line-wrapped encodings are caught. Two Secrets with one (namespace,
+// name), a Secret with an empty namespace or name, or an empty Data key are
+// refused, because ReinsertMasterKey could not restore such a place. It scans
+// first and mutates last, so an error leaves every input unchanged.
 func WithholdMasterKey(masterKeyHex string, secrets []SecretEntry, objects []ObjectEntry) ([]WithheldPlace, error) {
 	sc, err := newKeyScanner(masterKeyHex)
 	if err != nil {
@@ -148,6 +189,14 @@ func WithholdMasterKey(masterKeyHex string, secrets []SecretEntry, objects []Obj
 	// opened back to a single file, so refuse before touching anything.
 	seen := map[[2]string]bool{}
 	for _, s := range secrets {
+		if s.Namespace == "" || s.Name == "" {
+			return nil, fmt.Errorf("a Secret has an empty namespace or name: %q/%q", red(sc, s.Namespace), red(sc, s.Name))
+		}
+		for k := range s.Data {
+			if k == "" {
+				return nil, fmt.Errorf("Secret %s/%s has an empty Data key", red(sc, s.Namespace), red(sc, s.Name))
+			}
+		}
 		k := [2]string{s.Namespace, s.Name}
 		if seen[k] {
 			return nil, fmt.Errorf("two Secrets share the name %s/%s", red(sc, s.Namespace), red(sc, s.Name))
