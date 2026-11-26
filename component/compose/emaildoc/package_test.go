@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 )
 
 // pngFile is the bytes of a small PNG. Different sides make different files.
@@ -370,4 +371,131 @@ func TestReadPackageEmailFixtureTree(t *testing.T) {
 func mustSub(t *testing.T, dir string) fs.FS {
 	t.Helper()
 	return os.DirFS(dir)
+}
+
+// A bad picture reference is one problem for its file; the rest is still read,
+// on a fake tree and on a real directory.
+func TestReadPackageEmailBadReferencesDoNotAbort(t *testing.T) {
+	png := pngFile(t, 4)
+	refs := []string{"file:templates/a\x00b.png", "file:templates/bad.email.json/a.png", "file:templates/" + strings.Repeat("n", 5000) + ".png", "file:templates/x/\x01.png"}
+	dir := t.TempDir()
+	mapTree := fstest.MapFS{"templates/good.email.json": {Data: templateFile(t, customDoc("S"), "Good")}}
+	write := func(p string, data []byte) {
+		full := dir + "/" + p
+		if err := os.MkdirAll(full[:strings.LastIndex(full, "/")], 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("templates/good.email.json", templateFile(t, customDoc("S"), "Good"))
+	for i, ref := range refs {
+		p := fmt.Sprintf("templates/bad%d.email.json", i)
+		data := templateFile(t, welcomeDoc(t, ref), "Bad")
+		mapTree[p] = &fstest.MapFile{Data: data}
+		write(p, data)
+	}
+	_ = png
+	for name, tree := range map[string]fs.FS{"map": mapTree, "dir": os.DirFS(dir)} {
+		templates, _, problems, err := ReadPackageEmail(tree)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if len(templates) != 1 || templates[0].Slug != "good" || len(problems) != len(refs) {
+			t.Errorf("%s: templates %d, problems %+v", name, len(templates), problems)
+		}
+	}
+}
+
+func TestReadPackageEmailBoundsRepeatedReferences(t *testing.T) {
+	doc := welcomeDoc(t, "file:templates/x/p.png")
+	for i := 0; i < 5000; i++ {
+		b := *findBlock(doc.Blocks, "hero")
+		b.ID = fmt.Sprintf("r%d", i)
+		doc.Blocks = append(doc.Blocks, b)
+	}
+	tree := fstest.MapFS{
+		"templates/x.email.json":  {Data: templateFile(t, doc, "X")},
+		"templates/x/p.png":       {Data: padded(t, 4, 300000, 0)},
+		"templates/ok.email.json": {Data: templateFile(t, customDoc("S"), "Ok")},
+	}
+	start := time.Now()
+	templates, _, problems, err := ReadPackageEmail(tree)
+	if err != nil || len(templates) != 1 || len(problems) != 1 || problems[0].Path != "templates/x.email.json" {
+		t.Fatalf("%v %d %+v", err, len(templates), problems)
+	}
+	if took := time.Since(start); took > time.Second {
+		t.Fatalf("took %s", took)
+	}
+	// A few references to a large picture stop on the running total.
+	doc = welcomeDoc(t, "file:templates/x/p.png")
+	for i := 0; i < 10; i++ {
+		b := *findBlock(doc.Blocks, "hero")
+		b.ID = fmt.Sprintf("r%d", i)
+		doc.Blocks = append(doc.Blocks, b)
+	}
+	tree["templates/x.email.json"] = &fstest.MapFile{Data: templateFile(t, doc, "X")}
+	tree["templates/x/p.png"] = &fstest.MapFile{Data: padded(t, 4, 700000, 0)}
+	_, _, problems, _ = ReadPackageEmail(tree)
+	if len(problems) != 1 || !strings.Contains(problems[0].Message, "2 MiB") {
+		t.Fatalf("%+v", problems)
+	}
+}
+
+func TestReadPackageEmailRefusesLinkedDirectoriesAndFiles(t *testing.T) {
+	png := pngFile(t, 4)
+	root := t.TempDir()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(os.MkdirAll(root+"/real/pics", 0o755))
+	must(os.WriteFile(root+"/real/pics/a.png", png, 0o644))
+	must(os.MkdirAll(root+"/email/templates", 0o755))
+	must(os.Symlink(root+"/real/pics", root+"/email/linked"))
+	must(os.Symlink(root+"/real/pics/a.png", root+"/email/file.png"))
+	must(os.WriteFile(root+"/email/templates/dir.email.json", templateFile(t, welcomeDoc(t, "file:linked/a.png"), "D"), 0o644))
+	must(os.WriteFile(root+"/email/templates/file.email.json", templateFile(t, welcomeDoc(t, "file:file.png"), "F"), 0o644))
+	must(os.WriteFile(root+"/email/real.png", png, 0o644))
+	must(os.WriteFile(root+"/email/templates/real.email.json", templateFile(t, welcomeDoc(t, "file:real.png"), "R"), 0o644))
+	// A linked template file is refused too.
+	must(os.Symlink(root+"/email/templates/real.email.json", root+"/email/templates/ln.email.json"))
+	templates, _, problems, err := ReadPackageEmail(os.DirFS(root + "/email"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(templates) != 1 || templates[0].Slug != "real" || len(problems) != 3 {
+		t.Fatalf("templates %d, problems %+v", len(templates), problems)
+	}
+}
+
+func TestReadPackageEmailCapsProblems(t *testing.T) {
+	tree := fstest.MapFS{}
+	for i := 0; i < 120; i++ {
+		tree[fmt.Sprintf("templates/b%03d.email.json", i)] = &fstest.MapFile{Data: []byte("{")}
+	}
+	_, _, problems, err := ReadPackageEmail(tree)
+	if err != nil || len(problems) != 51 || problems[50].Message != "and 70 more files were skipped" {
+		t.Fatalf("%v %d %+v", err, len(problems), problems[len(problems)-1])
+	}
+}
+
+func TestReadPackageEmailKitTotals(t *testing.T) {
+	// Many references to one large picture across a kit's slots stop early.
+	k := testKit(t)
+	k.Logo.Src, k.Logo.OnColour, k.Logo.Wide = "file:brand/big.png", "file:brand/big.png", "file:brand/big.png"
+	k.Signature = &BrandSignature{Photo: "file:brand/big.png", Picture: "file:brand/big.png"}
+	k.Social = nil
+	data, _ := k.JSON()
+	tree := fstest.MapFS{"brand.json": {Data: data}, "brand/big.png": {Data: padded(t, 4, 400000, 0)}}
+	kit, _, problems, _ := func() (any, any, []PackageProblem, error) {
+		_, kit, problems, err := ReadPackageEmail(tree)
+		return kit, nil, problems, err
+	}()
+	if len(problems) != 1 || problems[0].Path != "brand.json" {
+		t.Fatalf("%v %+v", kit, problems)
+	}
 }

@@ -8,8 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"image"
 	"io/fs"
+	"net/http"
 	"path"
 	"regexp"
 	"slices"
@@ -44,13 +44,11 @@ const (
 	MaxPackageImages = MaxImages
 	maxSlugLength    = 80
 	maxNameLength    = 200
+	maxProblems      = 50
 	templateSuffix   = ".email.json"
 )
 
 var slugPattern = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
-
-// pictureKeys are the members of a template or kit file that hold a picture.
-var pictureKeys = map[string]bool{"src": true, "icon": true, "onColour": true, "wide": true, "photo": true, "picture": true}
 
 // PackageTemplate is one valid template file. JSON is the canonical document
 // with its pictures inlined and the top-level "name" first; Hash is its sha256.
@@ -81,158 +79,196 @@ type PackagePicture struct {
 // ReadPackageEmail reads the email/ tree. An invalid file becomes a problem and
 // is left out; err is only for a tree that cannot be read. Templates come in
 // path order.
+//
+// The tree must be a tree of plain files. A link anywhere on the way to a file,
+// a directory link included, is refused as a problem, as far as the fs.FS can
+// say (a directory entry's type is read for every component, which os.DirFS and
+// fstest.MapFS both report). At most maxProblems problems are returned; the
+// files past them are not read and one more problem counts them.
 func ReadPackageEmail(tree fs.FS) (templates []PackageTemplate, kit *PackageKit, problems []PackageProblem, err error) {
-	entries, err := fs.ReadDir(tree, "templates")
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return nil, nil, nil, err
+	skipped := 0
+	report := func(p PackageProblem) {
+		if len(problems) < maxProblems {
+			problems = append(problems, p)
+		} else {
+			skipped++
+		}
 	}
 	var files []string
-	for _, entry := range entries {
-		if !entry.IsDir() && strings.HasSuffix(entry.Name(), templateSuffix) {
-			files = append(files, entry.Name())
+	if pathLinked(tree, "templates") {
+		report(PackageProblem{"templates", "The templates folder is a link; use a plain folder."})
+	} else {
+		entries, err := fs.ReadDir(tree, "templates")
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return nil, nil, nil, err
+		}
+		for _, entry := range entries {
+			if !entry.IsDir() && strings.HasSuffix(entry.Name(), templateSuffix) {
+				files = append(files, entry.Name())
+			}
 		}
 	}
 	sort.Strings(files)
 	for _, file := range files {
 		filePath := "templates/" + file
+		if len(problems) >= maxProblems {
+			skipped++
+			continue
+		}
 		if len(templates) >= MaxPackageTemplates {
-			problems = append(problems, PackageProblem{filePath, fmt.Sprintf("A package carries at most %d templates; this one is left out.", MaxPackageTemplates)})
+			report(PackageProblem{filePath, fmt.Sprintf("A package carries at most %d templates; this one is left out.", MaxPackageTemplates)})
 			continue
 		}
 		slug := strings.TrimSuffix(file, templateSuffix)
 		if len(slug) > maxSlugLength || !slugPattern.MatchString(slug) {
-			problems = append(problems, PackageProblem{filePath, "The file name must be 1 to 80 lowercase letters, digits and dashes before .email.json."})
+			report(PackageProblem{filePath, "The file name must be 1 to 80 lowercase letters, digits and dashes before .email.json."})
 			continue
 		}
-		template, problem, err := readTemplate(tree, filePath, slug)
-		if err != nil {
-			return nil, nil, nil, err
-		}
+		template, problem := readTemplate(tree, filePath, slug)
 		if problem != "" {
-			problems = append(problems, PackageProblem{filePath, problem})
+			report(PackageProblem{filePath, problem})
 			continue
 		}
 		templates = append(templates, template)
 	}
 
 	if _, err := fs.Stat(tree, "brand.json"); err == nil {
-		k, problem, err := readKit(tree)
-		if err != nil {
-			return nil, nil, nil, err
-		}
+		k, problem := readKit(tree)
 		if problem != "" {
-			problems = append(problems, PackageProblem{"brand.json", problem})
+			report(PackageProblem{"brand.json", problem})
 		} else {
 			kit = k
 		}
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return nil, nil, nil, err
 	}
+	if skipped > 0 {
+		problems = append(problems, PackageProblem{"templates", fmt.Sprintf("and %d more files were skipped", skipped)})
+	}
 	return templates, kit, problems, nil
 }
 
-func readTemplate(tree fs.FS, filePath, slug string) (PackageTemplate, string, error) {
-	data, problem, err := readRegular(tree, filePath, MaxBytes)
-	if err != nil || problem != "" {
-		return PackageTemplate{}, fileProblem(problem), err
+func readTemplate(tree fs.FS, filePath, slug string) (PackageTemplate, string) {
+	data, fault := readRegular(tree, filePath, MaxBytes)
+	if fault != nil {
+		return PackageTemplate{}, "The file " + fault.Error() + "."
 	}
-	fields, problem, err := inlinePictures(tree, data, MaxPackageImages)
-	if err != nil || problem != "" {
-		return PackageTemplate{}, problem, err
+	fields, problem := inlinePictures(tree, data, MaxPackageImages, MaxBytes)
+	if problem != "" {
+		return PackageTemplate{}, problem
 	}
 	rawName, ok := fields["name"]
 	delete(fields, "name")
 	name, isText := rawName.(string)
 	switch {
 	case !ok:
-		return PackageTemplate{}, `The file needs a top-level "name", the template's name.`, nil
+		return PackageTemplate{}, `The file needs a top-level "name", the template's name.`
 	case !isText || strings.TrimSpace(name) == "" || utf8.RuneCountInString(name) > maxNameLength:
-		return PackageTemplate{}, `The "name" must be text of 1 to 200 characters.`, nil
+		return PackageTemplate{}, `The "name" must be text of 1 to 200 characters.`
 	}
 	doc, err := Parse(encodeObject(fields))
 	if err != nil {
-		return PackageTemplate{}, err.Error(), nil
+		return PackageTemplate{}, err.Error()
 	}
 	canonical, err := doc.JSON()
 	if err != nil {
-		return PackageTemplate{}, "", err
+		return PackageTemplate{}, err.Error()
 	}
 	if len(canonical) > MaxBytes {
-		return PackageTemplate{}, ErrFileTooLarge.Error(), nil
+		return PackageTemplate{}, ErrFileTooLarge.Error()
 	}
 	body := withName(name, canonical)
-	return PackageTemplate{Path: filePath, Slug: slug, Name: name, Document: doc, JSON: body, Hash: hashOf(body)}, "", nil
+	return PackageTemplate{Path: filePath, Slug: slug, Name: name, Document: doc, JSON: body, Hash: hashOf(body)}, ""
 }
 
-func readKit(tree fs.FS) (*PackageKit, string, error) {
-	data, problem, err := readRegular(tree, "brand.json", MaxBytes)
-	if err != nil || problem != "" {
-		return nil, fileProblem(problem), err
+func readKit(tree fs.FS) (*PackageKit, string) {
+	data, fault := readRegular(tree, "brand.json", MaxBytes)
+	if fault != nil {
+		return nil, "The file " + fault.Error() + "."
 	}
-	fields, problem, err := inlinePictures(tree, data, 0)
-	if err != nil || problem != "" {
-		return nil, problem, err
+	// ParseBrandKit bounds the kit's pictures itself (its slots are fixed, at
+	// most eight social icons, and their total length stays under
+	// MaxBytes-brandHeadroom); the same total is applied while reading so a
+	// hostile file stops early.
+	fields, problem := inlinePictures(tree, data, 0, MaxBytes-brandHeadroom)
+	if problem != "" {
+		return nil, problem
 	}
 	encoded := encodeObject(fields)
 	if len(encoded) > MaxBytes {
-		return nil, ErrFileTooLarge.Error(), nil
+		return nil, ErrFileTooLarge.Error()
 	}
 	kit, err := ParseBrandKit(encoded)
 	if err != nil {
-		return nil, err.Error(), nil
+		return nil, err.Error()
 	}
 	canonical, err := kit.JSON()
 	if err != nil {
-		return nil, "", err
+		return nil, err.Error()
 	}
-	return &PackageKit{Kit: kit, JSON: canonical, Hash: hashOf(canonical)}, "", nil
+	return &PackageKit{Kit: kit, JSON: canonical, Hash: hashOf(canonical)}, ""
 }
 
-// readRegular reads a file that is not a link and is at most limit bytes. A
-// problem is a sentence; err is a tree that cannot be read.
-func readRegular(tree fs.FS, name string, limit int) ([]byte, string, error) {
+// fault is why a file cannot be used, as the end of "The file ...".
+type fault string
+
+func (f fault) Error() string { return string(f) }
+
+const (
+	faultMissing  fault = "is not in the package"
+	faultLink     fault = "is a link; use a plain file"
+	faultNotFile  fault = "is not a file"
+	faultTooLarge fault = "is larger than the limit"
+	faultUnread   fault = "could not be read"
+)
+
+// readRegular reads a file that is not a link, on a path with no link in it,
+// and is at most limit bytes. Any failure is a fault, never a reason to stop
+// reading the package.
+func readRegular(tree fs.FS, name string, limit int) ([]byte, error) {
 	info, err := fs.Stat(tree, name)
 	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil, "is not in the package", nil
-		}
-		return nil, "", err
+		return nil, faultMissing
 	}
-	if linked(tree, name) || info.Mode()&fs.ModeSymlink != 0 {
-		return nil, "is a link; use a plain file", nil
+	if pathLinked(tree, name) || info.Mode()&fs.ModeSymlink != 0 {
+		return nil, faultLink
 	}
 	if !info.Mode().IsRegular() {
-		return nil, "is not a file", nil
+		return nil, faultNotFile
 	}
 	if info.Size() > int64(limit) {
-		return nil, "is larger than the limit", nil
+		return nil, faultTooLarge
 	}
 	data, err := fs.ReadFile(tree, name)
 	if err != nil {
-		return nil, "", err
+		return nil, faultUnread
 	}
 	if len(data) > limit {
-		return nil, "is larger than the limit", nil
+		return nil, faultTooLarge
 	}
-	return data, "", nil
+	return data, nil
 }
 
-func fileProblem(problem string) string {
-	if problem == "" {
-		return ""
-	}
-	return "The file " + problem + "."
-}
-
-// linked reports whether the directory entry for name is a symbolic link.
-func linked(tree fs.FS, name string) bool {
-	entries, err := fs.ReadDir(tree, path.Dir(name))
-	if err != nil {
-		return false
-	}
-	for _, e := range entries {
-		if e.Name() == path.Base(name) {
-			return e.Type()&fs.ModeSymlink != 0
+// pathLinked reports whether any component of name is a symbolic link, by the
+// type of its directory entry.
+func pathLinked(tree fs.FS, name string) bool {
+	parts := strings.Split(name, "/")
+	for i := range parts {
+		dir := "."
+		if i > 0 {
+			dir = strings.Join(parts[:i], "/")
+		}
+		entries, err := fs.ReadDir(tree, dir)
+		if err != nil {
+			return false
+		}
+		for _, e := range entries {
+			if e.Name() == parts[i] {
+				if e.Type()&fs.ModeSymlink != 0 {
+					return true
+				}
+				break
+			}
 		}
 	}
 	return false
@@ -240,45 +276,58 @@ func linked(tree fs.FS, name string) bool {
 
 // inlinePictures decodes a file into an object and replaces every file:
 // picture in it with the embedded picture. maxPictures bounds the distinct
-// pictures (0 is no bound). The problem is a sentence; for a file it says
-// "the file ..." and the caller names the file.
-func inlinePictures(tree fs.FS, data []byte, maxPictures int) (map[string]any, string, error) {
+// pictures (0 is no bound) and maxBytes the characters of all the embedded
+// pictures together, counted as each is inlined, so a file that names one
+// picture over and over stops early. The problem is a sentence.
+func inlinePictures(tree fs.FS, data []byte, maxPictures, maxBytes int) (map[string]any, string) {
 	if len(data) > MaxBytes {
-		return nil, ErrFileTooLarge.Error(), nil
+		return nil, ErrFileTooLarge.Error()
 	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.UseNumber()
 	var root any
 	if err := decoder.Decode(&root); err != nil {
-		return nil, "The file is not valid JSON: " + err.Error(), nil
+		return nil, "The file is not valid JSON: " + err.Error()
 	}
 	if decoder.More() {
-		return nil, "The file contains more than one JSON value.", nil
+		return nil, "The file contains more than one JSON value."
 	}
 	fields, ok := root.(map[string]any)
 	if !ok {
-		return nil, "The file must be a JSON object.", nil
+		return nil, "The file must be a JSON object."
 	}
-	in := &inliner{tree: tree, max: maxPictures, seen: map[string]bool{}}
+	in := &inliner{tree: tree, maxPictures: maxPictures, maxBytes: maxBytes, cache: map[string]string{}}
 	if err := in.walk(fields); err != nil {
 		var p pictureError
 		if errors.As(err, &p) {
-			return nil, string(p), nil
+			return nil, string(p)
 		}
-		return nil, "", err
+		return nil, err.Error()
 	}
-	return fields, "", nil
+	return fields, ""
 }
+
+// maxPictureRefs is the most picture references one file may hold.
+const maxPictureRefs = 64
 
 type pictureError string
 
 func (e pictureError) Error() string { return string(e) }
 
 type inliner struct {
-	tree fs.FS
-	max  int
-	seen map[string]bool
+	tree        fs.FS
+	maxPictures int
+	maxBytes    int
+	cache       map[string]string // cleaned path -> embedded picture
+	refs        int
+	bytes       int
 }
+
+// pictureKeys are the members that hold a picture. The list is coupled to the
+// json names of Document's blocks (src, links[].icon) and BrandKit's file
+// (logo.src/onColour/wide, signature photo/name.src/picture, social[].icon); a
+// new picture member there must be added here.
+var pictureKeys = map[string]bool{"src": true, "icon": true, "onColour": true, "wide": true, "photo": true, "picture": true}
 
 func (in *inliner) walk(v any) error {
 	switch v := v.(type) {
@@ -321,40 +370,58 @@ func (in *inliner) resolve(ref string) (string, error) {
 	if !ok {
 		return ref, nil
 	}
-	fail := func(why string) (string, error) {
-		return "", pictureError(fmt.Sprintf("The picture %s %s.", clip(ref, 80), why))
+	if in.refs++; in.refs > maxPictureRefs {
+		return "", pictureError(fmt.Sprintf("The file names more than %d pictures.", maxPictureRefs))
 	}
-	if name == "" || strings.Contains(name, `\`) || strings.HasPrefix(name, "/") || !fs.ValidPath(name) || path.Clean(name) != name {
-		return fail("must be a path inside the email folder, without .. or a leading slash")
-	}
-	data, problem, err := readRegular(in.tree, name, MaxImageBytes)
-	if err != nil {
-		return "", err
-	}
-	switch problem {
-	case "":
-	case "is not in the package":
-		return fail("is not in the package")
-	case "is larger than the limit":
-		return fail("is larger than 1 MiB")
-	default:
-		return fail(problem)
-	}
-	_, format, err := image.DecodeConfig(bytes.NewReader(data))
-	if err != nil || (format != "png" && format != "jpeg" && format != "gif") {
-		return fail("is not a PNG, JPEG or GIF")
-	}
-	if err := compose.EmailImageData(data, "image/"+format); err != nil {
-		return fail("cannot be used: " + err.Error())
-	}
-	uri := embeddedURI("image/"+format, data)
-	if !in.seen[uri] {
-		in.seen[uri] = true
-		if in.max > 0 && len(in.seen) > in.max {
-			return "", pictureError(fmt.Sprintf("A template may use at most %d pictures.", in.max))
+	uri, cached := in.cache[name]
+	if !cached {
+		var err error
+		if uri, err = in.load(ref, name); err != nil {
+			return "", err
+		}
+		in.cache[name] = uri
+		if in.maxPictures > 0 && len(in.cache) > in.maxPictures {
+			return "", pictureError(fmt.Sprintf("A template may use at most %d pictures.", in.maxPictures))
 		}
 	}
+	if in.bytes += len(uri); in.bytes > in.maxBytes {
+		return "", pictureError(ErrFileTooLarge.Error())
+	}
 	return uri, nil
+}
+
+func (in *inliner) load(ref, name string) (string, error) {
+	fail := func(why string) (string, error) {
+		return "", pictureError(fmt.Sprintf("The picture %s %s.", clip(strings.Map(printable, ref), 80), why))
+	}
+	if name == "" || strings.ContainsAny(name, `\`) || strings.HasPrefix(name, "/") || strings.IndexFunc(name, func(r rune) bool { return r < 0x20 || r == 0x7f }) >= 0 ||
+		!fs.ValidPath(name) || path.Clean(name) != name {
+		return fail("must be a path inside the email folder, without .. or a leading slash")
+	}
+	data, err := readRegular(in.tree, name, MaxImageBytes)
+	if err != nil {
+		if f, ok := err.(fault); ok && f == faultTooLarge {
+			return fail("is larger than 1 MiB")
+		}
+		return fail(err.Error())
+	}
+	mime := http.DetectContentType(data)
+	if mime != "image/png" && mime != "image/jpeg" && mime != "image/gif" {
+		return fail("is not a PNG, JPEG or GIF")
+	}
+	if err := compose.EmailImageData(data, mime); err != nil {
+		return fail("cannot be used: " + err.Error())
+	}
+	return embeddedURI(mime, data), nil
+}
+
+// printable maps a control character to a space, so a hostile name cannot
+// reach a message as itself.
+func printable(r rune) rune {
+	if r < 0x20 || r == 0x7f {
+		return ' '
+	}
+	return r
 }
 
 func embeddedURI(mime string, data []byte) string {
