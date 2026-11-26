@@ -170,7 +170,7 @@ export interface FakeSeed {
    * Error refuses the read. A template the `templates` seed does not hold is
    * not found.
    */
-  templateContent?: Record<string, { document?: Row | null; textBody?: string; htmlBody?: string } | Error>;
+  templateContent?: Record<string, { document?: Row | null; textBody?: string; htmlBody?: string; packageSource?: Row; pendingVersion?: Row } | Error>;
   /**
    * Organization id -> its OWN layouts, as `emailLayouts` lists them (the
    * builtin puts the four built-ins first, and so does this double). An Error
@@ -451,6 +451,11 @@ export function fakeConnection(seed: FakeSeed = {}) {
       // An email MemQL is writing (Task 23): cancelled, or written again.
       campaignCancelComposition: vi.fn(async (args: Record<string, unknown>) => rowsResult([{ templateId: args.templateId, revision: "2026-10-01T00:00:01Z", state: "failed" }])),
       campaignRetryComposition: vi.fn(async (args: Record<string, unknown>) => rowsResult([{ templateId: args.templateId, goalId: "goal-2", revision: "2026-10-01T00:00:02Z", state: "writing" }])),
+      // Email as code: a newer version from the package, used or dismissed,
+      // and an organization's emails exported as a package's email/ folder.
+      campaignUsePackageVersion: vi.fn(async (_args: Record<string, unknown>) => rowsResult([{ revision: "2026-11-25T10:00:00Z" }])),
+      campaignDismissPackageVersion: vi.fn(async (_args: Record<string, unknown>) => rowsResult([{ revision: "2026-11-25T10:00:01Z" }])),
+      campaignExportEmail: vi.fn(async (_args: Record<string, unknown>) => rowsResult([{ zip: "UEsFBgAAAAAAAAAAAAAAAAAAAAAAAA==" }])),
       createSenderIdentity: vi.fn(async (_args: Record<string, unknown>) => rowsResult([])),
       updateSenderIdentity: vi.fn(async (_args: Record<string, unknown>) => rowsResult([])),
       setSenderIdentityStatus: vi.fn(async (_args: Record<string, unknown>) => rowsResult([])),

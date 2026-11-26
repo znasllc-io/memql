@@ -5,6 +5,7 @@ import { Button, Caption, Fact, Facts, Field, Notice, Select, Subhead } from "..
 import { flatten } from "../../kit/rows";
 import { manifestYaml } from "../../apps/deployables/packages/manifest";
 import type { PackageManifest } from "../../apps/deployables/packages/rows";
+import { useExportEmail } from "../../apps/email/actions";
 
 type Reply = { status: string; manifest?: PackageManifest | null; yaml?: string };
 
@@ -14,6 +15,13 @@ type Reply = { status: string; manifest?: PackageManifest | null; yaml?: string 
  * A subject of the page that holds it (Email -> Settings, and the Connections
  * page of an app that sets up email), not a box of its own: its heading is
  * `Package` and its acts stand on the right edge beneath what it says.
+ *
+ * EXPORT EMAILS (email as code) downloads the organization's email/ folder --
+ * every template that is not archived and the brand kit, with their pictures --
+ * as email.zip, to commit beside the manifest. The files belong to the package
+ * loaded here: its name is what the export records on each template, and what a
+ * deploy of that package finds them by, so with no package loaded the act is
+ * absent rather than guessing one.
  */
 export function CampaignPackageConfig({ accountId, organizationName, onImported }: {
   accountId: string; organizationName: string; onImported: () => void;
@@ -27,6 +35,7 @@ export function CampaignPackageConfig({ accountId, organizationName, onImported 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
+  const emails = useExportEmail();
   const run = useCallback(async (action: string, text = "", selected = "", confirmed = false): Promise<Reply | null> => {
     if (!connection || pending.current) return null;
     const request = new AbortController();
@@ -72,6 +81,17 @@ export function CampaignPackageConfig({ accountId, organizationName, onImported 
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     setMessage("Configuration exported.");
   }
+  async function exportEmails(name: string): Promise<boolean> {
+    setMessage("");
+    const zip = await emails.exportAll(accountId, name);
+    if (zip === "") return false;
+    const bytes = Uint8Array.from(atob(zip), (c) => c.charCodeAt(0));
+    const url = URL.createObjectURL(new Blob([bytes], {type:"application/zip"}));
+    const link = document.createElement("a"); link.href = url; link.download = "email.zip"; link.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    setMessage("Emails exported. Review them and commit email/ beside memql-package.yaml.");
+    return true;
+  }
   return <section className="os-app-stack" aria-label="Package">
     <Subhead>Package</Subhead>
     <Caption>{manifest ? `${manifest.name} · memql-package.yaml` : "Load your package to keep its Deployables and add email configuration to the same file."}</Caption>
@@ -79,6 +99,7 @@ export function CampaignPackageConfig({ accountId, organizationName, onImported 
     <div className="os-panel-actions">
       <Button busy={busy} onClick={() => file.current?.click()}>Load package</Button>
       <Button busy={busy} onClick={() => { void exportConfiguration(); }}>Export configuration</Button>
+      {manifest?.name ? <Button busy={emails.busy} onClick={() => exportEmails(manifest.name)}>Export emails</Button> : null}
     </div>
     {domains.length ? <details><summary>Import email configuration</summary>
       <div className="os-app-stack">
@@ -91,5 +112,6 @@ export function CampaignPackageConfig({ accountId, organizationName, onImported 
     </details> : null}
     {message ? <Notice tone="info" sentence={message}/> : null}
     {error ? <Notice tone="error" sentence="Package configuration could not be completed." detail={error}/> : null}
+    {emails.error ? <Notice tone="error" sentence="The emails weren't exported." detail={emails.error}/> : null}
   </section>;
 }

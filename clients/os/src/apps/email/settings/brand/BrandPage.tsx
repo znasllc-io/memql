@@ -5,7 +5,7 @@ import { refusalSentence } from "@znasllc-io/memql-sdk-core/client";
 import { AutoRefresh, Button, ContentSkeleton, Details, EmptyState, Head, Notice } from "../../../../kit";
 import { ActionBar, type Act, type ActionBarTone } from "../../../../kit/ActionBar";
 import type { UploadProvider } from "../../../../items/upload";
-import { useSaveBrandKit } from "../../actions";
+import { usePackageVersion, useSaveBrandKit } from "../../actions";
 import type { BrandKitRecord } from "../../rows";
 import { Preview, type PreviewPlace } from "../../templates/Preview";
 import { useBrandPreview, type Reading } from "../../useEmail";
@@ -47,6 +47,14 @@ import { draftFromKit, draftProblem, kitFromDraft, sameKit, type BrandDraft, typ
 // within Logo the picture in focus, chooses the layout.
 
 const PREVIEW_PAUSE_MS = 400;
+
+// A NEWER VERSION FROM THE PACKAGE (email as code): a deploy that could not
+// write the package's brand.json over this kit left it waiting. The same quiet
+// notice a template's page shows, under the title; the bar offers Use it and
+// Dismiss only while nothing here is being edited -- a person's edit comes
+// first, and its save keeps the version waiting -- each held to the revision
+// the page read.
+const WAITING = "A newer version from the package is waiting.";
 
 const ARTICLE = "builtin:article";
 const LETTER = "builtin:letter";
@@ -155,6 +163,8 @@ function BrandEditor({ accountId, head, context, brand, uploads }: {
   uploads: UploadProvider;
 }) {
   const saving = useSaveBrandKit();
+  const versions = usePackageVersion();
+  const [versionAct, setVersionAct] = useState<"use" | "dismiss" | null>(null);
   const [base, setBase] = useState<Base>(() => baseOf(brand.value));
   const [draft, setDraft] = useState<BrandDraft>(base.draft);
   const [lost, setLost] = useState(false);
@@ -243,6 +253,16 @@ function BrandEditor({ accountId, head, context, brand, uploads }: {
     }
   }
 
+  /** Use or dismiss the waiting version, at the revision the page read; the kit is read again after. */
+  async function decide(act: "use" | "dismiss"): Promise<boolean> {
+    const revision = base.record?.revision ?? "";
+    setVersionAct(act);
+    const answered = act === "use" ? await versions.use({ accountId }, revision) : await versions.dismiss({ accountId }, revision);
+    if (answered !== "" || versions.lost()) void brand.reload();
+    if (answered !== "") setVersionAct(null);
+    return answered !== "";
+  }
+
   function discard() {
     saving.reset();
     setLost(false);
@@ -251,11 +271,16 @@ function BrandEditor({ accountId, head, context, brand, uploads }: {
     void brand.reload();
   }
 
+  const waiting = !changed && (base.record?.pendingVersion ?? null) !== null;
   const acts: Act[] = [];
   if (changed && !saving.busy) acts.push({ label: "Discard changes", text: true, onAct: discard });
   if (offerSave) acts.push({ label: "Save", tone: "primary", busy: saving.busy, onAct: () => void save() });
-  const state = saving.busy ? "Saving" : changed ? "Not saved yet" : exists ? "Saved" : "Not set up";
-  const tone: ActionBarTone = saving.busy ? "busy" : changed ? "none" : exists ? "live" : "paused";
+  if (waiting && !saving.busy) {
+    acts.push({ label: "Dismiss", text: true, busy: versions.busy && versionAct === "dismiss", onAct: () => decide("dismiss") });
+    acts.push({ label: "Use it", tone: "primary", busy: versions.busy && versionAct === "use", onAct: () => decide("use") });
+  }
+  const state = saving.busy ? "Saving" : versions.busy ? (versionAct === "use" ? "Using it" : "Dismissing") : changed ? "Not saved yet" : exists ? "Saved" : "Not set up";
+  const tone: ActionBarTone = saving.busy || versions.busy ? "busy" : changed ? "none" : exists ? "live" : "paused";
 
   const warnings = preview.value?.warnings ?? [];
   const previewFailure =
@@ -272,11 +297,21 @@ function BrandEditor({ accountId, head, context, brand, uploads }: {
         <div className="email-brand">
           <div className="email-brand-editor" onFocus={entered}>
             {head}
+            {/* Under the title rather than over the preview: on a narrow window
+                the preview sits below every group, and the bar's Use it and
+                Dismiss would stand there with nothing saying why. */}
+            {(base.record?.pendingVersion ?? null) !== null ? <Notice tone="info" sentence={WAITING} /> : null}
             <div ref={refusal}>
               {lost ? (
                 <Notice tone="warn" sentence="No answer came back, so the brand may have been saved." next="Saving again is safe." detail={saving.error} />
               ) : saving.error !== "" ? (
                 <Notice tone="error" sentence="The brand wasn't saved." next="Your changes are still here." detail={saving.error} />
+              ) : versions.error !== "" && versionAct !== null ? (
+                versions.lost() ? (
+                  <Notice tone="warn" sentence={versionAct === "use" ? "Couldn't confirm that the newer version was used." : "Couldn't confirm that the newer version was dismissed."} next="The brand will update here." detail={versions.error} />
+                ) : (
+                  <Notice tone="error" sentence={versionAct === "use" ? "The newer version wasn't used." : "The newer version wasn't dismissed."} next="Nothing changed." detail={versions.error} />
+                )
               ) : null}
             </div>
             <Details>

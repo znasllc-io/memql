@@ -910,6 +910,71 @@ export function useTemplateLifecycle(): TemplateLifecycle {
 }
 
 // ---------------------------------------------------------------------------
+// A newer version from the package (email as code)
+// ---------------------------------------------------------------------------
+
+/** What a newer version waits on: a template, or an organization's brand kit. */
+export type PackageVersionTarget = { templateId: string } | { accountId: string };
+
+export interface PackageVersionActs extends LifecycleState {
+  /**
+   * Make the waiting version current, at the revision the page read: the
+   * template keeps its status, so a published one sends the new version. The
+   * new revision, or "" when it was not taken.
+   */
+  use: (target: PackageVersionTarget, expectedRevision: string) => Promise<string>;
+  /** Set the waiting version aside, so the same file is never offered again. The new revision, or "". */
+  dismiss: (target: PackageVersionTarget, expectedRevision: string) => Promise<string>;
+}
+
+export function usePackageVersion(): PackageVersionActs {
+  const write = useWrite(async (query, act: "use" | "dismiss", target: PackageVersionTarget, expectedRevision: string) => {
+    const args = { ...target, expectedRevision };
+    const result = act === "use" ? await query.campaignUsePackageVersion(args) : await query.campaignDismissPackageVersion(args);
+    const row = flatten(result.rows()[0] ?? {});
+    if (typeof row.revision !== "string" || row.revision === "") throw new Error("The cluster did not confirm the change.");
+    return row.revision;
+  }, "");
+  const name = (act: "use" | "dismiss") => (act === "use" ? "campaignUsePackageVersion" : "campaignDismissPackageVersion");
+  const [last, setLast] = useState<"use" | "dismiss">("use");
+  return {
+    busy: write.busy,
+    error: write.error === "" ? "" : refusalSentence(write.error, name(last)),
+    lost: write.lost,
+    reset: write.reset,
+    use: (target, revision) => {
+      setLast("use");
+      return write.call("use", target, revision);
+    },
+    dismiss: (target, revision) => {
+      setLast("dismiss");
+      return write.call("dismiss", target, revision);
+    },
+  };
+}
+
+/** What an export of an organization's emails answers: the email/ folder as one ZIP, base64. */
+export interface ExportEmailState extends WriteState, MayBeLost {
+  /** Export every template that is not archived and the brand kit, as the package `pkg` holds them. The ZIP, or "". */
+  exportAll: (accountId: string, pkg: string) => Promise<string>;
+}
+
+export function useExportEmail(): ExportEmailState {
+  const write = useWrite(async (query, accountId: string, pkg: string) => {
+    const row = flatten((await query.campaignExportEmail({ accountId, package: pkg, brandKit: true, asZip: true })).rows()[0] ?? {});
+    if (typeof row.zip !== "string" || row.zip === "") throw new Error("The cluster did not return the emails.");
+    return row.zip;
+  }, "");
+  return {
+    busy: write.busy,
+    error: write.error === "" ? "" : refusalSentence(write.error, "campaignExportEmail"),
+    lost: write.lost,
+    reset: write.reset,
+    exportAll: (accountId, pkg) => write.call(accountId, pkg),
+  };
+}
+
+// ---------------------------------------------------------------------------
 // Sender identities
 // ---------------------------------------------------------------------------
 

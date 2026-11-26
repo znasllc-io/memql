@@ -23,7 +23,8 @@
 - **Done:** Task 4 (the export, `campaignExportEmail`). Its sync stamp records the revision the export READ, so a later, different file waits for Use it rather than replacing a person's exported template (see `package_export.go`).
 - **Done:** Task 5 (analysis reports `email/`, and the deploy review shows it). The plan fingerprint names whether a deploy writes templates and a brand kit, not what they say, so an automatic deploy that edits a template confirms itself and one that first brings an `email/` folder or `brand.json` waits for a person.
 - **Done:** Task 6 (the `seeding_email` stage). What the stage did is a line per file on the run's report, recorded again after the stage; a run that places only candidates does not seed. The plan's `email_seed_db_test.go` was not written: the stage is tested on the offline harness (`email_seed_test.go`) and the builtin it calls on the DB lane (`component/campaigns/package_seed_db_test.go`), with the same call rendering on both sides.
-- **Not done:** Tasks 7 to 10. Nothing seeds a package's emails yet: the seed builtin refuses every caller without internal origin, and no deploy calls it until Task 6.
+- **Done:** Task 7 (MemQL OS). The brand page's notice stands under its title rather than over the preview, so a narrow window, where the preview sits below every group, still says why Use it and Dismiss are there. Export emails is offered once the Package section has loaded a package, whose name the export records.
+- **Not done:** Tasks 8 to 10. Nothing seeds a package's emails yet: the seed builtin refuses every caller without internal origin, and no deploy calls it until Task 6.
 
 ## Global Constraints
 
@@ -243,7 +244,7 @@
 - Acts run through `useWrite` with the revision.
 - A refusal shows its sentence.
 
-- [ ] **Steps:** failing tests, implement, then `npx vitest run test/email && make os-typecheck`. Screenshot the three scenes at 1400 and 520, light and dark, and look at each. Commit (`os: a newer version from the package waits on the template and the brand, and Email exports its files`).
+- [x] **Steps:** failing tests, implement, then `npx vitest run test/email && make os-typecheck`. Screenshot the three scenes at 1400 and 520, light and dark, and look at each. Commit (`os: a newer version from the package waits on the template and the brand, and Email exports its files`).
 
 ### Task 8: VS Code: Export to the package, and the waiting version
 
