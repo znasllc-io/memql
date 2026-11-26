@@ -600,7 +600,7 @@ three things:
 2. Before anything: a cluster with the operators at the recorded versions
    (listed), the workload identities and federated credentials the Secrets and
    ObjectStore expect (listed by client id), DNS for the recorded hosts.
-3. Namespaces, then `secrets/cluster-only/` and `secrets/certificates/`;
+3. Namespaces, then `secrets/cluster-only/` and `secrets/certificate/`;
    `secrets/key-vault/` only if the vault is lost, followed by the list of
    vault entry names to refill.
 4. The database, BEFORE any GitOps sync: apply `database/`, wait for Ready,
