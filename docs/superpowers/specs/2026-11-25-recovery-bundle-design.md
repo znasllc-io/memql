@@ -401,7 +401,8 @@ grammar, and the job does not try to derive one from the other.
 ScheduledBackup for its Cluster (`--cluster=memql-db`), takes its
 `status.lastScheduleTime`, and finds the Backup it created for that time: the
 one labelled `cnpg.io/scheduled-backup=<its name>` and created at or after that
-time. (CNPG's default `backupOwnerReference: none` gives these Backups no
+time, less a minute (CNPG records the schedule time, and the API server
+truncates the Backup's creation time to the second). (CNPG's default `backupOwnerReference: none` gives these Backups no
 owner, so the label is the link; production's carry it.) It polls every 30
 seconds until
 that Backup is `completed` or `failed`, for at most two hours. Secrets are read
@@ -640,13 +641,16 @@ and the workspace does not carry it.
 - **ClusterRole `memql-recovery-bundle-read`**: `get`, `list` on `secrets`,
   on `serviceaccounts` (their workload identity client ids go in the restore
   checklist) and on the namespaced kinds of section 2; `get` on the one
-  ConfigMap `memql-domain`; nothing else. It is bound by
+  ConfigMap `memql-domain`; `get` on the namespace itself (the job reads each
+  captured namespace by name first, because a Secrets list in a namespace
+  that does not exist answers empty rather than not found); nothing else. It
+  is bound by
   a **RoleBinding in each captured namespace**: the component ships the one for
   its own namespace, and an installation adds one per extra namespace.
   Production adds `argocd`, which its AppProject permits.
 - **ClusterRole `memql-recovery-bundle-inventory`** with a ClusterRoleBinding:
-  `list` on nodes, deployments, statefulsets, daemonsets and cronjobs; `get` on
-  namespaces; `list` on clusterissuers and clustersecretstores; `get` on the
+  `list` on nodes, deployments, statefulsets, daemonsets and cronjobs; `list` on
+  clusterissuers and clustersecretstores; `get` on the
   non-resource URL `/version`. No Secret at cluster scope.
 - **Role `memql-recovery-bundle-status`** in its own namespace: `create`
   configmaps, `get` and `update` on `memql-recovery-bundle-status` by name.
