@@ -1,0 +1,226 @@
+package recoverybundle
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/znasllc-io/memql/component/backup"
+)
+
+// testKey is built from a fixed byte pattern, never a real key.
+func testKey(seed byte) string {
+	b := make([]byte, 32)
+	for i := range b {
+		b[i] = seed + byte(i)
+	}
+	const hexd = "0123456789abcdef"
+	var sb strings.Builder
+	for _, c := range b {
+		sb.WriteByte(hexd[c>>4])
+		sb.WriteByte(hexd[c&0xf])
+	}
+	return sb.String()
+}
+
+var testNow = time.Date(2026, 11, 25, 3, 10, 0, 0, time.UTC)
+
+func headerLine(t *testing.T, file []byte) (start, end int) {
+	t.Helper()
+	start = len(Magic)
+	end = start + bytes.IndexByte(file[start:], '\n')
+	if end < start {
+		t.Fatal("no header line")
+	}
+	return start, end
+}
+
+func TestSealOpenRoundTrip(t *testing.T) {
+	k := testKey(1)
+	p := []byte(`{"secrets":["synthetic"]}`)
+	file, h, err := Seal(k, p, testNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h.KeyFingerprint != backup.KeyFingerprint(k) {
+		t.Fatalf("fingerprint %q", h.KeyFingerprint)
+	}
+	oh, got, err := Open(file, k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, p) {
+		t.Fatal("payload differs")
+	}
+	if oh.KeyFingerprint != h.KeyFingerprint || !oh.CreatedAt.Equal(testNow) {
+		t.Fatalf("header differs: %+v", oh)
+	}
+	// A trailing newline on a stored key is common and must not matter.
+	if _, _, err := Open(file, k+"\n"); err != nil {
+		t.Fatalf("whitespace key: %v", err)
+	}
+}
+
+func TestSealedFileStartsWithMagicAndOneHeaderLine(t *testing.T) {
+	file, _, err := Seal(testKey(1), []byte("x"), testNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.HasPrefix(file, []byte(Magic)) {
+		t.Fatal("no magic")
+	}
+	s, e := headerLine(t, file)
+	var raw struct {
+		KDF struct {
+			Name string `json:"name"`
+			Salt []byte `json:"salt"`
+			Info string `json:"info"`
+		} `json:"kdf"`
+		AEAD struct {
+			Name  string `json:"name"`
+			Nonce []byte `json:"nonce"`
+		} `json:"aead"`
+		Compression string `json:"compression"`
+	}
+	if err := json.Unmarshal(file[s:e], &raw); err != nil {
+		t.Fatal(err)
+	}
+	if raw.KDF.Name != "HKDF-SHA256" || raw.KDF.Info != HKDFInfo || len(raw.KDF.Salt) != 32 ||
+		raw.AEAD.Name != "AES-256-GCM" || len(raw.AEAD.Nonce) != 12 || raw.Compression != "gzip" {
+		t.Fatalf("header: %s", file[s:e])
+	}
+}
+
+func TestTwoSealsOfOnePayloadDiffer(t *testing.T) {
+	k := testKey(1)
+	a, ha, _ := Seal(k, []byte("same"), testNow)
+	b, hb, _ := Seal(k, []byte("same"), testNow)
+	if bytes.Equal(ha.KDF.Salt, hb.KDF.Salt) || bytes.Equal(ha.AEAD.Nonce, hb.AEAD.Nonce) {
+		t.Fatal("salt or nonce reused")
+	}
+	_, ea := headerLine(t, a)
+	_, eb := headerLine(t, b)
+	if bytes.Equal(a[ea:], b[eb:]) {
+		t.Fatal("ciphertext identical")
+	}
+}
+
+func TestOpenWithAnotherKeyIsErrWrongKey(t *testing.T) {
+	file, _, _ := Seal(testKey(1), []byte("x"), testNow)
+	h, got, err := Open(file, testKey(2))
+	if !errors.Is(err, ErrWrongKey) {
+		t.Fatalf("err = %v", err)
+	}
+	if got != nil {
+		t.Fatal("plaintext returned")
+	}
+	_ = h
+}
+
+func TestAnyChangedByteIsErrTampered(t *testing.T) {
+	k := testKey(1)
+	file, _, _ := Seal(k, []byte("some payload worth sealing"), testNow)
+	s, e := headerLine(t, file)
+
+	// Line 1: a magic change may read as not-a-bundle.
+	m := append([]byte(nil), file...)
+	m[3] ^= 0x01
+	if _, _, err := Open(m, k); !errors.Is(err, ErrNotABundle) && !errors.Is(err, ErrTampered) {
+		t.Fatalf("magic flip: %v", err)
+	}
+
+	// Header: change a digit of createdAt, keeping the JSON valid.
+	h := append([]byte(nil), file...)
+	i := s + bytes.Index(file[s:e], []byte("2026"))
+	h[i+3] = '7'
+	if _, _, err := Open(h, k); !errors.Is(err, ErrTampered) {
+		t.Fatalf("header flip: %v", err)
+	}
+
+	// Ciphertext.
+	c := append([]byte(nil), file...)
+	c[len(c)-1] ^= 0x01
+	if _, _, err := Open(c, k); !errors.Is(err, ErrTampered) {
+		t.Fatalf("ciphertext flip: %v", err)
+	}
+}
+
+func TestTruncatedFileIsRefused(t *testing.T) {
+	k := testKey(1)
+	file, _, _ := Seal(k, []byte("payload"), testNow)
+	_, e := headerLine(t, file)
+	for _, n := range []int{0, 5, len(Magic), e, e + 1, len(file) - 1} {
+		if _, got, err := Open(file[:n], k); err == nil || got != nil {
+			t.Fatalf("truncated to %d: err=%v", n, err)
+		}
+	}
+}
+
+func TestHeaderOverLimitIsErrTooLarge(t *testing.T) {
+	f := append([]byte(Magic), bytes.Repeat([]byte("a"), MaxHeaderBytes+1)...)
+	f = append(f, '\n')
+	if _, err := ReadHeader(f); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("err = %v", err)
+	}
+	if _, _, err := Open(f, testKey(1)); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("open err = %v", err)
+	}
+}
+
+func TestFileOverLimitIsErrTooLarge(t *testing.T) {
+	f := make([]byte, MaxFileBytes+1)
+	copy(f, Magic)
+	if _, _, err := Open(f, testKey(1)); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestSealRefusesPayloadOverLimit(t *testing.T) {
+	if _, _, err := Seal(testKey(1), make([]byte, MaxPayloadBytes+1), testNow); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestUnknownFormatOrAlgorithmIsErrUnsupported(t *testing.T) {
+	k := testKey(1)
+	file, _, _ := Seal(k, []byte("x"), testNow)
+	s, e := headerLine(t, file)
+
+	v2 := append([]byte("MEMQL-RECOVERY-BUNDLE 2\n"), file[len(Magic):]...)
+	if _, _, err := Open(v2, k); !errors.Is(err, ErrUnsupported) || !strings.Contains(err.Error(), "2") {
+		t.Fatalf("format: %v", err)
+	}
+
+	cases := []struct{ old, new, name string }{
+		{`"HKDF-SHA256"`, `"scrypt"`, "scrypt"},
+		{`"AES-256-GCM"`, `"ChaCha20"`, "ChaCha20"},
+		{`"gzip"`, `"zstd"`, "zstd"},
+	}
+	for _, c := range cases {
+		hl := bytes.Replace(file[s:e], []byte(c.old), []byte(c.new), 1)
+		if bytes.Equal(hl, file[s:e]) {
+			t.Fatalf("%s not in header", c.old)
+		}
+		f := append(append(append([]byte(Magic), hl...), '\n'), file[e+1:]...)
+		_, _, err := Open(f, k)
+		if !errors.Is(err, ErrUnsupported) || !strings.Contains(err.Error(), c.name) {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+	}
+}
+
+func TestParseMasterKey(t *testing.T) {
+	k := testKey(1)
+	b, err := ParseMasterKey("  " + k + "\n")
+	if err != nil || len(b) != 32 {
+		t.Fatalf("valid: %v %d", err, len(b))
+	}
+	for _, bad := range []string{k[:63], strings.Repeat("zz", 32), "", k + "00"} {
+		if _, err := ParseMasterKey(bad); err == nil {
+			t.Fatalf("accepted %q", bad)
+		}
+	}
+}
