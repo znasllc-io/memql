@@ -5,7 +5,10 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -74,17 +77,34 @@ func KeyForms(masterKeyHex string) ([][]byte, error) {
 // preceding text and are skipped, and the longest run whose length is a
 // multiple of 3 is encoded without padding, in the standard and the URL
 // alphabet. Any base64 text containing the key at that alignment contains
-// that core, whatever surrounds it. Cores are case-sensitive.
+// that core, whatever surrounds it. Cores are case-sensitive and at least 40
+// characters long.
 //
-// Line-wrapped copies (GNU base64 at 76 columns, PEM at 64, xxd -p at 60) are
-// caught by also searching a copy of the haystack with ASCII whitespace
-// removed, for hex and cores; the raw-bytes search stays on the original.
-// Accepted limits, not searched: nested encodings (base64 of base64), base64
-// of mixed-case hex, and colon-separated hex.
+// Wrapped copies are caught by searching two more copies of the haystack for
+// the hex and the cores (in the second, their tails); the raw-bytes search
+// stays on the original:
+//   - The haystack without ASCII whitespace: line breaks (GNU base64 at 76
+//     columns, PEM at 64, xxd -p at 60), CRLF, tabs and spaces.
+//   - That copy without the escapes \n, \r and \t written as TEXT (a
+//     backslash and a letter), and with \/ written as /: how a .env file, a
+//     JSON string held inside a value or a double-quoted Helm values string
+//     wraps a secret, and how some JSON encoders write a slash. A core holds no
+//     backslash, so removing an escape can take only a core's first character,
+//     when a literal backslash stands directly before a core that starts with
+//     n, r or t. This copy is therefore searched for every core without its
+//     first character (tails, at least 39 characters), which an intact core
+//     contains too. Hex holds none of those letters and is searched whole.
+//
+// Accepted limits, not searched: nested encodings (base64 of base64, a
+// percent-encoded base64, an escape of an escape such as \\n), other escapes
+// (a \u escape, a YAML double-quoted line continuation), base64 of mixed-case
+// hex, and hex split by anything but whitespace and those escapes (colon-
+// separated hex, for one).
 type keyScanner struct {
 	lowerHex []byte
 	raw      []byte
 	cores    [][]byte
+	tails    [][]byte
 }
 
 func newKeyScanner(masterKeyHex string) (*keyScanner, error) {
@@ -102,86 +122,161 @@ func newKeyScanner(masterKeyHex string) (*keyScanner, error) {
 			if len(core) == 0 {
 				continue
 			}
-			s.cores = append(s.cores,
-				[]byte(base64.RawStdEncoding.EncodeToString(core)),
-				[]byte(base64.RawURLEncoding.EncodeToString(core)))
+			for _, c := range []string{
+				base64.RawStdEncoding.EncodeToString(core),
+				base64.RawURLEncoding.EncodeToString(core),
+			} {
+				s.cores = append(s.cores, []byte(c))
+				s.tails = append(s.tails, []byte(c[1:]))
+			}
 		}
 	}
 	return s, nil
 }
 
+// contains searches h, then the copy without whitespace, then that copy
+// without text escapes (see keyScanner); each copy only when it differs from
+// the one it was made from. Detection only: no copy is ever written anywhere.
 func (s *keyScanner) contains(h []byte) bool {
 	if len(h) == 0 {
 		return false
 	}
-	if bytes.Contains(h, s.raw) {
+	if bytes.Contains(h, s.raw) || s.containsText(h, s.cores) {
 		return true
 	}
-	if s.containsText(h) {
+	stripped := withoutWhitespace(h)
+	if len(stripped) != len(h) && s.containsText(stripped, s.cores) {
 		return true
 	}
-	// A byte loop, not bytes.Map: Map rewrites every invalid UTF-8 byte as the
-	// 3-byte U+FFFD, which would corrupt non-UTF-8 data and make any length
-	// comparison unreliable. The stripped copy is searched whenever it differs.
-	stripped := make([]byte, 0, len(h))
+	if bytes.IndexByte(stripped, '\\') < 0 {
+		return false
+	}
+	unescaped := withoutTextEscapes(stripped)
+	return len(unescaped) != len(stripped) && s.containsText(unescaped, s.tails)
+}
+
+// containsText searches h for the hex in either case and for each of cores.
+func (s *keyScanner) containsText(h []byte, cores [][]byte) bool {
+	if bytes.Contains(bytes.ToLower(h), s.lowerHex) {
+		return true
+	}
+	for _, c := range cores {
+		if bytes.Contains(h, c) {
+			return true
+		}
+	}
+	return false
+}
+
+// withoutWhitespace drops ASCII space, tab, CR and LF. A byte loop, not
+// bytes.Map: Map rewrites every invalid UTF-8 byte as the 3-byte U+FFFD, which
+// would corrupt non-UTF-8 data and make the length comparison unreliable.
+func withoutWhitespace(h []byte) []byte {
+	out := make([]byte, 0, len(h))
 	for _, b := range h {
 		switch b {
 		case ' ', '\t', '\r', '\n':
 		default:
-			stripped = append(stripped, b)
+			out = append(out, b)
 		}
 	}
-	return len(stripped) != len(h) && s.containsText(stripped)
+	return out
 }
 
-// containsTree scans a decoded object: every map key and every string (and
-// json.Number text) with the same scanner as a Data value, so no JSON escaping
-// sits between the scanner and what the object actually holds.
-func (s *keyScanner) containsTree(v any) (bool, error) {
+// withoutTextEscapes drops every \n, \r and \t written as text and writes \/
+// as /. It is one pass that never rescans its own output, so the only bytes it
+// can drop besides an escape's backslash are the letters n, r and t directly
+// after a backslash in its input.
+func withoutTextEscapes(h []byte) []byte {
+	out := make([]byte, 0, len(h))
+	for i := 0; i < len(h); i++ {
+		if h[i] == '\\' && i+1 < len(h) {
+			switch h[i+1] {
+			case 'n', 'r', 't':
+				i++
+				continue
+			case '/':
+				continue
+			}
+		}
+		out = append(out, h[i])
+	}
+	return out
+}
+
+// maxTreeDepth bounds how many maps and lists deep containsTree follows an
+// object (the object itself is level 1), so a tree that holds itself (code can
+// build one, JSON cannot) or a hostile one ends the walk with an error instead
+// of exhausting the stack and killing the process. Kubernetes objects nest a
+// few dozen levels at most.
+const maxTreeDepth = 1000
+
+// The only errors containsTree returns. Both are fixed texts: a marshal or
+// decode error can quote the value it failed on (an invalid json.Number is
+// quoted whole), so such an error's text is never passed on.
+var (
+	errTreeTooDeep = fmt.Errorf("its maps and lists nest more than %d levels deep", maxTreeDepth)
+	errTreeNoJSON  = errors.New("a value in it has no JSON form")
+)
+
+// containsTree scans a decoded object, v sitting at the given nesting level:
+// every map key, string and json.Number text goes through the same scanner as
+// a Data value, so no JSON escaping sits between the scanner and what the
+// object holds. Map keys are visited in sorted order, so the same object
+// always ends the walk the same way.
+//
+// A value of any other Go type (a typed slice or map, a []byte, a number, a
+// struct) is first turned into this tree through its JSON, the form a bundle
+// carries it in, numbers kept as json.Number, and walked at the same level.
+// DecodeObject never produces such a value, so only code-built objects take
+// that path. A value with no JSON form ends the walk with errTreeNoJSON, and a
+// map or list past maxTreeDepth with errTreeTooDeep. WithholdMasterKey refuses
+// the run on either (fail closed): a value it cannot scan may hold the key.
+func (s *keyScanner) containsTree(v any, level int) (bool, error) {
 	switch x := v.(type) {
 	case nil, bool:
 		return false, nil
 	case string:
 		return s.contains([]byte(x)), nil
 	case json.Number:
-		return s.contains([]byte(x.String())), nil
+		return s.contains([]byte(x)), nil
 	case map[string]any:
-		for k, e := range x {
+		if level > maxTreeDepth {
+			return false, errTreeTooDeep
+		}
+		for _, k := range slices.Sorted(maps.Keys(x)) {
 			if s.contains([]byte(k)) {
 				return true, nil
 			}
-			if hit, err := s.containsTree(e); hit || err != nil {
+			if hit, err := s.containsTree(x[k], level+1); hit || err != nil {
 				return hit, err
 			}
 		}
 		return false, nil
 	case []any:
+		if level > maxTreeDepth {
+			return false, errTreeTooDeep
+		}
 		for _, e := range x {
-			if hit, err := s.containsTree(e); hit || err != nil {
+			if hit, err := s.containsTree(e, level+1); hit || err != nil {
 				return hit, err
 			}
 		}
 		return false, nil
 	default:
-		// Any other Go type (typed slices and maps, numbers): scan its JSON.
+		// The decoder yields only the types above, so this recursion ends.
 		b, err := json.Marshal(x)
 		if err != nil {
-			return false, err
+			return false, errTreeNoJSON
 		}
-		return s.contains(b), nil
-	}
-}
-
-func (s *keyScanner) containsText(h []byte) bool {
-	if bytes.Contains(bytes.ToLower(h), s.lowerHex) {
-		return true
-	}
-	for _, c := range s.cores {
-		if bytes.Contains(h, c) {
-			return true
+		dec := json.NewDecoder(bytes.NewReader(b))
+		dec.UseNumber()
+		var tree any
+		if err := dec.Decode(&tree); err != nil {
+			return false, errTreeNoJSON
 		}
+		return s.containsTree(tree, level)
 	}
-	return false
 }
 
 const redacted = "<redacted: contains the master key>"
@@ -203,19 +298,23 @@ type withheldRef struct {
 // WithholdMasterKey removes, in place, every Data value that is the key in hex
 // with only whitespace around it, and returns those places sorted by
 // namespace, secret, key. Any other appearance (inside a longer value, a
-// label, an annotation, a whole value in a non-hex form, or an object's JSON)
-// returns an *EmbeddedKeyError naming the first location in the same order.
+// label, an annotation, a whole value in a non-hex form, or any key or string
+// of an object's decoded tree) returns an *EmbeddedKeyError naming the first
+// location, Secrets in the same order and objects in input order after them.
 // Place shapes (a component that itself holds key material is replaced by
 // "<redacted: contains the master key>"): <ns>/<secret> for a Secret's name,
 // <ns>/<secret>/<key>, <ns>/<secret>/annotation:<name>,
 // <ns>/<secret>/label:<name>, and object:<Kind>/<ns>/<name>.
 //
 // Names are scanned too (Secret, Data key, label and annotation keys, object
-// kind, namespace and name), and every scan also searches a whitespace-stripped
-// copy so line-wrapped encodings are caught. Two Secrets with one (namespace,
-// name), a Secret with an empty namespace or name, or an empty Data key are
-// refused, because ReinsertMasterKey could not restore such a place. It scans
-// first and mutates last, so an error leaves every input unchanged.
+// kind, namespace and name), and every scan also searches the copies without
+// whitespace and without text escapes, so wrapped encodings are caught (see
+// keyScanner). An object that cannot be scanned (nested past maxTreeDepth, or
+// holding a value with no JSON form) is refused with a fixed message naming
+// its place. Two Secrets with one (namespace, name), a Secret with an empty
+// namespace or name, or an empty Data key are refused, because
+// ReinsertMasterKey could not restore such a place. It scans first and
+// mutates last, so an error leaves every input unchanged.
 func WithholdMasterKey(masterKeyHex string, secrets []SecretEntry, objects []ObjectEntry) ([]WithheldPlace, error) {
 	sc, err := newKeyScanner(masterKeyHex)
 	if err != nil {
@@ -309,12 +408,17 @@ func WithholdMasterKey(masterKeyHex string, secrets []SecretEntry, objects []Obj
 		}
 	}
 	for _, o := range objects {
-		place := "object:" + red(sc, o.Kind) + "/" + red(sc, o.Namespace) + "/" + red(sc, o.Name)
-		hit, err := sc.containsTree(o.Object)
+		kind, ns, nm := red(sc, o.Kind), red(sc, o.Namespace), red(sc, o.Name)
+		place := "object:" + kind + "/" + ns + "/" + nm
+		if kind != o.Kind || ns != o.Namespace || nm != o.Name {
+			return nil, &EmbeddedKeyError{Place: place}
+		}
+		hit, err := sc.containsTree(o.Object, 1)
 		if err != nil {
+			// err is errTreeTooDeep or errTreeNoJSON, both fixed texts.
 			return nil, fmt.Errorf("%s cannot be scanned for the master key: %w", place, err)
 		}
-		if hit || place != "object:"+o.Kind+"/"+o.Namespace+"/"+o.Name {
+		if hit {
 			return nil, &EmbeddedKeyError{Place: place}
 		}
 	}

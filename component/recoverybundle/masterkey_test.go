@@ -4,20 +4,25 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"reflect"
 	"strings"
 	"testing"
 )
 
-// testKeyHex builds a synthetic key from a fixed byte pattern, never a real one.
-func testKeyHex() string {
+// keyHexFrom builds a synthetic key, never a real one: raw byte i is
+// seed + 7*i, so a test can choose the key's first base64 character.
+func keyHexFrom(seed byte) string {
 	raw := make([]byte, 32)
 	for i := range raw {
-		raw[i] = byte(i*7 + 0xAB)
+		raw[i] = seed + byte(i*7)
 	}
 	return hex.EncodeToString(raw)
 }
+
+// testKeyHex builds a synthetic key from a fixed byte pattern, never a real one.
+func testKeyHex() string { return keyHexFrom(0xAB) }
 
 func secretWith(ns, name, key string, v []byte) SecretEntry {
 	return SecretEntry{Namespace: ns, Name: name, Data: map[string][]byte{key: v}}
@@ -458,10 +463,12 @@ func TestWrappingSeparators(t *testing.T) {
 	}
 }
 
-// An object's strings are scanned as decoded text, so a newline inside a
-// wrapped base64 (the .env or Helm-values case) cannot hide it, including when
-// a wrapped line starts with "n" (which JSON-escape stripping once confused
-// with a backslash-n escape).
+// An object's strings are scanned as decoded text, so a single line break at
+// any position of a base64 cannot hide it, and neither can the text escape \n
+// or \r\n (two or four characters, not a line break), including where the next
+// line starts with "n" (which JSON-escape stripping once confused with a
+// backslash-n escape). Whole spellings wrapped with text escapes, as a .env
+// file or a Helm values string holds them, are TestTextEscapedWrappingIsCaught.
 func TestObjectStringsWithEmbeddedNewlines(t *testing.T) {
 	k := testKeyHex()
 	raw, _ := hex.DecodeString(k)
@@ -473,17 +480,19 @@ func TestObjectStringsWithEmbeddedNewlines(t *testing.T) {
 			base64.StdEncoding.EncodeToString([]byte(pad+k)),
 			base64.StdEncoding.EncodeToString(append([]byte(pad), raw...)))
 	}
-	for _, enc := range encs {
-		// One line break at every position, so some line starts with "n".
-		for p := 1; p < len(enc); p++ {
-			v := enc[:p] + "\n" + enc[p:]
-			if enc[p] == 'n' {
-				sawN = true
-			}
-			o := ObjectEntry{Kind: "K", Namespace: "n", Name: "o", Object: map[string]any{"env": v}}
-			_, err := WithholdMasterKey(k, nil, []ObjectEntry{o})
-			if ok, right := isEmbedded(err, "object:K/n/o"); !ok || !right {
-				t.Fatalf("break at %d: not caught", p)
+	for _, sep := range []string{"\n", `\n`, `\r\n`} {
+		for _, enc := range encs {
+			// One break at every position, so some line starts with "n".
+			for p := 1; p < len(enc); p++ {
+				v := enc[:p] + sep + enc[p:]
+				if enc[p] == 'n' {
+					sawN = true
+				}
+				o := ObjectEntry{Kind: "K", Namespace: "n", Name: "o", Object: map[string]any{"env": v}}
+				_, err := WithholdMasterKey(k, nil, []ObjectEntry{o})
+				if ok, right := isEmbedded(err, "object:K/n/o"); !ok || !right {
+					t.Fatalf("%q at %d: not caught", sep, p)
+				}
 			}
 		}
 	}
@@ -500,6 +509,7 @@ func TestPrePassMessagesRedactTheKey(t *testing.T) {
 		"empty namespace, key in name": {secretWith("", k, "x", []byte("v"))},
 		"duplicate, key in both":       {secretWith(k, k, "x", []byte("v")), secretWith(k, k, "y", []byte("v"))},
 		"empty key, key in namespace":  {secretWith(k, "s", "", []byte("v"))},
+		"empty key, key in name":       {secretWith("ns", k, "", []byte("v"))},
 	} {
 		_, err := WithholdMasterKey(k, secs, nil)
 		if err == nil {
@@ -508,5 +518,210 @@ func TestPrePassMessagesRedactTheKey(t *testing.T) {
 		if sc.contains([]byte(err.Error())) || !strings.Contains(err.Error(), redacted) {
 			t.Fatalf("%s: message carries key material or lacks the redaction", n)
 		}
+	}
+}
+
+// requireStopsAtEachPlace puts v in a Data value, an annotation and an
+// object's string field, and fails unless each stops the run naming that
+// place with a message that holds no key material.
+func requireStopsAtEachPlace(t *testing.T, k, name, v string) {
+	t.Helper()
+	sc, _ := newKeyScanner(k)
+	for place, in := range map[string]struct {
+		s []SecretEntry
+		o []ObjectEntry
+	}{
+		"ns/s/k":            {s: []SecretEntry{secretWith("ns", "s", "k", []byte(v))}},
+		"ns/s/annotation:a": {s: []SecretEntry{{Namespace: "ns", Name: "s", Annotations: map[string]string{"a": v}}}},
+		"object:ConfigMap/ns/c": {o: []ObjectEntry{{Kind: "ConfigMap", Namespace: "ns", Name: "c",
+			Object: map[string]any{"data": map[string]any{"app.env": v}}}}},
+	} {
+		_, err := WithholdMasterKey(k, in.s, in.o)
+		if ok, right := isEmbedded(err, place); !ok || !right {
+			t.Fatalf("%s at %s: not stopped naming that place (err nil: %v)", name, place, err == nil)
+		}
+		if sc.contains([]byte(err.Error())) {
+			t.Fatalf("%s at %s: message holds key material", name, place)
+		}
+	}
+}
+
+// The TEXT \n (a backslash and the letter n, not a line break) is how a .env
+// file, a JSON string held inside a value, or a double-quoted Helm values
+// string wraps a multi-line secret. Lines shorter than a core hide the key
+// from the plain and the whitespace-free searches.
+func TestTextEscapedWrappingIsCaught(t *testing.T) {
+	k := testKeyHex()
+	raw, _ := hex.DecodeString(k)
+	stdHex := base64.StdEncoding.EncodeToString([]byte(k))
+	stdRaw := base64.StdEncoding.EncodeToString(raw)
+	const lf, crlf, tab = `\n`, `\r\n`, `\t`
+	for n, v := range map[string]string{
+		"std(hex)@64":      wrapSep(stdHex, 64, lf) + lf,
+		"std(hex)@76":      wrapSep(stdHex, 76, lf) + lf,
+		"hex@60 (xxd -p)":  wrapSep(k, 60, lf) + lf,
+		"HEX@60":           wrapSep(strings.ToUpper(k), 60, lf) + lf,
+		"std(raw)@20":      wrapSep(stdRaw, 20, lf) + lf,
+		"rawurl(raw)@20":   wrapSep(base64.RawURLEncoding.EncodeToString(raw), 20, lf),
+		"std(hex)@64 CRLF": wrapSep(stdHex, 64, crlf) + crlf,
+		"hex@16 tab":       wrapSep(k, 16, tab),
+		".env PEM std(hex)@64": `KEY_PEM="-----BEGIN PRIVATE KEY-----` + lf + wrapSep(stdHex, 64, lf) + lf +
+			`-----END PRIVATE KEY-----` + lf + `"` + "\n",
+	} {
+		requireStopsAtEachPlace(t, k, n, v)
+	}
+}
+
+// A literal backslash written directly before a base64 that starts with n, r
+// or t reads as an escape too, so removing the escapes takes the core's first
+// character with it; the scan matches each core without its first character
+// in that copy.
+func TestBackslashBeforeTheCoreIsCaught(t *testing.T) {
+	for _, c := range []struct {
+		seed  byte
+		first byte
+	}{{0x9C, 'n'}, {0xAC, 'r'}, {0xB4, 't'}} {
+		k := keyHexFrom(c.seed)
+		raw, _ := hex.DecodeString(k)
+		enc := base64.StdEncoding.EncodeToString(raw)
+		if enc[0] != c.first {
+			t.Fatalf("seed %#x: the encoding does not start with %c", c.seed, c.first)
+		}
+		requireStopsAtEachPlace(t, k, "after a backslash, starting "+string(c.first), `C:\`+wrapSep(enc, 20, `\n`))
+	}
+}
+
+// JSON may write a slash as \/ (PHP's json_encode does by default), which
+// splits a standard-alphabet base64 core at each slash.
+func TestEscapedSlashIsCaught(t *testing.T) {
+	k := testKeyHex()
+	raw, _ := hex.DecodeString(k)
+	enc := base64.StdEncoding.EncodeToString(raw)
+	if !strings.Contains(enc[:40], "/") {
+		t.Fatal("the test key's core has no slash")
+	}
+	requireStopsAtEachPlace(t, k, "escaped slash", `{"key":"`+strings.ReplaceAll(enc, "/", `\/`)+`"}`)
+}
+
+func TestObjectTreeWalkReachesEveryKeyAndString(t *testing.T) {
+	k := testKeyHex()
+	raw, _ := hex.DecodeString(k)
+	podEnv, err := DecodeObject([]byte(`{"apiVersion":"apps/v1","kind":"Deployment","spec":{"template":{"spec":` +
+		`{"containers":[{"name":"app","env":[{"name":"MEMQL_MASTER_KEY","value":"` + k + `"}]}]}}}}`))
+	if err != nil {
+		t.Fatal("the pod template fixture does not decode")
+	}
+	for n, obj := range map[string]map[string]any{
+		"string in map>slice>map>slice": {"a": []any{map[string]any{"b": []any{"x", "pre-" + k + "-post"}}}},
+		"map key in a slice":            {"items": []any{map[string]any{k: "v"}}},
+		"line-wrapped deep map key":     {"a": []any{map[string]any{"b": map[string]any{wrap(k, 16): "v"}}}},
+		"text-wrapped deep map key":     {"a": []any{map[string]any{"b": map[string]any{wrapSep(k, 16, `\n`): "v"}}}},
+		"pod template env value":        podEnv,
+		"json.Number text":              {"spec": map[string]any{"replicas": json.Number(k)}},
+		"typed []string":                {"spec": map[string]any{"args": []string{"--key=" + k}}},
+		"typed map key":                 {"spec": map[string]map[string]string{"x": {k: "v"}}},
+		"typed []byte":                  {"spec": map[string]any{"blob": raw}},
+		"typed []string, text-wrapped":  {"spec": map[string]any{"args": []string{wrapSep(k, 16, `\n`)}}},
+	} {
+		_, err := WithholdMasterKey(k, nil, []ObjectEntry{{Kind: "K", Namespace: "ns", Name: "o", Object: obj}})
+		if ok, right := isEmbedded(err, "object:K/ns/o"); !ok || !right {
+			t.Fatalf("%s: not stopped naming object:K/ns/o (err nil: %v)", n, err == nil)
+		}
+	}
+}
+
+// nestMaps returns n maps, each holding the next under "a"; the innermost
+// holds leaf under "x".
+func nestMaps(n int, leaf any) map[string]any {
+	m := map[string]any{"x": leaf}
+	for i := 1; i < n; i++ {
+		m = map[string]any{"a": m}
+	}
+	return m
+}
+
+// nestMixed returns n containers, a map outermost and then lists and maps in
+// turn; the innermost holds leaf.
+func nestMixed(n int, leaf any) map[string]any {
+	v := leaf
+	for i := 1; i < n; i++ {
+		if i%2 == 1 {
+			v = []any{v}
+		} else {
+			v = map[string]any{"a": v}
+		}
+	}
+	return map[string]any{"a": v}
+}
+
+// requireTooDeep fails unless obj refuses the run as nested too deep, naming
+// its place without key material and before any Secret is changed.
+func requireTooDeep(t *testing.T, name string, obj map[string]any) {
+	t.Helper()
+	k := testKeyHex()
+	sc, _ := newKeyScanner(k)
+	s := []SecretEntry{secretWith("ns", "s", "k", []byte(k))}
+	_, err := WithholdMasterKey(k, s, []ObjectEntry{{Kind: "K", Namespace: "ns", Name: "o", Object: obj}})
+	if !errors.Is(err, errTreeTooDeep) {
+		t.Fatalf("%s: not refused as nested too deep (err nil: %v)", name, err == nil)
+	}
+	if !strings.Contains(err.Error(), "object:K/ns/o") || sc.contains([]byte(err.Error())) {
+		t.Fatalf("%s: message does not name object:K/ns/o, or holds key material", name)
+	}
+	if _, ok := s[0].Data["k"]; !ok {
+		t.Fatalf("%s: a Secret was changed before the refusal", name)
+	}
+}
+
+func TestObjectNestingIsBounded(t *testing.T) {
+	k := testKeyHex()
+	for n, obj := range map[string]map[string]any{
+		"maps":           nestMaps(maxTreeDepth, k),
+		"maps and lists": nestMixed(maxTreeDepth, k),
+	} {
+		_, err := WithholdMasterKey(k, nil, []ObjectEntry{{Kind: "K", Namespace: "ns", Name: "o", Object: obj}})
+		if ok, right := isEmbedded(err, "object:K/ns/o"); !ok || !right {
+			t.Fatalf("%s at the limit: the key is not found", n)
+		}
+	}
+	// One level past the limit the walk stops before it reaches the key.
+	requireTooDeep(t, "maps, one level too deep", nestMaps(maxTreeDepth+1, k))
+	requireTooDeep(t, "maps and lists, one level too deep", nestMixed(maxTreeDepth+1, k))
+}
+
+// A map or list that holds itself (code can build one, JSON cannot) ends the
+// walk at the nesting limit instead of exhausting the stack.
+func TestCyclicObjectIsRefused(t *testing.T) {
+	self := map[string]any{}
+	self["self"] = self
+	list := []any{nil}
+	list[0] = list
+	requireTooDeep(t, "a map holding itself", self)
+	requireTooDeep(t, "a list holding itself", map[string]any{"list": list})
+}
+
+// A marshal error can quote the value it failed on (an invalid json.Number is
+// quoted whole), so a value with no JSON form is refused with a fixed message.
+func TestUnencodableObjectValueIsRefusedWithoutItsText(t *testing.T) {
+	k := testKeyHex()
+	sc, _ := newKeyScanner(k)
+	forms, _ := KeyForms(k)
+	s := []SecretEntry{secretWith("ns", "s", "k", []byte(k))}
+	obj := map[string]any{"spec": map[string]any{"ports": []json.Number{json.Number(k)}}}
+	_, err := WithholdMasterKey(k, s, []ObjectEntry{{Kind: "K", Namespace: "ns", Name: "o", Object: obj}})
+	if !errors.Is(err, errTreeNoJSON) {
+		t.Fatalf("not refused as a value with no JSON form (err nil: %v)", err == nil)
+	}
+	msg := []byte(err.Error())
+	if !bytes.Contains(msg, []byte("object:K/ns/o")) || sc.contains(msg) {
+		t.Fatal("message does not name object:K/ns/o, or holds a key core")
+	}
+	for _, f := range forms {
+		if bytes.Contains(msg, f) {
+			t.Fatal("message holds a key form")
+		}
+	}
+	if _, ok := s[0].Data["k"]; !ok {
+		t.Fatal("a Secret was changed before the refusal")
 	}
 }
