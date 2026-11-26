@@ -1,0 +1,55 @@
+{
+  "theme": {
+    "page": "#eef2f6",
+    "canvas": "#ffffff",
+    "primary": "#12355b",
+    "secondary": "#1d4f7c",
+    "accent": "#c0392b",
+    "tint": "#f3f6f9",
+    "text": "#1a1a1a",
+    "muted": "#5a5a5a",
+    "headingFont": "Georgia",
+    "bodyFont": "Arial"
+  },
+  "logo": {
+    "src": "file:brand/logo-adbf6a62.png",
+    "alt": "Northwind",
+    "href": "https://northwind.example"
+  },
+  "follow": "Find us online",
+  "social": [
+    {
+      "network": "Instagram",
+      "href": "https://instagram.com/northwind"
+    },
+    {
+      "network": "YouTube",
+      "href": "https://youtube.com/@northwind",
+      "icon": "file:brand/icon-youtube-1c97f354.png"
+    }
+  ],
+  "footer": {
+    "lines": [
+      "NORTHWIND",
+      "1 Harbour Road"
+    ],
+    "links": [
+      {
+        "label": "Contact",
+        "href": "mailto:hi@northwind.example"
+      },
+      {
+        "label": "Unsubscribe",
+        "href": "{{unsubscribeUrl}}"
+      }
+    ]
+  },
+  "reply": {
+    "heading": "Write back",
+    "button": {
+      "label": "Reply",
+      "href": "mailto:hi@northwind.example"
+    },
+    "note": "We read everything."
+  }
+}

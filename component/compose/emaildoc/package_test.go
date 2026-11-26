@@ -1,0 +1,373 @@
+package emaildoc
+
+import (
+	"bytes"
+	"encoding/base64"
+	"fmt"
+	"io/fs"
+	"os"
+	"regexp"
+	"strings"
+	"testing"
+	"testing/fstest"
+)
+
+// pngFile is the bytes of a small PNG. Different sides make different files.
+func pngFile(t *testing.T, side int) []byte {
+	t.Helper()
+	_, payload, _ := strings.Cut(testPNG(t, side, false), ";base64,")
+	data, err := base64.StdEncoding.DecodeString(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+// padded is a PNG followed by n zero bytes: still a PNG to every reader, of a
+// size the test chooses. fill makes two files with the same size differ.
+func padded(t *testing.T, side, n int, fill byte) []byte {
+	t.Helper()
+	return append(pngFile(t, side), bytes.Repeat([]byte{fill}, n)...)
+}
+
+// templateFile writes a document as a template file: the canonical bytes with
+// the top-level name.
+func templateFile(t *testing.T, doc Document, name string) []byte {
+	t.Helper()
+	data, err := doc.JSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return withName(name, data)
+}
+
+func welcomeDoc(t *testing.T, heroSrc string) Document {
+	t.Helper()
+	doc := layoutOrFail(t, "builtin:announcement")
+	hero := findBlock(doc.Blocks, "hero")
+	if hero == nil {
+		t.Fatal("the announcement layout has no hero")
+	}
+	hero.Src = heroSrc
+	return doc
+}
+
+func customDoc(subject string) Document {
+	return Document{Subject: subject, TextBody: "Hello."}
+}
+
+func problemFor(problems []PackageProblem, path string) *PackageProblem {
+	for i := range problems {
+		if problems[i].Path == path {
+			return &problems[i]
+		}
+	}
+	return nil
+}
+
+func TestReadPackageEmailInlinesPictures(t *testing.T) {
+	png := pngFile(t, 4)
+	tree := fstest.MapFS{
+		"templates/welcome.email.json": {Data: templateFile(t, welcomeDoc(t, "file:templates/welcome/hero.png"), "Welcome")},
+		"templates/welcome/hero.png":   {Data: png},
+		"templates/plain.email.json":   {Data: templateFile(t, customDoc("Plain"), "Plain note")},
+		"templates/welcome/notes.txt":  {Data: []byte("ignored")},
+		"templates/readme.md":          {Data: []byte("ignored")},
+		"brand.json":                   {Data: brandFile(t, "file:brand/logo.png")},
+		"brand/logo.png":               {Data: png},
+	}
+	templates, kit, problems, err := ReadPackageEmail(tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(problems) != 0 {
+		t.Fatalf("problems: %+v", problems)
+	}
+	if len(templates) != 2 || templates[0].Path != "templates/plain.email.json" || templates[1].Path != "templates/welcome.email.json" {
+		t.Fatalf("templates not in path order: %+v", templates)
+	}
+	welcome := templates[1]
+	want := "data:image/png;base64," + base64.StdEncoding.EncodeToString(png)
+	if got := findBlock(welcome.Document.Blocks, "hero").Src; got != want {
+		t.Fatalf("hero src = %.60s, want the inlined picture", got)
+	}
+	if welcome.Slug != "welcome" || welcome.Name != "Welcome" {
+		t.Fatalf("slug/name = %q/%q", welcome.Slug, welcome.Name)
+	}
+	if !bytes.Contains(welcome.JSON, []byte(`"name": "Welcome"`)) || bytes.Contains(welcome.JSON, []byte("file:")) {
+		t.Fatalf("json should carry the name and inlined pictures: %.200s", welcome.JSON)
+	}
+	if welcome.Hash != hashOf(welcome.JSON) || !regexp.MustCompile(`^[0-9a-f]{64}$`).MatchString(welcome.Hash) {
+		t.Fatalf("hash = %q", welcome.Hash)
+	}
+	if kit == nil || kit.Kit.Logo.Src != want || kit.Hash != hashOf(kit.JSON) {
+		t.Fatalf("kit = %+v", kit)
+	}
+}
+
+// brandFile is testKit as a brand.json whose logo is the given reference.
+func brandFile(t *testing.T, logo string) []byte {
+	t.Helper()
+	k := testKit(t)
+	k.Logo.Src = logo
+	k.Signature = nil
+	k.Social = []Link{{Network: "Instagram", Href: "https://instagram.com/northwind"}}
+	data, err := k.JSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+func TestReadPackageEmailRefusesTraversalAndArtifacts(t *testing.T) {
+	png := pngFile(t, 4)
+	const path = "templates/x.email.json"
+	for _, src := range []string{"file:../x.png", "file:/abs.png", `file:a\b.png`, "artifact:abc", "file:templates/x/missing.png", "file:templates/x/dir", "file:templates/x/link.png"} {
+		tree := fstest.MapFS{
+			path:                        {Data: templateFile(t, welcomeDoc(t, src), "X")},
+			"x.png":                     {Data: png},
+			"abs.png":                   {Data: png},
+			"templates/x/dir/inner.png": {Data: png},
+			"templates/x/link.png":      {Data: png, Mode: fs.ModeSymlink},
+		}
+		templates, _, problems, err := ReadPackageEmail(tree)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(templates) != 0 {
+			t.Errorf("%s: the template should be left out", src)
+		}
+		p := problemFor(problems, path)
+		if p == nil || p.Message == "" || !strings.Contains(p.Message, src) {
+			t.Errorf("%s: problems = %+v", src, problems)
+		}
+	}
+	// A broken kit is a problem too, and it names brand.json.
+	_, kit, problems, _ := ReadPackageEmail(fstest.MapFS{"brand.json": {Data: brandFile(t, "file:brand/none.png")}})
+	if kit != nil || problemFor(problems, "brand.json") == nil {
+		t.Fatalf("kit = %+v, problems = %+v", kit, problems)
+	}
+}
+
+func TestReadPackageEmailLimits(t *testing.T) {
+	const path = "templates/x.email.json"
+	one := func(tree fstest.MapFS) ([]PackageTemplate, []PackageProblem) {
+		templates, _, problems, err := ReadPackageEmail(tree)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return templates, problems
+	}
+
+	// An oversize picture.
+	templates, problems := one(fstest.MapFS{
+		path:                  {Data: templateFile(t, welcomeDoc(t, "file:templates/x/big.png"), "X")},
+		"templates/x/big.png": {Data: padded(t, 4, MaxImageBytes, 0)},
+	})
+	if len(templates) != 0 || problemFor(problems, path) == nil || !strings.Contains(problems[0].Message, "1 MiB") {
+		t.Errorf("oversize: %+v %+v", templates, problems)
+	}
+
+	// A ninth picture.
+	doc := welcomeDoc(t, "file:templates/x/p0.png")
+	tree := fstest.MapFS{"templates/x/p0.png": {Data: pngFile(t, 4)}}
+	for i := 1; i <= 8; i++ {
+		b := *findBlock(doc.Blocks, "hero")
+		b.ID = fmt.Sprintf("extra-%d", i)
+		b.Src = fmt.Sprintf("file:templates/x/p%d.png", i)
+		doc.Blocks = append(doc.Blocks, b)
+		tree[fmt.Sprintf("templates/x/p%d.png", i)] = &fstest.MapFile{Data: pngFile(t, 4+i)}
+	}
+	tree[path] = &fstest.MapFile{Data: templateFile(t, doc, "X")}
+	templates, problems = one(tree)
+	if len(templates) != 0 || problemFor(problems, path) == nil || !strings.Contains(problems[0].Message, "8 pictures") {
+		t.Errorf("ninth picture: %+v %+v", templates, problems)
+	}
+	// Eight are fine.
+	tree[path] = &fstest.MapFile{Data: templateFile(t, Document{
+		Subject: doc.Subject, Layout: doc.Layout, Theme: doc.Theme, Blocks: doc.Blocks[:len(doc.Blocks)-1],
+	}, "X")}
+	if templates, problems = one(tree); len(templates) != 1 {
+		t.Errorf("eight pictures: %+v %+v", templates, problems)
+	}
+
+	// A document over 2 MiB once pictures are inlined.
+	doc = welcomeDoc(t, "file:templates/x/p0.png")
+	tree = fstest.MapFS{"templates/x/p0.png": {Data: padded(t, 4, 400000, 0)}}
+	for i := 1; i < 8; i++ {
+		b := *findBlock(doc.Blocks, "hero")
+		b.ID = fmt.Sprintf("extra-%d", i)
+		b.Src = fmt.Sprintf("file:templates/x/p%d.png", i)
+		doc.Blocks = append(doc.Blocks, b)
+		tree[fmt.Sprintf("templates/x/p%d.png", i)] = &fstest.MapFile{Data: padded(t, 4, 400000, byte(i))}
+	}
+	tree[path] = &fstest.MapFile{Data: templateFile(t, doc, "X")}
+	templates, problems = one(tree)
+	if len(templates) != 0 || problemFor(problems, path) == nil || !strings.Contains(problems[0].Message, "2 MiB") {
+		t.Errorf("2 MiB: %+v %+v", templates, problems)
+	}
+
+	// 201 templates: 200 are read, the last is a problem.
+	tree = fstest.MapFS{}
+	for i := 0; i < 201; i++ {
+		tree[fmt.Sprintf("templates/t%03d.email.json", i)] = &fstest.MapFile{Data: templateFile(t, customDoc("S"), "T")}
+	}
+	templates, problems = one(tree)
+	if len(templates) != 200 || len(problems) != 1 || problems[0].Path != "templates/t200.email.json" || !strings.Contains(problems[0].Message, "200") {
+		t.Errorf("201 templates: %d read, %+v", len(templates), problems)
+	}
+
+	// Slugs, and a name that is not a name.
+	tree = fstest.MapFS{
+		"templates/Bad_Slug.email.json":                        {Data: templateFile(t, customDoc("S"), "T")},
+		"templates/-lead.email.json":                           {Data: templateFile(t, customDoc("S"), "T")},
+		"templates/" + strings.Repeat("a", 81) + ".email.json": {Data: templateFile(t, customDoc("S"), "T")},
+		"templates/noname.email.json":                          {Data: []byte(`{"subject":"S","textBody":"x","htmlBody":""}`)},
+		"templates/longname.email.json":                        {Data: templateFile(t, customDoc("S"), strings.Repeat("n", 201))},
+		"templates/ok-1.email.json":                            {Data: templateFile(t, customDoc("S"), "T")},
+	}
+	templates, problems = one(tree)
+	if len(templates) != 1 || templates[0].Slug != "ok-1" || len(problems) != 5 {
+		t.Errorf("slugs: %+v %+v", templates, problems)
+	}
+}
+
+func TestPackageHashCoversPictures(t *testing.T) {
+	read := func(fill byte) string {
+		tree := fstest.MapFS{
+			"templates/x.email.json": {Data: templateFile(t, welcomeDoc(t, "file:templates/x/hero.png"), "X")},
+			"templates/x/hero.png":   {Data: padded(t, 4, 3, fill)},
+		}
+		templates, _, problems, err := ReadPackageEmail(tree)
+		if err != nil || len(problems) != 0 || len(templates) != 1 {
+			t.Fatalf("%v %+v", err, problems)
+		}
+		return templates[0].Hash
+	}
+	if read(0) != read(0) {
+		t.Fatal("the hash is not stable")
+	}
+	if read(0) == read(1) {
+		t.Fatal("changing one picture byte must change the hash")
+	}
+	// The name is part of the hash.
+	hash := func(name string) string {
+		tree := fstest.MapFS{"templates/x.email.json": {Data: templateFile(t, customDoc("S"), name)}}
+		templates, _, _, _ := ReadPackageEmail(tree)
+		return templates[0].Hash
+	}
+	if hash("A") == hash("B") {
+		t.Fatal("the name must change the hash")
+	}
+}
+
+func TestWriteThenReadIsStable(t *testing.T) {
+	artifact := pngFile(t, 9)
+	var asked []string
+	picture := func(src string) ([]byte, string, error) {
+		asked = append(asked, src)
+		return artifact, "image/png", nil
+	}
+	doc := welcomeDoc(t, "artifact:hero123")
+	logo := findBlock(doc.Blocks, "logo")
+	logo.Src = testPNG(t, 5, false)
+
+	fileJSON, pictures, hash, err := WritePackageTemplate("welcome-1", "Welcome", doc, picture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(asked) != 1 || asked[0] != "artifact:hero123" {
+		t.Fatalf("the callback should be asked for the artifact only: %v", asked)
+	}
+	if len(pictures) != 2 || bytes.Contains(fileJSON, []byte("data:image")) || bytes.Contains(fileJSON, []byte("artifact:")) {
+		t.Fatalf("pictures = %d, file = %.300s", len(pictures), fileJSON)
+	}
+	name := regexp.MustCompile(`^templates/welcome-1/(logo|hero)-[0-9a-f]{8}\.png$`)
+	for _, p := range pictures {
+		if !name.MatchString(p.Path) {
+			t.Errorf("picture path %q", p.Path)
+		}
+		if !bytes.Contains(fileJSON, []byte(`"file:`+p.Path+`"`)) {
+			t.Errorf("file does not reference %s", p.Path)
+		}
+	}
+
+	kit := testKit(t)
+	kitJSON, kitPictures, kitHash, err := WritePackageKit(kit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(kitPictures) != 4 || bytes.Contains(kitJSON, []byte("data:image")) {
+		t.Fatalf("kit pictures = %d", len(kitPictures))
+	}
+	for _, p := range kitPictures {
+		if !strings.HasPrefix(p.Path, "brand/") {
+			t.Errorf("kit picture path %q", p.Path)
+		}
+	}
+
+	tree := fstest.MapFS{
+		"templates/welcome-1.email.json": {Data: fileJSON},
+		"brand.json":                     {Data: kitJSON},
+	}
+	for _, p := range append(pictures, kitPictures...) {
+		tree[p.Path] = &fstest.MapFile{Data: p.Bytes}
+	}
+	templates, gotKit, problems, err := ReadPackageEmail(tree)
+	if err != nil || len(problems) != 0 {
+		t.Fatalf("%v %+v", err, problems)
+	}
+	if len(templates) != 1 || templates[0].Hash != hash || templates[0].Name != "Welcome" {
+		t.Fatalf("template hash %v vs %s", templates, hash)
+	}
+	want := doc
+	findBlock(want.Blocks, "hero").Src = "data:image/png;base64," + base64.StdEncoding.EncodeToString(artifact)
+	wantJSON, _ := want.JSON()
+	gotJSON, _ := templates[0].Document.JSON()
+	if !bytes.Equal(gotJSON, wantJSON) {
+		t.Fatal("the document read back differs from the one written")
+	}
+	wantKit, _ := kit.JSON()
+	if gotKit == nil || gotKit.Hash != kitHash || !bytes.Equal(gotKit.JSON, wantKit) {
+		t.Fatal("the kit read back differs from the one written")
+	}
+
+	// Writing is deterministic.
+	again, _, againHash, _ := WritePackageTemplate("welcome-1", "Welcome", doc, picture)
+	if !bytes.Equal(again, fileJSON) || againHash != hash {
+		t.Fatal("writing twice differs")
+	}
+}
+
+func TestWritePackageTemplateRefusals(t *testing.T) {
+	doc := welcomeDoc(t, "artifact:a")
+	none := func(string) ([]byte, string, error) { return nil, "", fmt.Errorf("not yours") }
+	for _, c := range []struct {
+		name, slug, tname string
+		fn                func(string) ([]byte, string, error)
+	}{
+		{"bad slug", "Bad Slug", "N", none},
+		{"empty name", "ok", "", none},
+		{"unreadable picture", "ok", "N", none},
+		{"no callback", "ok", "N", nil},
+	} {
+		if _, _, _, err := WritePackageTemplate(c.slug, c.tname, doc, c.fn); err == nil {
+			t.Errorf("%s: expected an error", c.name)
+		}
+	}
+}
+
+func TestReadPackageEmailFixtureTree(t *testing.T) {
+	templates, kit, problems, err := ReadPackageEmail(mustSub(t, "testdata/package"))
+	if err != nil || len(problems) != 0 {
+		t.Fatalf("%v %+v", err, problems)
+	}
+	if len(templates) != 2 || kit == nil {
+		t.Fatalf("templates = %d, kit = %v", len(templates), kit != nil)
+	}
+}
+
+func mustSub(t *testing.T, dir string) fs.FS {
+	t.Helper()
+	return os.DirFS(dir)
+}
