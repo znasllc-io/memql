@@ -231,6 +231,10 @@ func TestBase64VariantsAreCaught(t *testing.T) {
 		"space+raw": append([]byte(" "), raw...),
 		"raw+LF":    append(append([]byte(nil), raw...), '\n'),
 		"hex":       []byte(k),
+		"ab+hex":    []byte("ab" + k),
+		"ab+raw":    append([]byte("ab"), raw...),
+		"ab+raw+q":  append(append([]byte("ab"), raw...), '"'),
+		"json":      []byte(`{"k":"` + k + `"}`),
 		"line":      []byte("MEMQL_MASTER_KEY: " + k + "\n"),
 	}
 	encs := map[string]func([]byte) string{
