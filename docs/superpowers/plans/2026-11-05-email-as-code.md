@@ -14,6 +14,14 @@
 
 **Spec:** `docs/superpowers/specs/2026-11-05-email-as-code-design.md`
 
+## Status
+
+- **Done, ported onto `main` from `feat/email-as-code` (2026-11-25):**
+  - Task 1: `99edaaf2e` (emaildoc package files) and `6b90c6ad1` (hostile files);
+  - Task 2: `4c4e125dc` (sync records, waiting versions and the builtins);
+  - Task 3: `7ecc6794c` (seed, Use it and Dismiss), which also judges Use it on a ready template as publishing it (purpose and merge tags, which `main` gained after the branch).
+- **Not done:** Tasks 4 to 10. Nothing seeds a package's emails yet: the seed builtin refuses every caller without internal origin, and no deploy calls it until Task 6. `campaignExportEmail` answers "not available yet" until Task 4.
+
 ## Global Constraints
 
 - The package files sit at the root: `email/brand.json`, `email/brand/<picture>`, `email/templates/<slug>.email.json` and `email/templates/<slug>/<picture>`.
@@ -75,16 +83,16 @@
   - returns the hash the seed will compute from those files.
 - `func WritePackageKit(kit BrandKit) (fileJSON []byte, pictures []PackagePicture, hash string, err error)`: the same for `brand.json`, under `brand/`.
 
-- [ ] **Step 1: Write the failing tests.**
+- [x] **Step 1: Write the failing tests.**
   - `TestReadPackageEmailInlinesPictures`
   - `TestReadPackageEmailRefusesTraversalAndArtifacts`: each of `file:../x.png`, `file:/abs.png`, `file:a\\b.png`, `artifact:abc` and a missing file is a problem naming the file.
   - `TestReadPackageEmailLimits`: an oversize picture, a ninth picture, a 2 MiB document, 201 templates and a bad slug.
   - `TestPackageHashCoversPictures`: changing one picture byte changes the hash.
   - `TestWriteThenReadIsStable`: write a template and a kit, read them back, and get the same documents and hashes.
-- [ ] **Step 2: Run and confirm they fail.** `go test ./component/compose/emaildoc/ -count=1`
-- [ ] **Step 3: Implement.** Read with `fs.ReadFile` only. Refuse symlinks by checking `fs.Stat` mode. Reuse `Parse`, `ParseBrandKit` and the existing picture rules.
-- [ ] **Step 4: Run.** `go test ./component/compose/emaildoc/ -count=1`, which must PASS.
-- [ ] **Step 5: Commit.** (`emaildoc: a package carries templates and a brand kit as files, with their pictures beside them`)
+- [x] **Step 2: Run and confirm they fail.** `go test ./component/compose/emaildoc/ -count=1`
+- [x] **Step 3: Implement.** Read with `fs.ReadFile` only. Refuse symlinks by checking `fs.Stat` mode. Reuse `Parse`, `ParseBrandKit` and the existing picture rules.
+- [x] **Step 4: Run.** `go test ./component/compose/emaildoc/ -count=1`, which must PASS.
+- [x] **Step 5: Commit.** (`emaildoc: a package carries templates and a brand kit as files, with their pictures beside them`)
 
 ### Task 2: The DSL: sync records, waiting versions and the builtins
 
@@ -108,11 +116,11 @@
 - `campaignDismissPackageVersion {templateId, accountId, expectedRevision!}`, which answers the same.
 - `campaignExportEmail {accountId!, package!, templateIds: []string, brandKit: bool, asZip: bool}`, answers `{files: [{path, base64}]}`, or `{zip: base64}` when `asZip` is set. The whole answer is capped at 32 MiB, with the refusal "Too much to export at once. Export templates one at a time."
 
-- [ ] **Step 1:** Write the failing tests:
+- [x] **Step 1:** Write the failing tests:
   - concept field and snapshot tests;
   - the builtin declaration test, which checks that the seed builtin is not callable by a client.
-- [ ] **Step 2:** Implement. Run `make sdk-gen concept-snapshot-check dsl-lint` and `go test ./component/campaigns/ -run Declar -count=1`.
-- [ ] **Step 3:** Commit (`campaigns: templates and kits record what a package synced and what waits`).
+- [x] **Step 2:** Implement. Run `make sdk-gen concept-snapshot-check dsl-lint` and `go test ./component/campaigns/ -run Declar -count=1`.
+- [x] **Step 3:** Commit (`campaigns: templates and kits record what a package synced and what waits`).
 
 ### Task 3: campaigns seeds, uses and dismisses
 
@@ -136,7 +144,7 @@
 - **`Use`:** a revision-checked save of the waiting document and name, with the status unchanged. Set `packageSource` to the waiting hash and the new revision, and clear `pendingVersion`.
 - **`Dismiss`:** set `packageSource.contentHash` to the waiting hash, keeping `syncedRevision`, and clear `pendingVersion`.
 
-- [ ] **Step 1: Write the failing tests** (DB lane where rows are involved). One test per rule:
+- [x] **Step 1: Write the failing tests** (DB lane where rows are involved). One test per rule:
   - `TestSeedCreatesADraft`
   - `TestSeedLeavesAnUnchangedFile`
   - `TestSeedUpdatesAnUntouchedDraft`
@@ -149,10 +157,10 @@
   - `TestAPersonsSaveCarriesTheSyncAndTheWait`
   - `TestTheKitFollowsTheSameRules`
   - `TestSeedIsIdempotent`: run it twice and get no duplicates and nothing new.
-- [ ] **Step 2: Run them and confirm they fail.**
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** `go test -count=1 -timeout 30m ./component/campaigns/`, then the DB lane alone. Both must PASS.
-- [ ] **Step 5: Commit** (`campaigns: a package seeds its emails as drafts, and a newer version waits instead of overwriting`).
+- [x] **Step 2: Run them and confirm they fail.**
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run** `go test -count=1 -timeout 30m ./component/campaigns/`, then the DB lane alone. Both must PASS.
+- [x] **Step 5: Commit** (`campaigns: a package seeds its emails as drafts, and a newer version waits instead of overwriting`).
 
 ### Task 4: campaigns exports
 
