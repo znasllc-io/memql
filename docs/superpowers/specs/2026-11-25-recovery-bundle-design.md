@@ -416,6 +416,7 @@ the seal takes, not the time a backup takes.
 | still running at two hours | the pairing, flagged `backup-still-running` | written |
 | no run in the last 26 hours | no pairing, flagged `backup-schedule-stale` | written |
 | a run in the last 26 hours but no Backup labelled for it by the deadline | no pairing, flagged `backup-not-found` | written |
+| every poll failed with a passing error (a 5xx, a 429, a timeout) until the deadline | no pairing, flagged `backup-unreadable` | written: a 403 or 404 still stops the run, because a permission or a missing kind does not pass |
 
 **Reading.** Secrets and objects through `component/deploycontrol.ClusterAPI`
 (or a sibling built on it), using the pod's token. Every value stays in process
