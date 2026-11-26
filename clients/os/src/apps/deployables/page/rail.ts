@@ -227,6 +227,7 @@ const RUN_STOP: Readonly<Record<string, StopId>> = {
   building: "build",
   staging_dsl: "live",
   rolling: "live",
+  seeding_email: "live",
   publishing: "live",
 };
 
@@ -320,6 +321,9 @@ const STAGES: readonly { id: string; label: string; blurb: string }[] = [
   { id: "building", label: "Build", blurb: "Turn each app's source into the files that get served" },
   { id: "staging_dsl", label: "Stage DSL", blurb: "Write the package's MemQL into storage, by content" },
   { id: "rolling", label: "Roll", blurb: "Restart the cluster onto the staged MemQL" },
+  // Email as code: drawn only for a run whose package has an email/ folder
+  // (stagesFor), so every other package's rail is the six stages it always was.
+  { id: "seeding_email", label: "Seed emails", blurb: "Bring the package's emails into its organization, never over a person's work" },
   // "Place", not "Publish" (2026-09-05 design, D1): the stage points each site
   // at its new files and decides nothing about whether the site is live, and
   // a person read "Publish" as "now on the internet".
@@ -384,9 +388,33 @@ function decidedSomething(status: string): boolean {
   return terminal !== undefined && terminal !== "done" && terminal !== "abandoned" && terminal !== "cancelled";
 }
 
+/**
+ * The stages a run's rail draws: the D6 order, with the seed stage only for a
+ * package that has emails to seed (its report carries `email`).
+ */
+function stagesFor(deployment: DeploymentRow): readonly { id: string; label: string; blurb: string }[] {
+  return deployment.report?.email === undefined ? STAGES.filter((s) => s.id !== "seeding_email") : STAGES;
+}
+
+/**
+ * Why a run's seed stage did not run, or "" when it did: the report says what
+ * the stage found (email_seed.go). A stage that sent nothing because every
+ * file was already the organization's is skipped, and says so.
+ */
+function seedSkipReason(deployment: DeploymentRow, terminal: string | undefined): string {
+  const email = deployment.report?.email;
+  if (email === undefined) return "";
+  if ((email.seeded ?? []).length > 0) return "";
+  if ((email.note ?? "") !== "") return email.note ?? "";
+  if (email.synced === true) return "every email is already what the organization has";
+  return terminal === "done" ? "this run seeded no emails" : "";
+}
+
 function deployRail(deployment: DeploymentRow): RailStage[] {
   const terminal = TERMINAL[deployment.status];
-  const reachedIndex = STAGES.findIndex((s) => s.id === deployment.status);
+  const stages = stagesFor(deployment);
+  const reachedIndex = stages.findIndex((s) => s.id === deployment.status);
+  const seedSkipped = seedSkipReason(deployment, terminal);
 
   // A run with no DSL in its report never enters stage or roll, and that is
   // the D6 fast path rather than an omission. Read from the REPORT rather than
@@ -410,11 +438,14 @@ function deployRail(deployment: DeploymentRow): RailStage[] {
     return "nothing was staged, so nothing had to restart";
   };
 
-  return STAGES.map((stage, index): RailStage => {
+  return stages.map((stage, index): RailStage => {
     const isDslStage = stage.id === "staging_dsl" || stage.id === "rolling";
 
     if (isDslStage && dslSkipped) {
       return { ...stage, state: "skipped", reason: skipReasonFor(stage.id) };
+    }
+    if (stage.id === "seeding_email" && seedSkipped !== "") {
+      return { ...stage, state: "skipped", reason: seedSkipped };
     }
     if (terminal === "done") {
       return { ...stage, state: "done", reason: "" };
@@ -423,7 +454,7 @@ function deployRail(deployment: DeploymentRow): RailStage[] {
       // A refused or failed run stopped somewhere. The row records the last
       // stage it reached, so everything before it ran and everything after it
       // never started -- which is the guarantee that nothing was published.
-      const stoppedAt = lastReachedIndex(deployment);
+      const stoppedAt = lastReachedIndex(deployment, stages);
       if (index < stoppedAt) return { ...stage, state: "done", reason: "" };
       if (index === stoppedAt) return { ...stage, state: "stopped", reason: "" };
       return { ...stage, state: "ahead", reason: "" };
@@ -441,7 +472,8 @@ function deployRail(deployment: DeploymentRow): RailStage[] {
 // the honest answer for a run whose status is now `refused` is the FURTHEST
 // stage its evidence supports: a report means analysis ran, deployables mean
 // publishing did.
-function lastReachedIndex(d: DeploymentRow): number {
+function lastReachedIndex(d: DeploymentRow, stages: readonly { id: string }[]): number {
+  const indexOf = (id: string): number => stages.findIndex((s) => s.id === id);
   // A run the SWEEP closed kept the stage it was at (memql#4900), because
   // closing the row is what destroys it: the status field held `building`,
   // and `abandoned` replaced it. Without this the evidence below would draw
@@ -458,9 +490,6 @@ function lastReachedIndex(d: DeploymentRow): number {
   return 0;
 }
 
-function indexOf(id: string): number {
-  return STAGES.findIndex((s) => s.id === id);
-}
 
 // ---------------------------------------------------------------------------
 // standing -- the five stops read off the rows

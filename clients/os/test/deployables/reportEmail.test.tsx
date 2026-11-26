@@ -41,6 +41,35 @@ describe("the deploy review's emails", () => {
     expect(within(emails()).getByText("A brand kit for the package's organization.")).toBeTruthy();
   });
 
+  it("says what the deploy did with each file, counts the unchanged, and warns of a refusal", () => {
+    render(
+      <ReportView
+        report={reportWith({
+          templates: 3,
+          kit: true,
+          problems: [],
+          synced: true,
+          unchanged: 2,
+          seeded: [
+            { path: "templates/welcome.email.json", outcome: "waiting", message: "a newer version is waiting for a person to use or dismiss it" },
+            { path: "brand.json", outcome: "failed", message: "saving the brand needs permission to write templates in this organization" },
+          ],
+        })}
+        organization="Fylo"
+      />,
+    );
+    const part = emails();
+    expect(within(part).getByText("email/templates/welcome.email.json: a newer version is waiting for a person to use or dismiss it")).toBeTruthy();
+    expect(within(part).getByText("2 files not changed")).toBeTruthy();
+    expect(within(part).getByText("1 file could not be seeded:")).toBeTruthy();
+    expect(within(part).getByText("email/brand.json: saving the brand needs permission to write templates in this organization")).toBeTruthy();
+  });
+
+  it("says why nothing was seeded, when the run says", () => {
+    render(<ReportView report={reportWith({ templates: 1, kit: false, problems: [], note: "This package belongs to no organization, so its emails were not seeded." })} />);
+    expect(within(emails()).getByText("This package belongs to no organization, so its emails were not seeded.")).toBeTruthy();
+  });
+
   it("says nothing about emails for a package with none", () => {
     render(<ReportView report={reportWith()} organization="Fylo" />);
     expect(screen.queryByRole("region", { name: "Emails" })).toBeNull();

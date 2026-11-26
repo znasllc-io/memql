@@ -6001,6 +6001,7 @@
           "publishing",
           "refused",
           "rolling",
+          "seeding_email",
           "staging_dsl",
           "succeeded"
         ]

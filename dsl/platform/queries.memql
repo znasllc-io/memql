@@ -1205,7 +1205,8 @@ query packageDeployment packageDeploymentsAwaitingConfirm {
 query packageDeployment packageDeploymentsPending {
   filter row => row.status == "analyzing" || row.status == "awaiting_confirm"
              || row.status == "building" || row.status == "staging_dsl"
-             || row.status == "rolling" || row.status == "publishing"
+             || row.status == "rolling" || row.status == "seeding_email"
+             || row.status == "publishing"
   sort "row.createdAt", "desc"
   shape packageDeploymentFull
 }

@@ -22,7 +22,8 @@
   - Task 3: `7ecc6794c` (seed, Use it and Dismiss), which also judges Use it on a ready template as publishing it (purpose and merge tags, which `main` gained after the branch).
 - **Done:** Task 4 (the export, `campaignExportEmail`). Its sync stamp records the revision the export READ, so a later, different file waits for Use it rather than replacing a person's exported template (see `package_export.go`).
 - **Done:** Task 5 (analysis reports `email/`, and the deploy review shows it). The plan fingerprint names whether a deploy writes templates and a brand kit, not what they say, so an automatic deploy that edits a template confirms itself and one that first brings an `email/` folder or `brand.json` waits for a person.
-- **Not done:** Tasks 6 to 10. Nothing seeds a package's emails yet: the seed builtin refuses every caller without internal origin, and no deploy calls it until Task 6.
+- **Done:** Task 6 (the `seeding_email` stage). What the stage did is a line per file on the run's report, recorded again after the stage; a run that places only candidates does not seed. The plan's `email_seed_db_test.go` was not written: the stage is tested on the offline harness (`email_seed_test.go`) and the builtin it calls on the DB lane (`component/campaigns/package_seed_db_test.go`), with the same call rendering on both sides.
+- **Not done:** Tasks 7 to 10. Nothing seeds a package's emails yet: the seed builtin refuses every caller without internal origin, and no deploy calls it until Task 6.
 
 ## Global Constraints
 
@@ -214,15 +215,15 @@
 - **Failures:** a builtin failure is a note. It never fails the deploy and never rolls anything back.
 - **Rollback** does not touch email rows.
 
-- [ ] **Step 1: Write the failing tests:**
+- [x] **Step 1: Write the failing tests:**
   - `TestSeedStageRunsAfterTheRoll`
   - `TestSeedStageSkipsWhenNothingChanged`
   - `TestSeedStageNotesEachFile`
   - `TestSeedStageNeverFailsTheDeploy`
   - `TestSeedStageWithoutOrganizationNotes`
   - `TestAutoDeploySeedsAsThePackageOwner`
-- [ ] **Step 2:** Run them and confirm they fail. Then implement, and run `go test -count=1 -timeout 30m ./component/packages/` plus the DB lane alone. Both must PASS.
-- [ ] **Step 3: Commit** (`packages: a deploy seeds the package's emails after the roll`).
+- [x] **Step 2:** Run them and confirm they fail. Then implement, and run `go test -count=1 -timeout 30m ./component/packages/` plus the DB lane alone. Both must PASS.
+- [x] **Step 3: Commit** (`packages: a deploy seeds the package's emails after the roll`).
 
 ### Task 7: OS: the waiting version, and Export emails
 

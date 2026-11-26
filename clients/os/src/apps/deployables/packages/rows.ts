@@ -340,6 +340,17 @@ export interface ReportEmail {
   kit: boolean;
   /** Each file the seed will skip, by its path in the package (email/...), with the engine's sentence. */
   problems: { path: string; message: string }[];
+  /**
+   * What the run's seeding_email stage did, recorded on its report once the
+   * stage ran: absent on an analysis. `synced` says it looked at the
+   * organization; `unchanged` counts the files it already held (not listed);
+   * `seeded` is the seed's line for each file it was sent; `note` says why it
+   * seeded nothing a person could expect it to.
+   */
+  synced?: boolean;
+  unchanged?: number;
+  seeded?: { path: string; outcome: string; message: string }[];
+  note?: string;
 }
 
 export interface ReportDeployable {
@@ -529,7 +540,7 @@ export function shortVersion(v: string): string {
 }
 
 export const PENDING_DEPLOYMENT_STATUSES = new Set([
-  "analyzing", "awaiting_confirm", "building", "staging_dsl", "rolling", "publishing",
+  "analyzing", "awaiting_confirm", "building", "staging_dsl", "rolling", "seeding_email", "publishing",
 ]);
 
 export interface CampaignPackage {

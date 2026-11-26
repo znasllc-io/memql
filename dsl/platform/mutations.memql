@@ -2854,7 +2854,7 @@ mutation packageDeployment abandonPackageDeployment {
 mutation packageDeployment advancePackageDeployment {
   args {
     deploymentId  string!
-    status        enum("analyzing", "awaiting_confirm", "building", "staging_dsl", "rolling", "publishing")!
+    status        enum("analyzing", "awaiting_confirm", "building", "staging_dsl", "rolling", "seeding_email", "publishing")!
   }
   update {
     id:     args.deploymentId

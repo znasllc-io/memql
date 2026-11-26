@@ -171,6 +171,6 @@ function StorePiece({ storeId, testingId, siteId, onClick, readiness }: { storeI
 }
 
 export function attemptWord(status: string): string {
-  const words: Record<string, string> = { succeeded: "Finished", abandoned: "Lost", refused: "Refused", failed: "Failed", cancelled: "Cancelled", analyzing: "Analyzing", awaiting_confirm: "Waiting for review", building: "Building", staging_dsl: "Staging definitions", rolling: "Restarting cluster", publishing: "Putting files in place" };
+  const words: Record<string, string> = { succeeded: "Finished", abandoned: "Lost", refused: "Refused", failed: "Failed", cancelled: "Cancelled", analyzing: "Analyzing", awaiting_confirm: "Waiting for review", building: "Building", staging_dsl: "Staging definitions", rolling: "Restarting cluster", seeding_email: "Seeding emails", publishing: "Putting files in place" };
   return words[status] ?? (status ? `Unknown state: ${status}` : "State unavailable");
 }

@@ -247,6 +247,31 @@ type EmailReport struct {
 	// Problems is each file the seed will skip, by its path in the package.
 	// Always an array, so a client reads "nothing skipped" as such.
 	Problems []EmailProblem `json:"problems"`
+
+	// What the seeding_email stage did (email_seed.go), recorded on the run's
+	// report once the stage has run, so a run's page says what happened to its
+	// emails: ABSENT on an analysis, and on a run the stage left alone.
+	//
+	// Synced is whether the stage looked at the organization at all; Unchanged
+	// counts the files whose hash it already held, which were not sent and are
+	// not listed; Seeded is the seed's line for each file it was sent, in the
+	// seed's order (the kit, then the templates by path), a refusal included.
+	Synced    bool            `json:"synced,omitempty"`
+	Unchanged int             `json:"unchanged,omitempty"`
+	Seeded    []EmailSeedLine `json:"seeded,omitempty"`
+	// Note is why the stage seeded nothing a person could otherwise expect it
+	// to: the package belongs to no organization, or its email/ folder could
+	// not be read again.
+	Note string `json:"note,omitempty"`
+}
+
+// EmailSeedLine is one file as the seed answered it: its path in email/, the
+// outcome (created, updated, waiting, unchanged, archived, writing, failed;
+// component/campaigns/package_seed.go) and the sentence.
+type EmailSeedLine struct {
+	Path    string `json:"path"`
+	Outcome string `json:"outcome"`
+	Message string `json:"message"`
 }
 
 // EmailProblem is one skipped file: its path in the package (email/...) and

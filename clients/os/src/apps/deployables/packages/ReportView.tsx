@@ -200,6 +200,13 @@ function EmailPart({ email, organization }: { email: ReportEmail; organization?:
   const forWhom = organization && organization.trim() !== "" ? organization : "the package's organization";
   const what = parts.length === 0 ? "Nothing to add" : parts.join(" and ");
   const skipped = email.problems ?? [];
+  // What the deploy's seed stage did, once it ran: a line per file it was
+  // sent, the files it already held counted, and a refusal as a warning. Its
+  // paths are the email folder's own, so they read as the package spells them.
+  const seeded = email.seeded ?? [];
+  const done = seeded.filter((line) => line.outcome !== "failed");
+  const refused = seeded.filter((line) => line.outcome === "failed");
+  const unchanged = email.unchanged ?? 0;
   return (
     <section className="os-report-part" aria-label="Emails">
       <h4 className="os-report-heading">
@@ -215,6 +222,24 @@ function EmailPart({ email, organization }: { email: ReportEmail; organization?:
           </ul>
         </Notice>
       ) : null}
+      {done.length > 0 || unchanged > 0 ? (
+        <ul className="os-report-skipped" aria-label="What this deploy did">
+          {done.map((line) => (
+            <li key={line.path}>{`email/${line.path}: ${line.message}`}</li>
+          ))}
+          {unchanged > 0 ? <li>{`${unchanged} ${unchanged === 1 ? "file" : "files"} not changed`}</li> : null}
+        </ul>
+      ) : null}
+      {refused.length > 0 ? (
+        <Notice tone="warn" sentence={`${refused.length} ${refused.length === 1 ? "file" : "files"} could not be seeded:`}>
+          <ul className="os-report-skipped">
+            {refused.map((line) => (
+              <li key={line.path}>{`email/${line.path}: ${line.message}`}</li>
+            ))}
+          </ul>
+        </Notice>
+      ) : null}
+      {email.note ? <Notice tone="warn" sentence={email.note} /> : null}
     </section>
   );
 }
