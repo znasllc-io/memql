@@ -61,11 +61,21 @@ func KeyForms(masterKeyHex string) ([][]byte, error) {
 	}, nil
 }
 
-// keyScanner searches a haystack for any form. Hex is matched case-insensitively
-// (a mixed-case copy is still the key); the other forms are case-sensitive.
+// keyScanner searches a haystack for the key in any spelling. Hex is matched
+// case-insensitively (a mixed-case copy is still the key). Base64 is matched
+// through alignment-stable cores, not exact encodings: base64 turns each 3
+// bytes into 4 characters, so the encoding of the key depends on where it
+// starts modulo 3 and on what follows it (a trailing newline or padding
+// changes the last group). For each source (raw bytes, lower hex, upper hex)
+// and each alignment a in {0,1,2}, the first (3-a)%3 bytes share a group with
+// preceding text and are skipped, and the longest run whose length is a
+// multiple of 3 is encoded without padding, in the standard and the URL
+// alphabet. Any base64 text containing the key at that alignment contains
+// that core, whatever surrounds it. Cores are case-sensitive.
 type keyScanner struct {
 	lowerHex []byte
-	others   [][]byte
+	raw      []byte
+	cores    [][]byte
 }
 
 func newKeyScanner(masterKeyHex string) (*keyScanner, error) {
@@ -73,9 +83,19 @@ func newKeyScanner(masterKeyHex string) (*keyScanner, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &keyScanner{lowerHex: forms[1]}
-	s.others = append(s.others, forms[0])
-	s.others = append(s.others, forms[3:]...)
+	s := &keyScanner{lowerHex: forms[1], raw: forms[0]}
+	for _, src := range [][]byte{forms[0], forms[1], forms[2]} {
+		for a := 0; a < 3; a++ {
+			rest := src[(3-a)%3:]
+			core := rest[:len(rest)/3*3]
+			if len(core) == 0 {
+				continue
+			}
+			s.cores = append(s.cores,
+				[]byte(base64.RawStdEncoding.EncodeToString(core)),
+				[]byte(base64.RawURLEncoding.EncodeToString(core)))
+		}
+	}
 	return s, nil
 }
 
@@ -83,15 +103,26 @@ func (s *keyScanner) contains(h []byte) bool {
 	if len(h) == 0 {
 		return false
 	}
-	if bytes.Contains(bytes.ToLower(h), s.lowerHex) {
+	if bytes.Contains(bytes.ToLower(h), s.lowerHex) || bytes.Contains(h, s.raw) {
 		return true
 	}
-	for _, f := range s.others {
-		if bytes.Contains(h, f) {
+	for _, c := range s.cores {
+		if bytes.Contains(h, c) {
 			return true
 		}
 	}
 	return false
+}
+
+const redacted = "<redacted: contains the master key>"
+
+// red replaces a Place component that itself holds key material, so an error
+// can never carry it.
+func red(sc *keyScanner, c string) string {
+	if sc.contains([]byte(c)) {
+		return redacted
+	}
+	return c
 }
 
 type withheldRef struct {
@@ -113,6 +144,17 @@ func WithholdMasterKey(masterKeyHex string, secrets []SecretEntry, objects []Obj
 	lower := string(sc.lowerHex)
 	upper := strings.ToUpper(lower)
 
+	// A pair of Secrets with one (namespace, name) would seal but could not be
+	// opened back to a single file, so refuse before touching anything.
+	seen := map[[2]string]bool{}
+	for _, s := range secrets {
+		k := [2]string{s.Namespace, s.Name}
+		if seen[k] {
+			return nil, fmt.Errorf("two Secrets share the name %s/%s", red(sc, s.Namespace), red(sc, s.Name))
+		}
+		seen[k] = true
+	}
+
 	order := make([]int, len(secrets))
 	for i := range order {
 		order[i] = i
@@ -128,9 +170,17 @@ func WithholdMasterKey(masterKeyHex string, secrets []SecretEntry, objects []Obj
 	var found []withheldRef
 	for _, i := range order {
 		s := secrets[i]
-		base := s.Namespace + "/" + s.Name + "/"
+		ns, nm := red(sc, s.Namespace), red(sc, s.Name)
+		if ns != s.Namespace || nm != s.Name {
+			return nil, &EmbeddedKeyError{Place: ns + "/" + nm}
+		}
+		base := ns + "/" + nm + "/"
 		for _, k := range sortedKeys(s.Data) {
 			v := s.Data[k]
+			place := base + red(sc, k)
+			if red(sc, k) != k {
+				return nil, &EmbeddedKeyError{Place: place}
+			}
 			t := bytes.TrimSpace(v)
 			if len(t) == hex.EncodedLen(32) && strings.EqualFold(string(t), lower) {
 				form := ""
@@ -141,7 +191,7 @@ func WithholdMasterKey(masterKeyHex string, secrets []SecretEntry, objects []Obj
 					form = formHexUpper
 				default:
 					// Recording the case pattern would leak which positions are letters.
-					return nil, &EmbeddedKeyError{Place: base + k,
+					return nil, &EmbeddedKeyError{Place: place,
 						note: "the key cannot be withheld exactly in mixed case; store it in one case"}
 				}
 				off := bytes.Index(v, t)
@@ -156,27 +206,28 @@ func WithholdMasterKey(masterKeyHex string, secrets []SecretEntry, objects []Obj
 				continue
 			}
 			if sc.contains(v) {
-				return nil, &EmbeddedKeyError{Place: base + k}
+				return nil, &EmbeddedKeyError{Place: place}
 			}
 		}
 		for _, n := range sortedStringKeys(s.Annotations) {
-			if sc.contains([]byte(s.Annotations[n])) {
-				return nil, &EmbeddedKeyError{Place: base + "annotation:" + n}
+			if sc.contains([]byte(n)) || sc.contains([]byte(s.Annotations[n])) {
+				return nil, &EmbeddedKeyError{Place: base + "annotation:" + red(sc, n)}
 			}
 		}
 		for _, n := range sortedStringKeys(s.Labels) {
-			if sc.contains([]byte(s.Labels[n])) {
-				return nil, &EmbeddedKeyError{Place: base + "label:" + n}
+			if sc.contains([]byte(n)) || sc.contains([]byte(s.Labels[n])) {
+				return nil, &EmbeddedKeyError{Place: base + "label:" + red(sc, n)}
 			}
 		}
 	}
 	for _, o := range objects {
+		place := "object:" + red(sc, o.Kind) + "/" + red(sc, o.Namespace) + "/" + red(sc, o.Name)
 		b, err := json.Marshal(o.Object)
 		if err != nil {
-			return nil, fmt.Errorf("object:%s/%s/%s cannot be scanned for the master key: %w", o.Kind, o.Namespace, o.Name, err)
+			return nil, fmt.Errorf("%s cannot be scanned for the master key: %w", place, err)
 		}
-		if sc.contains(b) {
-			return nil, &EmbeddedKeyError{Place: "object:" + o.Kind + "/" + o.Namespace + "/" + o.Name}
+		if sc.contains(b) || place != "object:"+o.Kind+"/"+o.Namespace+"/"+o.Name {
+			return nil, &EmbeddedKeyError{Place: place}
 		}
 	}
 
@@ -209,6 +260,9 @@ func ReinsertMasterKey(secrets []SecretEntry, places []WithheldPlace, masterKeyH
 	lower := hex.EncodeToString(raw)
 	for _, p := range places {
 		at := p.Namespace + "/" + p.Secret + "/" + p.Key
+		if p.Namespace == "" || p.Secret == "" || p.Key == "" {
+			return fmt.Errorf("withheld place %q names no complete Secret key", at)
+		}
 		var h string
 		switch p.Form {
 		case formHexLower:

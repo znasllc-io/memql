@@ -2,6 +2,7 @@ package recoverybundle
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"reflect"
@@ -34,7 +35,7 @@ func TestWithholdWholeValue(t *testing.T) {
 	}
 	want := []WithheldPlace{{Namespace: "ns", Secret: "s", Key: "MEMQL_MASTER_KEY", Form: "hex-lower"}}
 	if !reflect.DeepEqual(places, want) {
-		t.Fatalf("places = %+v", places)
+		t.Fatal("places differ from the expected single hex-lower place")
 	}
 }
 
@@ -47,7 +48,7 @@ func TestWithholdKeepsSurroundingWhitespace(t *testing.T) {
 		t.Fatal(err)
 	}
 	if string(places[0].Prefix) != " " || string(places[0].Suffix) != "\n" {
-		t.Fatalf("prefix/suffix = %q %q", places[0].Prefix, places[0].Suffix)
+		t.Fatal("prefix or suffix is not the surrounding whitespace")
 	}
 	if err := ReinsertMasterKey(s, places, k); err != nil {
 		t.Fatal(err)
@@ -97,10 +98,10 @@ func TestEmbeddedKeyStopsTheRun(t *testing.T) {
 			_, err := WithholdMasterKey(k, secrets, objs)
 			var ek *EmbeddedKeyError
 			if !errors.As(err, &ek) {
-				t.Fatalf("form %d %s: err = %v", i, name, err)
+				t.Fatalf("form %d %s: not an EmbeddedKeyError (err nil: %v)", i, name, err == nil)
 			}
 			if ek.Place != c.loc {
-				t.Fatalf("form %d %s: place = %q", i, name, ek.Place)
+				t.Fatalf("form %d %s: wrong place", i, name)
 			}
 			for _, g := range forms {
 				if bytes.Contains([]byte(err.Error()), g) {
@@ -117,7 +118,7 @@ func TestMixedCaseCopyInsideLongerValueIsCaught(t *testing.T) {
 	_, err := WithholdMasterKey(k, []SecretEntry{secretWith("ns", "s", "k", []byte("x"+mixed+"y"))}, nil)
 	var ek *EmbeddedKeyError
 	if !errors.As(err, &ek) {
-		t.Fatalf("err = %v", err)
+		t.Fatalf("not an EmbeddedKeyError (err nil: %v)", err == nil)
 	}
 }
 
@@ -128,10 +129,10 @@ func TestMixedCaseWholeValueIsRefused(t *testing.T) {
 	_, err := WithholdMasterKey(k, s, nil)
 	var ek *EmbeddedKeyError
 	if !errors.As(err, &ek) || ek.Place != "ns/s/k" {
-		t.Fatalf("err = %v", err)
+		t.Fatal("not an EmbeddedKeyError naming ns/s/k")
 	}
 	if !strings.Contains(err.Error(), "mixed case") {
-		t.Fatalf("message = %q", err.Error())
+		t.Fatal("message does not say mixed case")
 	}
 	if _, ok := s[0].Data["k"]; !ok {
 		t.Fatal("input mutated on error")
@@ -163,7 +164,7 @@ func TestSecondWholeValueCopyIsWithheldToo(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(places) != 2 || places[0].Namespace != "a" || places[1].Namespace != "z" {
-		t.Fatalf("places = %+v", places)
+		t.Fatal("places are not the two namespaces in order")
 	}
 }
 
@@ -191,7 +192,7 @@ func TestNoKeyNoPlaces(t *testing.T) {
 	s := []SecretEntry{secretWith("ns", "s", "k", []byte("other"))}
 	places, err := WithholdMasterKey(k, s, []ObjectEntry{{Kind: "K", Object: map[string]any{"a": "b"}}})
 	if err != nil || len(places) != 0 {
-		t.Fatalf("places=%v err=%v", places, err)
+		t.Fatalf("places=%d err nil: %v", len(places), err == nil)
 	}
 	if string(s[0].Data["k"]) != "other" {
 		t.Fatal("changed")
@@ -203,9 +204,123 @@ func TestReinsertErrorsNameThePlace(t *testing.T) {
 	pl := []WithheldPlace{{Namespace: "ns", Secret: "gone", Key: "k", Form: "hex-lower"}}
 	err := ReinsertMasterKey([]SecretEntry{secretWith("ns", "s", "k", nil)}, pl, k)
 	if err == nil || !strings.Contains(err.Error(), "ns/gone/k") || strings.Contains(err.Error(), k) {
-		t.Fatalf("err = %v", err)
+		t.Fatal("error missing, not naming ns/gone/k, or holding the key")
 	}
 	if err := ReinsertMasterKey(nil, nil, "nothex"); err == nil {
 		t.Fatal("bad key accepted")
+	}
+}
+
+func isEmbedded(err error, place string) (bool, bool) {
+	var ek *EmbeddedKeyError
+	if !errors.As(err, &ek) {
+		return false, false
+	}
+	return true, place == "" || ek.Place == place
+}
+
+func TestBase64VariantsAreCaught(t *testing.T) {
+	k := testKeyHex()
+	raw, _ := hex.DecodeString(k)
+	upper := strings.ToUpper(k)
+	vals := map[string][]byte{
+		"hex+LF":    []byte(k + "\n"),
+		"hex+CRLF":  []byte(k + "\r\n"),
+		"HEX+LF":    []byte(upper + "\n"),
+		"space+hex": []byte(" " + k),
+		"space+raw": append([]byte(" "), raw...),
+		"raw+LF":    append(append([]byte(nil), raw...), '\n'),
+		"hex":       []byte(k),
+		"line":      []byte("MEMQL_MASTER_KEY: " + k + "\n"),
+	}
+	encs := map[string]func([]byte) string{
+		"std":    base64.StdEncoding.EncodeToString,
+		"url":    base64.URLEncoding.EncodeToString,
+		"rawstd": base64.RawStdEncoding.EncodeToString,
+		"rawurl": base64.RawURLEncoding.EncodeToString,
+	}
+	sc, _ := newKeyScanner(k)
+	for vn, v := range vals {
+		for en, enc := range encs {
+			e := enc(v)
+			secs := map[string]SecretEntry{
+				"ns/s/k":            secretWith("ns", "s", "k", []byte(e)),
+				"ns/s/annotation:a": {Namespace: "ns", Name: "s", Annotations: map[string]string{"a": e}},
+				"ns/s/label:l":      {Namespace: "ns", Name: "s", Labels: map[string]string{"l": e}},
+			}
+			for place, s := range secs {
+				_, err := WithholdMasterKey(k, []SecretEntry{s}, nil)
+				if ok, right := isEmbedded(err, place); !ok || !right {
+					t.Fatalf("%s/%s at %s: not caught (err nil: %v)", vn, en, place, err == nil)
+				}
+				if err != nil && sc.contains([]byte(err.Error())) {
+					t.Fatalf("%s/%s: message holds key material", vn, en)
+				}
+			}
+			o := ObjectEntry{Kind: "K", Namespace: "n", Name: "o", Object: map[string]any{"data": map[string]any{"x": e}}}
+			_, err := WithholdMasterKey(k, nil, []ObjectEntry{o})
+			if ok, right := isEmbedded(err, "object:K/n/o"); !ok || !right {
+				t.Fatalf("%s/%s in object: not caught", vn, en)
+			}
+		}
+	}
+}
+
+func TestNamesHoldingTheKeyStopTheRun(t *testing.T) {
+	k := testKeyHex()
+	sc, _ := newKeyScanner(k)
+	cases := map[string]struct {
+		s []SecretEntry
+		o []ObjectEntry
+	}{
+		"data key name":   {s: []SecretEntry{secretWith("ns", "s", k, []byte("v"))}},
+		"secret name":     {s: []SecretEntry{secretWith("ns", k, "x", []byte("v"))}},
+		"object name":     {o: []ObjectEntry{{Kind: "K", Namespace: "n", Name: k, Object: map[string]any{}}}},
+		"label name":      {s: []SecretEntry{{Namespace: "ns", Name: "s", Labels: map[string]string{k: "v"}}}},
+		"annotation name": {s: []SecretEntry{{Namespace: "ns", Name: "s", Annotations: map[string]string{k: "v"}}}},
+	}
+	for n, c := range cases {
+		_, err := WithholdMasterKey(k, c.s, c.o)
+		if ok, _ := isEmbedded(err, ""); !ok {
+			t.Fatalf("%s: not stopped", n)
+		}
+		if sc.contains([]byte(err.Error())) || !strings.Contains(err.Error(), redacted) {
+			t.Fatalf("%s: message carries key material or lacks the redaction", n)
+		}
+	}
+}
+
+func TestDuplicateSecretNameIsRefused(t *testing.T) {
+	k := testKeyHex()
+	s := []SecretEntry{secretWith("ns", "s", "a", []byte(k)), secretWith("ns", "s", "b", []byte("x"))}
+	_, err := WithholdMasterKey(k, s, nil)
+	if err == nil || !strings.Contains(err.Error(), "ns/s") {
+		t.Fatal("duplicate not refused naming ns/s")
+	}
+	if _, ok := s[0].Data["a"]; !ok {
+		t.Fatal("mutated before refusing")
+	}
+}
+
+func TestReinsertRefusals(t *testing.T) {
+	k := testKeyHex()
+	for _, p := range []WithheldPlace{
+		{Namespace: "", Secret: "s", Key: "k", Form: "hex-lower"},
+		{Namespace: "ns", Secret: "", Key: "k", Form: "hex-lower"},
+		{Namespace: "ns", Secret: "s", Key: "", Form: "hex-lower"},
+	} {
+		if err := ReinsertMasterKey([]SecretEntry{secretWith("ns", "s", "x", nil)}, []WithheldPlace{p}, k); err == nil {
+			t.Fatalf("incomplete place %q/%q/%q accepted", p.Namespace, p.Secret, p.Key)
+		}
+	}
+	if err := ReinsertMasterKey([]SecretEntry{secretWith("ns", "s", "k", []byte("v"))},
+		[]WithheldPlace{{Namespace: "ns", Secret: "s", Key: "k", Form: "hex-lower"}}, k); err == nil ||
+		!strings.Contains(err.Error(), "already present") {
+		t.Fatal("already-present key not refused")
+	}
+	if err := ReinsertMasterKey([]SecretEntry{secretWith("ns", "s", "x", nil)},
+		[]WithheldPlace{{Namespace: "ns", Secret: "s", Key: "k", Form: "base64"}}, k); err == nil ||
+		!strings.Contains(err.Error(), "unknown form") {
+		t.Fatal("unknown form not refused")
 	}
 }
