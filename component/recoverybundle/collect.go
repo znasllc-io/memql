@@ -10,7 +10,6 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/znasllc-io/memql/core/num"
@@ -209,6 +208,9 @@ func Collect(ctx context.Context, api API, opts CollectOptions) (*Payload, strin
 	if err != nil {
 		return nil, "", err
 	}
+	if err := keyHeldStill(opts.MasterKey, namespaces, secrets, withheld); err != nil {
+		return nil, "", err
+	}
 	fingerprint, err := KeyFingerprintOf(keyHex)
 	if err != nil {
 		return nil, "", err
@@ -232,6 +234,29 @@ func Collect(ctx context.Context, api API, opts CollectOptions) (*Payload, strin
 		Objects:       objects,
 		Inventory:     inventory,
 	}, keyHex, nil
+}
+
+// keyHeldStill refuses a run whose master key changed between its own GET and
+// the list of its Secret's namespace. WithholdMasterKey looks for the value
+// the GET returned, so a key rotated in between would be listed, kept and
+// sealed in the clear. When the bundle holds the key's own Secret (its
+// namespace captured, the Secret kept), the key's place must be among the
+// withheld ones; a key removed in between is refused the same way. The
+// message names only the place, and the next run reads both again.
+func keyHeldStill(ref SecretKeyRef, namespaces []string, secrets []SecretEntry, withheld []WithheldPlace) error {
+	if !slices.Contains(namespaces, ref.Namespace) {
+		return nil
+	}
+	if !slices.ContainsFunc(secrets, func(s SecretEntry) bool { return s.Namespace == ref.Namespace && s.Name == ref.Secret }) {
+		return nil
+	}
+	if slices.ContainsFunc(withheld, func(w WithheldPlace) bool {
+		return w.Namespace == ref.Namespace && w.Secret == ref.Secret && w.Key == ref.Key
+	}) {
+		return nil
+	}
+	return &PrerequisiteError{What: "the master key at " + ref.String() +
+		" changed while the cluster was read (the value listed is not the one read a moment before), so it cannot be withheld; the next run will retry"}
 }
 
 // uniqueNamespaces drops repeats, keeping first-seen order: WithholdMasterKey
@@ -283,8 +308,10 @@ func (c *collector) namespace(ctx context.Context, ns string) (ObjectEntry, erro
 
 // masterKey reads the master key through the API, from the Secret the
 // installation names, and nowhere else: not an environment variable, not a
-// mount, so nothing in the pod spec shows it. Messages name the place and at
-// most the value's length.
+// mount, so nothing in the pod spec shows it. Messages name the place and
+// nothing about the value, not even its length: a reference that names a
+// password by mistake would otherwise send that much of it to stderr, the
+// status record and the owner's alert.
 func (c *collector) masterKey(ctx context.Context, ref SecretKeyRef) (string, error) {
 	secret := ref.Namespace + "/" + ref.Secret
 	obj, err := getObject(ctx, c.api, "/api/v1/namespaces/"+ref.Namespace+"/secrets/"+ref.Secret)
@@ -303,11 +330,7 @@ func (c *collector) masterKey(ctx context.Context, ref SecretKeyRef) (string, er
 	}
 	key := strings.TrimSpace(string(raw))
 	if _, err := ParseMasterKey(key); err != nil {
-		held := strconv.Itoa(len(key)) + " characters after trimming whitespace"
-		if len(key) == 64 {
-			held = "64 characters, not all of them hex"
-		}
-		return "", &PrerequisiteError{What: ref.String() + " does not hold a master key: a master key is 64 hex characters, and this value has " + held}
+		return "", &PrerequisiteError{What: ref.String() + " is not a 64-hex-character master key"}
 	}
 	return key, nil
 }

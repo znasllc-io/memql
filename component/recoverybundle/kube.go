@@ -20,13 +20,17 @@ import (
 // (component/deploycontrol/k8sapi.go says why); this sits on
 // deploycontrol.ClusterAPI and adds nothing to the module graph.
 //
-// No error this package returns carries an answer's body. deploycontrol keeps
-// the body in its StatusError because the API server's refusal text helps an
-// operator, but an answer to a Secrets read is the one place in this job a
-// Secret value could ride into an error, and from there into stderr, the
-// status record and the owner's alert. withoutBody keeps the method, path,
-// code and status line, which is everything a caller here branches on: a 403
-// or a 404 becomes a PrerequisiteError naming what is missing.
+// No error this package returns carries an answer's body or a page's continue
+// token. deploycontrol keeps the body in its StatusError because the API
+// server's refusal text helps an operator, but an answer to a Secrets read is
+// the one place in this job a Secret value could ride into an error, and from
+// there into stderr, the status record and the owner's alert. A continue token
+// is base64url JSON whose start key is the last name its page returned, which
+// for a Secrets list is a Secret's name, and the status record holds no Secret
+// name (design record section 9). So an error keeps the method, the
+// collection's path, the page number, the code and the status line: everything
+// a caller here branches on, a 403 or a 404 becoming a PrerequisiteError
+// naming what is missing.
 
 // The API groups the bundle reads, named once.
 const (
@@ -58,38 +62,106 @@ func (e *PrerequisiteError) Error() string {
 	return "recovery bundle: prerequisite missing: " + e.What
 }
 
-// apiError is an answer outside 2xx without its body (see the file comment).
+// apiError is an answer outside 2xx without its body and, for a page of a list,
+// without the page's URL (see the file comment). Unwrap gives a
+// *deploycontrol.StatusError with the same method, code and status, the
+// collection's path and an empty Body, so deploycontrol.IsNotFound and
+// IsConflict answer through it.
 type apiError struct {
-	Method, Path, Status string
-	Code                 int
+	status *deploycontrol.StatusError
+	page   int // the page of a list, from 1; 0 for a single object
 }
 
 func (e *apiError) Error() string {
-	status := e.Status
+	status := e.status.Status
 	if status == "" {
-		status = strconv.Itoa(e.Code)
+		status = strconv.Itoa(e.status.Code)
 	}
-	return e.Method + " " + e.Path + ": " + status
+	return request(e.status.Method, e.status.Path, e.page) + ": " + status
+}
+
+func (e *apiError) Unwrap() error { return e.status }
+
+// bodyless is se without its body, at path (a page's own URL carries its
+// continue token) and page.
+func bodyless(se *deploycontrol.StatusError, path string, page int) *apiError {
+	return &apiError{
+		status: &deploycontrol.StatusError{Method: se.Method, Path: path, Code: se.Code, Status: se.Status},
+		page:   page,
+	}
+}
+
+// request names a request in an error: its method, the collection or object
+// path, and for a page of a list the page number in place of the page's URL.
+func request(method, path string, page int) string {
+	if page > 0 {
+		return method + " " + path + ", page " + strconv.Itoa(page)
+	}
+	return method + " " + path
 }
 
 // withoutBody replaces an API server answer outside 2xx with an apiError,
-// dropping its body and any text wrapped around it. Other errors (a refused
-// connection, a deadline) carry no answer and pass through.
+// dropping its body and any text wrapped around it. Errors this file made pass
+// through, and so do failures with no answer (a refused connection, a
+// deadline), which carry none.
 func withoutBody(err error) error {
+	var ae *apiError
+	if errors.As(err, &ae) {
+		return err
+	}
 	var se *deploycontrol.StatusError
 	if errors.As(err, &se) {
-		return &apiError{Method: se.Method, Path: se.Path, Status: se.Status, Code: se.Code}
+		return bodyless(se, se.Path, 0)
 	}
 	return err
 }
 
+// pageError is a page of a list that got no answer: a refused or hung-up
+// connection, a deadline. The client's own error names the request's URL,
+// continue token and all, so only its cause is kept (for the client's
+// *url.Error that is the network's error, which names no URL), with any token
+// blanked out of its text in case a cause quotes the URL too. Unwrap keeps
+// errors.Is working for a context that ended.
+type pageError struct {
+	at    string
+	cause error
+}
+
+func (e *pageError) Error() string { return e.at + ": " + e.cause.Error() }
+func (e *pageError) Unwrap() error { return e.cause }
+
+func pageFailed(path string, page int, token string, err error) error {
+	cause := err
+	var ue *url.Error
+	if errors.As(err, &ue) && ue.Err != nil {
+		cause = ue.Err
+	}
+	if token != "" {
+		cause = blanked{err: cause, token: token}
+	}
+	return &pageError{at: request(http.MethodGet, path, page), cause: cause}
+}
+
+// blanked is an error whose text has a continue token taken out, in both the
+// spellings a URL can carry it in.
+type blanked struct {
+	err   error
+	token string
+}
+
+func (b blanked) Error() string {
+	text := b.err.Error()
+	for _, t := range []string{url.QueryEscape(b.token), b.token} {
+		text = strings.ReplaceAll(text, t, "<continue token>")
+	}
+	return text
+}
+
+func (b blanked) Unwrap() error { return b.err }
+
 // statusCode is the HTTP status an error carries, or 0 when it is not an
 // answer from the API server.
 func statusCode(err error) int {
-	var ae *apiError
-	if errors.As(err, &ae) {
-		return ae.Code
-	}
 	var se *deploycontrol.StatusError
 	if errors.As(err, &se) {
 		return se.Code
@@ -124,7 +196,11 @@ const (
 // listAll reads a whole collection, limit=500 a page, following
 // metadata.continue. path may carry a query (a labelSelector). Every item is
 // decoded with UseNumber (DecodeObject), so object fingerprints survive the
-// bundle's own JSON round trip.
+// bundle's own JSON round trip. Its errors name path and the page number,
+// never a page's URL (see the file comment), and an answer that is not a list
+// is one: a 200 without an items array, null included, would otherwise read
+// as an empty collection, and a namespace's Secrets would be sealed as none
+// without a word.
 //
 // A page cut at the client's read cap is asked for again at half the size,
 // down to one item, with the same continue token (a token does not bind the
@@ -138,14 +214,20 @@ func listAll(ctx context.Context, api API, path string) ([]map[string]any, error
 	}
 	items := []map[string]any{}
 	token, limit := "", listPageSize
-	for range listPageBound {
-		page := path + sep + "limit=" + strconv.Itoa(limit)
+	// page counts pages read, from 1; a page asked for again smaller keeps its
+	// number. Halving ends at a limit of 1, so the bound still holds.
+	for page := 1; page <= listPageBound; {
+		req := path + sep + "limit=" + strconv.Itoa(limit)
 		if token != "" {
-			page += "&continue=" + url.QueryEscape(token)
+			req += "&continue=" + url.QueryEscape(token)
 		}
-		body, err := api.Do(ctx, http.MethodGet, page, "", nil)
+		body, err := api.Do(ctx, http.MethodGet, req, "", nil)
 		if err != nil {
-			return nil, withoutBody(err)
+			var se *deploycontrol.StatusError
+			if errors.As(err, &se) {
+				return nil, bodyless(se, path, page)
+			}
+			return nil, pageFailed(path, page, token, err)
 		}
 		list, err := DecodeObject(body)
 		if err != nil {
@@ -153,16 +235,16 @@ func listAll(ctx context.Context, api API, path string) ([]map[string]any, error
 				limit /= 2
 				continue
 			}
-			return nil, notJSON(page, body)
+			return nil, notJSON(request(http.MethodGet, path, page), body)
 		}
 		raw, ok := list["items"].([]any)
-		if !ok && list["items"] != nil {
-			return nil, fmt.Errorf("GET %s: the answer's items is not a list", page)
+		if !ok {
+			return nil, fmt.Errorf("%s: the answer is not a list (no items array)", request(http.MethodGet, path, page))
 		}
 		for i, it := range raw {
 			m, ok := it.(map[string]any)
 			if !ok {
-				return nil, fmt.Errorf("GET %s: item %d is not a JSON object", page, i)
+				return nil, fmt.Errorf("%s: item %d is not a JSON object", request(http.MethodGet, path, page), i)
 			}
 			items = append(items, m)
 		}
@@ -171,32 +253,35 @@ func listAll(ctx context.Context, api API, path string) ([]map[string]any, error
 			return items, nil
 		}
 		if next == token {
-			return nil, fmt.Errorf("GET %s: the server answered with the continue token it was sent", page)
+			return nil, fmt.Errorf("%s: the server answered with the continue token it was sent", request(http.MethodGet, path, page))
 		}
 		token = next
+		page++
 	}
 	return nil, fmt.Errorf("GET %s: still handing out continue tokens after %d pages", path, listPageBound)
 }
 
 // notJSON describes an answer that did not decode, never quoting it: a
 // decoder's error can carry a piece of the input, which here may be a Secret.
-func notJSON(path string, body []byte) error {
+func notJSON(at string, body []byte) error {
 	if len(body) >= clientReadCap {
-		return fmt.Errorf("GET %s: the answer was cut at the client's %d MiB read limit", path, clientReadCap>>20)
+		return fmt.Errorf("%s: the answer was cut at the client's %d MiB read limit", at, clientReadCap>>20)
 	}
-	return fmt.Errorf("GET %s: the answer is not a JSON object", path)
+	return fmt.Errorf("%s: the answer is not a JSON object", at)
 }
 
 // getObject reads one object. A 404 or 403 comes back as an error whose
-// statusCode says so; the caller says what it means.
+// statusCode says so; the caller says what it means. A null answer is not an
+// object (DecodeObject reads it as a nil map, which would pass for one with
+// every field absent).
 func getObject(ctx context.Context, api API, path string) (map[string]any, error) {
 	body, err := api.Do(ctx, http.MethodGet, path, "", nil)
 	if err != nil {
 		return nil, withoutBody(err)
 	}
 	obj, err := DecodeObject(body)
-	if err != nil {
-		return nil, notJSON(path, body)
+	if err != nil || obj == nil {
+		return nil, notJSON(request(http.MethodGet, path, 0), body)
 	}
 	return obj, nil
 }

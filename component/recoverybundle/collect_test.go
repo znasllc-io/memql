@@ -8,10 +8,13 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/znasllc-io/memql/component/deploycontrol"
 )
 
 // Every value below is synthetic, named after nothing real.
@@ -23,13 +26,14 @@ var (
 	fxRepoToken        = "fx-repository-token-d93f"
 	fxMintedToken      = "fx-minted-sa-token-0e55"
 	fxCAKey            = "fx-db-ca-private-key-7a2c"
+	fxKubeSystemValue  = "fx-kube-system-signing-key-93be" // in a namespace nobody captures
 )
 
 // fxValues is every Secret value the collect fixture holds.
 func fxValues() [][]byte {
 	return [][]byte{
 		[]byte(fxDatabasePassword), fxMediaValue, []byte(fxTLSKey), []byte(fxArgoSecret),
-		[]byte(fxRepoToken), []byte(fxMintedToken), []byte(fxCAKey),
+		[]byte(fxRepoToken), []byte(fxMintedToken), []byte(fxCAKey), []byte(fxKubeSystemValue),
 	}
 }
 
@@ -139,6 +143,10 @@ func newCollectFixture(t *testing.T) *fakeAPI {
 	f.put("", "secrets", fxSecret(fxGitOpsNS, "repo-instance", "Opaque", map[string][]byte{
 		"password": []byte(fxRepoToken),
 	}, map[string]any{"labels": map[string]any{"argocd.argoproj.io/secret-type": "repository"}}))
+	// A namespace the bundle does not capture: never read.
+	f.put("", "secrets", fxSecret("kube-system", "bootstrap-signer", "Opaque", map[string][]byte{
+		"key": []byte(fxKubeSystemValue),
+	}, nil))
 
 	// external-secrets.io
 	f.put(groupExternalSecrets, "externalsecrets", map[string]any{
@@ -572,15 +580,30 @@ func TestCollectMissingNamespaceIsPrerequisiteError(t *testing.T) {
 }
 
 func TestCollectMissingMasterKeyIsPrerequisiteError(t *testing.T) {
+	// notAKey is the whole refusal for a value that is not a key: the place, and
+	// nothing about the value. A password named by mistake must not have even
+	// its length reach stderr, the status record and the owner's alert.
+	notAKey := func(ref string) string { return ref + " is not a 64-hex-character master key" }
+	other := func(key string, v []byte) func(f *fakeAPI) {
+		return func(f *fakeAPI) {
+			f.answerJSON("/api/v1/namespaces/memql/secrets/other", fxSecret(fxAppNS, "other", "Opaque", map[string][]byte{key: v}, nil))
+		}
+	}
 	cases := []struct {
 		name     string
 		mutate   func(f *fakeAPI)
 		ref      SecretKeyRef
 		mentions []string
+		exactly  string
 	}{
 		{name: "no such Secret", ref: SecretKeyRef{fxAppNS, "no-such-secret", "MEMQL_MASTER_KEY"}, mentions: []string{"memql/no-such-secret"}},
 		{name: "no such key", ref: SecretKeyRef{fxAppNS, "memql-secrets", "NO_SUCH_KEY"}, mentions: []string{"memql/memql-secrets", "NO_SUCH_KEY"}},
-		{name: "not a key", ref: SecretKeyRef{fxAppNS, "memql-secrets", "DATABASE_PASSWORD"}, mentions: []string{"memql/memql-secrets/DATABASE_PASSWORD"}},
+		{name: "a password", ref: SecretKeyRef{fxAppNS, "memql-secrets", "DATABASE_PASSWORD"},
+			exactly: notAKey("memql/memql-secrets/DATABASE_PASSWORD")},
+		{name: "64 characters, not hex", ref: SecretKeyRef{fxAppNS, "other", "K"},
+			mutate: other("K", []byte(strings.Repeat("z", 64))), exactly: notAKey("memql/other/K")},
+		{name: "empty", ref: SecretKeyRef{fxAppNS, "other", "K"},
+			mutate: other("K", nil), exactly: notAKey("memql/other/K")},
 		{name: "forbidden", ref: SecretKeyRef{fxAppNS, "memql-secrets", "MEMQL_MASTER_KEY"}, mentions: []string{"memql/memql-secrets", "403"},
 			mutate: func(f *fakeAPI) {
 				f.answer("/api/v1/namespaces/memql/secrets/memql-secrets", http.StatusForbidden, `{"kind":"Status","code":403}`)
@@ -598,6 +621,10 @@ func TestCollectMissingMasterKeyIsPrerequisiteError(t *testing.T) {
 			requirePrerequisite(t, p, key, err, tc.mentions...)
 			if strings.Contains(err.Error(), fxDatabasePassword) || strings.Contains(err.Error(), fxMasterKey) {
 				t.Fatal("the error carries a Secret value")
+			}
+			var pe *PrerequisiteError
+			if errors.As(err, &pe) && tc.exactly != "" && pe.What != tc.exactly {
+				t.Fatalf("What = %q, want exactly %q", pe.What, tc.exactly)
 			}
 		})
 	}
@@ -630,9 +657,14 @@ func TestCollectPagesThroughContinue(t *testing.T) {
 			pages = append(pages, r)
 		}
 	}
+	// Page one ends at memql-calls-media (names in order: custom-domain-tls,
+	// default-token-x7k2p, memql-calls-media, ...), which its token names.
 	want := []string{
 		"GET /api/v1/namespaces/memql/secrets?limit=500",
-		"GET /api/v1/namespaces/memql/secrets?limit=500&continue=a%2Bb%2Fc%3D%3D3",
+		"GET /api/v1/namespaces/memql/secrets?limit=500&continue=" + url.QueryEscape(fakeContinueToken("memql-calls-media", 3)),
+	}
+	if !strings.Contains(want[1], "%2B") || !strings.Contains(want[1], "%2F") || !strings.Contains(want[1], "%3D") {
+		t.Fatal("the fake's token no longer needs escaping, so this proves nothing about escaping")
 	}
 	if !slices.Equal(pages, want) {
 		t.Fatalf("pages requested = %v, want %v", pages, want)
@@ -659,8 +691,8 @@ func TestListAllAsksAgainForLessWhenAPageIsCutAtTheReadLimit(t *testing.T) {
 	want := []string{
 		"GET /api/v1/namespaces/memql/secrets?limit=500",
 		"GET /api/v1/namespaces/memql/secrets?limit=250",
-		"GET /api/v1/namespaces/memql/secrets?limit=250&continue=a%2Bb%2Fc%3D%3D250",
-		"GET /api/v1/namespaces/memql/secrets?limit=250&continue=a%2Bb%2Fc%3D%3D500",
+		"GET /api/v1/namespaces/memql/secrets?limit=250&continue=" + url.QueryEscape(fakeContinueToken("s-249", 250)),
+		"GET /api/v1/namespaces/memql/secrets?limit=250&continue=" + url.QueryEscape(fakeContinueToken("s-499", 500)),
 	}
 	if r := f.requested(); !slices.Equal(r, want) {
 		t.Fatalf("requests = %v, want %v", r, want)
@@ -839,22 +871,24 @@ func TestParseSecretKeyRef(t *testing.T) {
 	if got.String() != "memql/memql-secrets/MEMQL_MASTER_KEY" {
 		t.Fatalf("String() = %q", got.String())
 	}
+	// Inputs are named by their index in failure messages: three are
+	// key-shaped, and a test message must not print one (R9).
 	k := keyHexFrom(0x52)
-	for _, in := range []string{
+	for i, in := range []string{
 		"", "memql", "memql/memql-secrets", "memql/memql-secrets/KEY/extra", "memql//KEY", "/s/KEY", "memql/s/",
 		"Memql/s/KEY", "memql/S_1/KEY", "memql/s/KEY with space",
 		k, "memql/memql-secrets/" + k, "memql/" + k + "/KEY",
 	} {
 		_, err := ParseSecretKeyRef(in)
 		if err == nil {
-			t.Errorf("ParseSecretKeyRef(%q) accepted it", in)
+			t.Errorf("ParseSecretKeyRef accepted input #%d", i)
 			continue
 		}
 		if in != "" && strings.Contains(err.Error(), in) {
-			t.Errorf("the error for input #%d quotes the input", len(in))
+			t.Errorf("the error for input #%d quotes the input", i)
 		}
 		if strings.Contains(err.Error(), k) {
-			t.Error("the error quotes a key")
+			t.Errorf("the error for input #%d quotes a key", i)
 		}
 	}
 }
@@ -876,6 +910,250 @@ func TestCollectRefusesBadNamespacesWithoutQuotingThem(t *testing.T) {
 	if len(f.requested()) != 0 {
 		t.Fatal("Collect read the cluster before checking its options")
 	}
+}
+
+func TestCollectReadsSecretsOnlyInTheCapturedNamespaces(t *testing.T) {
+	f := newCollectFixture(t) // it holds a Secret in kube-system, which nobody captures
+	p, _, err := Collect(context.Background(), f.api(), fxOptions())
+	if err != nil {
+		t.Fatalf("Collect: %v", err)
+	}
+	for _, r := range f.requested() {
+		path := strings.TrimPrefix(r, "GET ")
+		if i := strings.IndexByte(path, '?'); i >= 0 {
+			path = path[:i]
+		}
+		if path == "/api/v1/secrets" || strings.HasPrefix(path, "/api/v1/namespaces/kube-system/") {
+			t.Fatalf("read %s, outside the captured namespaces", path)
+		}
+	}
+	for _, s := range p.Secrets {
+		if s.Namespace == "kube-system" {
+			t.Fatal("a Secret of a namespace nobody captures is in the bundle")
+		}
+	}
+	for _, l := range p.LeftOut {
+		if l.Namespace == "kube-system" {
+			t.Fatal("a Secret of a namespace nobody captures is listed as left out")
+		}
+	}
+}
+
+func TestCollectForbiddenDiscoveryIsPrerequisiteError(t *testing.T) {
+	// Discovery refused says nothing about whether the kinds are installed, so
+	// it is never read as "absent", which would drop them without a word.
+	f := newCollectFixture(t)
+	f.answer("/apis/external-secrets.io", http.StatusForbidden, `{"kind":"Status","code":403}`)
+	p, key, err := Collect(context.Background(), f.api(), fxOptions())
+	requirePrerequisite(t, p, key, err, "external-secrets.io", "403")
+}
+
+func TestListAllRefusesAnAnswerThatIsNotAList(t *testing.T) {
+	// A 200 with no items array would read as an empty collection: a
+	// namespace's Secrets sealed as none, without a word.
+	const path = "/api/v1/namespaces/memql/secrets"
+	for i, body := range []string{`{}`, `null`, `{"items":null}`, `{"items":{}}`, `{"kind":"SecretList","metadata":{}}`} {
+		f := newFakeAPI(t)
+		f.answer(path, http.StatusOK, body)
+		if _, err := listAll(context.Background(), f.api(), path); err == nil {
+			t.Errorf("answer #%d read as a list", i)
+		}
+	}
+	f := newFakeAPI(t)
+	f.answer(path, http.StatusOK, `{"kind":"SecretList","metadata":{},"items":[]}`)
+	if items, err := listAll(context.Background(), f.api(), path); err != nil || len(items) != 0 {
+		t.Fatalf("an empty list read as %d items, %v", len(items), err)
+	}
+
+	f = newCollectFixture(t)
+	f.answer("/api/v1/namespaces/argocd/secrets", http.StatusOK, `{}`)
+	if p, key, err := Collect(context.Background(), f.api(), fxOptions()); err == nil || p != nil || key != "" {
+		t.Fatal("Collect read a Secrets answer without items as an empty namespace")
+	}
+}
+
+func TestGetObjectRefusesANullAnswer(t *testing.T) {
+	f := newFakeAPI(t)
+	f.answer("/version", http.StatusOK, "null")
+	if obj, err := getObject(context.Background(), f.api(), "/version"); err == nil {
+		t.Fatalf("a null answer read as %v", obj)
+	}
+}
+
+func TestListErrorsNameThePageNotItsToken(t *testing.T) {
+	// A real continue token is base64url JSON whose start key is the last name
+	// its page returned: for a Secrets list, a Secret's name, which the status
+	// record must not hold. A failed page is named by its number instead.
+	const visible = "fx-visible-secret-name"
+	token := fakeContinueToken(visible, 2)
+	forbidden := []string{visible, token, url.QueryEscape(token), strings.TrimPrefix(token, fakeContinuePrefix)}
+	requireNoToken := func(t *testing.T, err error, path string) {
+		t.Helper()
+		if err == nil {
+			t.Fatal("the read went on past a failed page")
+		}
+		msg := err.Error()
+		for i, v := range forbidden {
+			if strings.Contains(msg, v) {
+				t.Fatalf("the error carries the page's token or the name it holds (form #%d)", i)
+			}
+		}
+		if !strings.Contains(msg, path) || !strings.Contains(msg, "page 2") {
+			t.Fatalf("error %q does not name the collection and the page", msg)
+		}
+	}
+	failures := map[string]func(w http.ResponseWriter){
+		"500":     func(w http.ResponseWriter) { writeStatus(w, http.StatusInternalServerError, "InternalError") },
+		"410":     func(w http.ResponseWriter) { writeStatus(w, http.StatusGone, "Expired") },
+		"429":     func(w http.ResponseWriter) { writeStatus(w, http.StatusTooManyRequests, "TooManyRequests") },
+		"hung up": hangUp,
+	}
+	for name, fail := range failures {
+		t.Run(name, func(t *testing.T) {
+			const path = "/api/v1/namespaces/memql/secrets"
+			f := newFakeAPI(t)
+			f.serveKind("", "secrets", true)
+			for _, n := range []string{"aa-first", visible, "zz-third"} {
+				f.put("", "secrets", fxSecret(fxAppNS, n, "Opaque", map[string][]byte{"v": []byte("x")}, nil))
+			}
+			f.capPages(path, 2) // page one ends at the visible name
+			f.intercept = func(w http.ResponseWriter, r *http.Request) bool {
+				if r.URL.Query().Get("continue") == "" {
+					return false
+				}
+				fail(w)
+				return true
+			}
+			_, err := listAll(context.Background(), f.api(), path)
+			requireNoToken(t, err, path)
+		})
+	}
+	t.Run("through Collect", func(t *testing.T) {
+		const path = "/api/v1/namespaces/argocd/secrets"
+		f := newCollectFixture(t)
+		// argocd holds argocd-secret, the visible name, repo-instance: two a page.
+		f.put("", "secrets", fxSecret(fxGitOpsNS, visible, "Opaque", map[string][]byte{"v": []byte("x")}, nil))
+		f.capPages(path, 2)
+		f.intercept = func(w http.ResponseWriter, r *http.Request) bool {
+			if r.URL.Path != path || r.URL.Query().Get("continue") == "" {
+				return false
+			}
+			writeStatus(w, http.StatusServiceUnavailable, "ServiceUnavailable")
+			return true
+		}
+		_, _, err := Collect(context.Background(), f.api(), fxOptions())
+		requireNoToken(t, err, path)
+	})
+}
+
+func TestErrorsAnswerDeploycontrolsHelpers(t *testing.T) {
+	// Callers branch with deploycontrol.IsNotFound and IsConflict on this
+	// package's errors; the StatusError they reach carries no body, and a list
+	// page's carries no continue token.
+	f := newFakeAPI(t)
+	f.serveKind("", "secrets", true)
+	body := `{"kind":"Status","message":"` + fxCAKey + `"}`
+	f.answer("/api/v1/namespaces/memql/secrets/gone", http.StatusNotFound, body)
+	f.answer("/api/v1/namespaces/memql/configmaps/taken", http.StatusConflict, body)
+	f.answer("/api/v1/namespaces/gone/secrets", http.StatusNotFound, body)
+	for _, n := range []string{"a", "b", "c"} {
+		f.put("", "secrets", fxSecret(fxAppNS, n, "Opaque", map[string][]byte{"v": []byte("x")}, nil))
+	}
+	f.capPages("/api/v1/namespaces/memql/secrets", 2)
+	f.intercept = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Query().Get("continue") == "" {
+			return false
+		}
+		writeRaw(w, http.StatusConflict, body)
+		return true
+	}
+	api := f.api()
+	ctx := context.Background()
+	_, getMissing := getObject(ctx, api, "/api/v1/namespaces/memql/secrets/gone")
+	_, getTaken := getObject(ctx, api, "/api/v1/namespaces/memql/configmaps/taken")
+	_, listMissing := listAll(ctx, api, "/api/v1/namespaces/gone/secrets")
+	_, listTaken := listAll(ctx, api, "/api/v1/namespaces/memql/secrets")
+	for _, tc := range []struct {
+		name               string
+		err                error
+		notFound, conflict bool
+		path               string
+	}{
+		{"get 404", getMissing, true, false, "/api/v1/namespaces/memql/secrets/gone"},
+		{"get 409", getTaken, false, true, "/api/v1/namespaces/memql/configmaps/taken"},
+		{"list 404", listMissing, true, false, "/api/v1/namespaces/gone/secrets"},
+		{"list page 2 409", listTaken, false, true, "/api/v1/namespaces/memql/secrets"},
+	} {
+		if deploycontrol.IsNotFound(tc.err) != tc.notFound || deploycontrol.IsConflict(tc.err) != tc.conflict {
+			t.Errorf("%s: IsNotFound %v, IsConflict %v", tc.name, deploycontrol.IsNotFound(tc.err), deploycontrol.IsConflict(tc.err))
+			continue
+		}
+		var se *deploycontrol.StatusError
+		if !errors.As(tc.err, &se) {
+			t.Errorf("%s: no StatusError to unwrap to", tc.name)
+			continue
+		}
+		if se.Body != "" || strings.Contains(tc.err.Error(), fxCAKey) || strings.Contains(se.Error(), fxCAKey) {
+			t.Errorf("%s: the answer's body came through", tc.name)
+		}
+		if se.Path != tc.path {
+			t.Errorf("%s: StatusError path %q, want %q (no limit, no continue token)", tc.name, se.Path, tc.path)
+		}
+	}
+}
+
+func TestWithoutBodyKeepsTheMethod(t *testing.T) {
+	// A caller writing (a status record's PUT, say) gets its own method back,
+	// and still no body.
+	err := withoutBody(&deploycontrol.StatusError{Method: http.MethodPut, Path: "/api/v1/namespaces/memql/configmaps/x",
+		Code: http.StatusConflict, Status: "409 Conflict", Body: fxCAKey})
+	if got := err.Error(); got != "PUT /api/v1/namespaces/memql/configmaps/x: 409 Conflict" {
+		t.Fatalf("error = %q", got)
+	}
+	if !deploycontrol.IsConflict(err) {
+		t.Fatal("IsConflict does not see the 409")
+	}
+}
+
+func TestCollectRefusesAMasterKeyThatChangedDuringTheRead(t *testing.T) {
+	// The master key is read by its own GET, then its Secret is listed with
+	// the rest. A key rotated in between would be listed in the clear, and
+	// WithholdMasterKey, looking for the value the GET returned, would not
+	// see it.
+	rotated := keyHexFrom(0x77)
+	secretWithKey := func(key string) map[string]any {
+		return fxSecret(fxAppNS, "memql-secrets", "Opaque", map[string][]byte{
+			"MEMQL_MASTER_KEY": []byte(key + "\n"), "DATABASE_PASSWORD": []byte(fxDatabasePassword),
+		}, owner("ExternalSecret", "memql-secrets"))
+	}
+	rotateMidRead := func(f *fakeAPI) {
+		f.answerJSON("/api/v1/namespaces/memql/secrets/memql-secrets", secretWithKey(fxMasterKey))
+		f.put("", "secrets", secretWithKey(rotated))
+	}
+	t.Run("refused", func(t *testing.T) {
+		f := newCollectFixture(t)
+		rotateMidRead(f)
+		p, key, err := Collect(context.Background(), f.api(), fxOptions())
+		requirePrerequisite(t, p, key, err, "memql/memql-secrets/MEMQL_MASTER_KEY", "changed", "next run")
+		if strings.Contains(err.Error(), fxMasterKey) || strings.Contains(err.Error(), rotated) {
+			t.Fatal("the refusal carries a key")
+		}
+	})
+	t.Run("a Secret the bundle leaves out is not guarded", func(t *testing.T) {
+		f := newCollectFixture(t)
+		rotateMidRead(f)
+		opts := fxOptions()
+		opts.Exclude = []string{"memql/memql-secrets"}
+		p, _, err := Collect(context.Background(), f.api(), opts)
+		if err != nil {
+			t.Fatal("Collect refused a run whose changed key the bundle does not hold")
+		}
+		for _, s := range p.Secrets {
+			if s.Name == "memql-secrets" {
+				t.Fatal("an excluded Secret is in the bundle")
+			}
+		}
+	})
 }
 
 func TestCapturedKindsMatchTheDesign(t *testing.T) {

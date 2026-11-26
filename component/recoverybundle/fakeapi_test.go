@@ -1,6 +1,7 @@
 package recoverybundle
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -32,6 +33,11 @@ type fakeAPI struct {
 	canned   map[string]fakeAnswer       // URL path -> answer, ahead of everything else
 	pageCap  map[string]int              // URL path -> most items one page holds
 	requests []string                    // "<method> <path>?<query>", in order
+
+	// intercept, when set, sees every request first (with the server's lock
+	// held, so it must not call the fake's methods) and answers it by
+	// returning true: a failure on one page, a hung-up connection.
+	intercept func(w http.ResponseWriter, r *http.Request) bool
 }
 
 type fakeAnswer struct {
@@ -43,6 +49,47 @@ type fakeAnswer struct {
 // string must escape, so a client that forgets to escape it reads the wrong
 // page (and gets 410, as from a real server for a token it cannot use).
 const fakeContinuePrefix = "a+b/c=="
+
+// fakeContinueToken is the token for the page after offset. Behind the prefix
+// it is what a real API server sends: base64url JSON whose start key is the
+// last name the previous page returned (k8s.io/apiserver's EncodeContinue),
+// which for a Secrets list is a Secret's name.
+func fakeContinueToken(lastName string, offset int) string {
+	b, err := json.Marshal(map[string]any{"v": "meta.k8s.io/v1", "rv": 1, "start": lastName + "\x00", "o": offset})
+	if err != nil {
+		panic(err)
+	}
+	return fakeContinuePrefix + base64.RawURLEncoding.EncodeToString(b)
+}
+
+// fakeContinueOffset reads a token fakeContinueToken made.
+func fakeContinueOffset(tok string) (int, bool) {
+	rest, ok := strings.CutPrefix(tok, fakeContinuePrefix)
+	if !ok {
+		return 0, false
+	}
+	b, err := base64.RawURLEncoding.DecodeString(rest)
+	if err != nil {
+		return 0, false
+	}
+	var v struct {
+		O *int `json:"o"`
+	}
+	if json.Unmarshal(b, &v) != nil || v.O == nil {
+		return 0, false
+	}
+	return *v.O, true
+}
+
+// hangUp closes the connection without answering: the client sees a transport
+// error, not a status.
+func hangUp(w http.ResponseWriter) {
+	conn, _, err := w.(http.Hijacker).Hijack()
+	if err != nil {
+		panic(err)
+	}
+	_ = conn.Close()
+}
 
 func newFakeAPI(t *testing.T) *fakeAPI {
 	t.Helper()
@@ -122,6 +169,13 @@ func (f *fakeAPI) answer(path string, code int, body string) {
 	f.canned[path] = fakeAnswer{code: code, body: body}
 }
 
+// unanswer withdraws a canned answer.
+func (f *fakeAPI) unanswer(path string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.canned, path)
+}
+
 func (f *fakeAPI) answerJSON(path string, v any) {
 	b, err := json.Marshal(v)
 	if err != nil {
@@ -163,6 +217,9 @@ func (f *fakeAPI) serve(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.requests = append(f.requests, r.Method+" "+r.URL.RequestURI())
+	if f.intercept != nil && f.intercept(w, r) {
+		return
+	}
 	if a, ok := f.canned[r.URL.Path]; ok {
 		writeRaw(w, a.code, a.body)
 		return
@@ -277,8 +334,8 @@ func (f *fakeAPI) serveList(w http.ResponseWriter, r *http.Request, key, ns, gro
 
 	offset := 0
 	if tok := q.Get("continue"); tok != "" {
-		n, err := strconv.Atoi(strings.TrimPrefix(tok, fakeContinuePrefix))
-		if !strings.HasPrefix(tok, fakeContinuePrefix) || err != nil || n < 0 || n > len(items) {
+		n, ok := fakeContinueOffset(tok)
+		if !ok || n < 0 || n > len(items) {
 			writeStatus(w, http.StatusGone, "Expired")
 			return
 		}
@@ -294,7 +351,8 @@ func (f *fakeAPI) serveList(w http.ResponseWriter, r *http.Request, key, ns, gro
 	page := items[offset : offset+size]
 	meta := map[string]any{"resourceVersion": "1"}
 	if offset+size < len(items) {
-		meta["continue"] = fakeContinuePrefix + strconv.Itoa(offset+size)
+		_, last := objectRef(page[len(page)-1])
+		meta["continue"] = fakeContinueToken(last, offset+size)
 	}
 	apiVersion := version
 	if group != "" {

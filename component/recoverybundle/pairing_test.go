@@ -424,6 +424,15 @@ func TestWaitPrerequisites(t *testing.T) {
 		{"Backups forbidden", func(f *fakeAPI) {
 			f.answer("/apis/postgresql.cnpg.io/v1/namespaces/memql/backups", http.StatusForbidden, `{"kind":"Status","code":403}`)
 		}, "Backup"},
+		{"Backups not served", func(f *fakeAPI) {
+			f.answer("/apis/postgresql.cnpg.io/v1/namespaces/memql/backups", http.StatusNotFound, `{"kind":"Status","code":404}`)
+		}, "Backups cannot be listed"},
+		{"CNPG discovery forbidden", func(f *fakeAPI) {
+			f.answer("/apis/postgresql.cnpg.io", http.StatusForbidden, `{"kind":"Status","code":403}`)
+		}, groupCNPG + " cannot be read (403"},
+		{"Barman discovery forbidden", func(f *fakeAPI) {
+			f.answer("/apis/barmancloud.cnpg.io", http.StatusForbidden, `{"kind":"Status","code":403}`)
+		}, groupBarman + " cannot be read (403"},
 		{"no ObjectStore", func(f *fakeAPI) {
 			f.answer("/apis/barmancloud.cnpg.io/v1/namespaces/memql/objectstores/db-backups", http.StatusNotFound, `{"kind":"Status","code":404}`)
 		}, "memql/db-backups"},
@@ -440,6 +449,120 @@ func TestWaitPrerequisites(t *testing.T) {
 			}
 		})
 	}
+}
+
+const backupsPath = "/apis/postgresql.cnpg.io/v1/namespaces/memql/backups"
+
+func TestWaitKeepsPollingThroughTransientErrors(t *testing.T) {
+	// A 503, a 429 or a 500 on one poll says nothing about the backup, and the
+	// bundle does not depend on the backup: the wait goes on.
+	f := newBackupFixture(t, nightlyStart)
+	f.put(groupCNPG, "backups", backupObject("memql-db-nightly-20261126030000", "memql-db-nightly",
+		nightlyStart.Add(time.Second), "completed", nil))
+	polls := 0
+	f.intercept = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path != backupsPath {
+			return false
+		}
+		polls++
+		switch polls {
+		case 1:
+			writeStatus(w, http.StatusServiceUnavailable, "ServiceUnavailable")
+		case 2:
+			writeStatus(w, http.StatusTooManyRequests, "TooManyRequests")
+		case 3:
+			writeRaw(w, http.StatusInternalServerError, `{"kind":"Status","message":"etcdserver: request timed out"}`)
+		default:
+			return false
+		}
+		return true
+	}
+	var logs bytes.Buffer
+	clock := &fakeClock{now: waitStart}
+	opts := waitOptions(clock)
+	opts.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+	p, err := WaitForBackup(context.Background(), f.api(), opts)
+	if err != nil {
+		t.Fatalf("WaitForBackup: %v", err)
+	}
+	if p.Backup != "memql-db-nightly-20261126030000" || p.Phase != "completed" || len(p.Flags) != 0 {
+		t.Fatalf("pairing = %+v", p)
+	}
+	if len(clock.sleeps) != 3 {
+		t.Fatalf("slept %d times, want one after each failed poll", len(clock.sleeps))
+	}
+	if n := strings.Count(logs.String(), "could not be read"); n != 3 {
+		t.Fatalf("%d failed polls logged, want 3", n)
+	}
+	if strings.Contains(logs.String(), "etcdserver") {
+		t.Fatal("a failed poll's answer body reached the log")
+	}
+}
+
+func TestWaitUnreadableToTheDeadline(t *testing.T) {
+	failEveryPoll := func(fail func(w http.ResponseWriter)) func(w http.ResponseWriter, r *http.Request) bool {
+		return func(w http.ResponseWriter, r *http.Request) bool {
+			if r.URL.Path != backupsPath {
+				return false
+			}
+			fail(w)
+			return true
+		}
+	}
+	for name, fail := range map[string]func(w http.ResponseWriter){
+		"every poll answers 500": func(w http.ResponseWriter) { writeStatus(w, http.StatusInternalServerError, "InternalError") },
+		"every poll hangs up":    hangUp,
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newBackupFixture(t, nightlyStart)
+			f.put(groupCNPG, "backups", backupObject("memql-db-nightly-20261126030000", "memql-db-nightly",
+				nightlyStart.Add(time.Second), "completed", nil))
+			f.intercept = failEveryPoll(fail)
+			clock := &fakeClock{now: waitStart}
+			opts := waitOptions(clock)
+			opts.Deadline = 2 * time.Minute
+			p, err := WaitForBackup(context.Background(), f.api(), opts)
+			if err != nil {
+				t.Fatalf("WaitForBackup lost the night to unreadable polls: %v", err)
+			}
+			if !slices.Equal(p.Flags, []string{FlagBackupUnreadable}) || p.Backup != "" {
+				t.Fatalf("pairing = %+v, want no Backup and the unreadable flag", p)
+			}
+			if clock.now.Sub(waitStart) != 2*time.Minute {
+				t.Fatalf("gave up after %v, want the deadline", clock.now.Sub(waitStart))
+			}
+			if p.ObjectStore != "db-backups" || p.ServerName != "memql-db-gen2" {
+				t.Fatalf("pairing lost where the bundle is written: %+v", p)
+			}
+		})
+	}
+	t.Run("seen running, then unreadable", func(t *testing.T) {
+		// What the last read saw decides: the Backup was running.
+		f := newBackupFixture(t, nightlyStart)
+		f.put(groupCNPG, "backups", backupObject("memql-db-nightly-20261126030000", "memql-db-nightly",
+			nightlyStart.Add(time.Second), "running", nil))
+		polls := 0
+		f.intercept = func(w http.ResponseWriter, r *http.Request) bool {
+			if r.URL.Path != backupsPath {
+				return false
+			}
+			if polls++; polls == 1 {
+				return false
+			}
+			writeStatus(w, http.StatusServiceUnavailable, "ServiceUnavailable")
+			return true
+		}
+		clock := &fakeClock{now: waitStart}
+		opts := waitOptions(clock)
+		opts.Deadline = 2 * time.Minute
+		p, err := WaitForBackup(context.Background(), f.api(), opts)
+		if err != nil {
+			t.Fatalf("WaitForBackup: %v", err)
+		}
+		if !slices.Equal(p.Flags, []string{FlagBackupStillRunning}) || p.Phase != "running" || p.Backup == "" {
+			t.Fatalf("pairing = %+v", p)
+		}
+	})
 }
 
 func TestWaitStopsWhenTheContextEnds(t *testing.T) {

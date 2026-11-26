@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net/http"
 	"net/url"
 	"strings"
 	"time"
@@ -30,6 +31,14 @@ const (
 	// design record's table has no row for this; it is not backup-schedule-
 	// stale, because the schedule is not.
 	FlagBackupNotFound = "backup-not-found"
+	// FlagBackupUnreadable: every poll of the Backups failed with an answer
+	// that might pass (a 429, a 5xx, a per-call timeout, a dropped
+	// connection) until the deadline, so the wait never saw the night's
+	// Backup. The pairing names none. Distinct from backup-still-running,
+	// which says a read saw the Backup unfinished: this says nothing was
+	// read. The night still seals, because the bundle does not depend on the
+	// backup.
+	FlagBackupUnreadable = "backup-unreadable"
 	// FlagBackupScheduleStale: no ScheduledBackup for the Cluster ran in the
 	// last BackupScheduleStaleAfter. The pairing names no Backup.
 	FlagBackupScheduleStale = "backup-schedule-stale"
@@ -226,21 +235,40 @@ func backupFor(items []map[string]any, sched string, last time.Time) map[string]
 // waitForRun polls the run's Backup until it completes or fails, or the
 // deadline passes, recording it in p as it goes. The last look is at the
 // deadline itself: the last sleep is cut short to end there.
+//
+// A poll that fails with a 403 or a 404 ends the wait: the grant is missing or
+// CNPG no longer serves Backups, and neither passes. Any other failure (a
+// 429, a 5xx, a timeout, a dropped connection) is logged and the next poll
+// goes ahead: one bad answer in up to 241 must not lose the night, since the
+// bundle does not depend on the backup. At the deadline the last successful
+// read decides the flag: a Backup seen unfinished is backup-still-running,
+// reads that found none are backup-not-found, and no successful read at all is
+// backup-unreadable. Only the context ending stops the wait early.
 func waitForRun(ctx context.Context, api API, o WaitOptions, version, sched string, last, start time.Time, p *Pairing) error {
 	deadline := start.Add(o.Deadline)
 	path := collectionPath(groupCNPG, version, "backups", o.Namespace) +
 		"?labelSelector=" + url.QueryEscape(scheduledBackupLabel+"="+sched)
 	o.Logger.Info("recovery bundle: waiting for the night's backup",
 		"scheduledBackup", sched, "scheduledFor", last, "deadline", deadline)
-	seen := ""
+	seen, read := "", false
 	for {
 		items, err := listAll(ctx, api, path)
-		if err != nil {
+		switch code := statusCode(err); {
+		case code == http.StatusNotFound || code == http.StatusForbidden:
 			return prerequisite(err,
 				"Backups cannot be listed in namespace "+o.Namespace+": the API answers 404 Not Found",
 				"Backups cannot be listed in namespace "+o.Namespace+" (403 Forbidden)")
-		}
-		if b := backupFor(items, sched, last); b != nil {
+		case err != nil && ctx.Err() != nil:
+			return ctx.Err()
+		case err != nil:
+			// listAll's errors carry no answer body and no continue token.
+			o.Logger.Warn("recovery bundle: the night's Backups could not be read; polling on", "error", err.Error())
+		default:
+			read = true
+			b := backupFor(items, sched, last)
+			if b == nil {
+				break
+			}
 			recordBackup(p, b)
 			if state := p.Backup + " " + p.Phase; state != seen {
 				seen = state
@@ -258,7 +286,11 @@ func waitForRun(ctx context.Context, api API, o WaitOptions, version, sched stri
 		remaining := deadline.Sub(o.Now())
 		if remaining <= 0 {
 			flag := FlagBackupStillRunning
-			if p.Backup == "" {
+			switch {
+			case p.Backup != "":
+			case !read:
+				flag = FlagBackupUnreadable
+			default:
 				flag = FlagBackupNotFound
 			}
 			p.Flags = append(p.Flags, flag)
