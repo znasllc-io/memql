@@ -14887,6 +14887,40 @@ func TemplateByIdBuild(args TemplateByIdArgs) string {
 	return b.String()
 }
 
+// TemplateForPackage -- The template an organization's package sync made from one package file, for the seed stage and the export: the row with this package and path in its sync record. It answers the template's revision, lifecycle, composition, sync record and waiting version, and none of its content. Newest first and one row, so a stray duplicate can never make a sync ambiguous. The concept's account tier answers a template outside the caller's organizations as not found. Owned.
+//
+// Bound concept: v1:campaigns:template (machine-readable: BoundConcepts["templateForPackage"] in generated_concepts.go).
+type TemplateForPackageArgs struct {
+	AccountId string
+	Package   string
+	Path      string
+}
+
+// TemplateForPackage calls the engine query templateForPackage.
+func (qc *QueryClient) TemplateForPackage(ctx context.Context, args TemplateForPackageArgs) (*Result, error) {
+	call := TemplateForPackageBuild(args)
+	return qc.executeNamed(ctx, "templateForPackage", call)
+}
+
+func TemplateForPackageBuild(args TemplateForPackageArgs) string {
+	var b strings.Builder
+	b.WriteString("query templateForPackage(")
+	b.WriteString("accountId: ")
+	b.WriteString(quoteMemQL(args.AccountId))
+	if b.Len() > 25 {
+		b.WriteString(", ")
+	}
+	b.WriteString("package: ")
+	b.WriteString(quoteMemQL(args.Package))
+	if b.Len() > 25 {
+		b.WriteString(", ")
+	}
+	b.WriteString("path: ")
+	b.WriteString(quoteMemQL(args.Path))
+	b.WriteString(")")
+	return b.String()
+}
+
 // TemplateForSource -- The template an organization published from one Library file, for campaignSaveTemplate and the editors that open a file: publishing a file again updates this template, so there is one per organization and file. It answers the template's id and its revision (createdAt) and nothing of its content, which templateById reads. Newest first and one row, so a stray duplicate can never make a save ambiguous. The concept's account tier answers a template outside the caller's organizations as not found, so the file id is not a way into somebody else's templates. Owned.
 //
 // Bound concept: v1:campaigns:template (machine-readable: BoundConcepts["templateForSource"] in generated_concepts.go).

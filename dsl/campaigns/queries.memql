@@ -108,6 +108,26 @@ query template templateForSource {
   shape     templateRef
 }
 
+/// The template an organization's package sync made from one package file, for the seed stage and
+/// the export: the row with this package and path in its sync record. It answers the template's
+/// revision, lifecycle, composition, sync record and waiting version, and none of its content.
+/// Newest first and one row, so a stray duplicate can never make a sync ambiguous. The concept's
+/// account tier answers a template outside the caller's organizations as not found. Owned.
+@actor
+query template templateForPackage {
+  args {
+    accountId  string!
+    package    string!
+    path       string!
+  }
+  filter    row => row.accountId == args.accountId
+                && row.?packageSource.package == args.package
+                && row.?packageSource.path == args.path
+  sort      "row.createdAt", "desc"
+  paginate  1
+  shape     templatePackageRef
+}
+
 /// One email layout by id, for the organization's members. Backs the revision check
 /// campaignSaveLayout makes and the editors that open a saved layout. The id is not a capability:
 /// the concept's account tier answers a layout outside the caller's organizations as not found.

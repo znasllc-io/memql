@@ -376,6 +376,44 @@ builtin campaignRetryComposition {
   templateId  string!  @description("The template whose composition failed.")
 }
 
+@description("Sync the email files of a package into an organization: one entry per template file, and the brand kit. A new file makes a draft template; a file changed since the last sync updates a draft nobody edited, and otherwise waits as a newer version for a person to use or dismiss; an unchanged or archived template is left alone; a template MemQL is writing is skipped. Never deletes, never publishes. Answers {results: [{path, outcome, message}]} with outcome one of created, updated, waiting, unchanged, archived, writing, failed. Not part of the client surface (no @sdk, the way campaignIngestFeedback is not): only the package deploy calls it, and the handler refuses a call without internal origin before it reads or writes anything.")
+@executor("integration.campaigns.seedPackageEmail")
+builtin campaignSeedPackageEmail {
+  accountId  string!    @description("The organization the package is deployed into.")
+  package    string!    @description("The package name.")
+  templates  []object!  @description("The package's template files: [{path, name, document, contentHash}], pictures already inlined.")
+  brandKit   object     @description("The package's brand kit file, when it has one: {kit, contentHash}.")
+}
+
+@description("Make the newer version from the package current. For a template the document and name are replaced and the status stays as it was; for the brand kit the kit is replaced. The sync record is updated and the waiting version is cleared. Give either templateId, or accountId for the organization's kit. Needs the same organization write permission as saving, and the revision you read. Answers {revision}.")
+@sdk
+@executor("integration.campaigns.usePackageVersion")
+builtin campaignUsePackageVersion {
+  templateId        string   @description("The template with a newer version waiting. Give this or accountId.")
+  accountId         string   @description("The organization whose brand kit has a newer version waiting. Give this or templateId.")
+  expectedRevision  string!  @description("Exact createdAt of the template or kit you read.")
+}
+
+@description("Set aside the newer version from the package: its hash is recorded as seen, so the same file version is never offered again, and it is cleared. Give either templateId, or accountId for the organization's kit. Needs the same organization write permission as saving, and the revision you read. Answers {revision}.")
+@sdk
+@executor("integration.campaigns.dismissPackageVersion")
+builtin campaignDismissPackageVersion {
+  templateId        string   @description("The template with a newer version waiting. Give this or accountId.")
+  accountId         string   @description("The organization whose brand kit has a newer version waiting. Give this or templateId.")
+  expectedRevision  string!  @description("Exact createdAt of the template or kit you read.")
+}
+
+@description("Write an organization's emails as the files of an email/ folder in a package. Answers {files: [{path, base64}]}, or {zip} when asZip is set. The chosen templates (every one not archived when none are named) and the brand kit when asked. Pictures are written beside them and referenced as file:<path>. A picture you cannot read is refused by name. Each exported row's sync record is stamped, so a deploy of the same files changes nothing. The whole answer is capped at 32 MiB; a larger one is refused with: Too much to export at once. Export templates one at a time.")
+@sdk
+@executor("integration.campaigns.exportEmail")
+builtin campaignExportEmail {
+  accountId    string!    @description("The organization to export.")
+  package      string!    @description("The package name the files will belong to.")
+  templateIds  []string   @description("The templates to export. Empty means every one not archived.")
+  brandKit     bool       @description("Also export the brand kit.")
+  asZip        bool       @description("Answer one ZIP instead of a list of files.")
+}
+
 // ---- The tools of an email composition run (dsl/campaigns/tools.memql) ----
 //
 // NOT @sdk: a composition run calls them through its three emailCompose* tools,

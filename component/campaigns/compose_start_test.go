@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -1579,6 +1580,53 @@ func TestComposeStartBuiltinsLoadAsSDKBuiltins(t *testing.T) {
 		if err != nil || fn == nil || !fn.IsBuiltin() || fn.Executor != executor || fn.ServerOnly {
 			t.Errorf("builtin %s: %+v %v", builtin, fn, err)
 		}
+	}
+}
+
+// TestPackageEmailBuiltinsAreDeclared: the four builtins of the email-as-code
+// sync load with their executors, the seed builtin carries no SDK method (a builtin
+// cannot be @serverOnly; the handler refuses a client by origin), and the three others are the
+// client's.
+func TestPackageEmailBuiltinsAreDeclared(t *testing.T) {
+	if _, err := memql.LoadUnifiedConcepts(nil); err != nil {
+		t.Fatalf("LoadUnifiedConcepts: %v", err)
+	}
+	eng, err := memql.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng.Logger = quietLogger()
+	if err := eng.Init(memorynodes.DefaultRegistry()); err != nil {
+		t.Fatalf("engine init: %v", err)
+	}
+	if err := eng.RegisterIntegration(newTestWorker(t, &fakeEngine{}, &recordingSender{})); err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.AuditIntegrationExecutors(); err != nil {
+		t.Fatalf("executor audit: %v", err)
+	}
+	for _, tc := range []struct{ builtin, executor string }{
+		{"campaignSeedPackageEmail", "integration.campaigns.seedPackageEmail"},
+		{"campaignUsePackageVersion", "integration.campaigns.usePackageVersion"},
+		{"campaignDismissPackageVersion", "integration.campaigns.dismissPackageVersion"},
+		{"campaignExportEmail", "integration.campaigns.exportEmail"},
+	} {
+		fn, err := eng.Functions().Get(tc.builtin)
+		if err != nil || fn == nil || !fn.IsBuiltin() || fn.Executor != tc.executor || fn.ServerOnly {
+			t.Errorf("builtin %s: %+v %v", tc.builtin, fn, err)
+		}
+	}
+	src, err := os.ReadFile("../../dsl/campaigns/builtins.memql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := strings.Index(string(src), "builtin campaignSeedPackageEmail")
+	j := strings.LastIndex(string(src[:i]), "\n\n")
+	for _, line := range strings.Split(string(src[j:i]), "\n") {
+		if strings.TrimSpace(line) != "@sdk" {
+			continue
+		}
+		t.Error("campaignSeedPackageEmail carries @sdk: a client method would be generated for a server-only builtin")
 	}
 }
 

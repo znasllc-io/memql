@@ -1138,6 +1138,7 @@ var BoundConcepts = map[string]string{
 	"takeBooking":                                      "v1:calendar:booking",
 	"templateAtRevision":                               "v1:campaigns:template",
 	"templateById":                                     "v1:campaigns:template",
+	"templateForPackage":                               "v1:campaigns:template",
 	"templateForSource":                                "v1:campaigns:template",
 	"templates":                                        "v1:campaigns:template",
 	"templatesBrowse":                                  "v1:campaigns:template",

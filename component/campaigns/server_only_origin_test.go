@@ -202,3 +202,18 @@ func TestOrdinaryWritesAreNotStamped(t *testing.T) {
 func (e *originEngine) OrganizationCapable(context.Context, string, string, string) bool {
 	return false
 }
+
+// TestSeedPackageEmailRefusesAClientBeforeAnythingElse: the seed builtin has no
+// @serverOnly (a builtin cannot carry it), so the handler is the gate. A call
+// with ordinary origin is refused for its origin, and one with internal origin
+// reaches the next refusal, which is "not available yet" until the stage lands.
+func TestSeedPackageEmailRefusesAClientBeforeAnythingElse(t *testing.T) {
+	w := newTestWorker(t, &fakeEngine{}, &recordingSender{})
+	if _, err := w.handleSeedPackageEmail(context.Background(), map[string]any{}, 0); err == nil || !strings.Contains(err.Error(), "refuses a call from a client") {
+		t.Fatalf("client call: %v", err)
+	}
+	ctx := auth.ContextWithInternalOrigin(context.Background())
+	if _, err := w.handleSeedPackageEmail(ctx, map[string]any{}, 0); err == nil || !strings.Contains(err.Error(), "not available yet") {
+		t.Fatalf("internal call: %v", err)
+	}
+}
