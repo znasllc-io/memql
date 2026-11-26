@@ -4,14 +4,20 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/znasllc-io/memql/component/backup"
+	"github.com/znasllc-io/memql/component/deploycontrol"
 	"github.com/znasllc-io/memql/component/recoverybundle"
 )
 
@@ -26,36 +32,68 @@ func envOf(vars map[string]string) func(string) string {
 	return func(name string) string { return vars[name] }
 }
 
+// noAPI is the API constructor every test passes unless it serves its own: a
+// test binary may run inside a pod, and nothing here may reach that cluster.
+func noAPI() (recoverybundle.API, error) {
+	return nil, errors.New("no Kubernetes API in this test")
+}
+
 func runRecoveryBundleForTest(args []string, stdin string, env map[string]string) (code int, stdout, stderr string) {
+	return runRecoveryBundleWith(args, stdin, env, noAPI)
+}
+
+func runRecoveryBundleWith(args []string, stdin string, env map[string]string, newAPI newAPIFunc) (code int, stdout, stderr string) {
 	var out, errOut bytes.Buffer
-	code = runRecoveryBundle(context.Background(), args, strings.NewReader(stdin), &out, &errOut, envOf(env))
+	code = runRecoveryBundle(context.Background(), args, strings.NewReader(stdin), &out, &errOut, envOf(env), newAPI)
 	return code, out.String(), errOut.String()
 }
 
 // A binary built without the routing case would treat this name as a start-up
 // argument and boot a whole node under a ServiceAccount that reads every
 // Secret. Run under both build variants (`go test` and `go test -tags
-// identity`), this proves each table has the case.
+// identity`), this proves each table has the case. The routed command writes
+// to the process's own stderr, which is captured here.
 func TestRecoveryBundleSubcommandIsRouted(t *testing.T) {
+	captured, err := os.CreateTemp(t.TempDir(), "stderr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	realStderr := os.Stderr
+	os.Stderr = captured
 	handled, code := dispatchSubcommand([]string{"recovery-bundle", "--help"})
+	os.Stderr = realStderr
+	if err := captured.Close(); err != nil {
+		t.Fatal(err)
+	}
 	if !handled {
 		t.Fatal("`memql recovery-bundle` is not routed; it would fall through to the server bootstrap")
 	}
 	if code != 0 {
 		t.Fatalf("`recovery-bundle --help` exited %d, want 0", code)
 	}
+	if usage, err := os.ReadFile(captured.Name()); err != nil || !strings.Contains(string(usage), "usage: memql recovery-bundle") {
+		t.Fatalf("the routed command printed no usage (%v)", err)
+	}
 }
 
 func TestRecoveryBundleUnknownVerbIsExit2(t *testing.T) {
-	for _, args := range [][]string{nil, {"nonsense"}, {"--nonsense"}, {fxRecoveryKey}} {
-		code, stdout, stderr := runRecoveryBundleForTest(args, "", nil)
+	for _, tc := range []struct {
+		args []string
+		why  string
+	}{
+		{nil, "no verb"},
+		{[]string{"nonsense"}, "unknown verb"},
+		{[]string{"--nonsense"}, "unknown verb"},
+		{[]string{fxRecoveryKey}, "unknown verb"},
+	} {
+		code, stdout, stderr := runRecoveryBundleForTest(tc.args, "", nil)
 		if code != 2 {
-			t.Errorf("%d args: exit %d, want 2", len(args), code)
+			t.Errorf("%d args: exit %d, want 2", len(tc.args), code)
 		}
-		if stdout != "" {
-			t.Errorf("%d args: an unknown verb wrote to stdout", len(args))
+		if want := `{"ok":false,"outcome":"refused","error":"` + tc.why + `"}` + "\n"; stdout != want {
+			t.Errorf("%d args: stdout %q, want %q", len(tc.args), redactedCase([]string{stdout}, fxRecoveryKey), want)
 		}
-		if strings.Contains(stderr, fxRecoveryKey) {
+		if strings.Contains(stdout+stderr, fxRecoveryKey) {
 			t.Error("the refusal of an unknown verb echoes it")
 		}
 	}
@@ -196,61 +234,218 @@ func TestSealFlagsParseEveryFlag(t *testing.T) {
 }
 
 // A typo must never fail open, and no refusal quotes what it refused: a key
-// pasted into the wrong flag would otherwise reach the job's log.
+// pasted into the wrong flag would otherwise reach the job's log. Each refusal
+// names its flag, in the error and as the bad-flag issue.
 func TestSealFlagsRefuseWhatCannotWork(t *testing.T) {
 	key := fxRecoveryKey
-	for _, args := range [][]string{
-		{"--namespace=Memql"},
-		{"--namespace=" + key},
-		{"--namespaces=memql,,argocd"},
-		{"--namespaces=argocd,memql"},
-		{"--namespaces=memql,Bad"},
-		{"--cluster=Bad_Name"},
-		{"--container=ab"},
-		{"--container=Bundles"},
-		{"--container=a--b"},
-		{"--master-key=memql/memql-secrets"},
-		{"--master-key=" + key},
-		{"--exclude=memql"},
-		{"--exclude=memql/"},
-		{"--exclude=memql/a["},
-		{"--exclude=kube-system/x"},
-		{"--exclude=Bad/x"},
-		{"--offsite-secret=Bad_Name"},
-		{"--expect-key-fingerprint=0123"},
-		{"--expect-key-fingerprint=0123456789ABCDEF"},
-		{"--expect-key-fingerprint=" + key},
-		{"--wait=0"},
-		{"--wait=-1h"},
-		{"--wait=forever"},
-		{"--wait=" + key},
-		{"--nonsense"},
-		{"--" + key},
-		{"--=" + key},
-		{"-" + key + "=x"},
-		{"positional"},
-		{key},
+	for _, tc := range []struct {
+		args []string
+		flag string
+	}{
+		{[]string{"--namespace=Memql"}, "namespace"},
+		{[]string{"--namespaces=memql,,argocd"}, "namespaces"},
+		{[]string{"--namespaces=argocd,memql"}, "namespaces"},
+		{[]string{"--namespaces=memql,Bad"}, "namespaces"},
+		{[]string{"--cluster=Bad_Name"}, "cluster"},
+		{[]string{"--container=ab"}, "container"},
+		{[]string{"--container=Bundles"}, "container"},
+		{[]string{"--container=a--b"}, "container"},
+		{[]string{"--master-key=memql/memql-secrets"}, "master-key"},
+		{[]string{"--exclude=memql"}, "exclude"},
+		{[]string{"--exclude=memql/a["}, "exclude"},
+		{[]string{"--exclude=memql/a/b"}, "exclude"},
+		{[]string{"--exclude=kube-system/x"}, "exclude"},
+		{[]string{"--exclude=Bad/x"}, "exclude"},
+		{[]string{"--offsite-secret=Bad_Name"}, "offsite-secret"},
+		{[]string{"--expect-key-fingerprint=0123"}, "expect-key-fingerprint"},
+		{[]string{"--expect-key-fingerprint=0123456789ABCDEF"}, "expect-key-fingerprint"},
+		{[]string{"--wait=0"}, "wait"},
+		{[]string{"--wait=-1h"}, "wait"},
+		{[]string{"--wait=forever"}, "wait"},
+
+		// A master key pasted into a flag, whole or inside a name.
+		{[]string{"--namespace=" + key}, "namespace"},
+		{[]string{"--namespaces=memql," + key}, "namespaces"},
+		{[]string{"--cluster=" + key}, "cluster"},
+		{[]string{"--cluster=db-" + key}, "cluster"},
+		{[]string{"--container=" + key}, "container"},
+		{[]string{"--master-key=" + key}, "master-key"},
+		{[]string{"--master-key=memql/s-" + key + "/K"}, "master-key"},
+		{[]string{"--exclude=memql/" + key}, "exclude"},
+		{[]string{"--exclude=" + key + "/x"}, "exclude"},
+		{[]string{"--offsite-secret=" + key}, "offsite-secret"},
+		{[]string{"--offsite-secret=off-" + key}, "offsite-secret"},
+		{[]string{"--expect-key-fingerprint=" + key}, "expect-key-fingerprint"},
+		{[]string{"--wait=" + key}, "wait"},
+
+		// A flag given an empty value is not a flag left out.
+		{[]string{"--namespace="}, "namespace"},
+		{[]string{"--namespaces="}, "namespaces"},
+		{[]string{"--cluster="}, "cluster"},
+		{[]string{"--container="}, "container"},
+		{[]string{"--master-key="}, "master-key"},
+		{[]string{"--exclude="}, "exclude"},
+		{[]string{"--exclude=memql/x", "--exclude= "}, "exclude"},
+		{[]string{"--offsite-secret="}, "offsite-secret"},
+		{[]string{"--expect-key-fingerprint="}, "expect-key-fingerprint"},
+		{[]string{"--retention="}, "retention"},
+		{[]string{"--wait="}, "wait"},
+		{[]string{"--engine-version="}, "engine-version"},
+
+		// What no flag names.
+		{[]string{"--nonsense"}, "nonsense"},
+		{[]string{"--" + key}, recoverybundle.UnknownFlag},
+		{[]string{"--=" + key}, recoverybundle.UnknownFlag},
+		{[]string{"-" + key + "=x"}, recoverybundle.UnknownFlag},
+		{[]string{"positional"}, recoverybundle.ArgumentsFlag},
+		{[]string{key}, recoverybundle.ArgumentsFlag},
 	} {
+		name := redactedCase(tc.args, key)
 		env := envOf(map[string]string{"POD_NAMESPACE": "memql"})
-		if _, err := parseSealFlags(args, env); err == nil {
-			t.Errorf("parseSealFlags accepted %d flag(s) it should refuse (case %q)", len(args), redactedCase(args, key))
+		_, err := parseSealFlags(tc.args, env)
+		var fe *sealFlagError
+		switch {
+		case err == nil:
+			t.Errorf("parseSealFlags accepted case %q", name)
 			continue
-		} else if strings.Contains(err.Error(), key) {
-			t.Errorf("the refusal of case %q quotes the value", redactedCase(args, key))
+		case !errors.As(err, &fe) || fe.flag != tc.flag:
+			t.Errorf("case %q: the refusal names flag %q, want %q", name, flagOfSeal(err), tc.flag)
+		case strings.Contains(err.Error(), key):
+			t.Errorf("the refusal of case %q quotes the value", name)
+		case tc.flag != recoverybundle.UnknownFlag && tc.flag != recoverybundle.ArgumentsFlag && !strings.Contains(err.Error(), "-"+tc.flag):
+			t.Errorf("case %q: the refusal's text does not name the flag", name)
 		}
 
-		code, stdout, stderr := runRecoveryBundleForTest(append([]string{"seal"}, args...), "", map[string]string{"POD_NAMESPACE": "memql"})
+		code, stdout, stderr := runRecoveryBundleForTest(append([]string{"seal"}, tc.args...), "", map[string]string{"POD_NAMESPACE": "memql"})
 		if code != 2 {
-			t.Errorf("case %q: exit %d, want 2", redactedCase(args, key), code)
+			t.Errorf("case %q: exit %d, want 2", name, code)
 			continue
 		}
 		e := oneJSONLine(t, stdout)
 		if e["ok"] != false || e["outcome"] != recoverybundle.OutcomeRefused {
-			t.Errorf("case %q: the envelope is not a refusal", redactedCase(args, key))
+			t.Errorf("case %q: the envelope is not a refusal", name)
+		}
+		issues, _ := e["issues"].([]any)
+		if len(issues) == 0 || issues[0] != "bad-flag:"+tc.flag {
+			t.Errorf("case %q: issues %v, want bad-flag:%s first", name, issues, tc.flag)
 		}
 		if strings.Contains(stdout+stderr, key) {
-			t.Errorf("case %q: the output quotes the value", redactedCase(args, key))
+			t.Errorf("case %q: the output quotes the value", name)
 		}
+	}
+}
+
+func flagOfSeal(err error) string {
+	var fe *sealFlagError
+	if errors.As(err, &fe) {
+		return fe.flag
+	}
+	return ""
+}
+
+// statusAPI is a Kubernetes API server holding nothing but status records: a
+// GET answers 404 until a POST creates one, and every write is kept.
+type statusAPI struct {
+	srv    *httptest.Server
+	mu     sync.Mutex
+	writes []statusWrite
+}
+
+type statusWrite struct {
+	method, path string
+	body         []byte
+}
+
+func newStatusAPI(t *testing.T) *statusAPI {
+	t.Helper()
+	s := &statusAPI{}
+	s.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		switch r.Method {
+		case http.MethodGet:
+			for _, wr := range s.writes {
+				if wr.path+"/"+recoverybundle.StatusConfigMap == r.URL.Path {
+					_, _ = w.Write(wr.body)
+					return
+				}
+			}
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"kind":"Status","code":404}`))
+		case http.MethodPost:
+			s.writes = append(s.writes, statusWrite{method: r.Method, path: r.URL.Path, body: body})
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write(body)
+		default:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	}))
+	t.Cleanup(s.srv.Close)
+	return s
+}
+
+func (s *statusAPI) newAPI() (recoverybundle.API, error) {
+	return deploycontrol.NewClusterAPIWith(s.srv.URL, "", s.srv.Client()), nil
+}
+
+func (s *statusAPI) written() []statusWrite {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.writes)
+}
+
+// A seal its flags stopped is still recorded, as bad-flag:<flag>: in
+// --namespace when that is valid, else in $POD_NAMESPACE, else nowhere.
+func TestSealRefusedFlagIsRecorded(t *testing.T) {
+	key := fxRecoveryKey
+	for _, tc := range []struct {
+		name      string
+		args      []string
+		pod       string
+		namespace string // where the record goes; "" for nowhere
+		issue     string
+	}{
+		{"a bad cluster", []string{"--namespace=tenant-a", "--cluster=db-" + key}, "memql", "tenant-a", "bad-flag:cluster"},
+		{"a bad namespace falls back to the pod's", []string{"--namespace=" + key}, "memql", "memql", "bad-flag:namespace"},
+		{"an unknown flag", []string{"--nonsense"}, "memql", "memql", "bad-flag:nonsense"},
+		{"neither namespace valid", []string{"--namespace=Bad"}, "Bad_Too", "", "bad-flag:namespace"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			api := newStatusAPI(t)
+			code, stdout, stderr := runRecoveryBundleWith(append([]string{"seal"}, tc.args...), "", map[string]string{"POD_NAMESPACE": tc.pod}, api.newAPI)
+			if code != 2 {
+				t.Fatalf("exit %d, want 2", code)
+			}
+			e := oneJSONLine(t, stdout)
+			issues, _ := e["issues"].([]any)
+			writes := api.written()
+			if tc.namespace == "" {
+				if len(writes) != 0 || !slices.Contains(issues, any(recoverybundle.IssueStatusNotWritten)) {
+					t.Fatalf("%d records written, issues %v; want none, and status-not-written", len(writes), issues)
+				}
+				return
+			}
+			if len(writes) != 1 || writes[0].path != "/api/v1/namespaces/"+tc.namespace+"/configmaps" {
+				t.Fatalf("records written %d (first at %v); want one in namespace %s", len(writes), writes, tc.namespace)
+			}
+			var cm struct {
+				Data map[string]string `json:"data"`
+			}
+			if err := json.Unmarshal(writes[0].body, &cm); err != nil {
+				t.Fatal(err)
+			}
+			if cm.Data["issues"] != tc.issue || cm.Data["lastAttemptAt"] == "" || cm.Data["lastSuccessAt"] != "" {
+				t.Fatalf("record: issues %q, lastAttemptAt %q, lastSuccessAt %q", cm.Data["issues"], cm.Data["lastAttemptAt"], cm.Data["lastSuccessAt"])
+			}
+			if !slices.Equal(issues, []any{tc.issue}) {
+				t.Fatalf("envelope issues %v, want only %q", issues, tc.issue)
+			}
+			if strings.Contains(stdout+stderr+string(writes[0].body), key) {
+				t.Fatal("the refused value reached the output or the record")
+			}
+		})
 	}
 }
 
@@ -259,10 +454,12 @@ func redactedCase(args []string, key string) string {
 	return strings.ReplaceAll(strings.Join(args, " "), key, "<key>")
 }
 
-// Outside a pod there is no API server to read: exit 4, with the envelope.
+// Outside a pod there is no API server to read: exit 4, with the envelope. The
+// production constructor runs here, kept from any cluster the test binary runs
+// in by the empty KUBERNETES_SERVICE_HOST it checks first.
 func TestRecoveryBundleSealOutsideAClusterIsExit4(t *testing.T) {
 	t.Setenv("KUBERNETES_SERVICE_HOST", "")
-	code, stdout, _ := runRecoveryBundleForTest([]string{"seal"}, "", map[string]string{"POD_NAMESPACE": "memql"})
+	code, stdout, _ := runRecoveryBundleWith([]string{"seal"}, "", map[string]string{"POD_NAMESPACE": "memql"}, inClusterAPI)
 	if code != 4 {
 		t.Fatalf("exit %d, want 4", code)
 	}

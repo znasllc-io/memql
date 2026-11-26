@@ -26,17 +26,24 @@ import (
 // prunes it; a record somebody labelled for tracking loses that label on the
 // next write.
 //
-// It holds no Secret value and, on every ordinary night, no Secret name: counts,
-// times, the bundle's name and digest, key fingerprints, the paired Backup's
-// name and the night's issues. A failed night's issue is its error, which says
-// what to fix, and two kinds of those name a Secret. A missing prerequisite
-// names the Secret the installation CONFIGURED (the master key's, the
-// connection string's, the off-site settings'), which the CronJob or the
-// ObjectStore already shows. And the design record's own exception (section 2):
-// when the master key is found where it cannot be withheld, the issue names
-// that place, which can be a Secret and its key, so the owner knows what to
-// fix; a place that itself holds key material is redacted (masterkey.go). No
-// list of the Secrets a namespace holds ever reaches the record.
+// It holds no Secret value. The rule for Secret NAMES: the record may name a
+// Secret the installation's own configuration names (the --master-key
+// reference, the --offsite-secret Secret, the ObjectStore's connection-string
+// Secret), because those names already sit in the CronJob's and the
+// ObjectStore's manifests; a failed night's issue is its error, and the error
+// for a missing prerequisite says which of them is missing. It never names a
+// Secret a list discovered, except the place where the master key was found
+// and cannot be withheld, which the design record (section 2) has the record
+// name so the owner knows what to fix; a name that itself holds key material
+// is redacted there (masterkey.go). One limit of that rule: WithholdMasterKey's
+// refusal of two Secrets with one name, or of an empty name or key, names that
+// Secret too; a real API server lists neither.
+//
+// offsiteLastError may carry an excerpt of the off-site provider's answer, at
+// most 512 bytes with the key id, the secret and anything shaped like a
+// signature taken out (offsite.go): that is the S3 provider's answer to the
+// job's own request, and it holds the error code needed to diagnose a refusal.
+// It never carries a Kubernetes API answer's body; nothing in this record does.
 
 // StatusConfigMap is the status record's name, in the job's own namespace.
 const StatusConfigMap = "memql-recovery-bundle-status"
@@ -80,8 +87,11 @@ const (
 
 // Status is the record. Which night set a field, as RunSeal writes it:
 //
-//   - LastAttemptAt, Issues and ExpectedKeyFingerprint: every night, for that
-//     night (Issues includes the night's failure, when it failed).
+//   - LastAttemptAt and Issues: every night, for that night (Issues includes
+//     the night's failure, when it failed, and bad-flag:<flag> for a night its
+//     options stopped, RecordRefusedFlag).
+//   - ExpectedKeyFingerprint: every night that began, from its option; a night
+//     its options stopped leaves it, since that option may be the one at fault.
 //   - LastSuccessAt, LastBundle, LastBundleSha256 (bare lower-case hex, what
 //     sha256sum prints), LastBundleBytes, PairedBackup (the Backup object's
 //     name, empty when the bundle paired with none), SecretsIncluded and
@@ -136,6 +146,16 @@ func ReadStatus(ctx context.Context, api API, namespace string) (Status, bool, e
 // design record's keys; the object's labels keep what others added, gain the
 // record's own and lose the tracking label. Errors carry no answer body.
 func WriteStatus(ctx context.Context, api API, namespace string, s Status) error {
+	return updateStatus(ctx, api, namespace, func(Status, bool) Status { return s })
+}
+
+// updateStatus is a read-modify-write of the record within ONE read: the GET
+// that change merges into is the GET whose resourceVersion the PUT carries, so
+// a 409 can only mean another writer wrote after it (a POST's 409 means one
+// created the record after the GET found none), and nothing that writer wrote
+// is overwritten unread. change gets the record as it stands (the zero Status
+// and false when there is none). A record that cannot be read is not written.
+func updateStatus(ctx context.Context, api API, namespace string, change func(prev Status, found bool) Status) error {
 	if !validNamespace(namespace) {
 		return errors.New("the status record's namespace is not a namespace name")
 	}
@@ -150,12 +170,13 @@ func WriteStatus(ctx context.Context, api API, namespace string, s Status) error
 			"apiVersion": "v1",
 			"kind":       "ConfigMap",
 			"metadata":   map[string]any{"name": StatusConfigMap, "namespace": namespace, "labels": labels},
-			"data":       s.data(),
+			"data":       change(Status{}, false).data(),
 		}
 		return sendStatus(ctx, api, http.MethodPost, "/api/v1/namespaces/"+namespace+"/configmaps", obj)
 	case err != nil:
 		return fmt.Errorf("reading the status record %s/%s before writing it: %w", namespace, StatusConfigMap, err)
 	}
+	s := change(statusFromData(mapOf(obj["data"])), true)
 	meta := mapOf(obj["metadata"])
 	if meta == nil {
 		return fmt.Errorf("the status record %s/%s has no metadata", namespace, StatusConfigMap)

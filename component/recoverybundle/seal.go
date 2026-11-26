@@ -30,17 +30,22 @@ import (
 //  2. Read the ObjectStore the backups go to (ReadObjectStore), and take the
 //     destination and the credential mode from it.
 //  3. Open the store and make sure its container is there (exit 4 naming the
-//     setup step when it is not and cannot be made), before any Secret is read.
+//     setup step when it is not and cannot be made), before the cluster is
+//     read. Opening reads one Secret in connection-string mode, the one the
+//     ObjectStore names; with workload identity it reads none.
 //  4. Read the cluster (Collect), the master key withheld.
 //  5. Compare the cluster's key with the one the owner holds offline.
 //  6. Scan the whole payload for the key once more, section by section (ruling
 //     R11), then seal it.
 //  7. Write it under a name nobody has used (attempts 1 to 5).
 //  8. Prove it: read it back, compare the bytes, open it with the same key and
-//     check every fingerprint and count against what was sealed.
+//     check every fingerprint and count against what was sealed. A bundle
+//     that fails its proof is deleted, best effort.
 //  9. Delete bundles past retention, which runs only once a bundle is proven.
 //  10. Copy it off-site when the weekly copy is due.
-//  11. Record the night (status.go), whatever the outcome, last.
+//  11. Record the night (status.go), whatever the outcome, last. Options that
+//     Validate refuses are recorded too, as bad-flag:<flag>, wherever the
+//     record's namespace is itself valid.
 //
 // Exit codes (the capability-script convention, design record section 4): 0
 // sealed and proven; 2 bad options; 3 refused (*EmbeddedKeyError, which the
@@ -110,6 +115,24 @@ const (
 	// IssueStatusNotWritten: the status record could not be read or written.
 	// It is in the envelope only: the record cannot say it was not written.
 	IssueStatusNotWritten = "status-not-written"
+	// IssueUnprovenDeleted: the night's bundle failed its proof and was
+	// deleted, so an unproven file never takes one of the places retention
+	// keeps for the newest seven. The night still fails (exit 5).
+	IssueUnprovenDeleted = "unproven-bundle-deleted"
+	// IssueUnprovenLeft: the night's bundle failed its proof and could not be
+	// deleted; it stays in the container, unproven, until retention ages it out.
+	IssueUnprovenLeft = "unproven-bundle-left"
+	// IssueBadFlagPrefix starts the issue an option Validate refused records:
+	// bad-flag:<flag name>, the name only and never the value (BadFlagIssue).
+	IssueBadFlagPrefix = "bad-flag:"
+)
+
+// The names a bad-flag issue uses where no flag of a flag's shape is at fault.
+const (
+	// UnknownFlag: a flag with no such name, or a name that may be a value.
+	UnknownFlag = "unknown"
+	// ArgumentsFlag: an argument given where only flags belong.
+	ArgumentsFlag = "arguments"
 )
 
 // The subcommand's defaults (design record sections 2 and 4), which RunSeal
@@ -135,9 +158,10 @@ const (
 	// suffix): a second run the same night, or a retry whose first attempt
 	// landed, writes beside a bundle and never over it.
 	maxPutAttempts = 5
-	// statusWriteAttempts bounds the retries of a status write that crossed
-	// another run's (409): each reads the record again and merges into it.
-	statusWriteAttempts = 3
+	// statusWriteAttempts: a status write that crossed another run's (a 409 on
+	// the write of a merge, see updateStatus) is merged once more from a fresh
+	// read; a second crossing is reported as IssueStatusNotWritten.
+	statusWriteAttempts = 2
 )
 
 // SealOptions is one night's configuration, the subcommand's flags. Empty
@@ -196,8 +220,9 @@ type Envelope struct {
 	Error       string          `json:"error,omitempty"`
 }
 
-// BundleRef is the bundle the night wrote. It is set once the write succeeds,
-// so a night whose proof failed still names the blob it left.
+// BundleRef is the bundle the night wrote. It is set once the write succeeds;
+// when the proof then fails, the issues say whether that blob was deleted
+// (IssueUnprovenDeleted) or is still there (IssueUnprovenLeft).
 type BundleRef struct {
 	Name           string `json:"name"`
 	Bytes          int64  `json:"bytes"`
@@ -234,6 +259,63 @@ type OffsiteResult struct {
 // backup.KeyFingerprint (KeyFingerprintOf) prints.
 var expectedFingerprint = regexp.MustCompile(`^[0-9a-f]{16}$`)
 
+// FlagError is an option Validate refuses: Flag is the subcommand flag's name,
+// without dashes, and Why says what is wrong. Why never quotes the value: a
+// key pasted into the wrong flag would otherwise reach the job's log and the
+// status record.
+type FlagError struct {
+	Flag, Why string
+}
+
+func (e *FlagError) Error() string { return e.Why }
+
+func flagError(flag, why string) error { return &FlagError{Flag: flag, Why: why} }
+
+// flagNameShape is what a flag's name looks like: a word of lower-case
+// letters, digits and hyphens, far shorter than a master key's 64 characters.
+var flagNameShape = regexp.MustCompile(`^[a-z][a-z0-9-]{0,39}$`)
+
+// SafeFlagName is name when it has a flag name's shape, else UnknownFlag. A
+// flag's name can be what somebody typed, which may be a value, a key
+// included, and it reaches the log and the status record.
+func SafeFlagName(name string) string {
+	if flagNameShape.MatchString(name) {
+		return name
+	}
+	return UnknownFlag
+}
+
+// BadFlagIssue is the issue a refused flag records: bad-flag:<flag name>.
+func BadFlagIssue(flag string) string { return IssueBadFlagPrefix + SafeFlagName(flag) }
+
+// hexRun is 64 hex characters in a row: the master key's hex spelling, whole or
+// inside a longer value, which is the form a pasted key takes. It is also the
+// only spelling a namespace, an object name or a container name can hold:
+// base64 needs upper case, '+', '/', '_' or '='. A Secret key may hold upper
+// case and '_', so an unpadded base64 spelling would pass as the key part of
+// --master-key; that cannot be told from an ordinary key name without the key
+// itself, which is not read until the reference has been used.
+var hexRun = regexp.MustCompile(`[0-9a-fA-F]{64}`)
+
+// holdsKeyForm says whether a name-valued option holds the master key's form:
+// the whole value (ParseMasterKey accepts it) or 64 hex characters inside it,
+// which none of the names an option takes needs. Validate asks it of every
+// name before any other check, because a name that passes reaches a request
+// path and the errors about it: a Cluster that is not there is reported as
+// "the database Cluster <namespace>/<name> does not exist", in the envelope,
+// the status record and the log. DNS-1123 subdomains allow 253 characters, so
+// a lower-case hex key is a valid Cluster or Secret name.
+func holdsKeyForm(v string) bool {
+	if _, err := ParseMasterKey(v); err == nil {
+		return true
+	}
+	return hexRun.MatchString(v)
+}
+
+func keyFormRefusal(flag string) error {
+	return flagError(flag, "--"+flag+" holds the form of a master key (64 hex characters): a key never goes in a flag, so the value is refused and not printed")
+}
+
 // withDefaults fills what was left empty (see SealOptions).
 func (o SealOptions) withDefaults() SealOptions {
 	if len(o.Namespaces) == 0 && o.Namespace != "" {
@@ -262,56 +344,83 @@ func (o SealOptions) withDefaults() SealOptions {
 
 // Validate refuses options that cannot work, so a typo never fails open: every
 // name that reaches an API path or a blob URL, each exclusion, and the expected
-// fingerprint. No message quotes a value (a key pasted into the wrong flag
-// would otherwise reach the job's log and the status record); each names the
-// flag. Empty Cluster, Container, MasterKey and Namespaces are checked as
-// their defaults.
+// fingerprint. Every refusal is a *FlagError naming the flag, and none quotes
+// a value; a name holding a master key's form is refused before anything else
+// is asked of it (holdsKeyForm). Empty Cluster, Container, MasterKey and
+// Namespaces are checked as their defaults.
 func (o SealOptions) Validate() error {
-	if !validNamespace(o.Namespace) {
-		return errors.New("the installation's namespace (--namespace, default $POD_NAMESPACE) is not a namespace name (lower-case letters, digits and '-', at most 63)")
-	}
 	d := o.withDefaults()
+	names := []struct{ flag, value string }{
+		{"namespace", o.Namespace},
+		{"cluster", d.Cluster},
+		{"container", d.Container},
+		{"offsite-secret", o.OffsiteSecret},
+		{"master-key", d.MasterKey.Namespace},
+		{"master-key", d.MasterKey.Secret},
+		{"master-key", d.MasterKey.Key},
+	}
+	for _, ns := range d.Namespaces {
+		names = append(names, struct{ flag, value string }{"namespaces", ns})
+	}
+	for _, e := range o.Exclude {
+		names = append(names, struct{ flag, value string }{"exclude", e})
+	}
+	for _, n := range names {
+		if holdsKeyForm(n.value) {
+			return keyFormRefusal(n.flag)
+		}
+	}
+
+	if !validNamespace(o.Namespace) {
+		return flagError("namespace", "the installation's namespace (--namespace, default $POD_NAMESPACE) is not a namespace name (lower-case letters, digits and '-', at most 63)")
+	}
 	for i, ns := range d.Namespaces {
 		if !validNamespace(ns) {
-			return fmt.Errorf("captured namespace %d of %d (--namespaces) is not a namespace name (lower-case letters, digits and '-', at most 63)", i+1, len(d.Namespaces))
+			return flagError("namespaces", fmt.Sprintf("captured namespace %d of %d (--namespaces) is not a namespace name (lower-case letters, digits and '-', at most 63)", i+1, len(d.Namespaces)))
 		}
 	}
 	if d.Namespaces[0] != d.Namespace {
-		return errors.New("the captured namespaces (--namespaces) must begin with the installation's own namespace (--namespace), whose Secrets, master key and domain a bundle is built around")
+		return flagError("namespaces", "the captured namespaces (--namespaces) must begin with the installation's own namespace (--namespace), whose Secrets, master key and domain a bundle is built around")
 	}
 	if !validName(d.Cluster) {
-		return errors.New("the database Cluster (--cluster) is not an object name (lower-case letters, digits, '-' and '.', at most 253)")
+		return flagError("cluster", "the database Cluster (--cluster) is not an object name (lower-case letters, digits, '-' and '.', at most 253)")
 	}
 	if !validContainer(d.Container) {
-		return errors.New("the container (--container) is not a name Azure accepts (3 to 63 lower-case letters, digits and single hyphens, beginning and ending with a letter or digit)")
+		return flagError("container", "the container (--container) is not a name Azure accepts (3 to 63 lower-case letters, digits and single hyphens, beginning and ending with a letter or digit)")
 	}
 	if err := d.MasterKey.check(); err != nil {
-		return fmt.Errorf("the master key reference (--master-key): %w", err)
+		return flagError("master-key", "the master key reference (--master-key): "+err.Error())
 	}
 	if o.OffsiteSecret != "" && !validName(o.OffsiteSecret) {
-		return errors.New("the off-site settings Secret (--offsite-secret) is not a Secret name (lower-case letters, digits, '-' and '.', at most 253)")
+		return flagError("offsite-secret", "the off-site settings Secret (--offsite-secret) is not a Secret name (lower-case letters, digits, '-' and '.', at most 253)")
 	}
 	for i, e := range o.Exclude {
 		if err := checkExclude(e, d.Namespaces); err != nil {
-			return fmt.Errorf("exclusion %d of %d (--exclude) %w", i+1, len(o.Exclude), err)
+			return flagError("exclude", fmt.Sprintf("exclusion %d of %d (--exclude) %s", i+1, len(o.Exclude), err))
 		}
 	}
 	if o.ExpectKeyFingerprint != "" && !expectedFingerprint.MatchString(o.ExpectKeyFingerprint) {
 		if _, err := ParseMasterKey(o.ExpectKeyFingerprint); err == nil {
-			return errors.New("the expected key fingerprint (--expect-key-fingerprint) has the form of a master key: give the key's fingerprint, which `memql recovery-bundle key-fingerprint` prints, never the key")
+			return flagError("expect-key-fingerprint", "the expected key fingerprint (--expect-key-fingerprint) has the form of a master key: give the key's fingerprint, which `memql recovery-bundle key-fingerprint` prints, never the key")
 		}
-		return errors.New("the expected key fingerprint (--expect-key-fingerprint) is not 16 lower-case hex characters, the form `memql recovery-bundle key-fingerprint` prints")
+		return flagError("expect-key-fingerprint", "the expected key fingerprint (--expect-key-fingerprint) is not 16 lower-case hex characters, the form `memql recovery-bundle key-fingerprint` prints")
 	}
-	if o.Wait < 0 || o.Poll < 0 {
-		return errors.New("the backup wait (--wait) and its poll interval must not be negative")
+	if o.Wait < 0 {
+		return flagError("wait", "the backup wait (--wait) must not be negative")
+	}
+	if o.Poll < 0 {
+		return flagError("poll", "the backup wait's poll interval must not be negative")
 	}
 	return nil
 }
 
 // checkExclude reads one --exclude: <namespace>/<glob>, the namespace one that
 // is captured (an exclusion anywhere else matches nothing, which is a typo),
-// the glob one path.Match accepts. path.Match reports a malformed pattern even
-// when the name does not match, so matching the empty name checks it.
+// the glob one path.Match accepts and with no '/' in it. SelectSecrets cuts an
+// exclusion at its first '/' and matches the rest against a Secret's name,
+// which holds no '/', so a glob with one matches nothing either.
+// path.Match reports a malformed pattern even when the name does not match, so
+// matching the empty name checks it.
 func checkExclude(e string, captured []string) error {
 	ns, glob, ok := strings.Cut(e, "/")
 	switch {
@@ -319,6 +428,8 @@ func checkExclude(e string, captured []string) error {
 		return errors.New("is not <namespace>/<glob>")
 	case glob == "":
 		return errors.New("names no glob after its namespace")
+	case strings.Contains(glob, "/"):
+		return errors.New("has a '/' in its glob, which no Secret name can match")
 	case !slices.Contains(captured, ns):
 		return errors.New("names a namespace that is not captured (--namespaces), so it would leave nothing out")
 	}
@@ -328,9 +439,45 @@ func checkExclude(e string, captured []string) error {
 	return nil
 }
 
+// RecordRefusedFlag records a night that a refused option stopped before it
+// read anything (design record section 9: the record is written whatever the
+// outcome): lastAttemptAt and the one issue bad-flag:<flag>, every other field
+// as it was, lastSuccessAt included. It goes into the first of namespaces that
+// is a namespace name and holds no key's form (the subcommand passes --namespace
+// as given, then $POD_NAMESPACE); with none of them, or no API, nothing is
+// written and written is false.
+func RecordRefusedFlag(ctx context.Context, api API, namespaces []string, flag string, at time.Time) (written bool, err error) {
+	ns := ""
+	for _, c := range namespaces {
+		if validNamespace(c) && !holdsKeyForm(c) {
+			ns = c
+			break
+		}
+	}
+	if ns == "" || api == nil {
+		return false, nil
+	}
+	issue, attemptAt := BadFlagIssue(flag), at.UTC()
+	change := func(prev Status, _ bool) Status {
+		prev.LastAttemptAt = &attemptAt
+		prev.Issues = []string{issue}
+		return prev
+	}
+	for attempt := 1; attempt <= statusWriteAttempts; attempt++ {
+		if err = updateStatus(ctx, api, ns, change); err == nil {
+			return true, nil
+		}
+		if !deploycontrol.IsConflict(err) {
+			break
+		}
+	}
+	return false, err
+}
+
 // RunSeal is one night (see the file comment) and its exit code. It always
-// returns an envelope, and always tries to record the night, except for
-// options Validate refuses (exit 2), which reach nothing.
+// returns an envelope and always tries to record the night. Options Validate
+// refuses (exit 2) reach nothing but that record: bad-flag:<flag> in
+// opts.Namespace when that namespace is itself valid.
 func RunSeal(ctx context.Context, deps SealDeps, opts SealOptions) (Envelope, int) {
 	log := deps.Logger
 	if log == nil {
@@ -338,7 +485,26 @@ func RunSeal(ctx context.Context, deps SealDeps, opts SealOptions) (Envelope, in
 	}
 	if err := opts.Validate(); err != nil {
 		log.Error("recovery bundle: the options cannot work", "error", err.Error())
-		return Envelope{Outcome: OutcomeRefused, Issues: []string{}, Offsite: OffsiteResult{State: OffsiteOff}, Error: err.Error()}, 2
+		flag := UnknownFlag
+		var fe *FlagError
+		if errors.As(err, &fe) {
+			flag = fe.Flag
+		}
+		now := time.Now
+		if opts.Now != nil {
+			now = opts.Now
+		}
+		e := Envelope{Outcome: OutcomeRefused, Issues: []string{BadFlagIssue(flag)}, Offsite: OffsiteResult{State: OffsiteOff}, Error: err.Error()}
+		statusCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), statusBudget)
+		defer cancel()
+		written, werr := RecordRefusedFlag(statusCtx, deps.API, []string{opts.Namespace}, flag, now())
+		if werr != nil {
+			log.Error("recovery bundle: the status record was not written", "error", werr.Error())
+		}
+		if !written {
+			e.Issues = append(e.Issues, IssueStatusNotWritten)
+		}
+		return e, 2
 	}
 	if deps.API == nil {
 		const missing = "recovery bundle: prerequisite missing: no Kubernetes API to read the cluster through"
@@ -458,8 +624,10 @@ func (n *night) run(ctx context.Context) int {
 	n.log.Info("recovery bundle: the destination", "account", dest.Account, "serviceUrl", dest.ServiceURL,
 		"container", opts.Container, "emulator", dest.Emulator)
 
-	// 3. The store, before any Secret is read: a container that is not there
-	// and cannot be made stops the night here.
+	// 3. The store, before the cluster is read: a container that is not there
+	// and cannot be made stops the night here. In connection-string mode
+	// opening it reads the one Secret the ObjectStore names; what holds
+	// throughout is that no Secret is read before the backup wait ends.
 	store, err := n.deps.NewStore(ctx, dest, mode)
 	if err != nil {
 		return n.fail("opening the bundle store", err)
@@ -637,12 +805,40 @@ func (n *night) put(ctx context.Context, store Store, file []byte, header Header
 		" are all taken in container "+n.opts.Container+"; nothing was overwritten")
 }
 
-// prove is step 8: the blob read back must be the bytes sent, open under the
-// key that sealed it, and hold every fingerprint and count that was sealed.
-// The read is the store's like any other (an Entra ID refusal is still a
-// prerequisite, exit 4); a bundle that comes back different, does not open or
-// does not match is exit 5, whatever error said so.
+// prove is step 8, and a bundle that fails it is deleted (dropUnproven).
 func (n *night) prove(ctx context.Context, store Store, name string, file []byte, keyHex string, sealed sealedSummary) int {
+	code := n.proveBack(ctx, store, name, file, keyHex, sealed)
+	if code != 0 {
+		n.dropUnproven(ctx, store, name)
+	}
+	return code
+}
+
+// dropUnproven deletes the night's bundle after its proof failed, best effort,
+// on a context of its own (the night's may be what ended the proof). Left in
+// the container, an unproven file would be the newest bundle sealed with the
+// cluster's key and take one of the seven places retention keeps, pushing a
+// proven bundle out of them. The exit code is the proof's either way; the issue
+// says whether the file is gone.
+func (n *night) dropUnproven(ctx context.Context, store Store, name string) {
+	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), statusBudget)
+	defer cancel()
+	if err := store.Delete(dctx, name); err != nil {
+		n.issue(IssueUnprovenLeft)
+		n.log.Warn("recovery bundle: the unproven bundle could not be deleted; it stays until retention ages it out",
+			"blob", name, "error", err.Error())
+		return
+	}
+	n.issue(IssueUnprovenDeleted)
+	n.log.Info("recovery bundle: deleted the unproven bundle", "blob", name)
+}
+
+// proveBack is the proof: the blob read back must be the bytes sent, open
+// under the key that sealed it, and hold every fingerprint and count that was
+// sealed. The read is the store's like any other (an Entra ID refusal is still
+// a prerequisite, exit 4); a bundle that comes back different, does not open or
+// does not match is exit 5, whatever error said so.
+func (n *night) proveBack(ctx context.Context, store Store, name string, file []byte, keyHex string, sealed sealedSummary) int {
 	back, err := store.Get(ctx, name)
 	if err != nil {
 		return n.fail("reading the bundle back", err)
@@ -796,19 +992,18 @@ func (n *night) offsiteFailed(err error) {
 }
 
 // record is step 11: the status record, merged into the one there (the fields
-// this night did not set keep their values, see Status). A record that cannot
-// be read is not written over, since that would erase the last success; a
-// write that crossed another run's is merged again, up to
-// statusWriteAttempts. Neither changes the exit code.
+// this night did not set keep their values, see Status) within one read: the
+// write carries that read's resourceVersion (updateStatus), so a 409 means
+// another run wrote in between, and the merge is done once more from a fresh
+// read before IssueStatusNotWritten is reported. A record that cannot be read
+// is not written over, since that would erase the last success. Neither
+// changes the exit code.
 func (n *night) record(ctx context.Context, code int) {
 	where := n.opts.Namespace + "/" + StatusConfigMap
+	change := func(prev Status, _ bool) Status { return n.status(prev, code) }
 	var err error
 	for attempt := 1; attempt <= statusWriteAttempts; attempt++ {
-		var prev Status
-		if prev, _, err = ReadStatus(ctx, n.deps.API, n.opts.Namespace); err != nil {
-			break
-		}
-		if err = WriteStatus(ctx, n.deps.API, n.opts.Namespace, n.status(prev, code)); err == nil {
+		if err = updateStatus(ctx, n.deps.API, n.opts.Namespace, change); err == nil {
 			n.log.Info("recovery bundle: recorded the night", "record", where, "issues", strings.Join(n.issues, ","))
 			return
 		}

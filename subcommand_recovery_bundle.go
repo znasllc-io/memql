@@ -10,7 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
-	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -31,34 +31,53 @@ import (
 // needs nothing a node boots. The CronJob runs the engine image an installation
 // already pins, and the restore verbs must run from any public image.
 //
-// OUTPUT IS THE CAPABILITY-SCRIPT CONVENTION: exactly one JSON line on stdout,
-// human lines on stderr, exit 0 ok, 2 bad flag, 3 refused, 4 prerequisite
-// missing, 5 the operation failed. No line quotes a flag's value: a master key
-// pasted into the wrong flag would otherwise reach the job's log, so every
-// refusal names the flag instead. For the same reason no flag ever carries a
-// key: `seal` reads the master key through the Kubernetes API, and
-// `key-fingerprint` reads it from a file or stdin.
+// OUTPUT IS THE CAPABILITY-SCRIPT CONVENTION: exactly one JSON line on stdout
+// for every run (help aside), human lines on stderr, exit 0 ok, 2 bad flag, 3
+// refused, 4 prerequisite missing, 5 the operation failed. No line quotes a
+// flag's value: a master key pasted into the wrong flag would otherwise reach
+// the job's log, so every refusal names the flag instead. For the same reason
+// no flag ever carries a key: `seal` reads the master key through the
+// Kubernetes API, and `key-fingerprint` reads it from a file or stdin.
 
 // keyFileLimit bounds what key-fingerprint reads: a key file is 64 hex
 // characters and a line ending, so anything longer is not one.
 const keyFileLimit = 4 << 10
 
+// refusedFlagBudget bounds the status write of a seal its flags stopped.
+const refusedFlagBudget = 30 * time.Second
+
+// newAPIFunc builds the client for the Kubernetes API the job runs under. It is
+// a parameter so that no test can reach the cluster a test binary may itself
+// run in: a CI step in a pod has a ServiceAccount, and a refused flag writes
+// the status record.
+type newAPIFunc func() (recoverybundle.API, error)
+
+// inClusterAPI is the production newAPIFunc: the pod's own ServiceAccount.
+func inClusterAPI() (recoverybundle.API, error) {
+	api, err := deploycontrol.NewClusterAPI()
+	if err != nil {
+		return nil, err
+	}
+	return api, nil
+}
+
 func runRecoveryBundleSubcommand(args []string) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	return runRecoveryBundle(ctx, args, os.Stdin, os.Stdout, os.Stderr, os.Getenv)
+	return runRecoveryBundle(ctx, args, os.Stdin, os.Stdout, os.Stderr, os.Getenv, inClusterAPI)
 }
 
-// runRecoveryBundle is the subcommand with its streams and environment as
-// parameters.
-func runRecoveryBundle(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, env func(string) string) int {
+// runRecoveryBundle is the subcommand with its streams, environment and API
+// client as parameters.
+func runRecoveryBundle(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, env func(string) string, newAPI newAPIFunc) int {
 	if len(args) == 0 {
+		fmt.Fprintln(stderr, "recovery-bundle: no verb; the verbs are seal and key-fingerprint")
 		printRecoveryBundleUsage(stderr)
-		return 2
+		return writeVerbRefusal(stdout, "no verb")
 	}
 	switch args[0] {
 	case "seal":
-		return runRecoveryBundleSeal(ctx, args[1:], stdout, stderr, env)
+		return runRecoveryBundleSeal(ctx, args[1:], stdout, stderr, env, newAPI)
 	case "key-fingerprint":
 		return runRecoveryBundleKeyFingerprint(args[1:], stdin, stdout, stderr)
 	case "-h", "--help", "help":
@@ -68,6 +87,16 @@ func runRecoveryBundle(ctx context.Context, args []string, stdin io.Reader, stdo
 	// The verb is not quoted: it is whatever was typed first, a key included.
 	fmt.Fprintln(stderr, "recovery-bundle: unknown verb; the verbs are seal and key-fingerprint")
 	printRecoveryBundleUsage(stderr)
+	return writeVerbRefusal(stdout, "unknown verb")
+}
+
+// writeVerbRefusal is the one JSON line of a run with no verb it knows: exit 2.
+func writeVerbRefusal(stdout io.Writer, why string) int {
+	_ = json.NewEncoder(stdout).Encode(struct {
+		OK      bool   `json:"ok"`
+		Outcome string `json:"outcome"`
+		Error   string `json:"error"`
+	}{Outcome: recoverybundle.OutcomeRefused, Error: why})
 	return 2
 }
 
@@ -117,12 +146,15 @@ Flags:
   --wait=<duration>                 how long to wait for the night's backup (default 2h)
   --engine-version=<version>        recorded in the bundle (default this binary's)
 
+A flag given an empty value is refused: leave a flag out to take its default.
+No flag takes a key, and one holding a key's form is refused unprinted.
+
 The run ends itself 20 minutes after the wait, so the CronJob's
 activeDeadlineSeconds must allow --wait plus 20 minutes and the status write.
 
 Exit codes:
   0  sealed, written and proven
-  2  bad flags
+  2  bad flags (recorded in the status as bad-flag:<flag> where its namespace is valid)
   3  refused: the master key inside a value, an unsupported backend, a payload over 64 MiB
   4  prerequisite missing: a permission, the ObjectStore, the master key, the container
   5  the operation failed: a write, the read-back or the open
@@ -145,25 +177,35 @@ Exit codes:
 `)
 }
 
-// flagNameShape is what a flag's name looks like: a word of lower-case
-// letters, digits and hyphens, far shorter than a master key's 64 characters.
-var flagNameShape = regexp.MustCompile(`^[a-z][a-z0-9-]{0,39}$`)
+// sealFlagError is a refused seal flag. flag is the flag's name, for the
+// bad-flag issue; namespace is --namespace as parsed (POD_NAMESPACE when it was
+// not given), the first place the refusal is recorded, which
+// recoverybundle.RecordRefusedFlag judges before using. The text names the
+// flag and never a value.
+type sealFlagError struct {
+	flag, namespace string
+	err             error
+}
+
+func (e *sealFlagError) Error() string { return e.err.Error() }
+func (e *sealFlagError) Unwrap() error { return e.err }
 
 // flagParseError rewords an error of the flag package, which quotes what was
 // typed: a malformed argument whole ("bad flag syntax: --=<anything>"), an
-// unknown flag by its name. A name is kept when it has a flag name's shape,
-// which is what makes a misspelt flag findable; anything else is dropped.
-func flagParseError(err error) error {
+// unknown flag by its name. A name is kept when it has a flag name's shape
+// (recoverybundle.SafeFlagName), which is what makes a misspelt flag findable;
+// anything else is dropped. It returns the name the bad-flag issue uses.
+func flagParseError(err error) (string, error) {
 	msg := err.Error()
 	for _, prefix := range []string{"flag provided but not defined: -", "flag needs an argument: -"} {
 		if name, ok := strings.CutPrefix(msg, prefix); ok {
-			if flagNameShape.MatchString(name) {
-				return errors.New(msg)
+			if safe := recoverybundle.SafeFlagName(name); safe == name {
+				return safe, errors.New(msg)
 			}
-			return errors.New(strings.TrimSuffix(prefix, ": -") + " (a name no flag has)")
+			return recoverybundle.UnknownFlag, errors.New(strings.TrimSuffix(prefix, ": -") + " (a name no flag has)")
 		}
 	}
-	return errors.New("a flag is malformed")
+	return recoverybundle.UnknownFlag, errors.New("a flag is malformed")
 }
 
 // stringList collects a repeatable flag.
@@ -177,9 +219,10 @@ func (l *stringList) Set(v string) error {
 
 // parseSealFlags reads seal's flags into options, the defaults filled and every
 // option checked (recoverybundle.SealOptions.Validate), so a typo is exit 2
-// before the night touches anything. --help returns flag.ErrHelp. No error
-// quotes a value. Every flag is a string, parsed here, because the flag
-// package's own message for a value it cannot parse quotes that value.
+// before the night touches anything. --help returns flag.ErrHelp; every other
+// error is a *sealFlagError naming the flag, and none quotes a value. Every
+// flag is a string, parsed here, because the flag package's own message for a
+// value it cannot parse quotes that value.
 func parseSealFlags(args []string, env func(string) string) (recoverybundle.SealOptions, error) {
 	fs := flag.NewFlagSet("recovery-bundle seal", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
@@ -195,14 +238,34 @@ func parseSealFlags(args []string, env func(string) string) (recoverybundle.Seal
 	retention := fs.String("retention", "", "")
 	wait := fs.String("wait", "2h", "")
 	engineVersion := fs.String("engine-version", resolveVersionFn(), "")
+	refuse := func(flagName string, err error) (recoverybundle.SealOptions, error) {
+		return recoverybundle.SealOptions{}, &sealFlagError{flag: flagName, namespace: *namespace, err: err}
+	}
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return recoverybundle.SealOptions{}, err
 		}
-		return recoverybundle.SealOptions{}, flagParseError(err)
+		name, reworded := flagParseError(err)
+		return refuse(name, reworded)
 	}
 	if fs.NArg() != 0 {
-		return recoverybundle.SealOptions{}, errors.New("seal takes flags only, no arguments")
+		return refuse(recoverybundle.ArgumentsFlag, errors.New("seal takes flags only, no arguments"))
+	}
+	// A flag GIVEN an empty value is refused, never read as left out: a
+	// template that rendered nothing (--namespaces=$EXTRA, --cluster=$DB) would
+	// otherwise fail open, capturing less than the installation meant or
+	// running on a default nobody chose. fs.Visit sees only the flags given.
+	empty := ""
+	fs.Visit(func(f *flag.Flag) {
+		if empty == "" && f.Name != "exclude" && strings.TrimSpace(f.Value.String()) == "" {
+			empty = f.Name
+		}
+	})
+	if empty == "" && slices.ContainsFunc(exclude, func(e string) bool { return strings.TrimSpace(e) == "" }) {
+		empty = "exclude"
+	}
+	if empty != "" {
+		return refuse(empty, fmt.Errorf("--%s is set to an empty value; leave the flag out to take its default", empty))
 	}
 	opts := recoverybundle.SealOptions{
 		Namespace:            *namespace,
@@ -215,14 +278,14 @@ func parseSealFlags(args []string, env func(string) string) (recoverybundle.Seal
 		EngineVersion:        *engineVersion,
 	}
 	if opts.Namespace == "" {
-		return recoverybundle.SealOptions{}, errors.New("no namespace: give --namespace, or run where POD_NAMESPACE is set")
+		return refuse("namespace", errors.New("no namespace: give --namespace, or run where POD_NAMESPACE is set"))
 	}
 	opts.Namespaces = []string{opts.Namespace}
 	if *namespaces != "" {
 		opts.Namespaces = nil
 		for i, ns := range strings.Split(*namespaces, ",") {
 			if ns = strings.TrimSpace(ns); ns == "" {
-				return recoverybundle.SealOptions{}, fmt.Errorf("--namespaces: entry %d is empty", i+1)
+				return refuse("namespaces", fmt.Errorf("--namespaces: entry %d is empty", i+1))
 			}
 			opts.Namespaces = append(opts.Namespaces, ns)
 		}
@@ -230,20 +293,25 @@ func parseSealFlags(args []string, env func(string) string) (recoverybundle.Seal
 	if *masterKey != "" {
 		key, err := recoverybundle.ParseSecretKeyRef(*masterKey)
 		if err != nil {
-			return recoverybundle.SealOptions{}, fmt.Errorf("--master-key: %w", err)
+			return refuse("master-key", fmt.Errorf("--master-key: %w", err))
 		}
 		opts.MasterKey = key
 	}
 	d, err := time.ParseDuration(*wait)
 	if err != nil || d <= 0 {
-		return recoverybundle.SealOptions{}, errors.New("--wait is not a positive duration such as 2h or 90m")
+		return refuse("wait", errors.New("--wait is not a positive duration such as 2h or 90m"))
 	}
 	opts.Wait = d
 	// Validate checks the namespace before the master key reference, which it
 	// checks as its default when none was given, so a bad --namespace is
 	// refused as itself and not as the reference built from it.
 	if err := opts.Validate(); err != nil {
-		return recoverybundle.SealOptions{}, err
+		name := recoverybundle.UnknownFlag
+		var fe *recoverybundle.FlagError
+		if errors.As(err, &fe) {
+			name = fe.Flag
+		}
+		return refuse(name, err)
 	}
 	if opts.MasterKey == (recoverybundle.SecretKeyRef{}) {
 		opts.MasterKey = recoverybundle.SecretKeyRef{
@@ -253,7 +321,7 @@ func parseSealFlags(args []string, env func(string) string) (recoverybundle.Seal
 	return opts, nil
 }
 
-func runRecoveryBundleSeal(ctx context.Context, args []string, stdout, stderr io.Writer, env func(string) string) int {
+func runRecoveryBundleSeal(ctx context.Context, args []string, stdout, stderr io.Writer, env func(string) string, newAPI newAPIFunc) int {
 	opts, err := parseSealFlags(args, env)
 	if errors.Is(err, flag.ErrHelp) {
 		printRecoveryBundleSealUsage(stderr)
@@ -261,12 +329,9 @@ func runRecoveryBundleSeal(ctx context.Context, args []string, stdout, stderr io
 	}
 	if err != nil {
 		fmt.Fprintf(stderr, "recovery-bundle seal: %s (see --help)\n", err)
-		return writeSealEnvelope(stdout, stderr, recoverybundle.Envelope{
-			Outcome: recoverybundle.OutcomeRefused, Issues: []string{},
-			Offsite: recoverybundle.OffsiteResult{State: recoverybundle.OffsiteOff}, Error: err.Error(),
-		}, 2)
+		return writeSealEnvelope(stdout, stderr, recordRefusedFlags(ctx, err, stderr, env, newAPI), 2)
 	}
-	api, err := deploycontrol.NewClusterAPI()
+	api, err := newAPI()
 	if err != nil {
 		// Not in a pod: no ServiceAccount, no API server to read or record to.
 		msg := "recovery bundle: prerequisite missing: no Kubernetes API in this process (" + err.Error() + ")"
@@ -279,6 +344,39 @@ func runRecoveryBundleSeal(ctx context.Context, args []string, stdout, stderr io
 	logger := slog.New(slog.NewTextHandler(stderr, nil))
 	envelope, code := recoverybundle.RunSeal(ctx, recoverybundle.SealDeps{API: api, Logger: logger}, opts)
 	return writeSealEnvelope(stdout, stderr, envelope, code)
+}
+
+// recordRefusedFlags records a seal its flags stopped and returns its envelope.
+// The night is recorded whatever its outcome (design record section 9), here
+// as bad-flag:<flag>, the flag's name only, every other field as it was: in
+// --namespace when that is a valid namespace, else in $POD_NAMESPACE when that
+// is, else nowhere (recoverybundle.RecordRefusedFlag judges both). A record not
+// written, an API that cannot be built outside a pod included, is
+// status-not-written in the envelope.
+func recordRefusedFlags(ctx context.Context, err error, stderr io.Writer, env func(string) string, newAPI newAPIFunc) recoverybundle.Envelope {
+	name, namespace := recoverybundle.UnknownFlag, ""
+	var fe *sealFlagError
+	if errors.As(err, &fe) {
+		name, namespace = fe.flag, fe.namespace
+	}
+	e := recoverybundle.Envelope{
+		Outcome: recoverybundle.OutcomeRefused, Issues: []string{recoverybundle.BadFlagIssue(name)},
+		Offsite: recoverybundle.OffsiteResult{State: recoverybundle.OffsiteOff}, Error: err.Error(),
+	}
+	written := false
+	if api, aerr := newAPI(); aerr == nil {
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), refusedFlagBudget)
+		defer cancel()
+		ok, werr := recoverybundle.RecordRefusedFlag(rctx, api, []string{namespace, env("POD_NAMESPACE")}, name, time.Now())
+		if werr != nil {
+			fmt.Fprintf(stderr, "recovery-bundle seal: the status record was not written: %s\n", werr)
+		}
+		written = ok
+	}
+	if !written {
+		e.Issues = append(e.Issues, recoverybundle.IssueStatusNotWritten)
+	}
+	return e
 }
 
 // writeSealEnvelope prints the one JSON line and returns code; a line that
@@ -307,7 +405,8 @@ func runRecoveryBundleKeyFingerprint(args []string, stdin io.Reader, stdout, std
 			printRecoveryBundleKeyFingerprintUsage(stderr)
 			return 0
 		}
-		return fail(2, flagParseError(err).Error())
+		_, reworded := flagParseError(err)
+		return fail(2, reworded.Error())
 	}
 	if fs.NArg() != 0 {
 		return fail(2, "takes flags only, no arguments: the key is read from --key-file, never from the command line")

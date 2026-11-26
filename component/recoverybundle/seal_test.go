@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -51,15 +52,17 @@ func fxFingerprint(t *testing.T, keyHex string) string {
 
 // memStore is an in-memory Store: Put never overwrites (ErrExists), Get returns
 // a copy (changed by alter, when set), List reports creation times from now,
-// Delete of a missing blob is not a failure.
+// Delete of a missing blob is not a failure, and every Delete fails with
+// deleteErr when it is set.
 type memStore struct {
-	mu      sync.Mutex
-	now     func() time.Time
-	blobs   map[string]memBlob
-	ensured int
-	puts    []string
-	deletes []string
-	alter   func([]byte) []byte
+	mu        sync.Mutex
+	now       func() time.Time
+	blobs     map[string]memBlob
+	ensured   int
+	puts      []string
+	deletes   []string
+	alter     func([]byte) []byte
+	deleteErr error
 }
 
 type memBlob struct {
@@ -120,6 +123,9 @@ func (s *memStore) Delete(_ context.Context, name string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.deletes = append(s.deletes, name)
+	if s.deleteErr != nil {
+		return s.deleteErr
+	}
 	delete(s.blobs, name)
 	return nil
 }
@@ -290,6 +296,15 @@ func hasIssue(issues []string, want string) bool {
 	return slices.ContainsFunc(issues, func(s string) bool { return strings.Contains(s, want) })
 }
 
+// flagOf is the flag a *FlagError names, or "" for any other error.
+func flagOf(err error) string {
+	var fe *FlagError
+	if errors.As(err, &fe) {
+		return fe.Flag
+	}
+	return ""
+}
+
 func TestRunSealHappyPath(t *testing.T) {
 	r := newSealRun(t)
 	fp := fxFingerprint(t, fxMasterKey)
@@ -346,6 +361,10 @@ func TestRunSealHappyPath(t *testing.T) {
 			h.KeyFingerprint, len(p.Secrets), len(p.Objects), p.Backup.BackupID, p.CreatedAt, p.EngineVersion)
 	}
 
+	// One read of the record, merged and written with that read's version.
+	if gets := r.f.requestsFor(statusObject); gets != 1 {
+		t.Fatalf("the night read its record %d times, want once", gets)
+	}
 	s := r.status(t)
 	requireSameStatus(t, s, Status{
 		LastAttemptAt: &sealStart, LastSuccessAt: &sealStart,
@@ -511,16 +530,49 @@ func TestRunSealReadBackMismatchFails(t *testing.T) {
 	if code != 5 || e.OK || e.Outcome != OutcomeFailed || !strings.Contains(e.Error, "differs") {
 		t.Fatalf("exit %d, ok %v, outcome %q, error %q; want exit 5, the read-back differs", code, e.OK, e.Outcome, e.Error)
 	}
-	if _, ok := r.store.blob(old); !ok || len(r.store.deletes) != 0 {
+	// The unproven bundle is deleted, so it cannot take one of retention's
+	// seven places; retention itself did not run, so the old bundle stays.
+	unproven := BlobName(sealStart, fxNightBackupID, 1)
+	if _, ok := r.store.blob(unproven); ok || !slices.Equal(r.store.deletes, []string{unproven}) {
+		t.Fatalf("deletes %q; want only the unproven bundle's", r.store.deletes)
+	}
+	if _, ok := r.store.blob(old); !ok {
 		t.Fatal("retention ran on a night whose bundle was not proven")
+	}
+	if !hasIssue(e.Issues, IssueUnprovenDeleted) {
+		t.Fatalf("issues %q; want %q", e.Issues, IssueUnprovenDeleted)
 	}
 	s := r.status(t)
 	// The record keeps the last proven bundle and its success; this night is
-	// its attempt and its issue.
+	// its attempt and its issues.
 	requireSameTime(t, "LastSuccessAt", s.LastSuccessAt, prior.LastSuccessAt)
 	requireSameTime(t, "LastAttemptAt", s.LastAttemptAt, &sealStart)
-	if s.LastBundle != prior.LastBundle || s.LastBundleSha256 != prior.LastBundleSha256 || !hasIssue(s.Issues, "differs") {
+	if s.LastBundle != prior.LastBundle || s.LastBundleSha256 != prior.LastBundleSha256 ||
+		!hasIssue(s.Issues, "differs") || !hasIssue(s.Issues, IssueUnprovenDeleted) {
 		t.Fatalf("status: last bundle %q, issues %q", s.LastBundle, s.Issues)
+	}
+}
+
+func TestRunSealUnprovenBundleLeftWhenItsDeleteFails(t *testing.T) {
+	r := newSealRun(t)
+	r.store.alter = func(b []byte) []byte {
+		b[len(b)-1] ^= 0x01
+		return b
+	}
+	r.store.deleteErr = errors.New("blob storage: deleting x: 403 Forbidden")
+	e, code := r.run(sealOptions(t))
+	if code != 5 || e.Outcome != OutcomeFailed {
+		t.Fatalf("exit %d, outcome %q; want exit 5", code, e.Outcome)
+	}
+	unproven := BlobName(sealStart, fxNightBackupID, 1)
+	if _, ok := r.store.blob(unproven); !ok {
+		t.Fatal("the bundle whose delete failed is gone")
+	}
+	if !hasIssue(e.Issues, IssueUnprovenLeft) || hasIssue(e.Issues, IssueUnprovenDeleted) {
+		t.Fatalf("issues %q; want %q", e.Issues, IssueUnprovenLeft)
+	}
+	if s := r.status(t); !hasIssue(s.Issues, IssueUnprovenLeft) || s.LastSuccessAt != nil {
+		t.Fatalf("status: issues %q, last success %v", s.Issues, s.LastSuccessAt)
 	}
 }
 
@@ -833,28 +885,45 @@ func TestRunSealWritesTheStatusAfterItsContextEnds(t *testing.T) {
 func TestSealOptionsValidate(t *testing.T) {
 	key := keyHexFrom(0x5a)
 	for _, tc := range []struct {
-		name   string
-		change func(o *SealOptions)
+		name, flag string
+		change     func(o *SealOptions)
 	}{
-		{"namespace", func(o *SealOptions) { o.Namespace = "Memql" }},
-		{"namespace holding a key", func(o *SealOptions) { o.Namespace = key }},
-		{"a captured namespace", func(o *SealOptions) { o.Namespaces = []string{fxAppNS, "Bad_NS"} }},
-		{"captured namespaces not beginning with the namespace", func(o *SealOptions) { o.Namespaces = []string{fxGitOpsNS, fxAppNS} }},
-		{"cluster", func(o *SealOptions) { o.Cluster = "Bad_Name" }},
-		{"container too short", func(o *SealOptions) { o.Container = "ab" }},
-		{"container with a double hyphen", func(o *SealOptions) { o.Container = "a--b" }},
-		{"container upper case", func(o *SealOptions) { o.Container = "Bundles" }},
-		{"master key reference", func(o *SealOptions) { o.MasterKey = SecretKeyRef{Namespace: fxAppNS, Secret: key, Key: "K"} }},
-		{"off-site Secret", func(o *SealOptions) { o.OffsiteSecret = "Bad_Name" }},
-		{"exclude without a glob", func(o *SealOptions) { o.Exclude = []string{"memql/"} }},
-		{"exclude without a namespace", func(o *SealOptions) { o.Exclude = []string{"scratch-*"} }},
-		{"exclude with a bad glob", func(o *SealOptions) { o.Exclude = []string{"memql/a["} }},
-		{"exclude of a namespace not captured", func(o *SealOptions) { o.Exclude = []string{"kube-system/x"} }},
-		{"expected fingerprint too short", func(o *SealOptions) { o.ExpectKeyFingerprint = "0123" }},
-		{"expected fingerprint upper case", func(o *SealOptions) { o.ExpectKeyFingerprint = "0123456789ABCDEF" }},
-		{"expected fingerprint that is a key", func(o *SealOptions) { o.ExpectKeyFingerprint = key }},
-		{"negative wait", func(o *SealOptions) { o.Wait = -time.Minute }},
-		{"negative poll", func(o *SealOptions) { o.Poll = -time.Second }},
+		{"namespace", "namespace", func(o *SealOptions) { o.Namespace = "Memql" }},
+		{"a captured namespace", "namespaces", func(o *SealOptions) { o.Namespaces = []string{fxAppNS, "Bad_NS"} }},
+		{"captured namespaces not beginning with the namespace", "namespaces", func(o *SealOptions) { o.Namespaces = []string{fxGitOpsNS, fxAppNS} }},
+		{"cluster", "cluster", func(o *SealOptions) { o.Cluster = "Bad_Name" }},
+		{"container too short", "container", func(o *SealOptions) { o.Container = "ab" }},
+		{"container with a double hyphen", "container", func(o *SealOptions) { o.Container = "a--b" }},
+		{"container upper case", "container", func(o *SealOptions) { o.Container = "Bundles" }},
+		{"master key reference", "master-key", func(o *SealOptions) { o.MasterKey = SecretKeyRef{Namespace: fxAppNS, Secret: "Bad_Name", Key: "K"} }},
+		{"off-site Secret", "offsite-secret", func(o *SealOptions) { o.OffsiteSecret = "Bad_Name" }},
+		{"exclude without a glob", "exclude", func(o *SealOptions) { o.Exclude = []string{"memql/"} }},
+		{"exclude without a namespace", "exclude", func(o *SealOptions) { o.Exclude = []string{"scratch-*"} }},
+		{"exclude with a bad glob", "exclude", func(o *SealOptions) { o.Exclude = []string{"memql/a["} }},
+		{"exclude with a '/' in its glob", "exclude", func(o *SealOptions) { o.Exclude = []string{"memql/a/b"} }},
+		{"exclude of a namespace not captured", "exclude", func(o *SealOptions) { o.Exclude = []string{"kube-system/x"} }},
+		{"expected fingerprint too short", "expect-key-fingerprint", func(o *SealOptions) { o.ExpectKeyFingerprint = "0123" }},
+		{"expected fingerprint upper case", "expect-key-fingerprint", func(o *SealOptions) { o.ExpectKeyFingerprint = "0123456789ABCDEF" }},
+		{"expected fingerprint that is a key", "expect-key-fingerprint", func(o *SealOptions) { o.ExpectKeyFingerprint = key }},
+		{"negative wait", "wait", func(o *SealOptions) { o.Wait = -time.Minute }},
+		{"negative poll", "poll", func(o *SealOptions) { o.Poll = -time.Second }},
+
+		// A master key pasted into any name, whole or inside it: a name that
+		// passed would reach a request path and the error quoting it.
+		{"namespace holding a key", "namespace", func(o *SealOptions) { o.Namespace = key }},
+		{"cluster holding a key", "cluster", func(o *SealOptions) { o.Cluster = key }},
+		{"cluster holding a key inside it", "cluster", func(o *SealOptions) { o.Cluster = "db-" + key }},
+		{"cluster holding a key in upper case", "cluster", func(o *SealOptions) { o.Cluster = strings.ToUpper(key) }},
+		{"container holding a key", "container", func(o *SealOptions) { o.Container = key }},
+		{"captured namespace holding a key", "namespaces", func(o *SealOptions) { o.Namespaces = []string{fxAppNS, key} }},
+		{"master key namespace holding a key", "master-key", func(o *SealOptions) { o.MasterKey = SecretKeyRef{Namespace: key, Secret: "s", Key: "K"} }},
+		{"master key Secret holding a key", "master-key", func(o *SealOptions) { o.MasterKey = SecretKeyRef{Namespace: fxAppNS, Secret: key, Key: "K"} }},
+		{"master key Secret holding a key inside it", "master-key", func(o *SealOptions) { o.MasterKey = SecretKeyRef{Namespace: fxAppNS, Secret: "s-" + key, Key: "K"} }},
+		{"master key key holding a key", "master-key", func(o *SealOptions) { o.MasterKey = SecretKeyRef{Namespace: fxAppNS, Secret: "s", Key: "K_" + key} }},
+		{"off-site Secret holding a key", "offsite-secret", func(o *SealOptions) { o.OffsiteSecret = key }},
+		{"off-site Secret holding a key inside it", "offsite-secret", func(o *SealOptions) { o.OffsiteSecret = "off-" + key }},
+		{"exclude glob holding a key", "exclude", func(o *SealOptions) { o.Exclude = []string{"memql/" + key} }},
+		{"exclude namespace holding a key", "exclude", func(o *SealOptions) { o.Exclude = []string{key + "/x"} }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			o := sealOptions(t)
@@ -865,6 +934,13 @@ func TestSealOptionsValidate(t *testing.T) {
 			}
 			if strings.Contains(strings.ToLower(err.Error()), key) {
 				t.Fatal("the refusal quotes the value")
+			}
+			var fe *FlagError
+			if !errors.As(err, &fe) || fe.Flag != tc.flag {
+				t.Fatalf("the refusal names flag %q, want %q", flagOf(err), tc.flag)
+			}
+			if !strings.Contains(err.Error(), "--"+tc.flag) && tc.flag != "poll" {
+				t.Fatal("the refusal's text does not name the flag")
 			}
 		})
 	}
@@ -878,17 +954,140 @@ func TestSealOptionsValidate(t *testing.T) {
 	}
 }
 
-// Options a caller leaves empty take the subcommand's defaults; a bad one is
-// exit 2 before any request.
+// Options a caller leaves empty take the subcommand's defaults. A bad one is
+// exit 2: the night reads nothing, and is recorded as bad-flag:<flag> when the
+// record's namespace is itself valid, every other field as it was.
 func TestRunSealDefaultsAndBadOptions(t *testing.T) {
 	r := newSealRun(t)
 	e, code := r.run(SealOptions{Namespace: fxAppNS, Namespaces: []string{fxAppNS, fxGitOpsNS}, Poll: time.Second})
 	if code != 0 || e.Destination == nil || e.Destination.Container != DefaultContainer {
 		t.Fatalf("exit %d with defaults (%s)", code, e.Error)
 	}
+
+	// The namespace itself is bad: there is nowhere to record the night.
 	r = newSealRun(t)
 	e, code = r.run(SealOptions{Namespace: "Bad"})
 	if code != 2 || e.OK || e.Outcome != OutcomeRefused || len(r.f.requested()) != 0 {
 		t.Fatalf("exit %d, outcome %q, %d requests; want exit 2 before any request", code, e.Outcome, len(r.f.requested()))
+	}
+	if !slices.Equal(e.Issues, []string{"bad-flag:namespace", IssueStatusNotWritten}) {
+		t.Fatalf("issues %q", e.Issues)
+	}
+
+	// A bad cluster in a good namespace: only the record is touched.
+	r = newSealRun(t)
+	prior := fullStatus()
+	if err := WriteStatus(context.Background(), r.f.api(), fxAppNS, prior); err != nil {
+		t.Fatalf("WriteStatus: %v", err)
+	}
+	before := len(r.f.requested())
+	opts := sealOptions(t)
+	opts.Cluster = "db-" + keyHexFrom(0x5b)
+	e, code = r.run(opts)
+	if code != 2 || e.Outcome != OutcomeRefused || !slices.Equal(e.Issues, []string{"bad-flag:cluster"}) {
+		t.Fatalf("exit %d, outcome %q, issues %q; want exit 2 recorded as bad-flag:cluster", code, e.Outcome, e.Issues)
+	}
+	for _, req := range r.f.requested()[before:] {
+		if !strings.Contains(req, "/configmaps/"+StatusConfigMap) {
+			t.Fatalf("a refused night made a request other than its record's: %s", req)
+		}
+	}
+	s := r.status(t)
+	requireSameTime(t, "LastAttemptAt", s.LastAttemptAt, &sealStart)
+	requireSameTime(t, "LastSuccessAt", s.LastSuccessAt, prior.LastSuccessAt)
+	if !slices.Equal(s.Issues, []string{"bad-flag:cluster"}) || s.LastBundle != prior.LastBundle ||
+		s.ExpectedKeyFingerprint != prior.ExpectedKeyFingerprint || s.KeyFingerprint != prior.KeyFingerprint {
+		t.Fatalf("status after a refused night: issues %q, last bundle %q, expected %q", s.Issues, s.LastBundle, s.ExpectedKeyFingerprint)
+	}
+	if bytes.Contains(r.statusData(t), []byte(keyHexFrom(0x5b))) || strings.Contains(e.Error, keyHexFrom(0x5b)) {
+		t.Fatal("the refused value reached the envelope or the record")
+	}
+}
+
+func TestRecordRefusedFlag(t *testing.T) {
+	at := sealStart
+	f := newStatusFixture(t)
+	prior := fullStatus()
+	if err := WriteStatus(context.Background(), f.api(), "memql", prior); err != nil {
+		t.Fatalf("WriteStatus: %v", err)
+	}
+
+	// The first candidate that is a valid namespace is the record's: here the
+	// second, after a key-shaped one and an invalid one.
+	written, err := RecordRefusedFlag(context.Background(), f.api(),
+		[]string{keyHexFrom(0x5c), "Bad_NS", "memql"}, "container", at)
+	if err != nil || !written {
+		t.Fatalf("RecordRefusedFlag: written %v, err %v", written, err)
+	}
+	got, _, err := ReadStatus(context.Background(), f.api(), "memql")
+	if err != nil {
+		t.Fatalf("ReadStatus: %v", err)
+	}
+	want := prior
+	want.LastAttemptAt = &at
+	want.Issues = []string{"bad-flag:container"}
+	requireSameStatus(t, got, want)
+
+	// A name that is not a flag's, which may be what was typed, is recorded as
+	// unknown.
+	if _, err := RecordRefusedFlag(context.Background(), f.api(), []string{"memql"}, keyHexFrom(0x5c), at); err != nil {
+		t.Fatalf("RecordRefusedFlag: %v", err)
+	}
+	if got, _, _ := ReadStatus(context.Background(), f.api(), "memql"); !slices.Equal(got.Issues, []string{"bad-flag:unknown"}) {
+		t.Fatalf("issues %q, want bad-flag:unknown", got.Issues)
+	}
+
+	// No valid candidate, or no API: nothing is written.
+	before := len(f.requested())
+	if written, err := RecordRefusedFlag(context.Background(), f.api(), []string{"", "Bad"}, "cluster", at); written || err != nil {
+		t.Fatalf("with no valid namespace: written %v, err %v", written, err)
+	}
+	if written, err := RecordRefusedFlag(context.Background(), nil, []string{"memql"}, "cluster", at); written || err != nil {
+		t.Fatalf("with no API: written %v, err %v", written, err)
+	}
+	if len(f.requested()) != before {
+		t.Fatal("a skipped record made a request")
+	}
+}
+
+// The record is merged within one read (updateStatus): a write that crossed
+// another run's is merged once more, and a second crossing is reported.
+func TestRunSealStatusConflictIsMergedAgainOnce(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		conflicts int
+		written   bool
+	}{
+		{"one crossing", 1, true},
+		{"two crossings", 2, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newSealRun(t)
+			var writes atomic.Int32
+			r.f.intercept = func(w http.ResponseWriter, req *http.Request) bool {
+				if req.Method == http.MethodGet || !strings.Contains(req.URL.Path, "/configmaps") {
+					return false
+				}
+				if writes.Add(1) <= int32(tc.conflicts) {
+					writeStatus(w, http.StatusConflict, "Conflict")
+					return true
+				}
+				return false
+			}
+			e, code := r.run(sealOptions(t))
+			if code != 0 {
+				t.Fatalf("exit %d: %s", code, e.Error)
+			}
+			n := int(writes.Load())
+			if n != min(tc.conflicts+1, 2) {
+				t.Fatalf("%d status writes, want %d", n, min(tc.conflicts+1, 2))
+			}
+			if got := hasIssue(e.Issues, IssueStatusNotWritten); got == tc.written {
+				t.Fatalf("issues %q", e.Issues)
+			}
+			if gets := r.f.requestsFor(statusObject); gets != n {
+				t.Fatalf("%d reads of the record for %d writes; each write must carry its own read", gets, n)
+			}
+		})
 	}
 }
