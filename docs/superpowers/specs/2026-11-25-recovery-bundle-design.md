@@ -414,6 +414,7 @@ the seal takes, not the time a backup takes.
 | the Backup failed | the pairing, flagged `backup-failed` | the bundle is still written: its contents do not depend on the backup |
 | still running at two hours | the pairing, flagged `backup-still-running` | written |
 | no run in the last 26 hours | no pairing, flagged `backup-schedule-stale` | written |
+| a run in the last 26 hours but no Backup labelled for it by the deadline | no pairing, flagged `backup-not-found` | written |
 
 **Reading.** Secrets and objects through `component/deploycontrol.ClusterAPI`
 (or a sibling built on it), using the pod's token. Every value stays in process
