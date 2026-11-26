@@ -393,3 +393,92 @@ func TestExportRefusesATemplateSavedWhileItIsExported(t *testing.T) {
 		t.Fatalf("after the refused export: subject %q, sync %v", str(row, "subject"), syncRecord(row))
 	}
 }
+
+// TestThePackageReadsAreTheOrganizations: templateForPackage and
+// templatesForAccount, the reads a deploy and an export find a package's
+// templates through, carry no creator conjunct on purpose (tierDecidesTheRead,
+// component/memql/rowauthz_enforce_gate_test.go): the template's account tier
+// decides who reads the rows. A colleague who made none of the organization's
+// templates reads the one a person exported, a deploy that colleague confirms
+// finds it by its file rather than making a second template, and their export
+// lists it as the file it was exported as. A member of another organization
+// reads none of it.
+func TestThePackageReadsAreTheOrganizations(t *testing.T) {
+	s := newSeedWorld(t)
+	previousGrants, previousMembers := auth.InstalledGrantSource(), auth.InstalledMembershipSource()
+	s.engines[0].InstallGrantResolution()
+	t.Cleanup(func() { auth.SetGrantSource(previousGrants); auth.SetMembershipSource(previousMembers) })
+	rivalOrg := s.suffix + "-rival-org"
+	s.createOrganization(t, rivalOrg, "Rival client")
+	colleagueID, rivalID := s.suffix+"-colleague", s.suffix+"-rival"
+	s.seedUser(t, colleagueID, "writer")
+	s.seedMember(t, colleagueID, s.account)
+	s.seedUser(t, rivalID, "writer")
+	s.seedMember(t, rivalID, rivalOrg)
+	colleague, rival := layoutActor(colleagueID, auth.RoleWriter), layoutActor(rivalID, auth.RoleWriter)
+
+	// A person's template, exported: the row records the file it now is, under
+	// the person's own id, not the id a seed makes for the file.
+	mine := s.suffix + "-mine"
+	s.save(t, 0, mine, "", "save", "Order shipped", personsEmail(t, "Your order shipped"))
+	files := s.export(t, 0, nil)
+	const exported = "email/templates/order-shipped.email.json"
+	if got := templatePaths(files); !reflect.DeepEqual(got, []string{exported}) {
+		t.Fatalf("the export wrote %v", got)
+	}
+	file := strings.TrimPrefix(exported, "email/")
+
+	// The two reads as a client calls them, on the other replica.
+	read := func(ctx context.Context, name string, args map[string]any) []string {
+		t.Helper()
+		rendered, err := langparser.RenderCall(name, args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := s.engines[1].Execute(memql.ContextWithFreshRead(ctx), "query "+rendered)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		var ids []string
+		for _, row := range memql.MaterializeRows(res) {
+			ids = append(ids, bare(str(row, "id")))
+		}
+		return ids
+	}
+	byFile := map[string]any{"accountId": s.account, "package": s.pkg, "path": file}
+	byAccount := map[string]any{"accountId": s.account}
+	if got := read(colleague, "templateForPackage", byFile); !reflect.DeepEqual(got, []string{mine}) {
+		t.Fatalf("the colleague's templateForPackage answered %v, want the exported template %s", got, mine)
+	}
+	if got := read(colleague, "templatesForAccount", byAccount); !reflect.DeepEqual(got, []string{mine}) {
+		t.Fatalf("the colleague's templatesForAccount answered %v, want the organization's one template %s", got, mine)
+	}
+	if got := read(rival, "templateForPackage", byFile); len(got) != 0 {
+		t.Errorf("a member of another organization read %v through templateForPackage", got)
+	}
+	if got := read(rival, "templatesForAccount", byAccount); len(got) != 0 {
+		t.Errorf("a member of another organization read %v through templatesForAccount", got)
+	}
+
+	// A deploy the colleague confirms brings the same file back: it finds the
+	// person's template by its file and leaves it alone, and makes no second one.
+	versions := s.versions(t, "v1:campaigns:template", mine)
+	lines, err := s.seedOn(t, 1, auth.ContextWithInternalOrigin(colleague), s.read(t, emailTree(t, files)))
+	if err != nil {
+		t.Fatalf("the colleague's deploy: %v", err)
+	}
+	wantOutcomes(t, lines, file+" unchanged")
+	if n, copied := s.packageTemplates(t), s.exists(t, s.idFor(file)); n != 1 || copied || s.versions(t, "v1:campaigns:template", mine) != versions {
+		t.Fatalf("after the colleague's deploy: %d templates sync the package, a seeded copy exists %v, %d versions of the person's (was %d)",
+			n, copied, s.versions(t, "v1:campaigns:template", mine), versions)
+	}
+
+	// The colleague's own export lists the person's template, as its file.
+	answer, err := s.exportOn(t, 1, colleague, nil)
+	if err != nil {
+		t.Fatalf("the colleague's export: %v", err)
+	}
+	if got := templatePaths(exportedFiles(t, answer)); !reflect.DeepEqual(got, []string{exported}) {
+		t.Fatalf("the colleague's export wrote %v, want %s", got, exported)
+	}
+}
