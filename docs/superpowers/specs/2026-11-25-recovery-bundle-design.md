@@ -673,7 +673,10 @@ grant and why.
 **The status record** is the ConfigMap `memql-recovery-bundle-status` in the
 job's namespace. The job creates it on its first run; it is in no repository
 and carries no GitOps tracking label, so no sync resets or prunes it. It holds
-no value and no Secret name: `lastAttemptAt`, `lastSuccessAt`, `lastBundle`,
+no value, and names no Secret it discovered by listing (except the redacted
+place of an embedded master key, section 2); it may name the Secrets the
+installation's own configuration names, such as the master key reference,
+because those names already sit in the CronJob and ObjectStore manifests: `lastAttemptAt`, `lastSuccessAt`, `lastBundle`,
 `lastBundleSha256`, `lastBundleBytes`, `keyFingerprint`,
 `expectedKeyFingerprint`, `pairedBackup`, `secretsIncluded`,
 `secretsLeftOut`, `issues`, `offsiteLastCopiedAt`, `offsiteLastObject`,
