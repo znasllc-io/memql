@@ -24,7 +24,7 @@ func TestCompleteAccountingInventoryRejectsUnknownAndCyclicPages(t *testing.T) {
 	for _, scenario := range []string{"nil", "missing_payload", "scalar", "bad_row", "without_cursor", "empty_cursor_page", "duplicate_row", "repeated_cursor", "short_cursor_cycle", "budget"} {
 		t.Run(scenario, func(t *testing.T) {
 			calls := 0
-			store := &Store{engine: inventoryEngineFunc(func(ctx context.Context, q string) (any, error) {
+			store := NewStore(inventoryEngineFunc(func(ctx context.Context, q string) (any, error) {
 				calls++
 				switch scenario {
 				case "nil":
@@ -48,7 +48,7 @@ func TestCompleteAccountingInventoryRejectsUnknownAndCyclicPages(t *testing.T) {
 				default:
 					return inventoryResult([]map[string]any{{"id": fmt.Sprint(calls)}}, fmt.Sprint(calls), true), nil
 				}
-			})}
+			}), nil)
 			rows, err := store.readCompleteClusterInventory(context.Background(), "test inventory", "queryName()", nil, 1000)
 			require.ErrorIs(t, err, errIncompleteInventory)
 			require.Nil(t, rows)
@@ -61,10 +61,10 @@ func TestCompleteAccountingInventoryPreservesCancellationAndScrubsReadFailure(t 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	calls := 0
-	store := &Store{engine: inventoryEngineFunc(func(ctx context.Context, q string) (any, error) {
+	store := NewStore(inventoryEngineFunc(func(ctx context.Context, q string) (any, error) {
 		calls++
 		return nil, errors.New("sensitive fixture token")
-	})}
+	}), nil)
 	_, err := store.readCompleteClusterInventory(ctx, "test inventory", "queryName()", nil, 1000)
 	require.ErrorIs(t, err, context.Canceled)
 	require.Zero(t, calls)

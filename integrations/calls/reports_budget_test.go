@@ -16,7 +16,7 @@ func TestReportsBudgetRefusesIncompleteInventory(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			reads := 0
-			store := &Store{engine: inventoryEngineFunc(func(context.Context, string) (any, error) {
+			store := NewStore(inventoryEngineFunc(func(context.Context, string) (any, error) {
 				reads++
 				switch scenario {
 				case "nil":
@@ -33,7 +33,7 @@ func TestReportsBudgetRefusesIncompleteInventory(t *testing.T) {
 				default:
 					return inventoryResult([]map[string]any{{"id": fmt.Sprint(reads)}}, fmt.Sprint(reads%2), true), nil
 				}
-			})}
+			}), nil)
 			err := store.reportBudget(ctx, "budget-owner", "budget-site", "budget-key", "budget-room", time.Now())
 			require.Error(t, err, "a partial or malformed result must never authorize a report")
 			if scenario == "canceled" {

@@ -100,9 +100,16 @@ type Engine interface {
 }
 
 // Store reads and writes the calls rows through the engine.
+//
+// The two registries are held by pointer because they belong to the process,
+// not to one Store value. Database tests substitute a faulty engine on a
+// shallow copy of the store; by value, each copy took its own lock and, once a
+// map was created lazily, its own waiters and timers, so a write through the
+// copy woke nobody (TestAStoreCopySharesItsWaitersAndTimers). NewStore is the
+// only constructor, so neither pointer is ever nil.
 type Store struct {
-	turnTimers      workflowTurnTimers
-	resourceChanges resourceChanges
+	turnTimers      *workflowTurnTimers
+	resourceChanges *resourceChanges
 	platformDB      func() *sql.DB
 	engine          Engine
 	secrets         func(ctx context.Context, name string) (string, error)
@@ -111,7 +118,7 @@ type Store struct {
 // NewStore wraps an engine and the engine's system secret resolver
 // (PluginContext.ResolveSystemSecret).
 func NewStore(engine Engine, resolveSystemSecret func(ctx context.Context, name string) (string, error)) *Store {
-	return &Store{engine: engine, secrets: resolveSystemSecret}
+	return &Store{turnTimers: &workflowTurnTimers{}, resourceChanges: &resourceChanges{}, engine: engine, secrets: resolveSystemSecret}
 }
 
 // asCluster is the context the cluster's own reads and writes run under: the

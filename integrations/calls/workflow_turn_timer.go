@@ -55,7 +55,7 @@ func (t *workflowTurnTimers) cancel(id string) {
 // Exact in-process wakeups are only hints. Every dispatcher claims the durable
 // intent under native gates, and every active replica may rediscover a timer.
 func (s *Service) scheduleWorkflowTurn(owner string, v *workflowState) {
-	t := &s.store.turnTimers
+	t := s.store.turnTimers
 	id, key, due := v.ID, workflowDigest(v.Mute.Request), v.Mute.TimerDue
 	t.mu.Lock()
 	defer t.mu.Unlock()
