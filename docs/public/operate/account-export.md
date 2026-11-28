@@ -23,13 +23,6 @@ against the installation it came from before it is offered for download.
 Exports are started in **Accounts** in MemQL OS, on an account's **Export** tab.
 Rows are moved between accounts on its **Data** tab.
 
-For a primary-account export, MemQL checks every stored version in the snapshot
-against the person requesting it. A private Calendar event or Library file can
-carry a primary-account stamp from an older assignment. If any version belongs
-to another person, the export stops before publishing a file. A verified primary
-archive can be downloaded by its requester while they still hold export access.
-Prepare a fresh export to replace a primary archive created before these checks.
-
 **Audience:** owners and developers of an installation.
 
 Related: [Organization ownership](auth/organization-ownership.md) ·
