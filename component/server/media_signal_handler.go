@@ -157,7 +157,7 @@ func (h *mediaSignalHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// those implicit writes behind the same authority gate as data frames.
 	upstream.SetCloseHandler(func(int, string) error { return nil })
 	upstream.SetPingHandler(func(payload string) error {
-		bounded, stop := context.WithTimeout(r.Context(), 5*time.Second)
+		bounded, stop := context.WithTimeout(r.Context(), calls.MediaSignalFrameTimeout)
 		defer stop()
 		return admission.Forward(bounded, func(forward context.Context) error {
 			deadline, _ := forward.Deadline()
@@ -297,7 +297,7 @@ func mediaSignalRelay(ctx context.Context, admission *calls.MediaSignalAdmission
 		defer func() { mediaSignalObserve(admission, phase, started, resultErr) }()
 		writes.Lock()
 		defer writes.Unlock()
-		bounded, stop := context.WithTimeout(ctx, 5*time.Second)
+		bounded, stop := context.WithTimeout(ctx, calls.MediaSignalFrameTimeout)
 		defer stop()
 		return admission.Forward(bounded, operation)
 	}

@@ -5,6 +5,10 @@ import (
 	"time"
 )
 
+// MediaSignalFrameTimeout includes time spent waiting for current admission
+// authority. The native provider write has its own shorter deadline.
+const MediaSignalFrameTimeout = 18 * time.Second
+
 // MediaSignalService is the fixed media signalling boundary. It accepts an
 // authenticated native media pass, never an upstream URL or arbitrary request.
 // Media packets continue to travel directly between the client and LiveKit.

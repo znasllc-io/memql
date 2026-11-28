@@ -1889,13 +1889,17 @@ func (s *Service) movedSession(err error) error {
 // gates. COST: under a burst, calls decisions queue a little longer in the process; the
 // share is per pool and at most half of a pool of two or more (gateSlotsFor).
 func (s *Service) gates(ctx context.Context, keys ...string) (func(), error) {
+	return s.gatesWithin(ctx, callsGateWait, keys...)
+}
+
+func (s *Service) gatesWithin(ctx context.Context, waitLimit time.Duration, keys ...string) (func(), error) {
 	keys = append([]string(nil), keys...)
 	sort.Strings(keys)
 	pool, err := memql.ResolveWriteGatePool(s.gateDB, "calls: a call's admission", "the calls plug-in takes it from PluginContext.GateDB")
 	if err != nil {
 		return nil, err
 	}
-	deadline := time.Now().Add(callsGateWait)
+	deadline := time.Now().Add(waitLimit)
 	if callerDeadline, ok := ctx.Deadline(); ok && callerDeadline.Before(deadline) {
 		deadline = callerDeadline
 	}

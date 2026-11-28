@@ -426,12 +426,12 @@ func mediaSignalReadPair(first, second func()) {
 }
 
 func (s *Service) mediaSignalGated(ctx context.Context, hint roomRow, b mediaSignalBinding, fn func(context.Context, roomRow) error) error {
-	return s.mediaSignalGatedSeats(ctx, hint, b, func(ctx context.Context, r roomRow, _ []seatRow) error {
+	return s.mediaSignalGatedSeats(ctx, hint, b, callsGateWait, func(ctx context.Context, r roomRow, _ []seatRow) error {
 		return fn(ctx, r)
 	})
 }
 
-func (s *Service) mediaSignalGatedSeats(ctx context.Context, hint roomRow, b mediaSignalBinding, fn func(context.Context, roomRow, []seatRow) error) error {
+func (s *Service) mediaSignalGatedSeats(ctx context.Context, hint roomRow, b mediaSignalBinding, gateWait time.Duration, fn func(context.Context, roomRow, []seatRow) error) error {
 	for attempt := 0; attempt < 3; attempt++ {
 		fresh := memql.ContextWithFreshRead(ctx)
 		trace := mediaSignalTraceFrom(ctx)
@@ -442,7 +442,7 @@ func (s *Service) mediaSignalGatedSeats(ctx context.Context, hint roomRow, b med
 			return e
 		}
 		phaseAt = time.Now()
-		release, e := s.gates(ctx, keys...)
+		release, e := s.gatesWithin(ctx, gateWait, keys...)
 		trace.record("gate_acquire", time.Since(phaseAt), e)
 		if e != nil {
 			return e

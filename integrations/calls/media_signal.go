@@ -14,6 +14,11 @@ const mediaHandshakeTTL = 20 * time.Second
 const mediaSignalLeaseTTL = 30 * time.Second
 const mediaForwardBound = 5 * time.Second
 
+// A normal workflow transition and other signal frames can queue on the same
+// call. Waiting forwards nothing. After acquiring the gate, each frame checks
+// the exact current session, seat, grant and journal before writing.
+const mediaFrameGateWait = 12 * time.Second
+
 func (s *Service) CheckMediaSignal(ctx context.Context, token string) error {
 	r, _, _, b, _, err := s.authenticateMediaSignal(ctx, token)
 	if err != nil {
@@ -166,7 +171,9 @@ func (c *mediaSignalConnection) forward(ctx context.Context, fn func(context.Con
 		return accountRefusal("media_connection_closed")
 	}
 	s := c.service
-	return s.mediaSignalGatedSeats(ctx, c.room, c.binding, func(ctx context.Context, r roomRow, seats []seatRow) error {
+	ctx, cancel := context.WithTimeout(ctx, callrules.MediaSignalFrameTimeout)
+	defer cancel()
+	return s.mediaSignalGatedSeats(ctx, c.room, c.binding, mediaFrameGateWait, func(ctx context.Context, r roomRow, seats []seatRow) error {
 		readAt := time.Now()
 		j, e := s.store.mediaSignals(ctx, r)
 		c.trace.record("journal_read", time.Since(readAt), e)
@@ -210,9 +217,9 @@ func (c *mediaSignalConnection) forward(ctx context.Context, fn func(context.Con
 		}
 		// A provider operation is bounded, and a transport must respect the
 		// deadline on both dial and write. An error does not settle the intent.
-		bound := mediaForwardBound
-		if v.State == "pending" {
-			bound = min(mediaForwardBound, v.ExpiresAt.Sub(s.now()))
+		bound := min(mediaForwardBound, v.ExpiresAt.Sub(s.now()))
+		if bound <= 0 {
+			return accountRefusal("media_connection_expired")
 		}
 		write, cancel := context.WithTimeout(ctx, bound)
 		defer cancel()
@@ -362,7 +369,7 @@ func (s *Service) ReconcileMediaSignals(ctx context.Context, roomID string) (cal
 	if r == nil {
 		return out, callrules.ErrNotFound
 	}
-	e = s.mediaSignalGatedSeats(ctx, *r, mediaSignalBinding{}, func(ctx context.Context, r roomRow, seats []seatRow) error {
+	e = s.mediaSignalGatedSeats(ctx, *r, mediaSignalBinding{}, callsGateWait, func(ctx context.Context, r roomRow, seats []seatRow) error {
 		j, e := s.store.mediaSignals(ctx, r)
 		if e != nil {
 			return e
