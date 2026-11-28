@@ -59,6 +59,8 @@ func (s *Service) mediaCleanupStatus(ctx context.Context, r roomRow) callrules.M
 }
 
 type mediaSignalIntent struct {
+	// Proved under all admission gates before this restricted token was issued.
+	AbsentBeforeIssue    bool `json:",omitempty"`
 	ID, State            string
 	GrantDigest          string
 	Grant                callrules.GrantSpec

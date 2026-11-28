@@ -356,6 +356,12 @@ func (s *Service) reconcilePresentationGated(ctx context.Context, room roomRow, 
 		digest := mediaGrantDigest(base)
 		seen[participant.Identity] = true
 		if mediaPermissionNarrows(prior, base) {
+			if p.Applied[participant.Identity].SID != participant.SID && s.presentationAwaitingConfirm(ctx, room, seats, journal, participant, base) {
+				pending = true
+				p.Reason = "presentation_handshake_pending"
+				delete(p.Applied, participant.Identity)
+				continue
+			}
 			if err := fence(); err != nil {
 				return err
 			}

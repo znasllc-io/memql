@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"slices"
 	"sync"
 	"time"
 
@@ -65,6 +66,7 @@ func (s *Service) BeginMediaSignal(ctx context.Context, token string) (admission
 	var expires time.Time
 	name := "Callkey processing"
 	var grant callrules.GrantSpec
+	var joinFingerprint string
 	e = s.mediaSignalGated(ctx, *r, b, func(ctx context.Context, r roomRow) error {
 		if e := s.checkMediaBinding(ctx, r, b); e != nil {
 			return e
@@ -128,13 +130,25 @@ func (s *Service) BeginMediaSignal(ctx context.Context, token string) (admission
 				j.remove(supersede)
 			}
 		}
+		// A new, restricted handshake may become visible in provider inventory
+		// before Confirm. Establish absence before issuing its unique signed
+		// marker; a preexisting or unreadable participant gets no exemption.
+		if mediaPermissionNarrows(s.signalIntentGrant(r, mediaSignalIntent{Binding: b}), grant) {
+			bounded, cancel := context.WithTimeout(ctx, mediaForwardBound)
+			defer cancel()
+			if backend, err := s.backendFor(bounded, r); err == nil {
+				if people, err := backend.Participants(bounded, r.MediaRoom); err == nil && !slices.ContainsFunc(people, func(p MediaParticipant) bool { return p.Identity == b.Identity }) {
+					joinFingerprint = mediaJoinFingerprint(intentID)
+				}
+			}
+		}
 		// Admission reads and gate waits precede the pending effect. Start its
 		// bounded lifetime here, using one epoch for both timestamps: a slow
 		// admission must not persist ExpiresAt <= CreatedAt and make the entire
 		// journal unreadable. The durable write still precedes every upstream call.
 		created := s.now()
 		expires = created.Add(mediaHandshakeTTL)
-		j.Intents = append(j.Intents, mediaSignalIntent{ID: intentID, Binding: b, Grant: grant, GrantDigest: mediaGrantDigest(grant), State: "pending", CreatedAt: created, ExpiresAt: expires})
+		j.Intents = append(j.Intents, mediaSignalIntent{ID: intentID, AbsentBeforeIssue: joinFingerprint != "", Binding: b, Grant: grant, GrantDigest: mediaGrantDigest(grant), State: "pending", CreatedAt: created, ExpiresAt: expires})
 		return s.store.saveMediaSignals(ctx, r, j, s.now())
 	})
 	if e != nil {
@@ -142,7 +156,11 @@ func (s *Service) BeginMediaSignal(ctx context.Context, token string) (admission
 	}
 	// Ignore incoming provider permission claims: recompute the current native
 	// grant. The signed native proof survives provider refreshes unchanged.
-	upstream, e := mintPassWithSpec(credential.Key, credential.Secret, callrules.SeatKind(b.Kind), r.MediaRoom, b.Identity, name, map[string]string{mediaAdmissionAttribute: proof}, MaxPassTTL, grant)
+	attrs := map[string]string{mediaAdmissionAttribute: proof}
+	if joinFingerprint != "" {
+		attrs[mediaJoinFingerprintAttribute] = joinFingerprint
+	}
+	upstream, e := mintPassWithSpec(credential.Key, credential.Secret, callrules.SeatKind(b.Kind), r.MediaRoom, b.Identity, name, attrs, MaxPassTTL, grant)
 	if e != nil {
 		return nil, e
 	}
