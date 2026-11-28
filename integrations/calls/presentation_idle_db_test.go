@@ -212,3 +212,64 @@ func TestPresentationDatabaseAbsentSnapshotStillRejectsRevocation(t *testing.T) 
 	require.Nil(t, result.out.Binding)
 	require.Empty(t, result.out.ResourceOptions)
 }
+
+type presentationRosterProbe struct {
+	Engine
+	queries atomic.Int32
+}
+
+func (p *presentationRosterProbe) Execute(ctx context.Context, query string) (any, error) {
+	if strings.HasPrefix(query, "query ") && strings.Contains(query, "callsSeatsForRoom(") {
+		p.queries.Add(1)
+	}
+	return p.Engine.Execute(ctx, query)
+}
+
+func TestPresentationDatabaseSettledStatusDoesNotRewriteJournals(t *testing.T) {
+	f := newPresentationFixture(t, "presentation-settled-status")
+	if f.cw == nil {
+		return
+	}
+	ctx := context.Background()
+	svc := f.cw.svc
+	room := mustProcessingRoom(t, f.cw, f.start.Call.ID)
+	req := f.request(t, "presentation_set", "permissive-policy", f.hostSeat(t))
+	req.Presentation.Audience = &callrules.PublicationPermissions{Microphone: true, Camera: true, ScreenShare: true}
+	set := workflowDo(t, f.cw, f.key, req)
+	require.True(t, set.Presentation.Active)
+	require.Equal(t, "applied", set.Presentation.Enforcement)
+
+	versions := func() (time.Time, time.Time) {
+		current, err := svc.store.workflowState(ctx, room.OwnerUserID, workflowStateID(room.SiteID, "run", room.ID))
+		require.NoError(t, err)
+		journal, err := svc.store.mediaSignals(ctx, *room)
+		require.NoError(t, err)
+		return current.Version, journal.Version
+	}
+	workflowVersion, signalVersion := versions()
+	original := svc.store.engine
+	probe := &presentationRosterProbe{Engine: original}
+	svc.store.engine = probe
+	t.Cleanup(func() { svc.store.engine = original })
+	backend := &presentationReadFailureBackend{presentationTestBackend: f.backend}
+	svc.media = func(MediaServer, MediaCredential) (MediaBackend, error) { return backend, nil }
+	gates := presentationIdleGateCounter(t, svc)
+	status := workflowDo(t, f.cw, f.key, callrules.WorkflowRequest{Action: "presentation_status"})
+	require.Equal(t, set.Presentation, status.Presentation)
+	require.Equal(t, int32(1), gates.Load(), "status must enforce and project in the same gated section")
+	require.Equal(t, int32(2), probe.queries.Load(), "only the pre-lock and post-lock gate membership reads are required")
+	require.Zero(t, backend.updates)
+	laterWorkflow, laterSignal := versions()
+	require.Equal(t, workflowVersion, laterWorkflow, "a settled read must not create another pending/applied transition")
+	require.Equal(t, signalVersion, laterSignal, "unchanged grants must not contend with signalling writes")
+
+	// A replacement participant with the same identity has a different SID.
+	// The optimization must reapply the grant and persist that confirmation.
+	f.cw.media.setPresent(room.ID, MediaParticipant{Identity: f.start.Join.Identity, SID: "PA_host"}, MediaParticipant{Identity: f.guestJoin.Identity, SID: "PA_replaced"})
+	status = workflowDo(t, f.cw, f.key, callrules.WorkflowRequest{Action: "presentation_status"})
+	require.Equal(t, "applied", status.Presentation.Enforcement)
+	require.Equal(t, 1, backend.updates)
+	laterWorkflow, laterSignal = versions()
+	require.True(t, laterWorkflow.After(workflowVersion))
+	require.Equal(t, signalVersion, laterSignal, "the identity already holds this exact grant")
+}
