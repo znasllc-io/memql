@@ -212,5 +212,9 @@ func actorCacheKeyComponent(ctx context.Context) string {
 	// IdentityId distinguishes two credentials of the same user (PAT vs
 	// session vs delegation) in case a query ever gates on it; UserId +
 	// Role cover the owned/role-gated cases.
-	return ac.UserId + "|" + string(ac.Role) + "|" + ac.IdentityId
+	key := ac.UserId + "|" + string(ac.Role) + "|" + ac.IdentityId
+	if auth.BadgeCredential(ctx) {
+		return "badge|" + key
+	}
+	return key
 }
