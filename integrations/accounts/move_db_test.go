@@ -80,6 +80,8 @@ func moveEngine(t *testing.T) (*memql.MemQLEngine, *bun.DB) {
 		}
 		lister := func() []*memorynodes.Concept { return append(memorynodes.List(), mvSecretKind) }
 		inv := New(func() *bun.DB { return mvDB }, lister, false, nil)
+		inv.accountAccess = mvEngine.AccountBulkAccess
+		inv.unassignedAccess = mvEngine.MayPlaceUnassignedRow
 		mvErr = mvEngine.RegisterIntegration(&Provider{Integration: inv, Exports: NewExports(inv, mvEngine, nil), Moves: NewMoves(inv, mvEngine, mvEngine, nil)})
 	})
 	require.NoError(t, mvErr)
@@ -100,9 +102,10 @@ type mvFixture struct {
 func newMvFixture(t *testing.T, db *bun.DB) mvFixture {
 	t.Helper()
 	s := strings.ToLower(fmt.Sprintf("%x", time.Now().UnixNano()))
-	f := mvFixture{s: s, a: "mva-" + s, b: "mvb-" + s, owner: "v1:identity:user:mover-" + s, clock: time.Now().Add(-2 * time.Hour)}
+	f := mvFixture{s: s, a: "mva-" + s, b: "mvb-" + s, owner: "v1:identity:user:mvt" + s + "-owner", clock: time.Now().Add(-2 * time.Hour)}
+	f.raw(t, db, "v1:identity:user", f.owner, 0, map[string]any{"primaryEmail": "mover-" + s + "@example.test", "role": "developer", "active": true})
 	for _, acct := range []string{f.a, f.b} {
-		f.raw(t, db, accountConcept, canonicalPrefix+acct, 0, map[string]any{"name": acct, "status": "active"})
+		dbtest.SeedClientAccount(t, db.DB, acct, acct, f.owner, "app:accounts")
 	}
 	// The row table is shared with the package's other tests, some of which
 	// count rows of the shipped kinds, so the test's rows leave with it.
@@ -154,10 +157,9 @@ func (f mvFixture) run(t *testing.T, db *bun.DB, name, goal, account string) str
 	return id
 }
 
-// mvPerson is a person's own signed-in session, an owner.
+// mvPerson signs in the developer appointed to own the fixture clients.
 func mvPerson(id string) context.Context {
-	ctx := auth.ContextWithClaims(context.Background(), map[string]any{"sub": id, "role": "owner"})
-	return auth.ContextWithAccess(ctx, &auth.AccessContext{UserId: id, Role: auth.RoleOwner, PrimaryEmail: "mover@example.test"})
+	return mvRole(id, "developer")
 }
 
 // mvRole is a signed-in person of the given role.
@@ -166,10 +168,10 @@ func mvRole(id, role string) context.Context {
 	return auth.ContextWithAccess(ctx, &auth.AccessContext{UserId: id, Role: auth.Role(role)})
 }
 
-// mvPAT is an owner's personal access token.
+// mvPAT is that client owner’s personal access token.
 func mvPAT(id string) context.Context {
-	ctx := auth.ContextWithClaims(context.Background(), map[string]any{"sub": id, "role": "owner", "pat_id": "pat-1"})
-	return auth.ContextWithAccess(ctx, &auth.AccessContext{UserId: id, Role: auth.RoleOwner})
+	ctx := auth.ContextWithClaims(context.Background(), map[string]any{"sub": id, "role": "developer", "pat_id": "pat-1"})
+	return auth.ContextWithAccess(ctx, &auth.AccessContext{UserId: id, Role: auth.RoleDeveloper})
 }
 
 // mvCall runs one builtin as the screen does and answers its rows' payloads.
@@ -370,7 +372,7 @@ func TestAccountRowsPageAndSearch(t *testing.T) {
 	require.Equal(t, []string{loose}, mvIDs(page))
 
 	_, err := mvCall(ctx, eng, "accountRows", map[string]any{"accountId": "nobody-" + f.s, "concept": "v1:work:goal"})
-	require.ErrorContains(t, err, "there is no account")
+	require.EqualError(t, err, errAccountAccess.Error())
 	_, err = mvCall(ctx, eng, "accountRows", map[string]any{"accountId": f.a, "concept": "v1:nothing:undeclared"})
 	require.ErrorContains(t, err, "is not a kind whose rows belong to accounts")
 }
@@ -532,9 +534,51 @@ func TestMoveRefusesInWords(t *testing.T) {
 
 	g := f.goal(t, db, "g", f.a, "x")
 	_, err = mvCall(ctx, eng, "accountRowsMove", map[string]any{"rows": []any{map[string]any{"concept": "v1:work:goal", "id": g}}, "toAccountId": "nobody-" + f.s})
-	require.ErrorContains(t, err, "There is no active account")
+	require.EqualError(t, err, errAccountAccess.Error())
 	require.Equal(t, f.a, mvNewestAccount(t, db, g))
 	require.Empty(t, mvLedger(t, db, g))
+}
+
+func TestMoveRequiresClientOwnershipAtBothEnds(t *testing.T) {
+	eng, db := moveEngine(t)
+	source := newMvFixture(t, db)
+	destination := newMvFixture(t, db)
+	goal := source.goal(t, db, "private", source.a, "client work")
+	for _, preview := range []bool{true, false} {
+		rows := []any{map[string]any{"concept": "v1:work:goal", "id": goal}}
+		sourceOwner := mvPerson(source.owner)
+		req := memql.MoveRequest{
+			Rows: []memql.AccountRowRef{{Concept: "v1:work:goal", ID: goal}},
+			By:   source.owner, Preview: preview,
+		}
+		for _, target := range []string{destination.a, "missing-" + source.s} {
+			_, err := mvCall(sourceOwner, eng, "accountRowsMove", map[string]any{"rows": rows, "toAccountId": target, "preview": preview})
+			require.EqualError(t, err, errAccountAccess.Error())
+			req.To = target
+			_, err = eng.MoveAccountRows(sourceOwner, db, req)
+			require.ErrorIs(t, err, memql.ErrOrganizationRowForbidden)
+		}
+
+		destinationOwner := mvPerson(destination.owner)
+		req.To, req.By = destination.a, destination.owner
+		for _, id := range []string{goal, "v1:work:goal:missing-" + source.s} {
+			answer := mvMust(t, destinationOwner, eng, "accountRowsMove", map[string]any{
+				"rows":        []any{map[string]any{"concept": "v1:work:goal", "id": id}},
+				"toAccountId": destination.a, "preview": preview,
+			})
+			refused := mvOfKind(answer, "refused")
+			require.Len(t, refused, 1)
+			require.Equal(t, "not_found", refused[0]["reason"])
+
+			req.Rows[0].ID = id
+			result, err := eng.MoveAccountRows(destinationOwner, db, req)
+			require.NoError(t, err)
+			require.Equal(t, []memql.MoveRefusal{{Concept: "v1:work:goal", ID: id, Reason: "not_found"}}, result.Refused)
+			require.Empty(t, result.Moved)
+		}
+	}
+	require.Equal(t, source.a, mvNewestAccount(t, db, goal))
+	require.Empty(t, mvLedger(t, db, goal))
 }
 
 func TestLeavingAConflictOutResolvesIt(t *testing.T) {
@@ -613,7 +657,7 @@ func TestPlacingAConflictedRowResolvesItsConflict(t *testing.T) {
 	require.Equal(t, f.a, mvNewestAccount(t, db, g))
 	require.False(t, listed(), "a placed row no longer awaits a decision")
 	_, err = mvCall(ctx, eng, "accountConflictLeaveOut", map[string]any{"concept": "v1:work:goal", "rowId": g, "conflict": "store_bound_twice"})
-	require.ErrorContains(t, err, "no longer awaiting a decision")
+	require.EqualError(t, err, errAccountAccess.Error())
 }
 
 func TestAMoveRefusedWhileRecordingIsOffSaysSo(t *testing.T) {
