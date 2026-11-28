@@ -38,10 +38,7 @@ func TestAnOmittedOptionalArgLeavesItsStampFieldUntouched(t *testing.T) {
 	seedPrincipal(t, eng, owner, auth.RoleOwner)
 	ctx := auth.ContextWithInternalOrigin(rankActorCtx(owner, auth.RoleOwner))
 
-	// Create the account, then fill every domain field in one call.
-	mustExec(t, eng, ctx, fmt.Sprintf(
-		`mutation createClientAccount(accountId: %s, name: "Partial Stamp Co", domain: "partialstamp.example")`,
-		langparser.QuoteString(accountId)))
+	seedAccountOwnedBy(t, eng, owner, auth.RoleOwner, accountId, "Partial Stamp Co")
 
 	mustExec(t, eng, ctx, fmt.Sprintf(
 		`mutation recordAccountDomainCheck(accountId: %s, domainToken: "tok-original", `+

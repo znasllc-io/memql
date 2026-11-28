@@ -216,7 +216,7 @@ func TestAccountGrantIgnoresRemovedMembershipsAndArchivedGroups(t *testing.T) {
 	}
 }
 
-func TestAccountGrantAdmitsStaffToEveryTiedRow(t *testing.T) {
+func TestAccountGrantRequiresClientConsentForStaff(t *testing.T) {
 	eng, _, _ := sharedReadMergeEngine(t)
 	suffix := uniqueSuffix("acctstaff")
 
@@ -229,18 +229,12 @@ func TestAccountGrantAdmitsStaffToEveryTiedRow(t *testing.T) {
 	seedSiteFor(t, eng, "site-b-"+suffix, builder, "acct-b-"+suffix)
 	seedSiteFor(t, eng, "site-untied-"+suffix, builder, "")
 
-	// A developer is in NO group here. The staff rule is a rule, not rows.
+	// Service administration does not place this developer in either account.
 	visible := sitesVisibleTo(t, eng, dev, auth.RoleDeveloper)
-	if !visible["site-a-"+suffix] || !visible["site-b-"+suffix] {
-		t.Fatalf("staff cannot read every tied site: %v", visible)
+	if visible["site-a-"+suffix] || visible["site-b-"+suffix] || visible["site-untied-"+suffix] {
+		t.Fatalf("staff without a client grant read another person's sites: %v", visible)
 	}
-	// "Every TIED row", not "every row". A site belonging to no client is
-	// its owner's work, and staff reach it only if some other branch admits
-	// them -- which at developer rank the rank branch does not, because
-	// rankVisible is not declared on this concept.
-	if visible["site-untied-"+suffix] {
-		t.Fatal("staff read an UNTIED peer site -- the staff rule widened past what it says")
-	}
+
 }
 
 func TestAccountGrantAdmitsAListFieldByOverlap(t *testing.T) {

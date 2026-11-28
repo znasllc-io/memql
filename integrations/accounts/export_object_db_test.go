@@ -274,7 +274,7 @@ func TestExportStartEmailFailureLogsNoAddress(t *testing.T) {
 	var buf bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&buf, nil))
 	addresses := []string{"first.owner@example.test", "second.owner@example.test"}
-	notify := newOwnerNotice(func(context.Context) ([]string, error) { return addresses, nil },
+	notify := newOwnerNotice(func(context.Context, string) ([]string, error) { return addresses, nil },
 		func() email.Sender { return failingSender{} }, logger)
 	notify(context.Background(), Export{ID: "aex-mail", AccountID: "acme", AccountName: "Acme"}, "someone")
 	out := buf.String()

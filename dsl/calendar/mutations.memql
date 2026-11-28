@@ -204,3 +204,60 @@ mutation booking rescheduleBooking {
     rescheduledToId: args.rescheduledToId
   }
 }
+
+/// Add a native event to the selected client account calendar.
+@actor
+mutation accountCalendarEvent createAccountCalendarEvent {
+  args {
+    accountId string!
+    eventId string
+    title string!
+    startsAt datetime!
+    endsAt datetime
+    allDay bool
+    location string
+    notes string
+    recurrence string
+  }
+  insert {
+    accept { title, startsAt, endsAt, location, notes, recurrence }
+    stamp {
+      id: args.eventId
+      accountId: args.accountId
+      ownerUserId: actor.userId
+      allDay: args.allDay ?? false
+      source: "native"
+      deleted: false
+    }
+  }
+}
+
+/// Change the event in place. Its account and original author are immutable.
+@actor
+mutation accountCalendarEvent updateAccountCalendarEvent {
+  args {
+    accountId string!
+    eventId string!
+    payload object!
+  }
+  update {
+    accept { accountId, payload }
+    stamp {
+      id: args.eventId
+    }
+  }
+}
+
+/// Remove the event from its client calendar.
+@actor
+mutation accountCalendarEvent deleteAccountCalendarEvent {
+  args {
+    accountId string!
+    eventId string!
+  }
+  update {
+    id: args.eventId
+    accountId: args.accountId
+    deleted: true
+  }
+}

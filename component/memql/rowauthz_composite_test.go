@@ -119,7 +119,7 @@ func TestCompositeTierInjectsTheOwnerOrAdminPredicate(t *testing.T) {
 	// It must PARSE, or every read over the concept refuses rather than
 	// narrowing -- rowAuthzPredicateExpr turns an unusable declaration
 	// into an error on purpose.
-	expr, err := rowAuthzPredicateExpr(decl)
+	expr, err := rowAuthzPredicateExpr(decl, "")
 	if err != nil {
 		t.Fatalf("the composite predicate %q does not build: %v", rendered, err)
 	}
@@ -219,11 +219,11 @@ func TestCompositeTierDoesNotWidenTheWriteGuard(t *testing.T) {
 func TestCompositePredicateIsClonedAndStamped(t *testing.T) {
 	decl := compositeFixture(t)
 
-	first, err := rowAuthzPredicateExpr(decl)
+	first, err := rowAuthzPredicateExpr(decl, "")
 	if err != nil {
 		t.Fatalf("rowAuthzPredicateExpr: %v", err)
 	}
-	second, err := rowAuthzPredicateExpr(decl)
+	second, err := rowAuthzPredicateExpr(decl, "")
 	if err != nil {
 		t.Fatalf("rowAuthzPredicateExpr (second call): %v", err)
 	}

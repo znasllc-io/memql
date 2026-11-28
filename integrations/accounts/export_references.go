@@ -251,6 +251,12 @@ func (b *referenceBook) resolve(ctx context.Context) ([]referenceLine, error) {
 				line.Provided = providedCluster
 			case readKind:
 				if payload, found := newest[memql.BareShortId(t.ID)]; found && namesNoAccount(payload) {
+					if b.s.a.primary {
+						raw, err := json.Marshal(payload)
+						if err != nil || !memql.PrimaryAccountVersionReadable(b.s.a.x.RequestedBy, memorynodes.MemoryNode{ID: t.ID, Concept: kind, Payload: raw}) {
+							break
+						}
+					}
 					line.Provided = providedCluster
 					line.Name = rowTitle(c, payload)
 				}

@@ -43,6 +43,10 @@ func init() {
 			return nil, err
 		}
 		inv := New(pctx.BunDB, memorynodes.List, activate != nil && !*activate, pctx.Logger)
+		if e, ok := pctx.Engine.(*memql.MemQLEngine); ok && e != nil {
+			inv.accountAccess = e.AccountBulkAccess
+			inv.unassignedAccess = e.MayPlaceUnassignedRow
+		}
 		return &Provider{Integration: inv, Exports: wireExports(inv, pctx), Moves: wireMoves(inv, pctx)}, nil
 	})
 }
@@ -106,7 +110,7 @@ func wireExports(inv *Integration, pctx memql.PluginContext) *Exports {
 	if r, ok := pctx.Engine.(engineWithIntegrations); ok {
 		registry = r
 	}
-	x.notifyOwners = newOwnerNotice(activeOwnerEmails(engine), func() email.Sender {
+	x.notifyOwners = newOwnerNotice(exportNoticeRecipients(engine), func() email.Sender {
 		if registry == nil || registry.Integrations() == nil {
 			return nil
 		}

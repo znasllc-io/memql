@@ -112,7 +112,7 @@ func TestAccountMoveRefusesWhatItMayNotMove(t *testing.T) {
 		{Concept: "v1:work:goal", ID: goalB},
 		{Concept: "v1:work:goal", ID: "v1:work:goal:missing-" + f.s},
 	}
-	res, err := engine.MoveAccountRows(ctx, db, MoveRequest{Rows: refs, To: f.b, By: f.owner})
+	res, err := engine.moveAccountRows(ctx, db, permitMoveFixture, MoveRequest{Rows: refs, To: f.b, By: f.owner})
 	require.NoError(t, err)
 	require.Empty(t, res.Moved)
 	reasons := map[string]string{}
@@ -124,7 +124,7 @@ func TestAccountMoveRefusesWhatItMayNotMove(t *testing.T) {
 		campaign: "states_own_account", goalB: "same_account", refs[6].ID: "not_found",
 	}, reasons)
 
-	res, err = engine.MoveAccountRows(ctx, db, MoveRequest{Rows: []AccountRowRef{{Concept: "v1:work:goal", ID: goalA}}, To: "nobody-" + f.s, By: f.owner})
+	res, err = engine.moveAccountRows(ctx, db, permitMoveFixture, MoveRequest{Rows: []AccountRowRef{{Concept: "v1:work:goal", ID: goalA}}, To: "nobody-" + f.s, By: f.owner})
 	require.NoError(t, err)
 	require.Equal(t, []MoveRefusal{{Concept: "v1:work:goal", ID: goalA, Reason: "unknown_account"}}, res.Refused)
 	require.Equal(t, f.a, newestPayload(t, db, goalA)["accountId"])
@@ -163,7 +163,7 @@ func TestAccountMovePreviewWritesNothing(t *testing.T) {
 	accountFullPassRequested = func([]string) { requested++ }
 	t.Cleanup(func() { accountFullPassRequested = nil })
 
-	res, err := engine.MoveAccountRows(ctx, db, MoveRequest{Rows: []AccountRowRef{{Concept: "v1:work:goal", ID: g}}, To: f.b, By: f.owner, Preview: true})
+	res, err := engine.moveAccountRows(ctx, db, permitMoveFixture, MoveRequest{Rows: []AccountRowRef{{Concept: "v1:work:goal", ID: g}}, To: f.b, By: f.owner, Preview: true})
 	require.NoError(t, err)
 	require.Equal(t, []MoveLine{{Concept: "v1:work:goal", Rows: 1}}, res.Moved)
 	requireFollowersNamed(t, res, "v1:work:run", "v1:work:step")
@@ -181,7 +181,7 @@ func TestAccountMoveMovesRoots(t *testing.T) {
 	g1, g2 := f.goal(t, db, "goal1", f.a), f.goal(t, db, "goal2", f.a)
 	f.run(t, db, "run1", g1, f.a)
 
-	res, err := engine.MoveAccountRows(ctx, db, MoveRequest{
+	res, err := engine.moveAccountRows(ctx, db, permitMoveFixture, MoveRequest{
 		Rows: []AccountRowRef{{Concept: "v1:work:goal", ID: g1}, {Concept: "v1:work:goal", ID: g2}},
 		To:   f.b, By: f.owner, Note: "client handover",
 	})
@@ -205,7 +205,7 @@ func TestAccountMovePlacesRowsWithNoAccount(t *testing.T) {
 	todo1 := f.row(t, db, "v1:todos:todo", "todo1", map[string]any{"ownerUserId": f.owner, "title": "t"})
 	todo2 := f.row(t, db, "v1:todos:todo", "todo2", map[string]any{"ownerUserId": f.owner, "title": "t"})
 
-	res, err := engine.MoveAccountRows(ctx, db, MoveRequest{Rows: []AccountRowRef{
+	res, err := engine.moveAccountRows(ctx, db, permitMoveFixture, MoveRequest{Rows: []AccountRowRef{
 		{Concept: "v1:todos:todo", ID: todo1}, {Concept: "v1:todos:todo", ID: todo2},
 	}, To: f.b, By: f.owner})
 	require.NoError(t, err)
@@ -221,7 +221,7 @@ func TestAccountMovePlacesRowsWithNoAccount(t *testing.T) {
 		campaign := f.row(t, db, "v1:campaigns:campaign", "campaign", map[string]any{
 			"name": "c", "audienceId": audience, "templateId": template,
 		})
-		res, err := engine.MoveAccountRows(ctx, db, MoveRequest{Rows: []AccountRowRef{{Concept: "v1:campaigns:campaign", ID: campaign}}, To: f.b, By: f.owner})
+		res, err := engine.moveAccountRows(ctx, db, permitMoveFixture, MoveRequest{Rows: []AccountRowRef{{Concept: "v1:campaigns:campaign", ID: campaign}}, To: f.b, By: f.owner})
 		require.NoError(t, err)
 		require.Equal(t, []MoveLine{{Concept: "v1:campaigns:campaign", Rows: 1}}, res.Moved)
 		l, ok := followerLine(res, "v1:campaigns:audience")
@@ -236,7 +236,7 @@ func TestAccountMovePlacesRowsWithNoAccount(t *testing.T) {
 	t.Run("a row whose parent has no account either follows it", func(t *testing.T) {
 		goal := f.goal(t, db, "unplaced-goal", "")
 		run := f.row(t, db, "v1:work:run", "unplaced-run", map[string]any{"ownerUserId": f.owner, "goalId": goal})
-		res, err := engine.MoveAccountRows(ctx, db, MoveRequest{Rows: []AccountRowRef{{Concept: "v1:work:run", ID: run}}, To: f.b, By: f.owner})
+		res, err := engine.moveAccountRows(ctx, db, permitMoveFixture, MoveRequest{Rows: []AccountRowRef{{Concept: "v1:work:run", ID: run}}, To: f.b, By: f.owner})
 		require.NoError(t, err)
 		require.Equal(t, []MoveRefusal{{Concept: "v1:work:run", ID: run, Reason: "follows_parent"}}, res.Refused)
 	})
@@ -260,11 +260,11 @@ func TestAccountMovePlacingAConflictResolvesIt(t *testing.T) {
 	}
 	require.EqualValues(t, 1, naming())
 
-	_, err = engine.MoveAccountRows(ctx, db, MoveRequest{Rows: []AccountRowRef{{Concept: "v1:todos:todo", ID: todo}}, To: f.b, By: f.owner, Preview: true})
+	_, err = engine.moveAccountRows(ctx, db, permitMoveFixture, MoveRequest{Rows: []AccountRowRef{{Concept: "v1:todos:todo", ID: todo}}, To: f.b, By: f.owner, Preview: true})
 	require.NoError(t, err)
 	require.EqualValues(t, 1, naming(), "a preview resolved a conflict")
 
-	_, err = engine.MoveAccountRows(ctx, db, MoveRequest{Rows: []AccountRowRef{{Concept: "v1:todos:todo", ID: todo}}, To: f.b, By: f.owner})
+	_, err = engine.moveAccountRows(ctx, db, permitMoveFixture, MoveRequest{Rows: []AccountRowRef{{Concept: "v1:todos:todo", ID: todo}}, To: f.b, By: f.owner})
 	require.NoError(t, err)
 	require.Zero(t, naming(), "a placed row still holds the export of the accounts its conflict named")
 }
@@ -282,7 +282,7 @@ func TestAccountMoveGuardSkipsARowChangedMeanwhile(t *testing.T) {
 	}
 	t.Cleanup(func() { accountMoveBeforeWrite = nil })
 
-	res, err := engine.MoveAccountRows(ctx, db, MoveRequest{Rows: []AccountRowRef{{Concept: "v1:work:goal", ID: g}}, To: f.b, By: f.owner})
+	res, err := engine.moveAccountRows(ctx, db, permitMoveFixture, MoveRequest{Rows: []AccountRowRef{{Concept: "v1:work:goal", ID: g}}, To: f.b, By: f.owner})
 	require.NoError(t, err)
 	require.Empty(t, res.Moved)
 	require.Equal(t, f.c, newestPayload(t, db, g)["accountId"])
@@ -304,7 +304,7 @@ func TestAccountMoveRewritesAVersionAppendedMeanwhile(t *testing.T) {
 	}
 	t.Cleanup(func() { accountMoveBeforeWrite = nil })
 
-	res, err := engine.MoveAccountRows(ctx, db, MoveRequest{Rows: []AccountRowRef{{Concept: "v1:work:goal", ID: g}}, To: f.b, By: f.owner})
+	res, err := engine.moveAccountRows(ctx, db, permitMoveFixture, MoveRequest{Rows: []AccountRowRef{{Concept: "v1:work:goal", ID: g}}, To: f.b, By: f.owner})
 	require.NoError(t, err)
 	require.Equal(t, []MoveLine{{Concept: "v1:work:goal", Rows: 1}}, res.Moved)
 	require.Equal(t, "appended", newestPayload(t, db, g)["title"], "fixture: the appended version is the newest")
@@ -321,7 +321,7 @@ func TestAccountMoveIsRefusedWhileRecordingIsOff(t *testing.T) {
 	g := f.goal(t, db, "goal", f.a)
 	engine.SetAccountStampingEnabled(false)
 
-	_, err := engine.MoveAccountRows(ctx, db, MoveRequest{Rows: []AccountRowRef{{Concept: "v1:work:goal", ID: g}}, To: f.b, By: f.owner})
+	_, err := engine.moveAccountRows(ctx, db, permitMoveFixture, MoveRequest{Rows: []AccountRowRef{{Concept: "v1:work:goal", ID: g}}, To: f.b, By: f.owner})
 	require.ErrorIs(t, err, ErrAccountRecordingOff)
 	require.Equal(t, f.a, newestPayload(t, db, g)["accountId"])
 	require.Empty(t, moveLedger(t, db, g))
@@ -351,7 +351,7 @@ func TestAccountRowsFollowingTheirParentAgreesWithTheMove(t *testing.T) {
 	require.Len(t, links, len(page))
 	for i, link := range links {
 		require.Equal(t, page[i].ID, link.ID)
-		_, reason, err := engine.judgeMoveRoot(ctx, db.DB, AccountRowRef{Concept: "v1:work:run", ID: link.ID}, f.b)
+		_, reason, err := engine.judgeMoveRoot(ctx, db.DB, AccountRowRef{Concept: "v1:work:run", ID: link.ID}, f.b, permitMoveFixture)
 		require.NoError(t, err)
 		require.Equal(t, reason == "follows_parent", link.FollowsParent, "%s (%s): the list and the move disagree", link.ID, rows[link.ID])
 		want := rows[link.ID] == "follows its goal in a" || rows[link.ID] == "both in no account"
@@ -370,7 +370,7 @@ func TestAccountMoveWritesNoProgressRow(t *testing.T) {
 	f := newMoveFixture(t, db, t.Name())
 	g := f.goal(t, db, "goal", f.a)
 	before := progressXmins(t, db)
-	_, err := engine.MoveAccountRows(ctx, db, MoveRequest{Rows: []AccountRowRef{{Concept: "v1:work:goal", ID: g}}, To: f.b, By: f.owner})
+	_, err := engine.moveAccountRows(ctx, db, permitMoveFixture, MoveRequest{Rows: []AccountRowRef{{Concept: "v1:work:goal", ID: g}}, To: f.b, By: f.owner})
 	require.NoError(t, err)
 	require.Equal(t, before, progressXmins(t, db))
 }
@@ -392,10 +392,13 @@ func TestAccountMoveChasesAtMostThreeVersions(t *testing.T) {
 	accountMoveAfterRound = func() { writes++; appendOne() }
 	t.Cleanup(func() { accountMoveBeforeWrite, accountMoveAfterRound = nil, nil })
 
-	res, err := engine.MoveAccountRows(ctx, db, MoveRequest{Rows: []AccountRowRef{{Concept: "v1:work:goal", ID: g}}, To: f.b, By: f.owner})
+	res, err := engine.moveAccountRows(ctx, db, permitMoveFixture, MoveRequest{Rows: []AccountRowRef{{Concept: "v1:work:goal", ID: g}}, To: f.b, By: f.owner})
 	require.NoError(t, err)
 	require.Equal(t, 3, writes, "the move chased a number of versions other than three")
 	require.Empty(t, res.Moved)
 	require.Equal(t, f.a, newestPayload(t, db, g)["accountId"])
 	require.Empty(t, moveLedger(t, db, g))
 }
+
+// These tests isolate the movement transaction, including races and historical versions.
+func permitMoveFixture(context.Context, string, string, string) bool { return true }

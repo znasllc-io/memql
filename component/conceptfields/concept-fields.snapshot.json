@@ -24,6 +24,7 @@
         "domainToken",
         "domainVerifiedAt",
         "domains",
+        "initialOwnerUserId",
         "joinOnDomain",
         "memqlDomain",
         "memqlReservationReason",
@@ -620,6 +621,35 @@
           "steps",
           "tokens",
           "usd"
+        ]
+      }
+    },
+    {
+      "concept": "v1:calendar:accountCalendarEvent",
+      "file": "calendar/concepts.memql",
+      "fields": [
+        "accountId",
+        "allDay",
+        "deleted",
+        "endsAt",
+        "location",
+        "notes",
+        "ownerUserId",
+        "recurrence",
+        "source",
+        "startsAt",
+        "title"
+      ],
+      "required": [
+        "accountId",
+        "ownerUserId",
+        "source",
+        "startsAt",
+        "title"
+      ],
+      "enums": {
+        "source": [
+          "native"
         ]
       }
     },
@@ -3810,6 +3840,7 @@
         "accountId",
         "addedBy",
         "allowedApps",
+        "clientApprovedBy",
         "groupId",
         "organizationRole",
         "origin",

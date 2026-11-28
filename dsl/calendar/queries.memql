@@ -175,3 +175,32 @@ query booking bookingById {
   filter  row => row.id == args.bookingId && row.ownerUserId == actor.userId
   shape   bookingFull
 }
+
+/// Read an event in the selected client calendar using the canonical account id.
+@actor
+@cache(0)
+query accountCalendarEvent accountCalendarEventById {
+  args { accountId string! eventId string! }
+  filter row => row.id == args.eventId && row.accountId == args.accountId && isNotDeleted(row)
+  shape accountCalendarEventFull
+}
+
+/// Seeds for the selected client calendar, including earlier recurring events.
+@actor
+@cache(0)
+query accountCalendarEvent accountCalendarEventsInWindow {
+  args {
+    accountId string!
+    windowStart datetime!
+    windowEnd datetime!
+    includeSeries bool
+  }
+  filter row => row.accountId == args.accountId && isNotDeleted(row)
+             && row.startsAt < args.windowEnd
+             && (row.startsAt >= args.windowStart || row.endsAt > args.windowStart
+                 || (args.includeSeries == true && row.recurrence != nil)
+                 || (row.endsAt == nil && row.allDay == true && row.startsAt > addDuration(args.windowStart, "-P1D")))
+  sort "row.createdAt", "desc"
+  paginate 50
+  shape accountCalendarEventFull
+}

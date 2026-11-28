@@ -56,10 +56,8 @@ func TestAnOmittedStampArgumentLeavesTheFieldAlone(t *testing.T) {
 		Role:   auth.RoleOwner,
 	}))
 
-	id := runMutation(t, owner, eng, "createClientAccount", map[string]any{
-		"accountId": "v1:accounts:account:" + uniqueSuffix("stamp-omission"),
-		"name":      "Stamp Omission Probe",
-	})
+	id := "v1:accounts:account:" + uniqueSuffix("stamp-omission")
+	seedAccountOwnedBy(t, eng, "stamp-omission-probe", auth.RoleOwner, id, "Stamp Omission Probe")
 
 	// Fill the whole walk, the way a minting pass does.
 	runMutation(t, owner, eng, "recordAccountDomainCheck", map[string]any{

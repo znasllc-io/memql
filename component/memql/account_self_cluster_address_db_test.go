@@ -266,17 +266,14 @@ func TestTheClusterAddressIsStillRefusedWhereItIsAReservation(t *testing.T) {
 
 	t.Run("a client whose domain derives the cluster's name", func(t *testing.T) {
 		refused(t, accountWrite(owner, eng, "createClientAccount", map[string]any{
-			"accountId": "acct-" + suffix, "name": "Client", "domain": selfAddressCompanyDomain,
+			"accountId": "acct-" + suffix, "name": "Client", "domain": selfAddressCompanyDomain, "initialOwnerUserId": "client-" + suffix,
 		}))
 	})
 
 	t.Run("a client row that already stores a name in cluster space", func(t *testing.T) {
 		id := "v1:accounts:account:acct-stored-" + suffix
-		if err := accountWrite(owner, eng, "createClientAccount", map[string]any{
-			"accountId": id, "name": "Stored client", "domain": "stored-" + suffix + ".example",
-		}); err != nil {
-			t.Fatalf("seed the client: %v", err)
-		}
+		ac, _ := auth.AccessFromContext(owner)
+		seedAccountOwnedBy(t, eng, ac.UserId, auth.RoleOwner, id, "Stored client")
 		storeAccountVersion(t, db, id, map[string]any{"memqlDomain": "acme." + selfAddressClusterDomain})
 		refused(t, accountWrite(owner, freshAccountEngine(t, db), "updateClientAccount", map[string]any{
 			"accountId": id, "notes": "edited",

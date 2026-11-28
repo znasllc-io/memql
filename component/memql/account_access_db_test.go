@@ -71,9 +71,13 @@ func hierarchyFixture(t *testing.T) (*MemQLEngine, string, string) {
 		state, err = hierarchyCall(t, e, "primary-owner", auth.RoleOwner, "client", args)
 		require.NoError(t, err)
 	}
-	change(map[string]any{"operation": "members", "userIds": []string{"client-owner", "developer-a", "developer-b", "member"}, "role": "viewer"})
 	change(map[string]any{"operation": "apps", "apps": []string{"app:deployables", "app:email"}})
 	change(map[string]any{"operation": "transfer", "userId": "client-owner"})
+	for _, uid := range []string{"developer-a", "developer-b", "member"} {
+		seedMembership(t, e, "acct-client", uid, "active")
+	}
+	state, err = hierarchyCall(t, e, "client-owner", auth.Role("viewer"), "client", map[string]any{"revision": state["revision"], "operation": "members", "userIds": []string{"developer-a", "developer-b", "member"}, "role": "viewer"})
+	require.NoError(t, err)
 	return e, "client", fmt.Sprint(state["revision"])
 }
 
@@ -156,7 +160,7 @@ func TestAccountHierarchyOwnershipRace(t *testing.T) {
 	}
 	require.Equal(t, 1, succeeded)
 	require.Equal(t, 1, conflicts)
-	state, err := hierarchyCall(t, e, "primary-owner", auth.RoleOwner, account, nil)
+	state, err := hierarchyCall(t, e, "client-owner", auth.Role("viewer"), account, nil)
 	require.NoError(t, err)
 	owners := 0
 	for _, raw := range state["people"].([]any) {
@@ -327,9 +331,11 @@ func TestAccountHierarchyPrivacyRefreshAndAccountOwnership(t *testing.T) {
 }
 
 func TestAccountHierarchyClusterDeveloperPrivacy(t *testing.T) {
-	e, account, _ := hierarchyFixture(t)
+	e, account, revision := hierarchyFixture(t)
 	seedPrincipal(t, e, "developer-a", auth.RoleDeveloper)
 	seedPrincipal(t, e, "developer-b", auth.RoleDeveloper)
+	_, err := hierarchyCall(t, e, "client-owner", auth.Role("viewer"), account, map[string]any{"revision": revision, "operation": "members", "userIds": []string{"developer-a", "developer-b"}, "role": "developer", "apps": []string{"app:deployables"}})
+	require.NoError(t, err)
 	seedSiteFor(t, e, "global-private-a", "developer-a", account)
 	seedSiteFor(t, e, "global-private-b", "developer-b", account)
 	for _, actor := range []string{"developer-a", "developer-b"} {

@@ -13,15 +13,8 @@ package memql
 // client they cannot actually read anything of -- or, worse, hiding one they
 // can. What the wire says and what a read returns come from one place.
 //
-// # The groups are the ROWS; the scope is the RULE plus the rows
-//
-// `Groups` lists the membership rows a person actually has. `EveryAccount` is
-// the staff rule (design D6) -- developer rank and above are standing members
-// of every account-kind group, as a rule the engine applies rather than rows
-// anything writes. So a developer with no membership rows correctly reports an
-// empty group list and `EveryAccount` set, and a client that reads the list
-// alone would show them as belonging to nothing, which is the opposite of the
-// truth.
+// The reply includes visible memberships and account IDs. Only a synthetic
+// operator acting for the cluster may report EveryAccount.
 
 import (
 	"context"
@@ -51,8 +44,7 @@ type AccessGrantGroup struct {
 type AccessGrant struct {
 	Groups     []AccessGrantGroup
 	AccountIDs []string
-	// EveryAccount is set for staff. AccountIDs is EMPTY when it is, and
-	// empty means "all", not "none".
+	// EveryAccount is reserved for the cluster acting on its own.
 	EveryAccount bool
 }
 
@@ -97,7 +89,7 @@ func (e *MemQLEngine) ResolveAccessGrant(ctx context.Context) AccessGrant {
 		sort.Strings(out.AccountIDs)
 	}
 
-	out.Groups = e.accessGrantGroups(ctx, ac.UserId)
+	out.Groups = e.accessGrantGroups(ctx, ac.UserId, scope)
 	return out
 }
 
@@ -108,7 +100,7 @@ func (e *MemQLEngine) ResolveAccessGrant(ctx context.Context) AccessGrant {
 //
 // accessGrantGroups reads the caller's active memberships and the groups they
 // name, with each group's account name folded in.
-func (e *MemQLEngine) accessGrantGroups(ctx context.Context, userId string) []AccessGrantGroup {
+func (e *MemQLEngine) accessGrantGroups(ctx context.Context, userId string, scope *accountScope) []AccessGrantGroup {
 	db := e.database()
 	if db == nil {
 		return nil
@@ -155,6 +147,9 @@ func (e *MemQLEngine) accessGrantGroups(ctx context.Context, userId string) []Ac
 			AccountID: BareShortId(strings.TrimSpace(stringFromAny(payload["accountId"]))),
 		}
 		if g.AccountID != "" {
+			if !scope.admits(g.AccountID) {
+				continue
+			}
 			accountIds[g.AccountID] = struct{}{}
 		}
 		out = append(out, g)

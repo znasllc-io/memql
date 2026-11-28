@@ -63,7 +63,20 @@ func (e *MemQLEngine) calendarOccurrencesBuiltin(ctx context.Context, args map[s
 	}
 	fromText, untilText := from.UTC().Format(time.RFC3339Nano), until.UTC().Format(time.RFC3339Nano)
 	owner := BareShortId(ac.UserId)
-	sig := sha256.Sum256([]byte(owner + "\x00" + fromText + "\x00" + untilText))
+	account := ""
+	scope := owner
+	sourceQuery := "eventsInWindow"
+	sourceArgs := map[string]any{"windowStart": fromText, "windowEnd": untilText, "includeSeries": true}
+	if selected := stringArg(args, "accountId"); selected != "" {
+		account, err = BareAccountID(selected)
+		if err != nil || account == "self" || !e.calendarPermits(ctx, account, auth.VerbRead) {
+			return nil, ErrOrganizationRowForbidden
+		}
+		sourceQuery = "accountCalendarEventsInWindow"
+		sourceArgs["accountId"] = accountCanonicalPrefix + account
+		scope += "\x00account:" + account
+	}
+	sig := sha256.Sum256([]byte(scope + "\x00" + fromText + "\x00" + untilText))
 	window := hex.EncodeToString(sig[:])
 	c, err := decodeCalendarPage(stringArg(args, "cursor"), window)
 	if err != nil {
@@ -72,7 +85,7 @@ func (e *MemQLEngine) calendarOccurrencesBuiltin(ctx context.Context, args map[s
 	// Run the regular calendar query as this caller. Both the stored owner rule
 	// and its deleted predicate apply before pagination. No service actor or
 	// raw cross-owner scan participates in constructing the result.
-	call, err := langparser.RenderCall("eventsInWindow", map[string]any{"windowStart": fromText, "windowEnd": untilText, "includeSeries": true})
+	call, err := langparser.RenderCall(sourceQuery, sourceArgs)
 	if err != nil {
 		return nil, err
 	}
@@ -92,7 +105,11 @@ func (e *MemQLEngine) calendarOccurrencesBuiltin(ctx context.Context, args map[s
 	resumed := c.Seed == ""
 	for _, row := range MaterializeRows(result) {
 		id, version := stringArg(row, "id"), fmt.Sprint(row["createdAt"])
-		if id == "" || row["createdAt"] == nil || BareShortId(stringArg(row, "ownerUserId")) != owner {
+		sourceOK := BareShortId(stringArg(row, "ownerUserId")) == owner
+		if account != "" {
+			sourceOK = BareShortId(stringArg(row, "accountId")) == account
+		}
+		if id == "" || row["createdAt"] == nil || !sourceOK {
 			return nil, errors.New("calendar query returned an invalid source")
 		}
 		offset := 0

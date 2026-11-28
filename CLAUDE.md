@@ -1376,8 +1376,9 @@ tier**: it ORs "anyone whose group ties them to this row's account" onto the
 admission, resolved per request from `v1:identity:groupMembership` and
 `v1:identity:group`. It widens WRITES as well as reads, the field may be a
 string or a string list, and its type is checked at load (the lowering is a
-jsonb containment test, which would also match a map key). Developer rank and
-above are standing members of every account-kind group as a RULE.
+jsonb containment test, which would also match a map key). Client content requires actual account membership. A primary owner or developer
+needs a first-owner appointment or a grant approved by the client. See
+`component/memql/account_content.go` and `account_access.go`.
 
 **RANK (epic memql#4832) adds three more ARGUMENTS of the owned tier, not more
 tiers** (four sites switch on the owned tier and a new tier value falls

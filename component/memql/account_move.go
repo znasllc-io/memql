@@ -80,6 +80,7 @@ import (
 
 	"github.com/lib/pq"
 	"github.com/uptrace/bun"
+	"github.com/znasllc-io/memql/component/auth"
 
 	memorynodes "github.com/znasllc-io/memql/component/database/memory-nodes"
 )
@@ -162,6 +163,20 @@ type moveRoot struct {
 
 // MoveAccountRows moves or places rows; see the file header.
 func (e *MemQLEngine) MoveAccountRows(ctx context.Context, db *bun.DB, req MoveRequest) (MoveResult, error) {
+	if !e.AccountBulkAccess(ctx, req.To, "move") {
+		return MoveResult{}, ErrOrganizationRowForbidden
+	}
+	return e.moveAccountRows(ctx, db, nil, req)
+}
+
+func (e *MemQLEngine) permitMoveSource(ctx context.Context, account, concept, id string) bool {
+	if account == "" {
+		return e.MayPlaceUnassignedRow(ctx, concept, id)
+	}
+	return e.AccountBulkAccess(ctx, account, "move") && (BareShortId(account) != "self" || e.mayMovePrimaryAccountRow(ctx, concept, id))
+}
+
+func (e *MemQLEngine) moveAccountRows(ctx context.Context, db *bun.DB, permit func(context.Context, string, string, string) bool, req MoveRequest) (MoveResult, error) {
 	var result MoveResult
 	if db == nil {
 		return result, errors.New("account move: no database")
@@ -189,11 +204,25 @@ func (e *MemQLEngine) MoveAccountRows(ctx context.Context, db *bun.DB, req MoveR
 
 	changed := map[string]bool{}
 	err = db.RunInTx(ctx, &sql.TxOptions{}, func(ctx context.Context, tx bun.Tx) error {
+		// Production callers use the same lock as client membership changes.
+		// Refresh every authority decision after acquiring it, through commit.
+		checkSource := permit
+		if checkSource == nil {
+			if _, err := tx.ExecContext(ctx, accountAuthorityLock); err != nil {
+				return err
+			}
+			ctx = context.WithValue(ctx, accountScopeMemoKey{}, &accountScopeMemo{engine: e})
+			ctx = auth.ContextWithGrantMemo(ctx)
+			if !e.AccountBulkAccess(ctx, to, "move") {
+				return ErrOrganizationRowForbidden
+			}
+			checkSource = e.permitMoveSource
+		}
 		result = MoveResult{}
 		clear(changed)
 		var roots []moveRoot
 		for _, ref := range req.Rows {
-			root, reason, err := e.judgeMoveRoot(ctx, tx.Tx, ref, to)
+			root, reason, err := e.judgeMoveRoot(ctx, tx.Tx, ref, to, checkSource)
 			if err != nil {
 				return err
 			}
@@ -250,7 +279,7 @@ func (e *MemQLEngine) MoveAccountRows(ctx context.Context, db *bun.DB, req MoveR
 
 // judgeMoveRoot reads one selected row and decides whether the act may move it
 // to the destination; a refusal is returned as its reason.
-func (e *MemQLEngine) judgeMoveRoot(ctx context.Context, q AccountQuerier, ref AccountRowRef, to string) (moveRoot, string, error) {
+func (e *MemQLEngine) judgeMoveRoot(ctx context.Context, q AccountQuerier, ref AccountRowRef, to string, permit func(context.Context, string, string, string) bool) (moveRoot, string, error) {
 	meta, err := memorynodes.Get(ref.Concept)
 	if err != nil || meta == nil || meta.BelongsTo == nil {
 		return moveRoot{}, moveRefusedUndeclared, nil
@@ -275,6 +304,9 @@ func (e *MemQLEngine) judgeMoveRoot(ctx context.Context, q AccountQuerier, ref A
 	if err != nil {
 		return moveRoot{}, "", err
 	}
+	if !permit(ctx, from, meta.Name, row.ID) {
+		return moveRoot{}, moveRefusedNotFound, nil
+	}
 	if from == to {
 		return moveRoot{}, moveRefusedSameAccount, nil
 	}
@@ -293,6 +325,11 @@ func (e *MemQLEngine) judgeMoveRoot(ctx context.Context, q AccountQuerier, ref A
 		root.tied, err = tiedUnplacedRows(ctx, q, meta, row, map[string]bool{row.ID: true}, 0)
 		if err != nil {
 			return moveRoot{}, "", err
+		}
+		for _, tied := range root.tied {
+			if !permit(ctx, "", tied.meta.Name, tied.row.ID) {
+				return moveRoot{}, moveRefusedNotFound, nil
+			}
 		}
 	}
 	return root, "", nil
@@ -325,6 +362,15 @@ func (e *MemQLEngine) writeMoveRoot(ctx context.Context, tx bun.Tx, root moveRoo
 		}
 		if !found || !newest.At.After(target.At) || bareAccount(newest.Payload[accountField]) != root.from {
 			break
+		}
+		if root.from == "self" {
+			ac, _ := auth.AccessFromContext(ctx)
+			if actorIsAPerson(ac) {
+				raw, err := json.Marshal(newest.Payload)
+				if err != nil || !PrimaryAccountVersionReadable(ac.UserId, memorynodes.MemoryNode{ID: newest.ID, Concept: root.meta.Name, Payload: raw}) {
+					return false, ErrOrganizationRowForbidden
+				}
+			}
 		}
 		target = newest
 	}

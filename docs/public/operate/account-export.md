@@ -23,6 +23,13 @@ against the installation it came from before it is offered for download.
 Exports are started in **Accounts** in MemQL OS, on an account's **Export** tab.
 Rows are moved between accounts on its **Data** tab.
 
+For a primary-account export, MemQL checks every stored version in the snapshot
+against the person requesting it. A private Calendar event or Library file can
+carry a primary-account stamp from an older assignment. If any version belongs
+to another person, the export stops before publishing a file. A verified primary
+archive can be downloaded by its requester while they still hold export access.
+Prepare a fresh export to replace a primary archive created before these checks.
+
 **Audience:** owners and developers of an installation.
 
 Related: [Organization ownership](auth/organization-ownership.md) ·
@@ -72,6 +79,13 @@ progress. If the node running an export stops, another node starts it again from
 the beginning, three times at most. A finished file stays until a person
 deletes it; the record of the export, with who started, downloaded and deleted
 it, stays for good.
+
+For a primary-account export, the installation checks each stored version
+before including it. Private records attributed to the primary account can
+belong to another person. If a version would expose their data, the whole
+export stops. The signed-in requester can download a completed, checked
+primary-account file. A previously generated primary-account archive without
+this verification must be generated again.
 
 ## What a file holds
 
@@ -234,15 +248,18 @@ account, that account's members stop reading it.
 
 ## Who may
 
-Exports and moves are for owners and developers. Two capabilities hold them,
+Client account bulk operations require current ownership of the client account.
+Moving rows between client accounts requires ownership in both accounts.
+The installation also checks the relevant capability,
 `execute app:accounts/export` and `execute app:accounts/move`.
 
 Starting, cancelling, downloading or deleting an export, and moving or placing
 rows, need a person's own signed-in browser session. An access token, a service
 account, an app session and anything running inside an automation are refused.
 
-Every one of those acts is written to the audit trail, and every owner is sent
-an email when an export starts.
+The audit trail records each action. When a client export starts, the current
+client owner receives the notice. Active cluster owners receive notices for
+the primary account.
 
 ## The download
 

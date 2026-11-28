@@ -365,11 +365,9 @@ query artifact artifactsForRun {
 // caller's own rows. A cluster owner calling libraryFilesForOwner() sees
 // their own files, which is what the name says.
 //
-// The bypass is real and is measured (TestClusterOwnerSeesEveryLibraryRow),
-// but it lives on the paths with no authored filter to AND against: a raw
-// query string, graph expansion, a subscription. That is the operator
-// reach the composite tier buys, and an operator surface that wants the
-// cross-user LIST still needs a read that does not scope itself.
+// For ordinary platform users the account content boundary also applies to
+// generic reads, subscriptions and graph expansion. A primary role alone
+// never opens another person's private Library file.
 
 /// Fetch one Library file by id, gated to the caller: `row.ownerUserId == actor.userId`, over a concept
 /// declaring the composite tier. Backs the artifact detail view and the download / export route, which needs

@@ -16,7 +16,7 @@ import (
 
 func organizationOwnedConcept(concept string) bool {
 	switch concept {
-	case "v1:campaigns:journey", "v1:campaigns:journeyEnrollment", "v1:campaigns:testSettings", "v1:campaigns:newsletterBinding", "v1:campaigns:newsletterSignup", "v1:campaigns:campaignSeries", "v1:campaigns:audience", "v1:campaigns:recipient", "v1:campaigns:template", "v1:campaigns:emailLayout", "v1:campaigns:brandKit", "v1:campaigns:senderIdentity", "v1:campaigns:campaign", "v1:campaigns:delivery", "v1:campaigns:engagementEvent", "v1:campaigns:consentEvent", "v1:campaigns:emailRule", "v1:platform:site", "v1:platform:package", "v1:platform:packageDeployment", "v1:identity:group", "v1:identity:groupMembership":
+	case accountCalendarConcept, "v1:campaigns:journey", "v1:campaigns:journeyEnrollment", "v1:campaigns:testSettings", "v1:campaigns:newsletterBinding", "v1:campaigns:newsletterSignup", "v1:campaigns:campaignSeries", "v1:campaigns:audience", "v1:campaigns:recipient", "v1:campaigns:template", "v1:campaigns:emailLayout", "v1:campaigns:brandKit", "v1:campaigns:senderIdentity", "v1:campaigns:campaign", "v1:campaigns:delivery", "v1:campaigns:engagementEvent", "v1:campaigns:consentEvent", "v1:campaigns:emailRule", "v1:platform:site", "v1:platform:package", "v1:platform:packageDeployment", "v1:identity:group", "v1:identity:groupMembership":
 
 		return true
 	}
@@ -28,24 +28,9 @@ func organizationOperator(ctx context.Context) bool {
 	return ac != nil && (ac.Unranked && ac.IsClusterOwner() || auth.IsClusterOperator(ac.Role))
 }
 
-// accountsStaff is who views and manages EVERY organization's account row:
-// developer rank and up among cluster operators (owner's direction,
-// 2026-11-10). Before it, v1:accounts:account's rankVisible tier bound every
-// operator, so an owner-created account was invisible to a developer: the
-// Accounts list skipped it, Deployables showed its id for a name, and every
-// as-the-caller account read (the email preview among them) answered
-// "organization is not active or accessible".
-//
-// IsClusterOperator is the scoped-role fence: a role scoped to one client's
-// organization never qualifies, whatever rank its author gave it. Unranked
-// actors (maintenance, seeds, borrowed authority) are excluded so the server's
-// own readers keep the tier they had. Admins stay bound by the tier on purpose:
-// the direction named developers and owners. Both enforcement halves read this
-// one predicate -- the RankExempt arm in SQL and the row gate in
-// rowAuthzAdmitsMode -- so they cannot disagree about a row.
-// Regressions: TestADeveloperReadsAndEditsAnOwnersAccount (db),
-// TestAnAccountsReadCarriesTheTierForOperatorsOnly,
-// TestAScopedRoleIsNeverAccountsStaffWhateverItsRank.
+// Primary owners and developers bypass the account row's rank comparison.
+// Membership and the local data verb still govern access to the full row.
+// Unapproved staff can find service metadata in clientAccountDirectoryPage.
 func accountsStaff(ctx context.Context) bool {
 	ac, _ := auth.AccessFromContext(ctx)
 	floor := auth.RoleRank(auth.RoleDeveloper)
@@ -106,10 +91,10 @@ func (e *MemQLEngine) validateOrganizationOwnership(ctx context.Context, concept
 			return err
 		}
 	}
-	if !organizationOperator(ctx) && (scope == nil || !scope.admits(account)) {
+	if (!organizationOperator(ctx) || accountContentConcept(concept)) && !e.MayAccessAccountContent(ctx, account) {
 		return fmt.Errorf("organization_forbidden: you are not a member of the selected organization")
 	}
-	if !organizationOperator(ctx) && !e.organizationAppAllows(ctx, account, organizationApp(concept)) {
+	if (!organizationOperator(ctx) || accountContentConcept(concept)) && !e.organizationAppAllows(ctx, account, organizationApp(concept)) {
 		return fmt.Errorf("organization_forbidden: this app is not available to you in this organization")
 	}
 	verb := auth.VerbCreate
@@ -226,6 +211,9 @@ func organizationAccountsAgree(account, parent string) bool {
 }
 
 func organizationApp(concept string) string {
+	if concept == accountCalendarConcept {
+		return "app:calendar"
+	}
 	if strings.HasPrefix(concept, "v1:campaigns:") {
 		return "app:email"
 	}
@@ -255,6 +243,9 @@ func (e *MemQLEngine) OrganizationCapable(ctx context.Context, account string, v
 // operator's read of somebody's access (ResolveOrganizationDecisionsFor)
 // cannot disagree about one person in one organization.
 func (e *MemQLEngine) organizationDecision(ctx context.Context, account string, verb, resource string) auth.Decision {
+	if e.humanContentOperator(ctx) && account != "" && BareShortId(account) != "self" && !e.MayAccessAccountContent(ctx, account) {
+		return auth.Decision{Verb: verb, Resource: resource, Source: auth.SourceRole, Barred: true}
+	}
 	if strings.TrimSpace(account) != "" && !organizationOperator(ctx) {
 		scope := e.accountScopeFor(ctx)
 		if scope == nil || !scope.admits(account) {
@@ -279,8 +270,8 @@ func (e *MemQLEngine) organizationCapabilityDecision(ctx context.Context, accoun
 	if !ok {
 		return refused
 	}
-	if subject.Unranked {
-		ac, _ := auth.AccessFromContext(ctx)
+	ac, _ := auth.AccessFromContext(ctx)
+	if subject.Unranked || (ac != nil && ac.RoleStandIn) {
 		if ac == nil || ac.Synthetic {
 			return auth.DecideFor(ctx, subject, verb, resource)
 		}
@@ -337,7 +328,7 @@ func (e *MemQLEngine) GlobalDataCapable(ctx context.Context, verb string) bool {
 }
 
 func (e *MemQLEngine) organizationReadAllows(ctx context.Context, account, app string) bool {
-	if organizationOperator(ctx) || strings.TrimSpace(account) == "" {
+	if strings.TrimSpace(account) == "" || (organizationOperator(ctx) && (!e.humanContentOperator(ctx) || BareShortId(account) == "self")) {
 		return e.GlobalDataCapable(ctx, auth.VerbRead)
 	}
 	return e.organizationCapabilityAllows(ctx, account, auth.VerbRead, auth.ResourceData) && e.organizationAppAllows(ctx, account, app)
@@ -478,7 +469,7 @@ func (e *MemQLEngine) validateOrganizationTransfer(ctx context.Context, concept,
 // Result caching must observe app grants as well as membership. Otherwise a
 // denial on another replica can leave a previously cached campaign readable.
 func (e *MemQLEngine) organizationAuthorizationFingerprint(ctx context.Context) string {
-	if organizationOperator(ctx) {
+	if organizationOperator(ctx) && !e.humanContentOperator(ctx) {
 		return fmt.Sprintf("operator/read/%t", e.GlobalDataCapable(ctx, auth.VerbRead))
 	}
 	ac, _ := auth.AccessFromContext(ctx)
@@ -486,16 +477,20 @@ func (e *MemQLEngine) organizationAuthorizationFingerprint(ctx context.Context) 
 		return "anonymous"
 	}
 	scope := e.accountScopeFor(ctx)
-	decisions := map[string]struct{}{fmt.Sprintf("global/read/%t", e.GlobalDataCapable(ctx, auth.VerbRead)): {}}
+	decisions := map[string]struct{}{fmt.Sprintf("global/read/%t", e.GlobalDataCapable(ctx, auth.VerbRead)): {}, e.accountAccessFingerprint(ctx): {}}
+	resources := []string{auth.ResourceData, "app:email", "app:deployables", "app:calendar", "app:files", "app:pipelines"}
 	if scope != nil {
 		if scope.everyAccount {
-			for _, resource := range []string{auth.ResourceData, "app:email", "app:deployables"} {
+			for _, resource := range resources {
 				decisions[fmt.Sprintf("every/%s/%t", resource, e.organizationAppAllows(ctx, "", resource))] = struct{}{}
 			}
 		}
 		for account := range scope.accounts {
 			bare := BareShortId(account)
-			for _, resource := range []string{auth.ResourceData, "app:email", "app:deployables"} {
+			if bare != account {
+				continue // scopes already include each bare id
+			}
+			for _, resource := range resources {
 				decisions[fmt.Sprintf("%s/%s/%t", bare, resource, e.organizationAppAllows(ctx, bare, resource))] = struct{}{}
 			}
 		}

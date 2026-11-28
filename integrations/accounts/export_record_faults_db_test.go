@@ -27,7 +27,7 @@ func (panickingSender) Send(context.Context, email.Message, email.SendAs) error 
 func TestExportOwnersEmailPanicIsRecovered(t *testing.T) {
 	f := newExportFixture(t)
 	acme := f.account(t, "aex-acme", "Acme")
-	f.x.notifyOwners = newOwnerNotice(func(context.Context) ([]string, error) {
+	f.x.notifyOwners = newOwnerNotice(func(context.Context, string) ([]string, error) {
 		return []string{"one@example.test"}, nil
 	}, func() email.Sender { return panickingSender{} }, f.x.logger)
 	id := f.prepare(t, acme, false)["id"].(string)

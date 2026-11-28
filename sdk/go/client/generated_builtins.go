@@ -158,7 +158,7 @@ func AccountExportRemoveBuild(args AccountExportRemoveArgs) string {
 	return b.String()
 }
 
-// AccountExportStart -- Queue a prepared export and mail every active owner that it was started. Answers {kind: "export", ...}.
+// AccountExportStart -- Queue a prepared export and notify the current client owner (cluster owners for the primary account). Answers {kind: "export", ...}.
 type AccountExportStartArgs struct {
 	// The export, as accountExportPrepare answered it.
 	ExportId string
@@ -788,10 +788,26 @@ func BranchRunBuild(args BranchRunArgs) string {
 	return b.String()
 }
 
+// CalendarAccountChoices -- Active client calendars the signed-in person can open.
+type CalendarAccountChoicesArgs struct {
+}
+
+// CalendarAccountChoices calls the engine builtin calendarAccountChoices.
+func (qc *QueryClient) CalendarAccountChoices(ctx context.Context, args CalendarAccountChoicesArgs) (*Result, error) {
+	call := CalendarAccountChoicesBuild(args)
+	return qc.executeNamed(ctx, "calendarAccountChoices", call)
+}
+
+func CalendarAccountChoicesBuild(args CalendarAccountChoicesArgs) string {
+	_ = args
+	return "builtin calendarAccountChoices()"
+}
+
 // CalendarOccurrencesInWindow -- A page of the signed-in owner's calendar occurrences, including events that started before the half-open window. The opaque cursor continues the same person's window.
 type CalendarOccurrencesInWindowArgs struct {
 	WindowStart string
 	WindowEnd   string
+	AccountId   string
 	Cursor      string
 }
 
@@ -811,6 +827,13 @@ func CalendarOccurrencesInWindowBuild(args CalendarOccurrencesInWindowArgs) stri
 	}
 	b.WriteString("windowEnd: ")
 	b.WriteString(quoteMemQL(args.WindowEnd))
+	if args.AccountId != "" {
+		if b.Len() > 36 {
+			b.WriteString(", ")
+		}
+		b.WriteString("accountId: ")
+		b.WriteString(quoteMemQL(args.AccountId))
+	}
 	if args.Cursor != "" {
 		if b.Len() > 36 {
 			b.WriteString(", ")
@@ -2480,6 +2503,45 @@ func CancelGoalBuild(args CancelGoalArgs) string {
 		}
 		b.WriteString("reason: ")
 		b.WriteString(quoteMemQL(args.Reason))
+	}
+	b.WriteString(")")
+	return b.String()
+}
+
+// ClientAccountDirectoryPage -- Search current client service names and identifiers. Only a signed-in primary owner or developer can use this directory. Each result carries ID, service name and status.
+type ClientAccountDirectoryPageArgs struct {
+	Search             string
+	IncludeArchived    bool
+	IncludeArchivedSet bool // set true to send includeArchived; required because zero-value bool is ambiguous
+	Cursor             string
+}
+
+// ClientAccountDirectoryPage calls the engine builtin clientAccountDirectoryPage.
+func (qc *QueryClient) ClientAccountDirectoryPage(ctx context.Context, args ClientAccountDirectoryPageArgs) (*Result, error) {
+	call := ClientAccountDirectoryPageBuild(args)
+	return qc.executeNamed(ctx, "clientAccountDirectoryPage", call)
+}
+
+func ClientAccountDirectoryPageBuild(args ClientAccountDirectoryPageArgs) string {
+	var b strings.Builder
+	b.WriteString("builtin clientAccountDirectoryPage(")
+	if args.Search != "" {
+		b.WriteString("search: ")
+		b.WriteString(quoteMemQL(args.Search))
+	}
+	if args.IncludeArchivedSet {
+		if b.Len() > 35 {
+			b.WriteString(", ")
+		}
+		b.WriteString("includeArchived: ")
+		b.WriteString(fmt.Sprintf("%v", args.IncludeArchived))
+	}
+	if args.Cursor != "" {
+		if b.Len() > 35 {
+			b.WriteString(", ")
+		}
+		b.WriteString("cursor: ")
+		b.WriteString(quoteMemQL(args.Cursor))
 	}
 	b.WriteString(")")
 	return b.String()

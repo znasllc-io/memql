@@ -330,6 +330,9 @@ func (s *Exports) handleReadiness(ctx context.Context, args map[string]any, _ in
 	if err != nil {
 		return nil, err
 	}
+	if !s.inv.allowed(ctx, account, "export") {
+		return nil, errAccountAccess
+	}
 	r, err := s.Readiness(ctx, account)
 	if err != nil {
 		return nil, err
@@ -374,6 +377,9 @@ func (s *Exports) handlePrepare(ctx context.Context, args map[string]any, _ int)
 	account, err := accountArg(args, "accountExportPrepare")
 	if err != nil {
 		return nil, err
+	}
+	if !s.inv.allowed(ctx, account, "export") {
+		return nil, errAccountAccess
 	}
 	name, err := s.accountName(ctx, account)
 	if err != nil {
@@ -432,6 +438,11 @@ func (s *Exports) handleStart(ctx context.Context, args map[string]any, _ int) (
 	if err != nil {
 		return nil, err
 	}
+	if _, ok, err := s.visibleExport(ctx, id); err != nil {
+		return nil, fmt.Errorf("export could not be read; try again: %w", err)
+	} else if !ok {
+		return nil, expiredExportDraft()
+	}
 	x, ok, err := s.queue(ctx, id)
 	if err != nil {
 		return nil, fmt.Errorf("accountExportStart: %w", err)
@@ -460,6 +471,9 @@ func (s *Exports) handleList(ctx context.Context, args map[string]any, _ int) ([
 	account, err := accountArg(args, "accountExports")
 	if err != nil {
 		return nil, err
+	}
+	if !s.inv.allowed(ctx, account, "export") {
+		return nil, errAccountAccess
 	}
 	limit, err := intArg(args, "limit", exportListDefault)
 	if err != nil {
@@ -490,12 +504,26 @@ func (s *Exports) handleList(ctx context.Context, args map[string]any, _ int) ([
 	return append(out, n), nil
 }
 
+// By-id operations resolve the stored account again on every request, including
+// download retries. A removed grant and an unknown export have the same answer.
+func (s *Exports) visibleExport(ctx context.Context, id string) (Export, bool, error) {
+	get := s.get
+	if s.getHook != nil {
+		get = s.getHook
+	}
+	x, found, err := get(ctx, id)
+	if err != nil || !found || !s.inv.allowed(ctx, x.AccountID, "export") {
+		return Export{}, false, err
+	}
+	return x, true, nil
+}
+
 func (s *Exports) handleStatus(ctx context.Context, args map[string]any, _ int) ([]memorynodes.MemoryNode, error) {
 	id, err := exportIDArg(args, "accountExportStatus")
 	if err != nil {
 		return nil, err
 	}
-	x, ok, err := s.get(ctx, id)
+	x, ok, err := s.visibleExport(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -512,6 +540,11 @@ func (s *Exports) handleCancel(ctx context.Context, args map[string]any, _ int) 
 	id, err := exportIDArg(args, "accountExportCancel")
 	if err != nil {
 		return nil, err
+	}
+	if _, ok, err := s.visibleExport(ctx, id); err != nil {
+		return nil, err
+	} else if !ok {
+		return nil, notFound(id)
 	}
 	x, ok, err := s.cancel(ctx, id)
 	if err != nil {
@@ -538,7 +571,7 @@ func (s *Exports) handleRemove(ctx context.Context, args map[string]any, _ int) 
 	if err != nil {
 		return nil, err
 	}
-	x, ok, err := s.get(ctx, id)
+	x, ok, err := s.visibleExport(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -598,18 +631,33 @@ func (s *Exports) blobStore() (ExportBlobs, error) {
 // recorded once the file was committed; that key is the take-over's to delete,
 // and it is never served.
 func (s *Exports) ResolveExportForDownload(ctx context.Context, exportID string) (Export, bool, error) {
-	x, ok, err := s.get(ctx, strings.TrimSpace(exportID))
+	x, ok, err := s.visibleExport(ctx, strings.TrimSpace(exportID))
 	if err != nil || !ok {
 		return Export{}, false, err
 	}
-	if x.State != exportComplete || x.RemovedAt != nil || x.ObjectKey == "" {
+	if x.State != exportComplete || x.RemovedAt != nil || x.ObjectKey == "" || !primaryArchiveReadable(ctx, x) {
 		return Export{}, false, nil
 	}
 	return x, true, nil
 }
 
+// A historical self archive predating the per-version check cannot prove
+// what it carries. The requester may prepare a fresh export for review.
+func primaryArchiveReadable(ctx context.Context, x Export) bool {
+	if memql.BareShortId(x.AccountID) != primaryAccount {
+		return true
+	}
+	var r struct {
+		Verified bool `json:"verifiedPrimaryScope"`
+	}
+	return x.RequestedBy != "" && memql.BareShortId(x.RequestedBy) == memql.BareShortId(bulkPersonID(ctx)) && json.Unmarshal(x.Report, &r) == nil && r.Verified
+}
+
 // OpenExport streams the file from offset; length < 0 means to the end.
 func (s *Exports) OpenExport(ctx context.Context, x Export, offset, length int64) (io.ReadCloser, error) {
+	if !s.inv.allowed(ctx, x.AccountID, "export") || !primaryArchiveReadable(ctx, x) {
+		return nil, errAccountAccess
+	}
 	blobs, err := s.blobStore()
 	if err != nil {
 		return nil, err
@@ -874,11 +922,7 @@ const codeDraftExpired = "export_draft_expired"
 // lifetime and waiting for the sweep, is export_draft_expired; a lookup that
 // failed is its own error.
 func (s *Exports) notStartable(ctx context.Context, id string) error {
-	get := s.get
-	if s.getHook != nil {
-		get = s.getHook
-	}
-	x, ok, err := get(ctx, id)
+	x, ok, err := s.visibleExport(ctx, id)
 	if err != nil {
 		// A failed read says nothing about the draft, so it is not answered as
 		// expired: the person tries again rather than preparing a second one.
@@ -887,6 +931,10 @@ func (s *Exports) notStartable(ctx context.Context, id string) error {
 	if ok && x.State != exportDraft {
 		return fmt.Errorf("export %q is already %s, so it cannot be started again", id, x.State)
 	}
+	return expiredExportDraft()
+}
+
+func expiredExportDraft() error {
 	return fmt.Errorf("%s: This prepared export is no longer waiting to be started; prepare it again.", codeDraftExpired)
 }
 

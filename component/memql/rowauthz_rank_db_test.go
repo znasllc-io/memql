@@ -138,36 +138,21 @@ func TestRankVisibleReadsPerRankPairAgainstARealDatabase(t *testing.T) {
 	seedAccountOwnedBy(t, eng, dev, auth.RoleDeveloper, acctDev, "Developer's client")
 	seedAccountOwnedBy(t, eng, owner, auth.RoleOwner, acctOwner, "Owner's client")
 
+	// Each caller has a genuine viewer grant on the first two accounts.
+	// Neither standing rank nor legacy creator attribution reaches the others.
+	for _, client := range []string{acctAdmin, acctAdmin2} {
+		group := "acct-" + BareShortId(client)
+		seedGroup(t, eng, group, "Approved client", "account", client)
+		for _, person := range []string{admin, dev, owner} {
+			seedAuthorityFixture(t, eng, conceptIdentityGroupMembership, group+"-"+person, map[string]any{"groupId": group, "userId": person, "status": "active", "clientApprovedBy": "client-approver", "organizationRole": "viewer"})
+		}
+	}
 	cases := []struct {
-		name      string
-		actor     string
-		role      auth.Role
-		sees      []string
-		blind     []string
-		rationale string
+		name  string
+		actor string
+		role  auth.Role
 	}{
-		{
-			name:      "an admin sees their own, their PEER's, and nobody above",
-			actor:     admin,
-			role:      auth.RoleAdmin,
-			sees:      []string{acctAdmin, acctAdmin2},
-			blind:     []string{acctDev, acctOwner},
-			rationale: "D2 includes peers (<=), and excludes every higher rung",
-		},
-		{
-			name:      "a developer sees every account, the owner's included",
-			actor:     dev,
-			role:      auth.RoleDeveloper,
-			sees:      []string{acctAdmin, acctAdmin2, acctDev, acctOwner},
-			rationale: "developers and owners view and manage every account (owner's direction, 2026-11-10); the rank tier binds admins only (accountsStaff)",
-		},
-		{
-			name:      "an owner sees every rung",
-			actor:     owner,
-			role:      auth.RoleOwner,
-			sees:      []string{acctAdmin, acctAdmin2, acctDev, acctOwner},
-			rationale: "owner is the top rung, so <= admits everyone",
-		},
+		{"admin", admin, auth.RoleAdmin}, {"developer", dev, auth.RoleDeveloper}, {"owner", owner, auth.RoleOwner},
 	}
 
 	for _, c := range cases {
@@ -176,68 +161,48 @@ func TestRankVisibleReadsPerRankPairAgainstARealDatabase(t *testing.T) {
 			if got == nil {
 				t.Fatalf("the read was REFUSED for %s; this actor clears the construct floor", c.role)
 			}
-			for _, id := range c.sees {
+			for _, id := range []string{acctAdmin, acctAdmin2} {
 				if !got[BareShortId(id)] {
-					t.Fatalf("%s cannot see %s. %s", c.role, id, c.rationale)
+					t.Fatalf("%s cannot see the approved client %s", c.role, id)
 				}
 			}
-			for _, id := range c.blind {
+			for _, id := range []string{acctDev, acctOwner} {
 				if got[BareShortId(id)] {
-					t.Fatalf("%s CAN see %s, which is owned above their rank. %s", c.role, id, c.rationale)
+					t.Fatalf("%s can see an unapproved client %s", c.role, id)
 				}
 			}
 		})
 	}
 }
 
-// A developer reads AND edits an account the owner created; an admin still
-// cannot see it (owner's direction, 2026-11-10: "developers and owners should
-// have access" to every account, to view and to manage).
-//
-// The by-id read is the one the email preview (component/campaigns
-// email_render.go), the template and layout checks and the Deployables Client
-// card make as the signed-in person. Before this, a developer got zero rows
-// there: the preview said "organization is not active or accessible" and the
-// card showed the account's id instead of its name.
-func TestADeveloperReadsAndEditsAnOwnersAccount(t *testing.T) {
+// Staff can discover client organizations using service metadata.
+func TestPrimaryStaffBrowseServiceDirectoryWithoutReadingClientProfile(t *testing.T) {
 	eng, _, _ := sharedReadMergeEngine(t)
-	suffix := uniqueSuffix("staff1110")
-
-	owner := "sowner-" + suffix
-	dev := "sdev-" + suffix
-	admin := "sadmin-" + suffix
-	seedPrincipal(t, eng, owner, auth.RoleOwner)
+	suffix := uniqueSuffix("staffdirectory")
+	owner, dev := "owner-"+suffix, "dev-"+suffix
+	seedPrincipal(t, eng, owner, auth.RoleWriter)
 	seedPrincipal(t, eng, dev, auth.RoleDeveloper)
-	seedPrincipal(t, eng, admin, auth.RoleAdmin)
-
-	acct := "v1:accounts:account:s-" + suffix
-	seedAccountOwnedBy(t, eng, owner, auth.RoleOwner, acct, "Owner's client")
-	byId := fmt.Sprintf(`query clientAccountById(accountId: %s)`, langparser.QuoteString(BareShortId(acct)))
-
-	res, err := eng.Execute(rankActorCtx(dev, auth.RoleDeveloper), byId)
+	acct := "s-" + suffix
+	seedAuthorityFixture(t, eng, conceptAccountsAccount, acct, map[string]any{"status": "active", "name": "Service " + suffix, "ownerUserId": owner, "notes": "private-" + suffix})
+	ctx := rankActorCtx(dev, auth.RoleDeveloper)
+	rows, err := eng.Execute(ctx, fmt.Sprintf(`query clientAccountById(accountId: %q)`, acct))
+	if err != nil || len(MaterializeRows(rows)) != 0 {
+		t.Fatalf("private profile leaked or failed: %v", err)
+	}
+	directory, err := eng.Execute(ctx, fmt.Sprintf(`builtin clientAccountDirectoryPage(search: %q)`, acct))
 	if err != nil {
-		t.Fatalf("a developer's by-id read of the owner's account was refused: %v", err)
+		t.Fatal(err)
 	}
-	if n := len(res.Bundle.GetNodes()); n != 1 {
-		t.Fatalf("a developer read %d rows of the owner's account by id, want 1", n)
+	data := resultBlob(t, directory)
+	if !strings.Contains(data, "Service "+suffix) || strings.Contains(data, "private-"+suffix) {
+		t.Fatalf("invalid directory for staff: %s", data)
 	}
-
-	rename := fmt.Sprintf(`mutation updateClientAccount(accountId: %s, name: "Renamed by a developer")`,
-		langparser.QuoteString(BareShortId(acct)))
-	if _, err := eng.Execute(rankActorCtx(dev, auth.RoleDeveloper), rename); err != nil {
-		t.Fatalf("a developer could not edit the owner's account: %v", err)
+	if _, err := eng.Execute(ctx, fmt.Sprintf(`mutation updateClientAccount(accountId: %q, name: "unauthorized rename")`, acct)); err == nil {
+		t.Fatal("unapproved primary staff edited private client profile")
 	}
-	res, err = eng.Execute(rankActorCtx(owner, auth.RoleOwner), byId)
-	if err != nil || len(res.Bundle.GetNodes()) != 1 {
-		t.Fatalf("the owner's read-back failed: %v", err)
-	}
-	if name := res.Bundle.GetNodes()[0].GetPayload().AsMap()["name"]; name != "Renamed by a developer" {
-		t.Fatalf("after the developer's edit the account is named %v", name)
-	}
-
-	res, err = eng.Execute(rankActorCtx(admin, auth.RoleAdmin), byId)
-	if err == nil && len(res.Bundle.GetNodes()) != 0 {
-		t.Fatal("an admin can read an account owned above their rank; the rank tier must still bind admins")
+	search, err := eng.Execute(ctx, fmt.Sprintf(`builtin clientAccountDirectoryPage(search: %q)`, "private-"+suffix))
+	if err != nil || strings.Contains(resultBlob(t, search), acct) {
+		t.Fatalf("private fields affected service directory search: %v", err)
 	}
 }
 
@@ -312,6 +277,9 @@ func TestAPageFullOfHigherRankedRowsDoesNotReadAsExhaustion(t *testing.T) {
 	// Directly behind the wall, so the first page past it must carry it.
 	visible := "v1:accounts:account:ab-" + suffix
 	seedAccountOwnedBy(t, eng, admin, auth.RoleAdmin, visible, "AAB visible")
+	group := "acct-" + BareShortId(visible)
+	seedGroup(t, eng, group, "AAB visible", "account", visible)
+	seedAuthorityFixture(t, eng, conceptIdentityGroupMembership, group+"-admin", map[string]any{"groupId": group, "userId": admin, "status": "active", "clientApprovedBy": owner})
 
 	call := fmt.Sprintf(`paginate(query clientAccountsAll(includeArchived: true), %d)`, pageSize)
 	ctx := rankActorCtx(admin, auth.RoleAdmin)

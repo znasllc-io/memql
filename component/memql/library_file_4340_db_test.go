@@ -249,18 +249,9 @@ func TestArchiveHidesTheArtifactAndArchivesTheFile(t *testing.T) {
 	}
 }
 
-// TestClusterOwnerSeesEveryLibraryRow is claim 4: the composite half of
-// the tier.
-//
-// Measured on the UNBOUND path deliberately. Every named read over these
-// concepts also carries an authored `ownerUserId==actor.userId` conjunct,
-// which ANDs with the injected term -- so a cluster owner calling
-// libraryFilesForOwner() correctly sees only their own rows, and a test
-// that asserted the bypass there would be asserting the authored filter,
-// not the tier. A raw query string has no declared binding at all, so the
-// per-row admission gate is the only thing deciding, and that gate is
-// where ClusterOwnerBypass lives.
-func TestClusterOwnerSeesEveryLibraryRow(t *testing.T) {
+// A human cluster owner does not inherit access to a private file, including
+// through an unbound read where no named query supplied an owner filter.
+func TestPrivateLibraryRowNeedsItsOwner(t *testing.T) {
 	eng, _, _ := sharedReadMergeEngine(t)
 
 	suffix := uniqueSuffix("library4340admin")
@@ -295,12 +286,14 @@ func TestClusterOwnerSeesEveryLibraryRow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("cluster owner reading v1:library:file: %v", err)
 	}
-	if blob := resultBlob(t, ownerRes); !strings.Contains(blob, fileId) {
-		t.Fatalf("a cluster owner cannot see another user's library file. That is the whole "+
-			"point of the COMPOSITE tier (memql#4312): a plain owner= tier has no cluster-owner "+
-			"bypass, so declaring the operator surface plain-owned hides every other user's rows "+
-			"from the operator too.\n  owner saw: %s", blob)
+	if blob := resultBlob(t, ownerRes); strings.Contains(blob, fileId) {
+		t.Fatal("primary owner read someone else's private file")
 	}
+	own, err := eng.Execute(ctxA, `concept=="v1:library:file"`)
+	if err != nil || !strings.Contains(resultBlob(t, own), fileId) {
+		t.Fatalf("file owner did not retain the same read: %v", err)
+	}
+
 }
 
 // TestArchivedFilterKeepsRowsWrittenBeforeTheFieldExisted pins the one

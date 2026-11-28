@@ -10,6 +10,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -39,6 +40,15 @@ var fixtureConcepts = []*memorynodes.Concept{
 
 // runConcept is listed in memorynodes.HasLiveness.
 const runConcept = "v1:pipelines:run"
+
+// Storage fixtures exercise ordering, counters, recovery and object lifecycle
+// after admission. Consent-specific tests install a restricted authorizer.
+func newStorageTestIntegration(db func() *bun.DB, concepts func() []*memorynodes.Concept, held bool, logger *slog.Logger) *Integration {
+	i := New(db, concepts, held, logger)
+	i.accountAccess = func(context.Context, string, string) bool { return true }
+	i.unassignedAccess = func(context.Context, string, string) bool { return true }
+	return i
+}
 
 func fixtureLister() []*memorynodes.Concept { return fixtureConcepts }
 
@@ -151,7 +161,7 @@ func conceptLine(concept, namespace, name string, rows, versions float64) map[st
 func TestAccountInventoryCountsOnlyTheAccountsDeclaredConcepts(t *testing.T) {
 	db := openTempDB(t)
 	seedTwoAccounts(t, db)
-	i := New(func() *bun.DB { return db }, fixtureLister, false, nil)
+	i := newStorageTestIntegration(func() *bun.DB { return db }, fixtureLister, false, nil)
 	ctx := context.Background()
 
 	acme := []map[string]any{
@@ -189,7 +199,7 @@ func TestAccountInventoryCountsOnlyTheAccountsDeclaredConcepts(t *testing.T) {
 func TestAccountInventoryCountsARowUnderTheAccountItsNewestVersionNames(t *testing.T) {
 	db := openTempDB(t)
 	seedTwoAccounts(t, db)
-	i := New(func() *bun.DB { return db }, fixtureLister, false, nil)
+	i := newStorageTestIntegration(func() *bun.DB { return db }, fixtureLister, false, nil)
 	ctx := context.Background()
 
 	// t5 moved from acme to globex: globex's, with both versions.
@@ -228,7 +238,7 @@ func TestAccountInventoryCountsARowUnderTheAccountItsNewestVersionNames(t *testi
 func TestAccountInventoryRefusesAnEmptyOrUnknownAccount(t *testing.T) {
 	db := openTempDB(t)
 	seedTwoAccounts(t, db)
-	i := New(func() *bun.DB { return db }, fixtureLister, false, nil)
+	i := newStorageTestIntegration(func() *bun.DB { return db }, fixtureLister, false, nil)
 	for raw, want := range map[string]string{
 		"":                     "accountId is empty",
 		"   ":                  "accountId is empty",
@@ -248,13 +258,13 @@ func TestAccountAssignmentStatusOnEmptyTablesIsTheSwitchAlone(t *testing.T) {
 	db := openTempDB(t)
 	ctx := context.Background()
 	// No switch row at all reads as off, which is what the engine does too.
-	nodes, err := New(func() *bun.DB { return db }, fixtureLister, false, nil).handleAssignmentStatus(ctx, nil, 0)
+	nodes, err := newStorageTestIntegration(func() *bun.DB { return db }, fixtureLister, false, nil).handleAssignmentStatus(ctx, nil, 0)
 	require.NoError(t, err)
 	require.Equal(t, []map[string]any{{"kind": "switch", "enabled": false, "held": false}}, payloads(t, nodes))
 
 	_, err = db.DB.ExecContext(ctx, `INSERT INTO account_stamping_storage DEFAULT VALUES`)
 	require.NoError(t, err)
-	nodes, err = New(func() *bun.DB { return db }, fixtureLister, true, nil).handleAssignmentStatus(ctx, nil, 0)
+	nodes, err = newStorageTestIntegration(func() *bun.DB { return db }, fixtureLister, true, nil).handleAssignmentStatus(ctx, nil, 0)
 	require.NoError(t, err)
 	require.Equal(t, []map[string]any{{"kind": "switch", "enabled": false, "held": true}}, payloads(t, nodes))
 }
@@ -280,7 +290,7 @@ func TestAccountAssignmentStatusReportsProgressTotalsAndOpenConflicts(t *testing
 	exec(`INSERT INTO account_assignment_conflict (concept, row_id, kind, detail, found_at) VALUES ('v1:testa:note', 'v1:testa:note:n7', 'several_accounts', 'acme and globex', $1)`, finished)
 	exec(`INSERT INTO account_assignment_conflict (concept, row_id, kind, found_at, resolved_at) VALUES ('v1:testa:note', 'v1:testa:note:n6', 'several_accounts', $1, $1)`, finished)
 
-	nodes, err := New(func() *bun.DB { return db }, fixtureLister, false, nil).handleAssignmentStatus(ctx, nil, 0)
+	nodes, err := newStorageTestIntegration(func() *bun.DB { return db }, fixtureLister, false, nil).handleAssignmentStatus(ctx, nil, 0)
 	require.NoError(t, err)
 	at := func(ts time.Time) string { return ts.UTC().Format(time.RFC3339Nano) }
 	require.Equal(t, []map[string]any{
@@ -302,7 +312,7 @@ func TestAccountAssignmentStatusReportsProgressTotalsAndOpenConflicts(t *testing
 
 	// Totals that do not arrive in time are left out; the rest of the status
 	// still answers.
-	slow := New(func() *bun.DB { return db }, fixtureLister, false, nil)
+	slow := newStorageTestIntegration(func() *bun.DB { return db }, fixtureLister, false, nil)
 	slow.totalsDeadline = time.Nanosecond
 	nodes, err = slow.handleAssignmentStatus(ctx, nil, 0)
 	require.NoError(t, err)
@@ -330,7 +340,7 @@ func TestAccountAssignmentStatusTotalsCountARowUnderItsNewestAccount(t *testing.
 	version(t, db, runConcept, runConcept+":r2", 1, map[string]any{"state": "running"})
 	versionIn(t, db, "memory_liveness", runConcept, runConcept+":r2", 2, map[string]any{"accountId": "acme"})
 
-	nodes, err := New(func() *bun.DB { return db }, fixtureLister, false, nil).handleAssignmentStatus(ctx, nil, 0)
+	nodes, err := newStorageTestIntegration(func() *bun.DB { return db }, fixtureLister, false, nil).handleAssignmentStatus(ctx, nil, 0)
 	require.NoError(t, err)
 	var accounts []map[string]any
 	for _, p := range payloads(t, nodes) {
@@ -354,7 +364,7 @@ func TestAccountAssignmentStatusShowsNoTotalsBeforeTheSwitch(t *testing.T) {
 	ctx := context.Background()
 	_, err := db.DB.ExecContext(ctx, `INSERT INTO account_stamping_storage (enabled) VALUES (false)`)
 	require.NoError(t, err)
-	nodes, err := New(func() *bun.DB { return db }, fixtureLister, false, nil).handleAssignmentStatus(ctx, nil, 0)
+	nodes, err := newStorageTestIntegration(func() *bun.DB { return db }, fixtureLister, false, nil).handleAssignmentStatus(ctx, nil, 0)
 	require.NoError(t, err)
 	require.Equal(t, []map[string]any{{"kind": "switch", "enabled": false, "held": false}}, payloads(t, nodes))
 }
@@ -362,7 +372,7 @@ func TestAccountAssignmentStatusShowsNoTotalsBeforeTheSwitch(t *testing.T) {
 func TestAccountInventoryPastItsDeadlineRefusesInWords(t *testing.T) {
 	db := openTempDB(t)
 	seedTwoAccounts(t, db)
-	i := New(func() *bun.DB { return db }, fixtureLister, false, nil)
+	i := newStorageTestIntegration(func() *bun.DB { return db }, fixtureLister, false, nil)
 	i.inventoryDeadline = time.Nanosecond
 	_, err := i.handleInventory(context.Background(), map[string]any{"accountId": "acme"}, 0)
 	require.EqualError(t, err, "account_inventory_too_large: This account holds too many rows to count here. An export does not depend on these counts.")

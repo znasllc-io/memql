@@ -9,54 +9,55 @@ import (
 	"github.com/znasllc-io/memql/component/auth"
 )
 
-// THE STANDING STAFF RULE (groups-and-grants design, D6): developer rank and
-// above are standing members of every account-kind group. The account
-// hierarchy (2026-11-26) answers client authority from the account's owner and
-// its membership rows only, so a cluster developer who was never placed in a
-// client's group could not open that client's people at all
-// ("account_access_refused"). These tests hold the rule on the hierarchy: a
-// cluster developer manages every client account as its Developer, below the
-// client's owner and never over a peer, and a cluster admin is not staff.
-func TestAccountHierarchyStaffDeveloperManagesEveryClientAccount(t *testing.T) {
+// A primary role manages service settings; admitting people belongs to the client.
+func TestAccountHierarchyServiceStaffMaySetCeilingOnly(t *testing.T) {
 	e, account, revision := hierarchyFixture(t)
 	seedPrincipal(t, e, "staff-dev", auth.RoleDeveloper)
-	seedPrincipal(t, e, "cluster-admin", auth.RoleAdmin)
-
-	state, err := hierarchyCall(t, e, "staff-dev", auth.RoleDeveloper, account, nil)
-	require.NoError(t, err, "a cluster developer is standing staff of every client account")
-	require.Equal(t, "developer", state["actorRole"])
-
-	_, err = hierarchyCall(t, e, "cluster-admin", auth.RoleAdmin, account, nil)
-	require.ErrorContains(t, err, "account_access_refused", "the standing staff rule starts at developer rank")
-
-	staff := func(args map[string]any) (map[string]any, error) {
-		args["revision"] = revision
-		next, err := hierarchyCall(t, e, "staff-dev", auth.RoleDeveloper, account, args)
-		if err == nil {
-			revision = fmt.Sprint(next["revision"])
+	for actor, role := range map[string]auth.Role{"staff-dev": auth.RoleDeveloper, "primary-owner": auth.RoleOwner} {
+		state, err := hierarchyCall(t, e, actor, role, account, nil)
+		require.NoError(t, err)
+		require.Equal(t, "", state["actorRole"])
+		require.Equal(t, false, state["canManageMembers"])
+		require.Equal(t, true, state["assignsApps"])
+		for _, field := range []string{"people", "candidates", "invitations", "groups", "transferCandidates"} {
+			require.Empty(t, state[field])
 		}
-		return next, err
+		for _, operation := range []string{"members", "groupMembers", "transfer", "createGroup", "updateGroup", "groupApps", "revokeInvitation"} {
+			_, err = hierarchyCall(t, e, actor, role, account, map[string]any{"revision": revision, "operation": operation, "userId": "member", "userIds": []string{"member", actor}, "role": "developer"})
+			require.ErrorContains(t, err, "account_access_refused")
+		}
 	}
-	// People below Developer: a member's role and apps within the ceiling.
-	_, err = staff(map[string]any{"operation": "members", "userIds": []string{"member"}, "role": "member", "apps": []string{"app:deployables"}})
+}
+
+func TestAccountHierarchyStaffNeedsIndependentApproval(t *testing.T) {
+	e, account, revision := hierarchyFixture(t)
+	seedPrincipal(t, e, "staff-dev", auth.RoleDeveloper)
+	// A historic unendorsed staff canonical membership cannot admit the person.
+	seedMembership(t, e, "acct-client", "staff-dev", "active")
+	state, err := hierarchyCall(t, e, "staff-dev", auth.RoleDeveloper, account, nil)
 	require.NoError(t, err)
-	// Somebody who is not in the account yet, as the cluster owner may.
-	_, err = staff(map[string]any{"operation": "members", "userIds": []string{"stranger"}, "role": "viewer"})
-	require.NoError(t, err)
-	// Never the client's owner.
-	_, err = staff(map[string]any{"operation": "members", "userIds": []string{"client-owner"}, "role": "viewer"})
-	require.ErrorContains(t, err, "account_member_refused")
-	// Never a peer: a client Developer is not below a staff Developer.
-	_, err = hierarchyCall(t, e, "client-owner", auth.Role("viewer"), account, map[string]any{"revision": revision, "operation": "members", "userIds": []string{"developer-a"}, "role": "developer"})
-	require.NoError(t, err)
+	require.Equal(t, false, state["canManageMembers"])
+	change := func(actor string, role auth.Role, args map[string]any) error {
+		args["revision"] = revision
+		state, err = hierarchyCall(t, e, actor, role, account, args)
+		if err == nil {
+			revision = fmt.Sprint(state["revision"])
+		}
+		return err
+	}
+	require.NoError(t, change("client-owner", "viewer", map[string]any{"operation": "members", "userIds": []string{"staff-dev"}, "role": "developer"}))
 	state, err = hierarchyCall(t, e, "staff-dev", auth.RoleDeveloper, account, nil)
 	require.NoError(t, err)
-	revision = fmt.Sprint(state["revision"])
-	_, err = staff(map[string]any{"operation": "members", "userIds": []string{"developer-a"}, "role": "viewer"})
-	require.ErrorContains(t, err, "account_member_refused")
-	// Ownership stays the owner's to transfer.
-	_, err = staff(map[string]any{"operation": "transfer", "userId": "member"})
-	require.ErrorContains(t, err, "account_transfer_refused")
+	require.Equal(t, "developer", state["actorRole"])
+	require.True(t, state["canManageMembers"].(bool))
+	require.ErrorContains(t, change("staff-dev", auth.RoleDeveloper, map[string]any{"operation": "members", "userIds": []string{"member", "staff-dev"}, "role": "admin"}), "account_member_refused")
+	require.ErrorContains(t, change("staff-dev", auth.RoleDeveloper, map[string]any{"operation": "transfer", "userId": "staff-dev"}), "account_transfer_refused")
+	require.NoError(t, change("client-owner", "viewer", map[string]any{"operation": "transfer", "userId": "staff-dev"}))
+	require.Equal(t, "staff-dev", state["ownerUserId"])
+	require.NoError(t, change("staff-dev", auth.RoleDeveloper, map[string]any{"operation": "transfer", "userId": "client-owner"}))
+	state, err = hierarchyCall(t, e, "staff-dev", auth.RoleDeveloper, account, nil)
+	require.NoError(t, err)
+	require.Equal(t, false, state["canManageMembers"], "handing a client over does not grant the departing primary operator Developer")
 }
 
 // D6 is about client accounts. On the primary account a membership change
@@ -77,52 +78,6 @@ func TestAccountHierarchyStaffRuleStaysOffThePrimaryAccount(t *testing.T) {
 	row, _, err := authorityRow(context.Background(), e.database(), conceptIdentityUser, "client-owner")
 	require.NoError(t, err)
 	require.Equal(t, "viewer", accountRowPayload(row)["role"], "a refused change must leave the cluster role alone")
-}
-
-// Staff already stand in every client account. Writing a membership row for a
-// fellow staff developer would only misstate them (a "viewer" who manages as
-// Developer) and act on a peer, so a staff developer neither sees nor places them.
-func TestAccountHierarchyStaffDoesNotPlacePeerStaff(t *testing.T) {
-	e, account, _ := hierarchyFixture(t)
-	seedPrincipal(t, e, "staff-dev", auth.RoleDeveloper)
-	seedPrincipal(t, e, "staff-dev-2", auth.RoleDeveloper)
-	state, err := hierarchyCall(t, e, "staff-dev", auth.RoleDeveloper, account, nil)
-	require.NoError(t, err)
-	ids := map[any]bool{}
-	for _, c := range state["candidates"].([]any) {
-		ids[c.(map[string]any)["id"]] = true
-	}
-	require.True(t, ids["stranger"], "people outside the client are offered")
-	require.False(t, ids["staff-dev-2"], "a peer staff developer is not offered")
-	require.False(t, ids["staff-dev"], "nor the actor")
-	_, err = hierarchyCall(t, e, "staff-dev", auth.RoleDeveloper, account, map[string]any{"revision": fmt.Sprint(state["revision"]), "operation": "members", "userIds": []string{"staff-dev-2"}, "role": "viewer"})
-	require.ErrorContains(t, err, "account_member_refused")
-}
-
-// A primary developer may already have a client membership from before their
-// promotion. That lower account role must not let a peer manage them.
-func TestAccountHierarchyStaffCannotManageAnAlreadyPlacedPeer(t *testing.T) {
-	for _, operation := range []string{"members", "groupMembers"} {
-		for _, remove := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s/remove=%t", operation, remove), func(t *testing.T) {
-				e, account, revision := hierarchyFixture(t)
-				seedPrincipal(t, e, "staff-dev", auth.RoleDeveloper)
-				seedPrincipal(t, e, "developer-a", auth.RoleDeveloper)
-				seedGroup(t, e, "staff-team", "Staff team", "custom", account)
-				seedMembership(t, e, "staff-team", "developer-a", "active")
-				_, err := hierarchyCall(t, e, "staff-dev", auth.RoleDeveloper, account, map[string]any{
-					"revision": revision, "operation": operation, "groupId": "staff-team",
-					"userIds": []string{"developer-a"}, "role": "admin", "remove": remove,
-				})
-				require.ErrorContains(t, err, "account_member_refused")
-				_, err = hierarchyCall(t, e, "primary-owner", auth.RoleOwner, account, map[string]any{
-					"revision": revision, "operation": operation, "groupId": "staff-team",
-					"userIds": []string{"developer-a"}, "role": "admin", "remove": remove,
-				})
-				require.NoError(t, err, "the cluster owner retains authority over the membership")
-			})
-		}
-	}
 }
 
 func TestAccountHierarchyStaffRequiresActiveUnscopedRank(t *testing.T) {
@@ -158,49 +113,6 @@ func TestAccountHierarchyStaffRequiresActiveUnscopedRank(t *testing.T) {
 	}
 }
 
-func TestAccountHierarchyStaffManagesGroupsWithinTheAccount(t *testing.T) {
-	e, account, revision := hierarchyFixture(t)
-	seedPrincipal(t, e, "staff-dev", auth.RoleDeveloper)
-	seedGroup(t, e, "other-team", "Other team", "custom", "other")
-	staff := func(args map[string]any) (map[string]any, error) {
-		t.Helper()
-		args["revision"] = revision
-		state, err := hierarchyCall(t, e, "staff-dev", auth.RoleDeveloper, account, args)
-		if err == nil {
-			revision = fmt.Sprint(state["revision"])
-		}
-		return state, err
-	}
-	_, err := staff(map[string]any{"operation": "members", "userIds": []string{"member"}, "role": "member"})
-	require.NoError(t, err)
-	state, err := staff(map[string]any{"operation": "createGroup", "name": "Reviewers"})
-	require.NoError(t, err)
-	groupID := fmt.Sprint(state["groupId"])
-	_, err = staff(map[string]any{"operation": "groupMembers", "groupId": groupID, "userIds": []string{"member"}})
-	require.NoError(t, err)
-	_, err = staff(map[string]any{"operation": "groupApps", "groupId": groupID, "apps": []string{"app:deployables"}})
-	require.NoError(t, err)
-	memberCtx := contextWithAccountScopeMemo(rankActorCtx("member", auth.Role("viewer")), e)
-	require.True(t, e.OrganizationCapable(memberCtx, account, auth.VerbRead, "app:deployables"))
-	require.False(t, e.OrganizationCapable(memberCtx, account, auth.VerbRead, "app:files"))
-	_, err = staff(map[string]any{"operation": "groupApps", "groupId": groupID, "apps": []string{"app:files"}})
-	require.ErrorContains(t, err, "account_apps_refused")
-	for _, target := range []string{"client-owner", "stranger"} {
-		_, err = staff(map[string]any{"operation": "groupMembers", "groupId": groupID, "userIds": []string{target}})
-		require.ErrorContains(t, err, "account_member_refused")
-	}
-	for _, operation := range []string{"groupMembers", "groupApps"} {
-		_, err = staff(map[string]any{"operation": operation, "groupId": "other-team", "userIds": []string{"member"}, "apps": []string{"app:deployables"}})
-		require.ErrorContains(t, err, "account_group_refused")
-	}
-	_, err = staff(map[string]any{"operation": "groupMembers", "groupId": groupID, "userIds": []string{"member"}, "remove": true})
-	require.NoError(t, err)
-	row, found, err := authorityRow(context.Background(), e.database(), conceptIdentityGroupMembership, groupID+"-member")
-	require.NoError(t, err)
-	require.True(t, found)
-	require.Equal(t, "removed", accountRowPayload(row)["status"])
-}
-
 // A client's app list (its ceiling) is cluster staff's to set: the cluster
 // owner's and, under D6, a cluster developer's. A client's own owner still
 // distributes only what that list holds. The roster says which, so the
@@ -231,60 +143,52 @@ func TestAccountHierarchyStaffDeveloperAssignsClientApps(t *testing.T) {
 	require.ErrorContains(t, err, "account_apps_refused")
 }
 
-// THE CLIENT ONBOARDING A PRIMARY DEVELOPER DOES ALONE, end to end on the
-// engine: give the client its apps, pass the invitation authority, place the
-// arrival, raise them to Admin, and the client opens exactly those apps.
-// The identity half of the invitation (a manager whose actorRole is
-// "developer" may issue a Viewer invitation into the client's account group)
-// is TestAccountManagerInvitationIsBoundedByCurrentAccountAuthority in
-// component/identity/adminops; this test proves the engine gives a primary
-// developer exactly the actorRole and group that test admits.
-func TestAccountHierarchyStaffDeveloperOnboardsAClient(t *testing.T) {
+func TestAccountHierarchyInvitationRechecksCurrentClientAuthority(t *testing.T) {
 	e, account, revision := hierarchyFixture(t)
-	seedPrincipal(t, e, "staff-dev", auth.RoleDeveloper)
-	seedPrincipal(t, e, "new-client", auth.Role("viewer"))
-	staff := func(args map[string]any) map[string]any {
-		t.Helper()
-		if args != nil {
-			args["revision"] = revision
-		}
-		state, err := hierarchyCall(t, e, "staff-dev", auth.RoleDeveloper, account, args)
-		require.NoError(t, err)
-		revision = fmt.Sprint(state["revision"])
-		return state
-	}
+	ctx := context.Background()
+	groups := []string{"acct-" + account}
+	seedPrincipal(t, e, "support", auth.RoleDeveloper)
+	require.False(t, e.CanRedeemInvitationGroups(ctx, "support", groups))
+	state, err := hierarchyCall(t, e, "client-owner", auth.Role("viewer"), account, map[string]any{"revision": revision, "operation": "members", "userIds": []string{"support"}, "role": "admin"})
+	require.NoError(t, err)
+	require.True(t, e.CanRedeemInvitationGroups(ctx, "support", groups))
+	require.False(t, e.CanRedeemInvitationGroups(ctx, "support", []string{"acct-client", "acct-other"}))
+	_, err = hierarchyCall(t, e, "client-owner", auth.Role("viewer"), account, map[string]any{"revision": state["revision"], "operation": "members", "userIds": []string{"support"}, "remove": true})
+	require.NoError(t, err)
+	require.False(t, e.CanRedeemInvitationGroups(ctx, "support", groups))
+	_, err = e.Execute(auth.ContextWithInternalOrigin(auth.ContextWithSystemActor(ctx, "permission-test")), `mutation writeGroupMembership(membershipId:"acct-client-stranger",groupId:"acct-client",userId:"stranger",origin:"invitation",status:"active",accountId:"client",addedBy:"support")`)
+	require.ErrorContains(t, err, "account_invitation_refused")
+	_, err = e.Execute(auth.ContextWithInternalOrigin(auth.ContextWithSystemActor(ctx, "permission-test")), `mutation writeGroupMembership(membershipId:"acct-client-stranger",groupId:"acct-client",userId:"stranger",origin:"invitation",status:"active",accountId:"client",addedBy:"client-owner")`)
+	require.NoError(t, err)
+}
 
-	// 1. The client's apps: Files (sharing is its part), Email, Deployables
-	//    (reviews, sales and the store are its parts).
-	staff(map[string]any{"operation": "apps", "apps": []string{"app:deployables", "app:email", "app:files"}})
+func TestAccountHierarchyGrantWriterRequiresClientApproval(t *testing.T) {
+	e, account, _ := hierarchyFixture(t)
+	seedPrincipal(t, e, "support", auth.RoleDeveloper)
+	q := `mutation writeGrant(grantId:"test-grant",subjectKind:"group",subjectId:"acct-client",verb:"read",resourceType:"app:email",effect:"allow",grantedBy:"support")`
+	_, err := e.Execute(auth.ContextWithInternalOrigin(rankActorCtx("support", auth.RoleDeveloper)), q)
+	require.ErrorContains(t, err, "client_grant_refused")
+	require.ErrorContains(t, rawInsertFor(t, rankActorCtx("primary-owner", auth.RoleOwner), e, conceptRbacGrant, "raw-grant", map[string]any{"subjectKind": "group", "subjectId": "acct-client", "verb": "read", "resourceType": "app:email", "effect": "allow", "active": true}), "account_grant_managed")
+	err = validateAccountGrantAppend(auth.ContextWithInternalOrigin(rankActorCtx("primary-owner", auth.RoleOwner)), e.database(), "v1:rbac:role", nil, map[string]any{"slug": "operator-team", "accountId": account})
+	require.ErrorContains(t, err, "client_grant_refused")
+}
 
-	// 2. The invitation authority's two inputs (accountInvitationAuthority).
-	state := staff(nil)
-	require.Equal(t, "developer", state["actorRole"])
-	groups := map[any]bool{}
-	for _, g := range state["groups"].([]any) {
-		groups[g.(map[string]any)["id"]] = true
-	}
-	require.True(t, groups["acct-client"], "the client's account group is one a staff developer may invite into")
-
-	// 3. The accepted invitation places the arrival in that group, as a Viewer.
-	seedMembership(t, e, "acct-client", "new-client", "active")
-	state = staff(nil)
-	roles := map[any]any{}
-	for _, p := range state["people"].([]any) {
-		roles[p.(map[string]any)["id"]] = p.(map[string]any)["role"]
-	}
-	require.Equal(t, "viewer", roles["new-client"])
-
-	// 4. The primary developer raises them to Admin.
-	staff(map[string]any{"operation": "members", "userIds": []string{"new-client"}, "role": "admin"})
-
-	// 5. The client opens exactly the apps on the list, with write where it matters.
-	ctx := contextWithAccountScopeMemo(rankActorCtx("new-client", auth.Role("viewer")), e)
-	require.True(t, e.OrganizationCapable(ctx, account, auth.VerbRead, "app:files"))
-	require.True(t, e.OrganizationCapable(ctx, account, auth.VerbExecute, "app:files/share"))
-	require.True(t, e.OrganizationCapable(ctx, account, auth.VerbRead, "app:email"))
-	require.True(t, e.OrganizationCapable(ctx, account, auth.VerbRead, "app:deployables/reviews"))
-	require.False(t, e.OrganizationCapable(ctx, account, auth.VerbRead, "app:pipelines"), "nothing beyond the client's list")
-	require.False(t, e.OrganizationCapable(ctx, "other", auth.VerbRead, "app:files"), "nothing in another client's account")
+func TestAccountHierarchyManagerCannotWidenOwnApps(t *testing.T) {
+	e, account, revision := hierarchyFixture(t)
+	seedPrincipal(t, e, "support", auth.RoleDeveloper)
+	state, err := hierarchyCall(t, e, "client-owner", auth.Role("viewer"), account, map[string]any{"revision": revision, "operation": "members", "userIds": []string{"support"}, "role": "admin"})
+	require.NoError(t, err)
+	state, err = hierarchyCall(t, e, "client-owner", auth.Role("viewer"), account, map[string]any{"revision": state["revision"], "operation": "createGroup", "name": "Support"})
+	require.NoError(t, err)
+	group := state["groupId"]
+	state, err = hierarchyCall(t, e, "client-owner", auth.Role("viewer"), account, map[string]any{"revision": state["revision"], "operation": "groupMembers", "groupId": group, "userIds": []string{"support"}})
+	require.NoError(t, err)
+	_, err = hierarchyCall(t, e, "support", auth.RoleDeveloper, account, map[string]any{"revision": state["revision"], "operation": "groupApps", "groupId": group, "apps": []string{"app:email"}})
+	require.ErrorContains(t, err, "account_group_refused")
+	_, err = hierarchyCall(t, e, "support", auth.RoleDeveloper, account, map[string]any{"revision": state["revision"], "operation": "apps", "apps": []string{"app:email", "app:files"}})
+	require.ErrorContains(t, err, "account_apps_self_grant")
+	state, err = hierarchyCall(t, e, "primary-owner", auth.RoleOwner, account, map[string]any{"revision": state["revision"], "operation": "apps", "apps": []string{"app:email", "app:files"}})
+	require.NoError(t, err)
+	_, err = hierarchyCall(t, e, "support", auth.RoleDeveloper, account, map[string]any{"revision": state["revision"], "operation": "apps", "apps": []string{"app:email"}})
+	require.NoError(t, err)
 }

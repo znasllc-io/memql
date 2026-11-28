@@ -232,8 +232,15 @@ func TestOrganizationPersistedAttributionAndCrossReplicaMembership(t *testing.T)
 		if account != "" {
 			argument, want = ", accountId: "+langparser.QuoteString(account), conceptAccountsAccount+":"+account
 		}
-		if _, err := receiver.Execute(remoteOwnerCtx, fmt.Sprintf(`mutation createSite(siteId: %s, hostname: %s, bundleRef: %s%s)`, langparser.QuoteString(id), langparser.QuoteString(id+"."+siteHostnamePolicyDomain()), langparser.QuoteString("blob://sites/"+id+"/v1/"), argument)); err != nil {
-			t.Fatalf("operator site after hop (account %q): %v", account, err)
+		_, err := receiver.Execute(remoteOwnerCtx, fmt.Sprintf(`mutation createSite(siteId: %s, hostname: %s, bundleRef: %s%s)`, langparser.QuoteString(id), langparser.QuoteString(id+"."+siteHostnamePolicyDomain()), langparser.QuoteString("blob://sites/"+id+"/v1/"), argument))
+		if account != "" {
+			if err == nil {
+				t.Fatal("forwarded primary role created an unapproved client's site")
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatalf("primary account create after hop: %v", err)
 		}
 		var rows []memorynodes.MemoryNode
 		if err := db.NewSelect().Model(&rows).Where("id = ?", "v1:platform:site:"+id).OrderExpr(`"createdAt" DESC`).Limit(1).Scan(context.Background()); err != nil {
@@ -327,7 +334,7 @@ func TestOrganizationPersistedAttributionAndCrossReplicaMembership(t *testing.T)
 	if err := organizationInsert(t, receiver, delegatedCtx, "v1:campaigns:audience", "delegated-beta-"+suffix, map[string]any{"name": "Denied", "accountId": beta}); err == nil {
 		t.Fatal("Acme data grant permitted a Beta create")
 	}
-	if err := organizationInsert(t, engine, rankActorCtx(operator, auth.RoleOwner), "v1:campaigns:audience", "beta-source-"+suffix, map[string]any{"name": "Beta source", "accountId": beta, "ownerUserId": operator}); err != nil {
+	if err := organizationInsert(t, engine, groupSeedCtx(), "v1:campaigns:audience", "beta-source-"+suffix, map[string]any{"name": "Beta source", "accountId": beta, "ownerUserId": operator}); err != nil {
 		t.Fatal(err)
 	}
 	if err := organizationInsert(t, receiver, delegatedCtx, "v1:campaigns:audience", "beta-source-"+suffix, map[string]any{"accountId": acme}); err == nil {
@@ -355,7 +362,7 @@ func TestOrganizationPersistedAttributionAndCrossReplicaMembership(t *testing.T)
 	writeGrant(t, engine, auth.SubjectKindGroup, "g-"+acme, auth.VerbExecute, "app:deployables/publish", auth.GrantAllow)
 	writeGrant(t, engine, auth.SubjectKindGroup, "g-"+beta, auth.VerbExecute, "app:deployables/publish", auth.GrantDeny)
 	betaSite := "beta-action-" + suffix
-	if err := organizationInsert(t, engine, rankActorCtx(operator, auth.RoleOwner), "v1:platform:site", betaSite, map[string]any{"accountId": beta, "ownerUserId": operator, "hostname": betaSite + "." + siteHostnamePolicyDomain(), "kind": "spa", "status": "live", "bundleRef": "blob://sites/" + betaSite + "/v1/"}); err != nil {
+	if err := organizationInsert(t, engine, groupSeedCtx(), "v1:platform:site", betaSite, map[string]any{"accountId": beta, "ownerUserId": operator, "hostname": betaSite + "." + siteHostnamePolicyDomain(), "kind": "spa", "status": "live", "bundleRef": "blob://sites/" + betaSite + "/v1/"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := receiver.Execute(delegatedCtx, fmt.Sprintf(`mutation updateSiteStatus(siteId: %s, status: "disabled")`, langparser.QuoteString(namedSite))); err != nil {
@@ -379,7 +386,7 @@ func TestOrganizationPersistedAttributionAndCrossReplicaMembership(t *testing.T)
 	writeGrant(t, engine, auth.SubjectKindGroup, "g-"+acme, auth.VerbExecute, "app:deployables/deploy", auth.GrantAllow)
 	writeGrant(t, engine, auth.SubjectKindGroup, "g-"+beta, auth.VerbExecute, "app:deployables/deploy", auth.GrantDeny)
 	betaPackage := "beta-package-" + suffix
-	if err := organizationInsert(t, engine, rankActorCtx(operator, auth.RoleOwner), "v1:platform:package", betaPackage, map[string]any{"name": "Beta", "sourceKind": "repo", "status": "active", "accountId": beta, "ownerUserId": operator}); err != nil {
+	if err := organizationInsert(t, engine, groupSeedCtx(), "v1:platform:package", betaPackage, map[string]any{"name": "Beta", "sourceKind": "repo", "status": "active", "accountId": beta, "ownerUserId": operator}); err != nil {
 		t.Fatal(err)
 	}
 	if err := organizationInsert(t, engine, groupSeedCtx(), "v1:platform:packageDeployment", "beta-run-"+suffix, map[string]any{"packageId": betaPackage, "accountId": beta, "status": "awaiting_confirm"}); err != nil {
@@ -474,8 +481,8 @@ func TestOrganizationDecisionsForAPersonAreTheirsNotTheCallers(t *testing.T) {
 	writeGrant(t, engine, auth.SubjectKindGroup, "g-"+acme, auth.VerbRead, "app:deployables", auth.GrantDeny)
 
 	callerCtx := contextWithAccountScopeMemo(rankActorCtx(operator, auth.RoleAdmin), engine)
-	if scope := engine.accountScopeFor(callerCtx); scope == nil || !scope.everyAccount {
-		t.Fatalf("control: the operator's own scope = %+v, want every account", scope)
+	if scope := engine.accountScopeFor(callerCtx); scope == nil || scope.everyAccount || !scope.admits("self") || scope.admits(acme) {
+		t.Fatalf("control: the operator's own scope = %+v, want only the primary account", scope)
 	}
 
 	var deployables *OrganizationDecision
@@ -491,7 +498,7 @@ func TestOrganizationDecisionsForAPersonAreTheirsNotTheCallers(t *testing.T) {
 	if deployables.Held || deployables.Source != auth.SourceGroup || deployables.SourceId != "g-"+acme {
 		t.Fatalf("read app:deployables in the person's organization = %+v, want denied by the group g-%s", deployables.Decision, acme)
 	}
-	if scope := engine.accountScopeFor(callerCtx); scope == nil || !scope.everyAccount {
+	if scope := engine.accountScopeFor(callerCtx); scope == nil || scope.everyAccount || !scope.admits("self") || scope.admits(acme) {
 		t.Fatalf("the person's resolution replaced the caller's own scope on the caller's request: %+v", scope)
 	}
 }

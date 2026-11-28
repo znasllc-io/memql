@@ -10,13 +10,19 @@ import (
 )
 
 func TestAccountCreationDefaultsPersistAcrossReplicas(t *testing.T) {
-	engine, db, _ := sharedReadMergeEngine(t)
+	engine := hierarchyTestEngine(t)
+	db := engine.database()
 	suffix := uniqueSuffix("domain-defaults")
 	ownerID, account, other, sender := "owner-"+suffix, "account-"+suffix, "other-"+suffix, "sender-"+suffix
-	seedPrincipal(t, engine, ownerID, auth.RoleOwner)
-	owner := rankActorCtx(ownerID, auth.RoleOwner)
+	primaryID := "primary-" + suffix
+	seedAccountOwnedBy(t, engine, primaryID, auth.RoleOwner, "self", "Primary")
+	seedPrincipal(t, engine, ownerID, auth.RoleDeveloper)
+	owner := rankActorCtx(ownerID, auth.RoleDeveloper)
 	for _, id := range []string{account, other} {
-		runMutation(t, owner, engine, "createClientAccount", map[string]any{"accountId": id, "name": id, "domain": "profile.example.test"})
+		runMutation(t, rankActorCtx(primaryID, auth.RoleOwner), engine, "createClientAccount", map[string]any{"accountId": id, "initialOwnerUserId": ownerID, "name": id, "domain": "profile.example.test"})
+		if _, err := hierarchyCall(t, engine, primaryID, auth.RoleOwner, id, map[string]any{"operation": "apps", "revision": "", "apps": []string{"app:email", "app:campaigns"}}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := organizationInsert(t, engine, owner, "v1:campaigns:senderIdentity", sender, map[string]any{"ownerUserId": ownerID, "accountId": account, "address": "news@example.test", "fromName": "News", "status": "active"}); err != nil {
 		t.Fatal(err)
@@ -31,7 +37,7 @@ func TestAccountCreationDefaultsPersistAcrossReplicas(t *testing.T) {
 		t.Fatal(err)
 	}
 	// This receiver holds no browser session or originating request state.
-	remote := rankActorCtx(ownerID, auth.RoleOwner)
+	remote := rankActorCtx(ownerID, auth.RoleDeveloper)
 	row := readOneAccount(t, remote, receiver, account)
 	if row["defaultDomain"] != "example.test" || BareShortId(stringFromAny(row["defaultSenderIdentityId"])) != sender || row["domain"] != "profile.example.test" || row["joinOnDomain"] == true {
 		t.Fatalf("wrong defaults or access policy after hop: %#v", row)
