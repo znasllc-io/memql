@@ -171,3 +171,54 @@ func TestWorkflowDecisionProjectionKeepsPrivatePredicatesAndTimeoutsOffGuestMap(
 	require.Equal(t, "end_turn_mute", delegate.Definition.Nodes[1].OnTimeout)
 	require.NotNil(t, run.Definition.Nodes[0].Condition)
 }
+
+func TestWorkflowCompetingAssignmentsChooseOneFacilitator(t *testing.T) {
+	cw, host, config, call := workflowFixture(t, "competing-facilitators", true)
+	if cw == nil {
+		return
+	}
+	ctx := context.Background()
+	_, first, e := cw.join(call.Call.GuestToken, "First guide")
+	require.NoError(t, e)
+	_, second, e := cw.join(call.Call.GuestToken, "Second guide")
+	require.NoError(t, e)
+	peer := allowanceReplica(t, cw)
+	peer.commerce = func() CommerceConfig { return *config }
+	errs := make(chan error, 2)
+	start := make(chan struct{})
+	for i, svc := range []*Service{cw.svc, peer} {
+		target := []callrules.Session{first, second}[i]
+		go func() {
+			<-start
+			_, err := svc.Workflow(ctx, cw.ref, host.result.Session.Token, callrules.WorkflowRequest{Action: "assign_facilitator", FacilitatorSeatID: target.SeatID, IdempotencyKey: "assign-" + target.SeatID})
+			errs <- err
+		}()
+	}
+	close(start)
+	wins := 0
+	for range 2 {
+		if err := <-errs; err != nil {
+			require.ErrorContains(t, err, "workflow_facilitation_conflict")
+		} else {
+			wins++
+		}
+	}
+	require.Equal(t, 1, wins)
+	views := []callrules.Session{*host.result.Session, first, second}
+	controllers := 0
+	selected := ""
+	for _, session := range views {
+		out, err := peer.Workflow(ctx, cw.ref, session.Token, callrules.WorkflowRequest{Action: "snapshot"})
+		require.NoError(t, err)
+		if selected == "" {
+			selected = out.Facilitation.SeatID
+		}
+		require.Equal(t, selected, out.Facilitation.SeatID)
+		require.EqualValues(t, 1, out.Facilitation.Revision)
+		if out.Facilitation.IsFacilitator {
+			controllers++
+			require.Equal(t, selected, session.SeatID)
+		}
+	}
+	require.Equal(t, 1, controllers)
+}

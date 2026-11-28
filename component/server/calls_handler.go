@@ -972,6 +972,8 @@ func callsAnswerFor(op string, err error, result calls.JoinResult) callsAnswer {
 	var paused *calls.TesterCodePaused
 	var incorrect *calls.TesterCodeIncorrect
 	switch {
+	case (op == callsOpWorkflows || op == callsOpAgent) && errors.Is(err, memql.ErrWriteGateBusy):
+		return callsAnswer{http.StatusServiceUnavailable, callsErrorReply{Error: "unavailable", Reason: "call_controls_busy", RetryAfterMs: 1000}, true}
 	case errors.As(err, &paused):
 		// An account's tester code pause: a rate limit with its own reason, so a
 		// client never mistakes an address's request budget for wrong codes.

@@ -146,10 +146,6 @@ func workflowParticipant(seat seatRow) callrules.WorkflowParticipant {
 }
 
 func (s *Service) workflowFacilitationView(ctx context.Context, room roomRow, actor seatRow, v *workflowState, options bool) (*callrules.WorkflowFacilitation, error) {
-	seats, err := s.store.seatsForRoom(ctx, room.OwnerUserID, room.ID)
-	if err != nil {
-		return nil, err
-	}
 	out := &callrules.WorkflowFacilitation{IsFacilitator: workflowFacilitates(v, room, actor), CanAssign: s.workflowAssignmentAllowed(ctx, room, actor, v)}
 	var run *callrules.WorkflowRun
 	if v != nil {
@@ -157,6 +153,33 @@ func (s *Service) workflowFacilitationView(ctx context.Context, room roomRow, ac
 		if v.Facilitation != nil {
 			out.Revision = v.Facilitation.Revision
 		}
+	}
+	// The live player polls each admitted browser. Only a host choosing a
+	// successor or a facilitator requesting role options needs the full roster.
+	if !out.CanAssign && !(options && out.IsFacilitator) {
+		current := &actor
+		if !out.IsFacilitator {
+			target := room.HostSeatID
+			if v != nil && v.Facilitation != nil && v.Facilitation.SeatID != "" {
+				target = v.Facilitation.SeatID
+			}
+			if target == "" {
+				return out, nil
+			}
+			var err error
+			current, err = s.store.seatByID(ctx, room.OwnerUserID, target)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if current != nil && workflowFacilitates(v, room, *current) {
+			out.SeatID, out.DisplayName, out.Kind = current.ID, current.DisplayName, current.Kind
+		}
+		return out, nil
+	}
+	seats, err := s.store.seatsForRoom(ctx, room.OwnerUserID, room.ID)
+	if err != nil {
+		return nil, err
 	}
 	for _, seat := range seats {
 		if !seat.occupying() {
