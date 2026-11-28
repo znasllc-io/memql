@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/znasllc-io/memql/component/database/dbtest"
 	"strconv"
 	"strings"
 	"testing"
@@ -75,7 +76,7 @@ func seedRuleAuthor(t *testing.T, eng *memql.MemQLEngine, label string) ruleAuth
 
 	id := "v1:identity:user:" + short
 	owner := auth.ContextWithToken(auth.ContextWithAccess(ctx, &auth.AccessContext{UserId: id, Role: auth.RoleDeveloper}), &auth.TokenInfo{Subject: id})
-	execute(owner, fmt.Sprintf(`mutation createClientAccount(accountId: %s, name: "Owner ids organization")`, q(org)))
+	dbtest.SeedClientAccount(t, nil, org, "Owner ids organization", id, "app:email")
 	execute(auth.ContextWithInternalOrigin(owner), fmt.Sprintf(`mutation createTemplate(versionTime: "2026-10-01T00:00:00Z", templateId: %s, name: "Owner ids template", subject: "A todo", textBody: "A todo was added.", accountId: %s)`,
 		q(template), q(org)))
 	execute(owner, fmt.Sprintf(`mutation createEmailRule(emailRuleId: %s, name: "Tell me about new todos", triggerConcept: "v1:todos:todo", eventKind: "created", templateId: %s, recipientMode: "cluster_roles", accountId: %s)`,

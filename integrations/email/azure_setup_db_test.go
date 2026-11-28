@@ -2,7 +2,6 @@ package email
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -13,9 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/uptrace/bun"
-	"github.com/uptrace/bun/dialect/pgdialect"
-	"github.com/uptrace/bun/driver/pgdriver"
 	"github.com/znasllc-io/memql/component/auth"
 	"github.com/znasllc-io/memql/component/database/dbtest"
 	memorynodes "github.com/znasllc-io/memql/component/database/memory-nodes"
@@ -25,7 +21,7 @@ import (
 
 func TestAzureSetupSessionSurvivesReplicaHopAndRefusesAnotherActor(t *testing.T) {
 	t.Setenv("MEMQL_MASTER_KEY", strings.Repeat("ac", 32))
-	db := bun.NewDB(sql.OpenDB(pgdriver.NewConnector(pgdriver.WithDSN(dbtest.DSN()))), pgdialect.New())
+	db := installationGraph(t)
 	t.Cleanup(func() { _ = db.Close() })
 	if err := db.PingContext(context.Background()); err != nil {
 		dbtest.Unreachable(t, "Azure setup", dbtest.DSN(), err)
@@ -99,14 +95,11 @@ func TestAzureSetupSessionSurvivesReplicaHopAndRefusesAnotherActor(t *testing.T)
 	}
 	seedEmailOwner(t, NewConfigWriter(first), suffix+"-owner")
 	owner := actor(suffix + "-owner")
-	for _, id := range []string{account, other, "self"} {
-		accountID := id
-		t.Cleanup(func() {
-			_, _ = db.ExecContext(context.Background(), `DELETE FROM "MemoryNodes" WHERE concept='v1:accounts:account' AND id=?`, "v1:accounts:account:"+accountID)
-		})
-		if _, err := first.Execute(owner, renderConfigCall("createClientAccount", map[string]string{"accountId": id, "name": id})); err != nil {
-			t.Fatal(err)
-		}
+	for _, id := range []string{account, other} {
+		dbtest.SeedClientAccount(t, db.DB, id, id, suffix+"-owner", "app:email")
+	}
+	if _, err := first.Execute(emailStateContext(context.Background()), `mutation createClientAccount(accountId:"self",name:"Primary")`); err != nil {
+		t.Fatal(err)
 	}
 	call := func(instance int, ctx context.Context, action, session, org string, options ...map[string]any) (map[string]any, error) {
 		args := map[string]any{"action": action, "sessionId": session, "accountId": org}

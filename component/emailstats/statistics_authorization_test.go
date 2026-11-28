@@ -63,7 +63,7 @@ func TestStatisticsFiniteScopeAndDenialsStopBeforeFacts(t *testing.T) {
 
 func TestStatisticsEveryAccountGlobalDenialsStopBeforeDiscovery(t *testing.T) {
 	for _, resource := range []string{auth.ResourceData, "app:email"} {
-		g := &selectiveStatisticsGrants{fakeGrants: fakeGrants{staff()}, denied: map[string]bool{"/" + resource: true}}
+		g := &selectiveStatisticsGrants{fakeGrants: fakeGrants{allAccounts()}, denied: map[string]bool{"/" + resource: true}}
 		s, err := readStatistics(context.Background(), nil, g.grant, nil, statsperiod.Last7Days, statsNow, g, nil)
 		if err != nil {
 			t.Fatal(err)

@@ -190,7 +190,7 @@ func (w *layoutWorld) seedUser(t *testing.T, user, role string) {
 
 func (w *layoutWorld) createOrganization(t *testing.T, account, name string) {
 	t.Helper()
-	w.run(t, w.owner, call("mutation", "createClientAccount", arg{"accountId", account}, arg{"name", name}))
+	dbtest.SeedClientAccount(t, w.db.DB, account, name, w.ownerID, "app:email")
 	campaignAccountApps(t, w.db.DB, account)
 	for _, engine := range w.engines {
 		engine.InvalidateCacheForConcept("v1:accounts:account")

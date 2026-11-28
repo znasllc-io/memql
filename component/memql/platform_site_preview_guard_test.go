@@ -718,3 +718,23 @@ func TestTheStorefrontCandidateRuleJudgesOnlyANewCandidate(t *testing.T) {
 		})
 	}
 }
+
+func TestBoundStoreAsDeploymentUsesTheServiceIdentity(t *testing.T) {
+	ctx := auth.ContextWithAccess(context.Background(), &auth.AccessContext{UserId: "support", Role: auth.RoleDeveloper})
+	called := false
+	_, err := BoundStoreAsDeployment(ctx, func(read context.Context, _ string) (any, error) {
+		called = true
+		service, _ := auth.AccessFromContext(read)
+		if service == nil || !service.Synthetic || !service.Unranked || service.UserId != systemSiteGuardActor {
+			t.Fatal("binding check lacked the deployment service identity")
+		}
+		return nil, nil
+	}, "store")
+	if err != nil || !called {
+		t.Fatalf("store read: %v", err)
+	}
+	user, _ := auth.AccessFromContext(ctx)
+	if user == nil || user.Synthetic || user.UserId != "support" {
+		t.Fatal("the deployment read replaced its caller")
+	}
+}

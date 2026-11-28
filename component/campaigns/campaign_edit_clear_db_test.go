@@ -75,7 +75,7 @@ func TestEditingACampaignStoresAFieldSentEmptyAsCleared(t *testing.T) {
 	}
 	cleanupCampaignUser(t, user)
 	execute(system, fmt.Sprintf(`insert("v1:identity:user", id=%s, payload={"primaryEmail":%s,"displayName":"Editor","role":"owner","active":true})`, langparser.QuoteString(user), langparser.QuoteString(user+"@example.test")))
-	execute(owner, call("mutation", "createClientAccount", arg{"accountId", org}, arg{"name", "Editing client"}))
+	dbtest.SeedClientAccount(t, db.DB, org, "Editing client", user, "app:email")
 	execute(owner, call("mutation", "createAudience", arg{"audienceId", audience}, arg{"accountId", org}, arg{"name", "Newsletter"}))
 	if _, err := worker.handleSaveTemplate(owner, map[string]any{"templateId": template, "accountId": org, "name": "Digest", "content": map[string]any{"subject": "Digest", "textBody": "This week"}}, 0); err != nil {
 		t.Fatal(err)

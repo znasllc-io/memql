@@ -101,15 +101,15 @@ func seederCtx() context.Context {
 	return auth.ContextWithToken(ctx, &auth.TokenInfo{Subject: "pr10a-seeder"})
 }
 
-// accountSeeder persists the person who will own the fixture account. A
+// seedPipelineAccount persists the person who will own the fixture account. A
 // synthetic scheduler cannot own an organization.
-func accountSeeder(t *testing.T, eng *memqlengine.MemQLEngine, owner string) context.Context {
+func seedPipelineAccount(t *testing.T, eng *memqlengine.MemQLEngine, owner, account, name string) {
 	t.Helper()
 	q := fmt.Sprintf(`insert("v1:identity:user", id=%s, payload={"displayName":"Pipeline owner","primaryEmail":%s,"role":"developer","active":true})`, langparser.QuoteString(owner), langparser.QuoteString(owner+"@example.test"))
 	if _, err := eng.Execute(seederCtx(), q); err != nil {
 		t.Fatal(err)
 	}
-	return auth.ContextWithInternalOrigin(signedIn(owner))
+	dbtest.SeedClientAccount(t, nil, account, name, owner, "app:pipelines", "app:deployables")
 }
 
 // signedIn is a person as the stream interceptor presents one: the access
@@ -119,8 +119,7 @@ func accountSeeder(t *testing.T, eng *memqlengine.MemQLEngine, owner string) con
 func signedIn(userID string) context.Context { return signedInAs(userID, auth.RoleDeveloper) }
 
 // signedInAs is signedIn at a chosen role. The stranger is a member: a
-// developer is a standing member of every organization, so a developer reads
-// every organization's sources, and would prove nothing about who else can.
+// source owner has an appointed client role while the stranger has none.
 func signedInAs(userID string, role auth.Role) context.Context {
 	ctx := auth.ContextWithAccess(context.Background(), &auth.AccessContext{UserId: userID, Role: role})
 	return auth.ContextWithToken(ctx, &auth.TokenInfo{Subject: userID})
@@ -140,10 +139,7 @@ func TestTheDSLStoreOverRealRows(t *testing.T) {
 	// A source belongs to an organization that must exist, so the test
 	// writes its own rather than leaning on a boot seed.
 	account := "pr10a-account-" + suffix
-	if _, err := eng.Execute(accountSeeder(t, eng, owner), fmt.Sprintf(`mutation createClientAccount(accountId: %s, name: "Pipelines store test")`,
-		langparser.QuoteString(account))); err != nil {
-		t.Fatalf("createClientAccount: %v", err)
-	}
+	seedPipelineAccount(t, eng, owner, account, "Pipelines store test")
 	if _, err := eng.Execute(signedIn(owner), fmt.Sprintf(
 		`mutation createPackage(accountId: %s, packageId: %s, name: "shop", sourceKind: "repo", repoUrl: %s, credentialId: %s)`,
 		langparser.QuoteString(account), langparser.QuoteString(pkgID), langparser.QuoteString("https://github.com/"+repo),
@@ -557,10 +553,7 @@ func TestTheChannelsAndTheOutboxOverRealRows(t *testing.T) {
 	suffix := strings.ReplaceAll(id.NewShortId(), "-", "")[:12]
 	owner, stranger := "pr6c-owner-"+suffix, "pr6c-stranger-"+suffix
 	account := "pr6c-account-" + suffix
-	if _, err := eng.Execute(accountSeeder(t, eng, owner), fmt.Sprintf(`mutation createClientAccount(accountId: %s, name: "Channels store test")`,
-		langparser.QuoteString(account))); err != nil {
-		t.Fatalf("createClientAccount: %v", err)
-	}
+	seedPipelineAccount(t, eng, owner, account, "Channels store test")
 
 	// ---- a Discord channel and an email one, written as their owner ----
 	discord := Channel{
@@ -648,24 +641,12 @@ func TestTheChannelsAndTheOutboxOverRealRows(t *testing.T) {
 		t.Errorf("and no longer by the old one: %+v", gone)
 	}
 
-	// ---- ownership of an EXISTING channel is the CALLER's to have proved ----
-	// The channel writes are stamped internal origin, which escapes the engine's
-	// owner write guard (rowauthz_write_guard.go), so the owner an update names
-	// is attribution and not an authorization: measured on real rows, a
-	// stranger's update LANDS, and does not move the channel's owner. What keeps
-	// a stranger off a channel is the owner-scoped READ a caller makes first,
-	// which finds nothing of somebody else's (asserted above) -- so a caller
-	// that skips it has nothing else between it and the row, and
-	// TestNoPersonReachesAnotherOwnersRows is what holds each person-facing act
-	// to making it. Pinned so that nobody takes the borrowed owner for a guard.
-	if err := store.UpdateChannel(ctx, stranger, email.ID, ChannelPatch{Status: ptr("archived")}); err != nil {
-		t.Errorf("the owner an update names is attribution, not a check: %v", err)
+	// A borrowed actor still needs permission to write in the client's account.
+	if err := store.UpdateChannel(ctx, stranger, email.ID, ChannelPatch{Status: ptr("archived")}); err == nil {
+		t.Fatal("an outsider archived the client's channel")
 	}
-	if moved, _ := store.ChannelForOwnerByName(fresh, owner, "ops2-"+suffix); moved == nil || moved.Status != "archived" || !sameID(moved.OwnerUserID, owner) {
-		t.Errorf("the stranger's update landed and left the channel the owner's: %+v", moved)
-	}
-	if err := store.UpdateChannel(ctx, owner, email.ID, ChannelPatch{Status: ptr("active")}); err != nil {
-		t.Fatalf("restore: %v", err)
+	if current, _ := store.ChannelForOwnerByName(fresh, owner, "ops2-"+suffix); current == nil || current.Status == "archived" || !sameID(current.OwnerUserID, owner) {
+		t.Fatalf("the refused update changed the channel: %+v", current)
 	}
 
 	// ---- the channel writes are server-only, and the concept's own enums hold ----

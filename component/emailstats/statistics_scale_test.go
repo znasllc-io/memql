@@ -173,8 +173,8 @@ func TestStaffReadsAtScaleEvidence(t *testing.T) {
 		timing.StatementMs = slowestStatements(t, pool, grant, p, now)
 		timings = append(timings, timing)
 	}
-	read("staff, every organization", scaleGrant{grant: staff()}, statsperiod.Last90Days)
-	read("staff, every organization", scaleGrant{grant: staff()}, statsperiod.Last12Months)
+	read("staff, every organization", scaleGrant{grant: allAccounts()}, statsperiod.Last90Days)
+	read("staff, every organization", scaleGrant{grant: allAccounts()}, statsperiod.Last12Months)
 	read("member of one organization", scaleGrant{grant: memberOf("scale-org-7")}, statsperiod.Last12Months)
 
 	evidence := map[string]any{

@@ -75,7 +75,7 @@ func TestAnOverLongNameIsRefusedInAPlainSentence(t *testing.T) {
 	if _, err := engine.Execute(system, fmt.Sprintf(`insert("v1:identity:user", id=%s, payload={"primaryEmail":%s,"displayName":"Sender","role":"owner","active":true})`, langparser.QuoteString(user), langparser.QuoteString(user+"@example.test"))); err != nil {
 		t.Fatal(err)
 	}
-	must(call("mutation", "createClientAccount", arg{"accountId", org}, arg{"name", "Names client"}))
+	dbtest.SeedClientAccount(t, db.DB, org, "Names client", user, "app:email")
 	must(call("mutation", "createAudience", arg{"audienceId", audience}, arg{"accountId", org}, arg{"name", "Newsletter"}))
 	templateArgs := map[string]any{"templateId": template, "accountId": org, "name": "Welcome", "content": map[string]any{"subject": "Welcome", "textBody": "Thanks", "htmlBody": "<p>Welcome</p>"}}
 	nodes, err := w.handleSaveTemplate(owner, templateArgs, 0)

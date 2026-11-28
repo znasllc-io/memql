@@ -71,7 +71,7 @@ func TestNewsletterEnrollmentAndWelcomeAcrossReplicas(t *testing.T) {
 	}
 	cleanupCampaignUser(t, user)
 	execute(system, fmt.Sprintf(`insert("v1:identity:user", id=%s, payload={"primaryEmail":%s,"displayName":"Sender","role":"developer","active":true})`, langparser.QuoteString(user), langparser.QuoteString(user+"@example.test")))
-	execute(owner, call("mutation", "createClientAccount", arg{"accountId", org}, arg{"name", "Receipt client"}))
+	dbtest.SeedClientAccount(t, nil, org, "Receipt client", user, "app:email")
 	execute(owner, call("mutation", "createAudience", arg{"audienceId", audience}, arg{"accountId", org}, arg{"name", "Newsletter"}))
 	execute(owner, call("mutation", "createSenderIdentity", arg{"senderIdentityId", identity}, arg{"accountId", org}, arg{"address", "hello@client.test"}, arg{"fromName", "Client"}))
 	templateArgs := map[string]any{"templateId": template, "accountId": org, "name": "Welcome", "content": map[string]any{"subject": "Welcome", "textBody": "Thanks for subscribing", "htmlBody": "<p>Welcome</p>"}}
@@ -87,7 +87,7 @@ func TestNewsletterEnrollmentAndWelcomeAcrossReplicas(t *testing.T) {
 	site := suffix + "-site"
 	execute(owner, call("mutation", "createSite", arg{"siteId", site}, arg{"accountId", org}, arg{"hostname", suffix + ".example.test"}, arg{"bundleRef", "blob://sites/" + site + "/v1/"}, arg{"kind", "static"}))
 	configArgs := map[string]any{"siteId": site, "audienceId": audience, "templateId": template, "senderIdentityId": identity, "consentText": "I agree to receive Client's newsletter by email.", "enabled": true}
-	execute(owner, call("mutation", "createClientAccount", arg{"accountId", org + "-other"}, arg{"name", "Other client"}))
+	dbtest.SeedClientAccount(t, nil, org+"-other", "Other client", user, "app:email")
 	execute(owner, call("mutation", "createAudience", arg{"audienceId", audience + "-other"}, arg{"accountId", org + "-other"}, arg{"name", "Other audience"}))
 	configArgs["audienceId"] = audience + "-other"
 	if _, err := workers[0].handleConfigureNewsletter(owner, configArgs, 0); err == nil {

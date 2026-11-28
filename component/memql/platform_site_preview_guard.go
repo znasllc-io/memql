@@ -78,8 +78,10 @@ func BoundStoreAsDeployment(ctx context.Context, execute func(context.Context, s
 	readCtx := auth.ContextWithClaims(ctx, claims)
 	readCtx = auth.ContextWithToken(readCtx, auth.BuildTokenInfo(claims))
 	readCtx = auth.ContextWithAccess(readCtx, &auth.AccessContext{
-		UserId: systemSiteGuardActor,
-		Role:   auth.RoleOwner,
+		UserId:    systemSiteGuardActor,
+		Role:      auth.RoleOwner,
+		Synthetic: true,
+		Unranked:  true,
 	})
 	res, err := execute(readCtx, fmt.Sprintf("query storeById(storeId: %s)", languageParser.QuoteString(storeId)))
 	if err != nil {

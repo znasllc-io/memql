@@ -22,6 +22,8 @@ func independentReviewDBRun(t *testing.T, engine *memqlengine.MemQLEngine) (Pipe
 	p := testPipeline(DeliveryWebhook)
 	suffix := id.NewShortId()
 	p.ID, p.OwnerUserID, p.PackageID = "review-"+suffix, "review-owner-"+suffix, "review-source-"+suffix
+	p.AccountID = "independent_review-org-" + suffix
+	seedPipelineAccount(t, engine, p.OwnerUserID, p.AccountID, "Pipeline test client")
 	if e := store.CreatePipeline(context.Background(), p); e != nil {
 		t.Fatal(e)
 	}

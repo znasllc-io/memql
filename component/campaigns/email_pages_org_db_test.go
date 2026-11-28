@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"github.com/znasllc-io/memql/component/auth"
+	"github.com/znasllc-io/memql/component/database/dbtest"
 	"strings"
 	"testing"
 	"time"
@@ -29,7 +30,8 @@ func TestEmailPagesShowAnOrganizationTheAutomationOwnerDidNotCreate(t *testing.T
 	operator := layoutActor(operatorID, auth.RoleDeveloper)
 
 	org, audience := n.suffix+"-operated-org", n.suffix+"-operated-aud"
-	n.execute(t, operator, call("mutation", "createClientAccount", arg{"accountId", org}, arg{"name", "Brightside"}))
+	dbtest.SeedClientAccount(t, f.db.DB, org, "Brightside", operatorID, "app:email")
+	n.execute(t, operator, fmt.Sprintf(`builtin accountAccessUpdate(accountId: %q,revision:"",operation:"members",userIds:[%q],role:"developer",apps:["app:email"])`, org, n.user))
 	n.worker.brandGate = NewWorker(n.worker.store.engine, nil, nil, quietLogger(), gatePoolFor(t)).brandGate
 	if _, err := n.worker.handleSaveBrandKit(operator, map[string]any{"accountId": org, "kit": testBrandKit(t), "expectedRevision": ""}, 0); err != nil {
 		t.Fatal(err)
@@ -77,8 +79,8 @@ func TestAnAutomationEmailNamesAnOrganizationItsOwnerDidNotCreate(t *testing.T) 
 	n.execute(t, n.system, fmt.Sprintf(`insert("v1:identity:user", id=%s, payload={"primaryEmail":%s,"displayName":"Operator","role":"developer","active":true})`, langparser.QuoteString(operatorID), langparser.QuoteString(operatorID+"@example.test")))
 	operator := layoutActor(operatorID, auth.RoleDeveloper)
 	org, audience := n.suffix+"-operated-org", n.suffix+"-operated-aud"
-	n.execute(t, operator, call("mutation", "createClientAccount", arg{"accountId", org}, arg{"name", "Brightside"}))
-
+	dbtest.SeedClientAccount(t, f.db.DB, org, "Brightside", operatorID, "app:email")
+	n.execute(t, operator, fmt.Sprintf(`builtin accountAccessUpdate(accountId: %q,revision:"",operation:"members",userIds:[%q],role:"developer",apps:["app:email"])`, org, n.user))
 	n.execute(t, n.owner, call("mutation", "createAudience", arg{"audienceId", audience}, arg{"accountId", org}, arg{"name", "Newsletter"}))
 	sender := n.suffix + "-operated-sender"
 	n.execute(t, n.owner, call("mutation", "createSenderIdentity", arg{"senderIdentityId", sender}, arg{"accountId", org}, arg{"address", "hello@brightside.test"}, arg{"fromName", "Brightside"}))

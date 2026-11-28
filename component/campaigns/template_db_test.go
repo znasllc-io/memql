@@ -28,7 +28,7 @@ import (
 
 func TestTemplatePublicationChecksExactRevisionAcrossReplicas(t *testing.T) {
 	db := bun.NewDB(sql.OpenDB(pgdriver.NewConnector(pgdriver.WithDSN(dbtest.DSN()))), pgdialect.New())
-	defer db.Close()
+	t.Cleanup(func() { _ = db.Close() })
 	ping, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := db.PingContext(ping); err != nil {
@@ -66,7 +66,7 @@ func TestTemplatePublicationChecksExactRevisionAcrossReplicas(t *testing.T) {
 	system = auth.ContextWithToken(system, &auth.TokenInfo{Subject: "template-tests"})
 	cleanupCampaignUser(t, user)
 	run(system, fmt.Sprintf(`insert("v1:identity:user", id=%s, payload={"primaryEmail":"%s@example.test","displayName":"Template owner","role":"owner","active":true})`, langparser.QuoteString(user), user))
-	run(owner, fmt.Sprintf(`mutation createClientAccount(accountId: %s, name: "Template client")`, langparser.QuoteString(account)))
+	dbtest.SeedClientAccount(t, db.DB, account, "Template client", user, "app:email")
 	content := func(subject string) map[string]any {
 		return map[string]any{"subject": subject, "textBody": "Welcome", "htmlBody": "<p>Welcome</p>"}
 	}

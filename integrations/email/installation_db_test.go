@@ -22,14 +22,27 @@ import (
 	"github.com/znasllc-io/memql/component/memql"
 )
 
-func TestEmailInstallationResumesOnIndependentReplica(t *testing.T) {
-	t.Setenv("MEMQL_MASTER_KEY", strings.Repeat("ac", 32))
+// Each installation test starts with a real, unclaimed self account namespace.
+// The email transport and its cross-replica gates keep using the isolated test database.
+func installationGraph(t *testing.T) *bun.DB {
+	t.Helper()
 	db := bun.NewDB(sql.OpenDB(pgdriver.NewConnector(pgdriver.WithDSN(dbtest.DSN()))), pgdialect.New())
+	db.SetMaxOpenConns(1)
 	t.Cleanup(func() { _ = db.Close() })
 	if err := db.PingContext(context.Background()); err != nil {
 		dbtest.Unreachable(t, "email installation", dbtest.DSN(), err)
-		return
 	}
+	for _, q := range []string{`CREATE TEMP TABLE "MemoryNodes" (LIKE public."MemoryNodes" INCLUDING ALL)`, `CREATE TEMP TABLE memory_liveness (LIKE public.memory_liveness INCLUDING ALL)`} {
+		if _, err := db.ExecContext(context.Background(), q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return db
+}
+
+func TestEmailInstallationResumesOnIndependentReplica(t *testing.T) {
+	t.Setenv("MEMQL_MASTER_KEY", strings.Repeat("ac", 32))
+	db := installationGraph(t)
 	if _, err := memql.LoadUnifiedConcepts(nil); err != nil {
 		t.Fatal(err)
 	}
@@ -117,9 +130,7 @@ func TestEmailInstallationResumesOnIndependentReplica(t *testing.T) {
 	if rows, err := cache.Execute(accountCtx, `query clientAccountById(accountId: "self")`); err != nil || len(memql.MaterializeRows(rows)) != 0 {
 		t.Fatalf("prewarm absent account: %v %v", rows, err)
 	}
-	if _, err := instances[1].store.engine.Execute(ctx, renderConfigCall("createClientAccount", map[string]string{"accountId": accountID, "name": "Existing company"})); err != nil {
-		t.Fatal(err)
-	}
+	dbtest.SeedClientAccount(t, db.DB, accountID, "Existing company", accountID+"-owner", "app:email")
 	if rows, err := cache.Execute(accountCtx, `query clientAccountById(accountId: "self")`); err != nil || len(memql.MaterializeRows(rows)) != 0 {
 		t.Fatal("positive control: old replica cache must still be negative")
 	}

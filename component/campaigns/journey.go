@@ -166,7 +166,13 @@ func (w *Worker) runJourney(ctx, systemCtx context.Context, scanned map[string]a
 			return nil
 		}
 		actor := memql.ContextWithFreshRead(w.ownerActorContext(ctx, j.OwnerUserID))
-		if err = w.requireJourneyOrganization(actor, j.AccountID); err != nil {
+		// An archived organization no longer gives its author any data
+		// permission. The drain service can record the hold before any send.
+		err = w.journeyOrganizationStatus(systemCtx, j.AccountID)
+		if err == nil {
+			err = w.requireSendAuthority(actor, j.AccountID)
+		}
+		if err != nil {
 			var inactive sendHeld
 			if !errors.As(err, &inactive) {
 				return fmt.Errorf("journey owner=%q account=%q: %w", j.OwnerUserID, j.AccountID, err)

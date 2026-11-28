@@ -24,6 +24,8 @@ func TestRunDetailOverRealRows(t *testing.T) {
 	suffix := id.NewShortId()
 	p := testPipeline(DeliveryWebhook)
 	p.ID, p.OwnerUserID = "detail-p-"+suffix, "detail-owner-"+suffix
+	p.AccountID = "run_detail-org-" + suffix
+	seedPipelineAccount(t, eng, p.OwnerUserID, p.AccountID, "Pipeline test client")
 	run := queuedRun(p, shaA)
 	if err := store.CreateRun(ctx, run); err != nil {
 		t.Fatal(err)
@@ -51,8 +53,10 @@ func TestRunDetailOverRealRows(t *testing.T) {
 		}
 	}
 
-	as := func(role auth.Role) context.Context { return signedInAs("detail-viewer-"+suffix+"-"+string(role), role) }
-	nodes, err := integ.handleRunDetail(as(auth.RoleDeveloper), map[string]any{"runId": run.ID}, 0)
+	as := func(role auth.Role) context.Context {
+		return signedInAs("detail-viewer-"+suffix+"-"+string(role), role)
+	}
+	nodes, err := integ.handleRunDetail(signedIn(p.OwnerUserID), map[string]any{"runId": run.ID}, 0)
 	if err != nil {
 		t.Fatalf("a developer is refused: %v", err)
 	}
@@ -66,7 +70,7 @@ func TestRunDetailOverRealRows(t *testing.T) {
 	if len(got.Files) != 1 || got.Files[0]["title"] != "detail-log-"+suffix {
 		t.Errorf("files = %v; want the pipeline file alone", got.Files)
 	}
-	for _, role := range []auth.Role{auth.RoleWriter, auth.RoleAdmin} {
+	for _, role := range []auth.Role{auth.RoleWriter, auth.RoleAdmin, auth.RoleDeveloper} {
 		if _, err := integ.handleRunDetail(as(role), map[string]any{"runId": run.ID}, 0); err == nil {
 			t.Errorf("a %s read another person's run detail", role)
 		}

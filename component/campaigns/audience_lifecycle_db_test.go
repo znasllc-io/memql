@@ -99,7 +99,7 @@ func TestAudienceRestoreAndSubscriberCount(t *testing.T) {
 		mustRun(system, fmt.Sprintf(`insert("v1:identity:user", id=%s, payload={"primaryEmail":%s,"displayName":"Audience tester","role":%s,"active":true})`,
 			langparser.QuoteString(person.id), langparser.QuoteString(person.id+"@example.test"), langparser.QuoteString(person.role)))
 	}
-	mustRun(owner, call("mutation", "createClientAccount", arg{"accountId", org}, arg{"name", "Audience client"}))
+	dbtest.SeedClientAccount(t, db.DB, org, "Audience client", user, "app:email")
 	mustRun(owner, call("mutation", "createAudience", arg{"audienceId", audience}, arg{"accountId", org}, arg{"name", "Newsletter"}))
 
 	// Three people on the list. One stays subscribed; one left, and one's address bounced. The two that

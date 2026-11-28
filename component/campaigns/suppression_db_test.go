@@ -22,7 +22,7 @@ import (
 
 func TestOrganizationUnsubscribeIsVisibleOnAnotherReplica(t *testing.T) {
 	db := bun.NewDB(sql.OpenDB(pgdriver.NewConnector(pgdriver.WithDSN(dbtest.DSN()))), pgdialect.New())
-	defer db.Close()
+	t.Cleanup(func() { _ = db.Close() })
 	ctx := context.Background()
 	ping, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -62,7 +62,7 @@ func TestOrganizationUnsubscribeIsVisibleOnAnotherReplica(t *testing.T) {
 	cleanupCampaignUser(t, user)
 	run(system, fmt.Sprintf(`insert("v1:identity:user", id=%s, payload={"displayName":"Opt-out owner","primaryEmail":%s,"role":"owner","active":true})`, quote(user), quote(address)))
 	for _, account := range []string{accountA, accountB} {
-		run(owner, call("mutation", "createClientAccount", arg{"accountId", account}, arg{"name", account}))
+		dbtest.SeedClientAccount(t, db.DB, account, account, user, "app:email")
 	}
 	run(owner, call("mutation", "createAudience", arg{"audienceId", audience}, arg{"accountId", accountA}, arg{"name", "Newsletter"}))
 	run(owner, call("mutation", "addRecipient", arg{"recipientId", recipient}, arg{"audienceId", audience}, arg{"accountId", accountA}, arg{"email", address}))

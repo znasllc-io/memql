@@ -25,7 +25,7 @@ import (
 func TestACSSendReceiptReconcilesOnAnotherReplicaWithoutReposting(t *testing.T) {
 	t.Setenv("MEMQL_MASTER_KEY", strings.Repeat("ac", 32))
 	db := bun.NewDB(sql.OpenDB(pgdriver.NewConnector(pgdriver.WithDSN(dbtest.DSN()))), pgdialect.New())
-	defer db.Close()
+	t.Cleanup(func() { _ = db.Close() })
 	if err := db.PingContext(context.Background()); err != nil {
 		dbtest.Unreachable(t, "ACS receipts", dbtest.DSN(), err)
 		return
@@ -68,9 +68,7 @@ func TestACSSendReceiptReconcilesOnAnotherReplicaWithoutReposting(t *testing.T) 
 		instances[n].azure = a
 	}
 	seedEmailOwner(t, NewConfigWriter(engines[0]), account+"-owner")
-	if _, err := engines[0].Execute(owner, renderConfigCall("createClientAccount", map[string]string{"accountId": account, "name": "Receipt client"})); err != nil {
-		t.Fatal(err)
-	}
+	dbtest.SeedClientAccount(t, db.DB, account, "Receipt client", account+"-owner", "app:email")
 	cfg := acsFixture(t).cfg
 	cfg.AccountID = account
 	var cluster azureClusterConnection
@@ -151,20 +149,24 @@ func TestACSSendReceiptReconcilesOnAnotherReplicaWithoutReposting(t *testing.T) 
 	if _, err = engines[0].Execute(owner, `insert("v1:email:sendOperation", id="forged", payload={"accountId":"self","status":"succeeded","nextPollAt":"2026-10-01T00:00:00Z","encryptedValue":"forged"})`); err == nil {
 		t.Fatal("raw owner forged provider receipt")
 	}
-	// A developer who does not own this client is accounts staff: since
-	// 68edabfcd, developers and owners view and manage every client account
-	// (owner's direction, 2026-11-10; accountsStaff in component/memql), and
-	// Azure setup is for owners and developers. Before it, the only thing that
-	// refused this developer was the account row's rank tier hiding an
-	// owner-created account, the bug that change fixed. So staff read the
-	// receipts, still without a recipient address or a delivery state.
-	staff := auth.ContextWithAccess(context.Background(), &auth.AccessContext{UserId: account + "-staff", Role: auth.RoleDeveloper})
-	staffStatus, err := instances[0].handleAzureSetup(staff, map[string]any{"accountId": account, "action": "operations"}, 0)
-	if err != nil {
-		t.Fatalf("accounts staff could not read the client's send receipts: %v", err)
+	// Only the client's authorized people can inspect send receipts.
+	staffID := account + "-staff"
+	staff := auth.ContextWithToken(auth.ContextWithAccess(context.Background(), &auth.AccessContext{UserId: staffID, Role: auth.RoleDeveloper}), &auth.TokenInfo{Subject: staffID})
+	if _, err = engines[0].Execute(emailStateContext(context.Background()), fmt.Sprintf(`insert("v1:identity:user",id=%q,payload={"displayName":"Support","primaryEmail":%q,"role":"developer","active":true})`, staffID, staffID+"@example.test")); err != nil {
+		t.Fatal(err)
 	}
-	if len(staffStatus) != 1 || strings.Contains(string(staffStatus[0].Payload), msg.To) || strings.Contains(string(staffStatus[0].Payload), "delivered") {
-		t.Fatalf("unsafe status for staff: %v", staffStatus)
+	t.Cleanup(func() {
+		_, _ = db.ExecContext(context.Background(), `DELETE FROM "MemoryNodes" WHERE concept='v1:identity:user' AND id=?`, "v1:identity:user:"+staffID)
+	})
+	if _, err := instances[0].handleAzureSetup(staff, map[string]any{"accountId": account, "action": "operations"}, 0); err == nil {
+		t.Fatal("unassigned staff received the client's receipts")
+	}
+	if _, err := engines[0].Execute(owner, fmt.Sprintf(`builtin accountAccessUpdate(accountId:%q,revision:"",operation:"members",userIds:[%q],role:"developer")`, account, staffID)); err != nil {
+		t.Fatal(err)
+	}
+	staffStatus, err := instances[0].handleAzureSetup(staff, map[string]any{"accountId": account, "action": "operations"}, 0)
+	if err != nil || len(staffStatus) != 1 || strings.Contains(string(staffStatus[0].Payload), msg.To) || strings.Contains(string(staffStatus[0].Payload), "delivered") {
+		t.Fatalf("authorized receipt status: %v %v", staffStatus, err)
 	}
 	// Anyone else is still refused: an admin is an operator the account tier
 	// binds and a role Azure setup does not admit.
