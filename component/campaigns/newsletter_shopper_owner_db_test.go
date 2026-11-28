@@ -64,7 +64,7 @@ func TestAStorefrontSignupBorrowsTheOwnerTheEdgeStamps(t *testing.T) {
 	}
 	cleanupCampaignUser(t, user)
 	execute(system, fmt.Sprintf(`insert("v1:identity:user", id=%s, payload={"primaryEmail":%s,"displayName":"Owner","role":"owner","active":true})`, langparser.QuoteString(user), langparser.QuoteString(user+"@example.test")))
-	dbtest.SeedClientAccount(t, db.DB, org, "Storefront client", user, "app:email")
+	dbtest.SeedClientAccount(t, db.DB, org, "Storefront client", user, "app:email", "app:deployables")
 	execute(owner, call("mutation", "createAudience", arg{"audienceId", audience}, arg{"accountId", org}, arg{"name", "Newsletter"}))
 	execute(owner, call("mutation", "createSite", arg{"siteId", site}, arg{"accountId", org}, arg{"hostname", suffix + ".example.test"}, arg{"bundleRef", "blob://sites/" + site + "/v1/"}, arg{"kind", "static"}))
 	nodes, err := w.handleConfigureNewsletter(owner, map[string]any{"siteId": site, "audienceId": audience, "consentText": "Yes, email me news and offers. I can unsubscribe anytime.", "enabled": true}, 0)

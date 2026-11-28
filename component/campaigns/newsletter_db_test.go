@@ -71,7 +71,25 @@ func TestNewsletterEnrollmentAndWelcomeAcrossReplicas(t *testing.T) {
 	}
 	cleanupCampaignUser(t, user)
 	execute(system, fmt.Sprintf(`insert("v1:identity:user", id=%s, payload={"primaryEmail":%s,"displayName":"Sender","role":"developer","active":true})`, langparser.QuoteString(user), langparser.QuoteString(user+"@example.test")))
-	dbtest.SeedClientAccount(t, nil, org, "Receipt client", user, "app:email")
+	clientOwnerID := suffix + "-client-owner"
+	cleanupCampaignUser(t, clientOwnerID)
+	execute(system, fmt.Sprintf(`insert("v1:identity:user", id=%q, payload={"primaryEmail":%q,"displayName":"Client owner","role":"writer","active":true})`, clientOwnerID, clientOwnerID+"@example.test"))
+	clientOwner := actor(clientOwnerID, auth.RoleWriter)
+	dbtest.SeedClientAccount(t, nil, org, "Newsletter client", clientOwnerID, "app:email", "app:deployables")
+	var accessRevision string
+	setSenderRole := func(role string) {
+		t.Helper()
+		result, err := engines[0].Execute(clientOwner, fmt.Sprintf(`builtin accountAccessUpdate(accountId:%q,revision:%q,operation:"members",userIds:[%q],role:%q,apps:["app:email","app:deployables"])`, org, accessRevision, user, role))
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows := memql.MaterializeRows(result)
+		if len(rows) != 1 || str(rows[0], "revision") == "" {
+			t.Fatal("account access update did not return its revision")
+		}
+		accessRevision = str(rows[0], "revision")
+	}
+	setSenderRole("developer")
 	execute(owner, call("mutation", "createAudience", arg{"audienceId", audience}, arg{"accountId", org}, arg{"name", "Newsletter"}))
 	execute(owner, call("mutation", "createSenderIdentity", arg{"senderIdentityId", identity}, arg{"accountId", org}, arg{"address", "hello@client.test"}, arg{"fromName", "Client"}))
 	templateArgs := map[string]any{"templateId": template, "accountId": org, "name": "Welcome", "content": map[string]any{"subject": "Welcome", "textBody": "Thanks for subscribing", "htmlBody": "<p>Welcome</p>"}}
@@ -320,7 +338,7 @@ func TestNewsletterEnrollmentAndWelcomeAcrossReplicas(t *testing.T) {
 		t.Fatal(err)
 	}
 	revoked := readSignup("revoked@example.test")
-	execute(system, fmt.Sprintf(`insert("v1:identity:user", id=%s, payload={"primaryEmail":%s,"displayName":"Sender","role":"reader","active":true})`, langparser.QuoteString(user), langparser.QuoteString(user+"@example.test")))
+	setSenderRole("viewer")
 	if err = workers[1].sendNewsletterWelcome(context.Background(), workers[1].systemActorContext(context.Background()), revoked); err != nil {
 		t.Fatal(err)
 	}
@@ -349,8 +367,7 @@ func TestNewsletterEnrollmentAndWelcomeAcrossReplicas(t *testing.T) {
 		}
 	}
 	// Retiring a sender must not trap an enabled form in an uneditable state.
-	cleanupCampaignUser(t, user)
-	execute(system, fmt.Sprintf(`insert("v1:identity:user", id=%s, payload={"primaryEmail":%s,"displayName":"Sender","role":"developer","active":true})`, langparser.QuoteString(user), langparser.QuoteString(user+"@example.test")))
+	setSenderRole("developer")
 	execute(owner, call("mutation", "setSenderIdentityStatus", arg{"senderIdentityId", identity}, arg{"status", "disabled"}))
 	configArgs["enabled"], configArgs["expectedRevision"] = false, configRevision
 	if _, err = workers[1].handleConfigureNewsletter(owner, configArgs, 0); err != nil {

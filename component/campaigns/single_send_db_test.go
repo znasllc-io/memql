@@ -119,7 +119,11 @@ func TestSingleSendReceiptAcrossReplicas(t *testing.T) {
 	if _, err := workers[1].handleSendToRecipient(owner, conflicting, 0); err == nil {
 		t.Fatal("request identifier reused for another message")
 	}
-	for _, denied := range []context.Context{actor(user, auth.RoleReader), actor(suffix+"-other", auth.RoleWriter)} {
+	viewer := suffix + "-viewer"
+	cleanupCampaignUser(t, viewer)
+	execute(system, fmt.Sprintf(`insert("v1:identity:user", id=%q, payload={"primaryEmail":%q,"displayName":"Viewer","role":"viewer","active":true})`, viewer, viewer+"@example.test"))
+	execute(system, fmt.Sprintf(`mutation writeGroupMembership(membershipId:%q,groupId:%q,userId:%q,accountId:%q,origin:"invitation",addedBy:%q,status:"active")`, "acct-"+org+"-"+viewer, "acct-"+org, viewer, org, user))
+	for _, denied := range []context.Context{actor(viewer, auth.RoleReader), actor(suffix+"-other", auth.RoleWriter)} {
 		if _, err := workers[1].handleSendToRecipient(denied, args, 0); err == nil {
 			t.Fatal("unauthorized receipt access")
 		}
