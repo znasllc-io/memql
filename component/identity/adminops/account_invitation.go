@@ -10,6 +10,27 @@ import (
 	"github.com/znasllc-io/memql/component/memql"
 )
 
+// A cluster role may provide the verb. Only a client manager can authorize
+// use of that verb on the client's membership or scoped roles.
+func (s *Service) mayManageClient(ctx context.Context, account string) bool {
+	if account == "" || account == "self" {
+		return true
+	}
+	result, err := s.Engine.Execute(ctx, fmt.Sprintf("builtin accountAccess(accountId: %s)", langparser.QuoteString(account)))
+	if err != nil {
+		return false
+	}
+	rows := memql.MaterializeRows(result)
+	if len(rows) != 1 {
+		return false
+	}
+	p := rows[0]
+	if payload, ok := p["payload"].(map[string]any); ok {
+		p = payload
+	}
+	return memql.BareShortId(rowString(p, "accountId")) == account && p["canManageMembers"] == true
+}
+
 // A client manager may invite a Viewer into their account. The ordinary
 // credential issue/delivery/redeem lifecycle stays in charge; this narrower
 // admission does not grant cluster principal administration. Roles are assigned
@@ -48,7 +69,7 @@ func (s *Service) accountInvitationAuthority(ctx context.Context, role string, g
 		state = payload
 	}
 	localRole := auth.AccountRole(rowString(state, "actorRole"))
-	if auth.AccountRoleRank(localRole) < auth.AccountRoleRank(auth.AccountAdmin) || memql.BareShortId(rowString(state, "accountId")) != account {
+	if state["canManageMembers"] != true || auth.AccountRoleRank(localRole) < auth.AccountRoleRank(auth.AccountAdmin) || memql.BareShortId(rowString(state, "accountId")) != account {
 		return actor{}, "", false
 	}
 	allowed := map[string]bool{}

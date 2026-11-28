@@ -20,7 +20,7 @@ type accountInvitationEngine struct {
 func (e *accountInvitationEngine) Execute(ctx context.Context, query string) (*memqlengine.ExecuteResult, error) {
 	if strings.HasPrefix(query, "builtin accountAccess(") {
 		e.authorityContext, _ = auth.AccessFromContext(ctx)
-		return shapedRows(map[string]any{"accountId": e.account, "actorRole": e.role, "groups": []any{map[string]any{"id": "acct-client"}, map[string]any{"id": "reviewers"}}}), nil
+		return shapedRows(map[string]any{"accountId": e.account, "actorRole": e.role, "canManageMembers": auth.AccountRoleRank(auth.AccountRole(e.role)) >= auth.AccountRoleRank(auth.AccountAdmin), "groups": []any{map[string]any{"id": "acct-client"}, map[string]any{"id": "reviewers"}}}), nil
 	}
 	if strings.HasPrefix(query, "query groupById(") {
 		return shapedRows(map[string]any{"id": "acct-client", "kind": "account", "status": "active", "accountId": "client"}), nil

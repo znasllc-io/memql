@@ -700,6 +700,7 @@ func (a *App) integrationsIdentity() {
 				InternalDefaultRole: policy.InternalDefaultRole,
 				PlaceInGroups:       placer.placeInvitedUser,
 				JoinsOrganization:   placer.invitationJoinsOrganization,
+				CanRedeemGroups:     a.engine.CanRedeemInvitationGroups,
 			}, plainToken, sourceIP)
 			if err != nil {
 				return identityweb.InvitationAcceptResult{}, err

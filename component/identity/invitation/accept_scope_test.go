@@ -139,6 +139,7 @@ func TestAcceptRefusesAScopedRoleWhoseOrganizationNoGroupStillJoins(t *testing.T
 				Enrolments:        &enrolment.Store{Engine: eng},
 				InternalEmail:     func(string) bool { return false },
 				JoinsOrganization: tc.joins(&log),
+				CanRedeemGroups:   func(context.Context, string, []string) bool { return true },
 			}
 
 			_, err := invitation.Accept(context.Background(), deps, "inv_token", "203.0.113.7")
@@ -167,5 +168,19 @@ func TestAcceptRefusesAScopedRoleWhoseOrganizationNoGroupStillJoins(t *testing.T
 				}
 			}
 		})
+	}
+}
+
+func TestRevokedIssuerCannotRedeemCarriedGroups(t *testing.T) {
+	eng := &pendingInvitationEngine{role: "reader", groups: []string{"acct-org-a"}}
+	deps := invitation.AcceptDeps{Store: &identity.Store{Engine: eng}, Enrolments: &enrolment.Store{Engine: eng}, CanRedeemGroups: func(_ context.Context, issuer string, groups []string) bool {
+		if issuer != "inviter" || !slices.Equal(groups, []string{"acct-org-a"}) {
+			t.Fatalf("wrong stored invitation issuer or groups: %v %v", issuer, groups)
+		}
+		return false
+	}}
+	_, err := invitation.Accept(context.Background(), deps, "inv_token", "203.0.113.7")
+	if !errors.Is(err, invitation.ErrNotRedeemable) || eng.wroteAnything() {
+		t.Fatalf("stale invitation: err=%v queries=%v", err, eng.queries)
 	}
 }

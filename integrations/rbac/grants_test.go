@@ -653,7 +653,19 @@ func (w *accessWorld) organization(account string) string {
 	primaryOwner := w.person("owner", "owner")
 	owner := w.person(account+"-owner", "viewer")
 	payload, _ := json.Marshal(map[string]any{"name": account, "ownerUserId": owner, "status": "active", "domainStatus": "unverified"})
-	w.exec(fmt.Sprintf(`insert("v1:accounts:account", id=%s, payload=%s)`, langparser.QuoteString(account), payload))
+	const concept = "v1:accounts:account"
+	row := memorynodes.MemoryNode{ID: concept + ":" + account, Concept: concept, Type: memorynodes.NodeTypeObject, CreatedAt: time.Now().UTC().Truncate(time.Microsecond), CreatedBy: "test-fixture", Schema: json.RawMessage(`{}`), Payload: payload}
+	if _, err := accessEngineState.db.NewInsert().Model(&row).Exec(context.Background()); err != nil {
+		w.t.Fatal(err)
+	}
+	w.eng.InvalidateCacheForConcept(concept)
+	w.t.Cleanup(func() {
+		_, err := accessEngineState.db.NewDelete().Model((*memorynodes.MemoryNode)(nil)).Where("concept = ? AND id = ?", concept, row.ID).Exec(context.Background())
+		if err != nil {
+			w.t.Error(err)
+		}
+		w.eng.InvalidateCacheForConcept(concept)
+	})
 	group := "acct-" + account
 	w.group(group, "account", account)
 	// The primary owner supplies the ceiling; tests below exercise how role,
@@ -671,6 +683,9 @@ func (w *accessWorld) organization(account string) string {
 	if err != nil {
 		w.t.Fatal(err)
 	}
+	// The fixture's support accounts were explicitly delegated by this client.
+	w.approveDeveloper(account, primaryOwner)
+	w.approveDeveloper(account, w.person("admin", "admin"))
 	return group
 }
 

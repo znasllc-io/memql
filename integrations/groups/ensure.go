@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/znasllc-io/memql/component/auth"
 	"github.com/znasllc-io/memql/component/automations/workflowhost"
 	memorynodes "github.com/znasllc-io/memql/component/database/memory-nodes"
 	"github.com/znasllc-io/memql/component/memql"
@@ -50,6 +51,9 @@ func AccountGroupID(accountID string) string {
 // generator marker with no engine effect: it decides what sdk/go and sdk/ts
 // emit and decides nothing about who may name this builtin over the wire.
 func (i *Integration) handleGroupEnsureForAccount(ctx context.Context, args map[string]any, _ int) ([]memorynodes.MemoryNode, error) {
+	if _, governed := i.store.engine.(accountAccessEngine); governed && !auth.OriginFromContext(ctx).IsInternal() {
+		return nil, refusal(CodeCapabilityMissing, "this group lifecycle action requires the account automation")
+	}
 	accountID := memql.BareShortId(strings.TrimSpace(asString(args["accountId"])))
 	if accountID == "" {
 		return nil, refusal(CodeAccountNotFound, "an account id is required")
@@ -162,6 +166,9 @@ func (i *Integration) handleGroupEnsureForAccount(ctx context.Context, args map[
 // group grant at all -- so a developer archives an account and the cascade
 // still runs, because it runs as the engine rather than as them.
 func (i *Integration) handleGroupArchiveForAccount(ctx context.Context, args map[string]any, _ int) ([]memorynodes.MemoryNode, error) {
+	if _, governed := i.store.engine.(accountAccessEngine); governed && !auth.OriginFromContext(ctx).IsInternal() {
+		return nil, refusal(CodeCapabilityMissing, "this group lifecycle action requires the account automation")
+	}
 	accountID := memql.BareShortId(strings.TrimSpace(asString(args["accountId"])))
 	groups, memberships, err := i.ArchiveGroupsForAccount(ctx, accountID)
 	if err != nil {

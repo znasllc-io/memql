@@ -55,6 +55,9 @@ type AcceptDeps struct {
 	// integrations/, which this package must not import. NIL REFUSES every
 	// scoped role, exactly as a nil membership answer refuses one at issue.
 	JoinsOrganization func(ctx context.Context, groupIds []string, accountId string) bool
+
+	// Reads the stored issuer’s current authority over every group before a credential is created.
+	CanRedeemGroups func(ctx context.Context, issuer string, groups []string) bool
 }
 
 // AcceptResult is what the accept hands back to the page.
@@ -146,6 +149,9 @@ func Accept(ctx context.Context, deps AcceptDeps, plainToken, sourceIP string) (
 		if deps.JoinsOrganization == nil || !deps.JoinsOrganization(ctx, row.GroupIds, scope) {
 			return AcceptResult{}, ErrOrganizationNotJoined
 		}
+	}
+	if len(row.GroupIds) > 0 && (deps.CanRedeemGroups == nil || !deps.CanRedeemGroups(ctx, row.InviterId, row.GroupIds)) {
+		return AcceptResult{}, ErrNotRedeemable
 	}
 	seed := identity.UserProfileSeed{
 		// Stamped at creation for the reason memql#4304 gives: the flag

@@ -11,12 +11,8 @@ import (
 	"github.com/znasllc-io/memql/component/memql"
 )
 
-// A DEVELOPER SETS A CLIENT UP WITHOUT THE OWNER (design record 2026-11-25,
-// developer access). The case that started it: Jesús, a developer, gives the
-// Fylo organization's group the apps its client needs -- Files and sharing,
-// Deployables, Email -- and then reads what that client can open, to support
-// them. Until the developer role held `update` on `principal`, every grant here
-// was refused grant_caller_not_permitted and only the owner could do it.
+// A developer approved by the client owner may distribute the apps granted
+// to that client and review its members’ effective access.
 //
 // THE ROLES ARE THE SEEDS' OWN, read from dsl/rbac/seeds.memql, so this case
 // fails when a seed row it relies on is removed -- not a ladder in miniature
@@ -72,15 +68,41 @@ var clientApps = []struct{ verb, resource, inAccount string }{
 	{"read", "app:email", "account"},
 }
 
+func (w *accessWorld) approveDeveloper(account, developer string) {
+	w.t.Helper()
+	owner := accessCaller(w.id(account+"-owner"), componentAuth.Role("viewer"))
+	resp, err := w.eng.Execute(owner, fmt.Sprintf(`builtin accountAccess(accountId: %q)`, account))
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	row := memql.MaterializeRows(resp)[0]
+	if payload, ok := row["payload"].(map[string]any); ok {
+		row = payload
+	}
+	rev := row["revision"]
+	_, err = w.eng.Execute(owner, fmt.Sprintf(`builtin accountAccessUpdate(accountId: %q, revision: %q, operation: "members", userIds: [%q], role: "developer")`, account, rev, developer))
+	if err != nil {
+		w.t.Fatal(err)
+	}
+}
+
 func TestADeveloperGivesAClientGroupItsAppsAndReadsWhatTheClientCanOpen(t *testing.T) {
 	w := newAccessWorld(t)
 	account := w.id("fylo")
 	componentAuth.SetCapabilityCatalog(seededCatalogWithModerator(t, account))
-	group := w.organization(account)
+	accountGroup := w.organization(account)
+	group := w.id("client-team")
+	w.group(group, "custom", account)
 	client := w.person("carlos", onboardModeratorRole)
+	w.join(accountGroup, account, client)
 	w.join(group, account, client)
 	developer := accessCaller(w.id("jesus"), componentAuth.RoleDeveloper)
 	w.person("jesus", "developer")
+	unapproved, err := w.eng.Execute(developer, fmt.Sprintf(`builtin grantSet(subjectKind: "group", subjectId: %q, verb: "read", resourceType: "app:files", effect: "allow")`, group))
+	if err != nil || memql.MaterializeRows(unapproved)[0]["code"] != codeGrantCallerNotPermitted {
+		t.Fatalf("unauthorized group grant: %v %v", unapproved, err)
+	}
+	w.approveDeveloper(account, w.id("jesus"))
 
 	for _, app := range clientApps {
 		res, err := w.eng.Execute(developer, fmt.Sprintf(
@@ -123,10 +145,13 @@ func TestADeveloperCannotGrantToAGroupTheOwnerIsIn(t *testing.T) {
 	w := newAccessWorld(t)
 	account := w.id("fylo")
 	componentAuth.SetCapabilityCatalog(seededCatalogWithModerator(t, account))
-	group := w.organization(account)
-	w.join(group, account, w.person("owner", "owner"))
+	w.organization(account)
+	group := w.id("owner-team")
+	w.group(group, "custom", account)
+	w.join(group, account, w.id("owner"))
 	developer := accessCaller(w.id("jesus"), componentAuth.RoleDeveloper)
 	w.person("jesus", "developer")
+	w.approveDeveloper(account, w.id("jesus"))
 
 	res, err := w.eng.Execute(developer, fmt.Sprintf(
 		`builtin grantSet(subjectKind: "group", subjectId: %s, verb: "read", resourceType: "app:files", effect: "allow")`,

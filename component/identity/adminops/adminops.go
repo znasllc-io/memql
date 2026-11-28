@@ -624,6 +624,11 @@ func (s *Service) SetUserRole(ctx context.Context, userId, role string) Result {
 			"identity admin: "+auth.AssignRefusalSentence(refusal, act.role, newRole))
 	}
 
+	for _, role := range []string{user.Role, newRole} {
+		if !s.mayManageClient(ctx, auth.RoleAccountScope(auth.Role(role))) {
+			return fail(CodePermissionDenied, s.emit(ctx, identity.AuditCategoryAdmin, "user_role_changed", act, userID, user.PrimaryEmail, detail, identity.AuditOutcomeBlocked, "client_role_refused"), "The client must authorize changes to its scoped roles.")
+		}
+	}
 	user.Role = newRole
 
 	return s.finish(ctx, identity.AuditCategoryAdmin, "user_role_changed", act, userID, user.PrimaryEmail,

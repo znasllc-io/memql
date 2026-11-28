@@ -376,6 +376,9 @@ func (i *Integration) personAccess(ctx context.Context, callerRank int, userId s
 		return nil, accessRefusal(codeAccessSubjectOutranksCaller,
 			"that person ranks above you, and nobody reads the access of somebody who outranks them")
 	}
+	if !i.canManageAccount(ctx, componentAuth.RoleAccountScope(componentAuth.Role(role))) {
+		return nil, accessRefusal(codeAccessCallerNotPermitted, "the client must authorize access to this role")
+	}
 	resolver, ok := i.engine.(personAccessResolver)
 	if !ok {
 		// Answering every pair globally instead would read an organization's
@@ -398,14 +401,40 @@ func (i *Integration) personAccess(ctx context.Context, callerRank int, userId s
 		perOrganization[componentAuth.VerbResource{Verb: d.Verb, Resource: d.Resource}] = true
 	}
 	rows := make([]accessRow, 0, len(decisions)+len(organizations))
+	accountReadable := map[string]bool{}
+	mayRead := func(account string) bool {
+		allowed, checked := accountReadable[account]
+		if !checked {
+			allowed = i.canManageAccount(ctx, account)
+			accountReadable[account] = allowed
+		}
+		return allowed
+	}
+	groupReadable := map[string]bool{}
 	for _, d := range decisions {
 		if !strings.HasPrefix(d.Resource, "app:") || perOrganization[componentAuth.VerbResource{Verb: d.Verb, Resource: d.Resource}] {
 			continue
 		}
+		if d.Source == componentAuth.SourceGroup {
+			allowed, checked := groupReadable[d.SourceId]
+			if !checked {
+				_, account, found, err := i.groupAuthorityScope(ctx, d.SourceId)
+				if err != nil {
+					return nil, accessRefusal(codeAccessUnavailable, "could not read group authority")
+				}
+				allowed = found && mayRead(account)
+				groupReadable[d.SourceId] = allowed
+			}
+			if !allowed {
+				continue
+			}
+		}
 		rows = append(rows, accessRowFrom(d, role, ""))
 	}
 	for _, d := range organizations {
-		rows = append(rows, accessRowFrom(d.Decision, role, d.AccountID))
+		if mayRead(d.AccountID) {
+			rows = append(rows, accessRowFrom(d.Decision, role, d.AccountID))
+		}
 	}
 	sortAccessRows(rows)
 	return rows, nil
@@ -466,6 +495,9 @@ func (i *Integration) groupAccess(ctx context.Context, groupId string) ([]access
 	}
 	account, _ := groups[0]["accountId"].(string)
 	account = memql.BareShortId(strings.TrimSpace(account))
+	if !i.canManageAccount(ctx, account) {
+		return nil, accessRefusal(codeAccessCallerNotPermitted, "a client manager must authorize this group access report")
+	}
 	src := componentAuth.InstalledGrantSource()
 	if src == nil {
 		return nil, accessRefusal(codeAccessUnavailable, "this node has no grant source to read the group's grants from")
@@ -589,12 +621,15 @@ func (i *Integration) subjectRank(ctx context.Context, spec grantSpec) (int, gra
 		}
 		return rank, grantDecision{}
 	case componentAuth.SubjectKindGroup:
-		active, found, err := i.groupIsActive(ctx, spec.subject)
+		active, account, found, err := i.groupAuthorityScope(ctx, spec.subject)
 		if err != nil {
 			return 0, refuseGrant("", codeGrantUnknownSubject, "the group could not be read: "+err.Error())
 		}
 		if !found || !active {
 			return 0, refuseGrant("", codeGrantUnknownSubject, "no active group by that id")
+		}
+		if !i.canManageAccount(ctx, account) {
+			return 0, refuseGrant("", codeGrantCallerNotPermitted, "this group's grants require a manager of its client account")
 		}
 		members, err := i.groupMemberIds(ctx, spec.subject)
 		if err != nil {
@@ -602,6 +637,9 @@ func (i *Integration) subjectRank(ctx context.Context, spec grantSpec) (int, gra
 		}
 		highest := 0
 		for _, member := range members {
+			if access, _ := componentAuth.AccessFromContext(ctx); access != nil && sameUser(access.UserId, member) {
+				return 0, refuseGrant("", codeGrantSelf, "you cannot change the grants of a group you belong to")
+			}
 			role, found, err := i.userRole(ctx, member)
 			if err != nil {
 				return 0, refuseGrant("", codeGrantUnknownSubject, "a member could not be read: "+err.Error())
@@ -682,8 +720,9 @@ func systemReadContext(ctx context.Context) context.Context {
 	ctx = componentAuth.ContextWithClaims(ctx, claims)
 	ctx = componentAuth.ContextWithToken(ctx, componentAuth.BuildTokenInfo(claims))
 	ctx = componentAuth.ContextWithAccess(ctx, &componentAuth.AccessContext{
-		UserId: systemGrantsActor,
-		Role:   componentAuth.RoleOwner,
+		UserId:    systemGrantsActor,
+		Role:      componentAuth.RoleOwner,
+		Synthetic: true,
 	})
 	return componentAuth.ContextWithInternalOrigin(ctx)
 }
@@ -727,14 +766,41 @@ func (i *Integration) userRole(ctx context.Context, userId string) (role string,
 	return strings.ToLower(strings.TrimSpace(role)), true, nil
 }
 
-// groupIsActive reads one group's lifecycle flag.
-func (i *Integration) groupIsActive(ctx context.Context, groupId string) (active bool, found bool, err error) {
+// Group grant checks need both lifecycle state and the associated client.
+func (i *Integration) groupAuthorityScope(ctx context.Context, groupId string) (active bool, account string, found bool, err error) {
 	rows, err := i.rows(ctx, `query groupById(groupId: `+langparser.QuoteString(groupId)+`)`)
 	if err != nil || len(rows) == 0 {
-		return false, false, err
+		return false, "", false, err
 	}
 	status, _ := rows[0]["status"].(string)
-	return strings.TrimSpace(status) == "active", true, nil
+	account, _ = rows[0]["accountId"].(string)
+	return strings.TrimSpace(status) == "active", memql.BareShortId(account), true, nil
+}
+
+// Reuse the current client membership decision, without the synthetic
+// identity used for reading a group's shape. Cluster-wide and primary roles
+// retain their own grant-management rules.
+func (i *Integration) canManageAccount(ctx context.Context, account string) bool {
+	account = memql.BareShortId(strings.TrimSpace(account))
+	if account == "" || account == "self" {
+		return true
+	}
+	if i.engine == nil {
+		return false
+	}
+	result, err := i.engine.Execute(ctx, "builtin accountAccess(accountId: "+langparser.QuoteString(account)+")")
+	if err != nil {
+		return false
+	}
+	rows := memql.MaterializeRows(result)
+	if len(rows) != 1 {
+		return false
+	}
+	row := rows[0]
+	if payload, ok := row["payload"].(map[string]any); ok {
+		row = payload
+	}
+	return row["accountId"] == account && row["canManageMembers"] == true
 }
 
 // groupMemberIds reads the user ids of a group's ACTIVE memberships.

@@ -242,6 +242,17 @@ func (i *Integration) requireOrganizationTarget(ctx context.Context, c caller, a
 // Organization-bound group grants are evaluated only in their own account;
 // membership of Beta cannot lend an Acme-only management grant to Beta.
 func (i *Integration) requireOrganizationCapability(ctx context.Context, c caller, accountID, verb string) error {
+	accountID = memql.BareShortId(accountID)
+	if native, ok := i.store.engine.(accountAccessEngine); ok && accountID != "" && accountID != "self" {
+		roster, err := native.ManageAccount(ctx, accountID, nil)
+		if err != nil {
+			return err
+		}
+		if roster["canManageMembers"] != true {
+			return refusal(CodeCapabilityMissing, "the client must authorize access to its people")
+		}
+		return nil
+	}
 	if err := i.requireOrganizationAuthority(ctx, c, accountID); err != nil {
 		return err
 	}

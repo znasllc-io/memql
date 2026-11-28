@@ -277,18 +277,9 @@ part deploys only a package they can read.
 
 `store` -- attaching the Shopify store a storefront fronts -- was owner alone
 until `v1:shopify:store` took a read floor at developer (Connect Shopify, D3).
-With both, **a developer may bind any storefront they can write to any store on
-the cluster**, and that reaches further than the storefronts they own.
-`v1:platform:site` carries the account grant, and staff (developer and above)
-are standing members of every account's group, so a developer can write every
-account-tied site: every client storefront, live ones included, may be
-re-pointed at any store. That is the same reach that already lets a developer
-pause, archive or delete those sites, and it is accepted rather than
-overlooked. What bounds the stores is who makes them: every store row is
-registered by a cluster owner or by server code (D15), so the Storefront token
-a binding exposes is always one an owner or Connect Shopify chose. The part
-attaches; it does not register, change, pause or resume a store, which the row
-tier keeps a cluster owner's.
+A developer may bind a Shopify store to a storefront within their authorized
+account scope when they hold the store-attachment part and may update the
+site. Store registration and connection management have their own checks.
 
 An owner who wants one developer kept out writes a user `deny` on `execute
 app:deployables/store`. It is honoured on every write that CHANGES which store
@@ -812,19 +803,19 @@ carries their client's rows with no further work.
 
 Accounts marks the cluster's `self` account as **Primary account**. Every account
 has one owner and can have multiple Developers, Admins, Members and Viewers.
-The primary owner and primary developers choose which apps a client account
-receives. Active, unscoped cluster roles ranked Developer or above have standing
-management access to every client account without a membership row. A primary
-developer manages a client as its Developer, unless they own that account, and
-can add people below Developer. They cannot change the client's owner or another
-developer, including primary developers with an older, lower client membership.
-The primary account's role and membership rules remain unchanged.
+The primary owner creates client accounts and appoints a different active person
+as their first owner. Primary staff can look up the client's service entry and
+configure its app ceiling. A client owner or delegated account manager must
+approve a person's role before their primary staff identity can open client
+content, inspect its roster or grant access. An older client carrying only a
+primary operator's creator stamp can be handed over to a different active
+nonstaff owner. The handoff removes the departing staff member's memberships.
 
-A client's own owner and lower managers can invite people, organize custom groups
-and distribute only the apps assigned to that account. Managers may change only
-people below their own account role; ownership has a separate transfer action.
-Client roles grant no cluster role. Cluster Admins, inactive users and
-account-scoped roles do not receive standing staff access.
+A client owner can appoint Developers and transfer ownership to another
+current member. Developers and Admins can manage people below their own local
+role. Managers may select primary operators directly or invite a new person
+by email. Invitations check the issuer's current client authority at redemption.
+Roles and bulk changes require another manager when they affect the acting person. A primary operator who also holds a client role needs another primary operator to expand that client’s app ceiling.
 
 Account managers receive the account's app access. Members and Viewers receive
 apps assigned to them directly and through their custom groups. Explicit denials
@@ -879,27 +870,16 @@ Every refusal is a typed code the OS keys its copy on:
 
 ### Staff are a rule, not rows
 
-Everyone at **developer rank and above is a standing member of every
-account-kind group**. Applied by the engine as a rule, not written as rows:
-rows drift -- a developer hired next month is in no group until something adds
-them -- and a rule does not. Their scope lowers to "any tied row", and to no
-untied one. No query returns them, because there is nothing to return.
-
-The **account rows themselves** follow the same line: staff (developer and
-above among cluster operators, never a client-scoped role and never an unranked
-server actor; `accountsStaff` in `component/memql`) read and manage every
-client's `v1:accounts:account` row, whoever owns it. An admin's view of account
-rows stays bounded by the concept's rank tier (`rankVisible`): accounts owned at
-or below the admin's rank. The SQL filter and the row gate both ask
-`accountsStaff`, so they never disagree about a row (a disagreement reads as a
-short page, and a short page as the end of the list).
+Authenticated primary staff see client content within the scope of their
+approved client memberships. The service directory returns each client's ID,
+name and status for operational lookup. The full account row follows the
+client's access rules. Query results and live subscriptions use the same
+account boundary.
 
 ### Two ways a person lands in a group
 
 **An invitation carries them.** `IssueUserInvitationRequest.group_ids` names
-the groups the recipient joins on acceptance. Validated at ISSUE, against an
-active group and against the same rank rule `groupMemberAdd` applies -- because
-the rank rule is about the INVITER, and the inviter is only present at issue.
+the groups the recipient joins on acceptance. Issue checks the selected groups and the inviter’s rank. Redemption verifies the stored issuer still manages each client and that each group is active.
 
 **Their email domain matches.** Once an account has proven it owns its domain
 (a TXT token at `_memql-verify.<domain>`, checked on the custom-domain
@@ -1037,11 +1017,7 @@ subject, verb, resource and effect in `detail`.
   source, sourceId, accountId}` per app door, floored section and part; a
   pair the engine decides per organization (opening Email, Deployables or
   Pipelines, the data verbs, an organization's deployable parts) has one row
-  per organization the person's scope reaches and never a merged one. An
-  operator has no per-organization rows, their scope reaching every
-  organization alike: each app pair comes once with `accountId` empty, and no
-  data verb has a row at all. The same holds for a person whose scope reaches
-  no organization. For a group, the rows are its own active grants. It keeps
+  per organization the person's scope reaches and never a merged one. Reports about another person include client decisions only for accounts the caller may manage. Reading a client group's grants requires management authority in that same client. For a group, the rows are its own active grants. It keeps
   the grant reads' floor -- a cluster role at admin or above, applied by the
   handler because a builtin carries no `@requiresRank` -- and nobody reads a
   person who outranks them (`access_subject_outranks_caller`).
