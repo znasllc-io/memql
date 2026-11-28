@@ -256,10 +256,18 @@ func TestThePromoterRunsTheLocalWorkbenchImage(t *testing.T) {
 
 // deploy/argocd/local/project.yaml allows ClusterRole and ClusterRoleBinding to
 // the mesh Application, and an AppProject cannot narrow a kind by name. So the
-// render itself is held to the one cluster-wide grant the queue needs: any other
+// render itself is held to the cluster-wide grants that were reviewed: any other
 // ClusterRole or ClusterRoleBinding would reach the cluster through that
 // allowance, whatever subject it binds and whatever the other gates check.
-func TestTheLocalOverlaysOnlyClusterWideGrantIsTheQueues(t *testing.T) {
+//
+// Two components own them. The queue's one ClusterRole and binding, which
+// render_pipelines_test.go holds to its three objects. And the recovery
+// bundle's (components/recovery-bundle): memql-recovery-bundle-read, which is
+// bound only by RoleBindings in the captured namespaces, and
+// memql-recovery-bundle-inventory with its binding, lists and /version only.
+// That component's own TestRecoveryBundleGrantsAreExactlyTheDocumentedOnes
+// renders this overlay and holds both, rule by rule, to its README.
+func TestTheLocalOverlaysClusterWideGrantsAreTheReviewedOnes(t *testing.T) {
 	var got []string
 	for _, o := range renderedObjects(t, "local") {
 		if o.Kind == "ClusterRole" || o.Kind == "ClusterRoleBinding" {
@@ -267,7 +275,11 @@ func TestTheLocalOverlaysOnlyClusterWideGrantIsTheQueues(t *testing.T) {
 		}
 	}
 	slices.Sort(got)
-	if want := []string{"ClusterRole/" + queueCapacityGrant, "ClusterRoleBinding/" + queueCapacityGrant}; !slices.Equal(got, want) {
+	want := []string{
+		"ClusterRole/" + queueCapacityGrant, "ClusterRole/memql-recovery-bundle-inventory", "ClusterRole/memql-recovery-bundle-read",
+		"ClusterRoleBinding/" + queueCapacityGrant, "ClusterRoleBinding/memql-recovery-bundle-inventory",
+	}
+	if !slices.Equal(got, want) {
 		t.Errorf("the local overlay renders cluster-wide grants %v, want exactly %v: the local AppProject admits every "+
 			"ClusterRole and ClusterRoleBinding, so each one here is a grant this test is the only review of", got, want)
 	}
@@ -277,7 +289,16 @@ func TestTheLocalOverlaysOnlyClusterWideGrantIsTheQueues(t *testing.T) {
 // allows, or Argo CD refuses the whole sync. Read off the render, so a kind the
 // overlay gains later is caught here rather than as a failed sync.
 func TestTheLocalAppProjectAllowsEveryClusterScopedKindTheOverlayRenders(t *testing.T) {
-	data, err := os.ReadFile(filepath.Join("..", "..", "argocd", "local", "project.yaml"))
+	requireAppProjectAllowsTheRender(t, filepath.Join("..", "..", "argocd", "local", "project.yaml"), "local")
+}
+
+// requireAppProjectAllowsTheRender fails for every cluster-scoped object an
+// overlay renders that the AppProject in projectFile does not allow. An object
+// with no namespace after the render is cluster-scoped: every overlay's
+// namespace transformer gives a namespaced object one.
+func requireAppProjectAllowsTheRender(t *testing.T, projectFile, overlay string) {
+	t.Helper()
+	data, err := os.ReadFile(projectFile)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -298,7 +319,7 @@ func TestTheLocalAppProjectAllowsEveryClusterScopedKindTheOverlayRenders(t *test
 		return false
 	}
 	seen := 0
-	for _, o := range renderedObjects(t, "local") {
+	for _, o := range renderedObjects(t, overlay) {
 		if o.Namespace != "" {
 			continue
 		}
@@ -312,10 +333,10 @@ func TestTheLocalAppProjectAllowsEveryClusterScopedKindTheOverlayRenders(t *test
 		}
 		seen++
 		if !allowed(group, o.Kind) {
-			t.Errorf("%s/%s (group %q) is cluster-scoped and deploy/argocd/local/project.yaml does not allow it: Argo CD refuses the sync", o.Kind, o.Name, group)
+			t.Errorf("%s/%s (group %q) is cluster-scoped and %s does not allow it: Argo CD refuses the %s overlay's whole sync", o.Kind, o.Name, group, projectFile, overlay)
 		}
 	}
 	if seen == 0 {
-		t.Fatal("the local render has no cluster-scoped object at all; this gate is reading nothing")
+		t.Fatalf("the %s render has no cluster-scoped object at all; this gate is reading nothing", overlay)
 	}
 }

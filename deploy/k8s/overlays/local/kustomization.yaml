@@ -405,6 +405,12 @@ patches:
       - op: add
         path: /spec/jobTemplate/spec/template/spec/containers/0/imagePullPolicy
         value: IfNotPresent
+  # The recovery bundle's job runs the bff image, imported into k3d too.
+  - target: { kind: CronJob, name: memql-recovery-bundle }
+    patch: |-
+      - op: add
+        path: /spec/jobTemplate/spec/template/spec/containers/0/imagePullPolicy
+        value: IfNotPresent
 
 # ---------------------------------------------------------------------------
 # Image tags for local builds
@@ -485,6 +491,13 @@ components:
   # developer laptop is not a tier -- entry alone would ask for 1 vCPU / 4 GiB
   # and 48 GiB of disk on a machine that also runs the whole mesh.
   - ../../components/cnpg-db
+  # THE RECOVERY BUNDLE (design record 2026-11-25-recovery-bundle-design.md):
+  # the nightly CronJob that seals every Secret and the restore configuration
+  # beside the database backups, ten minutes after them. After cnpg-db, whose
+  # backup it pairs with. Its image is the bff's, retargeted by this layer's
+  # images: block; components/recovery-bundle/README.md says what an
+  # installation adds.
+  - ../../components/recovery-bundle
   # THE PIPELINES SUBSTRATE (epic memql#5478, task #5492): the memql-pipelines
   # namespace every pipeline step runs in, as Jobs the workbench creates --
   # Role, step identity, cache, ceiling, limits, network isolation -- and the

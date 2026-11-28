@@ -397,3 +397,20 @@ func TestTheAppOfAppsRendersTheApplication(t *testing.T) {
 		}
 	}
 }
+
+// The cloud overlays deploy under the shared AppProject (deploy/argocd/apps/
+// project.yaml, Application memql), which admits Namespace and ClusterIssuer
+// at cluster scope and nothing else: widening it would let any Application
+// there create a ClusterRoleBinding. So a component whose objects include a
+// ClusterRole or a ClusterRoleBinding (pipelines-capacity, recovery-bundle) is
+// composed by the local overlay, whose project allows them, and by an
+// installation in its own layer under its own project, never by these
+// overlays. Read off the render: a kind either overlay gains later fails here,
+// not as a refused sync.
+func TestTheSharedAppProjectAllowsEveryClusterScopedKindTheCloudOverlaysRender(t *testing.T) {
+	for _, overlay := range []string{"cloud", "cloud-entry"} {
+		t.Run(overlay, func(t *testing.T) {
+			requireAppProjectAllowsTheRender(t, filepath.Join("..", "..", "argocd", "apps", "project.yaml"), overlay)
+		})
+	}
+}
