@@ -4149,17 +4149,19 @@ QueryClient.prototype.eventsByDay = function (this: QueryClient, args: EventsByD
   return this.executeNamed("eventsByDay", buildEventsByDay(args), opts);
 };
 
-/** Events intersecting the caller's half-open window. A reminder with no end is shown at its start. An all-day event without an explicit end occupies one day. Recurrences use the stored seed instance, consistent with the native calendar's other reads. */
+/** Events intersecting the caller's half-open window. A reminder with no end is shown at its start. An all-day event without an explicit end occupies one day. With includeSeries, also return earlier recurring seeds for the occurrence-page reader. */
 // Bound concept: v1:calendar:calendarEvent (machine-readable: BoundConcepts["eventsInWindow"] in generated_concepts.ts).
 export interface EventsInWindowArgs {
   windowStart: string;
   windowEnd: string;
+  includeSeries?: boolean;
 }
 
 export function buildEventsInWindow(args: EventsInWindowArgs): string {
   const parts: string[] = [];
   parts.push("windowStart: " + renderMemQLValue(args.windowStart));
   parts.push("windowEnd: " + renderMemQLValue(args.windowEnd));
+  if (args.includeSeries !== undefined) parts.push("includeSeries: " + renderMemQLValue(args.includeSeries));
   return "query eventsInWindow(" + parts.join(", ") + ")";
 }
 

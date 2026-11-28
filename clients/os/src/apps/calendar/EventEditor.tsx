@@ -19,6 +19,7 @@ export function EventEditor({ day, event, query, onBack, onSaved }: {
   const [failure, setFailure] = useState("");
   const checked = eventValues(draft, event);
   const valid = !!draft.title.trim() && !!checked.value;
+  const fixedStart = /\bDTSTART\s*[:;=]/i.test(event?.recurrence ?? "");
 
   async function save() {
     if (!valid || !checked.value || saving) return false;
@@ -51,28 +52,32 @@ export function EventEditor({ day, event, query, onBack, onSaved }: {
     <Field label="Notes"><TextArea id={id + "-notes"} label="Notes" value={draft.notes} onChange={notes => setDraft({ ...draft, notes })} /></Field>
   </>;
   const when = <>
-    <Switch checked={draft.allDay} onChange={allDay => setDraft({ ...draft, allDay })}>All day</Switch>
+    <Switch checked={draft.allDay} disabled={fixedStart} onChange={allDay => setDraft({ ...draft, allDay })}>All day</Switch>
     {draft.allDay ? (["firstDay", "lastDay"] as const).map(key => {
       const label = key === "firstDay" ? "First day" : "Last day";
       return <div key={key}><Field label={label}>
-        <Button ariaLabel={label + ", " + dayLabel(draft[key])} onClick={() => setPicking(picking === key ? null : key)}>{dayLabel(draft[key])}</Button>
+        <Button ariaLabel={label + ", " + dayLabel(draft[key])} disabled={fixedStart && key === "firstDay"} onClick={() => setPicking(picking === key ? null : key)}>{dayLabel(draft[key])}</Button>
       </Field>{picking === key && <CalendarMonth label={label} today={dayOf(new Date())} value={draft[key]}
         min={key === "lastDay" ? draft.firstDay : FIRST_DAY} max={LAST_DAY} autoFocus onPick={chosen => {
           setDraft({ ...draft, [key]: chosen, ...(key === "firstDay" && compareDays(chosen, draft.lastDay) > 0 ? { lastDay: chosen } : {}) });
           setPicking(null);
         }} />}</div>;
     }) : <>
-      <Field label="Starts"><DateTimeInput id={id + "-start"} label="Starts" value={draft.start} onChange={start => setDraft({ ...draft, start })} /></Field>
+      <fieldset className="os-calendar-fields" disabled={fixedStart}>
+        <Field label="Starts"><DateTimeInput id={id + "-start"} label="Starts" value={draft.start} onChange={start => setDraft({ ...draft, start })} /></Field>
+      </fieldset>
       <Field label="Ends (optional)"><DateTimeInput id={id + "-end"} label="Ends (optional)" value={draft.end} min={draft.start} onChange={end => setDraft({ ...draft, end })} /></Field>
     </>}
     <p className="os-caption">{browserZone()}</p>
+    {fixedStart && <p className="os-caption">The repeat rule fixes the start date and time.</p>}
     {checked.error && <Notice tone="warn" sentence={checked.error} />}
   </>;
   const notices = failure ? <Notice tone="error" sentence="Could not save this event." detail={failure} /> : null;
   const back = { label: event?.title || "Agenda", onSelect: onBack };
   if (event) {
     return <div className="os-app-stack">
-      <Head title="Edit event" back={saving ? undefined : back} />
+      <Head title={event.recurrence ? "Edit series" : "Edit event"} back={saving ? undefined : back} />
+      {event.recurrence && <p className="os-caption">Dates and times below are for the first event. Changes apply to the entire series.</p>}
       <fieldset className="os-calendar-fields" disabled={saving}>{details}{when}</fieldset>
       {notices}
       <div className="os-calendar-acts"><Button disabled={saving} onClick={onBack}>Cancel</Button>

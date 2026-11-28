@@ -788,6 +788,40 @@ func BranchRunBuild(args BranchRunArgs) string {
 	return b.String()
 }
 
+// CalendarOccurrencesInWindow -- A page of the signed-in owner's calendar occurrences, including events that started before the half-open window. The opaque cursor continues the same person's window.
+type CalendarOccurrencesInWindowArgs struct {
+	WindowStart string
+	WindowEnd   string
+	Cursor      string
+}
+
+// CalendarOccurrencesInWindow calls the engine builtin calendarOccurrencesInWindow.
+func (qc *QueryClient) CalendarOccurrencesInWindow(ctx context.Context, args CalendarOccurrencesInWindowArgs) (*Result, error) {
+	call := CalendarOccurrencesInWindowBuild(args)
+	return qc.executeNamed(ctx, "calendarOccurrencesInWindow", call)
+}
+
+func CalendarOccurrencesInWindowBuild(args CalendarOccurrencesInWindowArgs) string {
+	var b strings.Builder
+	b.WriteString("builtin calendarOccurrencesInWindow(")
+	b.WriteString("windowStart: ")
+	b.WriteString(quoteMemQL(args.WindowStart))
+	if b.Len() > 36 {
+		b.WriteString(", ")
+	}
+	b.WriteString("windowEnd: ")
+	b.WriteString(quoteMemQL(args.WindowEnd))
+	if args.Cursor != "" {
+		if b.Len() > 36 {
+			b.WriteString(", ")
+		}
+		b.WriteString("cursor: ")
+		b.WriteString(quoteMemQL(args.Cursor))
+	}
+	b.WriteString(")")
+	return b.String()
+}
+
 // CallsMediaServers -- The media servers rooms are placed on.
 // THE CLUSTER OWNER'S. The servers are the cluster's, so the list admits a cluster owner and nobody else, a check the handler makes: the calls part, held by role or granted through an organization, is not enough. EVERY ACTIVE SERVER, one row each: {id, provider, publicUrl, region, seats, state, createdAt}. NEVER A CREDENTIAL, never the name of the secret holding one, and never the control address, which only the engine uses. `provider` is the value the environment recorded (docker-local or hetzner); nothing decides by it.
 type CallsMediaServersArgs struct {

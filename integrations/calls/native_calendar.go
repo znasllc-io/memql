@@ -83,31 +83,14 @@ func (s *Service) nativeCalendarBusy(ctx context.Context, site callrules.SiteRef
 	}
 	args := map[string]any{"windowStart": from.UTC().Format(time.RFC3339Nano), "windowEnd": until.UTC().Format(time.RFC3339Nano)}
 	err = s.store.nativeCalendarRows(actor, "calendarBusyCandidates", args, func(row map[string]any) error {
-		if memql.BareShortId(rowString(row, "ownerUserId")) != owner {
-			return callrules.ErrForbidden
+		occurrences, err := nativeEventSpans(ctx, row, owner, excluded, window)
+		if err != nil {
+			return err
 		}
-		if marker, _, ok := memql.CalendarBookingReference(rowString(row, "externalRef")); ok && rowString(row, "source") == "externalSync" && excluded[marker] {
-			return nil
-		}
-		start, end := rowTime(row, "startsAt"), rowTime(row, "endsAt")
-		if start.IsZero() {
-			return errIncompleteInventory
-		}
-		if end.IsZero() {
-			if rowString(row, "endsAt") != "" {
-				return errIncompleteInventory
+		for _, item := range occurrences {
+			if !item.End.IsZero() {
+				add(callrules.Interval{Start: item.Start, End: item.End})
 			}
-			if !rowBool(row, "allDay") {
-				return nil
-			} // A point reminder occupies no time.
-			end = start.Add(24 * time.Hour)
-		}
-		if end.Before(start) {
-			return errIncompleteInventory
-		}
-		add(callrules.Interval{Start: start, End: end})
-		if rule := rowString(row, "recurrence"); rule != "" {
-			return addCalendarRecurrences(ctx, rowString(row, "startsAt"), end.Sub(start), window, rule, add)
 		}
 		return nil
 	})

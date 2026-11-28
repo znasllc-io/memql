@@ -4342,12 +4342,14 @@ func EventsByDayBuild(args EventsByDayArgs) string {
 	return b.String()
 }
 
-// EventsInWindow -- Events intersecting the caller's half-open window. A reminder with no end is shown at its start. An all-day event without an explicit end occupies one day. Recurrences use the stored seed instance, consistent with the native calendar's other reads.
+// EventsInWindow -- Events intersecting the caller's half-open window. A reminder with no end is shown at its start. An all-day event without an explicit end occupies one day. With includeSeries, also return earlier recurring seeds for the occurrence-page reader.
 //
 // Bound concept: v1:calendar:calendarEvent (machine-readable: BoundConcepts["eventsInWindow"] in generated_concepts.go).
 type EventsInWindowArgs struct {
-	WindowStart string
-	WindowEnd   string
+	WindowStart      string
+	WindowEnd        string
+	IncludeSeries    bool
+	IncludeSeriesSet bool // set true to send includeSeries; required because zero-value bool is ambiguous
 }
 
 // EventsInWindow calls the engine query eventsInWindow.
@@ -4366,6 +4368,13 @@ func EventsInWindowBuild(args EventsInWindowArgs) string {
 	}
 	b.WriteString("windowEnd: ")
 	b.WriteString(quoteMemQL(args.WindowEnd))
+	if args.IncludeSeriesSet {
+		if b.Len() > 21 {
+			b.WriteString(", ")
+		}
+		b.WriteString("includeSeries: ")
+		b.WriteString(fmt.Sprintf("%v", args.IncludeSeries))
+	}
 	b.WriteString(")")
 	return b.String()
 }

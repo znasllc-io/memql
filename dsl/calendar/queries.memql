@@ -23,20 +23,21 @@ query calendarEvent calendarEventById {
 }
 
 /// Events intersecting the caller's half-open window. A reminder with no end is shown at its
-/// start. An all-day event without an explicit end occupies one day. Recurrences use the stored
-/// seed instance, consistent with the native calendar's other reads.
+/// start. An all-day event without an explicit end occupies one day. With includeSeries,
+/// also return earlier recurring seeds for the occurrence-page reader.
 @actor
 @cache(0)
 query calendarEvent eventsInWindow {
   args {
     windowStart datetime!
     windowEnd datetime!
+    includeSeries bool
   }
   filter row => row.ownerUserId == actor.userId && isNotDeleted(row)
              && row.startsAt < args.windowEnd
-             && (row.endsAt > args.windowStart
-                 || (row.endsAt == nil && (row.startsAt >= args.windowStart
-                     || (row.allDay == true && row.startsAt > addDuration(args.windowStart, "-P1D")))))
+             && (row.startsAt >= args.windowStart || row.endsAt > args.windowStart
+                 || (args.includeSeries == true && row.recurrence != nil)
+                 || (row.endsAt == nil && row.allDay == true && row.startsAt > addDuration(args.windowStart, "-P1D")))
   sort "row.createdAt", "desc"
   paginate 50
   shape calendarEventFull

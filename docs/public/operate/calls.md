@@ -404,7 +404,10 @@ A holder links their Callkey in **Dashboard → Settings → Link to MemQL**.
 After both passkey approvals, busy periods on that person's MemQL Calendar
 block guest reservations and direct scheduling. Two Callkeys linked to the
 same person share the conflict check. Guests receive available times only.
-If the calendar cannot be read, the host or guest can retry the availability check.
+The conflict check uses the same recurring event times as the MemQL Calendar
+agenda, including events that started before the requested window. A reminder
+with no duration leaves the time free. If a busy series has an unsupported
+rule, or the calendar cannot be read, the availability check returns an error.
 
 Linking also queues existing upcoming bookings. Creating, moving and cancelling
 a booking update its calendar copy. The booking row records pending delivery

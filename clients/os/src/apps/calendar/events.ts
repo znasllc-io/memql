@@ -9,6 +9,7 @@ export const LAST_DAY = { year: 9999, month: 11, day: 31 };
 
 export interface CalendarEvent {
   id: string;
+  createdAt: string;
   title: string;
   startsAt: string;
   endsAt: string;
@@ -23,11 +24,34 @@ export interface CalendarEvent {
 export function eventFrom(raw: Row): CalendarEvent {
   const row = flatten(raw);
   return {
-    id: rowString(row, "id"), title: rowString(row, "title"),
+    id: rowString(row, "id"), createdAt: rowString(row, "createdAt"), title: rowString(row, "title"),
     startsAt: rowString(row, "startsAt"), endsAt: rowString(row, "endsAt"),
     allDay: rowBool(row, "allDay"), location: rowString(row, "location"), notes: rowString(row, "notes"),
     source: rowString(row, "source"), externalRef: rowString(row, "externalRef"), recurrence: rowString(row, "recurrence"),
   };
+}
+
+export interface CalendarOccurrence extends CalendarEvent {
+  occurrenceId: string;
+  recurrenceStatus: "single" | "expanded" | "unsupported";
+}
+
+export function occurrencePage(raw?: Row) {
+  const page = flatten(raw ?? {});
+  if (!Array.isArray(page.occurrences) || typeof page.nextCursor !== "string") {
+    throw new Error("The calendar returned an incomplete page.");
+  }
+  const rows = page.occurrences.map((row: Row): CalendarOccurrence => {
+    const event = eventFrom(row);
+    const occurrenceId = rowString(row, "occurrenceId");
+    const status = rowString(row, "recurrenceStatus");
+    if (!occurrenceId || !event.id || (status !== "single" && status !== "expanded" && status !== "unsupported")
+      || (status !== "unsupported" && !Number.isFinite(Date.parse(event.startsAt)))) {
+      throw new Error("A calendar entry could not be read.");
+    }
+    return { ...event, occurrenceId, recurrenceStatus: status };
+  });
+  return { rows, nextCursor: page.nextCursor };
 }
 
 export function localMidnight(day: CalendarDay): Date {
@@ -96,6 +120,13 @@ export function eventValues(draft: EventDraft, original?: CalendarEvent) {
   }
   if (!startsAt || (!draft.allDay && draft.end && !endsAt)) return { error: "Choose a start and end that exist in your time zone." } as const;
   if (endsAt && Date.parse(endsAt) <= Date.parse(startsAt)) return { error: "The event must end after it starts." } as const;
+  // For a plain RRULE the seed's recorded offset defines its wall clock,
+  // including the weekday for BYDAY. Keep that offset on a series move.
+  const offset = original?.recurrence && original.startsAt.match(/([+-])(\d{2}):(\d{2})$/);
+  if (offset && original && startsAt !== original.startsAt) {
+    const minutes = (Number(offset[2]) * 60 + Number(offset[3])) * (offset[1] === "-" ? -1 : 1);
+    startsAt = new Date(Date.parse(startsAt) + minutes * 60_000).toISOString().replace(/\.000Z$/, offset[0]);
+  }
   return { value: { title: draft.title.trim(), startsAt, endsAt: endsAt ?? undefined, allDay: draft.allDay,
     location: draft.location.trim(), notes: draft.notes.trim() } } as const;
 }

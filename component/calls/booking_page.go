@@ -57,6 +57,7 @@ type BookingPublicPage struct {
 }
 
 type BookingPageRequest struct {
+	End               string               `json:"end,omitempty"`
 	InviteeName       string               `json:"inviteeName,omitempty"`
 	ConfirmationEmail string               `json:"confirmationEmail,omitempty"`
 	Action            string               `json:"action"`
@@ -77,13 +78,29 @@ type BookingCalendarStatus struct {
 	SettingsURL string `json:"settingsUrl,omitempty"`
 }
 
+type CalendarCall struct {
+	ID     string     `json:"id"`
+	Title  string     `json:"title"`
+	Start  time.Time  `json:"start"`
+	End    *time.Time `json:"end"`
+	Status string     `json:"status"`
+	Role   string     `json:"role"`
+	Kind   string     `json:"kind"`
+}
+
+type CallkeyCalendarWindow struct {
+	AccountID string         `json:"accountId"`
+	Events    []CalendarCall `json:"events"`
+}
+
 type BookingPageResult struct {
-	Calendar *BookingCalendarStatus `json:"calendar,omitempty"`
-	Settings *BookingPageSettings   `json:"settings,omitempty"`
-	Page     *BookingPublicPage     `json:"page,omitempty"`
-	Slots    []string               `json:"slots,omitempty"`
-	Booking  *PublicBooking         `json:"booking,omitempty"`
-	Upcoming []HostedBooking        `json:"upcoming,omitempty"`
+	CalendarWindow *CallkeyCalendarWindow `json:"calendarWindow,omitempty"`
+	Calendar       *BookingCalendarStatus `json:"calendar,omitempty"`
+	Settings       *BookingPageSettings   `json:"settings,omitempty"`
+	Page           *BookingPublicPage     `json:"page,omitempty"`
+	Slots          []string               `json:"slots,omitempty"`
+	Booking        *PublicBooking         `json:"booking,omitempty"`
+	Upcoming       []HostedBooking        `json:"upcoming,omitempty"`
 }
 
 type PublicBooking struct {

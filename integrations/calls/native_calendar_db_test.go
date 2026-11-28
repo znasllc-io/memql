@@ -10,6 +10,7 @@ import (
 	"github.com/znasllc-io/memql/component/auth"
 	callrules "github.com/znasllc-io/memql/component/calls"
 	"github.com/znasllc-io/memql/component/identity/callkeylinks"
+	"github.com/znasllc-io/memql/component/memql"
 	"github.com/znasllc-io/memql/core/id"
 )
 
@@ -125,6 +126,6 @@ func TestNativeCalendarLinkedProjectionAndConflicts(t *testing.T) {
 	require.Equal(t, []callrules.Interval{{Start: later, End: later.Add(30 * time.Minute)}}, busy)
 	cw.mutate(actor, "createCalendarEvent", map[string]any{"title": "Unknown rule", "startsAt": seed.Format(time.RFC3339), "endsAt": seed.Add(30 * time.Minute).Format(time.RFC3339), "recurrence": "FREQ=UNRECOGNIZED"})
 	busy, err = cw.svc.nativeCalendarBusy(ctx, cw.ref, key, later, later.Add(time.Hour), nil)
-	require.ErrorIs(t, err, errCalendarRecurrence)
+	require.ErrorIs(t, err, memql.ErrCalendarRecurrence)
 	require.Empty(t, busy)
 }

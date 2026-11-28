@@ -43,6 +43,12 @@ func (s *Service) BookingPage(ctx context.Context, site callrules.SiteRef, token
 	if err != nil {
 		return none, err
 	}
+	if req.Action == "calendar_window" {
+		return s.callkeyCalendarWindow(ctx, site, token, req)
+	}
+	if req.End != "" {
+		return none, callrules.ErrInvalid
+	}
 	if req.Action != "book" && (req.InviteeName != "" || req.ConfirmationEmail != "") {
 		return none, callrules.ErrInvalid
 	}

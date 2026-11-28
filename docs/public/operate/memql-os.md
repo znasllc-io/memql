@@ -273,8 +273,12 @@ to its operations. See [app access](auth/access-model.md).
 
 Choose a day to see its agenda in your browser's time zone. Use **Add event**
 for a timed event, an all-day event, or a reminder with no end time. Select
-a native event to edit or remove it. The agenda displays the seed and rule
-for recurring events.
+a native event to edit or remove it. A recurring event appears on each day it
+occupies. Selecting an occurrence opens the series, so editing or removing it
+affects the whole series. A repeat rule with a named time zone follows that
+zone through daylight-saving changes. Rules with only a numeric offset retain
+that offset. If the engine cannot expand a rule, the agenda shows a notice
+with a link to the series and still displays the day's other events.
 
 A linked Callkey uses your calendar for booking availability. Its booking
 page receives busy intervals. Creating or moving a booking updates its

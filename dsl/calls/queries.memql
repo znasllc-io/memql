@@ -561,8 +561,13 @@ query room callsHistorySourceRooms {
   args {
     siteId string!
     keyId string!
+    windowStart datetime
+    windowEnd datetime
   }
-  filter row => row.siteId == args.siteId && row.keyId == args.keyId && (row.ownerUserId == actor.userId || actor.isClusterOwner == true)
+  filter row => row.siteId == args.siteId && row.keyId == args.keyId
+             && (args.windowEnd == nil || row.openedAt < args.windowEnd)
+             && (args.windowStart == nil || row.endedAt == nil || row.endedAt > args.windowStart)
+             && (row.ownerUserId == actor.userId || actor.isClusterOwner == true)
   sort "row.id", "asc"
   paginate 20
   shape callsRoomFull
@@ -576,8 +581,13 @@ query scheduledCall callsHistorySourceBookings {
   args {
     siteId string!
     keyId string!
+    windowStart datetime
+    windowEnd datetime
   }
-  filter row => row.siteId == args.siteId && row.keyId == args.keyId && (row.ownerUserId == actor.userId || actor.isClusterOwner == true)
+  filter row => row.siteId == args.siteId && row.keyId == args.keyId
+             && (args.windowEnd == nil || row.start < args.windowEnd)
+             && (args.windowStart == nil || row.end == nil || row.end > args.windowStart)
+             && (row.ownerUserId == actor.userId || actor.isClusterOwner == true)
   sort "row.id", "asc"
   paginate 20
   shape callsScheduledCallFull
@@ -591,8 +601,13 @@ query seat callsHistorySourceSeats {
   args {
     siteId string!
     keyId string!
+    windowStart datetime
+    windowEnd datetime
   }
-  filter row => row.siteId == args.siteId && row.keyId == args.keyId && (row.ownerUserId == actor.userId || actor.isClusterOwner == true)
+  filter row => row.siteId == args.siteId && row.keyId == args.keyId
+             && (args.windowEnd == nil || row.joinedAt < args.windowEnd)
+             && (args.windowStart == nil || row.leftAt == nil || row.leftAt > args.windowStart)
+             && (row.ownerUserId == actor.userId || actor.isClusterOwner == true)
   sort "row.id", "asc"
   paginate 20
   shape callsSeatFull

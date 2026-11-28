@@ -17,8 +17,8 @@ use identity.concepts.{ user }
 /// schedule (#642): the reactive harness's reminder triggers read upcomingEvents over these rows
 /// ('remind me the day before X'), and the calendar tool/skill lets agents create + list + edit
 /// them. source discriminates native entries from externalSync projections, whose externalRef identifies the
-/// source booking. recurrence is an optional RFC-5545 RRULE string carried verbatim for v1 --
-/// occurrences are expanded for booking availability without materializing them in the graph.
+/// source booking. The agenda and booking availability expand supported recurrence rules at read time.
+/// Edits and removals use the stored series id.
 @displayCard(primary="title", secondary="startsAt", tertiary="location", status="source")
 @rowAuthz(owner="ownerUserId")
 @belongsTo(account)
@@ -30,7 +30,7 @@ concept calendarEvent {
   allDay       bool @description("True = a date-scoped event with no meaningful clock time (birthdays, holidays, 'out of office'). The frontend renders these in the all-day band; reminder logic uses the date rather than the instant.")
   location     string  @description("Free-form location text ('Dojo on 5th', 'Zoom', a street address). Not geocoded in v1.")
   notes        string  @description("Free-form notes / agenda / description body for the event.")
-  recurrence   string  @description("Optional RFC-5545 RRULE recurrence rule carried verbatim (e.g. 'FREQ=WEEKLY;BYDAY=TU,TH'). Empty = a one-off event. Reminder and listing surfaces show the seed instance. Booking availability expands supported day-or-longer rules and refuses an incomplete result.")
+  recurrence   string  @description("Optional RFC-5545 RRULE recurrence rule carried verbatim (e.g. 'FREQ=WEEKLY;BYDAY=TU,TH'). Empty = a one-off event. The OS agenda and linked booking availability expand supported daily, weekly, monthly and yearly rules. The reminder trigger reads the stored event start.")
   source       enum("native", "externalSync")! @description("Provenance. Native entries are editable by their owner. A linked booking is projected as externalSync and changes at its source.")
   externalRef  string  @description("Stable source reference for a projected event. A linked booking uses the callkey: prefix. Empty for native events.")
   deleted      bool @description("Soft-delete flag. The calendar delete action stamps this true rather than hard-deleting so the time-series history survives and a future external-sync reconciler can propagate the deletion upstream. Queries filter it out via isNotDeleted.")
