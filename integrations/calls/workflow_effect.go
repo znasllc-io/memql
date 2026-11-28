@@ -485,18 +485,10 @@ func (s *Service) workflowReconcileMute(ctx context.Context, owner, stateID stri
 	}
 	return s.store.saveWorkflow(fresh, owner, v, s.now())
 }
-func (s *Service) workflowMuteReconcileSession(ctx context.Context, site callrules.SiteRef, token string) error {
-	held, _, err := s.session(ctx, site, token, s.now())
-	if err != nil {
-		return err
-	}
-	if held.RoomID == "" {
-		return nil
-	}
-	return s.workflowReconcileMute(ctx, site.OwnerUserID, workflowStateID(site.SiteID, "run", held.RoomID))
-}
 func (s *Service) workflowMuteResponse(ctx context.Context, site callrules.SiteRef, token string, req callrules.WorkflowRequest, actor string) (callrules.WorkflowResult, error) {
-	out, err := s.workflowRunCommand(ctx, site, token, callrules.WorkflowRequest{Action: "snapshot"})
+	// The command already reconciled the effect. Reading its receipt must not
+	// perform another provider observation before returning it.
+	out, err := s.workflowRunCommand(ctx, site, token, callrules.WorkflowRequest{Action: "snapshot"}, false)
 	if err != nil || out.Run == nil {
 		return out, err
 	}

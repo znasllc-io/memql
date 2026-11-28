@@ -87,6 +87,25 @@ func (s *Service) workflowRequirementsObserved(ctx context.Context, site callrul
 		return nil, callrules.ErrInvalid
 	}
 	blockers := []string{}
+	if !n.Requirements.Video && !n.Requirements.ScreenShare && n.Requirements.SupervisorRoleID == "" {
+		// Instructions and ordinary turns need no media roster. Check just the
+		// bound seat, if any, then resolve the separate exact resource leases.
+		if n.RoleID != "" {
+			var member *seatRow
+			if seatID := r.Bindings[n.RoleID]; seatID != "" {
+				var err error
+				member, err = s.store.seatByID(ctx, site.OwnerUserID, seatID)
+				if err != nil {
+					return nil, err
+				}
+			}
+			if member == nil || member.RoomID != room.ID || !member.occupying() {
+				blockers = append(blockers, "assigned_participant_unavailable")
+			}
+		}
+		resources, err := s.workflowResourceRequirements(ctx, site, room, r, n, participants, available)
+		return append(blockers, resources...), err
+	}
 	seats, err := s.store.seatsForRoom(ctx, site.OwnerUserID, room.ID)
 	if err != nil {
 		return nil, err

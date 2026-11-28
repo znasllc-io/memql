@@ -49,15 +49,7 @@ func (s *Service) Workflow(ctx context.Context, site callrules.SiteRef, token st
 	if slices.Contains([]string{"catalog", "list", "validate", "simulate", "save", "publish"}, req.Action) {
 		return s.workflowLibrary(ctx, site, token, req)
 	}
-	if req.Action == "snapshot" {
-		if err := s.workflowMuteReconcileSession(ctx, site, token); err != nil {
-			return out, err
-		}
-	}
-	if err := s.presentationReconcileSession(ctx, site, token); err != nil {
-		return out, err
-	}
-	return s.workflowRunCommand(ctx, site, token, req)
+	return s.workflowRunCommand(ctx, site, token, req, true)
 }
 
 func WorkflowScope(action string) string {
@@ -418,11 +410,19 @@ func workflowAckReady(r *callrules.WorkflowRun) bool {
 	return len(r.AcknowledgedSeatIDs) > 0
 }
 
-func (s *Service) workflowRunCommand(ctx context.Context, site callrules.SiteRef, token string, req callrules.WorkflowRequest) (out callrules.WorkflowResult, resultErr error) {
+func (s *Service) workflowRunCommand(ctx context.Context, site callrules.SiteRef, token string, req callrules.WorkflowRequest, reconcile bool) (out callrules.WorkflowResult, resultErr error) {
 	out = callrules.WorkflowResult{ServerNow: s.now()}
+	ctx = memql.ContextWithFreshRead(ctx)
 	held, _, err := s.session(ctx, site, token, s.now())
 	if err != nil {
 		return out, err
+	}
+	// Reconciliation only needs to discover the room once. The native
+	// dispatchers still claim and recheck their actions under their own gates.
+	if reconcile && req.Action == "snapshot" && held.RoomID != "" {
+		if err = s.workflowReconcileMute(ctx, site.OwnerUserID, workflowStateID(site.SiteID, "run", held.RoomID)); err != nil {
+			return out, err
+		}
 	}
 	seat, room, err := s.seatAndRoom(ctx, site.OwnerUserID, held)
 	if err != nil {
@@ -433,6 +433,11 @@ func (s *Service) workflowRunCommand(ctx context.Context, site callrules.SiteRef
 			return out, nil
 		}
 		return out, notHost()
+	}
+	if reconcile {
+		if err = s.reconcilePresentation(ctx, *room); err != nil {
+			return out, err
+		}
 	}
 	lockedRoomID := room.ID
 	locks := []string{roomGate(lockedRoomID)}
