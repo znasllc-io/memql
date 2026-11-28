@@ -46,10 +46,14 @@ type MediaBackend interface {
 // memql.calls.kind attribute, the seat kind MintPass stamped on their pass, and empty
 // for a participant MemQL never admitted.
 type MediaParticipant struct {
-	Identity, Kind string
-	SID            string
-	JoinedAt       time.Time
-	Tracks         []MediaTrack
+	// Only the private provider adapter consumes this admission evidence. It is
+	// never exposed in native participant projections.
+	joinFingerprint string
+	joinPermission  *livekit.ParticipantPermission
+	Identity, Kind  string
+	SID             string
+	JoinedAt        time.Time
+	Tracks          []MediaTrack
 }
 
 // MediaTrack is one published track. Source is the LiveKit track source in the
@@ -151,12 +155,17 @@ func participantFrom(p *livekit.ParticipantInfo) MediaParticipant {
 	for _, t := range p.GetTracks() {
 		tracks = append(tracks, MediaTrack{SID: t.GetSid(), Source: strings.ToLower(t.GetSource().String()), Muted: t.GetMuted()})
 	}
-	return MediaParticipant{
+	out := MediaParticipant{
 		SID: p.GetSid(), Identity: p.GetIdentity(),
 		Kind:     p.GetAttributes()[KindAttribute],
 		JoinedAt: joined,
 		Tracks:   tracks,
 	}
+	if fingerprint := p.GetAttributes()[mediaJoinFingerprintAttribute]; fingerprint != "" {
+		out.joinFingerprint = fingerprint
+		out.joinPermission = p.GetPermission()
+	}
+	return out
 }
 
 // isNotFound reports whether the server answered that what was asked about does not

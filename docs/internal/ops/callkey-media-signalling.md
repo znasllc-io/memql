@@ -189,6 +189,16 @@ Widening may use permission update/readback on the existing connection, without
 starting devices. Old/refreshed JWT claims never override the current desired
 grant; reconnect receives a newly minted restricted provider JWT.
 
+A newly restricted participant can become visible before guarded confirmation.
+It may wait for that confirmation only when native admission proved its identity
+absent before issuing the token, the provider returns that exact signed join
+fingerprint and permissions, and there is one unexpired, currently authorized
+pending intent. Missing or ambiguous evidence, forbidden tracks or a stricter
+current policy still take the normal drain path. This exception never confirms a
+connection or starts a device; confirmation retains its fresh authority checks.
+`presentation_pending_db_test.go` covers the provider-visible confirmation gap
+and stale or mismatched evidence.
+
 Presentation changes retain pending enforcement until narrowed participants are
 confirmed absent, other current permissions are read back, and no unresolved
 handshake can land with older permissions. Every
