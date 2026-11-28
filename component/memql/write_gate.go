@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -259,25 +258,77 @@ func AcquireGateHold(ctx context.Context, db *sql.DB, wait time.Duration, keys .
 
 	lockCtx, cancelLock := context.WithDeadline(ctx, serverDeadline.Add(writeGateGrace))
 	defer cancelLock()
-	for _, key := range keys {
-		remaining := time.Until(serverDeadline)
-		if remaining <= 0 {
-			hold.Release()
-			return nil, fmt.Errorf("%w: the wait for the lock of %q was over", ErrWriteGateBusy, key)
-		}
-		// The materialized input must set the transaction-local timeout before
-		// the lock expression can consume its row. This saves one round trip
-		// per key, without combining or reordering keys or restarting the wait.
-		// A plain SELECT list of the two functions would not establish order.
-		if _, err = tx.ExecContext(lockCtx, `WITH gate_wait AS MATERIALIZED (
-			SELECT set_config('lock_timeout', $2, true) AS configured
-		) SELECT pg_advisory_xact_lock(1296387409, hashtext($1))
-		FROM gate_wait WHERE configured IS NOT NULL`, key, strconv.FormatInt(max(1, remaining.Milliseconds()), 10)); err != nil {
-			hold.Release()
-			return nil, gateWaitError(err, lockCtx, waitCtx)
-		}
+	query, args := writeGateLockStatement(keys)
+	remaining := time.Until(serverDeadline)
+	if remaining <= 0 {
+		hold.Release()
+		return nil, fmt.Errorf("%w: the wait for the locks was over", ErrWriteGateBusy)
+	}
+	// Statement construction is part of the same acquisition budget too.
+	args[0] = max(1, remaining.Microseconds())
+	var complete int
+	if err = tx.QueryRowContext(lockCtx, query, args...).Scan(&complete); err != nil {
+		hold.Release()
+		return nil, gateWaitError(err, lockCtx, waitCtx)
+	}
+	if complete != 1 || !time.Now().Before(serverDeadline) {
+		// The server can exhaust the budget between locks without waiting on
+		// another holder. The final row then disappears. Also reject a full
+		// set whose response arrived after the original client-side deadline.
+		hold.Release()
+		return nil, fmt.Errorf("%w: the wait for the locks was over", ErrWriteGateBusy)
 	}
 	return hold, nil
+}
+
+// writeGateLockStatement sends the ordered lock set in one round trip. The
+// recursive step cannot run until the preceding lock has produced its row. Its
+// materialized inputs recalculate the timeout before each lock, so waits never
+// restart the budget. An exhausted step produces false and stops recursion.
+// Only parameter ordinals enter the SQL; keys remain ordinary query parameters.
+//
+// The fixed-size step plan also supports large non-Calls key sets: it does not
+// build a growing chain of CTEs. The server measures elapsed time from this
+// statement's start, avoiding clock agreement between it and the application.
+// As for a single lock, lockCtx bounds transport; AcquireGateHold additionally
+// checks the original deadline before returning a usable hold. The existing
+// GateHold still owns transaction cancellation and rollback.
+func writeGateLockStatement(keys []string) (string, []any) {
+	var q strings.Builder
+	q.WriteString(`WITH RECURSIVE gate_input AS MATERIALIZED (
+  SELECT statement_timestamp() + ($1::bigint * interval '1 microsecond') AS deadline,
+   ARRAY[`)
+	args := make([]any, 1, len(keys)+1)
+	for i, key := range keys {
+		if i > 0 {
+			q.WriteByte(',')
+		}
+		fmt.Fprintf(&q, "$%d", i+2)
+		args = append(args, key)
+	}
+	q.WriteString(`]::text[] AS keys
+ ), gate_lock(ordinal, acquired) AS (
+  SELECT 0, true
+  UNION ALL
+  SELECT prior.ordinal + 1, taken.count = 1
+  FROM gate_lock AS prior CROSS JOIN gate_input AS input
+  CROSS JOIN LATERAL (
+   WITH remaining AS MATERIALIZED (
+    SELECT input.keys[prior.ordinal + 1] AS key,
+     floor(extract(epoch FROM (input.deadline - clock_timestamp())) * 1000)::bigint AS ms
+    WHERE prior.acquired AND prior.ordinal < cardinality(input.keys)
+   ), configured AS MATERIALIZED (
+    SELECT key, set_config('lock_timeout', greatest(1, ms)::text, true) AS value
+    FROM remaining WHERE ms > 0
+   ), locked AS MATERIALIZED (
+    SELECT pg_advisory_xact_lock(1296387409, hashtext(key))
+    FROM configured WHERE value IS NOT NULL
+   ) SELECT count(*) FROM locked
+  ) AS taken
+  WHERE prior.acquired AND prior.ordinal < cardinality(input.keys)
+ ) SELECT count(*) FROM gate_lock CROSS JOIN gate_input
+ WHERE acquired AND ordinal = cardinality(keys)`)
+	return q.String(), args
 }
 
 // Release gives the locks up and returns the connection to the gate pool. Safe to

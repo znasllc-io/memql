@@ -82,14 +82,166 @@ func TestWriteGateFiveKeysTransportLatency(t *testing.T) {
 	if err != nil {
 		t.Fatalf("five uncontended keys spent their bound in gate SQL transport: %v", err)
 	}
-	if used < 6 {
-		t.Fatalf("transport injection missed real BEGIN and five lock statements: %d", used)
+	if used != 2 {
+		t.Fatalf("expected real BEGIN and one ordered lock-set statement, got %d round trips", used)
 	}
 	other := gateDB(t, 0)
 	for _, key := range keys {
 		if !lockedElsewhere(t, other, key) {
 			t.Fatal("successful acquisition did not hold every requested key")
 		}
+	}
+}
+
+// The workload's room/member/reviewer/delegation set grows beyond five keys.
+// Keep a real wire oracle at several request sizes: batching must not merely
+// improve the original five-key fixture or bypass any requested lock.
+func TestWriteGateBatchRequestSizes(t *testing.T) {
+	for _, count := range []int{1, 5, 9, 17} {
+		t.Run(fmt.Sprint(count), func(t *testing.T) {
+			pool, delay, queries := gateRoundtripPool(t)
+			if pool == nil {
+				return
+			}
+			keys := make([]string, count)
+			for i := range keys {
+				keys[i] = gateKey(t, fmt.Sprintf("member-%02d", i))
+			}
+			delay.Store(int64(80 * time.Millisecond))
+			before, started := queries.Load(), time.Now()
+			release, err := AcquireWriteGatesWithin(context.Background(), pool, 700*time.Millisecond, keys...)
+			elapsed, used := time.Since(started), queries.Load()-before
+			delay.Store(0)
+			if release != nil {
+				defer release()
+			}
+			t.Logf("keys=%d query_roundtrips=%d elapsed=%s wire_delay=80ms error=%v", count, used, elapsed, err)
+			if err != nil {
+				t.Fatalf("uncontended ordered set exhausted its transport budget: %v", err)
+			}
+			if used != 2 {
+				t.Errorf("expected BEGIN plus one lock-set statement, got %d", used)
+			}
+			other := gateDB(t, 0)
+			for _, key := range keys {
+				if !lockedElsewhere(t, other, key) {
+					t.Fatal("batch did not acquire every requested lock")
+				}
+			}
+		})
+	}
+}
+
+func TestWriteGateBatchKeepsKeyDataParameterized(t *testing.T) {
+	pool := deployedGatePool(t, 1)
+	if pool == nil {
+		return
+	}
+	other := gateDB(t, 0)
+	keys := []string{gateKey(t, "ordinary"), gateKey(t, "quote' $1 $$ ; SELECT 1 --"), gateKey(t, "é\\backslash")}
+	keys = append(keys, keys[1]) // Reentrant duplicate keys keep the original semantics.
+	hold, err := AcquireGateHold(context.Background(), pool, time.Second, keys...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hold.Release()
+	if err := hold.Verify(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range keys {
+		if !lockedElsewhere(t, other, key) {
+			t.Fatal("a key's data changed the SQL or its lock identity")
+		}
+	}
+	hold.Release()
+	for _, key := range keys {
+		if lockedElsewhere(t, other, key) {
+			t.Fatal("release left a requested lock behind")
+		}
+	}
+}
+
+func TestWriteGateBatchLargeKeySets(t *testing.T) {
+	for _, count := range []int{64, 256, 1024} {
+		t.Run(fmt.Sprint(count), func(t *testing.T) {
+			pool, _, queries := gateRoundtripPool(t)
+			if pool == nil {
+				return
+			}
+			keys := make([]string, count)
+			for i := range keys {
+				keys[i] = gateKey(t, fmt.Sprintf("large-%04d", i))
+			}
+			before, started := queries.Load(), time.Now()
+			hold, err := AcquireGateHold(context.Background(), pool, 3*time.Second, keys...)
+			elapsed, used := time.Since(started), queries.Load()-before
+			if err != nil {
+				t.Fatalf("large ordered set: %v", err)
+			}
+			defer hold.Release()
+			t.Logf("keys=%d query_roundtrips=%d elapsed=%s", count, used, elapsed)
+			if used != 2 {
+				t.Fatalf("large sets still require one lock statement, got %d queries", used)
+			}
+			const ownLocks = `SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND granted
+				AND pid = pg_backend_pid() AND objsubid = 2 AND classid = 1296387409::oid`
+			var held int
+			if err = hold.tx.QueryRow(ownLocks).Scan(&held); err != nil || held != count {
+				t.Fatalf("held %d of %d distinct test keys: %v", held, count, err)
+			}
+			other := gateDB(t, 0)
+			for _, i := range []int{0, count / 2, count - 1} {
+				if !lockedElsewhere(t, other, keys[i]) {
+					t.Fatal("large batch missed a sampled key")
+				}
+			}
+			hold.Release()
+			if err = pool.QueryRow(ownLocks).Scan(&held); err != nil || held != 0 {
+				t.Fatalf("released large set retained %d locks: %v", held, err)
+			}
+		})
+	}
+}
+
+func TestWriteGateBatchCanceledWaitReleasesPrefix(t *testing.T) {
+	pool := deployedGatePool(t, 1)
+	if pool == nil {
+		return
+	}
+	other := gateDB(t, 0)
+	keys := []string{gateKey(t, "before"), gateKey(t, "blocked"), gateKey(t, "after")}
+	unlock := holder(t, other, keys[1])
+	defer unlock()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		hold, err := AcquireGateHold(ctx, pool, 2*time.Second, keys...)
+		if hold != nil {
+			hold.Release()
+		}
+		done <- err
+	}()
+	// Always join the only child, including a failed observer assertion.
+	defer func() { cancel(); <-done }()
+	until := time.Now().Add(time.Second)
+	for waiters(t, other, keys[1]) == 0 {
+		if time.Now().After(until) {
+			t.Fatal("batch never reached the held second key")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !lockedElsewhere(t, other, keys[0]) || lockedElsewhere(t, other, keys[2]) {
+		t.Fatal("batch did not preserve prefix/next-key ordering")
+	}
+	cancel()
+	err := <-done
+	done <- err // Leave the joined result for the cleanup's single receive.
+	if !errors.Is(err, ErrWriteGateBusy) || !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled batch returned %v", err)
+	}
+	if lockedElsewhere(t, other, keys[0]) || waiters(t, other, keys[1]) != 0 || lockedElsewhere(t, other, keys[2]) {
+		t.Fatal("canceled batch retained a prefix lock or server waiter")
 	}
 }
 
@@ -192,4 +344,46 @@ func TestWriteGateBorrowedTransactionRetainsEveryLock(t *testing.T) {
 			t.Fatal("outer release left a borrowed lock held")
 		}
 	}
+}
+
+func TestWriteGateBatchBorrowedTimeoutLeavesOuterCleanupOwner(t *testing.T) {
+	pool := deployedGatePool(t, 1)
+	if pool == nil {
+		return
+	}
+	ctx := context.Background()
+	other := gateDB(t, 0)
+	keys := []string{gateKey(t, "outer"), gateKey(t, "inner-free"), gateKey(t, "inner-held")}
+	unlock := holder(t, other, keys[2])
+	defer unlock()
+	outer, err := AcquireGateHold(ctx, pool, time.Second, keys[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer outer.Release()
+	inner, err := AcquireGateHold(outer.Context(ctx), pool, 150*time.Millisecond, keys[1:]...)
+	if inner != nil {
+		inner.Release()
+		t.Fatal("held nested key unexpectedly acquired")
+	}
+	if !errors.Is(err, ErrWriteGateBusy) || sqlState(err) != "55P03" {
+		t.Fatalf("nested timeout returned %v", err)
+	}
+	if pool.Stats().InUse != 1 {
+		t.Fatal("borrowed acquisition changed the outer connection's owner")
+	}
+	// PostgreSQL aborted the transaction on lock_timeout; a later outer write
+	// must fail closed. The outer holder still performs connection cleanup.
+	if err := outer.Verify(ctx); !errors.Is(err, ErrWriteGateLost) {
+		t.Fatalf("aborted outer transaction verified: %v", err)
+	}
+	outer.Release()
+	if pool.Stats().InUse != 0 {
+		t.Fatal("outer release retained its connection")
+	}
+	release, err := AcquireWriteGatesWithin(ctx, pool, time.Second, keys[:2]...)
+	if err != nil {
+		t.Fatalf("outer cleanup did not restore the pool: %v", err)
+	}
+	release()
 }

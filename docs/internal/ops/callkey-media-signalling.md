@@ -52,6 +52,17 @@ production media acceptance remain separate qualification steps.
 Skills snapshots and provider audits under delayed gate transport and named reads,
 while preserving the five-second Forward limit.
 
+The native write gate sends its ordered key set in one PostgreSQL statement.
+Materialized dependencies force each lock to finish before the next key's
+remaining timeout is calculated. All keys share the acquisition budget; an
+exhausted budget acquires no later key, and a response after the original client
+deadline cannot return a usable hold. This removes per-key network round trips,
+not authority reads or lock contention. The existing transaction still owns all
+locks, including borrowed nested gates. `write_gate_roundtrip_db_test.go` covers
+real wire latency at several key counts, remaining-budget exhaustion, key data,
+and borrowed transaction lifetime. Active Skills and Questions traffic and
+production media still require their own qualification.
+
 Before forwarding, Begin persists a pending intent in `mediaSignalState`. A
 definitive upstream success must be confirmed before its initial response is
 released to the client. The pending handshake has 20 seconds from intent creation,
