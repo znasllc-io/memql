@@ -12,6 +12,9 @@ shape key callsKeyFull {
   siteId
   ownerUserId
   label
+  keyDisplayName
+  hostLeaveDefault
+  defaultDisplayName
   userHandle
   keySuffix
   issuedAt

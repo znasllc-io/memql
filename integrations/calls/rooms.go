@@ -245,18 +245,7 @@ func (s *Store) keyByID(ctx context.Context, owner, keyID string) (*Key, error) 
 	if err != nil || len(rows) == 0 {
 		return nil, err
 	}
-	r := rows[0]
-	return &Key{
-		ID:          memql.BareShortId(rowString(r, "id")),
-		SiteID:      memql.BareShortId(rowString(r, "siteId")),
-		OwnerUserID: memql.BareShortId(rowString(r, "ownerUserId")),
-		AccountID:   memql.BareShortId(rowString(r, "accountId")),
-		Label:       rowString(r, "label"),
-		Kind:        rowString(r, "kind"),
-		Status:      rowString(r, "status"),
-		UserHandle:  rowString(r, "userHandle"), KeySuffix: rowString(r, "keySuffix"), IssuedAt: rowTime(r, "issuedAt"),
-		Version: rowTime(r, "createdAt"),
-	}, nil
+	return keyFromRow(rows[0]), nil
 }
 
 // ---------------------------------------------------------------------------

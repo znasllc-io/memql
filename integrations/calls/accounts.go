@@ -53,7 +53,7 @@ func (s *Service) Account(ctx context.Context, site callrules.SiteRef, token str
 		base.Report = &result
 		return base, e
 	}
-	if req.Report != nil {
+	if req.Report != nil || (req.Action != "update_settings" && req.Settings != nil) {
 		return callrules.AccountResult{}, callrules.ErrInvalid
 	}
 	if req.Action != "logout" && callrules.TokenWellFormed(token) {
@@ -70,6 +70,13 @@ func (s *Service) Account(ctx context.Context, site callrules.SiteRef, token str
 				return callrules.AccountResult{}, accountRefusal("family_child_account_unavailable")
 			}
 		}
+	}
+	if req.Action == "update_settings" {
+		if req.AccountID == "" || len(req.AccountID) > 128 || req.Settings == nil || *req.Settings == (callrules.AccountSettingsPatch{}) ||
+			!reflect.DeepEqual(req, callrules.AccountRequest{Action: req.Action, AccountID: req.AccountID, Settings: req.Settings}) {
+			return callrules.AccountResult{}, callrules.ErrInvalid
+		}
+		return s.updateAccountSettings(ctx, site, token, req)
 	}
 	if commerceAction(req.Action) {
 		if !validCommerceRequest(req) {
@@ -229,6 +236,11 @@ func (s *Service) accountSnapshot(ctx context.Context, site callrules.SiteRef, t
 	}
 	out.Authenticated = true
 	out.Account = &callrules.AccountInfo{AccountID: key.ID, KeyID: key.ID, KeyLabel: label, CreatedAt: created, CredentialCount: len(out.Credentials), Unclaimed: key.Kind == "guest" && len(out.Credentials) == 0, Legacy: key.Kind != "guest" && key.UserHandle == "", CanHost: keyActive(key.Status) && key.Kind != "guest"}
+	if holderSettingsSession(h, key) {
+		out.Account.KeyDisplayName = key.KeyDisplayName
+		out.Account.DefaultDisplayName = key.DefaultDisplayName
+		out.Account.HostLeaveDefault = key.HostLeaveDefault
+	}
 	if key.Kind == "guest" {
 		zero := int64(0)
 		out.Account.BalanceCents = &zero

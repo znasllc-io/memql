@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	gowebauthn "github.com/go-webauthn/webauthn/webauthn"
@@ -185,4 +186,84 @@ func (s *Service) disconnectCredentialSeats(ctx context.Context, site callrules.
 			_ = s.deleteMediaRoom(cleanup, *room)
 		}
 	}
+}
+
+// A passkey session records its human verification. A delegated agent session
+// references the authorizing credential without that human-session stamp.
+func holderSettingsSession(holder keyHolder, key *Key) bool {
+	return key.Kind != "guest" && key.UserHandle == "" ||
+		holder.row.CredentialID != "" && !holder.row.VerifiedAt.IsZero()
+}
+
+// updateAccountSettings patches only the supplied fields. The account gate also
+// serializes sign-out, credential revocation, and concurrent settings edits.
+func (s *Service) updateAccountSettings(ctx context.Context, site callrules.SiteRef, token string, req callrules.AccountRequest) (callrules.AccountResult, error) {
+	var out callrules.AccountResult
+	fields := map[string]any{}
+	if value := req.Settings.HostLeaveDefault; value != nil {
+		if *value != "keep_running" && *value != "wrap_up" {
+			return out, callrules.ErrInvalid
+		}
+		fields["hostLeaveDefault"] = *value
+	}
+	for field, input := range map[string]*string{"keyDisplayName": req.Settings.KeyDisplayName, "defaultDisplayName": req.Settings.DefaultDisplayName} {
+		if input == nil {
+			continue
+		}
+		value := strings.TrimSpace(*input)
+		if value != "" {
+			if _, err := checkDisplayName(value); err != nil {
+				return out, err
+			}
+		}
+		fields[field] = value
+	}
+
+	sess := callrules.Session{Site: site, Token: token}
+	holder, err := s.authenticatedKey(ctx, sess)
+	if err != nil {
+		return out, err
+	}
+	if holder.row.KeyID != req.AccountID {
+		return out, fundingConflict("account_changed")
+	}
+	release, err := s.gates(ctx, accountGate(holder.row.KeyID))
+	if err != nil {
+		return out, err
+	}
+	defer release()
+	fresh := memql.ContextWithFreshRead(ctx)
+	holder, err = s.authenticatedKey(fresh, sess)
+	if err != nil {
+		return out, err
+	}
+	if holder.row.KeyID != req.AccountID {
+		return out, fundingConflict("account_changed")
+	}
+	key, err := s.store.keyByID(fresh, site.OwnerUserID, holder.row.KeyID)
+	if err != nil {
+		return out, err
+	}
+	if key == nil || !keyActive(key.Status) {
+		return out, accountRefusal("key_not_active")
+	}
+	if !holderSettingsSession(holder, key) {
+		return out, accountRefusal("unclaimed_key")
+	}
+
+	if (req.Settings.KeyDisplayName != nil && fields["keyDisplayName"] != key.KeyDisplayName) ||
+		(req.Settings.DefaultDisplayName != nil && fields["defaultDisplayName"] != key.DefaultDisplayName) ||
+		(req.Settings.HostLeaveDefault != nil && *req.Settings.HostLeaveDefault != key.HostLeaveDefault) {
+		fields["keyId"] = key.ID
+		fields["versionTime"] = versionStamp(memql.VersionTimeAfter(key.Version, s.now()))
+		// Legacy keys used the original row's version as their creation date.
+		if key.IssuedAt.IsZero() {
+			fields["issuedAt"] = versionStamp(key.Version)
+		}
+		call, err := langparser.RenderCall("updateCallsKey", fields)
+		if err := s.store.writeAs(auth.ContextWithInternalOrigin(fresh), site.OwnerUserID, at(keyConcept, key.ID, key.Version), "the calls key settings", call, err); err != nil {
+			return out, err
+		}
+	}
+	return s.accountSnapshot(fresh, site, token)
 }

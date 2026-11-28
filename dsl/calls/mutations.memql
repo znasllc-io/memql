@@ -38,6 +38,10 @@ mutation key createCallsKey {
 @serverOnly
 mutation key updateCallsKey {
   args {
+    hostLeaveDefault string
+    keyDisplayName string
+    defaultDisplayName string
+    issuedAt datetime
     keyId  string!
     versionTime  datetime
     label  string
@@ -45,7 +49,7 @@ mutation key updateCallsKey {
     status  string
   }
   update {
-    accept { label, kind, status }
+    accept { label, kind, status, keyDisplayName, defaultDisplayName, hostLeaveDefault, issuedAt }
     stamp {
       id: args.keyId
       createdAt: args.versionTime ?? now

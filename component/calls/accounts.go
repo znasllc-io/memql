@@ -15,24 +15,32 @@ type AccountRequest struct {
 	// TesterCode applies a simulated payment or age result in mock commerce mode:
 	// a tester's access code for the site's calls-testers gate. Only the
 	// mock_*_complete actions carry it; it is never stored or logged.
-	TesterCode       string          `json:"testerCode,omitempty"`
-	AdultDeclared    bool            `json:"adultDeclared,omitempty"`
-	TermsAccepted    bool            `json:"termsAccepted,omitempty"`
-	SaveMethod       bool            `json:"saveMethod,omitempty"`
-	ParticipantLimit int             `json:"participantLimit,omitempty"`
-	DurationMinutes  int             `json:"durationMinutes,omitempty"`
-	Insights         bool            `json:"insights,omitempty"`
-	Resources        bool            `json:"resources,omitempty"`
-	Action           string          `json:"action"`
-	Key              string          `json:"key,omitempty"`
-	ChallengeID      string          `json:"challengeId,omitempty"`
-	Credential       json.RawMessage `json:"credential,omitempty"`
-	CredentialID     string          `json:"credentialId,omitempty"`
-	Label            string          `json:"label,omitempty"`
-	AccountID        string          `json:"accountId,omitempty"`
-	AmountCents      int64           `json:"amountCents,omitempty"`
-	Plan             string          `json:"plan,omitempty"`
-	IdempotencyKey   string          `json:"idempotencyKey,omitempty"`
+	TesterCode       string                `json:"testerCode,omitempty"`
+	AdultDeclared    bool                  `json:"adultDeclared,omitempty"`
+	TermsAccepted    bool                  `json:"termsAccepted,omitempty"`
+	SaveMethod       bool                  `json:"saveMethod,omitempty"`
+	ParticipantLimit int                   `json:"participantLimit,omitempty"`
+	DurationMinutes  int                   `json:"durationMinutes,omitempty"`
+	Insights         bool                  `json:"insights,omitempty"`
+	Resources        bool                  `json:"resources,omitempty"`
+	Action           string                `json:"action"`
+	Key              string                `json:"key,omitempty"`
+	ChallengeID      string                `json:"challengeId,omitempty"`
+	Credential       json.RawMessage       `json:"credential,omitempty"`
+	CredentialID     string                `json:"credentialId,omitempty"`
+	Settings         *AccountSettingsPatch `json:"settings,omitempty"`
+	Label            string                `json:"label,omitempty"`
+	AccountID        string                `json:"accountId,omitempty"`
+	AmountCents      int64                 `json:"amountCents,omitempty"`
+	Plan             string                `json:"plan,omitempty"`
+	IdempotencyKey   string                `json:"idempotencyKey,omitempty"`
+}
+
+// A missing field preserves the current preference. An empty name clears it.
+type AccountSettingsPatch struct {
+	KeyDisplayName     *string `json:"keyDisplayName,omitempty"`
+	DefaultDisplayName *string `json:"defaultDisplayName,omitempty"`
+	HostLeaveDefault   *string `json:"hostLeaveDefault,omitempty"`
 }
 
 type AccountCapabilities struct {
@@ -51,20 +59,23 @@ type AccountCapabilities struct {
 // AccountID is the durable calls key id, not a MemQL operator identity or the
 // site's owning organization. A separate random handle identifies it to WebAuthn.
 type AccountInfo struct {
-	AvailableCents  *int64       `json:"availableCents,omitempty"`
-	ReservedCents   *int64       `json:"reservedCents,omitempty"`
-	AccountID       string       `json:"accountId"`
-	KeyID           string       `json:"keyId"`
-	KeyLabel        string       `json:"keyLabel"`
-	CreatedAt       time.Time    `json:"createdAt"`
-	BalanceCents    *int64       `json:"balanceCents"`
-	CredentialCount int          `json:"credentialCount"`
-	Unclaimed       bool         `json:"unclaimed"`
-	Legacy          bool         `json:"legacy"`
-	CanHost         bool         `json:"canHost"`
-	FundingMode     string       `json:"fundingMode"`
-	HostingMode     string       `json:"hostingMode,omitempty"`
-	ActivePass      *AccountPass `json:"activePass,omitempty"`
+	HostLeaveDefault   string       `json:"hostLeaveDefault,omitempty"`
+	AvailableCents     *int64       `json:"availableCents,omitempty"`
+	ReservedCents      *int64       `json:"reservedCents,omitempty"`
+	AccountID          string       `json:"accountId"`
+	KeyID              string       `json:"keyId"`
+	KeyDisplayName     string       `json:"keyDisplayName,omitempty"`
+	DefaultDisplayName string       `json:"defaultDisplayName,omitempty"`
+	KeyLabel           string       `json:"keyLabel"`
+	CreatedAt          time.Time    `json:"createdAt"`
+	BalanceCents       *int64       `json:"balanceCents"`
+	CredentialCount    int          `json:"credentialCount"`
+	Unclaimed          bool         `json:"unclaimed"`
+	Legacy             bool         `json:"legacy"`
+	CanHost            bool         `json:"canHost"`
+	FundingMode        string       `json:"fundingMode"`
+	HostingMode        string       `json:"hostingMode,omitempty"`
+	ActivePass         *AccountPass `json:"activePass,omitempty"`
 }
 
 // AccountPass is a simulated hosting entitlement. Its fixed grant comes from

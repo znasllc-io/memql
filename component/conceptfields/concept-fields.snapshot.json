@@ -1031,8 +1031,11 @@
       "file": "calls/concepts.memql",
       "fields": [
         "accountId",
+        "defaultDisplayName",
         "digest",
+        "hostLeaveDefault",
         "issuedAt",
+        "keyDisplayName",
         "keySuffix",
         "kind",
         "label",
@@ -1047,6 +1050,10 @@
         "siteId"
       ],
       "enums": {
+        "hostLeaveDefault": [
+          "keep_running",
+          "wrap_up"
+        ],
         "kind": [
           "guest",
           "paid",

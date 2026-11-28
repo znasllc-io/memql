@@ -148,6 +148,7 @@ var errNoOwner = errors.New("calls: a deployable's calls rows belong to its owne
 // digest is not here: it is filtered on and never read back.
 type Key struct {
 	ID, SiteID, OwnerUserID, AccountID, Label, Kind, Status string
+	KeyDisplayName, DefaultDisplayName, HostLeaveDefault    string
 	UserHandle, KeySuffix                                   string
 	IssuedAt                                                time.Time
 	Version                                                 time.Time
@@ -203,18 +204,24 @@ func (s *Store) KeyByDigest(ctx context.Context, owner, siteID, digest string) (
 	if err != nil || len(rows) == 0 {
 		return nil, err
 	}
-	r := rows[0]
+	return keyFromRow(rows[0]), nil
+}
+
+func keyFromRow(r map[string]any) *Key {
 	return &Key{
-		ID:          memql.BareShortId(rowString(r, "id")),
-		SiteID:      memql.BareShortId(rowString(r, "siteId")),
-		OwnerUserID: memql.BareShortId(rowString(r, "ownerUserId")),
-		AccountID:   memql.BareShortId(rowString(r, "accountId")),
-		Label:       rowString(r, "label"),
-		Kind:        rowString(r, "kind"),
-		Status:      rowString(r, "status"),
-		UserHandle:  rowString(r, "userHandle"), KeySuffix: rowString(r, "keySuffix"), IssuedAt: rowTime(r, "issuedAt"),
+		ID:                 memql.BareShortId(rowString(r, "id")),
+		SiteID:             memql.BareShortId(rowString(r, "siteId")),
+		OwnerUserID:        memql.BareShortId(rowString(r, "ownerUserId")),
+		AccountID:          memql.BareShortId(rowString(r, "accountId")),
+		Label:              rowString(r, "label"),
+		KeyDisplayName:     rowString(r, "keyDisplayName"),
+		DefaultDisplayName: rowString(r, "defaultDisplayName"),
+		HostLeaveDefault:   rowString(r, "hostLeaveDefault"),
+		Kind:               rowString(r, "kind"),
+		Status:             rowString(r, "status"),
+		UserHandle:         rowString(r, "userHandle"), KeySuffix: rowString(r, "keySuffix"), IssuedAt: rowTime(r, "issuedAt"),
 		Version: rowTime(r, "createdAt"),
-	}, nil
+	}
 }
 
 // ---------------------------------------------------------------------------
