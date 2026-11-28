@@ -371,20 +371,8 @@ func (s *engineSiteStore) PointVersion(ctx context.Context, siteID string, targe
 	return nil
 }
 
-// publishActorContext stamps systemEdgePublishActor onto ctx using the same
-// three-surface pattern edge.go's systemActorContext documents (claims,
-// TokenInfo, AccessContext) and for the same reason: createdBy and
-// actor.userId read different surfaces (memql#2989), so a synthetic actor
-// that sets only one of them silently resolves to nobody on whichever the
-// mutation happens to read. Role is RoleOwner specifically because
-// AccessContext.IsClusterOwner() reads Role == RoleOwner, which is what the
-// site concept's @rowAuthz(clusterOwner) tier checks.
+// CI may point versions through the service-account-only publisher. Preserve
+// that operation's existing audit identity and mark it as the cluster acting.
 func publishActorContext(ctx context.Context) context.Context {
-	claims := map[string]any{"sub": systemEdgePublishActor, "role": "owner"}
-	ctx = auth.ContextWithClaims(ctx, claims)
-	ctx = auth.ContextWithToken(ctx, auth.BuildTokenInfo(claims))
-	return auth.ContextWithAccess(ctx, &auth.AccessContext{
-		UserId: systemEdgePublishActor,
-		Role:   auth.RoleOwner,
-	})
+	return auth.ContextWithSystemActor(ctx, "edge-publish")
 }

@@ -384,6 +384,9 @@ func TestEngineSiteStoreUsesItsOwnSyntheticIdentityNotEdgeGos(t *testing.T) {
 	}
 
 	ac, _ := auth.AccessFromContext(fe.gotCtx)
+	if !ac.Synthetic || !ac.Unranked {
+		t.Fatal("the CI publisher was attributed to a human")
+	}
 	if ac.UserId != systemEdgePublishActor {
 		t.Errorf("actor UserId = %q, want %q", ac.UserId, systemEdgePublishActor)
 	}
