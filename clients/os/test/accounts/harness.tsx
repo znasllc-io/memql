@@ -71,6 +71,8 @@ function fakeSubscriptions(): FakeSubscriptions {
 
 export interface FakeSeed {
   accountAccess?: Row | Error;
+  serviceDirectory?: Row[];
+  primaryAccess?: Row;
   clientAccountsAll?: Row[];
   clientAccountsBrowse?: Row[];
   senderIdentities?: Row[];
@@ -118,6 +120,11 @@ export function fakeConnection(seed: FakeSeed = {}) {
       configureAccountDomains: vi.fn(async (_args: Record<string, unknown>) => rowsResult([])),
       senderIdentities: rollup(seed.senderIdentities),
       clientAccountsAll: vi.fn(async () => rowsResult(seed.clientAccountsAll ?? [])),
+      clientAccountDirectoryPage: vi.fn(async (args: { search?: string; includeArchived?: boolean; cursor?: string }) => {
+        const matching = (seed.serviceDirectory ?? []).filter(row => (args.includeArchived || row.status !== "archived") && String(row.name).toLowerCase().includes((args.search ?? "").toLowerCase()));
+        const offset = Number(args.cursor ?? 0);
+        return rowsResult([{ id: "page", accounts: matching.slice(offset, offset + 10), nextCursor: offset + 10 < matching.length ? String(offset + 10) : "" }]);
+      }),
       clientAccountsBrowse: vi.fn(async (args: { search?: string; includeArchived?: boolean }, options?: { cursor?: string }) => {
         const search = args.search?.toLowerCase() ?? "";
         const rows = (seed.clientAccountsBrowse ?? seed.clientAccountsAll ?? []).filter(row => (args.includeArchived || row["status"] !== "archived") && (!search || ["name", "domain", "primaryContactName", "primaryContactEmail", "notes"].some(field => String(row[field] ?? "").toLowerCase().includes(search)))).sort((a, b) => String(b["createdAt"] ?? "").localeCompare(String(a["createdAt"] ?? "")) || String(a["id"]).localeCompare(String(b["id"])));
@@ -171,7 +178,7 @@ export function fakeConnection(seed: FakeSeed = {}) {
         if (name === "accountAccess" || name === "accountAccessUpdate") {
           if (seed.accountAccess instanceof Error) throw seed.accountAccess;
           const id = /accountId:\s*"([^"]*)"/.exec(filter)?.[1] ?? "a1";
-          return rowsResult([seed.accountAccess ?? accountAccessFixture({ accountId: id, invitations: Array.isArray(seed.invitationsForAccount) ? seed.invitationsForAccount.map(row => ({ id: String(row["id"]), email: String(row["inviteeEmail"]), expiresAt: "2030-01-01T00:00:00Z", groupIds: [`acct-${id}`] })) : [] }) as unknown as Row]);
+          return rowsResult([(id === "self" ? seed.primaryAccess : undefined) ?? seed.accountAccess ?? accountAccessFixture({ accountId: id, invitations: Array.isArray(seed.invitationsForAccount) ? seed.invitationsForAccount.map(row => ({ id: String(row["id"]), email: String(row["inviteeEmail"]), expiresAt: "2030-01-01T00:00:00Z", groupIds: [`acct-${id}`] })) : [] }) as unknown as Row]);
         }
 
         // The two builtins the page calls BY NAME until the SDK generates

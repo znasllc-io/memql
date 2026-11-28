@@ -1,14 +1,16 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState, type ReactNode } from "react";
 import { CalendarDays, CircleHelp, Clock, Repeat2 } from "lucide-react";
 import { refusalSentence, type QueryClient } from "@znasllc-io/memql-sdk-core/client";
 import { useSession } from "../../chrome/access";
 import { AddButton } from "../../kit/AddButton";
-import { AutoRefresh, Button, Details, DetailsSection, EmptyState, Fact, Facts, Head, LiveList, LoadMore, Notice, RecordRow, SettingRow, holds, useLiveView } from "../../kit";
+import { AutoRefresh, Button, Details, DetailsSection, EmptyState, Fact, Facts, Head, LiveList, LoadMore, Notice, RecordRow, Select, SettingRow, holds, useLiveView } from "../../kit";
 import { CalendarMonth, compareDays, dayOf, type CalendarDay } from "../../kit/CalendarMonth";
 import { InPlaceAsk } from "../../kit/pressHold";
 import { LiveReadVisibility } from "../../live/useGraphRevision";
 import { useOsConnection } from "../../live/connection";
 import { useLiveCollection, usePagedCollection } from "../../live/useLiveCollection";
+import { flatten } from "../../kit/rows";
+import { onGrantWritten } from "../../system/roles";
 import { AppLogsSection } from "../../logs/AppLogsSection";
 import type { OsAppProps } from "../../system/registry";
 import { browserZone } from "../email/when";
@@ -23,7 +25,7 @@ export function CalendarApp({ sectionId, windowVisible = true, intent, consumeIn
   const agenda = sectionId === "agenda" || !sectionId;
   return <>
     <div hidden={!agenda}><LiveReadVisibility.Provider value={windowVisible && agenda}>
-      <Agenda key={owner} owner={owner} />
+      <CalendarAgenda key={owner} owner={owner} />
     </LiveReadVisibility.Provider></div>
     {sectionId === "logs" && <AppLogsSection app="calendar" subjectConcepts={[EVENT_CONCEPT]} intent={intent} consumeIntent={consumeIntent} />}
     {sectionId === "settings" && <div className="os-app-stack"><Head title="Settings" /><Details>
@@ -33,43 +35,87 @@ export function CalendarApp({ sectionId, windowVisible = true, intent, consumeIn
   </>;
 }
 
-function Agenda({ owner }: { owner: string }) {
+const ACCOUNT_EVENT_CONCEPT = "v1:calendar:accountCalendarEvent";
+interface AccountCalendar { accountId: string; name: string; canWrite: boolean; canUpdate: boolean; canDelete: boolean }
+
+function CalendarAgenda({ owner }: { owner: string }) {
+  const pickerId = useId();
+  const [accountId, setAccountId] = useState("");
+  const [day, setDay] = useState(() => dayOf(new Date()));
+  const choices = useLiveCollection<AccountCalendar>(owner ? `calendar:${owner}:account-choices` : null, conn => ({
+    concept: ACCOUNT_EVENT_CONCEPT, actions: [], rowId: row => row.accountId, paged: false,
+    seed: async (_cursor, signal) => {
+      const result = await conn.query.calendarAccountChoices({}, { signal });
+      const rows = result.rows().map(raw => {
+        const row = flatten(raw);
+        if (typeof row.accountId !== "string" || !row.accountId || typeof row.name !== "string") throw new Error("A shared calendar could not be identified.");
+        return { accountId: row.accountId, name: row.name, canWrite: row.canWrite === true, canUpdate: row.canUpdate === true, canDelete: row.canDelete === true };
+      });
+      return { rows, nextCursor: "" };
+    },
+  }), { cacheReleased: false });
+  useEffect(() => onGrantWritten(() => choices.reseed()), [choices.reseed]);
+  const options = choices.snapshot.rows;
+  const selected = options.find(row => row.accountId === accountId);
+  const picker = (options.length > 0 || accountId) && <Select id={pickerId} label="Calendar" tone="quiet" value={accountId} onChange={setAccountId}>
+    <option value="">Personal calendar</option>
+    {options.map(row => <option key={row.accountId} value={row.accountId}>{row.name}</option>)}
+  </Select>;
+  if (accountId && (!selected || choices.snapshot.error || choices.snapshot.state !== "live")) return <div className="os-app-stack">
+    <Head title="Calendar">{picker}</Head>
+    <Notice tone="warn" sentence="This shared calendar is unavailable." detail={choices.snapshot.error || undefined}>
+      <Button onClick={choices.reseed}>Refresh calendars</Button><Button onClick={() => setAccountId("")}>Personal calendar</Button>
+    </Notice>
+  </div>;
+  return <>
+    {choices.snapshot.error && <Notice tone="warn" sentence="Could not read shared calendars." detail={refusalSentence(choices.snapshot.error)}><Button onClick={choices.reseed}>Try again</Button></Notice>}
+    <Agenda key={accountId || "personal"} owner={owner} account={selected} picker={picker || null} day={day} setDay={setDay} />
+  </>;
+}
+
+function Agenda({ owner, account, picker, day, setDay }: { owner: string; account?: AccountCalendar; picker: ReactNode; day: CalendarDay; setDay: (day: CalendarDay) => void }) {
   const connection = useOsConnection();
   const today = dayOf(new Date());
-  const [day, setDay] = useState(today);
+  const accountId = account?.accountId;
+  const concept = account ? ACCOUNT_EVENT_CONCEPT : EVENT_CONCEPT;
   const [calendarReset, setCalendarReset] = useState(0);
   const [adding, setAdding] = useState(false);
   const [selected, setSelected] = useState<CalendarOccurrence>();
   const [editing, setEditing] = useState<CalendarEvent>();
   const window = dayWindow(day);
-  const key = `calendar:${owner}:${window.windowStart}`;
+  const scope = JSON.stringify([owner, accountId ?? null]);
+  const key = `calendar:${scope}:${window.windowStart}`;
   const feed = usePagedCollection<CalendarOccurrence>(owner ? key : null, conn => ({
-    concept: EVENT_CONCEPT, actions: [], rowId: occurrence => occurrence.occurrenceId,
+    concept, actions: [], rowId: occurrence => occurrence.occurrenceId,
     seed: async (cursor, signal) => {
-      const result = await conn.query.calendarOccurrencesInWindow({ ...window, cursor: cursor || undefined }, { signal });
+      const result = await conn.query.calendarOccurrencesInWindow({ ...window, ...(accountId ? { accountId } : {}), cursor: cursor || undefined }, { signal });
       return occurrencePage(result.rows()[0]);
     },
-  }));
-  const detail = useLiveCollection<CalendarEvent>(owner && selected ? `calendar:${owner}:event:${selected.id}` : null, conn => ({
-    concept: EVENT_CONCEPT, actions: [], paged: false,
+  }), { cacheReleased: !account });
+  const detail = useLiveCollection<CalendarEvent>(owner && selected ? `calendar:${scope}:event:${selected.id}` : null, conn => ({
+    concept, actions: [], paged: false,
     seed: async (_cursor, signal) => {
-      const result = await conn.query.calendarEventById({ eventId: selected!.id }, { signal });
+      const eventId = selected!.id;
+      const result = accountId ? await conn.query.accountCalendarEventById({ accountId, eventId }, { signal })
+        : await conn.query.calendarEventById({ eventId }, { signal });
       return { rows: result.rows().map(eventFrom), nextCursor: "" };
     },
-  }));
+  }), { cacheReleased: !account });
   const view = useLiveView(feed.source, key, rows => [...rows].sort((a, b) =>
     Number(a.recurrenceStatus === "unsupported") - Number(b.recurrenceStatus === "unsupported") ||
     Number(b.allDay) - Number(a.allDay) || Date.parse(a.startsAt) - Date.parse(b.startsAt) || a.title.localeCompare(b.title)));
   const back = () => { setSelected(undefined); setEditing(undefined); setAdding(false); };
   const saved = (next: CalendarDay) => { if (selected) detail.reseed(); back(); if (!editing?.recurrence) setDay(next); feed.reseed(); };
-  if ((adding || editing) && connection) return <EventEditor day={day} event={editing} query={connection.query}
+  if ((adding || editing) && connection) return <EventEditor accountId={accountId} day={day} event={editing} query={connection.query}
     onBack={() => { setAdding(false); setEditing(undefined); }} onSaved={saved} />;
   if (selected) {
     const event = detail.snapshot.rows[0];
     return <div className="os-app-stack">
       <AutoRefresh resume={false} busy={detail.snapshot.state === "seeding"} onRefresh={detail.reseed} />
       {event ? <EventPage key={selected.occurrenceId} event={event} occurrence={feed.snapshot.rows.find(row => row.occurrenceId === selected.occurrenceId) ?? selected}
-        query={connection?.query} canEdit={!detail.snapshot.error && detail.snapshot.state === "live" && holds("update", "data")}
+        query={connection?.query} accountId={accountId}
+        canEdit={!detail.snapshot.error && detail.snapshot.state === "live" && (account ? account.canUpdate : holds("update", "data"))}
+        canDelete={!detail.snapshot.error && detail.snapshot.state === "live" && (account ? account.canDelete : holds("update", "data"))}
         onBack={back} onEdit={() => setEditing(event)} onDeleted={() => { back(); feed.reseed(); }} /> : <>
         <Head title="Event" back={{ label: "Agenda", onSelect: back }} />
         <LiveList source={detail.source} rowId={row => row.id} fingerprint={row => row.startsAt} renderRow={() => null}
@@ -80,8 +126,8 @@ function Agenda({ owner }: { owner: string }) {
   }
   return <div className="os-app-stack os-calendar-app">
     <AutoRefresh resume={false} busy={feed.snapshot.state === "seeding" || feed.loadingMore} onRefresh={feed.reseed} />
-    <Head title="Agenda" hideTitle><Button onClick={() => { setDay(dayOf(new Date())); setCalendarReset(value => value + 1); }}>Today</Button>
-      {owner && connection && holds("create", "data") && <AddButton outlined label="Add event" onClick={() => setAdding(true)} />}
+    <Head title="Agenda" hideTitle>{picker}<Button onClick={() => { setDay(dayOf(new Date())); setCalendarReset(value => value + 1); }}>Today</Button>
+      {owner && connection && (account ? account.canWrite : holds("create", "data")) && <AddButton outlined label="Add event" onClick={() => setAdding(true)} />}
     </Head>
     <div className="os-calendar-agenda">
       <CalendarMonth key={`${day.year}-${day.month}-${calendarReset}`} today={today} value={day} min={FIRST_DAY} max={LAST_DAY} label="Choose a day" onPick={setDay} />
@@ -103,27 +149,28 @@ function Agenda({ owner }: { owner: string }) {
   </div>;
 }
 
-function EventPage({ event, occurrence, query, canEdit, onBack, onEdit, onDeleted }: {
-  event: CalendarEvent; occurrence: CalendarOccurrence; query?: QueryClient; canEdit: boolean; onBack: () => void; onEdit: () => void; onDeleted: () => void;
+function EventPage({ event, occurrence, query, accountId, canEdit, canDelete, onBack, onEdit, onDeleted }: {
+  event: CalendarEvent; occurrence: CalendarOccurrence; query?: QueryClient; accountId?: string; canEdit: boolean; canDelete: boolean; onBack: () => void; onEdit: () => void; onDeleted: () => void;
 }) {
   const [confirm, setConfirm] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState("");
   const { active, call } = useCallkeyLinkAPI();
-  const generation = event.source === "externalSync" ? /^callkey:[^:]+:([^:]+)$/.exec(event.externalRef)?.[1] : undefined;
+  const generation = !accountId && event.source === "externalSync" ? /^callkey:[^:]+:([^:]+)$/.exec(event.externalRef)?.[1] : undefined;
   const [detached, setDetached] = useState("");
   useEffect(() => {
     let current = true;
     setDetached("");
-    if (active && canEdit && generation) {
+    if (active && canDelete && generation) {
       call<{ links: CallkeyLink[] }>("links").then(({ links }) => {
         if (current && Array.isArray(links) && !links.some(link => link.id === generation)) setDetached(generation);
       }).catch(() => { /* An unknown link keeps the booking read-only. */ });
     }
     return () => { current = false; };
-  }, [generation, active, canEdit, call]);
-  const editable = canEdit && !!query && event.source === "native";
-  const removable = editable || (canEdit && !!query && !!generation && detached === generation);
+  }, [generation, active, canDelete, call]);
+  const native = !!accountId || event.source === "native";
+  const editable = canEdit && !!query && native;
+  const removable = canDelete && !!query && (native || (!!generation && detached === generation));
   const series = !!event.recurrence;
   // Dates on the detail page refer to the selected occurrence. If the series
   // changed since that occurrence was computed, only the current seed is known.
@@ -136,7 +183,8 @@ function EventPage({ event, occurrence, query, canEdit, onBack, onEdit, onDelete
     setDeleting(true);
     setError("");
     try {
-      await query!.deleteCalendarEvent({ eventId: event.id });
+      if (accountId) await query!.deleteAccountCalendarEvent({ accountId, eventId: event.id });
+      else await query!.deleteCalendarEvent({ eventId: event.id });
       onDeleted();
       return true;
     } catch (cause) {
@@ -158,7 +206,7 @@ function EventPage({ event, occurrence, query, canEdit, onBack, onEdit, onDelete
       {event.source === "externalSync" && <Fact label="Source" value={generation && detached === generation ? "Unlinked Callkey" : event.externalRef.startsWith("callkey:") ? "Callkey · Manage this booking in Callkey" : "Synced calendar"} />}
     </Facts>
     {removable && (confirm ? <InPlaceAsk role="group" aria-label="Confirm deletion" className="os-calendar-acts">
-      <span>{series ? "Remove every occurrence of this series from your calendar?" : "Remove this event from your calendar?"}</span>
+      <span>{series ? "Remove every occurrence of this series?" : "Remove this event?"}</span>
       <Button disabled={deleting} onClick={() => setConfirm(false)}>{series ? "Keep series" : "Keep event"}</Button>
       <Button tone="danger" busy={deleting} onClick={remove}>Confirm deletion</Button>
     </InPlaceAsk> : <div><Button tone="danger" onClick={() => setConfirm(true)}>{series ? "Delete series" : "Delete event"}</Button></div>)}

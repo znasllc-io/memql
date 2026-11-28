@@ -1619,6 +1619,12 @@ work for, and what of the cluster's is theirs. It is the first app whose
 subject is not something the cluster owns, and four things about it are new
 rules rather than repetitions of the five before it.
 
+The primary owner uses **Add a client** to name a different active person as
+the first owner. The account, its group and that person's membership are created
+together. Primary staff use the service directory for names, status and app
+configuration. The People controls appear when the client has granted
+membership-management authority.
+
 - **A TIE SURFACE BELONGS TO THE DOMAIN THAT OWNS THE CONCEPT, NOT TO THE
   KIT.** Four other apps render and edit an account tie -- Deployables,
   Files, Users, Training -- and every one of them imports `AccountPicker` and
@@ -1892,6 +1898,12 @@ refuse a directory even when its owner requested the backup in Files.
 
 
 ## Calendar
+
+The Calendar selector offers Personal calendar and each active client calendar
+the session can read. Selecting a client scopes the day, series, event details
+and changes to that client. Creation, editing and removal follow the client's
+app and data permissions. Existing personal events and linked Callkey bookings
+belong to the personal agenda.
 
 Calendar opens the signed-in person's agenda for the selected day, in the browser's
 time zone. The month picker uses local calendar dates. The paged

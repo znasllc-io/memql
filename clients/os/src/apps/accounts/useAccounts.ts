@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getRowByConceptAndId, renderMemQLValue, type Row } from "@znasllc-io/memql-sdk-core/client";
 
+import { flatten } from "../../kit/rows";
 import { useReading, type Reading } from "../../cluster/reading";
 import { useOsConnection } from "../../live/connection";
 import { assignmentStatusFromRows, inventoryFromRows, type AssignmentStatus, type Inventory } from "./inventory";
@@ -52,9 +53,20 @@ import { ACCOUNT_CONCEPT, accountFromRow, type AccountRow } from "./rows";
 // name on a cluster that already had a row waiting.
 
 /** Recent/search pages are retained for the authenticated browser session. */
-export function useAccounts(search = "", includeArchived = false) {
+export function useAccounts(search = "", includeArchived = false, directory = false) {
   const needle = search.trim();
-  return usePagedCollection<Row>(`accounts:registry:${JSON.stringify([needle, includeArchived])}`, connection => ({
+  return usePagedCollection<Row>(`accounts:registry:${JSON.stringify([needle, includeArchived, directory])}`, connection => directory ? {
+    // Service-directory readers receive a reduced, separately authorized projection.
+    // Its cursor belongs to this search. Graph events carry the full row shape.
+    concept: ACCOUNT_CONCEPT, actions: [],
+    seed: async (cursor, signal) => {
+      const result = await connection.query.clientAccountDirectoryPage({ search: needle || undefined, includeArchived, cursor: cursor || undefined }, { signal });
+      const page = flatten(result.rows()[0] ?? {});
+      if (!Array.isArray(page.accounts) || typeof page.nextCursor !== "string") throw new Error("The client directory returned an incomplete page.");
+      return { rows: page.accounts.map((item: Row) => ({ id: item.id, name: item.name, status: item.status })), nextCursor: page.nextCursor };
+    },
+    comparePageRows: (a, b) => String(a.name).toLowerCase().localeCompare(String(b.name).toLowerCase()) || String(a.id).localeCompare(String(b.id)),
+  } : {
     concept: ACCOUNT_CONCEPT,
     seed: async (cursor, signal) => {
       const result = await connection.query.clientAccountsBrowse({ search: needle || undefined, includeArchived }, { signal, ...(cursor ? { cursor } : {}) });
@@ -66,7 +78,7 @@ export function useAccounts(search = "", includeArchived = false) {
       const account = accountFromRow(raw);
       return (includeArchived || account.status !== "archived") && (!needle || [account.name, account.domain, account.primaryContactName, account.primaryContactEmail, account.notes].some(value => value.toLowerCase().includes(needle.toLowerCase())));
     },
-  }));
+  });
 }
 
 /** The first-run gate and deep links must not depend on the loaded list page. */

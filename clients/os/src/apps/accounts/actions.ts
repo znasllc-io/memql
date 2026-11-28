@@ -58,7 +58,7 @@ export interface WriteState {
 export interface CreateAccountState extends WriteState {
   /** The id of the last account created here, so the surface can say which. */
   createdId: string;
-  create: (facts: AccountFacts, accountId?: string) => Promise<string>;
+  create: (facts: AccountFacts, initialOwnerUserId: string, accountId?: string) => Promise<string>;
 }
 
 export function useCreateAccount(): CreateAccountState {
@@ -68,7 +68,7 @@ export function useCreateAccount(): CreateAccountState {
   const [createdId, setCreatedId] = useState("");
 
   const create = useCallback(
-    async (facts: AccountFacts, requestedId?: string): Promise<string> => {
+    async (facts: AccountFacts, initialOwnerUserId: string, requestedId?: string): Promise<string> => {
       const query = connection?.query ?? null;
       if (query === null) {
         setError("Not connected to the cluster, so nothing was written.");
@@ -90,6 +90,7 @@ export function useCreateAccount(): CreateAccountState {
       try {
         await query.createClientAccount({
           accountId,
+          initialOwnerUserId,
           name,
           domain: omitBlank(facts.domain),
           primaryContactName: omitBlank(facts.primaryContactName),
