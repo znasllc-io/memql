@@ -436,9 +436,13 @@ func newWorld(t *testing.T, name string) *world {
 	t.Cleanup(w.sweep)
 	w.principal(w.owner, auth.RoleWriter)
 	w.principal(w.developer, auth.RoleDeveloper)
-	w.principal(w.operator, auth.RoleOwner)
+	w.primaryOperator()
 	w.principal(w.stranger, auth.RoleWriter)
 	w.group = w.organization(w.account, w.owner)
+	// The client authorizes its staff operator to administer owner-held deployables.
+	_, err := w.builtin(actorContext(w.owner, auth.RoleWriter), "accountAccessUpdate", map[string]any{"accountId": w.account, "revision": "", "operation": "members", "userIds": []string{w.developer}, "role": "admin", "apps": []string{"app:deployables"}})
+	require.NoError(t, err)
+	w.rows = append(w.rows, "v1:identity:groupMembership:"+w.group+"-"+w.developer)
 	w.siteRow(w.site, nil)
 	w.siteRow(w.second, nil)
 	w.siteRow(w.lone, map[string]any{"accountId": nil})
@@ -498,9 +502,27 @@ func (w *world) principal(id string, role auth.Role) {
 	})
 }
 
+// The primary owner is singular. Borrow the test database's existing owner
+// without changing its identity, or create one scoped to this fixture.
+func (w *world) primaryOperator() {
+	w.t.Helper()
+	var existing string
+	err := w.db.QueryRowContext(context.Background(), `SELECT id FROM
+		(SELECT DISTINCT ON (id) id,payload FROM "MemoryNodes" WHERE concept='v1:identity:user' ORDER BY id,"createdAt" DESC) latest
+		WHERE payload->>'role'='owner' AND payload->>'active'='true' AND COALESCE(payload->>'deleted','false') <> 'true' LIMIT 1`).Scan(&existing)
+	if err == sql.ErrNoRows {
+		w.principal(w.operator, auth.RoleOwner)
+		return
+	}
+	require.NoError(w.t, err)
+	w.operator = memql.BareShortId(existing)
+}
+
 func (w *world) organization(account, owner string) string {
 	w.t.Helper()
 	dbtest.SeedClientAccount(w.t, w.db.DB, account, account, owner, "app:deployables")
+	// Access updates append account revisions after the seed's initial version.
+	w.rows = append(w.rows, "v1:accounts:account:"+account)
 	for _, concept := range []string{"v1:accounts:account", "v1:identity:group", "v1:identity:groupMembership"} {
 		w.eng.InvalidateCacheForConcept(concept)
 	}
