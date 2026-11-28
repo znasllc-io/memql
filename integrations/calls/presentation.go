@@ -397,18 +397,3 @@ func (s *Service) reconcilePresentation(ctx context.Context, hint roomRow) error
 		return s.store.saveWorkflow(ctx, room.OwnerUserID, v, s.now())
 	})
 }
-
-func (s *Service) presentationReconcileSession(ctx context.Context, site callrules.SiteRef, token string) error {
-	held, _, e := s.session(memql.ContextWithFreshRead(ctx), site, token, s.now())
-	if e != nil {
-		return e
-	}
-	seat, room, e := s.seatAndRoom(ctx, site.OwnerUserID, held)
-	if e != nil {
-		return e
-	}
-	if seat == nil || room == nil || !seat.occupying() {
-		return nil
-	}
-	return s.reconcilePresentation(ctx, *room)
-}
