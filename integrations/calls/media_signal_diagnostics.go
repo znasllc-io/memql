@@ -66,7 +66,7 @@ func mediaSignalFailure(err error) string {
 		"budget_control_size", "budget_control_rate", "budget_frame_rate", "budget_frame_bytes",
 		"budget_request_decode", "budget_request_unknown", "budget_add_track_shape", "budget_add_track_rate",
 		"budget_add_track_cid_conflict", "budget_add_track_sid_unknown", "budget_add_track_count", "budget_add_track_source",
-		"budget_offer_shape", "budget_offer_pending", "budget_answer_shape", "budget_sync_state_shape",
+		"budget_offer_shape", "budget_offer_pending", "budget_answer_shape", "budget_sync_state_shape", "budget_sync_channels", "budget_sync_tracks", "budget_sync_offer", "budget_sync_answer",
 		"budget_update_layers_shape", "budget_trickle_shape":
 		return reason
 	}

@@ -68,13 +68,43 @@ definitive upstream success must be confirmed before its initial response is
 released to the client. The pending handshake has 20 seconds from intent creation,
 after admission reads and gate waits. Its creation and expiry share one timestamp,
 so slow admission cannot persist an already-invalid journal entry. Confirmed sockets
-have a 30-second lease, renewed by a native check at least every ten seconds.
+have a 30-second lease. An idle authority check is scheduled eight seconds after
+the last successful guarded client frame or idle check. A successful client frame
+already performs the same fresh authority and lease checks, so it postpones a
+redundant heartbeat; a refused, cancelled or timed-out frame never does. This
+changes scheduling only: the five-second frame bound, lease timestamps and native
+renewal threshold remain unchanged.
 Current native authority remains required independently of either lease.
 
 SDK reconnect can overlap its old socket. Begin atomically replaces only a
 confirmed intent for the identical native binding. The old writer is fenced by
 its missing intent ID, and its eventual Close cannot drain the new connection.
 An unconfirmed or uncertain handshake cannot be replaced this way.
+
+After a failed connection has been drained, its old provider participant no
+longer exists. LiveKit 1.13.7 answers an attempted resume with a definitive
+`STATE_MISMATCH` Leave requesting a full reconnect. Returning HTTP 404 instead
+turns that instruction into a transport error: the pinned client SDK keeps
+resuming the old SID rather than making a fresh join. The relay recognizes only
+that reason with `RECONNECT` (or its legacy `can_reconnect` spelling), only when
+the accepted join request carries reconnect plus a bounded participant SID. It
+repeats current native Forward authority and sends one newly constructed Leave
+frame, with both upgrade and write bounded by the current five-second deadline.
+Provider regions, URLs and unknown fields are never forwarded. It does not
+Confirm, release a Join/Reconnect response, or start a relay; definitive cleanup
+still runs and any full join requires independent native admission. Other first
+frames, revoked authority and cancellation retain the existing refusal.
+`component/server/media_signal_recovery_test.go` covers both routes and encodings,
+legacy spelling, fresh join, sanitization and negative authority/frame cases.
+This repairs recovery after a lost connection; it does not remove the original
+source of a frame deadline or qualify production load by itself.
+
+The pinned SDK's resume inventory can describe six existing SCTP channels: the
+reliable, lossy and data-track channel on each of its two peer connections. For
+inventories larger than the existing two-channel allowance, the boundary accepts
+only those labels, exact publisher/subscriber targets, bounded stream IDs and
+unique target/label and target/ID pairs. These descriptors do not authorize data
+track publication or reset the provider-confirmed publication budget.
 
 Native revocation commits denial first. Existing mutation success responses mean
 the authority change committed; they do not claim a media cutoff at that instant.

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -16,6 +17,53 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 )
+
+func TestMediaSignalHeartbeatFollowsOnlySuccessfulNativeChecks(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := mediaSignalWriter{nextHeartbeat: time.Now().Add(mediaSignalHeartbeatInterval)}
+		verified := 0
+		check := func() error { verified++; return nil }
+		time.Sleep(6 * time.Second)
+		if _, err := w.forward(false, check); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(2 * time.Second)
+		if wait, err := w.forward(true, check); err != nil || verified != 1 || wait != 6*time.Second {
+			t.Fatalf("redundant heartbeat ran after a verified client frame: %d checks, wait %v, err %v", verified, wait, err)
+		}
+		denied := errors.New("admission closed")
+		if _, err := w.forward(false, func() error { return denied }); err != denied {
+			t.Fatalf("refused client frame returned %v", err)
+		}
+		time.Sleep(6 * time.Second)
+		if wait, err := w.forward(true, check); err != nil || verified != 2 || wait != mediaSignalHeartbeatInterval {
+			t.Fatalf("idle authority check missed its deadline: %d checks, wait %v, err %v", verified, wait, err)
+		}
+	})
+}
+
+func TestMediaSignalHeartbeatDeadlineFollowsCompletionAndRefusesFailedRenewal(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		started := time.Now()
+		w := mediaSignalWriter{nextHeartbeat: started.Add(mediaSignalHeartbeatInterval)}
+		time.Sleep(6 * time.Second)
+		if wait, err := w.forward(false, func() error { time.Sleep(4 * time.Second); return nil }); err != nil || wait != 8*time.Second || !w.nextHeartbeat.Equal(started.Add(18*time.Second)) {
+			t.Fatalf("idle renewal was not based on successful completion: wait %v, err %v, next %v", wait, err, w.nextHeartbeat.Sub(started))
+		}
+		time.Sleep(8 * time.Second)
+		before := w.nextHeartbeat
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if _, err := w.forward(true, func() error { <-ctx.Done(); return ctx.Err() }); !errors.Is(err, context.DeadlineExceeded) || w.nextHeartbeat != before {
+			t.Fatalf("failed idle authority renewed the schedule: %v", err)
+		}
+		ctx, cancel = context.WithCancel(context.Background())
+		cancel()
+		if _, err := w.forward(false, func() error { return ctx.Err() }); !errors.Is(err, context.Canceled) || w.nextHeartbeat != before {
+			t.Fatalf("cancelled client frame renewed the schedule: %v", err)
+		}
+	})
+}
 
 type signalServiceFunc func(context.Context, string) (*calls.MediaSignalAdmission, error)
 
@@ -171,6 +219,10 @@ func TestMediaSignalRechecksEveryClientFrame(t *testing.T) {
 	var count atomic.Int32
 	a.Forward = func(ctx context.Context, run func(context.Context) error) error {
 		if count.Add(1) > 1 {
+			deadline, ok := ctx.Deadline()
+			if !ok || time.Until(deadline) <= 0 || time.Until(deadline) > 5*time.Second {
+				t.Error("client frame escaped the existing five-second admission bound")
+			}
 			return errors.New("revoked")
 		}
 		return run(ctx)
