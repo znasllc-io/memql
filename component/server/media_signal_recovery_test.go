@@ -3,6 +3,7 @@ package server
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -329,7 +330,11 @@ func TestMediaSignalRestartUpgradeHonorsAuthorityDeadline(t *testing.T) {
 	r.Header.Set("Connection", "Upgrade")
 	r.Header.Set("Upgrade", "websocket")
 	r.Header.Set("Sec-WebSocket-Version", "13")
-	r.Header.Set("Sec-WebSocket-Key", "MDEyMzQ1Njc4OWFiY2RlZg==")
+	var challenge [16]byte
+	if _, err := rand.Read(challenge[:]); err != nil {
+		t.Fatal(err)
+	}
+	r.Header.Set("Sec-WebSocket-Key", base64.StdEncoding.EncodeToString(challenge[:]))
 	h := NewMediaSignalHandler(signalServiceFunc(func(context.Context, string) (*calls.MediaSignalAdmission, error) { return a, nil }))
 	done := make(chan struct{})
 	go func() { defer close(done); h.ServeHTTP(signalBlockedUpgrade{httptest.NewRecorder(), serverSide}, r) }()
