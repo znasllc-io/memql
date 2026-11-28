@@ -73,7 +73,7 @@ QueryClient.prototype.accountById = function (this: QueryClient, args: AccountBy
   return this.executeNamed("accountById", buildAccountById(args), opts);
 };
 
-/** Read an event in the selected client calendar using the canonical account id. */
+/** Read an event in the selected client calendar. Both API spellings of the account id are accepted. */
 // Bound concept: v1:calendar:accountCalendarEvent (machine-readable: BoundConcepts["accountCalendarEventById"] in generated_concepts.ts).
 export interface AccountCalendarEventByIdArgs {
   accountId: string;

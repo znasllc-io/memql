@@ -321,9 +321,9 @@ func (e *MemQLEngine) resolveAccountScope(ctx context.Context) *accountScope {
 	}
 
 	role := ac.Role
-	if (ac.Unranked || ac.RoleStandIn) && !ac.Synthetic {
+	if (ac.Unranked || ac.RoleStandIn || auth.BadgeCredential(ctx)) && !ac.Synthetic {
 		var found bool
-		role, found = e.organizationUserRole(ctx, ac.UserId)
+		role, found = e.contentIdentityRole(ctx, ac.UserId)
 		if !found {
 			scope.fingerprint = "unresolved-borrowed"
 			return scope
@@ -338,6 +338,9 @@ func (e *MemQLEngine) resolveAccountScope(ctx context.Context) *accountScope {
 			scope.fingerprint = "system/everyAccount"
 		} else {
 			for _, account := range e.approvedOperatorAccounts(ctx) {
+				if limit := auth.RoleAccountScope(ac.Role); auth.BadgeCredential(ctx) && limit != "" && BareShortId(limit) != account {
+					continue
+				}
 				addAccountSpellings(scope.accounts, account)
 			}
 			scope.fingerprint = fingerprintAccountSet(ac.UserId, scope.accounts)
@@ -346,6 +349,9 @@ func (e *MemQLEngine) resolveAccountScope(ctx context.Context) *accountScope {
 	}
 
 	for _, accountId := range e.membershipsFor(ctx, ac.UserId).accountIds {
+		if limit := auth.RoleAccountScope(ac.Role); auth.BadgeCredential(ctx) && limit != "" && BareShortId(limit) != BareShortId(accountId) {
+			continue
+		}
 		if roleScope := auth.RoleAccountScope(role); roleScope != "" && BareShortId(roleScope) != BareShortId(accountId) {
 			continue
 		}

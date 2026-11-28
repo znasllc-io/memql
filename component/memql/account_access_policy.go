@@ -39,6 +39,20 @@ func (e *MemQLEngine) accountAccessFor(ctx context.Context, account string) (*ac
 // ceiling. Per-account roles can supply organization authority, never cluster
 // authority. Explicit user/group denials remain denials.
 func (e *MemQLEngine) accountHierarchyDecision(ctx context.Context, account string, subject auth.Subject, d auth.Decision) auth.Decision {
+	// The authenticated role on a badge is its ceiling. Local membership and
+	// additive grants cannot supply an operation that the credential lacks.
+	if auth.BadgeCredential(ctx) {
+		ac, _ := auth.AccessFromContext(ctx)
+		if ac == nil {
+			d.Held, d.Barred = false, true
+			return d
+		}
+		ceiling := auth.DecideFor(ctx, auth.Subject{Role: ac.Role, Unranked: true}, d.Verb, d.Resource)
+		if !ceiling.Held || (account != "" && auth.RoleAccountScope(ac.Role) != "" && BareShortId(auth.RoleAccountScope(ac.Role)) != BareShortId(account)) {
+			ceiling.Held, ceiling.Barred = false, true
+			return ceiling
+		}
+	}
 	if account == "" || BareShortId(account) == "self" || actorIsTheClusterActing(ctx) {
 		return d
 	}
@@ -50,7 +64,7 @@ func (e *MemQLEngine) accountHierarchyDecision(ctx context.Context, account stri
 	}
 	denied := !d.Held && (d.Source == auth.SourceGroup || d.Source == auth.SourceUser)
 	role := s.role(subject.UserId)
-	if auth.IsClusterOperator(subject.Role) {
+	if auth.IsClusterOperator(subject.Role) || (auth.BadgeCredential(ctx) && s.operator(subject.UserId)) {
 		// Direct roster, group and app decisions require the client's consent.
 		// First-owner appointment and service-ceiling configuration use their
 		// own governed commands and do not require a data-plane permission.
@@ -146,7 +160,15 @@ type developerPeersEntry struct {
 
 func (e *MemQLEngine) resolveDeveloperPeers(ctx context.Context, ac *auth.AccessContext) (map[string]struct{}, bool) {
 	peers := map[string]struct{}{}
-	if ac.Role == auth.RoleDeveloper {
+	developer := ac.Role == auth.RoleDeveloper
+	if auth.BadgeCredential(ctx) {
+		realRole, found := e.contentIdentityRole(ctx, ac.UserId)
+		if !found {
+			return peers, false
+		}
+		developer = developer || realRole == auth.RoleDeveloper
+	}
+	if developer {
 		for uid, role := range e.principalRoles(ctx) {
 			if role == "developer" && !sameRowAuthzOwner(uid, ac.UserId) {
 				addOwnerSpellings(peers, uid)

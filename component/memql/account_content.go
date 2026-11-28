@@ -29,6 +29,30 @@ func contentEngine(ctx context.Context) *MemQLEngine {
 	return nil
 }
 
+// A terminal badge changes the credential's effective role, while a client's
+// consent is specific to the actual person. Cache that identity classification
+// for this request; it is never used to grant a badge its holder's role.
+func (e *MemQLEngine) contentIdentityRole(ctx context.Context, user string) (auth.Role, bool) {
+	type identityKey string
+	type identityRole struct {
+		role  auth.Role
+		found bool
+	}
+	memo, _ := ctx.Value(accountScopeMemoKey{}).(*accountScopeMemo)
+	key := identityKey(BareShortId(user))
+	if memo != nil {
+		if cached, ok := memo.access.Load(key); ok {
+			r := cached.(identityRole)
+			return r.role, r.found
+		}
+	}
+	role, found := e.organizationUserRole(ctx, user)
+	if memo != nil {
+		memo.access.Store(key, identityRole{role, found})
+	}
+	return role, found
+}
+
 // Borrowed authority remains the actual person's. Synthetic node/service
 // actors retain their existing scoped paths and never supply human consent.
 func (e *MemQLEngine) humanContentOperator(ctx context.Context) bool {
@@ -36,9 +60,9 @@ func (e *MemQLEngine) humanContentOperator(ctx context.Context) bool {
 	if !actorIsAPerson(ac) {
 		return false
 	}
-	if ac.Unranked || ac.RoleStandIn {
-		role, found := e.organizationUserRole(ctx, ac.UserId)
-		// A failed lookup cannot turn a borrowed owner into an ordinary
+	if ac.Unranked || ac.RoleStandIn || auth.BadgeCredential(ctx) {
+		role, found := e.contentIdentityRole(ctx, ac.UserId)
+		// A failed lookup cannot turn a borrowed or badge-bound owner into an ordinary
 		// requester and disable the privacy boundary.
 		return !found || auth.IsClusterOperator(role)
 	}
@@ -55,6 +79,11 @@ func (e *MemQLEngine) MayAccessAccountContent(ctx context.Context, account strin
 	}
 	if ac.Synthetic {
 		return true
+	}
+	if auth.BadgeCredential(ctx) {
+		if limit := auth.RoleAccountScope(ac.Role); limit != "" && BareShortId(limit) != account {
+			return false
+		}
 	}
 	if e.humanContentOperator(ctx) {
 		if account == "self" {

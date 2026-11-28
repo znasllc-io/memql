@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"github.com/znasllc-io/memql/component/auth"
@@ -169,4 +170,56 @@ func TestClientDirectoryPagesOnlyServiceFields(t *testing.T) {
 	require.Len(t, archived["accounts"], 1)
 	_, err = e.clientAccountDirectoryPage(rankActorCtx("staff", auth.RoleWriter), nil, 0)
 	require.Error(t, err)
+}
+
+func TestBadgeConsentUsesActualMembershipAndCredentialCeiling(t *testing.T) {
+	e, account, revision := hierarchyFixture(t)
+	badgeFor := func(user string) context.Context {
+		t.Helper()
+		now := time.Now()
+		ac, err := auth.VerifyForwardedAuthority(auth.ForwardedAuthority{
+			Version: auth.ForwardedAuthorityVersion, Kind: auth.ForwardedPrincipalUser,
+			Subject: conceptIdentityUser + ":" + user, PrimaryEmail: user + "@example.test",
+			Role: auth.RoleReader, CredentialClass: auth.ForwardedClassBadge, RoleCeiling: auth.RoleReader,
+			ExpiresAt: now.Add(time.Minute), AssertedAt: now,
+		}, now)
+		require.NoError(t, err)
+		return auth.ContextWithAccess(context.Background(), ac)
+	}
+	staff := badgeFor("primary-owner")
+	require.True(t, e.humanContentOperator(staff))
+	require.False(t, e.MayAccessAccountContent(staff, account))
+	require.False(t, e.ResolveAccessGrant(staff).EveryAccount)
+	require.NotContains(t, e.ResolveAccessGrant(staff).AccountIDs, account)
+	seedSiteFor(t, e, "private-site", "member", account)
+	raw := func(ctx context.Context) string {
+		r, err := e.Execute(ctx, `concept=="v1:platform:site"`)
+		require.NoError(t, err)
+		return resultBlob(t, r)
+	}
+	require.NotContains(t, raw(staff), "private-site")
+	owner := "client-owner"
+	_, err := hierarchyCall(t, e, owner, auth.Role("viewer"), account, map[string]any{
+		"operation": "members", "revision": revision, "userIds": []string{"primary-owner"},
+		"role": "developer", "apps": []string{"app:deployables"},
+	})
+	require.NoError(t, err)
+	require.True(t, e.MayAccessAccountContent(staff, account))
+	require.True(t, e.OrganizationCapable(staff, account, auth.VerbRead, auth.ResourceData))
+	for _, c := range []context.Context{staff, badgeFor(owner)} {
+		require.False(t, e.OrganizationCapable(c, account, auth.VerbUpdate, auth.ResourceData))
+		require.False(t, e.OrganizationCapable(c, account, auth.VerbUpdate, "group"))
+		require.False(t, e.OrganizationCapable(c, account, auth.VerbExecute, "app:deployables/publish"))
+	}
+	require.True(t, e.OrganizationCapable(rankActorCtx("primary-owner", auth.RoleOwner), account, auth.VerbUpdate, auth.ResourceData), "the local developer role is effective on the full session")
+	require.NotEqual(t, actorCacheKeyComponent(staff), actorCacheKeyComponent(rankActorCtx(conceptIdentityUser+":primary-owner", auth.RoleReader)))
+	seedPrincipal(t, e, "primary-developer-a", auth.RoleDeveloper)
+	seedPrincipal(t, e, "primary-developer-b", auth.RoleDeveloper)
+	peerBadge := badgeFor("primary-developer-a")
+	peers, ok := e.developerPeerOwners(peerBadge)
+	require.True(t, ok)
+	require.Contains(t, peers, "primary-developer-b", "the terminal role cannot remove primary developer peer privacy")
+	seedSiteFor(t, e, "peer-private-site", "primary-developer-b", "self")
+	require.NotContains(t, raw(peerBadge), "peer-private-site")
+
 }

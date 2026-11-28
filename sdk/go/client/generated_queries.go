@@ -86,7 +86,7 @@ func AccountByIdBuild(args AccountByIdArgs) string {
 	return b.String()
 }
 
-// AccountCalendarEventById -- Read an event in the selected client calendar using the canonical account id.
+// AccountCalendarEventById -- Read an event in the selected client calendar. Both API spellings of the account id are accepted.
 //
 // Bound concept: v1:calendar:accountCalendarEvent (machine-readable: BoundConcepts["accountCalendarEventById"] in generated_concepts.go).
 type AccountCalendarEventByIdArgs struct {

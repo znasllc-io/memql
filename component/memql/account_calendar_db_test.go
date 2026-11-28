@@ -60,6 +60,10 @@ func TestClientCalendarConsentAndPersonalIsolation(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, detailRows, 1)
 	require.Equal(t, "Room 2", detailRows[0]["location"])
+	wireRows, err := act(client, "query", "accountCalendarEventById", map[string]any{"accountId": account, "eventId": BareShortId(sharedID)})
+	require.NoError(t, err)
+	require.Len(t, wireRows, 1, "the browser wire shortens both ids")
+	require.Equal(t, "Room 2", wireRows[0]["location"])
 	// Named writes may discard a caller-supplied author before reaching the
 	// checker. In every case the persisted event keeps its original author.
 	_ = edit(map[string]any{"accountId": selected, "eventId": sharedID, "payload": map[string]any{"ownerUserId": "primary-owner"}})
