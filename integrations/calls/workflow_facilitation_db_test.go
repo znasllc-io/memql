@@ -72,6 +72,40 @@ func TestWorkflowOneFacilitatorBeforeAndDuringSkill(t *testing.T) {
 	require.Equal(t, "paused", do(host, workflowCommand(restored.Run, "pause", "host-pause")).Run.Status)
 }
 
+func TestWorkflowDelegatedGuestCanSetAndClearPresenter(t *testing.T) {
+	f := newPresentationFixture(t, "delegated-presenter")
+	if f.cw == nil {
+		return
+	}
+	ctx := context.Background()
+	assigned := workflowDo(t, f.cw, f.key, callrules.WorkflowRequest{
+		Action: "assign_facilitator", FacilitatorSeatID: f.guest.SeatID, IdempotencyKey: "delegate-stage",
+	})
+	require.False(t, assigned.Presentation.CanControl)
+	request := f.request(t, "presentation_set", "guest-presents", f.guest.SeatID)
+	request.Presentation.Audience = &callrules.PublicationPermissions{Microphone: true, Camera: true, ScreenShare: true}
+	_, err := f.cw.svc.Workflow(ctx, f.cw.ref, f.key.result.Session.Token, request)
+	require.ErrorIs(t, err, callrules.ErrForbidden)
+	applied, err := f.cw.svc.Workflow(ctx, f.cw.ref, f.guest.Token, request)
+	require.NoError(t, err)
+	require.True(t, applied.Presentation.Active)
+	require.True(t, applied.Presentation.CanControl)
+	require.Equal(t, f.guest.SeatID, applied.Presentation.PresenterSeatID)
+	require.Equal(t, "applied", applied.Presentation.Enforcement)
+	require.True(t, f.present(t, f.start.Join.Identity), "unrestricted audience retains its original connection")
+	require.True(t, f.present(t, f.guestJoin.Identity))
+	clear := f.request(t, "presentation_clear", "guest-clears-stage", "")
+	cleared, err := f.cw.svc.Workflow(ctx, f.cw.ref, f.guest.Token, clear)
+	require.NoError(t, err)
+	require.False(t, cleared.Presentation.Active)
+	reclaimed := workflowDo(t, f.cw, f.key, callrules.WorkflowRequest{
+		Action: "reclaim_facilitator", ExpectedFacilitationRevision: assigned.Facilitation.Revision, IdempotencyKey: "reclaim-stage",
+	})
+	require.True(t, reclaimed.Presentation.CanControl)
+	_, err = f.cw.svc.Workflow(ctx, f.cw.ref, f.guest.Token, f.request(t, "presentation_set", "former-facilitator", f.guest.SeatID))
+	require.ErrorIs(t, err, callrules.ErrForbidden)
+}
+
 func TestWorkflowHostDelegatesToVersionPinnedGuestAgent(t *testing.T) {
 	cw, host, _, start := workflowFixture(t, "guest-agent-facilitator", true)
 	if cw == nil {
