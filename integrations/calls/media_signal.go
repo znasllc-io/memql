@@ -188,7 +188,7 @@ func (c *mediaSignalConnection) forward(ctx context.Context, fn func(context.Con
 			return e
 		}
 		grantAt := time.Now()
-		grant, e := s.currentMediaGrant(ctx, r, c.binding)
+		grant, e := s.currentMediaGrantForSeats(ctx, r, c.binding, &seats)
 		c.trace.record("grant", time.Since(grantAt), e)
 		if e != nil {
 			return e
@@ -567,7 +567,14 @@ func (s *Service) mediaResourceIdentityAllowed(ctx context.Context, r roomRow, i
 	if e != nil || seat == nil || !seat.occupying() {
 		return false, e
 	}
-	if seat.KeyID == "" {
+	return s.mediaResourceSeatAllowed(ctx, r, *seat)
+}
+
+// A caller with the exact room seat can skip another full roster lookup. Keep
+// the account inventory and lease/revocation checks even for a keyed presenter:
+// unreadable native authority must never be mistaken for an unrestricted seat.
+func (s *Service) mediaResourceSeatAllowed(ctx context.Context, r roomRow, seat seatRow) (bool, error) {
+	if seat.KeyID == "" || !seat.occupying() || seat.RoomID != r.ID || !r.open() || fundingRoomAllowed(r, s.now()) != nil {
 		return false, nil
 	}
 	d, e := s.store.resourceState(ctx, r.OwnerUserID, r.SiteID, seat.KeyID)
@@ -575,7 +582,7 @@ func (s *Service) mediaResourceIdentityAllowed(ctx context.Context, r roomRow, i
 		return false, e
 	}
 	for _, l := range d.State.Leases {
-		if l.RoomID != r.ID || l.SeatID != seat.ID || l.Identity != identity || (l.Status != "awaiting_source" && l.Status != "publishing") || !s.now().Before(l.ExpiresAt) || l.IngressID == "" {
+		if l.RoomID != r.ID || l.SeatID != seat.ID || l.Identity != seat.Identity || (l.Status != "awaiting_source" && l.Status != "publishing") || !s.now().Before(l.ExpiresAt) || l.IngressID == "" {
 			continue
 		}
 		source := resourceSource(d, l.ResourceID)
