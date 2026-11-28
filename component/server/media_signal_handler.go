@@ -178,6 +178,9 @@ func (h *mediaSignalHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var refusal livekit.SignalResponse
 		if err == nil && mediaSignalDecode(kind, first, &refusal) == nil && refusal.GetLeave() != nil {
 			definitive = true
+			if budget.resume && mediaSignalResumeRestart(refusal.GetLeave()) && mediaSignalWriteRestart(ctx, w, r, admission, kind) {
+				return
+			}
 		}
 		http.NotFound(w, r)
 		return
@@ -234,6 +237,67 @@ func (h *mediaSignalHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	mediaSignalRelay(r.Context(), admission, downstream, upstream, budget)
 }
 
+// A drained participant cannot resume its old provider SID. LiveKit 1.13.7
+// answers that attempt with STATE_MISMATCH/RECONNECT; hiding it behind HTTP 404
+// makes the SDK retry the same resume as a transport error. Accept only this
+// explicit recovery instruction (including its legacy spelling), never another
+// refusal, an arbitrary first frame or provider-supplied routing information.
+func mediaSignalResumeRestart(leave *livekit.LeaveRequest) bool {
+	return leave != nil && leave.Reason == livekit.DisconnectReason_STATE_MISMATCH &&
+		(leave.Action == livekit.LeaveRequest_RECONNECT ||
+			(leave.Action == livekit.LeaveRequest_DISCONNECT && leave.CanReconnect))
+}
+
+func mediaSignalWriteRestart(ctx context.Context, w http.ResponseWriter, r *http.Request, admission *calls.MediaSignalAdmission, kind int) bool {
+	response := &livekit.SignalResponse{Message: &livekit.SignalResponse_Leave{Leave: &livekit.LeaveRequest{
+		Reason: livekit.DisconnectReason_STATE_MISMATCH, Action: livekit.LeaveRequest_RECONNECT,
+	}}}
+	var data []byte
+	var err error
+	if kind == websocket.TextMessage {
+		data, err = protojson.Marshal(response)
+	} else {
+		data, err = proto.Marshal(response)
+	}
+	if err != nil {
+		return false
+	}
+	// This is a refusal, not a confirmed media connection. Recheck the pending
+	// intent's current native authority before releasing even this fixed frame;
+	// never call Confirm or enter the relay. Close still settles the definitive
+	// provider refusal, and the SDK's full join must obtain fresh admission.
+	bounded, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	handled := false
+	_ = admission.Forward(bounded, func(forward context.Context) error {
+		if err := forward.Err(); err != nil {
+			return err
+		}
+		deadline, _ := forward.Deadline()
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return context.DeadlineExceeded
+		}
+		handled = true
+		// Gorilla clears the connection's old deadlines during Upgrade. Bound
+		// that handshake itself as well as the following single-frame write.
+		upgrader := websocket.Upgrader{HandshakeTimeout: remaining, CheckOrigin: func(*http.Request) bool { return true }}
+		upgradeAt := time.Now()
+		downstream, err := upgrader.Upgrade(w, r, nil)
+		mediaSignalObserve(admission, "downstream_upgrade", upgradeAt, err)
+		if err != nil {
+			return err
+		}
+		defer downstream.Close()
+		_ = downstream.SetWriteDeadline(deadline)
+		writeAt := time.Now()
+		err = downstream.WriteMessage(kind, data)
+		mediaSignalObserve(admission, "downstream_initial", writeAt, err)
+		return err
+	})
+	return handled
+}
+
 func mediaSignalObserve(admission *calls.MediaSignalAdmission, phase string, started time.Time, err error) {
 	// A clean peer close, EOF or our own socket close is terminal information,
 	// not an admission failure. Do not turn ordinary teardown into WARN noise.
@@ -269,6 +333,28 @@ func mediaSignalDecode(kind int, data []byte, message proto.Message) error {
 	}
 }
 
+const mediaSignalHeartbeatInterval = 8 * time.Second
+
+// A forwarded frame already performs the lease and authority checks of a
+// heartbeat. Schedule idle checks from the last successful native forward.
+type mediaSignalWriter struct {
+	mu            sync.Mutex
+	nextHeartbeat time.Time
+}
+
+func (w *mediaSignalWriter) forward(heartbeat bool, checkedWrite func() error) (time.Duration, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if wait := time.Until(w.nextHeartbeat); heartbeat && wait > 0 {
+		return wait, nil
+	}
+	if err := checkedWrite(); err != nil {
+		return 0, err
+	}
+	w.nextHeartbeat = time.Now().Add(mediaSignalHeartbeatInterval)
+	return mediaSignalHeartbeatInterval, nil
+}
+
 func mediaSignalRelay(ctx context.Context, admission *calls.MediaSignalAdmission, downstream, upstream *websocket.Conn, budget *mediaSignalBudget) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -291,15 +377,16 @@ func mediaSignalRelay(ctx context.Context, admission *calls.MediaSignalAdmission
 		}
 		return nil
 	})
-	var writes sync.Mutex
-	forward := func(phase string, operation func(context.Context) error) (resultErr error) {
+	writes := mediaSignalWriter{nextHeartbeat: time.Now().Add(mediaSignalHeartbeatInterval)}
+	forward := func(phase string, operation func(context.Context) error) (time.Duration, error) {
 		started := time.Now()
-		defer func() { mediaSignalObserve(admission, phase, started, resultErr) }()
-		writes.Lock()
-		defer writes.Unlock()
-		bounded, stop := context.WithTimeout(ctx, 5*time.Second)
-		defer stop()
-		return admission.Forward(bounded, operation)
+		return writes.forward(phase == "client_heartbeat", func() error {
+			bounded, stop := context.WithTimeout(ctx, 5*time.Second)
+			defer stop()
+			err := admission.Forward(bounded, operation)
+			mediaSignalObserve(admission, phase, started, err)
+			return err
+		})
 	}
 	done := make(chan struct{}, 3)
 	go func() {
@@ -330,11 +417,11 @@ func mediaSignalRelay(ctx context.Context, admission *calls.MediaSignalAdmission
 				refuse()
 				return
 			}
-			if forward("client_frame", func(ctx context.Context) error {
+			if _, err := forward("client_frame", func(ctx context.Context) error {
 				deadline, _ := ctx.Deadline()
 				_ = upstream.SetWriteDeadline(deadline)
 				return upstream.WriteMessage(kind, data)
-			}) != nil {
+			}); err != nil {
 				return
 			}
 		}
@@ -364,16 +451,18 @@ func mediaSignalRelay(ctx context.Context, admission *calls.MediaSignalAdmission
 	}()
 	go func() {
 		defer func() { done <- struct{}{} }()
-		ticker := time.NewTicker(8 * time.Second)
-		defer ticker.Stop()
+		timer := time.NewTimer(mediaSignalHeartbeatInterval)
+		defer timer.Stop()
 		for {
 			select {
 			case <-ctx.Done():
 				return
-			case <-ticker.C:
-				if forward("client_heartbeat", func(context.Context) error { return nil }) != nil {
+			case <-timer.C:
+				wait, err := forward("client_heartbeat", func(context.Context) error { return nil })
+				if err != nil {
 					return
 				}
+				timer.Reset(wait)
 			}
 		}
 	}()

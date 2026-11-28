@@ -148,24 +148,18 @@ func (s *Service) workflowQuestions(ctx context.Context, site callrules.SiteRef,
 	}
 	defer release()
 	ctx = memql.ContextWithFreshRead(ctx)
-	held, _, e := s.session(ctx, site, token, s.now())
+	actor, e := s.readWorkflowActor(ctx, site, token, *first, *firstSeat, *firstRoom, req.Action)
 	if e != nil {
 		return none, e
 	}
-	if held.ID != first.ID || held.KeyID != first.KeyID || held.CredentialID != first.CredentialID {
-		return none, callrules.ErrNoSession
-	}
-	seat, room, e := s.seatAndRoom(ctx, site.OwnerUserID, held)
-	if e != nil {
-		return none, e
-	}
-	if seat == nil || room == nil || room.ID != q.RoomID || room.SiteID != site.SiteID || seat.Identity != q.Identity || !seat.occupying() || !room.open() {
+	held, seat, room := actor.session, actor.seat, actor.room
+	if !room.open() {
 		return none, accountRefusal("questions_admission_changed")
 	}
 	if familyRoom(*room) {
 		return none, accountRefusal("questions_family_unavailable")
 	}
-	if e = s.questionCurrentActor(ctx, site, token, *held, *seat, *room, req.Action); e != nil {
+	if e = questionAgentBindingAllowed(ctx, *seat); e != nil {
 		return none, e
 	}
 	deadline, e := s.departureDeadline(ctx, *room, s.now())
@@ -522,9 +516,14 @@ func (s *Service) questionAuthorAllowed(ctx context.Context, site callrules.Site
 }
 
 func (s *Service) questionCurrentActor(ctx context.Context, site callrules.SiteRef, token string, held sessionRow, seat seatRow, room roomRow, action string) error {
-	if e := s.workflowCurrentActor(ctx, site, token, held, seat, room, action); e != nil {
-		return e
+	current, err := s.readWorkflowActor(ctx, site, token, held, seat, room, action)
+	if err != nil {
+		return err
 	}
+	return questionAgentBindingAllowed(ctx, *current.seat)
+}
+
+func questionAgentBindingAllowed(ctx context.Context, seat seatRow) error {
 	if seat.Kind == string(callrules.KindAgent) || seat.Kind == string(callrules.KindAvatar) {
 		var binding messageAgentBinding
 		if len(seat.AgentData) > 4096 || json.Unmarshal([]byte(seat.AgentData), &binding) != nil || binding.GrantID == "" || binding.GrantID != agentContextGrant(ctx) || !callrules.QuestionDigest(binding.ApprovalDigest) || binding.ApprovalDigest != agentContextApproval(ctx) {

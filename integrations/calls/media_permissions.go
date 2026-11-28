@@ -73,11 +73,24 @@ func (b *liveKitBackend) UpdatePermissions(ctx context.Context, room, identity s
 		return callrules.GrantSpec{}, e
 	}
 	got := participantPermissionSpec(result.GetPermission())
-	wantSources, gotSources := slices.Clone(spec.Sources), slices.Clone(got.Sources)
-	slices.Sort(wantSources)
-	slices.Sort(gotSources)
-	if result.GetIdentity() != identity || got.RoomJoin != spec.RoomJoin || got.CanPublish != spec.CanPublish || got.CanSubscribe != spec.CanSubscribe || got.CanPublishData != spec.CanPublishData || got.CanUpdateOwnMetadata != spec.CanUpdateOwnMetadata || got.Hidden != spec.Hidden || !slices.Equal(wantSources, gotSources) || result.GetPermission().GetAgent() || result.GetPermission().GetRecorder() || result.GetPermission().GetCanManageAgentSession() || result.GetPermission().GetCanSubscribeMetrics() {
+	if result.GetIdentity() != identity || !permissionReadbackMatches(result.GetPermission(), spec) {
 		return got, errors.New("calls: provider permission readback differs")
 	}
 	return got, nil
+}
+
+// Missing permissions and provider capabilities outside the native grant cannot
+// prove that an admitted connection was born with the required restrictions.
+func permissionReadbackMatches(p *livekit.ParticipantPermission, spec callrules.GrantSpec) bool {
+	if p == nil {
+		return false
+	}
+	got := participantPermissionSpec(p)
+	wantSources, gotSources := slices.Clone(spec.Sources), slices.Clone(got.Sources)
+	slices.Sort(wantSources)
+	slices.Sort(gotSources)
+	return got.RoomJoin == spec.RoomJoin && got.CanPublish == spec.CanPublish && got.CanSubscribe == spec.CanSubscribe &&
+		got.CanPublishData == spec.CanPublishData && got.CanUpdateOwnMetadata == spec.CanUpdateOwnMetadata &&
+		got.Hidden == spec.Hidden && slices.Equal(wantSources, gotSources) &&
+		!p.GetAgent() && !p.GetRecorder() && !p.GetCanManageAgentSession() && !p.GetCanSubscribeMetrics()
 }

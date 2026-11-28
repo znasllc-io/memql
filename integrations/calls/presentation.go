@@ -32,20 +32,11 @@ func (s *Service) workflowPresentation(ctx context.Context, site callrules.SiteR
 		return out, e
 	}
 	e = s.mediaSignalGated(ctx, *hint, mediaSignalBinding{}, func(ctx context.Context, room roomRow) error {
-		held, _, e := s.session(ctx, site, token, s.now())
+		actor, e := s.readWorkflowActor(ctx, site, token, *held, *seat, room, req.Action)
 		if e != nil {
 			return e
 		}
-		seat, current, e := s.seatAndRoom(ctx, site.OwnerUserID, held)
-		if e != nil {
-			return e
-		}
-		if seat == nil || current == nil || current.ID != room.ID || !seat.occupying() {
-			return notHost()
-		}
-		if e = s.workflowCurrentActor(ctx, site, token, *held, *seat, room, req.Action); e != nil {
-			return e
-		}
+		held, seat := actor.session, actor.seat
 		v, e := s.store.workflowState(ctx, site.OwnerUserID, workflowStateID(site.SiteID, "run", room.ID))
 		if e != nil {
 			return e
@@ -160,20 +151,11 @@ func (s *Service) workflowPresentation(ctx context.Context, site callrules.SiteR
 		return out, e
 	}
 	e = s.mediaSignalGated(ctx, *hint, mediaSignalBinding{}, func(ctx context.Context, room roomRow) error {
-		held, _, e := s.session(ctx, site, token, s.now())
+		actor, e := s.readWorkflowActor(ctx, site, token, *held, *seat, room, req.Action)
 		if e != nil {
 			return e
 		}
-		seat, current, e := s.seatAndRoom(ctx, site.OwnerUserID, held)
-		if e != nil {
-			return e
-		}
-		if seat == nil || current == nil || current.ID != room.ID || !seat.occupying() {
-			return notHost()
-		}
-		if e = s.workflowCurrentActor(ctx, site, token, *held, *seat, room, req.Action); e != nil {
-			return e
-		}
+		seat := actor.seat
 		v, e := s.store.workflowState(ctx, room.OwnerUserID, workflowStateID(room.SiteID, "run", room.ID))
 		if e != nil {
 			return e
@@ -345,6 +327,12 @@ func (s *Service) reconcilePresentation(ctx context.Context, hint roomRow) error
 			digest := mediaGrantDigest(base)
 			seen[participant.Identity] = true
 			if mediaPermissionNarrows(prior, base) {
+				if p.Applied[participant.Identity].SID != participant.SID && s.presentationAwaitingConfirm(ctx, room, seats, journal, participant, base) {
+					pending = true
+					p.Reason = "presentation_handshake_pending"
+					delete(p.Applied, participant.Identity)
+					continue
+				}
 				settled, err := s.drainMediaPermission(bounded, room, journal, participant.Identity, "")
 				if err != nil || !settled {
 					pending = true
@@ -396,19 +384,4 @@ func (s *Service) reconcilePresentation(ctx context.Context, hint roomRow) error
 		}
 		return s.store.saveWorkflow(ctx, room.OwnerUserID, v, s.now())
 	})
-}
-
-func (s *Service) presentationReconcileSession(ctx context.Context, site callrules.SiteRef, token string) error {
-	held, _, e := s.session(memql.ContextWithFreshRead(ctx), site, token, s.now())
-	if e != nil {
-		return e
-	}
-	seat, room, e := s.seatAndRoom(ctx, site.OwnerUserID, held)
-	if e != nil {
-		return e
-	}
-	if seat == nil || room == nil || !seat.occupying() {
-		return nil
-	}
-	return s.reconcilePresentation(ctx, *room)
 }

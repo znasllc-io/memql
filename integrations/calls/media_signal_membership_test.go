@@ -22,9 +22,9 @@ func TestMediaSignalMembershipReadsJoinBeforePanicLeavesGate(t *testing.T) {
 				blocked := func() { close(entered); <-finish }
 				fails := func() { <-entered; panic("synthetic read panic") }
 				if panickingFirst {
-					mediaSignalReadPair(fails, blocked)
+					callReadPair(fails, blocked)
 				} else {
-					mediaSignalReadPair(blocked, fails)
+					callReadPair(blocked, fails)
 				}
 			}()
 			<-entered

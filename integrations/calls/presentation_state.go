@@ -219,6 +219,45 @@ func mediaGrantDigest(spec callrules.GrantSpec) string {
 	return callrules.HistoryDigest(nil, "native-media-permissions", string(raw))
 }
 
+const mediaJoinFingerprintAttribute = "memql.calls.join"
+
+func mediaJoinFingerprint(intentID string) string {
+	return callrules.HistoryDigest(nil, "guarded-publication-join", intentID)
+}
+
+// A provider may already show the new participant while its guarded handshake
+// is waiting for Confirm's gates. Only this exact, born-restricted participant
+// may wait for confirmation. A pending token alone says nothing about which
+// connection is publishing; any ambiguity falls back to the normal drain.
+func (s *Service) presentationAwaitingConfirm(ctx context.Context, room roomRow, seats []seatRow, journal *mediaSignalJournal, participant MediaParticipant, want callrules.GrantSpec) bool {
+	if participant.SID == "" || participant.joinFingerprint == "" || participant.joinPermission == nil {
+		return false
+	}
+	var pending *mediaSignalIntent
+	for i := range journal.Intents {
+		intent := &journal.Intents[i]
+		if intent.Binding.Identity != participant.Identity {
+			continue
+		}
+		now := s.now()
+		if pending != nil || intent.State != "pending" || !intent.AbsentBeforeIssue || !intent.Grant.RoomJoin || intent.GrantDigest != mediaGrantDigest(intent.Grant) ||
+			now.Before(intent.CreatedAt) || !now.Before(intent.ExpiresAt) || intent.ExpiresAt.Sub(intent.CreatedAt) > mediaHandshakeTTL ||
+			intent.Binding.Kind != participant.Kind || mediaJoinFingerprint(intent.ID) != participant.joinFingerprint {
+			return false
+		}
+		pending = intent
+	}
+	if pending == nil || !permissionReadbackMatches(participant.joinPermission, pending.Grant) || mediaPermissionNarrows(pending.Grant, want) {
+		return false
+	}
+	for _, track := range participant.Tracks {
+		if !slices.Contains(pending.Grant.Sources, track.Source) {
+			return false
+		}
+	}
+	return s.checkMediaBindingSeats(ctx, room, pending.Binding, true, &seats) == nil && s.now().Before(pending.ExpiresAt)
+}
+
 func mediaPermissionNarrows(prior, next callrules.GrantSpec) bool {
 	if prior.CanSubscribe && !next.CanSubscribe || prior.CanPublishData && !next.CanPublishData || prior.CanUpdateOwnMetadata && !next.CanUpdateOwnMetadata {
 		return true

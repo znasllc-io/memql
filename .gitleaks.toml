@@ -82,6 +82,14 @@ tags     = ["memql", "credential", "bearer-token"]
 # have now tried the second thing (memql#3484).
 
 [[allowlists]]
+description = "The recovery test used the base64 encoding of the sixteen ASCII bytes 0123456789abcdef as its WebSocket opening nonce. This fixture never authenticated a caller. The scanner checks both the encoded and decoded value. Both exceptions require the original commit and test file."
+condition = "AND"
+commits = ["49569e62a416d2fce3297a9b67d7febf3cf39e83"]
+paths = ['''^component/server/media_signal_recovery_test\.go$''']
+regexTarget = "secret"
+regexes = ['''^MDEyMzQ1Njc4OWFiY2RlZg==$''', '''^0123456789abcdef$''']
+
+[[allowlists]]
 description = "Retired calls tester password fixtures (2026-11-25), still in this repository's history: the alphabet constant of the retired generator (integrations/calls/tester_password.go), the test-only password and a fragment of its fixed test hash line. Access codes for the calls-testers gate replaced the password before it was released, and none of these was ever an installation's password. Match only these exact fixture bytes."
 regexTarget = "secret"
 regexes = ['''^ABCDEFGHJKLMNPQRSTUVWXYZ23456789$''', '''^TQ7ZK-M4WHX-CR8NE-P3VJB$''', '''^H82ui-STcfwRoIkZ4dzTUem4$''']

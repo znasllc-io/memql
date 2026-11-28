@@ -52,18 +52,59 @@ production media acceptance remain separate qualification steps.
 Skills snapshots and provider audits under delayed gate transport and named reads,
 while preserving the five-second Forward limit.
 
+The native write gate sends its ordered key set in one PostgreSQL statement.
+Materialized dependencies force each lock to finish before the next key's
+remaining timeout is calculated. All keys share the acquisition budget; an
+exhausted budget acquires no later key, and a response after the original client
+deadline cannot return a usable hold. This removes per-key network round trips,
+not authority reads or lock contention. The existing transaction still owns all
+locks, including borrowed nested gates. `write_gate_roundtrip_db_test.go` covers
+real wire latency at several key counts, remaining-budget exhaustion, key data,
+and borrowed transaction lifetime. Active Skills and Questions traffic and
+production media still require their own qualification.
+
 Before forwarding, Begin persists a pending intent in `mediaSignalState`. A
 definitive upstream success must be confirmed before its initial response is
 released to the client. The pending handshake has 20 seconds from intent creation,
 after admission reads and gate waits. Its creation and expiry share one timestamp,
 so slow admission cannot persist an already-invalid journal entry. Confirmed sockets
-have a 30-second lease, renewed by a native check at least every ten seconds.
+have a 30-second lease. An idle authority check is scheduled eight seconds after
+the last successful guarded client frame or idle check. A successful client frame
+already performs the same fresh authority and lease checks, so it postpones a
+redundant heartbeat; a refused, cancelled or timed-out frame never does. This
+changes scheduling only: the five-second frame bound, lease timestamps and native
+renewal threshold remain unchanged.
 Current native authority remains required independently of either lease.
 
 SDK reconnect can overlap its old socket. Begin atomically replaces only a
 confirmed intent for the identical native binding. The old writer is fenced by
 its missing intent ID, and its eventual Close cannot drain the new connection.
 An unconfirmed or uncertain handshake cannot be replaced this way.
+
+After a failed connection has been drained, its old provider participant no
+longer exists. LiveKit 1.13.7 answers an attempted resume with a definitive
+`STATE_MISMATCH` Leave requesting a full reconnect. Returning HTTP 404 instead
+turns that instruction into a transport error: the pinned client SDK keeps
+resuming the old SID rather than making a fresh join. The relay recognizes only
+that reason with `RECONNECT` (or its legacy `can_reconnect` spelling), only when
+the accepted join request carries reconnect plus a bounded participant SID. It
+repeats current native Forward authority and sends one newly constructed Leave
+frame, with both upgrade and write bounded by the current five-second deadline.
+Provider regions, URLs and unknown fields are never forwarded. It does not
+Confirm, release a Join/Reconnect response, or start a relay; definitive cleanup
+still runs and any full join requires independent native admission. Other first
+frames, revoked authority and cancellation retain the existing refusal.
+`component/server/media_signal_recovery_test.go` covers both routes and encodings,
+legacy spelling, fresh join, sanitization and negative authority/frame cases.
+This repairs recovery after a lost connection; it does not remove the original
+source of a frame deadline or qualify production load by itself.
+
+The pinned SDK's resume inventory can describe six existing SCTP channels: the
+reliable, lossy and data-track channel on each of its two peer connections. For
+inventories larger than the existing two-channel allowance, the boundary accepts
+only those labels, exact publisher/subscriber targets, bounded stream IDs and
+unique target/label and target/ID pairs. These descriptors do not authorize data
+track publication or reset the provider-confirmed publication budget.
 
 Native revocation commits denial first. Existing mutation success responses mean
 the authority change committed; they do not claim a media cutoff at that instant.
@@ -148,6 +189,16 @@ Widening may use permission update/readback on the existing connection, without
 starting devices. Old/refreshed JWT claims never override the current desired
 grant; reconnect receives a newly minted restricted provider JWT.
 
+A newly restricted participant can become visible before guarded confirmation.
+It may wait for that confirmation only when native admission proved its identity
+absent before issuing the token, the provider returns that exact signed join
+fingerprint and permissions, and there is one unexpired, currently authorized
+pending intent. Missing or ambiguous evidence, forbidden tracks or a stricter
+current policy still take the normal drain path. This exception never confirms a
+connection or starts a device; confirmation retains its fresh authority checks.
+`presentation_pending_db_test.go` covers the provider-visible confirmation gap
+and stale or mismatched evidence.
+
 Presentation changes retain pending enforcement until narrowed participants are
 confirmed absent, other current permissions are read back, and no unresolved
 handshake can land with older permissions. Every
@@ -196,6 +247,14 @@ Forward streams, retained commitments, late replies, fresh switch authority,
 concurrent End/first-start and End/switch, and replica recovery after caller
 revocation or a partial native end. These native tests do not establish WHIP
 transport, decoded tracks or browser media acceptance.
+
+An active Skill can have two authenticated viewers polling the session, private
+Questions and presentation permissions while their signaling connections continue
+to send frames. The workflow handlers use the freshly checked session and seat
+from the same room-gated authorization decision. They check the actor again
+after provider observation and before disclosing private Questions.
+`TestMediaSignalDatabaseGateTransportWithBackgroundPolling` exercises both
+signaling streams against PostgreSQL alongside all six reads and reconciliation.
 
 Regression evidence is in `media_signal_test.go`, `media_signal_db_test.go` and
 `media_signal_epoch_db_test.go`: delayed admission preserves a readable pending
