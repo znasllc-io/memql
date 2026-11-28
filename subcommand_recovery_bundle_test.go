@@ -744,3 +744,193 @@ func TestRecoveryBundleOpenHelp(t *testing.T) {
 		t.Fatal("the verbs' usage does not list open")
 	}
 }
+
+// openedClusterAPI is a rebuilt cluster holding the Secrets open wrote into
+// out, as `kubectl create -R -f secrets/` leaves them: it answers a GET of each
+// by namespace and name, and 404 for anything else. edit, when set, changes a
+// Secret's data before it is served.
+func openedClusterAPI(t *testing.T, out string, edit func(ns, name string, data map[string]any)) newAPIFunc {
+	t.Helper()
+	served := map[string][]byte{}
+	err := filepath.WalkDir(filepath.Join(out, "secrets"), func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		var obj map[string]any
+		if err := yaml.Unmarshal(b, &obj); err != nil {
+			return errors.New("a Secret open wrote does not parse")
+		}
+		meta, _ := obj["metadata"].(map[string]any)
+		ns, _ := meta["namespace"].(string)
+		name, _ := meta["name"].(string)
+		data, _ := obj["data"].(map[string]any)
+		if edit != nil {
+			if data == nil {
+				data = map[string]any{}
+				obj["data"] = data
+			}
+			edit(ns, name, data)
+		}
+		served["/api/v1/namespaces/"+ns+"/secrets/"+name], err = json.Marshal(obj)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if b, ok := served[r.URL.Path]; ok && r.Method == http.MethodGet && r.URL.RawQuery == "" {
+			_, _ = w.Write(b)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"kind":"Status","code":404}`))
+	}))
+	t.Cleanup(srv.Close)
+	return func() (recoverybundle.API, error) {
+		return deploycontrol.NewClusterAPIWith(srv.URL, "", srv.Client()), nil
+	}
+}
+
+// openForCheck opens the small bundle through the verb and returns the tree.
+func openForCheck(t *testing.T) string {
+	t.Helper()
+	bundle, keyFile, dir := openInputs(t)
+	out := filepath.Join(dir, "restore")
+	if code, _, stderr := runRecoveryBundleForTest([]string{"open", "--in=" + bundle, "--key-file=" + keyFile, "--out=" + out}, "", nil); code != 0 {
+		t.Fatalf("open: exit %d: %s", code, redactedCase([]string{stderr}, fxRecoveryKey))
+	}
+	return out
+}
+
+// What open writes, created into a cluster, passes check --strict: the
+// manifest open wrote is the one check reads, and the master key's place
+// (written back by open) matches too. One changed value fails it, by name.
+func TestRecoveryBundleCheckPassesOnWhatOpenWrote(t *testing.T) {
+	out := openForCheck(t)
+	manifest := "--manifest=" + filepath.Join(out, "manifest.json")
+
+	code, stdout, stderr := runRecoveryBundleWith([]string{"check", manifest, "--strict"}, "", nil, openedClusterAPI(t, out, nil))
+	if code != 0 {
+		t.Fatalf("check --strict of what open wrote: exit %d\n%s", code, stderr)
+	}
+	e := oneJSONLine(t, stdout)
+	if e["pass"] != true || e["failures"] != float64(0) {
+		t.Fatalf("stdout = %v, want a pass with no failures", e)
+	}
+	if !strings.HasPrefix(stdout, `{"pass":true,"failures":0,"results":[`) {
+		t.Fatal("the JSON line's fields are not in the documented order")
+	}
+	if results, _ := e["results"].([]any); len(results) != 3 {
+		t.Fatalf("%d results, want 3 (one per captured key)", len(results))
+	}
+
+	changed := openedClusterAPI(t, out, func(ns, name string, data map[string]any) {
+		if name == "memql-secrets" {
+			data["DATABASE_PASSWORD"] = base64.StdEncoding.EncodeToString([]byte("fx-check-rotated-77aa"))
+		}
+	})
+	code, stdout, stderr = runRecoveryBundleWith([]string{"check", manifest, "--strict"}, "", nil, changed)
+	if code != 1 {
+		t.Fatalf("check --strict with a changed value: exit %d, want 1", code)
+	}
+	e = oneJSONLine(t, stdout)
+	if e["pass"] != false || e["failures"] != float64(1) {
+		t.Fatalf("stdout = %v, want one failure", e)
+	}
+	if !strings.Contains(stderr, "memql/memql-secrets DATABASE_PASSWORD: differs") {
+		t.Fatalf("stderr does not name the key that differs:\n%s", stderr)
+	}
+	for _, v := range []string{fxRecoveryKey, fxOpenPassword, "fx-check-rotated-77aa"} {
+		if strings.Contains(stdout+stderr, v) || strings.Contains(stdout+stderr, base64.StdEncoding.EncodeToString([]byte(v))) {
+			t.Fatal("check prints a value")
+		}
+	}
+}
+
+// The default mode is a real rebuild's: here every captured Secret is
+// cluster-only, so a missing one fails it too.
+func TestRecoveryBundleCheckDefaultModeFailsOnAMissingClusterOnlySecret(t *testing.T) {
+	out := openForCheck(t)
+	if err := os.Remove(filepath.Join(out, "secrets", "cluster-only", "memql", "media.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	code, stdout, stderr := runRecoveryBundleWith([]string{"check", "--manifest=" + filepath.Join(out, "manifest.json")}, "", nil, openedClusterAPI(t, out, nil))
+	if code != 1 {
+		t.Fatalf("exit %d, want 1", code)
+	}
+	if e := oneJSONLine(t, stdout); e["pass"] != false {
+		t.Fatalf("stdout = %v, want no pass", e)
+	}
+	if !strings.Contains(stderr, "memql/media key: missing") {
+		t.Fatalf("stderr does not name the missing key:\n%s", stderr)
+	}
+}
+
+// Every refusal is one JSON line with pass false, naming no value.
+func TestRecoveryBundleCheckRefusals(t *testing.T) {
+	out := openForCheck(t)
+	manifest := filepath.Join(out, "manifest.json")
+	dir := t.TempDir()
+	notAManifest := filepath.Join(dir, "not-a-manifest.json")
+	if err := os.WriteFile(notAManifest, []byte(`{"format":7,"secrets":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	key := fxRecoveryKey
+	forbidden := func() (recoverybundle.API, error) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"kind":"Status","code":403,"message":"fx-check-body-90b1"}`))
+		}))
+		t.Cleanup(srv.Close)
+		return deploycontrol.NewClusterAPIWith(srv.URL, "", srv.Client()), nil
+	}
+	for _, tc := range []struct {
+		name   string
+		args   []string
+		newAPI newAPIFunc
+		code   int
+		says   string
+	}{
+		{"no flags", nil, noAPI, 2, "--manifest is required"},
+		{"an empty --manifest", []string{"--manifest="}, noAPI, 2, "--manifest is set to an empty value"},
+		{"the key as --manifest", []string{"--manifest=" + key}, noAPI, 2, "--manifest names a file"},
+		{"an argument", []string{"--manifest=" + manifest, key}, noAPI, 2, "check takes flags only"},
+		{"an unknown flag", []string{"--key=" + key}, noAPI, 2, "flag provided but not defined"},
+		{"a bad --strict", []string{"--manifest=" + manifest, "--strict=" + key}, noAPI, 2, "a flag is malformed"},
+		{"a manifest that does not exist", []string{"--manifest=" + filepath.Join(dir, "absent.json")}, noAPI, 4, "the manifest (--manifest) cannot be read"},
+		{"a manifest that is a directory", []string{"--manifest=" + dir}, noAPI, 4, "the manifest (--manifest) cannot be read"},
+		{"not a manifest", []string{"--manifest=" + notAManifest}, noAPI, 3, "manifest format 7"},
+		{"no API", []string{"--manifest=" + manifest}, noAPI, 4, "no Kubernetes API in this process"},
+		{"a forbidden Secret", []string{"--manifest=" + manifest}, forbidden, 4, "403 Forbidden"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code, stdout, stderr := runRecoveryBundleWith(append([]string{"check"}, tc.args...), "", nil, tc.newAPI)
+			if code != tc.code {
+				t.Fatalf("exit %d, want %d", code, tc.code)
+			}
+			e := oneJSONLine(t, stdout)
+			if msg, ok := e["error"].(string); e["pass"] != false || !ok || !strings.Contains(msg, tc.says) {
+				t.Fatalf("the JSON line is not a failure saying %q", tc.says)
+			}
+			if strings.Contains(stdout+stderr, key) || strings.Contains(stdout+stderr, "fx-check-body-90b1") {
+				t.Fatal("a refusal echoes what it was given, or the API server's answer")
+			}
+		})
+	}
+}
+
+func TestRecoveryBundleCheckHelp(t *testing.T) {
+	code, _, stderr := runRecoveryBundleForTest([]string{"check", "--help"}, "", nil)
+	if code != 0 || !strings.Contains(stderr, "usage: memql recovery-bundle check") {
+		t.Fatalf("check --help: exit %d", code)
+	}
+	if _, _, stderr := runRecoveryBundleForTest([]string{"--help"}, "", nil); !strings.Contains(stderr, "  check ") {
+		t.Fatal("the verbs' usage does not list check")
+	}
+}

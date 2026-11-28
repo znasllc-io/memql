@@ -24,8 +24,9 @@ import (
 // `memql recovery-bundle` -- the recovery bundle's verbs: `seal`, the nightly
 // run of deploy/k8s/components/recovery-bundle's CronJob; `open`, which turns a
 // bundle and the master key into the files a restore applies and its
-// checklist; and `key-fingerprint`, which checks an offline copy of the master
-// key against the fingerprint the night reports. What a bundle holds, how it
+// checklist; `check`, which compares a rebuilt cluster's Secrets with the
+// digests open wrote; and `key-fingerprint`, which checks an offline copy of
+// the master key against the fingerprint the night reports. What a bundle holds, how it
 // is sealed and opened and how a night runs: component/recoverybundle; the
 // design record is docs/superpowers/specs/2026-11-25-recovery-bundle-design.md.
 //
@@ -37,12 +38,13 @@ import (
 //
 // OUTPUT IS THE CAPABILITY-SCRIPT CONVENTION: exactly one JSON line on stdout
 // for every run (help aside), human lines on stderr, exit 0 ok, 2 bad flag, 3
-// refused, 4 prerequisite missing, 5 the operation failed. No line quotes a
+// refused, 4 prerequisite missing, 5 the operation failed (check adds exit 1,
+// a comparison that ran and did not pass). No line quotes a
 // flag's value: a master key pasted into the wrong flag would otherwise reach
 // the job's log, so every refusal names the flag instead. For the same reason
 // no flag ever carries a key: `seal` reads the master key through the
-// Kubernetes API, and `open` and `key-fingerprint` read it from a file or
-// stdin.
+// Kubernetes API, `open` and `key-fingerprint` read it from a file or stdin,
+// and `check` needs none.
 
 // keyFileLimit bounds what open and key-fingerprint read as a key: a key file
 // is 64 hex characters and a line ending, so anything longer is not one.
@@ -76,7 +78,7 @@ func runRecoveryBundleSubcommand(args []string) int {
 // client as parameters.
 func runRecoveryBundle(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, env func(string) string, newAPI newAPIFunc) int {
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "recovery-bundle: no verb; the verbs are seal, open and key-fingerprint")
+		fmt.Fprintln(stderr, "recovery-bundle: no verb; the verbs are seal, open, check and key-fingerprint")
 		printRecoveryBundleUsage(stderr)
 		return writeVerbRefusal(stdout, "no verb")
 	}
@@ -85,6 +87,8 @@ func runRecoveryBundle(ctx context.Context, args []string, stdin io.Reader, stdo
 		return runRecoveryBundleSeal(ctx, args[1:], stdout, stderr, env, newAPI)
 	case "open":
 		return runRecoveryBundleOpen(args[1:], stdin, stdout, stderr)
+	case "check":
+		return runRecoveryBundleCheck(ctx, args[1:], stdout, stderr, newAPI)
 	case "key-fingerprint":
 		return runRecoveryBundleKeyFingerprint(args[1:], stdin, stdout, stderr)
 	case "-h", "--help", "help":
@@ -92,7 +96,7 @@ func runRecoveryBundle(ctx context.Context, args []string, stdin io.Reader, stdo
 		return 0
 	}
 	// The verb is not quoted: it is whatever was typed first, a key included.
-	fmt.Fprintln(stderr, "recovery-bundle: unknown verb; the verbs are seal, open and key-fingerprint")
+	fmt.Fprintln(stderr, "recovery-bundle: unknown verb; the verbs are seal, open, check and key-fingerprint")
 	printRecoveryBundleUsage(stderr)
 	return writeVerbRefusal(stdout, "unknown verb")
 }
@@ -120,6 +124,8 @@ Verbs:
                     and record the night in ConfigMap memql-recovery-bundle-status
   open              open a bundle with the master key into apply-ready files
                     and a restore checklist, RESTORE.md
+  check             compare a rebuilt cluster's Secrets with the digests open
+                    wrote into manifest.json, by name only (run in the cluster)
   key-fingerprint   print a master key's fingerprint, to check an offline copy
                     against the one the night reports
 
@@ -714,6 +720,182 @@ func openExitCode(err error) int {
 func writeOpenEnvelope(stdout, stderr io.Writer, e openEnvelope, code int) int {
 	if err := json.NewEncoder(stdout).Encode(e); err != nil {
 		fmt.Fprintf(stderr, "recovery-bundle open: writing the JSON line: %s\n", err)
+		if code == 0 {
+			return 5
+		}
+	}
+	return code
+}
+
+// checkBudget bounds one check, so a stuck API server still leaves the Job its
+// one JSON line rather than a deadline kill with nothing said.
+const checkBudget = 10 * time.Minute
+
+func printRecoveryBundleCheckUsage(w io.Writer) {
+	fmt.Fprint(w, `usage: memql recovery-bundle check --manifest=<manifest.json> [--strict]
+
+Compares the Secrets of a rebuilt cluster with the digests open wrote into
+manifest.json, Secret by Secret and key by key, and prints whether each
+matches, differs or is missing, by name only: no value and no digest is
+printed. It reads each Secret the manifest names with one GET, so it runs in
+the cluster as a one-off Job whose ServiceAccount may get Secrets in the
+captured namespaces, and nothing else. Prints one JSON line,
+{"pass":...,"failures":N,"results":[...]}.
+
+Flags:
+  --manifest=<path>   the manifest.json open wrote
+  --strict            for a restore test, where every Secret was created from
+                      the bundle: any captured Secret or key that is missing
+                      or different fails, in every class. Without it, for a
+                      real rebuild, only a cluster-only one fails: a
+                      certificate may be re-issued and Key Vault may hold a
+                      newer value. Keys the bundle does not have pass in both.
+
+Exit codes:
+  0  every compared Secret passes
+  1  the comparison ran and did not pass
+  2  bad flags
+  3  --manifest is not a manifest this engine reads
+  4  prerequisite missing: --manifest cannot be read, no Kubernetes API, or a
+     Secret cannot be read (403)
+  5  the comparison could not finish: the API server failed to answer
+`)
+}
+
+// checkEnvelope is check's one JSON line: the report, or a failure with its
+// reason and pass false.
+type checkEnvelope struct {
+	recoverybundle.CheckReport
+	Error string `json:"error,omitempty"`
+}
+
+// runRecoveryBundleCheck is the check verb (design record section 7): the
+// flags, the manifest, the API the Job runs under, then recoverybundle.Check.
+// stderr says, for each result that fails, which Secret and key and how, so a
+// Job's log reads as a list; it never prints a value or a digest.
+func runRecoveryBundleCheck(ctx context.Context, args []string, stdout, stderr io.Writer, newAPI newAPIFunc) int {
+	fail := func(code int, msg string) int {
+		fmt.Fprintf(stderr, "recovery-bundle check: %s\n", msg)
+		return writeCheckEnvelope(stdout, stderr, checkEnvelope{
+			CheckReport: recoverybundle.CheckReport{Results: []recoverybundle.CheckResult{}}, Error: msg,
+		}, code)
+	}
+	manifestPath, strict, err := parseCheckFlags(args)
+	if errors.Is(err, flag.ErrHelp) {
+		printRecoveryBundleCheckUsage(stderr)
+		return 0
+	}
+	if err != nil {
+		return fail(2, err.Error()+" (see --help)")
+	}
+	data, err := readManifestFile(manifestPath)
+	if err != nil {
+		return fail(4, err.Error())
+	}
+	m, err := recoverybundle.ReadManifest(data)
+	if err != nil {
+		return fail(3, err.Error())
+	}
+	api, err := newAPI()
+	if err != nil {
+		// check reads the cluster it runs in; outside a pod there is none.
+		return fail(4, "prerequisite missing: no Kubernetes API in this process ("+err.Error()+"); run check as a Job in the rebuilt cluster")
+	}
+	cctx, cancel := context.WithTimeout(ctx, checkBudget)
+	defer cancel()
+	report, err := recoverybundle.Check(cctx, api, m, strict)
+	if err != nil {
+		var pe *recoverybundle.PrerequisiteError
+		if errors.As(err, &pe) {
+			return fail(4, err.Error())
+		}
+		return fail(5, err.Error())
+	}
+	mode := "default (a real rebuild: only cluster-only Secrets must match)"
+	if strict {
+		mode = "strict (every captured Secret must match)"
+	}
+	fmt.Fprintf(stderr, "recovery-bundle check: %d result(s) for %d Secret(s), mode %s\n", len(report.Results), len(m.Secrets), mode)
+	for _, r := range report.Results {
+		if r.State == recoverybundle.CheckMatch {
+			continue
+		}
+		verdict := "reported, passes"
+		if r.Fails {
+			verdict = "FAILS"
+		}
+		key := r.Key
+		if key == "" {
+			key = "(the Secret)"
+		}
+		fmt.Fprintf(stderr, "recovery-bundle check: %s/%s %s: %s (%s, %s)\n", r.Namespace, r.Secret, key, r.State, r.Class, verdict)
+	}
+	code := 0
+	if !report.Pass {
+		code = 1
+		fmt.Fprintf(stderr, "recovery-bundle check: FAILED: %d result(s) fail\n", report.Failures)
+	} else {
+		fmt.Fprintln(stderr, "recovery-bundle check: PASSED")
+	}
+	return writeCheckEnvelope(stdout, stderr, checkEnvelope{CheckReport: report}, code)
+}
+
+// parseCheckFlags reads check's flags. Like open's, a path flag given an empty
+// value or holding a whole master key is refused unprinted, and the flag
+// package's own messages, which quote what was typed, are reworded.
+func parseCheckFlags(args []string) (manifest string, strict bool, err error) {
+	fs := flag.NewFlagSet("recovery-bundle check", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	fs.StringVar(&manifest, "manifest", "", "")
+	fs.BoolVar(&strict, "strict", false, "")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return "", false, err
+		}
+		_, reworded := flagParseError(err)
+		return "", false, reworded
+	}
+	if fs.NArg() != 0 {
+		return "", false, errors.New("check takes flags only, no arguments")
+	}
+	set := false
+	fs.Visit(func(fl *flag.Flag) { set = set || fl.Name == "manifest" })
+	switch {
+	case set && strings.TrimSpace(manifest) == "":
+		return "", false, errors.New("--manifest is set to an empty value: give it the manifest.json open wrote")
+	case manifest == "":
+		return "", false, errors.New("--manifest is required: the manifest.json open wrote")
+	}
+	if _, err := recoverybundle.ParseMasterKey(manifest); err == nil {
+		return "", false, errors.New("--manifest names a file, and this one has the form of a master key: a key never goes in a flag, so it is refused and not printed")
+	}
+	return manifest, strict, nil
+}
+
+// readManifestFile reads --manifest within the payload's own limit: a
+// manifest holds less than the payload it was made from.
+func readManifestFile(path string) ([]byte, error) {
+	unreadable := errors.New("the manifest (--manifest) cannot be read")
+	fh, err := os.Open(path)
+	if err != nil {
+		return nil, unreadable
+	}
+	defer func() { _ = fh.Close() }()
+	data, err := io.ReadAll(io.LimitReader(fh, recoverybundle.MaxPayloadBytes+1))
+	if err != nil {
+		return nil, unreadable
+	}
+	if len(data) > recoverybundle.MaxPayloadBytes {
+		return nil, fmt.Errorf("the manifest (--manifest) is over %d MiB, larger than any manifest open writes", recoverybundle.MaxPayloadBytes>>20)
+	}
+	return data, nil
+}
+
+// writeCheckEnvelope prints the one JSON line and returns code; a line that
+// cannot be written fails a check that had passed.
+func writeCheckEnvelope(stdout, stderr io.Writer, e checkEnvelope, code int) int {
+	if err := json.NewEncoder(stdout).Encode(e); err != nil {
+		fmt.Fprintf(stderr, "recovery-bundle check: writing the JSON line: %s\n", err)
 		if code == 0 {
 			return 5
 		}
