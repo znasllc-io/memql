@@ -359,22 +359,73 @@ func mediaSignalSDP(description *livekit.SessionDescription) bool {
 	return audio <= 2 && video <= 2 && data <= 1
 }
 
-func mediaSignalSync(state *livekit.SyncState) bool {
-	if state == nil {
+// LiveKit JS reports its reliable, lossy and data-track channels on each of the
+// two peer connections when resuming. This describes existing SCTP streams.
+// Publishing data tracks is a separate operation and remains independently gated.
+func mediaSignalSyncChannels(channels []*livekit.DataChannelInfo) bool {
+	// Existing integrations may describe up to two custom channels. Only the
+	// expanded multi-transport representation requires the known SDK pairings.
+	if len(channels) <= 2 {
+		return true
+	}
+	if len(channels) > 6 {
 		return false
 	}
-	if len(state.PublishTracks) > 4 || len(state.PublishDataTracks) != 0 || len(state.DataChannels) > 2 || !mediaSignalSDP(state.Offer) || !mediaSignalSDP(state.Answer) {
-		return false
+	type labelKey struct {
+		target livekit.SignalTarget
+		label  string
 	}
-	sources := map[livekit.TrackSource]bool{}
-	for _, published := range state.PublishTracks {
-		track := published.GetTrack()
-		if track == nil || !mediaSignalSource(track.Source, track.Type) || sources[track.Source] || !mediaSignalLayers(track.Layers) {
+	type streamKey struct {
+		target livekit.SignalTarget
+		id     uint32
+	}
+	labels := make(map[labelKey]bool, len(channels))
+	streams := make(map[streamKey]bool, len(channels))
+	for _, c := range channels {
+		if c == nil || c.Id >= 65535 || c.Target != livekit.SignalTarget_PUBLISHER && c.Target != livekit.SignalTarget_SUBSCRIBER {
 			return false
 		}
-		sources[track.Source] = true
+		switch c.Label {
+		case "_reliable", "_lossy", "_data_track":
+		default:
+			return false
+		}
+		label, stream := labelKey{c.Target, c.Label}, streamKey{c.Target, c.Id}
+		if labels[label] || streams[stream] {
+			return false
+		}
+		labels[label], streams[stream] = true, true
 	}
 	return true
+}
+
+func mediaSignalSync(state *livekit.SyncState) bool { return mediaSignalSyncReason(state) == "" }
+
+func mediaSignalSyncReason(state *livekit.SyncState) string {
+	if state == nil {
+		return "budget_sync_state_shape"
+	}
+	if len(state.PublishTracks) > 4 || len(state.PublishDataTracks) != 0 {
+		return "budget_sync_tracks"
+	}
+	if !mediaSignalSyncChannels(state.DataChannels) {
+		return "budget_sync_channels"
+	}
+	if !mediaSignalSDP(state.Offer) {
+		return "budget_sync_offer"
+	}
+	if !mediaSignalSDP(state.Answer) {
+		return "budget_sync_answer"
+	}
+	sources := map[livekit.TrackSource]bool{}
+	for _, p := range state.PublishTracks {
+		t := p.GetTrack()
+		if t == nil || !mediaSignalSource(t.Source, t.Type) || sources[t.Source] || !mediaSignalLayers(t.Layers) {
+			return "budget_sync_tracks"
+		}
+		sources[t.Source] = true
+	}
+	return ""
 }
 
 func (b *mediaSignalBudget) request(now time.Time, request *livekit.SignalRequest) bool {
@@ -397,8 +448,8 @@ func (b *mediaSignalBudget) requestReason(now time.Time, request *livekit.Signal
 			return "budget_answer_shape"
 		}
 	case *livekit.SignalRequest_SyncState:
-		if !mediaSignalSync(body.SyncState) {
-			return "budget_sync_state_shape"
+		if reason := mediaSignalSyncReason(body.SyncState); reason != "" {
+			return reason
 		}
 	case *livekit.SignalRequest_UpdateLayers:
 		if body.UpdateLayers == nil || !mediaSignalLayers(body.UpdateLayers.Layers) {

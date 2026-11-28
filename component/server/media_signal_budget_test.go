@@ -273,3 +273,39 @@ func TestMediaSignalBudgetRepublishNeedsMatchedProviderInactiveAnswer(t *testing
 		t.Fatal("provider-confirmed inactive source could not republish")
 	}
 }
+
+func TestSignalResumeAcceptsLiveKitBrowserChannelsOnBothTransports(t *testing.T) {
+	legacy := &livekit.SyncState{DataChannels: []*livekit.DataChannelInfo{{Label: "custom-status", Id: 3}, {Label: "custom-events", Id: 5}}}
+	if !mediaSignalSync(legacy) {
+		t.Fatal("an existing two-channel reconnect was refused")
+	}
+
+	channels := func() []*livekit.DataChannelInfo {
+		var out []*livekit.DataChannelInfo
+		for _, target := range []livekit.SignalTarget{livekit.SignalTarget_PUBLISHER, livekit.SignalTarget_SUBSCRIBER} {
+			for i, label := range []string{"_lossy", "_reliable", "_data_track"} {
+				out = append(out, &livekit.DataChannelInfo{Target: target, Label: label, Id: uint32(i * 2)})
+			}
+		}
+		return out
+	}
+	if !mediaSignalSync(&livekit.SyncState{DataChannels: channels()}) {
+		t.Fatal("a browser's ordinary two-transport reconnect was refused")
+	}
+	for name, change := range map[string]func([]*livekit.DataChannelInfo){
+		"unknown label":     func(c []*livekit.DataChannelInfo) { c[0].Label = "_arbitrary" },
+		"same source twice": func(c []*livekit.DataChannelInfo) { c[1].Label = c[0].Label },
+		"same stream twice": func(c []*livekit.DataChannelInfo) { c[1].Id = c[0].Id },
+		"invalid stream id": func(c []*livekit.DataChannelInfo) { c[0].Id = 65535 },
+		"invalid target":    func(c []*livekit.DataChannelInfo) { c[0].Target = 99 },
+		"nil descriptor":    func(c []*livekit.DataChannelInfo) { c[0] = nil },
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := channels()
+			change(c)
+			if mediaSignalSync(&livekit.SyncState{DataChannels: c}) {
+				t.Fatal("invalid reconnect descriptors accepted")
+			}
+		})
+	}
+}
