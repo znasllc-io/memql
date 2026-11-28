@@ -111,7 +111,7 @@ func workflowValidReadiness(v *workflowState) bool {
 		if visit.Outcome == "" && visit.Action == "" {
 			continue
 		}
-		if !slices.Contains([]string{"completed", "skipped", "revisited", "abandoned"}, visit.Outcome) || !slices.Contains([]string{"next", "end_turn", "end_turn_mute", "previous", "seek", "fallback", "cancel", "change", "call_ended"}, visit.Action) {
+		if !slices.Contains([]string{"completed", "skipped", "revisited", "abandoned"}, visit.Outcome) || !slices.Contains([]string{"next", "end_turn", "end_turn_mute", "evaluate_condition", "previous", "seek", "fallback", "cancel", "change", "call_ended"}, visit.Action) {
 			return false
 		}
 	}

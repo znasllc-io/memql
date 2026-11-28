@@ -15,10 +15,13 @@ import (
 // A successful reservation authorizes ONE dispatcher. Every retry/reconciler is
 // readback-only, including a lost database reply after the reservation committed.
 type workflowMuteIntent struct {
+	TimerDue                                                              time.Time
+	TimerClaimed                                                          bool
 	Request                                                               callrules.WorkflowRequest
 	SessionID, KeyID, CredentialID, ActorSeatID, ActorIdentity, ActorKind string
 	ActorJoinedAt                                                         time.Time
 	GrantID, ApprovalDigest                                               string
+	ReviewerKeyID, ReviewerCredential, AgentAdmissionID                   string
 	TargetSeatID, TargetIdentity, ParticipantSID                          string
 	TargetJoinedAt                                                        time.Time
 	Tracks                                                                []string
@@ -58,6 +61,7 @@ func workflowMuteStatus(v *workflowState, status, reason string) {
 	}
 }
 func workflowMuteFinish(v *workflowState, status, reason string) {
+	v.Run.TurnTimerEndsAt = nil
 	workflowMuteStatus(v, status, reason)
 	v.Mute = nil
 }
@@ -69,9 +73,9 @@ func workflowInvalidateMute(v *workflowState) {
 func workflowValidMute(v *workflowState) bool {
 	m := v.Mute
 	if m == nil {
-		return true
+		return v.Run == nil || v.Run.TurnTimerEndsAt == nil
 	}
-	return workflowMuteCurrent(v) && m.Request.Action == "end_turn_mute" && callrules.ValidWorkflowID(m.Request.IdempotencyKey) && m.Request.Definition == nil && len(m.Request.Bindings) == 0 && m.SessionID != "" && m.ActorSeatID != "" && m.ActorIdentity != "" && !m.ActorJoinedAt.IsZero() && m.TargetSeatID != "" && m.TargetIdentity != "" && !m.TargetJoinedAt.IsZero() && m.ParticipantSID != "" && len(m.Tracks) > 0 && len(m.Tracks) <= 8 && m.Next >= 0 && m.Next <= len(m.Tracks) && m.ExpiresAt.After(m.DispatchUntil) && workflowMuteOperation(v, m.Request, m.SessionID) != nil
+	return workflowMuteCurrent(v) && workflowValidMuteTiming(v.Run, m) && callrules.ValidWorkflowID(m.Request.IdempotencyKey) && m.Request.Definition == nil && len(m.Request.Bindings) == 0 && m.SessionID != "" && m.ActorSeatID != "" && m.ActorIdentity != "" && !m.ActorJoinedAt.IsZero() && m.TargetSeatID != "" && m.TargetIdentity != "" && !m.TargetJoinedAt.IsZero() && m.ParticipantSID != "" && len(m.Tracks) > 0 && len(m.Tracks) <= 8 && m.Next >= 0 && m.Next <= len(m.Tracks) && m.ExpiresAt.After(m.DispatchUntil) && workflowMuteOperation(v, m.Request, m.SessionID) != nil
 }
 
 func workflowMicrophones(people []MediaParticipant, identity string) (MediaParticipant, []string, bool) {
@@ -130,7 +134,7 @@ func (s *Service) workflowPrepareMute(ctx context.Context, site callrules.SiteRe
 	if agentContextGrant(ctx) != "" && agentContextApproval(ctx) == "" {
 		return accountRefusal("agent_approval_required")
 	}
-	if !actor.Host {
+	if !workflowFacilitates(v, room, actor) {
 		return notHost()
 	}
 	if v.Mute != nil {
@@ -143,6 +147,9 @@ func (s *Service) workflowPrepareMute(ctx context.Context, site callrules.SiteRe
 	node, _ := callrules.WorkflowNodeByID(r.Definition, r.NodeID)
 	if r.Status != "running" || !workflowCanPrepareMuteNode(node) || node.RoleID == "" || r.Bindings[node.RoleID] == "" {
 		return accountRefusal("workflow_turn_required")
+	}
+	if req.Action == "arm_turn_timer" && (node.OnTimeout != "end_turn_mute" || r.Parallel != nil || r.DurationSeconds <= 0 || !workflowTurnDeadline(r).After(s.now())) {
+		return accountRefusal("workflow_timed_turn_required")
 	}
 	if !workflowAckReady(r) {
 		return accountRefusal("workflow_acknowledgment_required")
@@ -197,9 +204,34 @@ func (s *Service) workflowPrepareMute(ctx context.Context, site callrules.SiteRe
 	now := s.now()
 	r.Revision++
 	v.Mute = &workflowMuteIntent{Request: req, SessionID: held.ID, KeyID: held.KeyID, CredentialID: held.CredentialID, ActorSeatID: actor.ID, ActorIdentity: actor.Identity, ActorJoinedAt: actor.JoinedAt, ActorKind: actor.Kind, GrantID: agentContextGrant(ctx), ApprovalDigest: agentContextApproval(ctx), TargetSeatID: target.ID, TargetIdentity: target.Identity, TargetJoinedAt: target.JoinedAt, ParticipantSID: participant.SID, Tracks: tracks, RunID: r.ID, VisitID: r.VisitID, TargetNodeID: targetNode, Revision: r.Revision, Epoch: r.ControlEpoch, DispatchUntil: now.Add(20 * time.Second), ExpiresAt: now.Add(time.Minute)}
+	if request := seatAgentAdmissionID(actor.AgentData); actor.Kind == string(callrules.KindAgent) && request != "" {
+		j, e := s.store.agentAdmissions(ctx, site.OwnerUserID, room.ID)
+		if e != nil {
+			return e
+		}
+		review := j.find(request)
+		if review == nil || review.ReviewerKeyID == "" || review.ReviewerCredential == "" {
+			return accountRefusal("agent_review_required")
+		}
+		v.Mute.AgentAdmissionID = request
+		v.Mute.ReviewerKeyID = review.ReviewerKeyID
+		v.Mute.ReviewerCredential = review.ReviewerCredential
+	}
 	workflowRecord(v, req, held.ID, r.Revision)
 	workflowMuteOperation(v, req, held.ID).Admission = workflowMuteAdmission(actor)
-	workflowMuteStatus(v, "pending", "")
+	if req.Action == "arm_turn_timer" {
+		due := workflowTurnDeadline(r)
+		if !now.Before(due) {
+			return accountRefusal("workflow_turn_timer_elapsed")
+		}
+		v.Mute.TimerDue = due
+		v.Mute.DispatchUntil = due.Add(20 * time.Second)
+		v.Mute.ExpiresAt = due.Add(time.Minute)
+		r.TurnTimerEndsAt = &due
+		r.Effect = nil
+	} else {
+		workflowMuteStatus(v, "pending", "")
+	}
 	// Recheck session, grant and target at the actual durable authorization boundary.
 	if err = s.workflowMuteAuthority(ctx, site, room, v); err != nil {
 		return err
@@ -211,6 +243,9 @@ func (s *Service) workflowPrepareMute(ctx context.Context, site callrules.SiteRe
 // second gate-pool connection while holding the room. No provider I/O holds it.
 func workflowMuteGates(roomID string, m *workflowMuteIntent) []string {
 	keys := []string{roomGate(roomID), accountGate(m.KeyID), keyGate(m.KeyID)}
+	if m.ReviewerKeyID != "" && m.ReviewerKeyID != m.KeyID {
+		keys = append(keys, accountGate(m.ReviewerKeyID), keyGate(m.ReviewerKeyID))
+	}
 	if m.GrantID != "" {
 		keys = append(keys, delegationGate(m.GrantID))
 	}
@@ -288,7 +323,7 @@ func (s *Service) workflowMuteAuthority(ctx context.Context, site callrules.Site
 	if err != nil {
 		return err
 	}
-	if actor == nil || !actor.occupying() || !actor.Host || actor.RoomID != room.ID || actor.Identity != m.ActorIdentity || !actor.JoinedAt.Equal(m.ActorJoinedAt) || actor.Kind != m.ActorKind {
+	if actor == nil || !(actor.occupying() || !m.TimerDue.IsZero() && actor.Kind == string(callrules.KindPerson) && actor.Status == seatLeft && !actor.AbsentSince.IsZero()) || !workflowDesignatedFacilitator(v, room, *actor) || actor.RoomID != room.ID || actor.Identity != m.ActorIdentity || !actor.JoinedAt.Equal(m.ActorJoinedAt) || actor.Kind != m.ActorKind {
 		return accountRefusal("workflow_actor_changed")
 	}
 	target, err := s.store.seatByID(ctx, site.OwnerUserID, m.TargetSeatID)
@@ -297,6 +332,28 @@ func (s *Service) workflowMuteAuthority(ctx context.Context, site callrules.Site
 	}
 	if target == nil || !target.occupying() || target.RoomID != room.ID || target.Identity != m.TargetIdentity || !target.JoinedAt.Equal(m.TargetJoinedAt) {
 		return accountRefusal("workflow_speaker_changed")
+	}
+	if actor.Kind == string(callrules.KindAgent) {
+		b, e := s.mediaSeatBinding(ctx, room, *actor)
+		if e != nil {
+			return e
+		}
+		if b.SessionID != m.SessionID || b.GrantID == "" || b.GrantID != m.GrantID || b.ApprovalDigest != m.ApprovalDigest {
+			return accountRefusal("workflow_actor_changed")
+		}
+		if m.AgentAdmissionID != "" {
+			j, e := s.store.agentAdmissions(ctx, site.OwnerUserID, room.ID)
+			if e != nil {
+				return e
+			}
+			review := j.find(m.AgentAdmissionID)
+			if seatAgentAdmissionID(actor.AgentData) != m.AgentAdmissionID || review == nil || review.ReviewerCredential != m.ReviewerCredential || review.ReviewerKeyID != m.ReviewerKeyID {
+				return accountRefusal("agent_review_required")
+			}
+		}
+		if e = s.checkMediaBinding(ctx, room, b); e != nil {
+			return e
+		}
 	}
 	if m.GrantID != "" {
 		ctx = context.WithValue(ctx, agentCallContext{}, m.GrantID)
@@ -416,6 +473,13 @@ func (s *Service) workflowReconcileMute(ctx context.Context, owner, stateID stri
 	}
 	m := *v.Mute
 	// A live dispatcher owns this bounded interval. Reconciliation never mutes.
+	if m.waitingForTimer() {
+		if s.now().Before(m.TimerDue) {
+			s.scheduleWorkflowTurn(owner, v)
+			return nil
+		}
+		return s.fireWorkflowTurnTimer(ctx, owner, v)
+	}
 	if !m.Done && s.now().Before(m.DispatchUntil) {
 		return nil
 	}

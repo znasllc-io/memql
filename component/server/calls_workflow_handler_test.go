@@ -2,8 +2,10 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"github.com/stretchr/testify/require"
 	"github.com/znasllc-io/memql/component/calls"
+	"github.com/znasllc-io/memql/component/memql"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -63,4 +65,14 @@ func TestWorkflowTransportRequiresOneTypedOperationAndHumanSession(t *testing.T)
 		require.Equal(t, tc.status, rec.Code, rec.Body.String())
 	}
 	require.Equal(t, 3, svc.invoked)
+}
+
+func TestWorkflowControlContentionHasRetryableResponse(t *testing.T) {
+	for _, route := range []string{callsOpWorkflows, callsOpAgent} {
+		answer := callsAnswerFor(route, fmt.Errorf("acquiring room gate: %w", memql.ErrWriteGateBusy), calls.JoinResult{})
+		require.Equal(t, http.StatusServiceUnavailable, answer.status)
+		require.True(t, answer.known)
+		require.Equal(t, "call_controls_busy", answer.body.Reason)
+		require.EqualValues(t, 1000, answer.body.RetryAfterMs)
+	}
 }

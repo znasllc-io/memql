@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 	"sort"
+	"time"
 
 	callrules "github.com/znasllc-io/memql/component/calls"
 )
@@ -17,6 +18,42 @@ func workflowResourceRefs(bindings map[string]callrules.WorkflowResourceBinding)
 		refs[slot] = binding.WorkflowResourceRef
 	}
 	return refs
+}
+
+// Resolve the entry preference before a guest client can request a microphone.
+// If a preference cannot be read, the guest can still enter and enable it by hand.
+func (s *Service) workflowGuestJoinsMuted(ctx context.Context, owner string, room roomRow) bool {
+	v, err := s.store.workflowState(ctx, owner, workflowStateID(room.SiteID, "run", room.ID))
+	if err != nil {
+		return true
+	}
+	if v != nil && v.Run != nil {
+		return !workflowTerminal(v.Run) && v.Run.Definition.AudienceJoinsMuted
+	}
+	site := callrules.SiteRef{SiteID: room.SiteID, OwnerUserID: owner}
+	b, err := s.workflowLiveBinding(ctx, site, room)
+	if err != nil || b == nil {
+		return err != nil
+	}
+	d, err := s.workflowDefinition(ctx, site, room.KeyID, callrules.WorkflowRequest{SkillID: b.SkillID, Version: b.Version})
+	return err != nil || d.AudienceJoinsMuted
+}
+
+// The public LiveKit participant identity points to media already in the room.
+// Pinned resource IDs, lease identifiers and private source configuration stay with the host.
+func workflowFeaturedResource(run callrules.WorkflowRun, node callrules.WorkflowNode, now time.Time) string {
+	var identity string
+	for _, slot := range run.Definition.Resources {
+		if !slices.Contains(node.Requirements.ResourceIDs, slot.ID) || slot.Source != "camera" && slot.Source != "screen_share" {
+			continue
+		}
+		binding := run.ResourceBindings[slot.ID]
+		if identity != "" || binding.LeaseID == "" || binding.Identity == "" || binding.ExpiresAt == nil || !now.Before(*binding.ExpiresAt) {
+			return ""
+		}
+		identity = binding.Identity
+	}
+	return identity
 }
 
 // A Skill references approved output; it never acquires publishing authority.

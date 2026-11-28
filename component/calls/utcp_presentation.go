@@ -27,7 +27,7 @@ func presentationUTCPTools(endpoint string) []any {
 			}
 			props["presentation"] = map[string]any{"type": "object", "properties": fields, "required": nestedRequired, "additionalProperties": false}
 			required = append(required, "runId", "expectedRevision", "expectedEpoch", "idempotencyKey", "presentation")
-			description += " Changing or clearing requires an authorized host, BOTH skills_control and control, the exact approved skill version and room, exact run/visit/revisions/epoch and no human control hold. Read status first. Retry the identical intent and key after an unknown response; never infer provider enforcement from a saved intent. pending must be reconciled before claiming applied. Screen-share audio follows screen-share permission."
+			description += " Changing or clearing requires the designated facilitator, BOTH skills_control and control, the exact approved skill version and room, exact run/visit/revisions/epoch and no human control hold. Read status first. Retry the identical intent and key after an unknown response; never infer provider enforcement from a saved intent. pending must be reconciled before claiming applied. Screen-share audio follows screen-share permission."
 		}
 		workflow := map[string]any{"type": "object", "properties": props, "required": required, "additionalProperties": false}
 		request := map[string]any{"type": "object", "properties": map[string]any{"action": map[string]any{"type": "string", "const": "workflow"}, "workflow": workflow}, "required": []string{"action", "workflow"}, "additionalProperties": false}

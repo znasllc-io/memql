@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -11,23 +12,24 @@ import (
 // WorkflowDefinition is declarative session guidance, never executable server code.
 // A published version is pinned into each run; visual positions have no authority.
 type WorkflowDefinition struct {
-	ID               string                 `json:"id"`
-	Version          int                    `json:"version"`
-	Revision         int64                  `json:"revision"`
-	Status           string                 `json:"status"`
-	Title            string                 `json:"title"`
-	Description      string                 `json:"description"`
-	Instructions     string                 `json:"instructions"`
-	RequiresInsights bool                   `json:"requiresInsights"`
-	Roles            []WorkflowRole         `json:"roles"`
-	Nodes            []WorkflowNode         `json:"nodes"`
-	Edges            []WorkflowEdge         `json:"edges"`
-	EntryNodeID      string                 `json:"entryNodeId"`
-	Resources        []WorkflowResourceSlot `json:"resources,omitempty"`
-	Languages        []string               `json:"languages,omitempty"`
-	Materials        []WorkflowMaterial     `json:"materials,omitempty"`
-	Inputs           []WorkflowField        `json:"inputs,omitempty"`
-	Outputs          []WorkflowField        `json:"outputs,omitempty"`
+	ID                 string                 `json:"id"`
+	Version            int                    `json:"version"`
+	Revision           int64                  `json:"revision"`
+	Status             string                 `json:"status"`
+	Title              string                 `json:"title"`
+	Description        string                 `json:"description"`
+	Instructions       string                 `json:"instructions"`
+	AudienceJoinsMuted bool                   `json:"audienceJoinsMuted,omitempty"`
+	RequiresInsights   bool                   `json:"requiresInsights"`
+	Roles              []WorkflowRole         `json:"roles"`
+	Nodes              []WorkflowNode         `json:"nodes"`
+	Edges              []WorkflowEdge         `json:"edges"`
+	EntryNodeID        string                 `json:"entryNodeId"`
+	Resources          []WorkflowResourceSlot `json:"resources,omitempty"`
+	Languages          []string               `json:"languages,omitempty"`
+	Materials          []WorkflowMaterial     `json:"materials,omitempty"`
+	Inputs             []WorkflowField        `json:"inputs,omitempty"`
+	Outputs            []WorkflowField        `json:"outputs,omitempty"`
 }
 type WorkflowRole struct {
 	ID       string `json:"id"`
@@ -45,7 +47,15 @@ type WorkflowRequirements struct {
 	SupervisorRoleID string   `json:"supervisorRoleId,omitempty"`
 	Acknowledgment   bool     `json:"acknowledgment,omitempty"`
 }
+type WorkflowConditionSpec struct {
+	Test      string `json:"test"`
+	YesNodeID string `json:"yesNodeId"`
+	NoNodeID  string `json:"noNodeId"`
+}
+
 type WorkflowNode struct {
+	Condition       *WorkflowConditionSpec `json:"condition,omitempty"`
+	OnTimeout       string                 `json:"onTimeout,omitempty"`
 	Readiness       *WorkflowReadinessSpec `json:"readiness,omitempty"`
 	Parallel        *WorkflowParallelSpec  `json:"parallel,omitempty"`
 	Effect          *WorkflowEffectSpec    `json:"effect,omitempty"`
@@ -90,26 +100,45 @@ type WorkflowBinding struct {
 	Bindings         map[string]string              `json:"bindings"`
 }
 
+type WorkflowParticipant struct {
+	SeatID      string `json:"seatId"`
+	DisplayName string `json:"displayName"`
+	Kind        string `json:"kind"`
+}
+
+type WorkflowFacilitation struct {
+	SeatID        string                `json:"seatId"`
+	DisplayName   string                `json:"displayName"`
+	Kind          string                `json:"kind"`
+	Revision      int64                 `json:"revision"`
+	IsFacilitator bool                  `json:"isFacilitator"`
+	CanAssign     bool                  `json:"canAssign"`
+	Candidates    []WorkflowParticipant `json:"candidates,omitempty"`
+	Participants  []WorkflowParticipant `json:"participants,omitempty"`
+}
+
 type WorkflowRequest struct {
-	ResourceBindings map[string]WorkflowResourceRef `json:"resourceBindings,omitempty"`
-	BranchID         string                         `json:"branchId,omitempty"`
-	BranchVisitID    string                         `json:"branchVisitId,omitempty"`
-	Presentation     *PresentationRequest           `json:"presentation,omitempty"`
-	Observation      *ObservationRequest            `json:"observation,omitempty"`
-	Question         *QuestionRequest               `json:"question,omitempty"`
-	BookingID        string                         `json:"bookingId,omitempty"`
-	Action           string                         `json:"action"`
-	Definition       *WorkflowDefinition            `json:"definition,omitempty"`
-	SkillID          string                         `json:"skillId,omitempty"`
-	Version          int                            `json:"version,omitempty"`
-	RunID            string                         `json:"runId,omitempty"`
-	ExpectedRevision int64                          `json:"expectedRevision,omitempty"`
-	ExpectedEpoch    int64                          `json:"expectedEpoch,omitempty"`
-	IdempotencyKey   string                         `json:"idempotencyKey,omitempty"`
-	NodeID           string                         `json:"nodeId,omitempty"`
-	Seconds          int64                          `json:"seconds,omitempty"`
-	Bindings         map[string]string              `json:"bindings,omitempty"`
-	Acknowledged     bool                           `json:"acknowledged,omitempty"`
+	FacilitatorSeatID            string                         `json:"facilitatorSeatId,omitempty"`
+	ExpectedFacilitationRevision int64                          `json:"expectedFacilitationRevision,omitempty"`
+	ResourceBindings             map[string]WorkflowResourceRef `json:"resourceBindings,omitempty"`
+	BranchID                     string                         `json:"branchId,omitempty"`
+	BranchVisitID                string                         `json:"branchVisitId,omitempty"`
+	Presentation                 *PresentationRequest           `json:"presentation,omitempty"`
+	Observation                  *ObservationRequest            `json:"observation,omitempty"`
+	Question                     *QuestionRequest               `json:"question,omitempty"`
+	BookingID                    string                         `json:"bookingId,omitempty"`
+	Action                       string                         `json:"action"`
+	Definition                   *WorkflowDefinition            `json:"definition,omitempty"`
+	SkillID                      string                         `json:"skillId,omitempty"`
+	Version                      int                            `json:"version,omitempty"`
+	RunID                        string                         `json:"runId,omitempty"`
+	ExpectedRevision             int64                          `json:"expectedRevision,omitempty"`
+	ExpectedEpoch                int64                          `json:"expectedEpoch,omitempty"`
+	IdempotencyKey               string                         `json:"idempotencyKey,omitempty"`
+	NodeID                       string                         `json:"nodeId,omitempty"`
+	Seconds                      int64                          `json:"seconds,omitempty"`
+	Bindings                     map[string]string              `json:"bindings,omitempty"`
+	Acknowledged                 bool                           `json:"acknowledged,omitempty"`
 }
 type WorkflowEvent struct {
 	ParallelVisitID string    `json:"parallelVisitId,omitempty"`
@@ -144,39 +173,42 @@ type WorkflowEffect struct {
 	Reason      string `json:"reason,omitempty"`
 }
 type WorkflowRun struct {
-	ResourceBindings    map[string]WorkflowResourceBinding `json:"resourceBindings,omitempty"`
-	PreviousRunExit     *WorkflowRunExit                   `json:"previousRunExit,omitempty"`
-	Readiness           *WorkflowReadinessWait             `json:"readiness,omitempty"`
-	Parallel            *WorkflowParallelProgress          `json:"parallel,omitempty"`
-	Repeat              *WorkflowRepeatProgress            `json:"repeat,omitempty"`
-	SeekableNodeIDs     []string                           `json:"seekableNodeIds"`
-	Effect              *WorkflowEffect                    `json:"effect,omitempty"`
-	ID                  string                             `json:"id"`
-	RoomID              string                             `json:"roomId"`
-	DefinitionID        string                             `json:"definitionId"`
-	DefinitionVersion   int                                `json:"definitionVersion"`
-	Definition          WorkflowDefinition                 `json:"definition"`
-	Revision            int64                              `json:"revision"`
-	ControlEpoch        int64                              `json:"controlEpoch"`
-	Status              string                             `json:"status"`
-	NodeID              string                             `json:"nodeId"`
-	VisitID             string                             `json:"visitId"`
-	VisitNumber         int64                              `json:"visitNumber"`
-	StartedAt           time.Time                          `json:"startedAt"`
-	AnchorAt            time.Time                          `json:"anchorAt"`
-	ElapsedSeconds      int64                              `json:"elapsedSeconds"`
-	DurationSeconds     int64                              `json:"durationSeconds"`
-	OvertimeSeconds     int64                              `json:"overtimeSeconds"`
-	Bindings            map[string]string                  `json:"bindings"`
-	AcknowledgedSeatIDs []string                           `json:"acknowledgedSeatIds"`
-	Hold                string                             `json:"hold"`
-	Blockers            []string                           `json:"blockers"`
-	AllowedActions      []string                           `json:"allowedActions"`
-	Events              []WorkflowEvent                    `json:"events"`
-	History             []WorkflowVisit                    `json:"history"`
-	ServerNow           time.Time                          `json:"serverNow"`
+	TurnTimerEndsAt          *time.Time                         `json:"turnTimerEndsAt,omitempty"`
+	FeaturedResourceIdentity string                             `json:"featuredResourceIdentity,omitempty"`
+	ResourceBindings         map[string]WorkflowResourceBinding `json:"resourceBindings,omitempty"`
+	PreviousRunExit          *WorkflowRunExit                   `json:"previousRunExit,omitempty"`
+	Readiness                *WorkflowReadinessWait             `json:"readiness,omitempty"`
+	Parallel                 *WorkflowParallelProgress          `json:"parallel,omitempty"`
+	Repeat                   *WorkflowRepeatProgress            `json:"repeat,omitempty"`
+	SeekableNodeIDs          []string                           `json:"seekableNodeIds"`
+	Effect                   *WorkflowEffect                    `json:"effect,omitempty"`
+	ID                       string                             `json:"id"`
+	RoomID                   string                             `json:"roomId"`
+	DefinitionID             string                             `json:"definitionId"`
+	DefinitionVersion        int                                `json:"definitionVersion"`
+	Definition               WorkflowDefinition                 `json:"definition"`
+	Revision                 int64                              `json:"revision"`
+	ControlEpoch             int64                              `json:"controlEpoch"`
+	Status                   string                             `json:"status"`
+	NodeID                   string                             `json:"nodeId"`
+	VisitID                  string                             `json:"visitId"`
+	VisitNumber              int64                              `json:"visitNumber"`
+	StartedAt                time.Time                          `json:"startedAt"`
+	AnchorAt                 time.Time                          `json:"anchorAt"`
+	ElapsedSeconds           int64                              `json:"elapsedSeconds"`
+	DurationSeconds          int64                              `json:"durationSeconds"`
+	OvertimeSeconds          int64                              `json:"overtimeSeconds"`
+	Bindings                 map[string]string                  `json:"bindings"`
+	AcknowledgedSeatIDs      []string                           `json:"acknowledgedSeatIds"`
+	Hold                     string                             `json:"hold"`
+	Blockers                 []string                           `json:"blockers"`
+	AllowedActions           []string                           `json:"allowedActions"`
+	Events                   []WorkflowEvent                    `json:"events"`
+	History                  []WorkflowVisit                    `json:"history"`
+	ServerNow                time.Time                          `json:"serverNow"`
 }
 type WorkflowResult struct {
+	Facilitation       *WorkflowFacilitation    `json:"facilitation,omitempty"`
 	ResourceOptions    []WorkflowResourceOption `json:"resourceOptions,omitempty"`
 	Presentation       *PresentationStatus      `json:"presentation,omitempty"`
 	Observations       *Observations            `json:"observations,omitempty"`
@@ -292,6 +324,15 @@ func ValidateWorkflow(d WorkflowDefinition) []WorkflowIssue {
 		ins[e.Target]++
 	}
 	for id, n := range nodes {
+		if c := n.Condition; c != nil {
+			targets := WorkflowOrdinaryNext(d, id)
+			if n.Type != "condition" || n.Readiness != nil || c.Test != "screen_shared" && c.Test != "camera_published" || c.YesNodeID == c.NoNodeID || len(targets) != 2 || !slices.Contains(targets, c.YesNodeID) || !slices.Contains(targets, c.NoNodeID) {
+				add("nodes."+id+".condition", "invalid_observed_condition", "An observed decision checks a camera or screen share and selects one of two distinct connected steps.")
+			}
+		}
+		if n.OnTimeout != "" && (n.OnTimeout != "end_turn_mute" || n.Type != "turn" || n.RoleID == "" || n.DurationSeconds <= 0 || len(out[id]) != 1) {
+			add("nodes."+id+".onTimeout", "invalid_turn_timeout", "A timed microphone handoff needs a positive duration, an assigned speaker, and one next step.")
+		}
 		if n.Type == "finish" && len(out[id]) != 0 {
 			add("nodes."+id, "finish_has_edges", "Finish nodes have no outgoing edges.")
 		}

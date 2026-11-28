@@ -22,6 +22,7 @@ type workflowOperation struct {
 	Revision           int64
 }
 type workflowState struct {
+	Facilitation      *workflowFacilitatorAssignment `json:"facilitation,omitempty"`
 	Presentation      *presentationIntent            `json:"presentation,omitempty"`
 	Mute              *workflowMuteIntent            `json:"mute,omitempty"`
 	Binding           *callrules.WorkflowBinding     `json:"binding,omitempty"`
@@ -62,7 +63,10 @@ func (s *Store) workflowState(ctx context.Context, owner, id string) (*workflowS
 	if v.ID != id || v.KeyID == "" || v.SiteID == "" {
 		return nil, accountRefusal("workflow_state_unavailable")
 	}
-	if v.Kind == "run" && (v.Run == nil || v.Run.RoomID == "" || len(callrules.ValidateWorkflow(v.Run.Definition)) != 0 || len(v.Run.Events) > 256 || len(v.Run.History) > 256) {
+	if !workflowValidFacilitation(&v) {
+		return nil, accountRefusal("workflow_state_unavailable")
+	}
+	if v.Kind == "run" && v.Run != nil && (v.Run.RoomID == "" || len(callrules.ValidateWorkflow(v.Run.Definition)) != 0 || len(v.Run.Events) > 256 || len(v.Run.History) > 256) {
 		return nil, accountRefusal("workflow_state_unavailable")
 	}
 
@@ -71,7 +75,7 @@ func (s *Store) workflowState(ctx context.Context, owner, id string) (*workflowS
 			return nil, accountRefusal("workflow_state_unavailable")
 		}
 	}
-	if v.Kind == "run" {
+	if v.Kind == "run" && v.Run != nil {
 		r := v.Run
 		_, nodeExists := callrules.WorkflowNodeByID(r.Definition, r.NodeID)
 		if !callrules.ValidWorkflowID(r.ID) || r.Definition.Status != "published" || r.DefinitionID != r.Definition.ID || r.DefinitionVersion != r.Definition.Version || r.Revision < 1 || r.ControlEpoch < 1 || r.VisitNumber < 1 || !nodeExists || r.ElapsedSeconds < 0 || r.DurationSeconds < 0 || r.DurationSeconds > 14400 || len(r.Bindings) > 16 || len(r.AcknowledgedSeatIDs) > 100 || !slices.Contains([]string{"running", "paused", "blocked", "completed", "cancelled"}, r.Status) || (r.Hold != "" && r.Hold != "human") || (r.Status == "running" && r.AnchorAt.IsZero()) {
@@ -122,6 +126,9 @@ func (s *Store) saveWorkflow(ctx context.Context, owner string, v *workflowState
 	err = s.writeAs(auth.ContextWithInternalOrigin(ctx), owner, fence, "the workflow state", call, err)
 	if err == nil {
 		v.Version = version
+		if v.Mute == nil || !v.Mute.waitingForTimer() {
+			s.turnTimers.cancel(v.ID)
+		}
 	}
 	return err
 }

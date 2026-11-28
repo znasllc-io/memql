@@ -152,9 +152,13 @@ func dtoSchema(t reflect.Type) map[string]any {
 			}
 		}
 		if t == reflect.TypeOf(WorkflowEffectSpec{}) {
-			props["action"] = map[string]any{"type": "string", "const": "end_turn_mute", "description": "A host or explicitly approved agent must review and invoke the existing end_turn_mute operation for this exact visit. Entry, resume and revisit never execute it. No arbitrary effects or device start are supported."}
+			props["action"] = map[string]any{"type": "string", "const": "end_turn_mute", "description": "The designated facilitator must review and invoke the existing end_turn_mute operation for this exact visit. Entry, resume and revisit never execute it. No arbitrary effects or device start are supported."}
+		}
+		if t == reflect.TypeOf(WorkflowConditionSpec{}) {
+			props["test"] = map[string]any{"type": "string", "enum": []string{"screen_shared", "camera_published"}}
 		}
 		if t == reflect.TypeOf(WorkflowNode{}) {
+			props["onTimeout"] = map[string]any{"type": "string", "const": "end_turn_mute", "description": "Allows the facilitator to arm a microphone handoff for this timed speaker visit. Requires a bound turn with one successor. Other durations are advisory."}
 			props["type"] = map[string]any{"type": "string", "enum": []string{"readiness", "instruction", "turn", "discussion", "presentation", "acknowledgment", "condition", "handoff", "repeat", "parallel", "effect", "finish"}, "description": "Repeat and parallel are bounded structured regions. Effect requires roleId, zero duration, exactly one successor and the closed end_turn_mute action."}
 		}
 		return map[string]any{"type": "object", "properties": props, "required": required, "additionalProperties": false}
@@ -179,7 +183,7 @@ func workflowUTCPTools(endpoint string) []any {
 		schema  map[string]any
 		actions []string
 	}{
-		{"workflow", dtoSchema(reflect.TypeOf(WorkflowRequest{})), []string{"catalog", "list", "validate", "simulate", "save", "publish", "snapshot", "start", "pause", "resume", "next", "previous", "seek", "extend", "end_turn", "end_turn_mute", "change", "cancel", "ack", "handoff", "bind_booking", "snapshot_binding", "fallback"}},
+		{"workflow", dtoSchema(reflect.TypeOf(WorkflowRequest{})), []string{"catalog", "list", "validate", "simulate", "save", "publish", "snapshot", "facilitator_options", "assign_facilitator", "reclaim_facilitator", "start", "pause", "resume", "next", "previous", "seek", "extend", "end_turn", "end_turn_mute", "arm_turn_timer", "disarm_turn_timer", "evaluate_condition", "change", "cancel", "ack", "handoff", "bind_booking", "snapshot_binding", "fallback"}},
 		{"resource", dtoSchema(reflect.TypeOf(ResourceRequest{})), []string{"list", "register", "update", "unregister", "start", "stop", "switch", "status"}},
 	} {
 		for _, action := range family.actions {
@@ -209,6 +213,25 @@ func workflowUTCPTools(endpoint string) []any {
 				}
 			}
 			props["action"] = map[string]any{"type": "string", "const": action}
+			if action == "assign_facilitator" || action == "reclaim_facilitator" {
+				props = map[string]any{"action": props["action"], "expectedFacilitationRevision": map[string]any{"type": "integer", "minimum": 0}, "idempotencyKey": map[string]any{"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$"}}
+				nested["required"] = []string{"action", "expectedFacilitationRevision", "idempotencyKey"}
+				if action == "assign_facilitator" {
+					props["facilitatorSeatId"] = map[string]any{"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$"}
+					nested["required"] = append(nested["required"].([]string), "facilitatorSeatId")
+				}
+			} else {
+				delete(props, "expectedFacilitationRevision")
+				delete(props, "facilitatorSeatId")
+			}
+			if action == "facilitator_options" {
+				props = map[string]any{"action": props["action"]}
+				nested["required"] = []string{"action"}
+			}
+			if action == "arm_turn_timer" || action == "disarm_turn_timer" || action == "evaluate_condition" {
+				props = map[string]any{"action": map[string]any{"type": "string", "const": action}, "runId": props["runId"], "expectedRevision": props["expectedRevision"], "expectedEpoch": props["expectedEpoch"], "idempotencyKey": props["idempotencyKey"]}
+				nested["required"] = []string{"action", "runId", "expectedRevision", "expectedEpoch", "idempotencyKey"}
+			}
 			if action == "fallback" {
 				props = map[string]any{"action": map[string]any{"type": "string", "const": action}, "runId": map[string]any{"type": "string", "maxLength": 80}, "expectedRevision": map[string]any{"type": "integer", "minimum": 1}, "expectedEpoch": map[string]any{"type": "integer", "minimum": 1}, "idempotencyKey": map[string]any{"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$"}, "branchId": map[string]any{"type": "string", "maxLength": 80}, "branchVisitId": map[string]any{"type": "string", "maxLength": 80}}
 				nested["required"] = []string{"action", "runId", "expectedRevision", "expectedEpoch", "idempotencyKey"}
@@ -227,12 +250,26 @@ func workflowUTCPTools(endpoint string) []any {
 			}
 			nested["properties"] = props
 			request := map[string]any{"type": "object", "properties": map[string]any{"action": map[string]any{"type": "string", "const": family.name}, family.name: nested}, "required": []string{"action", family.name}, "additionalProperties": false}
-			description := "Callkey " + family.name + " " + action + ". Uses the same native operation as the human interface. Requires separately approved scopes and exact skill versions/resource IDs. Live skill execution requires the room's paid Insights entitlement. Host holds and revision/epoch guards remain authoritative."
+			description := "Callkey " + family.name + " " + action + ". Uses the same native operation as the human interface. Requires separately approved scopes and exact skill versions/resource IDs. Live skill execution requires the room's paid Insights entitlement. The designated facilitator controls guidance. Human holds and revision/epoch checks apply."
+			switch action {
+			case "facilitator_options":
+				description = "Read available published skill setups and admitted role choices for the designated facilitator. An agent sees only versions approved for this room."
+			case "assign_facilitator":
+				description = "As an admitted call host, assign the single facilitator to an eligible seat from the latest snapshot. Send the facilitation revision and a unique idempotency key."
+			case "reclaim_facilitator":
+				description = "As an admitted call host, reclaim facilitation for your own seat using the latest facilitation revision. The previous facilitator loses control immediately."
+			case "evaluate_condition":
+				description = "As the designated facilitator, observe the current native camera or screen-share decision once. The server selects the branch using published media from admitted people and the pinned role when configured. A failed media read leaves the step in place."
+			case "arm_turn_timer":
+				description = "As the designated facilitator, schedule the opted-in current speaker turn to end at its deadline with the bound microphones muted. Requires skills_control and control, a pinned version and room, and fresh run revision and epoch."
+			case "disarm_turn_timer":
+				description = "Withdraw the current turn’s armed microphone action using the latest run revision and epoch."
+			}
 			if action == "fallback" {
-				description += " Host only. A declared readiness timeout exposes a reviewed alternative, never automatic navigation. Send no nodeId. Native admission, Insights, paid deadline, exact grant/version/room, current acknowledgment and target readiness remain required. Parallel requests require the exact branchId and branchVisitId. Fallback stays inside its structured region and never dispatches media effects."
+				description += " Facilitator only. A declared readiness timeout exposes a reviewed alternative, never automatic navigation. Send no nodeId. Native admission, Insights, paid deadline, exact grant/version/room, current acknowledgment and target readiness remain required. Parallel requests require the exact branchId and branchVisitId. Fallback stays inside its structured region and never dispatches media effects."
 			}
 			if action == "end_turn_mute" {
-				description += " Host only; requires BOTH skills_control and control. Explicitly review the assigned participant on the current turn or closed effect node before invocation. One durable intent pins that exact visit, participant and microphone publications. Retry the identical request and idempotency key: pending or uncertain retries only reconcile, never mute again. A completed effect confirms advancement; cancelled means no advancement, but already dispatched microphones may have been muted. Entry, resume and revisit never authorize automatic execution. Parallel branch effects are unavailable. Never unmute automatically."
+				description += " Agents acting as facilitator require BOTH skills_control and control. Explicitly review the assigned participant on the current turn or closed effect node before invocation. One durable intent pins that exact visit, participant and microphone publications. Retry the identical request and idempotency key: pending or uncertain retries only reconcile, never mute again. A completed effect confirms advancement; cancelled means no advancement, but already dispatched microphones may have been muted. Entry, resume and revisit never authorize automatic execution. Parallel branch effects are unavailable. Never unmute automatically."
 			}
 			result = append(result, map[string]any{"name": "callkey_" + family.name + "_" + action, "description": description, "inputs": map[string]any{"type": "object", "properties": map[string]any{"request": request}, "required": []string{"request"}, "additionalProperties": false}, "outputs": map[string]any{"type": "object"}, "tool_call_template": map[string]any{"call_template_type": "http", "url": endpoint, "http_method": "POST", "content_type": "application/json", "body_field": "request", "auth": map[string]any{"auth_type": "api_key", "api_key": "Bearer ${CALLKEY_AGENT_TOKEN}", "var_name": "Authorization", "location": "header"}}})
 		}

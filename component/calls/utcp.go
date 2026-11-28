@@ -113,13 +113,13 @@ func UTCPManual(endpoint string) map[string]any {
 	tools = append(tools, questionUTCPTools(endpoint)...)
 	tools = append(tools, observationUTCPTools(endpoint)...)
 	tools = append(tools, presentationUTCPTools(endpoint)...)
-	return map[string]any{"utcp_version": "1.1.0", "manual_version": "2.8.0", "agent_policy": CurrentAgentPolicy(), "application_messages": map[string]any{"protocol": MessageProtocol, "reactionCatalog": map[string]any{"url": "/reaction-identifiers.json", "sha256": ReactionCatalogDigest}}, "tools": tools}
+	return map[string]any{"utcp_version": "1.1.0", "manual_version": "2.9.0", "agent_policy": CurrentAgentPolicy(), "application_messages": map[string]any{"protocol": MessageProtocol, "reactionCatalog": map[string]any{"url": "/reaction-identifiers.json", "sha256": ReactionCatalogDigest}}, "tools": tools}
 }
 func agentAcceptanceSchema() map[string]any {
 	return map[string]any{"type": "object", "properties": map[string]any{"approvalRevision": map[string]any{"type": "integer", "minimum": 1}, "approvalDigest": map[string]any{"type": "string", "pattern": "^[a-f0-9]{64}$"}, "conductVersion": map[string]any{"type": "string", "const": AgentConductVersion}, "terms": map[string]any{"type": "string", "const": AgentTermsVersion}}, "required": []string{"approvalRevision", "approvalDigest", "conductVersion", "terms"}, "additionalProperties": false}
 }
 func agentJoinOutputSchema() map[string]any {
-	p := map[string]any{"outcome": map[string]any{"type": "string", "enum": []string{"admit", "wait", "queue", "refuse"}}, "host": map[string]any{"type": "boolean"}}
+	p := map[string]any{"joinMuted": map[string]any{"type": "boolean"}, "outcome": map[string]any{"type": "string", "enum": []string{"admit", "wait", "queue", "refuse"}}, "host": map[string]any{"type": "boolean"}}
 	for _, k := range []string{"url", "pass", "identity", "reason"} {
 		p[k] = map[string]any{"type": "string"}
 	}

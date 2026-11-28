@@ -179,7 +179,7 @@ func (s *Service) workflowParallelObserve(ctx context.Context, site callrules.Si
 	}
 	return changed, nil
 }
-func (s *Service) workflowParallelCommand(ctx context.Context, site callrules.SiteRef, room roomRow, r *callrules.WorkflowRun, seat seatRow, agent bool, req callrules.WorkflowRequest, now time.Time) error {
+func (s *Service) workflowParallelCommand(ctx context.Context, site callrules.SiteRef, room roomRow, r *callrules.WorkflowRun, seat seatRow, agent bool, req callrules.WorkflowRequest, now time.Time, isFacilitator bool) error {
 	if r.Parallel == nil || !slices.Contains([]string{"next", "previous", "seek", "extend", "ack", "end_turn", "fallback"}, req.Action) {
 		return callrules.ErrInvalid
 	}
@@ -193,13 +193,13 @@ func (s *Service) workflowParallelCommand(ctx context.Context, site callrules.Si
 	}
 	v := workflowBranchView(r, *b)
 	node, _ := callrules.WorkflowNodeByID(v.Definition, v.NodeID)
-	if !seat.Host && (node.RoleID == "" || r.Bindings[node.RoleID] != seat.ID || req.Action != "ack" && (req.Action != "end_turn" || node.Type != "turn")) {
+	if !isFacilitator && (node.RoleID == "" || r.Bindings[node.RoleID] != seat.ID || req.Action != "ack" && (req.Action != "end_turn" || node.Type != "turn")) {
 		return notHost()
 	}
-	if !seat.Host && req.Action == "end_turn" && v.Status != "running" {
+	if !isFacilitator && req.Action == "end_turn" && v.Status != "running" {
 		return accountRefusal("workflow_paused")
 	}
-	if !agent && seat.Host && slices.Contains([]string{"next", "previous", "seek", "extend", "fallback"}, req.Action) {
+	if !agent && isFacilitator && slices.Contains([]string{"next", "previous", "seek", "extend", "fallback"}, req.Action) {
 		r.ControlEpoch++
 		r.Hold = "human"
 	}
@@ -316,7 +316,7 @@ func (s *Service) workflowParallelCommand(ctx context.Context, site callrules.Si
 	return nil
 }
 
-func workflowParallelProjection(r *callrules.WorkflowRun, run callrules.WorkflowRun, seat seatRow, agent bool, now time.Time) {
+func workflowParallelProjection(r *callrules.WorkflowRun, run callrules.WorkflowRun, seat seatRow, agent bool, now time.Time, isFacilitator bool) {
 	if run.Parallel == nil {
 		return
 	}
@@ -339,7 +339,7 @@ func workflowParallelProjection(r *callrules.WorkflowRun, run callrules.Workflow
 			continue
 		}
 		view := workflowBranchView(&run, run.Parallel.Branches[i])
-		projected := workflowProjection(view, seat, agent, now)
+		projected := workflowProjectionFor(view, seat, agent, now, isFacilitator)
 		b.AllowedActions = slices.DeleteFunc(projected.AllowedActions, func(action string) bool {
 			return !slices.Contains([]string{"next", "previous", "seek", "extend", "ack", "end_turn", "fallback"}, action)
 		})

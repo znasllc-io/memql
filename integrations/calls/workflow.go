@@ -18,6 +18,16 @@ import (
 // and write is scoped to the authenticated account or an occupied seat's room.
 func (s *Service) Workflow(ctx context.Context, site callrules.SiteRef, token string, req callrules.WorkflowRequest) (callrules.WorkflowResult, error) {
 	out := callrules.WorkflowResult{ServerNow: s.now()}
+	if workflowFacilitatorAction(req.Action) {
+		if !workflowValidAssignment(req) {
+			return out, callrules.ErrInvalid
+		}
+	} else if req.FacilitatorSeatID != "" || req.ExpectedFacilitationRevision != 0 || req.Action == "facilitator_options" && !reflect.DeepEqual(req, callrules.WorkflowRequest{Action: req.Action}) {
+		return out, callrules.ErrInvalid
+	}
+	if (req.Action == "arm_turn_timer" || req.Action == "disarm_turn_timer" || req.Action == "evaluate_condition") && !validWorkflowGuardedAction(req) {
+		return out, callrules.ErrInvalid
+	}
 	if req.ResourceBindings != nil && !slices.Contains([]string{"start", "change", "bind_booking"}, req.Action) {
 		return out, callrules.ErrInvalid
 	}
@@ -53,7 +63,10 @@ func (s *Service) Workflow(ctx context.Context, site callrules.SiteRef, token st
 }
 
 func WorkflowScope(action string) string {
-	if action == "presentation_status" {
+	if workflowFacilitatorAction(action) {
+		return "control"
+	}
+	if action == "facilitator_options" || action == "presentation_status" {
 		return "skills_read"
 	}
 	if action == "presentation_set" || action == "presentation_clear" {
@@ -70,7 +83,7 @@ func WorkflowScope(action string) string {
 		return "skills_read"
 	case "save", "publish":
 		return "skills_write"
-	case "start", "pause", "resume", "next", "previous", "seek", "extend", "end_turn", "end_turn_mute", "change", "cancel", "ack", "handoff", "bind_booking", "fallback":
+	case "start", "pause", "resume", "next", "previous", "seek", "extend", "end_turn", "end_turn_mute", "arm_turn_timer", "disarm_turn_timer", "evaluate_condition", "change", "cancel", "ack", "handoff", "bind_booking", "fallback":
 		return "skills_control"
 	}
 	return ""
@@ -91,7 +104,7 @@ func workflowOperationSeen(v *workflowState, req callrules.WorkflowRequest, acto
 			return true, nil
 		}
 	}
-	if len(v.Operations) >= 1000 && req.Action != "pause" && req.Action != "cancel" {
+	if len(v.Operations) >= 1000 && req.Action != "pause" && req.Action != "cancel" && !workflowFacilitatorAction(req.Action) {
 		return false, accountRefusal("workflow_operation_limit")
 	}
 	return false, nil
@@ -121,7 +134,7 @@ func (s *Service) workflowAgentAllowed(ctx context.Context, site callrules.SiteR
 	if d == nil || d.SiteID != site.SiteID || d.KeyID != key || !d.State.RevokedAt.IsZero() || !s.now().Before(d.State.Request.ExpiresAt) {
 		return accountRefusal("delegation_inactive")
 	}
-	if !slices.Contains(d.State.Request.Scopes, WorkflowScope(action)) || (action == "end_turn_mute" || action == "presentation_set" || action == "presentation_clear") && !slices.Contains(d.State.Request.Scopes, "control") {
+	if !slices.Contains(d.State.Request.Scopes, WorkflowScope(action)) || (action == "end_turn_mute" || action == "arm_turn_timer" || action == "disarm_turn_timer" || action == "presentation_set" || action == "presentation_clear") && !slices.Contains(d.State.Request.Scopes, "control") {
 		return accountRefusal("delegation_scope")
 	}
 	return s.commerceAdultAllowed(ctx, site, key)
@@ -151,11 +164,7 @@ func (s *Service) workflowAgentVersionAllowed(ctx context.Context, site callrule
 	if !delegationAllowsSkill(d, skill, version) {
 		return accountRefusal("delegation_skill_version")
 	}
-	if len(d.State.Request.RoomIDs) > 0 {
-		if !slices.Contains(d.State.Request.RoomIDs, room.ID) {
-			return accountRefusal("delegation_room_scope")
-		}
-	} else if !delegationOwnsSource(d, "room", room.ID) && !delegationOwnsSource(d, "booking", room.ScheduledCallID) {
+	if !workflowGrantRoom(d, room) {
 		return accountRefusal("delegation_room_scope")
 	}
 	return nil
@@ -452,23 +461,45 @@ func (s *Service) workflowRunCommand(ctx context.Context, site callrules.SiteRef
 		return out, err
 	}
 	held, seat, room = actor.session, actor.seat, actor.room
-	if room.ScheduledCallID != "" && seat.Host {
+	sid := workflowStateID(site.SiteID, "run", room.ID)
+	v, err := s.store.workflowState(ctx, site.OwnerUserID, sid)
+	if err != nil {
+		return out, err
+	}
+	if v != nil && (v.Kind != "run" || v.SiteID != site.SiteID || v.KeyID != room.KeyID || v.Run != nil && v.Run.RoomID != room.ID || v.Facilitation != nil && v.Facilitation.RoomID != room.ID) {
+		return out, accountRefusal("workflow_state_unavailable")
+	}
+	if v == nil {
+		v = &workflowState{ID: sid, SiteID: site.SiteID, KeyID: room.KeyID, Kind: "run", Operations: []workflowOperation{}}
+	}
+	if err = s.workflowRestoreFacilitator(ctx, *room, v); err != nil {
+		return out, err
+	}
+	if workflowFacilitatorAction(req.Action) {
+		if err = s.workflowCurrentActor(ctx, site, token, *held, *seat, *room, req.Action); err != nil {
+			return out, err
+		}
+		if err = s.workflowAssignFacilitator(ctx, *room, *seat, held.ID, v, req); err != nil {
+			return out, err
+		}
+	}
+	isFacilitator := workflowFacilitates(v, *room, *seat)
+	out.Facilitation, err = s.workflowFacilitationView(ctx, *room, *seat, v, req.Action == "facilitator_options")
+	if err != nil {
+		return out, err
+	}
+	if room.ScheduledCallID != "" && (seat.Host || isFacilitator) {
 		binding, e := s.workflowLiveBinding(ctx, site, *room)
 		if e != nil {
 			return out, e
 		}
 		out.Binding = binding
 		if binding != nil && binding.HostFacilitates {
-			binding.Bindings["facilitator"] = seat.ID
+			if binding.Bindings == nil {
+				binding.Bindings = map[string]string{}
+			}
+			binding.Bindings["facilitator"] = out.Facilitation.SeatID
 		}
-	}
-	sid := workflowStateID(site.SiteID, "run", room.ID)
-	v, err := s.store.workflowState(ctx, site.OwnerUserID, sid)
-	if err != nil {
-		return out, err
-	}
-	if v != nil && (v.Kind != "run" || v.SiteID != site.SiteID || v.KeyID != room.KeyID || v.Run.RoomID != room.ID) {
-		return out, accountRefusal("workflow_state_unavailable")
 	}
 	defer func() {
 		var refs map[string]callrules.WorkflowResourceRef
@@ -479,7 +510,7 @@ func (s *Service) workflowRunCommand(ctx context.Context, site callrules.SiteRef
 	}()
 	agent := ctx.Value(agentCallContext{}) != nil
 	changed := false
-	if v != nil {
+	if v.Run != nil {
 		var observeErr error
 		changed, observeErr = s.workflowObserve(ctx, site, *room, v.Run, s.now())
 		if observeErr != nil {
@@ -491,16 +522,13 @@ func (s *Service) workflowRunCommand(ctx context.Context, site callrules.SiteRef
 	if err = s.workflowCurrentActor(ctx, site, token, *held, *seat, *room, req.Action); err != nil {
 		return callrules.WorkflowResult{ServerNow: s.now()}, err
 	}
-	if v != nil {
+	if v.Run != nil {
 		if changed {
 			if err = s.store.saveWorkflow(ctx, site.OwnerUserID, v, s.now()); err != nil {
 				return out, err
 			}
 		}
-		projected := workflowProjection(*v.Run, *seat, agent, s.now())
-		if agent && s.workflowAgentAllowed(ctx, site, held.KeyID, "end_turn_mute") != nil {
-			projected.AllowedActions = slices.DeleteFunc(projected.AllowedActions, func(action string) bool { return action == "end_turn_mute" })
-		}
+		projected := s.workflowActorProjection(ctx, site, *room, *seat, v, s.now())
 		out.Run = &projected
 		out.Presentation = s.presentationProjection(ctx, *room, v, *seat)
 	}
@@ -512,30 +540,34 @@ func (s *Service) workflowRunCommand(ctx context.Context, site callrules.SiteRef
 	} else if out.Binding != nil {
 		approvedResources = out.Binding.ResourceBindings
 	}
-	if seat.Host {
+	if seat.Host || isFacilitator {
 		out.ResourceOptions, err = s.workflowResourceOptions(ctx, site, room.KeyID, held.KeyID, room.ID, room.ScheduledCallID, approvedResources, resourceSlots)
 		if err != nil {
 			return out, err
 		}
 	}
-	if req.Action == "snapshot" {
+	if req.Action == "facilitator_options" {
+		if !isFacilitator {
+			return callrules.WorkflowResult{}, notHost()
+		}
+		out.Catalog, err = s.workflowFacilitatorOptions(ctx, site, *room)
+		return out, err
+	}
+	if req.Action == "snapshot" || workflowFacilitatorAction(req.Action) {
 		return out, nil
 	}
 	if !room.open() {
 		return out, callEnded()
 	}
-	if !seat.Host && req.Action != "ack" && req.Action != "end_turn" {
+	if !isFacilitator && req.Action != "ack" && req.Action != "end_turn" {
 		return out, notHost()
-	}
-	if v == nil {
-		v = &workflowState{ID: sid, SiteID: site.SiteID, KeyID: room.KeyID, Kind: "run", Operations: []workflowOperation{}}
 	}
 	seen, err := workflowOperationSeen(v, req, held.ID)
 	if err != nil {
 		return out, err
 	}
 	if seen {
-		if req.Action == "end_turn_mute" {
+		if req.Action == "end_turn_mute" || req.Action == "arm_turn_timer" {
 			op := workflowMuteOperation(v, req, held.ID)
 			if op == nil || op.Admission != workflowMuteAdmission(*seat) {
 				return out, accountRefusal("workflow_actor_changed")
@@ -575,7 +607,7 @@ func (s *Service) workflowRunCommand(ctx context.Context, site callrules.SiteRef
 			return out, err
 		}
 	}
-	if req.Action == "end_turn_mute" {
+	if req.Action == "end_turn_mute" || req.Action == "arm_turn_timer" {
 		if err = s.workflowPrepareMute(ctx, site, token, *held, *seat, *room, v, req); err != nil {
 			return out, err
 		}
@@ -585,7 +617,9 @@ func (s *Service) workflowRunCommand(ctx context.Context, site callrules.SiteRef
 		if reserveErr != nil {
 			return out, reserveErr
 		}
-		if reserved {
+		if reserved && req.Action == "arm_turn_timer" {
+			s.scheduleWorkflowTurn(site.OwnerUserID, v)
+		} else if reserved {
 			s.workflowDispatchMute(ctx, site.OwnerUserID, sid, workflowDigest(req))
 		}
 		if err = s.workflowReconcileMute(ctx, site.OwnerUserID, sid); err != nil {
@@ -602,7 +636,7 @@ func (s *Service) workflowRunCommand(ctx context.Context, site callrules.SiteRef
 		if err = s.store.saveWorkflow(ctx, site.OwnerUserID, v, now); err != nil {
 			return out, err
 		}
-		projected := workflowProjection(*v.Run, *seat, agent, now)
+		projected := s.workflowActorProjection(ctx, site, *room, *seat, v, now)
 		out.Run = &projected
 	}
 	if req.Action == "start" || req.Action == "change" {
@@ -640,9 +674,6 @@ func (s *Service) workflowRunCommand(ctx context.Context, site callrules.SiteRef
 		if bindings == nil {
 			bindings = map[string]string{}
 		}
-		if out.Binding != nil && out.Binding.HostFacilitates && bindings["facilitator"] != "" && bindings["facilitator"] != seat.ID {
-			return out, accountRefusal("workflow_host_facilitates")
-		}
 		if _, ok := bindings["facilitator"]; !ok {
 			for _, role := range d.Roles {
 				if role.ID == "facilitator" {
@@ -652,6 +683,9 @@ func (s *Service) workflowRunCommand(ctx context.Context, site callrules.SiteRef
 		}
 		if err = s.workflowBindings(ctx, site, *room, d, bindings); err != nil {
 			return out, err
+		}
+		if bindings["facilitator"] != "" && bindings["facilitator"] != seat.ID {
+			return out, accountRefusal("workflow_facilitator_binding")
 		}
 		rev, epoch := int64(1), int64(1)
 		if v.Run != nil {
@@ -681,6 +715,7 @@ func (s *Service) workflowRunCommand(ctx context.Context, site callrules.SiteRef
 			workflowEvent(r, "blocked", "Requirements need attention.", now)
 		}
 		workflowApplyReadiness(r, blockers, now)
+		v.Kind = "run"
 		v.Run = r
 	} else {
 		r := v.Run
@@ -688,14 +723,14 @@ func (s *Service) workflowRunCommand(ctx context.Context, site callrules.SiteRef
 			return out, accountRefusal("workflow_run_required")
 		}
 		if req.BranchID != "" {
-			if err = s.workflowParallelCommand(ctx, site, *room, r, *seat, agent, req, now); err != nil {
+			if err = s.workflowParallelCommand(ctx, site, *room, r, *seat, agent, req, now, isFacilitator); err != nil {
 				return out, err
 			}
 		} else {
 			if r.Parallel != nil && slices.Contains([]string{"extend", "ack", "end_turn"}, req.Action) {
 				return out, accountRefusal("workflow_branch_required")
 			}
-			if !seat.Host {
+			if !isFacilitator {
 				n, _ := callrules.WorkflowNodeByID(r.Definition, r.NodeID)
 				if n.RoleID == "" || r.Bindings[n.RoleID] != seat.ID {
 					return out, notHost()
@@ -709,11 +744,16 @@ func (s *Service) workflowRunCommand(ctx context.Context, site callrules.SiteRef
 			}
 			// A real human's intervention invalidates pending agent commands and requires
 			// an explicit human resume/handoff. Merely rereading the epoch is insufficient.
-			if !agent && seat.Host && slices.Contains([]string{"pause", "previous", "next", "seek", "extend", "cancel", "fallback"}, req.Action) {
+			if !agent && isFacilitator && slices.Contains([]string{"pause", "previous", "next", "seek", "extend", "cancel", "fallback", "evaluate_condition"}, req.Action) {
 				r.ControlEpoch++
 				r.Hold = "human"
 			}
 			switch req.Action {
+			case "disarm_turn_timer":
+				if v.Mute == nil || !v.Mute.waitingForTimer() {
+					return out, accountRefusal("workflow_timer_not_armed")
+				}
+				workflowMuteFinish(v, "cancelled", "workflow_timer_disarmed")
 			case "pause":
 				workflowFreeze(r, now)
 				r.Status = "paused"
@@ -797,8 +837,11 @@ func (s *Service) workflowRunCommand(ctx context.Context, site callrules.SiteRef
 					return out, accountRefusal("workflow_requirements_unavailable")
 				}
 				workflowEnter(r, target, now, "fallback")
-			case "next", "end_turn", "previous", "seek":
+			case "next", "end_turn", "previous", "seek", "evaluate_condition":
 				node, _ := callrules.WorkflowNodeByID(r.Definition, r.NodeID)
+				if node.Condition != nil && (req.Action == "next" || req.Action == "end_turn") {
+					return out, accountRefusal("workflow_observation_required")
+				}
 				if node.Type == "effect" && (req.Action == "next" || req.Action == "end_turn") {
 					return out, accountRefusal("workflow_effect_required")
 				}
@@ -815,7 +858,15 @@ func (s *Service) workflowRunCommand(ctx context.Context, site callrules.SiteRef
 					return out, accountRefusal("workflow_requirements_unavailable")
 				}
 				target := req.NodeID
-				if req.Action == "previous" {
+				if req.Action == "evaluate_condition" {
+					if node.Condition == nil || r.Status != "running" || r.Parallel != nil {
+						return out, accountRefusal("workflow_condition_unavailable")
+					}
+					target, err = s.workflowObservedTarget(ctx, site, *room, *r, node)
+					if err != nil {
+						return out, err
+					}
+				} else if req.Action == "previous" {
 					target = workflowPreviousNode(r)
 					if target == "" {
 						return out, accountRefusal("workflow_no_previous")
@@ -851,7 +902,7 @@ func (s *Service) workflowRunCommand(ctx context.Context, site callrules.SiteRef
 					return out, accountRefusal("workflow_requirements_unavailable")
 				}
 				wasPaused := r.Status == "paused"
-				if !workflowMove(r, target, req.Action == "next" || req.Action == "end_turn", now, req.Action) {
+				if !workflowMove(r, target, req.Action == "next" || req.Action == "end_turn" || req.Action == "evaluate_condition", now, req.Action) {
 					return out, accountRefusal("workflow_repeat_navigation")
 				}
 				workflowApplyReadiness(r, blockers, now)
@@ -866,7 +917,7 @@ func (s *Service) workflowRunCommand(ctx context.Context, site callrules.SiteRef
 		r.Revision++
 	}
 	if v.Run.Parallel != nil {
-		if req.BranchID == "" && slices.Contains([]string{"start", "change", "resume", "handoff", "next", "previous", "seek", "end_turn", "fallback"}, req.Action) {
+		if req.BranchID == "" && slices.Contains([]string{"start", "change", "resume", "handoff", "next", "previous", "seek", "end_turn", "fallback", "evaluate_condition"}, req.Action) {
 			if err = s.workflowPinCurrentResources(ctx, site, *room, v.Run); err != nil {
 				return out, err
 			}
@@ -880,7 +931,7 @@ func (s *Service) workflowRunCommand(ctx context.Context, site callrules.SiteRef
 	if err = s.workflowCurrentActor(ctx, site, token, *held, *seat, *room, req.Action); err != nil {
 		return callrules.WorkflowResult{ServerNow: s.now()}, err
 	}
-	if slices.Contains([]string{"start", "change", "resume", "handoff", "next", "previous", "seek", "end_turn", "fallback"}, req.Action) {
+	if slices.Contains([]string{"start", "change", "resume", "handoff", "next", "previous", "seek", "end_turn", "fallback", "evaluate_condition"}, req.Action) {
 		if err = s.workflowEntitlement(ctx, site, *room); err != nil {
 			return out, err
 		}
@@ -892,10 +943,7 @@ func (s *Service) workflowRunCommand(ctx context.Context, site callrules.SiteRef
 	if err = s.store.saveWorkflow(ctx, site.OwnerUserID, v, now); err != nil {
 		return out, err
 	}
-	projected := workflowProjection(*v.Run, *seat, agent, now)
-	if agent && s.workflowAgentAllowed(ctx, site, held.KeyID, "end_turn_mute") != nil {
-		projected.AllowedActions = slices.DeleteFunc(projected.AllowedActions, func(action string) bool { return action == "end_turn_mute" })
-	}
+	projected := s.workflowActorProjection(ctx, site, *room, *seat, v, now)
 	out.Run = &projected
 	out.Presentation = s.presentationProjection(ctx, *room, v, *seat)
 	out.ServerNow = now
@@ -948,7 +996,18 @@ func (s *Service) readWorkflowActor(ctx context.Context, site callrules.SiteRef,
 	if member == nil || currentRoom == nil || currentRoom.ID != room.ID || currentRoom.SiteID != site.SiteID || !member.occupying() || member.ID != seat.ID || member.Identity != seat.Identity || !member.JoinedAt.Equal(seat.JoinedAt) || member.Host != seat.Host || member.Kind != seat.Kind {
 		return nil, callrules.ErrNoSession
 	}
-	if err := s.agentSeatAllowed(fresh, *currentRoom, *member); err != nil {
+	if member.Kind == string(callrules.KindAgent) {
+		b, e := s.mediaSeatBinding(fresh, *currentRoom, *member)
+		if e != nil {
+			return nil, e
+		}
+		if b.SessionID != held.ID || b.GrantID == "" || b.GrantID != agentContextGrant(fresh) || b.ApprovalDigest != agentContextApproval(fresh) {
+			return nil, accountRefusal("workflow_actor_changed")
+		}
+		if err := s.checkMediaBinding(fresh, *currentRoom, b); err != nil {
+			return nil, err
+		}
+	} else if err := s.agentSeatAllowed(fresh, *currentRoom, *member); err != nil {
 		return nil, err
 	}
 	return &workflowActor{session: current, seat: member, room: currentRoom}, nil
