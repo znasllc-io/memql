@@ -101,9 +101,10 @@ type Engine interface {
 
 // Store reads and writes the calls rows through the engine.
 type Store struct {
-	platformDB func() *sql.DB
-	engine     Engine
-	secrets    func(ctx context.Context, name string) (string, error)
+	resourceChanges resourceChanges
+	platformDB      func() *sql.DB
+	engine          Engine
+	secrets         func(ctx context.Context, name string) (string, error)
 }
 
 // NewStore wraps an engine and the engine's system secret resolver

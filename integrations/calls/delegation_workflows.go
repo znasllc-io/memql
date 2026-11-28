@@ -121,5 +121,6 @@ func (s *Service) agentResource(ctx context.Context, site callrules.SiteRef, tok
 		}
 	}
 	out.Resources = filtered
+	out.LibraryCursor = "" // An agent may only observe its approved subset.
 	return out, nil
 }

@@ -24,6 +24,9 @@ func (h *callsHandler) serveWorkflow(w http.ResponseWriter, r *http.Request, c c
 		return
 	}
 	var req struct {
+		ResourceWatch *struct {
+			Cursor string `json:"cursor"`
+		} `json:"resourceWatch,omitempty"`
 		Invitation *calls.InviteRequest   `json:"invitation,omitempty"`
 		Workflow   *calls.WorkflowRequest `json:"workflow,omitempty"`
 		Resource   *calls.ResourceRequest `json:"resource,omitempty"`
@@ -41,6 +44,9 @@ func (h *callsHandler) serveWorkflow(w http.ResponseWriter, r *http.Request, c c
 	if req.Invitation != nil {
 		count++
 	}
+	if req.ResourceWatch != nil {
+		count++
+	}
 	if count != 1 {
 		h.refuse(w, c, calls.ErrInvalid, calls.JoinResult{})
 		return
@@ -50,7 +56,16 @@ func (h *callsHandler) serveWorkflow(w http.ResponseWriter, r *http.Request, c c
 	}
 	var result any
 	var err error
-	if req.Invitation != nil {
+	if req.ResourceWatch != nil {
+		watcher, available := h.svc.(interface {
+			WatchResources(context.Context, calls.Session, string) (calls.ResourceWatchResult, error)
+		})
+		if !available {
+			h.refuse(w, c, errCallsNotHere, calls.JoinResult{})
+			return
+		}
+		result, err = watcher.WatchResources(r.Context(), c.session(), req.ResourceWatch.Cursor)
+	} else if req.Invitation != nil {
 		result, err = svc.Invite(r.Context(), c.session(), *req.Invitation)
 	} else if req.Workflow != nil {
 		result, err = svc.Workflow(r.Context(), c.site, c.cookie.token, *req.Workflow)

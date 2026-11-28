@@ -29,7 +29,7 @@ func resourceSource(d *resourceRow, id string) *callrules.ResourceInfo {
 	return nil
 }
 func resourceAnswer(d *resourceRow) callrules.ResourceResult {
-	out := callrules.ResourceResult{Resources: slices.Clone(d.State.Sources), Capabilities: callrules.ResourceCapabilities{Protocols: []string{"whip"}, MaxSources: callrules.MaxResources, MaxActivePerRoom: 1, MaxLeaseSeconds: int(callrules.ResourceLeaseLifetime.Seconds()), Available: true, Readiness: "checked_on_start"}}
+	out := callrules.ResourceResult{LibraryCursor: resourceLibraryCursor(d), Resources: slices.Clone(d.State.Sources), Capabilities: callrules.ResourceCapabilities{Protocols: []string{"whip"}, MaxSources: callrules.MaxResources, MaxActivePerRoom: 1, MaxLeaseSeconds: int(callrules.ResourceLeaseLifetime.Seconds()), Available: true, Readiness: "checked_on_start"}}
 	for i := range out.Resources {
 		v := &out.Resources[i]
 		v.Status = "registered"
