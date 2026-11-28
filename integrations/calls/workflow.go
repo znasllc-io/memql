@@ -447,23 +447,11 @@ func (s *Service) workflowRunCommand(ctx context.Context, site callrules.SiteRef
 	}
 	defer func() { release() }()
 	ctx = memql.ContextWithFreshRead(ctx)
-	held, _, err = s.session(ctx, site, token, s.now())
+	actor, err := s.readWorkflowActor(ctx, site, token, *held, *seat, *room, req.Action)
 	if err != nil {
 		return out, err
 	}
-	seat, room, err = s.seatAndRoom(ctx, site.OwnerUserID, held)
-	if err != nil {
-		return out, err
-	}
-	if room == nil || seat == nil || !seat.occupying() {
-		return out, notHost()
-	}
-	if room.SiteID != site.SiteID || room.ID != lockedRoomID {
-		return out, notHost()
-	}
-	if err = s.workflowAgentAllowed(ctx, site, held.KeyID, req.Action); err != nil {
-		return out, err
-	}
+	held, seat, room = actor.session, actor.seat, actor.room
 	if room.ScheduledCallID != "" && seat.Host {
 		binding, e := s.workflowLiveBinding(ctx, site, *room)
 		if e != nil {
@@ -908,28 +896,54 @@ func (s *Service) workflowRunCommand(ctx context.Context, site callrules.SiteRef
 	return out, nil
 }
 
+type workflowActor struct {
+	session *sessionRow
+	seat    *seatRow
+	room    *roomRow
+}
+
 // The room gate fences normal admission changes, but account-session,
 // credential and grant revocation can commit independently while provider I/O
 // is pending. Use the same checked session/agent rules as request admission and
 // require its exact seat generation and role before returning private guidance.
 func (s *Service) workflowCurrentActor(ctx context.Context, site callrules.SiteRef, token string, held sessionRow, seat seatRow, room roomRow, action string) error {
+	_, err := s.readWorkflowActor(ctx, site, token, held, seat, room, action)
+	return err
+}
+
+// Return the rows that passed the fresh authorization check. A caller holding
+// the room gate can use those rows for its projection without reading the
+// session, credential and membership twice in immediate succession.
+func (s *Service) readWorkflowActor(ctx context.Context, site callrules.SiteRef, token string, held sessionRow, seat seatRow, room roomRow, action string) (*workflowActor, error) {
 	fresh := memql.ContextWithFreshRead(ctx)
-	current, _, err := s.session(fresh, site, token, s.now())
-	if err != nil {
-		return err
+	// Both lookups start from the previously authenticated seat. Recheck their
+	// exact association below before using any rows, including across reentry.
+	var current *sessionRow
+	var member *seatRow
+	var currentRoom *roomRow
+	var sessionErr, membershipErr error
+	callReadPair(func() {
+		current, _, sessionErr = s.session(fresh, site, token, s.now())
+	}, func() {
+		member, currentRoom, membershipErr = s.seatAndRoom(fresh, site.OwnerUserID, &held)
+	})
+	if sessionErr != nil {
+		return nil, sessionErr
 	}
 	if current.ID != held.ID || current.KeyID != held.KeyID || current.CredentialID != held.CredentialID || current.RoomID != room.ID || current.SeatID != seat.ID {
-		return callrules.ErrNoSession
+		return nil, callrules.ErrNoSession
 	}
-	if err = s.workflowAgentAllowed(fresh, site, current.KeyID, action); err != nil {
-		return err
+	if err := s.workflowAgentAllowed(fresh, site, current.KeyID, action); err != nil {
+		return nil, err
 	}
-	member, currentRoom, err := s.seatAndRoom(fresh, site.OwnerUserID, current)
-	if err != nil {
-		return err
+	if membershipErr != nil {
+		return nil, membershipErr
 	}
 	if member == nil || currentRoom == nil || currentRoom.ID != room.ID || currentRoom.SiteID != site.SiteID || !member.occupying() || member.ID != seat.ID || member.Identity != seat.Identity || !member.JoinedAt.Equal(seat.JoinedAt) || member.Host != seat.Host || member.Kind != seat.Kind {
-		return callrules.ErrNoSession
+		return nil, callrules.ErrNoSession
 	}
-	return s.agentSeatAllowed(fresh, *currentRoom, *member)
+	if err := s.agentSeatAllowed(fresh, *currentRoom, *member); err != nil {
+		return nil, err
+	}
+	return &workflowActor{session: current, seat: member, room: currentRoom}, nil
 }

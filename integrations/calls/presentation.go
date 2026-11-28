@@ -32,20 +32,11 @@ func (s *Service) workflowPresentation(ctx context.Context, site callrules.SiteR
 		return out, e
 	}
 	e = s.mediaSignalGated(ctx, *hint, mediaSignalBinding{}, func(ctx context.Context, room roomRow) error {
-		held, _, e := s.session(ctx, site, token, s.now())
+		actor, e := s.readWorkflowActor(ctx, site, token, *held, *seat, room, req.Action)
 		if e != nil {
 			return e
 		}
-		seat, current, e := s.seatAndRoom(ctx, site.OwnerUserID, held)
-		if e != nil {
-			return e
-		}
-		if seat == nil || current == nil || current.ID != room.ID || !seat.occupying() {
-			return notHost()
-		}
-		if e = s.workflowCurrentActor(ctx, site, token, *held, *seat, room, req.Action); e != nil {
-			return e
-		}
+		held, seat := actor.session, actor.seat
 		v, e := s.store.workflowState(ctx, site.OwnerUserID, workflowStateID(site.SiteID, "run", room.ID))
 		if e != nil {
 			return e
@@ -160,20 +151,11 @@ func (s *Service) workflowPresentation(ctx context.Context, site callrules.SiteR
 		return out, e
 	}
 	e = s.mediaSignalGated(ctx, *hint, mediaSignalBinding{}, func(ctx context.Context, room roomRow) error {
-		held, _, e := s.session(ctx, site, token, s.now())
+		actor, e := s.readWorkflowActor(ctx, site, token, *held, *seat, room, req.Action)
 		if e != nil {
 			return e
 		}
-		seat, current, e := s.seatAndRoom(ctx, site.OwnerUserID, held)
-		if e != nil {
-			return e
-		}
-		if seat == nil || current == nil || current.ID != room.ID || !seat.occupying() {
-			return notHost()
-		}
-		if e = s.workflowCurrentActor(ctx, site, token, *held, *seat, room, req.Action); e != nil {
-			return e
-		}
+		seat := actor.seat
 		v, e := s.store.workflowState(ctx, room.OwnerUserID, workflowStateID(room.SiteID, "run", room.ID))
 		if e != nil {
 			return e

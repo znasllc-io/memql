@@ -52,38 +52,46 @@ func (o signalTransportOutcome) summary() string {
 	return string(b)
 }
 
-// Regression for gate transport contention alongside normal room polling. Real
-// funded account credentials, two services/pools over the same native graph,
-// actual five-key gates, two Forward streams, Workflow(snapshot) and guarded
-// provider reconciliation. The provider remains the existing fake inventory;
-// this proves signalling progress under injected latency, not production RTP.
+// Two authenticated participants in an Insights room keep sending frames while
+// both clients poll the active Skill, its private Questions and its presentation
+// policy. The native graph and gate pools are real. Provider inventory is fake.
 func TestMediaSignalDatabaseGateTransportWithBackgroundPolling(t *testing.T) {
 	for _, wireDelay := range []time.Duration{60 * time.Millisecond} {
 		t.Run(wireDelay.String(), func(t *testing.T) {
-			cw := newCallWorld(t, "signal-gate-wire", 10)
+			cw, key, commerce, start, skill := questionFixture(t)
 			if cw == nil {
 				return
 			}
 			ctx := context.Background()
-			_, host, _ := allowanceAccount(t, cw, "day")
-			_, guest, _ := allowanceAccount(t, cw, "day")
-			start, err := cw.svc.Start(ctx, host, callrules.StartBody{Name: "Transport host", Confirm: confirmed})
+			host, err := cw.svc.Session(ctx, cw.ref, key.result.Session.Token)
 			require.NoError(t, err)
-			host, err = cw.svc.Session(ctx, cw.ref, host.Token)
+			guestKey := accountRegister(t, cw, newSoftwareAuthenticator(t))
+			commerceVerified(t, cw, guestKey)
+			joined, guest, err := cw.rejoin(*guestKey.result.Session, start.Call.GuestToken)
 			require.NoError(t, err)
-			joined, guest, err := cw.rejoin(guest, start.Call.GuestToken)
-			require.NoError(t, err)
+			require.Equal(t, callrules.OutcomeAdmit, joined.Outcome)
 			replica := allowanceReplica(t, cw)
+			replica.commerce = func() CommerceConfig { return *commerce }
 			traces := &lockedBuffer{}
 			cw.svc.logger = slog.New(slog.NewJSONHandler(traces, nil))
 			replica.logger = cw.svc.logger
 			hostLease, err := cw.svc.BeginMediaSignal(ctx, start.Join.Pass)
 			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, hostLease.Close(ctx, true)) })
 			require.NoError(t, hostLease.Confirm(ctx))
 			guestLease, err := replica.BeginMediaSignal(ctx, joined.Pass)
 			require.NoError(t, err)
 			cw.media.setPresent(start.Call.ID, person(hostLease.Identity), person(guestLease.Identity))
+			t.Cleanup(func() { require.NoError(t, guestLease.Close(ctx, true)) })
 			require.NoError(t, guestLease.Confirm(ctx))
+			submitted, err := replica.Workflow(ctx, cw.ref, guest.Token, questionRequest(t, cw, guest, skill, "question_submit", "wire-question", "Fixture question?"))
+			require.NoError(t, err)
+			require.NotNil(t, submitted.QuestionReceipt)
+			questionID := submitted.QuestionReceipt.ID
+			queues := []callrules.WorkflowRequest{
+				questionRequest(t, cw, host, skill, "questions", "", ""),
+				questionRequest(t, cw, guest, skill, "questions", "", ""),
+			}
 			var gateQueries atomic.Int64
 			pools := []*sql.DB{}
 			for _, service := range []*Service{cw.svc, replica} {
@@ -123,14 +131,14 @@ func TestMediaSignalDatabaseGateTransportWithBackgroundPolling(t *testing.T) {
 			keys, err := cw.svc.mediaSignalGateKeys(ctx, *room, mediaSignalBinding{})
 			require.NoError(t, err)
 			require.Len(t, keys, 5)
-			t.Logf("shape gatekeys=%d gate_transport_query_delay=%s native_named_read_delay=30ms replicas=2 two_forward_streams=12frames_each workflow_snapshot_two_sessions_every=5s audit_every=5s cycles=3", len(keys), wireDelay)
+			t.Logf("shape gatekeys=%d gate_transport_query_delay=%s native_named_read_delay=30ms replicas=2 two_forward_streams=12frames_each active_skill_snapshot_questions_presentation_two_sessions_every=5s audit_every=5s cycles=3", len(keys), wireDelay)
 			run, cancel := context.WithTimeout(ctx, 45*time.Second)
 			defer cancel()
 			begin := make(chan struct{})
-			results := make(chan signalTransportOutcome, 5)
+			results := make(chan signalTransportOutcome, 9)
 			var wg sync.WaitGroup
 			var callbacks atomic.Int64
-			started := time.Now()
+			var started time.Time
 			for i, lease := range []*callrules.MediaSignalAdmission{hostLease, guestLease} {
 				i, lease := i, lease
 				wg.Add(1)
@@ -171,32 +179,58 @@ func TestMediaSignalDatabaseGateTransportWithBackgroundPolling(t *testing.T) {
 				}
 				return nil
 			}
+			expected := map[string]int{"forward-0": 12, "forward-1": 12, "audit": 3}
 			for i, session := range []callrules.Session{host, guest} {
-				i, session := i, session
 				service := []*Service{cw.svc, replica}[i]
-				wg.Add(1)
-				go func() {
-					defer wg.Done()
-					<-begin
-					o := signalTransportOutcome{Name: fmt.Sprintf("snapshot-%d", i)}
-					for n := 0; n < 3; n++ {
-						if e := waitUntil(started.Add(time.Duration(n) * 5 * time.Second)); e != nil {
-							o.Failure = mediaSignalFailure(e)
-							results <- o
-							return
+				requests := []callrules.WorkflowRequest{
+					{Action: "snapshot"},
+					queues[i],
+					{Action: "presentation_status"},
+				}
+				for _, request := range requests {
+					name := fmt.Sprintf("%s-%d", request.Action, i)
+					expected[name] = 3
+					wg.Add(1)
+					go func() {
+						defer wg.Done()
+						<-begin
+						o := signalTransportOutcome{Name: name}
+						defer func() { results <- o }()
+						for n := 0; n < 3; n++ {
+							if e := waitUntil(started.Add(time.Duration(n) * 5 * time.Second)); e != nil {
+								o.Failure = mediaSignalFailure(e)
+								return
+							}
+							at := time.Now()
+							state, e := service.Workflow(run, cw.ref, session.Token, request)
+							o.DurationsMS = append(o.DurationsMS, time.Since(at).Milliseconds())
+							if e != nil {
+								o.Failure = mediaSignalFailure(e)
+								return
+							}
+							switch request.Action {
+							case "snapshot":
+								if state.Run == nil || state.Run.ID != skill.ID {
+									o.Failure = "active Skill missing"
+								}
+							case "questions":
+								q := state.Questions
+								if q == nil || len(q.Items) != 1 || q.Items[0].ID != questionID || q.Selected != nil ||
+									q.Items[0].CanSelect != (i == 0) || q.Items[0].Own != (i == 1) {
+									o.Failure = "private question or actor permissions incorrect"
+								}
+							case "presentation_status":
+								if state.Presentation == nil || state.Presentation.RunID != skill.ID || state.Presentation.Active {
+									o.Failure = "presentation status incorrect"
+								}
+							}
+							if o.Failure != "" {
+								return
+							}
+							o.Succeeded++
 						}
-						at := time.Now()
-						_, e := service.Workflow(run, cw.ref, session.Token, callrules.WorkflowRequest{Action: "snapshot"})
-						o.DurationsMS = append(o.DurationsMS, time.Since(at).Milliseconds())
-						if e != nil {
-							o.Failure = mediaSignalFailure(e)
-							results <- o
-							return
-						}
-						o.Succeeded++
-					}
-					results <- o
-				}()
+					}()
+				}
 			}
 			wg.Add(1)
 			go func() {
@@ -221,10 +255,10 @@ func TestMediaSignalDatabaseGateTransportWithBackgroundPolling(t *testing.T) {
 				}
 				results <- o
 			}()
+			started = time.Now()
 			close(begin)
 			wg.Wait()
 			close(results)
-			expected := map[string]int{"forward-0": 12, "forward-1": 12, "snapshot-0": 3, "snapshot-1": 3, "audit": 3}
 			for o := range results {
 				t.Log(o.summary())
 				want, known := expected[o.Name]

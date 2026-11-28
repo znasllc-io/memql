@@ -208,6 +208,14 @@ concurrent End/first-start and End/switch, and replica recovery after caller
 revocation or a partial native end. These native tests do not establish WHIP
 transport, decoded tracks or browser media acceptance.
 
+An active Skill can have two authenticated viewers polling the session, private
+Questions and presentation permissions while their signaling connections continue
+to send frames. The workflow handlers use the freshly checked session and seat
+from the same room-gated authorization decision. They check the actor again
+after provider observation and before disclosing private Questions.
+`TestMediaSignalDatabaseGateTransportWithBackgroundPolling` exercises both
+signaling streams against PostgreSQL alongside all six reads and reconciliation.
+
 Regression evidence is in `media_signal_test.go`, `media_signal_db_test.go` and
 `media_signal_epoch_db_test.go`: delayed admission preserves a readable pending
 journal and the exact 20-second forwarding bound; signed binding tampering, stale

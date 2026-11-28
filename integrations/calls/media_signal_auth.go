@@ -368,7 +368,7 @@ func (s *Service) mediaSignalMembership(ctx context.Context, r roomRow, b mediaS
 	var seats []seatRow
 	var journal *agentAdmissionJournal
 	var seatErr, journalErr error
-	mediaSignalReadPair(func() {
+	callReadPair(func() {
 		seats, seatErr = s.store.seatsForRoom(ctx, r.OwnerUserID, r.ID)
 	}, func() {
 		journal, journalErr = s.store.agentAdmissions(ctx, r.OwnerUserID, r.ID)
@@ -408,7 +408,7 @@ func (s *Service) mediaSignalMembership(ctx context.Context, r roomRow, b mediaS
 // Both reads finish before the caller can release its gates, even on panic.
 // Re-panic on the calling goroutine to preserve its existing recovery boundary;
 // a child read must not turn a recoverable request panic into a process crash.
-func mediaSignalReadPair(first, second func()) {
+func callReadPair(first, second func()) {
 	var reads sync.WaitGroup
 	var childPanic any
 	reads.Add(1)
