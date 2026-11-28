@@ -681,9 +681,6 @@ func (s *Service) workflowRunCommand(ctx context.Context, site callrules.SiteRef
 		if bindings == nil {
 			bindings = map[string]string{}
 		}
-		if bindings["facilitator"] != "" && bindings["facilitator"] != seat.ID {
-			return out, accountRefusal("workflow_facilitator_binding")
-		}
 		if _, ok := bindings["facilitator"]; !ok {
 			for _, role := range d.Roles {
 				if role.ID == "facilitator" {
@@ -693,6 +690,9 @@ func (s *Service) workflowRunCommand(ctx context.Context, site callrules.SiteRef
 		}
 		if err = s.workflowBindings(ctx, site, *room, d, bindings); err != nil {
 			return out, err
+		}
+		if bindings["facilitator"] != "" && bindings["facilitator"] != seat.ID {
+			return out, accountRefusal("workflow_facilitator_binding")
 		}
 		rev, epoch := int64(1), int64(1)
 		if v.Run != nil {
