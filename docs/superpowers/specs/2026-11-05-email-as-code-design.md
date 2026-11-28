@@ -1,7 +1,7 @@
 # Email as code: templates and a brand kit in a product repository
 
 - **Date:** 2026-11-05
-- **Status:** designed by the controller under the owner's standing direction ("just get it done end to end"), from the decisions the owner took on 2026-11-04 in the email program's brainstorm. The owner reviews it with the build.
+- **Status:** built (2026-11-26) on `main`'s base: the plan's tasks 1 to 3 ported from `feat/email-as-code`, 4 to 9 built after, and the plan deleted as shipped. Designed by the controller under the owner's standing direction ("just get it done end to end"), from the decisions the owner took on 2026-11-04 in the email program's brainstorm. The owner reviews it with the build. Where the build differs from this design, [Planning revisions](#planning-revisions) says so and why.
 - **Program:** the Fylo email program, sub-project **D** of four. A, composing an email from a layout, is `2026-11-04-email-composition-design.md`. B carries Fylo's eleven emails to production. C is the OS's create-template wait and autosave.
 - **Builds on:** A (layouts, brand kits, templates with a composition), packages and deployables (`docs/public/operate/packages.md`), and the existing `campaigns` package section (sending setup, exported for review and commit).
 - **Deadline context:** Fylo's engagement closes 2026-11-20. D ships beside A, so B can carry the eleven emails through it.
@@ -131,3 +131,21 @@ A person's own save carries `packageSource` and `pendingVersion` forward unchang
 - organization layouts as files (layouts are built in);
 - journeys, audiences and senders as files;
 - a diff view between a template and its waiting version (the person opens both).
+
+## Planning revisions
+
+What the build decided that the design did not say, or did differently, and why.
+
+- **The export's sync stamp records the revision the export read**, not the revision its own write makes. A row counts as untouched since its sync only at the synced revision, so an exported template is never updated in place by a later file: a different version waits for Use it. An export is not a commit, and a file left uncommitted means the package still carries an older version, which must not replace the person's work. Use it is what makes such a template follow its file again. A template saved while it is exported is refused, never stamped.
+- **Use it on a ready template is judged as publishing it**: under the template's own purpose, and refused for a merge tag no send fills in. `main` gained template purposes and the unknown-tag refusal on publish after this design; one rule (`publishCheck`) now serves both.
+- **What the seed stage did is a line per file on the run's report** (`report.email.seeded`, recorded again after the stage), shown on the run's page: the deployment has no notes field, and the report is what a person reads about a run.
+- **A run that places only candidates seeds nothing**, as it records no DSL domains: the candidate is not what anyone is served.
+- **Auto-deploy's plan names whether a deploy writes templates and a brand kit, not what they say**: an edit confirms itself, a first `email/` folder or `brand.json` waits for a person.
+- **The seed stage is drawn on a run's rail only for a package with emails**, so every other package's rail is unchanged.
+- **The OS Brand page's notice stands under its title**, not above the preview: on a narrow window the preview sits below every group.
+- **Export emails in the OS is for the package the Package section has loaded**, whose name it records, and is absent without one.
+- **VS Code offers Use it and Dismiss on a template opened as itself.** On a Library file published as the template it says a version waits and to decide in the Email app, because acting there would part the file from its template. The extension has no Brand view, so it exports templates only.
+- **A template's purpose (marketing or transactional) is not part of its file.** It is not in this design's file format, so a template seeded into a new organization is marketing until somebody changes it, and an exported file does not say it. Carrying it in the file is the owner's call.
+- **The reads that find a package's templates are the organization's.** `templateForPackage` (the seed and the export) and `templatesForAccount` (the export's list) carry no creator conjunct, as `templateForSource` and `templates` do, and are adjudicated as such in the row-authz gates (memql#5598): a deploy a colleague confirms must find the template a person exported, or it would make a second one for the same file. `TestThePackageReadsAreTheOrganizations` holds it, and a member of another organization reads none of it.
+- **Testing.** The stage is tested on the packages offline harness, and the builtin it calls on the campaigns DB lane through the same call rendering, rather than by one DB test across both packages. Section 7's acceptance on a local stack was not run in the build session: the machine's local stack belonged to other sessions. It remains to be run before the first real deploy of a package with emails.
+

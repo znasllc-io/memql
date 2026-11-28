@@ -12,9 +12,11 @@ import (
 )
 
 // analyze_email_test.go -- what analysis says about a package's email/ folder
-// (email as code, plan task 5): how many templates and whether a brand kit,
-// each file the seed will skip and why, and nothing at all for a package with
-// no email/ folder, which deploys exactly as it did.
+// (email as code, section 2 of
+// docs/superpowers/specs/2026-11-05-email-as-code-design.md): how many
+// templates and whether a brand kit, each file the seed will skip and why, and
+// nothing at all for a package with no email/ folder, which deploys exactly as
+// it did.
 
 // emailPackage is validPackage with an email/ folder: the emaildoc package
 // fixture (two templates, one with a picture beside it, and a brand kit with

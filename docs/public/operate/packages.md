@@ -417,7 +417,7 @@ mechanism has a known hole on exactly this pair.
 ## The order, and why it never changes
 
 ```
-fetch -> analyze -> confirm -> build -> stage -> roll -> publish
+fetch -> analyze -> confirm -> build -> stage -> roll -> seed emails -> publish
 ```
 
 reversed on rollback:
@@ -431,6 +431,13 @@ app has to stop using the schema before the schema changes. **A failure
 anywhere before `publish` leaves every site serving exactly what it was
 serving** -- ordering is what makes a partial deploy structurally impossible
 rather than merely unlikely.
+
+**Seeding emails** (`seeding_email`) brings the package's `email/` files into
+its organization ([Emails as files](#emails-as-files)). It comes after the roll
+because a template may use the DSL that just rolled, and it never fails the
+deploy, so it can stand before the publish without ever stopping it. A package
+with no `email/` folder never reaches it, and a run enters it only when an
+email file changed.
 
 **A package with no DSL, or whose DSL is byte-identical to what is already
 staged, skips `stage` and `roll` entirely.** Nothing restarts and the deploy
@@ -561,6 +568,7 @@ says what the stage the run reached can have changed:
 |---|---|
 | Before `rolling` | Nothing. Every site is still serving what it was serving |
 | `rolling` | The DSL it carried may already be live. No site was published |
+| `seeding_email` | The DSL it carried may already be live, and some of its emails may already be in the organization, as drafts or as versions that wait. No site was published |
 | `publishing` | The DSL it carried may already be live, and some sites may already be serving the new version |
 
 Read the exact deployment attempt before acting again. **Retry** runs the same
@@ -1030,6 +1038,53 @@ and the log -- not where the stop is.
 | The Fleet route (a seam, with no consumer) | `component/packages/fleetbuild.go` |
 | The surface | `clients/os/src/apps/deployables/` |
 
+
+## Emails as files
+
+A package can carry its organization's emails (email as code), discovered like
+`dsl/` and declared nowhere:
+
+```
+email/
+  brand.json                     the organization's brand kit
+  brand/<picture>                its pictures
+  templates/<slug>.email.json    one template each: an email document plus "name"
+  templates/<slug>/<picture>     that template's pictures
+```
+
+A picture in a file is `file:<path>`, relative to `email/`, a PNG, JPEG or GIF
+of at most 1 MiB that is in the tree; a Library picture (`artifact:`) means
+nothing on another cluster and is refused. A slug is 1 to 80 lowercase letters,
+digits and dashes. A package carries at most 200 templates, a template at most
+8 pictures and 2 MiB with its pictures inlined. The file formats, the waiting
+versions and the export that writes these files are in
+[Campaign sending](campaign-sending.md#email-as-code).
+
+**Analysis** reads the folder exactly as the deploy will and reports how many
+templates, whether a brand kit, and each file the seed will skip with the
+sentence why (`report.email`). A broken email file is **never fatal**: it must
+not block a storefront fix. The deploy review shows the emails, for the
+package's organization by name.
+
+**The seed stage** sends every file whose hash the organization does not already
+hold to `campaignSeedPackageEmail`, as the deploy's actor (the person who
+confirmed it, or the owner an automatic run borrows, judged by their own role
+and memberships) with the organization permissions of a person's save. A new
+file arrives as a draft; a draft nobody edited since its last sync is updated in
+place; anything else keeps what it has and the file's version **waits** for
+**Use it** or **Dismiss**. Nothing is deleted and nothing is published. Every
+answer, a refusal included, is a line on the run's report, shown on the run's
+page; the stage never fails the deploy and nothing is rolled back.
+
+- **The package's organization** is `v1:platform:package.accountId`. A package
+  with none seeds nothing, and the run says so.
+- **A run that places only candidates seeds nothing**: the candidate is not what
+  anyone is served, so the organization's emails do not follow its tree.
+- **Auto-deploy**: whether a deploy writes templates and a brand kit is part of
+  the plan a person confirmed; what the emails say is not. A push that edits or
+  adds templates confirms itself; one that first brings `email/` or
+  `brand.json` waits for a person.
+- **Rollback** never runs the stage and touches no email.
 
 ## Campaign email configuration
 

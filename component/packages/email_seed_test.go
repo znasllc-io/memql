@@ -12,11 +12,12 @@ import (
 	"github.com/znasllc-io/memql/component/edge"
 )
 
-// email_seed_test.go -- the seeding_email stage (email as code, plan task 6)
-// on the offline harness: where it sits in the D6 order, what it sends and as
-// whom, the line it records for each file, that it never fails a deploy, the
-// runs it leaves alone, and that a package with no email/ folder deploys
-// exactly as it did before the stage existed.
+// email_seed_test.go -- the seeding_email stage (email as code, section 3 of
+// docs/superpowers/specs/2026-11-05-email-as-code-design.md) on the offline
+// harness: where it sits in the D6 order, what it sends and as whom, the line
+// it records for each file, that it never fails a deploy, the runs it leaves
+// alone, and that a package with no email/ folder deploys exactly as it did
+// before the stage existed.
 
 const seedStatement = "builtin campaignSeedPackageEmail"
 
