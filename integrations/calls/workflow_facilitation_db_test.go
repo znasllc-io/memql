@@ -2,11 +2,13 @@ package calls
 
 import (
 	"context"
+	"database/sql"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 	callrules "github.com/znasllc-io/memql/component/calls"
+	"github.com/znasllc-io/memql/component/memql"
 )
 
 func TestWorkflowOneFacilitatorBeforeAndDuringSkill(t *testing.T) {
@@ -104,6 +106,67 @@ func TestWorkflowDelegatedGuestCanSetAndClearPresenter(t *testing.T) {
 	require.True(t, reclaimed.Presentation.CanControl)
 	_, err = f.cw.svc.Workflow(ctx, f.cw.ref, f.guest.Token, f.request(t, "presentation_set", "former-facilitator", f.guest.SeatID))
 	require.ErrorIs(t, err, callrules.ErrForbidden)
+}
+
+func TestWorkflowPresenterChangeReplaysAfterPostcommitGateBusy(t *testing.T) {
+	f := newPresentationFixture(t, "presenter-replay-busy")
+	if f.cw == nil {
+		return
+	}
+	ctx := context.Background()
+	assigned := workflowDo(t, f.cw, f.key, callrules.WorkflowRequest{
+		Action: "assign_facilitator", FacilitatorSeatID: f.guest.SeatID, IdempotencyKey: "assign-before-busy",
+	})
+	request := f.request(t, "presentation_set", "present-despite-reconnect", f.guest.SeatID)
+	svc := f.cw.svc
+
+	// The first phase records the policy and operation together. Hold the real room
+	// lock on a separate connection before the second phase can confirm enforcement.
+	pool := svc.gateDB
+	defer func() { svc.gateDB = pool }()
+	gates := 0
+	var release func()
+	svc.gateDB = func() *sql.DB {
+		gates++
+		if gates == 2 {
+			var err error
+			release, err = memql.AcquireWriteGates(ctx, pool(), roomGate(f.start.Call.ID))
+			require.NoError(t, err)
+			t.Cleanup(release)
+		}
+		return pool()
+	}
+	_, err := svc.Workflow(ctx, f.cw.ref, f.guest.Token, request)
+	require.ErrorIs(t, err, memql.ErrWriteGateBusy)
+	svc.gateDB = pool
+	require.NotNil(t, release)
+	release()
+
+	stateID := workflowStateID(f.cw.site, "run", f.start.Call.ID)
+	state, err := svc.store.workflowState(memql.ContextWithFreshRead(ctx), f.cw.owner, stateID)
+	require.NoError(t, err)
+	require.NotNil(t, state)
+	require.True(t, state.Presentation.Pending)
+	require.Equal(t, request.ExpectedRevision+1, state.Run.Revision)
+	revision := state.Presentation.Revision
+	operations := len(state.Operations)
+
+	receipt, err := svc.Workflow(ctx, f.cw.ref, f.guest.Token, request)
+	require.NoError(t, err)
+	require.Equal(t, revision, receipt.Presentation.Revision)
+	require.Equal(t, "applied", receipt.Presentation.Enforcement)
+	require.Equal(t, f.guest.SeatID, receipt.Presentation.PresenterSeatID)
+	require.False(t, f.present(t, f.start.Join.Identity), "the audience's old unrestricted connection was removed")
+	state, err = svc.store.workflowState(memql.ContextWithFreshRead(ctx), f.cw.owner, stateID)
+	require.NoError(t, err)
+	require.Len(t, state.Operations, operations)
+	require.Equal(t, request.ExpectedRevision+1, state.Run.Revision)
+
+	workflowDo(t, f.cw, f.key, callrules.WorkflowRequest{
+		Action: "reclaim_facilitator", ExpectedFacilitationRevision: assigned.Facilitation.Revision, IdempotencyKey: "reclaim-after-busy",
+	})
+	_, err = svc.Workflow(ctx, f.cw.ref, f.guest.Token, request)
+	require.ErrorIs(t, err, callrules.ErrForbidden, "even a recorded request must recheck the current facilitator")
 }
 
 func TestWorkflowHostDelegatesToVersionPinnedGuestAgent(t *testing.T) {
