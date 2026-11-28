@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/znasllc-io/memql/component/auth"
+	"github.com/znasllc-io/memql/component/database/dbtest"
 	memorynodes "github.com/znasllc-io/memql/component/database/memory-nodes"
 	"github.com/znasllc-io/memql/component/identity/githubapp"
 	langparser "github.com/znasllc-io/memql/component/language/parser"
@@ -25,7 +26,7 @@ func TestSourceConnectionsPersistOwnedBindingsAndPreserveExistingPackages(t *tes
 	seedTiePrincipal(t, eng, b, auth.RoleDeveloper)
 	ctx, other := tieActorCtx(a, auth.RoleOwner), tieActorCtx(b, auth.RoleDeveloper)
 	account, credential := "source-account-"+suffix, "source-grant-"+suffix
-	mustExecute(t, eng, ctx, fmt.Sprintf(`mutation createClientAccount(accountId: %s, name: "Source test account")`, langparser.QuoteString(account)))
+	dbtest.SeedClientAccount(t, db.DB, account, "Source test account", a, "app:deployables", "app:pipelines")
 	sealed, fingerprint, err := secret.Encrypt(grantUserToken)
 	if err != nil {
 		t.Fatal(err)

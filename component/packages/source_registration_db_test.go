@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/znasllc-io/memql/component/auth"
+	"github.com/znasllc-io/memql/component/database/dbtest"
 	concept "github.com/znasllc-io/memql/component/database/memory-nodes"
 	"github.com/znasllc-io/memql/component/identity/githubapp"
 	langparser "github.com/znasllc-io/memql/component/language/parser"
@@ -59,7 +60,7 @@ func TestRepositorySourceRegistrationRestoresAcrossReplicasWithoutChangingDeploy
 	seedTiePrincipal(t, first, stranger, auth.RoleDeveloper)
 	ctx, other := tieActorCtx(owner, auth.RoleOwner), tieActorCtx(stranger, auth.RoleDeveloper)
 	account := "registration-account-" + suffix
-	mustExecute(t, first, ctx, fmt.Sprintf(`mutation createClientAccount(accountId: %s, name: "Registration tests")`, langparser.QuoteString(account)))
+	dbtest.SeedClientAccount(t, db.DB, account, "Registration tests", owner, "app:deployables", "app:pipelines")
 	sealed, fp, err := secret.Encrypt(grantUserToken)
 	if err != nil {
 		t.Fatal(err)

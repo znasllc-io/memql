@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/uptrace/bun"
+	"github.com/znasllc-io/memql/component/database/dbtest"
 
 	"github.com/znasllc-io/memql/component/auth"
 	"github.com/znasllc-io/memql/component/edge"
@@ -96,7 +97,7 @@ func TestACandidatePublishLeavesTheServingVersionOnTheRowAndTheEdgeServesBoth(t 
 	packageId := "candidate-package-" + suffix
 	seedTiePrincipal(t, eng, owner, auth.RoleOwner)
 	ownerCtx := tieActorCtx(owner, auth.RoleOwner)
-	mustExecute(t, eng, ownerCtx, fmt.Sprintf(`mutation createClientAccount(accountId: %s, name: "Candidate organization")`, langparser.QuoteString(accountId)))
+	dbtest.SeedClientAccount(t, db.DB, accountId, "Candidate organization", owner, "app:deployables", "app:pipelines")
 	createTiedPackage(t, eng, ownerCtx, packageId, "Candidate source "+suffix, accountId)
 
 	blobs := &servingBlobs{objects: map[string][]byte{}}

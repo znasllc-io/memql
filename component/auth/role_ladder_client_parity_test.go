@@ -308,7 +308,8 @@ func stripComments(src string) string {
 const osAppRegistryPath = "../../clients/os/src/apps/registry.tsx"
 
 // Account pickers are membership-scoped reads available outside the Accounts app.
-// The Accounts administration floor is mirrored by its create action.
+// The Accounts administration floor is mirrored by its profile edit action.
+// New client ownership has its own primary-owner-only creation rule.
 // appFloorMirrors maps an OS app id to the DSL file whose constructs that app
 // calls, and the floor both must state.
 //
@@ -324,7 +325,7 @@ var appFloorMirrors = []struct {
 	dslFile   string
 	construct string
 }{
-	{appID: "accounts", dslFile: "../../dsl/accounts/mutations.memql", construct: "createClientAccount"},
+	{appID: "accounts", dslFile: "../../dsl/accounts/mutations.memql", construct: "updateClientAccount"},
 }
 
 // TestAppManifestMirrorsTheEngineFloor pins the roles that may OPEN an app

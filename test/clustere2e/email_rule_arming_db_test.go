@@ -164,6 +164,7 @@ func emailReplicaDSN(t *testing.T) string {
 // Every counter is keyed by automation name or owner. A reconcile pass arms
 // EVERY active bundle in its graph, so assertions select the named rule.
 type armingReplica struct {
+	db        *bun.DB
 	bus       *events.Bus
 	eng       *memql.MemQLEngine
 	registry  *memql.AuthoredRuntimeRegistry
@@ -209,6 +210,7 @@ func newArmingReplica(t *testing.T, dsn string) *armingReplica {
 	}
 
 	r := &armingReplica{
+		db:  db,
 		bus: events.NewBus(), eng: eng, registry: memql.NewAuthoredRuntimeRegistry(),
 		fired: map[string]int{}, scheduled: map[string]int{},
 	}
@@ -292,7 +294,7 @@ func TestAnEmailRuleArmedOnOneReplicaFiresOnAnother(t *testing.T) {
 	}
 	execute(system, fmt.Sprintf(`insert("v1:identity:user", id=%s, payload={"displayName":"Rule author","primaryEmail":"%s@example.test","role":"owner","active":true})`,
 		q(short), short))
-	execute(ownerCtx, fmt.Sprintf(`mutation createClientAccount(accountId: %s, name: "Arming organization")`, q(org)))
+	dbtest.SeedClientAccount(t, a.db.DB, org, "Arming organization", short, "app:email", "app:campaigns")
 	// Server-only, so internal origin. Arming reads the template; firing is
 	// counted by the Run hook, so it need not be published.
 	execute(auth.ContextWithInternalOrigin(ownerCtx), fmt.Sprintf(`mutation createTemplate(versionTime: "2026-10-01T00:00:00Z", templateId: %s, name: "Arming template", subject: "Hello", textBody: "Hello", accountId: %s)`,

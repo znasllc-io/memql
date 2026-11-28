@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/znasllc-io/memql/component/auth"
+	"github.com/znasllc-io/memql/component/database/dbtest"
 	concept "github.com/znasllc-io/memql/component/database/memory-nodes"
 	langparser "github.com/znasllc-io/memql/component/language/parser"
 	"github.com/znasllc-io/memql/component/memql"
@@ -36,7 +37,7 @@ func TestDeploymentOpeningExcludesConcurrentReplicas(t *testing.T) {
 			seedTiePrincipal(t, first, owner, auth.RoleOwner)
 			ctx := tieActorCtx(owner, auth.RoleOwner)
 			account := "account-" + suffix
-			mustExecute(t, first, ctx, fmt.Sprintf(`mutation createClientAccount(accountId: %s, name: "Opening test")`, langparser.QuoteString(account)))
+			dbtest.SeedClientAccount(t, db.DB, account, "Opening test", owner, "app:deployables", "app:pipelines")
 			mustExecute(t, first, ctx, fmt.Sprintf(`mutation createPackage(packageId: %s, name: "Opening test", sourceKind: "repo", accountId: %s, repoUrl: %s)`, langparser.QuoteString(packageID), langparser.QuoteString(account), langparser.QuoteString("https://github.com/test/"+suffix)))
 			t.Cleanup(func() {
 				_, _ = db.NewDelete().Model((*concept.MemoryNode)(nil)).Where("id LIKE ?", "%"+suffix+"%").Exec(context.Background())

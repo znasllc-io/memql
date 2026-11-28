@@ -325,7 +325,7 @@ func TestAnEmailRuleFiresOnceWhereItsWriteHappened(t *testing.T) {
 	}
 	execute(a, system, fmt.Sprintf(`insert("v1:identity:user", id=%s, payload={"displayName":"Rule author","primaryEmail":%s,"role":"owner","active":true})`,
 		q(short), q(ownerEmail)))
-	execute(a, ownerCtx, fmt.Sprintf(`mutation createClientAccount(accountId: %s, name: "Firing organization")`, q(org)))
+	dbtest.SeedClientAccount(t, a.db.DB, org, "Firing organization", short, "app:email", "app:campaigns")
 	execute(a, auth.ContextWithInternalOrigin(ownerCtx), fmt.Sprintf(`mutation createTemplate(versionTime: "2026-10-01T00:00:00Z", templateId: %s, name: "Firing template", subject: %s, textBody: "A todo was added.", accountId: %s)`,
 		q(template), q(subject), q(org)))
 	execute(a, auth.ContextWithInternalOrigin(ownerCtx), fmt.Sprintf(`mutation updateTemplate(versionTime: "2026-10-02T00:00:00Z", templateId: %s, name: "Firing template", subject: %s, textBody: "A todo was added.", htmlBody: "<p>A todo was added.</p>", status: "ready")`, q(template), q(subject)))

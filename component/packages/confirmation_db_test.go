@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/znasllc-io/memql/component/auth"
+	"github.com/znasllc-io/memql/component/database/dbtest"
 	concept "github.com/znasllc-io/memql/component/database/memory-nodes"
 	langparser "github.com/znasllc-io/memql/component/language/parser"
 	"github.com/znasllc-io/memql/component/memql"
@@ -63,7 +64,7 @@ func newConfirmationFixtureSource(t *testing.T, source fs.FS) *confirmationFixtu
 	ctx := tieActorCtx(owner, auth.RoleOwner)
 	q := langparser.QuoteString
 	account, site := "account-"+suffix, "v1:platform:site:"+suffix
-	mustExecute(t, first, ctx, fmt.Sprintf(`mutation createClientAccount(accountId: %s, name: "Confirmation test")`, q(account)))
+	dbtest.SeedClientAccount(t, db.DB, account, "Confirmation test", owner, "app:deployables", "app:pipelines")
 	mustExecute(t, first, ctx, fmt.Sprintf(`mutation createPackage(packageId: %s, name: "acme", sourceKind: "repo", accountId: %s, repoUrl: %s)`, q(pkg), q(account), q("https://github.com/test/"+suffix)))
 	mustExecute(t, first, ctx, fmt.Sprintf(`mutation createSite(siteId: %s, hostname: %s, kind: "static", title: "Docs", bundleRef: "", accountId: %s)`, q(site), q(suffix+".example.test"), q(account)))
 	t.Cleanup(func() {

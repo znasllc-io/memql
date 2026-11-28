@@ -104,11 +104,7 @@ func TestDeliveryConsumersKeepTheirOperationalAuthority(t *testing.T) {
 		require.NoError(t, err)
 	}
 	account, group, template, rule := id+"-account", id+"-group", id+"-template", id+"-rule"
-	accountOwner := auth.ContextWithInternalOrigin(signedIn(id + "-account-owner"))
-	run(accountOwner, "mutation", "createClientAccount", map[string]any{"accountId": account, "name": "Delivery test"})
-	// The client has Email assigned before its author publishes a template.
-	_, err = db.ExecContext(ctx, `UPDATE "MemoryNodes" SET payload=jsonb_set(payload,'{allowedApps}','["app:email"]'::jsonb) WHERE concept='v1:accounts:account' AND id=?`, "v1:accounts:account:"+account)
-	require.NoError(t, err)
+	dbtest.SeedClientAccount(t, db.DB, account, "Delivery test", id+"-account-owner", "app:email")
 	eng.InvalidateCacheForConcept("v1:accounts:account")
 	run(seeder, "mutation", "writeGroup", map[string]any{"groupId": group, "name": "Delivery test", "kind": "account", "accountId": account, "status": "active"})
 	run(seeder, "mutation", "writeGroupMembership", map[string]any{"membershipId": id + "-membership", "groupId": group, "userId": id + "-author", "origin": "added", "status": "active", "accountId": account})

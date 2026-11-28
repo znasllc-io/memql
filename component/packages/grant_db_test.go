@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/znasllc-io/memql/component/auth"
+	"github.com/znasllc-io/memql/component/database/dbtest"
 	concept "github.com/znasllc-io/memql/component/database/memory-nodes"
 	"github.com/znasllc-io/memql/component/identity/githubapp"
 	langparser "github.com/znasllc-io/memql/component/language/parser"
@@ -190,7 +191,8 @@ func TestGithubAppGrantResolutionIsOwnerScopedOverRealRows(t *testing.T) {
 	i.depsOnce.Do(func() { i.deps = deps })
 
 	accountId := "grant-account-" + suffix
-	createTieAccount(t, eng, accountId)
+	seedTiePrincipal(t, eng, userA, auth.RoleDeveloper)
+	dbtest.SeedClientAccount(t, db.DB, accountId, "Grant account", userA, "app:deployables", "app:pipelines")
 	mustExecute(t, eng, ctxA, fmt.Sprintf(
 		`mutation createPackage(packageId: %s, name: "acme", sourceKind: "repo", repoUrl: %s, credentialId: %s, accountId: %s)`,
 		langparser.QuoteString(packageId), langparser.QuoteString(repoUrl), langparser.QuoteString(credentialId), langparser.QuoteString(accountId)))

@@ -58,6 +58,7 @@ import (
 	automationSteps "github.com/znasllc-io/memql/component/automations/steps"
 	"github.com/znasllc-io/memql/component/campaigns"
 	"github.com/znasllc-io/memql/component/database"
+	"github.com/znasllc-io/memql/component/database/dbtest"
 	memoryNodes "github.com/znasllc-io/memql/component/database/memory-nodes"
 	"github.com/znasllc-io/memql/component/emailrules"
 	"github.com/znasllc-io/memql/component/events"
@@ -93,11 +94,16 @@ type scenarioCase struct {
 	Resume  *scenarioResume           `json:"resume"`
 }
 
-// scenarioSeed is one write through a shipped mutation, as the scenario's
-// owner unless As names another actor. Builtin is limited to the governed
-// account-access setup in scenario_account_access_test.go; it is not a general
-// executor or a way to seed raw authority rows.
+// A scenarioSeed runs a shipped mutation or a governed account-access builtin
+// as the scenario owner or the actor named by As. ExistingClient installs a
+// previously appointed client for product scenarios sharing the test cluster.
 type scenarioSeed struct {
+	ExistingClient *struct {
+		AccountID   any    `json:"accountId"`
+		OwnerUserID any    `json:"ownerUserId"`
+		Name        string `json:"name"`
+	} `json:"existingClient,omitempty"`
+
 	Mutation string         `json:"mutation"`
 	Builtin  string         `json:"builtin"`
 	Args     map[string]any `json:"args"`
@@ -290,6 +296,12 @@ func checkScenarioShape(t *testing.T, where string, sc scenarioCase, autos map[s
 		return err == nil && fn != nil && fn.FunctionKind == "mutation"
 	}
 	for i, seed := range sc.Seed {
+		if client := seed.ExistingClient; client != nil {
+			if seed.Builtin != "" || seed.Mutation != "" || seed.As != nil || !scenarioTaggedID(client.AccountID) || !scenarioTaggedID(client.OwnerUserID) || strings.TrimSpace(client.Name) == "" {
+				t.Errorf("%s: existing client seed %d requires a tagged account, a tagged owner and a name", where, i)
+			}
+			continue
+		}
 		if seed.Builtin != "" {
 			if err := validateScenarioAccountAccessSeed(seed); err != nil {
 				t.Errorf("%s: seed %d: %v", where, i, err)
@@ -601,6 +613,14 @@ func (v *variant) seed() {
 	v.t.Helper()
 	v.mark()
 	for i, s := range v.sc.Seed {
+		if client := s.ExistingClient; client != nil {
+			// This scenario exercises a client author's campaign. Its already
+			// appointed client exists independently of the cluster's primary
+			// owner; changing the shared test cluster's self row would affect
+			// unrelated scenarios. App assignment still uses the live command.
+			dbtest.SeedClientAccount(v.t, v.rig.env.DB.DB, v.resolve(client.AccountID).(string), client.Name, v.resolve(client.OwnerUserID).(string))
+			continue
+		}
 		if s.Builtin != "" {
 			v.seedAccountAccess(fmt.Sprintf("seed %d", i), s)
 			continue
@@ -625,6 +645,11 @@ func (v *variant) write(label, mutation string, rawArgs map[string]any, as *scen
 	ctx := auth.ContextWithAccess(context.Background(), &auth.AccessContext{UserId: user, Role: role})
 	ctx = auth.ContextWithToken(ctx, &auth.TokenInfo{Subject: user})
 	ctx = auth.ContextWithInternalOrigin(ctx)
+	if mutation == "writeGroupMembership" && as == nil {
+		// The identity service persists accepted invitations at internal origin.
+		// Its addedBy field records the actual inviter.
+		ctx = auth.ContextWithSystemActor(ctx, "conformance-invitation")
+	}
 	args, _ := v.resolve(rawArgs).(map[string]any)
 	keys := make([]string, 0, len(args))
 	for k := range args {
