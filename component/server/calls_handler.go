@@ -1201,6 +1201,7 @@ func rosterReply(roster *calls.Roster) *callsRosterReply {
 // carries the media server's address, the pass and the seat's identity; a wait or a place in
 // line, when to ask again and, in line, the place counted from one.
 type callsJoinReply struct {
+	JoinMuted    bool   `json:"joinMuted,omitempty"`
 	Outcome      string `json:"outcome"`
 	URL          string `json:"url,omitempty"`
 	Pass         string `json:"pass,omitempty"`
@@ -1215,7 +1216,7 @@ type callsJoinReply struct {
 func joinReply(result calls.JoinResult) callsJoinReply {
 	return callsJoinReply{
 		Outcome: string(result.Outcome), URL: result.URL, Pass: result.Pass, Identity: result.Identity,
-		Reason: result.Reason, Host: result.Host,
+		Reason: result.Reason, Host: result.Host, JoinMuted: result.JoinMuted,
 		ExpiresInMs: callsMs(result.ExpiresIn), RetryAfterMs: callsMs(result.RetryAfter), Position: result.Position,
 	}
 }

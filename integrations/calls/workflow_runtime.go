@@ -208,6 +208,10 @@ func (s *Service) workflowObserve(ctx context.Context, site callrules.SiteRef, r
 // Projection copies all slices before redaction: a participant read cannot mutate
 // persisted definitions. Host-only and role-only text never enters that response.
 func workflowProjection(run callrules.WorkflowRun, seat seatRow, agent bool, now time.Time) callrules.WorkflowRun {
+	return workflowProjectionFor(run, seat, agent, now, seat.Host)
+}
+
+func workflowProjectionFor(run callrules.WorkflowRun, seat seatRow, agent bool, now time.Time, isFacilitator bool) callrules.WorkflowRun {
 	r := run
 	if run.Readiness != nil {
 		wait := *run.Readiness
@@ -222,7 +226,7 @@ func workflowProjection(run callrules.WorkflowRun, seat seatRow, agent bool, now
 		}
 		r.PreviousRunExit = nil
 	}
-	workflowParallelProjection(&r, run, seat, agent, now)
+	workflowParallelProjection(&r, run, seat, agent, now, isFacilitator)
 	if run.Repeat != nil {
 		frame := *run.Repeat
 		r.Repeat = &frame
@@ -244,14 +248,33 @@ func workflowProjection(run callrules.WorkflowRun, seat seatRow, agent bool, now
 		r.Definition.Instructions = ""
 		r.Definition.Materials, r.Definition.Inputs, r.Definition.Outputs = nil, nil, nil
 	}
+	privateNodes := make(map[string]bool)
+	r.FeaturedResourceIdentity = ""
 	for i, n := range r.Definition.Nodes {
+		if n.ID == r.NodeID && permitted(n.Visibility, n.RoleID) && r.Status == "running" {
+			r.FeaturedResourceIdentity = workflowFeaturedResource(run, n, now)
+		}
 		if !permitted(n.Visibility, n.RoleID) {
+			privateNodes[n.ID] = true
 			r.Definition.Nodes[i].Instructions = ""
 			r.Definition.Nodes[i].Label = "Private step"
+			r.Definition.Nodes[i].Condition = nil
+			r.Definition.Nodes[i].OnTimeout = ""
+			if n.ID == r.NodeID && !isFacilitator {
+				r.TurnTimerEndsAt = nil
+			}
 			if n.Readiness != nil {
 				spec := *n.Readiness
 				spec.Help = ""
 				r.Definition.Nodes[i].Readiness = &spec
+			}
+		}
+	}
+	if len(privateNodes) > 0 {
+		r.Definition.Edges = slices.Clone(run.Definition.Edges)
+		for index, edge := range r.Definition.Edges {
+			if privateNodes[edge.Source] || privateNodes[edge.Target] {
+				r.Definition.Edges[index].Label = ""
 			}
 		}
 	}
@@ -268,14 +291,18 @@ func workflowProjection(run callrules.WorkflowRun, seat seatRow, agent bool, now
 	if r.OvertimeSeconds > 0 {
 		n, _ := callrules.WorkflowNodeByID(run.Definition, r.NodeID)
 		if permitted(n.Visibility, n.RoleID) {
-			r.Events = append(r.Events, callrules.WorkflowEvent{ID: r.VisitID + "-overtime", At: run.AnchorAt, Type: "overtime", NodeID: r.NodeID, VisitID: r.VisitID, Message: fmt.Sprintf("%d seconds over the advisory time. End turn when ready.", r.OvertimeSeconds), Visibility: n.Visibility, RoleID: n.RoleID})
+			message := fmt.Sprintf("%d seconds over the advisory time. End turn when ready.", r.OvertimeSeconds)
+			if n.OnTimeout == "end_turn_mute" {
+				message = "The speaker’s time is up."
+			}
+			r.Events = append(r.Events, callrules.WorkflowEvent{ID: r.VisitID + "-overtime", At: run.AnchorAt, Type: "overtime", NodeID: r.NodeID, VisitID: r.VisitID, Message: message, Visibility: n.Visibility, RoleID: n.RoleID})
 		}
 	}
 	if len(r.Events) > 256 {
 		r.Events = r.Events[len(r.Events)-256:]
 	}
 	if workflowTerminal(&r) {
-		if seat.Host && (!agent || r.Hold != "human") {
+		if isFacilitator && (!agent || r.Hold != "human") {
 			r.AllowedActions = []string{"start", "change"}
 		}
 		return r
@@ -283,7 +310,7 @@ func workflowProjection(run callrules.WorkflowRun, seat seatRow, agent bool, now
 	if agent && r.Hold == "human" {
 		return r
 	}
-	if seat.Host {
+	if isFacilitator {
 		r.AllowedActions = []string{"pause", "cancel", "change", "extend"}
 		if r.Status != "running" && workflowResourceResumeCheckable(r.Blockers) {
 			r.AllowedActions = append(r.AllowedActions, "resume")
@@ -295,15 +322,25 @@ func workflowProjection(run callrules.WorkflowRun, seat seatRow, agent bool, now
 			r.AllowedActions = append(r.AllowedActions, "fallback")
 		}
 		if r.Status != "blocked" && workflowAckReady(&r) {
-			node, _ := callrules.WorkflowNodeByID(r.Definition, r.NodeID)
-			if node.Type != "effect" && (r.Parallel == nil || workflowParallelJoined(&r)) {
+			node, _ := callrules.WorkflowNodeByID(run.Definition, r.NodeID)
+			if node.Condition != nil && r.Parallel == nil && r.Status == "running" {
+				r.AllowedActions = append(r.AllowedActions, "evaluate_condition")
+			}
+			if node.Condition == nil && node.Type != "effect" && (r.Parallel == nil || workflowParallelJoined(&r)) {
 				r.AllowedActions = append(r.AllowedActions, "next")
 				if r.Parallel == nil {
 					r.AllowedActions = append(r.AllowedActions, "end_turn")
 				}
 			}
 			if workflowCanPrepareMuteNode(node) && node.RoleID != "" && r.Bindings[node.RoleID] != "" && r.Status == "running" && (r.Effect == nil || r.Effect.Status == "completed" || r.Effect.Status == "cancelled") {
-				r.AllowedActions = append(r.AllowedActions, "end_turn_mute")
+				if r.TurnTimerEndsAt != nil {
+					r.AllowedActions = append(r.AllowedActions, "disarm_turn_timer")
+				} else {
+					r.AllowedActions = append(r.AllowedActions, "end_turn_mute")
+					if node.OnTimeout == "end_turn_mute" && workflowTurnDeadline(&run).After(now) {
+						r.AllowedActions = append(r.AllowedActions, "arm_turn_timer")
+					}
+				}
 			}
 			if len(r.History) > 0 {
 				r.AllowedActions = append(r.AllowedActions, "seek")
@@ -315,10 +352,10 @@ func workflowProjection(run callrules.WorkflowRun, seat seatRow, agent bool, now
 	}
 	n, _ := callrules.WorkflowNodeByID(run.Definition, r.NodeID)
 	bound := n.RoleID != "" && r.Bindings[n.RoleID] == seat.ID
-	if (bound || seat.Host && n.RoleID == "") && (n.Type == "acknowledgment" || n.Requirements.Acknowledgment) && !slices.Contains(r.AcknowledgedSeatIDs, seat.ID) {
+	if (bound || isFacilitator && n.RoleID == "") && (n.Type == "acknowledgment" || n.Requirements.Acknowledgment) && !slices.Contains(r.AcknowledgedSeatIDs, seat.ID) {
 		r.AllowedActions = append(r.AllowedActions, "ack")
 	}
-	if !seat.Host && bound && n.Type == "turn" && r.Status == "running" && workflowAckReady(&r) {
+	if !isFacilitator && bound && n.Type == "turn" && r.Status == "running" && workflowAckReady(&r) {
 		r.AllowedActions = append(r.AllowedActions, "end_turn")
 	}
 	if slices.Contains(r.AllowedActions, "seek") {
@@ -331,9 +368,9 @@ func workflowProjection(run callrules.WorkflowRun, seat seatRow, agent bool, now
 	}
 	if r.Parallel != nil {
 		r.AllowedActions = slices.DeleteFunc(r.AllowedActions, func(action string) bool {
-			return action == "extend" || action == "ack" || action == "end_turn" || action == "end_turn_mute"
+			return action == "extend" || action == "ack" || action == "end_turn" || action == "end_turn_mute" || action == "arm_turn_timer" || action == "disarm_turn_timer"
 		})
-		if seat.Host && !slices.Contains(r.AllowedActions, "resume") {
+		if isFacilitator && !slices.Contains(r.AllowedActions, "resume") {
 			for _, branch := range r.Parallel.Branches {
 				if branch.Status == "blocked" && workflowResourceResumeCheckable(branch.Blockers) {
 					r.AllowedActions = append(r.AllowedActions, "resume")

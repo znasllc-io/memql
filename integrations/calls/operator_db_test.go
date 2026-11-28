@@ -430,16 +430,15 @@ func newWorld(t *testing.T, name string) *world {
 	w := &world{
 		t: t, eng: eng, db: db, in: in, suffix: s,
 		owner: "cl-owner-" + s, developer: "cl-developer-" + s, operator: "cl-operator-" + s, stranger: "cl-stranger-" + s,
-		account: "cl-acct-" + s, group: "cl-group-" + s,
-		site: "cl-site-" + s, second: "cl-second-" + s, lone: "cl-lone-" + s, unowned: "cl-unowned-" + s,
+		account: "cl-acct-" + s,
+		site:    "cl-site-" + s, second: "cl-second-" + s, lone: "cl-lone-" + s, unowned: "cl-unowned-" + s,
 	}
 	t.Cleanup(w.sweep)
 	w.principal(w.owner, auth.RoleWriter)
 	w.principal(w.developer, auth.RoleDeveloper)
 	w.principal(w.operator, auth.RoleOwner)
 	w.principal(w.stranger, auth.RoleWriter)
-	w.organization(w.account, w.group)
-	w.join(w.group, w.owner)
+	w.group = w.organization(w.account, w.owner)
 	w.siteRow(w.site, nil)
 	w.siteRow(w.second, nil)
 	w.siteRow(w.lone, map[string]any{"accountId": nil})
@@ -499,31 +498,13 @@ func (w *world) principal(id string, role auth.Role) {
 	})
 }
 
-func (w *world) organization(account, group string) {
+func (w *world) organization(account, owner string) string {
 	w.t.Helper()
-	w.insert("v1:accounts:account", account, map[string]any{"name": account, "status": "active", "domainStatus": "unverified"})
-	// The client was assigned Deployables before its owner enabled Calls.
-	_, err := w.db.ExecContext(context.Background(), `UPDATE "MemoryNodes" SET payload=jsonb_set(payload,'{allowedApps}','["app:deployables"]'::jsonb) WHERE concept='v1:accounts:account' AND id=?`, "v1:accounts:account:"+account)
-	require.NoError(w.t, err)
-	w.eng.InvalidateCacheForConcept("v1:accounts:account")
-	w.mutate(seedContext(), "writeGroup", map[string]any{
-		"groupId": group, "name": group, "kind": "account", "accountId": account, "status": "active",
-	})
-	w.rows = append(w.rows, "v1:identity:group:"+group)
-}
-
-func (w *world) join(group, user string) {
-	w.t.Helper()
-	parent, err := w.eng.Execute(seedContext(), `query groupById(groupId: `+langparser.QuoteString(group)+`)`)
-	require.NoError(w.t, err)
-	rows := memql.MaterializeRows(parent)
-	require.Len(w.t, rows, 1, "joining a group that is not there")
-	membership := group + "-" + user
-	w.mutate(seedContext(), "writeGroupMembership", map[string]any{
-		"membershipId": membership, "groupId": group, "userId": user, "origin": "added", "status": "active",
-		"accountId": rows[0]["accountId"],
-	})
-	w.rows = append(w.rows, "v1:identity:groupMembership:"+membership)
+	dbtest.SeedClientAccount(w.t, w.db.DB, account, account, owner, "app:deployables")
+	for _, concept := range []string{"v1:accounts:account", "v1:identity:group", "v1:identity:groupMembership"} {
+		w.eng.InvalidateCacheForConcept(concept)
+	}
+	return "acct-" + account
 }
 
 // siteRow writes a site. A RAW INSERT rather than createSite, because the fixtures
@@ -887,8 +868,8 @@ func TestTheCallsPartHeldInOneOrganizationActsOnNoOther(t *testing.T) {
 	resetBootstrap(t, w.db)
 	w.bootstrap()
 	w.installGrants()
-	otherAccount, otherGroup, otherSite := "cl-acct-b-"+w.suffix, "cl-group-b-"+w.suffix, "cl-site-b-"+w.suffix
-	w.organization(otherAccount, otherGroup)
+	otherAccount, otherSite := "cl-acct-b-"+w.suffix, "cl-site-b-"+w.suffix
+	w.organization(otherAccount, w.stranger)
 	w.siteRow(otherSite, map[string]any{"accountId": otherAccount})
 	// The owner is a writer, a member of A's group and of no group of B's; the part
 	// is granted to A's group and to nobody else.

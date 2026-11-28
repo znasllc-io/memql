@@ -57,7 +57,7 @@ func (s *Service) workflowPresentation(ctx context.Context, site callrules.SiteR
 			out.Presentation = s.presentationProjection(ctx, room, v, *seat)
 			return nil
 		}
-		if !seat.Host {
+		if !workflowFacilitates(v, room, *seat) {
 			return notHost()
 		}
 		if e = s.workflowAgentVersionAllowed(ctx, site, held.KeyID, room, req, v.Run); e != nil {
@@ -189,7 +189,7 @@ func (s *Service) presentationProjection(ctx context.Context, room roomRow, v *w
 		return nil
 	}
 	out := &callrules.PresentationStatus{RunID: v.Run.ID, VisitID: v.Run.VisitID, Audience: callrules.PublicationPermissions{Microphone: true, Camera: true, ScreenShare: true}, Enforcement: "applied", ServerNow: s.now()}
-	canControl := actor.Host && s.workflowAgentAllowed(ctx, callrules.SiteRef{SiteID: room.SiteID, OwnerUserID: room.OwnerUserID}, actor.KeyID, "presentation_set") == nil
+	canControl := workflowFacilitates(v, room, actor) && s.workflowAgentAllowed(ctx, callrules.SiteRef{SiteID: room.SiteID, OwnerUserID: room.OwnerUserID}, actor.KeyID, "presentation_set") == nil
 	if canControl && agentContextGrant(ctx) != "" {
 		canControl = s.workflowAgentVersionAllowed(ctx, callrules.SiteRef{SiteID: room.SiteID, OwnerUserID: room.OwnerUserID}, actor.KeyID, room, callrules.WorkflowRequest{Action: "presentation_set"}, v.Run) == nil
 	}

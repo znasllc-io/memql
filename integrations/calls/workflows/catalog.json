@@ -2088,5 +2088,884 @@
       }
     ],
     "entryNodeId": "agreement"
+  },
+  {
+    "id": "wildlife-watch",
+    "version": 1,
+    "revision": 1,
+    "status": "published",
+    "title": "Wildlife camera watch",
+    "description": "Watch a live bird or wildlife camera together. Chat about a sighting or simply watch.",
+    "instructions": "The host selects and starts their camera feed. Viewers can keep their own camera and microphone off throughout.",
+    "audienceJoinsMuted": true,
+    "requiresInsights": true,
+    "roles": [],
+    "nodes": [
+      {
+        "id": "welcome",
+        "type": "instruction",
+        "label": "Settle in",
+        "instructions": "The host shares the camera location and field of view. Invite viewers to watch quietly or use chat when they notice something.",
+        "visibility": "all",
+        "position": {
+          "x": 0,
+          "y": 80
+        }
+      },
+      {
+        "id": "watch",
+        "type": "readiness",
+        "label": "Watch the live camera",
+        "instructions": "Look at one part of the frame for a minute. Add a timestamp and a description to chat if you spot movement.",
+        "visibility": "all",
+        "durationSeconds": 300,
+        "requirements": {
+          "resourceIds": [
+            "camera"
+          ]
+        },
+        "readiness": {
+          "timeoutSeconds": 60,
+          "help": "The host can start the selected feed or use the camera-offline path.",
+          "fallbackNodeId": "offline"
+        },
+        "position": {
+          "x": 220,
+          "y": 80
+        }
+      },
+      {
+        "id": "look-again",
+        "type": "instruction",
+        "label": "Look closer",
+        "instructions": "Notice which details changed. Anyone can add a sighting or a question in chat.",
+        "visibility": "all",
+        "durationSeconds": 180,
+        "requirements": {
+          "resourceIds": [
+            "camera"
+          ]
+        },
+        "position": {
+          "x": 440,
+          "y": 80
+        }
+      },
+      {
+        "id": "offline",
+        "type": "instruction",
+        "label": "Camera offline",
+        "instructions": "The host can describe the last sighting in chat or wrap up the watch.",
+        "visibility": "all",
+        "position": {
+          "x": 660,
+          "y": 80
+        }
+      },
+      {
+        "id": "finish",
+        "type": "finish",
+        "label": "Close the watch",
+        "instructions": "Close the guided session when the group is ready.",
+        "visibility": "all",
+        "position": {
+          "x": 880,
+          "y": 80
+        }
+      }
+    ],
+    "edges": [
+      {
+        "id": "welcome-watch",
+        "source": "welcome",
+        "target": "watch"
+      },
+      {
+        "id": "watch-look-again",
+        "source": "watch",
+        "target": "look-again"
+      },
+      {
+        "id": "watch-offline",
+        "source": "watch",
+        "target": "offline",
+        "label": "Camera offline"
+      },
+      {
+        "id": "look-again-finish",
+        "source": "look-again",
+        "target": "finish"
+      },
+      {
+        "id": "offline-finish",
+        "source": "offline",
+        "target": "finish"
+      }
+    ],
+    "entryNodeId": "welcome",
+    "resources": [
+      {
+        "id": "camera",
+        "label": "Wildlife camera",
+        "kind": "camera",
+        "source": "camera"
+      }
+    ]
+  },
+  {
+    "id": "design-critique",
+    "version": 1,
+    "revision": 1,
+    "status": "published",
+    "title": "Shared design critique",
+    "description": "Review one design window, collect observations, and choose a revision to try.",
+    "instructions": "The host shares the selected window. Collect observations before proposing changes.",
+    "requiresInsights": true,
+    "roles": [],
+    "nodes": [
+      {
+        "id": "brief",
+        "type": "instruction",
+        "label": "Set the review question",
+        "instructions": "Name the intended audience and the decision the team needs to make.",
+        "visibility": "all",
+        "position": {
+          "x": 0,
+          "y": 80
+        }
+      },
+      {
+        "id": "inspect",
+        "type": "readiness",
+        "label": "Inspect the design",
+        "instructions": "Look through the shared design. Note one moment that supports the user and one that raises a question.",
+        "visibility": "all",
+        "durationSeconds": 120,
+        "requirements": {
+          "resourceIds": [
+            "design"
+          ]
+        },
+        "readiness": {
+          "timeoutSeconds": 45,
+          "help": "Ask the host to publish the selected window or use the verbal walkthrough.",
+          "fallbackNodeId": "walkthrough"
+        },
+        "position": {
+          "x": 220,
+          "y": 80
+        }
+      },
+      {
+        "id": "critique",
+        "type": "discussion",
+        "label": "Discuss the evidence",
+        "instructions": "Point to a detail in the shared window and explain its effect. Record the clearest opportunity.",
+        "visibility": "all",
+        "durationSeconds": 180,
+        "requirements": {
+          "resourceIds": [
+            "design"
+          ]
+        },
+        "position": {
+          "x": 440,
+          "y": 80
+        }
+      },
+      {
+        "id": "walkthrough",
+        "type": "discussion",
+        "label": "Describe the design",
+        "instructions": "The presenter describes the flow. Collect questions that need a later visual review.",
+        "visibility": "all",
+        "durationSeconds": 90,
+        "position": {
+          "x": 660,
+          "y": 80
+        }
+      },
+      {
+        "id": "revision",
+        "type": "instruction",
+        "label": "Choose a revision",
+        "instructions": "Agree on a change, an owner, and what would demonstrate improvement.",
+        "visibility": "all",
+        "position": {
+          "x": 880,
+          "y": 80
+        }
+      },
+      {
+        "id": "finish",
+        "type": "finish",
+        "label": "Finish",
+        "instructions": "Close the guided session when the group is ready.",
+        "visibility": "all",
+        "position": {
+          "x": 1100,
+          "y": 80
+        }
+      }
+    ],
+    "edges": [
+      {
+        "id": "brief-inspect",
+        "source": "brief",
+        "target": "inspect"
+      },
+      {
+        "id": "inspect-critique",
+        "source": "inspect",
+        "target": "critique"
+      },
+      {
+        "id": "inspect-walkthrough",
+        "source": "inspect",
+        "target": "walkthrough",
+        "label": "Window unavailable"
+      },
+      {
+        "id": "critique-revision",
+        "source": "critique",
+        "target": "revision"
+      },
+      {
+        "id": "walkthrough-revision",
+        "source": "walkthrough",
+        "target": "revision"
+      },
+      {
+        "id": "revision-finish",
+        "source": "revision",
+        "target": "finish"
+      }
+    ],
+    "entryNodeId": "brief",
+    "resources": [
+      {
+        "id": "design",
+        "label": "Design window",
+        "kind": "window",
+        "source": "screen_share"
+      }
+    ]
+  },
+  {
+    "id": "decision-review",
+    "version": 1,
+    "revision": 1,
+    "status": "published",
+    "title": "Decision review",
+    "description": "Test a proposal against agreed criteria, then decide or request more evidence.",
+    "instructions": "The facilitator asks for a yes or no decision and selects the matching path.",
+    "requiresInsights": true,
+    "roles": [],
+    "nodes": [
+      {
+        "id": "proposal",
+        "type": "discussion",
+        "label": "Frame the decision",
+        "instructions": "Name the proposal, who decides, and one criterion the proposal must meet.",
+        "visibility": "all",
+        "durationSeconds": 90,
+        "position": {
+          "x": 0,
+          "y": 80
+        }
+      },
+      {
+        "id": "evidence",
+        "type": "discussion",
+        "label": "Weigh the evidence",
+        "instructions": "Ask for a benefit, a risk, and a fact that could change the decision.",
+        "visibility": "all",
+        "durationSeconds": 180,
+        "position": {
+          "x": 220,
+          "y": 80
+        }
+      },
+      {
+        "id": "decision",
+        "type": "condition",
+        "label": "Does the proposal meet the criterion?",
+        "instructions": "Choose Yes to commit or No to request the missing evidence.",
+        "visibility": "all",
+        "position": {
+          "x": 440,
+          "y": 80
+        }
+      },
+      {
+        "id": "commit",
+        "type": "instruction",
+        "label": "Record the decision",
+        "instructions": "State the decision in chat with an owner and review date.",
+        "visibility": "all",
+        "position": {
+          "x": 660,
+          "y": 80
+        }
+      },
+      {
+        "id": "investigate",
+        "type": "instruction",
+        "label": "Request more evidence",
+        "instructions": "Name the open question and who will bring the answer.",
+        "visibility": "all",
+        "position": {
+          "x": 880,
+          "y": 80
+        }
+      },
+      {
+        "id": "finish",
+        "type": "finish",
+        "label": "Finish",
+        "instructions": "Close the guided session when the group is ready.",
+        "visibility": "all",
+        "position": {
+          "x": 1100,
+          "y": 80
+        }
+      }
+    ],
+    "edges": [
+      {
+        "id": "proposal-evidence",
+        "source": "proposal",
+        "target": "evidence"
+      },
+      {
+        "id": "evidence-decision",
+        "source": "evidence",
+        "target": "decision"
+      },
+      {
+        "id": "decision-commit",
+        "source": "decision",
+        "target": "commit",
+        "label": "Yes, commit"
+      },
+      {
+        "id": "decision-investigate",
+        "source": "decision",
+        "target": "investigate",
+        "label": "No, gather evidence"
+      },
+      {
+        "id": "commit-finish",
+        "source": "commit",
+        "target": "finish"
+      },
+      {
+        "id": "investigate-finish",
+        "source": "investigate",
+        "target": "finish"
+      }
+    ],
+    "entryNodeId": "proposal"
+  },
+  {
+    "id": "timed-debate",
+    "version": 1,
+    "revision": 1,
+    "status": "published",
+    "title": "Timed debate",
+    "description": "Give two speakers equal opening and response times before comparing their arguments.",
+    "instructions": "Assign a different person to each side. The facilitator can arm each speaker’s microphone handoff. Each speaker chooses when to unmute.",
+    "requiresInsights": true,
+    "roles": [
+      {
+        "id": "first",
+        "label": "First speaker",
+        "required": true
+      },
+      {
+        "id": "second",
+        "label": "Second speaker",
+        "required": true
+      }
+    ],
+    "nodes": [
+      {
+        "id": "motion",
+        "type": "instruction",
+        "label": "Introduce the motion",
+        "instructions": "Read the motion and confirm both speakers are ready for timed turns.",
+        "visibility": "all",
+        "position": {
+          "x": 0,
+          "y": 80
+        }
+      },
+      {
+        "id": "opening-a",
+        "type": "turn",
+        "label": "First opening",
+        "instructions": "State a position and one supporting reason.",
+        "visibility": "all",
+        "durationSeconds": 90,
+        "roleId": "first",
+        "onTimeout": "end_turn_mute",
+        "position": {
+          "x": 220,
+          "y": 80
+        }
+      },
+      {
+        "id": "opening-b",
+        "type": "turn",
+        "label": "Second opening",
+        "instructions": "Present an alternative and one supporting reason.",
+        "visibility": "all",
+        "durationSeconds": 90,
+        "roleId": "second",
+        "onTimeout": "end_turn_mute",
+        "position": {
+          "x": 440,
+          "y": 80
+        }
+      },
+      {
+        "id": "reply-a",
+        "type": "turn",
+        "label": "First response",
+        "instructions": "Respond to one argument and identify common ground.",
+        "visibility": "all",
+        "durationSeconds": 60,
+        "roleId": "first",
+        "onTimeout": "end_turn_mute",
+        "position": {
+          "x": 660,
+          "y": 80
+        }
+      },
+      {
+        "id": "reply-b",
+        "type": "turn",
+        "label": "Second response",
+        "instructions": "Answer the main disagreement and offer a final point.",
+        "visibility": "all",
+        "durationSeconds": 60,
+        "roleId": "second",
+        "onTimeout": "end_turn_mute",
+        "position": {
+          "x": 880,
+          "y": 80
+        }
+      },
+      {
+        "id": "compare",
+        "type": "discussion",
+        "label": "Compare the arguments",
+        "instructions": "Ask listeners which evidence changed their view. A written response in chat is welcome.",
+        "visibility": "all",
+        "durationSeconds": 90,
+        "position": {
+          "x": 1100,
+          "y": 80
+        }
+      },
+      {
+        "id": "finish",
+        "type": "finish",
+        "label": "Finish",
+        "instructions": "Close the guided session when the group is ready.",
+        "visibility": "all",
+        "position": {
+          "x": 1320,
+          "y": 80
+        }
+      }
+    ],
+    "edges": [
+      {
+        "id": "motion-opening-a",
+        "source": "motion",
+        "target": "opening-a"
+      },
+      {
+        "id": "opening-a-opening-b",
+        "source": "opening-a",
+        "target": "opening-b"
+      },
+      {
+        "id": "opening-b-reply-a",
+        "source": "opening-b",
+        "target": "reply-a"
+      },
+      {
+        "id": "reply-a-reply-b",
+        "source": "reply-a",
+        "target": "reply-b"
+      },
+      {
+        "id": "reply-b-compare",
+        "source": "reply-b",
+        "target": "compare"
+      },
+      {
+        "id": "compare-finish",
+        "source": "compare",
+        "target": "finish"
+      }
+    ],
+    "entryNodeId": "motion"
+  },
+  {
+    "id": "quiet-coworking",
+    "version": 1,
+    "revision": 1,
+    "status": "published",
+    "title": "Quiet coworking",
+    "description": "Choose individual goals, work quietly together, and share an optional check-in.",
+    "instructions": "Keep microphones optional. The host can extend the focus block or end it early.",
+    "audienceJoinsMuted": true,
+    "requiresInsights": true,
+    "roles": [],
+    "nodes": [
+      {
+        "id": "goal",
+        "type": "instruction",
+        "label": "Set a focus goal",
+        "instructions": "Choose one task. Share it in chat if you would like a check-in.",
+        "visibility": "all",
+        "durationSeconds": 60,
+        "position": {
+          "x": 0,
+          "y": 80
+        }
+      },
+      {
+        "id": "focus",
+        "type": "instruction",
+        "label": "Work quietly",
+        "instructions": "Work on your own task. Keep chat available for brief questions.",
+        "visibility": "all",
+        "durationSeconds": 1200,
+        "position": {
+          "x": 220,
+          "y": 80
+        }
+      },
+      {
+        "id": "check-in",
+        "type": "condition",
+        "label": "Would another focus block help?",
+        "instructions": "The facilitator can offer a second shorter block or move to wrap-up.",
+        "visibility": "all",
+        "position": {
+          "x": 440,
+          "y": 80
+        }
+      },
+      {
+        "id": "second-block",
+        "type": "instruction",
+        "label": "Finish the next piece",
+        "instructions": "Pick a smaller follow-up task and work quietly.",
+        "visibility": "all",
+        "durationSeconds": 600,
+        "position": {
+          "x": 660,
+          "y": 80
+        }
+      },
+      {
+        "id": "recap",
+        "type": "instruction",
+        "label": "Share an optional check-in",
+        "instructions": "Post a win, a blocker, or your next step in chat if you like.",
+        "visibility": "all",
+        "position": {
+          "x": 880,
+          "y": 80
+        }
+      },
+      {
+        "id": "finish",
+        "type": "finish",
+        "label": "Finish",
+        "instructions": "Close the guided session when the group is ready.",
+        "visibility": "all",
+        "position": {
+          "x": 1100,
+          "y": 80
+        }
+      }
+    ],
+    "edges": [
+      {
+        "id": "goal-focus",
+        "source": "goal",
+        "target": "focus"
+      },
+      {
+        "id": "focus-check-in",
+        "source": "focus",
+        "target": "check-in"
+      },
+      {
+        "id": "check-in-second-block",
+        "source": "check-in",
+        "target": "second-block",
+        "label": "One more block"
+      },
+      {
+        "id": "check-in-recap",
+        "source": "check-in",
+        "target": "recap",
+        "label": "Wrap up"
+      },
+      {
+        "id": "second-block-recap",
+        "source": "second-block",
+        "target": "recap"
+      },
+      {
+        "id": "recap-finish",
+        "source": "recap",
+        "target": "finish"
+      }
+    ],
+    "entryNodeId": "goal"
+  },
+  {
+    "id": "panel",
+    "version": 2,
+    "revision": 2,
+    "status": "published",
+    "title": "Panel discussion",
+    "description": "Hear two perspectives with equal speaking time, then open the floor for questions.",
+    "instructions": "Assign the two panelists before starting. Explain the turn length and ask people to put audience questions in chat.",
+    "requiresInsights": true,
+    "roles": [
+      {
+        "id": "panelist-one",
+        "label": "First panelist",
+        "required": true
+      },
+      {
+        "id": "panelist-two",
+        "label": "Second panelist",
+        "required": true
+      }
+    ],
+    "nodes": [
+      {
+        "id": "question",
+        "type": "instruction",
+        "label": "Introduce the panel question",
+        "instructions": "Name the topic and ask each panelist to draw on a different example.",
+        "visibility": "all",
+        "position": {
+          "x": 0,
+          "y": 80
+        }
+      },
+      {
+        "id": "perspective-one",
+        "type": "turn",
+        "label": "First perspective",
+        "instructions": "Panelist one shares an example and what it illustrates.",
+        "visibility": "all",
+        "durationSeconds": 120,
+        "roleId": "panelist-one",
+        "onTimeout": "end_turn_mute",
+        "position": {
+          "x": 220,
+          "y": 80
+        }
+      },
+      {
+        "id": "perspective-two",
+        "type": "turn",
+        "label": "Second perspective",
+        "instructions": "Panelist two adds a different experience or challenges an assumption.",
+        "visibility": "all",
+        "durationSeconds": 120,
+        "roleId": "panelist-two",
+        "onTimeout": "end_turn_mute",
+        "position": {
+          "x": 440,
+          "y": 80
+        }
+      },
+      {
+        "id": "questions",
+        "type": "discussion",
+        "label": "Take audience questions",
+        "instructions": "Choose a question from the audience and invite a short reply.",
+        "visibility": "all",
+        "durationSeconds": 180,
+        "position": {
+          "x": 660,
+          "y": 80
+        }
+      },
+      {
+        "id": "close",
+        "type": "discussion",
+        "label": "Collect final takeaways",
+        "instructions": "Ask for one conclusion each and name any open question.",
+        "visibility": "all",
+        "durationSeconds": 60,
+        "position": {
+          "x": 880,
+          "y": 80
+        }
+      },
+      {
+        "id": "finish",
+        "type": "finish",
+        "label": "Finish",
+        "instructions": "Close the guided session when the group is ready.",
+        "visibility": "all",
+        "position": {
+          "x": 1100,
+          "y": 80
+        }
+      }
+    ],
+    "edges": [
+      {
+        "id": "question-perspective-one",
+        "source": "question",
+        "target": "perspective-one"
+      },
+      {
+        "id": "perspective-one-perspective-two",
+        "source": "perspective-one",
+        "target": "perspective-two"
+      },
+      {
+        "id": "perspective-two-questions",
+        "source": "perspective-two",
+        "target": "questions"
+      },
+      {
+        "id": "questions-close",
+        "source": "questions",
+        "target": "close"
+      },
+      {
+        "id": "close-finish",
+        "source": "close",
+        "target": "finish"
+      }
+    ],
+    "entryNodeId": "question"
+  },
+  {
+    "id": "screen-share-check",
+    "version": 1,
+    "revision": 1,
+    "status": "published",
+    "title": "Screen share check",
+    "description": "Check whether the presenter’s screen is visible before a walkthrough. Use a spoken outline if sharing is unavailable.",
+    "instructions": "Assign the presenter before starting. When they are ready, check their live screen share together.",
+    "requiresInsights": true,
+    "roles": [
+      {
+        "id": "presenter",
+        "label": "Presenter",
+        "required": true
+      }
+    ],
+    "nodes": [
+      {
+        "id": "ready",
+        "type": "instruction",
+        "label": "Prepare the walkthrough",
+        "instructions": "Ask the presenter to share the window they want others to see.",
+        "visibility": "all",
+        "position": {
+          "x": 0,
+          "y": 90
+        }
+      },
+      {
+        "id": "check",
+        "type": "condition",
+        "label": "Is the presenter sharing?",
+        "instructions": "Check whether a screen share from the assigned presenter is live.",
+        "visibility": "all",
+        "position": {
+          "x": 245,
+          "y": 90
+        },
+        "roleId": "presenter",
+        "condition": {
+          "test": "screen_shared",
+          "yesNodeId": "walkthrough",
+          "noNodeId": "outline"
+        }
+      },
+      {
+        "id": "walkthrough",
+        "type": "discussion",
+        "label": "Walk through the screen",
+        "instructions": "Invite the presenter to point out one important detail and pause for questions.",
+        "visibility": "all",
+        "position": {
+          "x": 490,
+          "y": 0
+        }
+      },
+      {
+        "id": "outline",
+        "type": "discussion",
+        "label": "Use a spoken outline",
+        "instructions": "Ask the presenter to describe the first step. Invite questions by voice or chat.",
+        "visibility": "all",
+        "position": {
+          "x": 490,
+          "y": 180
+        }
+      },
+      {
+        "id": "finish",
+        "type": "finish",
+        "label": "Finish",
+        "instructions": "",
+        "visibility": "all",
+        "position": {
+          "x": 735,
+          "y": 90
+        }
+      }
+    ],
+    "edges": [
+      {
+        "id": "ready-check",
+        "source": "ready",
+        "target": "check"
+      },
+      {
+        "id": "check-walkthrough",
+        "source": "check",
+        "target": "walkthrough",
+        "label": "Yes"
+      },
+      {
+        "id": "check-outline",
+        "source": "check",
+        "target": "outline",
+        "label": "No"
+      },
+      {
+        "id": "walkthrough-finish",
+        "source": "walkthrough",
+        "target": "finish"
+      },
+      {
+        "id": "outline-finish",
+        "source": "outline",
+        "target": "finish"
+      }
+    ],
+    "entryNodeId": "ready"
   }
 ]

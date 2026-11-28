@@ -179,7 +179,7 @@ type JoinBody struct {
 type JoinResult struct {
 	Outcome                     Outcome
 	URL, Pass, Identity, Reason string
-	Host                        bool
+	Host, JoinMuted             bool
 	ExpiresIn, RetryAfter       time.Duration
 	Position                    int
 }

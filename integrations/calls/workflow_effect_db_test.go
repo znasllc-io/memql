@@ -42,6 +42,11 @@ type muteFixture struct {
 
 func workflowMuteFixture(t *testing.T) muteFixture {
 	t.Helper()
+	return workflowMuteTurnFixture(t, 60, false)
+}
+
+func workflowMuteTurnFixture(t *testing.T, seconds int64, timed bool) muteFixture {
+	t.Helper()
 	cw, key, config, start := workflowFixture(t, "workflow-combined-mute", true)
 	f := muteFixture{cw: cw, key: key, config: config, start: start}
 	if cw == nil {
@@ -52,7 +57,10 @@ func workflowMuteFixture(t *testing.T) muteFixture {
 	f.guest = &guest
 	held, _, err := cw.svc.session(context.Background(), cw.ref, guest.Token, cw.clock.Now())
 	require.NoError(t, err)
-	d := callrules.WorkflowDefinition{ID: "combined-turn", Title: "Turn", RequiresInsights: true, Roles: []callrules.WorkflowRole{{ID: "speaker", Label: "Speaker", Required: true}}, EntryNodeID: "turn", Nodes: []callrules.WorkflowNode{{ID: "turn", Type: "turn", Label: "Speak", Visibility: "all", RoleID: "speaker", DurationSeconds: 60}, {ID: "finish", Type: "finish", Label: "Done", Visibility: "all"}}, Edges: []callrules.WorkflowEdge{{ID: "next", Source: "turn", Target: "finish"}}}
+	d := callrules.WorkflowDefinition{ID: "combined-turn", Title: "Turn", RequiresInsights: true, Roles: []callrules.WorkflowRole{{ID: "speaker", Label: "Speaker", Required: true}}, EntryNodeID: "turn", Nodes: []callrules.WorkflowNode{{ID: "turn", Type: "turn", Label: "Speak", Visibility: "all", RoleID: "speaker", DurationSeconds: seconds}, {ID: "finish", Type: "finish", Label: "Done", Visibility: "all"}}, Edges: []callrules.WorkflowEdge{{ID: "next", Source: "turn", Target: "finish"}}}
+	if timed {
+		d.Nodes[0].OnTimeout = "end_turn_mute"
+	}
 	workflowDo(t, cw, key, callrules.WorkflowRequest{Action: "publish", Definition: &d, IdempotencyKey: "publish-combined"})
 	f.run = workflowDo(t, cw, key, callrules.WorkflowRequest{Action: "start", SkillID: d.ID, Version: 1, IdempotencyKey: "start-combined", Bindings: map[string]string{"speaker": held.SeatID}}).Run
 	speaker := person(joined.Identity, MediaTrack{SID: "mic-1", Source: "microphone"}, MediaTrack{SID: "camera-1", Source: "camera"}, MediaTrack{SID: "share-audio", Source: "screen_share_audio"})

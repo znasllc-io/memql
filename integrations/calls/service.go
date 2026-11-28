@@ -1769,7 +1769,7 @@ func (s *Service) leaveGatedOptions(ctx context.Context, owner string, room room
 		if departure != nil {
 			leftAt = memql.VersionTimeAfter(seat.LeftAt, now)
 		}
-		fields["status"], fields["leftAt"] = seatLeft, leftAt
+		fields["status"], fields["leftAt"], fields["absentSince"] = seatLeft, leftAt, "" // An explicit leave ends any pending facilitator timer authority.
 		if err := s.store.updateSeat(fresh, owner, *seat, fields, memql.VersionTimeAfter(seat.Version, now)); err != nil {
 			return nil, false, err
 		}

@@ -101,6 +101,7 @@ type Engine interface {
 
 // Store reads and writes the calls rows through the engine.
 type Store struct {
+	turnTimers      workflowTurnTimers
 	resourceChanges resourceChanges
 	platformDB      func() *sql.DB
 	engine          Engine

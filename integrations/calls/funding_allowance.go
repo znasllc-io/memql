@@ -476,7 +476,11 @@ func (s *Service) admittedWithFunding(ctx context.Context, owner string, server 
 	if err != nil {
 		return callrules.JoinResult{}, err
 	}
-	return admitted(server, credential, room.MediaRoom, seat, policy, room.MessageProtocol == callrules.MessageProtocol, proof)
+	join, err := admitted(server, credential, room.MediaRoom, seat, policy, room.MessageProtocol == callrules.MessageProtocol, proof)
+	if err == nil && !seat.Host && seat.Kind == string(callrules.KindPerson) {
+		join.JoinMuted = s.workflowGuestJoinsMuted(memql.ContextWithFreshRead(ctx), owner, *room)
+	}
+	return join, err
 }
 
 func fundedSeatKind(room roomRow, kind callrules.SeatKind) callrules.SeatKind {
