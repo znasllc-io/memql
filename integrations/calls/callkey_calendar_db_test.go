@@ -117,4 +117,64 @@ func TestCallkeyCalendarGuestAttendance(t *testing.T) {
 	hosted = read(host)
 	require.Len(t, hosted, 1)
 	require.Equal(t, "active", hosted[0].Status)
+	require.NoError(t, cw.svc.Host(ctx, host, callrules.HostActionRequest{Action: callrules.HostEnd}))
+	page := historyPage(t, cw, seated, false)
+	require.Len(t, page.Calls, 1)
+	preview, err := cw.svc.HistoryAction(ctx, seated, callrules.HistoryActionRequest{Action: "archive_preview", ID: page.Calls[0].ID})
+	require.NoError(t, err)
+	_, err = cw.svc.HistoryAction(ctx, seated, callrules.HistoryActionRequest{Action: "archive", ID: page.Calls[0].ID, ConfirmationToken: preview.ConfirmationToken, Acknowledged: true})
+	require.NoError(t, err)
+	require.Empty(t, read(seated))
+	require.Len(t, read(host), 1)
+}
+
+func TestCallkeyCalendarRespectsArchivedAndPurgedBooking(t *testing.T) {
+	cw := newCallWorld(t, "calendar-booking-archive", 10)
+	if cw == nil {
+		return
+	}
+	ctx := context.Background()
+	host := cw.host()
+	booked := cw.booked(host, time.Hour, 30, "Booked team call")
+	cw.clock.Advance(time.Hour)
+	_, live, err := cw.svc.Join(ctx, cw.ref, &host, callrules.JoinBody{HostToken: booked.HostToken, Name: "Host", Confirm: confirmed})
+	require.NoError(t, err)
+	cw.clock.Advance(time.Minute)
+	require.NoError(t, cw.svc.Host(ctx, live, callrules.HostActionRequest{Action: callrules.HostEnd}))
+	page := historyPage(t, cw, host, false)
+	require.Len(t, page.Calls, 1)
+	entry := page.Calls[0]
+	read := func() []callrules.CalendarCall {
+		out, err := cw.svc.BookingPage(ctx, cw.ref, host.Token, callrules.BookingPageRequest{Action: "calendar_window", AccountID: host.KeyID, Start: versionStamp(booked.Start.Add(-time.Minute)), End: versionStamp(booked.End)})
+		require.NoError(t, err)
+		return out.CalendarWindow.Events
+	}
+	seen := read()
+	require.Len(t, seen, 1)
+	require.Equal(t, "booking", seen[0].Kind)
+	require.Equal(t, entry.ID, seen[0].ID)
+	archive := func() time.Time {
+		preview, err := cw.svc.HistoryAction(ctx, host, callrules.HistoryActionRequest{Action: "archive_preview", ID: entry.ID})
+		require.NoError(t, err)
+		_, err = cw.svc.HistoryAction(ctx, host, callrules.HistoryActionRequest{Action: "archive", ID: entry.ID, ConfirmationToken: preview.ConfirmationToken, Acknowledged: true})
+		require.NoError(t, err)
+		until, err := time.Parse(time.RFC3339Nano, preview.DeleteAt)
+		require.NoError(t, err)
+		return until
+	}
+	archive()
+	require.Empty(t, read())
+	_, err = cw.svc.HistoryAction(ctx, host, callrules.HistoryActionRequest{Action: "restore", ID: entry.ID})
+	require.NoError(t, err)
+	require.Len(t, read(), 1)
+	until := archive()
+	cw.clock.Advance(until.Sub(cw.clock.Now()))
+	host, err = cw.svc.Unlock(ctx, cw.ref, cw.keyOf(host))
+	require.NoError(t, err)
+	res, err := cw.db.NewDelete().TableExpr(`"MemoryNodes"`).Where("concept=? AND id=?", historyConcept, historyConcept+":"+entry.ID).Exec(ctx)
+	require.NoError(t, err)
+	n, err := res.RowsAffected()
+	require.NoError(t, err)
+	require.Positive(t, n)
+	require.Empty(t, read())
 }

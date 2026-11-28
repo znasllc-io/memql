@@ -95,16 +95,17 @@ func (s *Service) callkeyCalendarWindow(ctx context.Context, site callrules.Site
 			state.AfterID = next
 		}
 	}
-	// A logout or account change during a paged read invalidates the result.
-	final, err := s.authenticatedKey(fresh, session)
-	if err != nil {
-		return out, err
-	}
-	if final.row.ID != holder.row.ID || final.row.KeyID != req.AccountID {
-		return out, fundingConflict("account_changed")
-	}
 	items := make([]callrules.CalendarCall, 0, len(events))
 	for _, event := range events {
+		if event.Status == "ended" {
+			hidden, err := s.calendarHistoryHidden(fresh, holder, event.ID)
+			if err != nil {
+				return out, err
+			}
+			if hidden {
+				continue
+			}
+		}
 		items = append(items, event)
 	}
 	sort.Slice(items, func(i, j int) bool {
@@ -113,8 +114,40 @@ func (s *Service) callkeyCalendarWindow(ctx context.Context, site callrules.Site
 		}
 		return items[i].Start.Before(items[j].Start)
 	})
+	// A logout or account change during a paged read invalidates the result.
+	final, err := s.authenticatedKey(fresh, session)
+	if err != nil {
+		return out, err
+	}
+	if final.row.ID != holder.row.ID || final.row.KeyID != req.AccountID {
+		return out, fundingConflict("account_changed")
+	}
 	out.CalendarWindow = &callrules.CallkeyCalendarWindow{AccountID: req.AccountID, Events: items}
 	return out, nil
+}
+
+// Archived metadata is private to the viewer. A restored row outranks its
+// earlier purge receipt; after physical deletion only the opaque receipt
+// remains to suppress reconstruction from operational bookings and rooms.
+func (s *Service) calendarHistoryHidden(ctx context.Context, h keyHolder, id string) (bool, error) {
+	row, err := s.store.historyByID(ctx, h.site.OwnerUserID, id)
+	if err != nil {
+		return false, err
+	}
+	if row != nil {
+		if row.KeyID != h.row.KeyID || row.SiteID != h.site.SiteID || row.OwnerUserID != h.site.OwnerUserID {
+			return false, callrules.ErrForbidden
+		}
+		return !row.ArchivedAt.IsZero(), nil
+	}
+	receipt, err := s.store.historyReceiptByID(ctx, h.site.OwnerUserID, id)
+	if err != nil || receipt == nil {
+		return false, err
+	}
+	if receipt.SiteID != h.site.SiteID || receipt.OwnerUserID != h.site.OwnerUserID {
+		return false, callrules.ErrForbidden
+	}
+	return !receipt.PurgeAt.IsZero() && !s.now().Before(receipt.PurgeAt), nil
 }
 
 func (s *Service) callkeyCalendarSource(ctx context.Context, h keyHolder, phase string, raw map[string]any) (*callrules.CalendarCall, error) {

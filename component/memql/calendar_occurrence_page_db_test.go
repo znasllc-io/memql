@@ -93,7 +93,7 @@ func TestCalendarOccurrencePagesAreOwnedAndDistinct(t *testing.T) {
 	// More than one source page: all of the first page's finite series
 	// have ended. Keep the continuation until the older in-window row is read.
 	sparse := rowAuthzCallerCtx(id.NewShortId())
-	create(sparse, "exact point", from, from, "")
+	create(sparse, "exact point", from, "", "")
 	for i := 0; i < 50; i++ {
 		create(sparse, "exhausted", "2002-03-01T09:00:00Z", "", "FREQ=WEEKLY;COUNT=2")
 	}
