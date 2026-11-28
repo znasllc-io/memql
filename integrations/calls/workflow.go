@@ -465,6 +465,9 @@ func (s *Service) workflowRunCommand(ctx context.Context, site callrules.SiteRef
 			return out, e
 		}
 		out.Binding = binding
+		if binding != nil && binding.HostFacilitates {
+			binding.Bindings["facilitator"] = seat.ID
+		}
 	}
 	sid := workflowStateID(site.SiteID, "run", room.ID)
 	v, err := s.store.workflowState(ctx, site.OwnerUserID, sid)
@@ -643,6 +646,9 @@ func (s *Service) workflowRunCommand(ctx context.Context, site callrules.SiteRef
 		bindings := req.Bindings
 		if bindings == nil {
 			bindings = map[string]string{}
+		}
+		if out.Binding != nil && out.Binding.HostFacilitates && bindings["facilitator"] != "" && bindings["facilitator"] != seat.ID {
+			return out, accountRefusal("workflow_host_facilitates")
 		}
 		if _, ok := bindings["facilitator"]; !ok {
 			for _, role := range d.Roles {

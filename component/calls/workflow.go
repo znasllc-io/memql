@@ -81,6 +81,7 @@ type WorkflowSimulation struct {
 	Notes          []string `json:"notes"`
 }
 type WorkflowBinding struct {
+	HostFacilitates  bool                           `json:"hostFacilitates,omitempty"`
 	ResourceBindings map[string]WorkflowResourceRef `json:"resourceBindings,omitempty"`
 	BookingID        string                         `json:"bookingId"`
 	SkillID          string                         `json:"skillId"`

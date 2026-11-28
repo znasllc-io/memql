@@ -101,6 +101,7 @@ var callsStampHeaders = []string{CallsStampSiteHeader, CallsStampOwnerHeader, me
 // The operations. A fixed set, because the budget a request draws on is chosen by it.
 const (
 	callsOpMessages    = "messages"
+	callsOpBookingPage = "booking-page"
 	callsOpWorkflows   = "workflows"
 	callsOpAgent       = "agent"
 	callsOpWebhook     = "provider-webhook"
@@ -207,7 +208,7 @@ const (
 	callsOtherPerMinutePerAddress   = 600
 )
 
-// callsLimits are the budgets in front of the surface: six token buckets and the clock they
+// callsLimits are the budgets in front of the surface: the token buckets and the clock they
 // are read against.
 //
 // PER REPLICA, BY DESIGN, for accessLimits' reason: a shared counter would put a database
@@ -241,6 +242,8 @@ const (
 type callsLimits struct {
 	unlockAddress  *shopperBucket // (site, address): 10 a minute
 	unlockSite     *shopperBucket // site: 60 a minute
+	bookingAddress *shopperBucket // public browsing and booking have their own join-sized budgets
+	bookingSite    *shopperBucket
 	joinAddress    *shopperBucket // (site, address): 30 a minute
 	joinSite       *shopperBucket // site: 600 a minute
 	controlAddress *shopperBucket // (site, address): 120 a minute, for host controls, leave and logout
@@ -252,6 +255,8 @@ func newCallsLimits() *callsLimits {
 	return &callsLimits{
 		unlockAddress:  newShopperBucket(callsUnlockPerMinutePerAddress),
 		unlockSite:     newShopperBucket(callsUnlockPerMinutePerSite),
+		bookingAddress: newShopperBucket(callsJoinPerMinutePerAddress),
+		bookingSite:    newShopperBucket(callsJoinPerMinutePerSite),
 		joinAddress:    newShopperBucket(callsJoinPerMinutePerAddress),
 		joinSite:       newShopperBucket(callsJoinPerMinutePerSite),
 		controlAddress: newShopperBucket(callsControlPerMinutePerAddress),
@@ -275,11 +280,15 @@ func (l *callsLimits) allow(op, siteID, address string) (bool, time.Duration) {
 			return false, callsTokenWait(callsUnlockPerMinutePerSite)
 		}
 		return true, 0
-	case callsOpJoin:
-		if !l.joinAddress.allow(key, now) {
+	case callsOpJoin, callsOpBookingPage:
+		addressBucket, siteBucket := l.joinAddress, l.joinSite
+		if op == callsOpBookingPage {
+			addressBucket, siteBucket = l.bookingAddress, l.bookingSite
+		}
+		if !addressBucket.allow(key, now) {
 			return false, callsTokenWait(callsJoinPerMinutePerAddress)
 		}
-		if !l.joinSite.allow(siteID, now) {
+		if !siteBucket.allow(siteID, now) {
 			return false, callsTokenWait(callsJoinPerMinutePerSite)
 		}
 		return true, 0
@@ -401,6 +410,9 @@ func (h *Handler) serveCallsSurface(w http.ResponseWriter, r *http.Request, site
 			writeCallsRefusal(w, callsRefusalForeignOrigin)
 			return
 		}
+	}
+	if route.op == callsOpSchedule && memql.CallsBookingPageProfile(r.Header.Get("Content-Type")) {
+		route.op, route.maxBody = callsOpBookingPage, memql.CallsBookingPageBodyBytes
 	}
 	// An honestly declared oversize body is refused on the header alone; the body that
 	// declares nothing is caught below, once it is known to be worth reading.

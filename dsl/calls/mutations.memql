@@ -314,6 +314,9 @@ mutation queueEntry updateCallsQueueEntry {
 @serverOnly
 mutation scheduledCall createCallsScheduledCall {
   args {
+    bufferedStart datetime
+    bufferedEnd datetime
+    publicBooking string
     delegationId string
     usageRequests string
     usageConfig string
@@ -333,7 +336,7 @@ mutation scheduledCall createCallsScheduledCall {
     calendarUid  string @maxLength(320)
   }
   insert {
-    accept { delegationId, usageRequests, usageConfig, usageOperation, usageDigest, historyPending, siteId, keyId, start, end, title, guestDigest, hostDigest, calendarUid }
+    accept { bufferedStart, bufferedEnd, publicBooking, delegationId, usageRequests, usageConfig, usageOperation, usageDigest, historyPending, siteId, keyId, start, end, title, guestDigest, hostDigest, calendarUid }
     stamp {
       id: args.scheduledCallId
       ownerUserId: actor.userId
@@ -347,6 +350,9 @@ mutation scheduledCall createCallsScheduledCall {
 @serverOnly
 mutation scheduledCall updateCallsScheduledCall {
   args {
+    bufferedStart datetime
+    bufferedEnd datetime
+    publicBooking string
     delegationId string
     usageRequests string
     usageConfig string
@@ -364,7 +370,7 @@ mutation scheduledCall updateCallsScheduledCall {
     hostDigest  string @maxLength(64) @pattern("^[0-9a-f]{64}$")
   }
   update {
-    accept { delegationId, usageRequests, usageConfig, usageOperation, usageDigest, historyPending, start, end, title, status, roomId, guestDigest, hostDigest }
+    accept { bufferedStart, bufferedEnd, publicBooking, delegationId, usageRequests, usageConfig, usageOperation, usageDigest, historyPending, start, end, title, status, roomId, guestDigest, hostDigest }
     stamp {
       id: args.scheduledCallId
       createdAt: args.versionTime ?? now
@@ -1165,5 +1171,22 @@ mutation mediaSignalState saveCallsMediaSignals {
  insert {
  accept { siteId, roomId, stateData }
  stamp { id: args.stateId, ownerUserId: actor.userId, createdAt: args.versionTime }
+ }
+}
+
+/// A fenced native publication; actor.userId scoping is not the fix.
+@actor
+@serverOnly
+mutation bookingPage saveCallsBookingPage {
+ args {
+  pageId string!
+  versionTime datetime!
+  siteId string!
+  keyId string!
+  settingsData string!
+ }
+ insert {
+  accept { siteId, keyId, settingsData }
+  stamp { id: args.pageId, ownerUserId: actor.userId, createdAt: args.versionTime }
  }
 }

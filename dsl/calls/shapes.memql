@@ -163,6 +163,9 @@ shape queueEntry callsQueueEntryFull {
 /// The scheduledCall row as the calls integration reads it. No digest is projected.
 @row
 shape scheduledCall callsScheduledCallFull {
+  publicBooking
+  bufferedStart
+  bufferedEnd
  delegationId
   usageRequests
   usageConfig
@@ -565,4 +568,14 @@ shape mediaSignalState callsMediaSignalsFull {
  siteId
  roomId
  stateData
+}
+
+/// Internal source for the host and guest projections.
+@row
+shape bookingPage callsBookingPageFull {
+ row.id
+ row.createdAt
+ siteId
+ keyId
+ settingsData
 }

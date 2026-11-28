@@ -780,6 +780,23 @@
       }
     },
     {
+      "concept": "v1:calls:bookingPage",
+      "file": "calls/concepts.memql",
+      "fields": [
+        "accountId",
+        "keyId",
+        "ownerUserId",
+        "settingsData",
+        "siteId"
+      ],
+      "required": [
+        "keyId",
+        "ownerUserId",
+        "settingsData",
+        "siteId"
+      ]
+    },
+    {
       "concept": "v1:calls:commerceState",
       "file": "calls/concepts.memql",
       "fields": [
@@ -1426,6 +1443,8 @@
       "file": "calls/concepts.memql",
       "fields": [
         "accountId",
+        "bufferedEnd",
+        "bufferedStart",
         "calendarUid",
         "delegationId",
         "end",
@@ -1434,6 +1453,7 @@
         "hostDigest",
         "keyId",
         "ownerUserId",
+        "publicBooking",
         "roomId",
         "siteId",
         "start",

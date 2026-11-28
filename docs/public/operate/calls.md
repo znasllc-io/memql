@@ -381,6 +381,25 @@ UID. A booking can be cancelled (`POST /cancel`) only before its
 room opens; its links then answer `cancelled`, and those of a booking whose end passed
 unopened answer `call_ended`.
 
+#### Host booking pages
+
+The browser uses the existing `POST /_memql/calls/schedule` route with
+`Content-Type: application/json; profile=booking-page`. Its JSON body wraps
+one typed operation in `{"bookingPage": {...}}`. The host uses a verified
+Callkey account session for `settings` and `publish`. A visitor uses the
+published page ID for `page`, `slots`, and `book`. The confirmation contains a
+guest join link and a private management token for `manage`, `slots`, `move`,
+and `cancel`. Keep this token in the management link’s fragment. Guest operations
+ignore any host cookie that happens to accompany the request.
+
+A meeting type defines its format, offered durations, and optional published
+Skill version. Weekly hours use the host’s named time zone. Slot values are UTC
+instants, including both occurrences of a repeated hour. The invitee chooses a
+display time zone. The booking and move operations check the selected instant
+again against current host hours and native scheduled calls. With this profile,
+both edge and BFF cap the request at 64 KiB, and the edge applies separate
+per-address and per-site budgets. Ordinary scheduling retains its 4 KiB cap.
+
 ### Simulated room-time allowance
 
 When an operator enables simulated funding for a site, a secured key with a

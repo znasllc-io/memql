@@ -258,6 +258,9 @@ concept queueEntry {
 @displayCard(primary="title", secondary="start", status="status")
 @belongsTo(account, via="siteId")
 concept scheduledCall {
+  bufferedStart datetime @description("Start of a host's reserved preparation time for a public booking with buffers.")
+  bufferedEnd datetime @description("End of a host's reserved follow-up time for a public booking with buffers.")
+  publicBooking string @description("Host-published booking terms, pinned Skill and invitee change receipt, committed with the real call.")
  delegationId string @description("Standing agent grant that authorized this booking, checked again before guests can open it.")
   usageRequests string
   usageConfig string
@@ -795,4 +798,19 @@ concept mediaSignalState {
  roomId string!
  stateData string! @maxLength(262144)
  accountId string
+}
+
+/// One host's recurring hours and published meeting offers.
+// @no-displayCard: the Calls service projects the public fields and checks host authority for edits.
+@serverWritten
+@rowAuthz(owner="ownerUserId", clusterOwner)
+@belongsTo(account, via="siteId", stays="signin")
+concept bookingPage {
+ siteId string!
+ ownerUserId string!
+ keyId string!
+ settingsData string! @maxLength(32768)
+ accountId string
+ @relationship(type="references", as="forSite", field="siteId", target=site, direction="outgoing")
+ @relationship(type="references", as="forKey", field="keyId", target=key, direction="outgoing")
 }

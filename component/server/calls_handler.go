@@ -160,6 +160,7 @@ type CallsService interface {
 const (
 	callsOpDelegation    = "delegation"
 	callsOpMessages      = "messages"
+	callsOpBookingPage   = "booking-page"
 	callsOpWorkflows     = "workflows"
 	callsOpAgent         = "agent"
 	callsOpUTCP          = "utcp"
@@ -280,6 +281,9 @@ func (h *callsHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.refuse(w, callsCall{}, errCallsNotHere, calls.JoinResult{})
 		return
 	}
+	if route.op == callsOpSchedule && memql.CallsBookingPageProfile(r.Header.Get("Content-Type")) {
+		route.op, route.maxBody = callsOpBookingPage, memql.CallsBookingPageBodyBytes
+	}
 	// THE REAL CAP, on before anything can read the body, which is every branch below.
 	r.Body = http.MaxBytesReader(w, r.Body, route.maxBody)
 
@@ -300,6 +304,8 @@ func (h *callsHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.serveMessage(w, r, c)
 	case callsOpFamily:
 		h.serveFamily(w, r, c)
+	case callsOpBookingPage:
+		h.serveBookingPage(w, r, c)
 	case callsOpWorkflows:
 		h.serveWorkflow(w, r, c)
 	case callsOpDelegation, callsOpAgent, callsOpUTCP:

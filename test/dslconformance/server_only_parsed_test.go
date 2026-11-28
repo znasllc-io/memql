@@ -248,6 +248,10 @@ func TestServerOnlyParsedSetMatchesTheTree(t *testing.T) {
 		{Path: "calls/mutations.memql", Name: "saveCallsQuestion"}:      true,
 		{Path: "calls/mutations.memql", Name: "saveCallsReport"}:        true,
 		{Path: "calls/mutations.memql", Name: "createCallsReportAudit"}: true,
+		// The native calls session authorizes publication on this key. The site owner
+		// is shared by its host accounts and cannot distinguish their booking pages.
+		{Path: "calls/queries.memql", Name: "callsBookingPageById"}:   true,
+		{Path: "calls/mutations.memql", Name: "saveCallsBookingPage"}: true,
 		// A borrowed owner is not an occupied room host or delegated source owner.
 		// Native checks bind runs, private instructions and media lease secrets to
 		// the current site/session/grant; caller row ownership alone cannot do so.

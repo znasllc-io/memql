@@ -15,13 +15,8 @@ import (
 	"github.com/znasllc-io/memql/integrations/email"
 )
 
-// This uses the same factory that attaches encrypted capture storage at boot;
-// the call service receives the configured sender, not a fake acknowledging Send.
-func TestInvitationCapturePersistsOneEncryptedMessage(t *testing.T) {
-	cw, _, _ := invitationWorld(t, "invite-capture")
-	if cw == nil {
-		return
-	}
+func bookingTestCaptureSender(t *testing.T, cw *callWorld) email.Sender {
+	t.Helper()
 	t.Setenv(email.TransportEnv, "capture")
 	t.Setenv("MEMQL_EMAIL_INSTALLATION", "")
 	var sender email.Sender
@@ -40,6 +35,17 @@ func TestInvitationCapturePersistsOneEncryptedMessage(t *testing.T) {
 	}
 	require.NotNil(t, sender)
 	require.True(t, email.CapturesMessages(sender))
+	return sender
+}
+
+// This uses the same factory that attaches encrypted capture storage at boot;
+// the call service receives the configured sender, not a fake acknowledging Send.
+func TestInvitationCapturePersistsOneEncryptedMessage(t *testing.T) {
+	cw, _, _ := invitationWorld(t, "invite-capture")
+	if cw == nil {
+		return
+	}
+	sender := bookingTestCaptureSender(t, cw)
 	host, start := cw.started("Host")
 	svc := cw.svc.WithInvitationSender(func() email.Sender { return sender })
 	req := callrules.InviteRequest{Email: "capture@example.test", Token: start.Call.GuestToken}
