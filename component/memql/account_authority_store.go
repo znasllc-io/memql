@@ -91,6 +91,8 @@ func (s *bunStore) insertAuthorityNode(ctx context.Context, node *memorynodes.Me
 	return s.insertMemoryNodeRow(ctx, node)
 }
 
+var errBadgeAccountGovernance = errors.New("badge_grant_restricted: use a full sign-in to manage account access")
+
 func validateAccountAuthorityAppend(ctx context.Context, db bun.IDB, node *memorynodes.MemoryNode) error {
 	var next map[string]any
 	if err := json.Unmarshal(node.Payload, &next); err != nil {
@@ -104,6 +106,23 @@ func validateAccountAuthorityAppend(ctx context.Context, db bun.IDB, node *memor
 		return errors.New("account_access_changed: read the current record before changing access")
 	}
 	before := accountRowPayload(prior)
+	if auth.BadgeCredential(ctx) {
+		switch node.Concept {
+		case conceptIdentityUser:
+			if !found || !reflect.DeepEqual(before["role"], next["role"]) || activeAuthorityUser(before) != activeAuthorityUser(next) {
+				return errBadgeAccountGovernance
+			}
+		case conceptAccount:
+			for _, key := range []string{"ownerUserId", "allowedApps", "initialOwnerUserId", "accessRevision", "status", "domain", "joinOnDomain"} {
+				if !found || !reflect.DeepEqual(before[key], next[key]) {
+					return errBadgeAccountGovernance
+				}
+			}
+		default:
+			// Roles, memberships, grants and invitations outlive the badge.
+			return errBadgeAccountGovernance
+		}
+	}
 	change, authorized := ctx.Value(accountAuthorityMutationKey{}).(accountAuthorityMutation)
 	// Raw insert/update can bypass a named mutation's @serverOnly gate.
 	// Group administration must reach its governed action even for operators;

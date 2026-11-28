@@ -365,6 +365,9 @@ func (e *MemQLEngine) accountAccessUpdateBuiltin(ctx context.Context, args map[s
 }
 
 func (e *MemQLEngine) accountAccessOperation(ctx context.Context, args map[string]any, write bool) ([]memorynodes.MemoryNode, error) {
+	if auth.BadgeCredential(ctx) {
+		return nil, errBadgeAccountGovernance
+	}
 	ac, ok := auth.AccessFromContext(ctx)
 	if !ok || ac == nil || ac.Synthetic || ac.Unranked || ac.UserId == "" || auth.IsRoleTestContext(ctx) {
 		return nil, errors.New("account_access_refused: sign in as an account manager")

@@ -81,6 +81,10 @@ Additional containment:
   the whole grant window -- rejected with `badge_grant_restricted`. Anything
   durable a walked-away kiosk could mint would outlive the TTL containment,
   so none of it is reachable under a grant.
+- Client account access requires the operator's current client membership.
+  The client role and the terminal's effective role must both permit the
+  action. Use a full user sign-in to manage account access, invitations,
+  roles and ownership.
 - Grants require a **user-class** terminal bearer -- a grant cannot mint from
   another grant (no chaining), and machine classes (service_account, node)
   are refused.

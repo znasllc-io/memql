@@ -49,7 +49,7 @@ func (e *MemQLEngine) clientCreationContext(ctx context.Context, args map[string
 	if account == "" || account == "self" {
 		return ctx, nil, errors.New("account_creation_reserved: choose a new client account id")
 	}
-	if ac == nil || !ac.IsClusterOwner() || ac.Synthetic || ac.Unranked || auth.IsRoleTestContext(ctx) {
+	if ac == nil || !ac.IsClusterOwner() || ac.Synthetic || ac.Unranked || auth.IsRoleTestContext(ctx) || auth.BadgeCredential(ctx) {
 		return ctx, nil, errors.New("account_creation_refused: only the primary owner can create a client")
 	}
 	actor := appointmentID(ac.UserId, conceptIdentityUser)

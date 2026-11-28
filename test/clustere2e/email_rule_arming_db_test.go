@@ -100,17 +100,17 @@ func armingDSN(t *testing.T) string {
 	return ""
 }
 
-// emailReplicaDSN gives each two-replica fixture one private graph. The DB
+// isolatedReplicaDSN gives each two-replica fixture one private graph. The DB
 // shard runs unrelated packages against the same database; unique IDs alone
 // cannot isolate the cluster-wide single-owner invariant. Keep the real owner
 // role and recipient routing, and never read or delete another fixture's rows.
-func emailReplicaDSN(t *testing.T) string {
+func isolatedReplicaDSN(t *testing.T) string {
 	t.Helper()
 	dsn := armingDSN(t)
 	ctx := context.Background()
 	admin := bun.NewDB(sql.OpenDB(pgdriver.NewConnector(pgdriver.WithDSN(dsn))), pgdialect.New())
 	t.Cleanup(func() { _ = admin.Close() })
-	schema := fmt.Sprintf("email_replicas_%d", time.Now().UnixNano())
+	schema := fmt.Sprintf("isolated_replicas_%d", time.Now().UnixNano())
 	if _, err := admin.ExecContext(ctx, `CREATE SCHEMA ?`, bun.Ident(schema)); err != nil {
 		t.Fatal(err)
 	}
@@ -118,7 +118,7 @@ func emailReplicaDSN(t *testing.T) string {
 	// this schema is dropped. A setup failure follows the same cleanup path.
 	t.Cleanup(func() {
 		if _, err := admin.ExecContext(context.Background(), `DROP SCHEMA ? CASCADE`, bun.Ident(schema)); err != nil {
-			t.Errorf("remove email replica graph: %v", err)
+			t.Errorf("remove test replica graph: %v", err)
 		}
 	})
 	u, err := url.Parse(dsn)
@@ -261,7 +261,7 @@ func armingEventually(timeout time.Duration, cond func() bool) bool {
 }
 
 func TestAnEmailRuleArmedOnOneReplicaFiresOnAnother(t *testing.T) {
-	dsn := emailReplicaDSN(t)
+	dsn := isolatedReplicaDSN(t)
 	if _, err := memql.LoadUnifiedConcepts(nil); err != nil {
 		t.Fatal(err)
 	}

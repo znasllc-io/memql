@@ -293,7 +293,7 @@ func readBundleRow(t *testing.T, db *bun.DB, bundleID string) (status, reason st
 }
 
 func TestAnEmailRuleFiresOnceWhereItsWriteHappened(t *testing.T) {
-	dsn := emailReplicaDSN(t)
+	dsn := isolatedReplicaDSN(t)
 	if _, err := memql.LoadUnifiedConcepts(nil); err != nil {
 		t.Fatal(err)
 	}
