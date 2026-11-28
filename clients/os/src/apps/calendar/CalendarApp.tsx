@@ -46,7 +46,10 @@ function CalendarAgenda({ owner }: { owner: string }) {
     concept: ACCOUNT_EVENT_CONCEPT, actions: [], rowId: row => row.accountId, paged: false,
     seed: async (_cursor, signal) => {
       const result = await conn.query.calendarAccountChoices({}, { signal });
-      const rows = result.rows().map(raw => {
+      const wireRows = result.rows();
+      // The bridge can encode an empty builtin node map as one empty object.
+      if (wireRows.length === 1 && Object.keys(wireRows[0]!).length === 0) return { rows: [], nextCursor: "" };
+      const rows = wireRows.map(raw => {
         const row = flatten(raw);
         if (typeof row.accountId !== "string" || !row.accountId || typeof row.name !== "string") throw new Error("A shared calendar could not be identified.");
         return { accountId: row.accountId, name: row.name, canWrite: row.canWrite === true, canUpdate: row.canUpdate === true, canDelete: row.canDelete === true };

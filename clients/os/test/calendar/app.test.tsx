@@ -20,7 +20,7 @@ afterEach(() => { disposeSessionCollections(session.connection); });
 const day = { year: 2026, month: 10, day: 28 };
 function fixture(events: Row[] = [], role = "writer", occurrences?: Row[], nextOccurrences?: Row[], shared?: { accountId: string; events: Row[]; writable: boolean }) {
   const query = {
-    calendarAccountChoices: vi.fn(async () => rowsResult(shared ? [{ id: shared.accountId, accountId: shared.accountId, name: "CNAS", canWrite: shared.writable, canUpdate: shared.writable, canDelete: shared.writable }] : [])),
+    calendarAccountChoices: vi.fn(async () => rowsResult(shared ? [{ id: shared.accountId, accountId: shared.accountId, name: "CNAS", canWrite: shared.writable, canUpdate: shared.writable, canDelete: shared.writable }] : [{}])),
     accountCalendarEventById: vi.fn(async ({ accountId, eventId }: { accountId: string; eventId: string }) => rowsResult(shared?.accountId === accountId ? shared.events.filter(event => event.id === eventId) : [])),
     createAccountCalendarEvent: vi.fn(async ({ eventId, ...fields }: { eventId: string } & Row) => shared!.events.push({ id: eventId, ...fields })),
     updateAccountCalendarEvent: vi.fn(async ({ eventId, payload }: { accountId: string; eventId: string; payload: Row }) => Object.assign(shared!.events.find(event => event.id === eventId)!, payload)),
@@ -222,7 +222,7 @@ it("reads and edits the selected shared calendar, leaving matching personal ids 
 });
 
 it("opens a read-only shared calendar and offers only the permitted actions", async () => {
-  const accountId = "v1:accounts:account:cnas";
+  const accountId = "cnas";
   const query = fixture([], "reader", undefined, undefined, { accountId, writable: false, events: [{ id: "shared", title: "Office hours", startsAt: new Date().toISOString() }] });
   chooseOption(await screen.findByRole("combobox", { name: "Calendar" }), "CNAS");
   fireEvent.click(await screen.findByRole("button", { name: /Office hours/ }));
@@ -237,4 +237,14 @@ it("leaves an unassigned primary operator on the personal calendar", async () =>
   expect(query.calendarAccountChoices).toHaveBeenCalled();
   expect(screen.queryByRole("combobox", { name: "Calendar" })).toBeNull();
   expect(query.calendarOccurrencesInWindow.mock.calls.every(([args]) => !args.accountId)).toBe(true);
+});
+
+it("opens a personal event quietly when the choices builtin returns an empty node map", async () => {
+  const event = { id: "personal", title: "Studio time", startsAt: new Date().toISOString() };
+  const query = fixture([event]);
+  fireEvent.click(await screen.findByRole("button", { name: /Studio time/ }));
+  await screen.findByRole("heading", { name: "Studio time" });
+  expect(query.calendarEventById).toHaveBeenCalledWith({ eventId: "personal" }, expect.anything());
+  expect(screen.queryByText("Could not read shared calendars.")).toBeNull();
+  expect(screen.queryByRole("combobox", { name: "Calendar" })).toBeNull();
 });
