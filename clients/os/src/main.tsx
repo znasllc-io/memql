@@ -7,6 +7,7 @@ import { DesktopOnly, isPhoneOrTablet } from "./chrome/DesktopOnly";
 import { applyStoredTheme } from "./app/theme";
 import { applyRememberedThemePack } from "./themes/bootHint";
 import { captureConceptOpen } from "./apps/concepts/openConcept";
+import { captureCalendarOpen } from "./apps/calendar/openCalendar";
 import { captureRunOpen } from "./apps/deployables/pipelines/openRun";
 import { captureShopifyReturn } from "./apps/deployables/store/connectReturn";
 import { captureConnectReturn } from "./apps/deployables/sources/connectReturn";
@@ -46,6 +47,7 @@ if (!desktopOnly) {
   // details link, `?pipelineRun=<run id>`, opens the run page. Read and scrubbed
   // here for the concept link's reasons, removing only its own parameter.
   captureRunOpen(window);
+  captureCalendarOpen(window);
 }
 
 const container = document.getElementById("root");

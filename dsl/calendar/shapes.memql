@@ -22,6 +22,34 @@ shape calendarEvent calendarEventFull {
   row.createdAt
 }
 
+/// Scheduling data consumed under the linked person's borrowed identity. Event titles,
+/// notes and locations do not enter the availability calculation.
+@row
+shape calendarEvent calendarBusyCandidate {
+  row.id
+  ownerUserId
+  startsAt
+  endsAt
+  allDay
+  recurrence
+  source
+  externalRef
+}
+
+/// State used to fence retries of a linked booking's calendar write.
+@row
+shape calendarEvent calendarCopyState {
+  row.id
+  row.createdAt
+  ownerUserId
+  startsAt
+  endsAt
+  title
+  source
+  externalRef
+  deleted
+}
+
 /// Full bookingHours projection. Backs the host's availability editor.
 @row
 shape bookingHours bookingHoursFull {

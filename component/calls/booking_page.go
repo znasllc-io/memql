@@ -71,12 +71,19 @@ type BookingPageRequest struct {
 	TimeZone          string               `json:"timeZone,omitempty"`
 }
 
+// BookingCalendarStatus is a private projection for the authenticated key holder.
+type BookingCalendarStatus struct {
+	Status      string `json:"status"`
+	SettingsURL string `json:"settingsUrl,omitempty"`
+}
+
 type BookingPageResult struct {
-	Settings *BookingPageSettings `json:"settings,omitempty"`
-	Page     *BookingPublicPage   `json:"page,omitempty"`
-	Slots    []string             `json:"slots,omitempty"`
-	Booking  *PublicBooking       `json:"booking,omitempty"`
-	Upcoming []HostedBooking      `json:"upcoming,omitempty"`
+	Calendar *BookingCalendarStatus `json:"calendar,omitempty"`
+	Settings *BookingPageSettings   `json:"settings,omitempty"`
+	Page     *BookingPublicPage     `json:"page,omitempty"`
+	Slots    []string               `json:"slots,omitempty"`
+	Booking  *PublicBooking         `json:"booking,omitempty"`
+	Upcoming []HostedBooking        `json:"upcoming,omitempty"`
 }
 
 type PublicBooking struct {

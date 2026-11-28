@@ -1891,6 +1891,20 @@ Failures stay beside the operation that failed, and local machine policy can
 refuse a directory even when its owner requested the backup in Files.
 
 
+## Calendar
+
+Calendar opens the signed-in person's agenda for the selected day, in the browser's
+time zone. The month picker uses local calendar dates. The paged
+`calendar.eventsInWindow` read includes overlapping events, all-day events and
+point reminders. Recurring events display their stored seed and rule. The agenda
+and by-id detail read refresh while visible because calendar event payloads have no
+graph broadcast rule. Leaving an editor open preserves its draft during these reads.
+
+Add event creates a native event. Editing writes the changed fields and deletion
+uses the calendar's soft-delete mutation after confirmation. Callkey bookings appear
+as synced events and keep their scheduling controls in Callkey. Calendar's door is
+`read app:calendar`; its log viewer has the same admin floor as other app logs.
+
 ## Email
 
 `apps/email/EmailApp.tsx` owns Overview, Campaigns, Automations, Audiences,

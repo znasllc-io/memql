@@ -620,6 +620,7 @@ var BoundConcepts = map[string]string{
 	"enqueueCampaignSend":                              "v1:campaigns:sendJob",
 	"enrolmentTokenByHash":                             "v1:identity:enrolmentToken",
 	"eventsByDay":                                      "v1:calendar:calendarEvent",
+	"eventsInWindow":                                   "v1:calendar:calendarEvent",
 	"existingCluster":                                  "v1:cluster:cluster",
 	"expireAccessRequest":                              "v1:identity:accessRequest",
 	"expiredActiveDelegations":                         "v1:identity:delegation",

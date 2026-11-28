@@ -379,6 +379,24 @@ seed capability cap-owner-execute-app-accounts-move { roleSlug: "owner"  verb: "
 @description("developer: the move part of the Accounts app -- listing an account's rows, moving them between accounts and placing rows that have none.")
 seed capability cap-developer-execute-app-accounts-move { roleSlug: "developer"  verb: "execute"  resourceType: "app:accounts/move"  predefined: true }
 
+// ---- app:calendar (owner-scoped personal events) ----
+@description("owner: open Calendar.")
+seed capability cap-owner-read-app-calendar { roleSlug: "owner" verb: "read" resourceType: "app:calendar" predefined: true }
+@description("developer: open Calendar.")
+seed capability cap-developer-read-app-calendar { roleSlug: "developer" verb: "read" resourceType: "app:calendar" predefined: true }
+@description("admin: open Calendar.")
+seed capability cap-admin-read-app-calendar { roleSlug: "admin" verb: "read" resourceType: "app:calendar" predefined: true }
+@description("user: open Calendar.")
+seed capability cap-user-read-app-calendar { roleSlug: "user" verb: "read" resourceType: "app:calendar" predefined: true }
+@description("viewer: open Calendar.")
+seed capability cap-viewer-read-app-calendar { roleSlug: "viewer" verb: "read" resourceType: "app:calendar" predefined: true }
+@description("owner: read Calendar logs.")
+seed capability cap-owner-read-app-calendar-logs { roleSlug: "owner" verb: "read" resourceType: "app:calendar/logs" predefined: true }
+@description("developer: read Calendar logs.")
+seed capability cap-developer-read-app-calendar-logs { roleSlug: "developer" verb: "read" resourceType: "app:calendar/logs" predefined: true }
+@description("admin: read Calendar logs.")
+seed capability cap-admin-read-app-calendar-logs { roleSlug: "admin" verb: "read" resourceType: "app:calendar/logs" predefined: true }
+
 // ---- app:email (registry floor: no floor) ----
 @description("owner: open the email app.")
 seed capability cap-owner-read-app-email { roleSlug: "owner" verb: "read" resourceType: "app:email" predefined: true }

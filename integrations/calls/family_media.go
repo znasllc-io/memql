@@ -37,7 +37,7 @@ func (s *Service) familyGuardianSeat(ctx context.Context, r roomRow) (*seatRow, 
 	}
 	for _, v := range seats {
 		if v.ID == state.Data.GuardianSeatID && v.KeyID == r.KeyID && v.Host && v.Kind == string(callrules.KindPerson) && v.occupying() && v.CredentialID != "" {
-			cred, e := s.store.credentialByID(ctx, r.OwnerUserID, v.CredentialID)
+			cred, e := s.store.authenticationBinding(ctx, r.OwnerUserID, v.CredentialID)
 			if e != nil {
 				return nil, e
 			}
@@ -206,7 +206,7 @@ func (s *Service) familyJoinAllowed(ctx context.Context, r roomRow, held *sessio
 	if v == nil || v.RoomID != r.ID || v.KeyID != r.KeyID || v.Data.Status != "approved" || v.Data.ConsentVersion != callrules.FamilyMockConsentVersion || v.Data.ApprovalCredential == "" || !s.now().Before(v.Data.ExpiresAt) {
 		return familyPending()
 	}
-	credential, e := s.store.credentialByID(ctx, r.OwnerUserID, v.Data.ApprovalCredential)
+	credential, e := s.store.authenticationBinding(ctx, r.OwnerUserID, v.Data.ApprovalCredential)
 	if e != nil {
 		return e
 	}
@@ -348,7 +348,7 @@ func (s *Service) reconcileFamily(ctx context.Context, r roomRow) (bool, error) 
 		if v.Data.Status != "approved" {
 			continue
 		}
-		cred, e := s.store.credentialByID(ctx, r.OwnerUserID, v.Data.ApprovalCredential)
+		cred, e := s.store.authenticationBinding(ctx, r.OwnerUserID, v.Data.ApprovalCredential)
 		if e != nil {
 			return true, e
 		}

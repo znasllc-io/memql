@@ -153,7 +153,11 @@ func accountRegister(t *testing.T, cw *callWorld, a *softwareAuthenticator) acco
 }
 func accountAssert(t *testing.T, cw *callWorld, k accountTestKey, token, prefix, key string) (callrules.AccountResult, error) {
 	t.Helper()
-	begin, err := cw.svc.Account(context.Background(), cw.ref, token, &callrules.AccountRequest{Action: prefix + "_begin", Key: key})
+	req := callrules.AccountRequest{Action: prefix + "_begin", Key: key}
+	if prefix == "platform_link" {
+		req.AccountID = k.result.Account.KeyID
+	}
+	begin, err := cw.svc.Account(context.Background(), cw.ref, token, &req)
 	if err != nil {
 		return callrules.AccountResult{}, err
 	}

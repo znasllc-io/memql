@@ -152,7 +152,7 @@ func (s *Service) Reconcile(ctx context.Context) error {
 	tally := &reconcileTally{}
 	failed := 0
 	var first error
-	for _, reconcile := range []func(context.Context) error{s.ReconcileResources, s.ReconcileWorkflows, s.ReconcileGuestKeys, s.ReconcilePortraits} {
+	for _, reconcile := range []func(context.Context) error{s.ReconcileResources, s.ReconcileWorkflows, s.ReconcileGuestKeys, s.ReconcilePortraits, s.reconcileBookingCalendars} {
 		if err := reconcile(ctx); err != nil && first == nil {
 			first = err
 			failed++
@@ -328,7 +328,7 @@ func (s *Service) reconcileGatedObserved(ctx context.Context, server MediaServer
 		// revoked credential's seats even when its participant never disconnects.
 		// The disconnect plan below retries failed provider removals on every pass.
 		if seat.CredentialID != "" && seat.placed() {
-			cred, err := s.store.credentialByID(fresh, owner, seat.CredentialID)
+			cred, err := s.store.authenticationBinding(fresh, owner, seat.CredentialID)
 			if err != nil {
 				return reconcilePlan{}, err
 			}

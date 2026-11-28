@@ -57,11 +57,15 @@ func isIdentityUIRequest(r *http.Request) bool {
 }
 
 func isIdentityPasskeyRequest(r *http.Request) bool {
+	if r.Method == http.MethodGet && r.URL.Path == "/auth/webauthn/callkey/links" {
+		return true
+	}
 	if r.Method != http.MethodPost {
 		return false
 	}
 	switch r.URL.Path {
-	case "/auth/webauthn/login/begin", "/auth/webauthn/login/finish",
+	case "/auth/webauthn/callkey/begin", "/auth/webauthn/callkey/finish", "/auth/webauthn/callkey/unlink",
+		"/auth/webauthn/login/begin", "/auth/webauthn/login/finish",
 		"/auth/webauthn/register/begin", "/auth/webauthn/register/finish":
 		return true
 	}
@@ -97,7 +101,7 @@ func (h *Handler) serveIdentityXHR(w http.ResponseWriter, r *http.Request, site 
 			// Fetch omits Origin on same-origin GET. Supply the actual browser
 			// host for this safe read only; identity still checks its configured
 			// OS origin. Never synthesize an Origin for a write or replace one.
-			if isIdentityUIRequest(pr.In) && pr.In.Method == http.MethodGet && pr.In.Header.Get("Origin") == "" {
+			if (isIdentityUIRequest(pr.In) || isIdentityPasskeyRequest(pr.In)) && pr.In.Method == http.MethodGet && pr.In.Header.Get("Origin") == "" {
 				pr.Out.Header.Set("Origin", "https://"+pr.In.Host)
 			}
 			// A visitor's access session is nothing to identity, and it reaches this

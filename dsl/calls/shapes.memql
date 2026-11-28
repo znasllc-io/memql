@@ -163,6 +163,9 @@ shape queueEntry callsQueueEntryFull {
 /// The scheduledCall row as the calls integration reads it. No digest is projected.
 @row
 shape scheduledCall callsScheduledCallFull {
+  calendarPending
+  calendarRetryAt
+  calendarReceipt
   publicBooking
   bufferedStart
   bufferedEnd

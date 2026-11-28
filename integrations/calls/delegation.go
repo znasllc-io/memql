@@ -197,7 +197,7 @@ func (s *Service) delegationSessionReady(ctx context.Context, site callrules.Sit
 	if current == nil || !current.State.RevokedAt.IsZero() || !s.now().Before(current.State.Request.ExpiresAt) {
 		return sess, accountRefusal("delegation_inactive")
 	}
-	cred, err := s.store.credentialByID(fresh, site.OwnerUserID, d.State.CredentialID)
+	cred, err := s.store.authenticationBinding(fresh, site.OwnerUserID, d.State.CredentialID)
 	if err != nil {
 		return sess, err
 	}

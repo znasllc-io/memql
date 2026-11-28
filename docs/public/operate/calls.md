@@ -386,7 +386,7 @@ unopened answer `call_ended`.
 The browser uses the existing `POST /_memql/calls/schedule` route with
 `Content-Type: application/json; profile=booking-page`. Its JSON body wraps
 one typed operation in `{"bookingPage": {...}}`. The host uses a verified
-Callkey account session for `settings` and `publish`. A visitor uses the
+Callkey account session for `settings`, `publish` and `calendar_status`. A visitor uses the
 published page ID for `page`, `slots`, and `book`. The confirmation contains a
 guest join link and a private management token for `manage`, `slots`, `move`,
 and `cancel`. Keep this token in the management link’s fragment. Guest operations
@@ -396,9 +396,25 @@ A meeting type defines its format, offered durations, and optional published
 Skill version. Weekly hours use the host’s named time zone. Slot values are UTC
 instants, including both occurrences of a repeated hour. The invitee chooses a
 display time zone. The booking and move operations check the selected instant
-again against current host hours and native scheduled calls. With this profile,
+again against current host hours, native scheduled calls and the host’s linked MemQL Calendar. With this profile,
 both edge and BFF cap the request at 64 KiB, and the edge applies separate
 per-address and per-site budgets. Ordinary scheduling retains its 4 KiB cap.
+
+A holder links their Callkey in **Dashboard → Settings → Link to MemQL**.
+After both passkey approvals, busy periods on that person's MemQL Calendar
+block guest reservations and direct scheduling. Two Callkeys linked to the
+same person share the conflict check. Guests receive available times only.
+If the calendar cannot be read, the host or guest can retry the availability check.
+
+Linking also queues existing upcoming bookings. Creating, moving and cancelling
+a booking update its calendar copy. The booking row records pending delivery
+with the new time or cancellation. The calls maintenance pass retries an
+interrupted delivery with a stable event identifier. Personal calendar events
+show the booking title and time. Call admission and management links stay on
+the Callkey surfaces.
+
+Manual calendar-file import and download are available. Live Google Calendar
+and Microsoft Calendar connections are planned for a later release.
 
 ### Simulated room-time allowance
 

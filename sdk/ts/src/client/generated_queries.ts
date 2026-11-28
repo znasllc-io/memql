@@ -4149,6 +4149,30 @@ QueryClient.prototype.eventsByDay = function (this: QueryClient, args: EventsByD
   return this.executeNamed("eventsByDay", buildEventsByDay(args), opts);
 };
 
+/** Events intersecting the caller's half-open window. A reminder with no end is shown at its start. An all-day event without an explicit end occupies one day. Recurrences use the stored seed instance, consistent with the native calendar's other reads. */
+// Bound concept: v1:calendar:calendarEvent (machine-readable: BoundConcepts["eventsInWindow"] in generated_concepts.ts).
+export interface EventsInWindowArgs {
+  windowStart: string;
+  windowEnd: string;
+}
+
+export function buildEventsInWindow(args: EventsInWindowArgs): string {
+  const parts: string[] = [];
+  parts.push("windowStart: " + renderMemQLValue(args.windowStart));
+  parts.push("windowEnd: " + renderMemQLValue(args.windowEnd));
+  return "query eventsInWindow(" + parts.join(", ") + ")";
+}
+
+declare module "./query.js" {
+  interface QueryClient {
+    eventsInWindow(args: EventsInWindowArgs, opts?: QueryCallOptions): Promise<Result>;
+  }
+}
+
+QueryClient.prototype.eventsInWindow = function (this: QueryClient, args: EventsInWindowArgs = {} as EventsInWindowArgs, opts?: QueryCallOptions): Promise<Result> {
+  return this.executeNamed("eventsInWindow", buildEventsInWindow(args), opts);
+};
+
 /** Returns the existing cluster record, if any */
 // Bound concept: v1:cluster:cluster (machine-readable: BoundConcepts["existingCluster"] in generated_concepts.ts).
 export interface ExistingClusterArgs {

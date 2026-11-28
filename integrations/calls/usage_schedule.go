@@ -27,7 +27,7 @@ func (s *Service) configuredSchedule(ctx context.Context, h keyHolder, req callr
 	if err != nil {
 		return none, err
 	}
-	release, err := s.gates(ctx, accountGate(h.row.KeyID), keyGate(h.row.KeyID), bookingGate(callID))
+	release, err := s.calendarBookingGates(ctx, h.site, h.row.KeyID, accountGate(h.row.KeyID), keyGate(h.row.KeyID), bookingGate(callID))
 	if err != nil {
 		return none, err
 	}
@@ -181,6 +181,9 @@ func (s *Service) checkConfiguredBookingSlot(ctx context.Context, site callrules
 		if callrules.ConflictsWith(occupied, upcoming.meetings) || callrules.ConflictsWith(occupied, upcoming.breaks) {
 			return callrules.BookingRefusal(callrules.ErrOverlaps)
 		}
+	}
+	if err := s.checkConnectedSlot(ctx, site, key, except, timing.BufferedInterval(span)); err != nil {
+		return err
 	}
 	wallet, err := s.simulatedWallet(ctx, site.OwnerUserID, site.SiteID, key)
 	if err != nil {

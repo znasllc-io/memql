@@ -415,21 +415,37 @@ All are optional; the defaults are the shipped behaviour.
 | `MEMQL_IDENTITY_DEVICE_CODE_TTL_SECONDS` | 600 (10 min) | The device authorization window. Capped at 30 minutes |
 | `MEMQL_IDENTITY_DEVICE_VERIFY_PER_HOUR` | 120 | Per-IP cap on `GET`/`POST /device`. The page is a code oracle, so this is what bounds guessing against the 40-bit space |
 
-WARNING: every limiter in the identity tree is **in-memory and therefore
-per-replica**, as is the WebAuthn challenge store. A multi-replica deployment
-gets per-replica budgets, and a ceremony that lands on a different replica than
-the one that minted its challenge will not find it.
+The HTTP rate limits above apply per replica. Deployed WebAuthn ceremonies
+use a shared PostgreSQL challenge store. Begin and finish can reach different
+replicas, and a challenge can be redeemed once.
 
-Two fixed values that have no env override, stated here because operators ask:
-
-- `MEMQL_IDENTITY_BASE_URL` is the **only** source of the WebAuthn RP ID. Its
-  hostname (port stripped) is the RP ID; the full `scheme://host[:port]` is the
-  expected ceremony origin. It is never derived from the request `Host` header,
-  and a base URL that yields no usable RP ID makes the passkey routes refuse
-  rather than guess. Changing it orphans every passkey already enrolled.
+- The cluster passkey RP ID comes from the hostname of
+  `MEMQL_IDENTITY_BASE_URL`. OS can prompt via a configured related origin
+  or open the prompt on the identity host. A verified account front door
+  has its own reserved RP scope. Existing credentials retain the RP ID at
+  which they were registered.
 - Enrolment tokens are 15 minutes by default with a 24-hour ceiling; a longer
   request is clamped, not refused. Set per-issue (`--ttl`, or the console's
   lifetime picker), not by env.
+
+### Link a Callkey to a MemQL account
+
+On the Callkey site, open **Settings → Link to MemQL** and use an existing
+Callkey passkey. Continue in MemQL OS and review the site and key in
+**Calendar → Settings**. Approve with the passkey for the signed-in MemQL
+user. Return to the original Callkey tab to finish.
+
+The two assertions are verified by their respective relying parties. A
+short-lived request binds the site, key, Callkey session and credential.
+The OS checks its live browser session and the approving credential's owner.
+It returns a one-use grant to the initiating site, where redemption requires
+the verifier held by the originating tab. The OS access token stays on the
+OS origin. Each linked Callkey retains its own passkeys.
+
+Choose **Sign in with MemQL** on Callkey to unlock a linked key. After a
+fresh OS approval, choose the key to open. Calendar Settings lists the
+signed-in person's links. Unlinking stops future booking sync and invalidates
+sessions authenticated through that link.
 
 ## Token + session lifetimes
 

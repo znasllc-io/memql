@@ -40,6 +40,9 @@ func (s *Service) Account(ctx context.Context, site callrules.SiteRef, token str
 		return s.accountSnapshot(ctx, site, token)
 	}
 	req := *request
+	if !strings.HasPrefix(req.Action, "platform_") && (req.Grant != "" || req.ExchangeVerifier != "" || req.SelectionID != "") {
+		return callrules.AccountResult{}, callrules.ErrInvalid
+	}
 	if reportAction(req.Action) {
 		if req.Report == nil || !reflect.DeepEqual(req, callrules.AccountRequest{Action: req.Action, Report: req.Report}) {
 			return callrules.AccountResult{}, callrules.ErrInvalid
@@ -70,6 +73,9 @@ func (s *Service) Account(ctx context.Context, site callrules.SiteRef, token str
 				return callrules.AccountResult{}, accountRefusal("family_child_account_unavailable")
 			}
 		}
+	}
+	if strings.HasPrefix(req.Action, "platform_") {
+		return s.platformAccount(ctx, site, token, req)
 	}
 	if req.Action == "update_settings" {
 		if req.AccountID == "" || len(req.AccountID) > 128 || req.Settings == nil || *req.Settings == (callrules.AccountSettingsPatch{}) ||
@@ -236,6 +242,18 @@ func (s *Service) accountSnapshot(ctx context.Context, site callrules.SiteRef, t
 	}
 	out.Authenticated = true
 	out.Account = &callrules.AccountInfo{AccountID: key.ID, KeyID: key.ID, KeyLabel: label, CreatedAt: created, CredentialCount: len(out.Credentials), Unclaimed: key.Kind == "guest" && len(out.Credentials) == 0, Legacy: key.Kind != "guest" && key.UserHandle == "", CanHost: keyActive(key.Status) && key.Kind != "guest"}
+	if key.UserHandle != "" {
+		link, err := s.store.platformLinks().Lookup(ctx, site.SiteID, site.OwnerUserID, key.ID)
+		if err != nil {
+			return out, err
+		}
+		if link != nil {
+			out.Account.PlatformLinked = true
+			if home := platformOSURL(); home != "" {
+				out.Account.PlatformSettingsURL = home + "?calendar=settings"
+			}
+		}
+	}
 	if holderSettingsSession(h, key) {
 		out.Account.KeyDisplayName = key.KeyDisplayName
 		out.Account.DefaultDisplayName = key.DefaultDisplayName
@@ -281,7 +299,7 @@ func (s *Service) recentlyVerified(ctx context.Context, site callrules.SiteRef, 
 		return h, nil, nil, err
 	}
 	now := s.now()
-	if h.row.CredentialID == "" || h.row.VerifiedAt.IsZero() || now.Before(h.row.VerifiedAt) || now.Sub(h.row.VerifiedAt) > accountVerificationAge {
+	if h.row.CredentialID == "" || strings.HasPrefix(h.row.CredentialID, platformBindingPrefix) || h.row.VerifiedAt.IsZero() || now.Before(h.row.VerifiedAt) || now.Sub(h.row.VerifiedAt) > accountVerificationAge {
 		return h, nil, nil, accountRefusal("verification_required")
 	}
 	k, err := s.store.keyByID(ctx, site.OwnerUserID, h.row.KeyID)
@@ -502,10 +520,13 @@ func (s *Service) accountLoginBegin(ctx context.Context, site callrules.SiteRef,
 	binding := ""
 	tag := "login"
 	var k *Key
-	if req.Action == "verify_begin" {
+	if req.Action == "verify_begin" || req.Action == "platform_link_begin" {
 		h, e := s.authenticatedKey(ctx, callrules.Session{Site: site, Token: token})
 		if e != nil {
 			return out, e
+		}
+		if req.Action == "platform_link_begin" && req.AccountID != h.row.KeyID {
+			return out, fundingConflict("account_changed")
 		}
 		k, err = s.store.keyByID(ctx, site.OwnerUserID, h.row.KeyID)
 		if err != nil {
@@ -513,6 +534,9 @@ func (s *Service) accountLoginBegin(ctx context.Context, site callrules.SiteRef,
 		}
 		binding = k.ID + "|" + h.row.ID
 		tag = "verify"
+		if req.Action == "platform_link_begin" {
+			tag = "platform_link"
+		}
 	} else {
 		if err := s.rejectAccountSwitchInCall(ctx, site, token); err != nil {
 			return out, err
@@ -572,6 +596,9 @@ func (s *Service) accountLoginBegin(ctx context.Context, site callrules.SiteRef,
 func (s *Service) accountLoginFinish(ctx context.Context, site callrules.SiteRef, token string, req callrules.AccountRequest, c *passkeys.Ceremony) (callrules.AccountResult, error) {
 	out := callrules.AccountResult{}
 	tag := "login"
+	if req.Action == "platform_link_finish" {
+		tag = "platform_link"
+	}
 	if req.Action == "verify_finish" {
 		tag = "verify"
 	}
@@ -611,7 +638,7 @@ func (s *Service) accountLoginFinish(ctx context.Context, site callrules.SiteRef
 		return out, accountRefusal("invalid_passkey")
 	}
 	var current keyHolder
-	if tag == "verify" {
+	if tag == "verify" || tag == "platform_link" {
 		current, err = s.authenticatedKey(fresh, callrules.Session{Site: site, Token: token})
 		if err != nil {
 			return out, err
@@ -643,6 +670,12 @@ func (s *Service) accountLoginFinish(ctx context.Context, site callrules.SiteRef
 	}
 	if err := s.store.updateCredential(fresh, site.OwnerUserID, *row, map[string]any{"credentialData": string(data), "lastUsedAt": versionStamp(s.now())}, s.now()); err != nil {
 		return out, err
+	}
+	if tag == "platform_link" {
+		if !keyActive(k.Status) {
+			return out, accountRefusal("key_not_active")
+		}
+		return s.platformRequest(c, site, token, k, current.row.ID, row.ID)
 	}
 	if tag == "verify" {
 		if err := s.store.updateAccountSession(fresh, site.OwnerUserID, current.row, map[string]any{"verifiedAt": versionStamp(s.now())}, s.now()); err != nil {

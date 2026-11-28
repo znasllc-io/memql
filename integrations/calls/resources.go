@@ -611,7 +611,7 @@ func (s *Service) reconcileResource(ctx context.Context, snapshot *resourceRow, 
 				stop = true
 			}
 			if seat != nil && seat.CredentialID != "" {
-				credential, e := s.store.credentialByID(fresh, d.State.OwnerUserID, seat.CredentialID)
+				credential, e := s.store.authenticationBinding(fresh, d.State.OwnerUserID, seat.CredentialID)
 				if e != nil {
 					return e
 				}

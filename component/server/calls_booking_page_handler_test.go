@@ -34,6 +34,8 @@ func TestBookingPageTransportSeparatesHostSessionAndPublicOperations(t *testing.
 		host          bool
 	}{
 		{`{"action":"settings"}`, false, true, 401, false},
+		{`{"action":"calendar_status","accountId":"key"}`, false, true, 401, false},
+		{`{"action":"calendar_status","accountId":"key"}`, true, true, 200, true},
 		{`{"action":"publish"}`, false, true, 401, false},
 		{`{"action":"settings"}`, true, true, 200, true},
 		{`{"action":"publish"}`, true, true, 200, true},

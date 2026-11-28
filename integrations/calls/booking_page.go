@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/hmac"
 	"encoding/json"
+	"errors"
+	"os"
 	"regexp"
 	"slices"
 	"sort"
@@ -11,6 +13,7 @@ import (
 	"time"
 
 	callrules "github.com/znasllc-io/memql/component/calls"
+	"github.com/znasllc-io/memql/component/frontdoor"
 	"github.com/znasllc-io/memql/component/memql"
 )
 
@@ -43,7 +46,7 @@ func (s *Service) BookingPage(ctx context.Context, site callrules.SiteRef, token
 	if req.Action != "book" && (req.InviteeName != "" || req.ConfirmationEmail != "") {
 		return none, callrules.ErrInvalid
 	}
-	if req.Action == "settings" || req.Action == "publish" {
+	if req.Action == "settings" || req.Action == "publish" || req.Action == "calendar_status" {
 		return s.hostBookingPage(ctx, site, token, req)
 	}
 	switch req.Action {
@@ -81,6 +84,21 @@ func (s *Service) hostBookingPage(ctx context.Context, site callrules.SiteRef, t
 		return out, callrules.ErrForbidden
 	}
 
+	if req.Action == "calendar_status" {
+		target, err := s.nativeCalendarTarget(ctx, site, key)
+		if err != nil {
+			return out, err
+		}
+		status := "disconnected"
+		if target != "" {
+			status = "connected"
+		}
+		out.Calendar = &callrules.BookingCalendarStatus{Status: status}
+		if domain := strings.TrimSpace(os.Getenv("MEMQL_DOMAIN")); domain != "" {
+			out.Calendar.SettingsURL = "https://" + frontdoor.OsHost(domain) + "/?calendar=settings"
+		}
+		return out, nil
+	}
 	id := callrules.HistoryDigest(holder.pepper, "booking-page", site.SiteID, key)[:32]
 	page, err := s.store.readBookingPage(ctx, site, id)
 	if err != nil {
@@ -215,7 +233,12 @@ func (s *Service) guestBookingPage(ctx context.Context, site callrules.SiteRef, 
 	if id != "" {
 		locks = append(locks, bookingGate(id))
 	}
-	release, err := s.gates(ctx, locks...)
+	var release func()
+	if req.Action == "book" || req.Action == "move" {
+		release, err = s.calendarBookingGates(ctx, site, key, locks...)
+	} else {
+		release, err = s.gates(ctx, locks...)
+	}
 	if err != nil {
 		return out, err
 	}
@@ -226,6 +249,7 @@ func (s *Service) guestBookingPage(ctx context.Context, site callrules.SiteRef, 
 		release()
 		if changed {
 			s.observeBookedHistory(ctx, keyHolder{site: site, row: &sessionRow{KeyID: key}, pepper: pepper}, id)
+			s.syncWrittenCalendarBooking(ctx, site, key, id)
 		}
 		if err == nil && out.Booking != nil && b != nil && meta.SealedEmail != "" {
 			out.Booking.ConfirmationStatus = s.bookingMailStatus(ctx, site, pepper, *b, meta, *out.Booking, req.Action != "manage")
@@ -340,7 +364,19 @@ func (s *Service) guestBookingPage(ctx context.Context, site callrules.SiteRef, 
 	if err != nil {
 		return out, err
 	}
-	slots, err := callrules.BookingPageSlots(s.now(), settings, req.TypeID, req.DurationMinutes, policy, busy.meetings, busy.breaks...)
+	now := s.now()
+	if req.Action == "slots" {
+		// Mirror images of the booking being moved are the only provider events
+		// to exclude. Other calendars' busy intervals do not consume a call quota.
+		from := now.Add(-time.Duration(settings.BufferBeforeMinutes) * time.Minute)
+		until := now.Add(min(callrules.BookingPageHorizon, policy.ScheduleHorizon) + time.Duration(1440+settings.BufferAfterMinutes)*time.Minute)
+		connected, err := s.connectedCalendarBusy(ctx, site, key, id, from, until)
+		if err != nil {
+			return out, err
+		}
+		busy.breaks = append(busy.breaks, connected...)
+	}
+	slots, err := callrules.BookingPageSlots(now, settings, req.TypeID, req.DurationMinutes, policy, busy.meetings, busy.breaks...)
 	if err != nil {
 		return out, err
 	}
@@ -388,6 +424,9 @@ func (s *Service) guestBookingPage(ctx context.Context, site callrules.SiteRef, 
 	}
 	operation := callrules.HistoryDigest(pepper, "booking-page-write", site.SiteID, id, req.Action, req.RequestID)[:32]
 	b, err = s.publicScheduledWrite(ctx, site, key, id, operation, start.UTC(), meta.Offer.Title, cfg, meta.Offer.SkillID, meta.Offer.SkillVersion, string(raw), !managed, settings.BookingAvailabilityRules)
+	if errors.Is(err, callrules.ErrOverlaps) {
+		return out, fundingConflict("slot_unavailable")
+	}
 	if err != nil {
 		return out, err
 	}

@@ -31,6 +31,7 @@ var (
 
 // ChallengeEntry is one in-flight ceremony.
 type ChallengeEntry struct {
+	Callkey *CallkeyHandoff `json:",omitempty"`
 	// UserId is the v1:identity:user the challenge was minted for. For
 	// registration this is the authenticated caller; the login ceremony
 	// (memql#3407) mints discoverable challenges with an empty UserId,
@@ -109,6 +110,10 @@ func (s *ChallengeStore) TTL() time.Duration { return s.ttl }
 // oauth is the login ceremony's relying-party context; registration
 // passes the zero value.
 func (s *ChallengeStore) Put(userId, ceremony string, session *gowebauthn.SessionData, oauth OAuthContext) (string, time.Time, error) {
+	return s.put(userId, ceremony, session, oauth, nil)
+}
+
+func (s *ChallengeStore) put(userId, ceremony string, session *gowebauthn.SessionData, oauth OAuthContext, handoff *CallkeyHandoff) (string, time.Time, error) {
 	if session == nil {
 		return "", time.Time{}, errors.New("webauthn: challenge store: session required")
 	}
@@ -122,6 +127,7 @@ func (s *ChallengeStore) Put(userId, ceremony string, session *gowebauthn.Sessio
 
 	entry := &ChallengeEntry{
 		UserId:    strings.TrimSpace(userId),
+		Callkey:   handoff,
 		Ceremony:  ceremony,
 		Session:   session,
 		OAuth:     oauth,

@@ -135,6 +135,7 @@ func New(d Deps) *Integration {
 		random: d.Random,
 		clock:  d.Now,
 	}
+	i.store.platformDB = d.GateDB
 	if i.logger == nil {
 		i.logger = slog.Default()
 	}

@@ -1177,3 +1177,15 @@ query bookingPage callsBookingPageById {
  paginate 1
  shape callsBookingPageFull
 }
+
+/// Due calendar deliveries on the cluster maintenance pass. Only this internal actor scans across owners.
+/// actor.userId scoping is not the fix: the calendar worker rereads each source as its site owner.
+@serverOnly
+@actor
+@cache(0)
+query scheduledCall callsPendingCalendarDeliveries {
+  filter row => actor.isClusterOwner == true && row.calendarPending == true && row.calendarRetryAt <= now
+  sort "row.id", "asc"
+  paginate 20
+  shape callsScheduledCallFull
+}

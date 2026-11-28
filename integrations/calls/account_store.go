@@ -146,7 +146,7 @@ func (s *Store) checkedSessionRow(ctx context.Context, owner string, row *sessio
 		}
 		return row, nil
 	}
-	cred, err := s.credentialByID(ctx, owner, row.CredentialID)
+	cred, err := s.authenticationBinding(ctx, owner, row.CredentialID)
 	if err != nil {
 		return nil, err
 	}

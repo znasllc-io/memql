@@ -30,7 +30,7 @@ func (h *callsHandler) serveBookingPage(w http.ResponseWriter, r *http.Request, 
 	req := *envelope.BookingPage
 	var token string
 	switch req.Action {
-	case "settings", "publish":
+	case "settings", "publish", "calendar_status":
 		if !h.requireSession(w, c) {
 			return
 		}

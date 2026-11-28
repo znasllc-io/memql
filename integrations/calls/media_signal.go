@@ -576,7 +576,7 @@ func (s *Service) mediaResourceIdentityAllowed(ctx context.Context, r roomRow, i
 			return false, nil
 		}
 		if seat.CredentialID != "" {
-			credential, e := s.store.credentialByID(ctx, r.OwnerUserID, seat.CredentialID)
+			credential, e := s.store.authenticationBinding(ctx, r.OwnerUserID, seat.CredentialID)
 			if e != nil {
 				return false, e
 			}

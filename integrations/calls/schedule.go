@@ -179,6 +179,7 @@ func (s *Service) Schedule(ctx context.Context, sess callrules.Session, req call
 		out, e := s.configuredSchedule(ctx, h, req, "")
 		if e == nil {
 			s.observeBookedHistory(ctx, h, out.ID)
+			s.syncWrittenCalendarBooking(ctx, h.site, h.row.KeyID, out.ID)
 		}
 		return out, e
 	}
@@ -206,13 +207,14 @@ func (s *Service) Schedule(ctx context.Context, sess callrules.Session, req call
 		return none, err
 	}
 	s.observeBookedHistory(ctx, h, callID)
+	s.syncWrittenCalendarBooking(ctx, h.site, h.row.KeyID, callID)
 	return scheduledCall(callID, span, want.title, links, host, n.CalendarUID, now), nil
 }
 
 // bookGated is a booking's check against the key's other bookings and its write, under
 // the key's gate. It answers the time the booking was decided at.
 func (s *Service) bookGated(ctx context.Context, h keyHolder, policy callrules.Policy, n newBooking) (time.Time, error) {
-	release, err := s.gates(ctx, keyGate(h.row.KeyID))
+	release, err := s.calendarBookingGates(ctx, h.site, h.row.KeyID, keyGate(h.row.KeyID))
 	if err != nil {
 		return time.Time{}, err
 	}
@@ -231,6 +233,9 @@ func (s *Service) bookGated(ctx context.Context, h keyHolder, policy callrules.P
 	}
 	if err := upcoming.validate(now, callrules.Interval{Start: n.Start, End: n.End}, policy); err != nil {
 		return now, callrules.BookingRefusal(err)
+	}
+	if err := s.checkConnectedSlot(fresh, h.site, h.row.KeyID, "", callrules.Interval{Start: n.Start, End: n.End}); err != nil {
+		return now, err
 	}
 	return now, s.store.createBooking(fresh, h.site.OwnerUserID, n, now)
 }
@@ -263,6 +268,7 @@ func (s *Service) Reschedule(ctx context.Context, sess callrules.Session, callID
 		out, e := s.configuredSchedule(ctx, h, req, b.ID)
 		if e == nil {
 			s.observeBookedHistory(ctx, h, out.ID)
+			s.syncWrittenCalendarBooking(ctx, h.site, h.row.KeyID, out.ID)
 		}
 		return out, e
 	}
@@ -288,13 +294,14 @@ func (s *Service) Reschedule(ctx context.Context, sess callrules.Session, callID
 		// existed is given the one its first file would have carried.
 		uid = moved.ID + "@" + host
 	}
+	s.syncWrittenCalendarBooking(ctx, h.site, h.row.KeyID, moved.ID)
 	return scheduledCall(moved.ID, span, moved.Title, links, host, uid, now), nil
 }
 
 // moveGated is a move's decision and its write, under the key's gate and the booking's.
 // It answers the booking as written and the time it was decided at.
 func (s *Service) moveGated(ctx context.Context, h keyHolder, callID string, policy callrules.Policy, title string, span callrules.Interval, links callrules.CallLinks) (bookingRow, time.Time, error) {
-	release, err := s.gates(ctx, keyGate(h.row.KeyID), bookingGate(callID))
+	release, err := s.calendarBookingGates(ctx, h.site, h.row.KeyID, keyGate(h.row.KeyID), bookingGate(callID))
 	if err != nil {
 		return bookingRow{}, time.Time{}, err
 	}
@@ -327,6 +334,9 @@ func (s *Service) moveGated(ctx context.Context, h keyHolder, callID string, pol
 	}
 	if err := upcoming.validate(now, span, policy); err != nil {
 		return bookingRow{}, now, callrules.BookingRefusal(err)
+	}
+	if err := s.checkConnectedSlot(fresh, h.site, h.row.KeyID, current.ID, span); err != nil {
+		return bookingRow{}, now, err
 	}
 	if err := s.checkFundingBooking(fresh, h, span.Start, span.End); err != nil {
 		return bookingRow{}, now, err
@@ -365,6 +375,11 @@ func (s *Service) Cancel(ctx context.Context, sess callrules.Session, callID str
 	if err != nil {
 		return err
 	}
+	defer func() {
+		if err == nil {
+			s.syncWrittenCalendarBooking(ctx, h.site, h.row.KeyID, b.ID)
+		}
+	}()
 	if b.PublicBooking != "" {
 		// Direct host cancellation and the private management link share one revision receipt.
 		// Register this before taking the gate so delivery happens after release, even on a replay.
@@ -903,6 +918,9 @@ func bookingsAs(ctx context.Context, owner string) (context.Context, bool) {
 // bookingRow is one v1:calls:scheduledCall. Its ids are BARE; its digests are filtered
 // on and read back only by bookingDigests.
 type bookingRow struct {
+	CalendarPending                                         bool
+	CalendarRetryAt                                         time.Time
+	CalendarReceipt                                         string
 	BufferedStart, BufferedEnd                              time.Time
 	PublicBooking                                           string
 	DelegationID                                            string
@@ -923,6 +941,7 @@ func (r bookingRow) status() string {
 
 func bookingFromRow(r map[string]any) bookingRow {
 	return bookingRow{
+		CalendarPending: rowBool(r, "calendarPending"), CalendarRetryAt: rowTime(r, "calendarRetryAt"), CalendarReceipt: rowString(r, "calendarReceipt"),
 		BufferedStart: rowTime(r, "bufferedStart"), BufferedEnd: rowTime(r, "bufferedEnd"),
 		PublicBooking: rowString(r, "publicBooking"),
 		DelegationID:  rowString(r, "delegationId"),
@@ -1020,6 +1039,8 @@ type newBooking struct {
 
 func (s *Store) createBooking(ctx context.Context, owner string, n newBooking, versionTime time.Time) error {
 	args := map[string]any{
+		"calendarPending": true,
+		"calendarRetryAt": versionStamp(versionTime),
 		"historyPending":  true,
 		"scheduledCallId": n.ID,
 		"delegationId":    n.DelegationID,
@@ -1058,6 +1079,9 @@ func (s *Store) updateBooking(ctx context.Context, owner string, prior bookingRo
 			value = versionStamp(stamp)
 		}
 		args[name] = value
+	}
+	if fields["title"] != nil || fields["start"] != nil || fields["end"] != nil || fields["status"] == callrules.BookingCancelled {
+		args["calendarPending"], args["calendarRetryAt"] = true, versionStamp(versionTime)
 	}
 	for _, field := range []string{"title", "status", "start", "end", "roomId"} {
 		if _, changed := fields[field]; changed {

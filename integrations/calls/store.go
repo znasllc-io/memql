@@ -2,6 +2,7 @@ package calls
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -100,8 +101,9 @@ type Engine interface {
 
 // Store reads and writes the calls rows through the engine.
 type Store struct {
-	engine  Engine
-	secrets func(ctx context.Context, name string) (string, error)
+	platformDB func() *sql.DB
+	engine     Engine
+	secrets    func(ctx context.Context, name string) (string, error)
 }
 
 // NewStore wraps an engine and the engine's system secret resolver

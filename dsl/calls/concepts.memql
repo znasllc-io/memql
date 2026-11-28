@@ -258,6 +258,9 @@ concept queueEntry {
 @displayCard(primary="title", secondary="start", status="status")
 @belongsTo(account, via="siteId")
 concept scheduledCall {
+  calendarPending bool @description("A booking change still needs delivery to its current calendar connections.")
+  calendarRetryAt datetime @description("Earliest time to revisit pending calendar delivery after a provider failure.")
+  calendarReceipt string @description("Private MemQL calendar link, event identifier and last delivered booking fingerprint.")
   bufferedStart datetime @description("Start of a host's reserved preparation time for a public booking with buffers.")
   bufferedEnd datetime @description("End of a host's reserved follow-up time for a public booking with buffers.")
   publicBooking string @description("Host-published booking terms, pinned Skill and invitee change receipt, committed with the real call.")

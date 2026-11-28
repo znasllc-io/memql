@@ -251,6 +251,7 @@ Two consequences worth knowing:
 | **Cluster** | Readiness, modules, data origins, agents, and the audit trail |
 | **Training** | Training from Library files and reviewing knowledge |
 | **Materializer** | Making a new file from a description, from your data, or both |
+| **Calendar** | Your day’s events and linked Callkey bookings |
 | **Email** | Campaigns, automations, audiences, templates and, for owners and developers, the capture inbox |
 | **Stores** | Shopify store configuration, health, subscriptions, and mirror state |
 | **Users** | People, roles, invitations, enrolment, and sessions |
@@ -267,6 +268,19 @@ Access is granted by app and section through the engine's access model, not by a
 single universal role floor. The current roster is declared in
 `clients/os/src/apps/registry.tsx`. An app's presence does not grant permission
 to its operations. See [app access](auth/access-model.md).
+
+### Calendar
+
+Choose a day to see its agenda in your browser's time zone. Use **Add event**
+for a timed event, an all-day event, or a reminder with no end time. Select
+a native event to edit or remove it. The agenda displays the seed and rule
+for recurring events.
+
+A linked Callkey uses your calendar for booking availability. Its booking
+page receives busy intervals. Creating or moving a booking updates its
+calendar event, and cancelling removes it from the agenda. Manage the booking
+in Callkey. After unlinking, a retained calendar copy can be removed from its
+event details. See [linking a Callkey](auth/identity-service.md#link-a-callkey-to-a-memql-account).
 
 ### Materializer
 

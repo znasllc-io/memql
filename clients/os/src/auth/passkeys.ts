@@ -115,6 +115,10 @@ export function openPasskeyWindow(config: OsRuntimeConfig): PasskeyPrompt {
   };
 }
 
+export function assertionPrompt(config: OsRuntimeConfig): PasskeyPrompt {
+  return passkeyWindowRemembered() ? openPasskeyWindow(config) : promptHere();
+}
+
 async function post(config: OsRuntimeConfig, path: string, body: unknown, authorization?: string) {
   if (isRoleTestWindow()) throw new Error("Account security is unavailable during role tests. Use your original tab.");
   const response = await fetch(new URL(path, config.identityApiBaseUrl || window.location.origin), {
@@ -178,7 +182,7 @@ export function placeCreationOptions(publicKey: Record<string, unknown>, place: 
 export async function registerPasskey(config: OsRuntimeConfig, authorization: string, label: string, place?: PasskeyPlace): Promise<string | undefined> {
   if (typeof PublicKeyCredential === "undefined" || !PublicKeyCredential.parseCreationOptionsFromJSON) throw new Error("Use a current browser with passkey support to add a passkey.");
   // Opened before anything is awaited: the window needs this press.
-  const prompt = passkeyWindowRemembered() ? openPasskeyWindow(config) : promptHere();
+  const prompt = assertionPrompt(config);
   try {
     const begin = await post(config, "/auth/webauthn/register/begin", { label }, authorization);
     if (begin.redirectTo) return begin.redirectTo;
@@ -200,7 +204,7 @@ export async function registerPasskey(config: OsRuntimeConfig, authorization: st
 
 export async function loginWithPasskey(config: OsRuntimeConfig, context: Record<string, string>): Promise<string> {
   if (typeof PublicKeyCredential === "undefined" || !PublicKeyCredential.parseRequestOptionsFromJSON) throw new Error("Use a current browser with passkey support to sign in.");
-  const prompt = passkeyWindowRemembered() ? openPasskeyWindow(config) : promptHere();
+  const prompt = assertionPrompt(config);
   try {
     const begin = await post(config, "/auth/webauthn/login/begin", {
       firstParty: !context.client_id && !context.redirect_uri,

@@ -3,6 +3,7 @@ import { Fingerprint } from "lucide-react";
 import {
   Boxes,
   Building2,
+  CalendarDays,
   Files as FilesIcon,
   GraduationCap,
   Layers,
@@ -47,6 +48,7 @@ const IdentityApp = loadApp("Identity", () => import("./identity/IdentityApp").t
 const ProfileApp = loadApp("Profile", () => import("./profile/ProfileApp").then(module => module.ProfileApp));
 const AccountsApp = loadApp("Accounts", () => import("./accounts/AccountsApp").then(module => module.AccountsApp));
 const BinApp = loadApp("Bin", () => import("./bin/BinApp").then(module => module.BinApp));
+const CalendarApp = loadApp("Calendar", () => import("./calendar/CalendarApp").then(module => module.CalendarApp));
 const EmailApp = loadApp("Email", () => import("./email/EmailApp").then(module => module.EmailApp));
 const ClusterApp = loadApp("Cluster", () => import("./cluster/ClusterApp").then(module => module.ClusterApp));
 const ConceptsApp = loadApp("Concepts", () => import("./concepts/ConceptsApp").then(module => module.ConceptsApp));
@@ -474,6 +476,22 @@ const concepts: OsAppManifest = {
   component: ConceptsApp,
 };
 
+const calendar: OsAppManifest = {
+  id: "calendar",
+  name: "Calendar",
+  icon: CalendarDays,
+  requires: "app:calendar",
+  sections: [
+    { id: "agenda", name: "Agenda" },
+    { id: "logs", name: "Logs", requires: "app:calendar/logs" },
+    { id: "settings", name: "Settings" },
+  ],
+  settingsSection: "settings",
+  logsSection: "logs",
+  browserHistory: true,
+  component: CalendarApp,
+};
+
 // Email, in full (epic memql#4827 / #4828 / #4830; one app since memql#6033).
 // Mail end to end: campaigns, automations, audiences, templates and, for
 // owners and developers, the capture inbox. Overview is first and is therefore
@@ -715,6 +733,7 @@ export const OS_REGISTRY: OsRegistry = {
     profile,
     identity,
     accounts,
+    calendar,
     email,
     cluster,
     concepts,
