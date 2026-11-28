@@ -416,6 +416,12 @@ interrupted delivery with a stable event identifier. Personal calendar events
 show the booking title and time. Call admission and management links stay on
 the Callkey surfaces.
 
+**Dashboard → Calendar** shows bookings for the signed-in Callkey and calls
+it hosted or joined. The feed uses Callkey records only. Linking a MemQL
+account keeps its personal events and other linked keys’ bookings out of this
+view. Archived and purged calls stay hidden for the person who removed them.
+Restoring an archived call makes it visible again.
+
 Manual calendar-file import and download are available. Live Google Calendar
 and Microsoft Calendar connections are planned for a later release.
 

@@ -271,6 +271,9 @@ to its operations. See [app access](auth/access-model.md).
 
 ### Calendar
 
+Calendar currently opens the signed-in person's events. Cluster and account
+owners see their own calendars here too. Team-wide browsing is not available.
+
 Choose a day to see its agenda in your browser's time zone. Use **Add event**
 for a timed event, an all-day event, or a reminder with no end time. Select
 a native event to edit or remove it. A recurring event appears on each day it
@@ -280,8 +283,8 @@ zone through daylight-saving changes. Rules with only a numeric offset retain
 that offset. If the engine cannot expand a rule, the agenda shows a notice
 with a link to the series and still displays the day's other events.
 
-A linked Callkey uses your calendar for booking availability. Its booking
-page receives busy intervals. Creating or moving a booking updates its
+A linked Callkey checks busy intervals when calculating booking availability.
+Guests see the available slots. Personal OS events stay in MemQL OS. Creating or moving a booking updates its
 calendar event, and cancelling removes it from the agenda. Manage the booking
 in Callkey. After unlinking, a retained calendar copy can be removed from its
 event details. See [linking a Callkey](auth/identity-service.md#link-a-callkey-to-a-memql-account).
