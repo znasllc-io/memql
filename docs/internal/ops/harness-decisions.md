@@ -5675,6 +5675,83 @@ statement.
   query string: it is issued on every execution, the result cache answering
   or not, and took 2.0, 2.4 and 12 ms at 16, 20 and 54 chunks locally.
 
+## Lookups by a payload field read one shared table; "MemoryNodes" keeps 13 indexes (2026-11-29)
+
+**Trigger and evidence.** Production's database was CPU-saturated on
+2026-11-29 largely by planning: every read of `"MemoryNodes"` is planned
+against every index of every chunk, 14 chunks times 45 indexes, and 29 of the
+45 were partial lookup indexes that let one feature find rows by one payload
+field (engine 0.31.40 alone added 14 for calls, and the database node went
+from 40-45% to 64-82% CPU). Measured locally on a production-shaped copy,
+planning a read by id took 2.28 ms with the 45 indexes and 0.75 ms with the
+13 left. The owner chose the fast path of the design record
+(`docs/superpowers/specs/2026-11-29-memory-nodes-lookup-table-design.md`):
+everything at install, no waiting days and no go-ahead along the way, and no
+data deleted. Operator view:
+[database-platform.md](../../public/operate/database-platform.md#memorynodes-lookups).
+
+**Chosen path.** 27 lookups read `memory_lookup` (one entry per stored version
+per key, 32 keys), kept by row triggers on `"MemoryNodes"` in the version's own
+transaction (migration `20261129040000_memory_lookup_table`). The lookup job
+(`component/database/memory-nodes/lookup_table.go`), on one node at a time
+under a lease, drops five indexes nothing needs, fills and checks every concept
+and marks its keys ready; once every key is ready and every running node has
+advertised, a one-way switch turns on (the reader handshake of liveness and
+account stamping); a minute later the job drops the 27 indexes. The read
+(`lookupPlace`, `component/memql/latest_scan_lookup.go`) uses the index until
+this node has read the switch as on, the table after for a ready key, and the
+whole concept for a key being refilled. Every node copies the switch every
+five seconds and before it serves (`component/memql/lookup_table_runner.go`).
+
+**Why the rows are the same.** The table holds what the partial index held:
+every version that carries the value, under the same condition. The read takes
+only candidate ids from it and reads each at its latest version, where the
+whole filter, row authorization and the staged-data gate included, decides.
+Two fine-grained terms are intersected by id, which can only add candidates.
+
+**Kept as indexes.** The work journal and the sign-in session lookups. Seven
+hand-written statements read journal versions exactly (retention's delete
+guards among them), and the revocation check lets a request through when it
+finds no row; a missed entry there would be a wrong answer, not a slow one.
+
+**Rejected.** Keeping the indexes and merging chunks (no help for writes or for
+index builds that strand rollouts, and it erodes); a table of each row's current
+value only (writers of one row would contend, deletes of a latest version need
+the main table, asOf could not use it); one generic expression index (still one
+per chunk, a GIN that cannot return ids in order, and every new lookup a
+rebuild); the cautious rollout (seven days, compare-then-switch, holds), which
+the owner rejected for an installation with no users yet.
+
+**Fallback and stop conditions.** A step that fails drops nothing: keys that
+are not ready keep the switch off and reads on the indexes, and the job retries
+after a minute. Missing or disabled lookup triggers on the table or any chunk
+pause the job with an error. A refill (operator page) bumps a key's
+generation, so a pass that began before it cannot mark it ready. Retries and
+replica changes keep nothing in memory that matters: a node that takes the
+lease starts the unfinished concept over, and entries are keyed by their
+content. The daily check reads the last two days' versions and repairs what is
+missing or extra (`memql_lookup_table_repairs_total`).
+
+**Invariants.** No row of `"MemoryNodes"` is deleted or rewritten. No index is
+dropped while another session builds one on the table, or before the switch
+has been on for a minute. A new lookup is a key, never an index:
+`TestMemoryNodesCarriesOnlyTheReviewedIndexes` fails the build on any index
+outside the 13 reviewed.
+
+**Tests.** `component/database/memory-nodes/lookup_table_test.go` (the lists);
+`component/memql/lookup_table_test.go` (where a lookup reads, the statement);
+`component/memql/lookup_table_db_test.go` (the migrated keys, every trigger
+case, every key read three ways latest and as of a moment, a key being refilled,
+the gate); `component/database/lookup_table_job_db_test.go` (the job end to end
+on a scratch database: drops, fill, check, switch, the daily check, a refill,
+the lease, missing triggers); `component/memql/lookup_table_runner_db_test.go`.
+
+**Not verified.** Nothing on production or on TimescaleDB 2.29.1 (the local
+server runs 2.27.1); two engine replicas over one database for the switch
+itself; the fill's duration on payloads of production's size (estimated in
+minutes from one earlier index build there); a session that switches triggers
+off writing a keyed row (only the daily check would repair it, within two days).
+
 ## Pipeline AI is off until the owner turns it on (2026-10-29)
 
 The owner decided that a pipeline should mostly run by itself: AI review and AI
