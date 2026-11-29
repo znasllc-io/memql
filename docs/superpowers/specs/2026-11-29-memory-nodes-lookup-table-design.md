@@ -65,10 +65,10 @@ indexes, 500,000 row versions.** Median planning time on a warm connection:
 | 16, the 29 lookups moved | 0.82 ms | 0.75 ms | 0.78 ms |
 | 10, and six that nothing needs dropped | 0.59 ms | 0.57 ms | 0.59 ms |
 
-The 29 lookup indexes account for two thirds of the planning of a read that
-has nothing to do with any of them. They are partial indexes (each covers
-only some concepts), and Postgres has to prove for each one, on each chunk,
-that the query cannot use it.
+On this copy the 29 lookup indexes account for two thirds of the planning of
+a read that has nothing to do with any of them. They are partial indexes
+(each covers only some concepts), and Postgres has to prove for each one, on
+each chunk, that the query cannot use it.
 
 **Local, a second copy with small tables, to see how planning grows with the
 number of chunks.** One row by id, median planning time:
@@ -570,7 +570,7 @@ migration: a migration runs when the first new pod starts, while old pods
 still serve. A start-up step, as the compression and chunk-interval steps
 are, drops an index only when all of these hold:
 
-- every key that replaces it has been `ready` for seven days;
+- every key that replaces it is `ready` and reads answer from the table;
 - every node that has not stopped has said within 30 seconds that it reads
   lookups from the table (the reader handshake that liveness and account
   stamping use);
@@ -578,8 +578,13 @@ are, drops an index only when all of these hold:
 - the operator has not held it.
 
 Each drop waits at most five seconds for its lock. Dropping all 29 took 70 ms
-locally. Production holds this step until the owner lifts it, after reading
-that the index's scan count has stopped moving.
+locally. Production holds this step. The owner lifts the hold at least seven
+days after reads moved to the table, after reading that the indexes' scan
+counts have stopped moving.
+
+A new installation still runs the old index migrations, because a migration
+on `main` is never edited. They build 29 indexes on an empty table, and the
+guarded step drops them as soon as its conditions hold.
 
 **A rolling deploy stays correct at every step.**
 
@@ -700,7 +705,8 @@ shown.
    condition per id, no scan. The plan tests set production's values, and
    each switch waits for a read of production.
 6. **Rolling back after the indexes are gone.** Guarded by the handshake, the
-   seven days, the baseline rule and the owner's word.
+   hold, the seven days on production, the baseline rule and the owner's
+   word.
 7. **The backfill competes with a saturated database.** Small batches,
    pauses, a hold, a quiet hour, and a measurement on production-size data
    first.
@@ -711,7 +717,8 @@ shown.
 ## Tests and acceptance
 
 - The key list in Go equals the rows of `memory_lookup_keys`, both ways, and
-  no key names a liveness concept.
+  no key names a liveness concept. Until the indexes are dropped the existing
+  test still holds the list to them; afterwards it holds that none exists.
 - After inserts, in-place rewrites, deletes of superseded versions and a
   purge, the checker finds nothing missing and nothing extra (db-gated).
 - Every existing lookup test passes through the table and through the index
