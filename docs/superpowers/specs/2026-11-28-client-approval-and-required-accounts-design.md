@@ -1,0 +1,448 @@
+---
+title: Client approval for primary staff, owner replacement and required accounts
+audience: internal
+status: proposed, awaiting the owner's approval
+area: design
+owner: znas
+---
+
+# Client approval, owner replacement and required accounts
+
+Date: 2026-11-28. Decided by the owner in conversation that evening. His words are
+quoted where a rule is his. Everything marked **(my call)** is the writing session's
+and is his to overrule. A second reader checked this record against the code as
+somebody who would have to build from it; what that changed is listed at the end.
+
+## Why
+
+A client's data belongs to the client. Holding the primary owner's or a primary
+developer's role must not, by itself, open a client account's rows. Today it does.
+
+Routes through the row rules:
+
+- every unscoped operator at admin rank or above is a standing member of every
+  account (`resolveAccountScope` answers `everyAccount`; groups-and-grants design D6);
+- for the organization-owned kinds an operator is admitted before the scope is even
+  consulted (`organizationOperator`, `rowauthz_account.go:657`, `rowauthz_enforce.go:474`);
+- a concept declared `@rowAuthz(owner=..., clusterOwner)` lets the cluster owner read
+  every one of its rows, whichever account they are recorded under;
+- `rankVisible` and `rankFloor` let a higher rank read a lower rank's rows.
+
+Routes that do not go through the row rules at all:
+
+- the account export and the row moves read an account's rows "with no per-row
+  admission" (`integrations/accounts/move_builtins.go:20`), and the owner and
+  developer roles hold both parts;
+- a role test starts a session as a test persona that can join a client's group
+  (`component/identity/roletest/service.go`);
+- a primary person with the people-management verbs can mint a token or an enrolment
+  link for a client's person and sign in as them;
+- the operator credential and the local development shim are admitted as the role
+  `owner` (`component/grpc/operator_stream_interceptor.go:109`).
+
+A first implementation exists on the local branch `hold/client-approval-boundary`
+(13 commits, 200 files, +4,546 / -1,232). It was kept off `main` on 2026-11-28
+because its rule reached further than the owner intended and failed 8 unit tests and
+at least 38 database tests in `component/memql`. It hid rows with no account from
+everybody but their author, the cluster owner included, hid other people's personal
+rows in the primary account from primary staff, and judged unattended work by the
+person whose authority it borrows, which stopped it. This record states the rule the
+owner confirmed and how it lands.
+
+## What the owner decided
+
+| # | Decision | His words |
+|---|----------|-----------|
+| D1 | One primary account, created with the cluster. Client accounts are separate. Each account has exactly one owner. A client account can exist before it has an owner of its own. | "there can only be one owner per account"; "I can create a client account ... without setting up an owner for it" |
+| D2 | Every person belongs to at least one account. The primary owner and primary developers belong to the primary account. One person, one email, can belong to several accounts. | "Every user should be assigned to an account. We should make it a requirement." |
+| D3 | An invitation says which account the person joins. | "you should be selecting an account" |
+| D4 | A row a person writes is recorded for that person and that account. | "all the rows that are written are for that account and that user" |
+| D5 | A row with no account is a system row. | "the owner is the only one that should have access to those" |
+| D6 | The boundary restricts primary staff only on rows recorded under a client account. Primary-account rows behave as they do today. | chose "client account rows" over the wider rule |
+| D7 | A primary person gets into a client account only when that account adds them. Nobody adds themselves. | "the account owner is the only one that should be able to add me" |
+| D8 | Nobody gives a role at or above their own, with no exception. Only an account's owner makes someone a developer, and that someone may be the primary owner. | "They can only add users below themselves ... only an account owner can add someone else as a developer" |
+| D9 | People who have no account today are assigned to the primary account, never as its owner. **D13 replaced the automatic placement; "never as its owner" stands.** | "assigned to the primary account for now. Not as an owner though." |
+| D10 | The primary owner can replace a client account's owner at any time, and the change is announced. | "a primary account owner should be able to change a client account owner if necessary"; chose "Any time, announced" |
+| D11 | It is built in small steps on `main`, not by finishing the held branch whole. | chose "Small steps on main" |
+| D12 | When a client account gets its own owner, nobody from the primary side is removed. The previous owner becomes a Developer of it, the primary developers already in it stay, and the new owner is told who they are and can remove any of them. Somebody removed passes what they own in the account to its owner. On the day this ships, accounts that already have a client owner are treated the same way. | "Yes, all five" to the recommendations put to him |
+| D13 | People who have no account today are not placed automatically. The owner gets the list and places each: the primary account, a client account, or deactivated. This replaces D9's automatic placement. | same |
+| D14 | Primary staff not in a client account can still create it, edit its name, contact and domain, archive it and set which apps it may use, and the primary owner can replace its owner and see its people. They can no longer add or remove its people, give its people access, export it or move its rows. | same |
+| D15 | When a primary developer or admin creates a client account, the primary owner stands in as its owner and the creator is in it as a Developer. | same |
+| D16 | The operator screens for system records (nodes, sessions, audit events, logs) keep their role rules. "Owner only" (D5) applies to the leftover rows of account kinds that have no account. | same |
+
+Proposals of mine that he approved ("Yes, they stand"):
+
+- **P1.** While a client account has no owner of its own, the primary owner stands
+  in as its owner and can work in it and add people. Once it is handed to the
+  client's owner, the primary owner is out until added back. **D12 replaced the
+  second half:** the primary owner stays as a Developer, and the new owner decides.
+- **P2.** When a person is in several accounts, things that belong to an organization
+  (sites, campaigns, stores) keep asking which account at creation, and personal
+  things (notes, files) go to the first account the person joined. No account switcher
+  is added to MemQL OS in this work.
+- **P3.** The boundary is built first, the required account on invitations last, and
+  production is read before any deploy.
+
+## Goals, non-goals and what would make this a failure
+
+**Goals.** D1 to D10, each proven by tests that run real engines against a real
+Postgres, on two engines where a decision crosses replicas.
+
+**Not in this work.**
+
+- An account switcher, or sign-in bound to one account.
+- Any change to how rows are shared inside the primary account.
+- The shared account calendar. It rides in the held branch and returns as its own
+  step after these four.
+- A release or a deploy. Each step is a push to `main`; releasing is a separate
+  decision of the owner's.
+
+**It has failed, even if it passes its own tests, when:**
+
+- a client's site stops taking its public forms, or its package stops deploying,
+  because of who may read its rows;
+- a row with no account is hidden from the primary owner, or a person's own row is
+  hidden from that person;
+- the primary owner can name themselves, or another primary person, the owner of a
+  client account, or a membership a person gave themselves counts as approval;
+- a query, a page of results, a live subscription and a write disagree about one row;
+- the rule is a configuration switch with two behaviours to keep working.
+
+## How it works today
+
+Read on `main` at `6069fc3f6`. Production runs 0.32.4 (read from its health
+endpoint on 2026-11-28), which contains everything described here.
+
+**Who reaches an account's rows.** `component/memql/rowauthz_account.go` resolves a
+caller's account scope. A person at admin rank or above with an unscoped role gets
+`everyAccount`. Anybody else gets the accounts their active group memberships name
+(`membershipsFor`). The scope feeds the `account=` argument of `@rowAuthz`, in the SQL
+predicate and in the row gate. **A stream resolves its scope once and keeps it**
+(`component/grpc/server.go`); only the organization-boundary kinds read membership
+again for each event (`AdmitSubscriptionRow`, `rowauthz_subscription.go:158`).
+
+**Accounts and roles.** The account hierarchy of 2026-11-26 is on `main`
+([design](2026-11-26-account-hierarchy-design.md)). A client account's people are the
+members of its group `acct-<accountId>`, with the role Developer, Admin, Member or
+Viewer, and Owner is the one person `accounts:account.ownerUserId` names. In the
+primary account an operator holds a role by rule, with no membership row. The reads
+and writes are the builtins `accountAccess` and `accountAccessUpdate`
+(`component/memql/account_access.go`), validated again at the store
+(`component/memql/account_authority_store.go`, under a Postgres lock). What matters
+here:
+
+- **The cluster owner can already replace any account's owner.** A transfer is
+  allowed to the current owner and to the cluster owner (`account_access.go:626`), to
+  any active member of the account, a primary person included, and nothing announces
+  it. A person who owns an active account cannot be deactivated.
+- **The cluster owner manages every account as its Owner, and every primary developer
+  and admin manages every client account as its Developer** (`manager()`), which
+  includes placing people in it.
+- **Whoever creates a client account is its owner.** `createClientAccount` needs
+  admin rank and stamps the creator (`dsl/accounts/mutations.memql:98`). The store
+  gives an ownerless active account the single active primary owner only when a write
+  names no owner at all.
+- **A client's role does not bound a primary person.** The per-account role and the
+  app ceiling are skipped for operators (`accountHierarchyDecision`,
+  `account_access_policy.go:40`).
+
+**Unattended work runs on a row owner's authority.** A shopper form and an access
+code act as the site's owner (`component/server/shopper_handler.go`,
+`access_handler.go`), a package reads its credentials and writes its deployments as
+the package's owner (`component/packages/credentials.go`), a pipeline's store writes
+as the run's owner (`component/pipelinerun/store_dsl.go`). A client's sites, packages
+and pipelines are usually built by a primary person, so the rows name one.
+
+**Which account a row is recorded under.** `component/memql/account_stamp.go` fills
+`accountId` on engine-managed kinds from the row's parent, else from the call
+(`component/memql/call_account.go`). For a person the call's account is the primary
+account for an operator, the account of a scoped role, else the oldest membership,
+**and the primary account when the person has no membership at all**. That last
+clause is a silent default: such a person is in no account's roster and reads none of
+the primary account's shared rows. Recording is behind a one-way switch
+(`AccountStampingEnabled`), and a background job assigns rows written before it
+(`account_assignment.go`, state in `AccountAssignmentStates`). Tests run with
+recording off, so almost no fixture row has an account.
+
+**Kinds of concept.** `@belongsTo(account)` is engine-managed. `stated` kinds name
+their own account and give an absent one a meaning of their own (a role with no
+account is a cluster-wide role). `shared` kinds use "no account" to mean a row the
+cluster provides for everybody (seeded skills, agents, the OS site), and the children
+of such a row stay without an account for good (a knowledge domain's chunks, the OS
+site's health and traffic). `@belongsTo(cluster)` kinds never have an account: nodes,
+sessions, audit events. Their own role rules decide who sees them.
+
+**Membership of the primary account's group is a grant.** It opens the primary
+account's shared rows (sites, packages, pipeline runs, campaigns, audiences) to the
+member at whatever their cluster role holds: a viewer reads them, a user edits them.
+
+**Invitations and arrivals.** `v1:identity:invitation` carries optional `groupIds`
+and an optional `accountId` that is "a LABEL on an invitation, never a grant". The
+invite page (`clients/os/src/apps/users/InvitePage.tsx`) has an optional Groups step.
+Open and domain-restricted registration create a `reader` in no account
+(`component/identity/magiclink/verifier.go`).
+
+**Measured on the local cluster only** (recording on since 2026-11-19): 35,510 newest
+rows carry an account and 8,913 do not, nearly all of them cluster-wide or shared
+kinds. Production's rows were not read.
+
+## Approaches
+
+1. **Small steps on `main`, lifting code from the held branch (chosen, D11).** Four
+   pieces, each landing alone with the whole suite passing. Each is small enough to
+   prove and to revert, and production can take them one at a time. It costs more
+   pushes, and some of the held branch is rewritten.
+2. **Finish the held branch.** Most of the machinery exists, including approval
+   records and the Accounts screens. It is 200 files written for a wider rule by an
+   author who ran only the new tests, so every file would need auditing for behaviour
+   nobody asked for, and it would land as one large change to who can read what.
+3. **Land the held branch behind a switch.** Rejected: two behaviours to keep
+   working, against the rule that the engine has one.
+
+## The design
+
+"Primary staff" below means a person whose role is unscoped and at admin rank or
+above: the primary owner, primary developers and primary admins. **(My call: admins
+are included. The owner named owners and developers; admins hold the same standing
+membership today, and leaving them out would leave the route open.)**
+
+### Step 1. Client approval
+
+**Being in a client account.** A primary person is in a client account when either
+holds:
+
+- they are that account's owner; or
+- they hold an active membership in its group that somebody else put there who had
+  the authority to give that role at the time: the account's owner for Developer, a
+  member above the role for anything lower (D7, D8).
+
+A membership a person gave themselves never counts. One given by a primary person who
+was not in that account never counts. Two memberships are written by the engine and
+do count, because each is announced to the account's owner, who can end it (D12):
+the previous owner's Developer place after a transfer, and the Developer places the
+one-time pass writes on the day this ships.
+
+**Standing in (D1, D15).** A client account with no owner of its own is owned by the
+primary owner, whoever created it. A primary developer or admin who creates one is in
+it as a Developer. `createClientAccount` stops stamping its caller as owner unless the
+caller is the primary owner.
+
+**A primary person outside a client account owns nothing in it.** That is what lets
+the boundary hide the account's rows from them without stopping anything. Three
+things keep it true: they cannot create a row there (below); a person removed from
+the account passes what they own in it to the account's owner, by the transfer a
+leaver's rows already get, which leaves a source connection with the person who made
+it; and the one-time pass below.
+
+**The one-time pass on the day this ships.** For every client account: an owner who
+is a primary developer or admin is replaced by the primary owner and kept as a
+Developer (D15); every primary person who owns a row in the account and is not in it
+is placed in it as a Developer (D12); and the account's owner, when that is a
+client's person, is sent the list.
+
+**How much and how long. (My calls.)**
+
+- Inside a client account a primary person has exactly the role they were given
+  there. Their primary rank adds nothing: one added as a Viewer views. This removes
+  the operator exemption in `accountHierarchyDecision` for client accounts.
+- Approval is recorded when it is given and lasts until somebody removes the person.
+  Replacing the owner, or removing the person who added them, removes nobody else.
+
+**What changes for primary staff acting in their own sessions.**
+
+- Their account scope is the primary account plus the client accounts they are in.
+  `everyAccount` and the `organizationOperator` admission remain only for the cluster
+  acting for itself.
+- A row recorded under a client account they are not in is not theirs by any of the
+  row routes above. This is one predicate on account-recorded kinds, AND-ed for
+  primary staff: the row's account is absent, is the primary account, or is a client
+  account they are in.
+- They cannot create a row in, or move a row into, a client account they are not in.
+- Rows under the primary account and rows with no account are untouched by this step.
+
+**The other ways in are closed in this step too. (My calls, from the rule that there
+is no back door.)**
+
+- Exporting a client account, and listing, moving or placing its rows, need being in
+  that account as its owner or a developer.
+- A role test may join a client's group only when the tester is in that account.
+- Minting a sign-in credential for a person in a client account is for that account's
+  managers. A primary person outside it cannot.
+- **The operator credential stays outside the boundary.** It is how the cluster is
+  operated and is as powerful as the Postgres password. This is stated, not solved.
+
+**Unattended work keeps running.** A site's public forms, a package's deployments and
+a pipeline's writes act for the row they belong to and are not a person reading. They
+are not judged by this boundary, and after the one-time pass no such row in a client
+account is owned by somebody outside it.
+
+**Administering a client account from outside it (D14).** Kept for primary staff:
+creating it, editing its name, contact and domain, archiving it and setting its app
+ceiling. Kept for the primary owner alone: replacing its owner (step 2) and seeing
+its people, which that needs. Ended unless the person is in the account: adding or
+removing its people, grants to its people and groups, exporting it, and listing,
+moving or placing its rows. This narrows the 2026-11-25 developer-access record:
+a primary developer onboards a client as a Developer of the account they created.
+
+**The same answer in four places.** The SQL predicate (so a page is never short), the
+row gate, subscriptions and the write guard. The held branch has the hooks for the
+first, second and fourth (`AccountScopeExpression.ContentConcept`,
+`contentRowAllowed`, `validateContentPlacement`); the predicate behind them is
+replaced by the one above. **Subscriptions are new work:** today only the
+organization-boundary kinds notice a membership change on an open stream. The
+requirement is that a primary person removed from a client account stops receiving
+that account's rows on streams already open, within seconds and on every replica.
+
+**What a deploy of this step does.** A primary developer or admin keeps the client
+accounts where they own something, as a Developer of each, and loses the rows of
+every other client account until somebody adds them. The primary owner keeps every
+account he stands in for. A client's own owner is told who from the primary side is
+in their account.
+
+### Step 2. Replacing a client account's owner
+
+The cluster owner can already do this, silently and with any member. This step makes
+it safe:
+
+- **Who.** The primary owner only, on any client account, at any time (D10).
+- **The new owner** is a person who is not primary staff: an active member of that
+  account, or somebody newly invited as its owner, in which case the change takes
+  effect when they accept. Never the primary owner themselves. **(My call, unchallenged.)**
+- **One transaction** under the account authority lock: the owner reference moves,
+  the previous owner becomes a Developer of the account when still active and is left
+  out when not, and the account's access revision advances, as a transfer does today.
+  Handing over an account the primary owner stands in for is this same action, so he
+  stays as a Developer (D12).
+- **Announced.** An audit event records who replaced whom, and an email goes to the
+  previous owner and to the new owner through `component/identity/emailsender`, with
+  no action link, for the reason the new-sign-in notice has none. The new owner's
+  email lists every primary person in the account and says they can remove any of
+  them (D12).
+- **Afterwards** a departed previous owner can be deactivated.
+- **In MemQL OS** the action lives on the account's People tab and shows the
+  announcement it will send before it is confirmed.
+
+This makes access deliberate and visible, not impossible. Whoever runs the cluster
+could still appoint a person they control. The record and the emails protect the
+client.
+
+### Step 3. Rows with no account
+
+This step only ever takes access away. It gives nobody a row they could not read
+before.
+
+- **Which rows.** Engine-managed kinds, except those that follow a `shared` parent,
+  whose rows the cluster provides for everybody. A `stated` kind's absent account
+  keeps its own meaning. Cluster-wide kinds (nodes, sessions, audit events, logs) are
+  not touched: their operator screens keep their role rules (D16).
+- **The rule.** On top of the kind's own rule, such a row is admitted only for the
+  primary owner, for the person the row names as its owner, and for the cluster acting
+  for itself. A row the assignment job would not guess an account for stays its
+  author's until it is placed, and the Accounts app already lists those for placing.
+- **When it applies.** On a cluster where account recording is on and the assignment
+  of existing rows has caught up for that kind (`AccountAssignmentStates`). Before
+  that, a row with no account is ordinary, because nothing has been assigned yet. This
+  follows the one-way state that exists and is not a new switch. Tests run with
+  recording off, so this step's own tests turn it on; the existing suite cannot catch
+  a mistake here.
+
+### Step 4. Required accounts
+
+- **"Has an account"** means a membership row in some account's group, or holding a
+  primary operator role, which is membership of the primary account by rule.
+- **Invitations (D3).** An invitation names an account, the primary one or a client,
+  and a role in it. Acceptance writes the membership in that account's group. The rank
+  rule of D8 is checked at issue against the inviter's role in that account. The
+  invite page's account step becomes required.
+- **Arrivals with no invitation. (My call.)** A domain join keeps joining that
+  domain's account. Anybody else waits, with no account and no access, until somebody
+  with the authority places them, as an access request does today. Nobody lands in the
+  primary account by default.
+- **A person whose role is scoped to one client** is placed in that client's account,
+  which their role already names.
+- **Everybody else who has no account today is placed by the owner, one by one
+  (D13).** Nothing is automatic, because membership of the primary account opens its
+  shared rows. The Accounts app lists them, each with three actions: place in the
+  primary account at a role, place in a client account at a role, deactivate. Until a
+  person is placed nothing about them changes.
+- **The silent default** in `CallAccount` keeps answering for the people still on
+  that list and for nobody new. It is removed when the list is empty.
+
+### After the four
+
+The shared account calendar comes back as its own step. Then
+`hold/client-approval-boundary` is deleted.
+
+## What every step proves before it is pushed
+
+- Database tests through real engines for each rule, and a two-engine test wherever
+  a decision made on one replica must hold on another: a membership added on A is
+  honoured on B without a restart, and a stream open on B stops delivering a client's
+  rows within seconds of the person being removed on A.
+- For step 1, a paging test: a primary person not in a client account pages through a
+  kind that has that client's rows and gets full pages of what they may read. And a
+  test that a client site's public form and a client package's deployment still work
+  when the person who built them is not in the account.
+- The whole matrix, not the new tests alone: `make test`, the per-tag lanes, the
+  gates, the MemQL OS suite, and every database class the change touches, each on a
+  fresh database. The held branch failed here because only its new tests were run.
+- Documentation in the same push: `CLAUDE.md` (the standing staff rule in
+  Authorization model), `docs/public/operate/auth/access-model.md`,
+  `organization-ownership.md`, `per-row-authz-audit.md`, and the invitation text in
+  `user-provisioning.md` for step 4.
+- For MemQL OS changes, the project's interface rules (`clients/os/DESIGN.md`).
+
+## Before any release reaches production
+
+With the owner's approval for the read, production is checked for:
+
+- whether account recording is on, and the assignment state of every kind;
+- each client account: its owner, and whether that owner is primary staff;
+- rows in each client account that name a primary person as their owner, counted per
+  kind and per person;
+- rows with no account, counted per engine-managed kind;
+- client accounts whose owner is a primary developer or admin;
+- people with no membership who are not primary operators, with their roles.
+
+## Left to the builder
+
+- How approval is recorded on a membership row. The held branch added
+  `clientApprovedBy` beside the existing `addedBy`.
+- The exact predicate shape and how much of the held branch's code is lifted.
+- How an open stream learns of a removal.
+- Refusal codes, audit event names and the wording of the emails.
+- The screens, within the interface rules.
+- The order of commits inside a step, with one constraint for step 1: what adds
+  (the approval record, the role bound, the stand-in rule, the transfer on removal
+  and the one-time pass) lands and has run before what takes away (the scope, the
+  predicate and the closed routes). Step 1 is several pushes, not one.
+
+## The five questions put to the owner
+
+Asked on 2026-11-28 with a recommendation each; he took all five ("Yes, all five").
+They are D12 to D16 above. What each was chosen over:
+
+1. **Hand-over (D12)** over everyone from the primary side leaving the account, which
+   would stop a package fetching until the new owner connected source access of their
+   own.
+2. **Placing people by hand (D13)** over putting everyone with no account into the
+   primary account, which would open its campaigns, mailing lists and sites to them,
+   client contacts included.
+3. **The shorter list of outside powers (D14)** over keeping member management,
+   grants, export and row moves for primary staff who are not in the account.
+4. **The primary owner always standing in (D15)** over the creator standing in, as
+   today, and over only the primary owner creating client accounts.
+5. **Leaving the operator screens alone (D16)** over making system records the
+   primary owner's alone.
+
+## What the second reader changed
+
+Corrected in "How it works today": the cluster owner can already transfer any
+account's ownership; whoever creates a client account is its owner; operators hold
+their primary account role with no membership row; a stream keeps the scope it
+resolved; and the row rules are not the only routes. Added from its questions: the
+unattended-work failure condition and test, the role bound and the lifetime of an
+approval, the routes outside the row rules, the narrowing of step 3 to a restriction,
+arrivals with no invitation, and the five questions. One of its findings was wrong and
+is not here: it took the newest release for 0.31.41, and production runs 0.32.4,
+which has the account hierarchy.
