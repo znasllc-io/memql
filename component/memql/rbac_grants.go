@@ -65,6 +65,17 @@ var _ auth.GroupBindingSource = graphGrantSource{}
 // bar the cluster owner from an app on the whole cluster, and its `allow`
 // would hand a primary admin an app their role does not hold.
 //
+// EVERY DECISION, the ones made per organization included.
+// organizationCapabilityDecision narrows a subject to the groups of the one
+// account it decides for, and for primary staff nothing of a client account
+// is then left: an operator who is a member of a client's group reads that
+// organization's data as every operator does, whatever the group denies.
+// Before this rule a deny there hid from an operator in the group what every
+// other operator kept reading, and an allow gave them what nobody else of
+// their role had: being placed in a client's group changed what they might
+// do. A deny naming the PERSON still binds them
+// (app's TestScopedEmailStatisticsThroughWireHonorsOrganizationDenials).
+//
 // WHAT IS LEFT ALONE. Anybody who is not primary staff, a custom group tied to
 // no account, and a group of the primary account answer exactly as before.
 // Only GRANTS are narrowed: the person's memberships are untouched, so what a

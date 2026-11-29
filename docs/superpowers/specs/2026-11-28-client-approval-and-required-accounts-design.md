@@ -514,7 +514,11 @@ first half of step 1 (what adds); the second half adds its own.
   out of the groups their grants are resolved from, allow and deny alike, and they
   do not count when the grant writer asks whether a grant on that group would
   bind somebody the writer may not bind. Nothing changes for anybody else, for a
-  custom group with no account, or for a group of the primary account. One gate
+  custom group with no account, or for a group of the primary account. This also
+  ends something `main` did inside a client's own account: a deny on a client's
+  group hid that organization's data (its email statistics, for one) from an
+  operator who was a member of the group, and from no other operator. A deny
+  that names the person still binds them. One gate
   does not follow the rule: starting a role test reads a developer's group grants
   itself and refuses on any deny, a client group's included. That is left for a
   decision.

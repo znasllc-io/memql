@@ -1011,7 +1011,11 @@ change with this half:
   case).
 - A client account's group no longer binds primary staff: its grants neither
   bar them nor give them anything
-  ([How a decision is resolved](#how-a-decision-is-resolved)).
+  ([How a decision is resolved](#how-a-decision-is-resolved)). That includes
+  the account's own decisions. Before, a deny on a client's group hid that
+  organization's data (its email statistics, for one) from an operator who was
+  a member of the group, and from no other operator; now a member reads what
+  every operator reads.
 
 ### Creating a client account
 
@@ -1304,6 +1308,12 @@ nothing their role lacks
 - A failed read of the person's role leaves their groups as they were, and is
   noted for a read that would rather refuse
   (`TestAFailedReadOfTheRoleLeavesEveryGroupBinding`).
+- It holds in every decision, the ones made per organization included. An
+  operator who is a member of a client account's group reads that
+  organization's email statistics as every operator does, whatever the group
+  denies; a deny that names the person still binds them
+  (`TestScopedEmailStatisticsThroughWireHonorsOrganizationDenials`, in
+  `app/scoped_email_statistics_gate_test.go`).
 
 The question is asked in the one place every gate's group grants are read
 (`readGrants`, `component/auth/grant_resolver.go`;
