@@ -3,17 +3,23 @@ package memql
 // Being in a client account (client approval design, "Being in a client
 // account"). Primary staff used to reach every client account by rule; client
 // approval makes them reach one only when that account admitted them. This
-// file holds the rule's two pieces that do not need the loaded account state:
-// which membership rows place a person, and the per-request answer for every
-// client account at once. accountAccessState.inAccount is the same answer over
-// one loaded account; the two must agree, and
-// TestTheResolverAgreesWithTheAccountState holds them together.
+// file holds the rule's pieces that do not need the loaded account state:
+// which membership rows place a person, which row speaks for a person in a
+// group (membershipPlace), and the per-request answer for every client
+// account at once. accountAccessState.inAccount is the same answer over one
+// loaded account. The two go through membershipPlace and accountOwnGroup, so
+// they cannot disagree about a row they both see;
+// TestTheResolverAgreesWithTheAccountState and
+// TestBothSpellingsOfAnIdAreOnePlace hold them together.
 
 import (
 	"context"
 	"strings"
 
+	"github.com/uptrace/bun"
+
 	"github.com/znasllc-io/memql/component/auth"
+	memorynodes "github.com/znasllc-io/memql/component/database/memory-nodes"
 )
 
 // The membership origins that place a primary person in a client account
@@ -73,8 +79,9 @@ func membershipAccountRole(payload map[string]any) auth.AccountRole {
 //
 // It deliberately does not call loadAccountAccess, which reads every user,
 // group, membership, invitation and grant: this runs on authorization paths,
-// so it reads only the person's own row, the membership rows, the group rows
-// and the account rows.
+// so it reads only the person's own row, the account rows, the person's own
+// membership rows and the groups those place them by
+// (readClientAccountRoles).
 //
 // A FAILED READ ANSWERS NOTHING (nobody is in anything) and is noted with
 // auth.NoteReadFailure, activeGroupIdsForUser's rule: the tolerant answer for
@@ -97,15 +104,35 @@ func (e *MemQLEngine) clientAccountRoles(ctx context.Context, userID string) map
 	return out
 }
 
+// resolveClientAccountRoles is the tolerant form every gate asks through
+// clientAccountRoles: a failed read answers nothing and is noted.
 func (e *MemQLEngine) resolveClientAccountRoles(ctx context.Context, userID string) map[string]auth.AccountRole {
-	out := map[string]auth.AccountRole{}
-	db := e.database()
-	if db == nil {
-		return out
-	}
-	fail := func(err error) map[string]auth.AccountRole {
+	roles, err := e.readClientAccountRoles(ctx, userID)
+	if err != nil {
 		auth.NoteReadFailure(ctx, err)
 		return map[string]auth.AccountRole{}
+	}
+	return roles
+}
+
+// readClientAccountRoles is the resolution itself, with a failed read told
+// apart from "in no account" for a caller that must refuse on one and not
+// answer as if the person were in nothing (MayManageClientPerson). userID is
+// the bare id.
+//
+// IT READS THE PERSON'S OWN MEMBERSHIPS AND THE GROUPS THEY NAME, never the
+// two concepts whole: this runs on every request of a person the client
+// boundary judges. The account read stays whole, because it is one row per
+// account and every active account must be asked whether it names the person
+// as its owner.
+func (e *MemQLEngine) readClientAccountRoles(ctx context.Context, userID string) (map[string]auth.AccountRole, error) {
+	out := map[string]auth.AccountRole{}
+	if e == nil {
+		return out, nil
+	}
+	db := e.database()
+	if db == nil {
+		return out, nil
 	}
 	// Authorization evidence, read ungated for staged rows (authorityRow
 	// records that verdict): the person's stored role decides whether they
@@ -119,11 +146,11 @@ func (e *MemQLEngine) resolveClientAccountRoles(ctx context.Context, userID stri
 	// key as active, and either difference would let the two answers disagree.
 	user, found, err := authorityRow(ctx, db, conceptIdentityUser, userID)
 	if err != nil {
-		return fail(err)
+		return nil, err
 	}
 	userPayload := accountRowPayload(user)
 	if !found || !activeAuthorityUser(userPayload) {
-		return out
+		return out, nil
 	}
 	operator := auth.IsClusterOperator(auth.Role(stringFromAny(userPayload["role"])))
 
@@ -133,7 +160,7 @@ func (e *MemQLEngine) resolveClientAccountRoles(ctx context.Context, userID stri
 	// account would remove a place the operator believes exists.
 	accounts, err := authorityRows(ctx, db, conceptAccount)
 	if err != nil {
-		return fail(err)
+		return nil, err
 	}
 	active := map[string]bool{}
 	for _, row := range accounts {
@@ -148,57 +175,132 @@ func (e *MemQLEngine) resolveClientAccountRoles(ctx context.Context, userID stri
 		}
 	}
 
-	// Authorization evidence, read ungated for staged rows for the reason
-	// activeGroupIdsForUserChecked records: hiding a staged
-	// membership removes a place the account gave.
-	members, err := authorityRows(ctx, db, conceptIdentityGroupMembership)
-	if err != nil {
-		return fail(err)
+	// staged-data: MUST-NOT-GATE -- membership is authorization evidence, for
+	// the reason activeGroupIdsForUserChecked records: hiding a staged
+	// membership removes a place the account gave, which presents as "I
+	// cannot see my client's work" and reads as a membership problem.
+	//
+	// ONLY THIS PERSON'S ROWS, in either spelling of their id. The filter
+	// runs before the newest-version collapse, which is safe because the
+	// store refuses a change of userId on an existing membership
+	// (account_membership_immutable, account_authority_store.go): every
+	// version of a row names the same person, so a row is kept or dropped
+	// whole.
+	var memberRows []memorynodes.MemoryNode
+	if err := db.NewSelect().Model(&memberRows).DistinctOn("id").
+		Where("concept = ?", conceptIdentityGroupMembership).
+		Where("payload->>'userId' IN (?)", bun.In([]string{userID, conceptIdentityUser + ":" + userID})).
+		OrderExpr(`id ASC, "createdAt" DESC`).Scan(ctx); err != nil {
+		return nil, err
 	}
-	placed := map[string]map[string]any{}
+	members := authorityRowsByBareID(memberRows)
+	placed := map[string]auth.AccountRole{}
+	asked := map[string]bool{}
 	for _, row := range members {
-		p := accountRowPayload(row)
-		if p == nil || stringFromAny(p["status"]) != "active" || BareShortId(stringFromAny(p["userId"])) != userID {
-			continue
-		}
-		groupID := BareShortId(stringFromAny(p["groupId"]))
+		groupID := BareShortId(stringFromAny(accountRowPayload(row)["groupId"]))
 		accountID := strings.TrimPrefix(groupID, "acct-")
-		if !strings.HasPrefix(groupID, "acct-") || !active[accountID] {
+		if !strings.HasPrefix(groupID, "acct-") || !active[accountID] || asked[accountID] {
 			continue
 		}
+		asked[accountID] = true
 		if _, owner := out[accountID]; owner {
 			continue
 		}
-		if membershipPlaces(p, userID, operator) {
-			placed[groupID] = p
+		if role := membershipPlace(members, groupID, userID, operator); role != "" {
+			placed[accountID] = role
 		}
 	}
 	if len(placed) == 0 {
-		return out
+		return out, nil
 	}
 
-	// The second half of the same membership read, ungated for staged rows for
-	// the reason activeGroupsAndAccounts records: hiding a staged group drops
-	// every place that points at it.
-	groups, err := authorityRows(ctx, db, conceptIdentityGroup)
-	if err != nil {
-		return fail(err)
+	// staged-data: MUST-NOT-GATE -- the second half of the same membership
+	// read, for the reason activeGroupsAndAccounts records: hiding a staged
+	// group drops every place that points at it.
+	//
+	// Only the groups the person is placed by, under both spellings of each
+	// id.
+	groupIDs := make([]string, 0, 2*len(placed))
+	for accountID := range placed {
+		groupIDs = append(groupIDs, "acct-"+accountID, conceptIdentityGroup+":acct-"+accountID)
 	}
-	for _, row := range groups {
-		groupID := BareShortId(row.ID)
-		p, wanted := placed[groupID]
-		if !wanted {
+	var groupRows []memorynodes.MemoryNode
+	if err := db.NewSelect().Model(&groupRows).DistinctOn("id").
+		Where("concept = ?", conceptIdentityGroup).
+		Where("id IN (?)", bun.In(groupIDs)).
+		OrderExpr(`id ASC, "createdAt" DESC`).Scan(ctx); err != nil {
+		return nil, err
+	}
+	groups := authorityRowsByBareID(groupRows)
+	for accountID, role := range placed {
+		if accountOwnGroup(accountRowPayload(groups["acct-"+accountID]), accountID) {
+			out[accountID] = role
+		}
+	}
+	return out, nil
+}
+
+// authorityRowsByBareID keys the newest versions authorityRows (or a read
+// ordered like it) answers by bare id, the way loadAccountAccess keys them.
+//
+// A row whose id was stored in BOTH spellings comes back twice, once per
+// stored id, and becomes one entry here: the one that sorts last. That is the
+// row a loaded account state keeps, and the resolver must keep the same one
+// or the two would answer differently about a person. For an account's own
+// group and its memberships the ids start "acct-", so the row kept is the
+// canonical spelling; the engine stores only that spelling, so it is the
+// newer of the two unless a bare row was inserted around the engine after it.
+func authorityRowsByBareID(rows []memorynodes.MemoryNode) map[string]memorynodes.MemoryNode {
+	byID := make(map[string]memorynodes.MemoryNode, len(rows))
+	for _, row := range rows {
+		byID[BareShortId(row.ID)] = row
+	}
+	return byID
+}
+
+// accountOwnGroup reports whether a group row is an account's own group:
+// active, account-kind and tied to the account its id names. A group whose id
+// merely starts with acct- places nobody. One test for inAccount and for the
+// resolver.
+func accountOwnGroup(group map[string]any, accountID string) bool {
+	return stringFromAny(group["status"]) == "active" && stringFromAny(group["kind"]) == "account" &&
+		BareShortId(stringFromAny(group["accountId"])) == accountID
+}
+
+// membershipPlace is the role a group's membership gives a person, "" for
+// none. It is the ONE answer inAccount (over a loaded account state) and the
+// resolver (from rows) both give, so the two cannot drift.
+//
+// BOTH SPELLINGS OF AN ID ARE ONE PERSON AND ONE GROUP. A membership's userId
+// and groupId are compared bare, so a row that stores them canonical (the
+// engine's own writes) and one that stores them bare (a direct insert, a row
+// from before the references were canonical) are rows of the same person in
+// the same group.
+//
+// THE NEWEST ROW IS THE PLACE. A person has one membership of a group, at a
+// derived id, and a second row for the same person and group is a second
+// answer to "are they a member". The row written last decides, as the newest
+// version decides for one id: a removal written after an older row ends the
+// place that row gave, and an older approval does not survive a newer row
+// nobody in the account gave. Rows written at the same instant are told
+// apart by id, so the answer never follows map order.
+//
+// rows is keyed by bare row id (accountAccessState.members,
+// authorityRowsByBareID); groupID and userID are bare.
+func membershipPlace(rows map[string]memorynodes.MemoryNode, groupID, userID string, operator bool) auth.AccountRole {
+	var newest memorynodes.MemoryNode
+	var place map[string]any
+	for _, row := range rows {
+		p := accountRowPayload(row)
+		if p == nil || BareShortId(stringFromAny(p["groupId"])) != groupID || BareShortId(stringFromAny(p["userId"])) != userID {
 			continue
 		}
-		g := accountRowPayload(row)
-		accountID := strings.TrimPrefix(groupID, "acct-")
-		// The account's own group: active, account-kind and tied to the
-		// account its id names, accountAccessState.member's test. A group
-		// whose id merely starts with acct- places nobody.
-		if stringFromAny(g["status"]) != "active" || stringFromAny(g["kind"]) != "account" || BareShortId(stringFromAny(g["accountId"])) != accountID {
-			continue
+		if place == nil || row.CreatedAt.After(newest.CreatedAt) || (row.CreatedAt.Equal(newest.CreatedAt) && row.ID > newest.ID) {
+			newest, place = row, p
 		}
-		out[accountID] = membershipAccountRole(p)
 	}
-	return out
+	if place == nil || stringFromAny(place["status"]) != "active" || !membershipPlaces(place, userID, operator) {
+		return ""
+	}
+	return membershipAccountRole(place)
 }

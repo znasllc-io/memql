@@ -72,7 +72,7 @@ func accountCtx(t *testing.T, userId string, scope *accountScope) context.Contex
 		entry.once.Do(func() {
 			entry.state = &accountAccessState{account: memorynodes.MemoryNode{ID: conceptAccount + ":" + BareShortId(account), Payload: rowPayload(t, map[string]any{"allowedApps": []string{"app:deployables", "app:email", "app:users", "app:accounts"}})}}
 		})
-		memo.access.Store(BareShortId(account), entry)
+		memo.access.Store(accountAccessStateKey(BareShortId(account)), entry)
 	}
 	return context.WithValue(ctx, accountScopeMemoKey{}, memo)
 }

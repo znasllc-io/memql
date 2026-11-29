@@ -81,6 +81,14 @@ func TestAgentRoleTierIsPromptAdvisoryOnly(t *testing.T) {
 		// CONCEPT declares about who may see its rows: the owned tier over a
 		// named owner field.
 		"account_built_kinds.go | if decl == nil || decl.Tier != langparser.RowAuthzOwned {": "RowAuthzDecl concept visibility tier selecting the kinds an account's people share and own (organizationKind); never agentRole.tier",
+		// The client boundary decides which kinds it covers and which of them
+		// are a person's own rows. Both reads ask which tier the CONCEPT
+		// declares about who may see its rows: a kind that declares the public
+		// tier is everybody's and is not behind the boundary
+		// (accountContentConcept), and only a kind on the owned tier names an
+		// owner whose own row passes it (ownRowField).
+		"client_boundary.go | return decl == nil || decl.Tier != langparser.RowAuthzPublic": "RowAuthzDecl concept visibility tier excluding public kinds from the client boundary (accountContentConcept); never agentRole.tier",
+		"client_boundary.go | if decl == nil || decl.Tier != langparser.RowAuthzOwned {":    "RowAuthzDecl concept visibility tier selecting the kinds whose owner's own row passes the client boundary (ownRowField); never agentRole.tier",
 
 		// The alignment changed when epic memql#5127 removed the longer
 		// RecommendedPolicySlug field from this literal and gofmt re-aligned

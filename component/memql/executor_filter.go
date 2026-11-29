@@ -275,7 +275,16 @@ func (e *MemQLEngine) tryCompileCombinedFilterIn(ctx context.Context, expr Expre
 			}, true
 		}
 		if node.allowUntied {
-			return compiledExpression{sql: fmt.Sprintf("(%s IS NULL OR %s = 'null'::jsonb OR %s = '\"\"'::jsonb OR jsonb_exists_any(%s, ?::text[]))", jsonbExpr, jsonbExpr, jsonbExpr, jsonbExpr), args: []any{pq.Array(node.accounts)}}, true
+			// The untied forms: an absent key, JSON null, the empty string and
+			// the EMPTY LIST. The list is for a kind whose account field holds
+			// several (account="accountIds"): a goal shared with nobody
+			// records `[]`, and without that form the client boundary would
+			// hide it from a reader it judges by a list that names no account.
+			// accountScopeMatchesNode states the same four, and the two must
+			// agree. The organization node passes allowUntied over
+			// `accountId`, a string that is never a list, so its rows are
+			// selected as before.
+			return compiledExpression{sql: fmt.Sprintf("(%s IS NULL OR %s = 'null'::jsonb OR %s = '\"\"'::jsonb OR %s = '[]'::jsonb OR jsonb_exists_any(%s, ?::text[]))", jsonbExpr, jsonbExpr, jsonbExpr, jsonbExpr, jsonbExpr), args: []any{pq.Array(node.accounts)}}, true
 		}
 		if len(node.accounts) == 0 {
 			return compiledExpression{sql: "FALSE"}, true

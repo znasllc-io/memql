@@ -70,6 +70,15 @@ const (
 // and write rules genuinely differ; here they do not -- design D4 is that a
 // member who may read a tied row may write it if their role holds the verb.)
 type AccountScopeExpression struct {
+	// ContentConcept makes the node the CLIENT BOUNDARY for one kind rather
+	// than an account grant: it names the concept, and lowers to that kind's
+	// boundary predicate for the caller (scopedContentPredicate,
+	// client_boundary.go). Every other field is ignored. It is AND-ed onto a
+	// read, where the grant below is OR-ed onto a tier, and it is its own
+	// kind of node to the plan key: treeHasAccountScope answers false for it
+	// and treeHasClientBoundary answers true, so a kind that carries only
+	// this node does not pay for the account grant's cache terms.
+	ContentConcept string
 	// Field is the payload property naming the row's account, as declared
 	// in `@rowAuthz(..., account="<field>")`.
 	OwnerField   string
@@ -679,14 +688,42 @@ func (e *MemQLEngine) lowerAccountScope(ctx context.Context, expr ExpressionNode
 // treeHasAccountScope reports whether a tree carries a symbolic account node,
 // so the plan-key term and the lowering pass are paid for only by the reads
 // that actually have one.
+//
+// A CLIENT BOUNDARY NODE IS NOT ONE (ContentConcept, treeHasClientBoundary).
+// The two heavy terms of the cache key ride on this answer
+// (accountAccessFingerprint and organizationAuthorizationFingerprint, each of
+// which loads account states), and the boundary node is carried by every
+// account-recorded kind, most of which carry no account grant at all. Counting
+// it here would put those terms on every read of those kinds by everybody, a
+// client's own members included, for a node that lowers to a constant for
+// them.
 func treeHasAccountScope(expr ExpressionNode) bool {
 	switch n := expr.(type) {
 	case *AccountScopeExpression:
-		return true
+		return n.ContentConcept == ""
 	case *LogicalExpression:
 		return treeHasAccountScope(n.Left) || treeHasAccountScope(n.Right)
 	case *NotExpression:
 		return treeHasAccountScope(n.Target)
+	default:
+		return false
+	}
+}
+
+// treeHasClientBoundary reports whether a tree carries a client boundary node
+// (AccountScopeExpression.ContentConcept): exactly the nodes
+// treeHasAccountScope leaves out, found by the same walk, so every symbolic
+// account node is counted by one of the two and none by both. A tree that
+// carries one must be lowered before it reaches the SQL compiler, as a tree
+// with an account node must.
+func treeHasClientBoundary(expr ExpressionNode) bool {
+	switch n := expr.(type) {
+	case *AccountScopeExpression:
+		return n.ContentConcept != ""
+	case *LogicalExpression:
+		return treeHasClientBoundary(n.Left) || treeHasClientBoundary(n.Right)
+	case *NotExpression:
+		return treeHasClientBoundary(n.Target)
 	default:
 		return false
 	}
@@ -718,7 +755,15 @@ func treeHasAccountInRow(expr ExpressionNode) bool {
 //
 // A RankExempt node is not a row term and answers its caller constant
 // before any of them.
+//
+// A client boundary node (ContentConcept) is none of the three: it lowers to
+// the kind's boundary predicate for this caller, the same expression the row
+// gate evaluates (contentRowAllowed), and the peer-privacy term below is not
+// applied to it.
 func (e *MemQLEngine) accountScopeComparison(ctx context.Context, n *AccountScopeExpression) ExpressionNode {
+	if n.ContentConcept != "" {
+		return e.scopedContentPredicate(ctx, n.ContentConcept)
+	}
 	return e.privateAccountPredicate(ctx, n.OwnerField, n.Field, e.accountScopeComparisonBase(ctx, n))
 }
 
@@ -795,7 +840,14 @@ func accountScopeMatchesNode(node memorynodes.MemoryNode, n *accountScopeMatch, 
 		return false
 	}
 	value, present := payload[strings.TrimSpace(n.field)]
-	if n.allowUntied && (!present || value == nil || value == "") {
+	// The untied forms, stated as the SQL arm states them: an absent key,
+	// JSON null, the empty string and the empty list. The list is here for a
+	// kind whose account field holds several (account="accountIds"): a row
+	// shared with nobody records no account, and without this case it would
+	// be hidden from a reader the client boundary judges by a list that names
+	// nothing. The organization node passes allowUntied over `accountId`, a
+	// string, so this case never changes its answer.
+	if n.allowUntied && (!present || value == nil || value == "" || emptyAccountList(value)) {
 		return true
 	}
 	if !present {
@@ -810,6 +862,20 @@ func accountScopeMatchesNode(node memorynodes.MemoryNode, n *accountScopeMatch, 
 	}
 	scope := &accountScope{accounts: set}
 	return scope.admitsAny(value)
+}
+
+// emptyAccountList reports whether a row's account value is a list that names
+// nothing: the in-process twin of `= '[]'::jsonb` in the allowUntied SQL arm.
+// Only the empty list itself; a list of blanks is not `[]` in SQL either.
+func emptyAccountList(value any) bool {
+	switch list := value.(type) {
+	case []any:
+		return len(list) == 0
+	case []string:
+		return len(list) == 0
+	default:
+		return false
+	}
 }
 
 // accountValueIsTied reports whether a row's account field names any account

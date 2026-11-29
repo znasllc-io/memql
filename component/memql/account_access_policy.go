@@ -7,8 +7,18 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/uptrace/bun"
+
 	"github.com/znasllc-io/memql/component/auth"
+	memorynodes "github.com/znasllc-io/memql/component/database/memory-nodes"
 )
+
+// accountAccessStateKey is the request memo's key for one account's loaded
+// state. A named type, because the memo's other entries are keyed by plain
+// strings ("owned-accounts", "peers:<user>:<role>") and an account id is a
+// string a person chose: under a plain string key an account with such an id
+// would be handed another entry's value.
+type accountAccessStateKey string
 
 type accountAccessEntry struct {
 	once  sync.Once
@@ -16,11 +26,105 @@ type accountAccessEntry struct {
 	err   error
 }
 
+// accountDirectory is what loadAccountAccess reads that is the same for every
+// account: the newest version of every user, group, membership and invitation
+// row, keyed by bare id as accountAccessState keys them, and every grant.
+//
+// ONE PER REQUEST, SHARED BY EVERY ACCOUNT STATE OF THAT REQUEST. A state is
+// the account's own row plus these five concepts, and loading it per account
+// read the five whole for each account a person is in: 5N whole-concept reads
+// on every read by somebody in N accounts. The client boundary makes primary
+// staff such people (they are in the client accounts that admitted them),
+// so the directory is read once and each state adds only its account row.
+//
+// NOTHING ON A READ PATH MAY WRITE TO THESE MAPS: every state of the request
+// holds the same ones. The write path does write to the maps it loaded (the
+// account access writer keeps its state current as it appends), which is why
+// it still loads a state of its own with loadAccountAccess inside its locked
+// transaction and never takes a directory.
+// TestAReadPathNeverWritesTheSharedDirectory holds the read paths to this.
+type accountDirectory struct {
+	users, groups, members, invitations map[string]memorynodes.MemoryNode
+	grants                              []memorynodes.MemoryNode
+}
+
+// loadAccountDirectory reads the directory: the five reads loadAccountAccess
+// makes after the account row, in its order, keyed its way. A row whose id
+// was stored in both spellings is one entry, the one that sorts last, exactly
+// as loadAccountAccess keeps it, so a state built from a directory and one
+// loaded whole cannot differ about a row.
+func loadAccountDirectory(ctx context.Context, db bun.IDB) (*accountDirectory, error) {
+	dir := &accountDirectory{}
+	for _, entry := range []struct {
+		concept string
+		into    *map[string]memorynodes.MemoryNode
+	}{
+		{conceptIdentityUser, &dir.users}, {conceptIdentityGroup, &dir.groups}, {conceptIdentityGroupMembership, &dir.members}, {"v1:identity:invitation", &dir.invitations},
+	} {
+		rows, err := authorityRows(ctx, db, entry.concept)
+		if err != nil {
+			return nil, err
+		}
+		*entry.into = authorityRowsByBareID(rows)
+	}
+	grants, err := authorityRows(ctx, db, "v1:rbac:grant")
+	if err != nil {
+		return nil, err
+	}
+	dir.grants = grants
+	return dir, nil
+}
+
+// accountAccessFromDirectory is one account's state over a shared directory:
+// it reads the account row and nothing else, and refuses an account that is
+// missing or not active with loadAccountAccess's own answer.
+func accountAccessFromDirectory(ctx context.Context, db bun.IDB, dir *accountDirectory, accountID string) (*accountAccessState, error) {
+	if dir == nil {
+		return nil, errors.New("account authority is unavailable")
+	}
+	account, found, err := authorityRow(ctx, db, conceptAccount, accountID)
+	if err != nil {
+		return nil, err
+	}
+	if !found || stringFromAny(accountRowPayload(account)["status"]) != "active" {
+		return nil, errAccountUnavailable
+	}
+	return &accountAccessState{account: account, users: dir.users, groups: dir.groups, members: dir.members, invitations: dir.invitations, grants: dir.grants}, nil
+}
+
+type accountDirectoryKey struct{}
+
+type accountDirectoryEntry struct {
+	once sync.Once
+	dir  *accountDirectory
+	err  error
+}
+
+// directory is the request's one accountDirectory, loaded on first use and
+// held by the memo for as long as the per-account states are: a request, or
+// the life of a stream's memo. A failed load is the request's answer too, as
+// a failed state load is.
+func (m *accountScopeMemo) directory(ctx context.Context, db bun.IDB) (*accountDirectory, error) {
+	entry := &accountDirectoryEntry{}
+	cached, _ := m.access.LoadOrStore(accountDirectoryKey{}, entry)
+	entry = cached.(*accountDirectoryEntry)
+	entry.once.Do(func() { entry.dir, entry.err = loadAccountDirectory(ctx, db) })
+	return entry.dir, entry.err
+}
+
+// accountAccessFor is one account's access state for this request.
+//
+// With the request memo installed, the state is built over the request's
+// shared directory and kept for the request, so a second question about the
+// account costs nothing and a question about another account costs one row.
+// Without a memo it is loaded whole each time, as before: the memo is a cost
+// measure, never a correctness input.
 func (e *MemQLEngine) accountAccessFor(ctx context.Context, account string) (*accountAccessState, error) {
 	account = BareShortId(account)
 	entry := &accountAccessEntry{}
-	if memo, _ := ctx.Value(accountScopeMemoKey{}).(*accountScopeMemo); memo != nil {
-		cached, _ := memo.access.LoadOrStore(account, entry)
+	memo, _ := ctx.Value(accountScopeMemoKey{}).(*accountScopeMemo)
+	if memo != nil {
+		cached, _ := memo.access.LoadOrStore(accountAccessStateKey(account), entry)
 		entry = cached.(*accountAccessEntry)
 	}
 	entry.once.Do(func() {
@@ -28,7 +132,16 @@ func (e *MemQLEngine) accountAccessFor(ctx context.Context, account string) (*ac
 			entry.err = errors.New("account authority is unavailable")
 			return
 		}
-		entry.state, entry.err = loadAccountAccess(ctx, e.database(), account)
+		if memo == nil {
+			entry.state, entry.err = loadAccountAccess(ctx, e.database(), account)
+			return
+		}
+		dir, err := memo.directory(ctx, e.database())
+		if err != nil {
+			entry.err = err
+			return
+		}
+		entry.state, entry.err = accountAccessFromDirectory(ctx, e.database(), dir, account)
 	})
 	return entry.state, entry.err
 }

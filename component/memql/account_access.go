@@ -177,6 +177,11 @@ func (s *accountAccessState) operator(userID string) bool {
 // standing staff role from outside records authority over the account, not
 // the account's consent. On the primary account cluster roles keep their
 // meaning, so the answer is role().
+//
+// The place itself is decided by accountOwnGroup and membershipPlace
+// (client_accounts.go), the two tests the resolver uses, so the answers
+// cannot drift: the account's own group must stand, and of the rows that
+// name this person in it, in either spelling of an id, the newest decides.
 func (s *accountAccessState) inAccount(userID string) auth.AccountRole {
 	userID = BareShortId(userID)
 	user, exists := s.users[userID]
@@ -186,18 +191,14 @@ func (s *accountAccessState) inAccount(userID string) auth.AccountRole {
 	if userID == s.owner() {
 		return auth.AccountOwner
 	}
-	if BareShortId(s.account.ID) == "self" {
+	accountID := BareShortId(s.account.ID)
+	if accountID == "self" {
 		return s.role(userID)
 	}
-	row, ok := s.member(userID)
-	if !ok {
+	if !accountOwnGroup(accountRowPayload(s.groups["acct-"+accountID]), accountID) {
 		return ""
 	}
-	p := accountRowPayload(row)
-	if !membershipPlaces(p, userID, s.operator(userID)) {
-		return ""
-	}
-	return membershipAccountRole(p)
+	return membershipPlace(s.members, "acct-"+accountID, userID, s.operator(userID))
 }
 
 // placesNewMembers: who may put somebody not yet in this account into it.

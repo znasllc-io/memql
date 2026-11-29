@@ -1,0 +1,595 @@
+package memql
+
+// THE CLIENT BOUNDARY (client approval design,
+// docs/superpowers/specs/2026-11-28-client-approval-and-required-accounts-design.md,
+// step 1).
+//
+// A client's data belongs to the client. A person on the primary side (an
+// unscoped role at admin rank or above) used to reach every client account's
+// rows by rule: the account scope answered "every account", the cluster-owner
+// tier and the rank terms named no account at all. The boundary is the one
+// rule that ends that: such a person reaches a row recorded under a client
+// account only when that account admitted them.
+//
+// This file is what the boundary is made of. Three questions, each with one
+// answer that every caller shares:
+//
+//   - WHO IS JUDGED (humanContentOperator). A person whose own role is
+//     primary staff. Never the cluster acting for itself, never the operator
+//     credential, never a client's own people: for all of those every function
+//     here answers exactly what the engine answered before the boundary.
+//   - WHAT THEY MAY REACH (approvedOperatorAccounts). The primary account, the
+//     client accounts they are in (clientAccountRoles, read from rows on every
+//     request), and the account the server's own work is marked for.
+//   - WHICH ROWS THAT IS (contentPredicate). One expression per kind, compiled
+//     to SQL for the scan and evaluated in Go by the row gate, so a page is
+//     never cut after it was fetched and the two halves cannot disagree.
+//
+// It only ever takes away, and only from a judged person, and only rows that
+// record an account: a row with no recorded account, and the primary
+// account's rows, are untouched.
+//
+// THE FUNCTIONS HERE DECIDE; THEY ENFORCE NOTHING BY THEMSELVES. A read is cut
+// only where its plan carries the boundary node
+// (AccountScopeExpression.ContentConcept, lowered by accountScopeComparison in
+// rowauthz_account.go) and a row is refused only where a gate asks
+// contentRowAllowed. Each caller says where it calls and why.
+//
+// EVERY ANSWER IS READ FROM ROWS, per request, and memoised only on the
+// request's own memo (accountScopeMemo). A place given or taken on one
+// replica is the answer on every other at its next request, with nothing to
+// invalidate, because no node keeps an answer.
+//
+// Regression tests: client_boundary_test.go (no database) and
+// client_boundary_db_test.go (two engines over one database where an answer
+// crosses replicas).
+
+import (
+	"context"
+	"encoding/json"
+	"sort"
+	"strings"
+	"sync"
+
+	"github.com/znasllc-io/memql/component/auth"
+	memorynodes "github.com/znasllc-io/memql/component/database/memory-nodes"
+	langparser "github.com/znasllc-io/memql/component/language/parser"
+)
+
+// accountContentConcept reports whether concept is a BOUNDARY KIND: its rows
+// record an account, and the boundary decides them for a judged person.
+//
+// Four kinds of concept are not:
+//
+//   - the account row itself. It is administration, not the account's data:
+//     staff outside a client account still create it, rename it, archive it
+//     and set its apps, and its own tier and the InAccount arm decide who
+//     reads it;
+//   - v1:rbac:role, whose absent account means a cluster-wide role and whose
+//     rows the role catalog reads for everybody;
+//   - everything under v1:calendar:, which is not part of this step;
+//   - a kind that declares the public tier, whose rows are everybody's by
+//     declaration.
+//
+// A kind with no @rowAuthz at all IS one when it records an account. The
+// boundary therefore cannot ride on a tier's own early returns: a caller has
+// to ask this function before it asks for a declaration, or the kinds that
+// declare nothing are never cut.
+func accountContentConcept(concept string) bool {
+	concept = strings.TrimSpace(concept)
+	if concept == conceptAccountsAccount || concept == "v1:rbac:role" || strings.HasPrefix(concept, "v1:calendar:") {
+		return false
+	}
+	if !belongsToDeclFor(concept).AccountScoped() {
+		return false
+	}
+	decl := rowAuthzDeclFor(concept)
+	return decl == nil || decl.Tier != langparser.RowAuthzPublic
+}
+
+// ownRowField answers the owner field of an OWN-ROW KIND, and whether concept
+// is one: a kind on the owned tier whose owner is a named field other than the
+// row's own id, and that is not an organization kind.
+//
+// It is the one definition of "a person's own row", for the predicate below
+// and for the write rules: on such a kind the row whose owner field names the
+// caller passes the boundary whatever account it records, because a person's
+// own row is never hidden from them.
+//
+// NO ORGANIZATION KIND IS ONE, built or record (organizationKind, not
+// builtKind). A site, a campaign, a delivery and a pipeline run are the
+// account's rows whoever they name, and nothing changes that name: by this
+// predicate a primary person who is not in the account does not pass on the
+// ones that name them. What the server does for such a row in its owner's name
+// is a different question, and the unattended mark answers it
+// (approvedOperatorAccounts).
+func ownRowField(concept string) (field string, ok bool) {
+	decl := rowAuthzDeclFor(concept)
+	if decl == nil || decl.Tier != langparser.RowAuthzOwned {
+		return "", false
+	}
+	owner := strings.TrimSpace(decl.Owner)
+	if owner == "" || owner == langparser.RowAuthzSelfOwnedField || organizationKind(concept) {
+		return "", false
+	}
+	return owner, true
+}
+
+// contentEngine is the engine the package-level row gate reaches through the
+// request's account scope memo, or nil when no entry point installed one.
+// Every method below is safe on a nil engine: with nobody to ask who a person
+// is in, a judged person is given the primary account and nothing else.
+func contentEngine(ctx context.Context) *MemQLEngine {
+	if memo, ok := ctx.Value(accountScopeMemoKey{}).(*accountScopeMemo); ok {
+		return memo.engine
+	}
+	return nil
+}
+
+// The request memo's keys for this file's three memoised answers. Each is a
+// type of its own so that none can collide with another entry of memo.access,
+// whose other keys are strings.
+type (
+	// contentIdentityKey is a bare user id: the stored role of one person.
+	contentIdentityKey string
+	// judgedActorKey is one actor on the request. The POINTER, not the id: a
+	// nested call under borrowed authority shares the request's memo, and it
+	// puts a new AccessContext on the context for a person who may be the
+	// same or another. Keyed by actor, each is judged for itself.
+	judgedActorKey struct{ actor *auth.AccessContext }
+	// contentPredicateKey is one actor's lowered predicate for one kind, under
+	// one unattended mark. The mark is part of the key because a marked and an
+	// unmarked context can carry ONE AccessContext (the mark is a context key,
+	// not a field of the actor) and both share the request's memo: without it
+	// the predicate memoised for the first would answer the second.
+	contentPredicateKey struct {
+		actor      *auth.AccessContext
+		concept    string
+		unattended string
+	}
+)
+
+type contentIdentityEntry struct {
+	once  sync.Once
+	role  auth.Role
+	found bool
+	err   error
+}
+
+type judgedActorEntry struct {
+	once   sync.Once
+	judged bool
+}
+
+type contentPredicateEntry struct {
+	once sync.Once
+	expr ExpressionNode
+}
+
+// contentIdentityRole is a person's STORED role, memoised for the request.
+// err is a read that failed; found is false for no row, an inactive person or
+// a role the cluster does not know.
+//
+// The three are kept apart because the boundary reads them differently: no
+// such person is nobody to judge, and a failed read is a person nobody could
+// identify, who must not be let through as if they were not primary staff. On
+// a nil engine or with no database the answer is the error.
+//
+// The error is memoised with the rest. One request gives one answer, so the
+// judged test and the allowed set built from it cannot split when a read
+// fails once and succeeds the next time.
+func (e *MemQLEngine) contentIdentityRole(ctx context.Context, userID string) (role auth.Role, found bool, err error) {
+	memo, _ := ctx.Value(accountScopeMemoKey{}).(*accountScopeMemo)
+	if memo == nil {
+		return e.storedUserRole(ctx, userID)
+	}
+	entry := &contentIdentityEntry{}
+	cached, _ := memo.access.LoadOrStore(contentIdentityKey(BareShortId(userID)), entry)
+	entry = cached.(*contentIdentityEntry)
+	entry.once.Do(func() { entry.role, entry.found, entry.err = e.storedUserRole(ctx, userID) })
+	return entry.role, entry.found, entry.err
+}
+
+// roleIsNotTheActorsOwn reports whether the role on the context says nothing
+// about who the person is, so that the stored role must be read: borrowed
+// authority and restored work assert writer for whoever they act for, and a
+// badge carries its terminal's ceiling.
+func roleIsNotTheActorsOwn(ctx context.Context, ac *auth.AccessContext) bool {
+	return ac.Unranked || ac.RoleStandIn || auth.BadgeCredential(ctx)
+}
+
+// humanContentOperator is the JUDGED test: the actor on the context is a
+// person, and their role is unscoped at admin rank or above. Nothing else
+// decides whom the boundary applies to.
+//
+//  1. Not a person (no actor, a blank id, the cluster acting, the anonymous
+//     actor, a connector): not judged.
+//  2. An actor that acts for no person, or a cluster owner the server itself
+//     made: not judged. The first is every id under `system:` and `cluster:`:
+//     the operator credential's subject (`cluster:operator`) wherever a
+//     context carries it, and the server's own owner-role actors that carry
+//     no Synthetic flag (`system:edge-publish` and its like). The second is
+//     the local development shim. The operator credential stays outside the
+//     boundary on purpose: it is how the cluster is operated.
+//  3. A role that is not the person's own (roleIsNotTheActorsOwn): the STORED
+//     role decides. A read that FAILED answers judged. Nobody knows whether
+//     this person is primary staff, and answering "not judged" would hand a
+//     primary person every client's rows for as long as the database
+//     blinked; judged with nothing read, they are given no account at all
+//     (approvedOperatorAccounts). No such person, an inactive person and an
+//     unknown role answer not judged: there is no primary person to hold
+//     back.
+//  4. Otherwise the role on the context, which a person's own session read
+//     from their user row when the stream opened.
+//
+// The answer is memoised for the request per actor (judgedActorKey) and
+// computed each time without a memo. Safe on a nil engine.
+func (e *MemQLEngine) humanContentOperator(ctx context.Context) bool {
+	ac, _ := auth.AccessFromContext(ctx)
+	if !actorIsAPerson(ac) {
+		return false
+	}
+	memo, _ := ctx.Value(accountScopeMemoKey{}).(*accountScopeMemo)
+	if memo == nil {
+		return e.judgesPerson(ctx, ac)
+	}
+	entry := &judgedActorEntry{}
+	cached, _ := memo.access.LoadOrStore(judgedActorKey{actor: ac}, entry)
+	entry = cached.(*judgedActorEntry)
+	entry.once.Do(func() { entry.judged = e.judgesPerson(ctx, ac) })
+	return entry.judged
+}
+
+// judgesPerson is steps 2 to 4 of humanContentOperator for an actor that is a
+// person.
+func (e *MemQLEngine) judgesPerson(ctx context.Context, ac *auth.AccessContext) bool {
+	if auth.ActsForNoPerson(ctx, ac.UserId) || auth.ServerMadeClusterOwner(ctx, ac.UserId) {
+		return false
+	}
+	if roleIsNotTheActorsOwn(ctx, ac) {
+		role, found, err := e.contentIdentityRole(ctx, ac.UserId)
+		if err != nil {
+			return true
+		}
+		return found && auth.IsClusterOperator(role)
+	}
+	return auth.IsClusterOperator(ac.Role)
+}
+
+// approvedOperatorAccounts is the ALLOWED SET of a judged person, as sorted
+// bare account ids: the primary account `self`, every client account they are
+// in, and the account the work on this context is marked unattended for.
+//
+// The mark ADDS its account and never replaces the set: the server acting for
+// one account's row in its owner's name still reads what that owner reads.
+// The mark holds only for the person it was set for
+// (auth.UnattendedAccountFromContext), so another person borrowed inside the
+// marked work is not given its account.
+//
+// ONE EXCEPTION. A person judged because their stored role could not be read
+// (step 3 of humanContentOperator) is given the marked account alone. Nobody
+// knows that they are primary staff, so the primary account is not theirs
+// either, which is what the account scope answers such a caller today
+// (`unresolved-borrowed`).
+//
+// A caller the boundary does not judge has no allowed set, and the answer is
+// empty: every use of this function is behind the judged test, and an answer
+// that named `self` for a client's own member would widen whoever forgot it.
+func (e *MemQLEngine) approvedOperatorAccounts(ctx context.Context) []string {
+	if !e.humanContentOperator(ctx) {
+		return nil
+	}
+	ac, _ := auth.AccessFromContext(ctx)
+	set := map[string]struct{}{}
+	identified := true
+	if roleIsNotTheActorsOwn(ctx, ac) {
+		// Asked again, and answered from the request memo: the read that
+		// judged this person is the read that decides whether they are known.
+		_, _, err := e.contentIdentityRole(ctx, ac.UserId)
+		identified = err == nil
+	}
+	if identified {
+		set[primaryAccountBareId()] = struct{}{}
+		for account := range e.clientAccountRoles(ctx, ac.UserId) {
+			set[account] = struct{}{}
+		}
+	}
+	if account, marked := auth.UnattendedAccountFromContext(ctx); marked {
+		set[account] = struct{}{}
+	}
+	accounts := make([]string, 0, len(set))
+	for account := range set {
+		accounts = append(accounts, account)
+	}
+	sort.Strings(accounts)
+	return accounts
+}
+
+// MayAccessAccountContent answers the membership boundary only: may the
+// caller put a row in, or reach the rows of, this account. A caller must still
+// check the verb, the app and the row's own tier.
+//
+// For a judged person: the account is in their allowed set. For everybody
+// else the answer is the one the account stamp asked before the boundary
+// existed (callerMayWriteAccount): an organization operator the boundary does
+// not judge (the cluster acting, the operator credential) may name any
+// account, and anybody else only one their account scope admits. So nobody
+// the boundary does not judge gets a different answer.
+//
+// A blank account and a context with no actor answer false.
+func (e *MemQLEngine) MayAccessAccountContent(ctx context.Context, account string) bool {
+	account = BareShortId(strings.TrimSpace(account))
+	ac, _ := auth.AccessFromContext(ctx)
+	if account == "" || ac == nil {
+		return false
+	}
+	if e.humanContentOperator(ctx) {
+		for _, allowed := range e.approvedOperatorAccounts(ctx) {
+			if allowed == account {
+				return true
+			}
+		}
+		return false
+	}
+	if organizationOperator(ctx) {
+		return true
+	}
+	if e == nil {
+		return false
+	}
+	scope := e.accountScopeFor(ctx)
+	return scope != nil && scope.admits(account)
+}
+
+// contentOwnerMatch is "this row's owner field names this person", in both
+// spellings of their id: an owner field is an outgoing relationship and is
+// stored canonical by the engine, while every client and a direct insert speak
+// the bare id. No account-recorded kind is self-owned (ownRowField answers
+// none), so the row-id form is never taken here.
+func contentOwnerMatch(owner, user string) ExpressionNode {
+	if owner == "" || user == "" {
+		return &constantBoolExpression{value: false}
+	}
+	ids := []string{BareShortId(user), conceptIdentityUser + ":" + BareShortId(user)}
+	return &accountScopeMatch{field: owner, accounts: ids, rowID: owner == langparser.RowAuthzSelfOwnedField}
+}
+
+// contentAccountMatch is "this field names this account", in both spellings
+// of its id.
+func contentAccountMatch(field, account string) ExpressionNode {
+	return &accountScopeMatch{field: field, accounts: []string{account, conceptAccountsAccount + ":" + account}}
+}
+
+// contentPredicate is the boundary for one kind and one caller: the ONE
+// expression the SQL filter and the row gate share.
+//
+// Not a boundary kind, or a caller the boundary does not judge: the constant
+// true, so nothing is cut and nothing is paid.
+//
+// Otherwise, with A the allowed set in both spellings of each id:
+//
+//	the row's accountId is absent, null, empty, or in A
+//
+// For a kind whose `account=` names another field F (a list of the accounts a
+// row is shared with), the recorded account decides first and the list is read
+// only for a row that records none:
+//
+//	accountId in A, OR (accountId records nothing AND F names nothing or an account in A)
+//
+// And on an own-row kind (ownRowField), OR the row is the caller's own.
+//
+// NOTHING ELSE IS IN IT. No rule about a row with no account, none about the
+// primary account, none about apps or verbs: those are other gates', and a
+// term here that restated one would take away what this step leaves alone.
+func (e *MemQLEngine) contentPredicate(ctx context.Context, concept string) ExpressionNode {
+	if !accountContentConcept(concept) || !e.humanContentOperator(ctx) {
+		return &constantBoolExpression{value: true}
+	}
+	ac, _ := auth.AccessFromContext(ctx)
+	set := map[string]struct{}{}
+	for _, account := range e.approvedOperatorAccounts(ctx) {
+		addAccountSpellings(set, account)
+	}
+	// Sorted so the compiled parameter list, and every assertion over it, is
+	// stable rather than following map order.
+	allowed := make([]string, 0, len(set))
+	for id := range set {
+		allowed = append(allowed, id)
+	}
+	sort.Strings(allowed)
+	inAllowed := func(field string) ExpressionNode {
+		return &accountScopeMatch{field: field, accounts: allowed}
+	}
+	noneOrAllowed := func(field string) ExpressionNode {
+		return &accountScopeMatch{field: field, accounts: allowed, allowUntied: true}
+	}
+	// An empty list rather than a nil one: the SQL arm binds the list as an
+	// array, and an empty array matches nothing where a NULL one makes the
+	// whole test NULL.
+	none := func(field string) ExpressionNode {
+		return &accountScopeMatch{field: field, accounts: []string{}, allowUntied: true}
+	}
+
+	base := noneOrAllowed(accountField)
+	if decl := rowAuthzDeclFor(concept); decl != nil {
+		if shared := strings.TrimSpace(decl.Account); shared != "" && shared != accountField {
+			base = &LogicalExpression{Op: LogicalOr, Left: inAllowed(accountField), Right: &LogicalExpression{
+				Op: LogicalAnd, Left: none(accountField), Right: noneOrAllowed(shared),
+			}}
+		}
+	}
+	if owner, own := ownRowField(concept); own {
+		base = &LogicalExpression{Op: LogicalOr, Left: base, Right: contentOwnerMatch(owner, ac.UserId)}
+	}
+	return base
+}
+
+// scopedContentPredicate is contentPredicate, lowered once per request for
+// each actor, kind and unattended mark (contentPredicateKey) and computed each
+// time without a memo. The SQL filter and the row gate of one read therefore
+// evaluate the same tree, resolved from the same reads.
+//
+// The tree is shared by everything that asks in the request, so nothing may
+// change it in place.
+func (e *MemQLEngine) scopedContentPredicate(ctx context.Context, concept string) ExpressionNode {
+	ac, _ := auth.AccessFromContext(ctx)
+	memo, _ := ctx.Value(accountScopeMemoKey{}).(*accountScopeMemo)
+	if ac == nil || memo == nil {
+		return e.contentPredicate(ctx, concept)
+	}
+	// A mark that no longer holds for the actor is no mark, here as in the
+	// allowed set.
+	unattended, _ := auth.UnattendedAccountFromContext(ctx)
+	entry := &contentPredicateEntry{}
+	cached, _ := memo.access.LoadOrStore(contentPredicateKey{actor: ac, concept: concept, unattended: unattended}, entry)
+	entry = cached.(*contentPredicateEntry)
+	entry.once.Do(func() { entry.expr = e.contentPredicate(ctx, concept) })
+	return entry.expr
+}
+
+// contentRowAllowed is the row gate's half of the boundary: does the
+// predicate admit this one row. True for a kind the boundary does not cover.
+// A predicate that cannot be evaluated over the row (an unreadable payload)
+// answers false: the row is one a judged person cannot be shown to be allowed.
+func contentRowAllowed(ctx context.Context, concept, id string, payload []byte) bool {
+	if !accountContentConcept(concept) {
+		return true
+	}
+	expr := contentEngine(ctx).scopedContentPredicate(ctx, concept)
+	if constant, ok := expr.(*constantBoolExpression); ok {
+		return constant.value
+	}
+	ok, err := nodeMatchesExpression(memorynodes.MemoryNode{ID: id, Payload: json.RawMessage(payload)}, expr, map[string]map[string]any{})
+	return err == nil && ok
+}
+
+// clientBoundaryFingerprint identifies the boundary's answer for the result
+// cache: "" for a caller the boundary does not judge, whose keys therefore
+// stay what they were, and otherwise a digest of the person, each allowed
+// account with the role held in it, and the unattended mark.
+//
+// The actor alone is not enough in a key. Being added to a client account, or
+// removed from one, changes what a person may read without changing who they
+// are and without writing the kind being read, so a key built from the actor
+// would serve the answer resolved before the change for the rest of the TTL.
+// The role is in it because the write rules read it, and the mark because a
+// marked and an unmarked call of one person answer differently.
+//
+// The person is entered bare: both spellings of an id are one person with one
+// allowed set.
+func (e *MemQLEngine) clientBoundaryFingerprint(ctx context.Context) string {
+	if !e.humanContentOperator(ctx) {
+		return ""
+	}
+	ac, _ := auth.AccessFromContext(ctx)
+	roles := e.clientAccountRoles(ctx, ac.UserId)
+	entries := map[string]struct{}{}
+	for _, account := range e.approvedOperatorAccounts(ctx) {
+		if account == primaryAccountBareId() {
+			entries[account] = struct{}{}
+			continue
+		}
+		// An account allowed only by the mark has no role to enter; the mark's
+		// own entry below is what names it.
+		if role, in := roles[account]; in {
+			entries[account+"="+string(role)] = struct{}{}
+		}
+	}
+	if account, marked := auth.UnattendedAccountFromContext(ctx); marked {
+		entries["unattended="+account] = struct{}{}
+	}
+	return fingerprintAccountSet(BareShortId(ac.UserId), entries)
+}
+
+// InClientAccount is the role a client account gave a person, "" for not in
+// it. The primary account and no account answer "": the primary account keeps
+// its cluster-role meaning and is never a place. For integrations and the
+// identity component, which must ask the engine and never re-derive the rule.
+func (e *MemQLEngine) InClientAccount(ctx context.Context, userID, accountID string) auth.AccountRole {
+	account := BareShortId(strings.TrimSpace(accountID))
+	if account == "" || account == primaryAccountBareId() {
+		return ""
+	}
+	return e.clientAccountRoles(ctx, userID)[account]
+}
+
+// ClientAccountsOf is every client account a person is in, keyed by bare
+// account id, with the role each gave them. The map is the caller's own.
+func (e *MemQLEngine) ClientAccountsOf(ctx context.Context, userID string) map[string]auth.AccountRole {
+	roles := e.clientAccountRoles(ctx, userID)
+	out := make(map[string]auth.AccountRole, len(roles))
+	for account, role := range roles {
+		out[account] = role
+	}
+	return out
+}
+
+// MayManageClientAccount reports whether the caller may decide about a client
+// account's people and groups: an invitation into its groups, a grant to its
+// group.
+//
+// A caller the boundary does not judge is answered true: the rules that
+// already bind them decide, and this adds nothing. So are the primary account
+// and no account, which are not a client's. A judged person needs the role
+// the account gave them to be Admin or above.
+func (e *MemQLEngine) MayManageClientAccount(ctx context.Context, accountID string) bool {
+	account := BareShortId(strings.TrimSpace(accountID))
+	if account == "" || account == primaryAccountBareId() || !e.humanContentOperator(ctx) {
+		return true
+	}
+	ac, _ := auth.AccessFromContext(ctx)
+	return auth.AccountRoleRank(e.clientAccountRoles(ctx, ac.UserId)[account]) >= auth.AccountRoleRank(auth.AccountAdmin)
+}
+
+// MayManageClientPerson reports whether the caller may act on a person as
+// that person's manager: mint a sign-in credential for them, grant to them.
+//
+// A caller the boundary does not judge is answered true, as above. For a
+// judged caller the target decides:
+//
+//   - primary staff are not a client's people, whichever client accounts they
+//     are in: true;
+//   - somebody in no client account belongs to none: true;
+//   - anybody else is a client's person, and the caller must be in EVERY
+//     client account they are in, at Admin or above and strictly above the
+//     role the target holds there. One account the caller is not a manager of
+//     is enough to refuse: a credential minted for the person opens that
+//     account too.
+//
+// A FAILED READ ANSWERS FALSE WITH THE ERROR, never "in no client account".
+// The tolerant reader (clientAccountRoles) answers an empty set when a read
+// fails, which here would say the target belongs to nobody and let the caller
+// through. So who is in what is read here with its failure returned, outside
+// the request memo, whose answer may rest on a failure nobody heard.
+func (e *MemQLEngine) MayManageClientPerson(ctx context.Context, targetUserID string) (bool, error) {
+	if !e.humanContentOperator(ctx) {
+		return true, nil
+	}
+	target := BareShortId(strings.TrimSpace(targetUserID))
+	role, found, err := e.contentIdentityRole(ctx, target)
+	if err != nil {
+		return false, err
+	}
+	if found && auth.IsClusterOperator(role) {
+		return true, nil
+	}
+	theirs, err := e.readClientAccountRoles(ctx, target)
+	if err != nil {
+		return false, err
+	}
+	if len(theirs) == 0 {
+		return true, nil
+	}
+	ac, _ := auth.AccessFromContext(ctx)
+	mine, err := e.readClientAccountRoles(ctx, BareShortId(strings.TrimSpace(ac.UserId)))
+	if err != nil {
+		return false, err
+	}
+	for account, held := range theirs {
+		own := auth.AccountRoleRank(mine[account])
+		if own < auth.AccountRoleRank(auth.AccountAdmin) || own <= auth.AccountRoleRank(held) {
+			return false, nil
+		}
+	}
+	return true, nil
+}
