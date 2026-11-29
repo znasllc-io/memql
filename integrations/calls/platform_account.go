@@ -2,9 +2,7 @@ package calls
 
 import (
 	"context"
-	"crypto/sha256"
 	"crypto/subtle"
-	"encoding/hex"
 	"errors"
 	"os"
 	"reflect"
@@ -56,8 +54,7 @@ func (r *sessionRow) humanAccountSession() bool {
 }
 
 func platformDigest(v string) string {
-	sum := sha256.Sum256([]byte(v))
-	return hex.EncodeToString(sum[:])
+	return callrules.HistoryDigest(nil, "platform-handoff", v)
 }
 
 func (s *Service) platformAccount(ctx context.Context, site callrules.SiteRef, token string, r callrules.AccountRequest) (callrules.AccountResult, error) {

@@ -2,8 +2,6 @@ package calls
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"time"
@@ -22,8 +20,7 @@ var errCalendarDisconnected = errors.New("calls: the MemQL calendar link changed
 // Only stable opaque identifiers enter the personal calendar. An event contains
 // no call admission links, invitation addresses or private management capability.
 func calendarBookingKey(siteID, key, bookingID string) string {
-	digest := sha256.Sum256([]byte(memql.BareShortId(siteID) + "\x00" + memql.BareShortId(key) + "\x00" + memql.BareShortId(bookingID)))
-	return hex.EncodeToString(digest[:])
+	return callrules.HistoryDigest(nil, "calendar-booking", memql.BareShortId(siteID), memql.BareShortId(key), memql.BareShortId(bookingID))
 }
 
 func calendarUnavailable() error {
@@ -150,8 +147,7 @@ func (s *Service) deliverBookingCalendar(ctx context.Context, site callrules.Sit
 	if err != nil {
 		return "", err
 	}
-	digest := sha256.Sum256(raw)
-	fingerprint := hex.EncodeToString(digest[:])
+	fingerprint := callrules.HistoryDigest(nil, "calendar-event", string(raw))
 	if receipt.Event != "" && receipt.Fingerprint == fingerprint {
 		return b.CalendarReceipt, nil
 	}

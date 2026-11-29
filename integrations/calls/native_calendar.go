@@ -2,8 +2,6 @@ package calls
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"sort"
 	"time"
 
@@ -48,8 +46,7 @@ func calendarActor(ctx context.Context, owner string) (context.Context, error) {
 // and pending scheduled calls. Owner + marker stays stable when the same person
 // relinks. The separate live link check prevents an obsolete delivery from writing.
 func calendarCopyID(owner, marker string) string {
-	hash := sha256.Sum256([]byte(owner + "\x00" + marker))
-	return "callkey-" + hex.EncodeToString(hash[:])
+	return "callkey-" + callrules.HistoryDigest(nil, "calendar-copy", owner, marker)
 }
 
 func (s *Service) nativeCalendarBusy(ctx context.Context, site callrules.SiteRef, key string, from, until time.Time, excludeKeys []string) ([]callrules.Interval, error) {
