@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -42,7 +43,11 @@ type Payload struct {
 	Secrets       []SecretEntry   `json:"secrets"`
 	LeftOut       []LeftOutSecret `json:"leftOut"`
 	Objects       []ObjectEntry   `json:"objects"`
-	Inventory     Inventory       `json:"inventory"`
+	// KindsNotInstalled are the captured kinds the cluster did not serve when
+	// the bundle was sealed, as "Kind (group)": recorded as absent rather than
+	// failing the night, so a reader can tell "none existed" from "not read".
+	KindsNotInstalled []string  `json:"kindsNotInstalled"`
+	Inventory         Inventory `json:"inventory"`
 }
 
 type Installation struct {
@@ -150,6 +155,18 @@ type AppPin struct {
 	TargetRevision string   `json:"targetRevision"`
 	SyncedRevision string   `json:"syncedRevision"`
 	Images         []string `json:"images,omitempty"`
+	// Sources and SyncedRevisions are a multi-source Application's
+	// (spec.sources, status.sync.revisions), one entry per source in order;
+	// the single-source fields above are then empty.
+	Sources         []AppSource `json:"sources,omitempty"`
+	SyncedRevisions []string    `json:"syncedRevisions,omitempty"`
+}
+
+type AppSource struct {
+	RepoURL        string `json:"repoUrl"`
+	Path           string `json:"path,omitempty"`
+	Chart          string `json:"chart,omitempty"`
+	TargetRevision string `json:"targetRevision"`
 }
 
 // ValueFingerprint is the digest recorded for a Secret value.
@@ -189,14 +206,19 @@ func DecodePayload(data []byte) (*Payload, error) {
 }
 
 // DecodeObject decodes one JSON object keeping numbers as json.Number, and
-// refuses trailing data. Every Kubernetes object and opened payload goes
-// through it so fingerprints agree on both sides.
+// refuses trailing data and a JSON null: null decodes into a nil map, which
+// every caller would otherwise read as an object with no fields. Every
+// Kubernetes object and opened payload goes through it so fingerprints agree
+// on both sides.
 func DecodeObject(data []byte) (map[string]any, error) {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
 	var obj map[string]any
 	if err := dec.Decode(&obj); err != nil {
 		return nil, err
+	}
+	if obj == nil {
+		return nil, errors.New("the JSON is null, not an object")
 	}
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		return nil, errors.New("trailing data after JSON object")
@@ -245,7 +267,7 @@ const (
 // fileNameKeepBytes bytes of name (fewer when a character would be cut, which
 // no Kubernetes name has), a hyphen, the first 16 hex characters of the
 // SHA-256 of the whole name, and ".yaml": 222 bytes. Without it such a name
-// sealed, proved and could never be opened (ENAMETOOLONG; ruling R20).
+// sealed, proved and could never be opened (ENAMETOOLONG).
 //
 // Still collision-free: a name that fits keeps its own spelling, so it meets a
 // shortened one only by being that exact 217-character spelling, and two
@@ -276,7 +298,9 @@ type Manifest struct {
 	Secrets       []ManifestSecret `json:"secrets"`
 	LeftOut       []LeftOutSecret  `json:"leftOut"`
 	Objects       []ManifestObject `json:"objects"`
-	Inventory     Inventory        `json:"inventory"`
+	// KindsNotInstalled is the payload's, as sealed.
+	KindsNotInstalled []string  `json:"kindsNotInstalled"`
+	Inventory         Inventory `json:"inventory"`
 }
 
 type ManifestSecret struct {
@@ -304,12 +328,24 @@ type ManifestObject struct {
 }
 
 // Manifest replaces every value with its fingerprint and every object with
-// its fingerprint and file.
+// its fingerprint and file. It shares no slice or map with the payload, so a
+// change to one is never a change to the other, and every list it holds is a
+// list, empty rather than null, so a reader of manifest.json meets one shape.
 func (p *Payload) Manifest() Manifest {
+	backup := p.Backup
+	backup.Flags = slices.Clone(p.Backup.Flags)
+	backup.RecoveryWindow = deepCopyMap(p.Backup.RecoveryWindow)
 	m := Manifest{
 		Format: p.Format, CreatedAt: p.CreatedAt, EngineVersion: p.EngineVersion,
-		Installation: p.Installation, MasterKey: p.MasterKey, Backup: p.Backup,
-		LeftOut: p.LeftOut, Inventory: p.Inventory,
+		Installation: p.Installation, Backup: backup,
+		MasterKey:         MasterKeyInfo{Fingerprint: p.MasterKey.Fingerprint, Withheld: clonePlaces(p.MasterKey.Withheld)},
+		LeftOut:           orEmpty(slices.Clone(p.LeftOut)),
+		KindsNotInstalled: orEmpty(slices.Clone(p.KindsNotInstalled)),
+		Inventory: Inventory{
+			Nodes:        orEmpty(slices.Clone(p.Inventory.Nodes)),
+			Workloads:    orEmpty(cloneWorkloads(p.Inventory.Workloads)),
+			Applications: orEmpty(cloneApps(p.Inventory.Applications)),
+		},
 		Secrets: []ManifestSecret{}, Objects: []ManifestObject{},
 	}
 	for _, s := range p.Secrets {
@@ -334,4 +370,43 @@ func (p *Payload) Manifest() Manifest {
 		})
 	}
 	return m
+}
+
+// orEmpty is s, or an empty slice when s is nil, which JSON writes as [].
+func orEmpty[T any](s []T) []T {
+	if s == nil {
+		return []T{}
+	}
+	return s
+}
+
+func clonePlaces(in []WithheldPlace) []WithheldPlace {
+	out := slices.Clone(in)
+	for i := range out {
+		out[i].Prefix = bytes.Clone(out[i].Prefix)
+		out[i].Suffix = bytes.Clone(out[i].Suffix)
+	}
+	return out
+}
+
+func cloneWorkloads(in []WorkloadInfo) []WorkloadInfo {
+	out := slices.Clone(in)
+	for i := range out {
+		if out[i].Replicas != nil {
+			n := *out[i].Replicas
+			out[i].Replicas = &n
+		}
+		out[i].Images = slices.Clone(out[i].Images)
+	}
+	return out
+}
+
+func cloneApps(in []AppPin) []AppPin {
+	out := slices.Clone(in)
+	for i := range out {
+		out[i].Images = slices.Clone(out[i].Images)
+		out[i].Sources = slices.Clone(out[i].Sources)
+		out[i].SyncedRevisions = slices.Clone(out[i].SyncedRevisions)
+	}
+	return out
 }

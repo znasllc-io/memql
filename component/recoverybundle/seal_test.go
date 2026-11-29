@@ -392,7 +392,7 @@ func TestRunSealHappyPath(t *testing.T) {
 	}
 }
 
-// Ruling R11 and the design record's section 4: Secrets are read only after the
+// The design record's section 4: Secrets are read only after the
 // wait, so they spend the seal's seconds in memory, not the backup's minutes.
 func TestRunSealReadsNoSecretBeforeTheBackupIsDone(t *testing.T) {
 	r := newSealRun(t)
@@ -442,7 +442,7 @@ func TestRunSealEmbeddedKeyRefusesAndWritesNothing(t *testing.T) {
 	r.requireNoOutputValue(t, e)
 }
 
-// Ruling R11: the key in a field WithholdMasterKey never sees (an inventory
+// The final guard: the key in a field WithholdMasterKey never sees (an inventory
 // image, a left-out Secret's name) stops the night too, naming the section.
 func TestRunSealFinalGuardStopsAKeyOutsideTheScannedFields(t *testing.T) {
 	for _, tc := range []struct {
@@ -555,7 +555,7 @@ func TestRunSealReadBackMismatchFails(t *testing.T) {
 	}
 }
 
-// Ruling R20: a bundle the proof passes must open, so the proof renders the
+// A bundle the proof passes must open, so the proof renders the
 // restore tree open writes. A Secret whose name no file system path can hold
 // (a backslash, which no Kubernetes name has, from an API server that served
 // one anyway) seals and opens, but open could not write it: the night is not
@@ -585,7 +585,7 @@ func TestRunSealProofRendersTheRestoreTree(t *testing.T) {
 	r.requireNoOutputValue(t, e)
 }
 
-// Ruling R20's other half: a Secret with a 253-character name, which
+// The other half: a Secret with a 253-character name, which
 // Kubernetes allows, is proven and opens, under its shortened file name.
 func TestRunSealProvesALongNameThatOpens(t *testing.T) {
 	r := newSealRun(t)
@@ -1142,6 +1142,48 @@ func TestRunSealStatusConflictIsMergedAgainOnce(t *testing.T) {
 			}
 			if gets := r.f.requestsFor(statusObject); gets != n {
 				t.Fatalf("%d reads of the record for %d writes; each write must carry its own read", gets, n)
+			}
+		})
+	}
+}
+
+// A read that fails in a way that can pass is asked again, twice, so one bad
+// answer from the API server does not end the night; a 403 is the server's
+// considered answer and is not asked again, and a read that keeps failing
+// still fails the night after its three tries.
+func TestRunSealRetriesAReadThatCanPass(t *testing.T) {
+	clusterPath := "/apis/" + groupCNPG + "/v1/namespaces/" + fxAppNS + "/clusters/memql-db"
+	for _, tc := range []struct {
+		name     string
+		fail     int // how many GETs of the Cluster fail
+		code     int
+		wantExit int
+		wantGets int
+	}{
+		{"one 503", 1, http.StatusServiceUnavailable, 0, 2},
+		{"two 429s", 2, http.StatusTooManyRequests, 0, 3},
+		{"a 503 that stays", 99, http.StatusServiceUnavailable, 5, 3},
+		{"a 403", 99, http.StatusForbidden, 4, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newSealRun(t)
+			var gets atomic.Int32
+			r.f.intercept = func(w http.ResponseWriter, req *http.Request) bool {
+				if req.Method != http.MethodGet || req.URL.Path != clusterPath {
+					return false
+				}
+				if gets.Add(1) <= int32(tc.fail) {
+					writeStatus(w, tc.code, http.StatusText(tc.code))
+					return true
+				}
+				return false
+			}
+			e, code := r.run(sealOptions(t))
+			if code != tc.wantExit {
+				t.Fatalf("exit %d (%s), want %d", code, e.Error, tc.wantExit)
+			}
+			if n := int(gets.Load()); n != tc.wantGets {
+				t.Fatalf("the Cluster was read %d times, want %d", n, tc.wantGets)
 			}
 		})
 	}

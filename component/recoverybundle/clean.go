@@ -40,6 +40,10 @@ func deepCopyMap(m map[string]any) map[string]any {
 	return out
 }
 
+// deepCopy copies what a JSON-decoded tree holds: maps, []any and scalars
+// (strings, bools, json.Number, nil). Every object this package copies was
+// decoded from JSON, and so holds nothing else; a typed slice or map, which no
+// decoder makes, would be shared rather than copied.
 func deepCopy(v any) any {
 	switch t := v.(type) {
 	case map[string]any:

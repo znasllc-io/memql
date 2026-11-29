@@ -872,7 +872,7 @@ func TestParseSecretKeyRef(t *testing.T) {
 		t.Fatalf("String() = %q", got.String())
 	}
 	// Inputs are named by their index in failure messages: three are
-	// key-shaped, and a test message must not print one (R9).
+	// key-shaped, and a test message must not print one.
 	k := keyHexFrom(0x52)
 	for i, in := range []string{
 		"", "memql", "memql/memql-secrets", "memql/memql-secrets/KEY/extra", "memql//KEY", "/s/KEY", "memql/s/",
@@ -1198,5 +1198,116 @@ func TestCapturedKindsMatchTheDesign(t *testing.T) {
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("capturedKinds =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// A master key rotated while the cluster is read is refused, not sealed: the
+// key is read before the Secrets lists and again after them, and a copy of the
+// new key in another captured namespace (where the reference's own place check
+// cannot see it) would otherwise be kept in the clear.
+func TestCollectRefusesAKeyRotatedWhileItReads(t *testing.T) {
+	f := newCollectFixture(t)
+	rotated := keyHexFrom(0x62)
+	f.put("", "secrets", fxSecret(fxGitOpsNS, "copied-key", "Opaque", map[string][]byte{"K": []byte(rotated)}, nil))
+	keyPath := "/api/v1/namespaces/" + fxAppNS + "/secrets/memql-secrets"
+	gets := 0
+	f.intercept = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method != http.MethodGet || r.URL.Path != keyPath {
+			return false
+		}
+		gets++
+		if gets == 1 {
+			return false
+		}
+		writeJSON(w, http.StatusOK, fxSecret(fxAppNS, "memql-secrets", "Opaque", map[string][]byte{"MEMQL_MASTER_KEY": []byte(rotated + "\n")}, nil))
+		return true
+	}
+	p, key, err := Collect(context.Background(), f.api(), fxOptions())
+	var pe *PrerequisiteError
+	if !errors.As(err, &pe) || !strings.Contains(err.Error(), "changed while the cluster was read") || p != nil || key != "" {
+		t.Fatalf("a key rotated while the cluster was read: payload %v, error %v; want a prerequisite refusal and nothing", p != nil, err)
+	}
+	if strings.Contains(err.Error(), rotated) || strings.Contains(err.Error(), fxMasterKey) {
+		t.Fatal("the refusal carries a key")
+	}
+	if gets != 2 {
+		t.Fatalf("the key was read %d times, want twice", gets)
+	}
+}
+
+// A kind the cluster does not serve is recorded as absent, by kind and group,
+// in the payload and in the manifest, so "none existed" and "not read" differ.
+func TestCollectRecordsKindsNotInstalled(t *testing.T) {
+	f := newCollectFixture(t)
+	f.dropGroup(groupExternalSecrets)
+	p, _, err := Collect(context.Background(), f.api(), fxOptions())
+	if err != nil {
+		t.Fatalf("Collect: %v", err)
+	}
+	want := []string{"ClusterSecretStore (external-secrets.io)", "ExternalSecret (external-secrets.io)", "SecretStore (external-secrets.io)"}
+	if !slices.Equal(p.KindsNotInstalled, want) {
+		t.Fatalf("kinds not installed %q, want %q", p.KindsNotInstalled, want)
+	}
+	if m := p.Manifest(); !slices.Equal(m.KindsNotInstalled, want) {
+		t.Fatalf("the manifest's kinds not installed %q", m.KindsNotInstalled)
+	}
+	full, _, err := Collect(context.Background(), newCollectFixture(t).api(), fxOptions())
+	if err != nil || full.KindsNotInstalled == nil || len(full.KindsNotInstalled) != 0 {
+		t.Fatalf("a cluster serving every kind: %q, %v; want an empty list", full.KindsNotInstalled, err)
+	}
+}
+
+// The reference copy keeps the newest three Backups, and the newest completed
+// one too when those three all failed: it is there to say what exists to
+// restore from.
+func TestCollectKeepsTheNewestCompletedBackup(t *testing.T) {
+	f := newCollectFixture(t)
+	for _, day := range []string{"23", "24", "25"} {
+		name := "memql-db-nightly-202611" + day + "030000"
+		b := f.stored(groupCNPG, "backups", fxAppNS, name)
+		mapOf(b["status"])["phase"] = "failed"
+		f.put(groupCNPG, "backups", b)
+	}
+	p, _, err := Collect(context.Background(), f.api(), fxOptions())
+	if err != nil {
+		t.Fatalf("Collect: %v", err)
+	}
+	var names []string
+	for _, o := range p.Objects {
+		if o.Kind == "Backup" {
+			names = append(names, o.Name)
+		}
+	}
+	slices.Sort(names)
+	want := []string{"memql-db-nightly-20261122030000", "memql-db-nightly-20261123030000", "memql-db-nightly-20261124030000", "memql-db-nightly-20261125030000"}
+	if !slices.Equal(names, want) {
+		t.Fatalf("Backups captured %q, want the three failed ones and the completed one before them", names)
+	}
+}
+
+// A multi-source Application's pin names each source and the revision each
+// synced at, and the restore checklist lists them.
+func TestAppPinRecordsEverySource(t *testing.T) {
+	pin := appPin(map[string]any{
+		"metadata": map[string]any{"namespace": "argocd", "name": "multi"},
+		"spec": map[string]any{"sources": []any{
+			map[string]any{"repoURL": "https://example.test/a.git", "path": "deploy", "targetRevision": "v1"},
+			map[string]any{"repoURL": "https://charts.example.test", "chart": "thing", "targetRevision": "1.2.3"},
+		}},
+		"status": map[string]any{"sync": map[string]any{"revisions": []any{"abc123", "1.2.3"}}},
+	})
+	if len(pin.Sources) != 2 || pin.Sources[1].Chart != "thing" || !slices.Equal(pin.SyncedRevisions, []string{"abc123", "1.2.3"}) || pin.RepoURL != "" {
+		t.Fatalf("pin %+v", pin)
+	}
+	p := &Payload{Format: 1, Inventory: Inventory{Applications: []AppPin{pin}}}
+	text, err := RenderChecklist(p)
+	if err != nil {
+		t.Fatalf("RenderChecklist: %v", err)
+	}
+	for _, want := range []string{"`argocd/multi`, 2 sources:", "repository `https://example.test/a.git`, path `deploy`, target `v1`, last synced `abc123`",
+		"path `thing`, target `1.2.3`, last synced `1.2.3`"} {
+		if !strings.Contains(oneSpaced(text), want) {
+			t.Errorf("RESTORE.md does not hold %q", want)
+		}
 	}
 }

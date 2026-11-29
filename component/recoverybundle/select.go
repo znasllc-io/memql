@@ -2,6 +2,7 @@ package recoverybundle
 
 import (
 	"errors"
+	"maps"
 	"path"
 	"sort"
 )
@@ -9,7 +10,9 @@ import (
 // Which Secrets a bundle holds, which it leaves out and why, and the restore
 // class of each (design record 2026-11-25, section 2 "Secrets"). Pure logic
 // over values: the caller reads the cluster. Nothing here logs or returns a
-// Secret value other than the Data it was handed, copied into the entry.
+// Secret value other than the Data it was handed, which each entry holds in a
+// map of its own (the values themselves are shared): withholding the master
+// key deletes from an entry's Data, and the caller's RawSecret keeps its own.
 
 // RawSecret is one Secret as the cluster holds it.
 type RawSecret struct {
@@ -83,6 +86,11 @@ func ParseExternalSecret(obj map[string]any) (ExternalSecretRef, error) {
 			}
 			rr, _ := m["remoteRef"].(map[string]any)
 			vk, _ := rr["key"].(string)
+			if vk == "" {
+				// No vault entry is named, so there is nothing a restorer could
+				// refill by; a KeySource with an empty entry would read as one.
+				continue
+			}
 			ref.Keys = append(ref.Keys, ExternalKey{SecretKey: sk, VaultEntry: vk})
 		}
 	}
@@ -140,15 +148,19 @@ func SelectSecrets(raw []RawSecret, externals []ExternalSecretRef, opts SelectOp
 
 		e := SecretEntry{
 			Namespace: r.Namespace, Name: r.Name, Type: r.Type,
-			Labels: r.Labels, Data: r.Data,
+			Labels: maps.Clone(r.Labels), Data: maps.Clone(r.Data),
 		}
-		if len(r.Annotations) > 0 {
-			e.Annotations = make(map[string]string, len(r.Annotations))
-			for k, v := range r.Annotations {
-				if k != lastApplied {
-					e.Annotations[k] = v
-				}
+		if e.Data == nil {
+			e.Data = map[string][]byte{}
+		}
+		for k, v := range r.Annotations {
+			if k == lastApplied {
+				continue
 			}
+			if e.Annotations == nil {
+				e.Annotations = map[string]string{}
+			}
+			e.Annotations[k] = v
 		}
 
 		// Externals feeding this Secret, in input order: the owner, plus every
@@ -170,10 +182,19 @@ func SelectSecrets(raw []RawSecret, externals []ExternalSecretRef, opts SelectOp
 				e.Keys = map[string]KeySource{}
 				// Two ExternalSecrets feeding one key: the later in input order
 				// wins, as External Secrets applies them in turn. Deterministic.
+				// A key the Secret does not hold (one External Secrets has not
+				// written yet) gets no source: the bundle has no value for it,
+				// so a refill list naming it would promise a value it lacks.
 				for _, f := range feeders {
 					for _, k := range f.Keys {
+						if _, held := r.Data[k.SecretKey]; !held {
+							continue
+						}
 						e.Keys[k.SecretKey] = KeySource{VaultEntry: k.VaultEntry, FromTemplate: k.FromTemplate, ExternalSecret: f.Name}
 					}
+				}
+				if len(e.Keys) == 0 {
+					e.Keys = nil
 				}
 			}
 		case hasKey(r.Annotations, certAnnotated):

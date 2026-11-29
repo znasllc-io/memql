@@ -272,15 +272,14 @@ func notJSON(at string, body []byte) error {
 
 // getObject reads one object. A 404 or 403 comes back as an error whose
 // statusCode says so; the caller says what it means. A null answer is not an
-// object (DecodeObject reads it as a nil map, which would pass for one with
-// every field absent).
+// object, and DecodeObject refuses it.
 func getObject(ctx context.Context, api API, path string) (map[string]any, error) {
 	body, err := api.Do(ctx, http.MethodGet, path, "", nil)
 	if err != nil {
 		return nil, withoutBody(err)
 	}
 	obj, err := DecodeObject(body)
-	if err != nil || obj == nil {
+	if err != nil {
 		return nil, notJSON(request(http.MethodGet, path, 0), body)
 	}
 	return obj, nil

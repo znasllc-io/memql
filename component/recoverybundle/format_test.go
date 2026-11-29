@@ -28,6 +28,17 @@ func testKey(seed byte) string {
 
 var testNow = time.Date(2026, 11, 25, 3, 10, 0, 0, time.UTC)
 
+// mustSeal is Seal for a test that needs a file and its header: a Seal error
+// is the test's failure, never ignored.
+func mustSeal(t *testing.T, key string, payload []byte) ([]byte, Header) {
+	t.Helper()
+	file, h, err := Seal(key, payload, testNow)
+	if err != nil {
+		t.Fatalf("Seal: %v", err)
+	}
+	return file, h
+}
+
 func headerLine(t *testing.T, file []byte) (start, end int) {
 	t.Helper()
 	start = len(Magic)
@@ -96,8 +107,8 @@ func TestSealedFileStartsWithMagicAndOneHeaderLine(t *testing.T) {
 
 func TestTwoSealsOfOnePayloadDiffer(t *testing.T) {
 	k := testKey(1)
-	a, ha, _ := Seal(k, []byte("same"), testNow)
-	b, hb, _ := Seal(k, []byte("same"), testNow)
+	a, ha := mustSeal(t, k, []byte("same"))
+	b, hb := mustSeal(t, k, []byte("same"))
 	if bytes.Equal(ha.KDF.Salt, hb.KDF.Salt) || bytes.Equal(ha.AEAD.Nonce, hb.AEAD.Nonce) {
 		t.Fatal("salt or nonce reused")
 	}
@@ -108,8 +119,10 @@ func TestTwoSealsOfOnePayloadDiffer(t *testing.T) {
 	}
 }
 
+// A wrong key is named as that, with the header it was compared against, so
+// the caller can say which key the bundle needs.
 func TestOpenWithAnotherKeyIsErrWrongKey(t *testing.T) {
-	file, _, _ := Seal(testKey(1), []byte("x"), testNow)
+	file, sealed := mustSeal(t, testKey(1), []byte("x"))
 	h, got, err := Open(file, testKey(2))
 	if !errors.Is(err, ErrWrongKey) {
 		t.Fatalf("err = %v", err)
@@ -117,12 +130,14 @@ func TestOpenWithAnotherKeyIsErrWrongKey(t *testing.T) {
 	if got != nil {
 		t.Fatal("plaintext returned")
 	}
-	_ = h
+	if h.KeyFingerprint != sealed.KeyFingerprint || h.KeyFingerprint != backup.KeyFingerprint(testKey(1)) {
+		t.Fatalf("the header returned with ErrWrongKey names %q, want the sealing key's %q", h.KeyFingerprint, sealed.KeyFingerprint)
+	}
 }
 
 func TestAnyChangedByteIsErrTampered(t *testing.T) {
 	k := testKey(1)
-	file, _, _ := Seal(k, []byte("some payload worth sealing"), testNow)
+	file, _ := mustSeal(t, k, []byte("some payload worth sealing"))
 	s, e := headerLine(t, file)
 
 	// Line 1: a magic change may read as not-a-bundle.
@@ -140,17 +155,72 @@ func TestAnyChangedByteIsErrTampered(t *testing.T) {
 		t.Fatalf("header flip: %v", err)
 	}
 
-	// Ciphertext.
+	// The tag: the last 16 bytes.
 	c := append([]byte(nil), file...)
 	c[len(c)-1] ^= 0x01
 	if _, _, err := Open(c, k); !errors.Is(err, ErrTampered) {
+		t.Fatalf("tag flip: %v", err)
+	}
+
+	// The ciphertext itself: its first byte, ahead of the tag.
+	b := append([]byte(nil), file...)
+	b[e+1] ^= 0x01
+	if _, _, err := Open(b, k); !errors.Is(err, ErrTampered) {
 		t.Fatalf("ciphertext flip: %v", err)
+	}
+}
+
+// The header limit is inclusive: a header line of exactly MaxHeaderBytes reads,
+// and one byte more is refused as too large before anything else is read.
+func TestHeaderOfExactlyTheLimitIsAccepted(t *testing.T) {
+	file, _ := mustSeal(t, testKey(1), []byte("x"))
+	s, e := headerLine(t, file)
+	line := file[s:e]
+	padded := func(n int) []byte {
+		// An unknown field pads the line to n bytes; the header ignores it.
+		pad := n - len(line) - len(`,"pad":""`)
+		if pad < 0 {
+			t.Fatalf("the header is already %d bytes", len(line))
+		}
+		l := append(append([]byte(nil), line[:len(line)-1]...), []byte(`,"pad":"`+strings.Repeat("a", pad)+`"}`)...)
+		if len(l) != n {
+			t.Fatalf("padded to %d bytes, want %d", len(l), n)
+		}
+		return append(append(append([]byte(Magic), l...), '\n'), file[e+1:]...)
+	}
+	h, err := ReadHeader(padded(MaxHeaderBytes))
+	if err != nil {
+		t.Fatalf("a header of exactly %d bytes: %v", MaxHeaderBytes, err)
+	}
+	if h.KeyFingerprint != backup.KeyFingerprint(testKey(1)) {
+		t.Fatal("the padded header did not read as itself")
+	}
+	if _, err := ReadHeader(padded(MaxHeaderBytes + 1)); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("a header of %d bytes: %v, want ErrTooLarge", MaxHeaderBytes+1, err)
+	}
+}
+
+// A header that is JSON with a field of the wrong type is not a bundle, and
+// says so as that rather than as "not JSON"; neither message quotes the line.
+func TestHeaderWithAMistypedFieldIsNotABundle(t *testing.T) {
+	file, _ := mustSeal(t, testKey(1), []byte("x"))
+	_, e := headerLine(t, file)
+	for _, tc := range []struct{ name, line, says string }{
+		{"not JSON", `{"createdAt":`, "header is not JSON"},
+		{"a salt that is not base64", `{"kdf":{"name":"HKDF-SHA256","salt":"fx-not-base64!"}}`, "wrong type or encoding"},
+		{"a time that is not one", `{"createdAt":"fx-not-a-time"}`, "wrong type or encoding"},
+	} {
+		f := append(append(append([]byte(Magic), tc.line...), '\n'), file[e+1:]...)
+		_, err := ReadHeader(f)
+		if !errors.Is(err, ErrNotABundle) || !strings.Contains(err.Error(), tc.says) || strings.Contains(err.Error(), "fx-") {
+			t.Errorf("%s: %v", tc.name, err)
+		}
 	}
 }
 
 func TestTruncatedFileIsRefused(t *testing.T) {
 	k := testKey(1)
-	file, _, _ := Seal(k, []byte("payload"), testNow)
+	file, _ := mustSeal(t, k, []byte("payload"))
 	_, e := headerLine(t, file)
 	for _, n := range []int{0, 5, len(Magic), e, e + 1, len(file) - 1} {
 		if _, got, err := Open(file[:n], k); err == nil || got != nil {
@@ -186,7 +256,7 @@ func TestSealRefusesPayloadOverLimit(t *testing.T) {
 
 func TestUnknownFormatOrAlgorithmIsErrUnsupported(t *testing.T) {
 	k := testKey(1)
-	file, _, _ := Seal(k, []byte("x"), testNow)
+	file, _ := mustSeal(t, k, []byte("x"))
 	s, e := headerLine(t, file)
 
 	v2 := append([]byte("MEMQL-RECOVERY-BUNDLE 2\n"), file[len(Magic):]...)
@@ -227,7 +297,7 @@ func TestParseMasterKey(t *testing.T) {
 
 func TestDamagedLine1IsNotALaterFormat(t *testing.T) {
 	k := testKey(1)
-	file, _, _ := Seal(k, []byte("x"), testNow)
+	file, _ := mustSeal(t, k, []byte("x"))
 
 	// Damaged newline after the version digit: damage, not a later format.
 	d := append([]byte(nil), file...)
@@ -261,7 +331,7 @@ func TestKeyCaseDoesNotMatter(t *testing.T) {
 	if up == k {
 		t.Fatal("test key has no letters")
 	}
-	file, _, _ := Seal(k, []byte("p"), testNow)
+	file, _ := mustSeal(t, k, []byte("p"))
 	if _, got, err := Open(file, up); err != nil || string(got) != "p" {
 		t.Fatalf("upper-case key: %v", err)
 	}

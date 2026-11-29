@@ -31,10 +31,10 @@ const (
 	// design record's table has no row for this; it is not backup-schedule-
 	// stale, because the schedule is not.
 	FlagBackupNotFound = "backup-not-found"
-	// FlagBackupUnreadable: every poll of the Backups failed with an answer
-	// that might pass (a 429, a 5xx, a per-call timeout, a dropped
-	// connection) until the deadline, so the wait never saw the night's
-	// Backup. The pairing names none. Distinct from backup-still-running,
+	// FlagBackupUnreadable: every poll of the Backups failed, with anything
+	// but a 403 or a 404 (a 429, a 5xx, a per-call timeout, a dropped
+	// connection, an answer that does not decode as a list), until the
+	// deadline, so the wait never saw the night's Backup. The pairing names none. Distinct from backup-still-running,
 	// which says a read saw the Backup unfinished: this says nothing was
 	// read. The night still seals, because the bundle does not depend on the
 	// backup.
@@ -77,7 +77,8 @@ type WaitOptions struct {
 // waits, polling, until that run's Backup completes or fails, for at most
 // Deadline. Errors are a Cluster, schedule list or ObjectStore that is missing
 // or may not be read (*PrerequisiteError), or ctx ending; the night's backup
-// failing, running long or being missing are Flags, not errors.
+// failing, running long, being missing or never being readable are Flags, not
+// errors.
 //
 // The pairing always carries the Cluster's UID, its archive server name and
 // its ObjectStore (the bundle is written beside that store's backups) and the

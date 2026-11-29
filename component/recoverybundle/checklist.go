@@ -1,6 +1,7 @@
 package recoverybundle
 
 import (
+	"cmp"
 	_ "embed"
 	"errors"
 	"fmt"
@@ -141,6 +142,7 @@ type checklistView struct {
 	TargetTime                              string
 	ArgoDirs                                []string
 	Applications                            []applicationView
+	KindsNotInstalled                       []string
 }
 
 type pairingView struct {
@@ -171,6 +173,13 @@ type databaseView struct {
 type applicationView struct {
 	Name, Repo, Path, Target, Synced string
 	Images                           []string
+	// Sources are a multi-source Application's, each with its synced
+	// revision; the single-source fields above are then empty.
+	Sources []sourceView
+}
+
+type sourceView struct {
+	Repo, Path, Target, Synced string
 }
 
 func newChecklistView(p *Payload, targetTime string, targets []databaseTarget) checklistView {
@@ -284,6 +293,9 @@ func newChecklistView(p *Payload, targetTime string, targets []databaseTarget) c
 		}
 		v.Databases = append(v.Databases, dv)
 	}
+	for _, k := range p.KindsNotInstalled {
+		v.KindsNotInstalled = append(v.KindsNotInstalled, mdText(k))
+	}
 	for _, a := range p.Inventory.Applications {
 		av := applicationView{
 			Name: mdText(a.Namespace + "/" + a.Name), Repo: mdText(withoutUserinfo(a.RepoURL)),
@@ -291,6 +303,13 @@ func newChecklistView(p *Payload, targetTime string, targets []databaseTarget) c
 		}
 		for _, img := range a.Images {
 			av.Images = append(av.Images, mdText(img))
+		}
+		for i, src := range a.Sources {
+			sv := sourceView{Repo: mdText(withoutUserinfo(src.RepoURL)), Path: mdText(cmp.Or(src.Path, src.Chart)), Target: mdText(src.TargetRevision)}
+			if i < len(a.SyncedRevisions) {
+				sv.Synced = mdText(a.SyncedRevisions[i])
+			}
+			av.Sources = append(av.Sources, sv)
 		}
 		v.Applications = append(v.Applications, av)
 	}

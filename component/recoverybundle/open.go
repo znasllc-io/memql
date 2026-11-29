@@ -26,7 +26,9 @@ import (
 //     directory that is not a mount point. Anything else is refused before
 //     the bundle is decrypted.
 //  2. Open the bundle (format.go: the fingerprint, then the authenticated
-//     decryption) and decode its payload with UseNumber (ruling R1).
+//     decryption) and decode its payload with UseNumber, so a large integer
+//     in an object is not rounded on the way and its fingerprint is the one
+//     taken at seal time.
 //  3. Check every object against the fingerprint it was sealed with, and
 //     write the master key back into every withheld place (ReinsertMasterKey:
 //     byte for byte, with the whitespace that was around it).
@@ -36,8 +38,9 @@ import (
 //  5. Write the tree into a new directory beside --out and rename it into
 //     place, so --out either does not exist or holds the whole tree.
 //
-// Steps 3 and 4 are renderOpened, which the night's proof runs as well
-// (ruling R20), so a bundle the proof passes is one open can render.
+// Steps 3 and 4 are renderOpened, which the night's proof runs as well, so a
+// bundle the proof passes is one open can render: a name no file system can
+// hold, say, fails the night that sealed it rather than the restore.
 //
 // A failed open writes nothing: before step 5 nothing is on disk, and a
 // failure inside step 5 removes the directory it was writing. Only a process
@@ -165,7 +168,7 @@ func OpenToDir(file []byte, masterKeyHex string, opts OpenOptions) (OpenReport, 
 // (steps 3 and 4 of the file comment), handing each file of the tree to emit:
 // the format, every object against its sealed fingerprint, the master key back
 // into its places, then renderTree. It is ALSO the night's proof (seal.go,
-// proveBack, ruling R20: a bundle the proof passes must open), which emits to
+// proveBack: a bundle the proof passes must open), which emits to
 // nothing, so the proof and open can never disagree about what opens. p's
 // Secrets hold the master key afterwards.
 func renderOpened(p *Payload, masterKeyHex, targetTime string, emit func(restoreFile) error) error {
@@ -258,7 +261,8 @@ func dirIsEmpty(dir string) (bool, error) {
 // record section 7): every object must still be what was fingerprinted at
 // seal time, or the files written from it could not be shown to be what was
 // sealed. ObjectFingerprint is identical on both sides because both decode
-// with UseNumber (ruling R1).
+// with UseNumber (a float64 would round a large integer, and the two
+// fingerprints would differ for an object that did not change).
 func verifyObjects(objects []ObjectEntry) error {
 	for _, o := range objects {
 		if fp, err := ObjectFingerprint(o.Object); err != nil || fp != o.Fingerprint {

@@ -56,3 +56,19 @@ func TestCleanObjectDropsEmptyAnnotations(t *testing.T) {
 		t.Fatal("empty annotations kept")
 	}
 }
+
+// CleanObject's result is a copy: changing it, at any depth, leaves the object
+// it was made from as it was.
+func TestCleanObjectLeavesItsInputAlone(t *testing.T) {
+	in := sample()
+	out := CleanObject(in, true)
+	out["spec"].(map[string]any)["replicas"] = 99
+	out["spec"].(map[string]any)["list"].([]any)[0] = "changed"
+	out["status"].(map[string]any)["ready"] = false
+	out["metadata"].(map[string]any)["annotations"].(map[string]any)["keep"] = "changed"
+	out["metadata"].(map[string]any)["name"] = "changed"
+	// sample() builds a new tree each call, so it shares nothing with in.
+	if !reflect.DeepEqual(in, sample()) {
+		t.Fatal("changing CleanObject's result changed its input")
+	}
+}

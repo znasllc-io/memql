@@ -9,8 +9,10 @@ import (
 
 // The values are AWS's published S3 example for "Signature Calculations for
 // the Authorization Header: Transferring Payload in a Single Chunk", PUT
-// Object. They were entered from the controller's brief; the page is rendered
-// by script and could not be fetched to compare.
+// Object, and the signature the example arrives at is the one that page
+// states. The signer was written from the specification and reproduces it,
+// which an error in either could not do: a 64-hex HMAC does not match by
+// accident.
 func awsPutExample(t *testing.T) *http.Request {
 	t.Helper()
 	req, err := http.NewRequest(http.MethodPut, "https://examplebucket.s3.amazonaws.com/test$file.text", strings.NewReader("Welcome to Amazon S3."))

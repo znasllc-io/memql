@@ -36,7 +36,7 @@ func capturedCluster(t *testing.T) map[string]any {
 }
 
 // recoveryKeptFields is what a recovery keeps from the Cluster as it ran:
-// the brief's list; inheritedMetadata, whose pod label is what makes the
+// the design record's list (section 7); inheritedMetadata, whose pod label is what makes the
 // workload identity in serviceAccountTemplate reach the recovery's pods;
 // imagePullSecrets, without which a private registry's image never pulls; and
 // tablespaces, which CloudNativePG needs declared to restore a backup holding
@@ -121,7 +121,8 @@ func TestRecoveryClusterKeepsWhatARecoveryNeeds(t *testing.T) {
 		t.Fatalf("spec holds %v, want %v: every other field is dropped", got, slices.Sorted(slices.Values(want)))
 	}
 
-	// Ruling R19: the recovered owner keeps the password the DSNs carry.
+	// The recovered owner keeps the password the DSNs carry: database, owner
+	// and secret come from the captured bootstrap.
 	recovery := mapOf(field(spec, "bootstrap", "recovery"))
 	if str(recovery["database"]) != "memql" || str(recovery["owner"]) != "memql" ||
 		str(field(recovery, "secret", "name")) != "memql-db-app-creds" {

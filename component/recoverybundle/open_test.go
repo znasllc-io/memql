@@ -681,7 +681,7 @@ func TestWriteTreeFailurePartwayLeavesNothing(t *testing.T) {
 	requireEmptyDir(t, parent)
 }
 
-// Ruling R20: a Secret and an object with 253-character names (the most a
+// A Secret and an object with 253-character names (the most a
 // Kubernetes name may have) open, under their shortened file names, and
 // manifest.json names those files.
 func TestOpenWritesALongName(t *testing.T) {

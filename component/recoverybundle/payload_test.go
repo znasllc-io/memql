@@ -122,7 +122,7 @@ func TestFileNamesNeverCollide(t *testing.T) {
 	}
 }
 
-// Ruling R20: a Kubernetes name may be 253 characters, and a file name 255
+// A Kubernetes name may be 253 characters, and a file name 255
 // bytes, so a name that would not fit with ".yaml" is shortened to its first
 // 200 bytes, a hyphen and 16 hex characters of the whole name's SHA-256.
 func TestFileNamesShortenALongName(t *testing.T) {
@@ -227,5 +227,83 @@ func TestManifestCarriesNoValues(t *testing.T) {
 	}
 	if !strings.Contains(s, "entry") || !strings.Contains(s, "objects/core/configmap/ns/c.yaml") {
 		t.Fatal("manifest lacks source or object file")
+	}
+}
+
+// A JSON null decodes into a nil map, which would read as an object with every
+// field absent; DecodeObject refuses it.
+func TestDecodeObjectRefusesNull(t *testing.T) {
+	for _, in := range []string{"null", " null ", "null\n"} {
+		if obj, err := DecodeObject([]byte(in)); err == nil || obj != nil {
+			t.Errorf("DecodeObject(%q) = %v, %v; want an error", in, obj, err)
+		}
+	}
+	if obj, err := DecodeObject([]byte("{}")); err != nil || obj == nil {
+		t.Fatalf("an empty object is an object: %v, %v", obj, err)
+	}
+}
+
+// The opened payload is decoded with DecodePayload, and a Secret's values come
+// out of it byte for byte: binary, empty and UTF-8 alike.
+func TestDecodePayloadKeepsSecretValuesByteExact(t *testing.T) {
+	want := map[string][]byte{"bin": {0x00, 0xff, 0xfe, 0x80}, "empty": {}, "utf": []byte("héllo ✓"), "nl": []byte("v\n")}
+	p := Payload{Format: 1, Secrets: []SecretEntry{{Namespace: "ns", Name: "n", Class: ClassClusterOnly, Data: want}}}
+	b, err := json.Marshal(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := DecodePayload(b)
+	if err != nil {
+		t.Fatalf("DecodePayload: %v", err)
+	}
+	for k, v := range want {
+		if g, ok := got.Secrets[0].Data[k]; !ok || !bytes.Equal(g, v) {
+			t.Errorf("value %q does not come back byte for byte", k)
+		}
+	}
+}
+
+// The manifest shares nothing with the payload it was made from, and writes
+// every list as a list, empty rather than null.
+func TestManifestSharesNothingWithThePayload(t *testing.T) {
+	two := 2
+	p := &Payload{
+		Format:    1,
+		MasterKey: MasterKeyInfo{Fingerprint: "f", Withheld: []WithheldPlace{{Namespace: "ns", Secret: "s", Key: "k", Suffix: []byte("\n"), Form: "hex-lower"}}},
+		Backup:    Pairing{Flags: []string{"backup-failed"}, RecoveryWindow: map[string]any{"srv": map[string]any{"first": "t"}}},
+		LeftOut:   []LeftOutSecret{{Namespace: "ns", Name: "x", Reason: "r"}},
+		Inventory: Inventory{
+			Nodes:        []NodeInfo{{Name: "n"}},
+			Workloads:    []WorkloadInfo{{Name: "w", Replicas: &two, Images: []string{"i"}}},
+			Applications: []AppPin{{Name: "a", Images: []string{"i"}}},
+		},
+	}
+	m := p.Manifest()
+	m.MasterKey.Withheld[0].Suffix[0] = 'x'
+	m.Backup.Flags[0] = "changed"
+	m.Backup.RecoveryWindow["srv"].(map[string]any)["first"] = "changed"
+	m.LeftOut[0].Name = "changed"
+	m.Inventory.Nodes[0].Name = "changed"
+	*m.Inventory.Workloads[0].Replicas = 9
+	m.Inventory.Workloads[0].Images[0] = "changed"
+	m.Inventory.Applications[0].Images[0] = "changed"
+	if p.MasterKey.Withheld[0].Suffix[0] != '\n' || p.Backup.Flags[0] != "backup-failed" ||
+		p.Backup.RecoveryWindow["srv"].(map[string]any)["first"] != "t" || p.LeftOut[0].Name != "x" ||
+		p.Inventory.Nodes[0].Name != "n" || *p.Inventory.Workloads[0].Replicas != 2 ||
+		p.Inventory.Workloads[0].Images[0] != "i" || p.Inventory.Applications[0].Images[0] != "i" {
+		t.Fatal("a change to the manifest changed the payload")
+	}
+
+	b, err := json.Marshal((&Payload{Format: 1}).Manifest())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, list := range []string{`"secrets":[]`, `"leftOut":[]`, `"objects":[]`, `"nodes":[]`, `"workloads":[]`, `"applications":[]`} {
+		if !strings.Contains(string(b), list) {
+			t.Errorf("an empty payload's manifest does not write %s", list)
+		}
+	}
+	if strings.Contains(string(b), "null") {
+		t.Errorf("an empty payload's manifest writes null: %s", b)
 	}
 }

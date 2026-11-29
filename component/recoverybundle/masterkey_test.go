@@ -725,3 +725,97 @@ func TestUnencodableObjectValueIsRefusedWithoutItsText(t *testing.T) {
 		t.Fatal("a Secret was changed before the refusal")
 	}
 }
+
+// Every whole-value copy is withheld and none is left behind: two keys of one
+// Secret holding the key (one with a trailing newline) both lose their values
+// and keep their exact whitespace in their places, and the Secret's other key
+// is untouched. The raw bytes in an annotation or a label stop the run.
+func TestWithholdLeavesNoCopyBehind(t *testing.T) {
+	k := testKeyHex()
+	s := []SecretEntry{{Namespace: "ns", Name: "s", Data: map[string][]byte{
+		"A": []byte(k), "B": []byte(k + "\n"), "C": []byte("fx-other-value"),
+	}}}
+	places, err := WithholdMasterKey(k, s, nil)
+	if err != nil {
+		t.Fatal("unexpected error (text withheld: it may hold key material)")
+	}
+	if _, a := s[0].Data["A"]; a {
+		t.Fatal("A still holds the key")
+	}
+	if _, b := s[0].Data["B"]; b {
+		t.Fatal("B still holds the key")
+	}
+	if string(s[0].Data["C"]) != "fx-other-value" {
+		t.Fatal("the Secret's other key changed")
+	}
+	if len(places) != 2 || places[0].Key != "A" || places[1].Key != "B" || len(places[0].Suffix) != 0 || string(places[1].Suffix) != "\n" {
+		t.Fatal("the places are not A and B with their own whitespace")
+	}
+	raw, _ := hex.DecodeString(k)
+	for place, in := range map[string]SecretEntry{
+		"ns/s/annotation:a": {Namespace: "ns", Name: "s", Annotations: map[string]string{"a": "x" + string(raw) + "y"}},
+		"ns/s/label:l":      {Namespace: "ns", Name: "s", Labels: map[string]string{"l": string(raw)}},
+	} {
+		if ok, right := isEmbedded(func() error { _, err := WithholdMasterKey(k, []SecretEntry{in}, nil); return err }(), place); !ok || !right {
+			t.Errorf("the raw key at %s does not stop the run naming it", place)
+		}
+	}
+}
+
+// Copies in two objects name the same one whatever order the objects come in:
+// the first by group, kind, namespace and name, as the Secrets are scanned.
+func TestObjectsAreScannedInNameOrder(t *testing.T) {
+	k := testKeyHex()
+	a := ObjectEntry{Group: "apps", Kind: "Deployment", Namespace: "ns", Name: "a", Object: map[string]any{"k": k}}
+	z := ObjectEntry{Group: "zz.example.test", Kind: "Thing", Namespace: "ns", Name: "z", Object: map[string]any{"k": k}}
+	for _, order := range [][]ObjectEntry{{a, z}, {z, a}} {
+		_, err := WithholdMasterKey(k, nil, order)
+		if ok, right := isEmbedded(err, "object:Deployment/ns/a"); !ok || !right {
+			t.Fatal("two copies are not reported at the first object by name")
+		}
+	}
+}
+
+// A copy wrapped with real line breaks AND with escapes written as text (a
+// .env value holding a wrapped base64, one line of it re-wrapped) is caught
+// only because the escapes are taken out of the copy that already lost its
+// whitespace.
+func TestRealAndTextLineBreaksTogetherAreCaught(t *testing.T) {
+	k := testKeyHex()
+	std := base64.StdEncoding.EncodeToString([]byte(k))
+	var b strings.Builder
+	for i := 0; i < len(std); i += 20 {
+		end := min(i+20, len(std))
+		b.WriteString(std[i:end])
+		if (i/20)%2 == 0 {
+			b.WriteString("\n")
+		} else {
+			b.WriteString(`\n`)
+		}
+	}
+	requireStopsAtEachPlace(t, k, "std(hex)@20 with real and text breaks", b.String())
+}
+
+// A typed value (code-built; no decoder makes one) is walked at the level it
+// sits at, so the nesting limit means the same for it as for a decoded tree: a
+// typed map at the limit is walked, one level deeper is refused.
+func TestTypedValuesAreWalkedAtTheirOwnLevel(t *testing.T) {
+	k := testKeyHex()
+	sc, err := newKeyScanner(k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrap := func(levels int) any {
+		var v any = map[string]string{"k": k}
+		for i := 1; i < levels; i++ {
+			v = []any{v}
+		}
+		return v
+	}
+	if hit, err := sc.containsTree(wrap(maxTreeDepth), 1); err != nil || !hit {
+		t.Fatalf("a typed map at level %d: hit %v, error %v; want the key found", maxTreeDepth, hit, err)
+	}
+	if _, err := sc.containsTree(wrap(maxTreeDepth+1), 1); !errors.Is(err, errTreeTooDeep) {
+		t.Fatalf("a typed map at level %d: %v, want errTreeTooDeep", maxTreeDepth+1, err)
+	}
+}

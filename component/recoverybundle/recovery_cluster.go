@@ -34,8 +34,9 @@ const (
 )
 
 // recoveryClusterFields are the spec fields a recovery keeps from the Cluster
-// as it ran, and nothing else of its spec: the brief's list (task 9), plus
-// inheritedMetadata, imagePullSecrets and tablespaces.
+// as it ran, and nothing else of its spec: the design record's list (section
+// 7, "The recovery Cluster"), plus inheritedMetadata, imagePullSecrets and
+// tablespaces.
 //
 //   - imageName: the same image, digest included. The data files belong to
 //     one PostgreSQL major and one TimescaleDB build, and a recovery onto
@@ -52,9 +53,9 @@ const (
 //     ServiceAccount; the second the pod label azure.workload.identity/use,
 //     without which the webhook never injects a token and the recovery job
 //     cannot read one byte of the archive (memql#4460: 618 failed WAL archives
-//     and zero blobs, deploy/k8s/overlays/cloud/kustomization.yaml). The brief
-//     listed the first only; without the second the first is inert, so a
-//     recovery in the cloud would fail at the moment it is needed.
+//     and zero blobs, deploy/k8s/overlays/cloud/kustomization.yaml). The
+//     design record lists the first only; without the second the first is
+//     inert, so a recovery in the cloud would fail at the moment it is needed.
 //   - imagePullSecrets: the same image from a private registry; without them
 //     every instance waits in ImagePullBackOff. The Secrets they name are
 //     restored before the database (RESTORE.md step 3).
@@ -90,8 +91,8 @@ var bootstrapForms = []string{"initdb", "recovery", "pg_basebackup"}
 //	                    parameters: { barmanObjectName, serverName } } }]
 //	plugins:          []
 //
-// database, owner and secret come from the captured bootstrap, initdb first
-// (ruling R19): with them CNPG sets the owner's password from the restored
+// database, owner and secret come from the captured bootstrap, initdb first:
+// with them CNPG sets the owner's password from the restored
 // app-credentials Secret, the password every restored DSN carries, instead of
 // minting a new one that no DSN holds. A Cluster created by an earlier recovery
 // or by pg_basebackup names the same three fields there, so those forms are
@@ -188,7 +189,8 @@ type databaseTarget struct {
 }
 
 // Dir is where its files go: database/<namespace>/<name>/, one level per
-// part, as FileName lays out the rest (ruling R7).
+// part, as FileName lays out the rest, so two Clusters of one name in two
+// namespaces cannot share a directory.
 func (d databaseTarget) Dir() string { return "database/" + d.Namespace + "/" + d.Name + "/" }
 
 // databaseTargets finds every captured CloudNativePG Cluster, in payload order

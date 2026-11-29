@@ -147,7 +147,9 @@ const (
 // master key (trimmed hex) for sealing. Payload.Backup and Payload.CreatedAt
 // are the caller's. Every error comes back without a payload, and
 // WithholdMasterKey's errors (an *EmbeddedKeyError among them) come back
-// unchanged.
+// unchanged. A master key that changed while the cluster was read is a
+// *PrerequisiteError (the next night reads both again): it is read before the
+// Secrets and once more after them, and the two reads must agree.
 func Collect(ctx context.Context, api API, opts CollectOptions) (*Payload, string, error) {
 	log := opts.Logger
 	if log == nil {
@@ -184,6 +186,20 @@ func Collect(ctx context.Context, api API, opts CollectOptions) (*Payload, strin
 			return nil, "", err
 		}
 		raw = append(raw, s...)
+	}
+	// The key once more, after the last Secrets list. WithholdMasterKey looks
+	// for the value read first, so a key rotated between that read and a list
+	// would be kept in the clear wherever a copy of the new one sits, in any
+	// captured namespace. Two reads that agree bracket every list: a rotation
+	// after the second read came after the lists too, which then hold the key
+	// the first read returned.
+	again, err := c.masterKey(ctx, opts.MasterKey)
+	if err != nil {
+		return nil, "", err
+	}
+	if again != keyHex {
+		return nil, "", &PrerequisiteError{What: "the master key at " + opts.MasterKey.String() +
+			" changed while the cluster was read (the two reads around the Secrets lists differ), so it cannot be withheld; the next run will retry"}
 	}
 	captured, err := c.objects(ctx, namespaces)
 	if err != nil {
@@ -224,15 +240,20 @@ func Collect(ctx context.Context, api API, opts CollectOptions) (*Payload, strin
 	log.Info("recovery bundle: read the cluster",
 		"secrets", len(secrets), "leftOut", len(leftOut), "withheld", len(withheld), "objects", len(objects),
 		"nodes", len(inventory.Nodes), "workloads", len(inventory.Workloads), "applications", len(inventory.Applications))
+	absent := slices.Compact(slices.Sorted(slices.Values(c.absent)))
+	if absent == nil {
+		absent = []string{}
+	}
 	return &Payload{
-		Format:        1,
-		EngineVersion: opts.EngineVersion,
-		Installation:  installation,
-		MasterKey:     MasterKeyInfo{Fingerprint: fingerprint, Withheld: withheld},
-		Secrets:       secrets,
-		LeftOut:       leftOut,
-		Objects:       objects,
-		Inventory:     inventory,
+		Format:            1,
+		EngineVersion:     opts.EngineVersion,
+		Installation:      installation,
+		MasterKey:         MasterKeyInfo{Fingerprint: fingerprint, Withheld: withheld},
+		Secrets:           secrets,
+		LeftOut:           leftOut,
+		Objects:           objects,
+		KindsNotInstalled: absent,
+		Inventory:         inventory,
 	}, keyHex, nil
 }
 
@@ -261,7 +282,7 @@ func keyHeldStill(ref SecretKeyRef, namespaces []string, secrets []SecretEntry, 
 
 // uniqueNamespaces drops repeats, keeping first-seen order: WithholdMasterKey
 // refuses two Secrets with one namespace and name, so a namespace given twice
-// would otherwise stop every night (ruling R10). A bad name is refused by its
+// would otherwise stop every night. A bad name is refused by its
 // position, never quoted.
 func uniqueNamespaces(in []string) ([]string, error) {
 	if len(in) == 0 {
@@ -294,6 +315,9 @@ type collector struct {
 	// ExternalSecrets' specs, the inventory the Applications' status.
 	externals    []ExternalSecretRef
 	applications []map[string]any
+	// absent is every captured kind the cluster does not serve, as
+	// "Kind (group)", for the payload's kindsNotInstalled.
+	absent []string
 }
 
 func (c *collector) namespace(ctx context.Context, ns string) (ObjectEntry, error) {
@@ -425,6 +449,7 @@ func (c *collector) objects(ctx context.Context, namespaces []string) ([]ObjectE
 		}
 		if !g.installed {
 			c.log.Info("recovery bundle: kind not installed; recorded as absent", "group", k.Group, "kind", k.Kind)
+			c.absent = append(c.absent, k.Kind+" ("+groupLabel(k.Group)+")")
 			continue
 		}
 		scopes := namespaces
@@ -438,13 +463,14 @@ func (c *collector) objects(ctx context.Context, namespaces []string) ([]ObjectE
 				// argoproj.io without Argo CD's kinds, for one). That answer is
 				// the same in every namespace.
 				c.log.Info("recovery bundle: kind not served; recorded as absent", "group", k.Group, "kind", k.Kind)
+				c.absent = append(c.absent, k.Kind+" ("+groupLabel(k.Group)+")")
 				break
 			}
 			if err != nil {
 				return nil, prerequisite(err, "", forbiddenKind(k, ns))
 			}
 			if k.Newest > 0 {
-				items = newest(items, k.Newest)
+				items = newestWithCompleted(items, k.Newest)
 			}
 			for _, it := range items {
 				if err := c.remember(k, it); err != nil {
@@ -537,6 +563,26 @@ func objectEntry(k kindSpec, version string, raw map[string]any, ns string) (Obj
 // newest keeps the n most recently created items, newest first, ties broken
 // by name. It reads creationTimestamp, which CleanObject removes, so it runs
 // on the raw items.
+// newestWithCompleted is newest, plus the newest completed one when none of
+// those is: the newest three Backups can all be failed ones, and the reference
+// copy is there to say what exists to restore from.
+func newestWithCompleted(items []map[string]any, n int) []map[string]any {
+	out := newest(items, n)
+	if slices.ContainsFunc(out, completedBackup) {
+		return out
+	}
+	for _, it := range newest(items, len(items)) {
+		if completedBackup(it) {
+			return append(out, it)
+		}
+	}
+	return out
+}
+
+func completedBackup(item map[string]any) bool {
+	return strings.EqualFold(str(field(item, "status", "phase")), "completed")
+}
+
 func newest(items []map[string]any, n int) []map[string]any {
 	sorted := slices.Clone(items)
 	slices.SortStableFunc(sorted, func(a, b map[string]any) int {
@@ -673,8 +719,7 @@ func wholeNumber(v any) *int {
 
 // appPin is where an Application points (spec.source) and what it last synced
 // (status.sync.revision and the images it deployed). A multi-source
-// Application (spec.sources) records no source here: its objects are captured
-// whole, but their pins are not summarised.
+// Application records each of spec.sources in Sources (see below).
 func appPin(item map[string]any) AppPin {
 	src := mapOf(field(item, "spec", "source"))
 	p := AppPin{
@@ -684,6 +729,18 @@ func appPin(item map[string]any) AppPin {
 		Path:           str(src["path"]),
 		TargetRevision: str(src["targetRevision"]),
 		SyncedRevision: str(field(item, "status", "sync", "revision")),
+	}
+	// A multi-source Application names its sources in spec.sources and its
+	// synced revisions, one per source in the same order, in
+	// status.sync.revisions.
+	for _, s := range listOf(field(item, "spec", "sources")) {
+		m := mapOf(s)
+		p.Sources = append(p.Sources, AppSource{
+			RepoURL: str(m["repoURL"]), Path: str(m["path"]), Chart: str(m["chart"]), TargetRevision: str(m["targetRevision"]),
+		})
+	}
+	for _, r := range listOf(field(item, "status", "sync", "revisions")) {
+		p.SyncedRevisions = append(p.SyncedRevisions, str(r))
 	}
 	for _, img := range listOf(field(item, "status", "summary", "images")) {
 		if s := str(img); s != "" {

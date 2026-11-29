@@ -35,13 +35,13 @@ import (
 //     ObjectStore names; with workload identity it reads none.
 //  4. Read the cluster (Collect), the master key withheld.
 //  5. Compare the cluster's key with the one the owner holds offline.
-//  6. Scan the whole payload for the key once more, section by section (ruling
-//     R11), then seal it.
+//  6. Scan the whole payload for the key once more, section by section
+//     (finalKeyGuard: the fields WithholdMasterKey never sees), then seal it.
 //  7. Write it under a name nobody has used (attempts 1 to 5).
 //  8. Prove it: read it back, compare the bytes, open it with the same key,
 //     check every fingerprint and count against what was sealed, and render,
 //     in memory, the restore tree open would write from it (renderOpened, the
-//     function open runs; ruling R20: a bundle the proof passes must open). A
+//     function open runs, so a bundle the proof passes is one open can write). A
 //     bundle that fails its proof is deleted, best effort.
 //  9. Delete bundles past retention, which runs only once a bundle is proven.
 //  10. Copy it off-site when the weekly copy is due.
@@ -196,7 +196,8 @@ type SealOptions struct {
 // timeout of its own (PutOffsite bounds its request); nil Sleep is a sleep that
 // ends with its context; nil Logger is slog.Default(). The logger receives
 // counts, names, issues, fingerprints and the bundle's name, size and digest,
-// never a value (ruling R3's rule).
+// never a value: a test runs a night with a buffer for a logger and finds no
+// fixture value in it.
 type SealDeps struct {
 	API      API
 	NewStore func(ctx context.Context, dest Destination, mode CredentialMode) (Store, error)
@@ -514,6 +515,11 @@ func RunSeal(ctx context.Context, deps SealDeps, opts SealOptions) (Envelope, in
 		return Envelope{Outcome: OutcomeFailed, Issues: []string{}, Offsite: OffsiteResult{State: OffsiteOff}, Error: missing}, 4
 	}
 	opts = opts.withDefaults()
+	sleep := deps.Sleep
+	if sleep == nil {
+		sleep = sleepContext
+	}
+	deps.API = retryingReads{api: deps.API, sleep: sleep}
 	n := &night{deps: deps, opts: opts, log: log, started: opts.Now().UTC(), offsite: OffsiteResult{State: OffsiteOff}}
 	if n.deps.HTTP == nil {
 		n.deps.HTTP = &http.Client{}
@@ -1103,7 +1109,7 @@ func objectPlace(kind, namespace, name string) string {
 	return "object " + kind + " " + namespace + "/" + name
 }
 
-// finalKeyGuard is ruling R11: the master key looked for once more in the whole
+// finalKeyGuard is the master key looked for once more in the whole
 // payload, after Collect and before Seal, so a copy in a field WithholdMasterKey
 // never sees (a Secret's type or its key sources, a left-out Secret's name, the
 // pairing, the installation, the inventory) stops the night like any other
@@ -1154,6 +1160,7 @@ func finalKeyGuard(sc *keyScanner, p *Payload) error {
 		{"the installation", p.Installation},
 		{"the master key record", p.MasterKey},
 		{"the engine version", p.EngineVersion},
+		{"the kinds not installed", p.KindsNotInstalled},
 	} {
 		if err := look(section.place, section.v); err != nil {
 			return err
@@ -1186,4 +1193,48 @@ func finalKeyGuard(sc *keyScanner, p *Payload) error {
 		}
 	}
 	return nil
+}
+
+// readRetryDelays are the pauses before a read that failed in a way that can
+// pass is asked again: twice, after 5 and then 15 seconds.
+var readRetryDelays = []time.Duration{5 * time.Second, 15 * time.Second}
+
+// retryingReads is the night's API with every GET that failed in a way that
+// can pass (no answer at all, a 429 or a 5xx) asked again, after
+// readRetryDelays. One bad answer from the API server would otherwise end the
+// night (the Cluster or the schedule list read before the wait, the ObjectStore
+// after it, any read of the cluster), and the owner's alert would fire for a
+// blip the next night does not repeat. A 4xx other than 429 is the server's
+// considered answer (a 403 is a grant, a 404 a kind or an object that is not
+// there) and is returned at once; so is a context that ended. Writes are never
+// retried here: the status write handles its own conflicts, and a create is not
+// safe to repeat blindly. The wait polls through failures of its own, so a
+// poll's read retrying first only makes each poll surer.
+type retryingReads struct {
+	api   API
+	sleep func(context.Context, time.Duration) error
+}
+
+func (r retryingReads) Do(ctx context.Context, method, path, contentType string, body []byte) ([]byte, error) {
+	b, err := r.api.Do(ctx, method, path, contentType, body)
+	if method != http.MethodGet {
+		return b, err
+	}
+	for _, d := range readRetryDelays {
+		if err == nil || !mayPass(err) || ctx.Err() != nil {
+			return b, err
+		}
+		if r.sleep(ctx, d) != nil {
+			return b, err
+		}
+		b, err = r.api.Do(ctx, method, path, contentType, body)
+	}
+	return b, err
+}
+
+// mayPass says whether a failed request may succeed when asked again: no
+// answer at all (refused, reset, timed out), a 429, or a 5xx.
+func mayPass(err error) bool {
+	code := statusCode(err)
+	return code == 0 || code == http.StatusTooManyRequests || code >= 500
 }

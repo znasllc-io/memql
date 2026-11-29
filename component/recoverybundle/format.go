@@ -7,7 +7,11 @@
 //	line 1: Magic
 //	line 2: one line of compact JSON (Header), at most MaxHeaderBytes
 //	rest:   AES-256-GCM ciphertext of the gzip'd payload, with associated
-//	        data = lines 1 and 2 byte for byte
+//	        data = lines 1 and 2 byte for byte, followed by the 16-byte GCM
+//	        tag (what Go's Seal returns; OpenSSL's EVP API takes the tag apart)
+//
+// The header's salt and nonce are standard base64 with padding (RFC 4648
+// section 4), which is how encoding/json writes a []byte.
 //
 // Design record: docs/superpowers/specs/2026-11-25-recovery-bundle-design.md
 // section 3.
@@ -161,7 +165,12 @@ func Seal(masterKeyHex string, payload []byte, now time.Time) ([]byte, Header, e
 		return nil, Header{}, ErrTooLarge
 	}
 	prefix := append(append([]byte(Magic), line...), '\n')
-	out := aead.Seal(prefix[:len(prefix):len(prefix)], h.AEAD.Nonce, gz.Bytes(), prefix)
+	// The output is a buffer of its own holding a copy of the prefix: an AEAD's
+	// dst and additionalData must not share memory, and passing prefix as both
+	// was safe only because a full slice expression forced Seal to reallocate.
+	dst := make([]byte, len(prefix), len(prefix)+gz.Len()+aead.Overhead())
+	copy(dst, prefix)
+	out := aead.Seal(dst, h.AEAD.Nonce, gz.Bytes(), prefix)
 	return out, h, nil
 }
 
@@ -187,15 +196,15 @@ func split(file []byte) (line []byte, bodyOff int, err error) {
 	if len(window) > MaxHeaderBytes+1 {
 		window = window[:MaxHeaderBytes+1]
 	}
+	// The window ends one byte past the longest header, so a newline found in
+	// it ends a header of at most MaxHeaderBytes, and none found means the
+	// header is longer than that or not terminated at all.
 	i := bytes.IndexByte(window, '\n')
 	if i < 0 {
 		if len(rest) > MaxHeaderBytes {
 			return nil, 0, fmt.Errorf("%w: header over %d bytes", ErrTooLarge, MaxHeaderBytes)
 		}
 		return nil, 0, fmt.Errorf("%w: header line is not terminated", ErrNotABundle)
-	}
-	if i > MaxHeaderBytes {
-		return nil, 0, fmt.Errorf("%w: header over %d bytes", ErrTooLarge, MaxHeaderBytes)
 	}
 	return rest[:i], len(Magic) + i + 1, nil
 }
@@ -227,12 +236,28 @@ func KeyFingerprintOf(masterKeyHex string) (string, error) {
 
 // ReadHeader parses lines 1 and 2 only. It authenticates nothing; Open does.
 func ReadHeader(file []byte) (Header, error) {
-	line, _, err := split(file)
+	h, _, err := readHeader(file)
+	return h, err
+}
+
+// readHeader is ReadHeader and the offset where the ciphertext begins.
+func readHeader(file []byte) (Header, int, error) {
+	line, off, err := split(file)
 	if err != nil {
-		return Header{}, err
+		return Header{}, 0, err
 	}
+	h, err := parseHeader(line)
+	return h, off, err
+}
+
+func parseHeader(line []byte) (Header, error) {
 	var h Header
 	if err := json.Unmarshal(line, &h); err != nil {
+		// Neither message quotes the line: it is read before anything has
+		// authenticated it.
+		if json.Valid(line) {
+			return Header{}, fmt.Errorf("%w: a header field has the wrong type or encoding", ErrNotABundle)
+		}
 		return Header{}, fmt.Errorf("%w: header is not JSON", ErrNotABundle)
 	}
 	if h.KDF.Name != kdfName {
@@ -261,7 +286,7 @@ func Open(file []byte, masterKeyHex string) (Header, []byte, error) {
 	if len(file) > MaxFileBytes {
 		return Header{}, nil, fmt.Errorf("%w: file over %d bytes", ErrTooLarge, MaxFileBytes)
 	}
-	h, err := ReadHeader(file)
+	h, off, err := readHeader(file)
 	if err != nil {
 		return Header{}, nil, err
 	}
@@ -272,7 +297,6 @@ func Open(file []byte, masterKeyHex string) (Header, []byte, error) {
 	if h.KeyFingerprint != backup.KeyFingerprint(canonicalKey(masterKeyHex)) {
 		return h, nil, ErrWrongKey
 	}
-	_, off, _ := split(file)
 	aead, err := deriveAEAD(raw, h.KDF.Salt)
 	if err != nil {
 		return h, nil, err

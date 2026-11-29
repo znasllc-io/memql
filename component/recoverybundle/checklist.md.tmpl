@@ -18,6 +18,9 @@ into the old server name.
   whose fingerprint is `{{.KeyFingerprint}}`. Only that key opens it: keep it,
   labelled with its fingerprint.
 - Installation: namespace `{{.Namespace}}`{{if .Domain}}, domain `{{.Domain}}`{{end}}{{if .KubernetesVersion}}, Kubernetes {{.KubernetesVersion}}{{end}}.
+{{- if .KindsNotInstalled}}
+- Not served by the cluster when it was sealed, so the bundle holds none:{{range $i, $k := .KindsNotInstalled}}{{if $i}},{{end}} {{$k}}{{end}}.
+{{- end}}
 {{- with .Pairing}}
 {{- if .Backup}}
 - Pairs with backup `{{.Backup}}`{{if .BackupID}} (backup id `{{.BackupID}}`){{end}}, phase `{{.Phase}}`{{if .StartedAt}}, started {{.StartedAt}}{{end}}{{if .StoppedAt}}, stopped {{.StoppedAt}}{{end}}.
@@ -191,7 +194,11 @@ kubectl apply -R -f {{.}}
 ```
 {{end}}
 {{- range .Applications}}
+{{- if .Sources}}
+- `{{.Name}}`, {{len .Sources}} sources:{{range $i, $s := .Sources}}{{if $i}};{{end}} repository `{{$s.Repo}}`, path `{{$s.Path}}`, target `{{$s.Target}}`, last synced `{{$s.Synced}}`{{end}}
+{{- else}}
 - `{{.Name}}`: repository `{{.Repo}}`, path `{{.Path}}`, target `{{.Target}}`, last synced `{{.Synced}}`
+{{- end}}
 {{- else}}
 - none recorded: the bundle captured no Application
 {{- end}}

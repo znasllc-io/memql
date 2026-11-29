@@ -2,6 +2,7 @@ package recoverybundle
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -407,7 +408,15 @@ func WithholdMasterKey(masterKeyHex string, secrets []SecretEntry, objects []Obj
 			}
 		}
 	}
-	for _, o := range objects {
+	// Objects are scanned in group, kind, namespace and name order, as the
+	// Secrets are in theirs, so a run with copies in two objects always names
+	// the same one, whatever order the caller listed them in.
+	byName := slices.Clone(objects)
+	slices.SortStableFunc(byName, func(a, b ObjectEntry) int {
+		return cmp.Or(cmp.Compare(a.Group, b.Group), cmp.Compare(a.Kind, b.Kind),
+			cmp.Compare(a.Namespace, b.Namespace), cmp.Compare(a.Name, b.Name))
+	})
+	for _, o := range byName {
 		kind, ns, nm := red(sc, o.Kind), red(sc, o.Namespace), red(sc, o.Name)
 		place := "object:" + kind + "/" + ns + "/" + nm
 		if kind != o.Kind || ns != o.Namespace || nm != o.Name {

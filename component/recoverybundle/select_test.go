@@ -75,7 +75,7 @@ func TestSelectMergeTargetIsKeyVaultWithKeySources(t *testing.T) {
 }
 
 func TestSelectLaterExternalSecretWinsSameKey(t *testing.T) {
-	raw := []RawSecret{{Namespace: "n", Name: "t", Type: "Opaque"}}
+	raw := []RawSecret{{Namespace: "n", Name: "t", Type: "Opaque", Data: map[string][]byte{"A": []byte("x")}}}
 	ext := []ExternalSecretRef{
 		{Namespace: "n", Name: "one", Target: "t", CreationPolicy: "Merge", Keys: []ExternalKey{{SecretKey: "A", VaultEntry: "first"}}},
 		{Namespace: "n", Name: "two", Target: "t", CreationPolicy: "Merge", Keys: []ExternalKey{{SecretKey: "A", VaultEntry: "second"}}},
@@ -190,5 +190,97 @@ func TestParseExternalSecretDefaultsAndDataFrom(t *testing.T) {
 	}
 	if _, err := ParseExternalSecret(map[string]any{"spec": map[string]any{}}); err == nil {
 		t.Fatal("expected error for missing name")
+	}
+}
+
+// The class rules are in order: an ExternalSecret's Secret is key-vault even
+// when cert-manager also annotates it, an exclusion beats being a vault
+// target, and an owner that is not the controller recreates nothing, so its
+// Secret is kept.
+func TestSelectRuleOrder(t *testing.T) {
+	raw := []RawSecret{
+		{Namespace: "memql", Name: "both", Type: "kubernetes.io/tls",
+			Annotations: map[string]string{"cert-manager.io/certificate-name": "c"},
+			Owners:      []OwnerRef{{Kind: "ExternalSecret", Name: "es-both", Controller: true}}},
+		{Namespace: "memql", Name: "excluded-target", Type: "Opaque", Data: map[string][]byte{"A": []byte("1")}},
+		{Namespace: "memql", Name: "shared", Type: "Opaque", Owners: []OwnerRef{{Kind: "Deployment", Name: "web", Controller: false}}},
+	}
+	ext := []ExternalSecretRef{{Namespace: "memql", Name: "es-x", Target: "excluded-target", CreationPolicy: "Merge", Keys: []ExternalKey{{SecretKey: "A", VaultEntry: "v"}}}}
+	kept, left := SelectSecrets(raw, ext, SelectOptions{Exclude: []string{"memql/excluded-*"}})
+	classes := map[string]Class{}
+	for _, e := range kept {
+		classes[e.Name] = e.Class
+	}
+	if classes["both"] != ClassKeyVault {
+		t.Errorf("an ExternalSecret's Secret with a certificate annotation is %q, want key-vault", classes["both"])
+	}
+	if classes["shared"] != ClassClusterOnly {
+		t.Errorf("a Secret with a non-controller owner is %q, want kept as cluster-only", classes["shared"])
+	}
+	if len(left) != 1 || left[0].Name != "excluded-target" || left[0].Reason != "excluded-by-installation" {
+		t.Errorf("left out %+v, want the excluded vault target, excluded", left)
+	}
+}
+
+// An entry holds maps of its own: withholding the master key deletes from an
+// entry's Data, which must not reach the caller's RawSecret. A Secret whose
+// only annotation was the last-applied one keeps no annotations map.
+func TestSelectSharesNoMapWithItsInput(t *testing.T) {
+	raw := []RawSecret{{Namespace: "memql", Name: "s", Type: "Opaque",
+		Labels:      map[string]string{"l": "1"},
+		Annotations: map[string]string{"kubectl.kubernetes.io/last-applied-configuration": "{}"},
+		Data:        map[string][]byte{"K": []byte("v")}}}
+	kept, _ := SelectSecrets(raw, nil, SelectOptions{})
+	if len(kept) != 1 {
+		t.Fatalf("kept %+v", kept)
+	}
+	delete(kept[0].Data, "K")
+	kept[0].Labels["l"] = "changed"
+	if _, ok := raw[0].Data["K"]; !ok || raw[0].Labels["l"] != "1" {
+		t.Fatal("changing an entry's maps changed the RawSecret")
+	}
+	if kept[0].Annotations != nil {
+		t.Fatalf("annotations %v, want none: the only one was last-applied", kept[0].Annotations)
+	}
+}
+
+// Key sources are recorded only for keys the Secret holds: a key an
+// ExternalSecret feeds but the Secret lacks has no value in the bundle, so
+// naming its vault entry in the refill list would promise one.
+func TestSelectRecordsSourcesOnlyForHeldKeys(t *testing.T) {
+	raw := []RawSecret{{Namespace: "memql", Name: "t", Type: "Opaque", Data: map[string][]byte{"A": []byte("1")}},
+		{Namespace: "memql", Name: "u", Type: "Opaque", Data: map[string][]byte{"X": []byte("1")}}}
+	ext := []ExternalSecretRef{
+		{Namespace: "memql", Name: "es", Target: "t", CreationPolicy: "Merge", Keys: []ExternalKey{{SecretKey: "A", VaultEntry: "va"}, {SecretKey: "B", VaultEntry: "vb"}}},
+		{Namespace: "memql", Name: "es-u", Target: "u", CreationPolicy: "Merge", Keys: []ExternalKey{{SecretKey: "Y", VaultEntry: "vy"}}},
+	}
+	kept, _ := SelectSecrets(raw, ext, SelectOptions{})
+	if len(kept) != 2 {
+		t.Fatalf("kept %+v", kept)
+	}
+	if _, ok := kept[0].Keys["B"]; ok || kept[0].Keys["A"].VaultEntry != "va" {
+		t.Fatalf("keys %+v, want A's source and none for B, which the Secret does not hold", kept[0].Keys)
+	}
+	if kept[1].Class != ClassKeyVault || kept[1].Keys != nil {
+		t.Fatalf("a vault target none of whose fed keys it holds: class %q, keys %+v", kept[1].Class, kept[1].Keys)
+	}
+}
+
+// A data entry naming no remote key records no source: an empty vault entry
+// name is nothing a restorer could refill by.
+func TestParseExternalSecretSkipsAnEntryWithNoRemoteKey(t *testing.T) {
+	ref, err := ParseExternalSecret(map[string]any{
+		"metadata": map[string]any{"name": "es", "namespace": "memql"},
+		"spec": map[string]any{"data": []any{
+			map[string]any{"secretKey": "A", "remoteRef": map[string]any{"key": "vault-a"}},
+			map[string]any{"secretKey": "B", "remoteRef": map[string]any{"property": "p"}},
+			map[string]any{"secretKey": "C"},
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ref.Keys) != 1 || ref.Keys[0].SecretKey != "A" || ref.Keys[0].VaultEntry != "vault-a" {
+		t.Fatalf("keys %+v, want only A", ref.Keys)
 	}
 }
