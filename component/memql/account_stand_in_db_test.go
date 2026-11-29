@@ -262,6 +262,22 @@ func TestAPrimaryAccountNamingAnInactivePersonStandsNobodyIn(t *testing.T) {
 	require.Empty(t, membershipVersions(t, e, "acct-acme-dev"))
 }
 
+// The person the primary account names stands in only while they hold the
+// owner role. A self row naming somebody else (the store refuses to write
+// one, so this is a direct insert) names primary staff below the owner, who is
+// exactly who must not come to own a client account: the creator keeps it, as
+// on a cluster that names nobody.
+func TestAPrimaryAccountNamingSomebodyWhoIsNotAnOwnerStandsNobodyIn(t *testing.T) {
+	e := standInFixture(t, false)
+	seedAuthorityFixture(t, e, conceptAccount, "self", map[string]any{"ownerUserId": "adm2", "name": "Primary", "status": "active", "domainStatus": "unverified"})
+	named, err := namedPrimaryOwner(context.Background(), e.database())
+	require.NoError(t, err)
+	require.Empty(t, named, "an admin the primary account names is not its owner")
+	standInCreate(t, e, "dev", auth.RoleDeveloper, "acme", "Acme")
+	require.Equal(t, "dev", storedAccountOwner(t, e, "acme"))
+	require.Empty(t, membershipVersions(t, e, "acct-acme-dev"))
+}
+
 // One admin writing an account that names another admin as its owner.
 //
 // An admin's raw insert cannot name anybody else: stampRowAuthzOwner

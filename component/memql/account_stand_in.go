@@ -32,13 +32,23 @@ import (
 )
 
 // namedPrimaryOwner is the person the primary account names as its owner
-// (ownerUserId of the self row) when that person is an active user, else "".
+// (ownerUserId of the self row) when that person is an active user whose
+// stored role is owner, else "".
 //
 // NOT "the one user whose role is owner": test databases hold many unrelated
 // owner-role users, and several harnesses create client accounts as a
 // developer and rely on owning them. A database whose self row names nobody
 // is left exactly as it was. Reads through db so the store can ask inside its
 // locked transaction.
+//
+// THE NAMED PERSON MUST HOLD THE OWNER ROLE. Whoever this answers is given
+// every client account primary staff create. A self row that names somebody
+// who holds another role names primary staff below the owner, or a client's
+// person: the very people the stand-in keeps a client account from. The store
+// refuses to write such a self row, and refuses to take the owner role from
+// an owner outside an ownership transfer, so only rows written around the
+// store (a direct insert, a restore) can say so. The role is asked here, where
+// the answer is used, so that such a row stands nobody in.
 func namedPrimaryOwner(ctx context.Context, db bun.IDB) (string, error) {
 	self, found, err := authorityRow(ctx, db, conceptAccount, "self")
 	if err != nil || !found {
@@ -49,8 +59,11 @@ func namedPrimaryOwner(ctx context.Context, db bun.IDB) (string, error) {
 		return "", nil
 	}
 	user, found, err := authorityRow(ctx, db, conceptIdentityUser, owner)
-	if err != nil || !found || !activeAuthorityUser(accountRowPayload(user)) {
+	if err != nil || !found {
 		return "", err
+	}
+	if p := accountRowPayload(user); !activeAuthorityUser(p) || stringFromAny(p["role"]) != string(auth.RoleOwner) {
+		return "", nil
 	}
 	return owner, nil
 }

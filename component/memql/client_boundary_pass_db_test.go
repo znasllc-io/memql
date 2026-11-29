@@ -1,18 +1,20 @@
 package memql
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"log/slog"
 	"os"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"github.com/znasllc-io/memql/component/auth"
 )
 
-// Task A5 of the client approval plan: the one-time pass that makes the
-// boundary's preconditions true for what already exists
+// The one-time pass that readies what already exists for the client boundary
 // (client_boundary_pass.go).
 
 // withBoundaryTables creates the pass's two tables in the engine's schema.
@@ -107,11 +109,44 @@ func boundaryNotices(t *testing.T, e *MemQLEngine) []boundaryNotice {
 	return out
 }
 
-func TestThePassPlacesAPrimaryPersonWhoBuiltAClientsSite(t *testing.T) {
+// plantClientMembership stores a membership row of acct-client directly, the
+// way somebody outside the account (or the account, long ago) left it: origin
+// added, no approval. role "" stores no role at all.
+func plantClientMembership(t *testing.T, e *MemQLEngine, userID, status, role string) {
+	t.Helper()
+	payload := map[string]any{
+		"groupId": conceptIdentityGroup + ":acct-client", "userId": conceptIdentityUser + ":" + userID, "accountId": conceptAccount + ":client",
+		"ownerUserId": "", "origin": "added", "status": status, "addedBy": "primary-owner",
+	}
+	if role != "" {
+		payload["organizationRole"] = role
+	}
+	seedAuthorityFixture(t, e, conceptIdentityGroupMembership, "acct-client-"+userID, payload)
+}
+
+func noticePeople(t *testing.T, e *MemQLEngine, account string) []string {
+	t.Helper()
+	ids := []string{}
+	for _, notice := range boundaryNotices(t, e) {
+		if notice.Account != account {
+			continue
+		}
+		var people []map[string]string
+		require.NoError(t, json.Unmarshal(notice.People, &people))
+		for _, p := range people {
+			ids = append(ids, p["id"])
+		}
+	}
+	return ids
+}
+
+func TestThePassPlacesABuilderWithNoRowAsADeveloper(t *testing.T) {
 	e, _, _ := boundaryFixture(t)
 	seedPrincipal(t, e, "dev", auth.RoleDeveloper)
 	plantAccountSite(t, e, "a5-site", "dev", "client")
 	require.Equal(t, auth.AccountRole(""), boundaryState(t, e, "client").inAccount("dev"), "precondition: dev is in no account")
+	_, found := membershipPayload(t, e, "acct-client", "dev")
+	require.False(t, found, "precondition: dev has no membership row there")
 
 	require.True(t, runBoundaryPass(t, e))
 
@@ -119,6 +154,7 @@ func TestThePassPlacesAPrimaryPersonWhoBuiltAClientsSite(t *testing.T) {
 	p, found := membershipPayload(t, e, "acct-client", "dev")
 	require.True(t, found)
 	require.Equal(t, membershipOriginBoundary, p["origin"])
+	require.Equal(t, "developer", p["organizationRole"])
 	require.Empty(t, stringFromAny(p["addedBy"]), "the engine placed them; no person did")
 	notices := boundaryNotices(t, e)
 	require.Len(t, notices, 1)
@@ -152,6 +188,7 @@ func TestThePassLeavesAPersonTheAccountAlreadyAdded(t *testing.T) {
 	require.Equal(t, before, boundaryMembershipVersions(t, e, "acct-client", "dev"), "no second row version for a person already in")
 	p, _ := membershipPayload(t, e, "acct-client", "dev")
 	require.Equal(t, "added", p["origin"])
+	require.Equal(t, "client-owner", p["clientApprovedBy"], "the account's own approval is left as it was")
 	require.Empty(t, boundaryNotices(t, e))
 }
 
@@ -181,7 +218,7 @@ func TestThePassRunsOnce(t *testing.T) {
 	plantAccountSite(t, e, "a5-once", "dev", "client")
 	require.True(t, runBoundaryPass(t, e))
 	versions := allRowVersions(t, e)
-	// Take the place away again: a second pass that ran would put it back.
+	// Something a second pass would act on: a site dev built in another account.
 	seedAuthorityFixture(t, e, conceptPlatformSite, "a5-once-later", map[string]any{
 		"ownerUserId": "dev", "accountId": "other", "title": "later", "hostname": "later.example.test", "status": "live", "kind": "spa", "bundleRef": "blob://sites/later/v1/",
 	})
@@ -243,9 +280,9 @@ func TestThePassWaitsForAClusterWithNoOwner(t *testing.T) {
 	plantAccountSite(t, e, "a5-wait", "dev", "client")
 	versions := allRowVersions(t, e)
 
-	done, err := e.RunClientBoundaryPass(context.Background())
+	outcome, err := e.runClientBoundaryPass(context.Background())
 	require.NoError(t, err)
-	require.False(t, done, "a cluster with no owner is waited for")
+	require.Equal(t, clientBoundaryNoOwner, outcome, "a cluster with no owner is waited for, and the caller can say why")
 	require.Equal(t, versions, allRowVersions(t, e), "nothing is written while waiting")
 	var completed int
 	require.NoError(t, e.database().NewRaw(`SELECT count(*) FROM client_boundary_state WHERE pass_completed_at IS NOT NULL`).Scan(context.Background(), &completed))
@@ -255,6 +292,23 @@ func TestThePassWaitsForAClusterWithNoOwner(t *testing.T) {
 	require.True(t, runBoundaryPass(t, e))
 	require.Equal(t, "boss", rowOwner(t, e, conceptAccount, "self"))
 	require.Equal(t, auth.AccountDeveloper, boundaryState(t, e, "client").inAccount("dev"))
+}
+
+// The person the primary account names must hold the owner role. One who
+// does not is primary staff below the owner, or nobody: exactly who must not
+// be given a client account. The pass waits, as for no owner at all.
+func TestThePassWaitsWhenThePrimaryAccountNamesSomebodyWhoIsNotAnOwner(t *testing.T) {
+	e, _, _ := hierarchyOnTwoEngines(t)
+	seedPrincipal(t, e, "dev", auth.RoleDeveloper)
+	seedSelfAccount(t, e, "dev")
+	seedAccountOwnedBy(t, e, "adm", auth.RoleAdmin, "built", "Built")
+	versions := allRowVersions(t, e)
+
+	outcome, err := e.runClientBoundaryPass(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, clientBoundaryNoOwner, outcome)
+	require.Equal(t, versions, allRowVersions(t, e), "nothing is written while waiting")
+	require.Equal(t, "adm", rowOwner(t, e, conceptAccount, "built"), "no account was given to somebody who is not the owner")
 }
 
 func TestThePassNamesThePrimaryAccountsOwner(t *testing.T) {
@@ -269,32 +323,6 @@ func TestThePassNamesThePrimaryAccountsOwner(t *testing.T) {
 	named, err = namedPrimaryOwner(context.Background(), e.database())
 	require.NoError(t, err)
 	require.Equal(t, "primary-owner", named)
-}
-
-// plantClientMembership stores a membership row of acct-client directly, the
-// way somebody outside the account (or the account, long ago) left it.
-func plantClientMembership(t *testing.T, e *MemQLEngine, userID, status, role string) {
-	t.Helper()
-	seedAuthorityFixture(t, e, conceptIdentityGroupMembership, "acct-client-"+userID, map[string]any{
-		"groupId": conceptIdentityGroup + ":acct-client", "userId": conceptIdentityUser + ":" + userID, "accountId": conceptAccount + ":client",
-		"ownerUserId": "", "origin": "added", "status": status, "addedBy": "primary-owner", "organizationRole": role,
-	})
-}
-
-func noticePeople(t *testing.T, e *MemQLEngine, account string) []string {
-	t.Helper()
-	ids := []string{}
-	for _, notice := range boundaryNotices(t, e) {
-		if notice.Account != account {
-			continue
-		}
-		var people []map[string]string
-		require.NoError(t, json.Unmarshal(notice.People, &people))
-		for _, p := range people {
-			ids = append(ids, p["id"])
-		}
-	}
-	return ids
 }
 
 // A person the account removed is left exactly as the account left them: not
@@ -315,20 +343,131 @@ func TestThePassLeavesOutSomebodyTheAccountRemoved(t *testing.T) {
 	require.Equal(t, "dev", rowOwner(t, e, conceptPlatformSite, "a5-removed"), "what they built keeps them as its owner")
 }
 
-func TestThePassCountsAnActiveMembershipNobodyInTheAccountGave(t *testing.T) {
+// An active membership somebody outside the account wrote counts after the
+// pass exactly as it stands: the same role, the same writer, the same apps.
+// The pass records the place a person has; it does not choose one, so a
+// builder who holds a Viewer place stays a Viewer.
+func TestThePassCountsAnActiveMembershipAsItStands(t *testing.T) {
 	e, _, _ := boundaryFixture(t)
 	seedPrincipal(t, e, "dev", auth.RoleDeveloper)
+	seedPrincipal(t, e, "adm", auth.RoleAdmin)
+	seedPrincipal(t, e, "dev2", auth.RoleDeveloper)
 	plantClientMembership(t, e, "dev", "active", "viewer")
 	plantAccountSite(t, e, "a5-uncounted", "dev", "client")
-	require.Equal(t, auth.AccountRole(""), boundaryState(t, e, "client").inAccount("dev"), "precondition: the row does not count")
+	// No role at all, and nothing built: the place still counts, as a Viewer.
+	plantClientMembership(t, e, "adm", "active", "")
+	// And a builder with no row, so one notice carries both kinds of person.
+	plantAccountSite(t, e, "a5-builder", "dev2", "client")
+	for _, person := range []string{"dev", "adm"} {
+		require.Equal(t, auth.AccountRole(""), boundaryState(t, e, "client").inAccount(person), "precondition: %s's row does not count", person)
+	}
 
 	require.True(t, runBoundaryPass(t, e))
 
 	p, _ := membershipPayload(t, e, "acct-client", "dev")
-	require.Equal(t, "developer", p["organizationRole"])
 	require.Equal(t, membershipOriginBoundary, p["origin"])
-	require.Equal(t, auth.AccountDeveloper, boundaryState(t, e, "client").inAccount("dev"))
-	require.Contains(t, noticePeople(t, e, "client"), "dev")
+	require.Equal(t, "viewer", p["organizationRole"], "the role is not raised, although dev built something here")
+	require.Equal(t, "primary-owner", p["addedBy"], "who added them is kept")
+	require.Equal(t, "active", p["status"])
+	require.NotContains(t, p, "clientApprovedBy")
+	require.Equal(t, 2, boundaryMembershipVersions(t, e, "acct-client", "dev"), "the same row, appended once")
+	require.Equal(t, auth.AccountViewer, boundaryState(t, e, "client").inAccount("dev"))
+
+	p, _ = membershipPayload(t, e, "acct-client", "adm")
+	require.Equal(t, membershipOriginBoundary, p["origin"])
+	require.NotContains(t, p, "organizationRole", "a row with no role is not given one")
+	require.Equal(t, auth.AccountViewer, boundaryState(t, e, "client").inAccount("adm"), "and counts as Viewer, as role() reads it")
+
+	require.Equal(t, auth.AccountDeveloper, boundaryState(t, e, "client").inAccount("dev2"))
+	require.Equal(t, []string{"adm", "dev", "dev2"}, noticePeople(t, e, "client"), "the notice lists who was made to count and who was placed")
+}
+
+// On main an ownership transfer leaves the previous owner a Developer row of
+// origin added that nobody in the account approved. Under client approval
+// that row does not count, so without the pass the previous owner of every
+// account transferred before this release would fall out of it.
+func TestThePassKeepsThePreviousOwnerOfATransferMadeBeforeIt(t *testing.T) {
+	e, _, _ := boundaryFixture(t)
+	plantClientMembership(t, e, "primary-owner", "active", "developer")
+	require.Equal(t, auth.AccountRole(""), boundaryState(t, e, "client").inAccount("primary-owner"), "precondition: main's row does not count")
+
+	require.True(t, runBoundaryPass(t, e))
+
+	p, _ := membershipPayload(t, e, "acct-client", "primary-owner")
+	require.Equal(t, membershipOriginBoundary, p["origin"])
+	require.Equal(t, "developer", p["organizationRole"])
+	require.Equal(t, auth.AccountDeveloper, boundaryState(t, e, "client").inAccount("primary-owner"))
+	require.Contains(t, noticePeople(t, e, "client"), "primary-owner")
+}
+
+// waitingOnTheAuthorityLock reports whether some transaction of this database
+// is waiting for the account authority lock.
+func waitingOnTheAuthorityLock(t *testing.T, e *MemQLEngine) bool {
+	t.Helper()
+	var waiting int
+	require.NoError(t, e.database().NewRaw(`SELECT count(*) FROM pg_locks
+		WHERE locktype = 'advisory' AND classid = 1297173610 AND objid = 0 AND NOT granted
+		AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`).Scan(context.Background(), &waiting))
+	return waiting > 0
+}
+
+// The walk that finds who built something needs no lock, so it comes before
+// the locks: the account authority lock, which every identity write waits on,
+// is held for the writes and not for the walk. Shown with no hook in the
+// pass: the test holds the authority lock, lets the pass run up to it, and
+// changes the rows behind its back. A pass that walked after taking the lock
+// would see the changed rows and place nobody.
+//
+// The second half of the rule is shown the same way: a person the walk found
+// who has a membership row by the time the pass holds the lock is judged by
+// that row, here a removal, and is not placed over it.
+func TestThePassReadsRowsBeforeItLocks(t *testing.T) {
+	e, _, _ := boundaryFixture(t)
+	seedPrincipal(t, e, "dev", auth.RoleDeveloper)
+	seedPrincipal(t, e, "dev2", auth.RoleDeveloper)
+	plantAccountSite(t, e, "a5-early", "dev", "client")
+	plantAccountSite(t, e, "a5-early-2", "dev2", "client")
+
+	held, err := e.database().BeginTx(context.Background(), nil)
+	require.NoError(t, err)
+	released := false
+	t.Cleanup(func() {
+		if !released {
+			_ = held.Rollback()
+		}
+	})
+	_, err = held.ExecContext(context.Background(), accountAuthorityLock)
+	require.NoError(t, err)
+
+	type answer struct {
+		done bool
+		err  error
+	}
+	finished := make(chan answer, 1)
+	go func() {
+		done, err := e.RunClientBoundaryPass(context.Background())
+		finished <- answer{done, err}
+	}()
+	require.Eventually(t, func() bool { return waitingOnTheAuthorityLock(t, e) }, 20*time.Second, 20*time.Millisecond,
+		"the pass never reached the account authority lock")
+
+	// Behind the pass's back, while it waits: dev's site gets another owner,
+	// and dev2 gets a membership row the account's removal left.
+	plantAccountSite(t, e, "a5-early", "client-owner", "client")
+	plantClientMembership(t, e, "dev2", "removed", "developer")
+
+	require.NoError(t, held.Rollback())
+	released = true
+	got := <-finished
+	require.NoError(t, got.err)
+	require.True(t, got.done)
+
+	require.Equal(t, auth.AccountDeveloper, boundaryState(t, e, "client").inAccount("dev"),
+		"dev was found by the walk made before the lock, and placed")
+	p, _ := membershipPayload(t, e, "acct-client", "dev2")
+	require.Equal(t, "removed", p["status"], "dev2 has a row by the time the pass holds the lock, and is judged by it")
+	require.Equal(t, 1, boundaryMembershipVersions(t, e, "acct-client", "dev2"))
+	require.Equal(t, []string{"dev"}, noticePeople(t, e, "client"))
 }
 
 func TestThePassTellsNobodyWhenTheOwnerIsPrimaryStaff(t *testing.T) {
@@ -357,4 +496,45 @@ func TestThePassAdvancesTheRevisionOfAnAccountItChanged(t *testing.T) {
 
 	require.NotEqual(t, clientBefore, revision("client"), "the account the pass placed somebody in")
 	require.Equal(t, otherBefore, revision("other"), "an account the pass did not touch")
+}
+
+// One line says what a run did, in counts: an operator reading the logs learns
+// how much changed without the log carrying anybody's name.
+func TestThePassSaysWhatItDid(t *testing.T) {
+	e, _, _ := boundaryFixture(t)
+	seedPrincipal(t, e, "dev", auth.RoleDeveloper)
+	seedPrincipal(t, e, "dev2", auth.RoleDeveloper)
+	seedPrincipal(t, e, "adm", auth.RoleAdmin)
+	plantAccountSite(t, e, "a5-said", "dev", "client")
+	plantClientMembership(t, e, "dev2", "active", "viewer")
+	seedAccountOwnedBy(t, e, "adm", auth.RoleAdmin, "built", "Built")
+	var logs bytes.Buffer
+	previous := e.Logger
+	e.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
+	t.Cleanup(func() { e.Logger = previous })
+
+	require.True(t, runBoundaryPass(t, e))
+
+	var said map[string]any
+	found := 0
+	for _, line := range bytes.Split(bytes.TrimSpace(logs.Bytes()), []byte("\n")) {
+		var entry map[string]any
+		if json.Unmarshal(line, &entry) == nil && entry["msg"] == "client boundary pass ran" {
+			said = entry
+			found++
+		}
+	}
+	require.Equal(t, 1, found, "one line for the run: %s", logs.String())
+	require.EqualValues(t, 1, said["accountsMovedToThePrimaryOwner"])
+	require.EqualValues(t, 1, said["membershipsMadeToCount"])
+	require.EqualValues(t, 1, said["peoplePlaced"])
+	require.EqualValues(t, 1, said["noticesWritten"])
+	for _, name := range []string{"dev", "dev2", "adm", "client-owner", "primary-owner"} {
+		require.NotContains(t, logs.String(), `"`+name+`"`, "the line carries counts, never who")
+	}
+
+	// A second call changes nothing and says nothing.
+	logs.Reset()
+	require.True(t, runBoundaryPass(t, e))
+	require.NotContains(t, logs.String(), "client boundary pass ran")
 }

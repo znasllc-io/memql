@@ -2,11 +2,11 @@ package memql
 
 // THE CLIENT BOUNDARY'S ONE-TIME PASS (client approval design,
 // docs/superpowers/specs/2026-11-28-client-approval-and-required-accounts-design.md,
-// step 1, Task A5).
+// step 1).
 //
 // Primary staff will reach a client account only when that account admitted
-// them. Before that boundary is switched on, three things must hold on a
-// running installation:
+// them. An installation that is already running has to be made ready for that
+// boundary once, before it exists:
 //
 //   - the primary account names its owner, so namedPrimaryOwner answers and
 //     the store stands that person in for every client account primary staff
@@ -14,50 +14,91 @@ package memql
 //   - no client account is owned by primary staff below the owner: its Owner
 //     is the person who admits primary staff, so such an owner would admit
 //     themselves (design D15);
-//   - every primary person who owns something the account's people BUILT in a
-//     client account is in that account: the server's own work on such a row
-//     borrows its owner's authority and would stop the moment the boundary
-//     ended their reach (design D12).
+//   - the primary people who already work in a client account are in it
+//     (design D12): a membership they hold there counts as it stands, and
+//     somebody who built something there and has no membership row at all is
+//     placed as a Developer.
 //
-// Tasks A1 to A4 keep these true going forward. This pass makes them true for
-// what already exists, once per installation. It reads nobody's access and
-// changes nobody's: it only writes the places that keep today's reach.
+// It reads nobody's access and takes nobody's away: it only writes the places
+// that keep today's reach. It changes no row's owner (account_built_kinds.go
+// says why nothing does).
 //
-// ONE TRANSACTION. Every write and the completion record commit together, so
-// a pass killed half way (a deploy, a deadline, a lost node) left nothing and
-// runs again from the start. The places it gives are decided afresh from rows
-// each time, so a rerun never places a person twice.
+// NOTHING STARTS IT YET. The second half of this work gives the cluster owner
+// an action that previews the pass and runs it; until then nothing calls
+// RunClientBoundaryPass outside tests.
 //
-// TWO NODES. Every node runs the pass (ClientBoundaryRunner). A try-lock of
-// its own makes one node do the work while the others answer "not done" and
-// ask again later, instead of queueing behind it on accountAuthorityLock,
-// which would then hold every identity write in the cluster for the length of
-// the queue. The completion record is read again under both locks, because a
-// node that finished between this node's first look and its lock has already
-// done everything.
+// WHO IS PLACED, AND WHO IS NOT. For every active client account:
 //
-// THE BOUND. The pass does one identity load (every user, group, membership,
-// invitation and grant) and, per active client account, the account index
-// reads for the built kinds, all inside one transaction that holds the
-// account authority lock, under the runner's two-minute deadline. An
-// installation where that does not fit would roll back and retry for ever and
-// never finish; that is the limit to measure before a large installation takes
-// this release.
+//  1. An owner who is primary staff below the owner gives the account to the
+//     primary owner and keeps a Developer place of origin boundary.
+//  2. EXISTING PLACES COUNT AS THEY STAND. An active membership of a primary
+//     person in the account's own group that does not count (nobody in the
+//     account approved it and no counted origin wrote it: it was written from
+//     outside the account, or before approvals were recorded) is appended
+//     again with origin boundary and nothing else changed. Its role is NOT
+//     raised, even for somebody who built something there: the pass records
+//     the place a person has, it does not choose one. A row with no valid
+//     role is left without one and counts as Viewer, as role() reads it.
+//  3. A BUILDER WITH NO ROW IS PLACED AS A DEVELOPER. A primary person with no
+//     membership row at all in the account's own group who owns a newest row
+//     of a built kind recorded under the account gets a Developer membership
+//     of origin boundary: they worked there through the standing staff rule
+//     alone, and Developer is what that rule let them act as.
+//  4. SOMEBODY THE ACCOUNT REMOVED IS LEFT OUT. A row whose status is removed
+//     is the account's own decision. The person is not put back and nothing
+//     else is done about them: what they built there keeps them as its owner
+//     and keeps running.
 //
-// WAITING FOR AN OWNER. A cluster whose primary account names nobody, and has
-// no single active owner-role user, has nobody to give a client account to.
-// The pass then writes nothing and answers clientBoundaryNoOwner, and the
-// runner logs why at each ask (every five minutes), so an operator reading the
-// logs can tell why the pass has not run.
+// THE NOTICE. A client account's owner is told who from the primary side the
+// pass placed or made count in it (client_boundary_notice; the design's step 2
+// sends it). Only an owner who is an active person and not primary staff: the
+// primary owner needs no notice of their own staff, and an account whose
+// owner is missing or inactive has nobody to tell.
+//
+// THE WALK FIRST, THEN THE LOCKS. Finding who built something in each account
+// walks the account index kind by kind and needs no lock, so it is done first,
+// in a read-only transaction (clientBoundaryBuilders). The writing transaction
+// then takes the pass's own try-lock and the account authority lock, reads the
+// completion record and every account, person and membership AGAIN, and
+// writes. The authority lock, which every identity write in the cluster waits
+// on, is therefore held for one identity load and the writes, never for the
+// walk. The price, by construction and pinned by no test: a built row written
+// between the walk and the lock is not seen, and its owner is not placed by
+// this pass. A person the walk found who has a membership row by the time the
+// lock is held is judged by that row (rules 2 and 4) and never placed over it
+// (TestThePassReadsRowsBeforeItLocks).
+//
+// ONE TRANSACTION WRITES. Every write and the completion record commit
+// together, so a pass that was stopped half way left nothing and runs again
+// from the start, deciding afresh from rows.
+//
+// TWO NODES. The try-lock makes one caller do the work while another answers
+// "not done" at once, instead of queueing behind it on accountAuthorityLock.
+// The completion record is read again under both locks, because a node that
+// finished between this node's first look and its lock has already done
+// everything.
+//
+// WHAT IS HELD UNDER THE LOCK. One identity load (every user, group,
+// membership, invitation and grant), the account rows and the writes. That is
+// the part to measure on data the size of a large installation before its
+// owner runs the pass there: while it lasts, every identity write waits.
+//
+// WAITING FOR AN OWNER. A cluster whose primary account names nobody and has
+// no single active owner, or names somebody who is not an active user holding
+// the owner role, has nobody to give a client account to. The pass then writes
+// nothing and answers clientBoundaryNoOwner.
 //
 // Regression tests: client_boundary_pass_db_test.go.
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/uptrace/bun"
@@ -83,8 +124,9 @@ func clientBoundaryPassDone(ctx context.Context, db bun.IDB) (bool, error) {
 }
 
 // clientBoundaryOutcome is why a pass that did not fail answered as it did.
-// The runner waits the same for both "not done" answers but says why only for
-// the one an operator can act on.
+// Both "not done" answers mean "ask again", but only one is something a person
+// can act on, so a caller that has to say why the pass has not run tells them
+// apart.
 type clientBoundaryOutcome string
 
 const (
@@ -93,24 +135,41 @@ const (
 	clientBoundaryNoOwner clientBoundaryOutcome = "no-owner" // nobody to give a client account to
 )
 
+// clientBoundaryTally is what one run changed, in counts. It is what the run's
+// log line says: enough for an operator to see how much moved, and no names,
+// because who is in which client's account does not belong in a log.
+type clientBoundaryTally struct {
+	ownerNamed bool // the primary account's row was given its owner
+	moved      int  // client accounts that passed to the primary owner
+	counted    int  // memberships made to count as they stand
+	placed     int  // builders with no row placed as Developer
+	notices    int  // notices written for a client account's owner
+}
+
+func (t clientBoundaryTally) changedAnything() bool {
+	return t.ownerNamed || t.moved+t.counted+t.placed+t.notices > 0
+}
+
 // RunClientBoundaryPass runs the one-time pass and answers whether it is
 // done on this installation.
 //
 //   - true, nil: done, now or by an earlier call on any node; nothing written.
 //   - false, nil: not done and not failed. Another node holds the pass's lock,
-//     or the cluster has no owner yet (no self row, or one that names nobody
-//     and no single active owner-role user): there is nobody for a client
-//     account to pass to, so nothing is written and the caller asks again.
+//     or the cluster has no owner to give a client account to (the file
+//     header says which clusters those are): nothing is written and the
+//     caller asks again.
 //   - false, err: failed, nothing written. A missing table is an error too: a
 //     node of this release can serve before the migration job has created
-//     client_boundary_state, and the runner waits a minute.
+//     client_boundary_state.
+//
+// Nothing calls it outside tests yet (the file header).
 func (e *MemQLEngine) RunClientBoundaryPass(ctx context.Context) (done bool, err error) {
 	outcome, err := e.runClientBoundaryPass(ctx)
 	return outcome == clientBoundaryDone, err
 }
 
 // runClientBoundaryPass is RunClientBoundaryPass with the reason for a "not
-// done" answer, for the runner's log.
+// done" answer.
 func (e *MemQLEngine) runClientBoundaryPass(ctx context.Context) (clientBoundaryOutcome, error) {
 	if e == nil || e.database() == nil {
 		return "", errors.New("client_boundary_unavailable: no database")
@@ -122,9 +181,15 @@ func (e *MemQLEngine) runClientBoundaryPass(ctx context.Context) (clientBoundary
 		}
 		return "", err
 	}
+	// The walk that needs no lock, before any lock is taken (file header).
+	builders, err := clientBoundaryBuilders(ctx, db)
+	if err != nil {
+		return "", err
+	}
 	outcome := clientBoundaryBusy
 	var written []memorynodes.Node
-	err := db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+	var tally clientBoundaryTally
+	err = db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
 		var locked bool
 		if err := tx.QueryRowContext(ctx, clientBoundaryPassLock).Scan(&locked); err != nil {
 			return err
@@ -144,9 +209,9 @@ func (e *MemQLEngine) runClientBoundaryPass(ctx context.Context) (clientBoundary
 			return nil
 		}
 		var did bool
-		written, did, err = e.clientBoundaryPassInTx(ctx, tx)
+		written, tally, did, err = e.clientBoundaryPassInTx(ctx, tx, builders)
 		if err != nil || !did {
-			written = nil
+			written, tally = nil, clientBoundaryTally{}
 			outcome = clientBoundaryNoOwner
 			return err
 		}
@@ -162,50 +227,124 @@ func (e *MemQLEngine) runClientBoundaryPass(ctx context.Context) (clientBoundary
 	// event would otherwise cache rows the transaction had not made visible
 	// (announceAccountAccessWrites).
 	e.announceAccountAccessWrites(ctx, "", written)
+	// One line for a run that changed something, in counts only. The pass runs
+	// once and nobody watches it happen, so without this line nothing says
+	// afterwards how much it moved; a run that found nothing to do says
+	// nothing.
+	if tally.changedAnything() && e.Component != nil && e.Logger != nil {
+		e.Logger.Info("client boundary pass ran",
+			slog.Bool("primaryOwnerNamed", tally.ownerNamed),
+			slog.Int("accountsMovedToThePrimaryOwner", tally.moved),
+			slog.Int("membershipsMadeToCount", tally.counted),
+			slog.Int("peoplePlaced", tally.placed),
+			slog.Int("noticesWritten", tally.notices))
+	}
 	return outcome, nil
 }
 
-// clientBoundaryPassInTx is the pass's body, inside the transaction that holds
-// both locks. It answers everything written and whether the pass did its
-// work; false with no error is a cluster with no owner yet, and the caller
-// discards the (empty) transaction.
-func (e *MemQLEngine) clientBoundaryPassInTx(ctx context.Context, tx bun.Tx) ([]memorynodes.Node, bool, error) {
+// clientBoundaryBuilders is the walk: for every active client account, the
+// people who own a newest row of a built kind recorded under it, bare and
+// sorted. Read-only and under no lock (the file header says why it comes
+// first). It answers people, not primary people: who is primary staff is
+// decided later, from the people read under the lock.
+func clientBoundaryBuilders(ctx context.Context, db *bun.DB) (map[string][]string, error) {
+	builders := map[string][]string{}
+	err := db.RunInTx(ctx, &sql.TxOptions{ReadOnly: true}, func(ctx context.Context, tx bun.Tx) error {
+		accounts, err := authorityRows(ctx, tx, conceptAccount)
+		if err != nil {
+			return err
+		}
+		for _, account := range accounts {
+			accountID := BareShortId(account.ID)
+			if accountID == "self" || stringFromAny(accountRowPayload(account)["status"]) != "active" {
+				continue
+			}
+			rows, err := accountBuiltRows(ctx, tx.Tx, accountID)
+			if err != nil {
+				return fmt.Errorf("client_boundary: reading what was built in account %s: %w", accountID, err)
+			}
+			owners := map[string]bool{}
+			for _, row := range rows {
+				owners[row.owner] = true
+			}
+			people := make([]string, 0, len(owners))
+			for person := range owners {
+				people = append(people, person)
+			}
+			sort.Strings(people)
+			builders[accountID] = people
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return builders, nil
+}
+
+// clientBoundaryPassInTx is the pass's writing half, inside the transaction
+// that holds both locks. builders is the walk's answer, made before the locks.
+// It answers everything written, what that amounted to, and whether the pass
+// did its work; false with no error is a cluster with no owner yet, and the
+// caller discards the (empty) transaction.
+func (e *MemQLEngine) clientBoundaryPassInTx(ctx context.Context, tx bun.Tx, builders map[string][]string) ([]memorynodes.Node, clientBoundaryTally, bool, error) {
+	var tally clientBoundaryTally
 	self, err := loadAccountAccess(ctx, tx, "self")
 	if err != nil {
 		if errors.Is(err, errAccountUnavailable) {
 			// No primary account row yet (the seed materializer has not run):
 			// there is no owner to name, which is the no-owner wait.
-			return nil, false, nil
+			return nil, tally, false, nil
 		}
-		return nil, false, err
+		return nil, tally, false, err
 	}
 	primary := self.owner()
-	if primary == "" || !activeAuthorityUser(accountRowPayload(self.users[primary])) {
+	if primary == "" || !self.clusterOwner(primary) {
 		// Nobody to pass a client account to. owner() answers a name the self
-		// row stores even when that person is no longer active; the store
-		// would refuse them as a client account's owner, so this waits too.
-		return nil, false, nil
+		// row stores even when that person is no longer active or no longer
+		// holds the owner role. The first the store would refuse as a client
+		// account's owner; the second is primary staff below the owner, the
+		// very people rule 1 takes client accounts from. So this waits too.
+		return nil, tally, false, nil
 	}
 	var written []memorynodes.Node
 
 	// Step 0: the primary account names its owner, so namedPrimaryOwner (the
-	// store's stand-in, Task A2) answers from now on. Only ownerUserId moves:
-	// nobody's open screen of the primary account changed, so no revision.
+	// store's stand-in) answers from now on. Only ownerUserId moves: nobody's
+	// open screen of the primary account changed, so no revision.
 	if BareShortId(stringFromAny(accountRowPayload(self.account)["ownerUserId"])) != primary {
 		ctx, w := e.newAccountAccessWriter(ctx, tx, self, "", accountAuthorityMutation{}, "clientBoundaryPass")
 		p := accountRowPayload(self.account)
 		p["ownerUserId"] = conceptIdentityUser + ":" + primary
 		if err := w.appendRow(ctx, conceptAccount, "self", p); err != nil {
-			return nil, false, fmt.Errorf("client_boundary: naming the primary owner: %w", err)
+			return nil, tally, false, fmt.Errorf("client_boundary: naming the primary owner: %w", err)
 		}
 		written = append(written, w.written...)
+		tally.ownerNamed = true
 	}
 
 	accounts, err := authorityRows(ctx, tx, conceptAccount)
 	if err != nil {
-		return nil, false, err
+		return nil, tally, false, err
 	}
 	sort.Slice(accounts, func(i, j int) bool { return BareShortId(accounts[i].ID) < BareShortId(accounts[j].ID) })
+
+	// The membership rows of each account's own group, found in one walk over
+	// the memberships. Asking the loaded state per person instead (member(),
+	// inAccount()) decodes every membership of the cluster on each ask, and
+	// the pass asks about every primary person in every client account while
+	// it holds the authority lock.
+	groupRows := map[string][]string{}
+	for rowID, row := range self.members {
+		p := accountRowPayload(row)
+		if group := BareShortId(stringFromAny(p["groupId"])); strings.HasPrefix(group, "acct-") {
+			groupRows[group] = append(groupRows[group], rowID)
+		}
+	}
+	for _, rowIDs := range groupRows {
+		sort.Strings(rowIDs)
+	}
+
 	for _, account := range accounts {
 		accountID := BareShortId(account.ID)
 		if accountID == "self" || stringFromAny(accountRowPayload(account)["status"]) != "active" {
@@ -219,23 +358,26 @@ func (e *MemQLEngine) clientBoundaryPassInTx(ctx context.Context, tx bun.Tx) ([]
 		// this transaction holds the authority lock, which every identity write
 		// in the cluster waits on.
 		s := &accountAccessState{account: account, users: self.users, groups: self.groups, members: self.members, grants: self.grants, invitations: self.invitations}
-		out, err := e.clientBoundaryAccount(ctx, tx, s, primary)
+		out, err := e.clientBoundaryAccount(ctx, tx, s, primary, groupRows["acct-"+accountID], builders[accountID], &tally)
 		if err != nil {
-			return nil, false, fmt.Errorf("client_boundary: account %s: %w", accountID, err)
+			return nil, tally, false, fmt.Errorf("client_boundary: account %s: %w", accountID, err)
 		}
 		written = append(written, out...)
 	}
-	return written, true, nil
+	return written, tally, true, nil
 }
 
-// clientBoundaryAccount is the pass's steps 1 to 3 for one active client
-// account.
-func (e *MemQLEngine) clientBoundaryAccount(ctx context.Context, tx bun.Tx, s *accountAccessState, primary string) ([]memorynodes.Node, error) {
+// clientBoundaryAccount is the pass's rules 1 to 4 and the notice for one
+// active client account (the file header states them). memberRows is the ids
+// of the membership rows of the account's own group, sorted; builders is who
+// the walk found owning something built there.
+func (e *MemQLEngine) clientBoundaryAccount(ctx context.Context, tx bun.Tx, s *accountAccessState, primary string, memberRows, builders []string, tally *clientBoundaryTally) ([]memorynodes.Node, error) {
 	accountID := BareShortId(s.account.ID)
+	groupID := "acct-" + accountID
 	ctx, w := e.newAccountAccessWriter(ctx, tx, s, "", accountAuthorityMutation{}, "clientBoundaryPass")
 	revised := false
 
-	// Step 1 (D15): an owner who is primary staff below the owner gives the
+	// Rule 1 (D15): an owner who is primary staff below the owner gives the
 	// account to the primary owner and keeps a Developer place of origin
 	// boundary, so their reach through the account is what it was. The
 	// writer's context carries the authority mutation key, which is what lets
@@ -249,61 +391,72 @@ func (e *MemQLEngine) clientBoundaryAccount(ctx context.Context, tx bun.Tx, s *a
 			return nil, err
 		}
 		revised = true
-		if err := w.writeMember(ctx, "acct-"+accountID, previous, auth.AccountDeveloper, false, nil, membershipOriginBoundary); err != nil {
+		if err := w.writeMember(ctx, groupID, previous, auth.AccountDeveloper, false, nil, membershipOriginBoundary); err != nil {
 			return nil, err
 		}
+		tally.moved++
 	}
 
-	// Step 2 (D12): every primary person who owns a newest row of a built
-	// kind under this account and is not in it, judged on the state as step
-	// 1 left it, gets a Developer place of origin boundary. Once per person,
-	// however many rows they own. Never a record kind: accountBuiltRows
-	// (account_built_kinds.go) reads only the kinds people build.
-	rows, err := accountBuiltRows(ctx, tx.Tx, accountID)
-	if err != nil {
-		return nil, err
-	}
-	owners := map[string]bool{}
-	for _, row := range rows {
-		owners[row.owner] = true
-	}
-	people := make([]string, 0, len(owners))
-	for person := range owners {
-		people = append(people, person)
-	}
-	sort.Strings(people)
-	var placed []map[string]string
-	for _, person := range people {
-		if !s.operator(person) || s.inAccount(person) != "" {
+	// Rules 2 and 4, row by row. Each row is read from the state as the writer
+	// left it, so the row rule 1 wrote for the previous owner is seen to count.
+	//
+	// "Does not count" is asked of the row's own evidence (membershipPlaces),
+	// not of inAccount: the two agree wherever the account's group row is
+	// there, and where it is missing (an account whose group automation never
+	// ran) inAccount answers nobody, which would overwrite a row the account
+	// itself approved and erase who approved it.
+	//
+	// appendRow, not writeMember: writeMember stamps the writer as addedBy and
+	// decides the role and the approval, and this rule keeps all three as they
+	// stand.
+	told := map[string]bool{}
+	hasRow := map[string]bool{}
+	for _, rowID := range memberRows {
+		p := accountRowPayload(s.members[rowID])
+		person := BareShortId(stringFromAny(p["userId"]))
+		if person == "" {
 			continue
 		}
-		// A person the account REMOVED from its own group is not put back:
-		// that would reverse a decision the account made. Nothing else is
-		// done about them either. What they built here keeps them as its
-		// owner and keeps running (account_built_kinds.go says why no owner
-		// changes).
-		if row, exists := s.members["acct-"+accountID+"-"+person]; exists && stringFromAny(accountRowPayload(row)["status"]) == "removed" {
+		hasRow[person] = true
+		if stringFromAny(p["status"]) != "active" || !s.operator(person) || person == s.owner() || membershipPlaces(p, person, true) {
 			continue
 		}
-		// An ACTIVE row that does not count (somebody outside the account
-		// wrote it, with no approval from within) is rewritten to Developer
-		// with origin boundary, as for everybody the pass places (D12). That
-		// can change the stored role, down from Admin or up from Viewer, and
-		// it is deliberate: a role below Developer would stop the person's own
-		// built things once the role binds, and the pass gives one place, not
-		// a choice. The row's previous version keeps who added them.
-		//
-		// The account's own group row may not exist yet (an account whose
-		// group automation never ran). The membership is written anyway, and
-		// inAccount answers for it once the group exists; creating groups is
-		// not this pass's to do.
-		if err := w.writeMember(ctx, "acct-"+accountID, person, auth.AccountDeveloper, false, nil, membershipOriginBoundary); err != nil {
+		p["origin"] = membershipOriginBoundary
+		// A row that does not count carries no approval the account gave: at
+		// most the person's own name, which approves nothing.
+		delete(p, "clientApprovedBy")
+		if err := w.appendRow(ctx, conceptIdentityGroupMembership, rowID, p); err != nil {
 			return nil, err
 		}
-		u := accountRowPayload(s.users[person])
-		placed = append(placed, map[string]string{"id": person, "name": stringFromAny(u["displayName"]), "email": stringFromAny(u["primaryEmail"])})
+		told[person] = true
+		tally.counted++
 	}
-	if len(placed) > 0 && !revised {
+
+	// Rule 3: a builder with no row. The walk found them before the locks;
+	// whether they are primary staff, and whether they have a row by now, is
+	// asked of the rows read under the lock. Once per person, however many
+	// rows they own.
+	//
+	// The account's own group row may not exist yet (an account whose group
+	// automation never ran). The membership is written anyway, and inAccount
+	// answers for it once the group exists; creating groups is not this pass's
+	// to do.
+	for _, person := range builders {
+		if !s.operator(person) || person == s.owner() || hasRow[person] {
+			continue
+		}
+		if _, written := s.members[groupID+"-"+person]; written {
+			// The previous owner, whose row rule 1 wrote a moment ago.
+			continue
+		}
+		if err := w.writeMember(ctx, groupID, person, auth.AccountDeveloper, false, nil, membershipOriginBoundary); err != nil {
+			return nil, err
+		}
+		told[person] = true
+		tally.placed++
+	}
+
+	if len(told) > 0 && !revised {
 		p := accountRowPayload(s.account)
 		p["accessRevision"] = id.NewShortId()
 		if err := w.appendRow(ctx, conceptAccount, accountID, p); err != nil {
@@ -311,22 +464,37 @@ func (e *MemQLEngine) clientBoundaryAccount(ctx context.Context, tx bun.Tx, s *a
 		}
 	}
 
-	// Step 3: a client person who owns the account is told who the pass put in
-	// it (the design's step 2 sends the notice). An owner who is a cluster
-	// operator (the primary owner after step 1) needs no notice of their own
-	// staff, and an account whose owner is missing or inactive gets none:
-	// nobody can be told. The pass runs once, so a second row cannot arise
-	// except from a pass that did not commit, which left none.
+	// The notice: a client person who owns the account is told who the pass
+	// placed or made count in it (the design's step 2 sends it). The previous
+	// owner rule 1 kept is never listed: the account then belongs to the
+	// primary owner, who needs no notice of their own staff, and an account
+	// whose owner is missing or inactive gets none because nobody can be told.
+	// The pass runs once, so a second row cannot arise except from a pass that
+	// did not commit, which left none.
 	owner := s.owner()
 	ownerRow, ownerKnown := s.users[owner]
-	if len(placed) > 0 && owner != "" && ownerKnown && activeAuthorityUser(accountRowPayload(ownerRow)) && !s.operator(owner) {
-		encoded, err := json.Marshal(placed)
+	if len(told) > 0 && owner != "" && ownerKnown && activeAuthorityUser(accountRowPayload(ownerRow)) && !s.operator(owner) {
+		ids := make([]string, 0, len(told))
+		for person := range told {
+			ids = append(ids, person)
+		}
+		sort.Strings(ids)
+		people := make([]map[string]string, 0, len(ids))
+		for _, person := range ids {
+			u := accountRowPayload(s.users[person])
+			people = append(people, map[string]string{"id": person, "name": stringFromAny(u["displayName"]), "email": stringFromAny(u["primaryEmail"])})
+		}
+		encoded, err := json.Marshal(people)
 		if err != nil {
 			return nil, err
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO client_boundary_notice (account_id, owner_user_id, people) VALUES (?, ?, ?::jsonb)
-			ON CONFLICT (account_id) DO NOTHING`, accountID, owner, string(encoded)); err != nil {
+		res, err := tx.ExecContext(ctx, `INSERT INTO client_boundary_notice (account_id, owner_user_id, people) VALUES (?, ?, ?::jsonb)
+			ON CONFLICT (account_id) DO NOTHING`, accountID, owner, string(encoded))
+		if err != nil {
 			return nil, err
+		}
+		if n, err := res.RowsAffected(); err == nil && n > 0 {
+			tally.notices++
 		}
 	}
 	return w.written, nil
