@@ -47,6 +47,48 @@ type ForwardRouter struct {
 
 	mu       sync.Mutex
 	inflight map[string]chan *nodev1.WorkbenchForwardResponse
+	// abandoned is the requests whose wait ended without a reply, and when,
+	// so a reply that arrives afterwards is known as late rather than
+	// unknown (Dispatch). Bounded by abandonedMax and abandonedFor.
+	abandoned map[string]time.Time
+}
+
+const (
+	// abandonedFor is how long an abandoned request is remembered: past the
+	// longest a cancelled call takes to answer (the runner's own bounds are
+	// seconds), short enough that the memory stays small.
+	abandonedFor = 10 * time.Minute
+	// abandonedMax bounds the memory under a storm of timeouts; at it the
+	// expired entries go, then arbitrary ones until there is room, and a
+	// reply to one of those warns as unknown.
+	abandonedMax = 4096
+)
+
+// rememberAbandonedLocked records a request whose wait ended with no reply.
+// Caller holds r.mu.
+func (r *ForwardRouter) rememberAbandonedLocked(requestId string, now time.Time) {
+	if r.abandoned == nil {
+		r.abandoned = make(map[string]time.Time)
+	}
+	if len(r.abandoned) >= abandonedMax {
+		for id, at := range r.abandoned {
+			if now.Sub(at) > abandonedFor || len(r.abandoned) >= abandonedMax {
+				delete(r.abandoned, id)
+			}
+		}
+	}
+	r.abandoned[requestId] = now
+}
+
+// takeAbandonedLocked reports whether requestId was abandoned recently, and
+// forgets it. Caller holds r.mu.
+func (r *ForwardRouter) takeAbandonedLocked(requestId string) bool {
+	at, ok := r.abandoned[requestId]
+	if !ok {
+		return false
+	}
+	delete(r.abandoned, requestId)
+	return time.Since(at) <= abandonedFor
 }
 
 // ErrNoWorkbenchPeer signals the router couldn't find a healthy
@@ -196,9 +238,16 @@ func (r *ForwardRouter) forward(ctx context.Context, req *nodev1.WorkbenchForwar
 	r.mu.Lock()
 	r.inflight[req.RequestId] = respCh
 	r.mu.Unlock()
+	answered := false
 	defer func() {
 		r.mu.Lock()
 		delete(r.inflight, req.RequestId)
+		if !answered {
+			// The wait ended with no reply (a deadline, a cancel, a lost
+			// replica): a reply may still be on its way, and Dispatch
+			// should know it for one this node sent (rememberAbandoned).
+			r.rememberAbandonedLocked(req.RequestId, time.Now())
+		}
 		r.mu.Unlock()
 	}()
 
@@ -225,6 +274,7 @@ func (r *ForwardRouter) forward(ctx context.Context, req *nodev1.WorkbenchForwar
 	for {
 		select {
 		case resp := <-respCh:
+			answered = true
 			return resp, servedBy, nil
 		case <-ctx.Done():
 			// Best-effort cancel notification; the worker side handler
@@ -247,6 +297,7 @@ func (r *ForwardRouter) forward(ctx context.Context, req *nodev1.WorkbenchForwar
 			// A reply that landed in the same instant is still the answer.
 			select {
 			case resp := <-respCh:
+				answered = true
 				return resp, servedBy, nil
 			default:
 			}
@@ -286,8 +337,23 @@ func (r *ForwardRouter) Dispatch(resp *nodev1.WorkbenchForwardResponse) {
 	}
 	r.mu.Lock()
 	ch, ok := r.inflight[resp.RequestId]
+	late := !ok && r.takeAbandonedLocked(resp.RequestId)
 	r.mu.Unlock()
+	if late {
+		// A REPLY TO A WAIT THAT ALREADY ENDED (2026-11-29). The caller's
+		// deadline passed, the router sent the cancel, and the workbench
+		// answered the cancelled call -- the protocol working, and the caller
+		// already has its answer. It was a WARN (3 in the window, each a
+		// pipeline ack the agent had already sent again).
+		r.logger.Debug("workbench forward response arrived after its wait ended; dropped",
+			"request_id", resp.RequestId,
+			"error_code", resp.ErrorCode,
+		)
+		return
+	}
 	if !ok {
+		// An id this node never sent, or one it stopped remembering: a
+		// reply routed to the wrong replica would look like this.
 		r.logger.Warn("workbench forward response for unknown request_id (timed out or never sent?)",
 			"request_id", resp.RequestId,
 			"error_code", resp.ErrorCode,

@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"strings"
 
@@ -118,7 +119,20 @@ func (p *pipelinesRunnerAdapter) Ack(ctx context.Context, argsJSON []byte) strin
 		return pipelineArgsUnreadable
 	}
 	if err := p.runner.Ack(ctx, req); err != nil {
-		p.log().Warn("pipelines: an acked step's Job or Secret could not be deleted; its TTL will",
+		// RUNNING OUT OF TIME IS NOT A FAILURE TO REPORT (2026-11-29). The
+		// agent waits workbenchCallTimeout for this answer and the runner
+		// bounds the delete by quickCallTimeout, both ten seconds, so on a
+		// slow API server the delete ends on the agent's cancel or on its own
+		// deadline. The agent sends the ack again (ackAttempts) and the Job's
+		// TTL collects what no retry reaches, so that is INFO (3 WARNs in the
+		// window); it is still answered ack_failed so the agent does retry.
+		// Any other refusal -- RBAC, a name that is not a step's -- WARNs.
+		// Test: TestAnAckCleanupThatRanOutOfTimeIsNotAWarning.
+		level := slog.LevelWarn
+		if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			level = slog.LevelInfo
+		}
+		p.log().Log(ctx, level, "pipelines: an acked step's Job or Secret could not be deleted; its TTL will",
 			"component", "pipelinesteps", "jobName", req.JobName, "error", err)
 		return pipelineAckFailed
 	}
