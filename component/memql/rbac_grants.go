@@ -77,9 +77,9 @@ var _ auth.GroupBindingSource = graphGrantSource{}
 // (accountAccessState.operator, clientAccountRoles).
 //
 // A FAILED READ LEAVES THE GROUPS AS THEY WERE, and is noted for a reader that
-// would rather refuse. Leaving groups out on a failure would take a client's
-// own people their group's apps whenever the database blinked. Leaving them in
-// is the answer before this rule.
+// would rather refuse. Leaving groups out on a failure would take their
+// group's apps from a client's own people whenever the database blinked.
+// Leaving them in is the answer before this rule.
 //
 // Regressions: client_group_grants_db_test.go (two engines), and for the
 // resolver's half component/auth TestAGroupThatDoesNotBindASubjectDecidesNothingForThem.

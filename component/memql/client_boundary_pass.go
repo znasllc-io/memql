@@ -38,7 +38,7 @@ package memql
 //     outside the account, or before approvals were recorded) is appended
 //     again with origin boundary and nothing else changed. Its role is NOT
 //     raised, even for somebody who built something there: the pass records
-//     the place a person has, it does not choose one. A row with no valid
+//     the place a person has, it does not choose one. A row that carries no
 //     role is left without one and counts as Viewer, as role() reads it.
 //  3. A BUILDER WITH NO ROW IS PLACED AS A DEVELOPER. A primary person with no
 //     membership row at all in the account's own group who owns a newest row
@@ -71,7 +71,13 @@ package memql
 //
 // ONE TRANSACTION WRITES. Every write and the completion record commit
 // together, so a pass that was stopped half way left nothing and runs again
-// from the start, deciding afresh from rows.
+// from the start, deciding afresh from rows
+// (TestAPassThatFailsHalfWayLeavesNothing). One thing stops it every time: a
+// membership row the concept's own schema refuses, such as one a direct insert
+// left with a role the concept does not declare. Appending it "as it stands"
+// is refused like any other write of it, the pass fails naming the account,
+// and it stays not done until that row is repaired. A row written through the
+// engine carries a role the concept declares, or none.
 //
 // TWO NODES. The try-lock makes one caller do the work while another answers
 // "not done" at once, instead of queueing behind it on accountAuthorityLock.

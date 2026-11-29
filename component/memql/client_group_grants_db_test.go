@@ -106,9 +106,13 @@ func requireInGroup(t *testing.T, e *MemQLEngine, user, group string) {
 
 func TestAClientGroupsDenyDoesNotBarThePrimaryOwnerOnAnotherReplica(t *testing.T) {
 	a, b := clientGroupWorld(t)
-	// The cluster owner is in the client's own group (the hierarchy fixture
-	// leaves him the previous owner's place, written through A), and so is
-	// the client's own member.
+	// The account's owner places the cluster owner in the client's own group,
+	// through A. (The hierarchy fixture had already left him the previous
+	// owner's place there; this is the account's own decision on top of it.)
+	// The client's own member is in the same group.
+	_, err := accessChange(t, a, "client-owner", clientOwnerRole, "client", map[string]any{"operation": "members", "userIds": []string{"primary-owner"}, "role": "developer"})
+	require.NoError(t, err)
+	require.Equal(t, "client-owner", membershipRow(t, a, "acct-client", "primary-owner")["clientApprovedBy"])
 	requireInGroup(t, b, "primary-owner", "acct-client")
 	requireInGroup(t, b, "member", "acct-client")
 	for _, person := range []struct {

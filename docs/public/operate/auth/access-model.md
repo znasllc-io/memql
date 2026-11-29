@@ -1160,13 +1160,19 @@ construction; no test pins the window).
 Its completion is recorded in `client_boundary_state` in the same transaction,
 so it runs once (`TestThePassRunsOnce`,
 `TestTwoNodesRunningThePassPlaceEachPersonOnce`, in
-`component/memql/client_boundary_pass_db_test.go`). A pass stopped half way
-left nothing and runs again, by construction, because everything it writes is
-in that one transaction; no test stops one half way. On a cluster with nobody
-to give a client account to (the primary account names nobody and there is no
-single active owner, or it names somebody who is not an active user holding
-the owner role) it writes nothing and answers not done
-(`TestThePassWaitsForAClusterWithNoOwner`,
+`component/memql/client_boundary_pass_db_test.go`). A pass that fails half way
+leaves nothing and runs again from the start, because everything it writes is
+in that one transaction (`TestAPassThatFailsHalfWayLeavesNothing`). One thing
+makes it fail every time: a membership row the concept's own schema refuses,
+such as one a direct insert left with a role outside the four a membership may
+carry. The pass then fails naming the account and stays not done until that
+row is repaired. A row written through the engine carries a role the concept
+declares, or none.
+
+On a cluster with nobody to give a client account to (the primary account
+names nobody and there is no single active owner, or it names somebody who is
+not an active user holding the owner role) the pass writes nothing and answers
+not done (`TestThePassWaitsForAClusterWithNoOwner`,
 `TestThePassWaitsWhenThePrimaryAccountNamesSomebodyWhoIsNotAnOwner`). A run
 that changed something logs one line of counts, with no names
 (`TestThePassSaysWhatItDid`). There is no switch.

@@ -400,14 +400,18 @@ func TestThePassKeepsThePreviousOwnerOfATransferMadeBeforeIt(t *testing.T) {
 	require.Contains(t, noticePeople(t, e, "client"), "primary-owner")
 }
 
-// waitingOnTheAuthorityLock reports whether some transaction of this database
-// is waiting for the account authority lock.
-func waitingOnTheAuthorityLock(t *testing.T, e *MemQLEngine) bool {
+// thePassWaitsOnTheAuthorityLock reports whether the pass's writing
+// transaction is waiting for the account authority lock: a session of this
+// database that holds the pass's own lock (key 1) and is not yet granted the
+// authority lock (key 0). Only the pass takes the first, so no other writer
+// waiting on the authority lock can be mistaken for it.
+func thePassWaitsOnTheAuthorityLock(t *testing.T, e *MemQLEngine) bool {
 	t.Helper()
 	var waiting int
-	require.NoError(t, e.database().NewRaw(`SELECT count(*) FROM pg_locks
-		WHERE locktype = 'advisory' AND classid = 1297173610 AND objid = 0 AND NOT granted
-		AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`).Scan(context.Background(), &waiting))
+	require.NoError(t, e.database().NewRaw(`SELECT count(*) FROM pg_locks waits JOIN pg_locks holds ON holds.pid = waits.pid
+		WHERE waits.locktype = 'advisory' AND waits.classid = 1297173610 AND waits.objid = 0 AND NOT waits.granted
+		AND holds.locktype = 'advisory' AND holds.classid = 1297173610 AND holds.objid = 1 AND holds.granted
+		AND waits.database = (SELECT oid FROM pg_database WHERE datname = current_database())`).Scan(context.Background(), &waiting))
 	return waiting > 0
 }
 
@@ -448,7 +452,7 @@ func TestThePassReadsRowsBeforeItLocks(t *testing.T) {
 		done, err := e.RunClientBoundaryPass(context.Background())
 		finished <- answer{done, err}
 	}()
-	require.Eventually(t, func() bool { return waitingOnTheAuthorityLock(t, e) }, 20*time.Second, 20*time.Millisecond,
+	require.Eventually(t, func() bool { return thePassWaitsOnTheAuthorityLock(t, e) }, 20*time.Second, 20*time.Millisecond,
 		"the pass never reached the account authority lock")
 
 	// Behind the pass's back, while it waits: dev's site gets another owner,
@@ -468,6 +472,43 @@ func TestThePassReadsRowsBeforeItLocks(t *testing.T) {
 	require.Equal(t, "removed", p["status"], "dev2 has a row by the time the pass holds the lock, and is judged by it")
 	require.Equal(t, 1, boundaryMembershipVersions(t, e, "acct-client", "dev2"))
 	require.Equal(t, []string{"dev"}, noticePeople(t, e, "client"))
+}
+
+// Everything the pass writes commits together or not at all. The failure here
+// is a real one from the middle of a pass: by the time account "client" is
+// reached the pass has already named the primary account's owner, and then it
+// meets a membership the concept's schema refuses (a role no engine write could
+// have stored). Nothing of the pass survives, the primary account's naming
+// included, and it is not recorded as done.
+func TestAPassThatFailsHalfWayLeavesNothing(t *testing.T) {
+	e, _, _ := hierarchyOnTwoEngines(t)
+	seedSelfAccount(t, e, "")
+	seedPrincipal(t, e, "dev", auth.RoleDeveloper)
+	seedPrincipal(t, e, "dev2", auth.RoleDeveloper)
+	plantClientMembership(t, e, "dev", "active", "owner")
+	plantAccountSite(t, e, "a5-half", "dev2", "client")
+	versions := allRowVersions(t, e)
+
+	done, err := e.RunClientBoundaryPass(context.Background())
+	require.ErrorContains(t, err, "client_boundary: account client")
+	require.False(t, done)
+
+	require.Equal(t, versions, allRowVersions(t, e), "a failed pass left row versions behind")
+	named, err := namedPrimaryOwner(context.Background(), e.database())
+	require.NoError(t, err)
+	require.Empty(t, named, "the primary account was named by a pass that did not commit")
+	_, found := membershipPayload(t, e, "acct-client", "dev2")
+	require.False(t, found)
+	require.Empty(t, boundaryNotices(t, e))
+	var completed int
+	require.NoError(t, e.database().NewRaw(`SELECT count(*) FROM client_boundary_state WHERE pass_completed_at IS NOT NULL`).Scan(context.Background(), &completed))
+	require.Zero(t, completed)
+
+	// Repaired, the same pass runs from the start and finishes.
+	plantClientMembership(t, e, "dev", "active", "viewer")
+	require.True(t, runBoundaryPass(t, e))
+	require.Equal(t, auth.AccountViewer, boundaryState(t, e, "client").inAccount("dev"))
+	require.Equal(t, auth.AccountDeveloper, boundaryState(t, e, "client").inAccount("dev2"))
 }
 
 func TestThePassTellsNobodyWhenTheOwnerIsPrimaryStaff(t *testing.T) {

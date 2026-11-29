@@ -155,7 +155,7 @@ type GrantSource interface {
 // The answer is a subset of groupIds in the spelling given. A source that
 // cannot read what it needs returns groupIds unchanged and notes the failure
 // (NoteReadFailure): a failed read must never turn into "no groups", which
-// would take every client's people their group's apps.
+// would take their group's apps from every client's people.
 type GroupBindingSource interface {
 	GroupsBinding(ctx context.Context, userId string, groupIds []string) []string
 }
