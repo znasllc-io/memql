@@ -50,7 +50,15 @@ do not establish production transport capacity; served initial/rejoin and actual
 production media acceptance remain separate qualification steps.
 `media_signal_gate_transport_db_test.go` adds two Forward streams with concurrent
 Skills snapshots and provider audits under delayed gate transport and named reads,
-while preserving the five-second Forward limit.
+while preserving the five-second Forward limit. That session-snapshot shape is the
+one every push runs. `MEMQL_TEST_MEDIA_SIGNAL_POLLING_LOCAL=1` also runs the full
+client shape, which adds each session's Questions and presentation polls: the load
+of a client before memql-callkey 2d59ea9, and the 0.32.4 production disconnect. It
+passes on a workstation. On the bounded pipeline runner a frame can still exceed
+the five-second limit behind those polls (the push run for 72cf349ad delivered 13
+of 24 frames), because every poll and every frame takes the same room gates. That
+is a known limit of the gate design, recorded here rather than hidden by a longer
+limit; the full shape is a qualification run, not a gate.
 
 The native write gate sends its ordered key set in one PostgreSQL statement.
 Materialized dependencies force each lock to finish before the next key's

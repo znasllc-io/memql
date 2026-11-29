@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"os"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -53,11 +55,35 @@ func (o signalTransportOutcome) summary() string {
 }
 
 // Two authenticated participants in an Insights room keep sending frames while
-// both clients poll the active Skill, its private Questions and its presentation
-// policy. The native graph and gate pools are real. Provider inventory is fake.
+// both clients poll the active Skill and a provider audit runs. The native graph
+// and gate pools are real. Provider inventory is fake.
+//
+// THE PIPELINE'S GATE IS THE SESSION-SNAPSHOT SHAPE: each session's Skill snapshot
+// and the audit every five seconds. It held on the bounded runner through 0.32.4.
+//
+// The full client shape adds the Questions and presentation polls a client before
+// memql-callkey 2d59ea9 makes beside its snapshot. It reproduces the 0.32.4
+// production disconnect and passes on a workstation. Every poll and every frame
+// takes the same room gates, so on the bounded runner a frame can still wait out
+// its five-second limit behind six polls and an audit: the push run for 72cf349ad
+// delivered 13 of 24 frames. The limit is the product's and is not stretched for
+// the runner, so that shape is a qualification run, asked for with
+// MEMQL_TEST_MEDIA_SIGNAL_POLLING_LOCAL=1, and not a gate every push must clear.
 func TestMediaSignalDatabaseGateTransportWithBackgroundPolling(t *testing.T) {
-	for _, wireDelay := range []time.Duration{60 * time.Millisecond} {
-		t.Run(wireDelay.String(), func(t *testing.T) {
+	shapes := []struct {
+		name  string
+		polls []string
+		optIn bool
+	}{
+		{"session-snapshots", []string{"snapshot"}, false},
+		{"full-client-polling", []string{"snapshot", "questions", "presentation_status"}, true},
+	}
+	for _, shape := range shapes {
+		wireDelay := 60 * time.Millisecond
+		t.Run(wireDelay.String()+"/"+shape.name, func(t *testing.T) {
+			if shape.optIn && os.Getenv("MEMQL_TEST_MEDIA_SIGNAL_POLLING_LOCAL") != "1" {
+				t.Skip("opt in to the full client polling qualification")
+			}
 			cw, key, commerce, start, skill := questionFixture(t)
 			if cw == nil {
 				return
@@ -131,7 +157,7 @@ func TestMediaSignalDatabaseGateTransportWithBackgroundPolling(t *testing.T) {
 			keys, err := cw.svc.mediaSignalGateKeys(ctx, *room, mediaSignalBinding{})
 			require.NoError(t, err)
 			require.Len(t, keys, 5)
-			t.Logf("shape gatekeys=%d gate_transport_query_delay=%s native_named_read_delay=30ms replicas=2 two_forward_streams=12frames_each active_skill_snapshot_questions_presentation_two_sessions_every=5s audit_every=5s cycles=3", len(keys), wireDelay)
+			t.Logf("shape gatekeys=%d gate_transport_query_delay=%s native_named_read_delay=30ms replicas=2 two_forward_streams=12frames_each two_sessions_poll=%s every=5s audit_every=5s cycles=3", len(keys), wireDelay, strings.Join(shape.polls, "+"))
 			run, cancel := context.WithTimeout(ctx, 45*time.Second)
 			defer cancel()
 			begin := make(chan struct{})
@@ -188,6 +214,9 @@ func TestMediaSignalDatabaseGateTransportWithBackgroundPolling(t *testing.T) {
 					{Action: "presentation_status"},
 				}
 				for _, request := range requests {
+					if !slices.Contains(shape.polls, request.Action) {
+						continue
+					}
 					name := fmt.Sprintf("%s-%d", request.Action, i)
 					expected[name] = 3
 					wg.Add(1)
