@@ -131,6 +131,15 @@ func (s *streamSession) runSharingActivity() {
 		err := store.UpdateSharingActivity(ctx, s.worker.RegistrationId, s.worker.OwnerUserId, s.server.nodeId, s.sharingActivity())
 		cancel()
 		if err != nil && s.ctx.Err() == nil {
+			if memqlengine.IsRowVersionChanged(err) {
+				// UpdateSharingActivity already re-read and retried; a row
+				// still moving under it is the heartbeat flush or a newer
+				// stream writing the same registration, and the next tick
+				// (at most 15 seconds) publishes the counts again.
+				s.server.logger.Debug("could not publish model sharing activity; the registration kept moving, the next tick publishes again",
+					"registration_id", s.worker.RegistrationId, "error", err)
+				continue
+			}
 			s.server.logger.Warn("could not publish model sharing activity", "error", err)
 		}
 	}

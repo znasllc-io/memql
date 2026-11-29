@@ -1488,7 +1488,6 @@
 {"from":"concept:v1:platform:package","to":"concept:v1:platform:sourceConnection","kind":"relates","attrs":{"as":"selectedFrom","direction":"outgoing","field":"sourceConnectionId","type":"references"}},
 {"from":"concept:v1:platform:package","to":"concept:v1:platform:sourceCredential","kind":"relates","attrs":{"as":"fetchesUnder","direction":"outgoing","field":"credentialId","type":"references"}},
 {"from":"concept:v1:platform:packageDeployment","to":"concept:v1:accounts:account","kind":"relates","attrs":{"as":"forAccount","direction":"outgoing","field":"accountId","type":"references"}},
-{"from":"concept:v1:platform:packageDeployment","to":"concept:v1:library:artifact","kind":"relates","attrs":{"as":"fetchedFrom","direction":"outgoing","field":"snapshotArtifactId","type":"references"}},
 {"from":"concept:v1:platform:packageDeployment","to":"concept:v1:platform:package","kind":"relates","attrs":{"direction":"outgoing","field":"packageId","type":"parent"}},
 {"from":"concept:v1:platform:packageDeployment","to":"concept:v1:platform:packageDeployment","kind":"relates","attrs":{"as":"retriedFrom","direction":"outgoing","field":"fromDeploymentId","type":"references"}},
 {"from":"concept:v1:platform:site","to":"concept:v1:accounts:account","kind":"relates","attrs":{"as":"forAccount","direction":"outgoing","field":"accountId","type":"references"}},

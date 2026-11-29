@@ -2138,7 +2138,8 @@ func (e *MemQLEngine) fetchNodesByIds(ctx context.Context, ids []string, timesta
 		}
 
 		if e.Component != nil && e.Logger != nil {
-			e.Logger.Warn("memql reference missing; skipping node", "id", id, "concept_allowlist", allowed[id])
+			e.Logger.Log(ctx, missingReferenceLevel(missingReferenceKind(id, allowed[id])),
+				"memql reference missing; skipping node", "id", id, "concept_allowlist", allowed[id])
 		}
 		continue
 	}

@@ -113,7 +113,10 @@ from these declarations -- builtins resolve through the same function
 registry as user-defined functions, so they look like regular DSL
 calls with named arguments (`authCheckPermission(role: "admin")`). The
 object-literal call form (`authCheckPermission({ role: "admin" })`) is
-refused (memql#2335).
+refused (memql#2335). A builtin none of whose fields is required may be
+called with no arguments at all (`builtin databaseStats()`), from a client
+and from an automation step alike; a builtin that requires a field refuses
+an empty call.
 
 ---
 

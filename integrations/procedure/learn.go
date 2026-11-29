@@ -533,6 +533,15 @@ func (i *Integration) mineEveryOwner(ctx context.Context, sig string, level Leve
 
 // ownerIds lists every active person the sweep mines for, each once, sorted
 // -- the store's activeUserIds, which only the cluster's principal reaches.
+//
+// A ROLE-TEST PERSONA IS NOT AN OWNER A SWEEP CAN ACT FOR (2026-11-29). Each
+// sweep (learn, reuse, ladder) reads an owner's rows under that owner's
+// borrowed actor, and nothing may act as a persona without its live, bounded
+// test session (auth.ValidateRoleTestContext) -- so every pass failed for
+// every persona: "test personas require a bounded role-test authority", 3
+// WARNs from the ladder sweep in the window. A persona's procedures move only
+// inside its own test session, and this list leaves it out rather than ask a
+// question the gate is built to refuse. Test: TestOwnerSweepsLeaveOutTestPersonas.
 func (i *Integration) ownerIds(ctx context.Context) ([]string, error) {
 	rows, err := i.store.activeUserIds(ctx)
 	if err != nil {
@@ -542,7 +551,7 @@ func (i *Integration) ownerIds(ctx context.Context) ([]string, error) {
 	var out []string
 	for _, r := range rows {
 		id := strings.TrimSpace(str(r, "id"))
-		if id == "" || seen[id] {
+		if id == "" || seen[id] || auth.IsRoleTestUser(id) {
 			continue
 		}
 		seen[id] = true

@@ -626,7 +626,13 @@ func (e *Executor) executeWithEvent(ctx context.Context, automation *Automation,
 				metrics.AutomationLoopStopped(automation.Name, metrics.LoopStopEcho)
 			}
 			if e.logger != nil {
-				e.logger.Info("skipping duplicate execution",
+				// DEBUG: the per-process gate collapsing a second delivery of
+				// the same event (the mesh copy beside the durable replay, a
+				// relay by a shorter route) is the gate working on every
+				// broadcast, 122 INFO lines in the 2026-11-29 rollout window.
+				// The execution is recorded "skipped" below, and an echo that
+				// would have looped is counted on its own metric above.
+				e.logger.Debug("skipping duplicate execution",
 					"component", ComponentName,
 					"automation", automation.Name,
 					"initialChainHead", exec.InitialChainHead,

@@ -17,6 +17,14 @@ import (
 // current. The caller must read and decide again, never blindly repeat effects.
 var ErrRowVersionChanged = errors.New("row version changed before the write committed")
 
+// IsRowVersionChanged reports whether err is ErrRowVersionChanged, whether it
+// arrives wrapped or flattened to its text by a hop that does not wrap (an
+// automation step's result, a bus reply), which is why memory_index_run.go
+// tested both spellings inline. A caller deciding a lost race on it needs both.
+func IsRowVersionChanged(err error) bool {
+	return err != nil && (errors.Is(err, ErrRowVersionChanged) || strings.Contains(err.Error(), ErrRowVersionChanged.Error()))
+}
+
 type rowVersionFence struct {
 	concept, id string
 	version     time.Time

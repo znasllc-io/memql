@@ -149,6 +149,16 @@ func (d *AuthoringCaptureDispatcher) handle(ev events.Event) {
 	if status != "succeeded" {
 		return
 	}
+	if strings.TrimSpace(ownerUserId) == "" {
+		// The deployment's own run (a sweep, a scheduled job), which
+		// runCaptureTranscript refuses for the reason it gives. Passed over
+		// HERE, before the claim, at DEBUG: it was claimed and logged first,
+		// then refused, two INFO lines per system run (250 of each in the
+		// 2026-11-29 window) and a claim-map entry per run for nothing.
+		// Test: TestHandleRunUpdated_PassesOverAnOwnerlessRunBeforeClaimingIt.
+		d.logger.Debug("authoring capture: run has no owner; skipping", "runId", runId)
+		return
+	}
 	if !d.claim(runId) {
 		return
 	}

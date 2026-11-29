@@ -332,8 +332,10 @@ func (s *nodeService) Stream(stream nodev1.NodeService_StreamServer) error {
 	// Correct behavior: leave the entry. The liveness checker (peer.go
 	// checkLiveness) owns the "really gone" decision and will transition
 	// the peer to OFFLINE + remove it after offlineTimeout if heartbeats
-	// stop arriving. That's the single authoritative source of truth for
-	// peer lifecycle, instead of every transient stream exit racing it.
+	// stop arriving -- or, for a peer whose last heartbeat said DRAINING or
+	// STOPPED, remove it with no transition at all. That's the single
+	// authoritative source of truth for peer lifecycle, instead of every
+	// transient stream exit racing it.
 	defer func() {
 		s.logger.Info("peer disconnected",
 			"peer_id", peerId,

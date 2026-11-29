@@ -291,9 +291,10 @@ func (i *Integration) serveRetry(ctx context.Context, runId, owner, since string
 	var err error
 	ctx, err = i.runOwnerActor(ctx, runId, owner)
 	if err != nil {
-		i.log().Warn("work retry: could not restore intake authority", "run", runId, "error", err)
+		i.noteRunFailure("work retry: could not restore intake authority", runId, err)
 		return false
 	}
+	i.forgetRunFailure("work retry: could not restore intake authority", runId)
 	run, err := i.store().runForOwner(ownerActor(memql.ContextWithFreshRead(ctx), owner), runId)
 	if err != nil || run == nil || !onRetryWait(run, since, i.clock()) {
 		return false
@@ -514,9 +515,10 @@ func (i *Integration) serveRemedy(ctx context.Context, remedy Remedy, kind, runI
 	}
 	ctx, err := i.runOwnerActor(ctx, runId, owner)
 	if err != nil {
-		i.log().Warn("work remedy: could not restore intake authority", "run", runId, "error", err)
+		i.noteRunFailure("work remedy: could not restore intake authority", runId, err)
 		return
 	}
+	i.forgetRunFailure("work remedy: could not restore intake authority", runId)
 	run, err := i.remedyRun(ctx, owner, runId, kind)
 	if err != nil {
 		i.log().Info("work: a claimed remedy found its run no longer waiting on it; nothing to serve",

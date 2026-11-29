@@ -78,6 +78,9 @@ func TestBuiltinStepGateAdmitsAnEmptyCallTheProfileAccepts(t *testing.T) {
 		"packageSweepAbandoned",
 		"packagePollUpstream",
 		"logsSweep",
+		// @args(profile="object") with nothing required: an empty call is
+		// the empty object (meta_commands.go, 2026-11-29).
+		"effectiveCapabilitiesForActor",
 	} {
 		if hits := scan4927Real(t, name); len(hits) != 0 {
 			t.Errorf("%s: want no violation, got %v", name, hits)
