@@ -294,7 +294,12 @@ A call's room records why it ended (`endReason`):
 it and leaves is counted from the booked start, so the call never ends before it begins.
 A host who never came has not left: a guest who opens the call, early, on time or late,
 waits behind its lock, nothing counts down before the booked end, and a host who arrives
-late is let in by the host link and runs the call. After the booked end a call whose host
+late is let in by the host link and runs the call. A room its guest opened names no host
+seat until then: the first host seat admitted to it becomes the room's host seat, which
+is what makes that person the call's facilitator (they run the booking's skill and decide
+what is presented) and is the seat family supervision takes as the guardian's. A later
+holder of the host link is a cohost; the room keeps the seat it names. After the booked
+end a call whose host
 never came is counted from the end: it ends `host_left` the grace later if somebody still
 waits in it, and `empty` if nobody does. **It ends empty only after its booked end**:
 before that, a booked call that empties stays open for the people still to come. A call
