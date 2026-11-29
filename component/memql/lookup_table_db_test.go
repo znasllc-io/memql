@@ -141,9 +141,35 @@ func TestLookupTriggersKeepEveryVersionsEntries(t *testing.T) {
 	}
 	require.Equal(t, append(append([]string{}, moved...), ended...), lookupEntries(t, db, room), "a rewrite in place of a key's field moves its entries")
 
+	// The engine's own write path: an insert that conflicts (ON CONFLICT DO
+	// NOTHING) writes no version, so no entry.
+	_, err = db.NewInsert().Model(&memorynodes.MemoryNode{ID: room, Concept: "v1:calls:room", CreatedAt: t0, CreatedBy: marker,
+		Payload: json.RawMessage(`{"keyId":"v1:calls:key:conflict","status":"open"}`)}).On(`CONFLICT (id, "createdAt") DO NOTHING`).Exec(ctx)
+	require.NoError(t, err)
+	require.Equal(t, append(append([]string{}, moved...), ended...), lookupEntries(t, db, room), "an insert that conflicted wrote entries")
+
+	// A key's condition that stops holding in place takes that key's entry with
+	// it, and one that holds again writes it again.
+	_, err = db.ExecContext(ctx, `UPDATE "MemoryNodes" SET payload = jsonb_set(payload, '{status}', '"ended"') WHERE id = ? AND "createdAt" = ?`, room, t0)
+	require.NoError(t, err)
+	require.NotContains(t, lookupEntries(t, db, room), "30|"+other+"|"+stamp(t0), "the open-rooms entry outlived the room's being open")
+	_, err = db.ExecContext(ctx, `UPDATE "MemoryNodes" SET payload = jsonb_set(payload, '{status}', '"open"') WHERE id = ? AND "createdAt" = ?`, room, t0)
+	require.NoError(t, err)
+	require.Equal(t, append(append([]string{}, moved...), ended...), lookupEntries(t, db, room), "the open-rooms entry did not come back with the room open")
+
+	// A version whose time is rewritten in place keeps its entries, at the new time.
+	t0b := t0.Add(time.Minute)
+	_, err = db.ExecContext(ctx, `UPDATE "MemoryNodes" SET "createdAt" = ? WHERE id = ? AND "createdAt" = ?`, t0b, room, t0)
+	require.NoError(t, err)
+	shifted := []string{
+		"22|g-" + sfx + "|" + stamp(t0b), "24|h-" + sfx + "|" + stamp(t0b), "28|" + key + "|" + stamp(t0b),
+		"30|" + other + "|" + stamp(t0b), "31|" + other + "|" + stamp(t0b),
+	}
+	require.Equal(t, append(append([]string{}, shifted...), ended...), lookupEntries(t, db, room), "a version moved in time left its entries at the old time")
+
 	_, err = db.ExecContext(ctx, `DELETE FROM "MemoryNodes" WHERE id = ? AND "createdAt" = ?`, room, t1)
 	require.NoError(t, err)
-	require.Equal(t, moved, lookupEntries(t, db, room), "a deleted version takes its entries with it")
+	require.Equal(t, shifted, lookupEntries(t, db, room), "a deleted version takes its entries with it")
 
 	// A concept no key serves gets no entry, whatever fields it carries.
 	todo := "v1:todos:todo:lt-" + sfx
@@ -361,6 +387,50 @@ func TestLookupsReadTheTableOnceTheSwitchIsOn(t *testing.T) {
 		}
 	}
 	require.Equal(t, len(memorynodes.LookupKeys), tested, "every key was read through")
+
+	// TWO KEYS OF ONE CONCEPT, INTERSECTED: a room by its key and its guest. The
+	// table intersects the two ranges across all versions, a superset the
+	// latest-version read narrows, so a room whose newest version kept the key
+	// but changed the guest is answered only as of a moment before.
+	t.Run("two keys of one concept, intersected", func(t *testing.T) {
+		const concept = "v1:calls:room"
+		canonical := func(field, v string) string {
+			if c, ok := eng.canonicalizeRelationshipFieldValue(ctx, concept, field, v); ok {
+				if s, isString := c.(string); isString {
+					return s
+				}
+			}
+			return v
+		}
+		k, otherK := canonical("keyId", "ik-"+sfx), canonical("keyId", "ik2-"+sfx)
+		g, otherG := "ig-"+sfx, "ig2-"+sfx
+		base := concept + ":isect-" + sfx
+		both, keyOnly, guestOnly, moved := base+"-both", base+"-key", base+"-guest", base+"-moved"
+		room := func(key, guest string) map[string]any {
+			return map[string]any{"keyId": key, "guestDigest": guest, "status": "open"}
+		}
+		insertLookupVersion(t, writer, both, concept, t0, marker, room(k, g))
+		insertLookupVersion(t, writer, keyOnly, concept, t0, marker, room(k, otherG))
+		insertLookupVersion(t, writer, guestOnly, concept, t0, marker, room(otherK, g))
+		insertLookupVersion(t, writer, moved, concept, t0, marker, room(k, g))
+		insertLookupVersion(t, writer, moved, concept, t1, marker, room(k, otherG))
+		q := fmt.Sprintf("concept==%s && %s && %s", concept, lookupTermSQL("keyId", k, nil), lookupTermSQL("guestDigest", g, nil))
+		for _, c := range []struct {
+			asOf *time.Time
+			want []string
+		}{{nil, []string{both}}, {&between, []string{both, moved}}} {
+			want := append([]string(nil), c.want...)
+			sort.Strings(want)
+			reference, _ := read(t, q, base, c.asOf, nil, true)
+			require.Equal(t, want, reference, "the concept-wide collapse, the reference (asOf %v)", c.asOf)
+			throughIndex, _ := read(t, q, base, c.asOf, nil, false)
+			require.Equal(t, want, throughIndex, "through the indexes (asOf %v)", c.asOf)
+			throughTable, scans := read(t, q, base, c.asOf, allLookupKeysReady(), false)
+			require.Equal(t, want, throughTable, "through the table (asOf %v)", c.asOf)
+			require.NotEmpty(t, scans)
+			require.Contains(t, scans[0], "INTERSECT", "two keys of the finest grain are read as one intersection")
+		}
+	})
 }
 
 // A KEY BEING REFILLED IS READ NOWHERE ONCE THE SWITCH IS ON. Its index may be

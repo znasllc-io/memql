@@ -5725,15 +5725,28 @@ the owner rejected for an installation with no users yet.
 **Fallback and stop conditions.** A step that fails drops nothing: keys that
 are not ready keep the switch off and reads on the indexes, and the job retries
 after a minute. Missing or disabled lookup triggers on the table or any chunk
-pause the job with an error. A refill (operator page) bumps a key's
-generation, so a pass that began before it cannot mark it ready, and it never
-empties the table first: a node reads a key as ready until its next reading of
-the switch after it is marked, so the fill adds and removes entries per stored
-version instead, and entries of versions that are gone take a separate delete.
+(a trigger enabled for replica sessions only counts as disabled) send every
+ready key back to filling, so lookups read whole concepts rather than a table
+that gets no entries, and pause the job with an error; with the triggers back
+the job refills every key by itself. A `TRUNCATE` of `"MemoryNodes"` does the
+same, because converting a plain table to a hypertable truncates it while its
+rows survive in the chunks (measured, TimescaleDB 2.29.0). A drop waits at most
+500 ms for each lock, since every read and write of the table waits behind it;
+one that times out holds every drop 30 s, so a long transaction on the table
+costs one short pause per backoff, not one per step. A drop that fails
+otherwise sets that index aside for ten minutes and the job goes on, so one
+index never stalls the fill or the daily check. A refill (operator page)
+bumps a key's generation, so a pass that began before it cannot mark it ready
+(nor report that it did), and it never empties the table first: a node reads a
+key as ready until its next reading of the switch after it is marked, so the
+fill adds and removes entries per stored version instead, and entries of
+versions that are gone take a separate delete.
 Retries and replica changes keep nothing in memory that matters: a node that
 takes the lease starts the unfinished concept over, and entries are keyed by
 their content. The daily check reads the last two days' versions and repairs
-what is missing or extra (`memql_lookup_table_repairs_total`).
+what is missing or extra (`memql_lookup_table_repairs_total`). A node that has
+never read the switch retries at every tick after a failed reading, since its
+lookups go to indexes that may be gone; one that has read it waits a minute.
 
 **Invariants.** No row of `"MemoryNodes"` is deleted or rewritten. No index is
 dropped while another session builds one on the table, or before the switch
@@ -5746,16 +5759,31 @@ outside the 13 reviewed.
 `component/memql/lookup_table_db_test.go` (the migrated keys, every trigger
 case, every key read three ways latest and as of a moment, a key being refilled,
 the gate); `component/database/lookup_table_job_db_test.go` (the job end to end
-on a scratch database: drops, fill, check, switch, the daily check, a refill,
-the lease, missing triggers); `component/memql/lookup_table_runner_db_test.go`.
+on a scratch database: drops, fill, check, switch, exactly the 13 indexes left,
+the daily check, a refill, a pass that began before a refill, a drop that waits
+for its lock, a drop that fails, the lease, missing and replica-only triggers, a
+truncate); `component/memql/lookup_table_runner_db_test.go` (the first reading
+before the node starts, the handshake, the retry of a node that never read the
+switch). Undoing each fix of the review made its test fail (checked once by
+hand).
 
 **Not verified.** Nothing on production or on TimescaleDB 2.29.1. The suites
 ran on 2.27.1 (the local server), and the lookup and compression tests also on
 2.29.0, the pipeline's database image. Not verified either: two engine replicas
 over one database for the switch itself; the fill's duration on payloads of
-production's size (estimated in minutes from one earlier index build there); a
+production's size (estimated in minutes from one earlier index build there); the
+plans that replace the five dropped indexes, measured on the local copy only; a
 session that switches triggers off writing a keyed row (only the daily check,
 within two days, or a refill would repair it).
+
+**Known limitation.** A fill or check batch reads its versions in one snapshot,
+so a version deleted or rewritten in place by a commit landing during that
+statement can get back an entry its trigger just removed. The entry changes no
+answer, because every candidate is read again at its latest version, but a
+check counts it as a repair (a Warn line and `memql_lookup_table_repairs_total`)
+and an entry of a deleted version stays until the operator page's delete
+removes it. Row locks on every version read would close it at the price of
+writing every page the fill reads, so it is documented rather than closed.
 
 ## Pipeline AI is off until the owner turns it on (2026-10-29)
 

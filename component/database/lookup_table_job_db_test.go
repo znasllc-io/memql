@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -117,6 +119,12 @@ func TestTheLookupJobFillsChecksMovesReadsAndDrops(t *testing.T) {
 			t.Errorf("reviewed index %s was dropped", name)
 		}
 	}
+	// Exactly the reviewed ones: TestMemoryNodesCarriesOnlyTheReviewedIndexes
+	// allows the 32 the job drops, because old migrations still build them on a
+	// new database; here is where each is gone again.
+	if got, want := memoryNodesIndexes(t, db), sortedCopy(memorynodes.ReviewedMemoryNodesIndexes); fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("after the job \"MemoryNodes\" carries %v; want exactly the reviewed %v", got, want)
+	}
 	state, err := memorynodes.ReadLookupTableState(ctx, db)
 	if err != nil {
 		t.Fatal(err)
@@ -142,25 +150,29 @@ func TestTheLookupJobFillsChecksMovesReadsAndDrops(t *testing.T) {
 	t.Run("the daily check repairs a write the triggers did not see", func(t *testing.T) {
 		execScratch(t, db, `DELETE FROM memory_lookup WHERE key = 8 AND value = 'd3'`)
 		insert(t, db, "v1:campaigns:recipient:job-late", "v1:campaigns:recipient", time.Now(), map[string]any{"emailDigest": "late"})
+		// What a write the triggers did not see leaves inside the window: the new
+		// version's entry missing, and an entry no version stands behind.
+		execScratch(t, db, `DELETE FROM memory_lookup WHERE key = 8 AND value = 'late'`)
 		execScratch(t, db, `INSERT INTO memory_lookup (key, value, id, created_at) VALUES (8, 'stale', 'v1:campaigns:recipient:job-late', ?)`,
 			lastVersion(t, db, "v1:campaigns:recipient:job-late"))
 		execScratch(t, db, `UPDATE memory_lookup_storage SET checked_at = clock_timestamp() - interval '25 hours' WHERE singleton`)
-		var extra int64
+		var missing, extra int64
 		for i := 0; i < 200; i++ {
 			step := turn(t, node)
+			missing += step.Missing
 			extra += step.Extra
 			if step.Did == "" && count(t, db, `SELECT count(*) FROM memory_lookup_storage WHERE clock_timestamp() - checked_at < interval '1 hour'`) == 1 {
 				break
 			}
 		}
-		if extra != 1 {
-			t.Fatalf("the daily check found %d extra entries; want the one planted", extra)
+		if missing != 1 || extra != 1 {
+			t.Fatalf("the daily check found %d missing and %d extra entries; want the one of each planted", missing, extra)
 		}
 		if count(t, db, `SELECT count(*) FROM memory_lookup WHERE value = 'stale'`) != 0 {
 			t.Fatal("the extra entry is still there")
 		}
 		if count(t, db, `SELECT count(*) FROM memory_lookup WHERE key = 8 AND value = 'late'`) != 1 {
-			t.Fatal("the new version's entry is missing")
+			t.Fatal("the daily check did not restore the new version's entry")
 		}
 		// The deleted entry belongs to a version older than the window: the
 		// daily check reads the last two days, where a write the triggers did
@@ -229,6 +241,114 @@ func TestTheLookupJobFillsChecksMovesReadsAndDrops(t *testing.T) {
 		}
 	})
 
+	t.Run("a pass that began before a refill cannot mark the key ready", func(t *testing.T) {
+		job = memorynodes.LookupTableJob{}
+		const room = "v1:calls:room"
+		execScratch(t, db, `UPDATE memory_lookup_keys SET state = 'filling', generation = generation + 1 WHERE concept = ?`, room)
+		if step := turn(t, node); step.Did != "fill" || step.Concept != room {
+			t.Fatalf("the refill did not start with the rooms: %+v", step)
+		}
+		// While that pass walks the rooms: a version written through the
+		// triggers, and a second refill.
+		insert(t, db, "v1:calls:room:job-mid", room, time.Now(), map[string]any{
+			"keyId": "v1:calls:key:mid", "mediaServerId": "v1:calls:mediaServer:m", "status": "open", "guestDigest": "gmid"})
+		execScratch(t, db, `UPDATE memory_lookup_keys SET generation = generation + 1 WHERE concept = ?`, room)
+		fills, last, ready := 1, "fill", false
+		for i := 0; i < 2000 && !ready; i++ {
+			step := turn(t, node)
+			if step.Concept != room {
+				continue
+			}
+			if step.Did == "fill" && last != "fill" {
+				fills++
+			}
+			last = step.Did
+			ready = step.Did == "ready"
+		}
+		if !ready {
+			t.Fatal("the rooms were never marked ready")
+		}
+		if fills != 2 {
+			t.Fatalf("the rooms were filled %d times before they were ready; the pass that began before the second refill must not mark them, so want 2", fills)
+		}
+		state, err := memorynodes.ReadLookupTableState(ctx, db)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !state.AllReady {
+			t.Fatal("a key is still filling")
+		}
+		if got := count(t, db, `SELECT count(*) FROM memory_lookup`); got != expectedEntries(t, db) {
+			t.Fatalf("the table holds %d entries; the versions call for %d", got, expectedEntries(t, db))
+		}
+	})
+
+	t.Run("a drop that waits for its lock holds every drop", func(t *testing.T) {
+		restore := memorynodes.SetLookupTableTimingForTest(3, 0, time.Hour)
+		defer restore()
+		job = memorynodes.LookupTableJob{}
+		execScratch(t, db, `CREATE INDEX memory_nodes_work_recovery_idx ON "MemoryNodes" (id)`)
+		execScratch(t, db, `CREATE INDEX memory_nodes_auth_activity_created_at_idx ON "MemoryNodes" ("createdAt")`)
+		// Another transaction holds the table, as an export's long read does.
+		holder, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = holder.Rollback() }()
+		if _, err := holder.ExecContext(ctx, `LOCK TABLE "MemoryNodes" IN ACCESS SHARE MODE`); err != nil {
+			t.Fatal(err)
+		}
+		step := turn(t, node)
+		if step.Did != "drop-blocked" || step.Index != "memory_nodes_work_recovery_idx" {
+			t.Fatalf("the first drop did not report its wait: %+v", step)
+		}
+		for i := 0; i < 5; i++ {
+			if step := turn(t, node); strings.HasPrefix(step.Did, "drop") {
+				t.Fatalf("another drop was tried while drops wait, each one stalling every read and write of the table: %+v", step)
+			}
+		}
+		if err := holder.Rollback(); err != nil {
+			t.Fatal(err)
+		}
+		restore()
+		job = memorynodes.LookupTableJob{}
+		runUntilIdle(t)
+		for _, name := range []string{"memory_nodes_work_recovery_idx", "memory_nodes_auth_activity_created_at_idx"} {
+			if exists(t, db, name) {
+				t.Errorf("index %s was not dropped once the table was free", name)
+			}
+		}
+	})
+
+	t.Run("a drop that fails is set aside and the job goes on", func(t *testing.T) {
+		job = memorynodes.LookupTableJob{}
+		// An index a constraint needs cannot be dropped on its own, however long
+		// the job waits.
+		const name = "memory_nodes_library_folder_lookup_idx"
+		execScratch(t, db, `ALTER TABLE "MemoryNodes" ADD CONSTRAINT `+name+` UNIQUE (id, "createdAt", concept)`)
+		defer execScratch(t, db, `ALTER TABLE "MemoryNodes" DROP CONSTRAINT IF EXISTS `+name)
+		execScratch(t, db, `UPDATE memory_lookup_storage SET checked_at = clock_timestamp() - interval '25 hours' WHERE singleton`)
+		failed := 0
+		for i := 0; i < 200; i++ {
+			step := turn(t, node)
+			if step.Did == "drop-failed" {
+				failed++
+				if step.Index != name || step.Detail == "" {
+					t.Fatalf("a failed drop did not say which index and why: %+v", step)
+				}
+			}
+			if step.Did == "" && count(t, db, `SELECT count(*) FROM memory_lookup_storage WHERE clock_timestamp() - checked_at < interval '1 hour'`) == 1 {
+				break
+			}
+		}
+		if failed != 1 {
+			t.Fatalf("the drop that fails was tried %d times; want once, then set aside", failed)
+		}
+		if count(t, db, `SELECT count(*) FROM memory_lookup_storage WHERE clock_timestamp() - checked_at < interval '1 hour'`) != 1 {
+			t.Fatal("the daily check did not run past a drop that fails")
+		}
+	})
+
 	t.Run("the lease is one node's until it lapses", func(t *testing.T) {
 		if held, err := memorynodes.ClaimLookupTableJob(ctx, db, "another-node"); err != nil || held {
 			t.Fatalf("another node took a lease that is live: %v %v", held, err)
@@ -239,18 +359,104 @@ func TestTheLookupJobFillsChecksMovesReadsAndDrops(t *testing.T) {
 		}
 	})
 
-	t.Run("missing triggers pause the job", func(t *testing.T) {
-		execScratch(t, db, `ALTER TABLE "MemoryNodes" DISABLE TRIGGER memory_lookup_delete`)
-		defer execScratch(t, db, `ALTER TABLE "MemoryNodes" ENABLE TRIGGER memory_lookup_delete`)
-		var paused memorynodes.LookupTableJob
-		step, err := paused.Step(ctx, db)
+	// The lease subtest left the lease with another node.
+	takeLease := func(t *testing.T) {
+		t.Helper()
+		execScratch(t, db, `UPDATE memory_lookup_storage SET lease_until = clock_timestamp() - interval '1 second' WHERE singleton`)
+		job = memorynodes.LookupTableJob{}
+	}
+
+	t.Run("missing triggers send every key back to filling and pause the job", func(t *testing.T) {
+		for _, c := range []struct{ off, on string }{
+			{`ALTER TABLE "MemoryNodes" DISABLE TRIGGER memory_lookup_delete`, `ALTER TABLE "MemoryNodes" ENABLE TRIGGER memory_lookup_delete`},
+			// A trigger enabled for replica sessions only fires for no ordinary one.
+			{`ALTER TABLE "MemoryNodes" ENABLE REPLICA TRIGGER memory_lookup_insert`, `ALTER TABLE "MemoryNodes" ENABLE TRIGGER memory_lookup_insert`},
+		} {
+			execScratch(t, db, c.off)
+			var paused memorynodes.LookupTableJob
+			step, err := paused.Step(ctx, db)
+			execScratch(t, db, c.on)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if step.Problem == "" || step.Did != "" {
+				t.Fatalf("after %q the job went on: %+v", c.off, step)
+			}
+			state, err := memorynodes.ReadLookupTableState(ctx, db)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(state.Ready) != 0 {
+				t.Fatalf("after %q %d keys still read as ready, so lookups would read a table that gets no entries", c.off, len(state.Ready))
+			}
+			// Back: the job fills and checks every key again by itself.
+			takeLease(t)
+			runUntilIdle(t)
+			if state, err = memorynodes.ReadLookupTableState(ctx, db); err != nil || !state.AllReady {
+				t.Fatalf("with the trigger back the keys were not all ready again: %v %v", state.AllReady, err)
+			}
+			if got := count(t, db, `SELECT count(*) FROM memory_lookup`); got != expectedEntries(t, db) {
+				t.Fatalf("the table holds %d entries; the versions call for %d", got, expectedEntries(t, db))
+			}
+		}
+	})
+
+	// Last, because it empties the database.
+	t.Run("a truncate empties the table and sends every key back to filling", func(t *testing.T) {
+		// Converting a plain table with rows to a hypertable truncates it as well
+		// (create_hypertable with migrate_data, measured on TimescaleDB 2.29.0),
+		// and its rows survive in the chunks: so every key is refilled, never
+		// trusted empty.
+		execScratch(t, db, `TRUNCATE "MemoryNodes"`)
+		if got := count(t, db, `SELECT count(*) FROM memory_lookup`); got != 0 {
+			t.Fatalf("after a truncate the table holds %d entries", got)
+		}
+		state, err := memorynodes.ReadLookupTableState(ctx, db)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if step.Problem == "" || step.Did != "" {
-			t.Fatalf("the job went on without its delete trigger: %+v", step)
+		if len(state.Ready) != 0 {
+			t.Fatalf("after a truncate %d keys still read as ready", len(state.Ready))
+		}
+		insert(t, db, "v1:campaigns:recipient:after-truncate", "v1:campaigns:recipient", time.Now(), map[string]any{"emailDigest": "after"})
+		takeLease(t)
+		runUntilIdle(t)
+		if state, err = memorynodes.ReadLookupTableState(ctx, db); err != nil || !state.AllReady {
+			t.Fatalf("after the truncate the keys were not all ready again: %v %v", state.AllReady, err)
+		}
+		if got := count(t, db, `SELECT count(*) FROM memory_lookup`); got != expectedEntries(t, db) || got != 1 {
+			t.Fatalf("the table holds %d entries; the versions call for %d (one)", got, expectedEntries(t, db))
 		}
 	})
+}
+
+// memoryNodesIndexes names the indexes "MemoryNodes" carries, sorted.
+func memoryNodesIndexes(t *testing.T, db *bun.DB) []string {
+	t.Helper()
+	rows, err := db.QueryContext(context.Background(), `SELECT indexname FROM pg_indexes
+	 WHERE schemaname = 'public' AND tablename = 'MemoryNodes' ORDER BY indexname`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, name)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func sortedCopy(in []string) []string {
+	out := append([]string(nil), in...)
+	sort.Strings(out)
+	return out
 }
 
 func insert(t *testing.T, db *bun.DB, id, concept string, at time.Time, payload map[string]any) {

@@ -34,11 +34,19 @@ package memql
 //
 // # What it reports
 //
-// A dropped index and a concept made ready are Info lines. A check that found
-// entries missing or extra is an Error line and memql_lookup_table_repairs_total:
-// the entries are already repaired, but a write reached "MemoryNodes" without
-// the triggers. Missing triggers are an Error line every minute until they are
-// back; nothing is filled, marked or dropped meanwhile.
+// A dropped index, a drop that waits for the table and a concept made ready are
+// Info lines; a drop that failed otherwise is an Error line, and the job goes on
+// without that index. A check that found entries missing or extra is a Warn line
+// and memql_lookup_table_repairs_total: the entries are already repaired;
+// repairs on every daily check mean writes reach "MemoryNodes" without the
+// triggers, while a few during a fill can be versions deleted or rewritten as it
+// read them. Missing triggers are an Error line every minute until they are
+// back: every key is back to filling, so lookups read whole concepts, and
+// nothing is filled, marked or dropped meanwhile.
+//
+// A node that has never read the switch retries at every tick after a failed
+// reading, not after the backoff (pass): until it reads it, its lookups go to
+// the indexes, which may be gone.
 //
 // Tests: lookup_table_db_test.go (the read path in both places), and
 // component/database lookup_table_job_db_test.go (the job end to end).
@@ -101,6 +109,9 @@ type LookupTableRunner struct {
 	interval time.Duration
 	idle     time.Duration
 	job      memorynodes.LookupTableJob
+	// lastWarn spaces the warnings of failed readings; only run's goroutine
+	// touches it.
+	lastWarn time.Time
 }
 
 // NewLookupTableRunner builds the runner for one node. provider and nodeID are
@@ -160,14 +171,29 @@ func (r *LookupTableRunner) run(ctx context.Context, markStarted func()) error {
 }
 
 // pass runs step under the tick's deadline and answers when the next may run.
+//
+// After a failure, a node that has read the switch once waits the backoff:
+// what it last read is at most one reading old. A node that has never read it
+// tries again at the next tick instead, because until it has, its lookups go
+// to the indexes, and once the job has dropped them an index-shaped lookup
+// reads every version's payload of its concept. The warning is at most one per
+// backoff either way.
 func (r *LookupTableRunner) pass(ctx context.Context, now time.Time, step func(context.Context) error) time.Time {
 	stepCtx, cancel := context.WithTimeout(ctx, lookupTableDeadline)
 	defer cancel()
-	if err := step(stepCtx); err != nil && ctx.Err() == nil {
-		r.logger.Warn("lookup table: reading the switch failed", "error", err, "retryIn", lookupTableBackoff.String())
-		return now.Add(lookupTableBackoff)
+	err := step(stepCtx)
+	if err == nil || ctx.Err() != nil {
+		return time.Time{}
 	}
-	return time.Time{}
+	retryAfter := now.Add(lookupTableBackoff)
+	if r.engine.lookupTable.Load() == nil {
+		retryAfter = time.Time{}
+	}
+	if r.lastWarn.IsZero() || now.Sub(r.lastWarn) >= lookupTableBackoff {
+		r.lastWarn = now
+		r.logger.Warn("lookup table: reading the switch failed", "error", err, "neverRead", retryAfter.IsZero())
+	}
+	return retryAfter
 }
 
 // tick reads the switch and gives this node's word in the handshake: it reads
@@ -264,14 +290,22 @@ func (r *LookupTableRunner) report(step memorynodes.LookupTableStep) {
 	switch step.Did {
 	case "drop-unneeded", "drop-retired":
 		r.logger.Info("lookup table: dropped an index of \"MemoryNodes\"", "index", step.Index, "why", step.Did)
+	case "drop-blocked":
+		r.logger.Info("lookup table: an index drop waits for the table, and every drop with it", "index", step.Index, "why", step.Detail)
+	case "drop-failed":
+		r.logger.Error("lookup table: dropping an index failed; the job goes on without it and tries it again later",
+			"index", step.Index, "error", step.Detail)
 	case "ready":
 		r.logger.Info("lookup table: a concept's lookups are complete", "concept", step.Concept)
 	}
 	if step.Missing+step.Extra > 0 {
+		// Usually a write the triggers did not see; a version deleted or
+		// rewritten while the check read it can leave one too
+		// (memorynodes.LookupTableStep). Either way the entries are right now.
 		metrics.LookupTableRepaired(metrics.LookupTableMissing, step.Missing)
 		metrics.LookupTableRepaired(metrics.LookupTableExtra, step.Extra)
-		r.logger.Error("lookup table: a check found entries missing or extra and repaired them; "+
-			"a write reached \"MemoryNodes\" without the lookup triggers",
+		r.logger.Warn("lookup table: a check repaired entries; repairs on every daily check mean writes reach \"MemoryNodes\" "+
+			"without the lookup triggers, a few at a fill mean versions changed while it read them",
 			"concept", step.Concept, "check", step.Did, "missing", step.Missing, "extra", step.Extra)
 	}
 	if step.Problem != "" {

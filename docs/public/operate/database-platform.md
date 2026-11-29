@@ -684,6 +684,10 @@ record: `docs/superpowers/specs/2026-11-29-memory-nodes-lookup-table-design.md`.
 - **Who writes it.** The database, through row triggers on `MemoryNodes`, in
   the same transaction as the version. Every writer is covered: the engine,
   maintenance jobs, restores and an older engine still running in a rollout.
+  A `TRUNCATE` of `MemoryNodes` empties the table and sends every key back to
+  filling, because it is not always the end of the rows: converting a plain
+  table to a hypertable, as an installation that gains TimescaleDB later does
+  at its next start, copies the rows into chunks and then truncates the table.
 - **Two lookups stay indexes**, because readers outside the engine need their
   answer exact: the work journal (`memory_nodes_work_journal_lookup_idx`) and
   the sign-in session (`memory_nodes_auth_session_hash_lookup_idx`).
@@ -710,7 +714,12 @@ Locally the fill wrote 714,336 entries in 10 seconds. On production the three
 lookups on runs read every run version twice, once to fill and once to check:
 minutes after the last pod is up. If a step fails, nothing is dropped: keys
 that are not ready keep the switch off and reads on the indexes, and the job
-logs an error and tries again. Once a day the job checks the versions written
+logs an error and tries again. A drop waits at most half a second for the
+table, because every read and write of it waits behind the drop meanwhile;
+when one times out, every drop waits 30 seconds, so a long transaction on the
+table (an export, a slow read) costs one short pause per half minute. A drop
+that fails for another reason is logged as an error and set aside for ten
+minutes, and the job goes on. Once a day the job checks the versions written
 in the last two days and repairs any entry that is missing or extra.
 
 Nothing here deletes or rewrites a row of `MemoryNodes`. Every index it drops
@@ -734,14 +743,17 @@ SELECT indexname FROM pg_indexes
  ORDER BY indexname;
 ```
 
-Log lines start `lookup table:`: a dropped index and a concept made ready are
-Info lines; a check that repaired entries, and a job paused because a lookup
-trigger is missing or disabled on some chunk, are Error lines. Metrics:
+Log lines start `lookup table:`. A dropped index, a drop that waits for the
+table and a concept made ready are Info lines; a check that repaired entries is
+a Warn line; a drop that failed, and a job paused because a lookup trigger is
+missing or disabled on some chunk, are Error lines. Metrics:
 `memql_lookup_table_reads` is 1 on a node that reads the table, and
 `memql_lookup_table_repairs_total{kind="missing|extra"}` counts entries the
-job repaired. Any increase of the second means a write reached `MemoryNodes`
+job repaired. Repairs at every daily check mean writes reach `MemoryNodes`
 without the triggers, for example from a session that switched triggers off
-(`session_replication_role = replica`), and deserves a look.
+(`session_replication_role = replica`), and deserve a look. A few during the
+fill can be versions deleted or rewritten in place while the check read them,
+whose entries it put back; such an entry is never returned.
 
 ### Refilling the table
 
@@ -777,9 +789,12 @@ DELETE FROM memory_lookup l
 
 If the trigger function ever failed writes, dropping the four triggers
 (`memory_lookup_insert`, `_update`, `_delete`, `_truncate` on `MemoryNodes`)
-restores writes at once. The job then pauses with an error until they are put
-back, from the `CREATE TRIGGER` statements in the migration file, after which
-every key is refilled with the statement above.
+restores writes at once. Within seconds the job sends every key back to
+filling, so lookups read whole concepts (slow, never wrong) rather than a table
+that misses every row written since, and it pauses with an error until the
+triggers are back, from the `CREATE TRIGGER` statements in the migration file.
+Then it refills every key by itself. A trigger disabled, or enabled for replica
+sessions only, counts as missing.
 
 ### Rolling back to an older engine
 

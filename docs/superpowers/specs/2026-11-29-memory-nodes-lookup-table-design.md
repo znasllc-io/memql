@@ -224,7 +224,7 @@ whole concepts, so rebuild the indexes first.
   fill or written by the trigger. Checked locally.
 - **One full check before reads move, and the same check every night.** It is
   the only way a hole is found. A missing entry is repaired, counted and
-  logged as an error.
+  logged (as a warning: see the review below).
 - **The reader handshake.** Without it an old pod still running during the
   roll would send lookups against indexes that are gone.
 - **No table read in a migration, and five-second lock waits.** The migration
@@ -234,6 +234,39 @@ whole concepts, so rebuild the indexes first.
   rows to return 2 (local).
 - **No key on the six liveness concepts.** A heartbeat-only write never
   becomes a version, so no trigger fires for it. As today.
+
+## Changed by the independent review, as built
+
+An independent review of the build (2026-11-29) found six faults, none of which
+returns a wrong row while the triggers are in place. Each is fixed with a test
+that fails when the fix is undone:
+
+- **A trigger outage left every key ready**, so lookups read a table that got
+  no entries. Missing or disabled triggers (a trigger enabled for replica
+  sessions only counts as disabled) now send every key back to filling, and
+  the job refills them by itself when the triggers are back.
+- **A truncate left every key ready over an empty table.** Converting a plain
+  table with rows to a hypertable truncates it while the rows survive in the
+  chunks (measured, TimescaleDB 2.29.0), so a truncate now sends every key back
+  to filling too.
+- **A drop waiting for its lock could stall the table again at every step.**
+  It waits at most 500 ms now, and after one that timed out every drop waits
+  30 seconds.
+- **One drop that failed for good was retried first forever**, so nothing else
+  ran. It is now set aside for ten minutes and the job goes on.
+- **A pass that began before a refill reported its concept ready** although
+  the generation guard had kept the key filling. It no longer reports it.
+- **A node whose first reading of the switch failed waited a minute** with its
+  lookups on indexes that may be gone. It now retries at every tick.
+
+One finding stays documented rather than closed: a batch reads its versions in
+one snapshot, so a version deleted or rewritten while the statement runs can
+get back an entry its trigger removed. That changes no answer (every candidate
+is read again) and is counted as a repair, which is why repairs are a warning.
+Closing it would take a row lock on every version the fill reads. The five
+unneeded drops are not gated by the reader handshake: the reads that could use
+them are the same in the old engine and the new, so gating would change no
+plan; the plans that replace them were measured locally only.
 
 ## What was cut
 

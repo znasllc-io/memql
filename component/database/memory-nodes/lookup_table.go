@@ -332,18 +332,26 @@ func ClaimLookupTableJob(ctx context.Context, db bun.IDB, nodeID string) (bool, 
 // LookupTableStep says what one step of the job did.
 type LookupTableStep struct {
 	// Did is what the step was: "" when there was nothing to do, "drop-unneeded",
-	// "fill", "check", "ready", "drop-retired" or "window" (the daily check).
+	// "fill", "check", "ready", "drop-retired", "window" (the daily check),
+	// "drop-blocked" (a drop that could not have its lock; every drop waits) or
+	// "drop-failed" (a drop that failed otherwise; that index is set aside).
 	Did     string
 	Concept string
 	Index   string
+	// Detail says why a drop was blocked or failed.
+	Detail string
 	// Missing and Extra count, in a check or the daily check, the entries the
 	// versions called for that the table lacked (written now) and the entries
-	// no version stands behind (removed now). Either is a hole the triggers
-	// should have prevented, and the caller logs it as an error.
+	// no version stands behind (removed now). Usually either is a write the
+	// triggers did not see. A version deleted or rewritten in place while the
+	// check read it can also leave one: the check's statement reads the
+	// versions in one snapshot and writes after a newer commit, so it can put
+	// back an entry that commit removed. Such an entry is a candidate the read
+	// finds no matching latest row for, so it changes no answer.
 	Missing, Extra int64
 	// Problem is set when the job cannot go on: the triggers are missing or
-	// disabled on some relation of "MemoryNodes". Nothing is filled, marked or
-	// dropped while it is.
+	// disabled on some relation of "MemoryNodes". Every key is back to filling
+	// and nothing is filled, marked or dropped while it is.
 	Problem string
 }
 
@@ -356,18 +364,25 @@ var (
 	// drops the 27 lookup indexes: every node re-reads the switch every five
 	// seconds, so by then none sends a lookup through an index.
 	lookupDropDelay = time.Minute
-	// lookupDropBackoff spaces a drop that could not get its lock.
+	// lookupDropBackoff is how long every drop waits after one could not get
+	// its lock, or while another session builds an index on the table.
 	lookupDropBackoff = 30 * time.Second
+	// lookupDropFailedBackoff is how long an index whose drop failed otherwise
+	// is set aside, so one index never stalls the fill or the daily check.
+	lookupDropFailedBackoff = 10 * time.Minute
 	// lookupCheckEvery and lookupCheckWindow: once a day the job checks the
 	// versions written in the last two days. A hole can open only through a
 	// write the triggers did not see, and those are recent; a full check is a
 	// refill (the operator page).
 	lookupCheckEvery  = 24 * time.Hour
 	lookupCheckWindow = 48 * time.Hour
-	// lookupDropLockTimeout bounds how long a DROP INDEX waits for the table's
-	// ACCESS EXCLUSIVE lock. While it waits, every later read and write of the
-	// table queues behind it, so the wait is short and the drop retried.
-	lookupDropLockTimeout = "2s"
+	// lookupDropLockTimeout bounds how long a DROP INDEX waits for each lock
+	// it needs (ACCESS EXCLUSIVE on the table and each chunk). While it waits,
+	// every later read and write of the table queues behind it, so the wait is
+	// short, and after one that ran out every drop waits lookupDropBackoff: a
+	// transaction that holds the table for minutes (an export's snapshot, a
+	// slow read) costs one half-second stall per backoff, not one per step.
+	lookupDropLockTimeout = "500ms"
 )
 
 // SetLookupTableTimingForTest shortens the job's waits and batches, and returns
@@ -382,9 +397,12 @@ func SetLookupTableTimingForTest(batch int, dropDelay, dropBackoff time.Duration
 // Nothing of it is saved: a node that takes the job over starts the concept it
 // finds unfinished over, so a restart costs a repeated read, never a hole.
 type LookupTableJob struct {
-	pass     *lookupPass
-	window   []string // concepts the daily check has still to read
-	lastDrop map[string]time.Time
+	pass   *lookupPass
+	window []string // concepts the daily check has still to read
+	// dropsHeldUntil holds every drop after one could not get its lock;
+	// dropRetryAt sets aside one index whose drop failed otherwise.
+	dropsHeldUntil time.Time
+	dropRetryAt    map[string]time.Time
 }
 
 // lookupPass is one walk of one concept's versions.
@@ -403,17 +421,27 @@ type lookupPass struct {
 // marking a concept ready, or one batch of the daily check. It holds no lock
 // a writer waits for except a DROP INDEX's, which is bounded.
 func (j *LookupTableJob) Step(ctx context.Context, db *bun.DB) (LookupTableStep, error) {
-	if j.lastDrop == nil {
-		j.lastDrop = map[string]time.Time{}
+	if j.dropRetryAt == nil {
+		j.dropRetryAt = map[string]time.Time{}
 	}
 	missing, err := missingLookupTriggers(ctx, db)
 	if err != nil {
 		return LookupTableStep{}, err
 	}
 	if len(missing) > 0 {
+		// Writes are getting no entries, so no key is complete any more. Every
+		// key goes back to filling: every node reads those lookups from the whole
+		// concept (slow, never wrong) instead of from a table that misses every
+		// row written since, and the job fills and checks them again by itself
+		// once the triggers are back. Only ready keys are touched, so a long
+		// outage does not bump a generation every step; the pass in memory is
+		// dropped, so none that began before can mark a key.
 		j.pass, j.window = nil, nil
+		if _, err := db.ExecContext(ctx, `UPDATE memory_lookup_keys SET state = 'filling', generation = generation + 1 WHERE state = 'ready'`); err != nil {
+			return LookupTableStep{}, err
+		}
 		return LookupTableStep{Problem: "the lookup triggers are missing or disabled on " + strings.Join(missing, ", ") +
-			"; nothing is filled, marked ready or dropped until they are back"}, nil
+			"; every key is back to filling, so lookups read whole concepts, and nothing is filled, marked ready or dropped until the triggers are back"}, nil
 	}
 	if j.pass != nil {
 		return j.continuePass(ctx, db)
@@ -499,8 +527,15 @@ func (j *LookupTableJob) continuePass(ctx context.Context, db *bun.DB) (LookupTa
 			j.pass = &lookupPass{concept: p.concept, mode: "check", generation: p.generation}
 			return step, nil
 		}
-		if _, err := db.ExecContext(ctx, `UPDATE memory_lookup_keys SET state = 'ready'
-		 WHERE concept = ? AND state = 'filling' AND generation <= ?`, p.concept, p.generation); err != nil {
+		res, err := db.ExecContext(ctx, `UPDATE memory_lookup_keys SET state = 'ready'
+		 WHERE concept = ? AND state = 'filling' AND generation <= ?`, p.concept, p.generation)
+		if err != nil {
+			return step, err
+		}
+		if marked, err := res.RowsAffected(); err != nil || marked == 0 {
+			// A refill, or the triggers going missing, bumped a key's generation
+			// after this pass began: the pass proves nothing about it, and the
+			// next step starts the concept over.
 			return step, err
 		}
 		step.Did = "ready"
@@ -532,7 +567,17 @@ func (j *LookupTableJob) continuePass(ctx context.Context, db *bun.DB) (LookupTa
 //
 // What it cannot see: an entry whose version no longer exists, written by a
 // delete the trigger did not see. Such an entry is a candidate whose latest
-// row the read finds missing, so it changes no answer.
+// row the read finds missing, so it changes no answer. The one snapshot has a
+// cost too: a version deleted or rewritten in place by a commit that lands
+// while the statement runs had its entries removed by its trigger, and the
+// statement, which read the version before that commit, writes them back
+// (LookupTableStep's Missing and Extra say what that does to a check).
+//
+// staged-data: MUST-NOT-GATE -- the entries must cover every stored version,
+// as the triggers write them: gated, a staged concept's versions would have no
+// entries, its lookups would miss them once it publishes, and every check
+// would count them missing. The engine's read of each candidate applies the
+// staged-data gate, as it does to every row.
 func reconcileLookupBatch(ctx context.Context, db bun.IDB, p *lookupPass) (read int, missing, extra int64, lastID string, lastAt time.Time, err error) {
 	var versions, order string
 	args := []any{p.concept}
@@ -616,9 +661,15 @@ func lookupConcepts() []string {
 
 // missingLookupTriggers names every relation of "MemoryNodes" -- the hypertable
 // and each chunk, where TimescaleDB copies a row trigger -- lacking an enabled
-// lookup trigger, and the hypertable when its truncate trigger is missing. A
-// trigger switched off for one session (session_replication_role) leaves no
-// trace here; the daily check is what finds what such a session wrote.
+// lookup trigger, and the hypertable when its truncate trigger is missing.
+// Enabled means it fires for an ordinary session: 'O' (the default) or 'A'
+// (always). 'D' is disabled, and 'R' fires only in a replica session, which
+// for ordinary writes is the same. A trigger switched off for one session
+// (session_replication_role) leaves no trace here; the daily check is what
+// finds what such a session wrote.
+//
+// staged-data: INDIFFERENT -- it reads the catalog (pg_inherits, pg_trigger)
+// for "MemoryNodes" and its chunks, never a row.
 func missingLookupTriggers(ctx context.Context, db bun.IDB) ([]string, error) {
 	rows, err := db.QueryContext(ctx, `WITH rels AS (
 	  SELECT to_regclass('"MemoryNodes"') AS oid
@@ -627,10 +678,10 @@ func missingLookupTriggers(ctx context.Context, db bun.IDB) ([]string, error) {
 	)
 	SELECT r.oid::regclass::text || ' ' || t.name
 	  FROM rels r CROSS JOIN unnest(?::text[]) AS t(name)
-	 WHERE NOT EXISTS (SELECT 1 FROM pg_trigger g WHERE g.tgrelid = r.oid AND g.tgname = t.name AND g.tgenabled <> 'D')
+	 WHERE NOT EXISTS (SELECT 1 FROM pg_trigger g WHERE g.tgrelid = r.oid AND g.tgname = t.name AND g.tgenabled IN ('O', 'A'))
 	UNION ALL
 	SELECT '"MemoryNodes" memory_lookup_truncate'
-	 WHERE NOT EXISTS (SELECT 1 FROM pg_trigger g WHERE g.tgrelid = to_regclass('"MemoryNodes"') AND g.tgname = 'memory_lookup_truncate' AND g.tgenabled <> 'D')
+	 WHERE NOT EXISTS (SELECT 1 FROM pg_trigger g WHERE g.tgrelid = to_regclass('"MemoryNodes"') AND g.tgname = 'memory_lookup_truncate' AND g.tgenabled IN ('O', 'A'))
 	ORDER BY 1`, pgdialect.Array(lookupTriggers))
 	if err != nil {
 		return nil, err
@@ -647,14 +698,32 @@ func missingLookupTriggers(ctx context.Context, db bun.IDB) ([]string, error) {
 	return out, rows.Err()
 }
 
-// dropNext drops the first index of names that still exists, unless it was
-// tried within lookupDropBackoff. A drop that cannot get its lock in
-// lookupDropLockTimeout is not an error: the next step tries another, and this
-// one again later. Nothing is dropped while another session is building an
-// index on the table, which a drop would break.
+// dropNext drops the first index of names that still exists, and reports
+// whether the step did anything with one.
+//
+//   - A drop that cannot get a lock within lookupDropLockTimeout means some
+//     transaction holds the table, and while a drop waits every later read
+//     and write of the table waits behind it. So EVERY drop waits
+//     lookupDropBackoff after one ran out, and the step says so
+//     ("drop-blocked"); trying the next index at once would stall the table
+//     again at every step for as long as that transaction lasts.
+//   - Nothing is dropped while another session builds an index on the table,
+//     which a drop would break: every drop waits the same way.
+//   - A drop that fails otherwise (a constraint that needs the index, an index
+//     the engine's role does not own) will not succeed by waiting a few
+//     seconds. That index is set aside for lookupDropFailedBackoff and the step
+//     says so ("drop-failed"), so the job goes on with the fill and the daily
+//     check instead of retrying the one index first forever.
+//
+// staged-data: INDIFFERENT -- it reads the catalog (to_regclass,
+// pg_stat_progress_create_index) for "MemoryNodes", never a row.
 func (j *LookupTableJob) dropNext(ctx context.Context, db *bun.DB, names []string, did string) (LookupTableStep, bool, error) {
+	now := time.Now()
+	if now.Before(j.dropsHeldUntil) {
+		return LookupTableStep{}, false, nil
+	}
 	for _, name := range names {
-		if time.Since(j.lastDrop[name]) < lookupDropBackoff {
+		if now.Before(j.dropRetryAt[name]) {
 			continue
 		}
 		var exists, building bool
@@ -669,9 +738,10 @@ func (j *LookupTableJob) dropNext(ctx context.Context, db *bun.DB, names []strin
 		if !exists {
 			continue
 		}
-		j.lastDrop[name] = time.Now()
 		if building {
-			return LookupTableStep{}, false, nil
+			j.dropsHeldUntil = now.Add(lookupDropBackoff)
+			return LookupTableStep{Did: "drop-blocked", Index: name,
+				Detail: `another session is building an index on "MemoryNodes"`}, true, nil
 		}
 		err := db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
 			if _, err := tx.ExecContext(ctx, `SET LOCAL lock_timeout = '`+lookupDropLockTimeout+`'`); err != nil {
@@ -680,13 +750,20 @@ func (j *LookupTableJob) dropNext(ctx context.Context, db *bun.DB, names []strin
 			_, err := tx.ExecContext(ctx, `DROP INDEX IF EXISTS ?`, bun.Ident(name))
 			return err
 		})
-		if isLockNotAvailable(err) {
-			return LookupTableStep{}, false, nil
+		switch {
+		case err == nil:
+			return LookupTableStep{Did: did, Index: name}, true, nil
+		case ctx.Err() != nil:
+			return LookupTableStep{}, false, err
+		case isLockNotAvailable(err):
+			j.dropsHeldUntil = now.Add(lookupDropBackoff)
+			return LookupTableStep{Did: "drop-blocked", Index: name,
+				Detail: `another transaction holds "MemoryNodes"; every drop waits ` + lookupDropBackoff.String()}, true, nil
+		default:
+			j.dropRetryAt[name] = now.Add(lookupDropFailedBackoff)
+			return LookupTableStep{Did: "drop-failed", Index: name,
+				Detail: fmt.Sprintf("%v; this index is set aside for %s", err, lookupDropFailedBackoff)}, true, nil
 		}
-		if err != nil {
-			return LookupTableStep{}, false, fmt.Errorf("dropping %s: %w", name, err)
-		}
-		return LookupTableStep{Did: did, Index: name}, true, nil
 	}
 	return LookupTableStep{}, false, nil
 }

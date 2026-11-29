@@ -142,12 +142,19 @@ BEGIN
 END
 $$;
 
--- An emptied table holds no versions, so its lookups hold no entries. The keys
--- stay ready: an empty table is a complete one.
+-- A truncate empties the entries, and every key goes back to filling. A
+-- truncate is not always the end of the rows: converting a plain table with
+-- rows to a hypertable (create_hypertable with migrate_data, which an
+-- installation that gains TimescaleDB later gets at its next start) copies
+-- every row into chunks and then truncates the root, firing this trigger
+-- (measured on TimescaleDB 2.29.0). Ready keys over an empty table would then
+-- miss every row; filling keys read whole concepts until the job has written
+-- the entries again from whatever rows there are.
 CREATE FUNCTION memory_lookup_on_truncate() RETURNS trigger
 LANGUAGE plpgsql SET search_path FROM CURRENT AS $$
 BEGIN
   TRUNCATE memory_lookup;
+  UPDATE memory_lookup_keys SET state = 'filling', generation = generation + 1;
   RETURN NULL;
 END
 $$;
