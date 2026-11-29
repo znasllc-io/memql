@@ -278,6 +278,14 @@ The heart of the system - executes all MemQL queries.
   `memql.ContextWithFreshRead` (`fresh_read.go`, memql#5431): that one call
   is answered by the database and neither consults nor fills the cache,
   while the same query stays cached for every other caller.
+- **One-row reads reuse a plan** - a read whose filter requires one row id
+  (`row.id == X` beside its concept) is scanned through `memql_latest_node`
+  (`memql/latest_scan_point.go`). That statement names no table, so
+  PostgreSQL plans no chunk of the hypertable for it. A list, a membership
+  (`row.id in [...]`) and an id under `||` or `!` name the hypertable and are
+  planned across every chunk and index on every call, which costs more as
+  chunks and indexes are added. The function keeps plans on its connection,
+  never rows.
 
 ---
 

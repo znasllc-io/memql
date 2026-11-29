@@ -22,7 +22,11 @@ func (h *pauseCacheRead) BeforeQuery(ctx context.Context, _ *bun.QueryEvent) con
 	return ctx
 }
 func (h *pauseCacheRead) AfterQuery(ctx context.Context, e *bun.QueryEvent) {
-	point := strings.Contains(e.Query, "public.memql_latest_node(")
+	// The read is paused after its LAST read of the row: the true-latest reload
+	// (loadLatestNodes), not the scan before it. A read of one id scans through
+	// the same function (latest_scan_point.go), and a pause after that scan
+	// would let the reload see the write the test makes while it waits.
+	point := strings.HasPrefix(e.Query, "SELECT * FROM public.memql_latest_node(")
 	batch := strings.Contains(e.Query, "MemoryNodes") && strings.Contains(e.Query, "id IN (")
 	if ctx.Value(pauseCacheReadKey{}) != true || e.Err != nil || !strings.HasPrefix(e.Query, "SELECT") || !(point || batch) {
 		return
