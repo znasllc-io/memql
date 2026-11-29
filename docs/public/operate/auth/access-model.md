@@ -1301,9 +1301,15 @@ on one replica and decided on another, in
 `app/scoped_email_statistics_gate_test.go`).
 
 - A decision about an account is the engine's per-organization decision
-  (`organizationCapabilityDecision`, `component/memql/organization_ownership.go`).
-  It keeps that account's groups and the groups of no account, and names the
-  account on the subject, so every group it carries takes part.
+  (`organizationCapabilityDecision`, `component/memql/organization_ownership.go`),
+  or the groups guard's decision about who may manage an account's groups
+  (`requireOrganizationCapability`, `integrations/groups/guards.go`), which a
+  cluster operator meets too. Each keeps that account's groups and the groups
+  of no account, and names the account on the subject, so every group it
+  carries takes part and no group of another account does, the primary
+  account's included
+  (`TestManagingAClientsGroupsIsDecidedAboutThatClient`, in
+  `integrations/groups/organization_capability_db_test.go`).
 - Whether the person is primary staff is read off the role the call carries,
   when that role is theirs, so an ordinary session costs no read
   (`TestOnlyASubjectWhoseRoleIsNotItsOwnCostsTheRoleRead`). Work under a
@@ -1330,14 +1336,10 @@ The question is asked in the one place every gate's group grants are read
 (`readGrants`, `component/auth/grant_resolver.go`;
 `TestAGroupThatDoesNotBindASubjectDecidesNothingForThem`,
 `TestADecisionAboutAnAccountBindsEveryGroupItCarries`) and answered from rows by
-the engine (`GroupsBinding`, `component/memql/rbac_grants.go`). Two places do
-not follow the rule. Starting a [role test](role-testing.md) reads a
+the engine (`GroupsBinding`, `component/memql/rbac_grants.go`). One gate does
+not follow the rule: starting a [role test](role-testing.md) reads a
 developer's group grants itself and refuses on any deny, a client group's
-included (`testingGate`, `component/identity/roletest/service.go`). And a
-cluster operator's management of an account's groups
-(`requireOrganizationCapability`, `integrations/groups/guards.go`) is decided as
-a question about the cluster, so a client's grants on `group` do not bind the
-primary staff in its group there (by reading the code; no test pins it).
+included (`testingGate`, `component/identity/roletest/service.go`).
 
 Grants are read **per request** and memoised beside the account scope; there
 is no cache and no cross-node reload, so a grant written on one replica is

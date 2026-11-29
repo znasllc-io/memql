@@ -515,13 +515,16 @@ first half of step 1 (what adds); the second half adds its own.
   another account), allow and deny alike, while in a decision about the account
   they bind them as they bind the client's own people, so a deny on a client's
   group still keeps them out of that organization's data as on `main`, and the
-  grant writer's rank check is the one on `main`. Nothing changes for anybody
-  else, for a custom group with no account, or for a group of the primary
-  account. Two places do not follow the rule: starting a role test reads a
-  developer's group grants itself and refuses on any deny, a client group's
-  included, and a cluster operator's management of an account's groups is
-  decided as a question about the cluster, so a client's grants on `group` do
-  not bind them there. Both are left for a decision.
+  grant writer's rank check is the one on `main`. Nothing else changes for
+  anybody who is not primary staff, for a custom group with no account, or for
+  a group of the primary account. Who may manage an account's groups is
+  decided about that account too, for a cluster operator as for the client's
+  own people: only that account's groups and the groups of no account take
+  part, as in the engine's decisions about one organization, so for an operator
+  neither another client's group nor the primary account's group reaches that
+  decision any longer. One gate does not follow the rule: starting a role test
+  reads a developer's group grants itself and refuses on any deny, a client
+  group's included. That is left for a decision.
 
 Found on the way and not changed, for the owner to decide:
 
