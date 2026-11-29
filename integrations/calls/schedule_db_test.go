@@ -500,7 +500,12 @@ func TestCancelKillsBothLinks(t *testing.T) {
 
 	require.NoError(t, cw.svc.Cancel(ctx, sess, sc.ID))
 	require.Equal(t, "cancelled", cw.row(scheduledCallConcept, sc.ID)["status"])
-	require.Equal(t, versions+1, cw.versions(scheduledCallConcept, sc.ID))
+	// Two versions, not one: the cancel, which also marks the booking for its calendar
+	// (calendarPending), and the delivery that follows every booking write and clears the
+	// mark (booking_calendar_sync.go). This key has no linked calendar, so the delivery
+	// changes nothing but the mark.
+	require.Equal(t, versions+2, cw.versions(scheduledCallConcept, sc.ID))
+	require.NotEqual(t, true, cw.row(scheduledCallConcept, sc.ID)["calendarPending"], "the cancel left the booking waiting for a calendar nobody linked")
 	for _, body := range []callrules.JoinBody{{Token: sc.GuestToken}, {HostToken: sc.HostToken}} {
 		res, out, err := cw.joinBy(body)
 		requireRefused(t, res, err, callrules.ErrEnded, callrules.ReasonCancelled)
@@ -513,7 +518,7 @@ func TestCancelKillsBothLinks(t *testing.T) {
 	require.Len(t, cw.rowsOf(sessionConcept), 1, "a join to a cancelled call wrote a session")
 
 	require.NoError(t, cw.svc.Cancel(ctx, sess, sc.ID), "cancelling twice is an error")
-	require.Equal(t, versions+1, cw.versions(scheduledCallConcept, sc.ID), "a second cancel wrote the booking")
+	require.Equal(t, versions+2, cw.versions(scheduledCallConcept, sc.ID), "a second cancel wrote the booking")
 	_, err := cw.moveTo(sess, sc.ID, 2*time.Hour, 30, "")
 	requireReason(t, err, callrules.ErrEnded, callrules.ReasonCancelled)
 
