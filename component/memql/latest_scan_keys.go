@@ -25,6 +25,13 @@ import (
 // enumeration to the ids that index finds (latestLookupKeys). A mandatory
 // row.createdAt lower bound narrows it to the versions written since
 // (latestScanLowerBounds).
+//
+// A read whose filter requires ONE row id does not come here:
+// executeCombinedFilterQuery reads that row through the latest-node function
+// first (latestPointScan), because this enumeration and the payload probe
+// joined to it each name the hypertable and are planned across every chunk on
+// every call. The id conjuncts pushed down here are the rest: a
+// membership, several ids, an inequality, two equalities that disagree.
 func (e *MemQLEngine) latestScanKeys(expr ExpressionNode, timestamp *time.Time) *bun.SelectQuery {
 	concept, terms, ids := latestScanTerms(expr, e.specBody)
 	if concept == "" {

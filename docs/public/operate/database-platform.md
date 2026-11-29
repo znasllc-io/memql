@@ -152,13 +152,64 @@ additional connections can increase lock contention without increasing capacity.
 
 Library folder/run lookups and chronological pages have dedicated partial
 indexes. Migration `20261127010000` builds and verifies them on the hypertable
-and its chunks through the normal resumable migration path. Point reads use
-`memql_latest_node`, installed by migration `20261127020000`: it reuses a key
-plan and plans the payload read with the selected timestamp. The function is
-read-only and uses one statement snapshot, including mutable observations.
-It caches query plans, not row values. Apply these through the normal engine
-release/migration lifecycle before comparing latency; no PostgreSQL resource
-or global planner setting change is required by these optimizations.
+and its chunks through the normal resumable migration path.
+
+### Reads of one row reuse a plan
+
+A statement that names the row table is planned across every chunk and every
+index of every chunk, and the engine sends each statement with its values
+inlined, so PostgreSQL plans it again on every call. For a read of one row that
+planning costs more than running it, and it grows with the number of chunks.
+Such reads go through `memql_latest_node`, installed by migration
+`20261127020000` and given its present key read by `20261129030000`: the
+statement names no table, the function keeps one plan for finding the row's
+newest version, and it plans the payload read with that version's own
+timestamp, which is one chunk. Finding the newest version probes every chunk
+once, through an index the row id leads, so a read of a row that does not
+exist costs those probes and nothing more.
+
+Two reads use it:
+
+- **A query whose filter requires one row id**: an equality on the id beside
+  its concept, as in `emailConnectionStateById`, `clientAccountById` and
+  `workRunById`. The whole filter, row authorization and the staged-data gate
+  included, is applied in the same statement to the row the function returns.
+- **The check every read makes of a single returned row** against its latest
+  version.
+
+Everything else plans the row table as before: a list, a membership
+(`id in [...]`, one id included), a read of several ids, and an id under `||`
+or `!`.
+
+Measured on a local hypertable of one-day chunks with 44 indexes at
+production's planner settings: `todoById` for a row with fifty versions a day,
+read by its owner past the result cache, on a connection that had run the
+statement before.
+
+| Chunks | Scan, before | Scan, after | Whole read, before | Whole read, after |
+|---:|---:|---:|---:|---:|
+| 16 | 4.1 ms | 0.3 ms | 5.4 ms | 1.5 ms |
+| 20 | 4.8 ms | 0.35 ms | 6.5 ms | 1.5 ms |
+| 54 | 26 ms | 0.5 ms | 28 ms | 2.0 ms |
+
+The scan is the one statement that changed. The whole read is what a caller
+waits for when the result cache does not answer: the scan and the check of the
+returned row.
+
+The function is read-only and uses one statement snapshot, including mutable
+observations. It caches query plans on its connection, never row values, so a
+read made after a write returns that write. The first read on a new connection
+builds those plans (about 24 ms at 20 chunks locally, what a first plan of the
+old statement cost there), so a pool that opens connections often pays that
+each time.
+
+Apply these through the normal engine release/migration lifecycle before
+comparing latency; no PostgreSQL resource or global planner setting change is
+required by these optimizations. Compare `memql_query_duration_seconds` for the
+by-id queries on the same workload before and after the release that carries
+the change. `EXPLAIN (ANALYZE, BUFFERS)` of such a read shows one Function
+Scan with almost no planning time: what the function plans and reads is inside
+that node's execution time and buffers.
 
 ---
 

@@ -38,6 +38,8 @@ export const EMAIL_COPY = {
     blockNames: { image: "Picture", heading: "Heading", text: "Text", highlight: "Highlight", button: "Button", divider: "Divider", spacer: "Space", section: "Section", columns: "Columns", social: "Social links", footer: "Footer", html: "HTML" },
     notConnected: "Not connected", notConnectedTo: "Not connected to {domain}", chooseOrganization: "Choose the organization",
     unreadable: "Can’t read this email", local: "On this computer",
+    // Email as code: a package's template file, which a deploy of its package brings to MemQL (packageEmail.ts).
+    packageFile: "In the package", packageNote: "This email is part of the package. Deploying the package brings it to MemQL.",
     issuesOne: "Fix 1 issue to publish", issuesMany: "Fix {count} issues to publish",
     unsaved: "Unsaved changes", draft: "Draft", published: "Published to {organization}", changed: "Changes since publishing",
     publishing: "Publishing", savingCopy: "Saving to MemQL",
@@ -66,6 +68,7 @@ export const EMAIL_COPY = {
     tooMany: "Choose up to 64 references.", tooLarge: "References must total 16 MiB or less.",
     unsupported: "Choose pictures, text, Markdown, HTML, CSS, JSON, CSV, SVG or ZIP files.",
     choosePicture: "Choose a picture", recentPictures: "Recent pictures in Files", noPictures: "No pictures in Files yet. Upload one instead.",
+    packagePictures: "A package’s email uses pictures from its own folder. Upload one instead.",
     uploadPicture: "Upload a picture", usePicture: "Use picture", pictureTooLarge: "Choose a picture of 1 MiB or less.",
     saveBeforePublish: "Save the email before publishing.", changedWhilePublishing: "The email changed while publishing. Publish again.",
     fixIssues: "Fix the issues shown in the editor, then publish.",

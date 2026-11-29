@@ -1065,7 +1065,8 @@ nothing on another cluster and is refused. A slug is 1 to 80 lowercase letters,
 digits and dashes. A package carries at most 200 templates, a template at most
 8 pictures and 2 MiB with its pictures inlined. The file formats, the waiting
 versions and the export that writes these files are in
-[Campaign sending](campaign-sending.md#email-as-code).
+[Campaign sending](campaign-sending.md#email-as-code). The VS Code email editor
+opens a package's template file and previews it as a deploy reads it.
 
 **Analysis** reads the folder exactly as the deploy will and reports how many
 templates, whether a brand kit, and each file the seed will skip with the

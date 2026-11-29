@@ -234,6 +234,18 @@ version of a template's file waiting, the editor says so once; on the template
 itself the bar offers **Use it** and **Dismiss**, and a Library file published
 as that template says to decide in the Email app.
 
+A package's template file opens in the email editor too:
+`email/templates/<slug>.email.json` in a folder whose root holds
+`memql-package.yaml`. It keeps its `"name"` and optional `"purpose"` first, and
+the preview reads it as a deploy does: its `file:` pictures from the package's
+`email/` folder, judged under its purpose, and a picture a deploy would refuse
+is named before the preview. The bar says **In the package** and offers nothing
+to publish: deploying the package brings the email to MemQL, and Save keeps it
+in the package. **Upload** writes a picture beside the file, in
+`email/templates/<slug>/`; **Choose from Files** is not offered, because a
+Library picture means nothing on another cluster. These files are checked
+against `media/package-email.schema.json`, the email schema with the two keys.
+
 The Email app keeps templates, campaigns, automations, audiences and delivery
 results. Browser VS Code is the default; the Files editor preference can select
 installed VS Code or Cursor. Queued sends keep a copy of the reviewed template,

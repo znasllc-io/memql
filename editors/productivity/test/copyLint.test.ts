@@ -128,6 +128,7 @@ const STATES: ReadonlySet<string> = new Set([
   "noOrganization",
   "unreadable",
   "local",
+  "packageFile",
   "issuesOne",
   "issuesMany",
   "unsaved",

@@ -23,6 +23,12 @@
 //
 // Shown in words, never by id: an organization the person does not list, and a refusal (the cluster's sentence, which
 // userMessage takes out of its frames).
+//
+// A PACKAGE'S TEMPLATE FILE (packageEmail.ts) is email/templates/<slug>.email.json beside the package's memql-package.yaml,
+// found once when the panel opens. It reads with its "name" and "purpose", previews without them and with its file:
+// pictures read from the package's email folder, offers no act on the bar (a deploy of the package brings it to MemQL,
+// and VS Code's Save keeps it in the package) and takes its pictures from that folder only: an upload is written beside
+// the file, never to Files, whose pictures mean nothing on another cluster.
 
 import * as vscode from "vscode";
 import {
@@ -39,6 +45,7 @@ import {
   type Bar, type EmailIssue, type EmailTarget, type Organization, type PublishPorts, type TemplateState,
 } from "./emailPublish.js";
 import { exportToPackage, type ExportPorts } from "./exportEmail.js";
+import { filePurpose, inlinePackagePictures, packagePicturePath, packageTemplateSlug, renderDocument } from "./packageEmail.js";
 import { reportProblem, UserInputError } from "./problems.js";
 import { showProblem } from "./problemUI.js";
 import { refreshQueue } from "./refreshQueue.js";
@@ -111,6 +118,23 @@ function targetOf(opened: OpenDocument): EmailTarget {
       status: opened.template.status, revision: opened.revision ?? "" };
   }
   return { kind: "file", domain: resource.domain, artifactId: resource.id, fileId: opened.sourceId, name: resource.name, labels: [...(opened.accountIds ?? [])] };
+}
+
+/** A package's template file: its template's slug, and the package's email folder, where its pictures are read and written. */
+interface PackageFile { slug: string; emailFolder: vscode.Uri }
+
+/**
+ * The package a file on this computer is a template file of: email/templates/<slug>.email.json (packageTemplateSlug) with
+ * memql-package.yaml in the folder that holds email/, the folder Export to the package writes into. A MemQL file never is.
+ */
+async function packageFileOf(uri: vscode.Uri): Promise<PackageFile | undefined> {
+  if (uri.scheme === "memql-file") return undefined;
+  const slug = packageTemplateSlug(uri.path);
+  if (slug === undefined) return undefined;
+  const emailFolder = uri.with({ path: uri.path.slice(0, uri.path.lastIndexOf("/templates/")) });
+  const root = uri.with({ path: emailFolder.path.slice(0, emailFolder.path.lastIndexOf("/email")) });
+  try { await vscode.workspace.fs.stat(vscode.Uri.joinPath(root, "memql-package.yaml")); } catch { return undefined; }
+  return { slug, emailFolder };
 }
 
 /** The type of a picture picked to upload, from its extension, when its bytes say the same; otherwise the person is told what to pick. */
@@ -224,7 +248,7 @@ export class EmailEditor implements vscode.CustomTextEditorProvider {
   }
 
   async resolveCustomTextEditor(document: vscode.TextDocument, panel: vscode.WebviewPanel): Promise<void> {
-    const entry = new EmailPanel(this.host, document, panel, this.session(document));
+    const entry = new EmailPanel(this.host, document, panel, this.session(document), await packageFileOf(document.uri));
     this.panels.add(entry);
     this.active = entry;
     entry.open();
@@ -311,7 +335,8 @@ class EmailPanel {
   /** The last publish that failed, while the text is the text it failed on: the issues its save found, and whether the email is still being looked at again. */
   private failed?: { version: number; issues: EmailIssue[]; settling: boolean };
 
-  constructor(private readonly host: Host, readonly document: vscode.TextDocument, readonly panel: vscode.WebviewPanel, private readonly session: Session) {
+  constructor(private readonly host: Host, readonly document: vscode.TextDocument, readonly panel: vscode.WebviewPanel, private readonly session: Session,
+    private readonly packageFile?: PackageFile) {
     this.domain = domainOf(document.uri);
     this.stateKey = PAGE_STATE + document.uri.toString();
   }
@@ -437,8 +462,19 @@ class EmailPanel {
     return targetOf(this.opened);
   }
 
+  /** The email `text` holds, read as a package's template file when it is one. */
+  private read(text: string): EmailDocument {
+    return readEmail(text, { packageTemplate: this.packageFile !== undefined });
+  }
+
+  /** A file of the package's email folder, by its path there; undefined when it is not there. */
+  private async packageRead(path: string): Promise<Uint8Array | undefined> {
+    if (!this.packageFile) return undefined;
+    try { return await vscode.workspace.fs.readFile(vscode.Uri.joinPath(this.packageFile.emailFolder, ...path.split("/"))); } catch { return undefined; }
+  }
+
   private email(): EmailDocument | undefined {
-    try { return readEmail(this.document.getText()); } catch { return undefined; }
+    try { return this.read(this.document.getText()); } catch { return undefined; }
   }
 
   // -- The page state -----------------------------------------------------------------------------------------
@@ -497,7 +533,7 @@ class EmailPanel {
 
   private postDocument(): Promise<void> {
     try {
-      return this.post({ type: "document", version: this.document.version, email: readEmail(this.document.getText()) });
+      return this.post({ type: "document", version: this.document.version, email: this.read(this.document.getText()) });
     } catch (error) {
       return this.post({ type: "document", version: this.document.version, email: null, invalid: error instanceof UserInputError ? error.message : C.invalidJson });
     }
@@ -506,7 +542,7 @@ class EmailPanel {
   private postContext(): Promise<void> {
     const connected = this.lease() !== undefined;
     const organization = connected && this.organization ? { id: this.organization.id, name: this.organizationName(this.organization) } : undefined;
-    return this.post({ type: "context", connected, ...(organization ? { organization } : {}), choices: connected ? this.choices : [] });
+    return this.post({ type: "context", connected, ...(organization ? { organization } : {}), choices: connected ? this.choices : [], ...(this.packageFile ? { packageFile: true } : {}) });
   }
 
   /**
@@ -522,7 +558,7 @@ class EmailPanel {
     // and Dismiss; on a Library file published as the template, with where to decide.
     const waiting = this.templateState()?.pending === true && !this.isWriting();
     const fromTemplate = this.opened?.resource.kind === "templates";
-    const notes = [...(this.composition?.notes ?? []), ...(waiting ? [fromTemplate ? C.waitingNote : C.waitingElsewhere] : [])];
+    const notes = [...(this.packageFile ? [C.packageNote] : []), ...(this.composition?.notes ?? []), ...(waiting ? [fromTemplate ? C.waitingNote : C.waitingElsewhere] : [])];
     const key = JSON.stringify(notes);
     if (this.disposed || (!force && key === this.lastNotes)) return Promise.resolve();
     this.lastNotes = key;
@@ -549,7 +585,7 @@ class EmailPanel {
       // A template is its own content; a Library file is unchanged while it says what the cluster published.
       unchanged: template !== undefined && (fromTemplate ? !this.document.isDirty : email !== undefined && template.document !== undefined && sameEmail(email, template.document)),
       busy: this.busy, ...(this.composition ? { composition: { ...this.composition, now: Date.now() } } : {}),
-      unreachable: this.failedLooks >= MAX_FAILED_LOOKS, fromTemplate,
+      unreachable: this.failedLooks >= MAX_FAILED_LOOKS, fromTemplate, packageFile: this.packageFile !== undefined,
     });
   }
 
@@ -639,11 +675,13 @@ class EmailPanel {
     const lease = this.lease(), organization = this.organization, email = this.email();
     if (this.disposed || !lease || !organization || !email) return;
     const seq = ++this.seq, sample = this.sample(email);
-    // Judged as a save of it would be: by its template's purpose.
-    const purpose = previewPurpose(this.templateState());
+    // Judged as a save of it would be: by its template's purpose, or the purpose a package's file names.
+    const purpose = this.packageFile ? filePurpose(email) : previewPurpose(this.templateState());
     let message: Record<string, unknown>;
     try {
-      const rows = await this.host.api.execute(lease, "emailRender", buildEmailRender({ document: email as unknown as Record<string, unknown>, accountId: organization.id, ...(sample ? { sample } : {}), ...(purpose ? { purpose } : {}) }));
+      const document = this.packageFile ? await inlinePackagePictures(renderDocument(email), path => this.packageRead(path)) : email;
+      if (this.disposed || !current()) return;
+      const rows = await this.host.api.execute(lease, "emailRender", buildEmailRender({ document: document as unknown as Record<string, unknown>, accountId: organization.id, ...(sample ? { sample } : {}), ...(purpose ? { purpose } : {}) }));
       if (this.disposed || !current()) return;
       const row = rows[0] ?? {};
       this.rendered = { issues: issuesOf(row.issues), refused: false };
@@ -668,7 +706,7 @@ class EmailPanel {
     return this.session.queue(async () => {
       const before = this.document.getText();
       let email: EmailDocument;
-      try { email = readEmail(before); } catch { throw new UserInputError(H.editsNeedValidJson); }
+      try { email = this.read(before); } catch { throw new UserInputError(H.editsNeedValidJson); }
       let next = email;
       for (const edit of edits(email)) next = editEmail(next, edit);
       let after = writeEmail(next);
@@ -712,6 +750,7 @@ class EmailPanel {
 
   /** A picture from Files: the person's own pictures an email can carry, newest first. */
   private async choosePicture(block: string): Promise<void> {
+    if (this.packageFile) throw new UserInputError(H.packagePictures);
     const lease = this.lease();
     if (!lease) throw new UserInputError(H.connectFirst);
     const rows = await this.host.api.execute(lease, "libraryFilesForOwner", buildLibraryFilesForOwner({}));
@@ -725,13 +764,16 @@ class EmailPanel {
     if (!chosen) return;
     const artifactId = text((await this.host.api.execute(lease, "libraryArtifactForFile", buildLibraryArtifactForFile({ fileId: chosen.fileId })))[0], "id");
     if (!ID.test(artifactId)) throw new Error("The cluster did not return the picture's file link.");
-    await this.setPicture(block, artifactId, chosen.label);
+    await this.setPicture(block, `artifact:${artifactId}`, chosen.label);
   }
 
-  /** A picture from this computer, uploaded to Files as it is: at most 1 MiB, a PNG, JPEG or GIF whose bytes say so. */
+  /**
+   * A picture from this computer, uploaded to Files as it is, or written beside a package's template file (packagePicture):
+   * at most 1 MiB, a PNG, JPEG or GIF whose bytes say so. A package's needs no connection: nothing goes to the cluster.
+   */
   private async uploadPicture(block: string): Promise<void> {
     const lease = this.lease();
-    if (!lease) throw new UserInputError(H.connectFirst);
+    if (!lease && !this.packageFile) throw new UserInputError(H.connectFirst);
     const picked = (await vscode.window.showOpenDialog({ title: H.uploadPicture, openLabel: H.usePicture, canSelectMany: false, canSelectFiles: true, canSelectFolders: false,
       filters: { [H.pictures]: Object.keys(PICTURE_TYPES) } }))?.[0];
     if (!picked) return;
@@ -739,15 +781,29 @@ class EmailPanel {
     const bytes = await vscode.workspace.fs.readFile(picked);
     if (bytes.length > MAX_PICTURE_BYTES) throw new UserInputError(H.pictureTooLarge);
     const name = nameOf(picked);
-    const uri = await this.host.files.createFile(lease, name, pictureMime(name, bytes), bytes);
-    await this.setPicture(block, resourceFrom(uri).id, name);
+    const mime = pictureMime(name, bytes);
+    if (this.packageFile) { await this.packagePicture(block, name, bytes); return; }
+    const uri = await this.host.files.createFile(lease!, name, mime, bytes);
+    await this.setPicture(block, `artifact:${resourceFrom(uri).id}`, name);
+  }
+
+  /** A package's picture: written beside its template's file, in templates/<slug>/, under a name no picture there has. */
+  private async packagePicture(block: string, name: string, bytes: Uint8Array): Promise<void> {
+    const { slug, emailFolder } = this.packageFile!;
+    const folder = vscode.Uri.joinPath(emailFolder, "templates", slug);
+    let names: [string, vscode.FileType][] = [];
+    try { names = await vscode.workspace.fs.readDirectory(folder); } catch { /* no pictures there yet */ }
+    const path = packagePicturePath(slug, name, new Set(names.map(([entry]) => `templates/${slug}/${entry}`)));
+    await vscode.workspace.fs.createDirectory(folder);
+    await vscode.workspace.fs.writeFile(vscode.Uri.joinPath(emailFolder, ...path.split("/")), bytes);
+    await this.setPicture(block, `file:${path}`, name);
   }
 
   /** The block's picture, and its description from the file's name when it has none: one change. */
-  private setPicture(block: string, artifactId: string, fileName: string): Promise<void> {
+  private setPicture(block: string, src: string, fileName: string): Promise<void> {
     const description = fileName.replace(/\.[^.]+$/, "").replace(/[-_]+/g, " ").trim();
     return this.applyEdits(email => {
-      const edits: EmailEdit[] = [{ kind: "field", block, field: "src", value: `artifact:${artifactId}` }];
+      const edits: EmailEdit[] = [{ kind: "field", block, field: "src", value: src }];
       const alt = isLayoutEmail(email) ? findBlock(email, block)?.block.alt : undefined;
       if (description !== "" && (typeof alt !== "string" || alt.trim() === "")) edits.push({ kind: "field", block, field: "alt", value: description });
       return edits;
@@ -781,6 +837,7 @@ class EmailPanel {
     try {
       // While MemQL writes, the only act is Cancel.
       if (this.isWriting() && act !== "cancel") return;
+      if (this.packageFile && (act === "saveToMemQL" || act === "publish")) return;
       if (act === "connect") await this.connect();
       else if (act === "openSource") await this.host.show("source", this.document.uri);
       else if (act === "saveToMemQL") await this.saveToMemQL();
@@ -819,7 +876,7 @@ class EmailPanel {
         // Read after the save: saving a template moves the revision it is published at.
         target: () => targetOf(opened),
         organization,
-        email: () => readEmail(this.document.getText()),
+        email: () => this.read(this.document.getText()),
         save: async () => {
           if (this.document.isDirty && !await this.document.save()) return false;
           saved = this.document.version;

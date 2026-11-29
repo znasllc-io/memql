@@ -705,6 +705,22 @@ test("picture acts post the block and the action, and Remove is absent without a
   f.dom.window.close();
 });
 
+test("a package's template file takes its pictures from its own folder: Choose from Files is not offered", () => {
+  const f = fixture();
+  const pictured = { name: "Welcome", ...clone(article), blocks: [{ id: "logo", type: "image", src: "file:templates/welcome/logo.png", alt: "Acme logo", width: 200 }, ...clone(article).blocks] };
+  f.send({ type: "context", connected: true, organization: { id: "acme", name: "Acme Co" }, choices: [], packageFile: true });
+  f.send({ type: "document", version: 1, email: pictured });
+  f.select("logo");
+  assert.equal(f.visible("picture-choose"), false);
+  assert.equal(f.visible("picture-upload"), true);
+  assert.equal(f.visible("picture-remove"), true, "a file: picture is a picture");
+  // Any other email offers Files again.
+  f.send({ type: "context", connected: true, organization: { id: "acme", name: "Acme Co" }, choices: [] });
+  f.select("logo");
+  assert.equal(f.visible("picture-choose"), true);
+  f.dom.window.close();
+});
+
 test("every document message reports what was shown", () => {
   const f = fixture();
   f.send({ type: "bar", state: "Draft", acts: ["publish"] });
