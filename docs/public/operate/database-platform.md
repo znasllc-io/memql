@@ -211,6 +211,17 @@ the change. `EXPLAIN (ANALYZE, BUFFERS)` of such a read shows one Function
 Scan with almost no planning time: what the function plans and reads is inside
 that node's execution time and buffers.
 
+### The database checks its own planning cost
+
+The identity node takes a reading of these costs ten minutes after it starts and
+daily at 05:10 UTC: the planning time and buffers of a fixed latest-row read
+over every chunk, the chunks and indexes per chunk of `"MemoryNodes"`, the
+indexes no read uses, new connections a minute and, when `pg_stat_statements`
+is loaded, the share of statement time spent planning. Each value has a
+threshold set from the 2026-11-29 measurements, and a build gate holds the
+engine's standard reads to planning budgets before a change lands. Read-only;
+it changes nothing. See [Database self-check](database-self-check.md).
+
 ---
 
 ## Alerts
@@ -227,6 +238,8 @@ noticed:
 | `MemqlDatabaseReplicaLagging` | > 5m behind, 10m | your failover target is worse than you think |
 | `MemqlDatabaseReplicaNotStreaming` | in recovery with the WAL receiver down, 10m | not lagging — not replicating. Lag would read flat, so the rule above cannot see it |
 | `MemqlMigrationLockStuck` | a migrating node has found the same stalled holder of the migration lock for 15m: a migration session running no statement, or a row an engine that locks by row left in `bun_migration_locks` | no later migration or post-migration hook runs while every pod stays Ready ([recovery](env-vars.md#database-tuning)) |
+| `MemqlDatabaseSelfCheckWarning` | identity's latest [self-check](database-self-check.md) reading has a value past its threshold, 15m | planning cost grows with every index and chunk while every read still succeeds, only slower and at more CPU |
+| `MemqlDatabaseSelfCheckStale` | no self-check reading newer than 26h on any identity pod, 1h | a check that stopped reads exactly like one that finds nothing |
 
 A stalled archiver becomes a full WAL volume within hours: WAL is *retained*
 rather than recycled while archiving is broken. Fix the archiver before resizing.

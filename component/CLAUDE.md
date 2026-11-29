@@ -286,6 +286,12 @@ The heart of the system - executes all MemQL queries.
   planned across every chunk and index on every call, which costs more as
   chunks and indexes are added. The function keeps plans on its connection,
   never rows.
+- **Planning has a budget** - `component/memql/planning_budget_db_test.go`
+  plans four standard reads over a 17-chunk copy of the migrated
+  `"MemoryNodes"` and fails a change that raises their warm planning buffers
+  or time past a budget: a new index on the table is exactly such a change. On
+  a live installation the identity node measures the same costs daily
+  (`database/selfcheck`, docs/public/operate/database-self-check.md).
 
 ---
 
