@@ -59,10 +59,23 @@ with its own answer.
 
 Every node evaluates every module for itself and writes its own row: at boot,
 after a provider reload, after an integration is configured, when a machine is
-paired, revoked or re-advertises what it serves, and on a safety-net pass every
-ten minutes or so whether or not anything happened. A pass that could not
-finish is retried on its own, backing off from two seconds to a minute. A row
-is rewritten only when its answer changed, or when it is ten minutes old.
+paired, revoked or re-advertises what it serves, when a machine goes silent for
+longer than its online window (30 seconds) or is heard again after one, and on
+a safety-net pass every ten minutes or so whether or not anything happened. A
+pass that could not finish is retried on its own, backing off from two seconds
+to a minute. A row is rewritten only when its answer changed, or when it is ten
+minutes old.
+
+**A machine's heartbeat is not a pass.** Each connected machine's registration
+is written every 15 seconds, and until 2026-11-29 every one of those writes
+started a full pass on every node: on production, about two passes a second
+across sixteen pods, half of all the engine's database time, growing with
+machines times pods rather than with use. A node now starts a pass for a
+registration write only when something a pass reads changed (the owner, the
+machine's or the operator's labels, its apps, the replica holding its stream,
+its revocation) or when the machine crossed its online window. Every pass
+still reads the registrations fresh from the database; the filter only decides
+when to look (`component/memql/readiness_registration_watch.go`).
 
 The verdict you see is those rows folded:
 

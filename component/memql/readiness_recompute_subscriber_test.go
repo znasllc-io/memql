@@ -518,6 +518,41 @@ func TestAGraphEventOnTheBusReachesTheRewrite(t *testing.T) {
 	}
 }
 
+// A MACHINE'S HEARTBEAT ON THE BUS IS NOT A REWRITE (production, 2026-11-29).
+// Each connected machine's registration is written every 15 s, the write is
+// broadcast, and every pod used to run a full readiness pass on it: about two
+// passes a second across sixteen pods, half of all engine query time. Through
+// the real bus and the engine's own wiring, a heartbeat that changes nothing
+// readiness reads must not rewrite, and a change that does must.
+func TestARegistrationHeartbeatOnTheBusDoesNotRewrite(t *testing.T) {
+	bus := events.NewBus()
+	t.Cleanup(bus.Close)
+	eng := &MemQLEngine{specs: newSpecRegistry(), functions: newFunctionRegistry()}
+	eng.SetEventBus(bus)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	var writes atomic.Int32
+	eng.startReadinessRecompute(ctx, newReadinessRecomputeSubscriberFor(countingWrite(&writes), testTimings()))
+
+	id := "v1:worker:registration:m-bus"
+	seen := time.Now()
+	bus.Publish(updated(registrationRow(id, seen)))
+	waitFor(t, 3*time.Second, "the first sighting's rewrite", func() bool { return writes.Load() == 1 })
+
+	for i := 1; i <= 3; i++ {
+		bus.Publish(updated(registrationRow(id, seen.Add(time.Duration(i)*time.Second))))
+	}
+	time.Sleep(6 * testDebounce)
+	if got := writes.Load(); got != 1 {
+		t.Fatalf("%d rewrites after three heartbeats; a heartbeat must not start a readiness pass", got)
+	}
+
+	changed := registrationRow(id, seen.Add(4*time.Second))
+	changed["apps"] = []any{}
+	bus.Publish(updated(changed))
+	waitFor(t, 3*time.Second, "the rewrite a changed app inventory causes", func() bool { return writes.Load() == 2 })
+}
+
 // The engine's own subscriber is built around the engine's own write, with the
 // production timings -- the constructor a node actually runs.
 func TestTheEnginesSubscriberCarriesTheProductionTimings(t *testing.T) {
