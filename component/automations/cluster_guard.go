@@ -67,6 +67,11 @@ type ClusterExecutionGuard struct {
 	prevented atomic.Int64
 	errors    atomic.Int64
 
+	// lastSummary is what logSummary last reported, which decides whether the
+	// next summary has anything new to say and at which level.
+	summaryMu   sync.Mutex
+	lastSummary guardSummary
+
 	// Fail-open bound (memql#1142): a windowed cap on how many unguarded
 	// executions the fail-open path admits, so a DB outage degrades to
 	// "fail open but BOUNDED" rather than an unbounded double-fire
@@ -335,19 +340,41 @@ func (g *ClusterExecutionGuard) prune(ctx context.Context) {
 }
 
 // logSummary emits the running counts -- the at-a-glance double-fire signal.
+//
+// THE LEVEL FOLLOWS THE NEWS (2026-11-29). A prevented duplicate is the guard
+// working -- multi-replica delivery is the normal case, so every replica
+// prevents some on every interval -- and it used to make this summary a WARN
+// every ten minutes on every node: 64 of them in the 40 minutes after a
+// rollout, every one with claimErrors=0. A claim the guard could not DECIDE is
+// the one thing here an operator acts on, so the summary WARNs when claimErrors
+// grew since the previous summary and is INFO otherwise. A summary whose counts
+// have not moved since the last one says nothing new and is skipped; the counts
+// are cumulative, so the next line that does appear still carries them all.
+// Regression test: TestClusterGuardSummary_WarnsOnlyOnNewClaimErrors.
 func (g *ClusterExecutionGuard) logSummary() {
-	prevented := g.prevented.Load()
+	claimed, prevented, claimErrors := g.claimed.Load(), g.prevented.Load(), g.errors.Load()
+	g.summaryMu.Lock()
+	last := g.lastSummary
+	g.lastSummary = guardSummary{claimed: claimed, prevented: prevented, claimErrors: claimErrors, logged: true}
+	g.summaryMu.Unlock()
+	if last.logged && last.claimed == claimed && last.prevented == prevented && last.claimErrors == claimErrors {
+		return
+	}
 	level := g.info
-	if prevented > 0 {
-		// Duplicates being prevented is healthy (the guard working), but worth
-		// surfacing at WARN so it's visible that multi-replica delivery is live.
+	if claimErrors > last.claimErrors {
 		level = g.warn
 	}
 	level("automation cluster guard summary",
 		"node", g.nodeId,
-		"claimed", g.claimed.Load(),
+		"claimed", claimed,
 		"duplicatesPrevented", prevented,
-		"claimErrors", g.errors.Load())
+		"claimErrors", claimErrors)
+}
+
+// guardSummary is the counts the previous summary line carried.
+type guardSummary struct {
+	claimed, prevented, claimErrors int64
+	logged                          bool
 }
 
 func (g *ClusterExecutionGuard) debug(msg string, args ...any) {
