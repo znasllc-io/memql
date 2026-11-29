@@ -32,7 +32,7 @@
 ## Review Focus
 
 1. **A primary person is removed while they own a client's package.** The package's next credential read and deployment write must run under the account's owner. Test in Task A3.
-2. **A developer creates a client account on a cluster with no single owner** (none, or two). The create is refused with `account_owner_required` and no account, group or membership row is left. Test in Task A2.
+2. **A developer creates a client account on a cluster whose primary account names no owner.** The creator keeps the account, as today, and nothing is refused; the one-time pass moves it once the cluster has its owner. Tests in Tasks A2 and A5.
 3. **Rows with no recorded account.** A primary person not in any client account reads them exactly as before step 1. Test in Task B2.
 4. **The primary owner added to a client account as a Viewer.** They read its rows and cannot write one. Test in Task B4.
 5. **A stream opened before a removal.** It stops delivering that client's rows on another replica within seconds. Test in Task B6.
@@ -229,34 +229,44 @@ func TestAPlaceGivenOnOneReplicaIsSeenByTheOther(t *testing.T)
 
 ## Task A2: The primary owner stands in for a client account a developer or admin creates
 
+**Who "the primary owner" is, here and in Task A5.** The person the primary account
+names: `ownerUserId` of the `self` account row, when that person is an active user.
+NOT "the one user whose role is owner": test databases hold many unrelated owner-role
+users, and the harnesses of `component/pipelinerun`, `component/packages`,
+`component/emailrules`, `component/campaigns` and others create client accounts as a
+developer and rely on that developer owning them. Their databases name no owner on
+`self`, so they are untouched. Production's `self` is named by the pass of Task A5
+before it does anything else.
+
 **Files:**
 - Create: `component/memql/account_stand_in.go`
-- Modify: `component/memql/executor_mutation.go` (the `conceptAccountsAccount` block, about :1605, and after the row is stored)
+- Modify: `component/memql/account_authority_store.go` (the `"v1:accounts:account"` case)
+- Modify: `component/memql/executor_mutation.go` (after an account row is stored)
 - Modify: `component/memql/rowauthz_account.go` (`AccountScopeExpression.InAccount`, its lowering), `component/memql/rowauthz_enforce.go` (`enforceRowAuthzOnPlan`, `rowAuthzAdmitsMode`), `component/memql/engine.go` (the plan signature, about :1450)
 - Test: `component/memql/account_stand_in_db_test.go` (create)
 
 **Interfaces:**
-- Consumes: `clientAccountRoles`, `accountAccessWriter`, `membershipOriginCreator`, `activePrimaryOwners`, `e.organizationUserRole`.
+- Consumes: `clientAccountRoles`, `accountAccessWriter`, `announceAccountAccessWrites`, `membershipOriginCreator`, `authorityRow`.
 - Produces:
 
 ```go
-// On the create of a client account whose stamped owner is primary staff below the
-// cluster owner: replaces payload["ownerUserId"] with the cluster's one owner and
-// answers the bare id of the person replaced. "" when nothing was replaced.
-func (e *MemQLEngine) standInForNewClientAccount(ctx context.Context, accountID string, payload map[string]any, priorExisted bool) (creator string, err error)
+// The primary account's named owner when that person is an active user, else "".
+// Reads through db so the store can ask inside its locked transaction.
+func namedPrimaryOwner(ctx context.Context, db bun.IDB) (string, error)
 // Gives the creator a Developer membership of origin "creator" in the account's own
-// group. One transaction under accountAuthorityLock; a second call writes nothing.
+// group. One transaction under accountAuthorityLock; a second call writes nothing,
+// and a person who already has a membership row there (any status) is left alone.
 func (e *MemQLEngine) placeAccountCreator(ctx context.Context, accountID, creator string) error
 ```
 
 **Rules.**
 
-- `standInForNewClientAccount` acts only when `!priorExisted`, the bare id is not `self`, the payload's `status` is `active`, and the payload's `ownerUserId` names a person whose stored role is `auth.IsClusterOperator` and is not `owner`. With exactly one active cluster owner it stores `conceptIdentityUser + ":" + <owner>`; otherwise it refuses with `account_owner_required: a client account needs the cluster's one owner to stand in as its owner`, and no row is written.
-- `executeWrite` calls it in the account block and, once the row is stored, calls `placeAccountCreator`. A failure there is logged with the account and the person and does not fail the create: the account exists, and its owner can add the person. Say so in the comment.
+- **In the store, under the authority lock** (so it cannot race the pass of Task A5): on the CREATE (no stored row) of an active account other than `self` whose `ownerUserId` names an active user whose stored role is `auth.IsClusterOperator` and is not `owner`, and `namedPrimaryOwner` answers somebody, the stored `ownerUserId` becomes `conceptIdentityUser + ":" + <that person>` (re-marshal `node.Payload`, as the unowned repair below it does). When `namedPrimaryOwner` answers nobody the row is stored as written. An update never moves the owner.
+- **After the row is stored**, `executeWrite` reads the account's stored owner; when the write was a create, the actor is a person whose stored role is `auth.IsClusterOperator`, and the stored owner is somebody else, it calls `placeAccountCreator`. A failure there is logged with the account and the person and does not fail the create: the account exists and its owner can add the person. Say so in the comment.
 - **The account's own row.** Today `accountsStaff` (developer and above) reads and writes every account row, and an admin only by the declared tier, which the stand-in takes away for the account they just created. So: an organization operator who is in a client account reads that account's row, and writes it when their role there is Developer or above. Row gate: in `rowAuthzAdmitsMode`, directly after the `accountsStaff` admission. SQL: `AccountScopeExpression{InAccount: true}` OR-ed beside the `RankExempt` arm in `enforceRowAuthzOnPlan`; it lowers to an `accountScopeMatch{field: "id", rowID: true, accounts: <both spellings of every account in clientAccountRoles>}`, or to a false constant when the caller is in none.
-- **The plan cache.** The lowered arm is one caller's answer. Where the plan signature adds the account term (`treeHasAccountScope`), add the caller's client accounts and roles to it (a sorted digest of `clientAccountRoles`), so two callers never share a lowered plan and a person added to an account gets a new one.
+- **The plan cache.** The lowered arm is one caller's answer. Where the plan signature adds the account term (`treeHasAccountScope`), add a sorted digest of the caller's `clientAccountRoles`, so two callers never share a lowered plan and a person added to an account gets a new one. Look for a result cache key built the same way and give it the same term.
 
-- [ ] **Step 1: Write the failing tests** (fixture: `hierarchyTestEngine`, `seedPrincipal` for `primary-owner` as owner, `dev` as developer, `adm` as admin).
+- [ ] **Step 1: Write the failing tests** (fixture: `hierarchyTestEngine`; `seedPrincipal` for `primary-owner` as owner, `dev` as developer, `adm` and `adm2` as admin; `seedAccountOwnedBy(t, e, "primary-owner", auth.RoleOwner, "self", "Primary")` names the primary owner).
 
 ```go
 func TestADeveloperCreatesAClientAccountAndTheOwnerStandsIn(t *testing.T)
@@ -265,14 +275,13 @@ func TestTheCreatorIsADeveloperOfTheAccount(t *testing.T)
 //   after the create and seedGroup(acct-<id>): membership acct-<id>-dev is active, origin "creator",
 //   organizationRole "developer"; clientAccountRoles(dev)[id] == AccountDeveloper.
 func TestTheOwnerCreatingAClientAccountOwnsItAndGetsNoCreatorRow(t *testing.T)
-func TestACreateWithNoSingleOwnerIsRefused(t *testing.T)
-//   no active owner-role user in the schema (seed only dev): dev's create fails with "account_owner_required"
-//   and no v1:accounts:account row with that id exists.
+func TestWithNoNamedPrimaryOwnerTheCreatorKeepsTheAccount(t *testing.T)
+//   no "self" row names an owner: dev's create succeeds, the stored ownerUserId is dev, no creator row is written.
 func TestAnAccountUpdateDoesNotMoveItsOwner(t *testing.T)
-//   dev renames the account afterwards; ownerUserId is still primary-owner and no second creator row version is written.
+//   an account stored with ownerUserId dev (seedAccountOwnedBy) is renamed by dev: ownerUserId is still dev.
 func TestAnAdminStillReadsAndEditsTheAccountTheyCreated(t *testing.T)
-//   adm creates an account; adm's list of accounts (the query the Accounts app uses) contains it; adm renames it.
-func TestAnAdminDoesNotReadAnOwnersOtherAccounts(t *testing.T)
+//   adm creates an account; `query clientAccountsAll(includeArchived: true)` as adm contains it; adm renames it.
+func TestAnAdminDoesNotReadTheOwnersOtherAccounts(t *testing.T)
 //   primary-owner creates account "private"; adm's list does not contain it (unchanged behaviour).
 func TestAPageOfAccountsIsFullForAnAdminInSome(t *testing.T)
 //   12 accounts created by primary-owner and 5 by adm, read by adm with a page size of 5: 5 rows, all adm's.
@@ -281,8 +290,8 @@ func TestTwoAdminsDoNotShareAnAccountsPlan(t *testing.T)
 ```
 
 - [ ] **Step 2: Run them and see them fail.**
-- [ ] **Step 3: Implement** the stand-in, the creator's place, the account-row admission in both halves, and the plan signature term.
-- [ ] **Step 4: Run** the new file and `go test -count=1 -run 'Account|RowAuthz|Organization' ./component/memql/` with a database. Expected: PASS.
+- [ ] **Step 3: Implement** the stand-in, the creator's place, the account-row admission in both halves, and the cache key terms.
+- [ ] **Step 4: Run** the new file and `go test -count=1 -run 'Account|RowAuthz|Organization|Rank' ./component/memql/` with a database. Expected: PASS.
 - [ ] **Step 5: Commit.**
 
 ## Task A3: A removed member's shared things pass to the account's owner
@@ -384,11 +393,19 @@ func TestOnlyTheServersOwnEntryPointsMarkUnattendedWork(t *testing.T)
   - `func (e *MemQLEngine) RunClientBoundaryPass(ctx context.Context) (done bool, err error)`: answers `true` and does nothing when `pass_completed_at` is set; otherwise one transaction that takes `pg_try_advisory_xact_lock` on a key of its own (answer `false, nil` when another node holds it) and then `accountAuthorityLock`.
   - `func NewClientBoundaryRunner(engine *MemQLEngine, provider func() *bun.DB, logger *slog.Logger) *ClientBoundaryRunner`: a component that calls the pass every 30 seconds until it answers done, then stops ticking.
 
-The pass, for every active client account, in id order:
-1. an owner whose stored role is `auth.IsClusterOperator` and not `owner` is replaced by the cluster's one owner (the account row's `ownerUserId`, written through the writer) and given a Developer membership of origin `"boundary"` (design D15). With no single cluster owner the account is skipped and logged, and the pass still completes.
+The pass:
+
+0. Resolves the primary owner from the primary account's state (`loadAccountAccess` of `self`, then `owner()`: the named owner, or the one unambiguous active owner-role user). With nobody it answers `false, nil` and changes nothing: the cluster has no owner yet, and the runner asks again every five minutes. When `self` does not name that person yet, the pass writes the `self` row naming them, so `namedPrimaryOwner` (Task A2) answers from then on.
+
+Then, for every active client account, in id order:
+
+1. an owner whose stored role is `auth.IsClusterOperator` and not `owner` is replaced by the primary owner (the account row's `ownerUserId`, written through the writer) and given a Developer membership of origin `"boundary"` (design D15).
 2. every person whose stored role is `auth.IsClusterOperator`, who owns a newest row of an organization kind recorded under the account and for whom `inAccount` is `""`, is given a Developer membership of origin `"boundary"` (design D12).
 3. when it placed anybody and the account's owner is not a cluster operator, one `client_boundary_notice` row names them (`people` is a JSON array of `{"id","name","email"}`). Step 2 of the design sends it.
+
 Then it sets `pass_completed_at`, and after the commit announces what it wrote.
+
+Test fixtures that need an account owned by a developer store it with `seedAccountOwnedBy` (a direct insert), because a create through the engine now gives it to the primary owner.
 
 - [ ] **Step 1: Write the failing tests.**
 
@@ -404,6 +421,12 @@ func TestThePassMovesADeveloperOwnedAccountToTheOwner(t *testing.T)
 func TestThePassRunsOnce(t *testing.T)                 // the second call answers done and writes no row version
 func TestTwoNodesRunningThePassPlaceEachPersonOnce(t *testing.T)   // both engines of livenessEngines call it at once
 func TestThePassSkipsThePrimaryAccount(t *testing.T)
+func TestThePassWaitsForAClusterWithNoOwner(t *testing.T)
+//   no owner-role user and no named owner on "self": the call answers false, nil, writes nothing, and
+//   answers done once an owner is seeded and it is called again.
+func TestThePassNamesThePrimaryAccountsOwner(t *testing.T)
+//   "self" stored with no ownerUserId and exactly one active owner-role user: after the pass
+//   namedPrimaryOwner answers that person.
 ```
 
 - [ ] **Step 2: Run them and see them fail.**
