@@ -4,8 +4,10 @@ package retention
 //
 // # Why this exists
 //
-// "MemoryNodes" and "SecretMemoryNodes" are append-only hypertables in 7-day
-// chunks on "createdAt". Inserts only ever reach the newest chunk, so the space a
+// "MemoryNodes" and "SecretMemoryNodes" are append-only hypertables chunked on
+// "createdAt": 7-day chunks until 2026-11-29, and four-week chunks for
+// "MemoryNodes" from then on (component/database/memory_nodes_chunk_interval.go;
+// existing chunks keep their width). Inserts only ever reach the newest chunk, so the space a
 // DELETE frees in a closed chunk -- every retention whose window is longer than a
 // chunk (declared @retention TTLs, the work journal's 30 days, pipeline runs) --
 // and the space an UPDATE that shrank rows left behind (the October 14 schema

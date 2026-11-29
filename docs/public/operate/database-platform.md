@@ -548,10 +548,75 @@ removed across boots. Do **not** turn compression itself off
 (`ALTER TABLE ... SET (timescaledb.compress = false)`): the next boot would put
 it back.
 
+## MemoryNodes chunk interval
+
+`MemoryNodes` is kept in **four-week chunks**. TimescaleDB's default, which
+every installation had until 2026-11-29, is seven days.
+
+Almost every read of `MemoryNodes` asks for the latest version of a row, which
+no time bound narrows, so it plans across every chunk, and every chunk carries
+every index of the table. Planning time grows faster than the chunk count.
+Measured on TimescaleDB 2.27.1 with this schema's indexes, for the same
+latest-row read by id on a warm connection:
+
+| Chunks | Planning time |
+|---:|---:|
+| 5 | 1.4 ms |
+| 16 | 3.9 ms |
+| 54 (a year of weekly chunks) | 49 ms |
+
+With weekly chunks every read gets slower every week, whether or not anybody
+uses the installation. With four-week chunks a year adds 13 chunks instead of
+52.
+
+**What a node does at boot.** The post-migration hook sets the interval to 28
+days when it finds exactly the TimescaleDB default. It changes one catalog row:
+chunks that already exist keep their ranges and their rows, and only chunks
+created from then on are four weeks wide. It records what it decided on the
+hook's status row and never fails a boot.
+
+```sql
+-- What the node decided at its last boot: "set to 28 days", "already 28 days",
+-- "left at <interval>: not the default", or "failed: ..." (retried next boot)
+SELECT payload->'chunkInterval'->>'MemoryNodes' AS chunk_interval
+  FROM "MemoryNodes"
+ WHERE id = 'system.timescaledb.status'
+ ORDER BY "createdAt" DESC
+ LIMIT 1;
+
+-- The catalog's own answer, and the chunks with their ranges
+SELECT time_interval FROM timescaledb_information.dimensions
+ WHERE hypertable_schema = 'public' AND hypertable_name = 'MemoryNodes';
+SELECT chunk_name, range_start, range_end FROM timescaledb_information.chunks
+ WHERE hypertable_schema = 'public' AND hypertable_name = 'MemoryNodes'
+ ORDER BY range_start;
+```
+
+**Choosing another width.** Set it once and it stays: a node replaces only the
+default and leaves any other value alone.
+
+```sql
+SELECT set_chunk_time_interval('"MemoryNodes"', INTERVAL '90 days');
+```
+
+**The cost of a wider chunk.** A four-week chunk and its indexes are four times
+the size of a weekly one, so a [closed-chunk compaction](#closed-chunk-compaction)
+pass rewrites a larger chunk, less often, and needs room for it (twice the
+chunk's live data and indexes). The same width also means less to reclaim: a
+row deleted while its chunk is still the open one leaves space the next inserts
+reuse, and a chunk open for four weeks covers every retention window shorter
+than that. `SecretMemoryNodes` keeps its seven-day interval; nothing was
+decided for it.
+
+The existing weekly chunks are not merged. Merging rewrites them, which is a
+maintenance operation to plan for separately if the chunk count of an older
+installation still matters after this change.
+
 ## Closed-chunk compaction
 
-`MemoryNodes` and `SecretMemoryNodes` are append-only hypertables in 7-day
-chunks on `"createdAt"`, and inserts only ever reach the newest chunk. Space a
+`MemoryNodes` and `SecretMemoryNodes` are append-only hypertables chunked on
+`"createdAt"` (`MemoryNodes` in four-week chunks since 2026-11-29, in 7-day
+chunks before; see [above](#memorynodes-chunk-interval)), and inserts only ever reach the newest chunk. Space a
 `DELETE` frees in a **closed** chunk is therefore reused by nothing and never
 returned to the volume: every retention whose window is longer than a chunk
 (declared `@retention` TTLs, the work journal's 30 days, pipeline runs) deletes
