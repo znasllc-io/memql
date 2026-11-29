@@ -368,9 +368,13 @@ below the read floor, binds no store even when granted the part, and a
 developer an owner has denied the part by name binds none either, on either
 binding.
 
-A developer can bind a storefront they can write to a store they can read.
-For a client storefront this requires client-approved membership, the appropriate
-local permissions and the Deployables store part. Every store row is registered by a cluster owner or by
+**The consequence, stated (D3).** A developer may bind ANY storefront they can
+write to ANY store on the cluster, and that is not only the storefronts they
+own. `v1:platform:site`'s account grant admits staff (developer and above) to
+write every account-tied site, so every client storefront -- live ones
+included -- can be re-pointed at any store by any developer holding the store
+part. That is the same reach that already lets a developer pause, archive or
+delete those sites. Every store row is registered by a cluster owner or by
 server code (D15), so the token references a binding exposes are ones an
 owner or Connect chose. An owner who wants one developer kept out denies them
 `execute app:deployables/store` by name.

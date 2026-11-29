@@ -69,7 +69,7 @@ func TestExportStartDoesNotWaitOnTheOwnersEmail(t *testing.T) {
 	acme := f.account(t, "aex-acme", "Acme")
 	sender := &blockingSender{release: make(chan struct{})}
 	defer func() { close(sender.release); f.x.notices.Wait() }()
-	f.x.notifyOwners = newOwnerNotice(func(context.Context, string) ([]string, error) {
+	f.x.notifyOwners = newOwnerNotice(func(context.Context) ([]string, error) {
 		return []string{"one@example.test"}, nil
 	}, func() email.Sender { return sender }, f.x.logger)
 	id := f.prepare(t, acme, false)["id"].(string)

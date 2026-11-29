@@ -441,7 +441,9 @@ func TestAzureMaintenanceKeepsReceiptsAndFeedbackMovingWhileInstallationIsPendin
 	if _, err = sender.operations.write(context.Background(), sender.operationKey("pending-installation"), stored, prior); err != nil {
 		t.Fatal(err)
 	}
-	dbtest.SeedClientAccount(t, w.db.DB, w.account, "Synthetic feedback organization", w.account+"-owner", "app:email")
+	if _, err := w.instances[0].azure.store.engine.Execute(emailStateContext(context.Background()), renderConfigCall("createClientAccount", map[string]string{"accountId": w.account, "name": "Synthetic feedback organization"})); err != nil {
+		t.Fatal(err)
+	}
 	w.now = time.Now().UTC().Add(time.Second)
 	a := w.instances[1].azure
 	a.installation = installationFixture()

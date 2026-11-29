@@ -109,15 +109,6 @@ func seedSelfAccount(t *testing.T, eng *memql.MemQLEngine, db *bun.DB) {
 
 // parityOwner is a real cluster owner -- NOT a `system:` actor, which the
 // preview guard exempts and which would make the guard half of this vacuous.
-// This fixture's stores belong to the primary organization. The optional
-// inferred-account stamping feature is independent of the readiness checks.
-func placeParityStoreInPrimary(t *testing.T, db *bun.DB, store string) {
-	t.Helper()
-	if _, err := db.ExecContext(context.Background(), `UPDATE "MemoryNodes" SET payload=jsonb_set(payload,'{accountId}',to_jsonb(?::text)) WHERE concept='v1:shopify:store' AND id=?`, selfAccountID, "v1:shopify:store:"+store); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func parityOwner(userId string) context.Context {
 	ctx := auth.ContextWithAccess(context.Background(), &auth.AccessContext{UserId: userId, Role: auth.RoleOwner})
 	return auth.ContextWithToken(ctx, &auth.TokenInfo{Subject: userId})
@@ -148,7 +139,6 @@ func TestReadinessAndTheGuardGiveTheSameGoLiveRefusal(t *testing.T) {
 		if err := exec(auth.ContextWithInternalOrigin(owner), q+")"); err != nil {
 			t.Fatalf("seed store %s: %v", store, err)
 		}
-		placeParityStoreInPrimary(t, db, store)
 		ids = append(ids, "v1:shopify:store:"+store)
 	}
 
@@ -271,7 +261,6 @@ func TestReadinessAndTheGuardAgreeForACallerWhoCannotReadTheStore(t *testing.T) 
 	must(seeder, fmt.Sprintf(`mutation createStore(storeId: %s, domain: %s, storefrontTokenRef: %s)`,
 		langparser.QuoteString(store), langparser.QuoteString(store+".myshopify.com"),
 		langparser.QuoteString(memql.StorefrontTokenSecretName(store))))
-	placeParityStoreInPrimary(t, db, store)
 	must(seeder, fmt.Sprintf(`mutation writeGrant(grantId: %s, subjectKind: "user", subjectId: %s, verb: "execute", resourceType: "app:deployables/publish", effect: "allow", grantedBy: "sitepreview-parity-seeder")`,
 		langparser.QuoteString(grantId), langparser.QuoteString(writerId)))
 	// A writer creates a site inside an organization they belong to.
@@ -280,7 +269,10 @@ func TestReadinessAndTheGuardAgreeForACallerWhoCannotReadTheStore(t *testing.T) 
 	t.Cleanup(func() {
 		_, _ = db.ExecContext(context.Background(), `DELETE FROM "MemoryNodes" WHERE concept='v1:identity:user' AND id=?`, "v1:identity:user:"+ownerID)
 	})
-	dbtest.SeedClientAccount(t, db.DB, account, "Parity organization", ownerID, "app:deployables")
+	must(seeder, fmt.Sprintf(`mutation createClientAccount(accountId: %s, name: "Parity organization")`, langparser.QuoteString(account)))
+	if _, err := db.ExecContext(context.Background(), `UPDATE "MemoryNodes" SET payload=jsonb_set(payload,'{allowedApps}','["app:deployables"]'::jsonb) WHERE concept='v1:accounts:account' AND id=?`, "v1:accounts:account:"+account); err != nil {
+		t.Fatal(err)
+	}
 	eng.InvalidateCacheForConcept("v1:accounts:account")
 	must(seeder, fmt.Sprintf(`mutation writeGroup(groupId: %s, name: %s, kind: "account", accountId: %s, status: "active")`,
 		langparser.QuoteString(group), langparser.QuoteString(group), langparser.QuoteString(account)))

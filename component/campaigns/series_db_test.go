@@ -65,19 +65,7 @@ func TestRecurringCampaignsAcrossReplicas(t *testing.T) {
 	}
 	cleanupCampaignUser(t, user)
 	execute(system, fmt.Sprintf(`insert("v1:identity:user", id=%s, payload={"primaryEmail":%s,"displayName":"Sender","role":"developer","active":true})`, langparser.QuoteString(user), langparser.QuoteString(user+"@example.test")))
-	peerID := suffix + "-peer"
-	cleanupCampaignUser(t, peerID)
-	execute(system, fmt.Sprintf(`insert("v1:identity:user", id=%s, payload={"primaryEmail":%s,"displayName":"Peer","role":"owner","active":true})`, langparser.QuoteString(peerID), langparser.QuoteString(peerID+"@example.test")))
-	peer := actor(peerID, auth.RoleOwner)
-	dbtest.SeedClientAccount(t, nil, org, "Series client", peerID, "app:email")
-	grant, err := engines[0].Execute(peer, fmt.Sprintf(`builtin accountAccessUpdate(accountId: %q,revision:"",operation:"members",userIds:[%q],role:"developer",apps:["app:email"])`, org, user))
-	if err != nil {
-		t.Fatal(err)
-	}
-	roster := memql.MaterializeRows(grant)
-	if len(roster) != 1 || str(roster[0], "revision") == "" {
-		t.Fatal("account access update did not return its revision")
-	}
+	execute(owner, call("mutation", "createClientAccount", arg{"accountId", org}, arg{"name", "Receipt client"}))
 	execute(owner, call("mutation", "createAudience", arg{"audienceId", audience}, arg{"accountId", org}, arg{"name", "Newsletter"}))
 	execute(owner, call("mutation", "createSenderIdentity", arg{"senderIdentityId", identity}, arg{"accountId", org}, arg{"address", "hello@client.test"}, arg{"fromName", "Client"}))
 	templateArgs := map[string]any{"templateId": template, "accountId": org, "name": "Welcome", "content": map[string]any{"subject": "Welcome", "textBody": "Thanks for subscribing", "htmlBody": "<p>Welcome</p>"}}
@@ -248,6 +236,10 @@ func TestRecurringCampaignsAcrossReplicas(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	peerID := suffix + "-peer"
+	cleanupCampaignUser(t, peerID)
+	execute(system, fmt.Sprintf(`insert("v1:identity:user", id=%s, payload={"primaryEmail":%s,"displayName":"Peer","role":"owner","active":true})`, langparser.QuoteString(peerID), langparser.QuoteString(peerID+"@example.test")))
+	peer := actor(peerID, auth.RoleOwner)
 	current := read(workers[0])
 	if _, err = workers[1].handleConfigureSeries(peer, map[string]any{"campaignId": blueprint, "action": "pause", "expectedRevision": templateTime(current["createdAt"]).Format(time.RFC3339Nano)}, 0); err != nil {
 		t.Fatal(err)
@@ -273,7 +265,7 @@ func TestRecurringCampaignsAcrossReplicas(t *testing.T) {
 		}
 	}
 	// A permission loss is checked on the second replica at occurrence time.
-	execute(peer, fmt.Sprintf(`builtin accountAccessUpdate(accountId: %q,revision:%q,operation:"members",userIds:[%q],remove:true)`, org, str(roster[0], "revision"), user))
+	execute(system, fmt.Sprintf(`insert("v1:identity:user", id=%s, payload={"primaryEmail":%s,"displayName":"Sender","role":"reader","active":true})`, langparser.QuoteString(user), langparser.QuoteString(user+"@example.test")))
 	now = templateTime(resumed["nextAt"]).Add(time.Minute)
 	if err = workers[1].promoteSeries(context.Background(), workers[1].systemActorContext(context.Background()), resumed); err != nil {
 		t.Fatal(err)

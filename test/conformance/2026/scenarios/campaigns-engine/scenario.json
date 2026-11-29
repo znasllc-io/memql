@@ -32,27 +32,32 @@
           }
         },
         {
-          "mutation": "createUser",
+          "mutation": "createClientAccount",
           "args": {
-            "userId": {
-              "$id": "client-owner"
-            },
-            "displayName": "Client Owner",
-            "primaryEmail": {
-              "$id": "client-owner-{tag}@scenario.invalid"
-            },
-            "role": "writer"
-          }
-        },
-        {
-          "existingClient": {
             "accountId": {
               "$id": "organization"
             },
-            "ownerUserId": {
-              "$id": "client-owner"
-            },
             "name": "Scenario Organization"
+          },
+          "as": {
+            "userId": {
+              "$id": "owner"
+            },
+            "role": "owner"
+          }
+        },
+        {
+          "mutation": "writeGroup",
+          "args": {
+            "groupId": {
+              "$id": "acct-organization"
+            },
+            "name": "Scenario Organization Members",
+            "kind": "account",
+            "accountId": {
+              "$id": "organization"
+            },
+            "status": "active"
           }
         },
         {
@@ -74,34 +79,12 @@
           }
         },
         {
-          "mutation": "writeGroupMembership",
-          "args": {
-            "membershipId": {
-              "$id": "acct-organization-{tag}-author-{tag}"
-            },
-            "accountId": {
-              "$id": "organization"
-            },
-            "groupId": {
-              "$id": "acct-organization"
-            },
-            "userId": {
-              "$id": "author"
-            },
-            "origin": "invitation",
-            "status": "active",
-            "addedBy": {
-              "$id": "client-owner"
-            }
-          }
-        },
-        {
           "builtin": "accountAccessUpdate",
           "as": {
             "userId": {
-              "$id": "client-owner"
+              "$id": "owner"
             },
-            "role": "writer"
+            "role": "owner"
           },
           "args": {
             "accountId": {
@@ -304,7 +287,7 @@
             },
             "payload": {
               "ownerUserId": {
-                "$id": "v1:identity:user:client-owner"
+                "$id": "v1:identity:user:owner"
               },
               "allowedApps": [
                 "app:email"

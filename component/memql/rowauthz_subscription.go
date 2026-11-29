@@ -155,7 +155,7 @@ func AdmitSubscriptionRow(ctx context.Context, access *auth.AccessContext, conce
 	// this stream remains open. Resolve it for this event, not from the
 	// stream's original membership snapshot. The memo remains shared by all
 	// checks within this admission; unrelated concepts keep their rank cache.
-	if ctx != nil && (HasOrganizationBoundary(conceptName) || accountContentConcept(conceptName)) {
+	if ctx != nil && HasOrganizationBoundary(conceptName) {
 		if memo, _ := ctx.Value(accountScopeMemoKey{}).(*accountScopeMemo); memo != nil && memo.engine != nil {
 			ctx = context.WithValue(ctx, accountScopeMemoKey{}, &accountScopeMemo{engine: memo.engine})
 			ctx = auth.ContextWithGrantMemo(ctx)

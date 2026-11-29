@@ -380,15 +380,16 @@ from one person or group without closing their Files app.
 **Who may be picked** is `libraryShareDirectory()`: one row per person,
 `{userId, displayName}`, never an email and never the caller, then one row per
 group, `{groupId, displayName, members}`. A holder of `read principal` (owner,
-developer, admin by seed) is offered active people in the cluster identity directory and active groups
-in accounts they can access, including custom groups. Anyone else is offered the active people of
+developer, admin by seed) is offered everyone active on the cluster and every
+active group, custom ones included. Anyone else is offered the active people of
 their own **organization** -- those holding an active membership in an active
 group of kind `account` that the caller is also an active member of -- and those
 organization groups; custom groups do not count, because they can cross
 organizations. Anyone else is also offered the cluster's **staff** -- every active
 person whose role is cluster-wide (not scoped to one account) at admin rank or
-above -- by name only (Nov 22 2026). This lets a client explicitly choose a staff recipient. Finding a person's name
-in the directory gives no access to the client's stored files.
+above -- by name only (Nov 22 2026). The account tier already counts staff as
+standing members of every account (design D6), and without them a client's
+person could receive files from the primary account but never send one back.
 A group share still reaches only that group's real members.
 `libraryShareDirectory(groupId)` answers the people a share with
 that group would reach: its active members other than the caller, and nobody

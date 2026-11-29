@@ -14,6 +14,7 @@ import (
 	"github.com/uptrace/bun"
 	"github.com/uptrace/bun/dialect/pgdialect"
 	"github.com/uptrace/bun/driver/pgdriver"
+	"github.com/znasllc-io/memql/component/auth"
 	"github.com/znasllc-io/memql/component/database/dbtest"
 	memorynodes "github.com/znasllc-io/memql/component/database/memory-nodes"
 	"github.com/znasllc-io/memql/component/memql"
@@ -53,8 +54,11 @@ func newProvisionHarness(t *testing.T, existing func(p azurePlan) []string) *pro
 	}
 	suffix := fmt.Sprintf("steps-%d", time.Now().UnixNano())
 	account := suffix + "-client"
+	owner := auth.ContextWithToken(auth.ContextWithAccess(context.Background(), &auth.AccessContext{UserId: suffix + "-owner", Role: auth.RoleOwner}), &auth.TokenInfo{Subject: suffix + "-owner"})
 	seedEmailOwner(t, NewConfigWriter(e), suffix+"-owner")
-	dbtest.SeedClientAccount(t, db.DB, account, account, suffix+"-owner", "app:email")
+	if _, err = e.Execute(owner, renderConfigCall("createClientAccount", map[string]string{"accountId": account, "name": account})); err != nil {
+		t.Fatal(err)
+	}
 	h := &provisionHarness{t: t, account: account, puts: map[string]int{}, exists: map[string]bool{}}
 	h.plan = azurePlanFixture()
 	h.plan.ClusterID = "cluster-" + suffix

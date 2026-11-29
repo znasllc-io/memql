@@ -10,8 +10,6 @@ import (
 	"github.com/znasllc-io/memql/component/auth"
 )
 
-type accountAccessStateKey string
-
 type accountAccessEntry struct {
 	once  sync.Once
 	state *accountAccessState
@@ -22,7 +20,7 @@ func (e *MemQLEngine) accountAccessFor(ctx context.Context, account string) (*ac
 	account = BareShortId(account)
 	entry := &accountAccessEntry{}
 	if memo, _ := ctx.Value(accountScopeMemoKey{}).(*accountScopeMemo); memo != nil {
-		cached, _ := memo.access.LoadOrStore(accountAccessStateKey(account), entry)
+		cached, _ := memo.access.LoadOrStore(account, entry)
 		entry = cached.(*accountAccessEntry)
 	}
 	entry.once.Do(func() {
@@ -39,21 +37,7 @@ func (e *MemQLEngine) accountAccessFor(ctx context.Context, account string) (*ac
 // ceiling. Per-account roles can supply organization authority, never cluster
 // authority. Explicit user/group denials remain denials.
 func (e *MemQLEngine) accountHierarchyDecision(ctx context.Context, account string, subject auth.Subject, d auth.Decision) auth.Decision {
-	// The authenticated role on a badge is its ceiling. Local membership and
-	// additive grants cannot supply an operation that the credential lacks.
-	if auth.BadgeCredential(ctx) {
-		ac, _ := auth.AccessFromContext(ctx)
-		if ac == nil {
-			d.Held, d.Barred = false, true
-			return d
-		}
-		ceiling := auth.DecideFor(ctx, auth.Subject{Role: ac.Role, Unranked: true}, d.Verb, d.Resource)
-		if !ceiling.Held || (account != "" && auth.RoleAccountScope(ac.Role) != "" && BareShortId(auth.RoleAccountScope(ac.Role)) != BareShortId(account)) {
-			ceiling.Held, ceiling.Barred = false, true
-			return ceiling
-		}
-	}
-	if account == "" || BareShortId(account) == "self" || actorIsTheClusterActing(ctx) {
+	if account == "" || BareShortId(account) == "self" || auth.IsClusterOperator(subject.Role) {
 		return d
 	}
 	s, err := e.accountAccessFor(ctx, account)
@@ -62,36 +46,9 @@ func (e *MemQLEngine) accountHierarchyDecision(ctx context.Context, account stri
 		d.Barred = true
 		return d
 	}
-	denied := !d.Held && (d.Source == auth.SourceGroup || d.Source == auth.SourceUser)
 	role := s.role(subject.UserId)
-	if auth.IsClusterOperator(subject.Role) || (auth.BadgeCredential(ctx) && s.operator(subject.UserId)) {
-		// Direct roster, group and app decisions require the client's consent.
-		// First-owner appointment and service-ceiling configuration use their
-		// own governed commands and do not require a data-plane permission.
-		role = s.clientApprovedStaffRole(subject.UserId)
-		if role == "" {
-			d.Held = false
-			d.Barred = true
-			return d
-		}
-		// Standing cluster powers must not contribute a decision in the client.
-		if d.Source == auth.SourceRole {
-			d.Held, d.Barred = false, false
-		} else if d.Held {
-			// A user grant and an unbound group's grants are cluster-wide.
-			// Only an allow from this client's own group may supplement the
-			// client's membership record. Explicit denials still apply.
-			group := accountRowPayload(s.groups[BareShortId(d.SourceId)])
-			if d.Source != auth.SourceGroup || BareShortId(stringFromAny(group["accountId"])) != BareShortId(account) {
-				d.Held = false
-			}
-		}
-		if role == auth.AccountViewer && d.Verb != auth.VerbRead {
-			d.Held, d.Barred = false, true
-			return d
-		}
-	}
 
+	denied := !d.Held && (d.Source == auth.SourceGroup || d.Source == auth.SourceUser)
 	if strings.HasPrefix(d.Resource, "app:") {
 		if _, err := normalizeAccessApps([]string{d.Resource}); err != nil {
 			d.Held, d.Barred = false, true
@@ -160,15 +117,7 @@ type developerPeersEntry struct {
 
 func (e *MemQLEngine) resolveDeveloperPeers(ctx context.Context, ac *auth.AccessContext) (map[string]struct{}, bool) {
 	peers := map[string]struct{}{}
-	developer := ac.Role == auth.RoleDeveloper
-	if auth.BadgeCredential(ctx) {
-		realRole, found := e.contentIdentityRole(ctx, ac.UserId)
-		if !found {
-			return peers, false
-		}
-		developer = developer || realRole == auth.RoleDeveloper
-	}
-	if developer {
+	if ac.Role == auth.RoleDeveloper {
 		for uid, role := range e.principalRoles(ctx) {
 			if role == "developer" && !sameRowAuthzOwner(uid, ac.UserId) {
 				addOwnerSpellings(peers, uid)
@@ -297,7 +246,7 @@ func (e *MemQLEngine) accountAccessFingerprint(ctx context.Context) string {
 			facts["unresolved:"+account] = struct{}{}
 			continue
 		}
-		facts[account+":"+stringFromAny(accountRowPayload(state.account)["accessRevision"])+":"+string(state.clientApprovedStaffRole(ac.UserId))] = struct{}{}
+		facts[account+":"+stringFromAny(accountRowPayload(state.account)["accessRevision"])] = struct{}{}
 	}
 	return fingerprintAccountSet(ac.UserId, facts)
 }

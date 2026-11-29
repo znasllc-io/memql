@@ -75,7 +75,7 @@ func TestSavingASeriesNeverChangesWhetherItRuns(t *testing.T) {
 	}
 	cleanupCampaignUser(t, user)
 	execute(system, fmt.Sprintf(`insert("v1:identity:user", id=%s, payload={"primaryEmail":%s,"displayName":"Editor","role":"owner","active":true})`, langparser.QuoteString(user), langparser.QuoteString(user+"@example.test")))
-	dbtest.SeedClientAccount(t, db.DB, org, "Repeating client", user, "app:email")
+	execute(owner, call("mutation", "createClientAccount", arg{"accountId", org}, arg{"name", "Repeating client"}))
 	execute(owner, call("mutation", "createAudience", arg{"audienceId", audience}, arg{"accountId", org}, arg{"name", "Newsletter"}))
 	execute(owner, call("mutation", "createSenderIdentity", arg{"senderIdentityId", identity}, arg{"accountId", org}, arg{"address", "hello@client.test"}, arg{"fromName", "Client"}))
 	templateArgs := map[string]any{"templateId": template, "accountId": org, "name": "Digest", "content": map[string]any{"subject": "Digest", "textBody": "This week", "htmlBody": "<p>This week</p>"}}

@@ -963,7 +963,7 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 	// commit store the earlier's stale read: a removed code live again, or the
 	// digest an operator just replaced back in force (measured in review at
 	// 65 to 123 of 200 rounds). The fence makes the loser fail loudly instead.
-	if (len(rowVersionFences(ctx)) > 0 || conceptMeta.Name == "v1:knowledge:documentChunk" || conceptMeta.Name == "v1:identity:user" || memorynodes.HasLiveness(conceptMeta.Name) || conceptMeta.Name == inboundRequestConcept || conceptMeta.Name == siteAccessCodeConcept || conceptMeta.Name == accountCalendarConcept) && id != "" {
+	if (len(rowVersionFences(ctx)) > 0 || conceptMeta.Name == "v1:knowledge:documentChunk" || conceptMeta.Name == "v1:identity:user" || memorynodes.HasLiveness(conceptMeta.Name) || conceptMeta.Name == inboundRequestConcept || conceptMeta.Name == siteAccessCodeConcept) && id != "" {
 		var err error
 		ctx, err = e.fenceWriteTarget(ctx, conceptMeta.Name, id)
 		if err != nil {
@@ -1322,17 +1322,6 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 	// concept that declares a relationship on the field gets the canonical
 	// spelling from that step. See account_stamp.go.
 	if err := e.stampAccount(ctx, conceptMeta, payload, organizationPrior, accountDeltaBefore, mutation.FromTemplate); err != nil {
-		return nil, meta, err
-	}
-
-	// The target account is authoritative only after the account stamp. A new
-	// row has no prior payload for guardRowAuthzWrite to check.
-	if conceptMeta.Name == accountCalendarConcept {
-		if err := e.validateAccountCalendarEvent(ctx, organizationPrior, payload); err != nil {
-			return nil, meta, err
-		}
-	}
-	if err := e.validateContentPlacement(ctx, conceptMeta.Name, payload, organizationPrior); err != nil {
 		return nil, meta, err
 	}
 

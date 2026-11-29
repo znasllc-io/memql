@@ -395,12 +395,7 @@ func (a *attempt) run(ctx context.Context) (ExportResult, error) {
 	if err := a.verify(ctx); err != nil {
 		return ExportResult{}, err
 	}
-	// Persist the requester-bound check only on the completed server record,
-	// after snapshot validation, byte copying, sealing and verification.
-	report, err := json.Marshal(struct {
-		accountexport.Report
-		PrimaryScope bool `json:"verifiedPrimaryScope,omitempty"`
-	}{a.report, a.primary})
+	report, err := json.Marshal(a.report)
 	if err != nil {
 		return ExportResult{}, err
 	}
@@ -1118,9 +1113,6 @@ type kindWalk struct {
 // Between two rows the run's context is asked: a cancel stops the walk at the
 // next row rather than at the end of the kind's statement.
 func (s *snapshot) version(ctx context.Context, k *kindWalk, n memorynodes.MemoryNode, observed bool) (accountexport.Row, error) {
-	if s.a.primary && !memql.PrimaryAccountVersionReadable(s.a.x.RequestedBy, n) {
-		return accountexport.Row{}, errAccountAccess
-	}
 	if !k.have || n.ID != k.id {
 		if k.have {
 			if err := s.rowDone(k); err != nil {

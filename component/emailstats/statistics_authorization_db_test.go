@@ -15,7 +15,7 @@ func TestStatisticsAllAccountBoundRefusesIncompleteAggregate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	g := &selectiveStatisticsGrants{fakeGrants: fakeGrants{allAccounts()}}
+	g := &selectiveStatisticsGrants{fakeGrants: fakeGrants{staff()}}
 	_, err = readStatistics(context.Background(), db, g.grant, nil, statsperiod.Last7Days, statsNow, g, nil)
 	if err == nil || !strings.Contains(err.Error(), "too many organizations") {
 		t.Fatalf("oversized discovery was not refused: %v", err)
@@ -35,7 +35,7 @@ func TestStatisticsAllAccountDiscoveryFailureIsNotEmptySuccess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	g := fakeGrants{allAccounts()}
+	g := fakeGrants{staff()}
 	_, err = readStatistics(context.Background(), db, g.grant, nil, statsperiod.Last7Days, statsNow, g, nil)
 	if err == nil || !strings.Contains(err.Error(), "resolve statistics organizations") {
 		t.Fatalf("failed discovery was not refused: %v", err)
@@ -48,7 +48,7 @@ func TestStatisticsAllAccountAuthorizationFailureReturnsNoAggregate(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	g := &selectiveStatisticsGrants{fakeGrants: fakeGrants{allAccounts()}, failAccount: "private-account"}
+	g := &selectiveStatisticsGrants{fakeGrants: fakeGrants{staff()}, failAccount: "private-account"}
 	f := &statsFixture{t: t, db: db}
 	i := f.integration(g)
 	nodes, err := i.handleStatistics(context.Background(), map[string]any{"period": "7d"}, 0)

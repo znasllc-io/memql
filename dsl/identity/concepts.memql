@@ -793,7 +793,6 @@ concept group {
 @rowAuthz(owner="ownerUserId", rankVisible, unowned="admin", clusterOwner, account="accountId")
 @belongsTo(account, stated)
 concept groupMembership {
-  clientApprovedBy string @description("Independent client manager who explicitly granted this canonical membership. Required for client access by primary staff. Written by the account authority transaction.")
   organizationRole enum("developer", "admin", "member", "viewer") @description("Role in the canonical account group. The single Owner is derived from account.ownerUserId. No client role conveys cluster administration.")
   allowedApps []string @description("Apps distributed to this person, bounded by the account app ceiling.")
   accountId    string   @description("Organization inherited from the membership group. Absent on historic rows until repaired from their group; empty for a custom group with no organization. Never supplied by a client.")

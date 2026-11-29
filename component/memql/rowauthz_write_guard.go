@@ -192,17 +192,6 @@ func rowAuthzActorIsUnranked(ctx context.Context) bool {
 // attacker and always agree. Called before the merge, it compares the
 // attacker against the row's real owner.
 func guardRowAuthzWrite(ctx context.Context, conceptName, id string, prior map[string]any, existed, requirePrior bool) error {
-	// This boundary precedes the historical cluster-owner write escape. The
-	// check uses the stored row, before caller-supplied fields are merged.
-	if existed && conceptName == conceptAccountsAccount && contentEngine(ctx).humanContentOperator(ctx) && !contentEngine(ctx).OrganizationCapable(ctx, id, auth.VerbUpdate, auth.ResourceData) {
-		return ErrOrganizationRowForbidden
-	}
-	if existed && accountContentConcept(conceptName) && contentEngine(ctx).humanContentOperator(ctx) {
-		payload, err := json.Marshal(prior)
-		if err != nil || !contentRowAllowed(ctx, conceptName, id, payload, auth.VerbUpdate) {
-			return ErrOrganizationRowForbidden
-		}
-	}
 	decl := rowAuthzDeclFor(conceptName)
 	if decl == nil {
 		// Undeclared concept: nothing to enforce. 88 of 101 concepts sit

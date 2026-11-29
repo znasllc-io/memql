@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	memorynodes "github.com/znasllc-io/memql/component/database/memory-nodes"
 	"github.com/znasllc-io/memql/component/memql"
 )
 
@@ -26,14 +25,7 @@ func TestEmailSetupGatesOutliveCancellationAtCommit(t *testing.T) {
 			called := false
 			base := w.instances[0].azure.store.engine
 			if kind == "account" {
-				e, err := memql.New(installationGraph(t))
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err = e.Init(memorynodes.DefaultRegistry()); err != nil {
-					t.Fatal(err)
-				}
-				base = NewConfigWriter(e)
+				base = &installationAccountCache{ConfigWriter: base, accountID: w.account + "-cancel"}
 			}
 			guarded := setupCommitTestStore{ConfigWriter: base, before: func(commit context.Context) {
 				called = true

@@ -74,7 +74,7 @@ var rowAuthzPredicateCache sync.Map // string -> ExpressionNode
 // a silent skip: a tier that cannot be turned into a predicate is a
 // broken authorization statement, and the read must refuse rather than
 // proceed unenforced.
-func rowAuthzPredicateExpr(decl *langparser.RowAuthzDecl, concept string) (ExpressionNode, error) {
+func rowAuthzPredicateExpr(decl *langparser.RowAuthzDecl) (ExpressionNode, error) {
 	if decl == nil {
 		return nil, nil
 	}
@@ -119,7 +119,7 @@ func rowAuthzPredicateExpr(decl *langparser.RowAuthzDecl, concept string) (Expre
 		rowAuthzPredicateCache.Store(rendered, parsed.Root)
 		base = cloneRowAuthzPredicate(parsed.Root)
 	}
-	return orReadFloor(orAccountScope(orRankScope(base, decl), decl, concept), decl), nil
+	return orReadFloor(orAccountScope(orRankScope(base, decl), decl), decl), nil
 }
 
 // orRankScope ORs the rank branch onto a rendered tier predicate
@@ -166,15 +166,11 @@ func orRankScope(base ExpressionNode, decl *langparser.RowAuthzDecl) ExpressionN
 // declare both, and the two answer different questions -- "whose rows may I
 // see by rank" and "whose rows may I see by client" -- so a row admitted by
 // either is admitted.
-func orAccountScope(base ExpressionNode, decl *langparser.RowAuthzDecl, concept string) ExpressionNode {
+func orAccountScope(base ExpressionNode, decl *langparser.RowAuthzDecl) ExpressionNode {
 	if decl == nil || strings.TrimSpace(decl.Account) == "" {
 		return base
 	}
 	account := &AccountScopeExpression{Field: strings.TrimSpace(decl.Account), OwnerField: strings.TrimSpace(decl.Owner)}
-	if concept == accountCalendarConcept {
-		// Publishing to the team calendar is an explicit share with its members.
-		account.OwnerField = ""
-	}
 	if base == nil {
 		return account
 	}
@@ -256,23 +252,15 @@ func enforceRowAuthzOnPlan(plan *QueryPlan) error {
 		return nil
 	}
 	decl := rowAuthzDeclFor(conceptName)
-	content := accountContentConcept(conceptName)
-	if decl == nil && !content {
+	if decl == nil {
 		return nil
 	}
-	predicate, err := rowAuthzPredicateExpr(decl, conceptName)
+	predicate, err := rowAuthzPredicateExpr(decl)
 	if err != nil {
 		return fmt.Errorf("query over %s: %w", conceptName, err)
 	}
-	if content {
-		boundary := &AccountScopeExpression{ContentConcept: conceptName}
-		if predicate == nil {
-			predicate = boundary
-		} else {
-			predicate = &LogicalExpression{Op: LogicalAnd, Left: predicate, Right: boundary}
-		}
-	}
 	if predicate == nil {
+		// The public tier, and only the public tier.
 		return nil
 	}
 	// Stamp the concept ON the injected node so the canonicalize-RHS pass
@@ -469,23 +457,17 @@ func rowAuthzAdmitsMode(ctx context.Context, conceptName string, id string, payl
 	// acting (a synthetic actor), neither of which a request can be, are how the
 	// server's own readers pass. Borrowed authority is not an exit. See
 	// clientUnreadableConcepts for the reasons.
-	verb := auth.VerbRead
-	if write {
-		verb = auth.VerbUpdate
-	}
-	if !contentRowAllowed(ctx, conceptName, id, payload, verb) {
-		return rowAuthzDeny
-	}
 	if !write && clientReadRefused(ctx, conceptName) {
 		return rowAuthzDeny
 	}
 	if organizationOperator(ctx) && HasOrganizationBoundary(conceptName) && !organizationAppAllowsRow(ctx, "", "") {
 		return rowAuthzDeny
 	}
-	// Full account profiles require a client grant before the rank exception.
-	if conceptName == conceptAccountsAccount && contentEngine(ctx).humanContentOperator(ctx) && !contentEngine(ctx).OrganizationCapable(ctx, id, verb, auth.ResourceData) {
-		return rowAuthzDeny
-	}
+	// ACCOUNTS STAFF view and manage every organization's account (owner's
+	// direction, 2026-11-10), reads and writes alike. Below the line above on
+	// purpose, so a denied data read still wins; the construct floors
+	// (@requiresRank on the account mutations) still decide who may call.
+	// The SQL half is the RankExempt arm in enforceRowAuthzOnPlan.
 	if conceptName == conceptAccountsAccount && accountsStaff(ctx) {
 		return rowAuthzAdmit
 	}
@@ -636,7 +618,7 @@ func rowAuthzAdmitsMode(ctx context.Context, conceptName string, id string, payl
 		// because a member who may read a tied row may write it when their
 		// role holds the verb -- and the verb is decided upstream, never
 		// here.
-		if accountAdmitsRow(ctx, decl, conceptName, payload) {
+		if accountAdmitsRow(ctx, decl, payload) {
 			return rowAuthzAdmit
 		}
 		if !ok {

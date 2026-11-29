@@ -152,9 +152,6 @@ func (i *Integration) handleRoleCreate(ctx context.Context, args map[string]any,
 		return decisionNodes(d), nil
 	}
 
-	if !i.canManageAccount(ctx, accountId) {
-		return decisionNodes(refuse(slug, codeNotAuthorized, "authoring a client role requires a manager of that account")), nil
-	}
 	if err := i.writeRole(ctx, roleWrite{
 		slug: slug, name: name, rank: rank,
 		description: strings.TrimSpace(stringArg(args, "description")),
@@ -262,9 +259,6 @@ func (i *Integration) handleRoleUpdate(ctx context.Context, args map[string]any,
 		return decisionNodes(roleDecision{ok: true, slug: slug}), nil
 	}
 
-	if !i.canManageAccount(ctx, current.accountId) || (next.accountId != current.accountId && !i.canManageAccount(ctx, next.accountId)) {
-		return decisionNodes(refuse(slug, codeNotAuthorized, "changing a client role requires a manager of every affected account")), nil
-	}
 	if err := i.writeRoleUpdate(ctx, next, grants, current.grants); err != nil {
 		return nil, err
 	}
@@ -322,9 +316,6 @@ func (i *Integration) handleRoleDeactivate(ctx context.Context, args map[string]
 			total, plural(total, "person", "people")))), nil
 	}
 
-	if !i.canManageAccount(ctx, current.accountId) {
-		return decisionNodes(refuse(slug, codeNotAuthorized, "retiring a client role requires a manager of that account")), nil
-	}
 	if err := i.writeRoleDeactivation(ctx, *current); err != nil {
 		return nil, err
 	}

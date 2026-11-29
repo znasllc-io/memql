@@ -145,11 +145,7 @@ func TestADeveloperCannotChangeAStoreThatExists(t *testing.T) {
 // to answer with.
 func seedStoreWithDevelopmentStore(t *testing.T, eng *MemQLEngine, suffix string) {
 	t.Helper()
-	// These fixtures are primary-account stores with explicit attribution.
-	stampBefore := eng.AccountStampingEnabled()
-	eng.SetAccountStampingEnabled(true)
-	defer eng.SetAccountStampingEnabled(stampBefore)
-	ctx := auth.ContextWithCallAccount(groupSeedCtx(), "self")
+	ctx := auth.ContextWithInternalOrigin(rankActorCtx("store-seeder-"+suffix, auth.RoleOwner))
 	if err := createStoreFor(t, ctx, eng, suffix); err != nil {
 		t.Fatalf("seed the live store: %v", err)
 	}

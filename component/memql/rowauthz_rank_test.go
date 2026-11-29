@@ -130,7 +130,7 @@ func TestAResolvableFloorAdmitsAtAndAboveItself(t *testing.T) {
 // rank branch adds everybody below them.
 func TestRankTierOrsTheRankBranchOntoTheOwnerTerm(t *testing.T) {
 	decl := rankFixture(t, false, "admin")
-	expr, err := rowAuthzPredicateExpr(decl, "")
+	expr, err := rowAuthzPredicateExpr(decl)
 	if err != nil {
 		t.Fatalf("rowAuthzPredicateExpr: %v", err)
 	}
@@ -160,7 +160,7 @@ func TestATierWithoutRankModifiersIsUnchanged(t *testing.T) {
 		{Tier: langparser.RowAuthzClusterOwner},
 		{Tier: langparser.RowAuthzPublic},
 	} {
-		expr, err := rowAuthzPredicateExpr(decl, "")
+		expr, err := rowAuthzPredicateExpr(decl)
 		if err != nil {
 			t.Fatalf("rowAuthzPredicateExpr(%+v): %v", decl, err)
 		}

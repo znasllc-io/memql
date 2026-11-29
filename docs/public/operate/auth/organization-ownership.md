@@ -26,14 +26,8 @@ claim and credential, including on another replica.
 
 ## Selecting an organization
 
-Cluster operators default to `self`. The primary owner appoints a different
-active user as the first owner when creating a client account. After that,
-the current client owner or a manager they authorize grants access to client
-content. This applies to primary owners and developers too. People cannot
-approve their own access. Primary staff can find accounts by name and
-administer service settings without opening client content.
-
-People can explicitly select an active client organization they have access to. A client with one authorized organization defaults to it. A client
+Cluster operators default to `self` and can explicitly select an active client
+organization. A client with one authorized organization defaults to it. A client
 with several memberships must deliberately select one. The server resolves
 these defaults and validates the final row independently of the OS picker.
 Missing, inactive, or unauthorized organization selections are refused.
@@ -57,7 +51,6 @@ access outside the caller's current organization permissions.
 | Files/library artifacts | Multiple account IDs support organization sharing alongside user ownership. They are not a single organization owner and are not defaulted to `self`. |
 | Knowledge domains | Public knowledge catalog; the organization tag is classification, not private ownership. |
 | Compose resources and work goals | Optional account lists classify work while retaining their existing user ownership and access contracts. |
-| Client calendar events | Created in the selected client account and visible according to its Calendar permissions. The original author and account stay attached to the event. |
 | Personal notes, tasks, calendar, profile, passkeys, sessions and tokens | Personal ownership and existing access rules. |
 | Fleet, cluster infrastructure, providers, system settings and role definitions | Cluster administration; organization membership does not grant access. |
 

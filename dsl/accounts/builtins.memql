@@ -66,7 +66,7 @@ builtin accountExportPrepare {
   protect    boolean  @description("Encrypt the file with a passphrase shown once.")
 }
 
-/// Queue a prepared export and notify the current client owner (cluster owners for the primary account). Answers
+/// Queue a prepared export and mail every active owner that it was started. Answers
 /// {kind: "export", ...}.
 @sdk
 @executor("integration.accounts.exportStart")
@@ -217,14 +217,4 @@ builtin accountAccessUpdate {
   role string
   remove bool
   apps []string
-}
-
-/// Search current client service names and identifiers. Only a signed-in primary owner
-/// or developer can use this directory. Each result carries ID, service name and status.
-@sdk
-@executor("clientAccountDirectoryPage")
-builtin clientAccountDirectoryPage {
-  search string
-  includeArchived boolean
-  cursor string
 }

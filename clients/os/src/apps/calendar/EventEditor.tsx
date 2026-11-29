@@ -7,8 +7,8 @@ import { Wizard } from "../../kit/Wizard";
 import { browserZone } from "../email/when";
 import { dayLabel, eventDraft, eventValues, FIRST_DAY, LAST_DAY, type CalendarEvent } from "./events";
 
-export function EventEditor({ day, accountId, event, query, onBack, onSaved }: {
-  day: CalendarDay; accountId?: string; event?: CalendarEvent; query: QueryClient; onBack: () => void; onSaved: (day: CalendarDay) => void;
+export function EventEditor({ day, event, query, onBack, onSaved }: {
+  day: CalendarDay; event?: CalendarEvent; query: QueryClient; onBack: () => void; onSaved: (day: CalendarDay) => void;
 }) {
   const id = useId();
   const [draft, setDraft] = useState(() => eventDraft(day, event));
@@ -34,12 +34,7 @@ export function EventEditor({ day, accountId, event, query, onBack, onSaved }: {
         for (const key of ["title", "location", "notes", "allDay", "startsAt", "endsAt"] as const) {
           if ((value[key] ?? "") !== event[key]) patch[key] = value[key] ?? null;
         }
-        if (Object.keys(patch).length) {
-          if (accountId) await query.updateAccountCalendarEvent({ accountId, eventId, payload: patch });
-          else await query.updateCalendarEvent({ eventId, payload: patch });
-        }
-      } else if (accountId) {
-        await query.createAccountCalendarEvent({ accountId, eventId, ...value });
+        if (Object.keys(patch).length) await query.updateCalendarEvent({ eventId, payload: patch });
       } else {
         await query.createCalendarEvent({ eventId, ...value });
       }

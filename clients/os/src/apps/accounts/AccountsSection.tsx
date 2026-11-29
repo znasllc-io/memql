@@ -7,7 +7,6 @@ import { Building2, } from "lucide-react";
 
 import { Button, Chip, ContentSkeleton, Head, LiveList, Notice, RecordRow, Refine, listCount } from "../../kit";
 import { useLiveView } from "../../live/liveView";
-import { AccountAccessPanel } from "./AccountAccessEditor";
 import { AccountPage, type AccountTab } from "./AccountPage";
 import {
   accountFingerprint,
@@ -18,7 +17,6 @@ import {
   SELF_ACCOUNT_ID,
   type AccountRow,
 } from "./rows";
-import { useAccountAccess } from "./useAccountAccess";
 import { useAccounts, useAccountRecord } from "./useAccounts";
 import { LoadMore } from "../../kit/LoadMore";
 import { useDebouncedValue, TEXT_DEBOUNCE_MS } from "../../logs/useDebouncedValue";
@@ -44,14 +42,11 @@ export function AccountsSection({
 }) {
   const [searchText, setSearchText] = useState("");
   const search = useDebouncedValue(searchText.trim(), TEXT_DEBOUNCE_MS);
-  const primary = useAccountAccess(SELF_ACCOUNT_ID);
-  const directory = primary.value?.canBrowseClientDirectory === true;
-  const feed = useAccounts(search, showArchived, directory);
+  const feed = useAccounts(search, showArchived);
   const { source: collection, snapshot, reseed } = feed;
   const [openId, setOpenId] = useState(initialOpenId);
   const record = useAccountRecord(openId);
   useEffect(() => { if (initialOpenId) { setOpenId(initialOpenId); onOpened?.(); } }, [initialOpenId, onOpened]);
-  const canCreate = primary.value?.canCreateClients === true;
   const [adding, setAdding] = useState(false);
   const [domains, setDomains] = useState(false);
   // THE TAB IS HELD HERE, beside the open account, rather than inside the
@@ -60,11 +55,10 @@ export function AccountsSection({
   // ACCOUNT, so opening another starts on that account's first tab.
   const [view, setView] = useState<{ accountId: string; tab: AccountTab } | null>(null);
 
-  const source = useLiveView<Row, AccountRow>(collection, `accounts:${showArchived}:${search}`, rows => rows.map(accountFromRow).filter(account => account.id));
-  const listed = source?.snapshot.rows.find(account => account.id === openId);
-  const open = record.snapshot.rows[0] ? accountFromRow(record.snapshot.rows[0]) : directory ? undefined : listed;
+  const source = useLiveView<Row, AccountRow>(collection, `accounts:${showArchived}:${search}`, rows => rows.map(accountFromRow).filter(account => account.id).sort((a, b) => b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id)));
+  const open = record.snapshot.rows[0] ? accountFromRow(record.snapshot.rows[0]) : source?.snapshot.rows.find(account => account.id === openId);
 
-  if (adding && canCreate) return <AddAccountWizard owners={primary.value?.initialOwnerCandidates ?? []} create={create} onBack={() => setAdding(false)} onDone={id => { setAdding(false); setOpenId(id); reseed(); }} />;
+  if (adding) return <AddAccountWizard create={create} onBack={() => setAdding(false)} onDone={id => { setAdding(false); setOpenId(id); reseed(); }} />;
   if (open && domains) return <DomainSetup account={open} onBack={() => setDomains(false)} onSaved={() => { setDomains(false); reseed(); }} />;
   if (open) return <AccountPage key={open.id} account={open} accounts={source?.snapshot.rows ?? []}
     tab={view?.accountId === open.id ? view.tab : undefined} onTab={tab => setView({ accountId: open.id, tab })}
@@ -74,13 +68,11 @@ export function AccountsSection({
 
   if (openId && record.snapshot.state === "seeding") return <ContentSkeleton label="Opening account" />;
 
-  if (openId && directory) return <ClientServicePage key={openId} accountId={openId} name={listed?.name} onBack={() => setOpenId("")} />;
-
   return (
     <div className="os-app-stack">
       <Head title="Accounts" meta={listCount(source?.snapshot) === undefined || search !== searchText.trim() ? undefined : `${source?.snapshot.rows.length ?? 0} shown`}>
-        {directory ? <Button onClick={reseed}>Refresh</Button> : !searchText ? <span className="os-caption">Recent</span> : null}
-        {canCreate ? <AddButton onClick={() => setAdding(true)} label="Add a client" /> : null}
+        {!searchText ? <span className="os-caption">Recent</span> : null}
+        <AddButton onClick={() => setAdding((v) => !v)} label="Add a client" />
       </Head>
 
       {snapshot.error ? (
@@ -109,7 +101,9 @@ export function AccountsSection({
         fingerprint={accountFingerprint}
         label="Clients in this registry"
         emptyText={
-          showArchived ? "No clients yet." : "No active clients."
+          showArchived
+            ? "No clients yet. Add the first one above."
+            : "No active clients. Add one above -- or turn on archived clients in this app's settings if you are looking for one you filed away."
         }
         renderRow={(account, tick) => (
           <AccountLine
@@ -168,12 +162,4 @@ function AccountLine({
       ) : null}
     </RecordRow>
   );
-}
-
-function ClientServicePage({ accountId, name, onBack }: { accountId: string; name?: string; onBack: () => void }) {
-  const access = useAccountAccess(accountId);
-  return <div className="os-app-stack">
-    <Head title={name || access.value?.name || "Client"} back={{ label: "Accounts", onSelect: onBack }} />
-    <AccountAccessPanel accountId={accountId} access={access} />
-  </div>;
 }

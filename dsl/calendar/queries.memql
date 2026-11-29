@@ -8,7 +8,6 @@
 // Exposed as typed SDK methods on `conn.query`.
 
 use common.traits.{ isNotDeleted }
-use accounts.concepts.{ account }
 
 /// Get a single calendar event by node id. Self-scoped: the `row.ownerUserId == actor.userId` predicate
 /// guarantees a caller can only fetch their own events. Backs the calendar tool's update/delete
@@ -175,33 +174,4 @@ query booking bookingById {
   }
   filter  row => row.id == args.bookingId && row.ownerUserId == actor.userId
   shape   bookingFull
-}
-
-/// Read an event in the selected client calendar. Both API spellings of the account id are accepted.
-@actor
-@cache(0)
-query accountCalendarEvent accountCalendarEventById {
-  args { accountId string! eventId string! }
-  filter row => row.id == args.eventId && row.accountId == canonicalId(args.accountId, "account") && isNotDeleted(row)
-  shape accountCalendarEventFull
-}
-
-/// Seeds for the selected client calendar, including earlier recurring events.
-@actor
-@cache(0)
-query accountCalendarEvent accountCalendarEventsInWindow {
-  args {
-    accountId string!
-    windowStart datetime!
-    windowEnd datetime!
-    includeSeries bool
-  }
-  filter row => row.accountId == canonicalId(args.accountId, "account") && isNotDeleted(row)
-             && row.startsAt < args.windowEnd
-             && (row.startsAt >= args.windowStart || row.endsAt > args.windowStart
-                 || (args.includeSeries == true && row.recurrence != nil)
-                 || (row.endsAt == nil && row.allDay == true && row.startsAt > addDuration(args.windowStart, "-P1D")))
-  sort "row.createdAt", "desc"
-  paginate 50
-  shape accountCalendarEventFull
 }

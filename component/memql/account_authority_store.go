@@ -24,7 +24,7 @@ type accountAuthorityMutationKey struct{}
 type accountAuthorityMutation struct{ primaryOwner string }
 
 func accountAuthorityConcept(concept string) bool {
-	return concept == conceptRbacGrant || concept == "v1:rbac:role" || concept == "v1:rbac:capability" || concept == "v1:identity:invitation" || concept == conceptIdentityUser || concept == "v1:accounts:account" || concept == conceptIdentityGroupMembership || concept == conceptIdentityGroup
+	return concept == conceptIdentityUser || concept == "v1:accounts:account" || concept == conceptIdentityGroupMembership || concept == conceptIdentityGroup
 }
 
 // staged-data: MUST-NOT-GATE -- authorization evidence is never a public read.
@@ -80,18 +80,11 @@ func (s *bunStore) insertAuthorityNode(ctx context.Context, node *memorynodes.Me
 	if _, err := s.db.ExecContext(ctx, accountAuthorityLock); err != nil {
 		return err
 	}
-	if node.Concept == conceptAccount {
-		if appointment, ok := ctx.Value(clientOwnerAppointmentKey{}).(*clientOwnerAppointment); ok {
-			return appointment.insert(ctx, s, node)
-		}
-	}
 	if err := validateAccountAuthorityAppend(ctx, s.db, node); err != nil {
 		return err
 	}
 	return s.insertMemoryNodeRow(ctx, node)
 }
-
-var errBadgeAccountGovernance = errors.New("badge_grant_restricted: use a full sign-in to manage account access")
 
 func validateAccountAuthorityAppend(ctx context.Context, db bun.IDB, node *memorynodes.MemoryNode) error {
 	var next map[string]any
@@ -106,23 +99,6 @@ func validateAccountAuthorityAppend(ctx context.Context, db bun.IDB, node *memor
 		return errors.New("account_access_changed: read the current record before changing access")
 	}
 	before := accountRowPayload(prior)
-	if auth.BadgeCredential(ctx) {
-		switch node.Concept {
-		case conceptIdentityUser:
-			if !found || !reflect.DeepEqual(before["role"], next["role"]) || activeAuthorityUser(before) != activeAuthorityUser(next) {
-				return errBadgeAccountGovernance
-			}
-		case conceptAccount:
-			for _, key := range []string{"ownerUserId", "allowedApps", "initialOwnerUserId", "accessRevision", "status", "domain", "joinOnDomain"} {
-				if !found || !reflect.DeepEqual(before[key], next[key]) {
-					return errBadgeAccountGovernance
-				}
-			}
-		default:
-			// Roles, memberships, grants and invitations outlive the badge.
-			return errBadgeAccountGovernance
-		}
-	}
 	change, authorized := ctx.Value(accountAuthorityMutationKey{}).(accountAuthorityMutation)
 	// Raw insert/update can bypass a named mutation's @serverOnly gate.
 	// Group administration must reach its governed action even for operators;
@@ -131,12 +107,6 @@ func validateAccountAuthorityAppend(ctx context.Context, db bun.IDB, node *memor
 		return errors.New("account_access_managed: change groups and membership through their management actions")
 	}
 	switch node.Concept {
-	case "v1:identity:invitation":
-		if !authorized && !auth.OriginFromContext(ctx).IsInternal() {
-			return errors.New("account_invitation_managed: use the invitation lifecycle")
-		}
-	case conceptRbacGrant, "v1:rbac:role", "v1:rbac:capability":
-		return validateAccountGrantAppend(ctx, db, node.Concept, before, next)
 	case conceptIdentityUser:
 		// Role changes retire previously minted JWT authority, including an
 		// owner's open streams. Refresh resolves the new role and epoch.
@@ -182,21 +152,9 @@ func validateAccountAuthorityAppend(ctx context.Context, db bun.IDB, node *memor
 			}
 		}
 	case "v1:accounts:account":
-		// Only a new appointment may attest who was selected as the first
-		// owner. Transfers carry the historical witness unchanged. A legacy
-		// account cannot acquire this evidence through an edit or transfer.
-		if !reflect.DeepEqual(next["initialOwnerUserId"], before["initialOwnerUserId"]) {
-			app, _ := ctx.Value(clientOwnerAppointmentKey{}).(*clientOwnerAppointment)
-			if found || !authorized || app == nil || next["initialOwnerUserId"] != conceptIdentityUser+":"+app.owner {
-				return errors.New("account_initial_owner_immutable: initial ownership is recorded during creation")
-			}
-		}
-		if _, appointed := ctx.Value(clientOwnerAppointmentKey{}).(*clientOwnerAppointment); !found && !appointed && !isPrimaryAccountSeed(ctx, node.ID) {
-			return errors.New("account_creation_managed: create a client with an initial owner")
-		}
 		owner := BareShortId(stringFromAny(next["ownerUserId"]))
 		oldOwner := BareShortId(stringFromAny(before["ownerUserId"]))
-		if owner != oldOwner && !authorized && (oldOwner != "" || (found && BareShortId(node.ID) != "self")) {
+		if oldOwner != "" && owner != oldOwner && !authorized {
 			return errors.New("account_owner_transfer_required: use the account ownership transfer")
 		}
 		if !authorized {
@@ -204,19 +162,6 @@ func validateAccountAuthorityAppend(ctx context.Context, db bun.IDB, node *memor
 				if !reflect.DeepEqual(next[field], before[field]) {
 					return fmt.Errorf("account_access_managed: change %s through account access management", field)
 				}
-			}
-		}
-		// Domain join is a standing client admission decision. Editing service
-		// metadata cannot turn an operator-selected domain into a membership.
-		if found && BareShortId(node.ID) != "self" && boolFromAny(next["joinOnDomain"]) &&
-			(!boolFromAny(before["joinOnDomain"]) || next["domain"] != before["domain"]) {
-			ac, _ := auth.AccessFromContext(ctx)
-			state, err := loadAccountAccess(ctx, db, BareShortId(node.ID))
-			if err != nil {
-				return err
-			}
-			if ac == nil || auth.AccountRoleRank(state.role(ac.UserId)) < auth.AccountRoleRank(auth.AccountAdmin) {
-				return errors.New("account_domain_join_refused: a client manager must authorize domain membership")
 			}
 		}
 		if owner == "" && stringFromAny(next["status"]) == "active" {
@@ -279,31 +224,9 @@ func validateAccountAuthorityAppend(ctx context.Context, db bun.IDB, node *memor
 			return errors.New("account_role_invalid: ownership is derived from the account's single owner")
 		}
 		if !authorized {
-			for _, field := range []string{"organizationRole", "allowedApps", "clientApprovedBy"} {
+			for _, field := range []string{"organizationRole", "allowedApps"} {
 				if !reflect.DeepEqual(next[field], before[field]) {
 					return errors.New("account_access_managed: use account membership management to change roles or apps")
-				}
-			}
-		}
-		// Redeeming an invitation can happen long after it was issued. Check its
-		// issuer under the membership lock so revocation and legacy invitations
-		// cannot create a client membership after the issuer loses authority.
-		if !authorized && next["status"] == "active" && next["origin"] == "invitation" {
-			issuer, target := BareShortId(stringFromAny(next["addedBy"])), BareShortId(stringFromAny(next["userId"]))
-			if issuer == "" || issuer == target {
-				return errors.New("account_invitation_refused: admission requires an independent issuer")
-			}
-			account, err := invitationGroupAccount(ctx, db, groupID, issuer)
-			if err != nil {
-				return err
-			}
-			if account != "" && account != "self" {
-				if groupID == "acct-"+account {
-					next["clientApprovedBy"] = issuer
-					node.Payload, err = json.Marshal(next)
-					if err != nil {
-						return err
-					}
 				}
 			}
 		}

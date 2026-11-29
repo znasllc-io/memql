@@ -2137,8 +2137,11 @@ reaches is decided by their own grant (`ResolveAccessGrant`, the resolution the
 row gate uses), never by the list, and a grant that cannot be resolved reaches
 nothing:
 
-- Primary staff see statistics for clients that approved their membership and Email access. Selecting several clients combines figures from that authorized set.
-- Client members see the organizations their membership and Email permission cover. A trusted cluster service processing all accounts can include older facts with no organization attribution.
+- **Staff** — a role at admin rank or above that is not scoped to one
+  organization — reach every organization, and with no `accountIds` their
+  figures also count the facts older than organization attribution, which
+  belong to no organization.
+- **Anyone else** reaches the organizations their groups tie them to.
 - **An organization outside the caller's reach is dropped, not refused.** A
   member who names only another client's organization gets every figure `null`
   and no `measuredSince`, the answer of somebody who reaches nothing, whether

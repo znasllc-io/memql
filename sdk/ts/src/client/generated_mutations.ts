@@ -1026,44 +1026,6 @@ QueryClient.prototype.createAccount = function (this: QueryClient, args: CreateA
   return this.executeNamed("createAccount", buildCreateAccount(args), opts);
 };
 
-/** Add a native event to the selected client account calendar. */
-// Bound concept: v1:calendar:accountCalendarEvent (machine-readable: BoundConcepts["createAccountCalendarEvent"] in generated_concepts.ts).
-export interface CreateAccountCalendarEventArgs {
-  accountId: string;
-  eventId?: string;
-  title: string;
-  startsAt: string;
-  endsAt?: string;
-  allDay?: boolean;
-  location?: string;
-  notes?: string;
-  recurrence?: string;
-}
-
-export function buildCreateAccountCalendarEvent(args: CreateAccountCalendarEventArgs): string {
-  const parts: string[] = [];
-  parts.push("accountId: " + renderMemQLValue(args.accountId));
-  if (args.eventId !== undefined) parts.push("eventId: " + renderMemQLValue(args.eventId));
-  parts.push("title: " + renderMemQLValue(args.title));
-  parts.push("startsAt: " + renderMemQLValue(args.startsAt));
-  if (args.endsAt !== undefined) parts.push("endsAt: " + renderMemQLValue(args.endsAt));
-  if (args.allDay !== undefined) parts.push("allDay: " + renderMemQLValue(args.allDay));
-  if (args.location !== undefined) parts.push("location: " + renderMemQLValue(args.location));
-  if (args.notes !== undefined) parts.push("notes: " + renderMemQLValue(args.notes));
-  if (args.recurrence !== undefined) parts.push("recurrence: " + renderMemQLValue(args.recurrence));
-  return "mutation createAccountCalendarEvent(" + parts.join(", ") + ")";
-}
-
-declare module "./query.js" {
-  interface QueryClient {
-    createAccountCalendarEvent(args: CreateAccountCalendarEventArgs, opts?: QueryCallOptions): Promise<Result>;
-  }
-}
-
-QueryClient.prototype.createAccountCalendarEvent = function (this: QueryClient, args: CreateAccountCalendarEventArgs = {} as CreateAccountCalendarEventArgs, opts?: QueryCallOptions): Promise<Result> {
-  return this.executeNamed("createAccountCalendarEvent", buildCreateAccountCalendarEvent(args), opts);
-};
-
 /** Create an account_token identity: a credential issued to the CALLING user on behalf of args.accountId. The subject is the user; the account is a binding, never a second kind of subject. userId and mintedBy are stamped from actor.userId and are deliberately not args, so the mutation cannot mint a credential attributed to anyone but its caller. Stores only the SHA-256 hex digest -- plaintext lives at the caller for one-time display. */
 // Bound concept: v1:identity:identity (machine-readable: BoundConcepts["createAccountTokenIdentity"] in generated_concepts.ts).
 export interface CreateAccountTokenIdentityArgs {
@@ -1668,11 +1630,18 @@ QueryClient.prototype.createCampaign = function (this: QueryClient, args: Create
   return this.executeNamed("createCampaign", buildCreateCampaign(args), opts);
 };
 
-/** The primary owner appoints a different active person when opening a client account. The engine verifies both identities and creates the account, its canonical group and the appointed owner's membership in one transaction. Creator attribution is retained in createdBy. Ownership comes from the appointment. The reserved self row is seeded before claim by the engine. */
+/** Add a client to the registry -- and, once per cluster lifetime, materialize the owner's own company as `v1:accounts:account:self`.
+=========================================================================== WHY THIS IS NOT NAMED createAccount =========================================================================== `createAccount` is TAKEN. `dsl/identity/mutations.memql` has declared it, with `updateAccount`, `archiveAccount` and the query `accountById`, since long before this domain existed -- they write `v1:identity:account`, the PAYING account of the isolation model, which shares a word with this concept and nothing else. Function names resolve in one flat registry and the first registration wins, so a second `createAccount` does not conflict loudly: it simply never registers, and every call in this domain reaches identity's mutation instead. Measured, not assumed -- memqllint reported all four of this domain's constructs as tools whose handler named no registered function, which is what an unregistered mutation looks like from the outside.
+So the four names carry `client`, which is the word for what this concept is (see the disambiguation note in concepts.memql). The CONCEPT keeps its name -- `v1:accounts:account`, and the singleton `v1:accounts:account:self` -- because that id is what the OS, the design record and the custom-domains epic all key on, and because a concept id is namespaced where a function name is not.
+=========================================================================== @createOnly IS THE SECOND HALF OF CREATE-IF-ABSENT (D3) =========================================================================== The `self` row is materialized by the `seedSelfAccount` automation, which gates on the row's absence -- so on an ordinary boot this mutation is not called at all. `@createOnly` closes the narrow race that gate cannot: two bff replicas boot together, both read absent, one creates, an operator edits the name, and the slow replica's create then lands on a row that is no longer empty. Naming every payload field here drops them all from that delta, so the read-merge inherits the operator's values and the late write is a no-op rather than a silent revert.
+It is a property of the WRITE, so it holds for any future caller, not just the boot path. Every payload field is named, `status` included: an operator who archived their own company row must not find it active again after a restart. `ownerUserId` is absent because it is not accepted -- it is stamped, and executeWrite undoes the stamp for a system actor, which is how the seeded row lands cluster-owned like the portal site does.
+`configuredAt` IS NOT STAMPED HERE, and that is the first-run card (D7). The card asks the one question a boot cannot answer -- what is this company called -- and `updateClientAccount` stamping the field is what retires it. A create-time stamp would retire the card before it was ever shown.
+`name` is `string!` on the concept and required here; everything else is optional and sits in accept{} rather than stamp{}, so an omitted argument is OMITTED FROM THE PAYLOAD rather than written as an explicit blank (missing args are dropped -- mutation_templates.go). `args.domain ?? ""` would put an empty string in the delta, which reads back as "we asked and they have no domain" rather than "nobody has said".
+THE WRITE FLOOR (epic memql#4832 D6, memql#4837). `@requiresRank("admin")` is rank >= 200 -- {admin, developer, owner} -- the same floor the two reads carry, and it is stated on each of the three writes rather than inherited from anywhere. A caller who could CREATE an account they cannot READ is a worse state than either gate refusing on its own: the row would exist, owned by them, and invisible to them.
+The boot seed clears it without an exemption. seedSelfAccount runs under a MaintenanceActor carrying RoleOwner, and an unranked actor is not exempt from a rank floor -- it simply outranks this one. */
 // Bound concept: v1:accounts:account (machine-readable: BoundConcepts["createClientAccount"] in generated_concepts.ts).
 export interface CreateClientAccountArgs {
   accountId: string;
-  initialOwnerUserId?: string;
   name: string;
   domain?: string;
   primaryContactName?: string;
@@ -1683,7 +1652,6 @@ export interface CreateClientAccountArgs {
 export function buildCreateClientAccount(args: CreateClientAccountArgs): string {
   const parts: string[] = [];
   parts.push("accountId: " + renderMemQLValue(args.accountId));
-  if (args.initialOwnerUserId !== undefined) parts.push("initialOwnerUserId: " + renderMemQLValue(args.initialOwnerUserId));
   parts.push("name: " + renderMemQLValue(args.name));
   if (args.domain !== undefined) parts.push("domain: " + renderMemQLValue(args.domain));
   if (args.primaryContactName !== undefined) parts.push("primaryContactName: " + renderMemQLValue(args.primaryContactName));
@@ -3645,30 +3613,6 @@ declare module "./query.js" {
 
 QueryClient.prototype.decayMemoryBelief = function (this: QueryClient, args: DecayMemoryBeliefArgs = {} as DecayMemoryBeliefArgs, opts?: QueryCallOptions): Promise<Result> {
   return this.executeNamed("decayMemoryBelief", buildDecayMemoryBelief(args), opts);
-};
-
-/** Remove the event from its client calendar. */
-// Bound concept: v1:calendar:accountCalendarEvent (machine-readable: BoundConcepts["deleteAccountCalendarEvent"] in generated_concepts.ts).
-export interface DeleteAccountCalendarEventArgs {
-  accountId: string;
-  eventId: string;
-}
-
-export function buildDeleteAccountCalendarEvent(args: DeleteAccountCalendarEventArgs): string {
-  const parts: string[] = [];
-  parts.push("accountId: " + renderMemQLValue(args.accountId));
-  parts.push("eventId: " + renderMemQLValue(args.eventId));
-  return "mutation deleteAccountCalendarEvent(" + parts.join(", ") + ")";
-}
-
-declare module "./query.js" {
-  interface QueryClient {
-    deleteAccountCalendarEvent(args: DeleteAccountCalendarEventArgs, opts?: QueryCallOptions): Promise<Result>;
-  }
-}
-
-QueryClient.prototype.deleteAccountCalendarEvent = function (this: QueryClient, args: DeleteAccountCalendarEventArgs = {} as DeleteAccountCalendarEventArgs, opts?: QueryCallOptions): Promise<Result> {
-  return this.executeNamed("deleteAccountCalendarEvent", buildDeleteAccountCalendarEvent(args), opts);
 };
 
 /** Soft-delete an agent (active:false, deleted:true). Read-merges the existing row so the caller only passes the agent id; every other required field (kind, name, ...) inherits from the persisted row instead of being re-supplied (memql#1628). */
@@ -7468,32 +7412,6 @@ declare module "./query.js" {
 
 QueryClient.prototype.updateAccount = function (this: QueryClient, args: UpdateAccountArgs = {} as UpdateAccountArgs, opts?: QueryCallOptions): Promise<Result> {
   return this.executeNamed("updateAccount", buildUpdateAccount(args), opts);
-};
-
-/** Change the event in place. Its account and original author are immutable. */
-// Bound concept: v1:calendar:accountCalendarEvent (machine-readable: BoundConcepts["updateAccountCalendarEvent"] in generated_concepts.ts).
-export interface UpdateAccountCalendarEventArgs {
-  accountId: string;
-  eventId: string;
-  payload: Record<string, unknown>;
-}
-
-export function buildUpdateAccountCalendarEvent(args: UpdateAccountCalendarEventArgs): string {
-  const parts: string[] = [];
-  parts.push("accountId: " + renderMemQLValue(args.accountId));
-  parts.push("eventId: " + renderMemQLValue(args.eventId));
-  parts.push("payload: " + renderMemQLValue(args.payload));
-  return "mutation updateAccountCalendarEvent(" + parts.join(", ") + ")";
-}
-
-declare module "./query.js" {
-  interface QueryClient {
-    updateAccountCalendarEvent(args: UpdateAccountCalendarEventArgs, opts?: QueryCallOptions): Promise<Result>;
-  }
-}
-
-QueryClient.prototype.updateAccountCalendarEvent = function (this: QueryClient, args: UpdateAccountCalendarEventArgs = {} as UpdateAccountCalendarEventArgs, opts?: QueryCallOptions): Promise<Result> {
-  return this.executeNamed("updateAccountCalendarEvent", buildUpdateAccountCalendarEvent(args), opts);
 };
 
 /** Partial update of a v1:agents:agent row. Only the fields you pass are changed; other fields inherit from the prior row. */

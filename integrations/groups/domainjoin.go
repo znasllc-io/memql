@@ -117,8 +117,15 @@ func emailDomain(email string) string {
 
 // PlaceInvitedMember writes one membership from an accepted invitation.
 //
-// The address holder arrives using an invitation. The account authority
-// writer rechecks the stored issuer’s client role under its membership lock.
+// NO CALLER GUARD, and the reason is that the guard already ran: every group
+// on an invitation was validated at ISSUE against an active group and against
+// the rank rule, by a caller who held `update` on group. The person arriving
+// here has no authority of their own yet -- they are being provisioned -- so
+// checking theirs would refuse every legitimate placement.
+//
+// `issuedBy` is the INVITER, recorded as who put them there. That is the
+// honest answer: an admin decided this, at issue, and the arrival merely
+// executed it.
 func (i *Integration) PlaceInvitedMember(ctx context.Context, groupID, userID, issuedBy string) error {
 	if i == nil || i.store == nil {
 		return nil

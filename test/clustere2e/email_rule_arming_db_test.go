@@ -100,17 +100,17 @@ func armingDSN(t *testing.T) string {
 	return ""
 }
 
-// isolatedReplicaDSN gives each two-replica fixture one private graph. The DB
+// emailReplicaDSN gives each two-replica fixture one private graph. The DB
 // shard runs unrelated packages against the same database; unique IDs alone
 // cannot isolate the cluster-wide single-owner invariant. Keep the real owner
 // role and recipient routing, and never read or delete another fixture's rows.
-func isolatedReplicaDSN(t *testing.T) string {
+func emailReplicaDSN(t *testing.T) string {
 	t.Helper()
 	dsn := armingDSN(t)
 	ctx := context.Background()
 	admin := bun.NewDB(sql.OpenDB(pgdriver.NewConnector(pgdriver.WithDSN(dsn))), pgdialect.New())
 	t.Cleanup(func() { _ = admin.Close() })
-	schema := fmt.Sprintf("isolated_replicas_%d", time.Now().UnixNano())
+	schema := fmt.Sprintf("email_replicas_%d", time.Now().UnixNano())
 	if _, err := admin.ExecContext(ctx, `CREATE SCHEMA ?`, bun.Ident(schema)); err != nil {
 		t.Fatal(err)
 	}
@@ -118,7 +118,7 @@ func isolatedReplicaDSN(t *testing.T) string {
 	// this schema is dropped. A setup failure follows the same cleanup path.
 	t.Cleanup(func() {
 		if _, err := admin.ExecContext(context.Background(), `DROP SCHEMA ? CASCADE`, bun.Ident(schema)); err != nil {
-			t.Errorf("remove test replica graph: %v", err)
+			t.Errorf("remove email replica graph: %v", err)
 		}
 	})
 	u, err := url.Parse(dsn)
@@ -164,7 +164,6 @@ func isolatedReplicaDSN(t *testing.T) string {
 // Every counter is keyed by automation name or owner. A reconcile pass arms
 // EVERY active bundle in its graph, so assertions select the named rule.
 type armingReplica struct {
-	db        *bun.DB
 	bus       *events.Bus
 	eng       *memql.MemQLEngine
 	registry  *memql.AuthoredRuntimeRegistry
@@ -210,7 +209,6 @@ func newArmingReplica(t *testing.T, dsn string) *armingReplica {
 	}
 
 	r := &armingReplica{
-		db:  db,
 		bus: events.NewBus(), eng: eng, registry: memql.NewAuthoredRuntimeRegistry(),
 		fired: map[string]int{}, scheduled: map[string]int{},
 	}
@@ -261,7 +259,7 @@ func armingEventually(timeout time.Duration, cond func() bool) bool {
 }
 
 func TestAnEmailRuleArmedOnOneReplicaFiresOnAnother(t *testing.T) {
-	dsn := isolatedReplicaDSN(t)
+	dsn := emailReplicaDSN(t)
 	if _, err := memql.LoadUnifiedConcepts(nil); err != nil {
 		t.Fatal(err)
 	}
@@ -294,7 +292,7 @@ func TestAnEmailRuleArmedOnOneReplicaFiresOnAnother(t *testing.T) {
 	}
 	execute(system, fmt.Sprintf(`insert("v1:identity:user", id=%s, payload={"displayName":"Rule author","primaryEmail":"%s@example.test","role":"owner","active":true})`,
 		q(short), short))
-	dbtest.SeedClientAccount(t, a.db.DB, org, "Arming organization", short, "app:email", "app:campaigns")
+	execute(ownerCtx, fmt.Sprintf(`mutation createClientAccount(accountId: %s, name: "Arming organization")`, q(org)))
 	// Server-only, so internal origin. Arming reads the template; firing is
 	// counted by the Run hook, so it need not be published.
 	execute(auth.ContextWithInternalOrigin(ownerCtx), fmt.Sprintf(`mutation createTemplate(versionTime: "2026-10-01T00:00:00Z", templateId: %s, name: "Arming template", subject: "Hello", textBody: "Hello", accountId: %s)`,

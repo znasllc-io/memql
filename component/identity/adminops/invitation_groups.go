@@ -50,7 +50,6 @@ func (s *Service) validateInvitationGroups(
 	groupIDs []string,
 	inviterRank int,
 	inviteeRole string,
-	clientAuthorized bool,
 ) (invitationGroups, string, error) {
 	var out invitationGroups
 	if len(groupIDs) == 0 {
@@ -94,10 +93,6 @@ func (s *Service) validateInvitationGroups(
 		if strings.TrimSpace(rowString(group, "status")) != "active" {
 			return out, "group_not_active", fmt.Errorf(
 				"identity admin: %s is archived, and an archived group grants nothing", id)
-		}
-		account := memql.BareShortId(rowString(group, "accountId"))
-		if account != "" && account != "self" && !clientAuthorized && !s.mayManageClient(ctx, account) {
-			return out, "client_invitation_refused", fmt.Errorf("identity admin: the client account must authorize membership")
 		}
 		out.ids = append(out.ids, id)
 

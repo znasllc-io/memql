@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/znasllc-io/memql/component/auth"
-	"github.com/znasllc-io/memql/component/database/dbtest"
 	"github.com/znasllc-io/memql/component/edge"
 	langparser "github.com/znasllc-io/memql/component/language/parser"
 	"github.com/znasllc-io/memql/component/memql"
@@ -21,7 +20,7 @@ func TestPublisherPersistsOrganizationAndAuthenticatedOwnerTogether(t *testing.T
 	accountID := "publisher-org-" + suffix
 	seedTiePrincipal(t, eng, userID, auth.RoleOwner)
 	ctx := tieActorCtx(userID, auth.RoleOwner)
-	dbtest.SeedClientAccount(t, db.DB, accountID, "Publisher organization", userID, "app:deployables", "app:pipelines")
+	mustExecute(t, eng, ctx, fmt.Sprintf(`mutation createClientAccount(accountId: %s, name: "Publisher organization")`, langparser.QuoteString(accountID)))
 	pub := &enginePublisher{engine: eng, store: &store{engine: eng}}
 	siteID, _, created, err := pub.EnsureSite(ctx, EnsureSiteRequest{
 		PackageId: "no-existing-package-" + suffix, DeployableName: "web", Kind: KindSPA,
@@ -70,7 +69,7 @@ func TestPackagePlacementRequiresTargetOrganizationActionBeforeSideEffects(t *te
 	seedTiePrincipal(t, eng, user, auth.RoleWriter)
 	ownerCtx, memberCtx := tieActorCtx(owner, auth.RoleOwner), tieActorCtx(user, auth.RoleWriter)
 	for _, org := range []string{a, b} {
-		dbtest.SeedClientAccount(t, db.DB, org, "Placement org", owner, "app:deployables", "app:pipelines")
+		mustExecute(t, eng, ownerCtx, fmt.Sprintf(`mutation createClientAccount(accountId: %s, name: "Placement org")`, langparser.QuoteString(org)))
 		createTieAccount(t, eng, org)
 		seedTieGroup(t, eng, "placement-group-"+org, org)
 		seedTieMembership(t, eng, "placement-group-"+org, user)

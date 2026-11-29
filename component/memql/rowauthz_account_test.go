@@ -72,7 +72,7 @@ func accountCtx(t *testing.T, userId string, scope *accountScope) context.Contex
 		entry.once.Do(func() {
 			entry.state = &accountAccessState{account: memorynodes.MemoryNode{ID: conceptAccount + ":" + BareShortId(account), Payload: rowPayload(t, map[string]any{"allowedApps": []string{"app:deployables", "app:email", "app:users", "app:accounts"}})}}
 		})
-		memo.access.Store(accountAccessStateKey(BareShortId(account)), entry)
+		memo.access.Store(BareShortId(account), entry)
 	}
 	return context.WithValue(ctx, accountScopeMemoKey{}, memo)
 }
@@ -214,7 +214,7 @@ func TestAccountGrantWithoutAResolutionWithholdsRatherThanWidens(t *testing.T) {
 
 func TestOrAccountScopeIsOredNotSubstituted(t *testing.T) {
 	decl := &langparser.RowAuthzDecl{Tier: langparser.RowAuthzOwned, Owner: "ownerUserId", Account: "accountId"}
-	expr, err := rowAuthzPredicateExpr(decl, "")
+	expr, err := rowAuthzPredicateExpr(decl)
 	if err != nil {
 		t.Fatalf("rowAuthzPredicateExpr: %v", err)
 	}
@@ -237,7 +237,7 @@ func TestAccountScopeIsAbsentWhenNotDeclared(t *testing.T) {
 	// must render no account node, or every assertion that one is present
 	// is measuring a node that is always there.
 	decl := &langparser.RowAuthzDecl{Tier: langparser.RowAuthzOwned, Owner: "ownerUserId", ClusterOwnerBypass: true}
-	expr, err := rowAuthzPredicateExpr(decl, "")
+	expr, err := rowAuthzPredicateExpr(decl)
 	if err != nil {
 		t.Fatalf("rowAuthzPredicateExpr: %v", err)
 	}

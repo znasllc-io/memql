@@ -12,7 +12,6 @@ import (
 	"github.com/uptrace/bun"
 	"github.com/uptrace/bun/dialect/pgdialect"
 	"github.com/uptrace/bun/driver/pgdriver"
-	"github.com/znasllc-io/memql/component/auth"
 	"github.com/znasllc-io/memql/component/automations"
 	"github.com/znasllc-io/memql/component/automations/steps"
 	"github.com/znasllc-io/memql/component/database/dbtest"
@@ -102,9 +101,6 @@ func TestSeedSelfAccountThenConfigureWithRealEngine(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "completed", run.Status)
 	require.Equal(t, claimed, readSelf())
-	_, err = eng.Execute(internal, `mutation createClientAccount(accountId:"self", initialOwnerUserId:"seed-other-owner", name:"Replacement")`)
-	require.Error(t, err)
-	require.Equal(t, claimed, readSelf())
 	_, err = eng.Execute(internal, `insert("v1:identity:user", id="seed-other-owner", payload={"displayName":"Other owner", "primaryEmail":"seed-other@example.test", "role":"owner", "active":true})`)
 	require.ErrorContains(t, err, "account_single_owner")
 	_, err = eng.Execute(internal, `insert("v1:identity:user", id="seed-other-owner", payload={"displayName":"Other person", "primaryEmail":"seed-other@example.test", "role":"viewer", "active":true})`)
@@ -113,9 +109,7 @@ func TestSeedSelfAccountThenConfigureWithRealEngine(t *testing.T) {
 	require.Equal(t, claimed, readSelf())
 	// The client domain policy must still refuse a reservation under the
 	// installation hostname; the seed fix does not introduce a DNS exemption.
-	owner := auth.ContextWithAccess(ctx, &auth.AccessContext{UserId: "v1:identity:user:seed-claim-owner", Role: auth.RoleOwner})
-	owner = auth.ContextWithToken(owner, &auth.TokenInfo{Subject: "v1:identity:user:seed-claim-owner"})
-	_, err = eng.Execute(owner, `mutation createClientAccount(accountId:"seed-forbidden-domain", initialOwnerUserId:"seed-other-owner", name:"Forbidden", domain:"memql.localhost")`)
+	_, err = eng.Execute(internal, `mutation createClientAccount(accountId:"seed-forbidden-domain", name:"Forbidden", domain:"memql.localhost")`)
 	require.ErrorContains(t, err, "domain_under_cluster_domain")
 
 }

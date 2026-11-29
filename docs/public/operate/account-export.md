@@ -73,13 +73,6 @@ the beginning, three times at most. A finished file stays until a person
 deletes it; the record of the export, with who started, downloaded and deleted
 it, stays for good.
 
-For a primary-account export, the installation checks each stored version
-before including it. Private records attributed to the primary account can
-belong to another person. If a version would expose their data, the whole
-export stops. The signed-in requester can download a completed, checked
-primary-account file. A previously generated primary-account archive without
-this verification must be generated again.
-
 ## What a file holds
 
 - **The account's own row.**
@@ -241,18 +234,15 @@ account, that account's members stop reading it.
 
 ## Who may
 
-Client account bulk operations require current ownership of the client account.
-Moving rows between client accounts requires ownership in both accounts.
-The installation also checks the relevant capability,
+Exports and moves are for owners and developers. Two capabilities hold them,
 `execute app:accounts/export` and `execute app:accounts/move`.
 
 Starting, cancelling, downloading or deleting an export, and moving or placing
 rows, need a person's own signed-in browser session. An access token, a service
 account, an app session and anything running inside an automation are refused.
 
-The audit trail records each action. When a client export starts, the current
-client owner receives the notice. Active cluster owners receive notices for
-the primary account.
+Every one of those acts is written to the audit trail, and every owner is sent
+an email when an export starts.
 
 ## The download
 

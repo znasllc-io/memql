@@ -330,7 +330,7 @@ func newRunFixture(t *testing.T) *runFixture {
 	f := &runFixture{db: db, store: newMemStore(), still: func() map[string]int64 { return nil }}
 	f.store.t = t
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	inv := newStorageTestIntegration(func() *bun.DB { return db }, memorynodes.List, false, logger)
+	inv := New(func() *bun.DB { return db }, memorynodes.List, false, logger)
 	f.x = NewExports(inv, &recordingExecutor{}, logger)
 	f.x.assignmentStates = f.readStates
 	f.x.undeclared = func([]*memorynodes.Concept) []string { return nil }
@@ -438,7 +438,7 @@ func (f *runFixture) user(t *testing.T, short, name, role string) {
 }
 
 func (f *runFixture) export(account string, protected bool) Export {
-	return Export{ID: "exp-" + account, AccountID: account, AccountName: account, RequestedBy: "u-op", Protected: protected, Attempt: 1}
+	return Export{ID: "exp-" + account, AccountID: account, AccountName: account, Protected: protected, Attempt: 1}
 }
 
 func (f *runFixture) run(t *testing.T, x Export, passphrase string) (ExportResult, error) {
@@ -911,11 +911,8 @@ func TestExportRunPrimaryAccountNamesItsOwnersAndDevelopers(t *testing.T) {
 		"accountId": primaryAccount, "ownerUserId": "v1:identity:user:u-op", "name": "x", "blobUrl": "file:///app/os/x",
 	}, map[string]any{"identity.subject": "v1:identity:user:u-op", "identity.role": "owner", "geo.ip": "203.0.113.9"})
 
-	x := f.export(primaryAccount, false)
-	res, err := f.run(t, x, "")
+	res, err := f.run(t, f.export(primaryAccount, false), "")
 	require.NoError(t, err)
-	x.Report = res.Report
-	require.True(t, primaryArchiveReadable(person("u-op"), x))
 	ms := members(t, f.store.committed[res.ObjectKey])
 	var m accountexport.Manifest
 	require.NoError(t, json.Unmarshal(memberData(t, ms, "manifest.json"), &m))

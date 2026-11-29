@@ -288,9 +288,5 @@ func rearmClusterOwnerContext(ctx context.Context) context.Context {
 	return auth.ContextWithAccess(ctx, &auth.AccessContext{
 		UserId: "_system:authored-rearm",
 		Role:   auth.RoleOwner,
-		// This read enumerates the service's active bundles across clients.
-		// Per-bundle reads below re-enter the original author's authority.
-		Synthetic: true,
-		Unranked:  true,
 	})
 }

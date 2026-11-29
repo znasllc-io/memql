@@ -49,7 +49,10 @@ func TestAReleaseReusesItsTreeOverRealRows(t *testing.T) {
 	repo := "acme-" + suffix + "/shop"
 	pkgID := "reuse-pkg-" + suffix
 	account := "reuse-account-" + suffix
-	seedPipelineAccount(t, eng, owner, account, "Same tree test")
+	if _, err := eng.Execute(accountSeeder(t, eng, owner), fmt.Sprintf(`mutation createClientAccount(accountId: %s, name: "Same tree test")`,
+		langparser.QuoteString(account))); err != nil {
+		t.Fatalf("createClientAccount: %v", err)
+	}
 	if _, err := eng.Execute(signedIn(owner), fmt.Sprintf(
 		`mutation createPackage(accountId: %s, packageId: %s, name: "shop", sourceKind: "repo", repoUrl: %s, credentialId: %s)`,
 		langparser.QuoteString(account), langparser.QuoteString(pkgID), langparser.QuoteString("https://github.com/"+repo),

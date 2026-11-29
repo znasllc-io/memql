@@ -70,7 +70,6 @@ const (
 // and write rules genuinely differ; here they do not -- design D4 is that a
 // member who may read a tied row may write it if their role holds the verb.)
 type AccountScopeExpression struct {
-	ContentConcept string // Account-attributed content read, reduced with the current caller.
 	// Field is the payload property naming the row's account, as declared
 	// in `@rowAuthz(..., account="<field>")`.
 	OwnerField   string
@@ -307,8 +306,8 @@ func (e *MemQLEngine) accountScopeFor(ctx context.Context) *accountScope {
 // resolveAccountScope reads the actor's account set (design C, "Resolution,
 // per request").
 //
-// Human operators and borrowed identities resolve their approved memberships
-// from current authority records.
+// Two small reads at most, and usually fewer: no actor reads nothing, and a
+// staff actor reads only the ladder.
 func (e *MemQLEngine) resolveAccountScope(ctx context.Context) *accountScope {
 	scope := &accountScope{accounts: map[string]struct{}{}}
 	ac, _ := auth.AccessFromContext(ctx)
@@ -321,37 +320,25 @@ func (e *MemQLEngine) resolveAccountScope(ctx context.Context) *accountScope {
 	}
 
 	role := ac.Role
-	if (ac.Unranked || ac.RoleStandIn || auth.BadgeCredential(ctx)) && !ac.Synthetic {
+	if ac.Unranked && !ac.Synthetic {
 		var found bool
-		role, found = e.contentIdentityRole(ctx, ac.UserId)
+		role, found = e.organizationUserRole(ctx, ac.UserId)
 		if !found {
 			scope.fingerprint = "unresolved-borrowed"
 			return scope
 		}
 	}
 	if auth.IsClusterOperator(role) {
-		// The cluster acting on its own retains its operational scope. A
-		// human operator acts in the primary account unless admitted by a
-		// client. Account roster administration is resolved independently.
-		if ac.Synthetic {
-			scope.everyAccount = true
-			scope.fingerprint = "system/everyAccount"
-		} else {
-			for _, account := range e.approvedOperatorAccounts(ctx) {
-				if limit := auth.RoleAccountScope(ac.Role); auth.BadgeCredential(ctx) && limit != "" && BareShortId(limit) != account {
-					continue
-				}
-				addAccountSpellings(scope.accounts, account)
-			}
-			scope.fingerprint = fingerprintAccountSet(ac.UserId, scope.accounts)
-		}
+		// STAFF (D6). Note the `floor > 0` guard, which is rankFloorAdmits'
+		// lesson in one line: rankOf answers 0 for a slug it does not know,
+		// and every rank clears 0, so the natural spelling would make every
+		// caller staff on a cluster whose role catalog had not seeded.
+		scope.everyAccount = true
+		scope.fingerprint = "everyAccount"
 		return scope
 	}
 
 	for _, accountId := range e.membershipsFor(ctx, ac.UserId).accountIds {
-		if limit := auth.RoleAccountScope(ac.Role); auth.BadgeCredential(ctx) && limit != "" && BareShortId(limit) != BareShortId(accountId) {
-			continue
-		}
 		if roleScope := auth.RoleAccountScope(role); roleScope != "" && BareShortId(roleScope) != BareShortId(accountId) {
 			continue
 		}
@@ -570,7 +557,7 @@ func fingerprintAccountSet(userId string, set map[string]struct{}) string {
 //
 // Mirrors rankAdmitsRow, including its shape: a nil declaration or an absent
 // argument is not an error, it is "this branch has nothing to say".
-func accountAdmitsRow(ctx context.Context, decl *langparser.RowAuthzDecl, concept string, payload []byte) bool {
+func accountAdmitsRow(ctx context.Context, decl *langparser.RowAuthzDecl, payload []byte) bool {
 	if decl == nil || strings.TrimSpace(decl.Account) == "" {
 		return false
 	}
@@ -589,7 +576,7 @@ func accountAdmitsRow(ctx context.Context, decl *langparser.RowAuthzDecl, concep
 	if !present {
 		return false
 	}
-	if memo, _ := ctx.Value(accountScopeMemoKey{}).(*accountScopeMemo); memo != nil && memo.engine != nil && decl.Owner != "" && concept != accountCalendarConcept {
+	if memo, _ := ctx.Value(accountScopeMemoKey{}).(*accountScopeMemo); memo != nil && memo.engine != nil && decl.Owner != "" {
 		peers, valid := memo.engine.developerPeerOwners(ctx)
 		if !valid {
 			return false
@@ -659,9 +646,6 @@ func treeHasAccountScope(expr ExpressionNode) bool {
 // A RankExempt node is not a row term and answers its caller constant
 // before any of them.
 func (e *MemQLEngine) accountScopeComparison(ctx context.Context, n *AccountScopeExpression) ExpressionNode {
-	if n.ContentConcept != "" {
-		return e.scopedContentPredicate(ctx, n.ContentConcept, auth.VerbRead)
-	}
 	return e.privateAccountPredicate(ctx, n.OwnerField, n.Field, e.accountScopeComparisonBase(ctx, n))
 }
 
@@ -670,23 +654,6 @@ func (e *MemQLEngine) accountScopeComparisonBase(ctx context.Context, n *Account
 		return &constantBoolExpression{value: !organizationOperator(ctx) || accountsStaff(ctx)}
 	}
 	field := strings.TrimSpace(n.Field)
-	if n.RowID && n.Organization && e.humanContentOperator(ctx) {
-		if !e.GlobalDataCapable(ctx, auth.VerbRead) {
-			return &constantBoolExpression{value: false}
-		}
-		scope := e.accountScopeFor(ctx)
-		if scope == nil {
-			return &constantBoolExpression{value: false}
-		}
-		ids := make([]string, 0, len(scope.accounts))
-		for id := range scope.accounts {
-			if e.organizationReadAllows(ctx, id, "") {
-				ids = append(ids, id)
-			}
-		}
-		sort.Strings(ids)
-		return &accountScopeMatch{field: n.Field, rowID: true, accounts: ids}
-	}
 	if n.Organization && organizationOperator(ctx) {
 		return &constantBoolExpression{value: e.GlobalDataCapable(ctx, auth.VerbRead)}
 	}

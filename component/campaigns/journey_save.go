@@ -228,10 +228,8 @@ func (w *Worker) requireJourneyOrganization(ctx context.Context, account string)
 	if err := w.requireSendAuthority(ctx, account); err != nil {
 		return err
 	}
-	return w.journeyOrganizationStatus(ctx, account)
-}
-
-func (w *Worker) journeyOrganizationStatus(ctx context.Context, account string) error {
+	// Organization status is operational state. Read it with the system actor
+	// only AFTER resolving the real owner's current scoped write authority.
 	rows, err := w.store.rows(memql.ContextWithFreshRead(w.systemActorContext(ctx)), call("query", "clientAccountById", arg{"accountId", account}))
 	if err != nil {
 		return err

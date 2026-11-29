@@ -42,9 +42,14 @@ func TestClientAccountsAllAnswersWithAndWithoutTheArchiveFlag(t *testing.T) {
 		Role:   auth.RoleOwner,
 	})
 
-	active, archived := "v1:accounts:account:probe-active", "v1:accounts:account:probe-archived"
-	seedAccountOwnedBy(t, eng, "accounts-probe", auth.RoleOwner, active, "Probe Active Client")
-	seedAccountOwnedBy(t, eng, "accounts-probe", auth.RoleOwner, archived, "Probe Archived Client")
+	active := runMutation(t, auth.ContextWithInternalOrigin(owner), eng, "createClientAccount", map[string]any{
+		"accountId": "v1:accounts:account:probe-active",
+		"name":      "Probe Active Client",
+	})
+	archived := runMutation(t, auth.ContextWithInternalOrigin(owner), eng, "createClientAccount", map[string]any{
+		"accountId": "v1:accounts:account:probe-archived",
+		"name":      "Probe Archived Client",
+	})
 	runMutation(t, auth.ContextWithInternalOrigin(owner), eng, "archiveClientAccount", map[string]any{
 		"accountId": archived,
 	})
@@ -127,7 +132,7 @@ func TestFirstRunSaveResolvesTheBareSelfId(t *testing.T) {
 	// Seeded the way the boot automation seeds it: CANONICAL id, no
 	// configuredAt. That asymmetry -- canonical in, bare back out -- is the
 	// whole point of the case.
-	runMutation(t, groupSeedCtx(), eng, "createClientAccount", map[string]any{
+	runMutation(t, internal, eng, "createClientAccount", map[string]any{
 		"accountId": "v1:accounts:account:self",
 		"name":      "My company",
 	})

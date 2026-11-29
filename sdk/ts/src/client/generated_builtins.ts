@@ -143,7 +143,7 @@ QueryClient.prototype.accountExportRemove = function (this: QueryClient, args: A
   return this.executeNamed("accountExportRemove", buildAccountExportRemove(args), opts);
 };
 
-/** Queue a prepared export and notify the current client owner (cluster owners for the primary account). Answers {kind: "export", ...}. */
+/** Queue a prepared export and mail every active owner that it was started. Answers {kind: "export", ...}. */
 export interface AccountExportStartArgs {
   /** The export, as accountExportPrepare answered it. */
   exportId: string;
@@ -659,30 +659,10 @@ QueryClient.prototype.branchRun = function (this: QueryClient, args: BranchRunAr
   return this.executeNamed("branchRun", buildBranchRun(args), opts);
 };
 
-/** Active client calendars the signed-in person can open. */
-export interface CalendarAccountChoicesArgs {
-}
-
-export function buildCalendarAccountChoices(args: CalendarAccountChoicesArgs): string {
-  void args;
-  return "builtin calendarAccountChoices()";
-}
-
-declare module "./query.js" {
-  interface QueryClient {
-    calendarAccountChoices(args?: CalendarAccountChoicesArgs, opts?: QueryCallOptions): Promise<Result>;
-  }
-}
-
-QueryClient.prototype.calendarAccountChoices = function (this: QueryClient, args: CalendarAccountChoicesArgs = {} as CalendarAccountChoicesArgs, opts?: QueryCallOptions): Promise<Result> {
-  return this.executeNamed("calendarAccountChoices", buildCalendarAccountChoices(args), opts);
-};
-
 /** A page of the signed-in owner's calendar occurrences, including events that started before the half-open window. The opaque cursor continues the same person's window. */
 export interface CalendarOccurrencesInWindowArgs {
   windowStart: string;
   windowEnd: string;
-  accountId?: string;
   cursor?: string;
 }
 
@@ -690,7 +670,6 @@ export function buildCalendarOccurrencesInWindow(args: CalendarOccurrencesInWind
   const parts: string[] = [];
   parts.push("windowStart: " + renderMemQLValue(args.windowStart));
   parts.push("windowEnd: " + renderMemQLValue(args.windowEnd));
-  if (args.accountId !== undefined) parts.push("accountId: " + renderMemQLValue(args.accountId));
   if (args.cursor !== undefined) parts.push("cursor: " + renderMemQLValue(args.cursor));
   return "builtin calendarOccurrencesInWindow(" + parts.join(", ") + ")";
 }
@@ -1862,31 +1841,6 @@ declare module "./query.js" {
 
 QueryClient.prototype.cancelGoal = function (this: QueryClient, args: CancelGoalArgs = {} as CancelGoalArgs, opts?: QueryCallOptions): Promise<Result> {
   return this.executeNamed("cancelGoal", buildCancelGoal(args), opts);
-};
-
-/** Search current client service names and identifiers. Only a signed-in primary owner or developer can use this directory. Each result carries ID, service name and status. */
-export interface ClientAccountDirectoryPageArgs {
-  search?: string;
-  includeArchived?: boolean;
-  cursor?: string;
-}
-
-export function buildClientAccountDirectoryPage(args: ClientAccountDirectoryPageArgs): string {
-  const parts: string[] = [];
-  if (args.search !== undefined) parts.push("search: " + renderMemQLValue(args.search));
-  if (args.includeArchived !== undefined) parts.push("includeArchived: " + renderMemQLValue(args.includeArchived));
-  if (args.cursor !== undefined) parts.push("cursor: " + renderMemQLValue(args.cursor));
-  return "builtin clientAccountDirectoryPage(" + parts.join(", ") + ")";
-}
-
-declare module "./query.js" {
-  interface QueryClient {
-    clientAccountDirectoryPage(args: ClientAccountDirectoryPageArgs, opts?: QueryCallOptions): Promise<Result>;
-  }
-}
-
-QueryClient.prototype.clientAccountDirectoryPage = function (this: QueryClient, args: ClientAccountDirectoryPageArgs = {} as ClientAccountDirectoryPageArgs, opts?: QueryCallOptions): Promise<Result> {
-  return this.executeNamed("clientAccountDirectoryPage", buildClientAccountDirectoryPage(args), opts);
 };
 
 /** Read the installation's protected background resource budget. Cluster owner only. */

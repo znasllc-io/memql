@@ -1,4 +1,3 @@
-import { accountAccessFixture } from "../accountAccessFixture";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -282,9 +281,9 @@ describe("the People tab", () => {
     const conn = fakeConnection({ clientAccountsAll: [accountRow({ id: "a1" })] });
     const people = await openDetail(conn);
     await waitFor(() => expect(within(people).getByText(/^Read at /)).toBeTruthy());
-    expect(conn.query.executeNamed.mock.calls.filter(call => call[0] === "accountAccess" && call[1].includes('accountId: "a1"'))).toHaveLength(1);
+    expect(conn.query.executeNamed.mock.calls.filter(call => call[0] === "accountAccess")).toHaveLength(1);
     fireEvent.click(within(people).getByRole("button", { name: "Refresh" }));
-    await waitFor(() => expect(conn.query.executeNamed.mock.calls.filter(call => call[0] === "accountAccess" && call[1].includes('accountId: "a1"'))).toHaveLength(2));
+    await waitFor(() => expect(conn.query.executeNamed.mock.calls.filter(call => call[0] === "accountAccess")).toHaveLength(2));
   });
 
   it("no longer reads the four retired bands", async () => {
@@ -762,51 +761,18 @@ describe("archiving, one double-click later", () => {
 });
 
 describe("writes", () => {
-  async function selectInitialOwner() {
-    await readTheBar();
-    fireEvent.click(screen.getByRole("button", { name: "Next" }));
-    expect(screen.queryByRole("button", { name: "Next" })).toBeNull();
-    fireEvent.focus(screen.getByRole("combobox", { name: "Initial owner" }));
-    fireEvent.click(await screen.findByRole("option", { name: /Client person/ }));
-  }
-
-  it("opens a directory-only client without offering its data or people", async () => {
-    const conn = fakeConnection({
-      serviceDirectory: [{ id: "private-client", name: "Client Service", status: "active" }],
-      primaryAccess: accountAccessFixture({ accountId: "self", primary: true, canBrowseClientDirectory: true }) as never,
-      accountAccess: accountAccessFixture({ accountId: "private-client", name: "Client Service", people: [], actorRole: "", canManageMembers: false, canTransfer: false, assignsApps: true }) as never,
-    });
-    mount(conn);
-    fireEvent.click(await screen.findByRole("button", { name: /Client Service/ }));
-    expect(await screen.findByRole("button", { name: "Edit apps" })).toBeTruthy();
-    expect(screen.queryByRole("tab", { name: "Data" })).toBeNull();
-    expect(screen.queryByRole("list", { name: "Account members" })).toBeNull();
-    expect(conn.query.clientAccountDirectoryPage).toHaveBeenCalled();
-  });
-
-  it("shows the registry without founding controls when primary authority is absent", async () => {
-    const conn = fakeConnection({ clientAccountsAll: [accountRow({ id: "a1", name: "Acme" })], accountAccess: {
-      accountId: "self", canCreateClients: false, people: [], revision: "",
-    } });
-    mount(conn);
-    await screen.findByText("Acme");
-    expect(screen.queryByRole("button", { name: "Add a client" })).toBeNull();
-    expect(conn.query.createClientAccount).not.toHaveBeenCalled();
-  });
-
   it("adds a client and inserts NOTHING locally", async () => {
     const conn = fakeConnection({ clientAccountsAll: [] });
     mount(conn);
     fireEvent.click(await screen.findByRole("button", { name: "Add a client" }));
     fireEvent.change(screen.getByLabelText("Client name"), { target: { value: "Newcomer" } });
-    await selectInitialOwner();
     for (let i = 0; i < 3; i++) { await readTheBar(); fireEvent.click(screen.getByRole("button", { name: "Next" })); }
     await readTheBar();
     fireEvent.click(screen.getByText("Add client"));
 
     await waitFor(() =>
       expect(conn.query.createClientAccount).toHaveBeenCalledWith(
-        expect.objectContaining({ name: "Newcomer", initialOwnerUserId: "client-user" }),
+        expect.objectContaining({ name: "Newcomer" }),
       ),
     );
     // The row arrives on its own broadcast, with the cue, exactly like one
@@ -820,7 +786,6 @@ describe("writes", () => {
     mount(conn);
     fireEvent.click(await screen.findByRole("button", { name: "Add a client" }));
     fireEvent.change(screen.getByLabelText("Client name"), { target: { value: "Newcomer" } });
-    await selectInitialOwner();
     for (let i = 0; i < 3; i++) { await readTheBar(); fireEvent.click(screen.getByRole("button", { name: "Next" })); }
     await readTheBar();
     fireEvent.click(screen.getByText("Add client"));
@@ -839,7 +804,6 @@ describe("writes", () => {
     mount(conn);
     fireEvent.click(await screen.findByRole("button", { name: "Add a client" }));
     fireEvent.change(screen.getByLabelText("Client name"), { target: { value: "Newcomer" } });
-    await selectInitialOwner();
     for (let i = 0; i < 3; i++) { await readTheBar(); fireEvent.click(screen.getByRole("button", { name: "Next" })); }
     await readTheBar();
     fireEvent.click(screen.getByText("Add client"));

@@ -74,9 +74,10 @@ func (f *stampFixture) person(user string, role auth.Role) context.Context {
 	return rankActorCtx(user, role)
 }
 
-// trusted is the synthetic server fixture, optionally acting in a stated account.
+// trusted is server-side Go writing for somebody: a cluster owner with internal
+// origin, optionally acting in a stated account.
 func (f *stampFixture) trusted(account string) context.Context {
-	ctx := groupSeedCtx()
+	ctx := auth.ContextWithInternalOrigin(rankActorCtx("stamp-operator-"+f.suffix, auth.RoleOwner))
 	if account != "" {
 		ctx = auth.ContextWithCallAccount(ctx, account)
 	}
@@ -319,7 +320,7 @@ func TestAccountStampRawSurface(t *testing.T) {
 
 		operator := f.person("stamp-raw-operator-"+f.suffix, auth.RoleOwner)
 		run = f.mustInsert(operator, conceptRun, f.id("run"), runPayload(theirs))
-		require.Equal(t, "self", f.accountOf(conceptRun, run), "an unapproved primary operator cannot file work under the parent's client")
+		require.Equal(t, f.beta, f.accountOf(conceptRun, run), "a cluster operator's raw child follows its parent")
 	})
 
 	// A template that accepts a payload passes its caller's `accountId` through,
@@ -401,7 +402,10 @@ func TestAccountStampLeavesStatedConceptsAlone(t *testing.T) {
 	// The organization rules refuse a campaign naming an account that has no
 	// row, and default an operator's to the primary one, so both exist here.
 	seedAccountOwnedBy(t, f.engine, "stamp-account-owner-"+f.suffix, auth.RoleOwner, f.acme, "Acme")
-	seedAccountOwnedBy(t, f.engine, "stamp-account-owner-"+f.suffix, auth.RoleOwner, "self", "Primary")
+	if _, err := f.engine.Execute(rankActorCtx("stamp-account-owner-"+f.suffix, auth.RoleOwner),
+		`mutation createClientAccount(accountId: "self", name: "Primary")`); err != nil {
+		t.Logf("the primary account was not created here (it may exist already): %v", err)
+	}
 
 	// compare writes the same payload twice, switch off then on, and returns the
 	// row stored with it on, or nil when both writes were refused alike. The
@@ -595,10 +599,10 @@ func TestAccountStampListIsHeldToThePersonsAccounts(t *testing.T) {
 		require.Equal(t, []string{f.acme}, f.listOf(conceptGoal, goal))
 	})
 
-	t.Run("a cluster operator cannot name an unapproved client account", func(t *testing.T) {
+	t.Run("a cluster operator may name any account", func(t *testing.T) {
 		operator := f.person("stamp-list-operator-"+f.suffix, auth.RoleOwner)
-		_, err := f.insert(operator, conceptGoal, f.id("goal"), tagged(f.beta))
-		require.ErrorContains(t, err, "organization_forbidden")
+		goal := f.mustInsert(operator, conceptGoal, f.id("goal"), tagged(f.beta))
+		require.Equal(t, f.beta, f.accountOf(conceptGoal, goal))
 	})
 }
 
@@ -895,7 +899,7 @@ func TestAccountReapplyDoesNotUndoAPersonsReTag(t *testing.T) {
 	goal := f.mustInsert(f.trusted(""), conceptGoal, f.id("goal"), p)
 	require.Equal(t, f.acme, f.accountOf(conceptGoal, goal))
 
-	res, err := f.engine.moveAccountRows(ctx, f.db, permitMoveFixture, MoveRequest{Rows: []AccountRowRef{{Concept: conceptGoal, ID: goal}}, To: f.beta, By: "a-person"})
+	res, err := f.engine.MoveAccountRows(ctx, f.db, MoveRequest{Rows: []AccountRowRef{{Concept: conceptGoal, ID: goal}}, To: f.beta, By: "a-person"})
 	require.NoError(t, err)
 	require.Len(t, res.Moved, 1)
 	before := progressXmins(t, f.db)

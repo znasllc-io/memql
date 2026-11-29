@@ -73,58 +73,6 @@ QueryClient.prototype.accountById = function (this: QueryClient, args: AccountBy
   return this.executeNamed("accountById", buildAccountById(args), opts);
 };
 
-/** Read an event in the selected client calendar. Both API spellings of the account id are accepted. */
-// Bound concept: v1:calendar:accountCalendarEvent (machine-readable: BoundConcepts["accountCalendarEventById"] in generated_concepts.ts).
-export interface AccountCalendarEventByIdArgs {
-  accountId: string;
-  eventId: string;
-}
-
-export function buildAccountCalendarEventById(args: AccountCalendarEventByIdArgs): string {
-  const parts: string[] = [];
-  parts.push("accountId: " + renderMemQLValue(args.accountId));
-  parts.push("eventId: " + renderMemQLValue(args.eventId));
-  return "query accountCalendarEventById(" + parts.join(", ") + ")";
-}
-
-declare module "./query.js" {
-  interface QueryClient {
-    accountCalendarEventById(args: AccountCalendarEventByIdArgs, opts?: QueryCallOptions): Promise<Result>;
-  }
-}
-
-QueryClient.prototype.accountCalendarEventById = function (this: QueryClient, args: AccountCalendarEventByIdArgs = {} as AccountCalendarEventByIdArgs, opts?: QueryCallOptions): Promise<Result> {
-  return this.executeNamed("accountCalendarEventById", buildAccountCalendarEventById(args), opts);
-};
-
-/** Seeds for the selected client calendar, including earlier recurring events. */
-// Bound concept: v1:calendar:accountCalendarEvent (machine-readable: BoundConcepts["accountCalendarEventsInWindow"] in generated_concepts.ts).
-export interface AccountCalendarEventsInWindowArgs {
-  accountId: string;
-  windowStart: string;
-  windowEnd: string;
-  includeSeries?: boolean;
-}
-
-export function buildAccountCalendarEventsInWindow(args: AccountCalendarEventsInWindowArgs): string {
-  const parts: string[] = [];
-  parts.push("accountId: " + renderMemQLValue(args.accountId));
-  parts.push("windowStart: " + renderMemQLValue(args.windowStart));
-  parts.push("windowEnd: " + renderMemQLValue(args.windowEnd));
-  if (args.includeSeries !== undefined) parts.push("includeSeries: " + renderMemQLValue(args.includeSeries));
-  return "query accountCalendarEventsInWindow(" + parts.join(", ") + ")";
-}
-
-declare module "./query.js" {
-  interface QueryClient {
-    accountCalendarEventsInWindow(args: AccountCalendarEventsInWindowArgs, opts?: QueryCallOptions): Promise<Result>;
-  }
-}
-
-QueryClient.prototype.accountCalendarEventsInWindow = function (this: QueryClient, args: AccountCalendarEventsInWindowArgs = {} as AccountCalendarEventsInWindowArgs, opts?: QueryCallOptions): Promise<Result> {
-  return this.executeNamed("accountCalendarEventsInWindow", buildAccountCalendarEventsInWindow(args), opts);
-};
-
 /** The account's task-concurrency entitlement row (zero or one current row). Backs the admission controller (#904) and Tasks UX (#909). Filters on accountId only; classifies as 'other' in the per-row-authz audit. No-row => unlimited is enforced in the Go resolver. */
 // Bound concept: v1:identity:accountEntitlement (machine-readable: BoundConcepts["accountEntitlement"] in generated_concepts.ts).
 export interface AccountEntitlementArgs {

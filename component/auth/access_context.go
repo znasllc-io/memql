@@ -2,7 +2,6 @@ package auth
 
 import (
 	"context"
-	"errors"
 	"strings"
 )
 
@@ -29,10 +28,6 @@ import (
 // a name is presentation, and adding it to the envelope would invite a
 // filter to key on one.
 type AccessContext struct {
-	// Resolved from a verified direct or forwarded badge credential. The
-	// effective Role already carries its ceiling. This mark survives stream
-	// rotation and subscription checks that keep just the AccessContext.
-	badgeCredential   bool
 	RoleTestSessionID string
 
 	UserId       string
@@ -239,16 +234,6 @@ func ContextWithUserActor(ctx context.Context, userId string) context.Context {
 	if strings.TrimSpace(userId) == "" {
 		return ctx
 	}
-	if BadgeCredential(ctx) {
-		ac, _ := AccessFromContext(ctx)
-		if strings.TrimPrefix(ac.UserId, "v1:identity:user:") == strings.TrimPrefix(userId, "v1:identity:user:") {
-			return ctx
-		}
-		// Keep the verified principal and its ceiling on the refused operation.
-		refused, cancel := context.WithCancelCause(ctx)
-		cancel(errors.New("a badge session cannot act for another person"))
-		return refused
-	}
 	// A test persona has only its live session's authority. Borrowing its own
 	// identity must retain the real role, grants, expiry and revocation handle;
 	// borrowing anybody else must not erase the bounded credential.
@@ -285,11 +270,4 @@ func ContextWithUserActor(ctx context.Context, userId string) context.Context {
 // IsClusterOwner returns true when the caller is a cluster-wide owner.
 func (ac *AccessContext) IsClusterOwner() bool {
 	return ac != nil && ac.Role == RoleOwner
-}
-
-// BadgeCredential reports whether the acting principal authenticated with a
-// shared-terminal badge. The resolver marks the class along with its role.
-func BadgeCredential(ctx context.Context) bool {
-	ac, ok := AccessFromContext(ctx)
-	return ok && ac != nil && ac.badgeCredential
 }

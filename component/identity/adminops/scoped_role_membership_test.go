@@ -74,21 +74,15 @@ func installScopedCatalog(t *testing.T) {
 // refused, so a case that reaches a write is distinguishable from one refused
 // before it, exactly as roleReadingEngine does for SetUserRole.
 type membershipEngine struct {
-	groups     []map[string]any
-	members    []map[string]any
-	readErr    error
-	unapproved bool
-	queries    []string
+	groups  []map[string]any
+	members []map[string]any
+	readErr error
+	queries []string
 }
 
 func (e *membershipEngine) Execute(_ context.Context, q string) (*memqlengine.ExecuteResult, error) {
 	e.queries = append(e.queries, q)
 	switch {
-	case strings.HasPrefix(q, "builtin accountAccess("):
-		if e.unapproved {
-			return shapedRows(map[string]any{"accountId": "org-a", "actorRole": "", "canManageMembers": false}), nil
-		}
-		return shapedRows(map[string]any{"accountId": "org-a", "actorRole": "owner", "canManageMembers": true}), nil
 	case strings.HasPrefix(q, "query userByIdSystem"):
 		return bundleOf(map[string]any{
 			"id": "target", "role": "reader", "primaryEmail": "target@example.test",
@@ -391,21 +385,5 @@ func TestARoleChangeGivesAScopedRoleOnlyToAMemberOfItsOrganization(t *testing.T)
 				t.Fatalf("%s: never reached the write; queries=%v", tc.name, eng.queries)
 			}
 		})
-	}
-}
-
-func TestInvitingIntoAClientRequiresItsDelegation(t *testing.T) {
-	for _, role := range []string{"viewer", "org-moderator"} {
-		for _, grp := range []string{"acct-org-a", "custom-team"} {
-			t.Run(role+"/"+grp, func(t *testing.T) {
-				installScopedCatalog(t)
-				eng := &membershipEngine{groups: []map[string]any{group(grp, "org-a", "custom", "active")}, unapproved: true}
-				svc, _ := newMembershipService(t, eng)
-				got := svc.IssueUserInvitation(ctxAs(auth.RoleOwner), UserInvitation{Email: "outsider@example.test", Role: role, GroupIds: []string{grp}})
-				if got.Code != CodePermissionDenied || eng.wrote("mutation") {
-					t.Fatalf("unapproved invitation %+v, writes %v", got, eng.queries)
-				}
-			})
-		}
 	}
 }

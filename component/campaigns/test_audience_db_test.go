@@ -64,7 +64,7 @@ func TestAudienceRunsUseNormalWorkerAcrossReplicas(t *testing.T) {
 	}
 	cleanupCampaignUser(t, user)
 	execute(system, fmt.Sprintf(`insert("v1:identity:user", id=%s, payload={"primaryEmail":%s,"displayName":"Operator","role":"owner","active":true})`, langparser.QuoteString(user), langparser.QuoteString(user+"@example.test")))
-	dbtest.SeedClientAccount(t, nil, org, "Testing client", user, "app:email")
+	execute(owner, call("mutation", "createClientAccount", arg{"accountId", org}, arg{"name", "Testing client"}))
 	for _, audience := range []string{live, internal} {
 		execute(owner, call("mutation", "createAudience", arg{"audienceId", audience}, arg{"accountId", org}, arg{"name", audience}))
 	}
@@ -96,7 +96,7 @@ func TestAudienceRunsUseNormalWorkerAcrossReplicas(t *testing.T) {
 	if _, err := workers[1].handleConfigureTestAudience(reader, configure, 0); err == nil {
 		t.Fatal("reader configured a testing audience")
 	}
-	dbtest.SeedClientAccount(t, nil, org+"-other", "Other organization", user, "app:email")
+	execute(owner, call("mutation", "createClientAccount", arg{"accountId", org + "-other"}, arg{"name", "Other organization"}))
 	execute(owner, call("mutation", "createAudience", arg{"audienceId", internal + "-other"}, arg{"accountId", org + "-other"}, arg{"name", "Other reviewers"}))
 	if _, err := workers[1].handleConfigureTestAudience(owner, map[string]any{"accountId": org, "audienceId": internal + "-other"}, 0); err == nil {
 		t.Fatal("testing audience crossed organizations")

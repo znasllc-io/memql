@@ -120,9 +120,6 @@ func (s *Service) IssueUserInvitation(ctx context.Context, in UserInvitation) Re
 		role = "viewer"
 		detail["role"], detail["accountRole"] = role, scopedRole
 	}
-	if len(in.GroupIds) > 0 && email != "" && strings.EqualFold(strings.TrimSpace(act.email), email) {
-		return fail(CodePermissionDenied, s.emit(ctx, identity.AuditCategoryAdmin, "user_invitation_issued", act, "", email, detail, identity.AuditOutcomeBlocked, "self_invitation"), "A different manager must invite you into an account.")
-	}
 	if email == "" {
 		return fail(CodeInvalidArgument, s.emit(ctx, identity.AuditCategoryAdmin, "user_invitation_issued",
 			act, "", "", detail, identity.AuditOutcomeFailure, "missing_email"),
@@ -201,11 +198,11 @@ func (s *Service) IssueUserInvitation(ctx context.Context, in UserInvitation) Re
 	if scoped {
 		inviterRank = auth.AccountRoleRank(scopedRole)
 	}
-	groups, refusalReason, groupErr := s.validateInvitationGroups(ctx, in.GroupIds, inviterRank, role, scoped)
+	groups, refusalReason, groupErr := s.validateInvitationGroups(ctx, in.GroupIds, inviterRank, role)
 	if groupErr != nil {
 		outcome := identity.AuditOutcomeBlocked
 		code := int32(CodeInvalidArgument)
-		if refusalReason == "invitee_rank_not_below_inviter" || refusalReason == "client_invitation_refused" {
+		if refusalReason == "invitee_rank_not_below_inviter" {
 			code = CodePermissionDenied
 		}
 		if refusalReason == "" {

@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/znasllc-io/memql/component/auth"
-	"github.com/znasllc-io/memql/component/database/dbtest"
 	concept "github.com/znasllc-io/memql/component/database/memory-nodes"
 	langparser "github.com/znasllc-io/memql/component/language/parser"
 	"github.com/znasllc-io/memql/component/memql"
@@ -144,12 +143,16 @@ func createTieAccount(t *testing.T, eng *memql.MemQLEngine, account string) {
 		} else {
 			seedTiePrincipal(t, eng, owner, role)
 		}
-		if account == "self" {
-			if _, err := eng.Execute(tieSeederCtx(), `mutation createClientAccount(accountId:"self",name:"Primary")`); err != nil {
-				t.Fatal(err)
-			}
-		} else {
-			dbtest.SeedClientAccount(t, db.DB, account, "Package test organization", owner, "app:deployables", "app:pipelines")
+		ctx := auth.ContextWithInternalOrigin(tieActorCtx(owner, role))
+		if _, err := eng.Execute(ctx, fmt.Sprintf(`mutation createClientAccount(accountId: %s, name: "Package test organization")`, langparser.QuoteString(account))); err != nil {
+			t.Fatal(err)
+		}
+		if account != "self" {
+			t.Cleanup(func() {
+				if _, err := db.ExecContext(context.Background(), `DELETE FROM "MemoryNodes" WHERE concept='v1:accounts:account' AND id=?`, "v1:accounts:account:"+account); err != nil {
+					t.Errorf("remove account fixture: %v", err)
+				}
+			})
 		}
 	}
 	if _, err := db.ExecContext(context.Background(), `UPDATE "MemoryNodes" SET payload=jsonb_set(payload,'{allowedApps}','["app:deployables","app:pipelines"]'::jsonb) WHERE concept='v1:accounts:account' AND id=?`, "v1:accounts:account:"+account); err != nil {

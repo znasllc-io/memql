@@ -81,20 +81,3 @@ shape booking bookingFull {
   rescheduledToId
   row.createdAt
 }
-
-/// Event detail for a client account calendar.
-@row
-shape accountCalendarEvent accountCalendarEventFull {
-  row.id
-  accountId
-  ownerUserId
-  title
-  startsAt
-  endsAt
-  allDay
-  location
-  notes
-  recurrence
-  source
-  row.createdAt
-}

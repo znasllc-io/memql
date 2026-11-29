@@ -1,13 +1,33 @@
 package accounts
 
-// Export notices contain the account name and requesting identity. A client's
-// notice is addressed to its current approved owner. The primary account uses
-// the cluster owner list. No notice includes a download link or passphrase.
+// export_notice.go -- the email every active owner gets when an account export
+// is started (design record
+// docs/superpowers/specs/2026-11-12-account-export-design.md, section H, "Owners
+// are mailed").
+//
+// It names the account, who started the export and when, and nothing else: no
+// passphrase, no file name, and no link of any kind. A link that acts on an
+// export, mailed to an address others may read, would be a handle on the
+// export for whoever reads it; the copy says to open MemQL OS instead.
+//
+// It goes out the way identity's own notices do: the engine's email
+// integration, resolved off the integration registry at SEND time (on a booting
+// node the registry may not be populated yet), from the deployment's one
+// configured mailbox (the zero SendAs). The recipients are read through
+// identity's `activeUsers(role: "owner")`, as the access-request notice reads
+// them.
+//
+// It is sent after the start is committed and off the request
+// (Exports.mailOwners), under one thirty-second bound for the whole notice, so
+// a slow or hanging mail provider never holds a person's start. A failure to
+// send is logged and does not fail the start: a cluster that cannot send mail
+// still exports, and the audit trail holds the record.
+//
+// Tests: export_db_test.go, TestExportStartMailsEveryOwnerWithNoPassphraseAndNoLink.
 
 import (
 	"context"
 	"fmt"
-	"github.com/znasllc-io/memql/component/memql"
 	"html/template"
 	"log/slog"
 	"strings"
@@ -19,13 +39,13 @@ import (
 
 // newOwnerNotice builds Exports.notifyOwners from where the owners' addresses
 // come from and how mail is sent.
-func newOwnerNotice(owners func(context.Context, string) ([]string, error), sender func() email.Sender, logger *slog.Logger) func(context.Context, Export, string) {
+func newOwnerNotice(owners func(context.Context) ([]string, error), sender func() email.Sender, logger *slog.Logger) func(context.Context, Export, string) {
 	if logger == nil {
 		logger = slog.Default()
 	}
 	return func(ctx context.Context, x Export, startedBy string) {
 		// ctx is the bounded, detached context Exports.mailOwners gives it.
-		addresses, err := owners(ctx, x.AccountID)
+		addresses, err := owners(ctx)
 		if err != nil {
 			logger.Warn("account export: the owners could not be read, so nobody was mailed", "exportId", x.ID, "error", err)
 			return
@@ -83,29 +103,6 @@ func exportNoticeMessage(x Export, startedBy string) email.Message {
 		Subject:  fmt.Sprintf("An export of %s was started", account),
 		TextBody: text,
 		HTMLBody: html,
-	}
-}
-
-func exportNoticeRecipients(engine Executor) func(context.Context, string) ([]string, error) {
-	return func(ctx context.Context, account string) ([]string, error) {
-		bare, err := memql.BareAccountID(account)
-		if err != nil {
-			return nil, err
-		}
-		if bare == "self" {
-			return activeOwnerEmails(engine)(ctx)
-		}
-		reader, ok := engine.(interface {
-			ClientExportOwnerEmail(context.Context, string) (string, error)
-		})
-		if !ok {
-			return nil, fmt.Errorf("client owner lookup unavailable")
-		}
-		address, err := reader.ClientExportOwnerEmail(ctx, bare)
-		if err != nil || address == "" {
-			return nil, err
-		}
-		return []string{address}, nil
 	}
 }
 

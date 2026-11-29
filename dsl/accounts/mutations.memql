@@ -27,18 +27,78 @@ mutation account configureClusterAccount {
   }
 }
 
-/// The primary owner appoints a different active person when opening a client
-/// account. The engine verifies both identities and creates the account, its
-/// canonical group and the appointed owner's membership in one transaction.
-/// Creator attribution is retained in createdBy. Ownership comes from the
-/// appointment. The reserved self row is seeded before claim by the engine.
+/// Add a client to the registry -- and, once per cluster lifetime, materialize
+/// the owner's own company as `v1:accounts:account:self`.
+///
+/// ===========================================================================
+/// WHY THIS IS NOT NAMED createAccount
+/// ===========================================================================
+/// `createAccount` is TAKEN. `dsl/identity/mutations.memql` has declared it,
+/// with `updateAccount`, `archiveAccount` and the query `accountById`, since
+/// long before this domain existed -- they write `v1:identity:account`, the
+/// PAYING account of the isolation model, which shares a word with this
+/// concept and nothing else. Function names resolve in one flat registry and
+/// the first registration wins, so a second `createAccount` does not conflict
+/// loudly: it simply never registers, and every call in this domain reaches
+/// identity's mutation instead. Measured, not assumed -- memqllint reported
+/// all four of this domain's constructs as tools whose handler named no
+/// registered function, which is what an unregistered mutation looks like
+/// from the outside.
+///
+/// So the four names carry `client`, which is the word for what this concept
+/// is (see the disambiguation note in concepts.memql). The CONCEPT keeps its
+/// name -- `v1:accounts:account`, and the singleton `v1:accounts:account:self`
+/// -- because that id is what the OS, the design record and the custom-domains
+/// epic all key on, and because a concept id is namespaced where a function
+/// name is not.
+///
+/// ===========================================================================
+/// @createOnly IS THE SECOND HALF OF CREATE-IF-ABSENT (D3)
+/// ===========================================================================
+/// The `self` row is materialized by the `seedSelfAccount` automation, which
+/// gates on the row's absence -- so on an ordinary boot this mutation is not
+/// called at all. `@createOnly` closes the narrow race that gate cannot: two
+/// bff replicas boot together, both read absent, one creates, an operator
+/// edits the name, and the slow replica's create then lands on a row that is
+/// no longer empty. Naming every payload field here drops them all from that
+/// delta, so the read-merge inherits the operator's values and the late write
+/// is a no-op rather than a silent revert.
+///
+/// It is a property of the WRITE, so it holds for any future caller, not just
+/// the boot path. Every payload field is named, `status` included: an operator
+/// who archived their own company row must not find it active again after a
+/// restart. `ownerUserId` is absent because it is not accepted -- it is
+/// stamped, and executeWrite undoes the stamp for a system actor, which is how
+/// the seeded row lands cluster-owned like the portal site does.
+///
+/// `configuredAt` IS NOT STAMPED HERE, and that is the first-run card (D7). The
+/// card asks the one question a boot cannot answer -- what is this company
+/// called -- and `updateClientAccount` stamping the field is what retires it. A
+/// create-time stamp would retire the card before it was ever shown.
+///
+/// `name` is `string!` on the concept and required here; everything else is
+/// optional and sits in accept{} rather than stamp{}, so an omitted argument
+/// is OMITTED FROM THE PAYLOAD rather than written as an explicit blank
+/// (missing args are dropped -- mutation_templates.go). `args.domain ?? ""`
+/// would put an empty string in the delta, which reads back as "we asked and
+/// they have no domain" rather than "nobody has said".
+///
+/// THE WRITE FLOOR (epic memql#4832 D6, memql#4837). `@requiresRank("admin")`
+/// is rank >= 200 -- {admin, developer, owner} -- the same floor the two reads
+/// carry, and it is stated on each of the three writes rather than inherited
+/// from anywhere. A caller who could CREATE an account they cannot READ is a
+/// worse state than either gate refusing on its own: the row would exist,
+/// owned by them, and invisible to them.
+///
+/// The boot seed clears it without an exemption. seedSelfAccount runs under a
+/// MaintenanceActor carrying RoleOwner, and an unranked actor is not exempt
+/// from a rank floor -- it simply outranks this one.
 @actor
 @createOnly("name", "domain", "primaryContactName", "primaryContactEmail", "notes", "status")
-@requiresRank("owner")
+@requiresRank("admin")
 mutation account createClientAccount {
   args {
     accountId            string!
-    initialOwnerUserId   string
     name                 string!  @maxLength(200)
     domain               string   @maxLength(253)
     primaryContactName   string   @maxLength(200)
@@ -46,12 +106,17 @@ mutation account createClientAccount {
     notes                string
   }
   insert {
-    accept { initialOwnerUserId, name, domain, primaryContactName, primaryContactEmail, notes }
+    accept { name, domain, primaryContactName, primaryContactEmail, notes }
     stamp {
       id:           args.accountId
-      status:       "active"
-      domainStatus: "unverified"
       ownerUserId:  actor.userId
+      status:       "active"
+      // SUPPLIED HERE, not left to the concept's @default (epic memql#5165).
+      // A concept @default is never applied on insert (memql#2960), so a
+      // @required field carrying one fails JSON-schema validation on every
+      // call -- which is a mutation that cannot succeed at all, not a field
+      // that arrives empty.
+      domainStatus: "unverified"
     }
   }
 }

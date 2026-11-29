@@ -49,7 +49,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/lib/pq"
 	"log/slog"
 	"sort"
 	"strings"
@@ -103,10 +102,8 @@ const inventoryTooLarge = "This account holds too many rows to count here. An ex
 
 // Integration is the plug-in.
 type Integration struct {
-	accountAccess    func(context.Context, string, string) bool
-	unassignedAccess func(context.Context, string, string) bool
-	db               func() *bun.DB
-	concepts         func() []*memorynodes.Concept
+	db       func() *bun.DB
+	concepts func() []*memorynodes.Concept
 	// held is this node's MEMQL_ACCOUNT_STAMPING_ACTIVATE=false. Reported
 	// beside the cluster's switch because a held node neither stamps nor
 	// assigns even where the switch is on, and the operator reading the panel
@@ -213,7 +210,7 @@ const progressSQL = `SELECT concept, assigned, kept, shared, conflicts, pass_sta
   FROM account_assignment_progress
  ORDER BY concept`
 
-const conflictsSQL = `SELECT concept, row_id, kind, detail, found_at, candidates
+const conflictsSQL = `SELECT concept, row_id, kind, detail, found_at
   FROM account_assignment_conflict
  WHERE resolved_at IS NULL
  ORDER BY found_at DESC, concept, row_id, kind
@@ -233,9 +230,6 @@ func (i *Integration) handleInventory(ctx context.Context, args map[string]any, 
 	bare, err := normalizeAccountId(raw)
 	if err != nil {
 		return nil, err
-	}
-	if !i.allowed(ctx, bare, "inventory") {
-		return nil, errAccountAccess
 	}
 	db, err := i.database()
 	if err != nil {
@@ -276,11 +270,6 @@ func (i *Integration) handleInventory(ctx context.Context, args map[string]any, 
 	counts, err := memql.AccountRowCounts(countCtx, tx, bare, memql.AccountKinds(i.conceptList(), false))
 	if err != nil {
 		return nil, tooLarge(err, "count rows")
-	}
-	if bare == primaryAccount {
-		if err := visiblePrimaryInventory(countCtx, tx, counts); err != nil {
-			return nil, tooLarge(err, "check primary row visibility")
-		}
 	}
 	type line struct {
 		concept, namespace, name string
@@ -384,7 +373,7 @@ func (i *Integration) handleAssignmentStatus(ctx context.Context, _ map[string]a
 	}
 	progress.Close()
 
-	conflictRows, err := i.readConflicts(ctx, db)
+	conflictRows, err := readConflicts(ctx, db)
 	if err != nil {
 		return nil, err
 	}
@@ -410,7 +399,7 @@ func (i *Integration) handleAssignmentStatus(ctx context.Context, _ map[string]a
 
 // readConflicts is one {kind: "conflict"} row per unresolved conflict, newest
 // first, at most conflictLimit.
-func (i *Integration) readConflicts(ctx context.Context, db *bun.DB) ([]memorynodes.MemoryNode, error) {
+func readConflicts(ctx context.Context, db *bun.DB) ([]memorynodes.MemoryNode, error) {
 	conflicts, err := db.DB.QueryContext(ctx, conflictsSQL, conflictLimit)
 	if err != nil {
 		return nil, fmt.Errorf("accountAssignmentStatus: read conflicts: %w", err)
@@ -420,12 +409,8 @@ func (i *Integration) readConflicts(ctx context.Context, db *bun.DB) ([]memoryno
 	for conflicts.Next() {
 		var concept, rowId, kind, detail string
 		var found time.Time
-		var candidates pq.StringArray
-		if err := conflicts.Scan(&concept, &rowId, &kind, &detail, &found, &candidates); err != nil {
+		if err := conflicts.Scan(&concept, &rowId, &kind, &detail, &found); err != nil {
 			return nil, fmt.Errorf("accountAssignmentStatus: read conflicts: %w", err)
-		}
-		if !i.mayInspectConflict(ctx, concept, rowId, candidates, "inventory") {
-			continue
 		}
 		n, err := node("conflict:"+concept+":"+rowId+":"+kind, map[string]any{
 			"kind": "conflict", "concept": concept, "rowId": rowId, "conflict": kind,
@@ -485,23 +470,12 @@ func (i *Integration) accountTotals(ctx context.Context, db *bun.DB) ([]memoryno
 	}
 	out := make([]memorynodes.MemoryNode, 0, len(accounts))
 	for _, a := range accounts {
-		if !i.allowed(ctx, a, "inventory") {
-			continue
-		}
 		counts, err := memql.AccountRowCounts(ctx, tx, a, kinds)
 		if err != nil {
 			return nil, fmt.Errorf("count rows of account %q: %w", a, err)
 		}
 		// Ids are unique per concept (the concept is part of the id), so
 		// summing each concept's count is the account's row count.
-		if a == primaryAccount {
-			if err := visiblePrimaryInventory(ctx, tx, counts); err != nil {
-				if errors.Is(err, errAccountAccess) {
-					continue
-				}
-				return nil, err
-			}
-		}
 		var rows int64
 		for _, c := range counts {
 			rows += c.Rows

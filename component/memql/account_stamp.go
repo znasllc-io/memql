@@ -399,7 +399,13 @@ func (e *MemQLEngine) callerIsAPerson(ctx context.Context) bool {
 // explicit account: a cluster operator may name any, anyone else only one they
 // belong to.
 func (e *MemQLEngine) callerMayWriteAccount(ctx context.Context, account string) bool {
-	return e.MayAccessAccountContent(ctx, account)
+	if organizationOperator(ctx) {
+		return true
+	}
+	if scope := e.accountScopeFor(ctx); scope != nil && scope.admits(account) {
+		return true
+	}
+	return false
 }
 
 // bareAccount reads an account id off a payload value as its bare short id. An

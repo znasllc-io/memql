@@ -142,7 +142,7 @@ func newDigestTenantOn(t *testing.T, eng *memql.MemQLEngine, db *bun.DB, name st
 	d.owner = digestOwner(d.user)
 	cleanupCampaignUser(t, d.user)
 	d.execute(t, d.system, fmt.Sprintf(`insert("v1:identity:user", id=%s, payload={"primaryEmail":%s,"displayName":"Sender","role":"developer","active":true})`, langparser.QuoteString(d.user), langparser.QuoteString(d.user+"@example.test")))
-	dbtest.SeedClientAccount(t, db.DB, d.org, "Digest client", d.user, "app:email")
+	d.execute(t, d.owner, call("mutation", "createClientAccount", arg{"accountId", d.org}, arg{"name", "Digest client"}))
 	campaignAccountApps(t, db.DB, d.org)
 	eng.InvalidateCacheForConcept("v1:accounts:account")
 	d.execute(t, d.owner, call("mutation", "createAudience", arg{"audienceId", d.audience}, arg{"accountId", d.org}, arg{"name", "Newsletter"}))

@@ -66,7 +66,7 @@ func TestSingleSendReceiptAcrossReplicas(t *testing.T) {
 	}
 	cleanupCampaignUser(t, user)
 	execute(system, fmt.Sprintf(`insert("v1:identity:user", id=%s, payload={"primaryEmail":%s,"displayName":"Sender","role":"owner","active":true})`, langparser.QuoteString(user), langparser.QuoteString(user+"@example.test")))
-	dbtest.SeedClientAccount(t, nil, org, "Receipt client", user, "app:email")
+	execute(owner, call("mutation", "createClientAccount", arg{"accountId", org}, arg{"name", "Receipt client"}))
 	execute(owner, call("mutation", "createAudience", arg{"audienceId", audience}, arg{"accountId", org}, arg{"name", "Newsletter"}))
 	execute(owner, call("mutation", "addRecipient", arg{"recipientId", recipient}, arg{"audienceId", audience}, arg{"accountId", org}, arg{"email", "subscriber@example.test"}))
 	execute(owner, call("mutation", "createSenderIdentity", arg{"senderIdentityId", identity}, arg{"accountId", org}, arg{"address", "hello@client.test"}, arg{"fromName", "Client"}))
@@ -119,11 +119,7 @@ func TestSingleSendReceiptAcrossReplicas(t *testing.T) {
 	if _, err := workers[1].handleSendToRecipient(owner, conflicting, 0); err == nil {
 		t.Fatal("request identifier reused for another message")
 	}
-	viewer := suffix + "-viewer"
-	cleanupCampaignUser(t, viewer)
-	execute(system, fmt.Sprintf(`insert("v1:identity:user", id=%q, payload={"primaryEmail":%q,"displayName":"Viewer","role":"viewer","active":true})`, viewer, viewer+"@example.test"))
-	execute(system, fmt.Sprintf(`mutation writeGroupMembership(membershipId:%q,groupId:%q,userId:%q,accountId:%q,origin:"invitation",addedBy:%q,status:"active")`, "acct-"+org+"-"+viewer, "acct-"+org, viewer, org, user))
-	for _, denied := range []context.Context{actor(viewer, auth.RoleReader), actor(suffix+"-other", auth.RoleWriter)} {
+	for _, denied := range []context.Context{actor(user, auth.RoleReader), actor(suffix+"-other", auth.RoleWriter)} {
 		if _, err := workers[1].handleSendToRecipient(denied, args, 0); err == nil {
 			t.Fatal("unauthorized receipt access")
 		}

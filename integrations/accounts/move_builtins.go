@@ -199,9 +199,6 @@ func (m *Moves) handleRows(ctx context.Context, args map[string]any, _ int) ([]m
 		if account, err = memql.BareAccountID(raw); err != nil {
 			return nil, err
 		}
-		if !m.rowsInv.allowed(ctx, account, "move") {
-			return nil, errAccountAccess
-		}
 		if err := requireAccount(ctx, db, account); err != nil {
 			return nil, err
 		}
@@ -212,65 +209,53 @@ func (m *Moves) handleRows(ctx context.Context, args map[string]any, _ int) ([]m
 		return nil, err
 	}
 	var ids []string
+	// Exact ids bypass the kind-wide list. The move act's alias resolution
+	// chooses the stored id; its current head below decides ownership.
+	if exactID == "" {
+		if account == "" {
+			ids, err = memql.UnplacedRowIDs(ctx, db.DB, concept, after, limit)
+		} else {
+			ids, err = memql.AccountRowIDs(ctx, db.DB, account, concept, after, limit)
+		}
+	}
+	if err != nil {
+		return nil, fmt.Errorf("accountRows: %w", err)
+	}
+	// The cursor is the last id READ, not the last id answered: search drops
+	// rows from the page, and a cursor that stopped at the last kept row would
+	// read the dropped ones again, so paging would never end.
+	next := ""
+	if exactID == "" && len(ids) == limit {
+		next = ids[len(ids)-1]
+	}
+
 	heads := map[string]*rowHead{}
-	person := bulkPersonID(ctx)
 	readHead := func(n memorynodes.MemoryNode, _ bool, first time.Time) error {
 		payload := decodePayload(n.Payload)
-		raw, isString := payload["accountId"].(string)
-		if payload["accountId"] != nil && !isString {
-			return nil
-		}
-		switch {
-		case account == "":
-			if raw != "" || !m.rowsInv.mayPlace(ctx, concept, n.ID) {
+		if exactID != "" {
+			// Compare the same newest payload we will display, never an older
+			// version that used to name this account. NULL/absent/empty is
+			// unassigned; malformed or other-account values are not a match.
+			raw, isString := payload["accountId"].(string)
+			if payload["accountId"] != nil && !isString {
 				return nil
 			}
-		case raw != account && raw != canonicalPrefix+account:
-			return nil
-		case account == primaryAccount && !memql.PrimaryAccountVersionReadable(person, n):
-			return nil
-		}
-		heads[n.ID] = &rowHead{created: first, updated: n.CreatedAt, payload: payload}
-		if exactID != "" {
+			if account == "" {
+				if raw != "" {
+					return nil
+				}
+			} else if raw != account && raw != canonicalPrefix+account {
+				return nil
+			}
 			ids = append(ids, n.ID)
 		}
+		heads[n.ID] = &rowHead{created: first, updated: n.CreatedAt, payload: payload}
 		return nil
 	}
-	next := ""
 	if exactID != "" {
 		err = memql.AccountRowHeadByID(ctx, db.DB, concept, exactID, readHead)
 	} else {
-		// Only admitted row IDs can become client-visible cursor values.
-		cursor := after
-		for len(ids) < limit {
-			var batch []string
-			if account == "" {
-				batch, err = memql.UnplacedRowIDs(ctx, db.DB, concept, cursor, rowsPageMax)
-			} else {
-				batch, err = memql.AccountRowIDs(ctx, db.DB, account, concept, cursor, rowsPageMax)
-			}
-			if err != nil {
-				break
-			}
-			if err = memql.AccountRowHeads(ctx, db.DB, concept, batch, readHead); err != nil {
-				break
-			}
-			for _, id := range batch {
-				if heads[id] != nil {
-					ids = append(ids, id)
-					if len(ids) == limit {
-						break
-					}
-				}
-			}
-			if len(batch) < rowsPageMax {
-				break
-			}
-			cursor = batch[len(batch)-1]
-		}
-		if len(ids) == limit {
-			next = ids[len(ids)-1]
-		}
+		err = memql.AccountRowHeads(ctx, db.DB, concept, ids, readHead)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("accountRows: %w", err)
@@ -527,9 +512,6 @@ func (m *Moves) handleUnplaced(ctx context.Context, _ map[string]any, _ int) ([]
 		if err := conflicts.Scan(&concept, &rowID, &code, &detail, &candidates, &found); err != nil {
 			return nil, fmt.Errorf("accountUnplaced: read the conflicts: %w", err)
 		}
-		if !m.rowsInv.mayInspectConflict(ctx, concept, rowID, candidates, "move") {
-			continue
-		}
 		n, err := node("conflict:"+concept+":"+rowID+":"+code, conflictPayload(concept, rowID, code, detail, candidates, found))
 		if err != nil {
 			return nil, err
@@ -579,9 +561,6 @@ func (m *Moves) handleRowsMove(ctx context.Context, args map[string]any, _ int) 
 	to, err := memql.BareAccountID(raw)
 	if err != nil {
 		return nil, fmt.Errorf("%q is not an account.", raw)
-	}
-	if !m.rowsInv.allowed(ctx, to, "move") {
-		return nil, errAccountAccess
 	}
 	if m.mover == nil {
 		return nil, errors.New("This node cannot move rows. Try again.")
@@ -732,12 +711,9 @@ func (m *Moves) auditMove(ctx context.Context, to, note string, r memql.MoveResu
 // ---------------------------------------------------------------------------
 // accountConflictLeaveOut
 
-const conflictCandidatesSQL = `SELECT candidates FROM account_assignment_conflict
- WHERE concept = $1 AND row_id = $2 AND kind = $3`
-
 const leaveOutSQL = `UPDATE account_assignment_conflict
    SET left_out_at = clock_timestamp(), left_out_by = $4
- WHERE concept = $1 AND row_id = $2 AND kind = $3 AND resolved_at IS NULL AND left_out_at IS NULL AND candidates IS NOT DISTINCT FROM $5
+ WHERE concept = $1 AND row_id = $2 AND kind = $3 AND resolved_at IS NULL AND left_out_at IS NULL
 RETURNING detail, candidates, found_at, left_out_at`
 
 const conflictStateSQL = `SELECT resolved_at IS NOT NULL, left_out_at FROM account_assignment_conflict
@@ -759,20 +735,7 @@ func (m *Moves) handleConflictLeaveOut(ctx context.Context, args map[string]any,
 	var detail string
 	var candidates pq.StringArray
 	var found, leftOut time.Time
-	if !m.rowsInv.mayPlace(ctx, concept, rowID) {
-		return nil, errAccountAccess
-	}
-	err = db.DB.QueryRowContext(ctx, conflictCandidatesSQL, concept, rowID, code).Scan(&candidates)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, errors.New("This row is not awaiting a decision.")
-	}
-	if err != nil {
-		return nil, err
-	}
-	if !m.rowsInv.mayInspectConflict(ctx, concept, rowID, candidates, "move") {
-		return nil, errAccountAccess
-	}
-	err = db.DB.QueryRowContext(ctx, leaveOutSQL, concept, rowID, code, userID, candidates).Scan(&detail, &candidates, &found, &leftOut)
+	err = db.DB.QueryRowContext(ctx, leaveOutSQL, concept, rowID, code, userID).Scan(&detail, &candidates, &found, &leftOut)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, m.whyNotOpen(ctx, db, concept, rowID, code)
 	}
@@ -820,8 +783,6 @@ func (m *Moves) whyNotOpen(ctx context.Context, db *bun.DB, concept, rowID, code
 const movesSQL = `SELECT id, concept, row_id, from_account, to_account, moved_by, moved_at, note
   FROM account_row_moves
  WHERE ($1 = '' OR to_account = $1 OR from_account = $1)
-   AND to_account = ANY($5) AND (from_account = '' OR from_account = ANY($5))
-   AND ((from_account <> 'self' AND to_account <> 'self') OR moved_by = $6)
    AND ($2::timestamptz IS NULL OR (moved_at, id) < ($2::timestamptz, $3::bigint))
  ORDER BY moved_at DESC, id DESC
  LIMIT $4`
@@ -852,20 +813,7 @@ func (m *Moves) handleMoves(ctx context.Context, args map[string]any, _ int) ([]
 	if err != nil {
 		return nil, err
 	}
-	if account != "" && !m.rowsInv.allowed(ctx, account, "move") {
-		return nil, errAccountAccess
-	}
-	accounts, err := listAccounts(ctx, db.DB)
-	if err != nil {
-		return nil, err
-	}
-	allowed := make([]string, 0, len(accounts))
-	for _, a := range accounts {
-		if m.rowsInv.allowed(ctx, a, "move") {
-			allowed = append(allowed, a)
-		}
-	}
-	rows, err := db.DB.QueryContext(ctx, movesSQL, account, cursorAt, cursorID, limit+1, pq.Array(allowed), bulkPersonID(ctx))
+	rows, err := db.DB.QueryContext(ctx, movesSQL, account, cursorAt, cursorID, limit+1)
 	if err != nil {
 		return nil, fmt.Errorf("accountMoves: %w", err)
 	}

@@ -135,7 +135,7 @@ func changeRecordsFor(t *testing.T, db *bun.DB, id string) []string {
 
 func moveOne(t *testing.T, engine *MemQLEngine, db *bun.DB, concept, id, to string) {
 	t.Helper()
-	res, err := engine.moveAccountRows(context.Background(), db, permitMoveFixture, MoveRequest{Rows: []AccountRowRef{{Concept: concept, ID: id}}, To: to, By: "follow-test"})
+	res, err := engine.MoveAccountRows(context.Background(), db, MoveRequest{Rows: []AccountRowRef{{Concept: concept, ID: id}}, To: to, By: "follow-test"})
 	require.NoError(t, err)
 	require.Equal(t, []MoveLine{{Concept: concept, Rows: 1}}, res.Moved, "refused: %v", res.Refused)
 }

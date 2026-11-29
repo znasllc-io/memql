@@ -127,17 +127,13 @@ func (b *graphBundleBuilder) toBundle() *memqlv1.GraphBundle {
 	}
 
 	var edges []*memqlv1.GraphEdge
-	for _, edge := range b.edges {
-		if b.nodes[edge.FromId] != nil && b.nodes[edge.ToId] != nil {
-			edges = append(edges, edge)
-		}
+	if len(b.edges) > 0 {
+		edges = append(edges, b.edges...)
 	}
 
 	var rootIds []string
-	for _, id := range b.rootList {
-		if b.nodes[id] != nil {
-			rootIds = append(rootIds, id)
-		}
+	if len(b.rootList) > 0 {
+		rootIds = append(rootIds, b.rootList...)
 	}
 
 	return &memqlv1.GraphBundle{

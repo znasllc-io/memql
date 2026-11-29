@@ -322,7 +322,7 @@ func (f *statsFixture) read(grant memql.AccessGrant, requested []string, p stats
 	return s
 }
 
-func allAccounts() memql.AccessGrant { return memql.AccessGrant{EveryAccount: true} }
+func staff() memql.AccessGrant { return memql.AccessGrant{EveryAccount: true} }
 
 func memberOf(accounts ...string) memql.AccessGrant { return memql.AccessGrant{AccountIDs: accounts} }
 
@@ -385,7 +385,7 @@ func callerCtx(userId string, role auth.Role) context.Context {
 func joinOrganization(t *testing.T, eng *memql.MemQLEngine, account, userId string) {
 	t.Helper()
 	_, db := statsEngine(t)
-	group := "acct-" + account
+	group := account + "-group"
 	membership := group + "-" + userId
 	written := map[string]string{
 		"v1:accounts:account":         account,
@@ -409,16 +409,21 @@ func joinOrganization(t *testing.T, eng *memql.MemQLEngine, account, userId stri
 			}
 		}
 	})
-	seed := auth.ContextWithInternalOrigin(auth.ContextWithSystemActor(context.Background(), "email-statistics-seeder"))
-	dbtest.SeedClientAccount(t, db.DB, account, "Statistics organization", account+"-owner", "app:email")
+	seed := auth.ContextWithInternalOrigin(callerCtx("email-statistics-seeder", auth.RoleOwner))
 	for _, q := range []string{
 		fmt.Sprintf(`insert("v1:identity:user", id=%s, payload={"displayName":"Account owner","primaryEmail":%s,"role":"viewer","active":true})`, langparser.QuoteString(account+"-owner"), langparser.QuoteString(account+"@example.test")),
+		fmt.Sprintf(`insert("v1:accounts:account", id=%s, payload={"name":"Statistics organization","status":"active","domainStatus":"unverified","ownerUserId":%s})`, langparser.QuoteString(account), langparser.QuoteString(account+"-owner")),
+		fmt.Sprintf(`mutation writeGroup(groupId: %s, name: "Statistics organization", kind: "account", accountId: %s, status: "active")`, langparser.QuoteString(group), langparser.QuoteString(account)),
 		fmt.Sprintf(`mutation writeGroupMembership(membershipId: %s, groupId: %s, userId: %s, accountId: %s, origin: "added", status: "active")`,
 			langparser.QuoteString(membership), langparser.QuoteString(group), langparser.QuoteString(userId), langparser.QuoteString(account)),
 	} {
 		if _, err := eng.Execute(seed, q); err != nil {
 			t.Fatalf("put %s in %s: %v", userId, account, err)
 		}
+	}
+	// The fixture represents a client already given the Email app.
+	if _, err := db.ExecContext(context.Background(), `UPDATE "MemoryNodes" SET payload=jsonb_set(payload,'{allowedApps}','["app:email"]'::jsonb) WHERE concept='v1:accounts:account' AND id=?`, "v1:accounts:account:"+account); err != nil {
+		t.Fatal(err)
 	}
 	eng.InvalidateCacheForConcept("v1:accounts:account")
 	// The rows are there under the ids the removal names, or it would remove
@@ -944,9 +949,13 @@ func TestAMemberGetsOnlyTheirOrganization(t *testing.T) {
 	}
 }
 
-// A cluster service carrying the all-accounts grant can include legacy
-// unattributed figures. A named list narrows its report to those accounts.
-func TestClusterServiceGetsEveryOrganizationAndTheUnattributed(t *testing.T) {
+// Staff who name nothing reach every organization, and the facts older than
+// organization attribution, which no organization's row holds; naming
+// organizations narrows them to those. A named list with no usable id names
+// nothing for staff too: asked of the handler, because the wire's raw
+// argument is where "named" is decided, and of staff, who reach everything,
+// so a widened read cannot hide.
+func TestStaffGetEveryOrganizationAndTheUnattributed(t *testing.T) {
 	f := newStatsFixture(t)
 	a := statFact{account: f.id("a"), campaign: f.id("camp-a")}
 	b := statFact{account: f.id("b"), campaign: f.id("camp-b")}
@@ -956,7 +965,7 @@ func TestClusterServiceGetsEveryOrganizationAndTheUnattributed(t *testing.T) {
 	f.times(5, kindSent, day("2041-06-14"), old)
 	f.times(2, kindUnsubscribe, day("2041-06-14"), old)
 
-	all := f.read(allAccounts(), nil, statsperiod.Last7Days)
+	all := f.read(staff(), nil, statsperiod.Last7Days)
 	if num(all.Totals.Sent) != "12" || num(all.Totals.Unsubscribes) != "2" {
 		t.Errorf("every organization: %s, want 12 sent and 2 unsubscribes, the unattributed included", totalsLine(all.Totals))
 	}
@@ -974,17 +983,17 @@ func TestClusterServiceGetsEveryOrganizationAndTheUnattributed(t *testing.T) {
 		t.Errorf("every organization's rows: %s, want b and a and no row for the unattributed", line)
 	}
 
-	one := f.read(allAccounts(), []string{a.account}, statsperiod.Last7Days)
+	one := f.read(staff(), []string{a.account}, statsperiod.Last7Days)
 	if num(one.Totals.Sent) != "3" || len(one.Accounts) != 0 {
 		t.Errorf("staff naming a: %s with rows %s, want a's 3 and no rows", totalsLine(one.Totals), figuresLine(one.Accounts))
 	}
-	two := f.read(allAccounts(), []string{b.account, a.account}, statsperiod.Last7Days)
+	two := f.read(staff(), []string{b.account, a.account}, statsperiod.Last7Days)
 	if num(two.Totals.Sent) != "7" || len(two.Accounts) != 2 {
 		t.Errorf("staff naming a and b: %s with rows %s, want 7 and two rows, without the unattributed", totalsLine(two.Totals), figuresLine(two.Accounts))
 	}
 
-	handler := f.integration(fakeGrants{allAccounts()})
-	ctx := auth.ContextWithSystemActor(context.Background(), "statistics-report")
+	handler := f.integration(fakeGrants{staff()})
+	ctx := callerCtx(f.id("developer"), auth.RoleDeveloper)
 	for name, ids := range map[string]any{
 		"a blank id":      []any{""},
 		"a non-string id": []any{7},
@@ -1014,7 +1023,7 @@ func TestAccountsListOnlyWhenMoreThanOneIsInScope(t *testing.T) {
 	}, "; ")
 	for name, s := range map[string]EmailStatistics{
 		"a member of both naming none": f.read(memberOf(a.account, b), nil, statsperiod.Last7Days),
-		"staff naming both":            f.read(allAccounts(), []string{a.account, b}, statsperiod.Last7Days),
+		"staff naming both":            f.read(staff(), []string{a.account, b}, statsperiod.Last7Days),
 	} {
 		if line := figuresLine(s.Accounts); line != want {
 			t.Errorf("%s: rows\n  got  %s\n  want %s", name, line, want)
@@ -1023,7 +1032,7 @@ func TestAccountsListOnlyWhenMoreThanOneIsInScope(t *testing.T) {
 	for name, s := range map[string]EmailStatistics{
 		"a member of both naming one": f.read(memberOf(a.account, b), []string{a.account}, statsperiod.Last7Days),
 		"a member of one":             f.read(memberOf(a.account), nil, statsperiod.Last7Days),
-		"staff naming one":            f.read(allAccounts(), []string{b}, statsperiod.Last7Days),
+		"staff naming one":            f.read(staff(), []string{b}, statsperiod.Last7Days),
 	} {
 		if len(s.Accounts) != 0 {
 			t.Errorf("%s: rows %s, want none: one organization is in scope", name, figuresLine(s.Accounts))
@@ -1040,7 +1049,7 @@ func TestAccountsListOnlyWhenMoreThanOneIsInScope(t *testing.T) {
 func TestNoFactsMeansNothingMeasured(t *testing.T) {
 	f := newEmptyTableFixture(t)
 	for _, p := range []statsperiod.Period{statsperiod.Last30Days, statsperiod.Last12Months} {
-		got := f.read(allAccounts(), nil, p)
+		got := f.read(staff(), nil, p)
 		wantNothing(t, string(p), got)
 		b := statsperiod.For(p, statsNow)
 		if len(got.Series) != b.Buckets {
@@ -1077,7 +1086,7 @@ func TestBucketsBeforeTheFirstFactAreNullAndAfterItZero(t *testing.T) {
 	x := statFact{account: f.id("a"), campaign: f.id("camp")}
 	f.of(kindOpenUnique, f.times(2, kindSent, day("2041-06-14"), x)[:1], day("2041-06-14"), x)
 
-	week := f.read(allAccounts(), nil, statsperiod.Last7Days)
+	week := f.read(staff(), nil, statsperiod.Last7Days)
 	if week.MeasuredSince == nil || !week.MeasuredSince.Equal(day("2041-06-14")) {
 		t.Fatalf("measuredSince %v, want 2041-06-14, the first fact", week.MeasuredSince)
 	}
@@ -1099,7 +1108,7 @@ func TestBucketsBeforeTheFirstFactAreNullAndAfterItZero(t *testing.T) {
 		}
 	}
 
-	months := f.read(allAccounts(), nil, statsperiod.Last12Months)
+	months := f.read(staff(), nil, statsperiod.Last12Months)
 	for i, p := range months.Series[:12] {
 		if line := pointLine(p); line != nullPoint(p.At.Format(time.DateOnly)) {
 			t.Errorf("twelve months, point %d: %s, want null: the month ends before the first fact", i, line)
@@ -1132,7 +1141,9 @@ func TestTheReadNarrowsUnderTheEnginesOwnGrant(t *testing.T) {
 	if sent := totalSent(call(t, i, member, map[string]any{"period": "7d"})); sent != 10.0 {
 		t.Errorf("a member naming none: %v sent, want a's 10", sent)
 	}
-	wantNothingInPayload(t, "unassigned staff naming b", call(t, i, callerCtx(f.id("developer"), auth.RoleDeveloper), map[string]any{"accountIds": []any{b}, "period": "7d"}))
+	if sent := totalSent(call(t, i, callerCtx(f.id("developer"), auth.RoleDeveloper), map[string]any{"accountIds": []any{b}, "period": "7d"})); sent != 20.0 {
+		t.Errorf("staff naming b: %v sent, want b's 20", sent)
+	}
 	wantNothingInPayload(t, "somebody in no group naming a", call(t, i, callerCtx(f.id("stranger"), auth.RoleWriter), map[string]any{"accountIds": []any{a}, "period": "7d"}))
 }
 
@@ -1177,7 +1188,7 @@ func TestTheReadKeepsThePoolsStatementTimeout(t *testing.T) {
 	f.of(kindOpenUnique, f.times(3, kindSent, day("2041-06-12"), a)[:1], day("2041-06-13"), a)
 	f.times(1, kindSubscribe, day("2041-06-13"), statFact{account: a.account, audience: f.id("aud")})
 	db, rec := recordedDB(t)
-	got, err := readStatistics(context.Background(), db, allAccounts(), nil, statsperiod.Last7Days, statsNow, fakeGrants{allAccounts()}, nil)
+	got, err := readStatistics(context.Background(), db, staff(), nil, statsperiod.Last7Days, statsNow, fakeGrants{staff()}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1217,7 +1228,7 @@ func TestAFigureIsNullWhereItsSourcesWalkHasNotReached(t *testing.T) {
 	}
 	f.walked(sourceEngagement, day("2041-06-15"))
 
-	got := f.read(allAccounts(), nil, statsperiod.Last7Days)
+	got := f.read(staff(), nil, statsperiod.Last7Days)
 	var want []string
 	for i, d := range week {
 		if i < 4 {
@@ -1252,13 +1263,13 @@ func TestAWatermarkARunBehindStillCountsTheDayUnderWay(t *testing.T) {
 	f.times(3, kindSent, day("2041-06-17"), statFact{account: f.id("a"), campaign: f.id("camp")})
 
 	f.walked(sourceDelivery, statsNow.Add(-5*time.Minute))
-	got := f.read(allAccounts(), nil, statsperiod.Last7Days)
+	got := f.read(staff(), nil, statsperiod.Last7Days)
 	if num(got.Series[6].Sent) != "3" || num(got.Totals.Sent) != "3" {
 		t.Errorf("a watermark one run behind: today %s, the week %s; want both measured", pointLine(got.Series[6]), totalsLine(got.Totals))
 	}
 
 	f.walked(sourceDelivery, statsNow.Add(-coverageGrace-time.Minute))
-	got = f.read(allAccounts(), nil, statsperiod.Last7Days)
+	got = f.read(staff(), nil, statsperiod.Last7Days)
 	if got.Series[6].Sent != nil || got.Totals.Sent != nil {
 		t.Errorf("a watermark past the grace: today %s, the week %s; want both unmeasured", pointLine(got.Series[6]), totalsLine(got.Totals))
 	}
@@ -1281,7 +1292,7 @@ func TestAFinishedDayIsMeasuredOnlyOnceItsSourcesAreWalkedThroughItsEnd(t *testi
 	f.times(2, kindSent, day("2041-06-15"), a)
 	f.walked(sourceDelivery, day("2041-06-16").Add(-10*time.Minute))
 
-	got := f.read(allAccounts(), nil, statsperiod.Last7Days)
+	got := f.read(staff(), nil, statsperiod.Last7Days)
 	if p := got.Series[3]; num(p.Sent) != "3" {
 		t.Errorf("the fourteenth, walked through: %s; want its 3 sends measured", pointLine(p))
 	}
@@ -1304,7 +1315,7 @@ func TestASourceNeverWalkedLeavesWhatDependsOnItNull(t *testing.T) {
 	f.times(3, kindUnsubscribe, day("2041-06-13"), statFact{account: a.account, audience: f.id("aud")})
 	f.neverWalked(sourceConsent)
 
-	got := f.read(allAccounts(), nil, statsperiod.Last7Days)
+	got := f.read(staff(), nil, statsperiod.Last7Days)
 	for name, totals := range map[string]EmailTotals{"the week": got.Totals, "the week before": got.Previous} {
 		if totals.Unsubscribes != nil || totals.Subscribes != nil || totals.Bounces != nil || totals.Complaints != nil {
 			t.Errorf("%s: %s, want every consent figure null: the consent source was never walked", name, totalsLine(totals))
@@ -1347,7 +1358,7 @@ func TestDaysBeforeASourcesWalkStartAreNull(t *testing.T) {
 	f.times(2, kindSubscribe, day("2041-06-12"), statFact{account: a.account, audience: f.id("aud")})
 	f.walksFrom(sourceDelivery, day("2041-06-14"))
 
-	got := f.read(allAccounts(), nil, statsperiod.Last7Days)
+	got := f.read(staff(), nil, statsperiod.Last7Days)
 	var want []string
 	for i, d := range week {
 		subscribes := "0"
@@ -1381,7 +1392,7 @@ func TestASourceWalkedWithNoRowsReadsMeasuredZeros(t *testing.T) {
 	f.firstRecorded(day("2041-06-01"))
 	f.times(10, kindSent, day("2041-06-12"), statFact{account: f.id("a"), campaign: f.id("camp")})
 
-	got := f.read(allAccounts(), nil, statsperiod.Last7Days)
+	got := f.read(staff(), nil, statsperiod.Last7Days)
 	if want := "sent=10 delivered=0 undelivered=0 failed=0 skipped=0 suppressed=0 opens=0 clicks=0 uniqueOpens=0 uniqueClicks=0 unsubscribes=0 bounces=0 complaints=0 subscribes=0 openRate=0 clickRate=0"; totalsLine(got.Totals) != want {
 		t.Errorf("the week:\n  got  %s\n  want %s", totalsLine(got.Totals), want)
 	}
@@ -1436,7 +1447,4 @@ func TestAMemberReadsTheirOwnOrganizationThroughTheEngine(t *testing.T) {
 	}
 	wantNothingInPayload(t, "the member naming the other organization",
 		enginePayload(t, eng, ctx, `builtin emailStatistics(accountIds: [`+langparser.QuoteString(b)+`], period: "7d")`))
-	staffCtx := callerCtx(f.id("unassigned"), auth.RoleDeveloper)
-	wantNothingInPayload(t, "unassigned primary developer", enginePayload(t, eng, staffCtx, `builtin emailStatistics(accountIds:[`+langparser.QuoteString(a)+`],period:"7d")`))
-
 }

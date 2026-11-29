@@ -21,7 +21,7 @@ func validateScenarioAccountAccessSeed(seed scenarioSeed) error {
 	if seed.Builtin != "accountAccessUpdate" || seed.Mutation != "" {
 		return fmt.Errorf("a builtin seed names only accountAccessUpdate, without a mutation")
 	}
-	if seed.As == nil || (seed.As.Role != string(auth.RoleOwner) && !(seed.As.Role == string(auth.RoleWriter) && seed.Args["operation"] == "members")) || !scenarioTaggedID(seed.As.UserID) || !scenarioTaggedID(seed.Args["accountId"]) {
+	if seed.As == nil || seed.As.Role != string(auth.RoleOwner) || !scenarioTaggedID(seed.As.UserID) || !scenarioTaggedID(seed.Args["accountId"]) {
 		return fmt.Errorf("account-access setup names its tagged account and explicit tagged owner")
 	}
 	allowed := map[string]bool{"accountId": true, "operation": true, "apps": true}
@@ -70,7 +70,7 @@ func (v *variant) seedAccountAccess(label string, seed scenarioSeed) {
 		v.t.Fatalf("%s: %v", label, err)
 	}
 	user := v.resolve(seed.As.UserID).(string)
-	ctx := auth.ContextWithAccess(context.Background(), &auth.AccessContext{UserId: user, Role: auth.Role(seed.As.Role)})
+	ctx := auth.ContextWithAccess(context.Background(), &auth.AccessContext{UserId: user, Role: auth.RoleOwner})
 	ctx = auth.ContextWithToken(ctx, &auth.TokenInfo{Subject: user})
 	args := v.resolve(seed.Args).(map[string]any)
 	account := args["accountId"].(string)

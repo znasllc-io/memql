@@ -58,42 +58,6 @@ func loadAccountAccess(ctx context.Context, db bun.IDB, accountID string) (*acco
 	return s, err
 }
 
-// CanRedeemInvitationGroups checks every carried group before provisioning an
-// invitee. The issuer comes from the stored invitation. The membership writer
-// repeats the same client decision under the account authority lock.
-func (e *MemQLEngine) CanRedeemInvitationGroups(ctx context.Context, issuer string, groupIDs []string) bool {
-	if len(groupIDs) > 100 || e == nil || e.database() == nil || issuer == "" {
-		return false
-	}
-	for _, gid := range groupIDs {
-		if _, err := invitationGroupAccount(ctx, e.database(), gid, issuer); err != nil {
-			return false
-		}
-	}
-	return true
-}
-
-func invitationGroupAccount(ctx context.Context, db bun.IDB, groupID, issuer string) (string, error) {
-	g, found, err := authorityRow(ctx, db, conceptIdentityGroup, groupID)
-	if err != nil {
-		return "", err
-	}
-	if !found || accountRowPayload(g)["status"] != "active" {
-		return "", errors.New("account_invitation_refused: group unavailable")
-	}
-	account := BareShortId(stringFromAny(accountRowPayload(g)["accountId"]))
-	if account != "" && account != "self" {
-		state, err := loadAccountAccess(ctx, db, account)
-		if err != nil {
-			return "", err
-		}
-		if auth.AccountRoleRank(state.role(issuer)) < auth.AccountRoleRank(auth.AccountAdmin) {
-			return "", errors.New("account_invitation_refused: the issuer no longer manages this client")
-		}
-	}
-	return account, nil
-}
-
 func (s *accountAccessState) owner() string {
 	owner := BareShortId(stringFromAny(accountRowPayload(s.account)["ownerUserId"]))
 	if owner != "" || BareShortId(s.account.ID) != "self" {
@@ -149,9 +113,6 @@ func (s *accountAccessState) role(userID string) auth.AccountRole {
 	if !exists || !activeAuthorityUser(accountRowPayload(user)) {
 		return ""
 	}
-	if BareShortId(s.account.ID) != "self" && s.operator(userID) {
-		return s.clientApprovedStaffRole(userID)
-	}
 	if userID == s.owner() {
 		return auth.AccountOwner
 	}
@@ -181,13 +142,9 @@ func (s *accountAccessState) clusterOwner(userID string) bool {
 	return ok && activeAuthorityUser(p) && p["role"] == "owner"
 }
 
-// A cluster operator can administer the service ceiling. Client data and
-// membership management require independent approval in that account.
-func (s *accountAccessState) operator(userID string) bool {
-	p := accountRowPayload(s.users[BareShortId(userID)])
-	return activeAuthorityUser(p) && auth.IsClusterOperator(auth.Role(stringFromAny(p["role"])))
-}
-
+// staff is the standing staff rule (groups-and-grants design, D6): developer
+// rank and above, cluster-wide (not a role scoped to one account), stand in
+// every account-kind group without a membership row.
 func (s *accountAccessState) staff(userID string) bool {
 	u, ok := s.users[BareShortId(userID)]
 	p := accountRowPayload(u)
@@ -197,60 +154,16 @@ func (s *accountAccessState) staff(userID string) bool {
 	return ok && activeAuthorityUser(p) && auth.RoleAccountScope(role) == "" && auth.RoleRank(auth.RoleDeveloper) > 0 && auth.RoleRank(role) >= auth.RoleRank(auth.RoleDeveloper)
 }
 
-// clientApprovedStaffRole resolves authority in a client account for a primary
-// operator. An active canonical membership must record an independent client
-// decision. The former standing staff, creator stamp and automatic membership
-// after handing an account over are insufficient. Older explicit grants made
-// by the current nonstaff client owner have independently verifiable provenance.
-func (s *accountAccessState) clientApprovedStaffRole(userID string) auth.AccountRole {
-	userID = BareShortId(userID)
-	if !activeAuthorityUser(accountRowPayload(s.users[userID])) {
-		return ""
-	}
-	// Founding appointments are immutable and created by an independent
-	// primary owner. A legacy account's creator stamp has no such witness.
-	if s.owner() == userID && sameRowAuthzOwner(stringFromAny(accountRowPayload(s.account)["initialOwnerUserId"]), userID) {
-		return auth.AccountOwner
-	}
-	row, ok := s.member(userID)
-	if !ok {
-		return ""
-	}
-	p := accountRowPayload(row)
-	approval := BareShortId(stringFromAny(p["clientApprovedBy"]))
-	if approval == "" {
-		grantor := BareShortId(stringFromAny(p["addedBy"]))
-		if grantor == "" || grantor != s.owner() || s.operator(grantor) {
-			return ""
-		}
-		approval = grantor
-	}
-	if approval == userID {
-		return ""
-	}
-	if s.owner() == userID {
-		return auth.AccountOwner
-	}
-	if role := auth.AccountRole(stringFromAny(p["organizationRole"])); auth.ValidAccountRole(role) && role != auth.AccountOwner {
-		return role
-	}
-	return auth.AccountViewer
-}
-
+// placesNewMembers: who may put somebody not yet in this account into it.
+// The cluster owner anywhere; standing staff in client accounts only -- on the
+// primary account a membership change rewrites the person's cluster role, and
+// that stays the owner's. Staff never place a fellow staff member, who already
+// stands in every client account; a row would only misstate them.
 func (s *accountAccessState) placesNewMembers(actor, target string) bool {
-	if actor == target {
-		return false
+	if s.clusterOwner(actor) {
+		return true
 	}
-	if BareShortId(s.account.ID) == "self" {
-		return s.clusterOwner(actor)
-	}
-	// Client managers can choose cluster staff directly. Other outside people
-	// enter by addressed invitation; no other client's directory is exposed.
-	return s.operator(target) && auth.AccountRoleRank(s.role(actor)) >= auth.AccountRoleRank(auth.AccountAdmin)
-}
-
-func (s *accountAccessState) legacyHandoff(actor string) bool {
-	return BareShortId(s.account.ID) != "self" && s.owner() == actor && s.staff(actor) && s.role(actor) == ""
+	return BareShortId(s.account.ID) != "self" && s.staff(actor) && !s.staff(target)
 }
 
 // assignsApps: a client account's app list (its ceiling) is cluster staff's
@@ -258,6 +171,19 @@ func (s *accountAccessState) legacyHandoff(actor string) bool {
 // primary account has no list; a client's own managers only distribute it.
 func (s *accountAccessState) assignsApps(userID string) bool {
 	return BareShortId(s.account.ID) != "self" && s.staff(userID)
+}
+
+func (s *accountAccessState) manager(userID string) auth.AccountRole {
+	if s.clusterOwner(userID) {
+		return auth.AccountOwner
+	}
+	role := s.role(userID)
+	// Standing staff manage a client account as its Developer, under the
+	// client's owner. The primary account already maps cluster roles in role().
+	if role != auth.AccountOwner && BareShortId(s.account.ID) != "self" && s.staff(userID) {
+		return auth.AccountDeveloper
+	}
+	return role
 }
 
 func accessStrings(value any) []string {
@@ -365,11 +291,8 @@ func (e *MemQLEngine) accountAccessUpdateBuiltin(ctx context.Context, args map[s
 }
 
 func (e *MemQLEngine) accountAccessOperation(ctx context.Context, args map[string]any, write bool) ([]memorynodes.MemoryNode, error) {
-	if auth.BadgeCredential(ctx) {
-		return nil, errBadgeAccountGovernance
-	}
 	ac, ok := auth.AccessFromContext(ctx)
-	if !ok || ac == nil || ac.Synthetic || ac.Unranked || ac.UserId == "" || auth.IsRoleTestContext(ctx) {
+	if !ok || ac == nil || ac.Synthetic || ac.Unranked || ac.UserId == "" {
 		return nil, errors.New("account_access_refused: sign in as an account manager")
 	}
 	if e == nil || e.database() == nil {
@@ -395,12 +318,9 @@ func (e *MemQLEngine) accountAccessOperation(ctx context.Context, args map[strin
 		if !activeAuthorityUser(accountRowPayload(s.users[actor])) {
 			return errors.New("account_access_refused: this person is not active")
 		}
-		role := s.role(actor)
-		op := stringFromAny(args["operation"])
-		leaving := write && op == "leave"
-		serviceOnly := s.assignsApps(actor) && (!write || op == "apps")
-		handoff := write && op == "transfer" && s.legacyHandoff(actor)
-		if !leaving && !serviceOnly && !handoff && auth.AccountRoleRank(role) < auth.AccountRoleRank(auth.AccountAdmin) {
+		role := s.manager(actor)
+		leaving := write && stringFromAny(args["operation"]) == "leave"
+		if !leaving && auth.AccountRoleRank(role) < auth.AccountRoleRank(auth.AccountAdmin) {
 			return errors.New("account_access_refused: this account requires an owner, developer or admin")
 		}
 		if write {
@@ -426,7 +346,21 @@ func (e *MemQLEngine) accountAccessOperation(ctx context.Context, args map[strin
 	if err != nil {
 		return nil, err
 	}
-	e.publishAccountAuthorityWrites(ctx, ac.UserId, written, false)
+	for _, node := range written {
+		e.InvalidateCacheForConcept(node.Concept)
+		common.NotifyWrite(ctx, node.Concept, node.ID)
+		if !e.withholdGraphWriteEvent(node.Concept) {
+			var payload map[string]any
+			_ = json.Unmarshal(node.Payload, &payload)
+			envelope := map[string]any{"id": node.ID, "nodeId": node.ID, "concept": node.Concept, "actor": ac.UserId, "nodeType": node.Type, "payload": payload, "createdAt": eventVersionTime(node.CreatedAt), "firstVersion": false}
+			for key, value := range payload {
+				if _, reserved := envelope[key]; !reserved {
+					envelope[key] = value
+				}
+			}
+			e.publishGraphWriteEvent(ctx, events.BuildTopicWithConcept(events.TopicGraphNodeCreated, node.Concept), events.KindNodeCreated, envelope, ac.UserId)
+		}
+	}
 	encoded, err := json.Marshal(answer)
 	if err != nil {
 		return nil, err
@@ -434,65 +368,7 @@ func (e *MemQLEngine) accountAccessOperation(ctx context.Context, args map[strin
 	return []memorynodes.MemoryNode{{ID: "account-access:" + accountID, Concept: "account:access", Type: memorynodes.NodeTypeObject, CreatedAt: time.Now().UTC(), Payload: encoded}}, nil
 }
 
-func (e *MemQLEngine) publishAccountAuthorityWrites(ctx context.Context, actor string, written []memorynodes.Node, firstVersion bool) {
-	for _, node := range written {
-		e.InvalidateCacheForConcept(node.Concept)
-		common.NotifyWrite(ctx, node.Concept, node.ID)
-		if !e.withholdGraphWriteEvent(node.Concept) {
-			var payload map[string]any
-			_ = json.Unmarshal(node.Payload, &payload)
-			envelope := map[string]any{"id": node.ID, "nodeId": node.ID, "concept": node.Concept, "actor": actor, "nodeType": node.Type, "payload": payload, "createdAt": eventVersionTime(node.CreatedAt), "firstVersion": firstVersion}
-			for key, value := range payload {
-				if _, reserved := envelope[key]; !reserved {
-					envelope[key] = value
-				}
-			}
-			e.publishGraphWriteEvent(ctx, events.BuildTopicWithConcept(events.TopicGraphNodeCreated, node.Concept), events.KindNodeCreated, envelope, actor)
-		}
-	}
-}
-
 func (s *accountAccessState) roster(actor string) map[string]any {
-	role := s.role(actor)
-	manager := auth.AccountRoleRank(role) >= auth.AccountRoleRank(auth.AccountAdmin)
-	primary := BareShortId(s.account.ID) == "self"
-	canCreate := primary && BareShortId(stringFromAny(accountRowPayload(s.account)["ownerUserId"])) == actor && s.clusterOwner(actor)
-	legacy := s.legacyHandoff(actor)
-	person := func(uid string) map[string]any {
-		p := accountRowPayload(s.users[uid])
-		return map[string]any{"id": uid, "name": p["displayName"], "email": p["primaryEmail"]}
-	}
-	initial, transfers := []map[string]any{}, []map[string]any{}
-	for uid, row := range s.users {
-		if uid == actor || !activeAuthorityUser(accountRowPayload(row)) {
-			continue
-		}
-		if canCreate && eligibleInitialClientOwner(row) {
-			initial = append(initial, person(uid))
-		}
-		if (actor == s.owner() && manager && s.role(uid) != "") || (legacy && eligibleInitialClientOwner(row) && !s.operator(uid) && s.role(uid) != "") {
-			transfers = append(transfers, person(uid))
-		}
-	}
-	order := func(rows []map[string]any) {
-		sort.Slice(rows, func(i, j int) bool {
-			return fmt.Sprint(rows[i]["name"], rows[i]["id"]) < fmt.Sprint(rows[j]["name"], rows[j]["id"])
-		})
-	}
-	order(initial)
-	order(transfers)
-	answer := map[string]any{"accountId": BareShortId(s.account.ID), "ownerUserId": "", "name": accountRowPayload(s.account)["name"], "canBrowseClientDirectory": primary && s.staff(actor), "primary": primary,
-		"actorRole": role, "clusterOwner": s.clusterOwner(actor), "assignsApps": s.assignsApps(actor),
-		"revision": stringFromAny(accountRowPayload(s.account)["accessRevision"]), "apps": s.ceiling(),
-		"canManageMembers": manager, "canTransfer": actor == s.owner() && (manager || legacy), "canCreateClients": canCreate,
-		"transferCandidates": transfers, "initialOwnerCandidates": initial}
-	if !manager {
-		for _, key := range []string{"people", "candidates", "groups", "invitations"} {
-			answer[key] = []map[string]any{}
-		}
-		return answer
-	}
-	answer["ownerUserId"] = s.owner()
 	invitations := []map[string]any{}
 	for iid, row := range s.invitations {
 		if s.invitationBelongs(row) {
@@ -541,8 +417,7 @@ func (s *accountAccessState) roster(actor string) map[string]any {
 	sort.Slice(groups, func(i, j int) bool {
 		return fmt.Sprint(groups[i]["name"], groups[i]["id"]) < fmt.Sprint(groups[j]["name"], groups[j]["id"])
 	})
-	answer["people"], answer["candidates"], answer["groups"], answer["invitations"] = people, candidates, groups, invitations
-	return answer
+	return map[string]any{"accountId": BareShortId(s.account.ID), "ownerUserId": s.owner(), "primary": BareShortId(s.account.ID) == "self", "actorRole": s.manager(actor), "clusterOwner": s.clusterOwner(actor), "assignsApps": s.assignsApps(actor), "revision": stringFromAny(accountRowPayload(s.account)["accessRevision"]), "apps": s.ceiling(), "people": people, "candidates": candidates, "groups": groups, "invitations": invitations}
 }
 
 // Only active Viewer invitations wholly confined to this account can be
@@ -656,20 +531,12 @@ func (e *MemQLEngine) changeAccountAccess(ctx context.Context, tx bun.Tx, s *acc
 		if groupID == "acct-"+accountID && next != "" {
 			p["organizationRole"] = string(next)
 		}
-		if groupID == "acct-"+accountID && accountID != "self" {
-			if remove || userID == actor || s.legacyHandoff(actor) {
-				delete(p, "clientApprovedBy")
-			} else if next != "" {
-				p["clientApprovedBy"] = actor
-			}
-		}
 		if apps != nil {
 			p["allowedApps"] = apps
 		}
 		return appendRow(conceptIdentityGroupMembership, memberID, p)
 	}
 	account := accountRowPayload(s.account)
-	var departingStaff string
 	// Repair legacy attribution on the first authorized access change.
 	if s.owner() == "" {
 		return nil, errors.New("account_owner_required: this account has no unambiguous owner")
@@ -754,24 +621,13 @@ func (e *MemQLEngine) changeAccountAccess(ctx context.Context, tx bun.Tx, s *acc
 		if err != nil {
 			return nil, err
 		}
-		// A client manager inherits its ceiling. A primary operator holding
-		// any local role must have another operator authorize new apps so the
-		// service action cannot expand their own effective access.
-		if s.role(actor) != "" {
-			for _, app := range apps {
-				if !accessAppMatches(s.ceiling(), app) {
-					return nil, errors.New("account_apps_self_grant: another primary operator must expand apps for your client account")
-				}
-			}
-		}
 		account["allowedApps"] = apps
 	case "transfer":
-		if actor != s.owner() {
+		if actor != s.owner() && !s.clusterOwner(actor) {
 			return nil, errors.New("account_transfer_refused: only an owner can transfer ownership")
 		}
 		target := BareShortId(stringFromAny(args["userId"]))
-		legacy := s.legacyHandoff(actor)
-		if target == actor || !activeAuthorityUser(accountRowPayload(s.users[target])) || (legacy && (!eligibleInitialClientOwner(s.users[target]) || s.operator(target))) || (!legacy && s.role(target) == "") {
+		if target == s.owner() || s.role(target) == "" {
 			return nil, errors.New("account_transfer_refused: choose an active member of this account")
 		}
 		oldOwner := s.owner()
@@ -784,9 +640,7 @@ func (e *MemQLEngine) changeAccountAccess(ctx context.Context, tx bun.Tx, s *acc
 				}
 			}
 		}
-		if accountID != "self" && s.operator(oldOwner) {
-			departingStaff = oldOwner
-		} else if err := writeMember("acct-"+accountID, oldOwner, auth.AccountDeveloper, false, nil); err != nil {
+		if err := writeMember("acct-"+accountID, oldOwner, auth.AccountDeveloper, false, nil); err != nil {
 			return nil, err
 		}
 		if err := writeMember("acct-"+accountID, target, auth.AccountDeveloper, false, nil); err != nil {
@@ -845,7 +699,12 @@ func (e *MemQLEngine) changeAccountAccess(ctx context.Context, tx bun.Tx, s *acc
 			if op == "groupMembers" || (!remove && stringFromAny(args["role"]) == "" && current != "") {
 				memberNext = current
 			}
-			if uid == actor || !auth.MayManageAccountMember(role, current, memberNext) {
+			// A promotion to cluster staff can leave an older, lower client
+			// membership behind. Check the current cluster authority too, so
+			// that stale account role never lets one staff developer edit a
+			// peer's membership or custom groups. The cluster owner still may.
+			staffPeer := s.staff(actor) && !s.clusterOwner(actor) && s.staff(uid)
+			if uid == actor || staffPeer || !auth.MayManageAccountMember(role, current, memberNext) {
 				return nil, errors.New("account_member_refused: you can manage only roles below your own; transfer ownership separately")
 			}
 			if current == "" && !s.placesNewMembers(actor, uid) {
@@ -892,9 +751,6 @@ func (e *MemQLEngine) changeAccountAccess(ctx context.Context, tx bun.Tx, s *acc
 		if g["status"] != "active" || g["kind"] != "custom" || BareShortId(stringFromAny(g["accountId"])) != accountID {
 			return nil, errors.New("account_group_refused")
 		}
-		if m := accountRowPayload(s.members[groupID+"-"+actor]); m["status"] == "active" {
-			return nil, errors.New("account_group_refused: another manager must change apps on a group you belong to")
-		}
 		apps, err := normalizeAccessApps(args["apps"])
 		if err != nil {
 			return nil, err
@@ -914,21 +770,6 @@ func (e *MemQLEngine) changeAccountAccess(ctx context.Context, tx bun.Tx, s *acc
 	account["accessRevision"] = id.NewShortId()
 	if err := appendRow(conceptAccount, accountID, account); err != nil {
 		return nil, err
-	}
-	// The transfer has installed the next owner. Retire the departing primary
-	// operator's memberships in the same transaction. Readmission requires a
-	// fresh decision even if that person later loses their primary role.
-	if departingStaff != "" {
-		for _, m := range s.members {
-			p := accountRowPayload(m)
-			gid := BareShortId(stringFromAny(p["groupId"]))
-			g := accountRowPayload(s.groups[gid])
-			if p["status"] == "active" && BareShortId(stringFromAny(p["userId"])) == departingStaff && BareShortId(stringFromAny(g["accountId"])) == accountID {
-				if err := writeMember(gid, departingStaff, "", true, nil); err != nil {
-					return nil, err
-				}
-			}
-		}
 	}
 	return written, nil
 }

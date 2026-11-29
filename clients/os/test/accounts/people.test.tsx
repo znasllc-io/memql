@@ -70,28 +70,6 @@ async function pick(label: string, name: string) {
 }
 
 describe("account people management", () => {
-  it("offers only app configuration to an unassigned primary operator", async () => {
-    await openDetail(connectionFor({ actorRole: "", canManageMembers: false, canTransfer: false, assignsApps: true, people: [] }));
-    expect(await screen.findByRole("button", { name: "Edit apps" })).toBeTruthy();
-    for (const label of ["Membership", "Groups", "Invite a person", "Ownership"]) {
-      expect(screen.queryByRole("region", { name: label })).toBeNull();
-    }
-    expect(screen.queryByRole("list", { name: "Account members" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Transfer ownership" })).toBeNull();
-  });
-
-  it("lets the incumbent hand off to a known user without exposing a directory", async () => {
-    const conn = connectionFor({ actorRole: "", canManageMembers: false, canTransfer: true, people: [], transferCandidates: [] });
-    await openDetail(conn);
-    fireEvent.click(await screen.findByRole("button", { name: "Transfer ownership" }));
-    expect(screen.queryByRole("list", { name: "Account members" })).toBeNull();
-    expect(screen.getByRole("button", { name: "Transfer ownership" }).hasAttribute("disabled")).toBe(true);
-    fireEvent.change(screen.getByLabelText("New owner's user ID"), { target: { value: "customer-id" } });
-    fireEvent.click(screen.getByRole("button", { name: "Transfer ownership" }));
-    await waitFor(() => expect(conn.query.executeNamed.mock.calls.some(([name, statement]) =>
-      name === "accountAccessUpdate" && statement.includes('userId: "customer-id"'))).toBe(true));
-  });
-
   it("shows each member once with one owner and plain role labels", async () => {
     const state = accountAccessFixture();
     await openDetail(connectionFor({ people: [...state.people, ada] }));

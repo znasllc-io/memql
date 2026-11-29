@@ -186,12 +186,6 @@ func (e *MemQLEngine) shareDirectoryFor(ctx context.Context, accountGroupsOnly b
 			people[id] = person{entry: entry, active: active, staff: staff}
 			dir.knownPeople[id] = entry
 		case conceptIdentityGroup:
-			// The cluster principal directory can identify a recipient. A
-			// client's group name, membership count and roster are client data.
-			account := BareShortId(stringFromAny(payload["accountId"]))
-			if account != "" && account != "self" && !e.MayAccessAccountContent(ctx, account) {
-				continue
-			}
 			entry := shareEntry{Id: id, Name: strings.TrimSpace(stringFromAny(payload["name"]))}
 			if entry.Name == "" {
 				entry.Name = "Unnamed group"

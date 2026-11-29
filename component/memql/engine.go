@@ -1450,11 +1450,7 @@ func (e *MemQLEngine) planCacheSignature(ctx context.Context, plan *QueryPlan) s
 	if treeHasAccountScope(plan.Root) {
 		signature = "account:" + e.accountScopeFor(ctx).fingerprint + ":" + e.accountAccessFingerprint(ctx) + "\x1f" + signature
 	}
-	// Even a public root can expand into account-owned graph nodes. Client
-	// consent and app permissions on other replicas must invalidate that view.
-	ac, _ := auth.AccessFromContext(ctx)
-	mayExpand := actorIsAPerson(ac) && len(e.relationshipDefinitionsForConcept(plan.BoundConcept)) != 0
-	if treeHasAccountScope(plan.Root) || planIsUnbound(plan) || mayExpand {
+	if treeHasAccountScope(plan.Root) || planIsUnbound(plan) {
 		signature = "organization:" + e.organizationAuthorizationFingerprint(ctx) + "\x1f" + signature
 	}
 	return signature
@@ -1706,23 +1702,12 @@ func (e *MemQLEngine) executeMutationFunctionCall(ctx context.Context, call *Fun
 		ctx = provenance.ContextWithProvenance(ctx, provenance.Mutation(fn.Name))
 	}
 
-	var appointment *clientOwnerAppointment
-	if fn.Name == "createClientAccount" && fn.BoundConcept == conceptAccount {
-		ctx, appointment, err = e.clientCreationContext(ctx, args)
-		if err != nil {
-			return nil, err
-		}
-	}
-
 	// Dispatch on Kind: insert appends a fresh full-payload row;
 	// update reads the latest existing row, splats the partial
 	// payload on top, validates the merged result, and inserts.
 	result, err := e.executeMutation(ctx, mutation)
 	if err != nil {
 		return nil, err
-	}
-	if appointment != nil {
-		e.publishAccountAuthorityWrites(ctx, appointment.actor, appointment.written, true)
 	}
 	return result, nil
 }

@@ -81,7 +81,7 @@ func TestUpdateSenderIdentityClearsAFieldSentEmpty(t *testing.T) {
 	cleanupCampaignUser(t, user)
 	mustRun(system, fmt.Sprintf(`insert("v1:identity:user", id=%s, payload={"primaryEmail":%s,"displayName":"Sender tester","role":"owner","active":true})`,
 		langparser.QuoteString(user), langparser.QuoteString(user+"@example.test")))
-	dbtest.SeedClientAccount(t, db.DB, org, "Sender client", user, "app:email")
+	mustRun(owner, call("mutation", "createClientAccount", arg{"accountId", org}, arg{"name", "Sender client"}))
 	mustRun(owner, call("mutation", "createSenderIdentity", arg{"senderIdentityId", identity}, arg{"accountId", org}, arg{"address", "news@client.test"},
 		arg{"fromName", "Client News"}, arg{"replyTo", "help@client.test"}, arg{"notes", "Warmed up in June"}))
 	if got := sender(); str(got, "replyTo") != "help@client.test" || str(got, "notes") != "Warmed up in June" {

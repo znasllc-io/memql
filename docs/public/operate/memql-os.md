@@ -251,7 +251,7 @@ Two consequences worth knowing:
 | **Cluster** | Readiness, modules, data origins, agents, and the audit trail |
 | **Training** | Training from Library files and reviewing knowledge |
 | **Materializer** | Making a new file from a description, from your data, or both |
-| **Calendar** | Your personal agenda, linked Callkey bookings and approved client calendars |
+| **Calendar** | Your day’s events and linked Callkey bookings |
 | **Email** | Campaigns, automations, audiences, templates and, for owners and developers, the capture inbox |
 | **Stores** | Shopify store configuration, health, subscriptions, and mirror state |
 | **Users** | People, roles, invitations, enrolment, and sessions |
@@ -271,10 +271,8 @@ to its operations. See [app access](auth/access-model.md).
 
 ### Calendar
 
-Calendar opens your personal agenda. Use the calendar picker to open a client
-calendar where you have Calendar access. New events belong to the calendar you
-select. Members see shared events according to their account role. Your existing
-personal events and linked Callkey bookings stay on your personal calendar.
+Calendar currently opens the signed-in person's events. Cluster and account
+owners see their own calendars here too. Team-wide browsing is not available.
 
 Choose a day to see its agenda in your browser's time zone. Use **Add event**
 for a timed event, an all-day event, or a reminder with no end time. Select

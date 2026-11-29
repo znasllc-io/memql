@@ -29,7 +29,7 @@ func (e deliveryDBEngine) Execute(ctx context.Context, query string) (any, error
 func TestRuleDeliveryPersistsOrganizationAndOwnerWithoutFalseCampaign(t *testing.T) {
 	ctx := context.Background()
 	db := bun.NewDB(sql.OpenDB(pgdriver.NewConnector(pgdriver.WithDSN(dbtest.DSN()))), pgdialect.New())
-	t.Cleanup(func() { _ = db.Close() })
+	defer db.Close()
 	pingCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	if err := db.PingContext(pingCtx); err != nil {
@@ -59,7 +59,7 @@ func TestRuleDeliveryPersistsOrganizationAndOwnerWithoutFalseCampaign(t *testing
 	cleanupCampaignUser(t, user)
 	execute(system, fmt.Sprintf(`insert("v1:identity:user", id=%s, payload={"displayName":"Rule owner","primaryEmail":"%s@example.test","role":"owner","active":true})`, langparser.QuoteString(user), user))
 	owner := auth.ContextWithToken(auth.ContextWithAccess(ctx, &auth.AccessContext{UserId: user, Role: auth.RoleOwner}), &auth.TokenInfo{Subject: user})
-	dbtest.SeedClientAccount(t, db.DB, account, "Rule organization", user, "app:email")
+	execute(owner, fmt.Sprintf(`mutation createClientAccount(accountId: %s, name: "Rule organization")`, langparser.QuoteString(account)))
 	execute(owner, fmt.Sprintf(`mutation createAudience(audienceId: %s, name: "Rule audience", accountId: %s)`, langparser.QuoteString(audience), langparser.QuoteString(account)))
 	execute(owner, fmt.Sprintf(`mutation addRecipient(recipientId: %s, audienceId: %s, email: "recipient@example.test", accountId: %s)`, langparser.QuoteString(recipient), langparser.QuoteString(audience), langparser.QuoteString(account)))
 	execute(auth.ContextWithInternalOrigin(owner), fmt.Sprintf(`mutation createTemplate(versionTime: "2026-10-01T00:00:00Z", templateId: %s, name: "Rule template", subject: "Hello", htmlBody: "Hello", textBody: "Hello", accountId: %s)`, langparser.QuoteString(template), langparser.QuoteString(account)))
@@ -109,7 +109,7 @@ func TestRuleDeliveryPersistsOrganizationAndOwnerWithoutFalseCampaign(t *testing
 func TestSingleSendDeliveriesAreKeyedByTheirRequestInTheDatabase(t *testing.T) {
 	ctx := context.Background()
 	db := bun.NewDB(sql.OpenDB(pgdriver.NewConnector(pgdriver.WithDSN(dbtest.DSN()))), pgdialect.New())
-	t.Cleanup(func() { _ = db.Close() })
+	defer db.Close()
 	pingCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	if err := db.PingContext(pingCtx); err != nil {
@@ -139,7 +139,7 @@ func TestSingleSendDeliveriesAreKeyedByTheirRequestInTheDatabase(t *testing.T) {
 	cleanupCampaignUser(t, user)
 	execute(system, fmt.Sprintf(`insert("v1:identity:user", id=%s, payload={"displayName":"Request owner","primaryEmail":"%s@example.test","role":"owner","active":true})`, langparser.QuoteString(user), user))
 	owner := auth.ContextWithToken(auth.ContextWithAccess(ctx, &auth.AccessContext{UserId: user, Role: auth.RoleOwner}), &auth.TokenInfo{Subject: user})
-	dbtest.SeedClientAccount(t, db.DB, account, "Request organization", user, "app:email")
+	execute(owner, fmt.Sprintf(`mutation createClientAccount(accountId: %s, name: "Request organization")`, langparser.QuoteString(account)))
 	execute(owner, fmt.Sprintf(`mutation createAudience(audienceId: %s, name: "Request audience", accountId: %s)`, langparser.QuoteString(audience), langparser.QuoteString(account)))
 	execute(owner, fmt.Sprintf(`mutation addRecipient(recipientId: %s, audienceId: %s, email: "recipient@example.test", accountId: %s)`, langparser.QuoteString(recipient), langparser.QuoteString(audience), langparser.QuoteString(account)))
 	execute(auth.ContextWithInternalOrigin(owner), fmt.Sprintf(`mutation createTemplate(versionTime: "2026-10-01T00:00:00Z", templateId: %s, name: "Request template", subject: "Hello", htmlBody: "Hello", textBody: "Hello", accountId: %s)`, langparser.QuoteString(template), langparser.QuoteString(account)))

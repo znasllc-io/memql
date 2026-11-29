@@ -804,11 +804,7 @@ func TestADeveloperBindsTheirStorefrontToAStoreAnOwnerRegistered(t *testing.T) {
 
 	suffix := uniqueSuffix("devbind")
 	storeId := "store-" + suffix
-	seedAccountOwnedBy(t, eng, "primary-store-owner-"+suffix, auth.RoleOwner, "self", "Primary")
-	stampBefore := eng.AccountStampingEnabled()
-	eng.SetAccountStampingEnabled(true)
-	t.Cleanup(func() { eng.SetAccountStampingEnabled(stampBefore) })
-	if _, err := runSiteMutation(t, auth.ContextWithCallAccount(systemSiteCtx(), "self"), eng, "createStore", map[string]any{
+	if _, err := runSiteMutation(t, systemSiteCtx(), eng, "createStore", map[string]any{
 		"storeId":            storeId,
 		"domain":             "devbind-" + suffix + ".myshopify.com",
 		"storefrontTokenRef": StorefrontTokenSecretName(storeId),

@@ -93,7 +93,7 @@ func replicaFirer(eng *memql.MemQLEngine, db *bun.DB) *Firer {
 // the count is the only thing a firing changes. It returns the author's
 // envelope -- the one the authored scheduler runs the rule under -- and the
 // rule's bare id.
-func seedFiringRule(t *testing.T, eng *memql.MemQLEngine) (context.Context, string, string) {
+func seedFiringRule(t *testing.T, eng *memql.MemQLEngine) (context.Context, string) {
 	t.Helper()
 	ctx := context.Background()
 	suffix := strconv.FormatInt(time.Now().UnixNano(), 36)
@@ -114,7 +114,7 @@ func seedFiringRule(t *testing.T, eng *memql.MemQLEngine) (context.Context, stri
 	// campaigns db test does: every campaign input is organization-owned.
 	owner := auth.ContextWithToken(auth.ContextWithAccess(ctx, &auth.AccessContext{UserId: user, Role: auth.RoleDeveloper}), &auth.TokenInfo{Subject: user})
 	q := langparser.QuoteString
-	dbtest.SeedClientAccount(t, nil, account, "Fired count organization", user, "app:email")
+	execute(owner, fmt.Sprintf(`mutation createClientAccount(accountId: %s, name: "Fired count organization")`, q(account)))
 	execute(owner, fmt.Sprintf(`mutation createAudience(audienceId: %s, name: "Fired count audience", accountId: %s)`, q(audience), q(account)))
 	execute(auth.ContextWithInternalOrigin(owner), fmt.Sprintf(`mutation createTemplate(versionTime: "2026-10-01T00:00:00Z", templateId: %s, name: "Fired count template", subject: "Hello", textBody: "Hello", accountId: %s)`, q(template), q(account)))
 	execute(owner, fmt.Sprintf(`mutation createEmailRule(emailRuleId: %s, name: "Fired count rule", triggerConcept: "v1:todos:todo", eventKind: "updated", templateId: %s, recipientMode: "audience", audienceId: %s, accountId: %s)`,
@@ -125,7 +125,7 @@ func seedFiringRule(t *testing.T, eng *memql.MemQLEngine) (context.Context, stri
 	// from shared principal state (#5679).
 
 	// Fired under the envelope the authored scheduler builds for every run.
-	return automations.AuthorContext(ctx, user), rule, account
+	return automations.AuthorContext(ctx, user), rule
 }
 
 // storedFiring reads the rule's LATEST version straight from the table -- no
@@ -164,7 +164,7 @@ func readStoredFiring(t *testing.T, db *bun.DB, rule string) storedFiring {
 func TestFiredCountCountsEveryFiringAcrossReplicas(t *testing.T) {
 	a := openReplica(t)
 	b := openReplica(t)
-	author, rule, _ := seedFiringRule(t, a.eng)
+	author, rule := seedFiringRule(t, a.eng)
 
 	const rounds, perRound = 8, 8
 	for round := 0; round < rounds; round++ {
@@ -214,24 +214,14 @@ func TestFiredCountCountsEveryFiringAcrossReplicas(t *testing.T) {
 // or a privileged envelope cached by the originating scheduler.
 func TestFiredCountAuthorRevocationAcrossReplicas(t *testing.T) {
 	a, b := openReplica(t), openReplica(t)
-	ctx, rule, account := seedFiringRule(t, a.eng)
+	ctx, rule := seedFiringRule(t, a.eng)
 	first, err := b.firer.Fire(ctx, rule, "v1:todos:todo:before", map[string]any{})
 	if err != nil || len(first.Refusals) != 0 {
 		t.Fatalf("initial authorized firing: %+v %v", first, err)
 	}
 	ac, _ := auth.AccessFromContext(ctx)
 	system := auth.ContextWithToken(auth.ContextWithInternalOrigin(auth.ContextWithAccess(context.Background(), auth.SystemActor("revocation-test"))), &auth.TokenInfo{Subject: "revocation-test"})
-	successor := memql.BareShortId(ac.UserId) + "-successor"
-	for _, q := range []string{
-		fmt.Sprintf(`insert("v1:identity:user",id=%q,payload={"displayName":"Client successor","primaryEmail":%q,"role":"viewer","active":true})`, successor, successor+"@example.test"),
-		fmt.Sprintf(`mutation writeGroupMembership(membershipId:%q,groupId:%q,userId:%q,accountId:%q,status:"active",origin:"added")`, "acct-"+account+"-"+successor, "acct-"+account, successor, account),
-	} {
-		if _, err = a.eng.Execute(system, q); err != nil {
-			t.Fatal(err)
-		}
-	}
-	owner := auth.ContextWithToken(auth.ContextWithAccess(context.Background(), &auth.AccessContext{UserId: ac.UserId, Role: auth.RoleDeveloper}), &auth.TokenInfo{Subject: ac.UserId})
-	_, err = a.eng.Execute(owner, fmt.Sprintf(`builtin accountAccessUpdate(accountId:%q,revision:"",operation:"transfer",userId:%q)`, account, successor))
+	_, err = a.eng.Execute(system, fmt.Sprintf(`insert("v1:identity:user", id=%s, payload={"displayName":"Former operator","primaryEmail":"former@example.test","role":"reader","active":true})`, langparser.QuoteString(ac.UserId)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -248,7 +238,7 @@ func TestFiredCountAuthorRevocationAcrossReplicas(t *testing.T) {
 // derived from, and every later read would be served the older count.
 func TestAFiringLandsAfterAVersionAFasterClockWrote(t *testing.T) {
 	r := openReplica(t)
-	author, rule, _ := seedFiringRule(t, r.eng)
+	author, rule := seedFiringRule(t, r.eng)
 	fire := func() {
 		t.Helper()
 		if _, err := r.firer.Fire(author, "v1:campaigns:emailRule:"+rule, "v1:todos:todo:fc", map[string]any{}); err != nil {

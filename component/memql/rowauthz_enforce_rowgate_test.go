@@ -201,7 +201,7 @@ func TestPredicateRenderingPerTier(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			expr, err := rowAuthzPredicateExpr(tc.decl, "")
+			expr, err := rowAuthzPredicateExpr(tc.decl)
 			if tc.wantErr != "" {
 				if err == nil {
 					t.Fatalf("wanted a refusal containing %q, got predicate %v", tc.wantErr, expr)
@@ -238,14 +238,14 @@ func TestPredicateRenderingPerTier(t *testing.T) {
 // twice is `payload.payload.ownerUserId`, a JSON path no row carries.
 func TestPredicateCacheHandsOutACopy(t *testing.T) {
 	decl := &langparser.RowAuthzDecl{Tier: langparser.RowAuthzOwned, Owner: "ownerUserId"}
-	first, err := rowAuthzPredicateExpr(decl, "")
+	first, err := rowAuthzPredicateExpr(decl)
 	if err != nil {
 		t.Fatalf("first: %v", err)
 	}
 	if err := rewriteFilterFieldRefs(first); err != nil {
 		t.Fatalf("rewrite: %v", err)
 	}
-	second, err := rowAuthzPredicateExpr(decl, "")
+	second, err := rowAuthzPredicateExpr(decl)
 	if err != nil {
 		t.Fatalf("second: %v", err)
 	}

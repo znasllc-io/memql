@@ -38,8 +38,6 @@ func selectionDBRun(t *testing.T, engine *memqlengine.MemQLEngine) (Pipeline, Ru
 	p := testPipeline(DeliveryWebhook)
 	suffix := id.NewShortId()
 	p.ID, p.OwnerUserID, p.PackageID = "selection-"+suffix, "selection-owner-"+suffix, "selection-package-"+suffix
-	p.AccountID = "selection_facts-org-" + suffix
-	seedPipelineAccount(t, engine, p.OwnerUserID, p.AccountID, "Pipeline test client")
 	if err := store.CreatePipeline(context.Background(), p); err != nil {
 		t.Fatal(err)
 	}

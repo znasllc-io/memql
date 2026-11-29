@@ -172,7 +172,7 @@ func newExportFixture(t *testing.T) *exportFixture {
 	db := exportPool(t)
 	f := &exportFixture{db: db, exec: &recordingExecutor{}, blobs: &fakeBlobs{content: map[string][]byte{}}, logs: &lockedBuffer{}}
 	logger := slog.New(slog.NewTextHandler(f.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	inv := newStorageTestIntegration(func() *bun.DB { return db }, func() []*memorynodes.Concept { return exportFixtureConcepts }, false, logger)
+	inv := New(func() *bun.DB { return db }, func() []*memorynodes.Concept { return exportFixtureConcepts }, false, logger)
 	f.x = NewExports(inv, f.exec, logger)
 	f.x.blobs = func() (ExportBlobs, error) { return f.blobs, nil }
 	// Every kind finished and nothing waiting, until a test says otherwise.
@@ -948,7 +948,7 @@ func TestExportStartMailsEveryOwnerWithNoPassphraseAndNoLink(t *testing.T) {
 	f := newExportFixture(t)
 	acme := f.account(t, "aex-acme", "Acme")
 	sender := &capturingSender{}
-	f.x.notifyOwners = newOwnerNotice(func(context.Context, string) ([]string, error) {
+	f.x.notifyOwners = newOwnerNotice(func(context.Context) ([]string, error) {
 		return []string{"one@example.test", "two@example.test"}, nil
 	}, func() email.Sender { return sender }, f.x.logger)
 	prepared := f.prepare(t, acme, true)

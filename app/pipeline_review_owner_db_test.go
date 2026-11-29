@@ -8,7 +8,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/znasllc-io/memql/component/auth"
-	"github.com/znasllc-io/memql/component/database/dbtest"
 	"github.com/znasllc-io/memql/component/memql"
 	"github.com/znasllc-io/memql/component/pipelinerun"
 	"github.com/znasllc-io/memql/core/airoute"
@@ -47,7 +46,7 @@ func TestPipelineIndependentReviewRestoresCurrentSourceOwner(t *testing.T) {
 	internal := auth.ContextWithInternalOrigin(ownerCtx)
 	scheduler := auth.ContextWithInternalOrigin(auth.ContextWithSystemActor(context.Background(), "pipeline-test"))
 	templateMutation(t, writer, internal, "identity.createUserOnFirstLogin", map[string]any{"userId": owner, "displayName": "Pipeline owner", "primaryEmail": owner + "@example.test", "role": "developer", "internal": false})
-	dbtest.SeedClientAccount(t, db.DB, account, "Review test", owner, "app:deployables", "app:pipelines")
+	templateMutation(t, writer, internal, "createClientAccount", map[string]any{"accountId": account, "name": "Review test"})
 	templateMutation(t, writer, ownerCtx, "createPackage", map[string]any{"accountId": account, "packageId": source, "name": "Review source", "sourceKind": "repo", "repoUrl": "https://github.com/acme/repo.git", "credentialId": credential})
 	t.Cleanup(func() {
 		_, err := db.Exec(`DELETE FROM "MemoryNodes" WHERE payload->>'ownerUserId' IN (?, ?) OR id IN (?, ?)`, owner, "v1:identity:user:"+owner, "v1:identity:user:"+owner, "v1:accounts:account:"+account)

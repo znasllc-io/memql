@@ -94,7 +94,10 @@ func TestARunIsDrivenOverRealRows(t *testing.T) {
 	account := "pr10b-account-" + suffix
 
 	// ---- the source and its pipeline, through their real writes ----
-	seedPipelineAccount(t, eng, owner, account, "Pipelines driver test")
+	if _, err := eng.Execute(accountSeeder(t, eng, owner), fmt.Sprintf(`mutation createClientAccount(accountId: %s, name: "Pipelines driver test")`,
+		langparser.QuoteString(account))); err != nil {
+		t.Fatalf("createClientAccount: %v", err)
+	}
 	if _, err := eng.Execute(signedIn(owner), fmt.Sprintf(
 		`mutation createPackage(accountId: %s, packageId: %s, name: "shop", sourceKind: "repo", repoUrl: %s, credentialId: %s)`,
 		langparser.QuoteString(account), langparser.QuoteString(pkgID), langparser.QuoteString("https://github.com/"+repo),
@@ -348,7 +351,10 @@ func newTakeoverRig(t *testing.T, manifest string, compute pipelines.Compute) *t
 	suffix := strings.ReplaceAll(id.NewShortId(), "-", "")[:12]
 	owner, repo := "takeover-owner-"+suffix, "acme-"+suffix+"/shop"
 	pkgID, account := "takeover-pkg-"+suffix, "takeover-account-"+suffix
-	seedPipelineAccount(t, eng, owner, account, "Pipelines takeover test")
+	if _, err := eng.Execute(accountSeeder(t, eng, owner), fmt.Sprintf(`mutation createClientAccount(accountId: %s, name: "Pipelines takeover test")`,
+		langparser.QuoteString(account))); err != nil {
+		t.Fatalf("createClientAccount: %v", err)
+	}
 	if _, err := eng.Execute(signedIn(owner), fmt.Sprintf(
 		`mutation createPackage(accountId: %s, packageId: %s, name: "shop", sourceKind: "repo", repoUrl: %s, credentialId: %s)`,
 		langparser.QuoteString(account), langparser.QuoteString(pkgID), langparser.QuoteString("https://github.com/"+repo),
