@@ -55,6 +55,15 @@ func hierarchyCall(t *testing.T, e *MemQLEngine, user string, role auth.Role, ac
 func hierarchyFixture(t *testing.T) (*MemQLEngine, string, string) {
 	t.Helper()
 	e := hierarchyTestEngine(t)
+	account, revision := seedHierarchy(t, e)
+	return e, account, revision
+}
+
+// seedHierarchy writes the hierarchy fixture through e. It is separate from
+// hierarchyFixture so a cross-replica test can seed through one of the two
+// engines livenessEngines returns and read through the other.
+func seedHierarchy(t *testing.T, e *MemQLEngine) (string, string) {
+	t.Helper()
 	seedPrincipal(t, e, "primary-owner", auth.RoleOwner)
 	for _, uid := range []string{"client-owner", "developer-a", "developer-b", "member", "stranger"} {
 		seedPrincipal(t, e, uid, auth.Role("viewer"))
@@ -74,7 +83,7 @@ func hierarchyFixture(t *testing.T) (*MemQLEngine, string, string) {
 	change(map[string]any{"operation": "members", "userIds": []string{"client-owner", "developer-a", "developer-b", "member"}, "role": "viewer"})
 	change(map[string]any{"operation": "apps", "apps": []string{"app:deployables", "app:email"}})
 	change(map[string]any{"operation": "transfer", "userId": "client-owner"})
-	return e, "client", fmt.Sprint(state["revision"])
+	return "client", fmt.Sprint(state["revision"])
 }
 
 func TestAccountHierarchyTransactional(t *testing.T) {

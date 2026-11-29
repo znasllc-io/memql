@@ -3814,6 +3814,7 @@
         "accountId",
         "addedBy",
         "allowedApps",
+        "clientApprovedBy",
         "groupId",
         "organizationRole",
         "origin",
@@ -3838,9 +3839,12 @@
         ],
         "origin": [
           "added",
+          "boundary",
+          "creator",
           "domain",
           "invitation",
-          "role-test"
+          "role-test",
+          "transfer"
         ],
         "status": [
           "active",

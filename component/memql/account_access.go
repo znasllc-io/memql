@@ -15,9 +15,6 @@ import (
 	"github.com/uptrace/bun"
 	"github.com/znasllc-io/memql/component/auth"
 	memorynodes "github.com/znasllc-io/memql/component/database/memory-nodes"
-	"github.com/znasllc-io/memql/component/events"
-	"github.com/znasllc-io/memql/component/provenance"
-	"github.com/znasllc-io/memql/core/common"
 	"github.com/znasllc-io/memql/core/id"
 )
 
@@ -154,16 +151,75 @@ func (s *accountAccessState) staff(userID string) bool {
 	return ok && activeAuthorityUser(p) && auth.RoleAccountScope(role) == "" && auth.RoleRank(auth.RoleDeveloper) > 0 && auth.RoleRank(role) >= auth.RoleRank(auth.RoleDeveloper)
 }
 
+// operator is "primary staff": an active person whose STORED role is unscoped
+// and at admin rank or above (auth.IsClusterOperator). It is wider than
+// staff(), which starts at developer. The cluster acting for itself is never
+// a row here, so it is never an operator.
+func (s *accountAccessState) operator(userID string) bool {
+	u, ok := s.users[BareShortId(userID)]
+	p := accountRowPayload(u)
+	return ok && activeAuthorityUser(p) && auth.IsClusterOperator(auth.Role(stringFromAny(p["role"])))
+}
+
+// inAccount is the one answer to "is this person in this account", with the
+// role the account gave them, "" for not in it (client approval design,
+// "Being in a client account"). clientAccountRoles answers the same from rows
+// per request, and TestTheResolverAgreesWithTheAccountState holds the two
+// together. It differs from role() for a primary person only: a membership
+// row in a client account places them only when the account itself gave it
+// (membershipPlaces), because a row written by the cluster owner or a
+// standing staff role from outside records authority over the account, not
+// the account's consent. On the primary account cluster roles keep their
+// meaning, so the answer is role().
+func (s *accountAccessState) inAccount(userID string) auth.AccountRole {
+	userID = BareShortId(userID)
+	user, exists := s.users[userID]
+	if !exists || !activeAuthorityUser(accountRowPayload(user)) {
+		return ""
+	}
+	if userID == s.owner() {
+		return auth.AccountOwner
+	}
+	if BareShortId(s.account.ID) == "self" {
+		return s.role(userID)
+	}
+	row, ok := s.member(userID)
+	if !ok {
+		return ""
+	}
+	p := accountRowPayload(row)
+	if !membershipPlaces(p, userID, s.operator(userID)) {
+		return ""
+	}
+	return membershipAccountRole(p)
+}
+
 // placesNewMembers: who may put somebody not yet in this account into it.
 // The cluster owner anywhere; standing staff in client accounts only -- on the
 // primary account a membership change rewrites the person's cluster role, and
 // that stays the owner's. Staff never place a fellow staff member, who already
 // stands in every client account; a row would only misstate them.
+//
+// A client account's own managers (Admin and above by the role the account
+// gave them, inAccount) place primary staff (design D7, D8): without this arm
+// a client's owner had no way to admit a primary person, and admission is now
+// what puts one in the account. They place nobody else new -- a person from
+// outside the cluster's staff still arrives through an invitation. The role
+// they may give stays MayManageAccountMember's (strictly below their own).
 func (s *accountAccessState) placesNewMembers(actor, target string) bool {
 	if s.clusterOwner(actor) {
 		return true
 	}
-	return BareShortId(s.account.ID) != "self" && s.staff(actor) && !s.staff(target)
+	if BareShortId(s.account.ID) == "self" {
+		return false
+	}
+	if s.staff(actor) {
+		// The staff-peer rule holds on the new arm too: changeAccountAccess
+		// refuses a staff actor editing a staff peer (staffPeer), so offering
+		// one as a candidate would only offer a refusal.
+		return !s.staff(target)
+	}
+	return s.operator(target) && auth.AccountRoleRank(s.inAccount(actor)) >= auth.AccountRoleRank(auth.AccountAdmin)
 }
 
 // assignsApps: a client account's app list (its ceiling) is cluster staff's
@@ -346,21 +402,7 @@ func (e *MemQLEngine) accountAccessOperation(ctx context.Context, args map[strin
 	if err != nil {
 		return nil, err
 	}
-	for _, node := range written {
-		e.InvalidateCacheForConcept(node.Concept)
-		common.NotifyWrite(ctx, node.Concept, node.ID)
-		if !e.withholdGraphWriteEvent(node.Concept) {
-			var payload map[string]any
-			_ = json.Unmarshal(node.Payload, &payload)
-			envelope := map[string]any{"id": node.ID, "nodeId": node.ID, "concept": node.Concept, "actor": ac.UserId, "nodeType": node.Type, "payload": payload, "createdAt": eventVersionTime(node.CreatedAt), "firstVersion": false}
-			for key, value := range payload {
-				if _, reserved := envelope[key]; !reserved {
-					envelope[key] = value
-				}
-			}
-			e.publishGraphWriteEvent(ctx, events.BuildTopicWithConcept(events.TopicGraphNodeCreated, node.Concept), events.KindNodeCreated, envelope, ac.UserId)
-		}
-	}
+	e.announceAccountAccessWrites(ctx, ac.UserId, written)
 	encoded, err := json.Marshal(answer)
 	if err != nil {
 		return nil, err
@@ -453,89 +495,7 @@ func (e *MemQLEngine) changeAccountAccess(ctx context.Context, tx bun.Tx, s *acc
 	if op == "transfer" && accountID == "self" {
 		change.primaryOwner = BareShortId(stringFromAny(args["userId"]))
 	}
-	ctx = context.WithValue(ctx, accountAuthorityMutationKey{}, change)
-	origin := provenance.FromContext(ctx)
-	if origin.IsZero() {
-		origin = provenance.Direct("accountAccessUpdate")
-	}
-	ctx = provenance.ContextWithProvenance(ctx, origin.WithVia("accountAccessUpdate"))
-	written := []memorynodes.Node{}
-	appendRow := func(concept, id string, payload map[string]any) error {
-		// This is a closed transaction writer. It cannot re-enter executeWrite
-		// on another connection without losing atomic ownership transfer and
-		// batch rollback. Operations below compose these payloads after current
-		// account authority checks; no caller can choose a concept or raw payload.
-		switch concept {
-		case conceptAccount, conceptIdentityUser, conceptIdentityGroup, conceptIdentityGroupMembership, "v1:identity:invitation":
-		default:
-			return errors.New("account_access_concept_refused")
-		}
-		meta, err := e.concepts.Get(concept)
-		if err != nil {
-			return err
-		}
-		prior, _, err := authorityRow(ctx, tx, concept, id)
-		if err != nil {
-			return err
-		}
-		now := time.Now().UTC()
-		if !now.After(prior.CreatedAt) {
-			now = prior.CreatedAt.Add(time.Microsecond)
-		}
-		encoded, err := json.Marshal(payload)
-		if err != nil {
-			return err
-		}
-		var normalized map[string]any
-		if err := json.Unmarshal(encoded, &normalized); err != nil {
-			return err
-		}
-		params := memorynodes.CreateParams{Actor: actor, ID: BareShortId(id), Payload: normalized, Clock: func() time.Time { return now }}
-		if e.metadataCollector != nil {
-			params.Metadata = e.metadataCollector.Collect(ctx)
-		}
-		node, err := meta.Create(ctx, &bunStore{db: tx}, params)
-		if err != nil {
-			return err
-		}
-		written = append(written, node)
-		row := memorynodes.MemoryNode{ID: node.ID, Concept: node.Concept, CreatedAt: node.CreatedAt, Payload: node.Payload}
-		switch concept {
-		case conceptAccount:
-			s.account = row
-		case conceptIdentityUser:
-			s.users[BareShortId(id)] = row
-		case conceptIdentityGroupMembership:
-			s.members[BareShortId(id)] = row
-		case conceptIdentityGroup:
-			s.groups[BareShortId(id)] = row
-		case "v1:identity:invitation":
-			s.invitations[BareShortId(id)] = row
-		}
-		return nil
-	}
-	writeMember := func(groupID, userID string, next auth.AccountRole, remove bool, apps any) error {
-		memberID := groupID + "-" + userID
-		p := accountRowPayload(s.members[memberID])
-		if p == nil {
-			p = map[string]any{}
-		}
-		p["groupId"], p["userId"], p["accountId"] = conceptIdentityGroup+":"+groupID, conceptIdentityUser+":"+userID, conceptAccount+":"+accountID
-		p["ownerUserId"], p["origin"], p["status"], p["addedBy"] = "", "added", "active", actor
-		if remove {
-			p["status"], p["removedAt"], p["removedBy"] = "removed", time.Now().UTC().Format(time.RFC3339Nano), actor
-		} else {
-			delete(p, "removedAt")
-			delete(p, "removedBy")
-		}
-		if groupID == "acct-"+accountID && next != "" {
-			p["organizationRole"] = string(next)
-		}
-		if apps != nil {
-			p["allowedApps"] = apps
-		}
-		return appendRow(conceptIdentityGroupMembership, memberID, p)
-	}
+	ctx, w := e.newAccountAccessWriter(ctx, tx, s, actor, change, "accountAccessUpdate")
 	account := accountRowPayload(s.account)
 	// Repair legacy attribution on the first authorized access change.
 	if s.owner() == "" {
@@ -551,7 +511,7 @@ func (e *MemQLEngine) changeAccountAccess(ctx context.Context, tx bun.Tx, s *acc
 		}
 		p := accountRowPayload(row)
 		p["active"], p["status"], p["respondedAt"] = false, "dismissed", time.Now().UTC().Format(time.RFC3339Nano)
-		if err := appendRow("v1:identity:invitation", iid, p); err != nil {
+		if err := w.appendRow(ctx, "v1:identity:invitation", iid, p); err != nil {
 			return nil, err
 		}
 	case "leave":
@@ -572,7 +532,7 @@ func (e *MemQLEngine) changeAccountAccess(ctx context.Context, tx bun.Tx, s *acc
 			gid := BareShortId(stringFromAny(p["groupId"]))
 			group := accountRowPayload(s.groups[gid])
 			if p["status"] == "active" && sameRowAuthzOwner(stringFromAny(p["userId"]), actor) && (gid == groupID || (groupID == "acct-"+accountID && BareShortId(stringFromAny(group["accountId"])) == accountID)) {
-				if err := writeMember(gid, actor, "", true, nil); err != nil {
+				if err := w.writeMember(ctx, gid, actor, "", true, nil, "added"); err != nil {
 					return nil, err
 				}
 			}
@@ -583,7 +543,7 @@ func (e *MemQLEngine) changeAccountAccess(ctx context.Context, tx bun.Tx, s *acc
 			return nil, errors.New("account_group_name_required")
 		}
 		groupID := id.NewShortId()
-		if err := appendRow(conceptIdentityGroup, groupID, map[string]any{"ownerUserId": "", "accountId": conceptAccount + ":" + accountID, "name": name, "description": stringFromAny(args["description"]), "kind": "custom", "status": "active"}); err != nil {
+		if err := w.appendRow(ctx, conceptIdentityGroup, groupID, map[string]any{"ownerUserId": "", "accountId": conceptAccount + ":" + accountID, "name": name, "description": stringFromAny(args["description"]), "kind": "custom", "status": "active"}); err != nil {
 			return nil, err
 		}
 	case "updateGroup", "archiveGroup":
@@ -597,7 +557,7 @@ func (e *MemQLEngine) changeAccountAccess(ctx context.Context, tx bun.Tx, s *acc
 			for _, row := range s.members {
 				p := accountRowPayload(row)
 				if p["status"] == "active" && BareShortId(stringFromAny(p["groupId"])) == groupID {
-					if err := writeMember(groupID, BareShortId(stringFromAny(p["userId"])), "", true, nil); err != nil {
+					if err := w.writeMember(ctx, groupID, BareShortId(stringFromAny(p["userId"])), "", true, nil, "added"); err != nil {
 						return nil, err
 					}
 				}
@@ -610,7 +570,7 @@ func (e *MemQLEngine) changeAccountAccess(ctx context.Context, tx bun.Tx, s *acc
 				g["description"] = stringFromAny(desc)
 			}
 		}
-		if err := appendRow(conceptIdentityGroup, groupID, g); err != nil {
+		if err := w.appendRow(ctx, conceptIdentityGroup, groupID, g); err != nil {
 			return nil, err
 		}
 	case "apps":
@@ -635,15 +595,15 @@ func (e *MemQLEngine) changeAccountAccess(ctx context.Context, tx bun.Tx, s *acc
 			for uid, newRole := range map[string]string{oldOwner: "developer", target: "owner"} {
 				p := accountRowPayload(s.users[uid])
 				p["role"] = newRole
-				if err := appendRow(conceptIdentityUser, uid, p); err != nil {
+				if err := w.appendRow(ctx, conceptIdentityUser, uid, p); err != nil {
 					return nil, err
 				}
 			}
 		}
-		if err := writeMember("acct-"+accountID, oldOwner, auth.AccountDeveloper, false, nil); err != nil {
+		if err := w.writeMember(ctx, "acct-"+accountID, oldOwner, auth.AccountDeveloper, false, nil, membershipOriginTransfer); err != nil {
 			return nil, err
 		}
-		if err := writeMember("acct-"+accountID, target, auth.AccountDeveloper, false, nil); err != nil {
+		if err := w.writeMember(ctx, "acct-"+accountID, target, auth.AccountDeveloper, false, nil, "added"); err != nil {
 			return nil, err
 		}
 		account["ownerUserId"] = conceptIdentityUser + ":" + target
@@ -723,11 +683,11 @@ func (e *MemQLEngine) changeAccountAccess(ctx context.Context, tx bun.Tx, s *acc
 					global = "viewer"
 				}
 				p["role"] = global
-				if err := appendRow(conceptIdentityUser, uid, p); err != nil {
+				if err := w.appendRow(ctx, conceptIdentityUser, uid, p); err != nil {
 					return nil, err
 				}
 			}
-			if err := writeMember(groupID, uid, memberNext, remove, apps); err != nil {
+			if err := w.writeMember(ctx, groupID, uid, memberNext, remove, apps, "added"); err != nil {
 				return nil, err
 			}
 			if remove && op == "members" {
@@ -738,7 +698,7 @@ func (e *MemQLEngine) changeAccountAccess(ctx context.Context, tx bun.Tx, s *acc
 					gid := BareShortId(stringFromAny(p["groupId"]))
 					g := accountRowPayload(s.groups[gid])
 					if gid != groupID && p["status"] == "active" && BareShortId(stringFromAny(p["userId"])) == uid && BareShortId(stringFromAny(g["accountId"])) == accountID {
-						if err := writeMember(gid, uid, "", true, nil); err != nil {
+						if err := w.writeMember(ctx, gid, uid, "", true, nil, "added"); err != nil {
 							return nil, err
 						}
 					}
@@ -761,15 +721,15 @@ func (e *MemQLEngine) changeAccountAccess(ctx context.Context, tx bun.Tx, s *acc
 			}
 		}
 		g["allowedApps"] = apps
-		if err := appendRow(conceptIdentityGroup, groupID, g); err != nil {
+		if err := w.appendRow(ctx, conceptIdentityGroup, groupID, g); err != nil {
 			return nil, err
 		}
 	default:
 		return nil, errors.New("account_operation_invalid")
 	}
 	account["accessRevision"] = id.NewShortId()
-	if err := appendRow(conceptAccount, accountID, account); err != nil {
+	if err := w.appendRow(ctx, conceptAccount, accountID, account); err != nil {
 		return nil, err
 	}
-	return written, nil
+	return w.written, nil
 }

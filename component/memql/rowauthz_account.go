@@ -194,6 +194,29 @@ type accountScopeMemo struct {
 
 	mu      sync.Mutex
 	members map[string]*membershipsEntry
+	// clientRoles is clientAccountRoles' answer per user, keyed by user for
+	// the reason members is: a nested call under borrowed authority shares
+	// the request's context and must not inherit the outer caller's places.
+	clientRoles map[string]*clientRolesEntry
+}
+
+type clientRolesEntry struct {
+	once  sync.Once
+	roles map[string]auth.AccountRole
+}
+
+func (m *accountScopeMemo) clientRolesEntry(userId string) *clientRolesEntry {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.clientRoles == nil {
+		m.clientRoles = map[string]*clientRolesEntry{}
+	}
+	entry, ok := m.clientRoles[userId]
+	if !ok {
+		entry = &clientRolesEntry{}
+		m.clientRoles[userId] = entry
+	}
+	return entry
 }
 
 // memberships is one actor's resolved membership facts: the ACTIVE groups an

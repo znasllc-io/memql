@@ -230,6 +230,57 @@ func validateAccountAuthorityAppend(ctx context.Context, db bun.IDB, node *memor
 				}
 			}
 		}
+		if err := holdMembershipApproval(node, next, before, authorized); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// holdMembershipApproval keeps the evidence that places a primary person in a
+// client account (clientApprovedBy and the counted origins, client approval
+// design) in account access management's hands, whoever the writer is.
+//
+//  1. A membership that is not active never carries clientApprovedBy, for
+//     every writer including the authorized one: the key is removed from the
+//     payload stored. A removal by any path therefore ends the approval, and a
+//     later re-activation has to be approved again.
+//  2. A writer without accountAuthorityMutationKey (invitation, domain join,
+//     role test, the group integration: internal-origin lifecycle writers) may
+//     not change an active row's clientApprovedBy from the stored value, and
+//     may store a counted origin only over a stored row that is active with
+//     that same origin. Such a writer can carry a place forward unchanged but
+//     can never create or revive one. The comparison is against the stored
+//     value as rule 1 leaves it -- a stored row that is not active has none --
+//     and a removal is not judged by it, because dropping the key on a removal
+//     is rule 1's doing, not the writer's.
+func holdMembershipApproval(node *memorynodes.MemoryNode, next, before map[string]any, authorized bool) error {
+	nextActive := stringFromAny(next["status"]) == "active"
+	if _, carries := next["clientApprovedBy"]; carries && !nextActive {
+		delete(next, "clientApprovedBy")
+		encoded, err := json.Marshal(next)
+		if err != nil {
+			return err
+		}
+		node.Payload = encoded
+	}
+	if authorized {
+		return nil
+	}
+	beforeActive := stringFromAny(before["status"]) == "active"
+	var stored any
+	if beforeActive {
+		stored = before["clientApprovedBy"]
+	}
+	refused := errors.New("account_access_managed: use account membership management to change who approved a membership")
+	if nextActive && !reflect.DeepEqual(next["clientApprovedBy"], stored) {
+		return refused
+	}
+	switch origin := stringFromAny(next["origin"]); origin {
+	case membershipOriginTransfer, membershipOriginBoundary, membershipOriginCreator:
+		if !beforeActive || stringFromAny(before["origin"]) != origin {
+			return refused
+		}
 	}
 	return nil
 }

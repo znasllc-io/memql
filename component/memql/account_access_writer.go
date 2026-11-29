@@ -1,0 +1,175 @@
+package memql
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"time"
+
+	"github.com/uptrace/bun"
+	"github.com/znasllc-io/memql/component/auth"
+	memorynodes "github.com/znasllc-io/memql/component/database/memory-nodes"
+	"github.com/znasllc-io/memql/component/events"
+	"github.com/znasllc-io/memql/component/provenance"
+	"github.com/znasllc-io/memql/core/common"
+)
+
+// accountAccessWriter is the closed transaction writer of account access.
+// It is a type rather than two closures inside changeAccountAccess so that a
+// writer other than the builtin (the client approval boundary pass, which has
+// no acting person) appends through exactly the same path: the same lock-held
+// transaction, the same accountAuthorityMutationKey and the same
+// clientApprovedBy rule. A second writer with its own copy of these rules is
+// the drift this type exists to prevent.
+type accountAccessWriter struct {
+	e       *MemQLEngine
+	tx      bun.Tx
+	s       *accountAccessState
+	actor   string // bare user id recorded as the writer; "" for the engine
+	written []memorynodes.Node
+}
+
+// newAccountAccessWriter returns the context every append must use (it carries
+// accountAuthorityMutationKey and the provenance) and the writer. The key is
+// what the store reads as "account access management wrote this"; a context
+// without it is held to the lifecycle writers' rules.
+func (e *MemQLEngine) newAccountAccessWriter(ctx context.Context, tx bun.Tx, s *accountAccessState, actor string, change accountAuthorityMutation, via string) (context.Context, *accountAccessWriter) {
+	ctx = context.WithValue(ctx, accountAuthorityMutationKey{}, change)
+	origin := provenance.FromContext(ctx)
+	if origin.IsZero() {
+		origin = provenance.Direct(via)
+	}
+	ctx = provenance.ContextWithProvenance(ctx, origin.WithVia(via))
+	return ctx, &accountAccessWriter{e: e, tx: tx, s: s, actor: actor, written: []memorynodes.Node{}}
+}
+
+func (w *accountAccessWriter) appendRow(ctx context.Context, concept, id string, payload map[string]any) error {
+	// This is a closed transaction writer. It cannot re-enter executeWrite
+	// on another connection without losing atomic ownership transfer and
+	// batch rollback. Operations compose these payloads after current
+	// account authority checks; no caller can choose a concept or raw payload.
+	switch concept {
+	case conceptAccount, conceptIdentityUser, conceptIdentityGroup, conceptIdentityGroupMembership, "v1:identity:invitation":
+	default:
+		return errors.New("account_access_concept_refused")
+	}
+	meta, err := w.e.concepts.Get(concept)
+	if err != nil {
+		return err
+	}
+	prior, _, err := authorityRow(ctx, w.tx, concept, id)
+	if err != nil {
+		return err
+	}
+	now := time.Now().UTC()
+	if !now.After(prior.CreatedAt) {
+		now = prior.CreatedAt.Add(time.Microsecond)
+	}
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	var normalized map[string]any
+	if err := json.Unmarshal(encoded, &normalized); err != nil {
+		return err
+	}
+	params := memorynodes.CreateParams{Actor: w.actor, ID: BareShortId(id), Payload: normalized, Clock: func() time.Time { return now }}
+	if w.e.metadataCollector != nil {
+		params.Metadata = w.e.metadataCollector.Collect(ctx)
+	}
+	node, err := meta.Create(ctx, &bunStore{db: w.tx}, params)
+	if err != nil {
+		return err
+	}
+	w.written = append(w.written, node)
+	row := memorynodes.MemoryNode{ID: node.ID, Concept: node.Concept, CreatedAt: node.CreatedAt, Payload: node.Payload}
+	s := w.s
+	switch concept {
+	case conceptAccount:
+		s.account = row
+	case conceptIdentityUser:
+		s.users[BareShortId(id)] = row
+	case conceptIdentityGroupMembership:
+		s.members[BareShortId(id)] = row
+	case conceptIdentityGroup:
+		s.groups[BareShortId(id)] = row
+	case "v1:identity:invitation":
+		s.invitations[BareShortId(id)] = row
+	}
+	return nil
+}
+
+// writeMember appends one membership version. origin is written as given.
+//
+// On the account's own group of a client account it also decides
+// clientApprovedBy, the evidence that places a primary person in that account
+// (client approval design, "Being in a client account"):
+//   - a removal deletes it: a removed membership approves nothing, and a later
+//     re-add has to be approved again by whoever re-adds;
+//   - "added" records the writer only when the writer is someone else, in the
+//     account, at Admin or above and strictly above the role given -- judged
+//     by inAccount, the role the ACCOUNT gave them. manager() lets a standing
+//     staff role or the cluster owner through to make the change at all; that
+//     is authority over the account, not the account's consent, so it never
+//     makes an approval;
+//   - any other origin deletes it, because transfer, boundary and creator
+//     place by their origin and need no approver.
+//
+// The primary account is outside this rule: primary staff are in it by their
+// cluster role.
+func (w *accountAccessWriter) writeMember(ctx context.Context, groupID, userID string, next auth.AccountRole, remove bool, apps any, origin string) error {
+	s := w.s
+	accountID := BareShortId(s.account.ID)
+	memberID := groupID + "-" + userID
+	p := accountRowPayload(s.members[memberID])
+	if p == nil {
+		p = map[string]any{}
+	}
+	p["groupId"], p["userId"], p["accountId"] = conceptIdentityGroup+":"+groupID, conceptIdentityUser+":"+userID, conceptAccount+":"+accountID
+	p["ownerUserId"], p["origin"], p["status"], p["addedBy"] = "", origin, "active", w.actor
+	if remove {
+		p["status"], p["removedAt"], p["removedBy"] = "removed", time.Now().UTC().Format(time.RFC3339Nano), w.actor
+	} else {
+		delete(p, "removedAt")
+		delete(p, "removedBy")
+	}
+	if groupID == "acct-"+accountID && next != "" {
+		p["organizationRole"] = string(next)
+	}
+	if apps != nil {
+		p["allowedApps"] = apps
+	}
+	if groupID == "acct-"+accountID && accountID != "self" {
+		approves := !remove && origin == "added" && w.actor != "" && w.actor != BareShortId(userID) &&
+			auth.MayManageAccountMember(s.inAccount(w.actor), "", next)
+		if approves {
+			p["clientApprovedBy"] = w.actor
+		} else {
+			delete(p, "clientApprovedBy")
+		}
+	}
+	return w.appendRow(ctx, conceptIdentityGroupMembership, memberID, p)
+}
+
+// announceAccountAccessWrites runs after the transaction commits: cache
+// invalidation, NotifyWrite and the graph events for every written node. It
+// must not run before the commit: a reader woken by the eviction or the event
+// (on this node, or on a sibling through the broadcast) would re-read and
+// cache rows the transaction had not yet made visible.
+func (e *MemQLEngine) announceAccountAccessWrites(ctx context.Context, actor string, written []memorynodes.Node) {
+	for _, node := range written {
+		e.InvalidateCacheForConcept(node.Concept)
+		common.NotifyWrite(ctx, node.Concept, node.ID)
+		if !e.withholdGraphWriteEvent(node.Concept) {
+			var payload map[string]any
+			_ = json.Unmarshal(node.Payload, &payload)
+			envelope := map[string]any{"id": node.ID, "nodeId": node.ID, "concept": node.Concept, "actor": actor, "nodeType": node.Type, "payload": payload, "createdAt": eventVersionTime(node.CreatedAt), "firstVersion": false}
+			for key, value := range payload {
+				if _, reserved := envelope[key]; !reserved {
+					envelope[key] = value
+				}
+			}
+			e.publishGraphWriteEvent(ctx, events.BuildTopicWithConcept(events.TopicGraphNodeCreated, node.Concept), events.KindNodeCreated, envelope, actor)
+		}
+	}
+}
