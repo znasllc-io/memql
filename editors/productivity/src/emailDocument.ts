@@ -59,10 +59,18 @@ const BLOCK_KEY_ORDER = [
   "cellPadding", "stackBelow", "blocks", "columns", "title", "links", "lines", "lineGap", "separator", "after", "html",
 ] as const;
 const THEME_KEY_ORDER = ["page", "canvas", "primary", "secondary", "accent", "tint", "text", "muted", "headingFont", "bodyFont", "webFonts"] as const;
-/** Both modes in one list: each mode's keys keep the engine's order inside it. */
-const TOP_KEY_ORDER = ["subject", "preheader", "layout", "theme", "blocks", "textBody", "htmlBody"] as const;
+/**
+ * Both modes in one list: each mode's keys keep the engine's order inside it. A package's template file carries its
+ * template's "name" and "purpose" first, where the export writes them (withHeader in component/compose/emaildoc/package.go);
+ * no other email has either key.
+ */
+const TOP_KEY_ORDER = ["name", "purpose", "subject", "preheader", "layout", "theme", "blocks", "textBody", "htmlBody"] as const;
 const LAYOUT_KEYS: readonly string[] = ["subject", "preheader", "layout", "theme", "blocks"];
 const CUSTOM_KEYS: readonly string[] = ["subject", "preheader", "textBody", "htmlBody"];
+/** The keys a package's template file adds to an email: its template's name and, optionally, its purpose (package.go). */
+const PACKAGE_KEYS: readonly string[] = ["name", "purpose"];
+/** The purposes a package's template file may name: a campaigns template's two (PurposeMarketing, PurposeTransactional). */
+export const PACKAGE_PURPOSES = ["marketing", "transactional"] as const;
 /** The theme's own colours, in the order the theme lists them. White is a token blocks may use, not one the theme sets. */
 export const THEME_COLOURS = ["page", "canvas", "primary", "secondary", "accent", "tint", "text", "muted"] as const;
 const THEME_FONTS: readonly string[] = ["headingFont", "bodyFont"];
@@ -117,6 +125,8 @@ const MAX_PREHEADER = 200;
 const MAX_HEIGHT = 2000;
 /** The engine allows three levels (a section, columns in it, a column's blocks); more than this is not an email. */
 const MAX_DEPTH = 16;
+/** The longest template name a package's file may give, in characters (maxNameLength in package.go). */
+const MAX_TEMPLATE_NAME = 200;
 
 const ID_PATTERN = "^[a-z0-9][a-z0-9-]{0,63}$";
 const HEX_PATTERN = "^#[0-9a-fA-F]{6}$";
@@ -126,6 +136,13 @@ const PICTURE_PATTERN = "^(?:|artifact:[A-Za-z0-9_-]{1,160}|data:image/(?:png|jp
 const HEX = new RegExp(HEX_PATTERN);
 const FONT = new RegExp(FONT_PATTERN);
 const PICTURE = new RegExp(PICTURE_PATTERN);
+/**
+ * A package's picture (package.go, inliner.load): a file: path inside the package's email folder, with no "." or ".." step,
+ * no empty step, no leading or trailing slash, no backslash and no control character, or an embedded picture, or empty. Never
+ * a Library picture: artifact:<id> means nothing on another cluster.
+ */
+const PACKAGE_PICTURE_PATTERN = "^(?:|file:(?!/)(?!(?:[^/]*/)*\\.{1,2}(?:/|$))(?![\\s\\S]*//)(?![\\s\\S]*/$)[^\\\\\\u0000-\\u001f\\u007f]+|data:image/(?:png|jpeg|gif);base64,[A-Za-z0-9+/]+={0,2})$";
+const PACKAGE_PICTURE = new RegExp(PACKAGE_PICTURE_PATTERN);
 
 // What the engine calls a space (Go's unicode.IsSpace), a control character (unicode.IsControl), and a character that never belongs in a link.
 const SPACES = "\\u0009-\\u000d\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000";
@@ -163,6 +180,10 @@ const SENTENCES = {
   align: "Choose left, center or right.",
   height: `Enter a height between 0 and ${MAX_HEIGHT} pixels.`,
   picture: "A picture is artifact:<id> from Files, an embedded PNG, JPEG or GIF, or empty.",
+  packagePicture: "A package’s picture is a file: path inside its email folder, an embedded PNG, JPEG or GIF, or empty.",
+  packageName: "A package’s email needs a top-level \"name\": the template’s name. Add it in Source.",
+  packageNameText: "The \"name\" must be text of 1 to 200 characters. Fix it in Source.",
+  packagePurpose: "The \"purpose\" must be \"marketing\" or \"transactional\". Fix it in Source.",
 } as const;
 
 const refusal = (message: string) => new UserInputError(message);
@@ -246,22 +267,33 @@ function checkBlocks(blocks: unknown[], depth: number): void {
   }
 }
 
+/** How a file is read: as an email, or as a package's template file (packageEmail.ts). */
+export interface ReadOptions {
+  /**
+   * The file is a package's template file: it carries its template's "name" and, optionally, its "purpose", checked as a
+   * deploy checks them (readTemplate in package.go), first, as a deploy reads them. Any other email has neither key.
+   */
+  packageTemplate?: boolean;
+}
+
 /**
  * Reads the text of an `*.email.json` file. The document is the parsed object
  * itself, so writing it back changes nothing the person did not change. Refusals
  * are UserInputErrors: sentences the person reads.
  */
-export function readEmail(text: string): EmailDocument {
+export function readEmail(text: string, options: ReadOptions = {}): EmailDocument {
   if (utf8Length(text) > MAX_BYTES) throw refusal(SENTENCES.tooLarge);
   let parsed: unknown;
   try { parsed = JSON.parse(text); } catch { throw refusal(SENTENCES.invalidJson); }
   if (!isRecord(parsed)) throw refusal(SENTENCES.notObject);
+  const packaged = options.packageTemplate === true;
+  if (packaged) checkPackageHeader(parsed);
 
   const layout = has(parsed, "blocks");
   const custom = has(parsed, "textBody") || has(parsed, "htmlBody");
   if (layout && custom) throw refusal(SENTENCES.bothModes);
   if (!layout && !custom) throw refusal(SENTENCES.neitherMode);
-  const allowed = layout ? LAYOUT_KEYS : CUSTOM_KEYS;
+  const allowed = [...(packaged ? PACKAGE_KEYS : []), ...(layout ? LAYOUT_KEYS : CUSTOM_KEYS)];
   const unknown = Object.keys(parsed).filter(key => !allowed.includes(key)).sort()[0];
   if (unknown !== undefined) throw refusal(`Remove ${quote(unknown)} in Source. Emails don’t have that field.`);
 
@@ -275,6 +307,23 @@ export function readEmail(text: string): EmailDocument {
     checkBlocks(parsed.blocks, 0);
   }
   return parsed as unknown as EmailDocument;
+}
+
+/** A package's template file's "name" (1 to 200 characters, not only spaces) and its optional "purpose" (one of the two exactly). */
+function checkPackageHeader(parsed: Record<string, unknown>): void {
+  if (!has(parsed, "name")) throw refusal(SENTENCES.packageName);
+  const name = parsed.name;
+  if (typeof name !== "string" || isBlank(name) || [...name].length > MAX_TEMPLATE_NAME) throw refusal(SENTENCES.packageNameText);
+  // An empty or misspelled purpose is not "none": the file said something (package.go).
+  if (has(parsed, "purpose") && !(PACKAGE_PURPOSES as readonly unknown[]).includes(parsed.purpose)) throw refusal(SENTENCES.packagePurpose);
+}
+
+/**
+ * Whether a document is a package's template file. Only readEmail's package reading admits a top-level "name", so a
+ * document that carries one was read as one.
+ */
+export function isPackageTemplate(doc: EmailDocument | Readonly<Record<string, unknown>>): boolean {
+  return has(doc, "name");
 }
 
 /** U+2028 and U+2029, which JSON.stringify writes as they are and Go's encoder always writes as escapes. */
@@ -449,7 +498,7 @@ function checkLinks(value: unknown): void {
   }
 }
 
-function setField(block: EmailBlock, field: EditableField, given: unknown): void {
+function setField(block: EmailBlock, field: EditableField, given: unknown, packaged: boolean): void {
   let value = given;
   switch (field) {
     case "color": case "background":
@@ -459,8 +508,9 @@ function setField(block: EmailBlock, field: EditableField, given: unknown): void
       if (typeof value !== "string" || !validLink(value)) throw refusal(SENTENCES.link);
       break;
     case "src":
-      // The engine's pictureProblem refuses every other source, a web address included: an email carries its pictures.
-      if (typeof value !== "string" || !PICTURE.test(value)) throw refusal(SENTENCES.picture);
+      // The engine's pictureProblem refuses every other source, a web address included: an email carries its pictures. A
+      // package's email carries the package's: a file: path, never a Library picture (package.go).
+      if (typeof value !== "string" || !(packaged ? PACKAGE_PICTURE : PICTURE).test(value)) throw refusal(packaged ? SENTENCES.packagePicture : SENTENCES.picture);
       break;
     case "align":
       if (value !== "" && value !== "left" && value !== "center" && value !== "right") throw refusal(SENTENCES.align);
@@ -483,7 +533,7 @@ function setField(block: EmailBlock, field: EditableField, given: unknown): void
 
 type LayoutEdit = Exclude<EmailEdit, { kind: "subject" | "preheader" }>;
 
-function editLayout(next: LayoutEmail, edit: LayoutEdit): LayoutEmail {
+function editLayout(next: LayoutEmail, edit: LayoutEdit, packaged: boolean): LayoutEmail {
   if (edit.kind === "theme") {
     if ((THEME_COLOURS as readonly string[]).includes(edit.key)) { if (!HEX.test(edit.value)) throw refusal(SENTENCES.themeColour); }
     else if (THEME_FONTS.includes(edit.key)) { if (!FONT.test(edit.value)) throw refusal(SENTENCES.font); }
@@ -497,7 +547,7 @@ function editLayout(next: LayoutEmail, edit: LayoutEdit): LayoutEmail {
   switch (edit.kind) {
     case "field":
       if (!fieldsOf(found.block.type).includes(edit.field)) throw refusal(SENTENCES.noField);
-      setField(found.block, edit.field, edit.value);
+      setField(found.block, edit.field, edit.value, packaged);
       return next;
     case "move": {
       if (!canMove(next, edit.block, edit.by)) throw refusal(SENTENCES.move);
@@ -539,7 +589,7 @@ export function editEmail(doc: EmailDocument, edit: EmailEdit): EmailDocument {
       return next;
     case "theme": case "field": case "move": case "add": case "remove": case "role":
       if (!isLayoutEmail(next)) throw refusal(SENTENCES.writtenInHtml);
-      return editLayout(next, edit);
+      return editLayout(next, edit, isPackageTemplate(next));
     default:
       throw misuse(`${String((edit as { kind?: unknown }).kind)} is not an edit`);
   }
@@ -626,6 +676,38 @@ const pictureSchema = (): Schema => ({
   patternErrorMessage: SENTENCES.picture,
   description: "A picture from Files (artifact:<id>) or an embedded PNG, JPEG or GIF. Leave it empty for a placeholder.",
 });
+
+/**
+ * The schema of a package's template file (media/package-email.schema.json): the email's, with its template's "name"
+ * (required) and "purpose" first, and pictures that are the package's (PACKAGE_PICTURE_PATTERN) where the email's are
+ * Library pictures.
+ */
+export function packageEmailSchema(): Record<string, unknown> {
+  const schema = clone(emailSchema()) as Schema & { definitions: Record<string, Schema & { required: string[]; properties: Record<string, Schema> }> };
+  schema.title = "MemQL package email";
+  schema.description = "A template file in a package's email folder: an email, with its template's name and, optionally, its purpose.";
+  const header: Record<string, Schema> = {
+    name: { type: "string", minLength: 1, maxLength: MAX_TEMPLATE_NAME, pattern: SOMETHING_PATTERN, patternErrorMessage: SENTENCES.packageNameText, description: "The template’s name." },
+    purpose: { enum: [...PACKAGE_PURPOSES], description: "Marketing or transactional. Left out, the template keeps the purpose it has." },
+  };
+  for (const kind of ["layoutEmail", "customEmail"]) {
+    const definition = schema.definitions[kind]!;
+    definition.required = ["name", ...definition.required];
+    definition.properties = { ...header, ...definition.properties };
+  }
+  const packagePictures = (node: unknown): void => {
+    if (Array.isArray(node)) { node.forEach(packagePictures); return; }
+    if (!isRecord(node)) return;
+    if (node.pattern === PICTURE_PATTERN) {
+      node.pattern = PACKAGE_PICTURE_PATTERN;
+      node.patternErrorMessage = SENTENCES.packagePicture;
+      node.description = "A picture in the package's email folder (file:<path>) or an embedded PNG, JPEG or GIF. Leave it empty for a placeholder.";
+    }
+    for (const value of Object.values(node)) packagePictures(value);
+  };
+  packagePictures(schema);
+  return schema;
+}
 
 /** The schema of one key of one block type. A key without an entry here fails the build, so the table cannot drift from it. */
 function fieldSchema(type: BlockType, field: string): Schema {

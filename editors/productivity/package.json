@@ -185,9 +185,16 @@
     "jsonValidation": [
       {
         "fileMatch": [
-          "*.email.json"
+          "*.email.json",
+          "!**/email/templates/*.email.json"
         ],
         "url": "./media/email.schema.json"
+      },
+      {
+        "fileMatch": [
+          "**/email/templates/*.email.json"
+        ],
+        "url": "./media/package-email.schema.json"
       }
     ],
     "menus": {

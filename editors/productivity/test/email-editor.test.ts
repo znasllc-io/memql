@@ -41,6 +41,8 @@ interface Options {
   state?: Record<string, unknown>;
   /** What the editor does to reload a document in place (extension.ts); the default reloads. */
   refresh?: (document: vscode.TextDocument) => Promise<boolean>;
+  /** Files on this computer, by address. Given, a file not among them is not there: stat and readFile fail as VS Code's do. */
+  files?: Record<string, Uint8Array>;
 }
 
 function deferred<T>() {
@@ -141,10 +143,17 @@ async function open(t: TestContext, options: Options = {}) {
       return true;
     },
   });
-  const pictures = new Map<string, Uint8Array>();
+  const pictures = new Map<string, Uint8Array>(Object.entries(options.files ?? {}));
+  const notThere = (file: vscode.Uri) => { if (options.files !== undefined && !pictures.has(file.toString())) throw new Error(`not found: ${file}`); };
   Object.assign(vscode.workspace.fs, {
-    stat: async (file: vscode.Uri) => { log.push(`stat ${file}`); return { type: 1, ctime: 0, mtime: 0, size: pictures.get(file.toString())?.length ?? 0 }; },
-    readFile: async (file: vscode.Uri) => { log.push(`read ${file}`); return pictures.get(file.toString()) ?? new Uint8Array(); },
+    stat: async (file: vscode.Uri) => { log.push(`stat ${file}`); notThere(file); return { type: 1, ctime: 0, mtime: 0, size: pictures.get(file.toString())?.length ?? 0 }; },
+    readFile: async (file: vscode.Uri) => { log.push(`read ${file}`); notThere(file); return pictures.get(file.toString()) ?? new Uint8Array(); },
+    readDirectory: async (folder: vscode.Uri) => {
+      const inside = folder.toString().replace(/\/$/, "") + "/";
+      return [...pictures.keys()].filter(key => key.startsWith(inside) && !key.slice(inside.length).includes("/")).map(key => [key.slice(inside.length), 1]);
+    },
+    createDirectory: async (folder: vscode.Uri) => { log.push(`mkdir ${folder}`); },
+    writeFile: async (file: vscode.Uri, bytes: Uint8Array) => { log.push(`write ${file}`); pictures.set(file.toString(), new Uint8Array(bytes)); },
   });
   const commands: { name: string; args: unknown[] }[] = [];
   Object.assign(vscode.commands, { executeCommand: async (name: string, ...args: unknown[]) => { commands.push({ name, args }); log.push(name === "vscode.openWith" ? "open" : name); return undefined; } });
@@ -1117,4 +1126,86 @@ test("the bar never offers Save as layout", async t => {
     for (const bar of view.of("bar")) assert.ok(!bar.acts.includes("saveLayout") && !("layoutName" in bar), JSON.stringify(bar));
   }
   assert.deepEqual(f.lastBar(), { type: "bar", state: C.draft, acts: ["publish"] });
+});
+
+// ---------------------------------------------------------------------------
+// A package's template file (email as code, src/packageEmail.ts)
+// ---------------------------------------------------------------------------
+
+const PACKAGE = "file:///work/acme/email/templates/welcome.email.json";
+const packaged = { name: "Welcome", purpose: "transactional", subject: "Welcome", theme, blocks: [
+  { id: "hero", type: "image", src: "file:templates/welcome/hero.png", alt: "Hero", width: 600 },
+  { id: "headline", type: "heading", text: "Thanks for your order" },
+] };
+const packagedText = writeEmail(packaged as unknown as EmailDocument);
+const packageFiles = (): Record<string, Uint8Array> => ({
+  "file:///work/acme/memql-package.yaml": new TextEncoder().encode("name: acme\n"),
+  "file:///work/acme/email/templates/welcome/hero.png": PNG,
+});
+const oneOrganization = { clientAccountsAll: () => [organizations[0]!] };
+const asPackage = { packageTemplate: true } as const;
+
+test("a package's template file previews as a deploy reads it, and its bar offers nothing to publish", async t => {
+  const f = await open(t, { uri: PACKAGE, text: packagedText, files: packageFiles(), answers: oneOrganization });
+  assert.deepEqual(f.lastBar(), { type: "bar", state: C.packageFile, acts: [] });
+  assert.equal(f.of("context").at(-1).packageFile, true, "the page leaves out Choose from Files");
+  assert.ok(f.of("notes").at(-1).notes.includes(C.packageNote), "where the email goes is said once, beside it");
+  assert.equal(f.of("document").at(-1).email.name, "Welcome", "the page is sent the file as it is");
+
+  // The cluster is sent the email: without the name and the purpose, with the picture itself, judged by the file's purpose.
+  const sent = { subject: "Welcome", theme, blocks: [{ ...packaged.blocks[0], src: `data:image/png;base64,${Buffer.from(PNG).toString("base64")}` }, packaged.blocks[1]] };
+  assert.deepEqual(f.renders().map(call => call.call), [buildEmailRender({ document: sent, accountId: "client-org", purpose: "transactional" })]);
+  assert.deepEqual(f.of("render").at(-1).issues, []);
+
+  // An edit keeps the name and the purpose, first.
+  await f.send({ type: "edit", op: { kind: "field", block: "headline", field: "text", value: "Thanks, {{displayName}}" } });
+  assert.deepEqual(Object.keys(JSON.parse(f.text())), ["name", "purpose", "subject", "theme", "blocks"]);
+  assert.equal(JSON.parse(f.text()).name, "Welcome");
+
+  // Nothing here sends it to MemQL: a deploy of the package does.
+  f.log.length = 0;
+  await f.send({ type: "act", act: "saveToMemQL" });
+  await f.send({ type: "act", act: "publish" });
+  assert.deepEqual(f.uploads, []);
+  assert.deepEqual(f.calls.filter(call => call.name !== "emailRender").map(call => call.name), ["clientAccountsAll"]);
+});
+
+test("a package's picture is the package's: upload writes it beside the file, and Files is not offered", async t => {
+  const f = await open(t, { uri: PACKAGE, text: packagedText, files: packageFiles(), answers: oneOrganization });
+  const hero = () => (readEmail(f.text(), asPackage) as unknown as { blocks: Record<string, unknown>[] }).blocks.find(block => block.id === "hero")!;
+
+  await f.send({ type: "picture", block: "hero", action: "choose" });
+  assert.deepEqual(f.quickPicks, [], "a Library picture means nothing on another cluster");
+  assert.equal(f.problems().at(-1), H.packagePictures);
+
+  // A picture from this computer goes into templates/welcome/, under a name no picture there has.
+  const photo = vscode.Uri.parse("file:///home/me/hero.png");
+  f.pictures.set(photo.toString(), PNG);
+  f.chooseFiles([photo]);
+  f.log.length = 0;
+  await f.send({ type: "picture", block: "hero", action: "upload" });
+  assert.deepEqual(f.uploads, [], "nothing goes to Files");
+  assert.ok(f.log.includes("write file:///work/acme/email/templates/welcome/hero-2.png"), f.log.join("\n"));
+  assert.deepEqual(f.pictures.get("file:///work/acme/email/templates/welcome/hero-2.png"), PNG);
+  assert.equal(hero().src, "file:templates/welcome/hero-2.png");
+  assert.equal(hero().alt, "Hero", "a description the person wrote stays");
+  await f.tick(300);
+  assert.match(f.renders().at(-1)!.call, /data:image\/png;base64,/, "the new picture is previewed as itself");
+});
+
+test("a package's picture a deploy would refuse stops the preview in the deploy's words", async t => {
+  const broken = writeEmail({ ...packaged, blocks: [{ ...packaged.blocks[0], src: "file:templates/welcome/missing.png" }, packaged.blocks[1]] } as unknown as EmailDocument);
+  const f = await open(t, { uri: PACKAGE, text: broken, files: packageFiles(), answers: oneOrganization });
+  assert.deepEqual(f.renders(), [], "the cluster is not asked to render an email the deploy would refuse");
+  const failed = f.of("renderFailed").at(-1);
+  assert.match(failed.problem.message, /The picture file:templates\/welcome\/missing\.png isn’t in the package’s email folder\./);
+  assert.deepEqual(f.lastBar(), { type: "bar", state: C.packageFile, acts: [] });
+});
+
+test("a file in email/templates/ outside a package is an email like any other", async t => {
+  const files = packageFiles();
+  delete files["file:///work/acme/memql-package.yaml"];
+  const f = await open(t, { uri: PACKAGE, text: packagedText, files, answers: oneOrganization });
+  assert.deepEqual(f.lastBar(), { type: "bar", state: C.unreadable, acts: ["openSource"] }, "an email has no name");
+  assert.equal(f.of("context").at(-1).packageFile, undefined);
 });
