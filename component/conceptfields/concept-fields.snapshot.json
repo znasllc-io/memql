@@ -6557,6 +6557,16 @@
       ]
     },
     {
+      "concept": "v1:reviews:invitationPolling",
+      "file": "packs/reviewspack/dsl/concepts.memql",
+      "fields": [
+        "expiresAt",
+        "intervalMinutes",
+        "lastStartedAt",
+        "startedAt"
+      ]
+    },
+    {
       "concept": "v1:reviews:moderationAction",
       "file": "packs/reviewspack/dsl/concepts.memql",
       "fields": [

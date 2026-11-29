@@ -176,7 +176,30 @@ builtin reviewsNotifyModerator {
 
 @executor("integration.reviews.sendDueRequests")
 @args(profile="object")
-@description("THE DAILY ASK: for every store whose requests are on (with a reviewed request template and its organization set), every paid order processed the store's delay ago earns one link per paid product, written as the store's merchant and mailed to that order's buyer through campaignSendOrderMessage. A line already asked is not asked again; an unresolved send retries the original encrypted bearer and expiry. Older unresolved requests with no recoverable bearer stop for operator review. Run by the store's automation; refuses any call without internal origin.")
+@description("THE DUE INVITATION SCAN: for every store whose requests are on (with a reviewed request template and its organization set), every paid order processed the store's delay ago earns one link per paid product, written as the store's merchant and mailed to that order's buyer through campaignSendOrderMessage. A line already asked is not asked again; an unresolved send retries the original encrypted bearer and expiry. Older unresolved requests with no recoverable bearer stop for operator review. Run by the store's automation; refuses any call without internal origin.")
 builtin reviewsSendDueRequests {
   storeId  string  @description("Run for this one store only. Omit to run for every store whose requests are on.")
 }
+
+@executor("integration.reviews.pollingStatus")
+@args(profile="object")
+@description("Read the cluster's invitation polling cadence and absolute temporary deadline. Cluster operators only; independent of a store's eligibility delay.")
+builtin reviewsPollingStatus {}
+
+@executor("integration.reviews.startPollingOverride")
+@args(profile="object")
+@description("Temporarily check due review invitations more frequently. Cluster operators only. Server time fixes expiry at at most 24 hours; closing the browser or restarting agents does not extend it.")
+builtin reviewsStartPollingOverride {
+  intervalMinutes integer @required @description("Whole minutes between scans, 1 to 14.")
+  durationMinutes integer @required @description("Whole minutes the override lasts, 1 to 1440. Five hours is 300 minutes, not a minimum.")
+}
+
+@executor("integration.reviews.cancelPollingOverride")
+@args(profile="object")
+@description("Cancel faster invitation polling and immediately restore 15 minutes. Cluster operators only. An already admitted scan may finish; no next scan is admitted until 15 minutes after the last admission's UTC minute slot.")
+builtin reviewsCancelPollingOverride {}
+
+@executor("integration.reviews.pollDueRequests")
+@args(profile="object")
+@description("The package's minute heartbeat checks one durable cluster clock and runs reviewsSendDueRequests only when due. Internal origin only; use a single-mode agent schedule. Override expiry is judged at each admission, so no separate revert worker is needed.")
+builtin reviewsPollDueRequests {}

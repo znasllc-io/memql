@@ -2914,6 +2914,34 @@ other app carries.
   An `integration` or `node-type` gets a sentence explaining why there is no
   switch instead of a disabled one (rule 12).
 
+### Temporary invitation polling
+
+Cluster > Runtime > System automations exposes invitation polling only for a
+loaded automation whose graph names `builtin reviewsPollDueRequests`. An older
+bundle calling the direct dispatcher does not show controls that it cannot honor.
+This is a narrow operator control in the automation detail; the existing
+technical facts remain below it, with cancellation fixed at the pane's bottom.
+
+`reviewsPollingStatus` checks cluster-operator authority before reading and
+returns `mayManage`; the form appears only after an authorized answer. The
+normal full-scan interval is 15 minutes. A test accepts 1–14 whole minutes and
+a duration of 1–1,440 whole minutes; 300 minutes is a suggested initial value,
+not a minimum. Cancel test restores 15-minute polling. A scan already admitted
+may finish. The one-minute scheduler heartbeat reads the durable gate; it is
+not a full scan each minute when normal polling is in force.
+
+Expiry is a server decision and survives browser closure and service restart.
+The browser refreshes read-only status through `AutoRefresh`, never writes on
+a timer, and uses the server's clock and effective interval even when its own
+clock differs. Reads and writes are fenced against stale connection replies;
+failed or uncertain writes reread status without automatically repeating the
+write. The operator's draft survives ordinary refreshes. This cadence covers
+all stores scanned by that automation, separate from a store moderator's
+whole-day invitation eligibility delay.
+
+Behavior regressions are in `test/cluster/reviewPolling.test.tsx`; fixture-only
+browser scenes and actions are documented in `qa/README.md`.
+
 ### Storage warning
 
 Owners see a compact capacity warning above the dock when the instance's

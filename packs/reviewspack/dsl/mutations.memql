@@ -147,3 +147,22 @@ mutation reviewRequest putReviewRequest {
     }
   }
 }
+
+/// Persist the cluster's polling clock. Only the operator/admission builtins
+/// call this, under one shared gate and a fresh row-version fence.
+@serverOnly
+@actor
+mutation invitationPolling putReviewInvitationPolling {
+  args {
+    intervalMinutes int! @minimum(0) @maximum(14)
+    startedAt datetime
+    expiresAt datetime
+    lastStartedAt datetime
+  }
+  insert {
+    accept { intervalMinutes, startedAt, expiresAt, lastStartedAt }
+    stamp {
+      id: "cluster"
+    }
+  }
+}

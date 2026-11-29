@@ -44,3 +44,14 @@
 
 .os-automation-map .os-automation-mode { font-family:var(--os-font); font-size:var(--os-text-xs); fill:var(--os-muted); }
 .os-automation-chain .os-automation-stop::before { display:none; }
+
+/* A temporary test is a lifecycle: keep its cancellation at the pane's bottom
+   while the automation's technical facts scroll independently above it. */
+.has-review-polling .os-automation-body { grid-template-columns:minmax(0,1fr) minmax(320px,480px); }
+.has-review-polling .os-automation-detail { padding:0; overflow:hidden; }
+.os-review-polling { display:grid; grid-template-rows:minmax(0,1fr) auto; height:100%; min-height:0; }
+.os-review-polling-content { padding:0 16px 20px; min-height:0; overflow:auto; }
+.os-review-polling .os-details-section { display:block; }
+.os-review-polling .os-setting-row { grid-template-columns:minmax(0,1fr); }
+.os-review-polling .os-setting-value > .os-input { width:100%; max-width:12rem; }
+.os-review-polling-status { outline-offset:4px; }

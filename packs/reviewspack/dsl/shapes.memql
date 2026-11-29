@@ -12,7 +12,7 @@
 // that belt-and-braces is deliberate -- the DSL half is what makes the
 // omission survive somebody later writing a second caller.
 
-use reviews.concepts.{ review, moderationAction, reviewSettings, reviewDecision, reviewRequest }
+use reviews.concepts.{ review, moderationAction, reviewSettings, reviewDecision, reviewRequest, invitationPolling }
 
 @description("A review as its MERCHANT sees it, including the shopper's email so they can reply. Never served to a storefront.")
 @row
@@ -125,5 +125,16 @@ shape reviewRequest reviewRequestFull {
   sentAt
   sendState
   sendNote
+  row.createdAt
+}
+
+@description("The cluster's durable invitation polling clock; read only through the operator status and internal admission path.")
+@row
+shape invitationPolling invitationPollingFull {
+  row.id
+  intervalMinutes
+  startedAt
+  expiresAt
+  lastStartedAt
   row.createdAt
 }

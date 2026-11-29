@@ -12,10 +12,11 @@ import (
 	"github.com/znasllc-io/memql/component/memql"
 )
 
-// due.go -- THE DAILY ASK (reviewsSendDueRequests).
+// due.go -- THE DUE INVITATION SCAN (reviewsSendDueRequests).
 //
-// The store's own automation runs this on a schedule it chooses (Fylo's runs
-// daily at 15:00 UTC; the delay in settings chooses the due-order window).
+// The store's own automation chooses when to run this. Fylo uses the durable
+// reviewsPollDueRequests admission clock; the delay in store settings chooses
+// the due-order window, independently of that polling cadence.
 // For every store whose requests are on, with a reviewed request template and
 // its organization set, every paid order processed the store's delay ago (14
 // days unless it said otherwise; days and minutes added, RequestDelay) earns

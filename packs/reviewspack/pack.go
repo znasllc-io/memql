@@ -82,6 +82,9 @@ type Provider struct {
 	mailer orderMailer
 	// coordinateRequest serializes issuance, retries and erasure across replicas.
 	coordinateRequest requestCoordinator
+	// coordinatePolling protects the cluster-wide admission clock and override.
+	// It has its own gate scope; no request/send lock is changed by polling.
+	coordinatePolling requestCoordinator
 	// organizations answers what a named person holds in each of their
 	// organizations (reads.go, organizationDecisions); nil asks the engine.
 	organizations organizationDecisions
@@ -259,8 +262,25 @@ func (p *Provider) Capabilities() []memql.IntegrationCapability {
 			},
 		},
 		{
+			Name: "pollingStatus", Description: "Read the cluster's review invitation polling cadence. Operators only.",
+			Handler: p.pollingStatus,
+		},
+		{
+			Name: "startPollingOverride", Description: "Temporarily accelerate review invitation polling, for at most 24 hours. Operators only.",
+			Handler:    p.startPollingOverride,
+			ArgsSchema: map[string]string{"intervalMinutes": "integer (required) - 1 to 14", "durationMinutes": "integer (required) - 1 to 1440"},
+		},
+		{
+			Name: "cancelPollingOverride", Description: "Restore normal 15-minute review invitation polling immediately. Operators only.",
+			Handler: p.cancelPollingOverride,
+		},
+		{
+			Name: "pollDueRequests", Description: "Admit a due invitation scan using the durable cluster polling clock. Internal origin only.",
+			Handler: p.pollDueRequests,
+		},
+		{
 			Name:        "sendDueRequests",
-			Description: "The daily ask: issue and mail the review links paid orders have earned. Internal origin only.",
+			Description: "The due invitation scan: issue and mail the review links paid orders have earned. Internal origin only.",
 			Handler:     p.sendDueRequests,
 			ArgsSchema: map[string]string{
 				"storeId": "string (optional) - one store only",
@@ -413,6 +433,7 @@ func NewProvider(pctx memql.PluginContext) (memql.IntegrationProvider, error) {
 	}
 	return &Provider{
 		coordinateRequest: databaseRequestCoordinator(pctx.GateDB),
+		coordinatePolling: databasePollingCoordinator(pctx.GateDB),
 		engine:            pctx.Engine,
 		reader:            &engineRowReader{engine: pctx.Engine},
 		writer:            &engineWriter{engine: pctx.Engine},
