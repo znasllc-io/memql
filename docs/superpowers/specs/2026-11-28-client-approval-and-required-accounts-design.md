@@ -425,17 +425,19 @@ his to overrule. The reasons are from reading the code. This section covers the
 first half of step 1 (what adds); the second half adds its own.
 
 - **Who "the primary owner" is.** The person the primary account names
-  (`ownerUserId` of the `self` account), when that person is an active user. Not
-  "the one user whose role is owner": the store keeps a cluster to one owner, but
-  test databases hold many, and the test harnesses of several components create
-  client accounts as a developer and rely on owning them. The one-time pass names
-  the primary account's owner before it does anything else.
+  (`ownerUserId` of the `self` account), when that person is an active user who
+  holds the owner role. Not "the one user whose role is owner": the store keeps a
+  cluster to one owner, but test databases hold many, and the test harnesses of
+  several components create client accounts as a developer and rely on owning
+  them. A primary account that names somebody who does not hold the owner role
+  stands nobody in. The one-time pass names the primary account's owner before it
+  does anything else.
 - **A cluster with no owner.** A developer or admin who creates a client account
-  there keeps it, as before, and nothing is refused. The one-time pass waits until
-  the cluster has its owner, then moves the accounts that exist when it runs. It
-  runs once: an account created after it has completed, at a moment when the
-  primary account names nobody active, stays with its creator and nothing moves
-  it later.
+  there keeps it, as before, and nothing is refused. The one-time pass, when it is
+  run, answers "not done" until the cluster has its owner, then moves the accounts
+  that exist when it runs. It runs once: an account created after it has
+  completed, at a moment when the primary account names nobody who can stand in,
+  stays with its creator and nothing moves it later.
 - **How a client admits a primary person.** Before this work nobody but the cluster
   owner and primary developers could place a person who was not yet in an account;
   a client's own people could only invite. An account's own managers (Admin and
@@ -451,24 +453,34 @@ first half of step 1 (what adds); the second half adds its own.
   edit from outside the account cannot widen an approval: one that does not raise
   the role keeps what the account approved, and one that raises it leaves the
   membership uncounted.
-- **What passes when somebody is removed.** The fifteen kinds people BUILD and the
-  account's people share: a site, a package, a pipeline and its channels, a
-  campaign and its series, a journey, an email rule, a newsletter binding, a sender
-  identity, an audience, a template, an email layout, a brand kit and test
-  settings. Records of what happened keep the name of who made them: deliveries,
-  opens and consent events, enrollments, signups, an audience's contacts, a
-  package's deployments and a pipeline's runs. There are thousands of them and
-  rewriting their owner would erase who did what. A source connection stays with
-  the person who made it, as the design says. A person's private rows, and rows
-  they shared with accounts by a list of accounts (Library files, goals), stay
-  theirs.
-- **The hand-on is recorded and retried.** The removal writes its intent in the same
-  transaction; a background runner works it until done, backing off when it keeps
-  failing. For the organization-owned kinds (`organizationOwnedConcept`: the site,
-  the package and the campaign kinds) the engine restores the stored owner on
-  every other write, so the hand-on is the one write allowed to change their
-  owner, and only when the cluster itself makes it. A pipeline and its channels
-  pass too but are not on that list, so the restore does not cover them.
+- **Nothing changes owner.** D12's last clause, "somebody removed passes what
+  they own in the account to its owner", is NOT built. It was approved on the
+  builder's statement that a working transfer of a leaver's rows existed, and that
+  statement was false: the whole-user transfer reports an organization's rows as
+  moved while the engine puts the old owner back (see "Found on the way" below).
+  A first build of the clause added a write of its own that went past the engine's
+  rule. The review of this whole half found what that rule protects, and the
+  build was taken out. On `main` the engine restores the stored owner on every
+  write to an organization-owned row recorded under an account, and these key on
+  a row's owner:
+  - a deployable's paid call keys, its bookings and its calls are kept under the
+    site's owner, and after a change of owner they open nothing;
+  - a package fetches its source under its owner's own source credential, which
+    never changes hands;
+  - a pipeline's fleet steps run on its owner's machines;
+  - only an email rule's owner may arm it;
+  - a package's email sync takes a new version of a template or a brand kit for a
+    person's edit.
+
+  What happens instead: a removed person's built rows keep their owner and keep
+  running. The second half marks the server's work for such a row as unattended,
+  so it goes on once the boundary stops that person reading it; in their own
+  session they will read none of it. The fifteen kinds people BUILD (a site, a
+  package, a pipeline and its channels, a campaign and its series, a journey, an
+  email rule, a newsletter binding, a sender identity, an audience, a template,
+  an email layout, a brand kit and test settings) are still told apart from the
+  records of what happened, but only to decide whom the one-time pass places.
+  How ownership should move, kind by kind, is the owner's to decide.
 - **An admin who creates a client account** keeps reading and editing that
   account's own record through their Developer place in it. Without this the
   stand-in would have hidden from an admin the account they had just created.
@@ -477,18 +489,35 @@ first half of step 1 (what adds); the second half adds its own.
   do: a public form and an access-code call. A build check fails when another place
   starts marking, because each one is a way around the boundary and is the owner's
   to decide. The second half adds more and lists them.
-- **The one-time pass is a background job** recorded in a table of its own, with
-  no switch. It runs once the cluster has an owner. It does not put back somebody
-  an account already removed: it hands the things they still own there to the
-  account's owner. A primary person who has a membership nobody in the account
-  gave, and who owns something built there, becomes a Developer of the account
-  whatever role that membership said, as D12 says for everybody the pass places.
-  What the pass would tell a client's owner is kept in a second table, only for
-  an account whose owner is an active person who is not primary staff, and it
-  lists the people the pass placed, not a previous owner it kept; step 2 sends
-  it. The pass is one transaction under the account authority lock with a
-  two-minute deadline: an installation where that does not fit rolls back and
-  retries for ever, so it is measured before a large installation takes it.
+- **The one-time pass** is recorded in a table of its own, with no switch, and
+  runs once. Nothing starts it yet: the second half gives the cluster owner an
+  action that previews it and runs it. It counts existing places as they stand:
+  an active membership of a primary person that nobody in the account gave is
+  made to count with the role it already says, never raised, which also keeps the
+  previous owner of a transfer made before this half. It places a primary person
+  who built something in the account and has no membership row there as a
+  Developer, as D12 says. It leaves out somebody an account removed, and does
+  nothing else about them. What it would tell a client's owner is kept in a second
+  table, only for an account whose owner is an active person who is not primary
+  staff, and it lists the people the pass placed or made count, not a previous
+  owner it kept; step 2 sends it. It finds who built what before it takes any
+  lock, so the account authority lock is held for one identity load and the
+  writes; that part is to be measured before the pass is run on a large
+  installation.
+- **A client account's group does not bind primary staff.** A group grant
+  replaces the role's answer for every member of the group, and this half puts
+  primary people in clients' groups in three ways (the account admits them, the
+  primary owner stands in, the pass). A client's deny on its own group would
+  have barred the cluster owner from an app on the whole cluster, and its allow
+  would have given a primary admin an app their role lacks. For a person whose
+  stored role is primary staff, the groups of a client account are therefore left
+  out of the groups their grants are resolved from, allow and deny alike, and they
+  do not count when the grant writer asks whether a grant on that group would
+  bind somebody the writer may not bind. Nothing changes for anybody else, for a
+  custom group with no account, or for a group of the primary account. One gate
+  does not follow the rule: starting a role test reads a developer's group grants
+  itself and refuses on any deny, a client group's included. That is left for a
+  decision.
 
 Found on the way and not changed, for the owner to decide:
 

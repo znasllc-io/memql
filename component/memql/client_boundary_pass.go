@@ -20,8 +20,9 @@ package memql
 //     placed as a Developer.
 //
 // It reads nobody's access and takes nobody's away: it only writes the places
-// that keep today's reach. It changes no row's owner (account_built_kinds.go
-// says why nothing does).
+// that keep today's reach. The one owner it moves is a client account's own
+// (rule 1 below). It changes the owner of nothing anybody built
+// (account_built_kinds.go says why nothing does).
 //
 // NOTHING STARTS IT YET. The second half of this work gives the cluster owner
 // an action that previews the pass and runs it; until then nothing calls

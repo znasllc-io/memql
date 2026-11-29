@@ -162,10 +162,16 @@ func (s *store) unsealCredential(ctx context.Context, credentialId, ownerUserId 
 	// credential they themselves hold -- and nobody else can read a
 	// cluster-owned package at all.
 	//
-	// NOT MARKED AS UNATTENDED WORK (auth.ContextWithUnattendedAccount),
-	// although nobody is watching a fetch. The row read here is a
-	// v1:platform:sourceCredential, which belongs to the cluster and is never
-	// judged by the client boundary, and the package's account is not in hand.
+	// NOT MARKED AS UNATTENDED WORK YET (auth.ContextWithUnattendedAccount),
+	// although nobody is watching a fetch. Two entry points mark today (a
+	// shopper's form and an access-code call), and the package's account is
+	// not in hand here. The row this read fetches is a
+	// v1:platform:sourceCredential, which is recorded under no account. The
+	// package it is fetched for is another matter: a package somebody built
+	// in a client account can name as its owner a primary person who is not
+	// in that account. The second half of the client approval work marks
+	// every place the server acts for such a row, and until the boundary
+	// exists nothing reads the mark.
 	readCtx := ctx
 	if owner := strings.TrimSpace(ownerUserId); owner != "" {
 		readCtx = auth.ContextWithUserActor(ctx, owner)

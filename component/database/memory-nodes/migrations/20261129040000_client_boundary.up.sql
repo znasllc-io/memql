@@ -9,7 +9,7 @@
 -- membership they hold there counts as it stands, and somebody who built
 -- something there and has no membership row is placed as a Developer). The
 -- pass makes them true once per installation and records here that it has.
--- It changes no row's owner.
+-- It changes the owner of nothing anybody built.
 --
 -- client_boundary_state  one row. pass_completed_at is set in the transaction
 --                        that writes everything the pass writes, so a pass

@@ -19,11 +19,14 @@ package memql
 // pack's kinds, a kind added later), and TestEveryOrganizationKindIsClassified
 // makes whoever adds one to the core decide.
 //
-// NOTHING CHANGES THE OWNER OF THESE ROWS. Not this file, not the pass, not a
-// removal from the account. On an organization-owned row recorded under an
-// account the engine puts the stored owner back on every write, whoever
-// writes (organizationRestore, executor_mutation.go), and the cluster relies
-// on the owner staying who it was:
+// NOTHING HERE CHANGES THE OWNER OF THESE ROWS. Not this file, not the pass,
+// not a removal from the account. On a row of an organization-owned kind (the
+// site, the package and the campaign kinds: organizationOwnedConcept) recorded
+// under an account, the engine itself puts the stored owner back on every
+// write, whoever writes (organizationRestore, executor_mutation.go). A pipeline
+// and a release channel are built kinds that rule does not cover, and nothing
+// in this work writes their owner either. The cluster relies on an owner
+// staying who it was:
 //
 //   - a deployable's paid call keys, its bookings and its calls are kept under
 //     the site's owner and open nothing after the owner changes

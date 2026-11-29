@@ -46,8 +46,9 @@ func unattendedCallSites(data string) []int {
 // The two places that mark are a shopper's form and an access-code call, both
 // on a deployable, both in the site's own account, both with no person behind
 // them. Everything else that borrows an owner's authority with nobody watching
-// (a package fetching its own source, a pipeline's own writes) is deliberately
-// unmarked; see the doc comment on ContextWithUnattendedAccount for why.
+// (a package fetching its own source, a pipeline's own writes) is not marked
+// yet; the doc comment on ContextWithUnattendedAccount says what the second
+// half of the client approval work does about it.
 //
 // The walk is `git ls-files`, this repository's convention for a gate:
 // untracked files are invisible to it, so a new file must be `git add`ed before

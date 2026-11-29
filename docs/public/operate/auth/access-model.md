@@ -980,20 +980,46 @@ replica is seen by the next request to another
 (`TestTheResolverAgreesWithTheAccountState`,
 `TestAPlaceGivenOnOneReplicaIsSeenByTheOther`).
 
-**This changes one read of primary staff, and only one.** Primary staff who
-are in a client account read that account's own `v1:accounts:account` row
-([Staff are a rule, not rows](#staff-are-a-rule-not-rows)); for an admin the
-account's owner adds, that row is new to them. Nothing else they read changes:
-standing staff still manage every client account as its Developer, and primary
-staff still reach every account's rows. The boundary that limits primary staff
-to the client accounts they are in is the next change and is not built.
+### What client approval changes today
+
+The first half of client approval adds records and rules. The boundary that
+limits primary staff to the client accounts they are in is the next change and
+is not built: standing staff still manage every client account as its
+Developer, and primary staff still reach every account's rows. What does
+change with this half:
+
+- Primary staff who are in a client account read that account's own
+  `v1:accounts:account` row
+  ([Staff are a rule, not rows](#staff-are-a-rule-not-rows)). For an admin the
+  account's owner adds, that row is new to them.
+- An admin no longer reads the row of a client account another admin creates.
+  The primary owner owns it now ([below](#creating-a-client-account)) and
+  outranks them, and the account concept's rank tier (`rankVisible`) shows an
+  admin only accounts owned at or below their own rank. Before, the creating
+  admin owned it and a fellow admin read it as a peer. The same becomes true
+  of an account another admin created earlier once the one-time pass has moved
+  it (`TestTwoAdminsDoNotShareAnAccountsPlan`,
+  `TestAnAdminDoesNotReadTheOwnersOtherAccounts`).
+- A client account's Owner, Developers and Admins see primary staff, by name
+  and email, among the people they can add
+  ([Who may place whom](#who-may-place-whom);
+  `TestTheRosterOffersPrimaryStaffToTheAccountsOwner`).
+- A developer or admin who creates a client account is no longer its owner,
+  so only the cluster owner can transfer it to the client: a transfer is the
+  account owner's or the cluster owner's to make (`changeAccountAccess`,
+  `component/memql/account_access.go`; by construction, no test names this
+  case).
+- A client account's group no longer binds primary staff: its grants neither
+  bar them nor give them anything
+  ([How a decision is resolved](#how-a-decision-is-resolved)).
 
 ### Creating a client account
 
 When a primary developer or admin creates a client account, the person the
 primary account names as its owner (`ownerUserId` of the `self` account, when
-that person is an active user) stands in as the new account's owner, and the
-creator is placed in it as a Developer with origin `creator`
+that person is an active user who holds the owner role) stands in as the new
+account's owner, and the creator is placed in it as a Developer with origin
+`creator`
 (`standInAccountOwner` in the store and `placeCreatorAfterCreate` after the
 write, `component/memql/account_stand_in.go`;
 `TestADeveloperCreatesAClientAccountAndTheOwnerStandsIn`,
@@ -1006,125 +1032,162 @@ owns it, with no creator place
 the account later removes is not placed again
 (`TestARemovedCreatorIsNotPlacedAgain`).
 
-On a cluster whose primary account names no active owner, the creator keeps
-the account, as before, and nothing is refused
+On a cluster whose primary account names nobody, or somebody who is not an
+active user holding the owner role, the creator keeps the account, as before,
+and nothing is refused
 (`TestWithNoNamedPrimaryOwnerTheCreatorKeepsTheAccount`,
-`TestAPrimaryAccountNamingAnInactivePersonStandsNobodyIn`). The one-time pass
-below moves the accounts that exist when it runs, once it can name an active
-owner, and it runs once. An account created after the pass has completed, at a
-moment when the primary account names nobody active, stays with its creator, and
-nothing moves it later (by construction: `namedPrimaryOwner` answers nobody and
-the pass does not run again; no test pins this).
+`TestAPrimaryAccountNamingAnInactivePersonStandsNobodyIn`,
+`TestAPrimaryAccountNamingSomebodyWhoIsNotAnOwnerStandsNobodyIn`). The one-time
+pass below moves the accounts that exist when it is run, once it can name such
+an owner, and it runs once. An account created after the pass has completed, at
+a moment when the primary account names nobody who can stand in, stays with its
+creator, and nothing moves it later (by construction: `namedPrimaryOwner`
+answers nobody and the pass does not run again; no test pins this).
 
 ### When somebody leaves a client account
 
-When a person is removed from a client account's own group, or leaves it, the
-shared things they built there pass to the account's owner
-(`component/memql/account_row_pass.go`). Fifteen kinds pass: a site, a
-package, a pipeline and its channels, and the campaign kinds people build
-(campaign, series, journey, email rule, newsletter binding, sender identity,
-audience, template, email layout, brand kit and test settings)
-(`TestARemovedMembersSiteAndPackagePassToTheAccountOwner`,
-`TestAMemberWhoLeavesPassesTheirThingsToo`,
-`TestOnlyTheThingsPeopleBuildPassToTheOwner`, in
-`component/memql/account_row_pass_db_test.go`).
+A removal ends the person's place in the account and the approval it carried
+([above](#client-approval-who-is-in-a-client-account)). **It changes the owner
+of nothing they built.** A site, a package, a pipeline or a campaign of theirs
+in the account keeps them as its owner and keeps running in their name: a
+removal writes the account's own records, its memberships and its revision,
+and never a row somebody built (by construction;
+`TestThePassLeavesOutSomebodyTheAccountRemoved` shows a removed builder's site
+still theirs after the one-time pass).
 
-What does not pass:
+Nothing in client approval changes an owner, and for most of what people
+build the engine would not let it. On a row of an organization-owned kind
+(the site, the package and the campaign kinds; `organizationOwnedConcept`,
+`component/memql/organization_ownership.go`) recorded under an account, the
+engine puts the stored owner back on every write, whoever writes, the cluster
+itself included (`TestNobodyChangesTheOwnerOfAnOrganizationRow`, in
+`component/memql/account_built_kinds_db_test.go`). A pipeline and a release
+channel are not on that list, so the engine's rule does not cover them, and
+nothing here writes their owner either. The cluster relies on an owner staying
+who it was:
 
-- records of what happened keep who made them: deliveries, engagement and
-  consent events, journey enrollments, newsletter signups, recipients, package
-  deployments and pipeline runs (`TestARemovedMembersRecordsKeepTheirOwner`);
-- a source connection stays with the person who made it
-  (`TestTheRemovedMembersSourceConnectionStays`);
-- the person's rows under another account or under none
-  (`TestTheRemovedMembersRowsElsewhereStay`), and rows they share with accounts
-  by a list of accounts, such as Library artifacts and goals, which are not an
-  organization's kinds (`TestOrganizationKindsAreTheSharedOwnedKinds`);
-- a removal from a custom group or from the primary account passes nothing
-  (`TestRemovingFromACustomGroupPassesNothing`,
-  `TestRemovingFromThePrimaryAccountPassesNothing`).
+- a deployable's paid call keys, bookings and calls are kept under the site's
+  owner, and open nothing after the owner changes ([calls](../calls.md));
+- a package fetches its source under its owner's own source credential, which
+  never changes hands ([packages](../packages.md));
+- a pipeline's fleet steps run on its owner's machines
+  ([pipelines](../pipelines-substrate.md));
+- only an email rule's owner may arm it;
+- a package's email sync takes any new version of a template or a brand kit
+  for a person's edit, and stops updating it in place.
 
-A kind on neither list stays, and `TestEveryOrganizationKindIsClassified`
-fails until whoever adds a kind decides which it is.
+The whole-user row transfer meets the same rule. It reports such a row as
+moved while the stored owner stays, and it stops part way on a site that has
+no account (`TestTheWholeUserTransfersWriteLeavesAnAccountSitesOwner`). How
+ownership should move, kind by kind, is not decided and not built.
 
-The hand-on survives a crash, a timeout and a replica change. The removal
-writes one intent row per removed person (`account_owner_hand_on`) in its own
-transaction, the call works it right after the commit, and a background runner
-on every node works any intent left open (`component/memql/account_hand_on.go`).
-Each run decides afresh: an account no longer active, or a person back in it,
-completes the intent with nothing moved; otherwise the rows pass to the
-account's current owner (`TestTheHandOnIntentIsWrittenWithTheRemovalAndDone`,
-`TestAPersonAddedBackBeforeTheRunKeepsTheirRows`,
-`TestAnArchivedAccountsHandOnCompletesWithNothingMoved`). An intent that cannot
-finish, because a row refuses its write or because the account has no owner to
-receive, stays open and backs off: 30 seconds doubled per failure, never more
-than an hour. One failing intent does not hold up the others
-(`TestAFailingHandOnBacksOffAndBlocksNothing`,
-`TestALongFailingHandOnStillBacksOffAnHour`). Two replicas never
-work the same intent, and each row moves once
-(`TestAnOpenHandOnIsFinishedOnTheOtherEngine`,
-`TestTwoEnginesHandOnEachRowOnce`). A node serving before the table exists
-still removes the person and hands the rows on directly after the commit
-(`TestARemovalWithTheTableMissingStillHandsTheRowsOn`).
+A primary person a client account removed still reads that account's rows
+today, as all primary staff do. The boundary that ends that is the next change,
+and with it the marking of the server's own work for a row such a person owns,
+so that their sites, packages and pipelines keep running once they can no
+longer read them. Neither is built: today two entry points mark such work (a
+shopper's form and an access-code call) and nothing reads the mark
+(`component/auth/unattended.go`).
 
-For the organization-owned kinds (`organizationOwnedConcept`,
-`component/memql/organization_ownership.go`: the site, the package and the
-campaign kinds, among the fifteen) the engine puts the stored owner back on
-every other write to a row recorded under an account. The hand-on is the one
-write allowed past that, and only when the cluster itself makes it: a person's
-context carrying the same mark changes nothing
-(`TestAPersonCarryingTheHandOnMarkDoesNotChangeTheOwner`). A pipeline and a
-release channel pass the same way but are not in that list, and the owner
-restore does not cover them.
+### What people build, and the records of what happened
+
+The one-time pass below asks who BUILT something in a client account. Fifteen
+kinds count as built (`builtKinds`, `component/memql/account_built_kinds.go`): a
+site, a package, a pipeline and its channels, and the campaign kinds people
+build (campaign, series, journey, email rule, newsletter binding, sender
+identity, audience, template, email layout, brand kit and test settings).
+Records of what happened do not count, because an account holds thousands of
+them and who made one says nothing about who works there today: deliveries,
+engagement and consent events, journey enrollments, newsletter signups,
+recipients, package deployments and pipeline runs
+(`TestOnlyTheThingsPeopleBuildAreBuiltKinds`). Neither do a person's own
+credentials, an access code and its session, or rows a person shares with
+accounts by a list of accounts, such as Library artifacts and goals
+(`TestOrganizationKindsAreTheSharedOwnedKinds`,
+`TestTheBuiltRowsReaderReadsWhatPeopleBuiltInOneAccount`). A kind on neither
+list is not asked about, and `TestEveryOrganizationKindIsClassified` fails
+until whoever adds a kind to the core decides which it is. The lists decide
+who is placed. They change the owner of nothing.
 
 ### The one-time pass
 
-Existing accounts are readied once per installation by a background job that
-every node runs (`RunClientBoundaryPass`, `component/memql/client_boundary_pass.go`,
-driven by `ClientBoundaryRunner` in `client_boundary_runner.go`). A lock of its
-own makes one node do the work. In one transaction, under the account
-authority lock:
+Accounts that exist before client approval are readied once per installation
+by `RunClientBoundaryPass` (`component/memql/client_boundary_pass.go`). **The
+pass is built and nothing starts it yet.** The next change gives the cluster
+owner an action that previews it and runs it; until then nothing calls it
+outside tests.
+
+It first finds, with no lock held, who owns something built in each active
+client account. Then, in one transaction under a lock of its own and the
+account authority lock, reading the accounts, people and memberships again:
 
 1. the primary account names its owner, if it did not yet
    (`TestThePassNamesThePrimaryAccountsOwner`);
 2. a client account owned by a primary developer or admin passes to the
    primary owner, and the previous owner keeps a Developer place with origin
    `boundary` (`TestThePassMovesADeveloperOwnedAccountToTheOwner`);
-3. every primary person who owns a row of a kind that passes in a client
-   account, and is not in that account, is placed in it as a Developer with
-   origin `boundary`, whatever role an uncounted membership of theirs said
-   (`TestThePassPlacesAPrimaryPersonWhoBuiltAClientsSite`). An active
-   membership nobody in the account gave is rewritten to Developer whatever
-   role it said, Admin or Viewer alike
-   (`TestThePassCountsAnActiveMembershipNobodyInTheAccountGave`). A person the
-   account already removed is not put back: the pass records a hand-on intent
-   for them instead, so what they still own there goes to the account's owner
-   as a removal would (`TestThePassDoesNotPutBackSomebodyTheAccountRemoved`);
-4. when step 3 placed anybody in an account whose owner is an active person who
-   is not primary staff, it records those people, by id, name and email, in
-   `client_boundary_notice`, for that owner to be told. The previous owner step
-   2 kept is not listed. An account owned by primary staff gets no notice
-   (`TestThePassPlacesAPrimaryPersonWhoBuiltAClientsSite`,
+3. **existing places count as they stand.** An active membership of a primary
+   person in the account's own group that does not count (somebody outside the
+   account wrote it, or it was written before approvals were recorded) is
+   written again with origin `boundary` and nothing else changed: the same
+   role, the same `addedBy`, the same apps. The role is not raised, even for
+   somebody who built something there, and a row with no role counts as Viewer
+   (`TestThePassCountsAnActiveMembershipAsItStands`). This keeps the previous
+   owner of a transfer made before this release, whose Developer place carries
+   no approval (`TestThePassKeepsThePreviousOwnerOfATransferMadeBeforeIt`);
+4. a primary person with **no membership row at all** in the account's own
+   group who owns a built row recorded under the account is placed in it as a
+   Developer with origin `boundary`
+   (`TestThePassPlacesABuilderWithNoRowAsADeveloper`);
+5. a person the account removed is left out. Their row stays `removed`,
+   nothing is written about them, and what they built stays theirs
+   (`TestThePassLeavesOutSomebodyTheAccountRemoved`);
+6. when steps 3 or 4 changed anything in an account whose owner is an active
+   person who is not primary staff, it records the people it placed or made
+   count, by id, name and email, in `client_boundary_notice`, for that owner
+   to be told. The previous owner step 2 kept is not listed, and an account
+   owned by primary staff gets no notice
+   (`TestThePassCountsAnActiveMembershipAsItStands`,
    `TestThePassTellsNobodyWhenTheOwnerIsPrimaryStaff`). Nothing sends the
    notice yet: nothing reads the table (no test pins this).
+
+A person the first step found who has a membership row by the time the locks
+are held is judged by that row, never placed over it
+(`TestThePassReadsRowsBeforeItLocks`). Something built between the first step
+and the locks is not seen, and its owner is not placed by the pass (by
+construction; no test pins the window).
 
 Its completion is recorded in `client_boundary_state` in the same transaction,
 so it runs once (`TestThePassRunsOnce`,
 `TestTwoNodesRunningThePassPlaceEachPersonOnce`, in
 `component/memql/client_boundary_pass_db_test.go`). A pass stopped half way
 left nothing and runs again, by construction, because everything it writes is
-in that one transaction; no test stops one half way. On a cluster with no
-owner yet it writes nothing, asks again every five minutes and logs why
-(`TestThePassWaitsForAClusterWithNoOwner`, `TestTheRunnerSaysWhyItWaits`).
-There is no switch.
+in that one transaction; no test stops one half way. On a cluster with nobody
+to give a client account to (the primary account names nobody and there is no
+single active owner, or it names somebody who is not an active user holding
+the owner role) it writes nothing and answers not done
+(`TestThePassWaitsForAClusterWithNoOwner`,
+`TestThePassWaitsWhenThePrimaryAccountNamesSomebodyWhoIsNotAnOwner`). A run
+that changed something logs one line of counts, with no names
+(`TestThePassSaysWhatItDid`). There is no switch.
 
-**Its limit.** The whole pass is one identity load and, per active client
-account, the account index reads for the kinds that pass, all in one
-transaction that holds the account authority lock (which every identity write
-waits on) under a two-minute deadline. An installation where that does not fit
-rolls back and retries for ever, and the pass never completes. Measure it on
-data the size of a large installation before that installation takes this
-release.
+**Its limit.** While the pass writes, it holds the account authority lock,
+which every identity write in the cluster waits on, for one identity load
+(every user, group, membership, invitation and grant), the account rows and
+its writes. Finding who built what is done before the lock and does not hold
+it. Measure the locked part on data the size of a large installation before
+the pass is run there; nothing has measured it.
+
+### Rolling this out
+
+This release adds one field to membership rows (`clientApprovedBy`) and three
+values of `origin` (`transfer`, `boundary`, `creator`). An engine of the
+previous release does not declare them and refuses to rewrite a row that
+carries one. During a roll, an edit of such a member can therefore fail on a
+node that has not been upgraded yet, and after a rollback those rows stay
+unwritable for the older release. Roll forward. (By construction, from how a
+concept's schema treats a key or an enum value it does not declare; no test
+runs two releases.)
 
 ### Two ways a person lands in a group
 

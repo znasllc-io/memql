@@ -1467,9 +1467,8 @@ only apps within the primary owner's account ceiling. `accountAccess` supplies
 the reduced management roster. See the
 [design record](docs/superpowers/specs/2026-11-26-account-hierarchy-design.md).
 
-**Client approval, first half (2026-11-29; it ADDS; the one read of primary staff
-it changes is an account's own row, for an operator in that account
-(`accountInRowAdmits`); [design record](docs/superpowers/specs/2026-11-28-client-approval-and-required-accounts-design.md)).**
+**Client approval, first half (2026-11-29; it ADDS records and rules, and the
+boundary itself is NOT built; [design record](docs/superpowers/specs/2026-11-28-client-approval-and-required-accounts-design.md)).**
 Primary staff (`auth.IsClusterOperator` on the STORED role) are IN a client account
 when they own it or their `acct-<id>` membership COUNTS: `clientApprovedBy` names
 someone else then in the account at Admin+ above the role given (`writeMember`,
@@ -1477,16 +1476,23 @@ someone else then in the account at Admin+ above the role given (`writeMember`,
 store refuses any other writer of either (`holdMembershipApproval`). `inAccount` and
 `clientAccountRoles` (`client_accounts.go`, read per request) are ONE answer in two
 forms. A client's Admin+ may place primary staff (`placesNewMembers`). An account a
-primary developer or admin creates is owned by the active person `self.ownerUserId`
-names, the creator a `creator` Developer (`account_stand_in.go`). A removal hands the
-15 BUILT kinds, never records, to the account's owner (`account_row_pass.go`) via an
-`account_owner_hand_on` intent per person, retried from 30 s doubling to 1 h
-(`account_hand_on.go`), the ONE write past `organizationRestore` (marked, internal
-origin, synthetic actor), which covers `organizationOwnedConcept` only: not pipelines
-or channels. `auth.ContextWithUnattendedAccount` has two callers;
-`unattended_callers_test.go` gates a third. The one-time pass (`client_boundary_pass.go`) runs once, from
-`ClientBoundaryRunner` on every node, in ONE transaction under the authority lock and
-a 2-minute deadline: measure it before a large installation takes it.
+primary developer or admin creates is owned by the active OWNER-role person
+`self.ownerUserId` names, the creator a `creator` Developer (`account_stand_in.go`):
+a fellow admin no longer reads its row, and an operator in a client account reads that
+account's own row (`accountInRowAdmits`). **NOTHING A PERSON BUILT CHANGES OWNER**, on
+a removal or ever: the engine puts the stored owner back on every write to an
+organization-owned row recorded under an account (`organizationRestore`), and call
+keys, a package's source credential, a pipeline's fleet steps and an email rule's
+arming are keyed on it, so a removed person keeps what they built and it keeps running
+(`TestNobodyChangesTheOwnerOfAnOrganizationRow`; `account_built_kinds.go` names the 15
+BUILT kinds and the records). **A client account's group does not bind primary staff**:
+its grants are left out of their resolution, allow and deny alike (`GroupsBinding` in
+`rbac_grants.go`, asked in `auth.readGrants`), and they do not rank it for `grantSet`.
+`auth.ContextWithUnattendedAccount` has two callers; `unattended_callers_test.go` gates
+a third. The one-time pass (`client_boundary_pass.go`) is built and NOTHING STARTS IT
+YET: it makes existing memberships count as they stand, places a builder with no row
+as a Developer, leaves out somebody an account removed, and finds who built what
+before it takes the authority lock.
 
 **A GRANT is what a person or a group holds over and above their role** (epic
 memql#5287): `v1:rbac:grant`, one `allow` / `deny` per `(verb, resource)`,

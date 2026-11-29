@@ -41,11 +41,10 @@ const unattendedAccountKey contextKey = "unattendedAccount"
 
 // ContextWithUnattendedAccount marks work the server does for a row of one
 // account with nobody reading. Such work is a public form, an access-code call,
-// a package's own fetch and deployment records, a pipeline's own writes; only
-// the first two carry the mark, for the reasons below. A blank account marks
-// nothing.
+// a package's own fetch and deployment records, a pipeline's own writes. Only
+// the first two carry the mark today. A blank account marks nothing.
 //
-// WHO MARKS. Exactly two entry points, held to that by
+// WHO MARKS TODAY. Exactly two entry points, held to that by
 // TestOnlyTheServersOwnEntryPointsMarkUnattendedWork (unattended_callers_test.go
 // at the repository root): a shopper's form (component/server/shopper_handler.go)
 // and an access-code call (component/server/access_handler.go), each with the
@@ -53,18 +52,16 @@ const unattendedAccountKey contextKey = "unattendedAccount"
 // from the request. A new caller is a new way around the client boundary and
 // needs the owner's decision.
 //
-// WHO DOES NOT, ON PURPOSE. The other unattended work does not need the mark,
-// so do not go looking for missing calls:
-//
-//   - a package fetching its own source (component/packages/credentials.go)
-//     reads a v1:platform:sourceCredential row, which belongs to the cluster
-//     and is never judged by the client boundary;
-//   - a pipeline's own reads and writes under its owner
-//     (component/pipelinerun/store_dsl.go) have only the owner in hand, not the
-//     run's account. They keep running because of an ownership rule: a client
-//     account's shared rows are never owned by a primary person outside that
-//     account. A removed member's rows pass to the account's owner, and a
-//     one-time pass places the people who own such rows in the account.
+// WHAT IS NOT MARKED YET. Every other place the server acts for a row in its
+// owner's name, a package's fetch (component/packages/credentials.go) and a
+// pipeline's own reads and writes (component/pipelinerun/store_dsl.go) among
+// them. No ownership rule makes those safe to leave unmarked: a row somebody
+// built in a client account can name as its owner a primary person who is not
+// in that account (somebody the account removed keeps what they built there,
+// because nothing changes a row's owner), and judged as that owner the
+// server's work for the row would be refused. The second half of this work
+// marks every place the server acts for such a row. Until the boundary exists
+// nothing reads the mark, so nothing stops today for want of it.
 //
 // The value is stored as the BARE id, whichever spelling it arrives in, as
 // ContextWithCallAccount stores it. A BLANK id returns ctx unchanged: a site

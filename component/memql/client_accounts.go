@@ -22,7 +22,7 @@ import (
 // (validateAccountAuthorityAppend), so a lifecycle writer cannot mint a place.
 const (
 	membershipOriginTransfer = "transfer" // the previous owner's place after a transfer
-	membershipOriginBoundary = "boundary" // placed by the one-time pass
+	membershipOriginBoundary = "boundary" // placed, or made to count as it stood, by the one-time pass
 	membershipOriginCreator  = "creator"  // the primary person who created the account
 )
 
@@ -34,8 +34,8 @@ const (
 // and nothing about them changes in this step. An operator is placed by one
 // of the counted origins, or by an approval from someone else. The approver
 // being the person themselves never counts -- placesNewMembers refuses a
-// self-placement, but a row from before that refusal, or one the boundary
-// pass carried over, must not let a person approve their own way in.
+// self-placement, but a row from before that refusal must not let a person
+// approve their own way in.
 func membershipPlaces(payload map[string]any, userID string, operator bool) bool {
 	if !operator {
 		return true
@@ -108,8 +108,9 @@ func (e *MemQLEngine) resolveClientAccountRoles(ctx context.Context, userID stri
 		return map[string]auth.AccountRole{}
 	}
 	// Authorization evidence, read ungated for staged rows (authorityRow
-	// records that verdict): the person's stored role it decides whether they are an operator, whose membership rows
-	// place them only when the account gave them.
+	// records that verdict): the person's stored role decides whether they
+	// are an operator, whose membership rows place them only when the account
+	// gave them.
 	//
 	// This reads the newest user row and judges it with activeAuthorityUser
 	// and the stored role string, the very evidence inAccount judges, rather
@@ -127,9 +128,9 @@ func (e *MemQLEngine) resolveClientAccountRoles(ctx context.Context, userID stri
 	operator := auth.IsClusterOperator(auth.Role(stringFromAny(userPayload["role"])))
 
 	// Authorization evidence, read ungated for staged rows (authorityRows
-	// records that verdict): an account's status decides whether it places anybody, and its owner
-	// reference is the Owner's place. Hiding a staged account would remove a
-	// place the operator believes exists.
+	// records that verdict): an account's status decides whether it places
+	// anybody, and its owner reference is the Owner's place. Hiding a staged
+	// account would remove a place the operator believes exists.
 	accounts, err := authorityRows(ctx, db, conceptAccount)
 	if err != nil {
 		return fail(err)
