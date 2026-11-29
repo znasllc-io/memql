@@ -112,7 +112,9 @@ Two things follow that are worth knowing before you go looking:
 - **A node that has no `v1:cluster:node` row at all is never touched.** That is
   what a pod looks like in the seconds between its first readiness pass and its
   registration, and guessing there would delete the rows of a node that is
-  starting up.
+  starting up. A stopped node's own row is deleted too, a week after it stops
+  (`MEMQL_NODE_STOPPED_RETENTION_HOURS`), but never while a readiness row it
+  reported still stands, so this rule never strands one.
 - **`memql_readiness_rows_purged_total{path}` is where to read it.** `retired`
   is the prompt delete, `swept` is the ten-minute catch-up, and it is their
   RATIO that tells you something: `swept` carrying the whole rate while

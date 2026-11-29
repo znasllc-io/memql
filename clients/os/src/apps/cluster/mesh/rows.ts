@@ -142,9 +142,11 @@ const GONE_HEALTH = new Set(["stopped", "offline"]);
 
 /**
  * The replicas running now, and how many rows were left out. v1:cluster:node
- * keeps a row for every pod that ever ran -- every rollout adds a set -- so
- * the page would otherwise be mostly history. The count is said on the page:
- * a filter nobody can see is how a missing node reads as a healthy mesh.
+ * keeps a row for every pod that ran in the last week -- every rollout adds a
+ * set, and a stopped node's row is deleted a week after it stops
+ * (component/node/stopped_node_purge.go) -- so the page would otherwise be
+ * mostly history. The count is said on the page: a filter nobody can see is
+ * how a missing node reads as a healthy mesh.
  */
 export function runningNodes(nodes: readonly MeshNode[], now: Date): { running: MeshNode[]; hidden: number } {
   const running: MeshNode[] = [];

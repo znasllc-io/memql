@@ -169,6 +169,12 @@ var (
 		},
 		[]string{"concept"},
 	)
+	clusterNodesPurged = prometheus.NewCounter(prometheus.CounterOpts{
+		Namespace: namespace,
+		Subsystem: "cluster",
+		Name:      "nodes_purged_total",
+		Help:      "BFF NODES ONLY, and of those only the ONE holding the topology-reconciler lease -- every other node and node type exports this at a constant 0. v1:cluster:node rows hard-deleted because the node has been recorded stopped for longer than MEMQL_NODE_STOPPED_RETENTION_HOURS (default 168, a week): each is one node, with its last version and its current observation. Before this purge every pod that ever ran kept its row, and every topology read paid for all of them (component/node/stopped_node_purge.go). THE SHAPE IS BURSTY AND ZERO IS NORMAL: the counter moves about a week after pods stop, once an hour at most, by roughly the pods a rollout replaced a week earlier; a cluster that has not rolled for a week moves it not at all. A burst after an upgrade is the old backlog going, up to 100 nodes per reconciler tick. What to read it for: a cluster that rolls every week while this stays flat for longer than the window means the purge is not running (no leader, or every batch failing -- the Warn line `stopped node purge failed` carries the error) and the registry is growing again.",
+	})
 	aiFederationExchanges = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
 			Namespace: namespace,
@@ -296,6 +302,7 @@ func init() {
 		authActivityPruned,
 		moduleReadinessRowsPurged,
 		statusHistoryVersionsPurged,
+		clusterNodesPurged,
 		siteAccessRequests,
 		siteTrafficWritten,
 		siteTrafficDropped,
@@ -744,6 +751,30 @@ func StatusHistoryVersionsPurgedValue(concept string) float64 {
 		return 0
 	}
 	if err := c.Write(&m); err != nil {
+		return 0
+	}
+	return m.GetCounter().GetValue()
+}
+
+// ClusterNodesPurged records v1:cluster:node rows hard-deleted by the topology
+// reconciler's stopped-node retention (component/node/stopped_node_purge.go).
+//
+// A NODE COUNT, not a version count, unlike its two siblings: the purge takes a
+// node only once its superseded versions are gone, so a node is one version and
+// at most one observation, and "how many pods left the registry" is the figure
+// an operator compares with how many pods rolled. No labels: there is one path
+// and one concept. Counted per batch, as each commits.
+func ClusterNodesPurged(n int64) {
+	if n <= 0 {
+		return
+	}
+	clusterNodesPurged.Add(float64(n))
+}
+
+// ClusterNodesPurgedValue returns the count, for tests.
+func ClusterNodesPurgedValue() float64 {
+	var m dto.Metric
+	if err := clusterNodesPurged.Write(&m); err != nil {
 		return 0
 	}
 	return m.GetCounter().GetValue()

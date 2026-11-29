@@ -75,9 +75,11 @@ logic clusterInfraRefresh {
 // Heartbeat-based prune of departed cluster nodes (#1061). The
 // v1:cluster:node store is append-only: NodeStatusWriter appends a row
 // on every liveness transition, and across K8s rollouts (nodes keyed by
-// pod name, #1042) rows for long-gone pods accumulate forever. This cron
-// marks those rows terminal so topology / CLI / WorkerDialer stop
-// treating dead pods as live.
+// pod name, #1042) every pod leaves a row behind. This cron marks those
+// rows terminal so topology / CLI / WorkerDialer stop treating dead pods
+// as live. Deleting them is a different job: the topology reconciler's
+// leader deletes a node a week after it was recorded stopped
+// (MEMQL_NODE_STOPPED_RETENTION_HOURS, component/node/stopped_node_purge.go).
 //
 // BACKSTOP to the fast reaper (#1874). The active reconciliation loop
 // (TopologyReconciler, component/node/reconciler.go) is the primary path now
@@ -117,15 +119,17 @@ logic clusterInfraRefresh {
 //      health="stopped". The logic returns that node list for the automation
 //      to retire.
 //   4. Prune (on the automation) == write a terminal health="stopped" row
-//      (append-only; we don't hard-delete). cluster:node has no
+//      (append-only; this cron does not hard-delete). cluster:node has no
 //      `deleted`/`active` field and no soft-delete trait, and consumers
 //      already treat "stopped" as gone: WorkerDialer skips offline/stopped
 //      rows, and the CLI / topology dedupe to latest-per-id so the stopped
-//      marker hides the node from the live set.
+//      marker hides the node from the live set. The stopped row itself is
+//      deleted a week later by the reconciler's retention (see the header).
 //
-// Runs every 10 minutes. The cluster node table is small (one row-stream
-// per pod ever seen), so a frequent walk is cheap and keeps topology
-// fresh shortly after a rollover.
+// Runs every 10 minutes. The cluster node table holds the running pods and
+// those stopped within the retention window, so a frequent walk is cheap and
+// keeps topology fresh shortly after a rollover. (Before that retention it
+// held every pod ever seen, and every walk paid for all of them.)
 /// Decides which departed cluster nodes to retire (ADR S2.1 pure logic, #2235). Reads
 /// MEMQL_NODE_STALE_PRUNE_MINUTES (default 30), computes cutoff = now - window via addDuration with
 /// a negative ISO duration, and returns the rows of `query staleClusterNodes(olderThan: cutoff)` --
