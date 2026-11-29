@@ -231,6 +231,22 @@ func parseMetaCommandArgs(name, argsSrc string, contract *BuiltinArgContract) (m
 			return nil, fmt.Errorf("%s() does not accept arguments", name)
 		}
 	case BuiltinArgProfileObject:
+		if trimmed == "" && len(contract.Required) == 0 {
+			// AN EMPTY CALL IS THE EMPTY OBJECT WHEN NOTHING IS REQUIRED
+			// (2026-11-29). The refusal below exists for calls that say
+			// nothing an object could be built from while the builtin needs
+			// one; a builtin whose every field is optional is satisfied by
+			// `{}`, and the parser's path -- `builtin x()`, which is how MemQL
+			// OS calls effectiveCapabilitiesForActor -- never asked for more.
+			// Only this path, which an automation step's rendered call takes,
+			// refused it, so Fylo's daily `builtin reviewsSendDueRequests()`
+			// failed every time it fired although its declaration says "Omit
+			// to run for every store". A builtin that REQUIRES a field still
+			// gets the refusal, and the builtin-step gate (contract_gates.go)
+			// asks this same function, so a load and a run cannot disagree.
+			// Tests: meta_command_empty_object_test.go.
+			break
+		}
 		body, ok := objectArgBody(trimmed)
 		if !ok {
 			return nil, fmt.Errorf("%w: %s() requires a JSON object argument", ErrInvalidArgument, name)
