@@ -24,7 +24,12 @@ import (
 // It passes no depth cap: the load's own prepare step refuses a @loop bound
 // outside the cap before an automation reaches the graph.
 func (l *Loader) checkLoops(loaded []*Automation) (*LoopGraph, []automationLoadProblem) {
-	g := BuildLoopGraph(loaded, newFunctionSource(l.functions, l.registry), 0)
+	return l.checkLoopsWith(loaded, l.freshFunctionSource())
+}
+
+// checkLoopsWith is checkLoops over the function source a load pass built.
+func (l *Loader) checkLoopsWith(loaded []*Automation, source FunctionSource) (*LoopGraph, []automationLoadProblem) {
+	g := BuildLoopGraph(loaded, source, 0)
 	var out []automationLoadProblem
 	for _, p := range g.Problems {
 		out = append(out, automationLoadProblem{

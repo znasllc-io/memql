@@ -212,6 +212,12 @@ func (l *Loader) compileMemQL(source, path string) (*Automation, error) {
 // slice of a file placed on its line there: a parse error or a refusal is
 // reported where authored has it (memql#5364).
 func (l *Loader) compileMemQLFrom(authored, source, path string) (*Automation, error) {
+	return l.compileMemQLIn(l.freshFunctionSource, authored, source, path)
+}
+
+// compileMemQLIn is compileMemQLFrom reading the function source sources
+// hands it: a load pass's, built once for the pass (passFunctionSource).
+func (l *Loader) compileMemQLIn(sources functionSourceOf, authored, source, path string) (*Automation, error) {
 	// An unknown / dead / retired annotation on an automation (#2712) is
 	// refused by the parser below, against the annotation registry, when
 	// parseResolveCompile parses the source (memql#5359) -- the same gate
@@ -285,7 +291,7 @@ func (l *Loader) compileMemQLFrom(authored, source, path string) (*Automation, e
 		automation.Preconditions = preconditions
 	}
 
-	if err := l.prepareBeforeWrite(&automation); err != nil {
+	if err := l.prepareBeforeWrite(&automation, sources); err != nil {
 		return nil, err
 	}
 
@@ -303,7 +309,7 @@ func (l *Loader) compileMemQLFrom(authored, source, path string) (*Automation, e
 	}
 	// @loop and @mode (epic memql#5380), judged against the trigger filter
 	// prepareExpressions just parsed (loop_prepare.go).
-	functionSource := newFunctionSource(l.functions, l.registry)
+	functionSource := sources()
 	automation.Reads = computeReads(&automation, functionSource)
 	automation.JournalTriggerReads = computeJournalTriggerReads(&automation, functionSource)
 	if err := prepareLoopAndMode(&automation); err != nil {
@@ -795,7 +801,7 @@ func (l *Loader) parseJSON(data []byte, path string) (*Automation, error) {
 		return nil, fmt.Errorf("automation must have at least one step")
 	}
 
-	if err := l.prepareBeforeWrite(&automation); err != nil {
+	if err := l.prepareBeforeWrite(&automation, l.freshFunctionSource); err != nil {
 		return nil, err
 	}
 
@@ -818,7 +824,7 @@ func (l *Loader) parseJSON(data []byte, path string) (*Automation, error) {
 	if err := prepareDeployerFleetContract(&automation); err != nil {
 		return nil, err
 	}
-	functionSource := newFunctionSource(l.functions, l.registry)
+	functionSource := l.freshFunctionSource()
 	automation.Reads = computeReads(&automation, functionSource)
 	automation.JournalTriggerReads = computeJournalTriggerReads(&automation, functionSource)
 
