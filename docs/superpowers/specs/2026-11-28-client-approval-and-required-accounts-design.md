@@ -432,7 +432,10 @@ first half of step 1 (what adds); the second half adds its own.
   the primary account's owner before it does anything else.
 - **A cluster with no owner.** A developer or admin who creates a client account
   there keeps it, as before, and nothing is refused. The one-time pass waits until
-  the cluster has its owner, then moves such accounts to him.
+  the cluster has its owner, then moves the accounts that exist when it runs. It
+  runs once: an account created after it has completed, at a moment when the
+  primary account names nobody active, stays with its creator and nothing moves
+  it later.
 - **How a client admits a primary person.** Before this work nobody but the cluster
   owner and primary developers could place a person who was not yet in an account;
   a client's own people could only invite. An account's own managers (Admin and
@@ -461,9 +464,11 @@ first half of step 1 (what adds); the second half adds its own.
   theirs.
 - **The hand-on is recorded and retried.** The removal writes its intent in the same
   transaction; a background runner works it until done, backing off when it keeps
-  failing. The engine restores the stored owner on every other write to these rows,
-  so the hand-on is the one write allowed to change an owner, and only when the
-  cluster itself makes it.
+  failing. For the organization-owned kinds (`organizationOwnedConcept`: the site,
+  the package and the campaign kinds) the engine restores the stored owner on
+  every other write, so the hand-on is the one write allowed to change their
+  owner, and only when the cluster itself makes it. A pipeline and its channels
+  pass too but are not on that list, so the restore does not cover them.
 - **An admin who creates a client account** keeps reading and editing that
   account's own record through their Developer place in it. Without this the
   stand-in would have hidden from an admin the account they had just created.
@@ -478,8 +483,12 @@ first half of step 1 (what adds); the second half adds its own.
   account's owner. A primary person who has a membership nobody in the account
   gave, and who owns something built there, becomes a Developer of the account
   whatever role that membership said, as D12 says for everybody the pass places.
-  What the pass would tell a client's owner is kept in a second table; step 2
-  sends it.
+  What the pass would tell a client's owner is kept in a second table, only for
+  an account whose owner is an active person who is not primary staff, and it
+  lists the people the pass placed, not a previous owner it kept; step 2 sends
+  it. The pass is one transaction under the account authority lock with a
+  two-minute deadline: an installation where that does not fit rolls back and
+  retries for ever, so it is measured before a large installation takes it.
 
 Found on the way and not changed, for the owner to decide:
 

@@ -1467,8 +1467,9 @@ only apps within the primary owner's account ceiling. `accountAccess` supplies
 the reduced management roster. See the
 [design record](docs/superpowers/specs/2026-11-26-account-hierarchy-design.md).
 
-**Client approval, first half (2026-11-29; it ADDS, and no read of primary staff
-changes yet; [design record](docs/superpowers/specs/2026-11-28-client-approval-and-required-accounts-design.md)).**
+**Client approval, first half (2026-11-29; it ADDS; the one read of primary staff
+it changes is an account's own row, for an operator in that account
+(`accountInRowAdmits`); [design record](docs/superpowers/specs/2026-11-28-client-approval-and-required-accounts-design.md)).**
 Primary staff (`auth.IsClusterOperator` on the STORED role) are IN a client account
 when they own it or their `acct-<id>` membership COUNTS: `clientApprovedBy` names
 someone else then in the account at Admin+ above the role given (`writeMember`,
@@ -1479,11 +1480,13 @@ forms. A client's Admin+ may place primary staff (`placesNewMembers`). An accoun
 primary developer or admin creates is owned by the active person `self.ownerUserId`
 names, the creator a `creator` Developer (`account_stand_in.go`). A removal hands the
 15 BUILT kinds, never records, to the account's owner (`account_row_pass.go`) via an
-`account_owner_hand_on` intent retried from 30 s doubling to 1 h (`account_hand_on.go`),
-the ONE write past the owner restore (marked, internal origin, synthetic actor).
-`auth.ContextWithUnattendedAccount` has two callers; `unattended_callers_test.go` gates
-a third. The one-time pass (`client_boundary_pass.go`) runs once, from
-`ClientBoundaryRunner` on every node.
+`account_owner_hand_on` intent per person, retried from 30 s doubling to 1 h
+(`account_hand_on.go`), the ONE write past `organizationRestore` (marked, internal
+origin, synthetic actor), which covers `organizationOwnedConcept` only: not pipelines
+or channels. `auth.ContextWithUnattendedAccount` has two callers;
+`unattended_callers_test.go` gates a third. The one-time pass (`client_boundary_pass.go`) runs once, from
+`ClientBoundaryRunner` on every node, in ONE transaction under the authority lock and
+a 2-minute deadline: measure it before a large installation takes it.
 
 **A GRANT is what a person or a group holds over and above their role** (epic
 memql#5287): `v1:rbac:grant`, one `allow` / `deny` per `(verb, resource)`,

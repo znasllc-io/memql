@@ -872,9 +872,14 @@ leave their account before transferring ownership.
 Who may put somebody who is not yet in the account into it
 (`placesNewMembers`, `component/memql/account_access.go`):
 
-- the cluster owner, in any account;
+- the cluster owner, in any account (an older rule; the hierarchy fixture's
+  own setup, `seedHierarchy` in `component/memql/account_access_db_test.go`,
+  places four people this way);
 - standing staff (primary developers and above), in a client account, anybody
-  who is not standing staff themselves;
+  who is not standing staff themselves (an older rule, pinned by
+  `TestAccountHierarchyStaffDoesNotPlacePeerStaff` and
+  `TestAccountHierarchyStaffRuleStaysOffThePrimaryAccount` in
+  `component/memql/account_access_staff_db_test.go`);
 - a client account's own Owner, Developers and Admins, judged by the role the
   account gave them and never by a cluster role, but only **primary staff**:
   people whose stored cluster role is unscoped and at admin rank or above. The
@@ -890,6 +895,46 @@ Everybody else arrives through an account invitation. A client's manager who
 names anybody else is refused with
 `account_member_refused: add people through an account invitation first`
 (`TestAnAccountsManagerStillCannotPlaceAStranger`).
+
+For legacy unbound groups, `update` on `group`, plus rank governance: a caller may add or remove somebody
+who ranks **strictly below** them, and may remove themselves. **Nobody adds
+themselves** -- that is the escalation guard, not politeness. Note that
+developer (300) outranks admin (200), so an admin may not place a developer.
+
+Every refusal is a typed code the OS keys its copy on:
+`group_self_add_refused`, `group_member_rank_not_below_caller`,
+`group_account_active`, `group_not_active`, `group_capability_missing`.
+
+### Staff are a rule, not rows
+
+Everyone at **developer rank and above is a standing member of every
+account-kind group**. Applied by the engine as a rule, not written as rows:
+rows drift -- a developer hired next month is in no group until something adds
+them -- and a rule does not. Their scope lowers to "any tied row", and to no
+untied one. No query returns them, because there is nothing to return.
+
+The **account rows themselves** follow the same line: staff (developer and
+above among cluster operators, never a client-scoped role and never an unranked
+server actor; `accountsStaff` in `component/memql`) read and manage every
+client's `v1:accounts:account` row, whoever owns it. An admin's view of account
+rows stays bounded by the concept's rank tier (`rankVisible`): accounts owned at
+or below the admin's rank. The SQL filter and the row gate both ask
+`accountsStaff`, so they never disagree about a row (a disagreement reads as a
+short page, and a short page as the end of the list).
+
+Because the primary owner stands in for an account an admin creates
+([Creating a client account](#creating-a-client-account)), that rank bound
+would hide from the admin the account they just made. So primary staff who are
+in a client account also read its `v1:accounts:account` row, and edit it when
+the account gave them Developer or above (`accountInRowAdmits` and its SQL
+half, `component/memql/account_stand_in.go`; both read `clientAccountRoles`).
+They read no other account the owner holds
+(`TestAnAdminStillReadsAndEditsTheAccountTheyCreated`,
+`TestAnOperatorBelowDeveloperInAnAccountReadsItsRowAndCannotWriteIt`,
+`TestAnAdminDoesNotReadTheOwnersOtherAccounts`,
+`TestAPageOfAccountsIsFullForAnAdminInSome`). For the creator this keeps the
+read they had before the stand-in. For anybody else the account places, such as
+an admin its owner adds, it is a new read of that account's own row.
 
 ### Client approval: who is in a client account
 
@@ -935,10 +980,11 @@ replica is seen by the next request to another
 (`TestTheResolverAgreesWithTheAccountState`,
 `TestAPlaceGivenOnOneReplicaIsSeenByTheOther`).
 
-**None of this yet changes what primary staff can read.** Being in a client
-account is recorded and answered, and the only read that asks it is the
-account row in [Staff are a rule, not rows](#staff-are-a-rule-not-rows).
-Standing staff still manage every client account as its Developer, and primary
+**This changes one read of primary staff, and only one.** Primary staff who
+are in a client account read that account's own `v1:accounts:account` row
+([Staff are a rule, not rows](#staff-are-a-rule-not-rows)); for an admin the
+account's owner adds, that row is new to them. Nothing else they read changes:
+standing staff still manage every client account as its Developer, and primary
 staff still reach every account's rows. The boundary that limits primary staff
 to the client accounts they are in is the next change and is not built.
 
@@ -964,7 +1010,11 @@ On a cluster whose primary account names no active owner, the creator keeps
 the account, as before, and nothing is refused
 (`TestWithNoNamedPrimaryOwnerTheCreatorKeepsTheAccount`,
 `TestAPrimaryAccountNamingAnInactivePersonStandsNobodyIn`). The one-time pass
-below names the owner and moves such accounts to them.
+below moves the accounts that exist when it runs, once it can name an active
+owner, and it runs once. An account created after the pass has completed, at a
+moment when the primary account names nobody active, stays with its creator, and
+nothing moves it later (by construction: `namedPrimaryOwner` answers nobody and
+the pass does not run again; no test pins this).
 
 ### When somebody leaves a client account
 
@@ -998,28 +1048,34 @@ A kind on neither list stays, and `TestEveryOrganizationKindIsClassified`
 fails until whoever adds a kind decides which it is.
 
 The hand-on survives a crash, a timeout and a replica change. The removal
-writes one intent row (`account_owner_hand_on`) in its own transaction, the
-call works it right after the commit, and a background runner on every node
-works any intent left open (`component/memql/account_hand_on.go`). Each run
-decides afresh: an account no longer active, or a person back in it,
+writes one intent row per removed person (`account_owner_hand_on`) in its own
+transaction, the call works it right after the commit, and a background runner
+on every node works any intent left open (`component/memql/account_hand_on.go`).
+Each run decides afresh: an account no longer active, or a person back in it,
 completes the intent with nothing moved; otherwise the rows pass to the
-account's current owner. An intent that fails backs off, 30 seconds doubled
-per failure up to an hour, and holds up no other
-(`TestTheHandOnIntentIsWrittenWithTheRemovalAndDone`,
-`TestAFailingHandOnBacksOffAndBlocksNothing`,
+account's current owner (`TestTheHandOnIntentIsWrittenWithTheRemovalAndDone`,
 `TestAPersonAddedBackBeforeTheRunKeepsTheirRows`,
-`TestAnArchivedAccountsHandOnCompletesWithNothingMoved`). Two replicas never
+`TestAnArchivedAccountsHandOnCompletesWithNothingMoved`). An intent that cannot
+finish, because a row refuses its write or because the account has no owner to
+receive, stays open and backs off: 30 seconds doubled per failure, never more
+than an hour. One failing intent does not hold up the others
+(`TestAFailingHandOnBacksOffAndBlocksNothing`,
+`TestALongFailingHandOnStillBacksOffAnHour`). Two replicas never
 work the same intent, and each row moves once
 (`TestAnOpenHandOnIsFinishedOnTheOtherEngine`,
 `TestTwoEnginesHandOnEachRowOnce`). A node serving before the table exists
 still removes the person and hands the rows on directly after the commit
 (`TestARemovalWithTheTableMissingStillHandsTheRowsOn`).
 
-The engine puts the stored owner back on every other write to an
-organization-owned row recorded under an account. The hand-on is the one write
-allowed past that, and only when the cluster itself makes it: a person's
+For the organization-owned kinds (`organizationOwnedConcept`,
+`component/memql/organization_ownership.go`: the site, the package and the
+campaign kinds, among the fifteen) the engine puts the stored owner back on
+every other write to a row recorded under an account. The hand-on is the one
+write allowed past that, and only when the cluster itself makes it: a person's
 context carrying the same mark changes nothing
-(`TestAPersonCarryingTheHandOnMarkDoesNotChangeTheOwner`).
+(`TestAPersonCarryingTheHandOnMarkDoesNotChangeTheOwner`). A pipeline and a
+release channel pass the same way but are not in that list, and the owner
+restore does not cover them.
 
 ### The one-time pass
 
@@ -1037,62 +1093,38 @@ authority lock:
 3. every primary person who owns a row of a kind that passes in a client
    account, and is not in that account, is placed in it as a Developer with
    origin `boundary`, whatever role an uncounted membership of theirs said
+   (`TestThePassPlacesAPrimaryPersonWhoBuiltAClientsSite`). An active
+   membership nobody in the account gave is rewritten to Developer whatever
+   role it said, Admin or Viewer alike
+   (`TestThePassCountsAnActiveMembershipNobodyInTheAccountGave`). A person the
+   account already removed is not put back: the pass records a hand-on intent
+   for them instead, so what they still own there goes to the account's owner
+   as a removal would (`TestThePassDoesNotPutBackSomebodyTheAccountRemoved`);
+4. when step 3 placed anybody in an account whose owner is an active person who
+   is not primary staff, it records those people, by id, name and email, in
+   `client_boundary_notice`, for that owner to be told. The previous owner step
+   2 kept is not listed. An account owned by primary staff gets no notice
    (`TestThePassPlacesAPrimaryPersonWhoBuiltAClientsSite`,
-   `TestThePassCountsAnActiveMembershipNobodyInTheAccountGave`). A person the
-   account removed is not put back: what they still own there is handed to the
-   account's owner, as a removal would
-   (`TestThePassDoesNotPutBackSomebodyTheAccountRemoved`);
-4. when it placed anybody in an account whose owner is an active client
-   person, it records who, by name and email, in `client_boundary_notice`, for
-   that owner to be told. Nothing sends the notice yet
-   (`TestThePassPlacesAPrimaryPersonWhoBuiltAClientsSite`,
-   `TestThePassTellsNobodyWhenTheOwnerIsPrimaryStaff`).
+   `TestThePassTellsNobodyWhenTheOwnerIsPrimaryStaff`). Nothing sends the
+   notice yet: nothing reads the table (no test pins this).
 
 Its completion is recorded in `client_boundary_state` in the same transaction,
-so it runs once, and a pass stopped half way left nothing and runs again
-(`TestThePassRunsOnce`, `TestTwoNodesRunningThePassPlaceEachPersonOnce`, in
-`component/memql/client_boundary_pass_db_test.go`). On a cluster with no owner
-yet it writes nothing, asks again every five minutes and logs why
+so it runs once (`TestThePassRunsOnce`,
+`TestTwoNodesRunningThePassPlaceEachPersonOnce`, in
+`component/memql/client_boundary_pass_db_test.go`). A pass stopped half way
+left nothing and runs again, by construction, because everything it writes is
+in that one transaction; no test stops one half way. On a cluster with no
+owner yet it writes nothing, asks again every five minutes and logs why
 (`TestThePassWaitsForAClusterWithNoOwner`, `TestTheRunnerSaysWhyItWaits`).
 There is no switch.
 
-For legacy unbound groups, `update` on `group`, plus rank governance: a caller may add or remove somebody
-who ranks **strictly below** them, and may remove themselves. **Nobody adds
-themselves** -- that is the escalation guard, not politeness. Note that
-developer (300) outranks admin (200), so an admin may not place a developer.
-
-Every refusal is a typed code the OS keys its copy on:
-`group_self_add_refused`, `group_member_rank_not_below_caller`,
-`group_account_active`, `group_not_active`, `group_capability_missing`.
-
-### Staff are a rule, not rows
-
-Everyone at **developer rank and above is a standing member of every
-account-kind group**. Applied by the engine as a rule, not written as rows:
-rows drift -- a developer hired next month is in no group until something adds
-them -- and a rule does not. Their scope lowers to "any tied row", and to no
-untied one. No query returns them, because there is nothing to return.
-
-The **account rows themselves** follow the same line: staff (developer and
-above among cluster operators, never a client-scoped role and never an unranked
-server actor; `accountsStaff` in `component/memql`) read and manage every
-client's `v1:accounts:account` row, whoever owns it. An admin's view of account
-rows stays bounded by the concept's rank tier (`rankVisible`): accounts owned at
-or below the admin's rank. The SQL filter and the row gate both ask
-`accountsStaff`, so they never disagree about a row (a disagreement reads as a
-short page, and a short page as the end of the list).
-
-Because the primary owner stands in for an account an admin creates
-([Creating a client account](#creating-a-client-account)), that rank bound
-would hide from the admin the account they just made. So primary staff who are
-in a client account also read its `v1:accounts:account` row, and edit it when
-the account gave them Developer or above (`accountInRowAdmits` and its SQL
-half, `component/memql/account_stand_in.go`; both read `clientAccountRoles`).
-They read no other account the owner holds
-(`TestAnAdminStillReadsAndEditsTheAccountTheyCreated`,
-`TestAnOperatorBelowDeveloperInAnAccountReadsItsRowAndCannotWriteIt`,
-`TestAnAdminDoesNotReadTheOwnersOtherAccounts`,
-`TestAPageOfAccountsIsFullForAnAdminInSome`).
+**Its limit.** The whole pass is one identity load and, per active client
+account, the account index reads for the kinds that pass, all in one
+transaction that holds the account authority lock (which every identity write
+waits on) under a two-minute deadline. An installation where that does not fit
+rolls back and retries for ever, and the pass never completes. Measure it on
+data the size of a large installation before that installation takes this
+release.
 
 ### Two ways a person lands in a group
 
