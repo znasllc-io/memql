@@ -52,7 +52,8 @@
 > (Task A5): there is no runner; Push B gives the cluster owner an action that previews
 > and runs it. It makes existing memberships of primary staff count as they stand and
 > places as Developer only a builder with no membership row. (3) Grants on a client
-> account's groups do not bind primary staff. The full list is `pushA-fix-wave.md` in
+> account's groups bind a primary person only in decisions about THAT account; in every
+> other decision they are left out. The full list is `pushA-fix-wave.md` in
 > the plan's workspace, and the design record's "Decisions made while building" says
 > why.
 
@@ -626,9 +627,12 @@ These are decided. A task that finds one of them inconvenient stops and reports.
   switch. Nothing starts the placement: the cluster owner previews it and runs it from
   Accounts, once (Task B11). Until then a primary person who was never admitted reads
   only the primary account and the client accounts they own.
-- **A client group's grants never bind primary staff**, in either direction (Push A as
-  fixed). Being placed in a client's group gives a primary person the role the account
-  gave, in that account, and changes nothing else about what they may do.
+- **A client group's grants bind a primary person only in decisions about that
+  account** (Push A as fixed): in a decision about the cluster or another account they
+  take no part, allow and deny alike; in a decision about the account itself they bind
+  every member, primary staff included, as on `main` (a deny on a client's group keeps
+  them out of that organization's data). Being placed in a client's group changes
+  nothing about what a primary person may do anywhere else.
 - **Inside a client account only the ROLE binds a primary person.** The account's app
   list and the person's app assignment do not: for an `app:` resource the answer is what
   their cluster role and grants give today, except that a Viewer holds no verb but
@@ -1597,10 +1601,11 @@ names and arguments do not change.
   for anybody outside. `placedBy` tells the three origins Push A added apart
   (`"transfer"`, `"creator"`, `"boundary"`); the screen of Task B16 words each, where
   today it shows all three as "added".
-- A client group's grants never bind primary staff (Push A as fixed), so `d`, the
-  decision this function starts from, already holds nothing a client's group gave or
-  took: "what their cluster role and grants give" means their role, their own grants,
-  and the grants of groups that are not a client account's.
+- A client group's grants bind a primary person only in decisions about that account
+  (Push A as fixed). `d`, the decision this function starts from for an account, is
+  already made with that account's groups and the groups of no account, all binding:
+  "what their cluster role and grants give" means their role, their own grants, that
+  account's group grants, and the grants of groups that belong to no account.
 
 **Existing tests this task rewrites** (`account_access_staff_db_test.go`, read whole):
 
@@ -2942,13 +2947,15 @@ the cluster owner's one kept power, seeing its people.
   sentence "only a manager of that client account changes what its people and groups
   may open". A group with no account, a group of `self` and a primary person are judged
   as today.
-- **Whom a grant binds is not this task's.** A grant on a client account's group never
-  binds a primary person in that group, in either direction, and the writer's rank
-  check does not count such a person among the people a grant on that group would bind
-  (Push A as fixed: `component/auth/grant_resolver.go`, `integrations/rbac/grants.go`).
-  This task adds who may WRITE and READ a client's grants and leaves both of those
-  rules exactly as they are: the manager test above is asked in addition to the rank
-  check, never in its place.
+- **Whom a grant binds is not this task's.** A grant on a client account's group binds
+  a primary person in that group only in decisions about that account (Push A as
+  fixed: `component/auth/grant_resolver.go`), and the writer's rank check
+  (`integrations/rbac/grants.go`) is exactly `main`'s, so a grant on a client's group
+  that would bind a primary person above the writer is refused as on `main`. This task
+  adds who may WRITE and READ a client's grants and leaves both of those rules exactly
+  as they are: the manager test above is asked in addition to the rank check, never in
+  its place. Whether an account's own manager may write a grant over a primary person
+  of higher rank inside their account is a question for the owner, listed in Task B16.
 - **Reading somebody's access** (`effectiveAccessForSubject`): `groupAccess` for a
   client account's group, and `personAccess` for a person `MayManageClientPerson`
   refuses, answer `access_caller_not_permitted` unless the caller is a manager of the
