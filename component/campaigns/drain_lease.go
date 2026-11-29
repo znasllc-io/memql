@@ -48,10 +48,16 @@ import "context"
 // a rolling deploy, a drained machine, a crash its kernel reports -- closes the
 // session, PostgreSQL releases the lock, another node's leader takes it on its
 // next poll (every 10 s) and that node drains on its next pass. A holder that
-// loses its connection without closing it -- its machine vanishes, or the
-// network between it and the database fails -- keeps the lock until PostgreSQL
-// notices the session is gone (its TCP keepalive), and until then no node
-// drains: the window every placed schedule already has. With the database
+// goes silent without closing its connection -- its machine vanishes, or the
+// network between it and the database fails -- sends no more statements, and
+// PostgreSQL ends its session once it has been idle for 30 s (the lease
+// session's idle_session_timeout, cronLeaderIdleSessionTimeout in
+// component/automations/cron_leader.go), which releases the lock: the drain
+// moves in about half a minute plus one poll. Without that bound the session
+// outlived its client for as long as TCP keepalive took, about 2 h 11 min on
+// production's defaults (measured 2026-11-29), and no node drained meanwhile;
+// a database that refuses the setting still leaves that window, and the cron
+// leader logs one warning per session when it does. With the database
 // unreachable no node holds the lease and nothing drains, the cron leader's
 // fail-closed stance -- a delayed message can be sent later, a duplicate
 // cannot be recalled.
@@ -96,7 +102,9 @@ import "context"
 // nothing, the lease is asked on every pass, and the node's own counters and
 // ramp are kept), app/campaign_drain_lease_db_test.go (two replicas over one
 // database: one drains, a survivor takes over, a node with campaigns disabled
-// never takes the lease).
+// never takes the lease), and
+// component/automations/cron_leader_session_db_test.go (a silent holder's
+// session is ended by the server and another leader takes the lease).
 
 // DrainLeaseScope names the cron leader scope the campaign drain runs under.
 // Every node that drains registers the same scope, so they share one lease.

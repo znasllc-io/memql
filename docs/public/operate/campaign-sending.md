@@ -1298,11 +1298,15 @@ work.
   that loses it logs that it no longer does.
 - **Failover.** When the holder stops (a rollout, a drained machine, a crash),
   its session ends, the lock is released and another node takes it within about
-  10 seconds; it drains on its next pass. If the holder loses its connection
-  without closing it (its machine disappears, or the network between it and
-  the database fails), PostgreSQL keeps the lock until it notices the session
-  is gone, and nothing drains until then, as with every schedule the cron
-  leader places.
+  10 seconds; it drains on its next pass. If the holder goes silent without
+  closing its connection (its machine disappears, or the network between it
+  and the database fails), PostgreSQL ends its session after 30 seconds
+  without a statement, because the cron leader sets `idle_session_timeout` on
+  its own session, and the lease moves in about half a minute plus one poll.
+  A database that refuses that setting leaves the lease working with the old
+  window instead, the session lasting until TCP keepalive ends it (about two
+  hours with default kernel settings), and each engine node logs `cron leader:
+  could not bound the lease session's idle time` when it connects.
 - **No database.** With the database unreachable no node holds the lease and
   nothing drains. A delayed message can be sent later; a duplicate cannot be
   recalled.
@@ -2605,7 +2609,7 @@ Still perfectly reasonable, and unchanged:
 | `startSend` refuses: "over the ceiling" | The audience is larger than `MEMQL_CAMPAIGNS_MAX_AUDIENCE` (default 250,000). Nothing is technically wrong with a send that size — raise it if you mean it, or check the audience is scoped the way you think. |
 | Scheduled campaign did not send | Read the campaign row's `lastError` — the fire-time preflight records its reason there. An environment refusal (no sender, no unsubscribe config) retries; an authoring one leaves the campaign `failed`. |
 | Scheduled campaign sent later than its time | Expected after downtime: a late send is sent rather than dropped. The log line carries `lateBy`. |
-| Campaign stuck at `sending`, counters not moving | Check the job's `throttledUntil` — the provider parked it. Otherwise find the node whose last drain-lease log line says it `holds the campaign drain lease`: that node drains, and needs a configured sender. If no node holds it, `MEMQL_CAMPAIGNS_ENABLED` is off everywhere, no node reaches the database, or the last holder's machine vanished and PostgreSQL still keeps its session ([one node drains at a time](#one-node-drains-at-a-time)). |
+| Campaign stuck at `sending`, counters not moving | Check the job's `throttledUntil` — the provider parked it. Otherwise find the node whose last drain-lease log line says it `holds the campaign drain lease`: that node drains, and needs a configured sender. If no node holds it, `MEMQL_CAMPAIGNS_ENABLED` is off everywhere, no node reaches the database, or the last holder vanished within about the last half minute and PostgreSQL has not yet ended its session. If the engine logged `could not bound the lease session's idle time`, that last window is the database's TCP keepalive instead, hours by default ([one node drains at a time](#one-node-drains-at-a-time)). |
 | The warming ramp never advances | Read `warmupStateForIdentity`'s `reason` — it names which condition is unmet. Most often the step has not sent `_WARMUP_MIN_VOLUME_PER_STEP` messages yet, which is the ramp refusing to treat a clean rate over four messages as evidence. |
 | The warming ramp is enabled and nothing paces | Check the boot log for a malformed `MEMQL_CAMPAIGNS_WARMUP_STEPS`; the ramp disables itself rather than inventing a ladder. |
 | Bounces never appear on the suppression list | The source is not in `MEMQL_CAMPAIGNS_FEEDBACK_SOURCES`, or its format is misspelled (a misspelling is dropped, not defaulted). Check `inboundRequestsByStatus(status: "failed")` for payloads that arrived and could not be read. |
