@@ -17,20 +17,14 @@ package rbac
 //     caller THEMSELVES through auth.CapableFor, so a grant naming the caller
 //     counts. Nobody hands out, or denies, an app they do not have.
 //  3. The subject ranks no higher than the caller. A user subject ranks as
-//     their role; a group subject ranks as the highest-ranked ACTIVE member
-//     its grants bind, so a developer cannot deny an app to a group that
-//     contains the owner. A CLIENT ACCOUNT'S group does not bind the primary
-//     staff in it (component/memql's GroupsBinding), so they do not rank it
-//     either: see subjectRank. An empty group ranks zero. An unresolvable
-//     rank DENIES.
+//     their role; a group subject ranks as its highest-ranked ACTIVE member,
+//     so a developer cannot deny an app to a group that contains the owner.
+//     An empty group ranks zero. An unresolvable rank DENIES.
 //  4. Nobody grants to themselves, mirroring the membership rule that nobody
 //     adds themselves to a group.
 //
-// Only the owner can therefore write a grant that names an owner, or a group
-// an owner is in when the grant is written. The rule is asked at the write:
-// a grant written first binds whoever joins the group later. A client
-// account's group is the exception that needs no such care, because its
-// grants never bind primary staff at all.
+// Only the owner can therefore write a grant whose subject is an owner, and
+// not for themselves, so no grant ever bars the cluster owner.
 //
 // Each refusal is a typed code the OS prints beside the control. The codes
 // are the contract; the sentences are for the person reading them.
@@ -578,23 +572,6 @@ func (i *Integration) checkGrantAuthority(ctx context.Context, access *component
 // group's highest-ranked active member (zero for an empty group). A subject
 // that does not exist, or a group that is not active, is `grant_unknown_subject`;
 // a user whose role ranks 0 is unresolvable, and denies.
-//
-// PRIMARY STAFF DO NOT RANK A CLIENT ACCOUNT'S GROUP. The rule asks whether the
-// grant would bind somebody the caller may not bind, and a client account's
-// group binds no primary staff: the resolver leaves it out for anybody whose
-// stored role is a cluster operator's (component/memql's GroupsBinding). So a
-// member like that is skipped here, in a group whose accountId names a client
-// account (neither empty nor `self`). Without the skip the group would rank as
-// its highest primary member. The primary owner stands in for every client
-// account staff create, and is in its group from the start, so only the owner
-// could give such a client its apps; and one primary developer placed in a
-// client's group would lock that client's own administrator out of it. The
-// client's own members rank the group as before, and so does everybody in a
-// group that is not a client account's.
-// Regressions: TestADeveloperGrantsToAClientsGroupTheOwnerIsIn,
-// TestAClientsAdministratorWritesAGrantForAGroupAPrimaryDeveloperIsIn,
-// TestADeveloperCannotGrantToAGroupOfNoAccountTheOwnerIsIn (database), and the
-// group cases of TestGrantSetGuards and TestGrantSetGroupRules.
 func (i *Integration) subjectRank(ctx context.Context, spec grantSpec) (int, grantDecision) {
 	switch spec.kind {
 	case componentAuth.SubjectKindUser:
@@ -612,14 +589,13 @@ func (i *Integration) subjectRank(ctx context.Context, spec grantSpec) (int, gra
 		}
 		return rank, grantDecision{}
 	case componentAuth.SubjectKindGroup:
-		active, account, found, err := i.groupState(ctx, spec.subject)
+		active, found, err := i.groupIsActive(ctx, spec.subject)
 		if err != nil {
 			return 0, refuseGrant("", codeGrantUnknownSubject, "the group could not be read: "+err.Error())
 		}
 		if !found || !active {
 			return 0, refuseGrant("", codeGrantUnknownSubject, "no active group by that id")
 		}
-		clientAccountGroup := account != "" && account != "self"
 		members, err := i.groupMemberIds(ctx, spec.subject)
 		if err != nil {
 			return 0, refuseGrant("", codeGrantUnknownSubject, "the group's members could not be read: "+err.Error())
@@ -633,11 +609,6 @@ func (i *Integration) subjectRank(ctx context.Context, spec grantSpec) (int, gra
 			if !found {
 				// A membership row pointing at a user who is gone or
 				// deactivated places nobody; it does not rank the group.
-				continue
-			}
-			if clientAccountGroup && componentAuth.IsClusterOperator(componentAuth.Role(role)) {
-				// Primary staff: this group's grants do not bind them, so
-				// they do not rank it (the function's own comment).
 				continue
 			}
 			rank := componentAuth.RoleRank(componentAuth.Role(role))
@@ -756,16 +727,14 @@ func (i *Integration) userRole(ctx context.Context, userId string) (role string,
 	return strings.ToLower(strings.TrimSpace(role)), true, nil
 }
 
-// groupState reads one group's lifecycle flag and the bare id of the account
-// it is tied to ("" for a group tied to none).
-func (i *Integration) groupState(ctx context.Context, groupId string) (active bool, account string, found bool, err error) {
+// groupIsActive reads one group's lifecycle flag.
+func (i *Integration) groupIsActive(ctx context.Context, groupId string) (active bool, found bool, err error) {
 	rows, err := i.rows(ctx, `query groupById(groupId: `+langparser.QuoteString(groupId)+`)`)
 	if err != nil || len(rows) == 0 {
-		return false, "", false, err
+		return false, false, err
 	}
 	status, _ := rows[0]["status"].(string)
-	account, _ = rows[0]["accountId"].(string)
-	return strings.TrimSpace(status) == "active", memql.BareShortId(strings.TrimSpace(account)), true, nil
+	return strings.TrimSpace(status) == "active", true, nil
 }
 
 // groupMemberIds reads the user ids of a group's ACTIVE memberships.

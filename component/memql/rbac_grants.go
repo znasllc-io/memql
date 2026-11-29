@@ -73,7 +73,13 @@ var _ auth.GroupBindingSource = graphGrantSource{}
 // binds a primary person as it binds the client's own people: a deny there
 // keeps them out of that organization's data
 // (app's TestScopedEmailStatisticsThroughWireHonorsOrganizationDenials), and a
-// decision about another account never carries the group.
+// decision about another account never carries the group. One decision about
+// an account is not made there: integrations/groups'
+// requireOrganizationCapability judges a cluster operator's management of an
+// account's groups with their whole subject, as a question about the cluster,
+// so this rule leaves a client's group out of it and its grants on `group` do
+// not bind the primary staff in it. That is left for a decision; no test pins
+// it.
 //
 // WHAT IS LEFT ALONE. Anybody who is not primary staff, a custom group tied to
 // no account, and a group of the primary account answer exactly as before.

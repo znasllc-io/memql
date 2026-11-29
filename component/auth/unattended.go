@@ -6,14 +6,15 @@ import "context"
 // docs/superpowers/specs/2026-11-28-client-approval-and-required-accounts-design.md,
 // step 1, client approval).
 //
-// Primary staff reach a client account's rows only when that account admitted
-// them. That boundary judges a PERSON reading or writing. Some work is not a
-// person at all: the server acts for a row of one account with nobody
-// watching, and borrows the authority of the row's owner to do it. Judged as
-// that owner, a shopper's form posted to a client's storefront would be refused
-// because the client never admitted the operator who happens to own the site,
-// and the shopper would see a broken page for a decision nobody made about
-// them.
+// Once the client boundary is built, primary staff will reach a client
+// account's rows only when that account admitted them. It is not built yet,
+// and nothing reads the mark below yet. That boundary will judge a PERSON
+// reading or writing. Some work is not a person at all: the server acts for a
+// row of one account with nobody watching, and borrows the authority of the
+// row's owner to do it. Judged as that owner, a shopper's form posted to a
+// client's storefront would be refused because the client never admitted the
+// operator who happens to own the site, and the shopper would see a broken
+// page for a decision nobody made about them.
 //
 // The key below marks such work, with the account it is done for, so the
 // boundary can tell "the owner is reading" from "the server is acting for this
