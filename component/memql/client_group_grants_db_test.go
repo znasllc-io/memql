@@ -33,13 +33,16 @@ import (
 const (
 	clientGroupApp  = "app:deployables"
 	clientGroupPart = "app:deployables/deploy"
+	// An app no role of clientGroupWorld's opens, which the client's account
+	// carries (seedHierarchy gives it Deployables and Email).
+	clientGroupOtherApp = "app:email"
 )
 
 // clientGroupWorld is the hierarchy fixture written through A (two client
 // accounts, `client` and `other`, each with its own group), with three primary
 // people nobody has added anywhere (dev, dev2, adm), a role level in which
-// every role reads Deployables and only the owner and developers deploy, and
-// the two probe constructs on B.
+// every role reads Deployables, only the owner and developers deploy and no
+// role opens Email, and the two probe constructs on B.
 func clientGroupWorld(t *testing.T) (a, b *MemQLEngine) {
 	t.Helper()
 	a, b, _, _, _ = livenessEngines(t)
@@ -210,46 +213,49 @@ func TestAClientGroupsAllowReachesAPrimaryAdminInThatAccountAndNowhereElse(t *te
 	requireInGroup(t, b, "adm", "acct-client")
 	// A custom group OF the client account: it is the group's account that
 	// decides, not the acct- prefix of an account's own group.
-	const review = clientGroupApp + "/review"
 	seedGroup(t, a, "client-reviewers", "Reviewers", "custom", "client")
 	seedMembership(t, a, "client-reviewers", "adm", "active")
 	seedMembership(t, a, "client-reviewers", "developer-b", "active")
-	require.False(t, decideOn(t, b, "adm", auth.RoleAdmin, auth.VerbExecute, clientGroupPart).Held, "precondition: an admin's role does not deploy")
-	require.False(t, decideAbout(t, b, "adm", auth.RoleAdmin, "client", auth.VerbExecute, clientGroupPart).Held, "precondition: nor for the client")
-
-	writeGrant(t, a, auth.SubjectKindGroup, "acct-client", auth.VerbExecute, clientGroupPart, auth.GrantAllow)
-	writeGrant(t, a, auth.SubjectKindGroup, "client-reviewers", auth.VerbExecute, review, auth.GrantAllow)
+	// What the client's groups allow and an admin's role lacks: an app, a part
+	// of the app his role does open, and a part allowed through the custom
+	// group. Each names the client's own member who holds it from that group.
+	allowed := []struct{ verb, resource, group, member string }{
+		{auth.VerbRead, clientGroupOtherApp, "acct-client", "developer-a"},
+		{auth.VerbExecute, clientGroupPart, "acct-client", "developer-a"},
+		{auth.VerbExecute, clientGroupApp + "/review", "client-reviewers", "developer-b"},
+	}
+	for _, q := range allowed {
+		require.False(t, decideOn(t, b, "adm", auth.RoleAdmin, q.verb, q.resource).Held, "precondition: an admin's role does not hold %s %s", q.verb, q.resource)
+		require.False(t, decideAbout(t, b, "adm", auth.RoleAdmin, "client", q.verb, q.resource).Held, "precondition: nor for the client")
+		writeGrant(t, a, auth.SubjectKindGroup, q.group, q.verb, q.resource, auth.GrantAllow)
+	}
 
 	t.Run("for the cluster it gives him nothing his role lacks", func(t *testing.T) {
-		d := decideOn(t, b, "adm", auth.RoleAdmin, auth.VerbExecute, clientGroupPart)
-		require.False(t, d.Held, "a client group's allow gave a primary admin a part his role lacks, on the cluster")
-		require.Equal(t, auth.SourceRole, d.Source)
-		require.False(t, decideOn(t, b, "adm", auth.RoleAdmin, auth.VerbExecute, review).Held,
-			"a grant on a custom group of a client account reached a primary admin on the cluster")
+		for _, q := range allowed {
+			d := decideOn(t, b, "adm", auth.RoleAdmin, q.verb, q.resource)
+			require.False(t, d.Held, "the allow on %s gave a primary admin %s %s on the cluster, which his role lacks", q.group, q.verb, q.resource)
+			require.Equal(t, auth.SourceRole, d.Source, q.resource)
+		}
 	})
 
 	t.Run("about that organization it applies to him", func(t *testing.T) {
-		d := decideAbout(t, b, "adm", auth.RoleAdmin, "client", auth.VerbExecute, clientGroupPart)
-		require.True(t, d.Held, "the client's allow on its group no longer reaches a primary admin inside that organization")
-		require.Equal(t, auth.SourceGroup, d.Source)
-		require.Equal(t, "acct-client", d.SourceId)
-		d = decideAbout(t, b, "adm", auth.RoleAdmin, "client", auth.VerbExecute, review)
-		require.True(t, d.Held, "the allow on the client's custom group no longer reaches a primary admin inside that organization")
-		require.Equal(t, "client-reviewers", d.SourceId)
+		for _, q := range allowed {
+			d := decideAbout(t, b, "adm", auth.RoleAdmin, "client", q.verb, q.resource)
+			require.True(t, d.Held, "the allow on %s no longer reaches a primary admin inside that organization (%s %s)", q.group, q.verb, q.resource)
+			require.Equal(t, auth.SourceGroup, d.Source, q.resource)
+			require.Equal(t, q.group, d.SourceId, q.resource)
+		}
 	})
 
 	t.Run("the client's own members hold it in both", func(t *testing.T) {
-		for _, question := range []struct{ user, resource, group string }{
-			{"developer-a", clientGroupPart, "acct-client"},
-			{"developer-b", review, "client-reviewers"},
-		} {
-			d := decideOn(t, b, question.user, auth.Role("viewer"), auth.VerbExecute, question.resource)
-			require.True(t, d.Held, "the client's allow no longer reaches its own member %s", question.user)
-			require.Equal(t, auth.SourceGroup, d.Source)
-			require.Equal(t, question.group, d.SourceId)
-			d = decideAbout(t, b, question.user, auth.Role("viewer"), "client", auth.VerbExecute, question.resource)
-			require.True(t, d.Held, "the client's allow no longer reaches its own member %s inside the organization", question.user)
-			require.Equal(t, question.group, d.SourceId)
+		for _, q := range allowed {
+			d := decideOn(t, b, q.member, auth.Role("viewer"), q.verb, q.resource)
+			require.True(t, d.Held, "the allow on %s no longer reaches its own member %s (%s %s)", q.group, q.member, q.verb, q.resource)
+			require.Equal(t, auth.SourceGroup, d.Source, q.resource)
+			require.Equal(t, q.group, d.SourceId, q.resource)
+			d = decideAbout(t, b, q.member, auth.Role("viewer"), "client", q.verb, q.resource)
+			require.True(t, d.Held, "the allow on %s no longer reaches its own member %s inside the organization (%s %s)", q.group, q.member, q.verb, q.resource)
+			require.Equal(t, q.group, d.SourceId, q.resource)
 		}
 	})
 }

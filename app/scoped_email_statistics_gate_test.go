@@ -163,25 +163,15 @@ func TestScopedEmailStatisticsThroughWireHonorsOrganizationDenials(t *testing.T)
 	call("foreign-deny-does-not-stop-own", "", float64(3), true)
 	// Same user's full memberships and foreign ownership cannot lift a role
 	// fence. Changing to an actual operator below is explicit test setup.
-	//
-	// AN OPERATOR IS NOT BOUND BY A CLIENT ACCOUNT'S GROUP. The person is still
-	// a member of both accounts' groups, and b's group still denies Email. As
-	// an operator that deny does not reach them: a client account's group does
-	// not bind primary staff, for an allow or for a deny, in any decision
-	// (component/memql's GroupsBinding). So they read what every operator
-	// reads, b's 17 included: 3 + 17 + 5 + 7. Before that rule the membership
-	// hid b from an operator who would have read it without the membership,
-	// and being put in a client's group must not change what an operator may
-	// do. A deny that names the PERSON still binds them (the loop below).
 	put("v1:identity:user", user, map[string]any{"role": "developer"})
 	wire.Close()
 	wire = newScopedReadWire(t, eng, user, auth.RoleDeveloper)
-	call("operator-in-a-group-that-denies-email", "", float64(32), false)
+	call("operator-with-account-deny", "", float64(15), true)
 	call("operator-orphan", `,accountIds:[`+quote(orphan)+`]`, float64(5), true)
-	call("operator-asks-for-that-account", `,accountIds:[`+quote(b)+`]`, float64(17), false)
+	call("operator-denied-account", `,accountIds:[`+quote(b)+`]`, nil, true)
 	grant(auth.SubjectKindGroup, "g-"+b, "app:email", auth.GrantAllow)
 	grant(auth.SubjectKindGroup, "g-"+b, auth.ResourceData, auth.GrantDeny)
-	call("operator-in-a-group-that-denies-data", "", float64(32), false)
+	call("operator-account-data-deny", "", float64(15), true)
 	for n, resource := range []string{auth.ResourceData, "app:email"} {
 		grant(auth.SubjectKindUser, user, resource, auth.GrantDeny)
 		call(fmt.Sprintf("operator-global-denied-%d", n), "", nil, true)
