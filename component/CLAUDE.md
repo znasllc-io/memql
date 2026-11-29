@@ -286,6 +286,15 @@ The heart of the system - executes all MemQL queries.
   planned across every chunk and index on every call, which costs more as
   chunks and indexes are added. The function keeps plans on its connection,
   never rows.
+- **Lookups by a payload field read one table** - a filter that requires a
+  field a lookup serves (`payloadLookups`) reads candidate ids from
+  `memory_lookup` once the cluster's switch is on, and its old partial index
+  before (`memql/latest_scan_lookup.go`, `lookupPlace`). The database keeps the
+  table in step through triggers; a job drops the old indexes
+  (`database/memory-nodes/lookup_table.go`). **Never add an index to
+  "MemoryNodes"**: every index is planned by every read of every chunk, and
+  `TestMemoryNodesCarriesOnlyTheReviewedIndexes` fails the build on one outside
+  the 13 reviewed. A new lookup is a key in `memorynodes.LookupKeys`.
 
 ---
 

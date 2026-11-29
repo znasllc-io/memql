@@ -1,7 +1,16 @@
 # MemoryNodes lookups: one shared table instead of an index per feature
 
-Design record, 2026-11-29. Status: waiting for the owner's go-ahead to build.
-Nothing is built and no schema has changed.
+Design record, 2026-11-29. Status: built the same day, on the owner's go-ahead
+("Yeah, let's go ahead and do that"), as described here. The code is
+`component/database/memory-nodes/lookup_table.go` (the keys, the job, the
+switch), migration `20261129040000_memory_lookup_table` (the tables and
+triggers), `component/memql/latest_scan_lookup.go` (`lookupPlace`, the read)
+and `component/memql/lookup_table_runner.go` (each node's half); the operator's
+guide is `docs/public/operate/database-platform.md`, "MemoryNodes lookups".
+Two details settled while building: the daily check reads the versions
+written in the last two days, where a write the triggers did not see would be
+(a full check is a refill), and a refill bumps a key's `generation`, so a pass
+that began before it cannot mark the key ready.
 
 This is the fast version. The owner read a cautious plan with waiting days
 and holds, and replaced it the same day: "I don't want to be waiting, like

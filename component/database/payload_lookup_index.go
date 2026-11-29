@@ -28,6 +28,14 @@ import (
 // Built and verified through ensureNamedWorkIndex: the session build lock, one
 // transaction per chunk on a hypertable, and a re-inspection of every chunk
 // before the migration reports success.
+//
+// NO NEW INDEX OF THIS SHAPE (2026-11-29). Twenty-seven of the twenty-nine are
+// replaced by keys of the lookup table and dropped by its job once reads have
+// moved (memory-nodes/lookup_table.go); the old migrations still build them on
+// a new database, which the job then drops. Only the work journal's and the
+// sign-in session's stay. A new lookup is a key of the lookup table:
+// TestMemoryNodesCarriesOnlyTheReviewedIndexes (component/memql) fails the
+// build on a new index on "MemoryNodes".
 
 // lookupEquality is one payload field equal to one string: a further partial
 // condition on a lookup index, so it holds a small slice of a large concept
