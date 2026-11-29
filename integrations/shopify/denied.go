@@ -142,6 +142,17 @@ var reservedSelections = map[string]bool{
 // at the opening indentation. The operation header, the root connection and
 // the paging fields are never candidates (reservedSelections, and the root
 // is handled before this is reached).
+//
+// INSIDE A ONE-LINE OBJECT TOO (2026-11-29). A line's own name was the only
+// thing it matched, so a refused field nested in a one-line object --
+// `primaryDomain { host id ... marketWebPresence { id } ... }` -- stayed in the
+// document. The origin refused it again on every retry, nothing new was
+// learned, and the read gave up on a null answer: fylo-sandbox's shop was
+// refused marketWebPresence and features.usingShopifyBalance on every boot of
+// every node, so it never got its shop row (no currencyCode, no ianaTimezone).
+// A balanced one-line object is now pruned inside (pruneInline), and an object
+// left with no selection goes with it, since `x { }` is not GraphQL.
+// Tests: denied_inline_test.go.
 func pruneSelections(document string, fields []string) string {
 	drop := map[string]bool{}
 	for _, f := range fields {
@@ -170,9 +181,174 @@ func pruneSelections(document string, fields []string) string {
 			}
 			continue
 		}
-		out = append(out, line)
+		pruned, keep := pruneInline(line, drop)
+		if !keep {
+			continue
+		}
+		out = append(out, pruned)
 	}
 	return strings.Join(out, "\n")
+}
+
+// selection is one item of a one-line selection set: `name`, `name(args)`,
+// an alias, or an inline fragment `... on Type`, with its own set when it has
+// one.
+type selection struct {
+	head   string // as written: "name", "metafields(first: 50)", "... on Type"
+	name   string // the field a denial names; empty for an inline fragment
+	set    []selection
+	hasSet bool
+}
+
+// pruneInline removes the dropped fields from a line whose nested object is
+// written on that one line, and reports whether anything is left of it. A
+// line whose braces do not balance (a multi-line opener), or that does not
+// parse as the generator's shape, is returned as it was.
+func pruneInline(line string, drop map[string]bool) (string, bool) {
+	open := strings.IndexByte(line, '{')
+	if open < 0 || strings.Count(line, "{") != strings.Count(line, "}") {
+		return line, true
+	}
+	set, rest, ok := parseSelectionSet(line[open:])
+	if !ok || strings.TrimSpace(rest) != "" {
+		return line, true
+	}
+	kept, changed := pruneSet(set, drop)
+	if !changed {
+		return line, true
+	}
+	if len(kept) == 0 {
+		return "", false
+	}
+	return line[:open] + renderSet(kept), true
+}
+
+// pruneSet drops the named fields, and any object left without a selection.
+func pruneSet(set []selection, drop map[string]bool) ([]selection, bool) {
+	out := make([]selection, 0, len(set))
+	changed := false
+	for _, s := range set {
+		if s.name != "" && drop[s.name] {
+			changed = true
+			continue
+		}
+		if s.hasSet {
+			var inner bool
+			s.set, inner = pruneSet(s.set, drop)
+			changed = changed || inner
+			if len(s.set) == 0 {
+				continue
+			}
+		}
+		out = append(out, s)
+	}
+	return out, changed
+}
+
+func renderSet(set []selection) string {
+	parts := make([]string, 0, len(set))
+	for _, s := range set {
+		if s.hasSet {
+			parts = append(parts, s.head+" "+renderSet(s.set))
+			continue
+		}
+		parts = append(parts, s.head)
+	}
+	return "{ " + strings.Join(parts, " ") + " }"
+}
+
+// parseSelectionSet reads `{ ... }` at the start of s and returns its items
+// and what follows the closing brace.
+func parseSelectionSet(s string) ([]selection, string, bool) {
+	if !strings.HasPrefix(s, "{") {
+		return nil, s, false
+	}
+	s = s[1:]
+	var out []selection
+	for {
+		s = strings.TrimLeft(s, " \t")
+		switch {
+		case s == "":
+			return nil, s, false
+		case s[0] == '}':
+			return out, s[1:], true
+		}
+		var item selection
+		if strings.HasPrefix(s, "...") {
+			rest := strings.TrimLeft(s[3:], " \t")
+			head := "..."
+			if strings.HasPrefix(rest, "on ") {
+				rest = strings.TrimLeft(rest[3:], " \t")
+				typ := selectionName(rest)
+				if typ == "" {
+					return nil, s, false
+				}
+				head, rest = "... on "+typ, rest[len(typ):]
+			}
+			item.head, s = head, rest
+		} else {
+			name := selectionName(s)
+			if name == "" {
+				return nil, s, false
+			}
+			s = s[len(name):]
+			item.head, item.name = name, name
+			if t := strings.TrimLeft(s, " \t"); strings.HasPrefix(t, ":") {
+				// An alias: the field the origin resolves is the next name.
+				t = strings.TrimLeft(t[1:], " \t")
+				field := selectionName(t)
+				if field == "" {
+					return nil, s, false
+				}
+				item.head, item.name, s = name+": "+field, field, t[len(field):]
+			}
+			if strings.HasPrefix(s, "(") {
+				end := matchingParen(s)
+				if end < 0 {
+					return nil, s, false
+				}
+				item.head += s[:end+1]
+				s = s[end+1:]
+			}
+		}
+		if t := strings.TrimLeft(s, " \t"); strings.HasPrefix(t, "{") {
+			set, rest, ok := parseSelectionSet(t)
+			if !ok {
+				return nil, s, false
+			}
+			item.set, item.hasSet, s = set, true, rest
+		}
+		out = append(out, item)
+	}
+}
+
+// matchingParen is the index of the `)` closing the `(` at s[0], skipping
+// string literals, or -1.
+func matchingParen(s string) int {
+	depth, inStr := 0, false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if inStr {
+			if c == '\\' {
+				i++
+			} else if c == '"' {
+				inStr = false
+			}
+			continue
+		}
+		switch c {
+		case '"':
+			inStr = true
+		case '(':
+			depth++
+		case ')':
+			depth--
+			if depth == 0 {
+				return i
+			}
+		}
+	}
+	return -1
 }
 
 // selectionName is the field a selection line starts with: the identifier

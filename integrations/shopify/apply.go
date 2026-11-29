@@ -431,6 +431,20 @@ func (c *Connector) fetchAndMap(ctx context.Context, store Store, spec *generate
 	}
 	raw, present := data[key]
 	if !present {
+		// A denial that nulls a non-null field propagates to the whole
+		// answer -- `"data": null` -- so the object's key is ABSENT, not
+		// null, and the partial answer callWithGrant hands back after the
+		// prune bound lands here. It is the grant, as the null-object branch
+		// below is, and it says so with the origin's words: this read used to
+		// end "answered no shop for " and nothing else (2026-11-29). An
+		// answer with no key and no denial is still a failure to retry.
+		if len(resp.Errors) > 0 && (&AdminError{Errors: resp.Errors}).DeniedOnly() {
+			return nil, false, readAt, memqlsync.Permanent(fmt.Errorf("%w: %s for %s answered no %s beside: %v",
+				memqlsync.ErrNotGranted, spec.FetchOp, gid, key, adminErrors(resp.Errors)))
+		}
+		if len(resp.Errors) > 0 {
+			return nil, false, readAt, fmt.Errorf("shopify: %s answered no %s for %s beside: %v", spec.FetchOp, key, gid, adminErrors(resp.Errors))
+		}
 		return nil, false, readAt, fmt.Errorf("shopify: %s answered no %s for %s", spec.FetchOp, key, gid)
 	}
 	obj, _ := raw.(map[string]any)
