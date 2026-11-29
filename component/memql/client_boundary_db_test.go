@@ -784,3 +784,26 @@ func TestAPersonsOwnSessionReadsNoStoredRole(t *testing.T) {
 	// answers it.
 	require.Equal(t, []string{"client", "other", "self"}, e.approvedOperatorAccounts(forwarded))
 }
+
+// A role that outlived its row, against real rows. member's row says viewer,
+// and newcomer has no row at all, while their tokens still say operator. Both
+// are judged and held to what their rows place them in. A client's person
+// whose token agrees with their row, and the same person borrowed, are not
+// judged.
+func TestAStaleOperatorRoleIsJudgedAgainstTheRealRow(t *testing.T) {
+	e, _, _ := hierarchyFixture(t)
+	tokenActor := func(user string, claimed auth.Role) context.Context {
+		claims := map[string]any{"sub": conceptIdentityUser + ":" + user, "role": string(claimed)}
+		return contextWithAccountScopeMemo(auth.ContextWithAccess(auth.ContextWithClaims(context.Background(), claims), auth.FallbackFromClaims(claims)), e)
+	}
+
+	require.True(t, e.humanContentOperator(tokenActor("member", auth.RoleDeveloper)), "a viewer whose token still says developer")
+	require.Equal(t, []string{"client", "self"}, e.approvedOperatorAccounts(tokenActor("member", auth.RoleDeveloper)), "held to the account their row places them in")
+	require.False(t, e.MayAccessAccountContent(tokenActor("member", auth.RoleDeveloper), "other"))
+	require.True(t, e.humanContentOperator(tokenActor("newcomer", auth.RoleOwner)), "a first sign-in with no user row whose token says owner")
+	require.Equal(t, []string{"self"}, e.approvedOperatorAccounts(tokenActor("newcomer", auth.RoleOwner)))
+
+	require.False(t, e.humanContentOperator(tokenActor("member", clientOwnerRole)), "a viewer whose token says viewer")
+	require.False(t, e.humanContentOperator(tokenActor("newcomer", auth.RoleWriter)), "a first sign-in whose token says writer")
+	require.False(t, e.humanContentOperator(borrowedRequest(e, "member")), "a client's person borrowed")
+}

@@ -53,8 +53,8 @@ var ErrUserNotProvisioned = errors.New("auth: user not provisioned in database")
 // caller can decide whether to short-circuit with a claims-based
 // fallback. All other engine errors propagate.
 //
-// The actor records the role it read off the row as the role this sign-in
-// resolved (AccessContext.signInRole). No other constructor records one, so
+// The actor records whom this sign-in resolved and the role it read off the
+// row (AccessContext.signIn). No other constructor records them, so
 // RoleIsOwnSession can tell the actor a person's own sign-in resolved from
 // any other actor the server puts on a context for the same person.
 func (r *IdentityResolver) LoadFromClaims(ctx context.Context, claims map[string]any) (*AccessContext, error) {
@@ -94,10 +94,11 @@ func (r *IdentityResolver) LoadFromClaims(ctx context.Context, claims map[string
 	stored := Role(stringField(userRow, "role"))
 	return &AccessContext{
 		badgeCredential: stringClaim(claims, "class") == ForwardedClassBadge,
-		// The role this sign-in resolved, taken before the badge ceiling below
-		// so that a clamped actor does not match it. This is the only place
-		// it is set (AccessContext.signInRole, RoleIsOwnSession).
-		signInRole:        stored,
+		// Whom this sign-in resolved and the role it read for them, taken
+		// before the badge ceiling below so that a clamped actor does not
+		// match it. This is the only place the mark is set
+		// (AccessContext.signIn, RoleIsOwnSession).
+		signIn:            signInMark{subject: userId, role: stored},
 		UserId:            userId,
 		RoleTestSessionID: roleTestSessionID(claims),
 		PrimaryEmail:      stringField(userRow, "primaryEmail"),
@@ -134,8 +135,8 @@ func applyBadgeRoleCeiling(claims map[string]any, resolved Role) Role {
 // ErrUserNotProvisioned (typically the first request on a brand-new
 // login, racing the magic-link verifier's user+identity inserts).
 //
-// It records no sign-in role (AccessContext.signInRole), because its role is
-// the token's claim and not a user row's. So RoleIsOwnSession is false for its
+// It records no sign-in mark (AccessContext.signIn), because its role is the
+// token's claim and not a user row's. So RoleIsOwnSession is false for its
 // actor, and a gate that asks whether a role is the person's own reads their
 // stored role instead. That covers every authenticated HTTP route
 // (component/server http_access.go) as well as the first-login race.

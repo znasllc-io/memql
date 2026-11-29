@@ -38,14 +38,15 @@ type AccessContext struct {
 	// this package's resolvers and its forwarded-assertion verifier set it.
 	// Read through BadgeCredential.
 	badgeCredential bool
-	// signInRole is the role IdentityResolver.LoadFromClaims read off the
-	// person's user row when it built this actor for their sign-in, before a
-	// badge's ceiling clamped Role. It is how RoleIsOwnSession knows that the
-	// Role on this actor is the person's own. RequirePersonSession proves only
-	// that the call carries a sign-in naming the actor's id, and server code
-	// builds actors for the request's own caller over that sign-in: the
-	// durable authoring writes put `&AccessContext{UserId: owner, Role:
-	// RoleWriter}` on the caller's stream context.
+	// signIn is the mark IdentityResolver.LoadFromClaims leaves on the actor
+	// it built for a person's sign-in: whom it resolved, and the role it read
+	// off their user row, before a badge's ceiling clamped Role. It is how
+	// RoleIsOwnSession knows that the Role on this actor is the person's own.
+	// RequirePersonSession proves only that the call carries a sign-in naming
+	// the actor's id, and server code builds actors for the request's own
+	// caller over that sign-in: the durable authoring writes put
+	// `&AccessContext{UserId: owner, Role: RoleWriter}` on the caller's stream
+	// context.
 	//
 	// Only LoadFromClaims sets it, and it is unexported, so an actor built
 	// any other way carries none and is never taken for a person's own
@@ -54,12 +55,12 @@ type AccessContext struct {
 	// FallbackFromClaims does not set it, because its role is the token's
 	// claim. VerifyForwardedAuthority does not either: an assertion is built
 	// from the origin node's actor, and a writer the server built there
-	// travels as an ordinary user. A value copy keeps the field, which is why
-	// RoleIsOwnSession also requires it to equal Role: a copy whose Role was
-	// changed stops matching.
+	// travels as an ordinary user. A value copy keeps the mark, which is why
+	// RoleIsOwnSession also requires it to name the actor's own UserId and
+	// Role: a copy whose UserId or Role was changed stops matching.
 	//
 	// It grants nothing, and RoleIsOwnSession is its only reader.
-	signInRole        Role
+	signIn            signInMark
 	RoleTestSessionID string
 
 	UserId       string
@@ -185,6 +186,14 @@ type AccessContext struct {
 	// and a decision made on it is made on the constructor that granted it,
 	// never on the text of the UserId, which anybody can spell.
 	minted mintedAutomation
+}
+
+// signInMark is AccessContext.signIn: the subject a sign-in resolved and the
+// role read off their user row for it. Both are compared with the actor that
+// carries the mark (RoleIsOwnSession).
+type signInMark struct {
+	subject string
+	role    Role
 }
 
 // mintedAutomation is AccessContext.minted.

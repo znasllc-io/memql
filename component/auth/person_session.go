@@ -221,11 +221,11 @@ func personSession(ctx context.Context) (*AccessContext, string) {
 }
 
 // RoleIsOwnSession reports whether the Role on ctx's actor is the person's
-// own. Two things must both hold: the call is that person's own signed-in
-// session (RequirePersonSession's checks, shared through personSession), and
-// the actor is the one IdentityResolver.LoadFromClaims built for that
-// sign-in, still holding the role it read off their user row
-// (AccessContext.signInRole).
+// own. Two things must both hold. First, the call is that person's own
+// signed-in session (RequirePersonSession's checks, shared through
+// personSession). Second, the actor is the one IdentityResolver.LoadFromClaims
+// built for that sign-in: its mark (AccessContext.signIn) still names the
+// actor's UserId, compared bare, and still holds the actor's Role.
 //
 // WHY THE FIRST IS NOT ENOUGH. RequirePersonSession proves that the call
 // carries a sign-in whose subject is the actor's id. Server code builds actors
@@ -234,10 +234,10 @@ func personSession(ctx context.Context) (*AccessContext, string) {
 // caller's stream context (component/memql authoring_promote_durable.go and
 // its siblings, reached from component/grpc authoring_handlers.go), and a
 // procedure replay replaces ContextWithUserActor's stand-in with an actor
-// holding no role (app/procedure_dispatch.go). The sign-in's role tells them
-// apart. A literal cannot carry it, and a copy whose Role changed no longer
-// matches it, so a constructor written the same way later is covered without
-// a change.
+// holding no role (app/procedure_dispatch.go). The sign-in's mark tells them
+// apart. A literal cannot carry it, and a copy whose UserId or Role changed
+// no longer matches it, so a constructor written the same way later is
+// covered without a change.
 //
 // FALSE, so the asker reads the stored role, for an actor FallbackFromClaims
 // built (its role is the token's claim: every authenticated HTTP route, and
@@ -245,10 +245,22 @@ func personSession(ctx context.Context) (*AccessContext, string) {
 // bound from a forwarded assertion (built from the origin node's actor). Both
 // still pass RequirePersonSession.
 //
+// The subscription fan-out (component/memql subscriptionReadContext) does not
+// carry the sign-in today, so this is false there too, and every live event a
+// stream admits is judged by the stored role. Task B6 of
+// docs/superpowers/plans/2026-11-28-client-approval-step-1.md owns that.
+//
 // For the client boundary's judged test (component/memql client_boundary.go):
 // is this person primary staff? It reads only the context, so the common
 // case, a person's own stream, costs no read. It grants nothing.
 func RoleIsOwnSession(ctx context.Context) bool {
 	ac, why := personSession(ctx)
-	return why == "" && ac.signInRole != "" && ac.signInRole == ac.Role
+	return why == "" && ac.signIn.role != "" && ac.signIn.role == ac.Role && bareUserId(ac.signIn.subject) == bareUserId(ac.UserId)
+}
+
+// bareUserId is a user id with the canonical prefix stripped, so that the two
+// spellings of one person compare equal, as bareActorId does for the
+// unattended mark.
+func bareUserId(id string) string {
+	return strings.TrimPrefix(strings.TrimSpace(id), canonicalUserIdPrefix)
 }

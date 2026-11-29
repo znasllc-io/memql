@@ -335,6 +335,25 @@ func TestRoleIsOwnSessionAdmitsOnlyTheActorItsSignInResolved(t *testing.T) {
 	if !RoleIsOwnSession(ContextWithAccess(own, &kept)) {
 		t.Error("a copy of the sign-in's actor that keeps its role was not taken for the person's own session")
 	}
+	// The mark records whom the sign-in resolved as well as the role, compared
+	// bare. A copy that spells the same person without the canonical prefix,
+	// over a sign-in naming them that way, is still that person's.
+	bare := strings.TrimPrefix(sessionPerson, "v1:identity:user:")
+	respelled := *ownActor
+	respelled.UserId = bare
+	if !RoleIsOwnSession(ContextWithAccess(ContextWithClaims(context.Background(), map[string]any{"sub": bare}), &respelled)) {
+		t.Error("a copy of the sign-in's actor that spells the same person bare was not taken for the person's own session")
+	}
+	// A copy moved to somebody else, over a sign-in naming them, passes every
+	// session check and holds the role its sign-in resolved. Only the subject
+	// recorded beside the role refuses it.
+	const someoneElse = "v1:identity:user:someone-else"
+	moved := *ownActor
+	moved.UserId = someoneElse
+	movedCtx := ContextWithAccess(ContextWithClaims(context.Background(), map[string]any{"sub": someoneElse}), &moved)
+	if _, err := RequirePersonSession(movedCtx); err != nil {
+		t.Fatalf("RequirePersonSession refused the moved copy (%v), so the case shows nothing about the subject", err)
+	}
 	claims := map[string]any{"sub": sessionPerson, "role": "developer"}
 	notTheirs := map[string]context.Context{
 		// The durable authoring writes (component/memql
@@ -365,6 +384,7 @@ func TestRoleIsOwnSessionAdmitsOnlyTheActorItsSignInResolved(t *testing.T) {
 		// writer the server built there.
 		"a mesh receiver's actor":                              forwardedSession(t, ForwardedClassUser, sessionPerson, "", time.Time{}),
 		"a copy of the sign-in's actor whose role was changed": ContextWithAccess(own, &changed),
+		"a copy of the sign-in's actor moved to somebody else": movedCtx,
 		"a person whose user row holds no role":                ownSessionContext(t, sessionPerson, "", nil),
 	} {
 		notTheirs[name] = ctx
@@ -417,7 +437,7 @@ func TestRoleIsOwnSessionSharesRequirePersonSessionsChecks(t *testing.T) {
 	}
 	for name, ctx := range cases {
 		t.Run(name, func(t *testing.T) {
-			if ac, _ := AccessFromContext(ctx); ac == nil || ac.signInRole == "" || ac.signInRole != ac.Role {
+			if ac, _ := AccessFromContext(ctx); ac == nil || ac.signIn.role == "" || ac.signIn.role != ac.Role || bareUserId(ac.signIn.subject) != bareUserId(ac.UserId) {
 				t.Fatal("the actor does not hold the role its sign-in resolved, so the case does not isolate the shared checks")
 			}
 			if _, err := RequirePersonSession(ctx); err == nil {
@@ -427,5 +447,28 @@ func TestRoleIsOwnSessionSharesRequirePersonSessionsChecks(t *testing.T) {
 				t.Fatal("taken for the person's own session")
 			}
 		})
+	}
+}
+
+// The execute path's shape (component/grpc server.go handleExecuteQuery and
+// work_authority.go bindQueryAuthority). It puts the stream's own user
+// assertion and the execution-authority stamp on a person's own session, and
+// server code beneath the request stamps internal origin. None of the three
+// makes the session any less the person's own.
+func TestRoleIsOwnSessionKeepsTheExecutePathsSession(t *testing.T) {
+	own := ownSessionContext(t, sessionPerson, RoleDeveloper, nil)
+	ownActor, _ := AccessFromContext(own)
+	assertion, err := ForwardedAuthorityForUser(ownActor, ForwardedClassUser, "", time.Time{}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := ContextWithForwardedAuthority(own, assertion)
+	ctx = ContextWithExecutionAuthority(ctx, assertion, nil)
+	ctx = ContextWithInternalOrigin(ctx)
+	if id, err := RequirePersonSession(ctx); err != nil || id != sessionPerson {
+		t.Fatalf("RequirePersonSession: id=%q err=%v", id, err)
+	}
+	if !RoleIsOwnSession(ctx) {
+		t.Fatal("the execute path's own session was not taken for the person's own session")
 	}
 }

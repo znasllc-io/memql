@@ -137,13 +137,19 @@ type (
 	// puts a new AccessContext on the context for a person who may be the
 	// same or another. Keyed by actor, each is judged for itself.
 	//
-	// The answer also depends on the context (auth.RoleIsOwnSession reads the
-	// sign-in, a run, a delegation). One answer per actor is still right for
-	// every context that carries that actor. An actor that is the sign-in's
-	// holds the role read off the person's user row when the stream opened.
-	// So asked in a context that is not their own session, the same row
-	// answers, read again. Any other actor is answered from the row in every
-	// context.
+	// WHAT IT HOLDS: the first answer any context gave for this actor in this
+	// request. Whichever context asks first decides for that actor for the
+	// rest of the request, although the answer also reads the context
+	// (auth.RoleIsOwnSession reads the sign-in, a run, a delegation).
+	//
+	// Asked first in the person's own session, the actor their sign-in
+	// resolved is answered from its role. That role is their user row as of
+	// stream open or the last RotateAuth. Asked first anywhere else (inside a
+	// run, under a delegation, beside somebody else's claims), it is answered
+	// from the row read now, or from that same role if it is an operator's.
+	// The two answers differ only when the person's role changed since the
+	// stream resolved them, and one request still gives one answer. Any other
+	// actor is answered the same way in every context.
 	judgedActorKey struct{ actor *auth.AccessContext }
 	// contentPredicateKey is one actor's lowered predicate for one kind, under
 	// one unattended mark. The mark is part of the key because a marked and an
@@ -246,17 +252,26 @@ func roleIsNotTheActorsOwn(ctx context.Context, ac *auth.AccessContext) bool {
 //     boundary on purpose: it is how the cluster is operated.
 //  3. A role the context cannot show to be the person's own
 //     (roleIsNotTheActorsOwn): every context except the person's own signed-in
-//     session on the actor their sign-in resolved. The STORED role decides,
-//     read once per person per request. A read that FAILED answers judged.
+//     session on the actor their sign-in resolved. The STORED role is read,
+//     once per person per request. The person is judged when it is an
+//     operator's, OR when the role on the context is an operator's and no
+//     stand-in (neither Unranked nor RoleStandIn). The second arm is for a
+//     role that outlived the row: the engine's other gates read the role on
+//     the context, so a demoted person whose live token still says operator
+//     must not escape the boundary. A read that FAILED answers judged.
 //     Nobody knows whether this person is primary staff, and answering "not
 //     judged" would hand a primary person every client's rows for as long as
 //     the database blinked; judged with nothing read, they are given no
 //     account at all (approvedOperatorAccounts). No such person, an inactive
-//     person and an unknown role answer not judged: there is no primary
-//     person to hold back.
+//     person and an unknown role are judged only by that second arm: with
+//     neither, there is no primary person to hold back.
 //  4. Otherwise the role on the context. The person's sign-in read it off
-//     their user row when the stream opened (auth.RoleIsOwnSession). This is
-//     the common case, and it reads nothing.
+//     their user row when the stream opened or at the last RotateAuth
+//     (auth.RoleIsOwnSession). This is the common case, and it reads nothing.
+//     The subscription fan-out does not carry the sign-in today
+//     (subscriptionReadContext), so a live event's admission is decided at
+//     step 3 from the stored role. Task B6 of
+//     docs/superpowers/plans/2026-11-28-client-approval-step-1.md owns that.
 //
 // The answer is memoised for the request per actor (judgedActorKey) and
 // computed each time without a memo. Safe on a nil engine.
@@ -287,7 +302,19 @@ func (e *MemQLEngine) judgesPerson(ctx context.Context, ac *auth.AccessContext) 
 		if err != nil {
 			return true
 		}
-		return found && auth.IsClusterOperator(role)
+		if found && auth.IsClusterOperator(role) {
+			return true
+		}
+		// A role the context asserts as the person's, and that outlived their
+		// row. One example is a token minted before a demotion, on an HTTP
+		// route or behind a forwarded hop; another is a first sign-in whose
+		// row is not written yet. The engine's other gates read this role and
+		// treat the person as an operator, so the boundary holds them too. A
+		// stand-in's role (borrowed authority, work restored without a grant,
+		// the cluster's own unranked actors) bounds the work and says nothing
+		// about the person, so it does not count. No extra read: the row was
+		// read above.
+		return !ac.Unranked && !ac.RoleStandIn && auth.IsClusterOperator(ac.Role)
 	}
 	return auth.IsClusterOperator(ac.Role)
 }
