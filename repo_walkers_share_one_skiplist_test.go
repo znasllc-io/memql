@@ -35,6 +35,7 @@ var walkerExemptions = map[string]string{
 	"component/memql/sense/runnable_test.go":            "walks corpusRoot, the DSL corpus",
 	"docs_bundle_build_test.go":                         "walks the t.TempDir() the docs bundle was just written into, and must count EVERY page in it against pageCount",
 	"component/recoverybundle/open_test.go":             "walks the t.TempDir() recovery-bundle open just wrote a restore tree into, and must account for EVERY file and directory in it (names, modes, and the master key's places)",
+	"subcommand_recovery_bundle_test.go":                "walks the secrets/ directory of the t.TempDir() recovery-bundle open just wrote, serving EVERY Secret in it to the fake cluster API, so a skip would hide a Secret open wrote",
 	"docs_construct_names_test.go":                      "walks dsl/, and skips every dot-prefixed directory",
 	"scripts/ci/spa_image_wiring_test.go":               "walks clients/os/src, the shell stylesheet tree -- a narrow subtree that is not an ancestor of .claude",
 	"scripts/cidb/dbgate_test.go":                       "skips every dot-prefixed directory",

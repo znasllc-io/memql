@@ -26,16 +26,17 @@ the master key offline, and that key alone recovers everything. A bundle on its
 own is unreadable, which is what makes it safe to store next to the backups.
 
 The design record is
-[2026-11-25-recovery-bundle-design.md](../../superpowers/specs/2026-11-25-recovery-bundle-design.md);
-the component, its grants and what an installation adds are in
-[`deploy/k8s/components/recovery-bundle`](../../../deploy/k8s/components/recovery-bundle/README.md).
+`docs/superpowers/specs/2026-11-25-recovery-bundle-design.md`; the component,
+its grants and what an installation adds are in
+[`deploy/k8s/components/recovery-bundle`](https://github.com/znasllc-io/memql/tree/main/deploy/k8s/components/recovery-bundle)
+(its README).
 
 ## What it is not
 
-- **Not the data.** The rows come back from the database backups (the
-  [disaster recovery runbook](../../internal/ops/dr-runbook.md), section 3). A
-  bundle names the backup it pairs with and generates the recovery Cluster
-  manifest; it holds no rows.
+- **Not the data.** The rows come back from the database backups (section 3 of
+  the disaster recovery runbook, `docs/internal/ops/dr-runbook.md` in the source
+  repository). A bundle names the backup it pairs with and generates the
+  recovery Cluster manifest; it holds no rows.
 - **Not `memql backup export`**, which is a portable logical copy of graph
   rows, keyed to the same master key. The two do different jobs; an
   installation wants both.
