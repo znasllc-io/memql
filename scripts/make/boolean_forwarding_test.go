@@ -69,19 +69,48 @@ func TestRecipesForwardBooleanValues(t *testing.T) {
 }
 
 // TestMakeDownPurgeZeroKeepsTheKubeconfigContext drives the real recipe.
-// Hermetic: stub k3d and kubectl on a PATH prefix log every call.
+//
+// HERMETIC, AND IT HAS TO STAY SO. `make down` reaches three things outside the
+// repository: it deletes the k3d cluster and its kubeconfig context (k3d, kubectl);
+// it stops the local calls media server and removes that server's rendered
+// credentials (scripts/media/local-down.sh: `docker compose down`, and
+// ~/.memql/media); and on a purge it deletes the cluster's token signing key
+// (~/.memql/k3d/<cluster>/service-account.key). So k3d, kubectl AND docker are
+// stubs on a PATH prefix that log every call, and HOME is a temporary directory:
+// the isolation scripts/k3d's own down tests use (down_purge_test.go).
+//
+// This test stubbed only k3d and kubectl when down.sh had only those two to reach.
+// The media teardown and the signing key came later, and from then on every run of
+// this package stopped the real media server of the machine it ran on and deleted
+// that machine's real signing key (measured 2026-11-28: four memql-media
+// containers before `go test ./scripts/make/`, none after). The assertions below
+// on the stub docker and on the key under the temporary HOME are what fail if a
+// stub goes missing. A step added to down.sh that reaches another tool or another
+// path needs its stub here in the same change.
 func TestMakeDownPurgeZeroKeepsTheKubeconfigContext(t *testing.T) {
 	if _, err := exec.LookPath("make"); err != nil {
 		t.Skip("make not available")
 	}
 	root := repoRoot(t)
-	run := func(t *testing.T, purge string) (purged bool, calls string) {
+	run := func(t *testing.T, purge string) (purged bool, calls string, keyKept bool) {
 		t.Helper()
 		dir := t.TempDir()
+		home := t.TempDir()
+		key := filepath.Join(home, ".memql", "k3d", "memql", "service-account.key")
+		if err := os.MkdirAll(filepath.Dir(key), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(key, []byte("a test key, never a real one\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
 		stubs := map[string]string{
 			"k3d": "#!/bin/sh\nprintf 'k3d %s\\n' \"$*\" >> \"$MAKE_DOWN_CALLS\"\n" +
 				"if [ \"$1 $2\" = \"cluster list\" ]; then printf 'NAME SERVERS\\nmemql 1/1\\n'; fi\nexit 0\n",
 			"kubectl": "#!/bin/sh\nprintf 'kubectl %s\\n' \"$*\" >> \"$MAKE_DOWN_CALLS\"\nexit 0\n",
+			// A Docker with a running daemon, the Compose plugin and no media
+			// containers: every question local-down.sh asks is answered yes, and
+			// `compose down` succeeds having stopped nothing.
+			"docker": "#!/bin/sh\nprintf 'docker %s\\n' \"$*\" >> \"$MAKE_DOWN_CALLS\"\nexit 0\n",
 		}
 		for name, body := range stubs {
 			if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o755); err != nil {
@@ -90,7 +119,7 @@ func TestMakeDownPurgeZeroKeepsTheKubeconfigContext(t *testing.T) {
 		}
 		log := filepath.Join(dir, "calls.log")
 		cmd := exec.Command("make", "--no-print-directory", "-C", root, "down", "CLUSTER=memql", "PURGE="+purge)
-		cmd.Env = append(os.Environ(), "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"), "MAKE_DOWN_CALLS="+log)
+		cmd.Env = append(os.Environ(), "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"), "MAKE_DOWN_CALLS="+log, "HOME="+home)
 		var stdout, stderr strings.Builder
 		cmd.Stdout = &stdout
 		cmd.Stderr = &stderr
@@ -106,13 +135,20 @@ func TestMakeDownPurgeZeroKeepsTheKubeconfigContext(t *testing.T) {
 			t.Fatalf("stdout is not one envelope: %v\n%s", err, stdout.String())
 		}
 		b, _ := os.ReadFile(log)
-		return env.Result.Purged, string(b)
+		_, statErr := os.Stat(key)
+		// The media server's teardown always runs `compose down`. Finding it in
+		// the stubs' log is what shows the recipe reached the stub and not the
+		// Docker of the machine running this test.
+		if !strings.Contains(string(b), "docker compose --project-name memql-media down") {
+			t.Errorf("make down PURGE=%s did not stop the media server through the stub docker, so it ran the real one or skipped the step:\n%s", purge, b)
+		}
+		return env.Result.Purged, string(b), statErr == nil
 	}
 
-	if purged, calls := run(t, "0"); purged || strings.Contains(calls, "delete-context") {
-		t.Errorf("make down PURGE=0 removed the kubeconfig context (purged=%v):\n%s", purged, calls)
+	if purged, calls, keyKept := run(t, "0"); purged || strings.Contains(calls, "delete-context") || !keyKept {
+		t.Errorf("make down PURGE=0 purged: the kubeconfig context or the signing key is gone (purged=%v, signing key kept=%v):\n%s", purged, keyKept, calls)
 	}
-	if purged, calls := run(t, "1"); !purged || !strings.Contains(calls, "kubectl config delete-context k3d-memql") {
-		t.Errorf("make down PURGE=1 kept the kubeconfig context (purged=%v):\n%s", purged, calls)
+	if purged, calls, keyKept := run(t, "1"); !purged || !strings.Contains(calls, "kubectl config delete-context k3d-memql") || keyKept {
+		t.Errorf("make down PURGE=1 did not purge: the kubeconfig context or the signing key is still there (purged=%v, signing key kept=%v):\n%s", purged, keyKept, calls)
 	}
 }
