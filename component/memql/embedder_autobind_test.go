@@ -172,6 +172,52 @@ func TestAnExistingFleetBindingAdoptsAnOwnerAsIndexer(t *testing.T) {
 	require.Equal(t, b, again)
 }
 
+// The adoption runs inside the readiness pass (WriteModuleReadiness ->
+// autoBindEmbedder), whose context carries NO actor: the recompute loop is the
+// engine's own work, started at boot. Production logged "no actor found in
+// context" from every pass that won the binding lock (2026-11-29, about 1,500
+// warnings in 40 minutes across 16 pods), so the indexer was never recorded and
+// every pass on every pod tried again. The fixture's own context carries a
+// test actor, which is why the test above never saw it.
+func TestTheReadinessPassAdoptsAnIndexerWithNoActorInItsContext(t *testing.T) {
+	f := newAutobindFixture(t)
+	model := "embed-" + uniqueSuffix("noactor")
+	ref := FleetReferencePrefix + model
+	f.catalogs[f.owner] = []FleetModel{embedderModel(model, true)}
+	_, err := f.eng.bindEmbedder(f.ctx, ref, embedderChoice{})
+	require.NoError(t, err)
+	table, _ := EmbeddingVectorTable(ref, 1024)
+	t.Cleanup(func() { _, _ = f.db.DB.ExecContext(context.Background(), `DROP TABLE IF EXISTS `+table) })
+
+	require.NoError(t, f.eng.adoptEmbedderIndexer(context.Background()))
+	b, err := f.binding(t)
+	require.NoError(t, err)
+	require.Equal(t, f.owner, b.IndexedBy)
+}
+
+// Another replica holding the binding lock is that replica doing this same
+// adoption: every pod runs the pass, so on a cluster of sixteen the loser is
+// the common case, not a failure. It answers no error, and the winner's write
+// is what the next pass reads.
+func TestAnAdoptionLosingTheLockToAnotherReplicaIsNotAnError(t *testing.T) {
+	f := newAutobindFixture(t)
+	model := "embed-" + uniqueSuffix("held")
+	ref := FleetReferencePrefix + model
+	f.catalogs[f.owner] = []FleetModel{embedderModel(model, true)}
+	_, err := f.eng.bindEmbedder(f.ctx, ref, embedderChoice{})
+	require.NoError(t, err)
+	table, _ := EmbeddingVectorTable(ref, 1024)
+	t.Cleanup(func() { _, _ = f.db.DB.ExecContext(context.Background(), `DROP TABLE IF EXISTS `+table) })
+
+	unlock, err := f.eng.lockAskConversationKind(f.ctx, "active", "embedder-binding")
+	require.NoError(t, err)
+	defer unlock()
+	require.NoError(t, f.eng.adoptEmbedderIndexer(context.Background()))
+	b, err := f.binding(t)
+	require.NoError(t, err)
+	require.Empty(t, b.IndexedBy, "the replica holding the lock records the indexer, not this one")
+}
+
 func TestBindEmbedderRecordsWhoChoseIt(t *testing.T) {
 	f := newAutobindFixture(t)
 	ownerCtx := auth.ContextWithAccess(f.ctx, &auth.AccessContext{UserId: f.owner, Role: auth.RoleOwner})

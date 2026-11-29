@@ -471,6 +471,16 @@ func (e *MemQLEngine) adoptEmbedderIndexer(ctx context.Context) error {
 		return nil
 	}
 	unlock, err := e.lockAskConversationKind(ctx, "active", "embedder-binding")
+	if errors.Is(err, errAskConversationHeld) {
+		// ANOTHER REPLICA HOLDS THE BINDING LOCK, and on this path that
+		// replica is running this same adoption: every pod runs the readiness
+		// pass, so on sixteen pods the loser is the common case. The winner
+		// records the indexer under the lock; this pass's next run reads it and
+		// returns above. Reported as an error, it was a warning on most passes
+		// of most pods (production, 2026-11-29), and it told an operator about
+		// nothing. A lock that fails for any other reason is still returned.
+		return nil
+	}
 	if err != nil {
 		return err
 	}
@@ -479,7 +489,16 @@ func (e *MemQLEngine) adoptEmbedderIndexer(ctx context.Context) error {
 	if err != nil || fresh.ProviderRef != b.ProviderRef || strings.TrimSpace(fresh.IndexedBy) != "" {
 		return nil
 	}
-	if err := e.writeEmbedderChoice(auth.ContextWithInternalOrigin(ctx), embedderChoice{IndexedBy: adopted}); err != nil {
+	// THE WRITE IS THE ENGINE'S OWN, SO IT CARRIES THE ENGINE'S ACTOR. The
+	// readiness pass that runs this has no person behind it and its context
+	// carries no actor, and the mutation executor refuses a write with none
+	// ("no actor found in context"). Before this, every pass that won the lock
+	// failed at the write, the indexer was never recorded, and every pass on
+	// every pod tried again (TestTheReadinessPassAdoptsAnIndexerWithNoActorInItsContext).
+	// The seed materializer's system actor is the one the engine already uses
+	// for its own maintenance reads here (activeOwnerIds); the adopted owner is
+	// recorded as IndexedBy, not as the person who wrote it.
+	if err := e.writeEmbedderChoice(auth.ContextWithInternalOrigin(systemActorContext(ctx)), embedderChoice{IndexedBy: adopted}); err != nil {
 		return err
 	}
 	e.safeLogger().Info("embedder: named the indexer of the active memory-search model", "provider", b.ProviderRef, "indexedBy", adopted)
