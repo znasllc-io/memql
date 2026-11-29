@@ -41,6 +41,22 @@
 
 # Push A: what adds
 
+> **Read this first (2026-11-29).** Push A was built as written below and then changed
+> by its whole-branch review. What is on the branch differs from this text in three
+> ways, and the branch is right: (1) Task A3's hand-on is GONE. Nothing changes the
+> owner of an organization row: the engine restores the stored owner on every write,
+> and paid call keys, a package's source credential, a pipeline's machines and an email
+> rule's arming all key on it. What remains of A3 is the classification of the kinds
+> people build (`builtKind`, `builtKinds`, `recordKinds`, `accountBuiltRows` in
+> `component/memql/account_built_kinds.go`). (2) Nothing starts the one-time pass
+> (Task A5): there is no runner; Push B gives the cluster owner an action that previews
+> and runs it. It makes existing memberships of primary staff count as they stand and
+> places as Developer only a builder with no membership row. (3) Grants on a client
+> account's groups do not bind primary staff. The full list is `pushA-fix-wave.md` in
+> the plan's workspace, and the design record's "Decisions made while building" says
+> why.
+
+
 Facts every Push A task relies on (read on `main` at `8816f9dcb`):
 
 - A membership row is written by an account-access action only through
