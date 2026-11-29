@@ -154,7 +154,10 @@ in place.
 
 Read the rows with the `clusterNodes` query. `v1:cluster:node` declares no row
 tier, so any signed-in user can read them, and they broadcast, so a live
-subscription follows each report as it is written.
+subscription follows each report as it is written. A node's row is kept for a
+week after the node stops (`MEMQL_NODE_STOPPED_RETENTION_HOURS`) and then
+deleted, without an event: an open page keeps showing it in its count of
+unlisted nodes until it next reads.
 
 ### MemQL OS: Cluster > Mesh
 

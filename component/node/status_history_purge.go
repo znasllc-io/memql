@@ -153,6 +153,12 @@ import (
 // about an hour and a quarter at the default 3 s tick -- and no concept waits
 // behind another's backlog.
 //
+// The one statement is shared. The stopped-node retention (stopped_node_purge.go)
+// rides the same tick and takes only a tick on which this sweep issued nothing
+// (sweepStatusHistory answers whether it did), so the bound holds for the two
+// together, and this sweep, whose timing is the one that matters, never waits
+// behind the other.
+//
 // Run only by the reconciler's leader (one cluster-wide advisory lock), so a
 // batch costs one statement for the cluster rather than one per replica. Deletes
 // are idempotent anyway: a version a sibling already removed is simply not there.
@@ -339,19 +345,21 @@ func (s *statusHistoryRound) record(i int, versions int64, err error) {
 
 // sweepStatusHistory runs the continuous purge. Called from the leader's tick,
 // and it issues at most one statement per call, of one concept (see "One
-// statement per tick"). Between rounds it returns at once.
-func (r *TopologyReconciler) sweepStatusHistory(ctx context.Context) {
+// statement per tick"). Between rounds it returns at once. It answers whether
+// it issued a statement, because the tick gives a tick it left free to the
+// stopped-node retention (stopped_node_purge.go) and to nothing else.
+func (r *TopologyReconciler) sweepStatusHistory(ctx context.Context) bool {
 	if ctx.Err() != nil {
-		return
+		return false
 	}
 	now := r.now()
 	round := &r.statusRound
 	if !round.active && !r.lastStatusHistoryPurge.IsZero() && now.Sub(r.lastStatusHistoryPurge) < statusHistoryPurgeInterval {
-		return
+		return false
 	}
 	p := r.historyPurger()
 	if p == nil {
-		return
+		return false
 	}
 	if !round.active {
 		// Stamped when the round begins, as the readiness sweep stamps its
@@ -364,13 +372,14 @@ func (r *TopologyReconciler) sweepStatusHistory(ctx context.Context) {
 	i, ok := round.take()
 	if !ok {
 		round.active = false
-		return
+		return false
 	}
 	n, err := r.purgeStatusBatch(ctx, p, statusHistoryConcepts[i], round.olderThan)
 	round.record(i, n, err)
 	if _, more := round.take(); !more {
 		r.finishStatusHistoryRound()
 	}
+	return true
 }
 
 // finishStatusHistoryRound ends the round and, when it removed anything, says so

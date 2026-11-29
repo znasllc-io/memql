@@ -318,6 +318,34 @@ func TestStatusHistorySeriesExistFromBoot(t *testing.T) {
 	}
 }
 
+// TestClusterNodesPurgedCountsNodes pins the stopped-node retention's counter:
+// it counts nodes, a batch that removed nothing is not a sample, and the series
+// is exported from boot (an unlabelled counter is, once registered), so a rule
+// over it reads zero rather than no data on a cluster that has purged nothing.
+func TestClusterNodesPurgedCountsNodes(t *testing.T) {
+	before := ClusterNodesPurgedValue()
+	ClusterNodesPurged(100)
+	ClusterNodesPurged(12)
+	// A counter can never go down: Add panics on a negative, so the recorder
+	// must never pass one through.
+	ClusterNodesPurged(0)
+	ClusterNodesPurged(-3)
+	if got := ClusterNodesPurgedValue() - before; got != 112 {
+		t.Fatalf("counted %v nodes, want 112 (zero and negative are not samples)", got)
+	}
+
+	mfs, err := registry.Gather()
+	if err != nil {
+		t.Fatalf("gather: %v", err)
+	}
+	for _, mf := range mfs {
+		if mf.GetName() == "memql_cluster_nodes_purged_total" {
+			return
+		}
+	}
+	t.Fatal("memql_cluster_nodes_purged_total is not exported")
+}
+
 // The gauge is how a stranded migration lock reaches anything that does not
 // read logs: every pod stays Ready while it is true.
 func TestMigrationLockHeldSecondsReadsItsSource(t *testing.T) {

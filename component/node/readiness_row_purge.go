@@ -55,6 +55,12 @@ import (
 // node. A node that never registers is a different defect from the one this
 // file closes.
 //
+// "No row" is also what a node stopped for longer than the retention window
+// becomes (stopped_node_purge.go), and that is safe only because that purge
+// refuses a node while any readiness row it reported still stands. This sweep
+// finds such rows THROUGH the node's stopped row, so the order is: these rows
+// first, then the node.
+//
 // # Why this deletes directly, and what is not notified
 //
 // MemQL has no delete mutation -- the parser accepts insert and update and

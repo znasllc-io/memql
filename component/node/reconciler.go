@@ -59,6 +59,15 @@ import (
 // the same idempotent terminal health="stopped" (staleClusterNodes
 // excludes already-stopped rows), so they can never write conflicting
 // statuses for the same node.
+//
+// What becomes of a stopped row: the leader's tick also carries three purges.
+// The readiness rows of a stopped node go at once and on a ten-minute sweep
+// (readiness_row_purge.go), superseded heartbeat versions go after an hour
+// (status_history_purge.go), and a node stopped for longer than
+// MEMQL_NODE_STOPPED_RETENTION_HOURS (default a week) is deleted outright, last
+// version and observation (stopped_node_purge.go). The last is what keeps the
+// set this loop reads every tick to the running pods and a week of stopped ones,
+// rather than every pod the installation ever ran.
 type TopologyReconciler struct {
 	*component.Component
 
@@ -104,6 +113,17 @@ type TopologyReconciler struct {
 	statusPurger           statusHistoryPurger
 	lastStatusHistoryPurge time.Time
 	statusRound            statusHistoryRound
+
+	// Stopped-node retention (stopped_node_purge.go). stoppedRetention is the
+	// window a stopped node's row is kept for (MEMQL_NODE_STOPPED_RETENTION_HOURS);
+	// zero, as in a reconciler built without NewTopologyReconciler, means the
+	// default. stoppedPurger is nil in production and built from dbGetter on
+	// first use; a test injects a fake. lastStoppedNodePurge and stoppedRound
+	// pace and carry the rounds as their status-history siblings do.
+	stoppedRetention     time.Duration
+	stoppedPurger        stoppedNodePurger
+	lastStoppedNodePurge time.Time
+	stoppedRound         stoppedNodeRound
 
 	now func() time.Time
 }
@@ -184,6 +204,8 @@ func NewTopologyReconciler(
 		startupDelay: reconcileStartupDelay,
 		absentSince:  map[string]time.Time{},
 		now:          time.Now,
+		stoppedRetention: envRetentionHours(stoppedNodeRetentionEnv,
+			defaultStoppedNodeRetention, maxStoppedNodeRetention, logger),
 	}
 	_ = r.ConfigureLifecycle(
 		component.WithRunHook(r.run),
@@ -238,11 +260,17 @@ func (r *TopologyReconciler) tick(ctx context.Context) {
 	// readiness rows removed by retire's own purge, so the sweep that follows
 	// finds only what the cron backstop retired and what older engines left.
 	r.sweepReadinessRowsOfStoppedNodes(ctx)
-	// Last, so this tick's retirement and readiness sweep never wait behind it.
-	// It issues at most ONE statement per tick, however large the backlog, so the
-	// tick is held for statusHistoryStatementTimeout at the most -- below the
-	// liveness grace, which a longer pause between passes would defeat.
-	r.sweepStatusHistory(ctx)
+	// Last, so this tick's retirement and readiness sweep never wait behind them.
+	// The two continuous purges share ONE statement per tick between them,
+	// however large either backlog, so the tick is held for one statement's
+	// deadline at the most -- below the liveness grace, which a longer pause
+	// between passes would defeat. The status-history sweep has the first claim
+	// (its timing matters, the retention's does not; see "One statement per
+	// tick, and leader changes" in stopped_node_purge.go), and the stopped-node
+	// retention takes the ticks it leaves free.
+	if !r.sweepStatusHistory(ctx) {
+		r.sweepStoppedNodes(ctx)
+	}
 }
 
 // ensureLeader acquires the advisory lock (non-leader) or keepalives it
