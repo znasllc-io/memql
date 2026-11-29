@@ -23,15 +23,20 @@ How the local ones were made is in the appendix.
   read by id goes from 2.28 ms to 0.95 ms after the move and 0.75 ms after
   the drops, and the first plan on a new connection from 17.7 ms to 7.3 ms.
   Applied to production's 4 to 8 ms, that projects 1.3 to 2.6 ms.
-- **The cost.** An insert of a row that carries lookups is 12 to 27
-  microseconds slower. On production the table takes about 0.85 GB while
-  0.95 GB of indexes go.
+- **The cost.** From the table's creation to the day the indexes go, both are
+  kept, and an insert of a row that carries lookups costs up to 60% more. At
+  the end it costs about what it costs today, and every other insert a third
+  less. On production the table takes about 0.85 GB while 0.95 GB of indexes
+  go.
 - **The risk.** An index cannot be wrong. A table kept by a trigger can, and a
   missed entry would make a feature answer as if a row did not exist. Section
   3 is what stands against that, and the two lookups where a miss would be
   worst stay indexes.
 - **The plan.** Five steps, each checked on its own and each reversible until
-  the lookup indexes are dropped, which waits for the owner's word.
+  the lookup indexes are dropped, which waits for the owner's word. All of it
+  can ship in one engine release: about 8 to 11 working days to build, and
+  then about 9 days on production before the main gain, because the indexes
+  go only after the table has been checked there.
 - **Five questions for the owner** are at the end.
 
 ## Intent
@@ -241,9 +246,10 @@ as versions are written and removed. Reads use the table where they use an
 index today, and everything after that step is unchanged. It keeps today's
 rule (find candidates by value, let the latest row decide), so the proof that
 reads return the same rows carries over. It costs about 8 to 10 microseconds
-per entry on the write path, and about 1.7 times the disk of the indexes it
-replaces. What it gives up is that Postgres keeps an index right by itself,
-and a table kept by a trigger is right only as long as the trigger runs and is
+per entry on the write path, though once the indexes are gone an insert costs
+no more than today, and about 1.7 times the disk of the indexes it replaces.
+What it gives up is that Postgres keeps an index right by itself, and a table
+kept by a trigger is right only as long as the trigger runs and is
 correct. Section 3 is about that.
 
 **B. One lookup table holding only each row's current value.** Smaller, and a
@@ -754,22 +760,26 @@ named in the phases.
 | Locks to plan one read, local | 694 | 289 | not measured |
 
 **Inserts.** Microseconds per single-row insert, local, best of five runs of
-3,000:
+3,000. The five states were measured one after another on a fresh copy,
+today's state first and last, because timings on the shared test server drift
+through the day:
 
-| Row written | Today | Indexes and table both kept | End state |
-|---|---|---|---|
-| A concept with no lookup | 54 | about 60 | 47 |
-| A call seat, 3 keys | 64 | 121 | 82 |
-| A work run, 4 keys, 2 KB payload | 81 | 142 | 93 |
-| A call room, 6 keys | 69 | 146 | 96 |
+| Row written | Today | Phase 1 alone | Indexes and table both kept | End state |
+|---|---|---|---|---|
+| A concept with no lookup | 61 to 63 | 56 | 60 | 41 |
+| A call seat, 3 keys | 83 to 100 | 66 | 101 | 69 |
+| A work run, 4 keys, 2 KB payload | 92 to 100 | 76 | 109 | 83 |
+| A call room, 6 keys | 83 to 89 | 75 | 133 | 89 |
 
-An insert of a row with lookups gets slower, by 12 to 27 microseconds here.
 Writing an entry through a trigger costs about 8 to 10 microseconds, where
-adding it to an index costs about 2. An insert of any other row gets slightly
-faster, because 27 fewer indexes are opened and tested. At production's 17
-inserts a second, the worst case adds under half a millisecond of CPU each
-second. The same second holds 345 commits, most of them reads that each save
-milliseconds of planning.
+adding it to an index costs about 2. So while indexes and table are both
+kept, an insert of a row with lookups costs more: up to 60% for a room with
+its six keys. At the end it costs about what it costs today, because 32 fewer
+indexes are opened and tested, two of them indexes that every insert of every
+row has to write. An insert of a row with no lookup costs a third less. At
+production's 17 inserts a second these are small sums either way. The same
+second holds 345 commits, most of them reads that each save milliseconds of
+planning.
 
 **Deletes and in-place rewrites.** Microseconds per row, local, on run
 versions with 2 KB payloads:
@@ -783,10 +793,11 @@ A first version of the delete trigger, which worked out the entries from the
 deleted row's payload, cost 171 microseconds per row. The second index is
 what brings it to 20.
 
-**The write-ahead log** (what Postgres writes to disk for every change) is
-about the same per row for rows without lookups, 17% larger for a run version
-(5.3 to 6.3 KB) and 61% larger for a room version with its six keys (3.4 to
-5.5 KB), local, with full-page images off.
+**The write-ahead log** (what Postgres writes to disk for every change), per
+row, local, in the end state against today, with full-page images off: a
+third less for a row with no lookup (1.6 to 1.1 KB), about the same for a run
+version (5.5 KB), and 44% more for a room version with its six keys (3.1 to
+4.5 KB).
 
 **Disk.** The table is larger than the indexes it replaces, because Postgres
 stores a table's rows and its indexes separately: about 1.7 times, locally
@@ -826,8 +837,9 @@ shown.
 3. **Once its index is gone, a key taken out of use is slow.** For the small
    concepts that is a slower read. For the three run lookups it is a timeout.
    Section 5 limits when that happens, and the owner decides the rule.
-4. **Writes of rows with lookups cost more.** Measured above. Roughly double
-   while indexes and table are both kept.
+4. **Writes cost more while indexes and table are both kept.** Up to 60% for
+   rows with lookups, measured above. That lasts from the install to the day
+   the indexes are dropped.
 5. **A fault in the trigger function fails writes.** It runs on every insert.
    It is small, reads one tiny table, and its tests cover every key and every
    kind of change. A value too long for an index entry already fails the
@@ -890,7 +902,10 @@ shown.
 ## Phases
 
 Each phase lands and is checked on its own. A production read needs the
-owner's word in that session.
+owner's word in that session. The effort figures are my estimates for
+building and testing, in working days. They are estimates, not measurements,
+and the least certain is phase 3, whose plan tests have to pass at
+production's settings on TimescaleDB 2.29.1.
 
 1. **Drop four indexes nothing needs.** The two JSON-search indexes, work
    recovery, and sign-in activity by time. The conversion step stops creating
@@ -898,28 +913,86 @@ owner's word in that session.
    new machinery; each drop waits at most five seconds for its lock, as the
    latest-row index's does. Before: read their scan counts again; run the
    sign-in prune and the work retention's parent check without their index,
-   with the real statements. After: 41 indexes on each chunk; the by-id
-   read's planning time on production, against 4 to 8 ms.
+   with the real statements. After: 41 indexes on each chunk. Locally this
+   phase alone makes an insert 10 to 20% cheaper and cuts planning by about a
+   twentieth, which is at the edge of what the measurement can show. It frees
+   294 MB on production. Effort: half a day.
 2. **The table, its triggers, the key list, the backfill and the checker.
    Nothing reads it.** After: the checker finds nothing missing for every
    key; the backfill's duration and its load on production; insert and delete
    duration and log volume against the figures above; the table's size.
+   Effort: 3 to 4 days.
 3. **Reads compared with the index, then answered from the table.** The 24
    small lookups first, then the three large run lookups. After the
    comparing step: no miss counted. After the switch: the per-query durations
    of the lookup reads (`memql_query_duration_seconds` for, say,
    `callsKeyByDigest`, `callsOpenRoomsOnServer`,
    `recipientInAudienceByDigest`), and the moved indexes' scan counts stop
-   moving.
+   moving. Effort: 2 to 3 days.
 4. **Drop the 27 lookup indexes,** the 24 small ones, then the three large
    ones, when the guarded step's conditions hold and the owner lifts the
    hold. After: 14 indexes on each chunk; planning time on production; the
    node's CPU and the share of time sessions wait for locks, against 64 to
-   82% and 11.5%.
-5. **Drop the plain time index,** alone, after reading production's plan for
-   the step that fetches one version by id and time. After: 13 indexes.
+   82% and 11.5%. Effort: 1 to 2 days for the guarded step.
+5. **Drop the plain time index,** alone, by the same guarded step behind a
+   hold of its own, after reading production's plan for the step that fetches
+   one version by id and time. After: 13 indexes. Effort: half a day.
+
+Before the release, one more day: a rehearsal on a copy of production's size,
+for the backfill's duration, the cost of deletes whose payloads are not in
+memory, and the plans on TimescaleDB 2.29.1.
 
 Phases 1 and 5 need nothing from phases 2 to 4.
+
+## Releases: what ships when
+
+The owner decided on 2026-11-29 that the next engine release waits for this
+work to be built. So the questions are what that one release can carry, and
+how long production waits for each gain.
+
+**All five phases can ship in one engine release.** Nothing here needs a
+second release, because every step that has to wait for production is behind
+a setting of the installation, not behind new code.
+
+| | In the release | On production |
+|---|---|---|
+| Phase 1 | The migration | At install |
+| Phase 2 | Tables, triggers, backfill, checker | Triggers at install. The backfill and the first full check within the hour |
+| Phase 3 | The read path, held | The owner lifts the first hold when the checker is clean. Reads are compared for a day or two, then answer from the table |
+| Phase 4 | The guarded step, held | The owner lifts the second hold at least seven days after reads moved, with the restore baseline already on this release |
+| Phase 5 | The same step, with its own hold | After production's plan is read, any time after phase 1 |
+
+**What has to wait, whatever the release holds:** dropping the 27 lookup
+indexes, until the table has been checked against them on production and has
+answered reads there for a while; and dropping the plain time index, until
+production's plan has been read.
+
+**How long.** Building and testing the five phases, with the rehearsal: 8 to
+11 working days. Then, counted from the install:
+
+| Day | What production gets |
+|---|---|
+| 0 | Phase 1: cheaper inserts and 294 MB back. The table starts filling. From here until the indexes go, inserts of rows with lookups cost more |
+| 1 to 2 | Lookups answer from the table. A lookup read plans about 40% faster (3.43 to 2.06 ms locally). Nothing else changes yet |
+| 9 to 10 | The 27 indexes go. This is the main gain: with phase 1's drops already made, the planning of every read falls to a little over a third (2.28 to 0.82 ms locally) |
+| After a plan read | The plain time index goes (0.75 ms locally) |
+
+So the lookup move's own gain reaches production about 9 days after the
+install, not at the install. The seven days are a choice and not a need of
+the mechanism, whose own conditions can be met within a day of the reads
+moving. Fewer days bring the gain sooner and leave less time to notice a
+lookup that misses.
+
+**The smallest release that is safe on its own is phase 1.** Half a day of
+work. It makes inserts cheaper and does almost nothing for planning, so it
+does not relieve production's CPU by itself.
+
+**If the wait is too long, the place to cut is after phase 2.** A release
+with phases 1 and 2 is four to five days of work and changes no read. It
+would reach production five or six working days sooner than the full one,
+along with whatever else is waiting for that release. It brings the lookup
+move's own gain only a day or two sooner, because the seven days still start
+when reads move, and it costs a second release.
 
 ## Left to the builder
 
@@ -969,6 +1042,9 @@ Phases 1 and 5 need nothing from phases 2 to 4.
   node, then drops; held on production until the owner lifts it.
 - Dropping the indexes nothing needs comes first, because it needs none of
   the rest.
+- Everything can ship in one release. The steps that need evidence from
+  production are behind settings of the installation, not behind a later
+  release. The plain time index goes by the same guarded step.
 - No declaration of lookups in the DSL. It stays a non-goal.
 
 ## Open questions for the owner
@@ -983,10 +1059,10 @@ Phases 1 and 5 need nothing from phases 2 to 4.
    need nothing else in this design.
 3. **How cautious to be on production.** Recommended: hold both switches
    there (reads from the table, and dropping the indexes), lift each by hand
-   after its checks, and drop the indexes in a release of its own at least
-   seven days after reads moved. The alternative is to let both run by
-   themselves as they would on a new installation: sooner, with no pause to
-   look.
+   after its checks, and drop the lookup indexes seven days after reads
+   moved. It all ships in the one release. The alternative is fewer days, and
+   the mechanism itself needs about one: the main gain arrives sooner, with
+   less time to notice a lookup that misses.
 4. **A missing entry found after an index is gone.** Recommended: repair it,
    raise an alert, re-check the whole key at once, and keep the key in use.
    The alternative is to take the key out of use until the re-check is clean:
@@ -1001,9 +1077,10 @@ Phases 1 and 5 need nothing from phases 2 to 4.
 - **Where.** A Docker container on a laptop: PostgreSQL 16.14 and TimescaleDB
   2.27.1, with the image's default planner settings (page cost 1.1) and
   full-page images off. Production runs TimescaleDB 2.29.1 with a page cost
-  of 4. Another session's tests ran on the same server at times, so timings
-  carry noise of about a tenth; the best of several runs is reported for
-  writes, and the median of 15 for planning.
+  of 4. Another session's tests ran on the same server at times, and timings
+  drifted by up to a third over the session. Each table was therefore taken
+  in one run; the best of several runs is reported for writes, and the median
+  of 15 for planning.
 - **Schema.** The repository's own migrations at `6069fc3f6`, in a scratch
   database, plus the plain `createdAt` index production carries and a fresh
   install does not. Chunks set to seven days, as production's existing chunks
@@ -1025,10 +1102,10 @@ Phases 1 and 5 need nothing from phases 2 to 4.
   new connections. Index sets were changed inside a transaction that was
   rolled back, except the end state, which was made for real.
 - **Insert cost** is 3,000 single-row inserts in a loop, best of five. The
-  "today" column was taken at the start of the session and the end state at
-  its end, on the larger copy. Log volume is what `EXPLAIN (ANALYZE, WAL)`
-  reports around a function that does the insert, so that trigger work is
-  counted.
+  insert table is one series on a fresh copy, taken within about ten minutes:
+  today's state, phase 1 alone, both kept, the end state, and today's state
+  again. Log volume is what `EXPLAIN (ANALYZE, WAL)` reports around a
+  function that does the insert, so that trigger work is counted.
 - **Delete and rewrite cost** is one statement over 8,000 or 10,000 run
   versions of one week, with the trigger and without it, on different weeks.
 - **Sizes** are what Postgres reports for the tables and indexes. The ratio
