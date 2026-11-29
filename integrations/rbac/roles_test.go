@@ -117,7 +117,10 @@ type recordingEngine struct {
 }
 
 type testGroup struct {
-	status  string
+	status string
+	// account is the group's accountId: "" for a group tied to no account,
+	// "self" for one of the primary account, anything else a client account.
+	account string
 	members []string
 }
 
@@ -187,7 +190,9 @@ func (e *recordingEngine) Execute(_ context.Context, q string) (*memql.ExecuteRe
 			return &memql.ExecuteResult{Bundle: &memqlv1.GraphBundle{}}, nil
 		}
 		return &memql.ExecuteResult{Bundle: &memqlv1.GraphBundle{Nodes: []*memqlv1.MemoryNode{
-			stringNode("v1:identity:group:"+id, map[string]*structpb.Value{"status": structpb.NewStringValue(g.status)}),
+			stringNode("v1:identity:group:"+id, map[string]*structpb.Value{
+				"status": structpb.NewStringValue(g.status), "accountId": structpb.NewStringValue(g.account),
+			}),
 		}}}, nil
 	case strings.HasPrefix(q, "query membersOfGroup"):
 		id := bareTestId(quotedArg(q, "groupId"))

@@ -593,3 +593,101 @@ func TestAFailedGrantReadIsNotedForWhoeverAskedAndSwallowedForEveryoneElse(t *te
 		t.Fatal("a nil holder reported a failure")
 	}
 }
+
+// bindingGrantSource is a counting source that also says which of a person's
+// groups bind them: for the people named in `unbound`, the groups listed there
+// are left out. It stands for the engine's source, which leaves a client
+// account's groups out for primary staff.
+type bindingGrantSource struct {
+	countingGrantSource
+	unbound map[string]map[string]bool
+	asked   int
+}
+
+func (s *bindingGrantSource) GroupsBinding(_ context.Context, userId string, groupIds []string) []string {
+	s.asked++
+	out := []string{}
+	for _, g := range groupIds {
+		if !s.unbound[userId][g] {
+			out = append(out, g)
+		}
+	}
+	return out
+}
+
+// TestAGroupThatDoesNotBindASubjectDecidesNothingForThem: rule 2 of the
+// resolver is "the subject's group grants replace the role's answer". A group
+// the source says does not bind a subject is left out of that level for them,
+// allow and deny alike, and binds everybody else in it as before.
+func TestAGroupThatDoesNotBindASubjectDecidesNothingForThem(t *testing.T) {
+	grantTestCatalog(t)
+	const app = "app:deployables"
+	const part = "app:deployables/publish"
+	src := &bindingGrantSource{
+		countingGrantSource: countingGrantSource{
+			user: map[string][]Grant{},
+			group: map[string][]Grant{
+				"g-client": {{Verb: VerbRead, Resource: app, Effect: GrantDeny, SubjectId: "g-client"}, {Verb: VerbExecute, Resource: part, Effect: GrantAllow, SubjectId: "g-client"}},
+				"g-own":    {{Verb: VerbExecute, Resource: "app:email/send", Effect: GrantAllow, SubjectId: "g-own"}},
+			},
+		},
+		unbound: map[string]map[string]bool{"staff": {"g-client": true}},
+	}
+	installGrantFake(t, src)
+	staff := Subject{Role: "user", UserId: "staff", GroupIds: []string{"g-client", "g-own"}}
+	member := Subject{Role: "user", UserId: "member", GroupIds: []string{"g-client", "g-own"}}
+	ctx := context.Background()
+
+	// The deny does not bar the subject the group does not bind, and the allow
+	// gives them nothing: both answers are the role's.
+	if d := DecideFor(ctx, staff, VerbRead, app); !d.Held || d.Source != SourceRole {
+		t.Fatalf("a deny on a group that does not bind the subject decided for them: %+v", d)
+	}
+	if d := DecideFor(ctx, staff, VerbExecute, part); d.Held || d.Source != SourceRole {
+		t.Fatalf("an allow on a group that does not bind the subject decided for them: %+v", d)
+	}
+	// A group that does bind them still does.
+	if d := DecideFor(ctx, staff, VerbExecute, "app:email/send"); !d.Held || d.Source != SourceGroup || d.SourceId != "g-own" {
+		t.Fatalf("the subject's other group stopped binding them: %+v", d)
+	}
+	// And the same group binds everybody else in it, as before.
+	if d := DecideFor(ctx, member, VerbRead, app); d.Held || d.Source != SourceGroup || d.SourceId != "g-client" {
+		t.Fatalf("the group's deny stopped binding its other member: %+v", d)
+	}
+	if d := DecideFor(ctx, member, VerbExecute, part); !d.Held || d.Source != SourceGroup {
+		t.Fatalf("the group's allow stopped binding its other member: %+v", d)
+	}
+	// The effective set is the same resolver: the pairs only the unbound group
+	// names are not the subject's.
+	for _, d := range EffectiveCapabilities(ctx, staff) {
+		if d.Resource == part && d.Held {
+			t.Fatalf("the effective set gave the subject what only the unbound group allows: %+v", d)
+		}
+		if d.Resource == app && d.Verb == VerbRead && !d.Held {
+			t.Fatalf("the effective set barred the subject by the unbound group's deny: %+v", d)
+		}
+	}
+}
+
+// TestAskingWhichGroupsBindIsPartOfTheRequestsOneRead: the question is asked
+// with the group read it narrows, so the request memo covers it, and a subject
+// none of whose groups bind them costs no group read at all.
+func TestAskingWhichGroupsBindIsPartOfTheRequestsOneRead(t *testing.T) {
+	grantTestCatalog(t)
+	src := &bindingGrantSource{
+		countingGrantSource: countingGrantSource{user: map[string][]Grant{}, group: map[string][]Grant{"g-client": {deny(VerbRead, "app:deployables")}}},
+		unbound:             map[string]map[string]bool{"staff": {"g-client": true}},
+	}
+	installGrantFake(t, src)
+	staff := Subject{Role: "user", UserId: "staff", GroupIds: []string{"g-client"}}
+
+	ctx := ContextWithGrantMemo(context.Background())
+	CapableFor(ctx, staff, VerbRead, "app:deployables")
+	CapableFor(ctx, staff, VerbExecute, "app:deployables/publish")
+	if src.asked != 1 {
+		t.Fatalf("two questions in one request asked which groups bind %d times, want 1", src.asked)
+	}
+	if src.reads != 1 {
+		t.Fatalf("a subject none of whose groups bind them cost %d reads, want 1 (the user read alone)", src.reads)
+	}
+}

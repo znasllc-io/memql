@@ -45,6 +45,106 @@ func (s graphGrantSource) ActiveGrantsForGroups(ctx context.Context, groupIds []
 	return s.engine.grantsForSubjects(ctx, auth.SubjectKindGroup, conceptIdentityGroup, groupIds)
 }
 
+// The engine's source answers which groups bind a person, so the resolver's
+// one group read asks it. A rename of the method below would silently turn the
+// rule off (the interface is optional); this line makes it a build error.
+var _ auth.GroupBindingSource = graphGrantSource{}
+
+// GroupsBinding implements auth.GroupBindingSource: of a person's groups, the
+// ones whose grants take part in their decisions.
+//
+// A CLIENT ACCOUNT'S GROUP DOES NOT BIND PRIMARY STAFF (client approval design,
+// "Decisions made while building"). When the person's STORED role is a cluster
+// operator's (unscoped, admin rank or above), every group tied to a client
+// account -- its accountId is neither empty nor `self`, whatever the group's
+// kind -- is left out, for an allow as for a deny. Client approval puts primary
+// people in clients' groups as a matter of course: the account admits them,
+// the primary owner stands in for an account staff create, the one-time pass
+// records who already works there. A group grant replaces the role's answer
+// for every member, so without this a client's `deny` on its own group would
+// bar the cluster owner from an app on the whole cluster, and its `allow`
+// would hand a primary admin an app their role does not hold.
+//
+// WHAT IS LEFT ALONE. Anybody who is not primary staff, a custom group tied to
+// no account, and a group of the primary account answer exactly as before.
+// Only GRANTS are narrowed: the person's memberships are untouched, so what a
+// client shares with its group (a machine, a Library file) still reaches a
+// primary person the account placed in it.
+//
+// THE STORED ROLE, never the role a call carries: an app session or a
+// delegated one of the owner's runs at a lower role and is still the owner's,
+// and that is the evidence the rest of client approval judges primary staff by
+// (accountAccessState.operator, clientAccountRoles).
+//
+// A FAILED READ LEAVES THE GROUPS AS THEY WERE, and is noted for a reader that
+// would rather refuse. Leaving groups out on a failure would take a client's
+// own people their group's apps whenever the database blinked. Leaving them in
+// is the answer before this rule.
+//
+// Regressions: client_group_grants_db_test.go (two engines), and for the
+// resolver's half component/auth TestAGroupThatDoesNotBindASubjectDecidesNothingForThem.
+func (s graphGrantSource) GroupsBinding(ctx context.Context, userId string, groupIds []string) []string {
+	e := s.engine
+	userId = strings.TrimSpace(userId)
+	if e == nil || userId == "" || len(groupIds) == 0 {
+		return groupIds
+	}
+	// The role first: one row by id. Most people with groups are a client's
+	// own, and for them this is the whole cost of the rule.
+	staff, err := e.storedPrimaryStaff(ctx, userId)
+	if err != nil {
+		auth.NoteReadFailure(ctx, err)
+		return groupIds
+	}
+	if !staff {
+		return groupIds
+	}
+	// Each group's account, from the membership resolution the request has
+	// already made for this person (the memo): the subject's groups came from
+	// it. A group it does not list is left in.
+	accounts := e.membershipsFor(ctx, userId).groupAccounts
+	binding := make([]string, 0, len(groupIds))
+	for _, group := range groupIds {
+		if account := accounts[BareShortId(group)]; account != "" && account != "self" {
+			continue
+		}
+		binding = append(binding, group)
+	}
+	return binding
+}
+
+// storedPrimaryStaff reports whether the person's own row says primary staff:
+// an active user whose stored role is unscoped and at admin rank or above. Once
+// per request per person when the account scope memo is installed, and correct
+// without it (the memo is a cost measure, membershipsFor's rule).
+func (e *MemQLEngine) storedPrimaryStaff(ctx context.Context, userId string) (bool, error) {
+	memo, _ := ctx.Value(accountScopeMemoKey{}).(*accountScopeMemo)
+	if memo == nil {
+		return e.readStoredPrimaryStaff(ctx, userId)
+	}
+	entry := memo.primaryStaffEntry(BareShortId(userId))
+	entry.once.Do(func() { entry.staff, entry.err = e.readStoredPrimaryStaff(ctx, userId) })
+	return entry.staff, entry.err
+}
+
+// readStoredPrimaryStaff is the read behind storedPrimaryStaff. It judges the
+// newest user row with activeAuthorityUser and the stored role string, the
+// evidence inAccount and clientAccountRoles judge, so the three cannot
+// disagree about who is primary staff. authorityRow records the staged-data
+// verdict: authorization evidence is never gated.
+func (e *MemQLEngine) readStoredPrimaryStaff(ctx context.Context, userId string) (bool, error) {
+	db := e.database()
+	if db == nil {
+		return false, errNoDatabaseForCatalog
+	}
+	user, found, err := authorityRow(ctx, db, conceptIdentityUser, userId)
+	if err != nil || !found {
+		return false, err
+	}
+	p := accountRowPayload(user)
+	return activeAuthorityUser(p) && auth.IsClusterOperator(auth.Role(stringFromAny(p["role"]))), nil
+}
+
 // graphMembershipSource implements auth.MembershipSource over the memoised
 // membership resolution the account scope already performs, so the data-plane
 // gate and the groups guard -- which build their subject through

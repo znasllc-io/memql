@@ -16,6 +16,9 @@ package auth
 //  2. Overlay the actor's active GROUP grants. Any active group grant on the
 //     pair replaces the role's answer; if the actor's groups disagree, deny
 //     wins within the level, since no group is more specific than another.
+//     Only the groups that BIND the actor take part (GroupBindingSource): a
+//     client account's group does not bind primary staff, so its grants decide
+//     nothing for them, allow and deny alike.
 //  3. Overlay the actor's own USER grants. An active user grant replaces
 //     whatever the previous levels said.
 //
@@ -118,6 +121,43 @@ type GrantSource interface {
 	// ActiveGrantsForGroups returns the grants whose subject is any of these
 	// groups. Called only for a subject with at least one group.
 	ActiveGrantsForGroups(ctx context.Context, groupIds []string) ([]Grant, error)
+}
+
+// GroupBindingSource is an OPTIONAL answer a GrantSource gives: which of a
+// person's groups bind them, that is, whose grants take part in the group
+// level of their decisions.
+//
+// WHY THE QUESTION EXISTS. A group grant replaces the role's answer for every
+// member of the group. That is right for a group whose members are its own
+// people, and wrong for a CLIENT ACCOUNT'S group that holds somebody from the
+// primary side: placing the cluster owner or a primary developer in a client's
+// account (the account admits them, the primary owner stands in for it, a
+// one-time pass records who already works there) must not change what they may
+// do anywhere else. Without this a client's `deny` on its own group bars the
+// cluster owner the moment he is placed in it, and its `allow` hands a primary
+// admin an app their role does not hold. The grant writer's rank rule cannot
+// prevent either: it is asked when the grant is written, and the membership
+// can come afterwards.
+//
+// WHY HERE. Subjects are built in several places (SubjectFromContext, the
+// engine's own gates, a read about a named person, a per-organization
+// decision), and every one of them reaches its group grants through
+// readGrants. Asking there gives every gate one answer. Narrowing the
+// memberships themselves would not do: a person's group ids also decide what
+// is SHARED with them (a machine, a Library file), and those are not grants.
+//
+// WHY THE SOURCE ANSWERS. The rule needs two facts this package cannot read:
+// the role the person's row stores, and the account each group is tied to.
+// The source reads rows; this package only asks. A source that does not
+// implement the interface binds every group, which is the rule before this
+// one and what every test double gets.
+//
+// The answer is a subset of groupIds in the spelling given. A source that
+// cannot read what it needs returns groupIds unchanged and notes the failure
+// (NoteReadFailure): a failed read must never turn into "no groups", which
+// would take every client's people their group's apps.
+type GroupBindingSource interface {
+	GroupsBinding(ctx context.Context, userId string, groupIds []string) []string
 }
 
 // MembershipSource answers a person's ACTIVE group ids. Implemented by
@@ -448,8 +488,14 @@ func readGrants(ctx context.Context, src GrantSource, subject Subject) (user, gr
 	} else {
 		NoteReadFailure(ctx, err)
 	}
-	if len(subject.GroupIds) > 0 {
-		if g, err := src.ActiveGrantsForGroups(ctx, subject.GroupIds); err == nil {
+	// The groups that bind this subject, asked once here because every gate's
+	// group grants are read here (GroupBindingSource says why).
+	groups := subject.GroupIds
+	if binding, ok := src.(GroupBindingSource); ok && len(groups) > 0 {
+		groups = binding.GroupsBinding(ctx, subject.UserId, groups)
+	}
+	if len(groups) > 0 {
+		if g, err := src.ActiveGrantsForGroups(ctx, groups); err == nil {
 			group = g
 		} else {
 			NoteReadFailure(ctx, err)

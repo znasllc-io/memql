@@ -207,11 +207,36 @@ type accountScopeMemo struct {
 	// the reason members is: a nested call under borrowed authority shares
 	// the request's context and must not inherit the outer caller's places.
 	clientRoles map[string]*clientRolesEntry
+	// primaryStaff is "does this person's own row say primary staff", per
+	// user, for the grant resolver's question of which groups bind them
+	// (graphGrantSource.GroupsBinding). A request resolves a person's grants
+	// once per group set it asks about, and this keeps the role read at one.
+	primaryStaff map[string]*primaryStaffEntry
 }
 
 type clientRolesEntry struct {
 	once  sync.Once
 	roles map[string]auth.AccountRole
+}
+
+type primaryStaffEntry struct {
+	once  sync.Once
+	staff bool
+	err   error
+}
+
+func (m *accountScopeMemo) primaryStaffEntry(userId string) *primaryStaffEntry {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.primaryStaff == nil {
+		m.primaryStaff = map[string]*primaryStaffEntry{}
+	}
+	entry, ok := m.primaryStaff[userId]
+	if !ok {
+		entry = &primaryStaffEntry{}
+		m.primaryStaff[userId] = entry
+	}
+	return entry
 }
 
 func (m *accountScopeMemo) clientRolesEntry(userId string) *clientRolesEntry {

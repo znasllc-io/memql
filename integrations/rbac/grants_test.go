@@ -45,6 +45,11 @@ func grantsEngine(t *testing.T) (*Integration, *recordingEngine) {
 	cat.grants["admin"][componentAuth.VerbResource{Verb: "read", Resource: "app:deployables"}] = true
 	cat.grants["owner"][componentAuth.VerbResource{Verb: "read", Resource: "app:deployables"}] = true
 	cat.grants["owner"][componentAuth.VerbResource{Verb: "execute", Resource: "app:deployables/publish"}] = true
+	// One role of a client's own: scoped to the client account, and ranked
+	// above an admin. Its holder is the client's person, never primary staff.
+	cat.ranks["acme-lead"], cat.canonical["acme-lead"], cat.names["acme-lead"] = 250, "acme-lead", "Acme lead"
+	cat.scopes["acme-lead"] = "acme"
+	cat.grants["acme-lead"] = map[componentAuth.VerbResource]bool{}
 	i, eng := newRoleIntegration(t, cat)
 	eng.users = map[string]string{
 		"member":   "writer",
@@ -53,6 +58,7 @@ func grantsEngine(t *testing.T) (*Integration, *recordingEngine) {
 		"theowner": "owner",
 		"ghost":    "no-such-role",
 		"caller":   "admin",
+		"lead":     "acme-lead",
 	}
 	eng.groups = map[string]testGroup{
 		"support":  {status: "active", members: []string{"member", "admin2"}},
@@ -60,6 +66,12 @@ func grantsEngine(t *testing.T) (*Integration, *recordingEngine) {
 		"empty":    {status: "active"},
 		"archived": {status: "archived", members: []string{"member"}},
 		"haunted":  {status: "active", members: []string{"ghost"}},
+		// The three groups the client-account rule tells apart: a client
+		// account's group holding primary staff, the same with one of the
+		// client's own people above the caller, and the primary account's.
+		"clients":   {status: "active", account: "acme", members: []string{"member", "dev", "theowner"}},
+		"clientled": {status: "active", account: "v1:accounts:account:acme", members: []string{"member", "dev", "lead"}},
+		"primaries": {status: "active", account: "self", members: []string{"member", "theowner"}},
 	}
 	// Grants are consulted through the resolver too; none installed here, so
 	// the caller's own capabilities are exactly the catalog's.
@@ -148,6 +160,16 @@ func TestGrantSetGuards(t *testing.T) {
 			code: codeGrantSubjectOutranksCaller,
 		},
 		{
+			name: "a group of the primary account ranks as its highest member, the owner included", caller: "admin",
+			args: setArgs("group", "primaries", "read", app, "deny"),
+			code: codeGrantSubjectOutranksCaller,
+		},
+		{
+			name: "a client account's group still ranks by the client's own people", caller: "admin",
+			args: setArgs("group", "clientled", "read", app, "deny"),
+			code: codeGrantSubjectOutranksCaller,
+		},
+		{
 			name: "yourself is refused", caller: "admin",
 			args: setArgs("user", "v1:identity:user:caller", "read", app, "allow"),
 			code: codeGrantSelf,
@@ -233,7 +255,9 @@ func TestGrantSetWritesTheRowAtTheDerivedIdAndAudits(t *testing.T) {
 
 // TestGrantSetGroupRules: an empty group ranks zero (any caller may name it);
 // a group whose highest member is a peer of the caller is "no higher" and
-// admitted; the owner may name a group containing an owner.
+// admitted; the owner may name a group containing an owner; and a client
+// account's group ranks by the client's own people, because its grants do not
+// bind the primary staff in it (component/memql's GroupsBinding).
 func TestGrantSetGroupRules(t *testing.T) {
 	const app = "app:deployables"
 	for _, tc := range []struct {
@@ -245,6 +269,7 @@ func TestGrantSetGroupRules(t *testing.T) {
 		{"an empty group ranks zero", "admin", "empty", true},
 		{"a group whose top member is a peer is no higher", "admin", "support", true},
 		{"the owner may name a group containing an owner", "owner", "board", true},
+		{"primary staff in a client account's group do not rank it", "admin", "clients", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			i, eng := grantsEngine(t)

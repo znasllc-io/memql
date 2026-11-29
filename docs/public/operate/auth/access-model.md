@@ -1209,6 +1209,41 @@ holds, and a bar on a group can be lifted for one person in it. The
 alternative -- deny anywhere wins -- was rejected because it makes "give this
 one person access" fail silently whenever any group they are in says no.
 
+**A client account's group does not bind primary staff.** Primary staff are
+people whose stored role is unscoped and at admin rank or above: the primary
+owner, primary developers and primary admins. They can be members of a client
+account's group ([Client approval](#client-approval-who-is-in-a-client-account)):
+the account admits them, the primary owner stands in for an account staff
+create, the one-time pass records who already works there. For such a person,
+every group whose `accountId` names a client account (the account's own group
+and its custom groups alike) is left out of step 2, for an `allow` as for a
+`deny`. A client's deny on its own group therefore does not bar the cluster
+owner from an app on the whole cluster, and its allow gives a primary admin
+nothing their role lacks
+(`TestAClientGroupsDenyDoesNotBarThePrimaryOwnerOnAnotherReplica`,
+`TestAClientGroupsAllowGivesAPrimaryAdminNothingTheirRoleLacks`, in
+`component/memql/client_group_grants_db_test.go`).
+
+- The role that decides is the one the person's row stores, never the one a
+  call carries (`TestItIsTheStoredRoleThatDecidesWhichGroupsBind`).
+- Nothing changes for anybody who is not primary staff, for a custom group tied
+  to no account, or for a group of the primary account
+  (`TestAGroupThatIsNotAClientAccountsStillBindsAPrimaryPerson`).
+- Only grants are narrowed. The person's memberships are untouched, so the
+  group still lists them and what a client shares with its group still reaches
+  them (the first test above asserts the membership is still answered).
+- A failed read of the person's role leaves their groups as they were, and is
+  noted for a read that would rather refuse
+  (`TestAFailedReadOfTheRoleLeavesEveryGroupBinding`).
+
+The question is asked in the one place every gate's group grants are read
+(`readGrants`, `component/auth/grant_resolver.go`;
+`TestAGroupThatDoesNotBindASubjectDecidesNothingForThem`) and answered from
+rows by the engine (`GroupsBinding`, `component/memql/rbac_grants.go`). One
+gate does not ask it: starting a [role test](role-testing.md) reads a
+developer's group grants itself and refuses on any deny, a client group's
+included (`testingGate`, `component/identity/roletest/service.go`).
+
 Grants are read **per request** and memoised beside the account scope; there
 is no cache and no cross-node reload, so a grant written on one replica is
 honoured everywhere at the next request. An unknown role, or a person with no
@@ -1230,9 +1265,17 @@ beside the control.
    hands out, or takes away, an app they do not have.
 3. The subject ranks no higher than the caller
    (`grant_subject_outranks_caller`). A user ranks as their role; a group as
-   its highest-ranked active member, so a developer cannot deny an app to a
-   group that contains the owner; an empty group ranks zero. An unresolvable
-   rank -- the caller's or the subject's -- denies.
+   the highest-ranked active member its grants bind, so a developer cannot
+   deny an app to a group that contains the owner; an empty group ranks zero.
+   An unresolvable rank -- the caller's or the subject's -- denies. Primary
+   staff do not rank a client account's group, because its grants do not bind
+   them (above): a developer gives a client's group its apps although the
+   primary owner is in it, and a primary developer in a client's group does not
+   lock the client's own administrator out of it
+   (`TestADeveloperGrantsToAClientsGroupTheOwnerIsIn`,
+   `TestAClientsAdministratorWritesAGrantForAGroupAPrimaryDeveloperIsIn`,
+   `TestADeveloperCannotGrantToAGroupOfNoAccountTheOwnerIsIn`, in
+   `integrations/rbac/developer_onboards_client_db_test.go`).
 4. Nobody grants to themselves (`grant_self`), mirroring the membership rule
    that nobody adds themselves to a group.
 
@@ -1240,8 +1283,11 @@ A subject that is not an active user or group is `grant_unknown_subject`; a
 malformed call is `grant_invalid`; a revoke naming no active grant is
 `grant_not_found`. A revoke applies the same four rules as a set, because
 lifting a deny is handing somebody the app and lifting an allow is barring
-them from it. Only the owner can therefore write a grant whose subject is an
-owner, and not for themselves, so **no grant ever bars the cluster owner**.
+them from it. Only the owner can therefore write a grant that names an owner,
+or a group an owner is in when the grant is written. The rule is asked at the
+write: a grant written first binds whoever joins the group later. A client
+account's group is the exception, because its grants never bind primary staff
+at all.
 
 Every write lands on `v1:identity:auditEvent` with `targetType: "grant"`,
 action `grant_set` or `grant_revoked`, `targetId` the grant row, and the
