@@ -599,8 +599,9 @@ func (pc *peerConnection) notePeerHealth(msg *nodev1.NodeServerMessage) {
 //
 //   - a peer whose last heartbeat said DRAINING or STOPPED is leaving on
 //     purpose: its loss is INFO once and its re-dials DEBUG, until the
-//     WorkerDialer drops it from its desired set or a healthy heartbeat
-//     (a Service address now reaching a new pod) clears it;
+//     WorkerDialer drops it from its desired set, the ParentConnector
+//     re-resolves its parent, or a healthy heartbeat (a Service address now
+//     reaching a new pod) clears it;
 //   - any other loss WARNs on the first attempt of a run, and the re-dials
 //     after it are DEBUG except a WARN every reconnectWarnEvery for as long
 //     as the run lasts, so an operator still learns that a peer is down and
@@ -630,7 +631,7 @@ func (pc *peerConnection) logReconnect(err error, backoff time.Duration, establi
 
 	msg := "peer connection lost, reconnecting"
 	if leaving {
-		msg = "peer that announced its shutdown is gone; re-dialling until it leaves the desired set"
+		msg = "peer that announced its shutdown is gone; re-dialling until it is dropped or answers again"
 	}
 	pc.logger.Log(context.Background(), level, msg,
 		"peer_id", nodeId,

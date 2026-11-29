@@ -451,6 +451,7 @@ func (i *Integration) dispatchRun(ctx context.Context, req DispatchRequest) bool
 		i.noteRunFailure("work dispatch: could not restore intake authority", req.RunId, err)
 		return false
 	}
+	i.forgetRunFailure("work dispatch: could not restore intake authority", req.RunId)
 	claimer := i.runClaimerRef()
 	if claimer == nil {
 		// REFUSED, not degraded. Running unclaimed on a multi-replica agent
