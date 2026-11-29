@@ -318,6 +318,14 @@ func (e *MemQLEngine) passAccountRows(ctx context.Context, accountID, fromUserID
 
 A kind whose account field is a list (`account="accountIds"`: library artifacts, goals, compose rows) is a person's own row shared WITH accounts. It never passes.
 
+**Amended while building (2026-11-29).** Three things the first attempt found:
+
+- `executeWrite` restores the stored owner on every write to an existing organization-owned row that records an account. The hand-on is the one write allowed past it, through an unexported context mark that `executeWrite` honours only for an internal-origin write under a synthetic actor.
+- Only the kinds people BUILD pass (`ownerPassKinds`: site, package, pipeline, channel, campaign, campaignSeries, journey, emailRule, newsletterBinding, senderIdentity, audience, template, emailLayout, brandKit, testSettings). Records of what happened stay with whoever made them (`ownerStaysKinds`: delivery, engagementEvent, consentEvent, journeyEnrollment, newsletterSignup, recipient, packageDeployment, pipeline run). `passesToAccountOwner(concept)` is the test later tasks use; `PassesToAccountOwner` is its export.
+- The hand-on is recorded in table `account_owner_hand_on` inside the access transaction and retried until done: `func (e *MemQLEngine) RunPendingAccountHandOns(ctx context.Context) (done int, err error)`.
+
+The full text is `task-A3-addendum.md` in the plan's workspace; the commit message of the task carries the same.
+
 - [ ] **Step 1: Write the failing tests.**
 
 ```go
@@ -381,17 +389,17 @@ func TestOnlyTheServersOwnEntryPointsMarkUnattendedWork(t *testing.T)
 ## Task A5: The one-time pass
 
 **Files:**
-- Create: `component/database/memory-nodes/migrations/20261128100000_client_boundary.up.sql` and `.down.sql`
+- Create: `component/database/memory-nodes/migrations/20261128100000_client_boundary.up.sql` and `.down.sql` (Task A3 added `20261128090000_account_hand_on` before it)
 - Create: `component/memql/client_boundary_pass.go`, `component/memql/client_boundary_runner.go`
 - Modify: `app/engine.go` (beside `NewAccountOwnershipRunner`, about :385), `embed_inventory_test.go`
 - Test: `component/memql/client_boundary_pass_db_test.go`, `app/client_boundary_runner_wiring_test.go` (model on `app/account_ownership_runner_wiring_test.go`)
 
 **Interfaces:**
-- Consumes: `inAccount`, `organizationKind`, `accountAccessWriter`, `announceAccountAccessWrites`, `activePrimaryOwners`, `membershipOriginBoundary`.
+- Consumes: `inAccount`, `passesToAccountOwner` and `RunPendingAccountHandOns` (Task A3, as amended), `accountAccessWriter` (an empty actor records `system:account-access`), `announceAccountAccessWrites`, `membershipOriginBoundary`, the account index readers of `component/memql/account_rows.go`.
 - Produces:
   - table `client_boundary_state(id boolean primary key default true check (id), pass_completed_at timestamptz)` and table `client_boundary_notice(account_id text primary key, owner_user_id text not null, people jsonb not null, created_at timestamptz not null default now(), sent_at timestamptz)`.
   - `func (e *MemQLEngine) RunClientBoundaryPass(ctx context.Context) (done bool, err error)`: answers `true` and does nothing when `pass_completed_at` is set; otherwise one transaction that takes `pg_try_advisory_xact_lock` on a key of its own (answer `false, nil` when another node holds it) and then `accountAuthorityLock`.
-  - `func NewClientBoundaryRunner(engine *MemQLEngine, provider func() *bun.DB, logger *slog.Logger) *ClientBoundaryRunner`: a component that calls the pass every 30 seconds until it answers done, then stops ticking.
+  - `func NewClientBoundaryRunner(engine *MemQLEngine, provider func() *bun.DB, logger *slog.Logger) *ClientBoundaryRunner`: a component that ticks every 30 seconds for the life of the node. Each tick calls `RunPendingAccountHandOns` (Task A3), and calls the pass until it has answered done once on this node. A tick that fails waits a minute; a pass that is waiting for the cluster's owner is asked again every five minutes.
 
 The pass:
 
@@ -400,7 +408,7 @@ The pass:
 Then, for every active client account, in id order:
 
 1. an owner whose stored role is `auth.IsClusterOperator` and not `owner` is replaced by the primary owner (the account row's `ownerUserId`, written through the writer) and given a Developer membership of origin `"boundary"` (design D15).
-2. every person whose stored role is `auth.IsClusterOperator`, who owns a newest row of an organization kind recorded under the account and for whom `inAccount` is `""`, is given a Developer membership of origin `"boundary"` (design D12).
+2. every person whose stored role is `auth.IsClusterOperator`, who owns a newest row of a kind that passes to the owner (`passesToAccountOwner`: the things people build, never a record kind) recorded under the account and for whom `inAccount` is `""`, is given a Developer membership of origin `"boundary"` (design D12). Rows are found through the account index readers of `account_rows.go`; the pass never walks a record kind.
 3. when it placed anybody and the account's owner is not a cluster operator, one `client_boundary_notice` row names them (`people` is a JSON array of `{"id","name","email"}`). Step 2 of the design sends it.
 
 Then it sets `pass_completed_at`, and after the commit announces what it wrote.
