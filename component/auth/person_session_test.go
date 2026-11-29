@@ -278,3 +278,154 @@ func TestServerMadeClusterOwnerRecognisesTheForwardedLocalDevClaimAlone(t *testi
 		t.Fatal("a forwarded context with the local-dev claim and a non-local-dev subject was not recognised")
 	}
 }
+
+// ownSessionContext is a person's own signed-in session the way the stream
+// builds one (component/grpc server.go, ensureAccess). It puts the verified
+// sign-in's claims and TokenInfo on the context, and the actor
+// IdentityResolver.LoadFromClaims resolves from them, here from a stub user
+// row holding role. extra is merged into the claims (a class, a pat_id) for a
+// call that is signed in but is not the person's own session.
+//
+// A BARE AccessContext IS NOT AN OWN SESSION ANY MORE, whatever claims sit
+// beside it. Only LoadFromClaims records the role a sign-in resolved, so
+// RoleIsOwnSession is false for an actor built any other way, session()
+// above included. The client boundary (component/memql) then judges the
+// person by their STORED role.
+func ownSessionContext(t *testing.T, id string, role Role, extra map[string]any) context.Context {
+	t.Helper()
+	claims := map[string]any{"sub": id}
+	for k, v := range extra {
+		claims[k] = v
+	}
+	ac, err := NewIdentityResolver(&stubRunner{role: string(role)}, nil).LoadFromClaims(context.Background(), claims)
+	if err != nil {
+		t.Fatalf("LoadFromClaims: %v", err)
+	}
+	ctx := ContextWithClaims(context.Background(), claims)
+	ctx = ContextWithToken(ctx, BuildTokenInfo(claims))
+	return ContextWithAccess(ctx, ac)
+}
+
+// Only the actor LoadFromClaims built for a person's own sign-in carries the
+// role that sign-in resolved, so it is the only actor whose role
+// RoleIsOwnSession calls the person's own. Every other actor the server puts
+// on a context for the same person, over the same sign-in, is answered false.
+// Whoever asks then reads the person's stored role.
+func TestRoleIsOwnSessionAdmitsOnlyTheActorItsSignInResolved(t *testing.T) {
+	own := ownSessionContext(t, sessionPerson, RoleDeveloper, nil)
+	for name, ctx := range map[string]context.Context{
+		"a person's own session":        own,
+		"a user token naming its class": ownSessionContext(t, sessionPerson, RoleDeveloper, map[string]any{"class": "user"}),
+		"a client's own person":         ownSessionContext(t, sessionPerson, Role("viewer"), nil),
+	} {
+		if !RoleIsOwnSession(ctx) {
+			t.Errorf("%s: not taken for the person's own session", name)
+		}
+	}
+
+	ownActor, _ := AccessFromContext(own)
+	assertion, err := ForwardedAuthorityForUser(ownActor, ForwardedClassUser, "", time.Time{}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A value copy keeps the sign-in's role. Unchanged, it is still the
+	// person's own; with its Role changed, it is not.
+	kept, changed := *ownActor, *ownActor
+	changed.Role = RoleWriter
+	if !RoleIsOwnSession(ContextWithAccess(own, &kept)) {
+		t.Error("a copy of the sign-in's actor that keeps its role was not taken for the person's own session")
+	}
+	claims := map[string]any{"sub": sessionPerson, "role": "developer"}
+	notTheirs := map[string]context.Context{
+		// The durable authoring writes (component/memql
+		// authoring_promote_durable.go and its siblings, reached from
+		// component/grpc authoring_handlers.go with the caller as the owner).
+		"a writer the server built over the person's own sign-in": ContextWithAccess(own, &AccessContext{UserId: sessionPerson, Role: RoleWriter}),
+		// The execute path puts the stream's own assertion on the context too
+		// (component/grpc work_authority.go). Its role is not compared.
+		"the same with the stream's user assertion on it": ContextWithAccess(ContextWithForwardedAuthority(own, assertion), &AccessContext{UserId: sessionPerson, Role: RoleWriter}),
+		// A literal is never the sign-in's actor, whatever role it holds.
+		"a literal holding the person's own role": ContextWithAccess(own, &AccessContext{UserId: sessionPerson, Role: RoleDeveloper}),
+		// app/procedure_dispatch.go replaces ContextWithUserActor's stand-in
+		// with a plain actor, under claims that look like a sign-in.
+		"a procedure replay": ContextWithAccess(ContextWithUserActor(context.Background(), sessionPerson), &AccessContext{UserId: sessionPerson}),
+	}
+	for name, ctx := range notTheirs {
+		// RequirePersonSession admits each of these, which is why it cannot
+		// answer whether the role on the actor is the person's own.
+		if _, err := RequirePersonSession(ctx); err != nil {
+			t.Errorf("%s: RequirePersonSession refused it (%v), so the case shows nothing about RoleIsOwnSession", name, err)
+		}
+	}
+	for name, ctx := range map[string]context.Context{
+		// Its role is the token's claim, not a user row's: every authenticated
+		// HTTP route, and the first sign-in racing the user row.
+		"an actor built from the token's claims": ContextWithAccess(ContextWithClaims(context.Background(), claims), FallbackFromClaims(claims)),
+		// Built from the origin node's actor, which may itself have been a
+		// writer the server built there.
+		"a mesh receiver's actor":                              forwardedSession(t, ForwardedClassUser, sessionPerson, "", time.Time{}),
+		"a copy of the sign-in's actor whose role was changed": ContextWithAccess(own, &changed),
+		"a person whose user row holds no role":                ownSessionContext(t, sessionPerson, "", nil),
+	} {
+		notTheirs[name] = ctx
+	}
+	for name, ctx := range notTheirs {
+		if RoleIsOwnSession(ctx) {
+			t.Errorf("%s: taken for the person's own session", name)
+		}
+	}
+}
+
+// The sign-in's actor is not enough on its own. RoleIsOwnSession asks
+// RequirePersonSession's checks, the one implementation both share, so every
+// call RequirePersonSession refuses is not an own session, even when its
+// actor is the one LoadFromClaims built and still holds the role it resolved.
+func TestRoleIsOwnSessionSharesRequirePersonSessionsChecks(t *testing.T) {
+	signedIn := func(extra map[string]any) context.Context {
+		return ownSessionContext(t, sessionPerson, RoleDeveloper, extra)
+	}
+	own := signedIn(nil)
+	if !RoleIsOwnSession(own) {
+		t.Fatal("a person's own session was not taken for one")
+	}
+	ownActor, _ := AccessFromContext(own)
+	unranked, standIn := *ownActor, *ownActor
+	unranked.Unranked = true
+	standIn.RoleStandIn = true
+	pat, err := ForwardedAuthorityForUser(ownActor, ForwardedClassPat, "", time.Time{}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := map[string]context.Context{
+		"a personal access token": signedIn(map[string]any{"pat_id": "v1:identity:identity:pat"}),
+		"an app session":          signedIn(map[string]any{"class": ForwardedClassAppSession}),
+		// Its ceiling is the person's own role, so the actor holds the role
+		// its sign-in resolved. Only the class refuses it.
+		"a badge whose ceiling is the person's role": signedIn(map[string]any{"class": ForwardedClassBadge, "role_ceiling": string(RoleDeveloper)}),
+		"a role-test persona": ownSessionContext(t, "v1:identity:user:"+RoleTestUserPrefix+"p", Role("viewer"),
+			map[string]any{"class": RoleTestClass, "role_test_session": "session"}),
+		"delegated":                         ContextWithDelegation(own, &DelegationContext{DelegationId: "v1:identity:delegation:d"}),
+		"inside a run":                      common.ContextWithRun(own, common.RunContext{RunId: "v1:work:run:r"}),
+		"restored work":                     context.WithValue(own, restoredWorkKey{}, true),
+		"a zero assertion":                  ContextWithForwardedAuthority(own, ForwardedAuthority{}),
+		"a forwarded personal access token": ContextWithForwardedAuthority(own, pat),
+		"claims naming somebody else": ContextWithAccess(ContextWithClaims(context.Background(),
+			map[string]any{"sub": "v1:identity:user:someone-else"}), ownActor),
+		"no sign-in on the context": ContextWithAccess(context.Background(), ownActor),
+		"unranked":                  ContextWithAccess(own, &unranked),
+		"a stand-in":                ContextWithAccess(own, &standIn),
+	}
+	for name, ctx := range cases {
+		t.Run(name, func(t *testing.T) {
+			if ac, _ := AccessFromContext(ctx); ac == nil || ac.signInRole == "" || ac.signInRole != ac.Role {
+				t.Fatal("the actor does not hold the role its sign-in resolved, so the case does not isolate the shared checks")
+			}
+			if _, err := RequirePersonSession(ctx); err == nil {
+				t.Fatal("RequirePersonSession admitted it")
+			}
+			if RoleIsOwnSession(ctx) {
+				t.Fatal("taken for the person's own session")
+			}
+		})
+	}
+}

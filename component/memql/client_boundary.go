@@ -136,6 +136,14 @@ type (
 	// nested call under borrowed authority shares the request's memo, and it
 	// puts a new AccessContext on the context for a person who may be the
 	// same or another. Keyed by actor, each is judged for itself.
+	//
+	// The answer also depends on the context (auth.RoleIsOwnSession reads the
+	// sign-in, a run, a delegation). One answer per actor is still right for
+	// every context that carries that actor. An actor that is the sign-in's
+	// holds the role read off the person's user row when the stream opened.
+	// So asked in a context that is not their own session, the same row
+	// answers, read again. Any other actor is answered from the row in every
+	// context.
 	judgedActorKey struct{ actor *auth.AccessContext }
 	// contentPredicateKey is one actor's lowered predicate for one kind, under
 	// one unattended mark. The mark is part of the key because a marked and an
@@ -190,12 +198,37 @@ func (e *MemQLEngine) contentIdentityRole(ctx context.Context, userID string) (r
 	return entry.role, entry.found, entry.err
 }
 
-// roleIsNotTheActorsOwn reports whether the role on the context says nothing
-// about who the person is, so that the stored role must be read: borrowed
-// authority and restored work assert writer for whoever they act for, and a
-// badge carries its terminal's ceiling.
+// roleIsNotTheActorsOwn reports whether the role on the context cannot be
+// shown to be the person's own, so that their stored role must be read.
+//
+// The role is the person's own ONLY on the actor their sign-in resolved, in
+// their own signed-in session (auth.RoleIsOwnSession). That actor is the one
+// IdentityResolver.LoadFromClaims built from their user row when the stream
+// opened. Everywhere else the role says what the work may do, not who the
+// person is, and the server builds such contexts in more places than a list
+// could keep:
+//   - borrowed authority and restored work assert writer for whoever they act
+//     for;
+//   - the durable authoring writes put a writer for the request's own caller
+//     over that caller's sign-in, which auth.RequirePersonSession alone
+//     admits;
+//   - a procedure replay holds no role;
+//   - an MCP session takes its role from configuration or a token's claim;
+//   - an authenticated HTTP route builds its actor from the token
+//     (FallbackFromClaims);
+//   - a mesh receiver binds an actor built on the origin node;
+//   - a badge carries its terminal's ceiling, and a role test the persona's
+//     role.
+//
+// None of them carries the role a sign-in resolved, so a constructor written
+// the same way later is covered without a change.
+//
+// The four flags are also asked by name, although RoleIsOwnSession is false
+// for each of them as the server builds them: each one says outright that the
+// role is not the person's, and this answer must not depend on how the
+// session check is written.
 func roleIsNotTheActorsOwn(ctx context.Context, ac *auth.AccessContext) bool {
-	return ac.Unranked || ac.RoleStandIn || auth.BadgeCredential(ctx)
+	return ac.Unranked || ac.RoleStandIn || auth.BadgeCredential(ctx) || ac.RoleTestSessionID != "" || !auth.RoleIsOwnSession(ctx)
 }
 
 // humanContentOperator is the JUDGED test: the actor on the context is a
@@ -211,16 +244,19 @@ func roleIsNotTheActorsOwn(ctx context.Context, ac *auth.AccessContext) bool {
 //     no Synthetic flag (`system:edge-publish` and its like). The second is
 //     the local development shim. The operator credential stays outside the
 //     boundary on purpose: it is how the cluster is operated.
-//  3. A role that is not the person's own (roleIsNotTheActorsOwn): the STORED
-//     role decides. A read that FAILED answers judged. Nobody knows whether
-//     this person is primary staff, and answering "not judged" would hand a
-//     primary person every client's rows for as long as the database
-//     blinked; judged with nothing read, they are given no account at all
-//     (approvedOperatorAccounts). No such person, an inactive person and an
-//     unknown role answer not judged: there is no primary person to hold
-//     back.
-//  4. Otherwise the role on the context, which a person's own session read
-//     from their user row when the stream opened.
+//  3. A role the context cannot show to be the person's own
+//     (roleIsNotTheActorsOwn): every context except the person's own signed-in
+//     session on the actor their sign-in resolved. The STORED role decides,
+//     read once per person per request. A read that FAILED answers judged.
+//     Nobody knows whether this person is primary staff, and answering "not
+//     judged" would hand a primary person every client's rows for as long as
+//     the database blinked; judged with nothing read, they are given no
+//     account at all (approvedOperatorAccounts). No such person, an inactive
+//     person and an unknown role answer not judged: there is no primary
+//     person to hold back.
+//  4. Otherwise the role on the context. The person's sign-in read it off
+//     their user row when the stream opened (auth.RoleIsOwnSession). This is
+//     the common case, and it reads nothing.
 //
 // The answer is memoised for the request per actor (judgedActorKey) and
 // computed each time without a memo. Safe on a nil engine.
@@ -352,12 +388,6 @@ func contentOwnerMatch(owner, user string) ExpressionNode {
 	}
 	ids := []string{BareShortId(user), conceptIdentityUser + ":" + BareShortId(user)}
 	return &accountScopeMatch{field: owner, accounts: ids, rowID: owner == langparser.RowAuthzSelfOwnedField}
-}
-
-// contentAccountMatch is "this field names this account", in both spellings
-// of its id.
-func contentAccountMatch(field, account string) ExpressionNode {
-	return &accountScopeMatch{field: field, accounts: []string{account, conceptAccountsAccount + ":" + account}}
 }
 
 // contentPredicate is the boundary for one kind and one caller: the ONE
@@ -505,6 +535,13 @@ func (e *MemQLEngine) clientBoundaryFingerprint(ctx context.Context) string {
 // it. The primary account and no account answer "": the primary account keeps
 // its cluster-role meaning and is never a place. For integrations and the
 // identity component, which must ask the engine and never re-derive the rule.
+//
+// A FAILED READ ANSWERS "" ("not in it"). This reads through the tolerant
+// reader, clientAccountRoles, which notes a failure and answers an empty set.
+// That is right for a caller that only GIVES on presence. A caller that
+// decides on ABSENCE (somebody in no client account may be managed, granted
+// or exported) must ask the checked reader, readClientAccountRoles, which
+// returns the failure, as MayManageClientPerson does.
 func (e *MemQLEngine) InClientAccount(ctx context.Context, userID, accountID string) auth.AccountRole {
 	account := BareShortId(strings.TrimSpace(accountID))
 	if account == "" || account == primaryAccountBareId() {
@@ -515,6 +552,11 @@ func (e *MemQLEngine) InClientAccount(ctx context.Context, userID, accountID str
 
 // ClientAccountsOf is every client account a person is in, keyed by bare
 // account id, with the role each gave them. The map is the caller's own.
+//
+// A FAILED READ ANSWERS AN EMPTY MAP ("in nothing"), for the same reason as
+// InClientAccount: it reads through the tolerant clientAccountRoles. A caller
+// that decides on absence must ask the checked reader,
+// readClientAccountRoles, instead.
 func (e *MemQLEngine) ClientAccountsOf(ctx context.Context, userID string) map[string]auth.AccountRole {
 	roles := e.clientAccountRoles(ctx, userID)
 	out := make(map[string]auth.AccountRole, len(roles))
@@ -547,6 +589,9 @@ func (e *MemQLEngine) MayManageClientAccount(ctx context.Context, accountID stri
 // A caller the boundary does not judge is answered true, as above. For a
 // judged caller the target decides:
 //
+//   - a blank target names nobody: false. Read as an id it would match no
+//     row, and that is the answer "in no client account" below, which lets
+//     the caller through;
 //   - primary staff are not a client's people, whichever client accounts they
 //     are in: true;
 //   - somebody in no client account belongs to none: true;
@@ -566,6 +611,9 @@ func (e *MemQLEngine) MayManageClientPerson(ctx context.Context, targetUserID st
 		return true, nil
 	}
 	target := BareShortId(strings.TrimSpace(targetUserID))
+	if target == "" {
+		return false, nil
+	}
 	role, found, err := e.contentIdentityRole(ctx, target)
 	if err != nil {
 		return false, err

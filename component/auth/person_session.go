@@ -143,60 +143,112 @@ func refusePersonSession(why string) error {
 //
 // Callers that need more (roletest re-reads the user, its rank, revocation epoch
 // and expiry) ask that after this, so the shared part is decided once.
+//
+// WHAT IT DOES NOT PROVE: that the actor on ctx is the one the sign-in
+// resolved. Server code builds actors for the request's own caller over that
+// caller's sign-in, so a writer for the same person passes here with its own
+// role. RoleIsOwnSession asks that second question.
 func RequirePersonSession(ctx context.Context) (string, error) {
+	ac, why := personSession(ctx)
+	if why != "" {
+		return "", refusePersonSession(why)
+	}
+	return ac.UserId, nil
+}
+
+// personSession is RequirePersonSession's checks: the one implementation that
+// it and RoleIsOwnSession share, so that the two can never disagree about what
+// a person's own session is. It answers the session's actor and "", or the
+// reason the call is not one (the sentence a refusal ends with). A reason
+// rather than an error, so that RoleIsOwnSession, which the client boundary's
+// judged test asks of every person it judges, allocates nothing to say no.
+func personSession(ctx context.Context) (*AccessContext, string) {
 	ac, ok := AccessFromContext(ctx)
 	if !ok || ac == nil {
-		return "", refusePersonSession("this call carries no signed-in person")
+		return nil, "this call carries no signed-in person"
 	}
 	id := ac.UserId
 	claims, hasClaims := ClaimsFromContext(ctx)
 	switch {
 	case ac.IsAnonymousActor():
-		return "", refusePersonSession("nobody is signed in")
+		return nil, "nobody is signed in"
 	case ac.IsConnector():
-		return "", refusePersonSession("a connector is not a person")
+		return nil, "a connector is not a person"
 	case ac.Synthetic || ac.Unranked || ActsForNoPerson(ctx, id):
-		return "", refusePersonSession("this call is the cluster acting, not a person")
+		return nil, "this call is the cluster acting, not a person"
 	case isLocalDevShim(id, claims):
-		return "", refusePersonSession("sign-in is turned off on this cluster")
+		return nil, "sign-in is turned off on this cluster"
 	case !hasClaims:
-		return "", refusePersonSession("this call carries no sign-in")
+		return nil, "this call carries no sign-in"
 	case ac.RoleStandIn || restoredWork(ctx):
-		return "", refusePersonSession("work continued on a person's behalf is not that person's session")
+		return nil, "work continued on a person's behalf is not that person's session"
 	}
 	if sub, _ := claims["sub"].(string); sub != id || id != strings.TrimSpace(id) {
-		return "", refusePersonSession("this call acts on somebody's behalf")
+		return nil, "this call acts on somebody's behalf"
 	}
 	if a, forwarded := ForwardedAuthorityFromContext(ctx); forwarded {
 		switch {
 		case a.Version == "" || a.Kind != ForwardedPrincipalUser || a.Subject != id:
-			return "", refusePersonSession("this call carries no person's assertion")
+			return nil, "this call carries no person's assertion"
 		case a.CredentialClass == ForwardedClassBadge:
-			return "", refusePersonSession(badgeRefusal)
+			return nil, badgeRefusal
 		case a.CredentialClass == ForwardedClassPat:
-			return "", refusePersonSession(patRefusal)
+			return nil, patRefusal
 		case a.CredentialClass != ForwardedClassUser:
-			return "", refusePersonSession(machineRefusal)
+			return nil, machineRefusal
 		}
 	}
 	if claims["pat_id"] != nil {
-		return "", refusePersonSession(patRefusal)
+		return nil, patRefusal
 	}
 	// A class claim that is not a string is malformed, and refused as one.
 	if raw, present := claims["class"]; present {
 		class, isString := raw.(string)
 		switch {
 		case isString && class == ForwardedClassBadge:
-			return "", refusePersonSession(badgeRefusal)
+			return nil, badgeRefusal
 		case !isString || (class != "" && class != ForwardedClassUser):
-			return "", refusePersonSession(machineRefusal)
+			return nil, machineRefusal
 		}
 	}
 	if _, delegated := DelegationFromContext(ctx); delegated {
-		return "", refusePersonSession("delegated access is not the person themselves")
+		return nil, "delegated access is not the person themselves"
 	}
 	if _, inRun := common.RunFromContext(ctx); inRun {
-		return "", refusePersonSession("a call made inside a run is not a person deciding, so do it from your own session")
+		return nil, "a call made inside a run is not a person deciding, so do it from your own session"
 	}
-	return id, nil
+	return ac, ""
+}
+
+// RoleIsOwnSession reports whether the Role on ctx's actor is the person's
+// own. Two things must both hold: the call is that person's own signed-in
+// session (RequirePersonSession's checks, shared through personSession), and
+// the actor is the one IdentityResolver.LoadFromClaims built for that
+// sign-in, still holding the role it read off their user row
+// (AccessContext.signInRole).
+//
+// WHY THE FIRST IS NOT ENOUGH. RequirePersonSession proves that the call
+// carries a sign-in whose subject is the actor's id. Server code builds actors
+// for the request's own caller over that sign-in, and each passes it with a
+// role that is not theirs. The durable authoring writes put a writer on the
+// caller's stream context (component/memql authoring_promote_durable.go and
+// its siblings, reached from component/grpc authoring_handlers.go), and a
+// procedure replay replaces ContextWithUserActor's stand-in with an actor
+// holding no role (app/procedure_dispatch.go). The sign-in's role tells them
+// apart. A literal cannot carry it, and a copy whose Role changed no longer
+// matches it, so a constructor written the same way later is covered without
+// a change.
+//
+// FALSE, so the asker reads the stored role, for an actor FallbackFromClaims
+// built (its role is the token's claim: every authenticated HTTP route, and
+// the first sign-in racing the user row) and for an actor a mesh receiver
+// bound from a forwarded assertion (built from the origin node's actor). Both
+// still pass RequirePersonSession.
+//
+// For the client boundary's judged test (component/memql client_boundary.go):
+// is this person primary staff? It reads only the context, so the common
+// case, a person's own stream, costs no read. It grants nothing.
+func RoleIsOwnSession(ctx context.Context) bool {
+	ac, why := personSession(ctx)
+	return why == "" && ac.signInRole != "" && ac.signInRole == ac.Role
 }

@@ -37,7 +37,29 @@ type AccessContext struct {
 	// subscription checks that keep only the AccessContext. Unexported: only
 	// this package's resolvers and its forwarded-assertion verifier set it.
 	// Read through BadgeCredential.
-	badgeCredential   bool
+	badgeCredential bool
+	// signInRole is the role IdentityResolver.LoadFromClaims read off the
+	// person's user row when it built this actor for their sign-in, before a
+	// badge's ceiling clamped Role. It is how RoleIsOwnSession knows that the
+	// Role on this actor is the person's own. RequirePersonSession proves only
+	// that the call carries a sign-in naming the actor's id, and server code
+	// builds actors for the request's own caller over that sign-in: the
+	// durable authoring writes put `&AccessContext{UserId: owner, Role:
+	// RoleWriter}` on the caller's stream context.
+	//
+	// Only LoadFromClaims sets it, and it is unexported, so an actor built
+	// any other way carries none and is never taken for a person's own
+	// session. That covers a struct literal anywhere outside this package, so
+	// a constructor written that way later is covered without a change.
+	// FallbackFromClaims does not set it, because its role is the token's
+	// claim. VerifyForwardedAuthority does not either: an assertion is built
+	// from the origin node's actor, and a writer the server built there
+	// travels as an ordinary user. A value copy keeps the field, which is why
+	// RoleIsOwnSession also requires it to equal Role: a copy whose Role was
+	// changed stops matching.
+	//
+	// It grants nothing, and RoleIsOwnSession is its only reader.
+	signInRole        Role
 	RoleTestSessionID string
 
 	UserId       string

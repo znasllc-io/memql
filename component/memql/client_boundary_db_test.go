@@ -76,10 +76,16 @@ func idsVisibleTo(t *testing.T, e *MemQLEngine, ctx context.Context, call string
 	return out
 }
 
-// ownSession is a person's own request on engine e: the role their stream
-// resolved, and the request memo the engine would install.
-func ownSession(e *MemQLEngine, user string, role auth.Role) context.Context {
-	return contextWithAccountScopeMemo(rankActorCtx(user, role), e)
+// ownSession is a person's own request on engine e: their own signed-in
+// session at the role their sign-in resolved (ownSessionContext), and the
+// request memo the engine would install. Pass the role the fixture seeded for
+// the person; a session's role is read off their user row.
+//
+// It is NOT rankActorCtx any more. That builds a bare AccessContext, which the
+// boundary judges by the person's stored role and not by the role it carries.
+func ownSession(t testing.TB, e *MemQLEngine, user string, role auth.Role) context.Context {
+	t.Helper()
+	return contextWithAccountScopeMemo(ownSessionContext(t, context.Background(), user, role), e)
 }
 
 // borrowedRequest is a request the server makes in a person's name on engine
@@ -198,7 +204,7 @@ func TestTheBoundarySqlMatchesTheRowGate(t *testing.T) {
 		}
 
 		// A judged person who is in "client" and "other" and not in "third".
-		owner := ownSession(e, "primary-owner", auth.RoleOwner)
+		owner := ownSession(t, e, "primary-owner", auth.RoleOwner)
 		bySQL := boundaryRowsSelectedBySQL(t, e, owner, kind.concept, stored)
 		byGate := boundaryRowsAdmittedByTheGate(t, e, owner, kind.concept, stored)
 		require.Equal(t, sortedIDs(byGate), sortedIDs(bySQL), "%s: the SQL filter and the row gate disagree, so a page would come back short or a row would leak", kind.concept)
@@ -206,7 +212,7 @@ func TestTheBoundarySqlMatchesTheRowGate(t *testing.T) {
 
 		// A judged person in no client account: the primary account, rows that
 		// record none, and nothing else. None of these rows is theirs.
-		dev := ownSession(e, "dev", auth.RoleDeveloper)
+		dev := ownSession(t, e, "dev", auth.RoleDeveloper)
 		devSQL := boundaryRowsSelectedBySQL(t, e, dev, kind.concept, stored)
 		require.Equal(t, sortedIDs(boundaryRowsAdmittedByTheGate(t, e, dev, kind.concept, stored)), sortedIDs(devSQL), "%s for a person in nothing", kind.concept)
 		for _, id := range []string{prefix + "client", prefix + "client-canonical", prefix + "list-client", prefix + "own-third", prefix + "third"} {
@@ -231,7 +237,7 @@ func TestTheBoundarySqlMatchesTheRowGate(t *testing.T) {
 
 		// Nobody the boundary does not judge is cut: the predicate is the
 		// constant true and selects every row.
-		member := ownSession(e, "member", clientOwnerRole)
+		member := ownSession(t, e, "member", clientOwnerRole)
 		require.Len(t, boundaryRowsSelectedBySQL(t, e, member, kind.concept, stored), len(stored), "%s for a client's own member", kind.concept)
 		require.Len(t, boundaryRowsAdmittedByTheGate(t, e, member, kind.concept, stored), len(stored), "%s for a client's own member", kind.concept)
 	}
@@ -301,7 +307,7 @@ func TestAPersonAddedIsInTheAllowedSetOnTheNextRequest(t *testing.T) {
 	seedHierarchy(t, a)
 	seedPrincipal(t, a, "dev", auth.RoleDeveloper)
 
-	before := ownSession(b, "dev", auth.RoleDeveloper)
+	before := ownSession(t, b, "dev", auth.RoleDeveloper)
 	require.Equal(t, []string{"self"}, b.approvedOperatorAccounts(before))
 	require.False(t, b.MayAccessAccountContent(before, "client"))
 	require.Equal(t, []string{"self"}, b.approvedOperatorAccounts(borrowedRequest(b, "dev")))
@@ -310,7 +316,7 @@ func TestAPersonAddedIsInTheAllowedSetOnTheNextRequest(t *testing.T) {
 	// The account's owner adds dev, through the OTHER engine.
 	placeStaff(t, a, "client", "dev", auth.AccountDeveloper)
 
-	after := ownSession(b, "dev", auth.RoleDeveloper)
+	after := ownSession(t, b, "dev", auth.RoleDeveloper)
 	require.Equal(t, []string{"client", "self"}, b.approvedOperatorAccounts(after), "a place given through one replica was not seen by the next request on the other")
 	require.True(t, b.MayAccessAccountContent(after, "client"))
 	require.False(t, b.MayAccessAccountContent(after, "other"))
@@ -322,13 +328,13 @@ func TestAPersonAddedIsInTheAllowedSetOnTheNextRequest(t *testing.T) {
 
 	// The primary owner is in the account he was transferred out of and in the
 	// one he owns, with no membership row for the second.
-	require.Equal(t, []string{"client", "other", "self"}, b.approvedOperatorAccounts(ownSession(b, "primary-owner", auth.RoleOwner)))
+	require.Equal(t, []string{"client", "other", "self"}, b.approvedOperatorAccounts(ownSession(t, b, "primary-owner", auth.RoleOwner)))
 
 	// Removed through account access management on one replica, gone on the
 	// next request to the other.
 	_, err := accessChange(t, a, "client-owner", clientOwnerRole, "client", map[string]any{"operation": "members", "userIds": []string{"dev"}, "remove": true})
 	require.NoError(t, err)
-	gone := ownSession(b, "dev", auth.RoleDeveloper)
+	gone := ownSession(t, b, "dev", auth.RoleDeveloper)
 	require.Equal(t, []string{"self"}, b.approvedOperatorAccounts(gone))
 	require.False(t, b.MayAccessAccountContent(gone, "client"))
 	require.Equal(t, fingerprint, b.clientBoundaryFingerprint(gone), "the same set and roles are the same key again")
@@ -341,7 +347,7 @@ func TestAPersonAddedIsInTheAllowedSetOnTheNextRequest(t *testing.T) {
 	payload := accountRowPayload(archived)
 	payload["status"] = "archived"
 	seedAuthorityFixture(t, a, conceptAccount, "other", payload)
-	require.Equal(t, []string{"client", "self"}, b.approvedOperatorAccounts(ownSession(b, "primary-owner", auth.RoleOwner)))
+	require.Equal(t, []string{"client", "self"}, b.approvedOperatorAccounts(ownSession(t, b, "primary-owner", auth.RoleOwner)))
 }
 
 // For a caller the boundary does not judge, access to an account's content is
@@ -349,7 +355,7 @@ func TestAPersonAddedIsInTheAllowedSetOnTheNextRequest(t *testing.T) {
 // scope.
 func TestTheBoundaryLeavesAnAccountsOwnPeopleTheirAccessToItsContent(t *testing.T) {
 	e, _, _ := hierarchyFixture(t)
-	member := ownSession(e, "member", clientOwnerRole)
+	member := ownSession(t, e, "member", clientOwnerRole)
 	require.False(t, e.humanContentOperator(member))
 	require.True(t, e.MayAccessAccountContent(member, "client"))
 	require.True(t, e.MayAccessAccountContent(member, "v1:accounts:account:client"))
@@ -358,7 +364,7 @@ func TestTheBoundaryLeavesAnAccountsOwnPeopleTheirAccessToItsContent(t *testing.
 	require.Equal(t, e.callerMayWriteAccount(member, "client"), e.MayAccessAccountContent(member, "client"))
 	require.Equal(t, e.callerMayWriteAccount(member, "other"), e.MayAccessAccountContent(member, "other"))
 
-	stranger := ownSession(e, "stranger", clientOwnerRole)
+	stranger := ownSession(t, e, "stranger", clientOwnerRole)
 	require.False(t, e.MayAccessAccountContent(stranger, "client"))
 
 	// The cluster acting is an organization operator the boundary does not
@@ -376,8 +382,8 @@ func TestManagingAClientsPerson(t *testing.T) {
 		require.NoError(t, err)
 		return ok
 	}
-	owner := func() context.Context { return ownSession(e, "primary-owner", auth.RoleOwner) }
-	dev := func() context.Context { return ownSession(e, "dev", auth.RoleDeveloper) }
+	owner := func() context.Context { return ownSession(t, e, "primary-owner", auth.RoleOwner) }
+	dev := func() context.Context { return ownSession(t, e, "dev", auth.RoleDeveloper) }
 
 	// primary-owner is a Developer of client, where member is a Viewer.
 	require.True(t, manages(owner(), "member"))
@@ -389,8 +395,8 @@ func TestManagingAClientsPerson(t *testing.T) {
 	require.False(t, manages(borrowedRequest(e, "dev"), "member"), "borrowed, the stored role judges the same way")
 	// A client's own person is not judged by the boundary; the rules they
 	// already answer to decide.
-	require.True(t, manages(ownSession(e, "client-owner", clientOwnerRole), "member"))
-	require.True(t, manages(ownSession(e, "client-owner", clientOwnerRole), "primary-owner"))
+	require.True(t, manages(ownSession(t, e, "client-owner", clientOwnerRole), "member"))
+	require.True(t, manages(ownSession(t, e, "client-owner", clientOwnerRole), "primary-owner"))
 	// Primary staff are not a client's people, whoever asks.
 	require.True(t, manages(owner(), "dev"))
 	require.True(t, manages(dev(), "adm"))
@@ -398,6 +404,9 @@ func TestManagingAClientsPerson(t *testing.T) {
 	// Somebody in no client account belongs to none.
 	require.True(t, manages(dev(), "stranger"))
 	require.True(t, manages(dev(), "nobody-with-such-an-id"))
+	// A blank target names nobody, and is not "somebody in no client account".
+	require.False(t, manages(dev(), ""))
+	require.False(t, manages(owner(), "  "))
 
 	// At Admin or above AND strictly above the target's role there.
 	placeStaff(t, e, "client", "dev", auth.AccountAdmin)
@@ -426,8 +435,8 @@ func TestManagingAClientsPerson(t *testing.T) {
 
 func TestManagingAClientAccount(t *testing.T) {
 	e := approvalFixture(t)
-	owner := func() context.Context { return ownSession(e, "primary-owner", auth.RoleOwner) }
-	dev := func() context.Context { return ownSession(e, "dev", auth.RoleDeveloper) }
+	owner := func() context.Context { return ownSession(t, e, "primary-owner", auth.RoleOwner) }
+	dev := func() context.Context { return ownSession(t, e, "dev", auth.RoleDeveloper) }
 
 	require.True(t, e.MayManageClientAccount(owner(), "client"), "a Developer of the account")
 	require.True(t, e.MayManageClientAccount(owner(), "v1:accounts:account:other"), "its Owner")
@@ -437,8 +446,8 @@ func TestManagingAClientAccount(t *testing.T) {
 	require.True(t, e.MayManageClientAccount(dev(), "self"))
 	require.True(t, e.MayManageClientAccount(dev(), ""))
 	// A client's own people are not judged here.
-	require.True(t, e.MayManageClientAccount(ownSession(e, "member", clientOwnerRole), "client"))
-	require.True(t, e.MayManageClientAccount(ownSession(e, "stranger", clientOwnerRole), "other"))
+	require.True(t, e.MayManageClientAccount(ownSession(t, e, "member", clientOwnerRole), "client"))
+	require.True(t, e.MayManageClientAccount(ownSession(t, e, "stranger", clientOwnerRole), "other"))
 
 	placeStaff(t, e, "client", "dev", auth.AccountMember)
 	require.False(t, e.MayManageClientAccount(dev(), "client"), "a Member does not manage")
@@ -451,7 +460,7 @@ func TestManagingAClientAccount(t *testing.T) {
 
 func TestTheBoundarysExportedQuestionsAnswerFromTheResolver(t *testing.T) {
 	e := approvalFixture(t)
-	ctx := ownSession(e, "adm", auth.RoleAdmin)
+	ctx := ownSession(t, e, "adm", auth.RoleAdmin)
 
 	require.Equal(t, auth.AccountDeveloper, e.InClientAccount(ctx, "primary-owner", "client"))
 	require.Equal(t, auth.AccountDeveloper, e.InClientAccount(ctx, "v1:identity:user:primary-owner", "v1:accounts:account:client"))
@@ -682,4 +691,96 @@ func TestSeedClientAccountPlacesItsOwner(t *testing.T) {
 	require.True(t, found)
 	require.Equal(t, []any{}, accountRowPayload(stored)["allowedApps"])
 	require.Equal(t, auth.AccountOwner, e.clientAccountRoles(context.Background(), "dev")[bare])
+}
+
+// A context the server builds to write as an author is not the author's own
+// session, whatever sign-in sits under it. The boundary therefore judges the
+// author by their STORED role. A primary person is judged and given the
+// allowed set their rows answer. A client's own person is not judged.
+func TestAnAuthorsWriterContextIsJudgedByTheirStoredRole(t *testing.T) {
+	e, _, _ := hierarchyFixture(t)
+	seedPrincipal(t, e, "dev", auth.RoleDeveloper)
+
+	// The authoring writes (authoring_staged.go, authoring_promote_durable.go
+	// and their siblings) build it on whatever context they are handed: here
+	// one that carries nobody's sign-in.
+	author := func(user string) context.Context {
+		return contextWithAccountScopeMemo(auth.ContextWithAccess(context.Background(), &auth.AccessContext{UserId: user, Role: auth.RoleWriter}), e)
+	}
+	// From the wire (component/grpc authoring_handlers.go) the context handed
+	// in is the caller's own stream context, so the writer sits over their own
+	// sign-in. RequirePersonSession admits that context.
+	overOwnSignIn := func(user string, role auth.Role) context.Context {
+		own := ownSessionContext(t, context.Background(), user, role)
+		return contextWithAccountScopeMemo(auth.ContextWithAccess(own, &auth.AccessContext{UserId: conceptIdentityUser + ":" + user, Role: auth.RoleWriter}), e)
+	}
+	_, err := auth.RequirePersonSession(overOwnSignIn("dev", auth.RoleDeveloper))
+	require.NoError(t, err, "the case is the one RequirePersonSession cannot tell from a session")
+
+	for name, ctx := range map[string]context.Context{
+		"over no sign-in":               author("dev"),
+		"over the author's own sign-in": overOwnSignIn("dev", auth.RoleDeveloper),
+	} {
+		require.True(t, e.humanContentOperator(ctx), "dev %s", name)
+		require.Equal(t, []string{"self"}, e.approvedOperatorAccounts(ctx), "dev %s", name)
+		require.False(t, e.MayAccessAccountContent(ctx, "client"), "dev %s", name)
+	}
+	// The primary owner is judged by the stored role, and their rows place
+	// them in client and other.
+	require.True(t, e.humanContentOperator(overOwnSignIn("primary-owner", auth.RoleOwner)))
+	require.Equal(t, []string{"client", "other", "self"}, e.approvedOperatorAccounts(overOwnSignIn("primary-owner", auth.RoleOwner)))
+	// A client's own person, stored as a viewer, is not judged, however the
+	// context is built.
+	for name, ctx := range map[string]context.Context{
+		"over no sign-in":        author("member"),
+		"over their own sign-in": overOwnSignIn("member", clientOwnerRole),
+	} {
+		require.False(t, e.humanContentOperator(ctx), "member %s", name)
+		require.Empty(t, e.approvedOperatorAccounts(ctx), "member %s", name)
+	}
+}
+
+// A person's own session is judged by the role its sign-in resolved, and the
+// judged test reads nothing to answer it, for a primary person and a client's
+// own person alike. Any other actor costs one read of the stored role per
+// request, however often the request asks.
+func TestAPersonsOwnSessionReadsNoStoredRole(t *testing.T) {
+	e, _, _ := hierarchyFixture(t)
+	counter := &identityReadCounter{}
+	e.database().AddQueryHook(counter)
+	// reads is how many statements naming a user, group, membership,
+	// invitation or grant the judged test makes when it is asked twice on one
+	// request.
+	reads := func(ctx context.Context, judged bool) int {
+		t.Helper()
+		return counter.counted(ctx, func(ctx context.Context) {
+			require.Equal(t, judged, e.humanContentOperator(ctx))
+			require.Equal(t, judged, e.humanContentOperator(ctx), "asked again on the same request")
+		})
+	}
+
+	own := ownSession(t, e, "primary-owner", auth.RoleOwner)
+	require.Zero(t, reads(own, true), "a person's own session read their stored role")
+	// The allowed set reads where the person is placed (clientAccountRoles),
+	// and never asks for the stored role.
+	require.Equal(t, []string{"client", "other", "self"}, e.approvedOperatorAccounts(own))
+	require.False(t, storedRoleAsked(own, "primary-owner"))
+	require.Zero(t, reads(ownSession(t, e, "member", clientOwnerRole), false), "a client's own person in their own session")
+
+	id := conceptIdentityUser + ":primary-owner"
+	// An authenticated HTTP route builds its actor from the token's claims
+	// (FallbackFromClaims). The claimed role is not a user row's.
+	claims := map[string]any{"sub": id, "role": string(auth.RoleOwner)}
+	fallback := contextWithAccountScopeMemo(auth.ContextWithAccess(auth.ContextWithClaims(context.Background(), claims), auth.FallbackFromClaims(claims)), e)
+	require.Equal(t, 1, reads(fallback, true), "an actor built from the token's claims")
+	// A mesh receiver binds an actor built from the origin node's.
+	a, err := auth.ForwardedAuthorityForUser(&auth.AccessContext{UserId: id, Role: auth.RoleOwner}, auth.ForwardedClassUser, "", time.Time{}, time.Now())
+	require.NoError(t, err)
+	verified, err := auth.VerifyForwardedAuthority(a, time.Now())
+	require.NoError(t, err)
+	forwarded := contextWithAccountScopeMemo(auth.BindForwardedContext(context.Background(), a.Principal().Claims, verified, a), e)
+	require.Equal(t, 1, reads(forwarded, true), "a forwarded hop")
+	// The allowed set asks for the stored role again, and the request memo
+	// answers it.
+	require.Equal(t, []string{"client", "other", "self"}, e.approvedOperatorAccounts(forwarded))
 }

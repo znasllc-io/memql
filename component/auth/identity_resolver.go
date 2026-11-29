@@ -52,6 +52,11 @@ var ErrUserNotProvisioned = errors.New("auth: user not provisioned in database")
 // If step 2 returns no rows, ErrUserNotProvisioned is returned so the
 // caller can decide whether to short-circuit with a claims-based
 // fallback. All other engine errors propagate.
+//
+// The actor records the role it read off the row as the role this sign-in
+// resolved (AccessContext.signInRole). No other constructor records one, so
+// RoleIsOwnSession can tell the actor a person's own sign-in resolved from
+// any other actor the server puts on a context for the same person.
 func (r *IdentityResolver) LoadFromClaims(ctx context.Context, claims map[string]any) (*AccessContext, error) {
 	if r == nil || r.Engine == nil {
 		return nil, errors.New("identity resolver: engine not configured")
@@ -86,8 +91,13 @@ func (r *IdentityResolver) LoadFromClaims(ctx context.Context, claims map[string
 		return nil, ErrUserNotProvisioned
 	}
 
+	stored := Role(stringField(userRow, "role"))
 	return &AccessContext{
-		badgeCredential:   stringClaim(claims, "class") == ForwardedClassBadge,
+		badgeCredential: stringClaim(claims, "class") == ForwardedClassBadge,
+		// The role this sign-in resolved, taken before the badge ceiling below
+		// so that a clamped actor does not match it. This is the only place
+		// it is set (AccessContext.signInRole, RoleIsOwnSession).
+		signInRole:        stored,
 		UserId:            userId,
 		RoleTestSessionID: roleTestSessionID(claims),
 		PrimaryEmail:      stringField(userRow, "primaryEmail"),
@@ -95,7 +105,7 @@ func (r *IdentityResolver) LoadFromClaims(ctx context.Context, claims map[string
 		// note on AccessContext.DisplayName for why it is not an
 		// authorization input and is not in the actor envelope.
 		DisplayName: stringField(userRow, "displayName"),
-		Role:        applyBadgeRoleCeiling(claims, Role(stringField(userRow, "role"))),
+		Role:        applyBadgeRoleCeiling(claims, stored),
 	}, nil
 }
 
@@ -123,6 +133,12 @@ func applyBadgeRoleCeiling(claims map[string]any, resolved Role) Role {
 // solely from the JWT claims, used when LoadFromClaims reports
 // ErrUserNotProvisioned (typically the first request on a brand-new
 // login, racing the magic-link verifier's user+identity inserts).
+//
+// It records no sign-in role (AccessContext.signInRole), because its role is
+// the token's claim and not a user row's. So RoleIsOwnSession is false for its
+// actor, and a gate that asks whether a role is the person's own reads their
+// stored role instead. That covers every authenticated HTTP route
+// (component/server http_access.go) as well as the first-login race.
 func FallbackFromClaims(claims map[string]any) *AccessContext {
 	subject := stringClaim(claims, "sub")
 	email := firstNonEmptyClaim(claims, "email", "preferred_username")
