@@ -259,3 +259,98 @@ func TestThePassNamesThePrimaryAccountsOwner(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "primary-owner", named)
 }
+
+// plantClientMembership stores a membership row of acct-client directly, the
+// way somebody outside the account (or the account, long ago) left it.
+func plantClientMembership(t *testing.T, e *MemQLEngine, userID, status, role string) {
+	t.Helper()
+	seedAuthorityFixture(t, e, conceptIdentityGroupMembership, "acct-client-"+userID, map[string]any{
+		"groupId": conceptIdentityGroup + ":acct-client", "userId": conceptIdentityUser + ":" + userID, "accountId": conceptAccount + ":client",
+		"ownerUserId": "", "origin": "added", "status": status, "addedBy": "primary-owner", "organizationRole": role,
+	})
+}
+
+func noticePeople(t *testing.T, e *MemQLEngine, account string) []string {
+	t.Helper()
+	ids := []string{}
+	for _, notice := range boundaryNotices(t, e) {
+		if notice.Account != account {
+			continue
+		}
+		var people []map[string]string
+		require.NoError(t, json.Unmarshal(notice.People, &people))
+		for _, p := range people {
+			ids = append(ids, p["id"])
+		}
+	}
+	return ids
+}
+
+func TestThePassDoesNotPutBackSomebodyTheAccountRemoved(t *testing.T) {
+	e, _, _ := boundaryFixture(t)
+	seedPrincipal(t, e, "dev", auth.RoleDeveloper)
+	plantClientMembership(t, e, "dev", "removed", "viewer")
+	plantAccountSite(t, e, "a5-removed", "dev", "client")
+
+	require.True(t, runBoundaryPass(t, e))
+
+	require.Equal(t, 1, boundaryMembershipVersions(t, e, "acct-client", "dev"), "the account's removal stands: no new version")
+	p, _ := membershipPayload(t, e, "acct-client", "dev")
+	require.Equal(t, "removed", p["status"])
+	require.NotContains(t, noticePeople(t, e, "client"), "dev")
+	open := 0
+	for _, in := range handOnIntents(t, e) {
+		if in.Account == "client" && in.Person == "dev" && in.Done == nil {
+			open++
+		}
+	}
+	require.Equal(t, 1, open, "an open hand-on intent for the removed person")
+
+	_, err := e.RunPendingAccountHandOns(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, "client-owner", rowOwner(t, e, conceptPlatformSite, "a5-removed"), "the built thing passes to the account's owner")
+}
+
+func TestThePassCountsAnActiveMembershipNobodyInTheAccountGave(t *testing.T) {
+	e, _, _ := boundaryFixture(t)
+	seedPrincipal(t, e, "dev", auth.RoleDeveloper)
+	plantClientMembership(t, e, "dev", "active", "viewer")
+	plantAccountSite(t, e, "a5-uncounted", "dev", "client")
+	require.Equal(t, auth.AccountRole(""), boundaryState(t, e, "client").inAccount("dev"), "precondition: the row does not count")
+
+	require.True(t, runBoundaryPass(t, e))
+
+	p, _ := membershipPayload(t, e, "acct-client", "dev")
+	require.Equal(t, "developer", p["organizationRole"])
+	require.Equal(t, membershipOriginBoundary, p["origin"])
+	require.Equal(t, auth.AccountDeveloper, boundaryState(t, e, "client").inAccount("dev"))
+	require.Contains(t, noticePeople(t, e, "client"), "dev")
+}
+
+func TestThePassTellsNobodyWhenTheOwnerIsPrimaryStaff(t *testing.T) {
+	e, _, _ := boundaryFixture(t)
+	seedPrincipal(t, e, "adm", auth.RoleAdmin)
+	plantAccountSite(t, e, "a5-staff", "adm", "other")
+
+	require.True(t, runBoundaryPass(t, e))
+
+	require.Equal(t, auth.AccountDeveloper, boundaryState(t, e, "other").inAccount("adm"), "the person is placed")
+	for _, notice := range boundaryNotices(t, e) {
+		require.NotEqual(t, "other", notice.Account, "an account the primary owner owns gets no notice")
+	}
+}
+
+func TestThePassAdvancesTheRevisionOfAnAccountItChanged(t *testing.T) {
+	e, _, _ := boundaryFixture(t)
+	seedPrincipal(t, e, "dev", auth.RoleDeveloper)
+	plantAccountSite(t, e, "a5-revision", "dev", "client")
+	revision := func(account string) string {
+		return stringFromAny(accountRowPayload(boundaryState(t, e, account).account)["accessRevision"])
+	}
+	clientBefore, otherBefore := revision("client"), revision("other")
+
+	require.True(t, runBoundaryPass(t, e))
+
+	require.NotEqual(t, clientBefore, revision("client"), "the account the pass placed somebody in")
+	require.Equal(t, otherBefore, revision("other"), "an account the pass did not touch")
+}

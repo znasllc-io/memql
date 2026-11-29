@@ -1,10 +1,12 @@
 package memql
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -20,6 +22,8 @@ type fakeBoundaryRunner struct {
 	handOnCalls, passCalls int
 	handOnErr, passErr     error
 	passAnswer             bool
+	// passOutcome, when set, is what the pass answers instead of passAnswer.
+	passOutcome clientBoundaryOutcome
 }
 
 func newFakeBoundaryRunner(t *testing.T) *fakeBoundaryRunner {
@@ -28,7 +32,16 @@ func newFakeBoundaryRunner(t *testing.T) *fakeBoundaryRunner {
 	f := &fakeBoundaryRunner{}
 	f.ClientBoundaryRunner = NewClientBoundaryRunner(&MemQLEngine{}, func() *bun.DB { return db }, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	f.handOns = func(context.Context) (int, error) { f.handOnCalls++; return 0, f.handOnErr }
-	f.pass = func(context.Context) (bool, error) { f.passCalls++; return f.passAnswer, f.passErr }
+	f.pass = func(context.Context) (clientBoundaryOutcome, error) {
+		f.passCalls++
+		switch {
+		case f.passOutcome != "":
+			return f.passOutcome, f.passErr
+		case f.passAnswer:
+			return clientBoundaryDone, f.passErr
+		}
+		return clientBoundaryBusy, f.passErr
+	}
 	return f
 }
 
@@ -99,4 +112,18 @@ func TestTheRunnerReportsReadyAtOnceAndStopsWithItsContext(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the runner did not stop with its context")
 	}
+}
+
+func TestTheRunnerSaysWhyItWaits(t *testing.T) {
+	f := newFakeBoundaryRunner(t)
+	var logs bytes.Buffer
+	f.logger = slog.New(slog.NewTextHandler(&logs, nil))
+	f.passOutcome = clientBoundaryNoOwner
+	t0 := time.Now()
+	f.tickAt(context.Background(), t0)
+	f.tickAt(context.Background(), t0.Add(clientBoundaryInterval))
+	f.tickAt(context.Background(), t0.Add(clientBoundaryOwnerWait-time.Second))
+	require.Equal(t, 1, strings.Count(logs.String(), "cluster has no owner"), "one line per five minutes: %s", logs.String())
+	f.tickAt(context.Background(), t0.Add(clientBoundaryOwnerWait))
+	require.Equal(t, 2, strings.Count(logs.String(), "cluster has no owner"))
 }

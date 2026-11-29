@@ -36,6 +36,20 @@ package memql
 // node that finished between this node's first look and its lock has already
 // done everything.
 //
+// THE BOUND. The pass does one identity load (every user, group, membership,
+// invitation and grant) and, per active client account, the account index
+// reads for the kinds that pass, all inside one transaction that holds the
+// account authority lock, under the runner's two-minute deadline. An
+// installation where that does not fit would roll back and retry for ever and
+// never finish; that is the limit to measure before a large installation takes
+// this release.
+//
+// WAITING FOR AN OWNER. A cluster whose primary account names nobody, and has
+// no single active owner-role user, has nobody to give a client account to.
+// The pass then writes nothing and answers clientBoundaryNoOwner, and the
+// runner logs why at each ask (every five minutes), so an operator reading the
+// logs can tell why the pass has not run.
+//
 // Regression tests: client_boundary_pass_db_test.go.
 
 import (
@@ -44,7 +58,6 @@ import (
 	"errors"
 	"fmt"
 	"sort"
-	"strings"
 	"time"
 
 	"github.com/uptrace/bun"
@@ -69,6 +82,17 @@ func clientBoundaryPassDone(ctx context.Context, db bun.IDB) (bool, error) {
 	return len(completed) > 0, nil
 }
 
+// clientBoundaryOutcome is why a pass that did not fail answered as it did.
+// The runner waits the same for both "not done" answers but says why only for
+// the one an operator can act on.
+type clientBoundaryOutcome string
+
+const (
+	clientBoundaryDone    clientBoundaryOutcome = "done"
+	clientBoundaryBusy    clientBoundaryOutcome = "busy"     // another node holds the pass's lock
+	clientBoundaryNoOwner clientBoundaryOutcome = "no-owner" // nobody to give a client account to
+)
+
 // RunClientBoundaryPass runs the one-time pass and answers whether it is
 // done on this installation.
 //
@@ -81,15 +105,26 @@ func clientBoundaryPassDone(ctx context.Context, db bun.IDB) (bool, error) {
 //     node of this release can serve before the migration job has created
 //     client_boundary_state, and the runner waits a minute.
 func (e *MemQLEngine) RunClientBoundaryPass(ctx context.Context) (done bool, err error) {
+	outcome, err := e.runClientBoundaryPass(ctx)
+	return outcome == clientBoundaryDone, err
+}
+
+// runClientBoundaryPass is RunClientBoundaryPass with the reason for a "not
+// done" answer, for the runner's log.
+func (e *MemQLEngine) runClientBoundaryPass(ctx context.Context) (clientBoundaryOutcome, error) {
 	if e == nil || e.database() == nil {
-		return false, errors.New("client_boundary_unavailable: no database")
+		return "", errors.New("client_boundary_unavailable: no database")
 	}
 	db := e.database()
 	if done, err := clientBoundaryPassDone(ctx, db); err != nil || done {
-		return done, err
+		if done {
+			return clientBoundaryDone, nil
+		}
+		return "", err
 	}
+	outcome := clientBoundaryBusy
 	var written []memorynodes.Node
-	err = db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+	err := db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
 		var locked bool
 		if err := tx.QueryRowContext(ctx, clientBoundaryPassLock).Scan(&locked); err != nil {
 			return err
@@ -105,26 +140,29 @@ func (e *MemQLEngine) RunClientBoundaryPass(ctx context.Context) (done bool, err
 			return err
 		}
 		if finished {
-			done = true
+			outcome = clientBoundaryDone
 			return nil
 		}
-		written, done, err = e.clientBoundaryPassInTx(ctx, tx)
-		if err != nil || !done {
+		var did bool
+		written, did, err = e.clientBoundaryPassInTx(ctx, tx)
+		if err != nil || !did {
 			written = nil
+			outcome = clientBoundaryNoOwner
 			return err
 		}
+		outcome = clientBoundaryDone
 		_, err = tx.ExecContext(ctx, `INSERT INTO client_boundary_state (id, pass_completed_at) VALUES (true, clock_timestamp())
 			ON CONFLICT (id) DO UPDATE SET pass_completed_at = EXCLUDED.pass_completed_at`)
 		return err
 	})
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	// After the commit, never before: a reader woken by the eviction or the
 	// event would otherwise cache rows the transaction had not made visible
 	// (announceAccountAccessWrites).
 	e.announceAccountAccessWrites(ctx, "", written)
-	return done, nil
+	return outcome, nil
 }
 
 // clientBoundaryPassInTx is the pass's body, inside the transaction that holds
@@ -134,7 +172,7 @@ func (e *MemQLEngine) RunClientBoundaryPass(ctx context.Context) (done bool, err
 func (e *MemQLEngine) clientBoundaryPassInTx(ctx context.Context, tx bun.Tx) ([]memorynodes.Node, bool, error) {
 	self, err := loadAccountAccess(ctx, tx, "self")
 	if err != nil {
-		if strings.HasPrefix(err.Error(), "account_unavailable") {
+		if errors.Is(err, errAccountUnavailable) {
 			// No primary account row yet (the seed materializer has not run):
 			// there is no owner to name, which is the no-owner wait.
 			return nil, false, nil
@@ -235,10 +273,29 @@ func (e *MemQLEngine) clientBoundaryAccount(ctx context.Context, tx bun.Tx, s *a
 	}
 	sort.Strings(people)
 	var placed []map[string]string
+	var removed []string
 	for _, person := range people {
 		if !s.operator(person) || s.inAccount(person) != "" {
 			continue
 		}
+		// A person the account REMOVED from its own group is not put back:
+		// that would reverse a decision the account made. They are what a
+		// removal made today leaves, so the pass leaves what such a removal
+		// leaves: an intent that hands the built things they still own here
+		// to the account's owner (account_hand_on.go), recorded below in this
+		// same transaction.
+		if row, exists := s.members["acct-"+accountID+"-"+person]; exists && stringFromAny(accountRowPayload(row)["status"]) == "removed" {
+			removed = append(removed, person)
+			continue
+		}
+		// An ACTIVE row that does not count (somebody outside the account
+		// wrote it, with no approval from within) is rewritten to Developer
+		// with origin boundary, as for everybody the pass places (D12). That
+		// can change the stored role, down from Admin or up from Viewer, and
+		// it is deliberate: a role below Developer would stop the person's own
+		// built things once the role binds, and the pass gives one place, not
+		// a choice. The row's previous version keeps who added them.
+		//
 		// The account's own group row may not exist yet (an account whose
 		// group automation never ran). The membership is written anyway, and
 		// inAccount answers for it once the group exists; creating groups is
@@ -248,6 +305,20 @@ func (e *MemQLEngine) clientBoundaryAccount(ctx context.Context, tx bun.Tx, s *a
 		}
 		u := accountRowPayload(s.users[person])
 		placed = append(placed, map[string]string{"id": person, "name": stringFromAny(u["displayName"]), "email": stringFromAny(u["primaryEmail"])})
+	}
+	if len(removed) > 0 {
+		// A missing intent table fails the pass, as its own table does: both
+		// come from migrations of this release, and a pass that completed
+		// without the intents would never write them. (recordAccountHandOns
+		// tolerates the missing table for a removal, which must go on; its
+		// warning names that path, not this one.)
+		recorded, err := e.recordAccountHandOns(ctx, tx, accountID, removed)
+		if err != nil {
+			return nil, err
+		}
+		if !recorded {
+			return nil, errors.New("client_boundary: the account owner hand-on table is not there yet (migration pending)")
+		}
 	}
 	if len(placed) > 0 && !revised {
 		p := accountRowPayload(s.account)
@@ -260,15 +331,18 @@ func (e *MemQLEngine) clientBoundaryAccount(ctx context.Context, tx bun.Tx, s *a
 	// Step 3: a client person who owns the account is told who the pass put in
 	// it (the design's step 2 sends the notice). An owner who is a cluster
 	// operator (the primary owner after step 1) needs no notice of their own
-	// staff. The pass runs once, so a second row cannot arise except from a
-	// pass that did not commit, which left none.
-	if len(placed) > 0 && !s.operator(s.owner()) {
+	// staff, and an account whose owner is missing or inactive gets none:
+	// nobody can be told. The pass runs once, so a second row cannot arise
+	// except from a pass that did not commit, which left none.
+	owner := s.owner()
+	ownerRow, ownerKnown := s.users[owner]
+	if len(placed) > 0 && owner != "" && ownerKnown && activeAuthorityUser(accountRowPayload(ownerRow)) && !s.operator(owner) {
 		encoded, err := json.Marshal(placed)
 		if err != nil {
 			return nil, err
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO client_boundary_notice (account_id, owner_user_id, people) VALUES (?, ?, ?::jsonb)
-			ON CONFLICT (account_id) DO NOTHING`, accountID, s.owner(), string(encoded)); err != nil {
+			ON CONFLICT (account_id) DO NOTHING`, accountID, owner, string(encoded)); err != nil {
 			return nil, err
 		}
 	}

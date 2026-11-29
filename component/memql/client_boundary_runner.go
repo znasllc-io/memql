@@ -29,7 +29,8 @@ package memql
 //   - a pass that answers "not done" without an error waits five minutes. That
 //     is a cluster with no owner yet, or another node holding the pass's lock;
 //     neither changes in seconds, and the other node's work shows as done at
-//     the next ask. The hand-ons go on every tick meanwhile: an open intent
+//     the next ask. The first is logged at each ask, so an operator can tell
+//     why the pass has not run. The hand-ons go on every tick meanwhile: an open intent
 //     does not wait for the cluster's owner.
 //
 // No environment variable and no switch: the pass is a precondition of the
@@ -72,7 +73,7 @@ type ClientBoundaryRunner struct {
 	// RunClientBoundaryPass. Seams, not configuration: nothing sets them
 	// outside a test, which counts calls without a database.
 	handOns func(context.Context) (int, error)
-	pass    func(context.Context) (bool, error)
+	pass    func(context.Context) (clientBoundaryOutcome, error)
 
 	// The schedule. Only the run goroutine touches these after Start.
 	passDone     bool
@@ -97,7 +98,7 @@ func NewClientBoundaryRunner(engine *MemQLEngine, provider func() *bun.DB, logge
 		provider:  provider,
 		logger:    logger,
 		handOns:   engine.RunPendingAccountHandOns,
-		pass:      engine.RunClientBoundaryPass,
+		pass:      engine.runClientBoundaryPass,
 	}
 	if err := r.ConfigureLifecycle(component.WithRunHook(r.run)); err != nil {
 		// Unreachable: a component that was never started is not running.
@@ -144,7 +145,7 @@ func (r *ClientBoundaryRunner) tickAt(ctx context.Context, now time.Time) {
 		return
 	}
 	stepCtx, cancel := context.WithTimeout(ctx, clientBoundaryPassTimeout)
-	done, err := r.pass(stepCtx)
+	outcome, err := r.pass(stepCtx)
 	cancel()
 	switch {
 	case err != nil && ctx.Err() == nil:
@@ -152,10 +153,16 @@ func (r *ClientBoundaryRunner) tickAt(ctx context.Context, now time.Time) {
 		r.passAfter = now.Add(clientBoundaryBackoff)
 	case err != nil:
 		// Stopping: no schedule to keep.
-	case done:
+	case outcome == clientBoundaryDone:
 		r.passDone = true
 		r.logger.Info("client boundary pass is done on this installation")
+	case outcome == clientBoundaryNoOwner:
+		// Logged at each ask, so at most once every five minutes: an operator
+		// reading the logs learns why the pass has not run, and how to end it.
+		r.logger.Info("client boundary pass is waiting: the cluster has no owner yet (the primary account names nobody and there is no single active owner); asking again", "retryIn", clientBoundaryOwnerWait.String())
+		r.passAfter = now.Add(clientBoundaryOwnerWait)
 	default:
+		// Another node holds the pass's lock; its result shows at the next ask.
 		r.passAfter = now.Add(clientBoundaryOwnerWait)
 	}
 }
