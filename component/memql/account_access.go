@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sort"
 	"strings"
 	"time"
@@ -387,6 +388,12 @@ func (e *MemQLEngine) accountAccessOperation(ctx context.Context, args map[strin
 			if err != nil {
 				return err
 			}
+			// The hand-on's intent commits with the removal, so a crash, a
+			// timeout or a replica change after the commit cannot lose it
+			// (account_row_pass.go).
+			if err := e.recordAccountHandOns(ctx, tx, accountID, removedFromAccount(accountID, written)); err != nil {
+				return err
+			}
 		}
 		answer = s.roster(actor)
 		if leaving {
@@ -403,6 +410,20 @@ func (e *MemQLEngine) accountAccessOperation(ctx context.Context, args map[strin
 		return nil, err
 	}
 	e.announceAccountAccessWrites(ctx, ac.UserId, written)
+	// Work the hand-on now rather than wait for the next run, after the
+	// commit (it writes through e.Execute on its own connections) and under a
+	// deadline of its own: the request's is nearly spent by now. The removal
+	// is the authority decision and stands whatever the hand-on does; an
+	// intent it could not finish stays open for the next run, so its error is
+	// logged and the caller's answer is unchanged.
+	if len(removedFromAccount(accountID, written)) > 0 {
+		handCtx, handCancel := context.WithTimeout(context.WithoutCancel(ctx), accountHandOnRunTimeout)
+		if _, err := e.RunPendingAccountHandOns(handCtx); err != nil {
+			e.accountRowPassLogger().Error("account owner hand-on did not finish; its intent stays open",
+				slog.String("account", accountID), slog.Any("error", err))
+		}
+		handCancel()
+	}
 	encoded, err := json.Marshal(answer)
 	if err != nil {
 		return nil, err

@@ -1046,6 +1046,20 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 			// untied rows keep their existing contract.
 			organizationRestore = ownerBefore.field != "" && organizationOwnedConcept(conceptMeta.Name) &&
 				strings.TrimSpace(stringFromAny(priorPayload["accountId"])) != ""
+			// ONE WRITER IS ALLOWED PAST THE RESTORE: the account owner
+			// hand-on (account_row_pass.go), which passes a person's shared
+			// rows to the account's owner when the account removes them, so
+			// that no client row stays owned by somebody the account no longer
+			// counts (client approval design, step 1). It is the one write that
+			// MEANS to change the owning principal. The mark alone is not
+			// enough: the write must also be internal origin under a synthetic
+			// actor (the cluster acting), so a person's context that somehow
+			// carried the mark still has its owner restored.
+			// Tests: TestARemovedMembersSiteAndPackagePassToTheAccountOwner,
+			// TestAPersonCarryingTheHandOnMarkDoesNotChangeTheOwner.
+			if organizationRestore && ownerHandOnWrite(ctx) {
+				organizationRestore = false
+			}
 			// Capture the PRIOR status before the delta overwrites it
 			// (#1158) so executeUpdate can surface it as oldStatus.
 			meta.priorStatus, _ = priorPayload["status"].(string)
