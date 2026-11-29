@@ -100,7 +100,7 @@ func ensureMemoryNodesChunkInterval(ctx context.Context, db *bun.DB, logger *slo
 			logger.Warn("MemoryNodes chunk interval not set on this boot; the next boot tries again",
 				"table", memoryNodesTableName, "want", memoryNodesChunkInterval, "error", err)
 		case outcome == chunkIntervalSetThisBoot:
-			logger.Info("MemoryNodes chunk interval set; chunks created from now on are this wide and existing chunks are unchanged",
+			logger.Info("MemoryNodes chunk interval set; new chunks are this wide and existing chunks are unchanged",
 				"table", memoryNodesTableName, "interval", memoryNodesChunkInterval, "was", timescaleDefaultChunkInterval)
 		}
 	}
