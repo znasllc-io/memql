@@ -1248,8 +1248,15 @@ func (i *Integration) handleTeardownDirectory(ctx context.Context, args map[stri
 	}
 	if i.logger != nil {
 		level := slog.LevelInfo
-		if err != nil {
+		switch {
+		case err != nil:
 			level = slog.LevelWarn
+		case outcome == "noop":
+			// Every terminal run asks for its workspace to be torn down, and
+			// most runs never had one on this replica: nothing was removed,
+			// so nothing happened (132 INFO lines in the 2026-11-29 window,
+			// all "noop"). A real removal stays INFO.
+			level = slog.LevelDebug
 		}
 		i.logger.LogAttrs(ctx, level, "workbench teardown",
 			slog.String("runId", runId),

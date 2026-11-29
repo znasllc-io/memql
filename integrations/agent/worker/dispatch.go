@@ -629,7 +629,17 @@ func (d *Dispatcher) Dispatch(ctx context.Context, req Request) (Result, error) 
 			// The owner's fallback for an agent's call; always the next
 			// matching machine for a pipeline step (fallbackFor, RULING R19).
 			if fallbackFor(req, plan.Policy) == FallbackNextMatching && !last {
-				d.logger.Info("worker router: candidate refused before start, trying the next",
+				// A machine that is busy (or fenced) is the ordinary answer
+				// while pipeline steps wait for capacity: one per candidate
+				// per admission attempt, 182 INFO lines in the 2026-11-29
+				// window. The re-pick is recorded on the invocation row
+				// (ReroutedFrom), so that case is DEBUG; any other refusal
+				// before start stays INFO.
+				level := slog.LevelInfo
+				if res.ErrorCode == "pipeline_capacity_busy" || res.ErrorCode == "pipeline_capacity_fenced" {
+					level = slog.LevelDebug
+				}
+				d.logger.Log(ctx, level, "worker router: candidate refused before start, trying the next",
 					"owner_user_id", req.OwnerUserId,
 					"registration_id", cand.RegistrationId,
 					"machine", cand.Label(),
