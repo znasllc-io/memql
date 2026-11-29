@@ -1048,9 +1048,16 @@ A package can carry its organization's emails (email as code), discovered like
 email/
   brand.json                     the organization's brand kit
   brand/<picture>                its pictures
-  templates/<slug>.email.json    one template each: an email document plus "name"
+  templates/<slug>.email.json    one template each: an email document plus "name",
+                                 and optionally "purpose"
   templates/<slug>/<picture>     that template's pictures
 ```
+
+A template file may name the template's `"purpose"`, `"marketing"` or
+`"transactional"`, so a transactional email stays transactional in every
+organization the package is deployed into; any other value leaves the file out,
+with a sentence. A file that names none deploys exactly as before, and the
+template keeps whatever purpose it has.
 
 A picture in a file is `file:<path>`, relative to `email/`, a PNG, JPEG or GIF
 of at most 1 MiB that is in the tree; a Library picture (`artifact:`) means
@@ -1072,9 +1079,10 @@ confirmed it, or the owner an automatic run borrows, judged by their own role
 and memberships) with the organization permissions of a person's save. A new
 file arrives as a draft; a draft nobody edited since its last sync is updated in
 place; anything else keeps what it has and the file's version **waits** for
-**Use it** or **Dismiss**. Nothing is deleted and nothing is published. Every
-answer, a refusal included, is a line on the run's report, shown on the run's
-page; the stage never fails the deploy and nothing is rolled back.
+**Use it** or **Dismiss**. A file's purpose goes where its content goes. Nothing
+is deleted and nothing is published. Every answer, a refusal included, is a
+line on the run's report, shown on the run's page; the stage never fails the
+deploy and nothing is rolled back.
 
 - **The package's organization** is `v1:platform:package.accountId`. A package
   with none seeds nothing, and the run says so.

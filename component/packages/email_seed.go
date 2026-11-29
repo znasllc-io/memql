@@ -28,8 +28,10 @@ import (
 //
 // The email/ folder of the snapshot the run analysed, read again exactly as
 // analysis read it (emaildoc.ReadPackageEmail), so the documents and hashes are
-// the package's own and a file analysis skipped is skipped here too. A file
-// whose hash the organization already holds -- as the file its template was
+// the package's own and a file analysis skipped is skipped here too. A template
+// file that names its purpose sends it, and one that names none sends none; the
+// purpose is part of the file's hash (emaildoc's package.go). A file whose hash
+// the organization already holds -- as the file its template was
 // last synced from, or as the version waiting on it -- is counted unchanged and
 // not sent, read as the deploy's actor (templateForPackage, brandKitForAccount):
 // a deploy that changed no email sends nothing and never enters the stage. The
@@ -154,7 +156,13 @@ func (d *Deps) seedEmail(ctx context.Context, tree fs.FS, pkg map[string]any, re
 			email.Seeded = append(email.Seeded, EmailSeedLine{Path: tpl.Path, Outcome: seedOutcomeFailed, Message: "the email can't be sent: " + err.Error()})
 			continue
 		}
-		files = append(files, seedFile{path: tpl.Path, arg: map[string]any{"path": tpl.Path, "name": tpl.Name, "document": document, "contentHash": tpl.Hash}, size: len(raw)})
+		arg := map[string]any{"path": tpl.Path, "name": tpl.Name, "document": document, "contentHash": tpl.Hash}
+		if tpl.Purpose != "" {
+			// Only a file that names its purpose sends one, so a file that names
+			// none is sent exactly as it was before a file could name one.
+			arg["purpose"] = tpl.Purpose
+		}
+		files = append(files, seedFile{path: tpl.Path, arg: arg, size: len(raw)})
 	}
 	if kitFile == nil && len(files) == 0 {
 		return nil // every file is already what the organization holds

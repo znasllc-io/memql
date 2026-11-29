@@ -28,13 +28,21 @@ import (
 //	brand.json                     the brand kit
 //	brand/<picture>                its pictures
 //	templates/<slug>.email.json    one template each, plus a top-level "name"
+//	                               and, optionally, its "purpose"
 //	templates/<slug>/<picture>     that template's pictures
 //
 // A picture in a file is file:<path>, a path relative to email/. Reading
 // inlines each one as an embedded picture, so the document a package yields is
 // the document the rest of the engine already knows. Writing is the reverse.
 // The content hash is the sha256 of the canonical JSON with every picture
-// inlined (and, for a template, its name), so a changed picture is a change.
+// inlined (and, for a template, its name and the purpose it names), so a
+// changed picture is a change, and so is a changed purpose.
+//
+// A template's purpose (owner's decision 2026-11-28) is the one a campaigns
+// template has: marketing or transactional. A file that names none is a file
+// as it was before a file could name one: the same canonical bytes, the same
+// hash, and a template that keeps whatever purpose it has. The purpose comes
+// right after the name in the canonical bytes, so naming one changes the hash.
 
 // Limits of a package.
 const (
@@ -48,15 +56,33 @@ const (
 	templateSuffix   = ".email.json"
 )
 
+// The purposes a template file may name, a campaigns template's two.
+const (
+	PurposeMarketing     = "marketing"
+	PurposeTransactional = "transactional"
+)
+
+// errPurpose is a file's "purpose" that is not one of the two.
+const errPurpose = `The "purpose" must be "marketing" or "transactional".`
+
 var slugPattern = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 
 // PackageTemplate is one valid template file. JSON is the canonical document
-// with its pictures inlined and the top-level "name" first; Hash is its sha256.
+// with its pictures inlined, the top-level "name" first and the "purpose" after
+// it when the file names one; Hash is its sha256. Purpose is PurposeMarketing,
+// PurposeTransactional, or empty when the file names none.
 type PackageTemplate struct {
 	Path, Slug, Name string
+	Purpose          string
 	Document         Document
 	JSON             []byte
 	Hash             string
+}
+
+// validFilePurpose says whether a file may name purpose: one of the two, or
+// none.
+func validFilePurpose(purpose string) bool {
+	return purpose == "" || purpose == PurposeMarketing || purpose == PurposeTransactional
 }
 
 // PackageKit is a valid brand.json. JSON is the canonical kit with its
@@ -166,6 +192,17 @@ func readTemplate(tree fs.FS, filePath, slug string) (PackageTemplate, string) {
 	case !isText || strings.TrimSpace(name) == "" || utf8.RuneCountInString(name) > maxNameLength:
 		return PackageTemplate{}, `The "name" must be text of 1 to 200 characters.`
 	}
+	// The purpose is optional. Named, it must be one of the two exactly: an
+	// empty or misspelled one is not "none", because the file said something.
+	var purpose string
+	if rawPurpose, named := fields["purpose"]; named {
+		delete(fields, "purpose")
+		text, isText := rawPurpose.(string)
+		if !isText || text == "" || !validFilePurpose(text) {
+			return PackageTemplate{}, errPurpose
+		}
+		purpose = text
+	}
 	doc, err := Parse(encodeObject(fields))
 	if err != nil {
 		return PackageTemplate{}, err.Error()
@@ -177,8 +214,8 @@ func readTemplate(tree fs.FS, filePath, slug string) (PackageTemplate, string) {
 	if len(canonical) > MaxBytes {
 		return PackageTemplate{}, ErrFileTooLarge.Error()
 	}
-	body := withName(name, canonical)
-	return PackageTemplate{Path: filePath, Slug: slug, Name: name, Document: doc, JSON: body, Hash: hashOf(body)}, ""
+	body := withHeader(name, purpose, canonical)
+	return PackageTemplate{Path: filePath, Slug: slug, Name: name, Purpose: purpose, Document: doc, JSON: body, Hash: hashOf(body)}, ""
 }
 
 func readKit(tree fs.FS) (*PackageKit, string) {
@@ -442,15 +479,29 @@ func encodeObject(fields map[string]any) []byte {
 }
 
 // withName adds the top-level "name" as the first member of canonical document
-// bytes, which begin with "{\n".
+// bytes, which begin with "{\n": a template file that names no purpose.
 func withName(name string, canonical []byte) []byte {
-	var buf bytes.Buffer
-	encoder := json.NewEncoder(&buf)
-	encoder.SetEscapeHTML(false)
-	_ = encoder.Encode(name)
-	quoted := bytes.TrimRight(buf.Bytes(), "\n")
+	return withHeader(name, "", canonical)
+}
+
+// withHeader adds the top-level "name" as the first member of canonical
+// document bytes, which begin with "{\n", and the "purpose" right after it when
+// there is one. With none the bytes are exactly withName's were before a file
+// could name a purpose, so such a file keeps its hash.
+func withHeader(name, purpose string, canonical []byte) []byte {
+	quote := func(text string) []byte {
+		var buf bytes.Buffer
+		encoder := json.NewEncoder(&buf)
+		encoder.SetEscapeHTML(false)
+		_ = encoder.Encode(text)
+		return bytes.TrimRight(buf.Bytes(), "\n")
+	}
 	rest, _ := bytes.CutPrefix(canonical, []byte("{\n"))
-	return slices.Concat([]byte("{\n  \"name\": "), quoted, []byte(",\n"), rest)
+	header := slices.Concat([]byte("{\n  \"name\": "), quote(name), []byte(",\n"))
+	if purpose != "" {
+		header = slices.Concat(header, []byte("  \"purpose\": "), quote(purpose), []byte(",\n"))
+	}
+	return slices.Concat(header, rest)
 }
 
 // ---- writing ----
@@ -459,14 +510,18 @@ func withName(name string, canonical []byte) []byte {
 // the document becomes a file under templates/<slug>/, named
 // <role>-<first 8 hex of its sha256>.<ext>, and its src becomes file:<path>.
 // picture is given each artifact: or other non-embedded src and returns that
-// picture's bytes and MIME type; embedded pictures are decoded here. hash is
-// what ReadPackageEmail computes from the files written.
-func WritePackageTemplate(slug, name string, doc Document, picture func(src string) ([]byte, string, error)) (fileJSON []byte, pictures []PackagePicture, hash string, err error) {
+// picture's bytes and MIME type; embedded pictures are decoded here. purpose is
+// written after the name, or not at all when empty. hash is what
+// ReadPackageEmail computes from the files written.
+func WritePackageTemplate(slug, name, purpose string, doc Document, picture func(src string) ([]byte, string, error)) (fileJSON []byte, pictures []PackagePicture, hash string, err error) {
 	if len(slug) > maxSlugLength || !slugPattern.MatchString(slug) {
 		return nil, nil, "", errors.New("the slug must be 1 to 80 lowercase letters, digits and dashes")
 	}
 	if strings.TrimSpace(name) == "" || utf8.RuneCountInString(name) > maxNameLength {
 		return nil, nil, "", errors.New("the name must be 1 to 200 characters")
+	}
+	if !validFilePurpose(purpose) {
+		return nil, nil, "", errors.New(`the purpose must be "marketing" or "transactional"`)
 	}
 	canonical, err := doc.JSON()
 	if err != nil {
@@ -500,7 +555,7 @@ func WritePackageTemplate(slug, name string, doc Document, picture func(src stri
 	if err != nil {
 		return nil, nil, "", err
 	}
-	return withName(name, fileBytes), sink.pictures, hashOf(withName(name, inlinedJSON)), nil
+	return withHeader(name, purpose, fileBytes), sink.pictures, hashOf(withHeader(name, purpose, inlinedJSON)), nil
 }
 
 // WritePackageKit writes a brand kit as brand.json with its pictures under

@@ -125,8 +125,10 @@ import (
 // since replaced.
 //
 // Use it on a ready template puts new content live as publishing does, so it
-// asks publishCheck too, judged by the template's own purpose
-// (TestUseOnAReadyTemplateIsJudgedAsPublishingIt).
+// asks publishCheck too, judged by the purpose the template will have: the
+// version's when its file named one, else the template's own
+// (TestUseOnAReadyTemplateIsJudgedAsPublishingIt,
+// TestUseJudgesAReadyTemplateUnderTheVersionsPurpose).
 
 var templateIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,160}$`)
 

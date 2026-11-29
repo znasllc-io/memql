@@ -413,23 +413,28 @@ different template." Any other refusal of a first save keeps its own words.
 A product repository can hold its organization's emails as files under
 `email/` at the package root ([Packages](packages.md#emails-as-files)): each
 template a `templates/<slug>.email.json` (an email document plus a top-level
-`"name"`) with its pictures beside it as `file:` pictures, and the brand kit as
-`brand.json` with its pictures under `brand/`. A file's content hash is the
-sha256 of its document with every picture inlined, its name included, so a
-changed picture is a change.
+`"name"`, and optionally a top-level `"purpose"`, `"marketing"` or
+`"transactional"`) with its pictures beside it as `file:` pictures, and the
+brand kit as `brand.json` with its pictures under `brand/`. A file's content
+hash is the sha256 of its document with every picture inlined, its name and
+purpose included, so a changed picture is a change, and so is a changed
+purpose. A file that names no purpose hashes as it did before a file could name
+one, and the template keeps whatever purpose it has.
 
 **Deploying the package seeds them into the package's organization**
 (`campaignSeedPackageEmail`, called only by the deploy, with internal origin).
 For each file, the first rule that holds decides:
 
 1. no template for the file: it is created as a **draft**, under an id made from
-   the organization, the package and the path;
+   the organization, the package and the path, with the file's purpose when it
+   names one;
 2. **unchanged**: the file's hash is the one last synced or the one waiting;
 3. **archived**: left alone;
 4. **MemQL is writing it**: left alone ("skipped: MemQL is writing it");
-5. a **draft nobody edited since the sync**: updated in place, still a draft;
+5. a **draft nobody edited since the sync**: updated in place, still a draft,
+   with the file's purpose when it names one;
 6. anything else (edited since, or published): the file's version **waits**,
-   and the template keeps what it has and keeps sending it.
+   with its purpose, and the template keeps what it has and keeps sending it.
 
 The brand kit takes the same rules. A save that lands between the seed's read
 and its write is never written over: its version waits instead. Each row
@@ -444,10 +449,11 @@ Brand page say "A newer version from the package is waiting." with **Use it**
 and **Dismiss**, and so does the VS Code editor on a template opened as itself.
 Both act at the revision read, with the permission a save needs:
 
-- **Use it** makes the version current, keeping the status, so a published
-  template sends the new version from then on. On a published template it is
-  refused wherever publishing that version would be: an issue under the
-  template's own purpose, or a merge tag no send fills in.
+- **Use it** makes the version current, its purpose too when its file named
+  one, keeping the status, so a published template sends the new version from
+  then on. On a published template it is refused wherever publishing that
+  version would be: an issue under the purpose the template will have (the
+  version's, else its own), or a merge tag no send fills in.
 - **Dismiss** records the version's hash as seen, so the same file is never
   offered again.
 
@@ -460,9 +466,10 @@ unique in the package. A Library picture is read as the person exporting, and
 one they cannot read refuses the export by name. Each exported row records the
 file it now is, with the revision the export read, so the deploy that brings the
 same files back changes nothing, and a later different file waits for Use it
-rather than replacing the person's template: an export is not a commit. The
-answer is capped at 32 MiB. A template's purpose is not part of its file, so a
-template seeded into a new organization is marketing until somebody changes it.
+rather than replacing the person's template: an export is not a commit. Every
+exported file names its template's purpose, marketing for one that has none, so
+a template seeded into another organization keeps it. The answer is capped at
+32 MiB.
 
 ### The write surface
 

@@ -118,6 +118,14 @@ type packageTemplateFile struct {
 	doc  map[string]any
 }
 
+// withFilePurpose is doc as a file that names its purpose: packageFiles writes
+// the doc's top-level keys beside "name", so the purpose is the file's.
+func withFilePurpose(doc map[string]any, purpose string) map[string]any {
+	out := maps.Clone(doc)
+	out["purpose"] = purpose
+	return out
+}
+
 // seedCall is a deploy's call of the seed: the arguments it sends, made from
 // the files exactly as the stage makes them, and the hash of each file.
 type seedCall struct {
@@ -139,7 +147,11 @@ func (s *seedWorld) read(t *testing.T, tree fstest.MapFS) seedCall {
 		if err != nil {
 			t.Fatal(err)
 		}
-		files = append(files, map[string]any{"path": tpl.Path, "name": tpl.Name, "document": doc, "contentHash": tpl.Hash})
+		file := map[string]any{"path": tpl.Path, "name": tpl.Name, "document": doc, "contentHash": tpl.Hash}
+		if tpl.Purpose != "" {
+			file["purpose"] = tpl.Purpose // as the stage sends it: only a file that names one
+		}
+		files = append(files, file)
 		c.hashes[tpl.Path] = tpl.Hash
 	}
 	c.args = map[string]any{"accountId": s.account, "package": s.pkg, "templates": files}
@@ -769,6 +781,121 @@ func TestUseOnAReadyTemplateIsJudgedAsPublishingIt(t *testing.T) {
 		t.Fatalf("Use of a version with an unknown merge tag, on a ready template: %v", err)
 	}
 	refused(other, row, mistyped.hashes[thanksPath])
+}
+
+// TestAFilesPurposeIsAppliedWhereItsContentIs: a template file may name its
+// purpose (owner's decision 2026-11-28), and it goes where the file's content
+// goes: onto the template the file creates and onto a draft nobody edited since
+// the sync. Anywhere else the version waits with its purpose, the template
+// keeps its own, and Use it applies both. A file that names none leaves the
+// template's purpose as it is, as before a file could name one, and a change
+// of purpose alone is a change of the file.
+func TestAFilesPurposeIsAppliedWhereItsContentIs(t *testing.T) {
+	s := newSeedWorld(t)
+	id := s.idFor(welcomePath)
+	version := func(subject, purpose string) seedCall {
+		doc := withoutEngineLinks(t, emailVersion(t, subject))
+		if purpose != "" {
+			doc = withFilePurpose(doc, purpose)
+		}
+		return s.read(t, packageFiles(t, nil, map[string]packageTemplateFile{welcomePath: {"Welcome", doc}}))
+	}
+	purposeIs := func(want, subject string) map[string]any {
+		t.Helper()
+		row := s.template(t, id)
+		if str(row, "purpose") != want || str(row, "subject") != subject {
+			t.Fatalf("the template is purpose %q, subject %q; want %q, %q", str(row, "purpose"), str(row, "subject"), want, subject)
+		}
+		return row
+	}
+
+	wantOutcomes(t, s.seed(t, 0, version("Version one", purposeTransactional)), welcomePath+" created")
+	purposeIs(purposeTransactional, "Version one")
+
+	// The same email, another purpose: a change, which an untouched draft takes.
+	again := version("Version one", purposeMarketing)
+	if again.hashes[welcomePath] == version("Version one", purposeTransactional).hashes[welcomePath] {
+		t.Fatal("a change of purpose alone did not change the file's hash")
+	}
+	wantOutcomes(t, s.seed(t, 1, again), welcomePath+" updated")
+	purposeIs(purposeMarketing, "Version one")
+
+	// A file that names none: the content is updated, the purpose stays.
+	wantOutcomes(t, s.seed(t, 0, version("Version two", "")), welcomePath+" updated")
+	row := purposeIs(purposeMarketing, "Version two")
+
+	// Edited since the sync: the version waits with its purpose, and the
+	// template keeps its own until Use it.
+	s.save(t, 1, id, revisionOf(row), "save", "Welcome", withoutEngineLinks(t, personsEmail(t, "Mine")))
+	v3 := version("Version three", purposeTransactional)
+	wantOutcomes(t, s.seed(t, 0, v3), welcomePath+" waiting")
+	row = purposeIs(purposeMarketing, "Mine")
+	pending, _ := row["pendingVersion"].(map[string]any)
+	if waiting(row) != v3.hashes[welcomePath] || str(pending, "purpose") != purposeTransactional {
+		t.Fatalf("what waits: %v", pending)
+	}
+	if _, err := s.act(t, 1, "campaignUsePackageVersion", map[string]any{"templateId": id, "expectedRevision": revisionOf(row)}); err != nil {
+		t.Fatalf("Use it: %v", err)
+	}
+	if row = purposeIs(purposeTransactional, "Version three"); waiting(row) != "" || str(row, "status") != "draft" {
+		t.Fatalf("after Use it: status %q, waiting %q", str(row, "status"), waiting(row))
+	}
+
+	// A version that names no purpose, used, leaves the purpose as it is.
+	s.save(t, 0, id, revisionOf(row), "save", "Welcome", withoutEngineLinks(t, personsEmail(t, "Mine again")))
+	wantOutcomes(t, s.seed(t, 1, version("Version four", "")), welcomePath+" waiting")
+	row = s.template(t, id)
+	if pending, _ := row["pendingVersion"].(map[string]any); str(pending, "purpose") != "" {
+		t.Fatalf("a version from a file that names no purpose carries one: %v", pending)
+	}
+	if _, err := s.act(t, 0, "campaignUsePackageVersion", map[string]any{"templateId": id, "expectedRevision": revisionOf(row)}); err != nil {
+		t.Fatalf("Use it: %v", err)
+	}
+	purposeIs(purposeTransactional, "Version four")
+}
+
+// TestUseJudgesAReadyTemplateUnderTheVersionsPurpose: a waiting version that
+// names a purpose is judged by it when Use it would put it live on a ready
+// template, as publishing it under that purpose would be (publishCheck). A
+// marketing template's email with its unsubscribe link cannot go live as a
+// transactional one, and the refusal writes nothing; the same template takes a
+// transactional version that carries no such link, stays ready, and is
+// transactional from then on.
+func TestUseJudgesAReadyTemplateUnderTheVersionsPurpose(t *testing.T) {
+	s := newSeedWorld(t)
+	id := s.idFor(welcomePath)
+	use := func(r int) (string, error) {
+		return s.act(t, r, "campaignUsePackageVersion", map[string]any{"templateId": id, "expectedRevision": revisionOf(s.template(t, id))})
+	}
+	file := func(doc map[string]any) seedCall {
+		return s.read(t, packageFiles(t, nil, map[string]packageTemplateFile{welcomePath: {"Welcome", doc}}))
+	}
+
+	// A marketing template, ready, with the unsubscribe link marketing needs.
+	s.seed(t, 0, s.pkgFile(t, welcomePath, "Welcome", "Version one"))
+	row := s.template(t, id)
+	s.save(t, 1, id, revisionOf(row), "publish", "Welcome", row["document"].(map[string]any))
+
+	linked := file(withFilePurpose(emailVersion(t, "Version two"), purposeTransactional))
+	wantOutcomes(t, s.seed(t, 0, linked), welcomePath+" waiting")
+	row = s.template(t, id)
+	if _, err := use(1); err == nil || !strings.Contains(err.Error(), transactionalLinkSentence) {
+		t.Fatalf("Use of a transactional version with the unsubscribe link, on a ready template: %v", err)
+	}
+	if after := s.template(t, id); revisionOf(after) != revisionOf(row) || str(after, "status") != "ready" || str(after, "purpose") != "" || waiting(after) != linked.hashes[welcomePath] {
+		t.Fatalf("a refused Use wrote the template: %v", after)
+	}
+
+	clean := file(withFilePurpose(withoutEngineLinks(t, emailVersion(t, "Version three")), purposeTransactional))
+	wantOutcomes(t, s.seed(t, 0, clean), welcomePath+" waiting")
+	revision, err := use(0)
+	if err != nil {
+		t.Fatalf("Use of a transactional version with no unsubscribe link: %v", err)
+	}
+	used := s.template(t, id)
+	if revisionOf(used) != revision || str(used, "status") != "ready" || str(used, "purpose") != purposeTransactional || str(used, "subject") != "Version three" || waiting(used) != "" {
+		t.Fatalf("after Use it: %v", used)
+	}
 }
 
 // TestDismissNeverOffersTheSameVersionAgain: Dismiss records the waiting

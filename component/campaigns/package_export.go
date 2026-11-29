@@ -33,6 +33,11 @@ import (
 // client writes each one where the package keeps it; the ZIP holds the same
 // paths. An organization with no brand kit has no brand.json to write.
 //
+// Every template file names the template's purpose (owner's decision
+// 2026-11-28): the one it has, and marketing for one that has none, which is
+// what none reads as. A file is then what its template is for wherever it is
+// deployed, and a template seeded into another organization keeps its purpose.
+//
 // # Which templates, under which files
 //
 // The ones named, in the order named, or every one of the organization that
@@ -333,7 +338,7 @@ func (ex *emailExport) addTemplate(ctx context.Context, id string) error {
 	if err != nil {
 		return fmt.Errorf("%s: the email can't be read: %w", name, err)
 	}
-	fileJSON, pictures, hash, err := emaildoc.WritePackageTemplate(slugOfPath(path), name, doc, ex.libraryPicture(ctx))
+	fileJSON, pictures, hash, err := emaildoc.WritePackageTemplate(slugOfPath(path), name, purposeOf(str(row, "purpose")), doc, ex.libraryPicture(ctx))
 	if err != nil {
 		return fmt.Errorf("%s: %w", name, err)
 	}

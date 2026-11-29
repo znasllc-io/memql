@@ -3,6 +3,7 @@ package emaildoc
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"io/fs"
 	"os"
@@ -273,7 +274,7 @@ func TestWriteThenReadIsStable(t *testing.T) {
 	logo := findBlock(doc.Blocks, "logo")
 	logo.Src = testPNG(t, 5, false)
 
-	fileJSON, pictures, hash, err := WritePackageTemplate("welcome-1", "Welcome", doc, picture)
+	fileJSON, pictures, hash, err := WritePackageTemplate("welcome-1", "Welcome", "", doc, picture)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -334,9 +335,120 @@ func TestWriteThenReadIsStable(t *testing.T) {
 	}
 
 	// Writing is deterministic.
-	again, _, againHash, _ := WritePackageTemplate("welcome-1", "Welcome", doc, picture)
+	again, _, againHash, _ := WritePackageTemplate("welcome-1", "Welcome", "", doc, picture)
 	if !bytes.Equal(again, fileJSON) || againHash != hash {
 		t.Fatal("writing twice differs")
+	}
+}
+
+// withPurposeKey is a template file with a top-level "purpose" added, written
+// as a person might write it, in any order: the reader canonicalizes.
+func withPurposeKey(t *testing.T, file []byte, purpose any) []byte {
+	t.Helper()
+	var fields map[string]any
+	if err := json.Unmarshal(file, &fields); err != nil {
+		t.Fatal(err)
+	}
+	fields["purpose"] = purpose
+	data, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+// TestReadPackageEmailReadsAPurpose: a template file may name its purpose,
+// marketing or transactional. It is read into Purpose and is part of the
+// canonical file and of its hash, right after the name, so a file whose only
+// change is its purpose is a change. A file that names none reads exactly as it
+// did before a file could name one: no Purpose, the same bytes, the same hash.
+func TestReadPackageEmailReadsAPurpose(t *testing.T) {
+	doc := customDoc("Your order")
+	plain := templateFile(t, doc, "Order")
+	read := func(data []byte) (PackageTemplate, []PackageProblem) {
+		t.Helper()
+		templates, _, problems, err := ReadPackageEmail(fstest.MapFS{"templates/order.email.json": {Data: data}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(templates) != 1 {
+			return PackageTemplate{}, problems
+		}
+		return templates[0], problems
+	}
+
+	none, problems := read(plain)
+	canonical, err := doc.JSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := withName("Order", canonical)
+	if len(problems) != 0 || none.Purpose != "" || !bytes.Equal(none.JSON, before) || none.Hash != hashOf(before) {
+		t.Fatalf("a file that names no purpose read as purpose %q, problems %+v, JSON %.80s", none.Purpose, problems, none.JSON)
+	}
+
+	hashes := map[string]string{none.Hash: ""}
+	for _, purpose := range []string{PurposeMarketing, PurposeTransactional} {
+		got, problems := read(withPurposeKey(t, plain, purpose))
+		if len(problems) != 0 || got.Purpose != purpose {
+			t.Fatalf("%s: purpose %q, problems %+v", purpose, got.Purpose, problems)
+		}
+		if head := "{\n  \"name\": \"Order\",\n  \"purpose\": \"" + purpose + "\",\n"; !bytes.HasPrefix(got.JSON, []byte(head)) {
+			t.Fatalf("%s: the canonical file begins %.80q", purpose, got.JSON)
+		}
+		if got.Hash != hashOf(got.JSON) {
+			t.Fatalf("%s: the hash is not the canonical file's", purpose)
+		}
+		if _, seen := hashes[got.Hash]; seen {
+			t.Fatalf("%s: the purpose is not part of the hash", purpose)
+		}
+		hashes[got.Hash] = purpose
+	}
+}
+
+// TestReadPackageEmailRefusesAnUnknownPurpose: a "purpose" that is not one of
+// the two leaves the file out, with the sentence that says which they are.
+func TestReadPackageEmailRefusesAnUnknownPurpose(t *testing.T) {
+	plain := templateFile(t, customDoc("S"), "N")
+	for _, bad := range []any{"Marketing", "newsletter", "", " transactional", 3, nil, []any{"marketing"}} {
+		templates, _, problems, err := ReadPackageEmail(fstest.MapFS{"templates/x.email.json": {Data: withPurposeKey(t, plain, bad)}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := problemFor(problems, "templates/x.email.json")
+		if len(templates) != 0 || p == nil || p.Message != `The "purpose" must be "marketing" or "transactional".` {
+			t.Errorf("purpose %#v: templates %d, problem %+v", bad, len(templates), p)
+		}
+	}
+}
+
+// TestWritePackageTemplateWritesThePurpose: a purpose is written right after
+// the name and reads back as it was written, with the hash the read computes.
+// None writes the file exactly as it was written before a file could name one,
+// and an unknown purpose is refused.
+func TestWritePackageTemplateWritesThePurpose(t *testing.T) {
+	doc := customDoc("Your order")
+	for _, purpose := range []string{"", PurposeMarketing, PurposeTransactional} {
+		fileJSON, _, hash, err := WritePackageTemplate("order", "Order", purpose, doc, nil)
+		if err != nil {
+			t.Fatalf("%q: %v", purpose, err)
+		}
+		templates, _, problems, err := ReadPackageEmail(fstest.MapFS{"templates/order.email.json": {Data: fileJSON}})
+		if err != nil || len(problems) != 0 || len(templates) != 1 {
+			t.Fatalf("%q: %v %+v", purpose, err, problems)
+		}
+		if templates[0].Purpose != purpose || templates[0].Hash != hash {
+			t.Fatalf("%q: read back as purpose %q, hash %s, want %s", purpose, templates[0].Purpose, templates[0].Hash, hash)
+		}
+		if purpose == "" && !bytes.Equal(fileJSON, templateFile(t, doc, "Order")) {
+			t.Fatalf("no purpose must write the file as before:\n%s", fileJSON)
+		}
+		if purpose != "" && !bytes.HasPrefix(fileJSON, []byte("{\n  \"name\": \"Order\",\n  \"purpose\": \""+purpose+"\",\n")) {
+			t.Fatalf("%q: the file begins %.80q", purpose, fileJSON)
+		}
+	}
+	if _, _, _, err := WritePackageTemplate("order", "Order", "newsletter", doc, nil); err == nil {
+		t.Fatal("an unknown purpose must be refused")
 	}
 }
 
@@ -352,7 +464,7 @@ func TestWritePackageTemplateRefusals(t *testing.T) {
 		{"unreadable picture", "ok", "N", none},
 		{"no callback", "ok", "N", nil},
 	} {
-		if _, _, _, err := WritePackageTemplate(c.slug, c.tname, doc, c.fn); err == nil {
+		if _, _, _, err := WritePackageTemplate(c.slug, c.tname, "", doc, c.fn); err == nil {
 			t.Errorf("%s: expected an error", c.name)
 		}
 	}

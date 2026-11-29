@@ -178,6 +178,8 @@ func TestSeedReportsAFileItCannotUse(t *testing.T) {
 	}
 	unreadable := readyConfirmation(tw.t)
 	unreadable["blocks"] = "not a list of blocks"
+	badPurpose := file("templates/bad-purpose.email.json", "Bad purpose", readyConfirmation(t), hash)
+	badPurpose["purpose"] = "newsletter"
 	args := map[string]any{"accountId": templateOrg, "package": "acme-site", "templates": []any{
 		file("templates/welcome.email.json", "Welcome", readyConfirmation(t), hash),
 		file("templates/welcome.email.json", "Welcome again", readyConfirmation(t), hash),
@@ -188,6 +190,7 @@ func TestSeedReportsAFileItCannotUse(t *testing.T) {
 		file("templates/two-lines.email.json", "Two\nlines", readyConfirmation(t), hash),
 		file("templates/broken.email.json", "Broken", unreadable, hash),
 		file("templates/nothing.email.json", "Nothing", nil, hash),
+		badPurpose,
 	}, "brandKit": map[string]any{"kit": map[string]any{"theme": "not a theme"}, "contentHash": hash}}
 	nodes, err := tw.w.handleSeedPackageEmail(auth.ContextWithInternalOrigin(importCtx()), args, 0)
 	if err != nil {
@@ -208,11 +211,15 @@ func TestSeedReportsAFileItCannotUse(t *testing.T) {
 		if r.Outcome == seedFailed && strings.TrimSpace(r.Message) == "" {
 			t.Errorf("%s failed without saying why", r.Path)
 		}
+		if r.Path == "templates/bad-purpose.email.json" && r.Message != errSeedPurpose.Error() {
+			t.Errorf("a file with an unknown purpose says %q", r.Message)
+		}
 	}
 	want := []string{
 		"brand.json failed",
 		"../escape.email.json failed",
 		"templates/Bad Name.email.json failed",
+		"templates/bad-purpose.email.json failed",
 		"templates/broken.email.json failed",
 		"templates/no-hash.email.json failed",
 		"templates/no-name.email.json failed",
@@ -226,5 +233,36 @@ func TestSeedReportsAFileItCannotUse(t *testing.T) {
 	}
 	if writes := tw.engine.writes(); len(writes) != 1 || !strings.HasPrefix(writes[0].query, "mutation createTemplate(") || !writes[0].internal {
 		t.Fatalf("writes: %+v", writes)
+	}
+}
+
+// TestSeedNamesAPurposeOnlyWhenTheFileDoes: the template a file creates takes
+// the purpose the file names, and a file that names none creates a template as
+// a file did before one could: with no purpose at all, which reads as
+// marketing.
+func TestSeedNamesAPurposeOnlyWhenTheFileDoes(t *testing.T) {
+	hash := strings.Repeat("b", 64)
+	for _, purpose := range []string{"", purposeMarketing, purposeTransactional} {
+		tw := newTemplateWorld(t)
+		tw.w.brandGate = (&layoutGateLog{}).acquire
+		file := map[string]any{"path": "templates/welcome.email.json", "name": "Welcome", "document": readyConfirmation(t), "contentHash": hash}
+		if purpose != "" {
+			file["purpose"] = purpose
+		}
+		args := map[string]any{"accountId": templateOrg, "package": "acme-site", "templates": []any{file}}
+		if _, err := tw.w.handleSeedPackageEmail(auth.ContextWithInternalOrigin(importCtx()), args, 0); err != nil {
+			t.Fatalf("%q: %v", purpose, err)
+		}
+		writes := tw.engine.writes()
+		if len(writes) != 1 || !strings.HasPrefix(writes[0].query, "mutation createTemplate(") {
+			t.Fatalf("%q: writes %+v", purpose, writes)
+		}
+		named := strings.Contains(writes[0].query, "purpose:")
+		if purpose == "" && named {
+			t.Errorf("a file that names no purpose created a template with one: %s", writes[0].query)
+		}
+		if purpose != "" && !strings.Contains(writes[0].query, `purpose: "`+purpose+`"`) {
+			t.Errorf("a file whose purpose is %s created %s", purpose, writes[0].query)
+		}
 	}
 }

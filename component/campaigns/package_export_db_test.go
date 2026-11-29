@@ -394,6 +394,48 @@ func TestExportRefusesATemplateSavedWhileItIsExported(t *testing.T) {
 	}
 }
 
+// TestExportWritesThePurpose: every exported template file names the purpose
+// its template has (marketing for one that has none), right after its name, so
+// the files say what each email is for (owner's decision 2026-11-28). Deployed
+// back they change nothing; deployed into another organization they make
+// templates with the same purposes.
+func TestExportWritesThePurpose(t *testing.T) {
+	s := newSeedWorld(t)
+	order := s.suffix + "-order"
+	saved := s.save(t, 0, order, "", "save", "Order shipped", withoutEngineLinks(t, personsEmail(t, "Your order shipped")))
+	s.classify(t, 1, order, saved, purposeTransactional)
+	s.save(t, 1, s.suffix+"-news", "", "save", "News", personsEmail(t, "News"))
+
+	files := s.export(t, 0, nil)
+	want := map[string]string{"templates/news.email.json": purposeMarketing, "templates/order-shipped.email.json": purposeTransactional}
+	for file, purpose := range want {
+		head := []byte("{\n  \"name\": ")
+		data := files["email/"+file]
+		if !bytes.HasPrefix(data, head) || !bytes.Contains(data, []byte(",\n  \"purpose\": \""+purpose+"\",\n")) {
+			t.Fatalf("%s is not written with its purpose %s:\n%.200s", file, purpose, data)
+		}
+	}
+	back := s.read(t, emailTree(t, files))
+	for _, item := range back.args["templates"].([]any) {
+		f := item.(map[string]any)
+		if got := str(f, "purpose"); got != want[str(f, "path")] {
+			t.Fatalf("%s reads back as purpose %q", str(f, "path"), got)
+		}
+	}
+	wantOutcomes(t, s.seed(t, 0, back), "templates/news.email.json unchanged", "templates/order-shipped.email.json unchanged")
+
+	other := s.suffix + "-second-org"
+	s.createOrganization(t, other, "Second client")
+	into := seedCall{args: maps.Clone(back.args), hashes: back.hashes}
+	into.args["accountId"] = other
+	wantOutcomes(t, s.seed(t, 1, into), "templates/news.email.json created", "templates/order-shipped.email.json created")
+	for file, purpose := range want {
+		if got := str(s.template(t, packageTemplateID(other, s.pkg, file)), "purpose"); got != purpose {
+			t.Errorf("%s made a template in the second organization whose purpose is %q, want %q", file, got, purpose)
+		}
+	}
+}
+
 // TestThePackageReadsAreTheOrganizations: templateForPackage and
 // templatesForAccount, the reads a deploy and an export find a package's
 // templates through, carry no creator conjunct on purpose (tierDecidesTheRead,

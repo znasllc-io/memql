@@ -2,8 +2,10 @@ package packages
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io/fs"
+	"path"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -317,5 +319,33 @@ func TestACandidateRunSeedsNoEmail(t *testing.T) {
 	}
 	if email := out.Report.Email; email == nil || email.Synced {
 		t.Fatalf("the report says %+v", email)
+	}
+}
+
+// TestSeedStageSendsAFilesPurposeOnlyWhenItNamesOne: a template file that
+// names its purpose is sent to the seed with it, and one that names none is
+// sent exactly as it was before a file could name one, with no purpose at all.
+func TestSeedStageSendsAFilesPurposeOnlyWhenItNamesOne(t *testing.T) {
+	tree := spaOnlyEmailPackage(t)
+	templates, _ := packageEmailOf(t, tree)
+	named := path.Join(EmailRoot, templates[0].Path)
+	var fields map[string]any
+	if err := json.Unmarshal(tree[named].Data, &fields); err != nil {
+		t.Fatal(err)
+	}
+	fields["purpose"] = emaildoc.PurposeTransactional
+	data, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree[named] = &fstest.MapFile{Data: data}
+	h := newHarness(t, tree, orgPackage())
+	h.engine.rows[seedStatement] = seedAnswer(seedLine(templates[0].Path, "created", "created as a draft"))
+	confirmedDeploy(t, h, plainUser())
+	stmts := h.engine.statements()
+	call := stmts[statementIndex(stmts, seedStatement)]
+	// The files go as objects, rendered as JSON inside the call.
+	if n := strings.Count(call, `"purpose":`); n != 1 || !strings.Contains(call, `"purpose":"transactional"`) {
+		t.Fatalf("the seed was sent %d purposes, want the one file's: %.600s", n, call)
 	}
 }

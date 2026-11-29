@@ -43,7 +43,7 @@ email/
 ```
 
 - **`<slug>`** is lowercase letters, digits and dashes, 1 to 80 characters. It names the file, never the template: the template's name is inside the JSON.
-- **A template file** is an A document (`emaildoc`, layout or custom mode), plus a top-level `"name"`, the template's name. Every picture is `file:<path>`, where the path is relative to `email/` (`file:templates/welcome-1/hero.png`), names a file in the tree, and contains no `..`. An `artifact:` reference is refused in a file, because it means nothing on another cluster. A `data:` picture is allowed, but export never writes one.
+- **A template file** is an A document (`emaildoc`, layout or custom mode), plus a top-level `"name"`, the template's name, and optionally a top-level `"purpose"`, `"marketing"` or `"transactional"`, the template's purpose (added 2026-11-28 by the owner's decision; see [Planning revisions](#planning-revisions)). Any other purpose leaves the file out, with a sentence. Every picture is `file:<path>`, where the path is relative to `email/` (`file:templates/welcome-1/hero.png`), names a file in the tree, and contains no `..`. An `artifact:` reference is refused in a file, because it means nothing on another cluster. A `data:` picture is allowed, but export never writes one.
 - **`brand.json`** is an A brand kit, with each picture as `file:<path>` (`file:brand/logo.png`).
 - **The limits are A's:**
   - a picture is a PNG, JPEG or GIF of at most 1 MiB;
@@ -51,7 +51,7 @@ email/
   - a document of at most 2 MiB with its pictures inlined;
   - the kit's own picture limits;
   - at most 200 templates per package.
-- **The file's content hash** is the sha256 of its bytes with every picture inlined, so a changed picture counts as a change.
+- **The file's content hash** is the sha256 of its bytes with every picture inlined, its name and its purpose included, so a changed picture counts as a change, and so does a changed purpose. A file that names no purpose hashes exactly as it did before a file could name one.
 
 ## 2. Analysis
 
@@ -67,11 +67,13 @@ These problems are **reported, not fatal**. The confirm step shows: "Emails: 11 
 
 **For each valid template file, in path order:**
 1. **Find the row.** Look up the organization's template for `(package, path)` (`templateForPackage`, newest first). The row id of a new one is derived as `sourceTemplateID` already does: `sha256(account, "package:" + package + ":" + path)`.
-2. **None:** create it as a **draft** through `campaignSaveTemplate`, with the file's name and document. Record `packageSource = {package, path, contentHash, syncedRevision}`.
+2. **None:** create it as a **draft** through `campaignSaveTemplate`, with the file's name, document and purpose when it names one. Record `packageSource = {package, path, contentHash, syncedRevision}`.
 3. **Unchanged:** `contentHash` equals the row's `packageSource.contentHash`, or the hash of a version already waiting. Do nothing.
 4. **Archived:** do nothing, and report it.
-5. **A draft nobody changed since the last sync:** `revision == packageSource.syncedRevision`. Update it in place, still a draft, and record the new sync.
-6. **Anything else** (edited since the sync, or ready): leave the row's document alone. Set `pendingVersion = {document, name, contentHash, at}`, and report "waiting".
+5. **A draft nobody changed since the last sync:** `revision == packageSource.syncedRevision`. Update it in place, still a draft, with the file's purpose when it names one, and record the new sync.
+6. **Anything else** (edited since the sync, or ready): leave the row's document and purpose alone. Set `pendingVersion = {document, name, purpose, contentHash, at}` (purpose only when the file names one), and report "waiting".
+
+A file that names no purpose leaves the template's purpose as it is: a template it creates has none, which reads as marketing.
 
 **The brand kit** follows the same rules on the organization's newest kit row:
 - no kit: create one;
@@ -88,7 +90,7 @@ A template, or a kit, with a `pendingVersion` shows it where the person works:
 - **The OS Brand page:** the same `Notice` and acts.
 
 Two builtins act on it, each with the template's or kit's revision check and the same organization write permission as saving:
-- **`campaignUsePackageVersion {templateId | accountId+kit}`** makes the waiting version current. For a template, the document and name are replaced, and the status stays as it was, so a ready template sends the new version from then on. The sync record is updated and the waiting version is cleared.
+- **`campaignUsePackageVersion {templateId | accountId+kit}`** makes the waiting version current. For a template, the document and name are replaced, and the purpose when the version names one, and the status stays as it was, so a ready template sends the new version from then on. On a ready template it is refused wherever publishing that version would be, judged under the purpose the template will have. The sync record is updated and the waiting version is cleared.
 - **`campaignDismissPackageVersion {...}`** records the waiting version's hash as seen, so the same file version is never offered again, and clears it.
 
 A person's own save carries `packageSource` and `pendingVersion` forward unchanged, as A's composition is carried. A composition writing into a template never touches them.
@@ -101,6 +103,7 @@ A person's own save carries `packageSource` and `pendingVersion` forward unchang
   - Each is written to `templates/<slug>/` (or `brand/`), named by its role and a short hash, and referenced as `file:<path>`.
   - A picture the caller can't read is refused by name.
 - **Slugs.** A template's slug is its recorded `packageSource.path` when it has one. Otherwise the slug comes from its name, kept unique within the package.
+- **Purpose.** Every template file names the template's purpose: the one it has, and `"marketing"` for one that has none, which is what none reads as.
 - **Sync stamp.** Export stamps each exported row's `packageSource` with the content hash it wrote and its current revision. So the deploy that follows, carrying the same files, does nothing. Edited files arrive as a change by the rules above.
 - **VS Code:** an **Export to the package** command in the email editor and the Brand page. It writes the files into the workspace folder that holds `memql-package.yaml`, after showing which files it will write, and reports where it wrote them. It never commits.
 - **OS:** Email, Settings, Package gains **Export emails**, which downloads `email.zip` of the organization's whole tree for review and commit, beside the existing manifest export.
@@ -137,7 +140,7 @@ A person's own save carries `packageSource` and `pendingVersion` forward unchang
 What the build decided that the design did not say, or did differently, and why.
 
 - **The export's sync stamp records the revision the export read**, not the revision its own write makes. A row counts as untouched since its sync only at the synced revision, so an exported template is never updated in place by a later file: a different version waits for Use it. An export is not a commit, and a file left uncommitted means the package still carries an older version, which must not replace the person's work. Use it is what makes such a template follow its file again. A template saved while it is exported is refused, never stamped.
-- **Use it on a ready template is judged as publishing it**: under the template's own purpose, and refused for a merge tag no send fills in. `main` gained template purposes and the unknown-tag refusal on publish after this design; one rule (`publishCheck`) now serves both.
+- **Use it on a ready template is judged as publishing it**: under the purpose the template will have (the version's when its file names one, else the template's own), and refused for a merge tag no send fills in. `main` gained template purposes and the unknown-tag refusal on publish after this design; one rule (`publishCheck`) now serves both.
 - **What the seed stage did is a line per file on the run's report** (`report.email.seeded`, recorded again after the stage), shown on the run's page: the deployment has no notes field, and the report is what a person reads about a run.
 - **A run that places only candidates seeds nothing**, as it records no DSL domains: the candidate is not what anyone is served.
 - **Auto-deploy's plan names whether a deploy writes templates and a brand kit, not what they say**: an edit confirms itself, a first `email/` folder or `brand.json` waits for a person.
@@ -145,7 +148,7 @@ What the build decided that the design did not say, or did differently, and why.
 - **The OS Brand page's notice stands under its title**, not above the preview: on a narrow window the preview sits below every group.
 - **Export emails in the OS is for the package the Package section has loaded**, whose name it records, and is absent without one.
 - **VS Code offers Use it and Dismiss on a template opened as itself.** On a Library file published as the template it says a version waits and to decide in the Email app, because acting there would part the file from its template. The extension has no Brand view, so it exports templates only.
-- **A template's purpose (marketing or transactional) is not part of its file.** It is not in this design's file format, so a template seeded into a new organization is marketing until somebody changes it, and an exported file does not say it. Carrying it in the file is the owner's call.
+- **A template file may name its purpose (owner's decision, 2026-11-28).** The design's format had none, so a template seeded into a new organization was marketing until somebody changed it, and an export dropped it; transactional emails such as order and shipping notices would have had to be switched by hand in every organization. The optional top-level `"purpose"` (`"marketing"` or `"transactional"`) is part of the content hash. It is applied with the file's content: on a template the file creates and on an untouched draft it updates. Anywhere else it waits with the version, and Use it applies it, judged by `publishCheck` under it on a ready template. A ready template whose version changes its purpose stays ready, as a publish that names a purpose leaves it. The export writes every template's purpose, marketing for one with none. A file that names none behaves exactly as before: the same bytes and hash, and the template keeps whatever purpose it has. Tests: `TestReadPackageEmailReadsAPurpose`, `TestReadPackageEmailRefusesAnUnknownPurpose`, `TestWritePackageTemplateWritesThePurpose` (emaildoc); `TestSeedNamesAPurposeOnlyWhenTheFileDoes`, `TestAFilesPurposeIsAppliedWhereItsContentIs`, `TestUseJudgesAReadyTemplateUnderTheVersionsPurpose`, `TestExportWritesThePurpose` (campaigns); `TestSeedStageSendsAFilesPurposeOnlyWhenItNamesOne` (packages).
 - **The reads that find a package's templates are the organization's.** `templateForPackage` (the seed and the export) and `templatesForAccount` (the export's list) carry no creator conjunct, as `templateForSource` and `templates` do, and are adjudicated as such in the row-authz gates (memql#5598): a deploy a colleague confirms must find the template a person exported, or it would make a second one for the same file. `TestThePackageReadsAreTheOrganizations` holds it, and a member of another organization reads none of it.
 - **Testing.** The stage is tested on the packages offline harness, and the builtin it calls on the campaigns DB lane through the same call rendering, rather than by one DB test across both packages. Section 7's acceptance on a local stack was not run in the build session: the machine's local stack belonged to other sessions. It remains to be run before the first real deploy of a package with emails.
 

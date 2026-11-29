@@ -32,10 +32,21 @@ import (
 // packageSource {package, path, contentHash, syncedRevision}: the file, the
 // hash of the version synced, and the row's revision (createdAt) right after
 // that sync. A newer version of the file that may not be written over the row
-// waits beside it, pendingVersion: {name, document, contentHash, at} on a
-// template, {kit, contentHash, at} on a kit. Only this file writes either.
-// Every other write leaves both as stored by not naming them (template.go,
-// "What a save leaves as it is").
+// waits beside it, pendingVersion: {name, purpose, document, contentHash, at}
+// on a template (purpose only when the file names one), {kit, contentHash, at}
+// on a kit. Only this file writes either. Every other write leaves both as
+// stored by not naming them (template.go, "What a save leaves as it is").
+//
+// # A file's purpose
+//
+// A template file may name its purpose, marketing or transactional (owner's
+// decision 2026-11-28; emaildoc's package.go). It travels with the file's
+// content and nowhere else: a template the file creates takes it, a draft the
+// file updates in place takes it, a version that waits carries it, and Use it
+// applies it. The purpose is part of the file's hash, so a file whose only
+// change is its purpose is a change like any other. A file that names none is
+// a file as it was before one could: the template keeps whatever purpose it has
+// (none, on one the file creates, which reads as marketing).
 //
 // A waiting version is cleared by writing {}: the concept refuses a null
 // object, and a write cannot take a field out of a row. So a client applies one
@@ -92,7 +103,8 @@ import (
 // its templates. Use and Dismiss are a person's acts, with the same permission
 // and the revision the person read. Use on a ready template puts the version
 // live, so it is refused wherever publishing that version would be
-// (template.go, publishCheck), judged by the template's own purpose.
+// (template.go, publishCheck), judged by the purpose the template will have:
+// the version's when it names one, else the template's own.
 
 // The outcome of one file, in the order the rules are taken.
 const (
@@ -139,6 +151,7 @@ var (
 	errSeedFileShape     = errors.New("each file is its path, name, document and content hash")
 	errSeedPath          = errors.New("the path must be templates/<slug>.email.json, with a slug of 1 to 80 lowercase letters, digits and dashes")
 	errSeedName          = errors.New("the name must be 1 to 200 characters on one line")
+	errSeedPurpose       = errors.New("the purpose must be marketing or transactional")
 	errSeedHash          = errors.New("the file has no content hash")
 	errSeedNoDocument    = errors.New("the file has no email in it")
 	errSeedNoKit         = errors.New("the file has no brand kit in it")
@@ -193,19 +206,19 @@ func (s packageSync) untouched(row map[string]any) bool {
 	return s.syncedRevision != "" && !synced.IsZero() && synced.Equal(templateTime(row["createdAt"]))
 }
 
-// waitingVersion is a row's pendingVersion: on a template its name and
-// document, on a kit its kit.
+// waitingVersion is a row's pendingVersion: on a template its name, document
+// and the purpose its file named (empty when it named none), on a kit its kit.
 type waitingVersion struct {
-	name, hash string
-	document   map[string]any
-	kit        map[string]any
+	name, purpose, hash string
+	document            map[string]any
+	kit                 map[string]any
 }
 
 // waitingOf reads what waits on a row, and says whether anything does: a
 // version waits when it has a content hash ({} is one used or dismissed).
 func waitingOf(row map[string]any) (waitingVersion, bool) {
 	object, _ := row["pendingVersion"].(map[string]any)
-	v := waitingVersion{name: str(object, "name"), hash: str(object, "contentHash")}
+	v := waitingVersion{name: str(object, "name"), purpose: str(object, "purpose"), hash: str(object, "contentHash")}
 	v.document, _ = object["document"].(map[string]any)
 	v.kit, _ = object["kit"].(map[string]any)
 	return v, v.hash != ""
@@ -262,11 +275,12 @@ func kitSeedRule(row map[string]any, hash string) string {
 }
 
 // seedFile is one template file as the deploy sent it, read before anything
-// is: problem is why it cannot be used.
+// is: problem is why it cannot be used. purpose is the one the file names, or
+// empty when it names none.
 type seedFile struct {
-	path, name, hash string
-	document         emaildoc.Document
-	problem          error
+	path, name, purpose, hash string
+	document                  emaildoc.Document
+	problem                   error
 }
 
 // seedKitFile is brand.json as the deploy sent it: the kit as a save checks
@@ -383,11 +397,14 @@ func readSeedFiles(list []any) []seedFile {
 }
 
 // readSeedFile reads one template file and checks it as a save checks what it
-// is sent: a name a template may have, and an email document that parses.
+// is sent: a name a template may have, a purpose when it names one, and an
+// email document that parses.
 func readSeedFile(item any) seedFile {
 	object, _ := item.(map[string]any)
 	f := seedFile{path: str(object, "path"), name: str(object, "name"), hash: str(object, "contentHash")}
 	slug := strings.TrimSuffix(strings.TrimPrefix(f.path, "templates/"), ".email.json")
+	rawPurpose, namesPurpose := object["purpose"]
+	f.purpose, _ = rawPurpose.(string)
 	switch {
 	case object == nil:
 		f.problem = errSeedFileShape
@@ -395,6 +412,9 @@ func readSeedFile(item any) seedFile {
 		f.problem = errSeedPath
 	case strings.TrimSpace(f.name) == "" || utf8.RuneCountInString(f.name) > maxTemplateNameChars || strings.IndexFunc(f.name, unicode.IsControl) >= 0:
 		f.problem = errSeedName
+	case namesPurpose && !validPurpose(f.purpose, true):
+		// Named, it is one of the two: an empty or misspelled one is not "none".
+		f.problem = errSeedPurpose
 	case !contentHashPattern.MatchString(f.hash):
 		f.problem = errSeedHash
 	case object["document"] == nil:
@@ -451,7 +471,11 @@ func (w *Worker) seedTemplate(ctx context.Context, accountID, pkg string, f seed
 	case seedUnchanged, seedArchived, seedWriting:
 		return packageLine{path: f.path, outcome: first, message: templateSays[first]}
 	}
-	rendered, err := w.renderTemplate(ctx, templateRequest{templateID: id, accountID: accountID, name: f.name, action: "save", document: f.document})
+	// The file's purpose, when it names one, is the content's (see the header):
+	// the render carries it to a create and to an update in place, and judges by
+	// it. One that names none renders as before, naming no purpose, so a create
+	// has none and an update leaves the template's as it is.
+	rendered, err := w.renderTemplate(ctx, templateRequest{templateID: id, accountID: accountID, name: f.name, action: "save", document: f.document, purpose: f.purpose})
 	if err != nil {
 		return failedLine(ctx, f.path, err)
 	}
@@ -570,7 +594,11 @@ func (w *Worker) waitOnTemplate(ctx context.Context, pkg, id string, row map[str
 	content.composition = composition
 	values := content.values(id, revision)
 	values["status"] = str(row, "status")
-	values["pendingVersion"] = map[string]any{"name": f.name, "document": rendered.content.document, "contentHash": f.hash, "at": revisionText(w.nowUTC())}
+	pending := map[string]any{"name": f.name, "document": rendered.content.document, "contentHash": f.hash, "at": revisionText(w.nowUTC())}
+	if f.purpose != "" {
+		pending["purpose"] = f.purpose // applied by Use it, and judged by it there
+	}
+	values["pendingVersion"] = pending
 	if syncOf(row).pkg == "" {
 		// A template the package did not make (one saved under the id this
 		// file has): what waits says where it is from, and nothing was synced.
@@ -824,12 +852,17 @@ func (w *Worker) actOnTemplateVersion(ctx context.Context, templateID, expected 
 		if strings.TrimSpace(name) == "" {
 			name = str(rows[0], "name")
 		}
-		// Judged by the template's own purpose, as a person's save that names
-		// none is (template.go, renderInSlot), so what a ready template takes is
-		// sendable as the message it is. The purpose is the one of the revision
-		// read: a change of purpose moves the revision, which the write below is
-		// refused on. The version names no purpose, so the template keeps its own.
-		if rendered, err = w.renderTemplate(ctx, templateRequest{templateID: templateID, accountID: accountID, name: name, action: "save", document: doc, storedPurpose: str(rows[0], "purpose")}); err != nil {
+		if !validPurpose(waiting.purpose, false) {
+			return time.Time{}, fmt.Errorf("the waiting version can't be read: %w", errSeedPurpose)
+		}
+		// Judged by the purpose the template will have, so what a ready template
+		// takes is sendable as the message it then is: the version's, when its
+		// file named one (the render carries it into the write below), else the
+		// template's own, as a person's save that names none is (template.go,
+		// renderInSlot), and then the template keeps it. The template's purpose is
+		// the one of the revision read: a change of purpose moves the revision,
+		// which the write below is refused on.
+		if rendered, err = w.renderTemplate(ctx, templateRequest{templateID: templateID, accountID: accountID, name: name, action: "save", document: doc, purpose: waiting.purpose, storedPurpose: str(rows[0], "purpose")}); err != nil {
 			return time.Time{}, err
 		}
 	}
@@ -876,8 +909,10 @@ func (w *Worker) actOnTemplateVersion(ctx context.Context, templateID, expected 
 	if use {
 		// A ready template sends what it holds, so it takes a version only when
 		// nothing keeps that version from being sent, as publishing it would:
-		// publishCheck, the one rule both ask (an issue under the template's
-		// purpose, or a merge tag no send fills in).
+		// publishCheck, the one rule both ask (an issue under the purpose the
+		// template will have, or a merge tag no send fills in). A ready template
+		// whose version changes its purpose stays ready, as a publish that names
+		// a purpose leaves it.
 		if str(row, "status") == templateStatus["publish"] {
 			if err := publishCheck(rendered.content, rendered.issues); err != nil {
 				return time.Time{}, err
