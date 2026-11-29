@@ -515,16 +515,21 @@ first half of step 1 (what adds); the second half adds its own.
   another account), allow and deny alike, while in a decision about the account
   they bind them as they bind the client's own people, so a deny on a client's
   group still keeps them out of that organization's data as on `main`, and the
-  grant writer's rank check is the one on `main`. Nothing else changes for
-  anybody who is not primary staff, for a custom group with no account, or for
-  a group of the primary account. Who may manage an account's groups is
-  decided about that account too, for a cluster operator as for the client's
-  own people: only that account's groups and the groups of no account take
-  part, as in the engine's decisions about one organization, so for an operator
-  neither another client's group nor the primary account's group reaches that
-  decision any longer. One gate does not follow the rule: starting a role test
-  reads a developer's group grants itself and refuses on any deny, a client
-  group's included. That is left for a decision.
+  grant writer's rank check is the one on `main`. Nothing changes for anybody
+  who is not primary staff, and for primary staff, in decisions about the
+  cluster, nothing else changes for a custom group with no account or for a
+  group of the primary account. Managing groups is decided as the engine
+  decides about one organization, for a cluster operator as for the client's
+  own people: for a client's groups only that client's groups and the groups of
+  no account count, and for a group of no account only the groups of no
+  account. So when an operator manages groups, another client's group and the
+  primary account's group no longer count, where `main` counted every group of
+  theirs. Starting a role test follows the rule in one direction and not the
+  other: it reads a developer's group grants itself and refuses on any deny, a
+  client group's included, while what the developer holds is resolved as a
+  decision about the cluster, so a client group's allow no longer counts toward
+  it and a test `main` allowed only because of such an allow is now refused.
+  Both fail closed, and the gate is the second half's to change.
 
 Found on the way and not changed, for the owner to decide:
 

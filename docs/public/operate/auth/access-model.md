@@ -1012,6 +1012,14 @@ change with this half:
 - A client account's group's grants no longer follow a primary person in it
   outside that account, allow and deny alike
   ([How a decision is resolved](#how-a-decision-is-resolved)).
+- When a cluster operator manages groups, only some of their groups count, as
+  in the engine's decisions about one organization: for a client's groups,
+  that client's groups and the groups of no account; for a group of no
+  account, the groups of no account alone. Another client's group and the
+  primary account's group (`acct-self`) no longer count there; before, every
+  group an operator was in counted (`requireOrganizationCapability`,
+  `integrations/groups/guards.go`;
+  `TestManagingAClientsGroupsIsDecidedAboutThatClient` pins the client case).
 
 ### Creating a client account
 
@@ -1323,9 +1331,16 @@ on one replica and decided on another, in
   borrowed authority, such as restored work with no recorded grant (which runs
   as writer), is judged by the role it carries: for it a client's group binds
   in decisions about the cluster too, as before this rule.
-- Nothing changes for anybody who is not primary staff, for a custom group tied
-  to no account, or for a group of the primary account
-  (`TestAGroupThatIsNotAClientAccountsStillBindsAPrimaryPerson`).
+- Nothing changes for anybody who is not primary staff. For primary staff, in a
+  decision about the cluster nothing changes for a custom group tied to no
+  account or for a group of the primary account
+  (`TestAGroupThatIsNotAClientAccountsStillBindsAPrimaryPerson`). Managing
+  groups is decided the way the engine decides about one organization (the
+  first bullet): when a cluster operator manages a client's groups, only that
+  client's groups and the groups of no account count, and when they manage a
+  group of no account, only the groups of no account count. Another client's
+  group and the primary account's group (`acct-self`) no longer count when an
+  operator manages groups, where every group of theirs counted before.
 - Only grants are narrowed. The person's memberships are untouched, so the
   group still lists them and what a client shares with its group still reaches
   them (the first test above asserts the membership is still answered).
@@ -1336,10 +1351,15 @@ The question is asked in the one place every gate's group grants are read
 (`readGrants`, `component/auth/grant_resolver.go`;
 `TestAGroupThatDoesNotBindASubjectDecidesNothingForThem`,
 `TestADecisionAboutAnAccountBindsEveryGroupItCarries`) and answered from rows by
-the engine (`GroupsBinding`, `component/memql/rbac_grants.go`). One gate does
-not follow the rule: starting a [role test](role-testing.md) reads a
-developer's group grants itself and refuses on any deny, a client group's
-included (`testingGate`, `component/identity/roletest/service.go`).
+the engine (`GroupsBinding`, `component/memql/rbac_grants.go`). Starting a
+[role test](role-testing.md) meets the rule in one direction and not the
+other (`testingGate`, `component/identity/roletest/service.go`). Its deny check
+reads the developer's group grants itself and refuses on any deny, a client
+group's included, so a client's deny still stops a primary developer's tests.
+What the developer holds is resolved as a decision about the cluster, so a
+client group's allow no longer counts toward it, and a test that was allowed
+before only because of such an allow is now refused. Both fail closed, and the
+gate is left as it is for the second half of client approval.
 
 Grants are read **per request** and memoised beside the account scope; there
 is no cache and no cross-node reload, so a grant written on one replica is
