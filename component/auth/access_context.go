@@ -28,6 +28,16 @@ import (
 // a name is presentation, and adding it to the envelope would invite a
 // filter to key on one.
 type AccessContext struct {
+	// badgeCredential marks an actor resolved from a verified shared-terminal
+	// badge, direct or forwarded. Its Role already carries the terminal's
+	// ceiling, so the role says what the session may do and not who the person
+	// is: a gate that asks about the PERSON (the client boundary's "is this
+	// primary staff") reads the stored role instead. It is a field of the
+	// actor so that it survives a stream's credential rotation and the
+	// subscription checks that keep only the AccessContext. Unexported: only
+	// this package's resolvers and its forwarded-assertion verifier set it.
+	// Read through BadgeCredential.
+	badgeCredential   bool
 	RoleTestSessionID string
 
 	UserId       string
@@ -270,4 +280,18 @@ func ContextWithUserActor(ctx context.Context, userId string) context.Context {
 // IsClusterOwner returns true when the caller is a cluster-wide owner.
 func (ac *AccessContext) IsClusterOwner() bool {
 	return ac != nil && ac.Role == RoleOwner
+}
+
+// BadgeCredential reports whether the acting principal authenticated with a
+// shared-terminal badge. The two resolvers (LoadFromClaims, FallbackFromClaims)
+// and the forwarded-assertion verifier (VerifyForwardedAuthority) set the mark
+// with the role they clamp, so it is true on the node the stream opened on and
+// on a node behind a mesh hop alike.
+//
+// It is false for an actor built any other way, borrowed authority included:
+// ContextWithUserActor mints a new actor, and whoever it borrows is judged by
+// the flags that actor carries.
+func BadgeCredential(ctx context.Context) bool {
+	ac, ok := AccessFromContext(ctx)
+	return ok && ac != nil && ac.badgeCredential
 }

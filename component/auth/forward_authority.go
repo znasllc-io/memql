@@ -306,6 +306,7 @@ func VerifyForwardedAuthority(a ForwardedAuthority, now time.Time) (*AccessConte
 	}
 
 	return &AccessContext{
+		badgeCredential:   a.CredentialClass == ForwardedClassBadge,
 		UserId:            a.Subject,
 		RoleTestSessionID: a.RoleTestSessionID,
 		PrimaryEmail:      a.PrimaryEmail,

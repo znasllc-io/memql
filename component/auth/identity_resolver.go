@@ -87,6 +87,7 @@ func (r *IdentityResolver) LoadFromClaims(ctx context.Context, claims map[string
 	}
 
 	return &AccessContext{
+		badgeCredential:   stringClaim(claims, "class") == ForwardedClassBadge,
 		UserId:            userId,
 		RoleTestSessionID: roleTestSessionID(claims),
 		PrimaryEmail:      stringField(userRow, "primaryEmail"),
@@ -131,6 +132,7 @@ func FallbackFromClaims(claims map[string]any) *AccessContext {
 		role = RoleReader
 	}
 	return &AccessContext{
+		badgeCredential:   stringClaim(claims, "class") == ForwardedClassBadge,
 		UserId:            subject,
 		RoleTestSessionID: roleTestSessionID(claims),
 		PrimaryEmail:      email,

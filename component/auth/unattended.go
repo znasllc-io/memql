@@ -1,6 +1,9 @@
 package auth
 
-import "context"
+import (
+	"context"
+	"strings"
+)
 
 // UNATTENDED WORK (design record
 // docs/superpowers/specs/2026-11-28-client-approval-and-required-accounts-design.md,
@@ -63,6 +66,12 @@ const unattendedAccountKey contextKey = "unattendedAccount"
 // marks every place the server acts for such a row. Until the boundary exists
 // nothing reads the mark, so nothing stops today for want of it.
 //
+// THE MARK BELONGS TO ONE BORROW: mark the context that already carries the
+// borrowed person. The mark records who the actor is at this moment and holds
+// only while that person is still the actor (UnattendedMarkFromContext), so a
+// mark set before the borrow marks nothing, and a second person borrowed
+// inside the marked work needs a mark of their own.
+//
 // The value is stored as the BARE id, whichever spelling it arrives in, as
 // ContextWithCallAccount stores it. A BLANK id returns ctx unchanged: a site
 // with no account is outside every account's boundary, and stating nothing must
@@ -75,16 +84,63 @@ func ContextWithUnattendedAccount(ctx context.Context, accountId string) context
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	return context.WithValue(ctx, unattendedAccountKey, bare)
+	return context.WithValue(ctx, unattendedAccountKey, unattendedMark{account: bare, actor: bareActorId(ctx)})
+}
+
+// unattendedMark is what the key holds: the account the work is for, and the
+// person whose borrow was marked.
+//
+// The person is kept because the boundary gives a marked actor the marked
+// account. Without it a mark set for a site's owner would also widen any other
+// person a pack borrows later in the same request, who inherits the context
+// and with it the key.
+type unattendedMark struct {
+	// account is the bare account id.
+	account string
+	// actor is the bare id of the actor the context carried when it was
+	// marked, or "" when it carried none.
+	actor string
 }
 
 // UnattendedAccountFromContext returns the bare account id the work on ctx was
-// marked for, and whether the context carries one. False means somebody may be
-// reading, and the boundary judges the actor as it is.
+// marked for, and whether the context carries a mark that holds for its actor.
+// False means somebody may be reading, and the boundary judges the actor as it
+// is. A mark set for one person answers false once the context's actor is
+// anybody else (see UnattendedMarkFromContext).
 func UnattendedAccountFromContext(ctx context.Context) (string, bool) {
+	account, _, ok := UnattendedMarkFromContext(ctx)
+	return account, ok
+}
+
+// UnattendedMarkFromContext is UnattendedAccountFromContext with the person the
+// mark was set for, as a bare id, for a memo key that must tell two marked
+// borrows of one request apart.
+//
+// THE TEST IS MADE HERE, WHERE THE MARK IS READ, and not where the actor
+// changes: ContextWithUserActor, ContextWithSystemActor, ContextWithAccess and
+// every helper built on them replace the actor without knowing the mark exists,
+// and a rule that each of them had to remember would be broken by the next one
+// written. The actor on ctx is compared, bare, with the one recorded at marking.
+// A second borrow of the SAME person keeps the mark; anybody else reads none,
+// and the first person reads it again when they are the actor again.
+func UnattendedMarkFromContext(ctx context.Context) (account, actor string, ok bool) {
 	if ctx == nil {
-		return "", false
+		return "", "", false
 	}
-	account, ok := ctx.Value(unattendedAccountKey).(string)
-	return account, ok && account != ""
+	mark, marked := ctx.Value(unattendedAccountKey).(unattendedMark)
+	if !marked || mark.account == "" || mark.actor != bareActorId(ctx) {
+		return "", "", false
+	}
+	return mark.account, mark.actor, true
+}
+
+// bareActorId is the id of the actor on ctx with the canonical user prefix
+// stripped, so a person borrowed under either spelling is one person. Empty
+// when the context carries no actor.
+func bareActorId(ctx context.Context) string {
+	ac, ok := AccessFromContext(ctx)
+	if !ok || ac == nil {
+		return ""
+	}
+	return strings.TrimPrefix(strings.TrimSpace(ac.UserId), canonicalUserIdPrefix)
 }
