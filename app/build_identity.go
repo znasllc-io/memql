@@ -20,6 +20,10 @@ func Build(serviceLogger *slog.Logger, version string, overrides Overrides) *App
 
 	a.configAndAuth()
 	a.databaseAndConcepts()
+	// The database self-check runs here and on no other node type
+	// (database_selfcheck.go): identity migrates, so its start after an
+	// install is the reading after the install.
+	a.databaseSelfCheck()
 	// Anchor the deploy pack (flag-gated, #2115) BEFORE engineAndBus loads
 	// the DSL tree, and after the boot-time env layering (.env override +
 	// legacy-alias bridge + domain derivations, run in main before Build) so
