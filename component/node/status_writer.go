@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/znasllc-io/memql/component/auth"
+	"github.com/znasllc-io/memql/component/memql"
 	nodev1 "github.com/znasllc-io/memql/component/node/gen"
 )
 
@@ -96,6 +97,24 @@ func (w *NodeStatusWriter) Handle(ctx context.Context, peer *nodev1.PeerInfo, ol
 		})
 
 		if err := w.persistHealthTransition(execCtx, query, nodeId, nodeType, address, healthLabel, lastSeenISO); err != nil {
+			if memql.IsRowVersionChanged(err) {
+				// A LOST RACE, NOT A FAILURE. Every replica that monitors this
+				// peer writes its transitions onto the same row, and the
+				// read-merge fences each write against the version it read, so
+				// the row moved under this one: another observer, or the node's
+				// own SelfStatusWriter, recorded a newer observation first.
+				// Writing again would only race the next observer, and nothing
+				// is lost by dropping it -- the node refreshes its own row every
+				// minute and the topology reconciler retires one that stopped.
+				// It was an ERROR, 10 of them in the 2026-11-29 rollout window
+				// (TestNodeStatusWriter_ALostRaceIsNotAnError).
+				w.logger.Debug("status_writer: another writer recorded this peer's health first; this observation is dropped",
+					"peer_id", nodeId,
+					"from", old.String(),
+					"to", new.String(),
+				)
+				return
+			}
 			w.logger.Error("status_writer: failed to persist health transition",
 				"peer_id", nodeId,
 				"from", old.String(),
