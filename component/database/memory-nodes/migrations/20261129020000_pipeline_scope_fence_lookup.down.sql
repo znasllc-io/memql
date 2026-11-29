@@ -1,0 +1,1 @@
+DROP INDEX IF EXISTS pipeline_artifact_scope_fences_scope;
