@@ -119,7 +119,17 @@ func TestNoUnguardedDirectToStoreConceptCreate(t *testing.T) {
 		// and approval invariants. account_access_db_test and
 		// client_accounts_db_test cover stale callers, peer escalation, failed
 		// batch rollback, concurrent transfers, and ordinary-writer bypasses.
-		"component/memql/account_access_writer.go": "closed account authority transaction with current-actor checks, revision fencing and shared store invariants",
+		//
+		// The writer also has two callers with NO ACTING PERSON, so no current
+		// actor to check and no revision to fence on: the creator's place in a
+		// client account the primary owner stood in for (placeAccountCreator,
+		// account_stand_in.go) and the client boundary's one-time pass
+		// (client_boundary_pass.go). Each takes the same advisory lock, loads
+		// the account's state inside it, composes its payloads in native code
+		// from that state and never from a caller, and meets the same store
+		// invariants. account_stand_in_db_test and client_boundary_pass_db_test
+		// cover them.
+		"component/memql/account_access_writer.go": "closed account authority transaction: a person's change is checked against the current actor and fenced on the account's revision, and the two engine callers with no acting person compose their own payloads; all under the authority lock and the store's invariants",
 
 		// Unit tests of Concept.Create itself, against in-memory fakes
 		// (&capturingStore{}, &fakeConceptStore{}, &redactionStore{}). No

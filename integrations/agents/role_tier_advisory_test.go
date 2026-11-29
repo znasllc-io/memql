@@ -75,6 +75,12 @@ func TestAgentRoleTierIsPromptAdvisoryOnly(t *testing.T) {
 		// create on any @rowAuthz(clusterOwner) concept admits only that tier's
 		// audience, so the floor asks which tier the CONCEPT declares.
 		"create_rank_floor.go | if decl == nil || decl.Tier != langparser.RowAuthzClusterOwner {": "RowAuthzDecl concept visibility tier selecting the concepts whose creates the cluster-owner floor judges; never agentRole.tier",
+		// Client approval classifies the kinds an account's people share and
+		// own (organizationKind), so its one-time pass can find who built
+		// something in a client account. Its one read asks which tier the
+		// CONCEPT declares about who may see its rows: the owned tier over a
+		// named owner field.
+		"account_built_kinds.go | if decl == nil || decl.Tier != langparser.RowAuthzOwned {": "RowAuthzDecl concept visibility tier selecting the kinds an account's people share and own (organizationKind); never agentRole.tier",
 
 		// The alignment changed when epic memql#5127 removed the longer
 		// RecommendedPolicySlug field from this literal and gofmt re-aligned
