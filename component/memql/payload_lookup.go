@@ -1,9 +1,23 @@
 package memql
 
-// payloadLookup is one payload lookup index (component/database's
-// payload_lookup_index.go): ((payload->>'<field>'), concept, id, "createdAt"
-// DESC), partial on concepts. Its range for one value of field is every id of
-// those concepts that carries the value on some version, in id order.
+// payloadLookup is one lookup: the ids of concepts that carry one value of a
+// payload field on some version. It is read in one of two places
+// (lookupPlace, latest_scan_lookup.go):
+//
+//   - the partial index it names (component/database's payload_lookup_index.go:
+//     ((payload->>'<field>'), concept, id, "createdAt" DESC), partial on
+//     concepts), which every old migration builds and which two lookups keep
+//     for good, the work journal and the sign-in session, because readers
+//     outside the engine need their answer exact;
+//   - for the other 27, the lookup table, one key per concept
+//     (memorynodes.LookupKeys), once the cluster's switch is on. The lookup job
+//     drops their indexes a minute later
+//     (component/database/memory-nodes/lookup_table.go).
+//
+// A NEW LOOKUP IS A KEY OF THE LOOKUP TABLE, NEVER A NEW INDEX ON
+// "MemoryNodes": TestMemoryNodesCarriesOnlyTheReviewedIndexes fails the build
+// on one, because every index is copied to every chunk and planned by every
+// read. Add the entry here with an index name nothing builds, and its key.
 type payloadLookup struct {
 	index    string
 	field    string
@@ -32,10 +46,12 @@ type payloadEquality struct {
 	field, value string
 }
 
-// payloadLookups is every payload lookup index the migrations build. The
-// executor never reads the catalog to learn them -- it trusts this list, as it
-// trusts the latest-row index -- so TestPayloadLookupsAreTheMigratedLookupIndexes
-// holds the list to the migrated catalog in both directions.
+// payloadLookups is every lookup. The executor never reads the catalog to learn
+// them -- it trusts this list, as it trusts the latest-row index -- so
+// TestPayloadLookupsAreTheMigratedLookupIndexes holds the list to the indexes
+// the migrations build, in both directions, TestEveryLookupIsAnIndexOrKeysForEachConcept
+// holds it to the lookup table's keys, and TestLookupsReadTheTableOnceTheSwitchIsOn
+// reads every key both ways.
 var payloadLookups = []payloadLookup{
 	{index: "memory_nodes_library_folder_lookup_idx", field: "folderId", concepts: []string{"v1:library:artifact"}},
 	{index: "memory_nodes_library_run_lookup_idx", field: "producedByRunId", concepts: []string{"v1:library:artifact"}},

@@ -73,7 +73,7 @@ import (
 // versions the walk finds -- a status, a goal signature -- may need the whole
 // history to fill a page, and the walk pays a probe per version where the
 // lookup pays a heap fetch: measured at 4x the lookup's buffers when nothing
-// matched. Such a read is a selective one, and its bound is a lookup index on
+// matched. Such a read is a selective one, and its bound is a lookup on
 // what it selects (payloadLookups). The walk is also taken only in the walk
 // index's own order, newest first (createdAt DESC, id ASC). Any other order
 // is sorted after the read and gains nothing.

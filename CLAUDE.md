@@ -214,6 +214,12 @@ normal app destinations without acknowledgment tracking.
   `component/conceptfields/concept-fields.snapshot.json` until the `retired`
   ledger records a repairing migration or a waiver. Write the migration
   SCOPED BY CONCEPT, never by key name
+- **A new index on "MemoryNodes" fails the build** (2026-11-29): every index
+  is copied to every chunk and planned by every read of the hypertable, which
+  saturated production's database. A feature that finds rows by a payload
+  field adds a key to the lookup table (`memorynodes.LookupKeys`,
+  `component/database/memory-nodes/lookup_table.go`); the 13 indexes that stay
+  are `memorynodes.ReviewedMemoryNodesIndexes`
 - [Node Identifier Conventions](docs/public/concepts/identifiers.md) -- canonical `{concept}:{shortId}` internally vs BARE ids at every wire seam (the engine bare-ifies on egress and resolves bare args inbound; clients never compose, parse or compare canonical ids)
 - [`core/num`](core/num/num.go) -- the ONE narrowing from a decoded payload number to a Go `int`, in three NAMED answers (saturate / zero / caller-default). A bare `int(x)` on a `float64` is implementation-defined out of range; `TestEveryPayloadNarrowingCarriesAnAnswer` fails the build on a narrowing that declares no answer (memql#4779)
 - [LLM cost control](docs/public/ai/llm-cost-control.md) -- read before touching `ai_guard.go`, an LLM loop, or an automation that drives model calls

@@ -204,9 +204,9 @@ query inboundRequest inboundRequestsByStatus {
 /// reason no retry changes -- and a row at four tries are never answered. One bounded page; the
 /// next minute's pass takes the rest. The full shape, because a retry needs the body.
 ///
-/// Read through the failed-delivery lookup (memory_nodes_inbound_failed_lookup_idx), which the
-/// `status == "failed"` conjunct engages: the read enumerates the deliveries that ever failed, never
-/// the inbox.
+/// Read through the failed-delivery lookup (the lookup table's key platform.inboundRequest.status.failed),
+/// which the `status == "failed"` conjunct engages: the read enumerates the deliveries that ever failed,
+/// never the inbox.
 @actor
 query inboundRequest inboundRequestsDueForRetry {
   args {
