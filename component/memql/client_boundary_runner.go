@@ -1,28 +1,23 @@
 package memql
 
 // client_boundary_runner.go -- the background component that runs the client
-// boundary's one-time pass (client_boundary_pass.go) and retries the account
-// owner hand-ons (account_row_pass.go), on every node for the life of the
-// node.
+// boundary's one-time pass (client_boundary_pass.go), on every node, until the
+// node has seen it done.
 //
-// # Why every node, and why for the life of the node
+// # Why every node
 //
 // The pass runs once per installation, but no node knows in advance which one
 // will be up when the migration lands, so every node asks; its own try-lock
 // makes one node do the work and the completion record makes the rest answer
-// done. The hand-ons have no end: a removal on any replica can leave an open
-// intent (a crash or a timeout after its commit), and only a later run works
-// it. Nothing is kept in memory but "this node has seen the pass done", which
+// done. Nothing is kept in memory but "this node has seen the pass done", which
 // only saves a read: the record itself is the row.
 //
 // # The pace
 //
-// One tick every 30 seconds. Each tick works the open hand-ons (bounded at 30
-// seconds), then asks the pass (bounded at 2 minutes) until it has answered
-// done once on this node. The two keep separate schedules, because they wait
-// for different things:
+// One tick every 30 seconds. Each tick asks the pass (bounded at 2 minutes)
+// until it has answered done once on this node:
 //
-//   - a step that failed waits a minute. The usual failure is a rollout's
+//   - a pass that failed waits a minute. The usual failure is a rollout's
 //     own: only the identity node or the migrate job runs migrations, so a node
 //     of this release can serve before the tables exist, and asking every 30
 //     seconds would only repeat the warning;
@@ -30,8 +25,7 @@ package memql
 //     is a cluster with no owner yet, or another node holding the pass's lock;
 //     neither changes in seconds, and the other node's work shows as done at
 //     the next ask. The first is logged at each ask, so an operator can tell
-//     why the pass has not run. The hand-ons go on every tick meanwhile: an open intent
-//     does not wait for the cluster's owner.
+//     why the pass has not run.
 //
 // No environment variable and no switch: the pass is a precondition of the
 // boundary, not an option of it.
@@ -52,15 +46,14 @@ import (
 )
 
 const (
-	clientBoundaryInterval      = 30 * time.Second
-	clientBoundaryHandOnTimeout = 30 * time.Second
-	clientBoundaryPassTimeout   = 2 * time.Minute
-	clientBoundaryBackoff       = time.Minute
-	clientBoundaryOwnerWait     = 5 * time.Minute
+	clientBoundaryInterval    = 30 * time.Second
+	clientBoundaryPassTimeout = 2 * time.Minute
+	clientBoundaryBackoff     = time.Minute
+	clientBoundaryOwnerWait   = 5 * time.Minute
 )
 
-// ClientBoundaryRunner runs the one-time pass and the hand-on retries. One per
-// node; see the file header.
+// ClientBoundaryRunner runs the one-time pass. One per node; see the file
+// header.
 //
 // The app registers it after the engine (app/engine.go), so at the engine's
 // component order it is started after the engine and stopped before it, while
@@ -69,16 +62,13 @@ type ClientBoundaryRunner struct {
 	*component.Component
 	provider func() *bun.DB
 	logger   *slog.Logger
-	// handOns and pass are the engine's RunPendingAccountHandOns and
-	// RunClientBoundaryPass. Seams, not configuration: nothing sets them
-	// outside a test, which counts calls without a database.
-	handOns func(context.Context) (int, error)
-	pass    func(context.Context) (clientBoundaryOutcome, error)
+	// pass is the engine's runClientBoundaryPass. A seam, not configuration:
+	// nothing sets it outside a test, which counts calls without a database.
+	pass func(context.Context) (clientBoundaryOutcome, error)
 
 	// The schedule. Only the run goroutine touches these after Start.
-	passDone     bool
-	handOnsAfter time.Time
-	passAfter    time.Time
+	passDone  bool
+	passAfter time.Time
 }
 
 // NewClientBoundaryRunner builds the runner for one node. provider is resolved
@@ -97,7 +87,6 @@ func NewClientBoundaryRunner(engine *MemQLEngine, provider func() *bun.DB, logge
 		Component: comp,
 		provider:  provider,
 		logger:    logger,
-		handOns:   engine.RunPendingAccountHandOns,
 		pass:      engine.runClientBoundaryPass,
 	}
 	if err := r.ConfigureLifecycle(component.WithRunHook(r.run)); err != nil {
@@ -124,22 +113,12 @@ func (r *ClientBoundaryRunner) run(ctx context.Context, markStarted func()) erro
 	}
 }
 
-// tickAt is one tick at the given time: the hand-ons, then the pass, each when
-// its schedule allows. A step cut short because the node is stopping is not a
-// failure and sets no backoff.
+// tickAt is one tick at the given time: the pass, when its schedule allows. A
+// pass cut short because the node is stopping is not a failure and sets no
+// backoff.
 func (r *ClientBoundaryRunner) tickAt(ctx context.Context, now time.Time) {
 	if r.provider == nil || r.provider() == nil {
 		return
-	}
-	if !now.Before(r.handOnsAfter) {
-		stepCtx, cancel := context.WithTimeout(ctx, clientBoundaryHandOnTimeout)
-		_, err := r.handOns(stepCtx)
-		cancel()
-		r.handOnsAfter = time.Time{}
-		if err != nil && ctx.Err() == nil {
-			r.logger.Warn("account owner hand-ons did not all finish; open intents stay open", "error", err, "retryIn", clientBoundaryBackoff.String())
-			r.handOnsAfter = now.Add(clientBoundaryBackoff)
-		}
 	}
 	if r.passDone || now.Before(r.passAfter) || ctx.Err() != nil {
 		return

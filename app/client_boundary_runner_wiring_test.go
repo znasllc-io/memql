@@ -8,8 +8,7 @@ package app
 // The runner and the pass are tested where they live, in component/memql.
 // What only this file can lose is the CONNECTION. Delete the line that builds
 // and registers it, and every one of those suites still passes while no node
-// ever runs the one-time pass (the boundary's preconditions never hold) or
-// retries a hand-on intent a removal could not finish.
+// ever runs the one-time pass (the boundary's preconditions never hold).
 
 import (
 	"os"
@@ -29,7 +28,7 @@ func TestTheClientBoundaryRunnerIsBuiltAndStartedWithTheEngine(t *testing.T) {
 	registerAt := strings.Index(body, register)
 	if registerAt < 0 {
 		t.Fatal("engineAndBus no longer builds and registers the client boundary runner. Without it no node runs the " +
-			"client boundary's one-time pass and no open account owner hand-on is retried. Restore " + register + ".")
+			"client boundary's one-time pass. Restore " + register + ".")
 	}
 	// Registered after the engine: at the engine's own order, the one registered
 	// later is stopped first, while the database work it does is still possible.

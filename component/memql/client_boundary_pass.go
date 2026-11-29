@@ -38,7 +38,7 @@ package memql
 //
 // THE BOUND. The pass does one identity load (every user, group, membership,
 // invitation and grant) and, per active client account, the account index
-// reads for the kinds that pass, all inside one transaction that holds the
+// reads for the built kinds, all inside one transaction that holds the
 // account authority lock, under the runner's two-minute deadline. An
 // installation where that does not fit would roll back and retry for ever and
 // never finish; that is the limit to measure before a large installation takes
@@ -254,12 +254,12 @@ func (e *MemQLEngine) clientBoundaryAccount(ctx context.Context, tx bun.Tx, s *a
 		}
 	}
 
-	// Step 2 (D12): every primary person who owns a newest row of a kind that
-	// passes under this account and is not in it, judged on the state as step
+	// Step 2 (D12): every primary person who owns a newest row of a built
+	// kind under this account and is not in it, judged on the state as step
 	// 1 left it, gets a Developer place of origin boundary. Once per person,
-	// however many rows they own. Never a record kind: accountPassRows
-	// (account_row_pass.go) reads only the kinds that pass.
-	rows, err := accountPassRows(ctx, tx.Tx, accountID)
+	// however many rows they own. Never a record kind: accountBuiltRows
+	// (account_built_kinds.go) reads only the kinds people build.
+	rows, err := accountBuiltRows(ctx, tx.Tx, accountID)
 	if err != nil {
 		return nil, err
 	}
@@ -273,19 +273,16 @@ func (e *MemQLEngine) clientBoundaryAccount(ctx context.Context, tx bun.Tx, s *a
 	}
 	sort.Strings(people)
 	var placed []map[string]string
-	var removed []string
 	for _, person := range people {
 		if !s.operator(person) || s.inAccount(person) != "" {
 			continue
 		}
 		// A person the account REMOVED from its own group is not put back:
-		// that would reverse a decision the account made. They are what a
-		// removal made today leaves, so the pass leaves what such a removal
-		// leaves: an intent that hands the built things they still own here
-		// to the account's owner (account_hand_on.go), recorded below in this
-		// same transaction.
+		// that would reverse a decision the account made. Nothing else is
+		// done about them either. What they built here keeps them as its
+		// owner and keeps running (account_built_kinds.go says why no owner
+		// changes).
 		if row, exists := s.members["acct-"+accountID+"-"+person]; exists && stringFromAny(accountRowPayload(row)["status"]) == "removed" {
-			removed = append(removed, person)
 			continue
 		}
 		// An ACTIVE row that does not count (somebody outside the account
@@ -305,20 +302,6 @@ func (e *MemQLEngine) clientBoundaryAccount(ctx context.Context, tx bun.Tx, s *a
 		}
 		u := accountRowPayload(s.users[person])
 		placed = append(placed, map[string]string{"id": person, "name": stringFromAny(u["displayName"]), "email": stringFromAny(u["primaryEmail"])})
-	}
-	if len(removed) > 0 {
-		// A missing intent table fails the pass, as its own table does: both
-		// come from migrations of this release, and a pass that completed
-		// without the intents would never write them. (recordAccountHandOns
-		// tolerates the missing table for a removal, which must go on; its
-		// warning names that path, not this one.)
-		recorded, err := e.recordAccountHandOns(ctx, tx, accountID, removed)
-		if err != nil {
-			return nil, err
-		}
-		if !recorded {
-			return nil, errors.New("client_boundary: the account owner hand-on table is not there yet (migration pending)")
-		}
 	}
 	if len(placed) > 0 && !revised {
 		p := accountRowPayload(s.account)

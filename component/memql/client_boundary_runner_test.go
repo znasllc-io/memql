@@ -14,14 +14,14 @@ import (
 	"github.com/uptrace/bun"
 )
 
-// fakeBoundaryRunner is a runner whose two steps are counted and answer what
-// the test sets. tickAt is driven with a chosen clock, so no test waits for
-// the runner's intervals.
+// fakeBoundaryRunner is a runner whose pass is counted and answers what the
+// test sets. tickAt is driven with a chosen clock, so no test waits for the
+// runner's intervals.
 type fakeBoundaryRunner struct {
 	*ClientBoundaryRunner
-	handOnCalls, passCalls int
-	handOnErr, passErr     error
-	passAnswer             bool
+	passCalls  int
+	passErr    error
+	passAnswer bool
 	// passOutcome, when set, is what the pass answers instead of passAnswer.
 	passOutcome clientBoundaryOutcome
 }
@@ -31,7 +31,6 @@ func newFakeBoundaryRunner(t *testing.T) *fakeBoundaryRunner {
 	db := &bun.DB{}
 	f := &fakeBoundaryRunner{}
 	f.ClientBoundaryRunner = NewClientBoundaryRunner(&MemQLEngine{}, func() *bun.DB { return db }, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	f.handOns = func(context.Context) (int, error) { f.handOnCalls++; return 0, f.handOnErr }
 	f.pass = func(context.Context) (clientBoundaryOutcome, error) {
 		f.passCalls++
 		switch {
@@ -45,7 +44,7 @@ func newFakeBoundaryRunner(t *testing.T) *fakeBoundaryRunner {
 	return f
 }
 
-func TestTheRunnerAsksThePassUntilItIsDoneAndTheHandOnsEveryTick(t *testing.T) {
+func TestTheRunnerAsksThePassUntilItIsDone(t *testing.T) {
 	f := newFakeBoundaryRunner(t)
 	t0 := time.Now()
 	f.passAnswer = true
@@ -55,17 +54,15 @@ func TestTheRunnerAsksThePassUntilItIsDoneAndTheHandOnsEveryTick(t *testing.T) {
 		f.tickAt(context.Background(), t0.Add(time.Duration(i)*clientBoundaryInterval))
 	}
 	require.Equal(t, 1, f.passCalls, "a node that has seen the pass done does not ask again")
-	require.Equal(t, 4, f.handOnCalls, "the hand-ons run on every tick")
 }
 
-func TestTheRunnerWaitsFiveMinutesForAClusterOwnerButKeepsWorkingHandOns(t *testing.T) {
+func TestTheRunnerWaitsFiveMinutesForAClusterOwner(t *testing.T) {
 	f := newFakeBoundaryRunner(t)
 	t0 := time.Now()
 	f.tickAt(context.Background(), t0)
 	f.tickAt(context.Background(), t0.Add(clientBoundaryInterval))
 	f.tickAt(context.Background(), t0.Add(clientBoundaryOwnerWait-time.Second))
 	require.Equal(t, 1, f.passCalls, "not done without an error is asked again only after five minutes")
-	require.Equal(t, 3, f.handOnCalls)
 	f.tickAt(context.Background(), t0.Add(clientBoundaryOwnerWait))
 	require.Equal(t, 2, f.passCalls)
 }
@@ -74,23 +71,19 @@ func TestTheRunnerBacksOffAMinuteAfterAFailure(t *testing.T) {
 	f := newFakeBoundaryRunner(t)
 	t0 := time.Now()
 	f.passErr = errors.New(`relation "client_boundary_state" does not exist`)
-	f.handOnErr = errors.New("busy")
 	f.tickAt(context.Background(), t0)
 	f.tickAt(context.Background(), t0.Add(clientBoundaryInterval))
 	require.Equal(t, 1, f.passCalls)
-	require.Equal(t, 1, f.handOnCalls)
-	f.passErr, f.handOnErr = nil, nil
+	f.passErr = nil
 	f.passAnswer = true
 	f.tickAt(context.Background(), t0.Add(clientBoundaryBackoff))
 	require.Equal(t, 2, f.passCalls)
-	require.Equal(t, 2, f.handOnCalls)
 }
 
 func TestTheRunnerSkipsATickWithNoDatabase(t *testing.T) {
 	f := newFakeBoundaryRunner(t)
 	f.provider = func() *bun.DB { return nil }
 	f.tickAt(context.Background(), time.Now())
-	require.Zero(t, f.handOnCalls)
 	require.Zero(t, f.passCalls)
 }
 

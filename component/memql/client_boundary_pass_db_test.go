@@ -36,12 +36,24 @@ func seedSelfAccount(t *testing.T, e *MemQLEngine, owner string) {
 	seedAuthorityFixture(t, e, conceptAccount, "self", payload)
 }
 
-// boundaryFixture is the hierarchy fixture on two engines over one schema,
-// with the pass's tables and a primary account naming primary-owner.
+// hierarchyOnTwoEngines is the hierarchy fixture written through the first of
+// two engines over one schema, with the pass's tables. The primary account is
+// left to the test.
+func hierarchyOnTwoEngines(t *testing.T) (*MemQLEngine, *MemQLEngine, string) {
+	t.Helper()
+	e, other, _, _, _ := livenessEngines(t)
+	t.Cleanup(e.cache.close)
+	t.Cleanup(other.cache.close)
+	withBoundaryTables(t, e)
+	_, revision := seedHierarchy(t, e)
+	return e, other, revision
+}
+
+// boundaryFixture is hierarchyOnTwoEngines with a primary account naming
+// primary-owner.
 func boundaryFixture(t *testing.T) (*MemQLEngine, *MemQLEngine, string) {
 	t.Helper()
-	e, other, revision := handOnFixture(t)
-	withBoundaryTables(t, e)
+	e, other, revision := hierarchyOnTwoEngines(t)
 	seedSelfAccount(t, e, "primary-owner")
 	return e, other, revision
 }
@@ -246,8 +258,7 @@ func TestThePassWaitsForAClusterWithNoOwner(t *testing.T) {
 }
 
 func TestThePassNamesThePrimaryAccountsOwner(t *testing.T) {
-	e, _, _ := handOnFixture(t)
-	withBoundaryTables(t, e)
+	e, _, _ := hierarchyOnTwoEngines(t)
 	seedSelfAccount(t, e, "")
 	named, err := namedPrimaryOwner(context.Background(), e.database())
 	require.NoError(t, err)
@@ -286,7 +297,9 @@ func noticePeople(t *testing.T, e *MemQLEngine, account string) []string {
 	return ids
 }
 
-func TestThePassDoesNotPutBackSomebodyTheAccountRemoved(t *testing.T) {
+// A person the account removed is left exactly as the account left them: not
+// put back, not told about, and still the owner of what they built there.
+func TestThePassLeavesOutSomebodyTheAccountRemoved(t *testing.T) {
 	e, _, _ := boundaryFixture(t)
 	seedPrincipal(t, e, "dev", auth.RoleDeveloper)
 	plantClientMembership(t, e, "dev", "removed", "viewer")
@@ -297,18 +310,9 @@ func TestThePassDoesNotPutBackSomebodyTheAccountRemoved(t *testing.T) {
 	require.Equal(t, 1, boundaryMembershipVersions(t, e, "acct-client", "dev"), "the account's removal stands: no new version")
 	p, _ := membershipPayload(t, e, "acct-client", "dev")
 	require.Equal(t, "removed", p["status"])
+	require.Equal(t, auth.AccountRole(""), boundaryState(t, e, "client").inAccount("dev"))
 	require.NotContains(t, noticePeople(t, e, "client"), "dev")
-	open := 0
-	for _, in := range handOnIntents(t, e) {
-		if in.Account == "client" && in.Person == "dev" && in.Done == nil {
-			open++
-		}
-	}
-	require.Equal(t, 1, open, "an open hand-on intent for the removed person")
-
-	_, err := e.RunPendingAccountHandOns(context.Background())
-	require.NoError(t, err)
-	require.Equal(t, "client-owner", rowOwner(t, e, conceptPlatformSite, "a5-removed"), "the built thing passes to the account's owner")
+	require.Equal(t, "dev", rowOwner(t, e, conceptPlatformSite, "a5-removed"), "what they built keeps them as its owner")
 }
 
 func TestThePassCountsAnActiveMembershipNobodyInTheAccountGave(t *testing.T) {
