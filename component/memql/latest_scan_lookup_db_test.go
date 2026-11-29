@@ -163,6 +163,11 @@ func TestLatestScanLookupKeepsRowAuthzAndOrganizationScoping(t *testing.T) {
 	seedPrincipal(t, eng, builder, auth.RoleWriter)
 	seedPrincipal(t, eng, stranger, auth.RoleWriter)
 	seedPrincipal(t, eng, operator, auth.RoleOwner)
+	// The cluster owner owns both accounts: a primary person reads a client
+	// account's rows only when they are in it (client approval), and the
+	// owner of an account is in it.
+	seedAccountOwnedBy(t, eng, operator, auth.RoleOwner, acme, "Acme")
+	seedAccountOwnedBy(t, eng, operator, auth.RoleOwner, beta, "Beta")
 	seedGroup(t, eng, "g-"+acme, "Acme", "account", acme)
 	seedGroup(t, eng, "g-"+beta, "Beta", "account", beta)
 	seedMembership(t, eng, "g-"+acme, member, "active")
@@ -210,5 +215,5 @@ func TestLatestScanLookupKeepsRowAuthzAndOrganizationScoping(t *testing.T) {
 	require.Empty(t, read(rankActorCtx(builder, auth.RoleWriter)),
 		"the organization boundary is mandatory: a row tied to an organization the reader is not in stays hidden, its owner included")
 	require.ElementsMatch(t, []string{strangers}, read(rankActorCtx(stranger, auth.RoleWriter)), "own untied row only")
-	require.ElementsMatch(t, []string{ownMember, peerAcme, outsideBeta, strangers}, read(clusterOwnerCtx(operator)), "a cluster owner reads every row")
+	require.ElementsMatch(t, []string{ownMember, peerAcme, outsideBeta, strangers}, read(clusterOwnerCtx(operator)), "a cluster owner reads every row of the accounts they are in")
 }

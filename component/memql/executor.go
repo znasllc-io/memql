@@ -362,8 +362,12 @@ func (e *MemQLEngine) evaluateExpressionSetWithContext(ctx context.Context, expr
 	// The account grant, lowered on the same terms and for the same reason
 	// (epic memql#5165): one resolution per request, installed before the
 	// walk so a nested evaluation reuses it rather than re-reading the
-	// membership rows per subtree.
-	if treeHasAccountScope(expr) {
+	// membership rows per subtree. The client boundary's node
+	// (AccountScopeExpression.ContentConcept) is lowered by the same walk and
+	// must be: treeHasAccountScope leaves it out so the account grant's cache
+	// terms are not paid for it, and a symbolic node that reached the SQL
+	// compiler would refuse the read.
+	if treeHasAccountScope(expr) || treeHasClientBoundary(expr) {
 		ctx = contextWithAccountScopeMemo(ctx, e)
 		expr = e.lowerAccountScope(ctx, expr)
 	}

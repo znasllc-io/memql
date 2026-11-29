@@ -284,9 +284,22 @@ func (s *engineRearmStore) LoadConstructsForOwner(ctx context.Context, owner, bu
 // the ONE admin elevation in the re-arm, scoped to the cross-owner enumeration
 // only -- every per-bundle read + every fired automation drops back to the
 // author's envelope.
+//
+// SYNTHETIC AND UNRANKED: it is the cluster acting for itself, and the client
+// boundary must not take it for a person (client approval design, step 1).
+// Its id is the one owner-role server actor outside the `system:` and
+// `cluster:` prefixes auth.NamesNoPerson recognises, so without the flag the
+// boundary would judge it as primary staff with the allowed set `self`, and
+// the enumeration would stop returning every client account's active bundles:
+// their authored automations would not come back after a restart. Unranked
+// keeps the rank rules from reading the owner role as a rung, as for the
+// cluster's other characterised actors (AccessContext.Unranked).
+// Regression: TestAuthoredAutomationsOfAClientAreStillRearmed.
 func rearmClusterOwnerContext(ctx context.Context) context.Context {
 	return auth.ContextWithAccess(ctx, &auth.AccessContext{
-		UserId: "_system:authored-rearm",
-		Role:   auth.RoleOwner,
+		UserId:    "_system:authored-rearm",
+		Role:      auth.RoleOwner,
+		Synthetic: true,
+		Unranked:  true,
 	})
 }

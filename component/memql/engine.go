@@ -1471,6 +1471,24 @@ func (e *MemQLEngine) planCacheSignature(ctx context.Context, plan *QueryPlan) s
 	if treeHasAccountScope(plan.Root) || planIsUnbound(plan) {
 		signature = "organization:" + e.organizationAuthorizationFingerprint(ctx) + "\x1f" + signature
 	}
+	// THE CLIENT BOUNDARY'S ANSWER (client approval design, step 1;
+	// clientBoundaryFingerprint). Last, and on EVERY plan of a caller the
+	// boundary judges, bound or not and whatever it reads: an expansion from a
+	// kind with no boundary can reach a client's rows, and the row gate drops
+	// them per caller, so no plan of theirs can be shared on the strength of
+	// its own nodes. The term names the person, each account they may reach
+	// with the role it gave them, and the unattended mark: being added to an
+	// account or removed from it changes the answer without changing who the
+	// caller is or writing the kind read, and the next read must miss
+	// (TestBeingAddedOpensTheClientsRowsOnAnotherReplica). It is computed from
+	// the actor's one answer for the request, the one its predicates are
+	// lowered from (allowedSetFor), so the key always names the set the
+	// cached rows were read with. A caller the boundary does not judge gets no
+	// term, so every key they had is byte-identical
+	// (TestAnUndeclaredKindIsCutForAJudgedReaderOnly).
+	if fp := e.clientBoundaryFingerprint(ctx); fp != "" {
+		signature = "boundary:" + fp + "\x1f" + signature
+	}
 	return signature
 }
 

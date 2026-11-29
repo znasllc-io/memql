@@ -473,9 +473,14 @@ func TestOrganizationDecisionsForAPersonAreTheirsNotTheCallers(t *testing.T) {
 	seedMembership(t, engine, "g-"+acme, person, "active")
 	writeGrant(t, engine, auth.SubjectKindGroup, "g-"+acme, auth.VerbRead, "app:deployables", auth.GrantDeny)
 
+	// The control is that the caller's own scope is not the person's: had the
+	// caller's scope answered for the person, acme would have no decision. An
+	// operator's scope is their own accounts since client approval, not every
+	// account, and acme is not among them.
 	callerCtx := contextWithAccountScopeMemo(rankActorCtx(operator, auth.RoleAdmin), engine)
-	if scope := engine.accountScopeFor(callerCtx); scope == nil || !scope.everyAccount {
-		t.Fatalf("control: the operator's own scope = %+v, want every account", scope)
+	callerScope := engine.accountScopeFor(callerCtx)
+	if callerScope == nil || callerScope.everyAccount || callerScope.admits(acme) {
+		t.Fatalf("control: the operator's own scope = %+v, want their own accounts and not the person's", callerScope)
 	}
 
 	var deployables *OrganizationDecision
@@ -491,7 +496,7 @@ func TestOrganizationDecisionsForAPersonAreTheirsNotTheCallers(t *testing.T) {
 	if deployables.Held || deployables.Source != auth.SourceGroup || deployables.SourceId != "g-"+acme {
 		t.Fatalf("read app:deployables in the person's organization = %+v, want denied by the group g-%s", deployables.Decision, acme)
 	}
-	if scope := engine.accountScopeFor(callerCtx); scope == nil || !scope.everyAccount {
+	if scope := engine.accountScopeFor(callerCtx); scope == nil || scope.admits(acme) || scope.fingerprint != callerScope.fingerprint {
 		t.Fatalf("the person's resolution replaced the caller's own scope on the caller's request: %+v", scope)
 	}
 }

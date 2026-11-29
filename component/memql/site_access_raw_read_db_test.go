@@ -61,6 +61,11 @@ func newAccessReadFixture(t *testing.T, eng *MemQLEngine, name string) accessRea
 		map[string]any{"name": ids.account, "status": "active", "domainStatus": "unverified"}))
 	seedGroup(t, eng, "g-"+ids.account, "Acme", "account", ids.account)
 	seedMembership(t, eng, "g-"+ids.account, f.member, "active")
+	// The cluster owner is in the code's organization: the tier admits him
+	// (tierAdmit below), and since client approval a primary person reaches a
+	// client account's rows only when it admitted them, so without the place
+	// the client boundary, not the clause under test, would refuse him.
+	admitToAccount(t, eng, ids.account, f.operator, auth.AccountViewer)
 	require.NoError(t, organizationInsert(t, eng, groupSeedCtx(), conceptPlatformSite, f.site, map[string]any{
 		"hostname": ids.site + "." + siteHostnamePolicyDomain(), "kind": "spa", "status": "draft",
 		"bundleRef": "blob://sites/" + BareShortId(f.site) + "/v1/", "ownerUserId": "v1:identity:user:" + f.owner, "accountId": ids.account,

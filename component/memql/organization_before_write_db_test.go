@@ -70,11 +70,14 @@ func TestTheOrganizationBoundaryJudgesTheRowBeforeWriteHooksProduced(t *testing.
 	}
 
 	// person seeds a principal, denying them each named part with a person
-	// grant, which holds in every organization.
+	// grant, which holds in every organization. They work in acme, so acme
+	// admits them: a primary person reaches a client account's rows only when
+	// it did (client approval), and every person here edits a site of acme's.
 	person := func(t *testing.T, name string, role auth.Role, deny ...string) (string, context.Context) {
 		t.Helper()
 		id := name + "-" + suffix
 		seedPrincipal(t, eng, id, role)
+		admitToAccount(t, eng, acme, id, auth.AccountDeveloper)
 		for _, part := range deny {
 			writeGrant(t, eng, auth.SubjectKindUser, id, auth.VerbExecute, "app:deployables/"+part, auth.GrantDeny)
 		}

@@ -32,7 +32,10 @@ type AccessContext struct {
 	// badge, direct or forwarded. Its Role already carries the terminal's
 	// ceiling, so the role says what the session may do and not who the person
 	// is: a gate that asks about the PERSON (the client boundary's "is this
-	// primary staff") reads the stored role instead. It is a field of the
+	// primary staff") reads the stored role instead, and counts this Role as
+	// well only when it is an operator's and no stand-in (neither Unranked nor
+	// RoleStandIn), so a ceiling at operator rank is never an escape from the
+	// boundary for somebody whose row no longer says so. It is a field of the
 	// actor so that it survives a stream's credential rotation and the
 	// subscription checks that keep only the AccessContext. Unexported: only
 	// this package's resolvers and its forwarded-assertion verifier set it.

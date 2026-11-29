@@ -205,9 +205,12 @@ func TestStagedScopeIsACacheKeyTerm(t *testing.T) {
 	require.Contains(t, scoped, "stagedScope:")
 
 	// Control 1: two identical scoped reads must still share a key, or the term
-	// has made the cache useless for the path it protects.
+	// has made the cache useless for the path it protects. Two reads of ONE
+	// owner: a cluster owner is a person the client boundary judges, and the
+	// boundary's term names the person, so two owners never share a key
+	// whatever their scopes (client approval, planCacheSignature's last term).
 	scopedAgain := e.planCacheSignature(
-		ContextWithStagedScope(ownerRoleCtx("owner-2"), stagedTestConceptA), plan)
+		ContextWithStagedScope(ownerRoleCtx("owner-1"), stagedTestConceptA), plan)
 	require.Equal(t, scoped, scopedAgain,
 		"two reads with the same resolved scope must share a cache key")
 

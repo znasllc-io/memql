@@ -121,6 +121,16 @@ func TestDigestLookupReadsOnlyTheMatchingRows(t *testing.T) {
              'emailDigest',md5('user-'||n||'@example.test'),'displayName','Recipient '||n,
              'subscriptionStatus',CASE WHEN v=0 THEN 'subscribed' ELSE 'unsubscribed' END,'source','signup')
          FROM generate_series(1,%d) n CROSS JOIN generate_series(0,1) v`, recipients),
+		// The reader owns the account the recipients are recorded under. A
+		// recipient is an organization's row whoever it names, and since client
+		// approval a person with an operator role reaches a client account's rows
+		// only when they are in it, its owner included: the engine reads the
+		// person's own row and the account rows to say so.
+		`INSERT INTO "MemoryNodes" (id,concept,"createdAt","createdBy",schema,payload) VALUES
+         ('v1:identity:user:readscale-owner','v1:identity:user',TIMESTAMPTZ '2025-01-01','fixture','{}',
+           '{"role":"owner","active":true,"displayName":"readscale-owner","primaryEmail":"readscale-owner@example.test"}'),
+         ('v1:accounts:account:readscale-account','v1:accounts:account',TIMESTAMPTZ '2025-01-01','fixture','{}',
+           '{"ownerUserId":"readscale-owner","name":"Readscale","status":"active","domainStatus":"unverified","allowedApps":["app:email"]}')`,
 		`VACUUM ANALYZE "MemoryNodes"`,
 	} {
 		_, err := db.ExecContext(ctx, stmt)
@@ -160,10 +170,10 @@ func TestDigestLookupReadsOnlyTheMatchingRows(t *testing.T) {
 			result, err := eng.Execute(reader, query)
 			elapsed := time.Since(readStarted)
 			require.NoError(t, err)
-			ids := []string{}
-			for _, n := range result.Bundle.GetNodes() {
-				ids = append(ids, n.GetId())
-			}
+			// The read's own matches are its roots. The bundle also holds what
+			// its expansion reached: the account row a recipient's accountId
+			// references, which the reader's ownership above makes exist.
+			ids := append([]string{}, result.Bundle.GetRootIds()...)
 			require.Equal(t, tc.want, ids)
 			scans := hook.take()
 			require.NotEmpty(t, scans, "the read must reach the concept scan")

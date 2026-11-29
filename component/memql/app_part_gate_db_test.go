@@ -142,6 +142,10 @@ func TestAUserGrantedTheDeployPartRunsPackageDeployAndIsRefusedGoLive(t *testing
 	seedPartGateTargets(t, eng, member, packageId, siteId)
 	developer := "v1:identity:user:part-dev-" + suffix
 	seedPrincipal(t, eng, developer, auth.RoleDeveloper)
+	// The developer works in the member's organization, so it admits them: a
+	// primary person changes a client account's site only when it did (client
+	// approval).
+	admitToAccount(t, eng, "part-org-"+BareShortId(member), developer, auth.AccountDeveloper)
 	// ---- granted: the deploy part opens packageDeploy ...
 	installPartGateCatalog(t, true)
 	reached := installDeployRecorder(t, eng)

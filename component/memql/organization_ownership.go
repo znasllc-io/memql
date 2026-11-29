@@ -349,8 +349,20 @@ func (e *MemQLEngine) GlobalDataCapable(ctx context.Context, verb string) bool {
 	return e.organizationCapabilityAllows(auth.ContextWithAccess(ctx, &normalized), "", verb, auth.ResourceData)
 }
 
+// organizationReadAllows is the read decision for one organization's rows:
+// the global data decision for a row of no organization and for an
+// organization operator, and the decision about that organization otherwise.
+//
+// A person the client boundary judges is answered per organization for a
+// CLIENT account, operator role or not, because the SQL half
+// (accountScopeComparisonBase) and the row gate (organizationAppAllowsRow)
+// both ask this function about the accounts in that person's scope, and a
+// client's rows are its data. The primary account keeps the global answer: it
+// is the account primary staff work in, and its rows read as before. A
+// borrowed person is no organization operator and takes the per-organization
+// path, as before.
 func (e *MemQLEngine) organizationReadAllows(ctx context.Context, account, app string) bool {
-	if organizationOperator(ctx) || strings.TrimSpace(account) == "" {
+	if strings.TrimSpace(account) == "" || (organizationOperator(ctx) && (!e.humanContentOperator(ctx) || BareShortId(account) == primaryAccountBareId())) {
 		return e.GlobalDataCapable(ctx, auth.VerbRead)
 	}
 	return e.organizationCapabilityAllows(ctx, account, auth.VerbRead, auth.ResourceData) && e.organizationAppAllows(ctx, account, app)
@@ -490,8 +502,18 @@ func (e *MemQLEngine) validateOrganizationTransfer(ctx context.Context, concept,
 
 // Result caching must observe app grants as well as membership. Otherwise a
 // denial on another replica can leave a previously cached campaign readable.
+//
+// A person the client boundary judges does not take the operator's constant:
+// their organization rows are decided per account (organizationReadAllows),
+// so their key carries a decision per account in their scope, and their
+// account access facts (accountAccessFingerprint: the role each client account
+// gave them, and each account's access revision). Being added to an account,
+// removed from it or given another role there changes what they may read
+// without changing who they are, and must not be answered from the entry
+// cached before. Only for them: nobody else's key changes.
 func (e *MemQLEngine) organizationAuthorizationFingerprint(ctx context.Context) string {
-	if organizationOperator(ctx) {
+	judged := e.humanContentOperator(ctx)
+	if organizationOperator(ctx) && !judged {
 		return fmt.Sprintf("operator/read/%t", e.GlobalDataCapable(ctx, auth.VerbRead))
 	}
 	ac, _ := auth.AccessFromContext(ctx)
@@ -500,6 +522,9 @@ func (e *MemQLEngine) organizationAuthorizationFingerprint(ctx context.Context) 
 	}
 	scope := e.accountScopeFor(ctx)
 	decisions := map[string]struct{}{fmt.Sprintf("global/read/%t", e.GlobalDataCapable(ctx, auth.VerbRead)): {}}
+	if judged {
+		decisions["access/"+e.accountAccessFingerprint(ctx)] = struct{}{}
+	}
 	if scope != nil {
 		if scope.everyAccount {
 			for _, resource := range []string{auth.ResourceData, "app:email", "app:deployables"} {

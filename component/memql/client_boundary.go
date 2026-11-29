@@ -32,23 +32,32 @@ package memql
 //     never cut after it was fetched and the two halves cannot disagree.
 //
 // It only ever takes away, and only from a judged person, and only rows that
-// record an account: a row with no recorded account, and the primary
-// account's rows, are untouched.
+// record an account. A row with no recorded account is untouched. So are the
+// primary account's rows, for everybody but a person nobody could identify:
+// when the read of a judged person's stored role failed, the allowed set is
+// the account their work is marked for and nothing else, the primary account
+// included (approvedOperatorAccounts).
 //
-// THE FUNCTIONS HERE DECIDE; THEY ENFORCE NOTHING BY THEMSELVES. A read is cut
-// only where its plan carries the boundary node
-// (AccountScopeExpression.ContentConcept, lowered by accountScopeComparison in
-// rowauthz_account.go) and a row is refused only where a gate asks
-// contentRowAllowed. Each caller says where it calls and why.
+// WHERE IT IS ENFORCED (Task B2 of
+// docs/superpowers/plans/2026-11-28-client-approval-step-1.md). A read is cut
+// where its plan carries the boundary node
+// (AccountScopeExpression.ContentConcept), which enforceRowAuthzOnPlan ANDs
+// onto every bound read of a boundary kind and accountScopeComparison in
+// rowauthz_account.go lowers to contentPredicate. A row is refused where a gate
+// asks contentRowAllowed, which rowAuthzAdmitsMode does first for every row on
+// its way out, the unbound reads, graph expansion and the subscription gate
+// included. A judged person's account scope is their allowed set
+// (resolveAccountScope), and the result cache keys their reads by
+// clientBoundaryFingerprint (planCacheSignature). Writes are later tasks'.
 //
 // EVERY ANSWER IS READ FROM ROWS, per request, and memoised only on the
 // request's own memo (accountScopeMemo). A place given or taken on one
 // replica is the answer on every other at its next request, with nothing to
 // invalidate, because no node keeps an answer.
 //
-// Regression tests: client_boundary_test.go (no database) and
+// Regression tests: client_boundary_test.go (no database),
 // client_boundary_db_test.go (two engines over one database where an answer
-// crosses replicas).
+// crosses replicas) and client_boundary_reads_db_test.go (what a read returns).
 
 import (
 	"context"
@@ -144,9 +153,26 @@ type (
 	// same or another. Keyed by actor, each is judged for itself.
 	//
 	// WHAT IT HOLDS: the first answer any context gave for this actor in this
-	// request. Whichever context asks first decides for that actor for the
-	// rest of the request, although the answer also reads the context
+	// request (judgedActorEntry): whether they are judged, fixed at the first
+	// ask of the judged test, and, if they are, the allowed set with the role
+	// each client account gave them, fixed at the first ask of the set.
+	// Whichever context asks first decides for that actor for the rest of the
+	// request, although the answer also reads the context
 	// (auth.RoleIsOwnSession reads the sign-in, a run, a delegation).
+	//
+	// THE SET IS PART OF THE ONE ANSWER, not worked out again at each ask,
+	// because three things built from it must agree: the boundary predicate a
+	// read lowers (memoised per actor in its turn, contentPredicateKey), the
+	// cache key the read is stored under (clientBoundaryFingerprint) and
+	// MayAccessAccountContent. Worked out at each ask, the set could change
+	// within a request: a read of the same person's stored role that fails in
+	// another context, after this actor's predicate was lowered, would make
+	// every later own-session answer the marked account alone
+	// (storedRoleReadFailed). The predicate would keep the earlier set and the
+	// key would name the narrow one, so the earlier set's rows would be cached
+	// under the narrow set's key and served to the next reader with that key.
+	// A NEW actor of the same person, asked after the failure, gets the narrow
+	// set in all three (TestOneActorsKeyAndPredicateShareOneAllowedAccountSet).
 	//
 	// Asked first in the person's own session, the actor their sign-in
 	// resolved is answered from its role. That role is their user row as of
@@ -185,9 +211,30 @@ type contentIdentityEntry struct {
 	err   error
 }
 
+// judgedActorEntry is one actor's answer for the request (judgedActorKey says
+// why it is one answer). It is filled in two steps, each once: whether the
+// actor is judged, at the first ask of the judged test, and the allowed set,
+// at the first ask of the set. The two are apart because the judged test is
+// asked on paths that need nothing more, and the set costs the reads of where
+// the person is placed (clientAccountRoles). Every reader of the set reads the
+// one memoised here, however late it was first asked.
 type judgedActorEntry struct {
 	once   sync.Once
 	judged bool
+
+	setOnce sync.Once
+	set     allowedSet
+}
+
+// allowedSet is a judged actor's allowed set WITHOUT the unattended mark. The
+// mark is a context key, not a field of the actor, so a marked and an unmarked
+// context can carry one actor: each adds its own mark when it reads the set.
+type allowedSet struct {
+	// accounts is sorted bare account ids.
+	accounts []string
+	// roles is the role each client account in accounts gave the person; the
+	// primary account has none.
+	roles map[string]auth.AccountRole
 }
 
 type contentPredicateEntry struct {
@@ -297,15 +344,73 @@ func (e *MemQLEngine) humanContentOperator(ctx context.Context) bool {
 	if !actorIsAPerson(ac) {
 		return false
 	}
+	entry := judgedActorEntryFor(ctx, ac)
+	if entry == nil {
+		return e.judgesPerson(ctx, ac)
+	}
+	entry.once.Do(func() { entry.judged = e.judgesPerson(ctx, ac) })
+	return entry.judged
+}
+
+// judgedActorEntryFor is the request memo's entry for one actor, nil when no
+// entry point installed a memo.
+func judgedActorEntryFor(ctx context.Context, ac *auth.AccessContext) *judgedActorEntry {
 	memo, _ := ctx.Value(accountScopeMemoKey{}).(*accountScopeMemo)
 	if memo == nil {
-		return e.judgesPerson(ctx, ac)
+		return nil
 	}
 	entry := &judgedActorEntry{}
 	cached, _ := memo.access.LoadOrStore(judgedActorKey{actor: ac}, entry)
-	entry = cached.(*judgedActorEntry)
-	entry.once.Do(func() { entry.judged = e.judgesPerson(ctx, ac) })
-	return entry.judged
+	return cached.(*judgedActorEntry)
+}
+
+// allowedSetFor is a judged actor's allowed set without the mark, memoised for
+// the request per actor at its first ask (judgedActorEntry) and computed each
+// time without a memo. The second answer is false for an actor the boundary
+// does not judge, whose set is empty.
+func (e *MemQLEngine) allowedSetFor(ctx context.Context) (allowedSet, bool) {
+	if !e.humanContentOperator(ctx) {
+		return allowedSet{}, false
+	}
+	ac, _ := auth.AccessFromContext(ctx)
+	entry := judgedActorEntryFor(ctx, ac)
+	if entry == nil {
+		return e.resolveAllowedSet(ctx, ac), true
+	}
+	entry.setOnce.Do(func() { entry.set = e.resolveAllowedSet(ctx, ac) })
+	return entry.set, true
+}
+
+// resolveAllowedSet is a judged person's allowed set without the mark: the
+// primary account and every client account they are in, or nothing at all
+// when the request's read of their stored role failed (approvedOperatorAccounts
+// says why).
+func (e *MemQLEngine) resolveAllowedSet(ctx context.Context, ac *auth.AccessContext) allowedSet {
+	identified := true
+	if roleIsNotTheActorsOwn(ctx, ac) {
+		// Asked again, and answered from the request memo: the read that
+		// judged this person is the read that decides whether they are known.
+		_, _, err := e.contentIdentityRole(ctx, ac.UserId)
+		identified = err == nil
+	} else {
+		// The person's own session reads nothing, but a read that failed
+		// earlier in this request still decides. A context of the same actor
+		// that was not their own session may have asked first, and the judged
+		// answer the request memoised came from that failure. A set built here
+		// as if the person were known would hand a client's member the
+		// primary account, and their client accounts, on a failed read.
+		identified = !e.storedRoleReadFailed(ctx, ac.UserId)
+	}
+	var set allowedSet
+	if identified {
+		set.roles = e.clientAccountRoles(ctx, ac.UserId)
+		set.accounts = append(set.accounts, primaryAccountBareId())
+		for account := range set.roles {
+			set.accounts = append(set.accounts, account)
+		}
+		sort.Strings(set.accounts)
+	}
+	return set
 }
 
 // judgesPerson is steps 2 to 4 of humanContentOperator for an actor that is a
@@ -346,43 +451,33 @@ func (e *MemQLEngine) judgesPerson(ctx context.Context, ac *auth.AccessContext) 
 // (auth.UnattendedAccountFromContext), so another person borrowed inside the
 // marked work is not given its account.
 //
-// ONE EXCEPTION. Whenever this request's read of the person's stored role
-// failed, the set is the marked account alone, in every context of the
-// request, their own session included. That covers a person judged because
-// the read failed (step 3 of humanContentOperator), and a read that failed in
-// one context also binds the others. Nobody knows that they are primary
-// staff, so the primary account is not theirs either, which is what the
-// account scope answers such a caller today (`unresolved-borrowed`).
+// ONE EXCEPTION. When this request's read of the person's stored role has
+// failed by an actor's first ask, the set is the marked account alone for that
+// actor, in every context that carries it, their own session included. That
+// covers a person judged because the read failed (step 3 of
+// humanContentOperator), and a read that failed in one context also binds
+// every actor of that person asked afterwards. Nobody knows that they are
+// primary staff, so the primary account is not theirs either, which is what
+// the account scope answers a borrowed caller whose role cannot be read
+// (`unresolved-borrowed`). An actor asked before the failure keeps the set it
+// was given, which its lowered predicates and its cache key already carry
+// (judgedActorKey).
 //
 // A caller the boundary does not judge has no allowed set, and the answer is
 // empty: every use of this function is behind the judged test, and an answer
 // that named `self` for a client's own member would widen whoever forgot it.
+//
+// The set without the mark is the actor's one answer for the request
+// (allowedSetFor), worked out at their first ask; only the mark is read from
+// the context each time.
 func (e *MemQLEngine) approvedOperatorAccounts(ctx context.Context) []string {
-	if !e.humanContentOperator(ctx) {
+	allowed, judged := e.allowedSetFor(ctx)
+	if !judged {
 		return nil
 	}
-	ac, _ := auth.AccessFromContext(ctx)
 	set := map[string]struct{}{}
-	identified := true
-	if roleIsNotTheActorsOwn(ctx, ac) {
-		// Asked again, and answered from the request memo: the read that
-		// judged this person is the read that decides whether they are known.
-		_, _, err := e.contentIdentityRole(ctx, ac.UserId)
-		identified = err == nil
-	} else {
-		// The person's own session reads nothing, but a read that failed
-		// earlier in this request still decides. A context of the same actor
-		// that was not their own session may have asked first, and the judged
-		// answer the request memoised came from that failure. A set built here
-		// as if the person were known would hand a client's member the
-		// primary account, and their client accounts, on a failed read.
-		identified = !e.storedRoleReadFailed(ctx, ac.UserId)
-	}
-	if identified {
-		set[primaryAccountBareId()] = struct{}{}
-		for account := range e.clientAccountRoles(ctx, ac.UserId) {
-			set[account] = struct{}{}
-		}
+	for _, account := range allowed.accounts {
+		set[account] = struct{}{}
 	}
 	if account, marked := auth.UnattendedAccountFromContext(ctx); marked {
 		set[account] = struct{}{}
@@ -458,8 +553,67 @@ func contentOwnerMatch(owner, user string) ExpressionNode {
 	if owner == "" || user == "" {
 		return &constantBoolExpression{value: false}
 	}
-	ids := []string{BareShortId(user), conceptIdentityUser + ":" + BareShortId(user)}
-	return &accountScopeMatch{field: owner, accounts: ids, rowID: owner == langparser.RowAuthzSelfOwnedField}
+	return &accountScopeMatch{field: owner, accounts: ownerSpellings(user), rowID: owner == langparser.RowAuthzSelfOwnedField}
+}
+
+// ownerSpellings is the two spellings of a person's id that contentOwnerMatch
+// tests an owner field against: bare, and canonical.
+func ownerSpellings(user string) []string {
+	bare := BareShortId(user)
+	return []string{bare, conceptIdentityUser + ":" + bare}
+}
+
+// boundaryImpliedByTheRead reports whether a read can return no row the
+// boundary would refuse its caller, so that its boundary node may lower to the
+// constant true for this read alone. required is the read's mandatory payload
+// terms (latestScanTerms over the whole read).
+//
+// It holds for an own-row kind whose read REQUIRES the owner field to equal
+// the caller, in one of the two spellings the owner arm matches: every row
+// such a read returns is the caller's own, and the predicate admits a
+// person's own row whatever account it records. The fold is exact over every
+// row, not only the returned ones: a row the required term rejects is
+// rejected by the read either way. The row gate still evaluates the whole
+// predicate, which admits each of these rows by the owner arm.
+//
+// WHY IT EXISTS (Task B2). The predicate's owner arm says what the read's own
+// owner term already says, but neither the planner nor the engine's scan
+// shapes can see it. The newest-first walk of an owner's runs is taken only
+// when the filter is decided by its term (latestScanWalk, decidedByTerm). With
+// the arm left in, a primary person's run feed fell back from the walk to the
+// lookup of their whole history (TestWorkRunReadsDoNotScanTheOwnersHistory):
+// on production the cluster owner owns every pipeline run, and that lookup is
+// the read the walk was built to retire. Folded, every owner-scoped read of an
+// own-row kind (the Library browse's owner walk, latestLibraryScan, among them)
+// keeps the filter it had before the boundary existed. Nothing is folded for
+// an organization kind, which has no owner arm, nor for a read that does not
+// pin the owner to the caller.
+func (e *MemQLEngine) boundaryImpliedByTheRead(ctx context.Context, concept string, required []payloadLookupTerm) bool {
+	owner, own := ownRowField(concept)
+	if !own || len(required) == 0 {
+		return false
+	}
+	ac, _ := auth.AccessFromContext(ctx)
+	if ac == nil || strings.TrimSpace(ac.UserId) == "" {
+		return false
+	}
+	spellings := ownerSpellings(ac.UserId)
+	for _, term := range required {
+		if term.field != owner || len(term.values) == 0 {
+			continue
+		}
+		pinned := true
+		for _, value := range term.values {
+			if value != spellings[0] && value != spellings[1] {
+				pinned = false
+				break
+			}
+		}
+		if pinned {
+			return true
+		}
+	}
+	return false
 }
 
 // contentPredicate is the boundary for one kind and one caller: the ONE
@@ -580,23 +734,24 @@ func contentRowAllowed(ctx context.Context, concept, id string, payload []byte) 
 // The person is entered bare: both spellings of an id are one person with one
 // allowed set.
 func (e *MemQLEngine) clientBoundaryFingerprint(ctx context.Context) string {
-	if !e.humanContentOperator(ctx) {
+	// The actor's one answer for the request, the one its predicates were
+	// lowered from (judgedActorKey): a key built from an answer worked out
+	// again could name another set than the rows it is stored with.
+	allowed, judged := e.allowedSetFor(ctx)
+	if !judged {
 		return ""
 	}
 	ac, _ := auth.AccessFromContext(ctx)
-	roles := e.clientAccountRoles(ctx, ac.UserId)
 	entries := map[string]struct{}{}
-	for _, account := range e.approvedOperatorAccounts(ctx) {
+	for _, account := range allowed.accounts {
 		if account == primaryAccountBareId() {
 			entries[account] = struct{}{}
 			continue
 		}
-		// An account allowed only by the mark has no role to enter; the mark's
-		// own entry below is what names it.
-		if role, in := roles[account]; in {
-			entries[account+"="+string(role)] = struct{}{}
-		}
+		entries[account+"="+string(allowed.roles[account])] = struct{}{}
 	}
+	// An account allowed only by the mark has no role to enter; the mark's own
+	// entry is what names it.
 	if account, marked := auth.UnattendedAccountFromContext(ctx); marked {
 		entries["unattended="+account] = struct{}{}
 	}

@@ -37,10 +37,21 @@ import (
 //
 // # Why FallbackFromClaims, not LoadFromClaims
 //
-// No DB round-trip per request -- a chunked upload PUTs its file one bounded
-// chunk at a time -- and the access token is short-lived, so the signed
+// No user-row read to resolve the actor -- a chunked upload PUTs its file one
+// bounded chunk at a time -- and the access token is short-lived, so the signed
 // `role` claim is fresh enough for the tier checks these routes make. The
 // same trade callerIsOwnerOrAdmin documents for the resume gate.
+//
+// IT IS NOT "NO READ PER REQUEST" ANY MORE. Such an actor is not the person's
+// own signed-in session (auth.RoleIsOwnSession: only LoadFromClaims records the
+// role a sign-in read), so the client boundary judges it by the person's
+// STORED role (client approval design, step 1;
+// component/memql/client_boundary.go, humanContentOperator). The engine asks
+// that on every read, because the result cache's key carries the answer
+// (planCacheSignature), so a request that reaches the engine reads the role
+// once and memoises it for the rest of the request. A route whose actor is
+// judged as primary staff also reads which client accounts they are in, once
+// per request.
 
 // requestWithResolvedAccess returns the request carrying an AccessContext
 // resolved from the verified claims the HTTP auth middleware attached.

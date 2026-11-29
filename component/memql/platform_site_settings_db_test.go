@@ -1,6 +1,7 @@
 package memql
 
 import (
+	"context"
 	"strings"
 	"testing"
 )
@@ -47,13 +48,23 @@ func seedSettingsSite(t *testing.T, eng *MemQLEngine, suffix, owner string) stri
 // and the edge and the OS both read this through the shape.
 func settingsOf(t *testing.T, eng *MemQLEngine, ctxUser, siteId string) map[string]any {
 	t.Helper()
-	res, err := eng.Execute(userSiteCtx(ctxUser), `query siteById(siteId: "`+siteId+`")`)
+	return settingsAs(t, eng, userSiteCtx(ctxUser), ctxUser, siteId)
+}
+
+// settingsAs is settingsOf read in a context of the caller's choosing. A
+// reader whose stored role is not the developer role userSiteCtx asserts must
+// read in their own role: the client boundary judges a person whose context
+// says operator and whose row does not (a stale operator role), and holds them
+// to the accounts their rows place them in.
+func settingsAs(t *testing.T, eng *MemQLEngine, ctx context.Context, who, siteId string) map[string]any {
+	t.Helper()
+	res, err := eng.Execute(ctx, `query siteById(siteId: "`+siteId+`")`)
 	if err != nil {
 		t.Fatalf("read the deployable back: %v", err)
 	}
 	rows := MaterializeRows(res)
 	if len(rows) == 0 {
-		t.Fatalf("the deployable %q did not come back for %q", siteId, ctxUser)
+		t.Fatalf("the deployable %q did not come back for %q", siteId, who)
 	}
 	out, _ := rows[0]["settings"].(map[string]any)
 	return out
@@ -257,7 +268,10 @@ func TestSiteSettingsCannotBeWrittenAcrossUsers(t *testing.T) {
 	}); err == nil {
 		t.Fatal("a stranger must not write another organization's deployable settings")
 	}
-	if got := settingsOf(t, eng, owner, id); len(got) != 0 {
+	// Read back as the owner in their own role, a writer of the account. The
+	// owner is no primary person, and userSiteCtx's developer role would make
+	// them one the boundary judges.
+	if got := settingsAs(t, eng, ownerCtx, owner, id); len(got) != 0 {
 		t.Errorf("settings = %v, want nothing written by a refused cross-user call", got)
 	}
 }

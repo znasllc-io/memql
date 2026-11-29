@@ -29,13 +29,19 @@ package memql
 // capability gate and the mutation's own annotations; this gate answers "which
 // rows", never "may this actor write at all".
 //
-// # Staff are a RULE, not rows (design D6)
+// # Staff were a RULE, not rows (design D6), and for a person they are no more
 //
-// Every global cluster operator (admin rank and above) is a standing member of every
-// account-kind group. Account-scoped roles never inherit this. Rows drift -- an operator hired next month is in no group
-// until something adds them -- and a rule does not. Their scope resolves to
-// `everyAccount`, which lowers to "the account field is present and non-empty"
-// rather than to a list, so it costs no membership read and never goes stale.
+// Every global cluster operator (admin rank and above) was a standing member of
+// every account-kind group, and account-scoped roles never inherited it. Since
+// client approval (docs/superpowers/specs/2026-11-28-client-approval-and-required-accounts-design.md,
+// step 1) a PERSON with such a role reaches the primary account and the client
+// accounts that admitted them, read from rows on every request
+// (resolveAccountScope's first branch, client_boundary.go). The rule remains
+// for whoever the client boundary does not judge: the cluster acting for
+// itself, the operator credential and the server's own owner-role actors.
+// Their scope resolves to `everyAccount`, which lowers to "the account field is
+// present and non-empty" rather than to a list, so it costs no membership read
+// and never goes stale.
 
 import (
 	"context"
@@ -210,7 +216,11 @@ type accountScopeMemo struct {
 	engine *MemQLEngine
 	scope  *accountScope
 
-	mu      sync.Mutex
+	mu sync.Mutex
+	// marked is the scope of a context whose work is marked unattended, one
+	// per {person the mark is for, account} (accountScopeFromContext says why
+	// a marked context does not take `scope`).
+	marked  map[markedScopeKey]*markedScopeEntry
 	members map[string]*membershipsEntry
 	// clientRoles is clientAccountRoles' answer per user, keyed by user for
 	// the reason members is: a nested call under borrowed authority shares
@@ -227,6 +237,31 @@ type accountScopeMemo struct {
 type clientRolesEntry struct {
 	once  sync.Once
 	roles map[string]auth.AccountRole
+}
+
+// markedScopeKey names one marked scope: the bare id of the person the mark is
+// for and the bare account it is for (auth.UnattendedMarkFromContext).
+type markedScopeKey struct {
+	actor, account string
+}
+
+type markedScopeEntry struct {
+	once  sync.Once
+	scope *accountScope
+}
+
+func (m *accountScopeMemo) markedScopeEntry(key markedScopeKey) *markedScopeEntry {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.marked == nil {
+		m.marked = map[markedScopeKey]*markedScopeEntry{}
+	}
+	entry, ok := m.marked[key]
+	if !ok {
+		entry = &markedScopeEntry{}
+		m.marked[key] = entry
+	}
+	return entry
 }
 
 type primaryStaffEntry struct {
@@ -349,10 +384,35 @@ func contextWithAccountScopeMemo(ctx context.Context, e *MemQLEngine) context.Co
 // DISJUNCT, so a caller that cannot resolve a scope falls through to exactly
 // the pre-grant behaviour. The failure direction is a row withheld, never a
 // row disclosed.
+//
+// ONE SCOPE PER UNATTENDED MARK (client approval, Task B2). The memo holds one
+// scope for the whole request, and a builtin's handler runs on the request's
+// context and shares it. A mark added inside such a request (the server
+// marking the borrow it acts under for one account's row) would otherwise
+// meet a scope resolved before the mark existed: the client boundary's own
+// predicate, which reads the mark, would admit the marked account's rows, and
+// the tier's account arm and the organization arm, which read this scope,
+// would not. So a context carrying a mark that holds for its actor resolves
+// its own scope, memoised under {the person the mark is for, the account},
+// and a context with no mark takes the request's scope exactly as before.
+// Within one read the context does not change, so the SQL half and the row
+// gate still answer from one resolution. A nested call under ANOTHER actor
+// with no mark still inherits the request's scope, as it always has
+// (organization_capabilities.go works round that with a fresh memo).
+// Regression: TestAMarkAddedInsideARequestIsSeenByItsScope.
 func accountScopeFromContext(ctx context.Context) *accountScope {
 	memo, _ := ctx.Value(accountScopeMemoKey{}).(*accountScopeMemo)
 	if memo == nil {
 		return nil
+	}
+	if account, actor, marked := auth.UnattendedMarkFromContext(ctx); marked {
+		entry := memo.markedScopeEntry(markedScopeKey{actor: actor, account: account})
+		entry.once.Do(func() {
+			if memo.engine != nil {
+				entry.scope = memo.engine.resolveAccountScope(ctx)
+			}
+		})
+		return entry.scope
 	}
 	memo.once.Do(func() {
 		if memo.engine != nil {
@@ -383,6 +443,27 @@ func (e *MemQLEngine) resolveAccountScope(ctx context.Context) *accountScope {
 		// already refused the read upstream. Admitting nothing here means a
 		// path that somehow skipped that refusal still yields no rows.
 		scope.fingerprint = "noactor"
+		return scope
+	}
+
+	// A PERSON THE CLIENT BOUNDARY JUDGES (client approval design, step 1)
+	// reaches exactly their allowed set: the primary account, the client
+	// accounts that admitted them and the account their work is marked for
+	// (approvedOperatorAccounts). This is where the standing membership of
+	// every account ends for primary staff, the staff rule (D6) below
+	// included, which is why it is asked before the role is. Everything the
+	// account scope feeds (the tier's account arm in SQL and in the row gate,
+	// the organization node, the organization decisions) then answers from
+	// that set, the same set the boundary predicate is built from.
+	// `everyAccount` stays what the cluster acting for itself, the operator
+	// credential and the server's own owner-role actors get: none of them is
+	// judged. Regressions: TestAPrimaryPersonsScopeIsThePrimaryAccountAndTheAccountsTheyAreIn,
+	// TestTheClusterActingKeepsEveryAccount.
+	if e.humanContentOperator(ctx) {
+		for _, account := range e.approvedOperatorAccounts(ctx) {
+			addAccountSpellings(scope.accounts, account)
+		}
+		scope.fingerprint = fingerprintAccountSet(ac.UserId, scope.accounts)
 		return scope
 	}
 
@@ -661,13 +742,28 @@ func accountAdmitsRow(ctx context.Context, decl *langparser.RowAuthzDecl, payloa
 // Never mutates in place: the tree it walks belongs to a cached plan shared
 // with every other caller, and substituting one actor's accounts into it would
 // hand them to the next.
+//
+// expr is a whole read's filter (both callers pass one), so its mandatory
+// payload terms are the read's own: a client boundary node the read's own
+// owner term already decides lowers to true (boundaryImpliedByTheRead).
 func (e *MemQLEngine) lowerAccountScope(ctx context.Context, expr ExpressionNode) ExpressionNode {
+	var required []payloadLookupTerm
+	if treeHasClientBoundary(expr) {
+		_, required, _ = latestScanTerms(expr, e.specBody)
+	}
+	return e.lowerAccountScopeWith(ctx, expr, required)
+}
+
+func (e *MemQLEngine) lowerAccountScopeWith(ctx context.Context, expr ExpressionNode, required []payloadLookupTerm) ExpressionNode {
 	switch n := expr.(type) {
 	case *AccountScopeExpression:
+		if n.ContentConcept != "" && e.boundaryImpliedByTheRead(ctx, n.ContentConcept, required) {
+			return &constantBoolExpression{value: true}
+		}
 		return e.accountScopeComparison(ctx, n)
 	case *LogicalExpression:
-		left := e.lowerAccountScope(ctx, n.Left)
-		right := e.lowerAccountScope(ctx, n.Right)
+		left := e.lowerAccountScopeWith(ctx, n.Left, required)
+		right := e.lowerAccountScopeWith(ctx, n.Right, required)
 		if left == n.Left && right == n.Right {
 			return n
 		}
@@ -676,7 +772,7 @@ func (e *MemQLEngine) lowerAccountScope(ctx context.Context, expr ExpressionNode
 		// Walked for the reason lowerRankScope walks it: no account node is
 		// injected under a negation today, and a missed one would reach the
 		// SQL compiler symbolic. treeHasAccountScope answers for it too.
-		target := e.lowerAccountScope(ctx, n.Target)
+		target := e.lowerAccountScopeWith(ctx, n.Target, required)
 		if target == n.Target {
 			return n
 		}
@@ -776,7 +872,16 @@ func (e *MemQLEngine) accountScopeComparisonBase(ctx context.Context, n *Account
 		return e.accountInRowComparison(ctx)
 	}
 	field := strings.TrimSpace(n.Field)
-	if n.Organization && organizationOperator(ctx) {
+	// An organization operator skips the member path and is answered by the
+	// global data decision alone. A person the client boundary judges takes the
+	// member path for the ORGANIZATION-OWNED kinds instead: a client's sites,
+	// packages and campaigns are its data, so a page of them is cut in SQL to
+	// the accounts in that person's scope, as the row gate cuts it
+	// (rowAuthzAdmitsMode's organization-owned half), rather than after the
+	// scan. ACCOUNT rows (RowID) keep the constant: they are administration,
+	// and staff outside a client account still read and manage its row
+	// (design D14). Nobody the boundary does not judge sees a change.
+	if n.Organization && organizationOperator(ctx) && (n.RowID || !e.humanContentOperator(ctx)) {
 		return &constantBoolExpression{value: e.GlobalDataCapable(ctx, auth.VerbRead)}
 	}
 	if field == "" {

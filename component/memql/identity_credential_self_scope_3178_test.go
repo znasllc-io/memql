@@ -86,7 +86,12 @@ func evaluableFilter(t *testing.T, eng *MemQLEngine, ctx context.Context, queryS
 	require.NoError(t, err)
 	resolved, err = resolveActorReferences(ctx, resolved)
 	require.NoError(t, err)
-	return resolved
+	// The executor lowers the symbolic rank and account nodes before it
+	// post-filters (evaluateExpressionSetWithContext), and so must this: since
+	// client approval every read of a kind that records an account carries the
+	// client boundary's node, which the post-filter cannot evaluate symbolic.
+	ctx = contextWithAccountScopeMemo(contextWithRankScopeMemo(ctx, eng), eng)
+	return eng.lowerAccountScope(ctx, eng.lowerRankScope(ctx, resolved))
 }
 
 func matchesFilter(t *testing.T, node memorynodes.MemoryNode, expr ExpressionNode) bool {

@@ -974,3 +974,103 @@ func TestAFailedRoleReadHoldsForTheOwnSessionOfTheSameRequest(t *testing.T) {
 	require.Equal(t, []string{"beta"}, e.approvedOperatorAccounts(auth.ContextWithUnattendedAccount(own, "beta")))
 	require.Equal(t, e.clientBoundaryFingerprint(inRun), e.clientBoundaryFingerprint(own), "one request's answer is one key in either context")
 }
+
+// One answer per actor feeds the cache key and the predicates (Task B2's
+// addendum). The allowed set can change within a request: a stored-role read
+// of the same person that fails part way leaves every context asked after it
+// with the marked account alone. A predicate lowered before that keeps the
+// earlier set, so a fingerprint built afterwards from a fresh answer would key
+// the earlier set's rows under the narrow set's key. Each actor is therefore
+// answered once, at its first ask, and the predicate, the fingerprint and
+// MayAccessAccountContent all read that answer; a new actor of the same person
+// asked after the failure gets the narrow set in all three.
+func TestOneActorsKeyAndPredicateShareOneAllowedAccountSet(t *testing.T) {
+	if _, err := LoadUnifiedConcepts(nil); err != nil {
+		t.Fatalf("LoadUnifiedConcepts: %v", err)
+	}
+	const folder = "v1:library:folder"
+	in := map[string]map[string]auth.AccountRole{"u": {"acme": auth.AccountDeveloper}}
+	first := boundaryTestSession(t, "u", auth.RoleDeveloper, in)
+	e := contentEngine(first)
+
+	// The person's own session asks first, before any read failed.
+	wide := boundaryShape(e.scopedContentPredicate(first, folder))
+	require.Contains(t, wide, "acme", "the own session's first answer holds the account the person is in")
+	key := e.clientBoundaryFingerprint(first)
+	require.True(t, e.MayAccessAccountContent(first, "acme"))
+
+	// Later in the request the server borrows the same person: a new actor,
+	// judged by the stored role, whose read fails on this engine.
+	borrowed := auth.ContextWithUserActor(first, "u")
+	require.True(t, e.humanContentOperator(borrowed))
+	require.Empty(t, e.approvedOperatorAccounts(borrowed), "the borrow asked after the failure has the marked account alone")
+	require.NotEqual(t, wide, boundaryShape(e.scopedContentPredicate(borrowed, folder)))
+
+	// The first actor still answers from its first answer, all three ways.
+	require.Equal(t, wide, boundaryShape(e.scopedContentPredicate(first, folder)), "the predicate lowered first is unchanged")
+	require.Equal(t, key, e.clientBoundaryFingerprint(first), "the cache key still names the set the predicate was lowered from")
+	require.True(t, e.MayAccessAccountContent(first, "acme"), "and so does the membership boundary")
+
+	// A new actor of the same person, after the failure: the narrow set in
+	// every answer.
+	fresh := ownSessionContext(t, first, "u", auth.RoleDeveloper)
+	require.True(t, e.humanContentOperator(fresh))
+	require.Empty(t, e.approvedOperatorAccounts(fresh))
+	require.NotEqual(t, wide, boundaryShape(e.scopedContentPredicate(fresh, folder)), "the new actor's predicate is the narrow set")
+	require.NotEqual(t, key, e.clientBoundaryFingerprint(fresh), "and its key says so")
+	require.Equal(t, e.clientBoundaryFingerprint(borrowed), e.clientBoundaryFingerprint(fresh), "the two narrow answers are one key")
+	require.False(t, e.MayAccessAccountContent(fresh, "acme"))
+	require.False(t, e.MayAccessAccountContent(fresh, "self"))
+}
+
+// A boundary node that the read's own owner term already decides lowers to the
+// constant true for that read, and in no other case (boundaryImpliedByTheRead).
+// It is what keeps a judged person's run feed on the newest-first walk, and
+// every owner-scoped read of an own-row kind with the filter it had before. The
+// fold must be exact: wherever it fires, the filter with the boundary
+// predicate and the filter with true select the same rows.
+func TestABoundaryTheReadsOwnOwnerTermDecidesLowersToTrue(t *testing.T) {
+	if _, err := LoadUnifiedConcepts(nil); err != nil {
+		t.Fatalf("LoadUnifiedConcepts: %v", err)
+	}
+	in := map[string]map[string]auth.AccountRole{"u": {"acme": auth.AccountDeveloper}}
+	session := boundaryTestSession(t, "u", auth.RoleDeveloper, in)
+	e := contentEngine(session)
+	const note = "v1:notes:note"
+	ownerIs := func(value string) ExpressionNode { return fieldCmp("payload.ownerUserId", OpEq, value) }
+	lower := func(concept string, required ExpressionNode) ExpressionNode {
+		t.Helper()
+		root := &LogicalExpression{Op: LogicalAnd, Left: required, Right: &AccountScopeExpression{ContentConcept: concept}}
+		lowered, ok := e.lowerAccountScope(session, root).(*LogicalExpression)
+		require.True(t, ok)
+		return lowered.Right
+	}
+	folded := func(n ExpressionNode) bool {
+		constant, ok := n.(*constantBoolExpression)
+		return ok && constant.value
+	}
+
+	require.True(t, folded(lower(note, ownerIs("v1:identity:user:u"))), "an own-row kind whose read pins the owner to the caller, canonical")
+	require.True(t, folded(lower(note, ownerIs("u"))), "and bare")
+	require.True(t, folded(lower(note, fieldCmp("payload.ownerUserId", OpIn, []any{"u", "v1:identity:user:u"}))), "a membership of the caller's spellings alone")
+
+	require.False(t, folded(lower(note, ownerIs("v1:identity:user:w"))), "another person's rows")
+	require.False(t, folded(lower(note, fieldCmp("payload.ownerUserId", OpIn, []any{"u", "w"}))), "a membership that names somebody else too")
+	require.False(t, folded(lower(note, ownerIs("_system:v1:identity:user:u"))), "a spelling the owner arm does not match")
+	require.False(t, folded(lower(conceptPlatformSite, ownerIs("v1:identity:user:u"))), "an organization kind has no owner arm to imply")
+	require.False(t, folded(lower(note, &LogicalExpression{Op: LogicalOr, Left: ownerIs("u"), Right: fieldCmp("payload.title", OpEq, "x")})),
+		"an owner term under OR is not required by the read")
+
+	// Exact where it fires: every row the required term admits passes the
+	// whole predicate too, in any account and in either spelling of the owner.
+	predicate := e.scopedContentPredicate(session, note)
+	for _, account := range []any{nil, "", "self", "acme", "beta", []any{"beta"}} {
+		for _, owner := range []string{"u", "v1:identity:user:u"} {
+			payload, err := json.Marshal(map[string]any{"ownerUserId": owner, "accountId": account})
+			require.NoError(t, err)
+			ok, err := nodeMatchesExpression(memorynodes.MemoryNode{ID: "n", Payload: payload}, predicate, map[string]map[string]any{})
+			require.NoError(t, err)
+			require.True(t, ok, "a row of the caller's under account %v fails the predicate the fold replaced", account)
+		}
+	}
+}

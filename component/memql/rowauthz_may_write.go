@@ -72,5 +72,13 @@ func (e *MemQLEngine) MayReadConcept(ctx context.Context, conceptName string) (b
 		(decl.Tier != langparser.RowAuthzPublic && decl.Tier != langparser.RowAuthzClusterOwner) {
 		return false, fmt.Errorf("row-authz: whether %s is readable depends on the row, so there is no answer without one", conceptName)
 	}
-	return rowAuthzAdmitsMode(contextWithRankScopeMemo(ctx, e), conceptName, "", nil, false) == rowAuthzAdmit, nil
+	// Asked of a row that records nothing (`{}`), not of no payload at all. The
+	// row gate asks the client boundary first, and the boundary decides a row
+	// by the account it records: over no payload it cannot be evaluated and
+	// refuses, which would answer "no" for every judged person whatever the
+	// tier says. A row that records no account is one the boundary never takes
+	// away, so the answer stays the tier's. The boundary decides the real row
+	// when the attach asks the store's read tier of it (client approval
+	// design, step 1).
+	return rowAuthzAdmitsMode(contextWithRankScopeMemo(ctx, e), conceptName, "", []byte("{}"), false) == rowAuthzAdmit, nil
 }

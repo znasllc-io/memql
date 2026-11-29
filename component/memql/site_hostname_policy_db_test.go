@@ -378,7 +378,8 @@ func TestSiteCrossUserWritesAreRefusedThroughTheMutationPath(t *testing.T) {
 }
 
 // THE READ SIDE. A member sees their organization's deployables; a cluster
-// owner sees every organization. Membership and standing access both matter.
+// owner sees every organization that admitted them (client approval ended the
+// standing access to every organization). Membership decides for both.
 func TestSitesAllScopesToTheCallerAndOpensForAClusterOwner(t *testing.T) {
 	eng, _, _ := sharedReadMergeEngine(t)
 	t.Setenv(memqlDomainEnv, siteTestDomain)
@@ -421,13 +422,26 @@ func TestSitesAllScopesToTheCallerAndOpensForAClusterOwner(t *testing.T) {
 		t.Fatal("sitesAll returned another user's deployable to an ordinary caller")
 	}
 
-	root := sitesAllIds(t, clusterOwnerCtx("root-all-"+uniqueSuffix("site")), eng)
+	// A cluster owner reads the deployables of every organization that admitted
+	// them. The standing access a cluster owner had to every organization ended
+	// with client approval, so the two accounts admit this one.
+	rootID := "root-all-" + uniqueSuffix("site")
+	seedPrincipal(t, eng, rootID, auth.RoleOwner)
+	admitToAccount(t, eng, mineAccount, rootID, auth.AccountViewer)
+	admitToAccount(t, eng, theirsAccount, rootID, auth.AccountViewer)
+	root := sitesAllIds(t, clusterOwnerCtx(rootID), eng)
 	for _, id := range []string{storedMine, storedTheirs} {
 		if !root[id] {
-			t.Fatalf("sitesAll did not return %q to a CLUSTER OWNER. \"List every site in this "+
-				"cluster\" is the portal's primary screen, and it is the read a plain owner= tier "+
-				"makes not merely unimplemented but inexpressible", id)
+			t.Fatalf("sitesAll did not return %q to a CLUSTER OWNER both organizations admitted. \"List "+
+				"every site in this cluster\" is the portal's primary screen, and it is the read a plain "+
+				"owner= tier makes not merely unimplemented but inexpressible", id)
 		}
+	}
+	outsiderID := "root-outside-" + uniqueSuffix("site")
+	seedPrincipal(t, eng, outsiderID, auth.RoleOwner)
+	outsider := sitesAllIds(t, clusterOwnerCtx(outsiderID), eng)
+	if outsider[storedMine] || outsider[storedTheirs] {
+		t.Fatal("sitesAll returned an organization's deployable to a cluster owner the organization did not admit")
 	}
 }
 

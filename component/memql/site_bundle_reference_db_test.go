@@ -28,6 +28,9 @@ func TestABeforeWriteHookIsHeldToTheSiteVersionRule(t *testing.T) {
 	}
 	user := "hook-author-" + suffix
 	seedPrincipal(t, eng, user, auth.RoleDeveloper)
+	// The developer works in the account, so it admits them: a primary person
+	// edits a client account's site only when it did (client approval).
+	admitToAccount(t, eng, account, user, auth.AccountDeveloper)
 	ctx := rankActorCtx(user, auth.RoleDeveloper)
 	siteID := "site-hook-" + suffix
 	if _, err := createSiteRaw(t, ctx, eng, map[string]any{

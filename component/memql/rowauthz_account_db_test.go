@@ -216,7 +216,12 @@ func TestAccountGrantIgnoresRemovedMembershipsAndArchivedGroups(t *testing.T) {
 	}
 }
 
-func TestAccountGrantAdmitsStaffToEveryTiedRow(t *testing.T) {
+// A primary person reads the tied rows of the client accounts that admitted
+// them, and of no other. Before client approval the staff rule (D6) made every
+// developer a standing member of every account, and this test read two
+// accounts' sites as a developer in no group; the place is now a row the
+// account wrote (client approval design, step 1).
+func TestAPrimaryPersonReadsTheTiedRowsOfTheAccountsTheyAreIn(t *testing.T) {
 	eng, _, _ := sharedReadMergeEngine(t)
 	suffix := uniqueSuffix("acctstaff")
 
@@ -224,22 +229,31 @@ func TestAccountGrantAdmitsStaffToEveryTiedRow(t *testing.T) {
 	builder := "builder-" + suffix
 	seedPrincipal(t, eng, dev, auth.RoleDeveloper)
 	seedPrincipal(t, eng, builder, auth.RoleWriter)
+	a, b, c := "staff-a-"+suffix, "staff-b-"+suffix, "staff-c-"+suffix
+	for _, account := range []string{a, b, c} {
+		seedAccountOwnedBy(t, eng, builder, auth.RoleWriter, account, account)
+	}
+	admitToAccount(t, eng, a, dev, auth.AccountViewer)
+	admitToAccount(t, eng, b, dev, auth.AccountViewer)
 
-	seedSiteFor(t, eng, "site-a-"+suffix, builder, "acct-a-"+suffix)
-	seedSiteFor(t, eng, "site-b-"+suffix, builder, "acct-b-"+suffix)
+	seedSiteFor(t, eng, "site-a-"+suffix, builder, a)
+	seedSiteFor(t, eng, "site-b-"+suffix, builder, b)
+	seedSiteFor(t, eng, "site-c-"+suffix, builder, c)
 	seedSiteFor(t, eng, "site-untied-"+suffix, builder, "")
 
-	// A developer is in NO group here. The staff rule is a rule, not rows.
 	visible := sitesVisibleTo(t, eng, dev, auth.RoleDeveloper)
 	if !visible["site-a-"+suffix] || !visible["site-b-"+suffix] {
-		t.Fatalf("staff cannot read every tied site: %v", visible)
+		t.Fatalf("a primary person cannot read the tied sites of the accounts that admitted them: %v", visible)
+	}
+	if visible["site-c-"+suffix] {
+		t.Fatal("a primary person read a tied site of an account that did not admit them")
 	}
 	// "Every TIED row", not "every row". A site belonging to no client is
-	// its owner's work, and staff reach it only if some other branch admits
-	// them -- which at developer rank the rank branch does not, because
-	// rankVisible is not declared on this concept.
+	// its owner's work, and the account arm does not reach it -- which at
+	// developer rank no other branch does either, because rankVisible is not
+	// declared on this concept.
 	if visible["site-untied-"+suffix] {
-		t.Fatal("staff read an UNTIED peer site -- the staff rule widened past what it says")
+		t.Fatal("a primary person read an UNTIED peer site -- the account arm widened past what it says")
 	}
 }
 

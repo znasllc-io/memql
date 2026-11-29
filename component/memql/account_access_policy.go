@@ -361,5 +361,17 @@ func (e *MemQLEngine) accountAccessFingerprint(ctx context.Context) string {
 		}
 		facts[account+":"+stringFromAny(accountRowPayload(state.account)["accessRevision"])] = struct{}{}
 	}
+	// A PERSON THE CLIENT BOUNDARY JUDGES reads a client account's rows by the
+	// place it gave them, so the place and its role are facts of the key: one
+	// per client account they are in (clientAccountRoles). An account's owner
+	// who holds no membership row is in no list membershipsFor returns, and
+	// this is where their account enters the key. Asked only for a judged
+	// person: everybody else's access still rests on their memberships alone,
+	// so their key stays what it was and costs no read it did not cost before.
+	if e.humanContentOperator(ctx) {
+		for account, role := range e.clientAccountRoles(ctx, ac.UserId) {
+			facts["in:"+account+":"+string(role)] = struct{}{}
+		}
+	}
 	return fingerprintAccountSet(ac.UserId, facts)
 }

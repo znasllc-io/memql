@@ -694,13 +694,18 @@ func TestSiteAccessCodesAreReadableByTheAccountsPeopleAndNotByAStranger(t *testi
 	ids := newSiteAccessIDs("tier")
 	member := "site-access-member-" + ids.owner
 	developer := "site-access-developer-" + ids.owner
+	outsideDeveloper := "site-access-outside-developer-" + ids.owner
 	stranger := "site-access-stranger-" + ids.owner
 	seedPrincipal(t, eng, ids.owner, auth.RoleWriter)
 	seedPrincipal(t, eng, member, auth.RoleWriter)
 	seedPrincipal(t, eng, developer, auth.RoleDeveloper)
+	seedPrincipal(t, eng, outsideDeveloper, auth.RoleDeveloper)
 	seedPrincipal(t, eng, stranger, auth.RoleWriter)
 	seedGroup(t, eng, "g-"+ids.account, "Acme", "account", ids.account)
 	seedMembership(t, eng, "g-"+ids.account, member, "active")
+	// A developer reads the account's codes once the account admitted them
+	// (client approval); one it did not admit reads none, as a stranger.
+	admitToAccount(t, eng, ids.account, developer, auth.AccountDeveloper)
 
 	issued := time.Now().UTC().Truncate(time.Second)
 	owner := auth.ContextWithInternalOrigin(auth.ContextWithAccess(ctx, siteAccessAs(ids.owner, auth.RoleWriter)))
@@ -745,9 +750,9 @@ func TestSiteAccessCodesAreReadableByTheAccountsPeopleAndNotByAStranger(t *testi
 		id   string
 		role auth.Role
 	}{
-		"the site's owner":                {ids.owner, auth.RoleWriter},
-		"a member of the account's group": {member, auth.RoleWriter},
-		"a developer who is in no group":  {developer, auth.RoleDeveloper},
+		"the site's owner":                 {ids.owner, auth.RoleWriter},
+		"a member of the account's group":  {member, auth.RoleWriter},
+		"a developer the account admitted": {developer, auth.RoleDeveloper},
 	} {
 		t.Run(name+" reads the code", func(t *testing.T) {
 			list, byID, byHash := reads(who.id, who.role)
@@ -762,6 +767,13 @@ func TestSiteAccessCodesAreReadableByTheAccountsPeopleAndNotByAStranger(t *testi
 		require.NotContains(t, list, ids.code, "a person in no group can list the account's codes")
 		require.NotContains(t, byID, ids.code, "a person in no group can read a code by id")
 		require.NotContains(t, byHash, ids.code, "a person in no group can resolve a code by digest")
+	})
+
+	t.Run("a developer the account did not admit reads nothing", func(t *testing.T) {
+		list, byID, byHash := reads(outsideDeveloper, auth.RoleDeveloper)
+		require.NotContains(t, list, ids.code, "a developer outside the account can list its codes")
+		require.NotContains(t, byID, ids.code, "a developer outside the account can read a code by id")
+		require.NotContains(t, byHash, ids.code, "a developer outside the account can resolve a code by digest")
 	})
 
 	t.Run("the account's people do not read a code tied to no account", func(t *testing.T) {

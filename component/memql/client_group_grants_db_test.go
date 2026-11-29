@@ -344,6 +344,12 @@ func TestBorrowedAuthorityOfAPrimaryPersonIsDecidedAsTheirOwnSession(t *testing.
 	a, b := clientGroupWorld(t)
 	admit(t, a, "primary-owner")
 	admit(t, a, "adm")
+	// adm is in "other" too, by its owner's approval. Borrowed work reaches an
+	// organization's decision through the account scope, which for a primary
+	// person is the accounts they are in (client approval); the questions
+	// below compare it with their own session about two accounts they are in.
+	// A decision about "other" still leaves the client's group out.
+	placeStaff(t, a, "other", "adm", auth.AccountViewer)
 	seedGroup(t, a, "ops", "Operations", "custom", "")
 	seedMembership(t, a, "ops", "primary-owner", "active")
 	writeGrant(t, a, auth.SubjectKindGroup, "acct-client", auth.VerbRead, clientGroupApp, auth.GrantDeny)

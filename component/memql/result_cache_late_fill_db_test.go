@@ -16,6 +16,11 @@ type pauseCacheReadKey struct{}
 type pauseCacheRead struct {
 	once         sync.Once
 	read, resume chan struct{}
+	// row is the stored id the paused read is about. Only a statement naming
+	// it is the read's own: since client approval a read first asks who the
+	// caller is (the client boundary reads a writer context's stored role,
+	// for the cache key), and that user-row read must not be where it pauses.
+	row string
 }
 
 func (h *pauseCacheRead) BeforeQuery(ctx context.Context, _ *bun.QueryEvent) context.Context {
@@ -29,6 +34,9 @@ func (h *pauseCacheRead) AfterQuery(ctx context.Context, e *bun.QueryEvent) {
 	point := strings.HasPrefix(e.Query, "SELECT * FROM public.memql_latest_node(")
 	batch := strings.Contains(e.Query, "MemoryNodes") && strings.Contains(e.Query, "id IN (")
 	if ctx.Value(pauseCacheReadKey{}) != true || e.Err != nil || !strings.HasPrefix(e.Query, "SELECT") || !(point || batch) {
+		return
+	}
+	if h.row != "" && !strings.Contains(e.Query, h.row) {
 		return
 	}
 	h.once.Do(func() {
@@ -46,7 +54,7 @@ func TestResultCacheInflightStorageReadCannotRestorePreWriteRows(t *testing.T) {
 	owner := rowAuthzCallerCtx("late-cache-owner-" + uniqueSuffix("u"))
 	todo := "late-cache-" + uniqueSuffix("todo")
 	runMutation(t, owner, eng, "createTodo", map[string]any{"todoId": todo, "title": "before"})
-	hook := &pauseCacheRead{read: make(chan struct{}), resume: make(chan struct{})}
+	hook := &pauseCacheRead{read: make(chan struct{}), resume: make(chan struct{}), row: "v1:todos:todo:" + todo}
 	db.AddQueryHook(hook)
 	ctx, cancel := context.WithTimeout(context.WithValue(owner, pauseCacheReadKey{}, true), 10*time.Second)
 	defer cancel()

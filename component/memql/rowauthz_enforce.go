@@ -252,7 +252,30 @@ func enforceRowAuthzOnPlan(plan *QueryPlan) error {
 		return nil
 	}
 	decl := rowAuthzDeclFor(conceptName)
+	// THE CLIENT BOUNDARY (client approval design, step 1; client_boundary.go)
+	// is one more AND on every bound read of a kind that records an account,
+	// whatever the kind declares. The node is symbolic, like the account and
+	// rank nodes, because this function has no caller to ask: it lowers per
+	// request to the caller's boundary predicate, the constant true for
+	// anybody the boundary does not judge, so the SQL half and the row gate
+	// (contentRowAllowed, first in rowAuthzAdmitsMode) evaluate one expression
+	// and a page is cut before the scan window, never after it
+	// (TestAPageOfAKindWithAClientsRowsComesBackFull).
+	//
+	// A KIND THAT DECLARES NO TIER is cut too, and that is why the boundary is
+	// asked before the early return below: nineteen boundary kinds declare
+	// nothing (agents, attachments, knowledge chunks, site health). For them
+	// the node is ANDed onto the root and nothing else is injected, so
+	// RowAuthzInjected stays false. That flag folds the caller into the cache
+	// key, and these kinds are read by everybody: turning it on would split
+	// every shared entry by caller for a node that lowers to true for almost
+	// all of them. A judged caller is kept apart by the `boundary:` term of
+	// planCacheSignature instead (TestAnUndeclaredKindIsCutForAJudgedReaderOnly).
+	content := accountContentConcept(conceptName)
 	if decl == nil {
+		if content {
+			plan.Root = &LogicalExpression{Op: LogicalAnd, Left: plan.Root, Right: &AccountScopeExpression{ContentConcept: conceptName}}
+		}
 		return nil
 	}
 	predicate, err := rowAuthzPredicateExpr(decl)
@@ -260,8 +283,15 @@ func enforceRowAuthzOnPlan(plan *QueryPlan) error {
 		return fmt.Errorf("query over %s: %w", conceptName, err)
 	}
 	if predicate == nil {
-		// The public tier, and only the public tier.
+		// The public tier, and only the public tier. It is never a boundary
+		// kind: its rows are everybody's by declaration.
 		return nil
+	}
+	if content {
+		// ANDed onto the tier and before the organization node below, so the
+		// boundary takes away from whatever the tier and the organization
+		// grant, and from nothing else.
+		predicate = &LogicalExpression{Op: LogicalAnd, Left: predicate, Right: &AccountScopeExpression{ContentConcept: conceptName}}
 	}
 	// Stamp the concept ON the injected node so the canonicalize-RHS pass
 	// resolves it from the DECLARATION too (memql#3172). Without this the
@@ -460,6 +490,21 @@ func rowAuthzAdmitsMode(ctx context.Context, conceptName string, id string, payl
 		return rowAuthzDeny
 	}
 
+	// THE CLIENT BOUNDARY (client approval design, step 1). Answered before
+	// every tier and every admission below, reads and writes alike, because it
+	// is not a tier and only ever takes away: a row recorded under a client
+	// account a judged person is not in is refused whatever the tier, the
+	// cluster-owner escape, the rank floor or the account grant would say. A
+	// kind that declares no tier is covered too, which is why it cannot wait
+	// for the `decl == nil` branch. It evaluates the predicate the read's SQL
+	// carries (enforceRowAuthzOnPlan), so a row the filter selected is never
+	// dropped here, and it is what decides the reads that carry no filter: an
+	// unbound query, graph expansion, a builtin's rows, a subscription. For
+	// anybody the boundary does not judge it is the constant true.
+	if !contentRowAllowed(ctx, conceptName, id, payload) {
+		return rowAuthzDeny
+	}
+
 	// NO CLIENT READS THESE ROWS, WHATEVER THE TIER SAYS (design D14). Answered
 	// before the tier because it is not a tier: the concepts on this list are
 	// reached by clients only through builtins that pass the part and the
@@ -492,32 +537,39 @@ func rowAuthzAdmitsMode(ctx context.Context, conceptName string, id string, payl
 	if conceptName == conceptAccountsAccount && organizationOperator(ctx) && accountInRowAdmits(ctx, id, write) {
 		return rowAuthzAdmit
 	}
-	if !organizationOperator(ctx) {
-		if conceptName == conceptAccountsAccount {
-			if write {
-				return rowAuthzDeny
-			}
-			scope := accountScopeFromContext(ctx)
-			if scope != nil && scope.admits(id) && organizationAppAllowsRow(ctx, id, "") {
-				return rowAuthzAdmit
-			}
+	if !organizationOperator(ctx) && conceptName == conceptAccountsAccount {
+		if write {
 			return rowAuthzDeny
 		}
-		if organizationOwnedConcept(conceptName) {
-			row := map[string]any{}
-			if json.Unmarshal(payload, &row) != nil {
+		scope := accountScopeFromContext(ctx)
+		if scope != nil && scope.admits(id) && organizationAppAllowsRow(ctx, id, "") {
+			return rowAuthzAdmit
+		}
+		return rowAuthzDeny
+	}
+	// THE MEMBER ARM OF THE ORGANIZATION-OWNED KINDS: the app allowed in the
+	// row's account and the account in the caller's scope. An organization
+	// operator skipped it, which is how primary staff reached every client's
+	// sites and campaigns. A person the client boundary judges takes it,
+	// operator or not: a client's organization rows are its data, and their
+	// scope is their allowed set (resolveAccountScope), so this is the row
+	// gate's half of the member path the organization node takes in SQL for
+	// them (accountScopeComparisonBase). Account rows, just above, keep the
+	// operator's skip: they are administration (design D14). Nobody the
+	// boundary does not judge sees a change.
+	if organizationOwnedConcept(conceptName) && (!organizationOperator(ctx) || contentEngine(ctx).humanContentOperator(ctx)) {
+		row := map[string]any{}
+		if json.Unmarshal(payload, &row) != nil {
+			return rowAuthzDeny
+		}
+		account, _ := row["accountId"].(string)
+		if !organizationAppAllowsRow(ctx, account, organizationApp(conceptName)) {
+			return rowAuthzDeny
+		}
+		if strings.TrimSpace(account) != "" {
+			scope := accountScopeFromContext(ctx)
+			if scope == nil || !scope.admits(account) {
 				return rowAuthzDeny
-			}
-			account, _ := row["accountId"].(string)
-			if !organizationAppAllowsRow(ctx, account, organizationApp(conceptName)) {
-				return rowAuthzDeny
-			}
-			if strings.TrimSpace(account) != "" {
-				scope := accountScopeFromContext(ctx)
-				if scope == nil || !scope.admits(account) {
-					return rowAuthzDeny
-				}
-
 			}
 		}
 	}

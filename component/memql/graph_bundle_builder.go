@@ -126,14 +126,28 @@ func (b *graphBundleBuilder) toBundle() *memqlv1.GraphBundle {
 		}
 	}
 
+	// AN EDGE OR A ROOT NAMES ONLY A NODE THE BUNDLE HOLDS. expandGraph writes
+	// an edge to each row a relationship reaches BEFORE the row's own admission
+	// runs (admitRowAuthzTraversal), so a row the caller may not see left its
+	// id on the edge although its node was refused. The client boundary made
+	// that common: a primary person who is not in a client account is shown a
+	// row of the primary account whose relationship reaches the client's, and
+	// the id alone says the client's row exists. Dropping, here, every edge
+	// whose end is not a node, and every root id that is not one, closes it for
+	// every tier at once, at the one place the bundle is assembled.
+	// Regression: TestAnExpansionNamesNoRowOfAClientThePersonIsNotIn.
 	var edges []*memqlv1.GraphEdge
-	if len(b.edges) > 0 {
-		edges = append(edges, b.edges...)
+	for _, edge := range b.edges {
+		if b.nodes[edge.FromId] != nil && b.nodes[edge.ToId] != nil {
+			edges = append(edges, edge)
+		}
 	}
 
 	var rootIds []string
-	if len(b.rootList) > 0 {
-		rootIds = append(rootIds, b.rootList...)
+	for _, id := range b.rootList {
+		if b.nodes[id] != nil {
+			rootIds = append(rootIds, id)
+		}
 	}
 
 	return &memqlv1.GraphBundle{
