@@ -870,6 +870,17 @@ func (s *service) executeQueryAuthored(ctx context.Context, query string, client
 		wrappedErr := memqlengine.WrapError(err)
 
 		code := classifyEngineError(err)
+		if gone, ok := callerGoneCode(ctx); ok {
+			// The caller went away first -- a closed tab, a client timeout --
+			// and the engine stopped because of it. Nobody is waiting for
+			// this answer and nothing failed on the engine's side, so it is
+			// not an ERROR (3 "context canceled" ERRORs in the 2026-11-29
+			// window); the code says what happened to a caller still reading.
+			code = gone
+			if s.logger != nil {
+				s.logger.Debug("memql query ended with its caller", "code", gone.String(), "error", err)
+			}
+		}
 		msg := strings.TrimSpace(wrappedErr.Error())
 		if msg == "" {
 			msg = "MemQL query failed."
@@ -2860,6 +2871,23 @@ func classifyEngineError(err error) codes.Code {
 	default:
 		return codes.Internal
 	}
+}
+
+// callerGoneCode reports whether the caller's own context has ended -- its
+// stream closed, or the deadline it set passed -- and the gRPC code that says
+// which. It reads the CALLER's context, never the error text: an engine-side
+// cancellation the caller did not cause (a query timeout of the engine's own,
+// a shutdown) surfaces as the same "context canceled" string while ctx is
+// still live, and that one stays an Internal error (callerGoneCode's test,
+// server_caller_gone_test.go).
+func callerGoneCode(ctx context.Context) (codes.Code, bool) {
+	if ctx == nil || ctx.Err() == nil {
+		return codes.OK, false
+	}
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return codes.DeadlineExceeded, true
+	}
+	return codes.Canceled, true
 }
 
 func buildEngineErrorMessage(err error) string {
