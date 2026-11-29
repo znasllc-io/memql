@@ -13,6 +13,7 @@ import (
 
 	"github.com/znasllc-io/memql/component/auth"
 	memorynodes "github.com/znasllc-io/memql/component/database/memory-nodes"
+	"github.com/znasllc-io/memql/core/common"
 )
 
 // The client boundary's own functions (client_boundary.go), each measured
@@ -31,8 +32,10 @@ import (
 // records the role a sign-in resolved (auth.RoleIsOwnSession). The boundary
 // therefore judges an actor built any other way by the person's STORED role:
 // a literal through auth.ContextWithAccess, rankActorCtx, FallbackFromClaims.
-// A test that builds one must seed that role (seedPrincipal), or expect the
-// read to fail with no database, which answers judged with no account at all.
+// It counts the role the actor carries only when that role is an operator's
+// and no stand-in. A test that builds such an actor must seed the stored role
+// (seedPrincipal), or expect the read to fail with no database, which answers
+// judged with no account at all.
 func ownSessionContext(t testing.TB, ctx context.Context, user string, role auth.Role) context.Context {
 	t.Helper()
 	claims := map[string]any{"sub": conceptIdentityUser + ":" + BareShortId(user)}
@@ -252,9 +255,10 @@ func TestWhoTheBoundaryJudges(t *testing.T) {
 		// decides, and with no engine it cannot be read: judged, so that a
 		// failed read never lets a primary person through unjudged.
 		{"a borrowed person whose role cannot be read", auth.ContextWithUserActor(context.Background(), "u"), true},
-		// An actor that is not a session's says nothing about who the person
-		// is, whatever role it holds: the stored role decides, and here it
-		// cannot be read.
+		// An actor that is not a session's is judged by the person's stored
+		// role, and here that cannot be read: judged, whatever role the actor
+		// holds. The one holding owner would be judged by that role as well,
+		// because it is no stand-in.
 		{"a bare actor holding the owner role, whose stored role cannot be read", actor("u", auth.RoleOwner), true},
 		{"a bare actor holding the viewer role, whose stored role cannot be read", actor("u", auth.Role("viewer")), true},
 	} {
@@ -723,10 +727,12 @@ func TestTheBoundarysExportedQuestionsAreSafeWithNoEngine(t *testing.T) {
 // The role on a context decides whom the boundary judges only in the person's
 // own session, on the actor their sign-in resolved (auth.RoleIsOwnSession).
 // Every other context the server builds for a person is judged by that
-// person's STORED role, stubbed here on the request memo. Each shape carries
-// the same roles for both people below. Only the stored role differs, and it
-// alone decides. A person's own session is judged by its role, and nothing
-// asks for the stored role.
+// person's STORED role, stubbed here on the request memo. Its own role counts
+// too, but only when it is an operator's and no stand-in. None of the shapes
+// below holds one; TestAStaleOperatorRoleOnTheContextIsStillJudged covers
+// those that do. Each shape carries the same roles for both people below.
+// Only the stored role differs, and it alone decides. A person's own session
+// is judged by its role, and nothing asks for the stored role.
 func TestWhoTheBoundaryJudgesWhenTheContextIsNotTheirSession(t *testing.T) {
 	// The compiled role ladder, so that the forwarded assertion and the
 	// persisted owner accept every role used below, whatever catalog an
@@ -932,4 +938,39 @@ func TestAStaleOperatorRoleOnTheContextIsStillJudged(t *testing.T) {
 	own := boundaryTestSession(t, "u", auth.Role("viewer"), nil)
 	require.False(t, judged(own))
 	require.False(t, storedRoleAsked(own, "u"))
+}
+
+// One request, one answer, in every context. A client's member is asked first
+// in a context that is not their own session (here a run bound on their
+// request), and the read of their stored role fails: they are judged, with
+// nothing known about them. Their own session in the same request carries the
+// same actor and inherits that judged answer, so its allowed set must come
+// from the same failed read. That is the marked account alone, never the
+// primary account or the client accounts their rows place them in.
+func TestAFailedRoleReadHoldsForTheOwnSessionOfTheSameRequest(t *testing.T) {
+	if _, err := LoadUnifiedConcepts(nil); err != nil {
+		t.Fatalf("LoadUnifiedConcepts: %v", err)
+	}
+	in := map[string]map[string]auth.AccountRole{"m": {"acme": auth.AccountViewer}}
+	own := boundaryTestSession(t, "m", auth.Role("viewer"), in)
+	e := contentEngine(own)
+	inRun := common.ContextWithRun(own, common.RunContext{RunId: "v1:work:run:r"})
+	require.False(t, auth.RoleIsOwnSession(inRun), "a call inside a run is not the person's own session")
+
+	// The run asks first. The memo's engine has no database, so the read
+	// fails and the member is judged, with no account at all.
+	require.True(t, e.humanContentOperator(inRun))
+	require.Empty(t, e.approvedOperatorAccounts(inRun))
+
+	// The member's own session, in the same request.
+	require.True(t, e.humanContentOperator(own), "the judged answer is the request's, memoised for the actor")
+	require.Empty(t, e.approvedOperatorAccounts(own), "the member's own session was given an allowed set on a failed read")
+	require.False(t, e.MayAccessAccountContent(own, "self"))
+	require.False(t, e.MayAccessAccountContent(own, "acme"))
+	primary, err := json.Marshal(map[string]any{"accountId": "self"})
+	require.NoError(t, err)
+	require.False(t, contentRowAllowed(own, "v1:commerce:quote", "q", primary), "a row under the primary account")
+	// Marked unattended, the set is the marked account alone.
+	require.Equal(t, []string{"beta"}, e.approvedOperatorAccounts(auth.ContextWithUnattendedAccount(own, "beta")))
+	require.Equal(t, e.clientBoundaryFingerprint(inRun), e.clientBoundaryFingerprint(own), "one request's answer is one key in either context")
 }

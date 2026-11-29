@@ -14,10 +14,16 @@ package memql
 // This file is what the boundary is made of. Three questions, each with one
 // answer that every caller shares:
 //
-//   - WHO IS JUDGED (humanContentOperator). A person whose own role is
-//     primary staff. Never the cluster acting for itself, never the operator
-//     credential, never a client's own people: for all of those every function
-//     here answers exactly what the engine answered before the boundary.
+//   - WHO IS JUDGED (humanContentOperator). A person who is primary staff by
+//     their stored role, or by the role on the context when that role is
+//     their own session's or is no stand-in. Never the cluster acting for
+//     itself and never the operator credential: for those every function here
+//     answers exactly what the engine answered before the boundary. A client's
+//     own people are judged in two cases. One is when their context carries an
+//     operator's role that is no stand-in (a token minted before a demotion, a
+//     pinned MCP role). The other is when their stored role could not be read
+//     in a context that is not their own session. Both fail closed. Otherwise
+//     they get exactly the answers they got before the boundary.
 //   - WHAT THEY MAY REACH (approvedOperatorAccounts). The primary account, the
 //     client accounts they are in (clientAccountRoles, read from rows on every
 //     request), and the account the server's own work is marked for.
@@ -150,6 +156,15 @@ type (
 	// The two answers differ only when the person's role changed since the
 	// stream resolved them, and one request still gives one answer. Any other
 	// actor is answered the same way in every context.
+	//
+	// A READ THAT FAILED binds every context that carries the actor for the
+	// rest of the request. contentIdentityRole memoises the failure with the
+	// person's stored role, and the judged answer memoised from it is true.
+	// The person's own session, asked later, inherits that answer, and
+	// approvedOperatorAccounts honours the same failure there
+	// (storedRoleReadFailed). So the allowed set is the marked account alone
+	// in every context, never one context's set built as if the person were
+	// known.
 	judgedActorKey struct{ actor *auth.AccessContext }
 	// contentPredicateKey is one actor's lowered predicate for one kind, under
 	// one unattended mark. The mark is part of the key because a marked and an
@@ -191,7 +206,8 @@ type contentPredicateEntry struct {
 //
 // The error is memoised with the rest. One request gives one answer, so the
 // judged test and the allowed set built from it cannot split when a read
-// fails once and succeeds the next time.
+// fails once and succeeds the next time, nor between the contexts of the
+// request, the person's own session included (storedRoleReadFailed).
 func (e *MemQLEngine) contentIdentityRole(ctx context.Context, userID string) (role auth.Role, found bool, err error) {
 	memo, _ := ctx.Value(accountScopeMemoKey{}).(*accountScopeMemo)
 	if memo == nil {
@@ -270,7 +286,8 @@ func roleIsNotTheActorsOwn(ctx context.Context, ac *auth.AccessContext) bool {
 //     (auth.RoleIsOwnSession). This is the common case, and it reads nothing.
 //     The subscription fan-out does not carry the sign-in today
 //     (subscriptionReadContext), so a live event's admission is decided at
-//     step 3 from the stored role. Task B6 of
+//     step 3: by the stored role, or by the role on the context when that is
+//     an operator's and no stand-in. Task B6 of
 //     docs/superpowers/plans/2026-11-28-client-approval-step-1.md owns that.
 //
 // The answer is memoised for the request per actor (judgedActorKey) and
@@ -329,11 +346,13 @@ func (e *MemQLEngine) judgesPerson(ctx context.Context, ac *auth.AccessContext) 
 // (auth.UnattendedAccountFromContext), so another person borrowed inside the
 // marked work is not given its account.
 //
-// ONE EXCEPTION. A person judged because their stored role could not be read
-// (step 3 of humanContentOperator) is given the marked account alone. Nobody
-// knows that they are primary staff, so the primary account is not theirs
-// either, which is what the account scope answers such a caller today
-// (`unresolved-borrowed`).
+// ONE EXCEPTION. Whenever this request's read of the person's stored role
+// failed, the set is the marked account alone, in every context of the
+// request, their own session included. That covers a person judged because
+// the read failed (step 3 of humanContentOperator), and a read that failed in
+// one context also binds the others. Nobody knows that they are primary
+// staff, so the primary account is not theirs either, which is what the
+// account scope answers such a caller today (`unresolved-borrowed`).
 //
 // A caller the boundary does not judge has no allowed set, and the answer is
 // empty: every use of this function is behind the judged test, and an answer
@@ -350,6 +369,14 @@ func (e *MemQLEngine) approvedOperatorAccounts(ctx context.Context) []string {
 		// judged this person is the read that decides whether they are known.
 		_, _, err := e.contentIdentityRole(ctx, ac.UserId)
 		identified = err == nil
+	} else {
+		// The person's own session reads nothing, but a read that failed
+		// earlier in this request still decides. A context of the same actor
+		// that was not their own session may have asked first, and the judged
+		// answer the request memoised came from that failure. A set built here
+		// as if the person were known would hand a client's member the
+		// primary account, and their client accounts, on a failed read.
+		identified = !e.storedRoleReadFailed(ctx, ac.UserId)
 	}
 	if identified {
 		set[primaryAccountBareId()] = struct{}{}
@@ -366,6 +393,24 @@ func (e *MemQLEngine) approvedOperatorAccounts(ctx context.Context) []string {
 	}
 	sort.Strings(accounts)
 	return accounts
+}
+
+// storedRoleReadFailed reports whether this request already asked for
+// userID's stored role and the read failed (the memoised contentIdentityRole
+// error). It reads nothing the request would not have read anyway. When no
+// context asked, there is no failure to honour and the answer is false. When
+// one did, contentIdentityRole answers from the memo, or finishes the one read
+// a concurrent ask began.
+func (e *MemQLEngine) storedRoleReadFailed(ctx context.Context, userID string) bool {
+	memo, _ := ctx.Value(accountScopeMemoKey{}).(*accountScopeMemo)
+	if memo == nil {
+		return false
+	}
+	if _, asked := memo.access.Load(contentIdentityKey(BareShortId(userID))); !asked {
+		return false
+	}
+	_, _, err := e.contentIdentityRole(ctx, userID)
+	return err != nil
 }
 
 // MayAccessAccountContent answers the membership boundary only: may the

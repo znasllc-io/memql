@@ -82,7 +82,8 @@ func idsVisibleTo(t *testing.T, e *MemQLEngine, ctx context.Context, call string
 // the person; a session's role is read off their user row.
 //
 // It is NOT rankActorCtx any more. That builds a bare AccessContext, which the
-// boundary judges by the person's stored role and not by the role it carries.
+// boundary judges by the person's stored role. It counts the role the actor
+// carries only when that role is an operator's and no stand-in.
 func ownSession(t testing.TB, e *MemQLEngine, user string, role auth.Role) context.Context {
 	t.Helper()
 	return contextWithAccountScopeMemo(ownSessionContext(t, context.Background(), user, role), e)

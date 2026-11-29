@@ -290,7 +290,8 @@ func TestServerMadeClusterOwnerRecognisesTheForwardedLocalDevClaimAlone(t *testi
 // beside it. Only LoadFromClaims records the role a sign-in resolved, so
 // RoleIsOwnSession is false for an actor built any other way, session()
 // above included. The client boundary (component/memql) then judges the
-// person by their STORED role.
+// person by their STORED role, counting the actor's own role only when that
+// is an operator's and no stand-in.
 func ownSessionContext(t *testing.T, id string, role Role, extra map[string]any) context.Context {
 	t.Helper()
 	claims := map[string]any{"sub": id}

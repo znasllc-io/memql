@@ -246,8 +246,10 @@ func personSession(ctx context.Context) (*AccessContext, string) {
 // still pass RequirePersonSession.
 //
 // The subscription fan-out (component/memql subscriptionReadContext) does not
-// carry the sign-in today, so this is false there too, and every live event a
-// stream admits is judged by the stored role. Task B6 of
+// carry the sign-in today, so this is false there too. Every live event a
+// stream admits is then judged as for any context that is not the person's
+// own session: by the stored role, or by the role on the context when that is
+// an operator's and no stand-in. Task B6 of
 // docs/superpowers/plans/2026-11-28-client-approval-step-1.md owns that.
 //
 // For the client boundary's judged test (component/memql client_boundary.go):
