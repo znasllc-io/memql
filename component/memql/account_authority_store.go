@@ -164,6 +164,23 @@ func validateAccountAuthorityAppend(ctx context.Context, db bun.IDB, node *memor
 				}
 			}
 		}
+		// THE PRIMARY OWNER STANDS IN on the create of a client account that
+		// primary staff below the owner make (account_stand_in.go). Here, under
+		// the authority lock, so the decision reads the same self row the pass
+		// naming the primary owner writes and cannot race it. Only with no
+		// stored row: an update never moves an owner.
+		if !found && owner != "" && stringFromAny(next["status"]) == "active" {
+			stood, err := standInAccountOwner(ctx, db, node.ID, owner)
+			if err != nil {
+				return err
+			}
+			if stood != owner {
+				if err := standInPayload(node, next, stood); err != nil {
+					return err
+				}
+				owner = stood
+			}
+		}
 		if owner == "" && stringFromAny(next["status"]) == "active" {
 			// The self seed precedes the first ownership ceremony. Existing
 			// unowned rows are repaired only from one unambiguous cluster owner.

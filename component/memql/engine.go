@@ -1449,6 +1449,15 @@ func (e *MemQLEngine) planCacheSignature(ctx context.Context, plan *QueryPlan) s
 	// an account term, so every other read's key is byte-identical.
 	if treeHasAccountScope(plan.Root) {
 		signature = "account:" + e.accountScopeFor(ctx).fingerprint + ":" + e.accountAccessFingerprint(ctx) + "\x1f" + signature
+		// The account-row arm (InAccount) lowers to the caller's own client
+		// accounts. A place given or removed changes that answer without
+		// changing who the caller is or writing the account concept, so the
+		// key carries a digest of the caller's account=role pairs. Only on a
+		// tree carrying that arm (reads of v1:accounts:account), so every other
+		// read's key stays byte-identical and pays no extra read.
+		if treeHasAccountInRow(plan.Root) {
+			signature = "clientAccounts:" + e.clientAccountRolesFingerprint(ctx) + "\x1f" + signature
+		}
 	}
 	if treeHasAccountScope(plan.Root) || planIsUnbound(plan) {
 		signature = "organization:" + e.organizationAuthorizationFingerprint(ctx) + "\x1f" + signature

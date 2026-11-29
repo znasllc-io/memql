@@ -87,6 +87,15 @@ type AccountScopeExpression struct {
 	// It asks organizationOperator and accountsStaff, the predicates the row
 	// gate branches on, so the SQL half and the gate cannot disagree.
 	RankExempt bool
+	// InAccount makes the node the caller's own client accounts, as a test of
+	// the row's id: an organization operator reads the row of an account they
+	// are in (client approval, account_stand_in.go). It lowers to a match on
+	// the row id against both spellings of every account in the caller's
+	// clientAccountRoles, or to false when they are in none or are not an
+	// operator. The fields above are ignored. v1:accounts:account ORs it
+	// beside RankExempt; the row gate's twin is accountInRowAdmits, and both
+	// read operatorClientAccounts, so they cannot disagree.
+	InAccount bool
 }
 
 func (*AccountScopeExpression) isExpressionNode() {}
@@ -658,6 +667,22 @@ func treeHasAccountScope(expr ExpressionNode) bool {
 	}
 }
 
+// treeHasAccountInRow reports whether a tree carries the account-row arm
+// (AccountScopeExpression.InAccount), so only reads of v1:accounts:account pay
+// for the caller's client accounts in their cache key.
+func treeHasAccountInRow(expr ExpressionNode) bool {
+	switch n := expr.(type) {
+	case *AccountScopeExpression:
+		return n.InAccount
+	case *LogicalExpression:
+		return treeHasAccountInRow(n.Left) || treeHasAccountInRow(n.Right)
+	case *NotExpression:
+		return treeHasAccountInRow(n.Target)
+	default:
+		return false
+	}
+}
+
 // accountScopeComparison renders one request's answer.
 //
 // Three cases, exactly the record's table:
@@ -675,6 +700,9 @@ func (e *MemQLEngine) accountScopeComparison(ctx context.Context, n *AccountScop
 func (e *MemQLEngine) accountScopeComparisonBase(ctx context.Context, n *AccountScopeExpression) ExpressionNode {
 	if n.RankExempt {
 		return &constantBoolExpression{value: !organizationOperator(ctx) || accountsStaff(ctx)}
+	}
+	if n.InAccount {
+		return e.accountInRowComparison(ctx)
 	}
 	field := strings.TrimSpace(n.Field)
 	if n.Organization && organizationOperator(ctx) {

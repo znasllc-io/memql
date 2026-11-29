@@ -289,13 +289,26 @@ func enforceRowAuthzOnPlan(plan *QueryPlan) error {
 		// Regressions: TestAPageFullOfHigherRankedRowsDoesNotReadAsExhaustion
 		// and TestADeveloperReadsAndEditsAnOwnersAccount (db), and
 		// TestAnAccountsReadCarriesTheTierForOperatorsOnly.
+		//
+		// The InAccount arm is the client approval addition: an operator the
+		// tier binds (an admin) also reads the row of an account they are in.
+		// The primary owner now stands in as owner of an account an admin
+		// creates, which takes it out of the admin's tier; without this arm
+		// they would lose the account they just made. Its row-gate twin is
+		// accountInRowAdmits, directly after the accountsStaff admission.
+		// Regressions: TestAnAdminStillReadsAndEditsTheAccountTheyCreated and
+		// TestAPageOfAccountsIsFullForAnAdminInSome (db).
 		predicate = &LogicalExpression{
 			Op:   LogicalAnd,
 			Left: &AccountScopeExpression{Field: "id", Organization: true, RowID: true},
 			Right: &LogicalExpression{
-				Op:    LogicalOr,
-				Left:  predicate,
-				Right: &AccountScopeExpression{RankExempt: true},
+				Op: LogicalOr,
+				Left: &LogicalExpression{
+					Op:    LogicalOr,
+					Left:  predicate,
+					Right: &AccountScopeExpression{RankExempt: true},
+				},
+				Right: &AccountScopeExpression{InAccount: true},
 			},
 		}
 	}
@@ -469,6 +482,14 @@ func rowAuthzAdmitsMode(ctx context.Context, conceptName string, id string, payl
 	// (@requiresRank on the account mutations) still decide who may call.
 	// The SQL half is the RankExempt arm in enforceRowAuthzOnPlan.
 	if conceptName == conceptAccountsAccount && accountsStaff(ctx) {
+		return rowAuthzAdmit
+	}
+	// AN OPERATOR IN A CLIENT ACCOUNT reads that account's row, and writes it
+	// at Developer or above by the role the account gave them (client
+	// approval, account_stand_in.go): the admin who created an account the
+	// primary owner now owns keeps it. The SQL half is the InAccount arm in
+	// enforceRowAuthzOnPlan. Any other caller falls through unchanged.
+	if conceptName == conceptAccountsAccount && organizationOperator(ctx) && accountInRowAdmits(ctx, id, write) {
 		return rowAuthzAdmit
 	}
 	if !organizationOperator(ctx) {

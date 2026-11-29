@@ -14,6 +14,10 @@ import (
 	"github.com/znasllc-io/memql/core/common"
 )
 
+// accountAccessEngineActor is the createdBy of a row the engine writes through
+// accountAccessWriter with no acting person.
+const accountAccessEngineActor = "system:account-access"
+
 // accountAccessWriter is the closed transaction writer of account access.
 // It is a type rather than two closures inside changeAccountAccess so that a
 // writer other than the builtin (the client approval boundary pass, which has
@@ -73,7 +77,15 @@ func (w *accountAccessWriter) appendRow(ctx context.Context, concept, id string,
 	if err := json.Unmarshal(encoded, &normalized); err != nil {
 		return err
 	}
-	params := memorynodes.CreateParams{Actor: w.actor, ID: BareShortId(id), Payload: normalized, Clock: func() time.Time { return now }}
+	// The row's createdBy is never empty (memorynodes refuses a write with no
+	// actor), so an engine write (w.actor "", the creator's place) is recorded
+	// as accountAccessEngineActor. Only createdBy: addedBy, removedBy and
+	// clientApprovedBy keep w.actor, where empty means "no person did this".
+	createdBy := w.actor
+	if createdBy == "" {
+		createdBy = accountAccessEngineActor
+	}
+	params := memorynodes.CreateParams{Actor: createdBy, ID: BareShortId(id), Payload: normalized, Clock: func() time.Time { return now }}
 	if w.e.metadataCollector != nil {
 		params.Metadata = w.e.metadataCollector.Collect(ctx)
 	}

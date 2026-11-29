@@ -2050,6 +2050,16 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 	// subscriber alone would have raced a client's read-your-writes.
 	e.InvalidateCacheForConcept(conceptMeta.Name)
 
+	// THE CREATOR OF A CLIENT ACCOUNT the primary owner stood in for gets a
+	// Developer place in it (account_stand_in.go). After the row is stored
+	// and announced, so the place follows an account that exists; only on
+	// the account's first version, since an update never moves the owner.
+	// placeCreatorAfterCreate reads the stored row to learn whether the store
+	// stood somebody in, and never fails this write.
+	if conceptMeta.Name == conceptAccountsAccount && !meta.priorExisted {
+		e.placeCreatorAfterCreate(ctx, result.ID, payload)
+	}
+
 	bundle := &memqlv1.GraphBundle{
 		Nodes:   []*memqlv1.MemoryNode{apiNode},
 		RootIds: []string{apiNode.Id},
