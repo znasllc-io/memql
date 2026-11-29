@@ -208,9 +208,10 @@ type accountScopeMemo struct {
 	// the request's context and must not inherit the outer caller's places.
 	clientRoles map[string]*clientRolesEntry
 	// primaryStaff is "does this person's own row say primary staff", per
-	// user, for the grant resolver's question of which groups bind them
-	// (graphGrantSource.GroupsBinding). A request resolves a person's grants
-	// once per group set it asks about, and this keeps the role read at one.
+	// user, for the question of which groups bind a subject whose role is a
+	// stand-in (graphGrantSource.GroupsBinding). It keeps that role read at
+	// one per person per request; a subject whose role is its own never
+	// creates an entry.
 	primaryStaff map[string]*primaryStaffEntry
 }
 

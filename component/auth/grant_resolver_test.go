@@ -594,31 +594,38 @@ func TestAFailedGrantReadIsNotedForWhoeverAskedAndSwallowedForEveryoneElse(t *te
 	}
 }
 
-// bindingGrantSource is a counting source that also says which of a person's
-// groups bind them: for the people named in `unbound`, the groups listed there
-// are left out. It stands for the engine's source, which leaves a client
-// account's groups out for primary staff.
+// bindingGrantSource is a counting source that also says which of a subject's
+// groups bind them in a decision about the cluster: for the people named in
+// `unbound`, the groups listed there are left out. It stands for the engine's
+// source, which leaves a client account's groups out for primary staff.
 type bindingGrantSource struct {
 	countingGrantSource
 	unbound map[string]map[string]bool
 	asked   int
 }
 
-func (s *bindingGrantSource) GroupsBinding(_ context.Context, userId string, groupIds []string) []string {
+func (s *bindingGrantSource) GroupsBinding(_ context.Context, subject Subject) []string {
 	s.asked++
 	out := []string{}
-	for _, g := range groupIds {
-		if !s.unbound[userId][g] {
+	for _, g := range subject.GroupIds {
+		if !s.unbound[subject.UserId][g] {
 			out = append(out, g)
 		}
 	}
 	return out
 }
 
+// The optional interface is the one the resolver asks. A change of its
+// signature that left this double behind would turn every test below into a
+// test of "no source says which groups bind"; this line makes it a build
+// error instead.
+var _ GroupBindingSource = (*bindingGrantSource)(nil)
+
 // TestAGroupThatDoesNotBindASubjectDecidesNothingForThem: rule 2 of the
-// resolver is "the subject's group grants replace the role's answer". A group
-// the source says does not bind a subject is left out of that level for them,
-// allow and deny alike, and binds everybody else in it as before.
+// resolver is "the subject's group grants replace the role's answer". In a
+// decision about the cluster, a group the source says does not bind a subject
+// is left out of that level for them, allow and deny alike, and binds
+// everybody else in it as before.
 func TestAGroupThatDoesNotBindASubjectDecidesNothingForThem(t *testing.T) {
 	grantTestCatalog(t)
 	const app = "app:deployables"
@@ -669,9 +676,49 @@ func TestAGroupThatDoesNotBindASubjectDecidesNothingForThem(t *testing.T) {
 	}
 }
 
+// TestADecisionAboutAnAccountBindsEveryGroupItCarries: which groups bind is a
+// question about the cluster. A subject whose decision is about an account
+// (Subject.Account) carries the groups of that account, and every one of them
+// decides for the subject: the source is not asked, so the group it would
+// leave out for the cluster binds here, deny and allow alike.
+func TestADecisionAboutAnAccountBindsEveryGroupItCarries(t *testing.T) {
+	grantTestCatalog(t)
+	const app = "app:deployables"
+	const part = "app:deployables/publish"
+	src := &bindingGrantSource{
+		countingGrantSource: countingGrantSource{
+			user: map[string][]Grant{},
+			group: map[string][]Grant{
+				"g-client": {{Verb: VerbRead, Resource: app, Effect: GrantDeny, SubjectId: "g-client"}, {Verb: VerbExecute, Resource: part, Effect: GrantAllow, SubjectId: "g-client"}},
+			},
+		},
+		unbound: map[string]map[string]bool{"staff": {"g-client": true}},
+	}
+	installGrantFake(t, src)
+	about := Subject{Role: "user", UserId: "staff", GroupIds: []string{"g-client"}, Account: "acme"}
+	ctx := context.Background()
+
+	if d := DecideFor(ctx, about, VerbRead, app); d.Held || d.Source != SourceGroup || d.SourceId != "g-client" {
+		t.Fatalf("the account's group did not bind the subject in a decision about that account: %+v", d)
+	}
+	if d := DecideFor(ctx, about, VerbExecute, part); !d.Held || d.Source != SourceGroup {
+		t.Fatalf("the account's group's allow did not reach the subject in a decision about that account: %+v", d)
+	}
+	for _, d := range EffectiveCapabilities(ctx, about) {
+		if d.Resource == app && d.Verb == VerbRead && d.Held {
+			t.Fatalf("the effective set of a decision about the account ignored the group's deny: %+v", d)
+		}
+	}
+	if src.asked != 0 {
+		t.Fatalf("a decision about an account asked which groups bind %d times, want 0", src.asked)
+	}
+}
+
 // TestAskingWhichGroupsBindIsPartOfTheRequestsOneRead: the question is asked
 // with the group read it narrows, so the request memo covers it, and a subject
-// none of whose groups bind them costs no group read at all.
+// none of whose groups bind them costs no group read at all. The memo keeps a
+// decision about an account apart from one about the cluster: the two can
+// carry the same person and the same groups and still read different grants.
 func TestAskingWhichGroupsBindIsPartOfTheRequestsOneRead(t *testing.T) {
 	grantTestCatalog(t)
 	src := &bindingGrantSource{
@@ -680,14 +727,30 @@ func TestAskingWhichGroupsBindIsPartOfTheRequestsOneRead(t *testing.T) {
 	}
 	installGrantFake(t, src)
 	staff := Subject{Role: "user", UserId: "staff", GroupIds: []string{"g-client"}}
+	about := staff
+	about.Account = "acme"
 
-	ctx := ContextWithGrantMemo(context.Background())
-	CapableFor(ctx, staff, VerbRead, "app:deployables")
-	CapableFor(ctx, staff, VerbExecute, "app:deployables/publish")
-	if src.asked != 1 {
-		t.Fatalf("two questions in one request asked which groups bind %d times, want 1", src.asked)
-	}
-	if src.reads != 1 {
-		t.Fatalf("a subject none of whose groups bind them cost %d reads, want 1 (the user read alone)", src.reads)
+	for _, order := range []struct {
+		name  string
+		first Subject
+		then  Subject
+	}{{"the cluster first", staff, about}, {"the account first", about, staff}} {
+		src.asked, src.reads = 0, 0
+		ctx := ContextWithGrantMemo(context.Background())
+		for _, subject := range []Subject{order.first, order.then, order.first, order.then} {
+			held := CapableFor(ctx, subject, VerbRead, "app:deployables")
+			CapableFor(ctx, subject, VerbExecute, "app:deployables/publish")
+			if want := subject.Account == ""; held != want {
+				t.Fatalf("%s: read for the subject about %q = %v, want %v (one question was served the other's grants)", order.name, subject.Account, held, want)
+			}
+		}
+		if src.asked != 1 {
+			t.Fatalf("%s: eight questions in one request asked which groups bind %d times, want 1", order.name, src.asked)
+		}
+		// The cluster's subject: the user read alone, since none of its groups
+		// bind it. The account's subject: the user read and the group read.
+		if src.reads != 3 {
+			t.Fatalf("%s: the request cost %d reads, want 3", order.name, src.reads)
+		}
 	}
 }

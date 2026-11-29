@@ -45,36 +45,35 @@ func (s graphGrantSource) ActiveGrantsForGroups(ctx context.Context, groupIds []
 	return s.engine.grantsForSubjects(ctx, auth.SubjectKindGroup, conceptIdentityGroup, groupIds)
 }
 
-// The engine's source answers which groups bind a person, so the resolver's
+// The engine's source answers which groups bind a subject, so the resolver's
 // one group read asks it. A rename of the method below would silently turn the
 // rule off (the interface is optional); this line makes it a build error.
 var _ auth.GroupBindingSource = graphGrantSource{}
 
-// GroupsBinding implements auth.GroupBindingSource: of a person's groups, the
-// ones whose grants take part in their decisions.
+// GroupsBinding implements auth.GroupBindingSource: of a subject's groups, the
+// ones whose grants take part in a decision about the cluster.
 //
-// A CLIENT ACCOUNT'S GROUP DOES NOT BIND PRIMARY STAFF (client approval design,
-// "Decisions made while building"). When the person's STORED role is a cluster
-// operator's (unscoped, admin rank or above), every group tied to a client
+// A CLIENT ACCOUNT'S GROUP BINDS A PRIMARY PERSON ONLY IN A DECISION ABOUT THAT
+// ACCOUNT (client approval design, "Decisions made while building"). For a
+// decision about the cluster, when the person is primary staff (a cluster
+// operator: unscoped, admin rank or above), every group tied to a client
 // account -- its accountId is neither empty nor `self`, whatever the group's
-// kind -- is left out, for an allow as for a deny. Client approval puts primary
-// people in clients' groups as a matter of course: the account admits them,
-// the primary owner stands in for an account staff create, the one-time pass
-// records who already works there. A group grant replaces the role's answer
-// for every member, so without this a client's `deny` on its own group would
-// bar the cluster owner from an app on the whole cluster, and its `allow`
-// would hand a primary admin an app their role does not hold.
+// kind -- is left out, for an allow as for a deny. Client approval puts
+// primary people in clients' groups as a matter of course: the account admits
+// them, the primary owner stands in for an account staff create, the one-time
+// pass records who already works there. A group grant replaces the role's
+// answer for every member, so without this a client's `deny` on its own group
+// would bar the cluster owner from an app on the whole cluster, and its
+// `allow` would hand a primary admin an app their role does not hold.
 //
-// EVERY DECISION, the ones made per organization included.
-// organizationCapabilityDecision narrows a subject to the groups of the one
-// account it decides for, and for primary staff nothing of a client account
-// is then left: an operator who is a member of a client's group reads that
-// organization's data as every operator does, whatever the group denies.
-// Before this rule a deny there hid from an operator in the group what every
-// other operator kept reading, and an allow gave them what nobody else of
-// their role had: being placed in a client's group changed what they might
-// do. A deny naming the PERSON still binds them
-// (app's TestScopedEmailStatisticsThroughWireHonorsOrganizationDenials).
+// NOT ASKED FOR A DECISION ABOUT AN ACCOUNT. organizationCapabilityDecision
+// narrows its subject to the groups of the one account it decides for and
+// names that account on it (auth.Subject.Account); auth.readGrants then binds
+// every group the subject carries. So inside the account the client's group
+// binds a primary person as it binds the client's own people: a deny there
+// keeps them out of that organization's data
+// (app's TestScopedEmailStatisticsThroughWireHonorsOrganizationDenials), and a
+// decision about another account never carries the group.
 //
 // WHAT IS LEFT ALONE. Anybody who is not primary staff, a custom group tied to
 // no account, and a group of the primary account answer exactly as before.
@@ -82,10 +81,21 @@ var _ auth.GroupBindingSource = graphGrantSource{}
 // client shares with its group (a machine, a Library file) still reaches a
 // primary person the account placed in it.
 //
-// THE STORED ROLE, never the role a call carries: an app session or a
-// delegated one of the owner's runs at a lower role and is still the owner's,
-// and that is the evidence the rest of client approval judges primary staff by
-// (accountAccessState.operator, clientAccountRoles).
+// WHOSE ROLE, AND WHAT IT COSTS. This is asked on every request that resolves
+// a capability for the cluster, and most people with groups are a client's
+// own, so the ordinary case reads nothing: a subject's role is the person's
+// own unless the subject is Unranked, and it answers. An Unranked subject
+// carries a stand-in (borrowed authority runs as writer), which would call the
+// cluster owner a client's person; for it the role the person's row stores
+// decides, read once per request, and only after the groups' accounts (which
+// the request has already resolved) show a client account's group to leave
+// out. The resolver consults no grants for an Unranked subject today
+// (auth.DecideFor answers from the role alone), so no gate reaches that read;
+// it is here so that whoever asks about such a subject is not answered from
+// the stand-in. A subject that is not Unranked and still carries a role below
+// the person's own (restored work with no recorded grant runs as writer) is
+// judged by the role it carries, so a client's group binds it as before this
+// rule.
 //
 // A FAILED READ LEAVES THE GROUPS AS THEY WERE, and is noted for a reader that
 // would rather refuse. Leaving groups out on a failure would take their
@@ -93,21 +103,17 @@ var _ auth.GroupBindingSource = graphGrantSource{}
 // Leaving them in is the answer before this rule.
 //
 // Regressions: client_group_grants_db_test.go (two engines), and for the
-// resolver's half component/auth TestAGroupThatDoesNotBindASubjectDecidesNothingForThem.
-func (s graphGrantSource) GroupsBinding(ctx context.Context, userId string, groupIds []string) []string {
+// resolver's half component/auth
+// TestAGroupThatDoesNotBindASubjectDecidesNothingForThem and
+// TestADecisionAboutAnAccountBindsEveryGroupItCarries.
+func (s graphGrantSource) GroupsBinding(ctx context.Context, subject auth.Subject) []string {
 	e := s.engine
-	userId = strings.TrimSpace(userId)
+	groupIds := subject.GroupIds
+	userId := strings.TrimSpace(subject.UserId)
 	if e == nil || userId == "" || len(groupIds) == 0 {
 		return groupIds
 	}
-	// The role first: one row by id. Most people with groups are a client's
-	// own, and for them this is the whole cost of the rule.
-	staff, err := e.storedPrimaryStaff(ctx, userId)
-	if err != nil {
-		auth.NoteReadFailure(ctx, err)
-		return groupIds
-	}
-	if !staff {
+	if !subject.Unranked && !auth.IsClusterOperator(subject.Role) {
 		return groupIds
 	}
 	// Each group's account, from the membership resolution the request has
@@ -120,6 +126,21 @@ func (s graphGrantSource) GroupsBinding(ctx context.Context, userId string, grou
 			continue
 		}
 		binding = append(binding, group)
+	}
+	if len(binding) == len(groupIds) {
+		// No client account's group among them: nothing to leave out, and no
+		// role worth reading.
+		return groupIds
+	}
+	if subject.Unranked {
+		staff, err := e.storedPrimaryStaff(ctx, userId)
+		if err != nil {
+			auth.NoteReadFailure(ctx, err)
+			return groupIds
+		}
+		if !staff {
+			return groupIds
+		}
 	}
 	return binding
 }

@@ -16,9 +16,11 @@ package auth
 //  2. Overlay the actor's active GROUP grants. Any active group grant on the
 //     pair replaces the role's answer; if the actor's groups disagree, deny
 //     wins within the level, since no group is more specific than another.
-//     Only the groups that BIND the actor take part (GroupBindingSource): a
-//     client account's group does not bind primary staff, so its grants decide
-//     nothing for them, allow and deny alike.
+//     In a decision about the cluster (Subject.Account empty) only the groups
+//     that BIND the actor take part (GroupBindingSource): a client account's
+//     group does not follow primary staff outside that account, so there its
+//     grants decide nothing for them, allow and deny alike. A decision about
+//     an account carries that account's groups, and all of them take part.
 //  3. Overlay the actor's own USER grants. An active user grant replaces
 //     whatever the previous levels said.
 //
@@ -84,11 +86,20 @@ const (
 // actor's ACTIVE memberships, resolved by the installed MembershipSource and
 // memoised by the engine per request. Unranked marks a non-principal, whose
 // grants are not consulted -- see the header.
+//
+// Account says WHAT THE DECISION IS ABOUT: the bare id of one account, or
+// empty for a decision about the cluster. It is set by the one place that
+// decides for an organization (component/memql's
+// organizationCapabilityDecision, which narrows GroupIds to that account's
+// groups in the same step) and by nothing a request carries. It changes one
+// thing here: which groups bind is asked only for a decision about the cluster
+// (GroupBindingSource).
 type Subject struct {
 	Role     Role
 	UserId   string
 	GroupIds []string
 	Unranked bool
+	Account  string
 }
 
 // Grant is one v1:rbac:grant row as the resolver sees it: the pair it names
@@ -124,40 +135,50 @@ type GrantSource interface {
 }
 
 // GroupBindingSource is an OPTIONAL answer a GrantSource gives: which of a
-// person's groups bind them, that is, whose grants take part in the group
-// level of their decisions.
+// subject's groups bind them in a decision ABOUT THE CLUSTER, that is, whose
+// grants take part in the group level of that decision.
 //
 // WHY THE QUESTION EXISTS. A group grant replaces the role's answer for every
 // member of the group. That is right for a group whose members are its own
-// people, and wrong for a CLIENT ACCOUNT'S group that holds somebody from the
-// primary side: placing the cluster owner or a primary developer in a client's
-// account (the account admits them, the primary owner stands in for it, a
-// one-time pass records who already works there) must not change what they may
-// do anywhere else. Without this a client's `deny` on its own group bars the
-// cluster owner the moment he is placed in it, and its `allow` hands a primary
-// admin an app their role does not hold. The grant writer's rank rule cannot
-// prevent either: it is asked when the grant is written, and the membership
-// can come afterwards.
+// people, and wrong OUTSIDE THE ACCOUNT for a CLIENT ACCOUNT'S group that
+// holds somebody from the primary side: placing the cluster owner or a primary
+// developer in a client's account (the account admits them, the primary owner
+// stands in for it, a one-time pass records who already works there) must not
+// change what they may do anywhere else. Without this a client's `deny` on its
+// own group bars the cluster owner from an app on the whole cluster the moment
+// he is placed in it, and its `allow` hands a primary admin an app their role
+// does not hold. The grant writer's rank rule cannot prevent either: it is
+// asked when the grant is written, and the membership can come afterwards.
+//
+// WHY ONLY FOR THE CLUSTER. Inside its account the group is the client's own
+// instrument: a deny on it is how a client keeps a person, primary staff
+// included, out of its organization's data, and that control stays. A decision
+// about an account says so on its subject (Subject.Account) and carries the
+// groups of that account only, so readGrants does not ask and all of them
+// bind.
 //
 // WHY HERE. Subjects are built in several places (SubjectFromContext, the
-// engine's own gates, a read about a named person, a per-organization
-// decision), and every one of them reaches its group grants through
-// readGrants. Asking there gives every gate one answer. Narrowing the
-// memberships themselves would not do: a person's group ids also decide what
-// is SHARED with them (a machine, a Library file), and those are not grants.
+// engine's own gates, a read about a named person), and every one of them
+// reaches its group grants through readGrants. Asking there gives every gate
+// that decides for the cluster one answer. Narrowing the memberships
+// themselves would not do: a person's group ids also decide what is SHARED
+// with them (a machine, a Library file), and those are not grants.
 //
-// WHY THE SOURCE ANSWERS. The rule needs two facts this package cannot read:
-// the role the person's row stores, and the account each group is tied to.
-// The source reads rows; this package only asks. A source that does not
-// implement the interface binds every group, which is the rule before this
-// one and what every test double gets.
+// WHY THE SOURCE ANSWERS, AND WHY IT IS HANDED THE SUBJECT. The rule needs
+// facts this package cannot read: the account each group is tied to and, for a
+// subject whose role is a stand-in (Unranked), the role the person's row
+// stores. The source reads rows; this package only asks. The whole subject
+// goes with the question so that a role which is the person's own answers
+// without a read: this is asked on every request that resolves a capability.
+// A source that does not implement the interface binds every group, which is
+// the rule before this one and what every test double gets.
 //
-// The answer is a subset of groupIds in the spelling given. A source that
-// cannot read what it needs returns groupIds unchanged and notes the failure
+// The answer is a subset of subject.GroupIds in the spelling given. A source
+// that cannot read what it needs returns them unchanged and notes the failure
 // (NoteReadFailure): a failed read must never turn into "no groups", which
 // would take their group's apps from every client's people.
 type GroupBindingSource interface {
-	GroupsBinding(ctx context.Context, userId string, groupIds []string) []string
+	GroupsBinding(ctx context.Context, subject Subject) []string
 }
 
 // MembershipSource answers a person's ACTIVE group ids. Implemented by
@@ -488,11 +509,13 @@ func readGrants(ctx context.Context, src GrantSource, subject Subject) (user, gr
 	} else {
 		NoteReadFailure(ctx, err)
 	}
-	// The groups that bind this subject, asked once here because every gate's
-	// group grants are read here (GroupBindingSource says why).
+	// Which of the subject's groups bind is a question about the CLUSTER,
+	// asked once here because every gate's group grants are read here
+	// (GroupBindingSource says why). A decision about an account carries that
+	// account's groups, and every one of them binds.
 	groups := subject.GroupIds
-	if binding, ok := src.(GroupBindingSource); ok && len(groups) > 0 {
-		groups = binding.GroupsBinding(ctx, subject.UserId, groups)
+	if binding, ok := src.(GroupBindingSource); ok && subject.Account == "" && len(groups) > 0 {
+		groups = binding.GroupsBinding(ctx, subject)
 	}
 	if len(groups) > 0 {
 		if g, err := src.ActiveGrantsForGroups(ctx, groups); err == nil {
@@ -508,6 +531,11 @@ func readGrants(ctx context.Context, src GrantSource, subject Subject) (user, gr
 // one value: a nested call under borrowed or system authority shares the
 // request's context, and a memo that remembered the outer caller's grants
 // would hand them to the inner one.
+//
+// The account a decision is about is part of the key. A decision about the
+// cluster and one about an account can name the same person with the same
+// groups and still read different grants (readGrants asks which groups bind
+// only for the cluster), and one request asks both.
 type grantMemo struct {
 	mu      sync.Mutex
 	entries map[string]*grantMemoEntry
@@ -524,7 +552,7 @@ type grantMemoKey struct{}
 func (m *grantMemo) entryFor(subject Subject) *grantMemoEntry {
 	groups := append([]string(nil), subject.GroupIds...)
 	sort.Strings(groups)
-	key := subject.UserId + "\x1f" + strings.Join(groups, "\x1e")
+	key := subject.UserId + "\x1f" + subject.Account + "\x1f" + strings.Join(groups, "\x1e")
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.entries == nil {
