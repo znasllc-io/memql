@@ -28,6 +28,11 @@ type accountAccessState struct {
 	invitations            map[string]memorynodes.MemoryNode
 }
 
+// errAccountUnavailable is loadAccountAccess's answer for an account that is
+// missing or not active. A sentinel so a caller decides with errors.Is rather
+// than by the text (the hand-on completes such an intent with nothing moved).
+var errAccountUnavailable = errors.New("account_unavailable: this account is not active")
+
 // Only the reduced, authorized roster is returned by accountAccessBuiltin.
 func loadAccountAccess(ctx context.Context, db bun.IDB, accountID string) (*accountAccessState, error) {
 	account, found, err := authorityRow(ctx, db, conceptAccount, accountID)
@@ -35,7 +40,7 @@ func loadAccountAccess(ctx context.Context, db bun.IDB, accountID string) (*acco
 		return nil, err
 	}
 	if !found || stringFromAny(accountRowPayload(account)["status"]) != "active" {
-		return nil, errors.New("account_unavailable: this account is not active")
+		return nil, errAccountUnavailable
 	}
 	s := &accountAccessState{account: account, users: map[string]memorynodes.MemoryNode{}, groups: map[string]memorynodes.MemoryNode{}, members: map[string]memorynodes.MemoryNode{}, invitations: map[string]memorynodes.MemoryNode{}}
 	for _, entry := range []struct {
@@ -363,6 +368,7 @@ func (e *MemQLEngine) accountAccessOperation(ctx context.Context, args map[strin
 	defer cancel()
 	var answer map[string]any
 	var written []memorynodes.Node
+	handOnsRecorded := true
 	err := e.database().RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
 		if _, err := tx.ExecContext(ctx, accountAuthorityLock); err != nil {
 			return err
@@ -391,7 +397,7 @@ func (e *MemQLEngine) accountAccessOperation(ctx context.Context, args map[strin
 			// The hand-on's intent commits with the removal, so a crash, a
 			// timeout or a replica change after the commit cannot lose it
 			// (account_row_pass.go).
-			if err := e.recordAccountHandOns(ctx, tx, accountID, removedFromAccount(accountID, written)); err != nil {
+			if handOnsRecorded, err = e.recordAccountHandOns(ctx, tx, accountID, removedFromAccount(accountID, written)); err != nil {
 				return err
 			}
 		}
@@ -412,15 +418,26 @@ func (e *MemQLEngine) accountAccessOperation(ctx context.Context, args map[strin
 	e.announceAccountAccessWrites(ctx, ac.UserId, written)
 	// Work the hand-on now rather than wait for the next run, after the
 	// commit (it writes through e.Execute on its own connections) and under a
-	// deadline of its own: the request's is nearly spent by now. The removal
-	// is the authority decision and stands whatever the hand-on does; an
-	// intent it could not finish stays open for the next run, so its error is
-	// logged and the caller's answer is unchanged.
-	if len(removedFromAccount(accountID, written)) > 0 {
+	// deadline of its own: the request's is nearly spent by now. Only this
+	// account's intents: a person's request does not pay for another
+	// account's backlog. The removal is the authority decision and stands
+	// whatever the hand-on does; an intent it could not finish stays open for
+	// the next run, so its error is logged and the caller's answer is
+	// unchanged.
+	//
+	// With the table missing (a node serving ahead of its migration) no
+	// intent was recorded, so the rows are handed on here directly to the
+	// account's owner. Only a crash in that narrow window, between the commit
+	// and these writes, can lose a hand-on.
+	if removed := removedFromAccount(accountID, written); len(removed) > 0 {
 		handCtx, handCancel := context.WithTimeout(context.WithoutCancel(ctx), accountHandOnRunTimeout)
-		if _, err := e.RunPendingAccountHandOns(handCtx); err != nil {
-			e.accountRowPassLogger().Error("account owner hand-on did not finish; its intent stays open",
-				slog.String("account", accountID), slog.Any("error", err))
+		if handOnsRecorded {
+			if _, err := e.runPendingAccountHandOns(handCtx, accountID); err != nil {
+				e.accountRowPassLogger().Error("account owner hand-on did not finish; its intent stays open",
+					slog.String("account", accountID), slog.Any("error", err))
+			}
+		} else {
+			e.passRemovedRowsDirectly(handCtx, accountID, removed)
 		}
 		handCancel()
 	}

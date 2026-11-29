@@ -40,7 +40,6 @@ package memql
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -220,9 +219,9 @@ func (e *MemQLEngine) clientBoundaryAccount(ctx context.Context, tx bun.Tx, s *a
 	// Step 2 (D12): every primary person who owns a newest row of a kind that
 	// passes under this account and is not in it, judged on the state as step
 	// 1 left it, gets a Developer place of origin boundary. Once per person,
-	// however many rows they own. Never a record kind: clientBoundaryPassRows
-	// reads only the kinds that pass.
-	rows, err := clientBoundaryPassRows(ctx, tx.Tx, accountID)
+	// however many rows they own. Never a record kind: accountPassRows
+	// (account_row_pass.go) reads only the kinds that pass.
+	rows, err := accountPassRows(ctx, tx.Tx, accountID)
 	if err != nil {
 		return nil, err
 	}
@@ -274,54 +273,4 @@ func (e *MemQLEngine) clientBoundaryAccount(ctx context.Context, tx bun.Tx, s *a
 		}
 	}
 	return w.written, nil
-}
-
-// clientBoundaryPassRow is one newest row of a kind that passes, recorded
-// under an account, with the bare owner it names.
-type clientBoundaryPassRow struct{ concept, id, owner string }
-
-// clientBoundaryPassRows is every newest row of a kind that passes to the
-// account's owner (accountPassKinds, account_row_pass.go), recorded under the
-// account, with the bare owner it names in either spelling.
-//
-// It duplicates the reading half of passAccountRows, which keeps one person's
-// rows of the same read; the two are to be merged into one helper once that
-// file's review round has landed. Until then a change to which rows pass, or
-// to how they are found, has to be made in both.
-//
-// COST. Rows are decided by the account index readers (AccountKindRowIDs,
-// AccountRowHeads), kind by kind, over the kinds that pass only. It must never
-// walk a record kind: those hold thousands of rows per account and none of
-// them passes.
-//
-// It takes the *sql.Tx, not bun's: the account readers write $n placeholders,
-// which bun's own QueryContext would try to format as its own. The pass's
-// transaction is what makes every kind read from one instant, under the
-// authority lock.
-func clientBoundaryPassRows(ctx context.Context, tx *sql.Tx, accountID string) ([]clientBoundaryPassRow, error) {
-	var out []clientBoundaryPassRow
-	for _, concept := range accountPassKinds() {
-		field := strings.TrimSpace(rowAuthzDeclFor(concept).Owner)
-		ids, err := AccountKindRowIDs(ctx, tx, accountID, concept)
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", concept, err)
-		}
-		for start := 0; start < len(ids); start += accountRowHeadsLimit {
-			end := min(start+accountRowHeadsLimit, len(ids))
-			err := AccountRowHeads(ctx, tx, concept, ids[start:end], func(newest memorynodes.MemoryNode, _ bool, _ time.Time) error {
-				var payload map[string]any
-				if json.Unmarshal(newest.Payload, &payload) != nil {
-					return nil
-				}
-				if owner := BareShortId(strings.TrimSpace(stringFromAny(payload[field]))); owner != "" {
-					out = append(out, clientBoundaryPassRow{concept: concept, id: newest.ID, owner: owner})
-				}
-				return nil
-			})
-			if err != nil {
-				return nil, fmt.Errorf("%s: %w", concept, err)
-			}
-		}
-	}
-	return out, nil
 }

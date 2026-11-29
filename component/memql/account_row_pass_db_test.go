@@ -99,7 +99,7 @@ func TestEveryOrganizationKindIsClassified(t *testing.T) {
 // intent recorded says so.
 func withHandOnTable(t *testing.T, e *MemQLEngine) {
 	t.Helper()
-	raw, err := os.ReadFile("../database/memory-nodes/migrations/20261128090000_account_hand_on.up.sql")
+	raw, err := os.ReadFile("../database/memory-nodes/migrations/20261129030000_account_hand_on.up.sql")
 	require.NoError(t, err)
 	_, err = e.database().ExecContext(context.Background(), string(raw))
 	require.NoError(t, err)
@@ -161,16 +161,19 @@ func removeDeveloperA(t *testing.T, e *MemQLEngine, revision string) {
 }
 
 type handOnIntent struct {
-	Account string     `bun:"account_id"`
-	Person  string     `bun:"from_user_id"`
-	Done    *time.Time `bun:"done_at"`
-	Moved   int        `bun:"rows_moved"`
+	Account   string     `bun:"account_id"`
+	Person    string     `bun:"from_user_id"`
+	Done      *time.Time `bun:"done_at"`
+	Moved     int        `bun:"rows_moved"`
+	Attempts  int        `bun:"attempts"`
+	NextAt    time.Time  `bun:"next_attempt_at"`
+	LastError *string    `bun:"last_error"`
 }
 
 func handOnIntents(t *testing.T, e *MemQLEngine) []handOnIntent {
 	t.Helper()
 	var out []handOnIntent
-	require.NoError(t, e.database().NewRaw(`SELECT account_id, from_user_id, done_at, rows_moved FROM account_owner_hand_on ORDER BY requested_at`).Scan(context.Background(), &out))
+	require.NoError(t, e.database().NewRaw(`SELECT account_id, from_user_id, done_at, rows_moved, attempts, next_attempt_at, last_error FROM account_owner_hand_on ORDER BY requested_at`).Scan(context.Background(), &out))
 	return out
 }
 
@@ -335,18 +338,96 @@ func TestTheHandOnIntentIsWrittenWithTheRemovalAndDone(t *testing.T) {
 	require.Equal(t, 1, intents[0].Moved)
 }
 
-// Before the migration has run, the removal goes on without an intent.
-func TestARemovalGoesOnBeforeTheHandOnTableExists(t *testing.T) {
+// Before the migration has run, the removal records no intent and hands the
+// rows on directly after its commit.
+func TestARemovalWithTheTableMissingStillHandsTheRowsOn(t *testing.T) {
 	e, _, revision := hierarchyFixture(t)
 	plantAccountSite(t, e, "a3-notable", "developer-a", "client")
 	removeDeveloperA(t, e, revision)
 	row, _, err := authorityRow(context.Background(), e.database(), conceptIdentityGroupMembership, "acct-client-developer-a")
 	require.NoError(t, err)
 	require.Equal(t, "removed", accountRowPayload(row)["status"])
-	require.Equal(t, "developer-a", rowOwner(t, e, conceptPlatformSite, "a3-notable"))
+	require.Equal(t, "client-owner", rowOwner(t, e, conceptPlatformSite, "a3-notable"))
 	done, err := e.RunPendingAccountHandOns(context.Background())
+	require.NoError(t, err, "a missing table answers nothing to do")
+	require.Zero(t, done)
+}
+
+func handOnIntentFor(t *testing.T, e *MemQLEngine, account, person string) handOnIntent {
+	t.Helper()
+	for _, in := range handOnIntents(t, e) {
+		if in.Account == account && in.Person == person {
+			return in
+		}
+	}
+	t.Fatalf("no hand-on intent for %s/%s", account, person)
+	return handOnIntent{}
+}
+
+// A failing intent backs off and does not hold up a newer intent for another
+// account; once its time has come and its cause is repaired, it completes.
+func TestAFailingHandOnBacksOffAndBlocksNothing(t *testing.T) {
+	e, _, _ := handOnFixture(t)
+	// An account whose row names no owner: the pass has nobody to hand to.
+	seedAuthorityFixture(t, e, conceptAccount, "ownerless", map[string]any{"name": "Ownerless", "status": "active", "domainStatus": "unverified", "allowedApps": []string{"app:deployables"}})
+	plantAccountSite(t, e, "a3-ownerless", "stranger", "ownerless")
+	plantHandOnIntent(t, e, "ownerless", "stranger")
+	plantAccountSite(t, e, "a3-fine", "stranger", "client")
+	plantHandOnIntent(t, e, "client", "stranger")
+	before := time.Now()
+	done, err := e.RunPendingAccountHandOns(context.Background())
+	require.Error(t, err)
+	require.Equal(t, 1, done, "the other account's intent is done in the same call")
+	require.NotNil(t, handOnIntentFor(t, e, "client", "stranger").Done)
+	require.Equal(t, "client-owner", rowOwner(t, e, conceptPlatformSite, "a3-fine"))
+	failed := handOnIntentFor(t, e, "ownerless", "stranger")
+	require.Nil(t, failed.Done)
+	require.Equal(t, 1, failed.Attempts)
+	require.True(t, failed.NextAt.After(before.Add(20*time.Second)), "the next attempt is pushed out: %s", failed.NextAt)
+	require.NotNil(t, failed.LastError)
+	require.Contains(t, *failed.LastError, "account_owner_required")
+
+	// Not due yet: a run leaves it alone.
+	done, err = e.RunPendingAccountHandOns(context.Background())
 	require.NoError(t, err)
 	require.Zero(t, done)
+	require.Equal(t, 1, handOnIntentFor(t, e, "ownerless", "stranger").Attempts)
+
+	// Its time comes and the cause is repaired: it completes.
+	_, err = e.database().ExecContext(context.Background(), `UPDATE account_owner_hand_on SET next_attempt_at = now() - interval '1 second' WHERE account_id = 'ownerless'`)
+	require.NoError(t, err)
+	seedAuthorityFixture(t, e, conceptAccount, "ownerless", map[string]any{"name": "Ownerless", "status": "active", "ownerUserId": "client-owner", "domainStatus": "unverified", "allowedApps": []string{"app:deployables"}})
+	done, err = e.RunPendingAccountHandOns(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, 1, done)
+	require.NotNil(t, handOnIntentFor(t, e, "ownerless", "stranger").Done)
+	require.Equal(t, "client-owner", rowOwner(t, e, conceptPlatformSite, "a3-ownerless"))
+}
+
+// An archived account's intent completes with nothing moved.
+func TestAnArchivedAccountsHandOnCompletesWithNothingMoved(t *testing.T) {
+	e, _, _ := handOnFixture(t)
+	seedAuthorityFixture(t, e, conceptAccount, "archived", map[string]any{"name": "Archived", "status": "archived", "ownerUserId": "client-owner", "domainStatus": "unverified"})
+	plantAccountSite(t, e, "a3-archived", "stranger", "archived")
+	plantHandOnIntent(t, e, "archived", "stranger")
+	done, err := e.RunPendingAccountHandOns(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, 1, done)
+	in := handOnIntentFor(t, e, "archived", "stranger")
+	require.NotNil(t, in.Done)
+	require.Zero(t, in.Moved)
+	require.Equal(t, "stranger", rowOwner(t, e, conceptPlatformSite, "a3-archived"))
+}
+
+// A person's removal works only the intents of the account it changed.
+func TestTheRequestPathLeavesAnotherAccountsIntent(t *testing.T) {
+	e, _, revision := handOnFixture(t)
+	plantAccountSite(t, e, "a3-elsewhere", "stranger", "other")
+	plantHandOnIntent(t, e, "other", "stranger")
+	removeDeveloperA(t, e, revision)
+	require.NotNil(t, handOnIntentFor(t, e, "client", "developer-a").Done)
+	require.Nil(t, handOnIntentFor(t, e, "other", "stranger").Done, "another account's backlog is not this request's")
+	require.Equal(t, "stranger", rowOwner(t, e, conceptPlatformSite, "a3-elsewhere"))
 }
 
 // An intent a run could not finish stays open, and the other replica
