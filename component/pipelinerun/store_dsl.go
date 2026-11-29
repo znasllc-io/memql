@@ -184,6 +184,12 @@ func (s *dslStore) systemRead(ctx context.Context, name string, args map[string]
 // empty owner is refused here, before anything is written: auth's helper
 // leaves ctx untouched for a blank id, which would write the row under
 // whichever actor the caller happened to carry.
+//
+// NOT MARKED AS UNATTENDED WORK (auth.ContextWithUnattendedAccount): only the
+// owner is in hand here, not the run's account. It keeps running because a
+// client account's shared rows are never owned by a primary person outside that
+// account (a removed member's rows pass to the account's owner, and a one-time
+// pass places the people who own such rows). ownerRead below relies on the same.
 func (s *dslStore) ownerWrite(ctx context.Context, owner, name string, args map[string]any) error {
 	if strings.TrimSpace(owner) == "" {
 		return fmt.Errorf("pipelines: %s: the row's owner is unknown, and a pipelines row is written only under its owner's authority", name)
@@ -203,7 +209,8 @@ func (s *dslStore) ownerWrite(ctx context.Context, owner, name string, args map[
 // reads exactly what that person could and a stamp would buy nothing but
 // reach. An empty owner is refused for ownerWrite's reason: auth's helper
 // leaves ctx untouched for a blank id, and the read would run as whichever
-// actor the caller happened to carry.
+// actor the caller happened to carry. Unmarked as unattended work, for
+// ownerWrite's reason.
 func (s *dslStore) ownerRead(ctx context.Context, owner, name string, args map[string]any) ([]map[string]any, error) {
 	owner, err := requireOwner(owner, name)
 	if err != nil {

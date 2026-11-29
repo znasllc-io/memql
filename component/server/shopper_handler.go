@@ -237,9 +237,15 @@ func (h *ShopperHandler) resolveSite(ctx context.Context, stamp shopperStamp) *S
 // makes a shopper's post look like the merchant acting to everything
 // downstream; the mark is what keeps the merchant's own API key from paying for
 // a model call a shopper's form started.
+//
+// AND MARKED AS UNATTENDED WORK for the same account
+// (auth.ContextWithUnattendedAccount). Nobody is reading: the client boundary
+// must not judge a shopper's post as the merchant, or a storefront an operator
+// owns for a client would refuse every shopper because the client never
+// admitted that operator. A site with no account marks nothing.
 func shopperContext(ctx context.Context, owner string, site *ShopperSite) context.Context {
-	return auth.ContextWithVisitorBorrow(
-		auth.ContextWithCallAccount(auth.ContextWithUserActor(ctx, owner), site.AccountID))
+	return auth.ContextWithUnattendedAccount(auth.ContextWithVisitorBorrow(
+		auth.ContextWithCallAccount(auth.ContextWithUserActor(ctx, owner), site.AccountID)), site.AccountID)
 }
 
 // parseShopperRoute splits "{prefix}{pack}/{name}".

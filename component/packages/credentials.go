@@ -161,6 +161,11 @@ func (s *store) unsealCredential(ctx context.Context, credentialId, ownerUserId 
 	// cluster owner deploying the deployment's own package fetches under a
 	// credential they themselves hold -- and nobody else can read a
 	// cluster-owned package at all.
+	//
+	// NOT MARKED AS UNATTENDED WORK (auth.ContextWithUnattendedAccount),
+	// although nobody is watching a fetch. The row read here is a
+	// v1:platform:sourceCredential, which belongs to the cluster and is never
+	// judged by the client boundary, and the package's account is not in hand.
 	readCtx := ctx
 	if owner := strings.TrimSpace(ownerUserId); owner != "" {
 		readCtx = auth.ContextWithUserActor(ctx, owner)

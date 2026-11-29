@@ -870,8 +870,14 @@ func (h *AccessHandler) serveCall(w http.ResponseWriter, r *http.Request, stamp 
 	// authority makes this look like the owner acting to everything downstream;
 	// the mark is what keeps the owner's own API key from paying for a model
 	// call a stranger's click started.
-	ctx := auth.ContextWithVisitorBorrow(
-		auth.ContextWithCallAccount(auth.ContextWithUserActor(r.Context(), site.OwnerUserID), site.AccountID))
+	//
+	// AND MARKED AS UNATTENDED WORK for the same account
+	// (auth.ContextWithUnattendedAccount). The visitor is nobody to MemQL and the
+	// owner is not reading, so the client boundary must not judge this call as
+	// the owner: an operator owning a client's deployable would otherwise have
+	// every code holder refused. A site with no account marks nothing.
+	ctx := auth.ContextWithUnattendedAccount(auth.ContextWithVisitorBorrow(
+		auth.ContextWithCallAccount(auth.ContextWithUserActor(r.Context(), site.OwnerUserID), site.AccountID)), site.AccountID)
 	result, err := h.engine.Execute(ctx, call)
 	if err != nil {
 		// NOT THE ERROR. It can repeat the statement, and the statement is every argument
