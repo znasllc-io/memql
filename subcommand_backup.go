@@ -59,6 +59,10 @@ reverse is refused rather than half-applied.
 Secret rows travel still-encrypted, under the source cluster's master key.
 The manifest fingerprints that key so a restore can say plainly whether they
 will be readable here.
+
+A backup holds graph rows, not the cluster's Kubernetes Secrets or its restore
+configuration: those are the nightly recovery bundle's job (memql
+recovery-bundle, docs/public/operate/recovery-bundle.md).
 `)
 }
 

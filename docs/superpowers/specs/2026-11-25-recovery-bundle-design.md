@@ -1,7 +1,12 @@
 # Recovery bundle: a nightly sealed copy of what a rebuild needs
 
 Design record, 2026-11-25. Status: approved by the owner 2026-11-25, with the
-calls marked "my call" below; being built.
+calls marked "my call" below; built (the engine half, 2026-11-28: the
+subcommand, the component, the Azure capability, the restore drill and the
+docs). Production wiring and the first real bundle wait for the release that
+carries it. Where the build departed from this record, the record now says so:
+the component is composed by the local overlay only (section 8), and the
+default `check` mode fails only on `cluster-only` Secrets (section 7).
 Builds on the disaster recovery runbook (`docs/internal/ops/dr-runbook.md`)
 and the `cnpg-db` component (`deploy/k8s/components/cnpg-db/README.md`).
 Production is the first installation to use it; its facts are in memql-znas
@@ -629,7 +634,7 @@ What counts as a pass:
 
 | Mode | Fails on | Reported without failing |
 |---|---|---|
-| default, for a real rebuild | a `cluster-only` Secret or key missing or different | a `certificate` that differs (re-issued), a `key-vault` value that differs (the vault holds a newer one), keys the live Secret has and the bundle does not |
+| default, for a real rebuild | a `cluster-only` Secret or key missing or different | a `certificate` that differs or is missing (re-issued, or its optional Secret not created), a `key-vault` value that differs or is missing (the vault holds a newer one, or External Secrets has not synced it), keys the live Secret has and the bundle does not |
 | `--strict`, for a restore test | any captured Secret or key missing or different, in every class | keys the live Secret has and the bundle does not |
 
 Exit 0 on a pass, 1 otherwise. In-cluster only, like the rest of the engine's
@@ -639,6 +644,12 @@ and the workspace does not carry it.
 ### 8. The engine component
 
 `deploy/k8s/components/recovery-bundle/`, composed like `pipelines-capacity`:
+the local overlay composes it, and a cloud installation composes it in its own
+layer, pinned by commit (section 11). The engine's cloud overlays do not: they
+deploy under the shared AppProject, which admits no ClusterRole or
+ClusterRoleBinding, so Argo CD would refuse their whole sync (a render gate,
+`TestTheSharedAppProjectAllowsEveryClusterScopedKindTheCloudOverlaysRender`,
+holds that).
 
 - **ServiceAccount** `memql-recovery-bundle` with
   `automountServiceAccountToken: false`; the CronJob's pod turns it on.
