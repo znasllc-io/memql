@@ -111,12 +111,15 @@ func TestNoUnguardedDirectToStoreConceptCreate(t *testing.T) {
 		// current actor, checking revision and hierarchy, transferring ownership,
 		// and appending every affected row commit together. Re-entering the
 		// executor would use another connection and break that invariant. Its
-		// closed writer accepts only account/user/group/membership/invitation;
-		// native operations compose payloads, never caller-selected concepts or
-		// raw payloads. The store independently enforces the owner invariant.
-		// account_access_db_test covers stale callers, peer escalation, failed
+		// closed writer (accountAccessWriter.appendRow, in its own file so every
+		// account-access writer shares it) accepts only
+		// account/user/group/membership/invitation; native operations compose
+		// payloads after the account authority checks, never caller-selected
+		// concepts or raw payloads. The store independently enforces the owner
+		// and approval invariants. account_access_db_test and
+		// client_accounts_db_test cover stale callers, peer escalation, failed
 		// batch rollback, concurrent transfers, and ordinary-writer bypasses.
-		"component/memql/account_access.go": "closed account authority transaction with current-actor checks, revision fencing and shared store invariants",
+		"component/memql/account_access_writer.go": "closed account authority transaction with current-actor checks, revision fencing and shared store invariants",
 
 		// Unit tests of Concept.Create itself, against in-memory fakes
 		// (&capturingStore{}, &fakeConceptStore{}, &redactionStore{}). No

@@ -107,8 +107,8 @@ func (e *MemQLEngine) resolveClientAccountRoles(ctx context.Context, userID stri
 		auth.NoteReadFailure(ctx, err)
 		return map[string]auth.AccountRole{}
 	}
-	// staged-data: MUST-NOT-GATE -- the person's stored role is authorization
-	// evidence: it decides whether they are an operator, whose membership rows
+	// Authorization evidence, read ungated for staged rows (authorityRow
+	// records that verdict): the person's stored role it decides whether they are an operator, whose membership rows
 	// place them only when the account gave them.
 	//
 	// This reads the newest user row and judges it with activeAuthorityUser
@@ -126,8 +126,8 @@ func (e *MemQLEngine) resolveClientAccountRoles(ctx context.Context, userID stri
 	}
 	operator := auth.IsClusterOperator(auth.Role(stringFromAny(userPayload["role"])))
 
-	// staged-data: MUST-NOT-GATE -- accounts are authorization evidence: an
-	// account's status decides whether it places anybody, and its owner
+	// Authorization evidence, read ungated for staged rows (authorityRows
+	// records that verdict): an account's status decides whether it places anybody, and its owner
 	// reference is the Owner's place. Hiding a staged account would remove a
 	// place the operator believes exists.
 	accounts, err := authorityRows(ctx, db, conceptAccount)
@@ -147,8 +147,8 @@ func (e *MemQLEngine) resolveClientAccountRoles(ctx context.Context, userID stri
 		}
 	}
 
-	// staged-data: MUST-NOT-GATE -- membership is authorization evidence, the
-	// same verdict activeGroupIdsForUserChecked records: hiding a staged
+	// Authorization evidence, read ungated for staged rows for the reason
+	// activeGroupIdsForUserChecked records: hiding a staged
 	// membership removes a place the account gave.
 	members, err := authorityRows(ctx, db, conceptIdentityGroupMembership)
 	if err != nil {
@@ -176,8 +176,8 @@ func (e *MemQLEngine) resolveClientAccountRoles(ctx context.Context, userID stri
 		return out
 	}
 
-	// staged-data: MUST-NOT-GATE -- the second half of the same membership
-	// read, activeGroupsAndAccounts' verdict: hiding a staged group drops
+	// The second half of the same membership read, ungated for staged rows for
+	// the reason activeGroupsAndAccounts records: hiding a staged group drops
 	// every place that points at it.
 	groups, err := authorityRows(ctx, db, conceptIdentityGroup)
 	if err != nil {
