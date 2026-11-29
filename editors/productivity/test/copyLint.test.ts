@@ -103,6 +103,12 @@ const ALLOWED_MODALS: readonly AllowedModal[] = [
     reason:
       "Use Compared Revision is the one destructive confirmation: the next save will overwrite the newer cluster copy, so it waits for an answer instead of a toast.",
   },
+  {
+    file: "src/emailEditor.ts",
+    contains: "H.exportConfirm",
+    reason:
+      "Export to the package writes files into the person's repository, replacing any already there, so it lists every path and waits for an answer before writing.",
+  },
 ];
 
 /**
@@ -133,6 +139,9 @@ const STATES: ReadonlySet<string> = new Set([
   "writing",
   "writeFailed",
   "unreachable",
+  "waiting",
+  "usingVersion",
+  "dismissingVersion",
 ]);
 
 // ---------------------------------------------------------------------------

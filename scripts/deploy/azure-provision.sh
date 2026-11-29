@@ -6,7 +6,9 @@
 # Capability: deploy.azureProvision -- create (or converge) the Azure substrate
 # ONE MemQL instance runs on: resource group, container registry, key vault,
 # backup storage, AKS cluster, workload identities and their federated
-# credentials.
+# credentials, and, with a backup storage account, the nightly recovery
+# bundle's container, identity, grant and federation (recovery-bundle-azure.sh,
+# its own capability, which this script calls).
 #
 # Backend for the `provisionAzureInfrastructure` deployment action (memql#4464,
 # epic memql#4463).
@@ -120,6 +122,7 @@ readonly DB_NODE_LABEL="memql.io/node-pool=database"
 readonly DB_NODE_TAINT="memql.io/dedicated=database:NoSchedule"
 
 OIDC_ISSUER=""
+RECOVERY_BUNDLE_CLIENT_ID=""
 
 #=============================================================================
 # FUNCTIONS
@@ -432,6 +435,39 @@ function ensure_federated_credential() {
     cap_changed
 }
 
+# wire_recovery_bundle hands the backup account to the recovery bundle's own
+# capability, recovery-bundle-azure.sh: a container of its own in that account,
+# a managed identity of its own, Storage Blob Data Contributor on that container
+# only, and the federation of that identity to the CronJob's ServiceAccount.
+#
+# After read_oidc_issuer, for the header's ordering reason (the federation names
+# the issuer), and only when this run provisions a backup storage account, which
+# is where bundles are written. A dry run reads nothing of it and says what it
+# would do, as wire_backup_access does: the account may be one this same dry run
+# has not created. The child's own envelope decides: its failure is this run's
+# failure with its exit code and message, its change is this run's change, and
+# its client id is reported for the instance overlay to put on the ServiceAccount.
+function wire_recovery_bundle() {
+    [[ -n "$BACKUP_STORAGE" ]] || return 0
+    if [[ "$DRY_RUN" == "true" ]]; then
+        cap_info "DRY RUN: would set up the recovery bundle's container, identity, grant and federation in ${BACKUP_STORAGE} (recovery-bundle-azure.sh)"
+        return 0
+    fi
+    local envelope rc=0
+    envelope="$("${SCRIPT_DIR}/recovery-bundle-azure.sh" \
+        --subscriptionId="$SUBSCRIPTION_ID" --storageAccount="$BACKUP_STORAGE" \
+        --storageResourceGroup="$BACKUP_RG" --identityResourceGroup="$RESOURCE_GROUP" \
+        --oidcIssuer="$OIDC_ISSUER" --namespace="$NAMESPACE" </dev/null)" || rc=$?
+    if (( rc != 0 )); then
+        cap_fail "$rc" "the recovery bundle's Azure setup failed: $(cap_envelope_error_message "$envelope" "it printed no result")"
+    fi
+    if [[ "$(jq -r '.changed' <<<"$envelope")" == "true" ]]; then
+        cap_changed
+    fi
+    RECOVERY_BUNDLE_CLIENT_ID="$(jq -r '.result.clientId // empty' <<<"$envelope")"
+    return 0
+}
+
 # ensure_role_assignment <assignee-object-id> <role> <scope>
 function ensure_role_assignment() {
     local assignee="$1" role="$2" scope="$3"
@@ -511,6 +547,9 @@ function collect_result() {
         # accounts to. Reporting them is the whole handoff to the overlay step.
         [[ -n "$eso_client" ]] && cap_result_set "esoClientId" "$eso_client"
         [[ -n "$db_client"  ]] && cap_result_set "dbClientId"  "$db_client"
+        # The recovery bundle's ServiceAccount annotation
+        # (deploy/k8s/components/recovery-bundle/README.md).
+        [[ -n "$RECOVERY_BUNDLE_CLIENT_ID" ]] && cap_result_set "recoveryBundleClientId" "$RECOVERY_BUNDLE_CLIENT_ID"
     fi
     # UNCONDITIONAL, and not decoration. A function whose LAST statement is a
     # `[[ ... ]] && cmd` returns 1 when the test is false, and under `set -e`
@@ -560,6 +599,7 @@ function main() {
     wire_registry_pull
     wire_key_vault_access
     wire_backup_access
+    wire_recovery_bundle
 
     collect_result
     cap_ok

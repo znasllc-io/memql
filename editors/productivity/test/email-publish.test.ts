@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { EMAIL_COPY } from "../src/emailCopy.js";
 import { readEmail } from "../src/emailDocument.js";
 import { UserInputError } from "../src/problems.js";
 import {
@@ -195,6 +196,8 @@ test("choosing labels an unlabelled Library file once", async () => {
 
 // -- The action bar -----------------------------------------------------------
 
+const C = EMAIL_COPY.editor;
+
 const BASE: BarInput = { connected: true, domain: "client.example", invalid: false, local: false, organization: CLIENT, dirty: false, issues: 0, unchanged: true };
 const READY: TemplateState = { templateId: "t1", status: "ready", revision: "r1" };
 const bar = (change: Partial<BarInput>) => editorBar({ ...BASE, ...change });
@@ -324,12 +327,39 @@ test("the acts the bar can name are the acts the page draws", () => {
   const drawn = /^type BarAct = ([^;]+);/m.exec(view)?.[1];
   assert.ok(drawn, "the page declares the acts it draws");
   const produced = new Set<string>();
-  const templates: (TemplateState | undefined)[] = [undefined, READY, { ...READY, status: "draft" }];
+  const templates: (TemplateState | undefined)[] = [undefined, READY, { ...READY, status: "draft" }, { ...READY, pending: true }];
   for (const connected of [true, false]) for (const invalid of [false, true]) for (const isLocal of [false, true]) for (const organization of [undefined, CLIENT])
-    for (const dirty of [false, true]) for (const issues of [0, 1]) for (const current of templates)
+    for (const dirty of [false, true]) for (const issues of [0, 1]) for (const current of templates) for (const fromTemplate of [false, true])
       for (const unchanged of [true, false]) for (const written of [undefined, composition("writing", "2026-11-04T10:00:00Z"), composition("failed", "2026-11-04T10:00:00Z", "Cancelled")])
-        for (const act of editorBar({ connected, invalid, local: isLocal, organization, dirty, issues, template: current, unchanged, composition: written }).acts) produced.add(act);
+        for (const act of editorBar({ connected, invalid, local: isLocal, organization, dirty, issues, template: current, unchanged, composition: written, fromTemplate }).acts) produced.add(act);
   assert.deepEqual([...produced].sort(), [...drawn.matchAll(/"(\w+)"/g)].map(match => match[1]!).sort());
+});
+
+test("a newer version from the package: Dismiss and Use it on the template itself, the file's own acts on a Library file", () => {
+  const waiting: TemplateState = { ...READY, pending: true };
+  // The template open as itself, nothing unsaved: the decision is the bar's.
+  assert.deepEqual(bar({ template: waiting, fromTemplate: true }), { state: C.waiting, acts: ["dismissVersion", "useVersion"] });
+  // A Library file published as that template: the state says a version waits; the acts stay the file's, because Use it
+  // would part the file from its template.
+  assert.deepEqual(bar({ template: waiting, unchanged: false }), { state: C.waiting, acts: ["publish"] });
+  assert.deepEqual(bar({ template: waiting }), { state: C.waiting, acts: [] });
+  // Unsaved changes come first: what is open is not what Use it would replace.
+  assert.deepEqual(bar({ template: waiting, fromTemplate: true, dirty: true }), { state: C.unsaved, acts: ["publish"] });
+  // While it is being used or dismissed, the work in words and no acts.
+  assert.deepEqual(bar({ template: waiting, fromTemplate: true, busy: "useVersion" }), { state: C.usingVersion, acts: [] });
+  assert.deepEqual(bar({ template: waiting, fromTemplate: true, busy: "dismissVersion" }), { state: C.dismissingVersion, acts: [] });
+  // MemQL writing the email still comes first.
+  assert.deepEqual(bar({ template: waiting, fromTemplate: true, composition: composition("writing", "2026-11-04T10:00:00Z") }).acts, ["cancel"]);
+});
+
+test("a template read for a file says whether a newer version waits, by its content hash", async () => {
+  const answer = (pendingVersion: unknown) => ports({
+    templateForSource: () => [{ id: "t1", createdAt: "r1" }],
+    templateById: () => [{ id: "t1", status: "ready", createdAt: "r1", pendingVersion }],
+  });
+  assert.equal((await templateFor(file(), CLIENT, answer({ contentHash: "a".repeat(64) }).ports))?.pending, true);
+  assert.equal((await templateFor(file(), CLIENT, answer({}).ports))?.pending, undefined, "{} is a version used or dismissed");
+  assert.equal((await templateFor(file(), CLIENT, answer(undefined).ports))?.pending, undefined);
 });
 
 // -- Publishing ---------------------------------------------------------------

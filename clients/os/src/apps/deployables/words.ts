@@ -149,6 +149,6 @@ export function confirmationWordFor(hostname: string): string {
 
 /** The same in-progress state in deployable rows and their source page. */
 export function deploymentStateWord(status: string): string {
-  const words: Record<string, string> = { analyzing: "Analyzing", awaiting_confirm: "Review needed", building: "Building", staging_dsl: "Staging definitions", rolling: "Restarting cluster", publishing: "Publishing" };
+  const words: Record<string, string> = { analyzing: "Analyzing", awaiting_confirm: "Review needed", building: "Building", staging_dsl: "Staging definitions", rolling: "Restarting cluster", seeding_email: "Seeding emails", publishing: "Publishing" };
   return words[status] ?? "In progress";
 }

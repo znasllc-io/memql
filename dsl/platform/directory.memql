@@ -36,7 +36,7 @@ query packageDeployment deployableDirectoryPending {
  args {
   asOf datetime!
  }
- filter row => row.createdAt <= args.asOf && (row.status == "analyzing" || row.status == "awaiting_confirm" || row.status == "building" || row.status == "staging_dsl" || row.status == "rolling" || row.status == "publishing")
+ filter row => row.createdAt <= args.asOf && (row.status == "analyzing" || row.status == "awaiting_confirm" || row.status == "building" || row.status == "staging_dsl" || row.status == "rolling" || row.status == "seeding_email" || row.status == "publishing")
  sort "row.createdAt", "desc", "row.id", "asc"
  paginate 500
  shape deployableDirectoryRun

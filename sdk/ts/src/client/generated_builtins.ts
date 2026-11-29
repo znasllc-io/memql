@@ -1285,6 +1285,68 @@ QueryClient.prototype.campaignDescribeJourney = function (this: QueryClient, arg
   return this.executeNamed("campaignDescribeJourney", buildCampaignDescribeJourney(args), opts);
 };
 
+/** Set aside the newer version from the package: its hash is recorded as seen, so the same file version is never offered again, and it is cleared. Give either templateId, or accountId for the organization's kit. Needs the same organization write permission as saving, and the revision you read. Answers {revision}. */
+export interface CampaignDismissPackageVersionArgs {
+  /** The template with a newer version waiting. Give this or accountId. */
+  templateId?: string;
+  /** The organization whose brand kit has a newer version waiting. Give this or templateId. */
+  accountId?: string;
+  /** Exact createdAt of the template or kit you read. */
+  expectedRevision: string;
+}
+
+export function buildCampaignDismissPackageVersion(args: CampaignDismissPackageVersionArgs): string {
+  const parts: string[] = [];
+  if (args.templateId !== undefined) parts.push("templateId: " + renderMemQLValue(args.templateId));
+  if (args.accountId !== undefined) parts.push("accountId: " + renderMemQLValue(args.accountId));
+  parts.push("expectedRevision: " + renderMemQLValue(args.expectedRevision));
+  return "builtin campaignDismissPackageVersion(" + parts.join(", ") + ")";
+}
+
+declare module "./query.js" {
+  interface QueryClient {
+    campaignDismissPackageVersion(args: CampaignDismissPackageVersionArgs, opts?: QueryCallOptions): Promise<Result>;
+  }
+}
+
+QueryClient.prototype.campaignDismissPackageVersion = function (this: QueryClient, args: CampaignDismissPackageVersionArgs = {} as CampaignDismissPackageVersionArgs, opts?: QueryCallOptions): Promise<Result> {
+  return this.executeNamed("campaignDismissPackageVersion", buildCampaignDismissPackageVersion(args), opts);
+};
+
+/** Write an organization's emails as the files of a package's email/ folder. Answers {files: [{path, base64}]}, every path starting with email/ (email/templates/<slug>.email.json, email/brand.json and their pictures), or {zip} of the same paths when asZip is set. The chosen templates (every one not archived, oldest first, when none are named) and the brand kit when asked; an organization with no kit has no brand.json. A template keeps the file it was synced from in this package; one with none takes a file named for it, unique in the package. Every template file names the template's purpose (marketing for one that has none). Pictures are written beside them and referenced as file:<path>; a Library picture is read as you read it, and one you cannot read refuses the export by the template's name. A template or kit another package syncs is refused. Each exported row records the file it now is (packageSource, with the revision the export read), so a deploy of the same files changes nothing and a different file later waits for Use it; a template saved while it is exported is refused rather than recorded. Needs the same organization write permission as saving. The whole answer is capped at 32 MiB; a larger one is refused with: Too much to export at once. Export templates one at a time. */
+export interface CampaignExportEmailArgs {
+  /** The organization to export. */
+  accountId: string;
+  /** The package name the files will belong to. */
+  package: string;
+  /** The templates to export. Empty means every one not archived. */
+  templateIds?: string[];
+  /** Also export the brand kit. */
+  brandKit?: boolean;
+  /** Answer one ZIP instead of a list of files. */
+  asZip?: boolean;
+}
+
+export function buildCampaignExportEmail(args: CampaignExportEmailArgs): string {
+  const parts: string[] = [];
+  parts.push("accountId: " + renderMemQLValue(args.accountId));
+  parts.push("package: " + renderMemQLValue(args.package));
+  if (args.templateIds !== undefined) parts.push("templateIds: " + renderMemQLValue(args.templateIds));
+  if (args.brandKit !== undefined) parts.push("brandKit: " + renderMemQLValue(args.brandKit));
+  if (args.asZip !== undefined) parts.push("asZip: " + renderMemQLValue(args.asZip));
+  return "builtin campaignExportEmail(" + parts.join(", ") + ")";
+}
+
+declare module "./query.js" {
+  interface QueryClient {
+    campaignExportEmail(args: CampaignExportEmailArgs, opts?: QueryCallOptions): Promise<Result>;
+  }
+}
+
+QueryClient.prototype.campaignExportEmail = function (this: QueryClient, args: CampaignExportEmailArgs = {} as CampaignExportEmailArgs, opts?: QueryCallOptions): Promise<Result> {
+  return this.executeNamed("campaignExportEmail", buildCampaignExportEmail(args), opts);
+};
+
 /** Import recipients into an audience from a CSV file already uploaded to the Library (memql#4822). The file is read SERVER-SIDE under the caller's own actor, so a file the caller cannot read is a file this cannot import -- the artifact id is not a capability. The header row must carry an `email` column (case-insensitive; `displayName` and `name` are also recognized) and EVERY OTHER COLUMN lands verbatim in the recipient's `fields` map, reachable from a template as {{fields.<key>}}. Per row: the address is normalized and shape-validated, deduplicated against the audience's existing recipients AND against earlier rows of the same file (first occurrence wins). The import refuses WHOLE when the resulting roster would exceed MEMQL_CAMPAIGNS_MAX_AUDIENCE -- it never silently truncates, because a partially-imported list is one nobody knows is partial. Returns {added, duplicates, invalid, total} plus up to 20 sample invalid lines with their line numbers, so the operator's next action is fixing the file rather than guessing at it. Each added recipient also gets a consent grant event with source 'import'. */
 export interface CampaignImportRecipientsArgs {
   /** The audience to import into. The caller must be able to read it. */
@@ -1816,6 +1878,34 @@ declare module "./query.js" {
 
 QueryClient.prototype.campaignTestSend = function (this: QueryClient, args: CampaignTestSendArgs = {} as CampaignTestSendArgs, opts?: QueryCallOptions): Promise<Result> {
   return this.executeNamed("campaignTestSend", buildCampaignTestSend(args), opts);
+};
+
+/** Make the newer version from the package current. For a template the document and name are replaced, and the purpose when the version's file named one, and the status stays as it was; on a ready template it is refused wherever publishing that version would be, judged under the purpose the template will have. For the brand kit the kit is replaced. The sync record is updated and the waiting version is cleared. Give either templateId, or accountId for the organization's kit. Needs the same organization write permission as saving, and the revision you read. Answers {revision}. */
+export interface CampaignUsePackageVersionArgs {
+  /** The template with a newer version waiting. Give this or accountId. */
+  templateId?: string;
+  /** The organization whose brand kit has a newer version waiting. Give this or templateId. */
+  accountId?: string;
+  /** Exact createdAt of the template or kit you read. */
+  expectedRevision: string;
+}
+
+export function buildCampaignUsePackageVersion(args: CampaignUsePackageVersionArgs): string {
+  const parts: string[] = [];
+  if (args.templateId !== undefined) parts.push("templateId: " + renderMemQLValue(args.templateId));
+  if (args.accountId !== undefined) parts.push("accountId: " + renderMemQLValue(args.accountId));
+  parts.push("expectedRevision: " + renderMemQLValue(args.expectedRevision));
+  return "builtin campaignUsePackageVersion(" + parts.join(", ") + ")";
+}
+
+declare module "./query.js" {
+  interface QueryClient {
+    campaignUsePackageVersion(args: CampaignUsePackageVersionArgs, opts?: QueryCallOptions): Promise<Result>;
+  }
+}
+
+QueryClient.prototype.campaignUsePackageVersion = function (this: QueryClient, args: CampaignUsePackageVersionArgs = {} as CampaignUsePackageVersionArgs, opts?: QueryCallOptions): Promise<Result> {
+  return this.executeNamed("campaignUsePackageVersion", buildCampaignUsePackageVersion(args), opts);
 };
 
 /** Close one of the caller's goals and ask every run of it to stop. Cancellation is REQUESTED rather than done: a run notices at its next step boundary, so a step already in flight finishes and is journaled rather than being abandoned mid-effect. */

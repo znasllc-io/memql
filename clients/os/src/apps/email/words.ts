@@ -73,6 +73,8 @@ export const WORDS = {
     archive: "Archiving",
     restore: "Restoring",
     retry: "Starting",
+    use: "Using it",
+    dismiss: "Dismissing",
   } as const,
 
   /** What happened to one recipient of a send, by the delivery's status. */

@@ -54,6 +54,14 @@ import (
 // a render uses (artifactImages), and stored in the kit as a data: picture. A
 // picture the caller cannot read is refused with the field it is in.
 //
+// # What a save leaves as it is
+//
+// A kit a package made records what it was synced from (packageSource) and the
+// newer brand.json waiting on it (pendingVersion), and only the package sync
+// writes them (package_seed.go). A person's save names neither, and the engine
+// keeps a field an update leaves out, so a save carries both forward exactly as
+// stored and never clears what waits: only Use it and Dismiss do.
+//
 // # Warnings, never refusals
 //
 // emaildoc.ParseBrandKit refuses a kit that is not valid, with a sentence that
@@ -199,17 +207,22 @@ func (w *Worker) saveBrandKitUnderLock(ctx context.Context, accountID, expected 
 		// The organization is fixed when the kit is created.
 		values["accountId"] = accountID
 	}
-	// The mutation name is a variable on purpose, as in template.go: both are
-	// @serverOnly, and Store.execServerOnly is what stamps the internal origin
-	// they need.
-	rendered, err := langparser.RenderCall(mutation, values)
-	if err != nil {
-		return time.Time{}, fmt.Errorf("brand kit: %w", err)
-	}
-	if err := w.store.execServerOnly(ctx, "mutation "+rendered); err != nil {
+	if err := w.writeBrandKit(ctx, mutation, values); err != nil {
 		return time.Time{}, err
 	}
 	return revision, nil
+}
+
+// writeBrandKit runs createBrandKit or updateBrandKit with the values given.
+// The mutation name is a variable on purpose, as in template.go: both are
+// @serverOnly, and Store.execServerOnly is what stamps the internal origin they
+// need. A field the values leave out stays as stored (see the header).
+func (w *Worker) writeBrandKit(ctx context.Context, mutation string, values map[string]any) error {
+	rendered, err := langparser.RenderCall(mutation, values)
+	if err != nil {
+		return fmt.Errorf("brand kit: %w", err)
+	}
+	return w.store.execServerOnly(ctx, "mutation "+rendered)
 }
 
 // lockBrand takes the organization's brand gate. A wait for it that ended

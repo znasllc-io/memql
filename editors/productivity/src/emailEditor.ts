@@ -26,17 +26,19 @@
 
 import * as vscode from "vscode";
 import {
-  buildCampaignCancelComposition, buildCampaignRetryComposition, buildEmailRender, buildLibraryArtifactForFile, buildLibraryFilesForOwner, buildTemplateById,
+  buildCampaignCancelComposition, buildCampaignDismissPackageVersion, buildCampaignRetryComposition, buildCampaignUsePackageVersion, buildEmailRender,
+  buildLibraryArtifactForFile, buildLibraryFilesForOwner, buildTemplateById,
 } from "@znasllc-io/memql-sdk-core/client";
 import type { ConnectionLease, EditorConnectionAPI } from "../../vscode/src/connection/api.js";
 import { endedByAPerson, readComposition, resourceFrom, type Composition, type Documents, type OpenDocument } from "./documents.js";
-import { EMAIL_COPY } from "./emailCopy.js";
+import { EMAIL_COPY, fill } from "./emailCopy.js";
 import { addedBlockId, editEmail, findBlock, isLayoutEmail, minimalEdit, readEmail, sameEmail, sampleKeys, writeEmail, type EmailDocument, type EmailEdit } from "./emailDocument.js";
 import { emailPage } from "./emailPage.js";
 import {
   chooseOrganization, editorBar, EmailPublisher, issuesOf, previewPurpose, PublishBlocked, resolveOrganization, templateFor,
   type Bar, type EmailIssue, type EmailTarget, type Organization, type PublishPorts, type TemplateState,
 } from "./emailPublish.js";
+import { exportToPackage, type ExportPorts } from "./exportEmail.js";
 import { reportProblem, UserInputError } from "./problems.js";
 import { showProblem } from "./problemUI.js";
 import { refreshQueue } from "./refreshQueue.js";
@@ -163,6 +165,12 @@ export class EmailEditor implements vscode.CustomTextEditorProvider {
       shown: (panel, shown) => { this.shownBy.set(panel.document.uri.toString(), { panel, shown }); },
       closed: panel => this.closed(panel),
     };
+  }
+
+  /** Export to the package (exportEmail.ts), for the email the person is working in. */
+  async exportActive(): Promise<void> {
+    if (!this.active) throw new UserInputError(H.openEmail);
+    await this.active.exportToPackage();
   }
 
   /** Test hook: what the page shows of `uri` (at `version`, when given), once it has said so. */
@@ -296,7 +304,7 @@ class EmailPanel {
   private failedLooks = 0;
   /** The notes last sent to the page, so that they are said once. */
   private lastNotes = "";
-  private busy?: "publish" | "copy";
+  private busy?: "publish" | "copy" | "useVersion" | "dismissVersion";
   private renderTimer?: ReturnType<typeof setTimeout>;
   /** The last render: its issues, or that the cluster refused it. */
   private rendered?: { issues: EmailIssue[]; refused: boolean };
@@ -510,7 +518,11 @@ class EmailPanel {
    * the email, never on the bar), and again only when they change. `force` sends them anyway, to a page that has just loaded.
    */
   private postNotes(force = false): Promise<void> {
-    const notes = this.composition?.notes ?? [];
+    // A newer version from the package (email as code) is said once, here: on the template itself, where the bar offers Use it
+    // and Dismiss; on a Library file published as the template, with where to decide.
+    const waiting = this.templateState()?.pending === true && !this.isWriting();
+    const fromTemplate = this.opened?.resource.kind === "templates";
+    const notes = [...(this.composition?.notes ?? []), ...(waiting ? [fromTemplate ? C.waitingNote : C.waitingElsewhere] : [])];
     const key = JSON.stringify(notes);
     if (this.disposed || (!force && key === this.lastNotes)) return Promise.resolve();
     this.lastNotes = key;
@@ -537,7 +549,7 @@ class EmailPanel {
       // A template is its own content; a Library file is unchanged while it says what the cluster published.
       unchanged: template !== undefined && (fromTemplate ? !this.document.isDirty : email !== undefined && template.document !== undefined && sameEmail(email, template.document)),
       busy: this.busy, ...(this.composition ? { composition: { ...this.composition, now: Date.now() } } : {}),
-      unreachable: this.failedLooks >= MAX_FAILED_LOOKS,
+      unreachable: this.failedLooks >= MAX_FAILED_LOOKS, fromTemplate,
     });
   }
 
@@ -545,7 +557,8 @@ class EmailPanel {
   private templateState(): TemplateState | undefined {
     const opened = this.opened;
     if (opened?.resource.kind === "templates" && opened.template) {
-      return { templateId: opened.sourceId, status: opened.template.status, revision: opened.revision ?? "", ...(opened.template.purpose ? { purpose: opened.template.purpose } : {}) };
+      return { templateId: opened.sourceId, status: opened.template.status, revision: opened.revision ?? "", ...(opened.template.purpose ? { purpose: opened.template.purpose } : {}),
+        ...(opened.template.pending ? { pending: true as const } : {}) };
     }
     return this.template;
   }
@@ -774,6 +787,7 @@ class EmailPanel {
       else if (act === "publish") await this.publish();
       else if (act === "cancel") await this.composing("cancel");
       else if (act === "retry") await this.composing("retry");
+      else if (act === "useVersion" || act === "dismissVersion") await this.version(act);
     } catch (error) {
       await this.problem(error, OPERATION.view);
     } finally {
@@ -851,6 +865,68 @@ class EmailPanel {
     await this.render();
     failed.settling = false;
     await this.postBar();
+  }
+
+  // -- A newer version from the package (email as code) -------------------------------------------------------------
+
+  /**
+   * Uses or dismisses the version waiting on the template that is open, at the revision it was opened at; then reads the template
+   * again in place, as a save does (Use it replaces what is open; both move the revision). Offered only on the template itself
+   * with nothing unsaved (editorBar). A refusal is told in the cluster's words and nothing changes.
+   */
+  private async version(act: "useVersion" | "dismissVersion"): Promise<void> {
+    const opened = this.opened, lease = this.lease();
+    if (this.busy || !lease || opened?.resource.kind !== "templates" || !opened.template || this.document.isDirty) return;
+    this.busy = act;
+    await this.postBar();
+    try {
+      const args = { templateId: opened.sourceId, expectedRevision: opened.revision ?? "" };
+      if (act === "useVersion") await this.host.api.execute(lease, "campaignUsePackageVersion", buildCampaignUsePackageVersion(args));
+      else await this.host.api.execute(lease, "campaignDismissPackageVersion", buildCampaignDismissPackageVersion(args));
+      await this.host.refresh(this.document);
+      if (!this.disposed) this.opened = await this.host.load(this.document.uri);
+    } catch (error) {
+      await this.problem(error, act === "useVersion" ? OPERATION.useVersion : OPERATION.dismissVersion);
+    } finally {
+      this.busy = undefined;
+    }
+    await this.postNotes();
+  }
+
+  /**
+   * Export to the package: the template this email is, written into the open package's email/ folder (exportEmail.ts). A local
+   * email, or a Library file not yet published, has no template to export, and is told to publish first.
+   */
+  async exportToPackage(): Promise<void> {
+    const lease = this.lease(), organization = this.organization;
+    if (!lease) throw new UserInputError(H.exportConnectFirst);
+    const templateId = this.templateState()?.templateId;
+    if (!templateId || !organization) throw new UserInputError(H.exportNeedsTemplate);
+    const ports: ExportPorts = {
+      packageFolders: async () => {
+        const found: { folder: { name: string; uri: string }; manifest: string }[] = [];
+        for (const folder of vscode.workspace.workspaceFolders ?? []) {
+          try {
+            const bytes = await vscode.workspace.fs.readFile(vscode.Uri.joinPath(folder.uri, "memql-package.yaml"));
+            found.push({ folder: { name: folder.name, uri: folder.uri.toString() }, manifest: new TextDecoder().decode(bytes) });
+          } catch {
+            // Not a package: the folder has no memql-package.yaml at its root.
+          }
+        }
+        return found;
+      },
+      pick: async folders => (await vscode.window.showQuickPick(folders.map(folder => ({ label: folder.name, folder })), { title: H.exportChoosePackage }))?.folder,
+      execute: (name, call) => this.host.api.execute(lease, name, call),
+      confirm: async (folder, paths) =>
+        (await vscode.window.showInformationMessage(fill(H.exportConfirm, { count: paths.length, folder: folder.name }), { modal: true, detail: [H.exportConfirmDetail, "", ...paths].join("\n") }, H.exportWrite)) === H.exportWrite,
+      write: async (folder, path, bytes) => {
+        const target = vscode.Uri.joinPath(vscode.Uri.parse(folder.uri), ...path.split("/"));
+        await vscode.workspace.fs.createDirectory(vscode.Uri.joinPath(target, ".."));
+        await vscode.workspace.fs.writeFile(target, bytes);
+      },
+    };
+    const result = await exportToPackage({ templateId, accountId: organization.id }, ports);
+    if (result?.templateFile) void vscode.window.showInformationMessage(fill(H.exported, { path: result.templateFile }));
   }
 
   // -- MemQL writing the email --------------------------------------------------------------------------------------

@@ -1,0 +1,173 @@
+# Who the nightly job is, and exactly what it may do. README.md lists every
+# rule with its reason; component_test.go holds the two together. In short:
+# read what a bundle captures, write one ConfigMap, and nothing else. No rule
+# writes a Secret, changes an object the job reads, or deletes anything, and no
+# Secret is readable at cluster scope.
+#
+# The token is mounted only into the CronJob's own pod (automount is turned on
+# there), so nothing else that names this ServiceAccount carries a credential
+# that reads every Secret of the installation.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: memql-recovery-bundle
+  namespace: memql
+  labels:
+    app.kubernetes.io/name: memql-recovery-bundle
+    app.kubernetes.io/part-of: memql
+automountServiceAccountToken: false
+---
+# The reads of one captured namespace. A ClusterRole so one definition serves
+# every namespace, but bound only by RoleBindings: one in the installation's
+# namespace (below) and one per extra namespace an installation captures (it
+# adds that binding and lists the namespace in --namespaces). Bound that way it
+# grants nothing outside those namespaces.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: memql-recovery-bundle-read
+  labels:
+    app.kubernetes.io/name: memql-recovery-bundle
+    app.kubernetes.io/part-of: memql
+rules:
+  # Every Secret is the bundle's content; the master key, the storage
+  # connection string and the off-site settings are read by name.
+  # ServiceAccounts carry the workload identity client ids the restore
+  # checklist lists.
+  - apiGroups: [""]
+    resources: [secrets, serviceaccounts]
+    verbs: [get, list]
+  # The namespace itself, by name: a Secrets list in a namespace that does not
+  # exist answers empty, not 404, so only this read tells a typo from an empty
+  # namespace. The API server authorizes GET /api/v1/namespaces/<ns> inside
+  # <ns>, so a RoleBinding there is enough.
+  - apiGroups: [""]
+    resources: [namespaces]
+    verbs: [get]
+  # The installation's domain, for the bundle's header section.
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [memql-domain]
+    verbs: [get]
+  # The restore configuration: the vault mappings, the database Cluster and
+  # its backups, the backup store, the GitOps Applications, the runtime
+  # certificates and the custom-domain hosts.
+  - apiGroups: [external-secrets.io]
+    resources: [secretstores, externalsecrets]
+    verbs: [get, list]
+  - apiGroups: [postgresql.cnpg.io]
+    resources: [clusters, databases, scheduledbackups, poolers, backups]
+    verbs: [get, list]
+  - apiGroups: [barmancloud.cnpg.io]
+    resources: [objectstores]
+    verbs: [get, list]
+  - apiGroups: [argoproj.io]
+    resources: [applications, appprojects, applicationsets]
+    verbs: [get, list]
+  - apiGroups: [cert-manager.io]
+    resources: [certificates, issuers]
+    verbs: [get, list]
+  - apiGroups: [networking.k8s.io]
+    resources: [ingresses]
+    verbs: [get, list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: memql-recovery-bundle-read
+  namespace: memql
+  labels:
+    app.kubernetes.io/name: memql-recovery-bundle
+    app.kubernetes.io/part-of: memql
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: memql-recovery-bundle-read
+subjects:
+  - kind: ServiceAccount
+    name: memql-recovery-bundle
+    namespace: memql
+---
+# The inventory a restorer reads (never applies): nodes, every workload's
+# images (the operators' versions and every engine digest), the two
+# cluster-scoped kinds a rebuild needs (letsencrypt-prod lives in no
+# repository), and the server version. Lists only, and no Secret.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: memql-recovery-bundle-inventory
+  labels:
+    app.kubernetes.io/name: memql-recovery-bundle
+    app.kubernetes.io/part-of: memql
+rules:
+  - apiGroups: [""]
+    resources: [nodes]
+    verbs: [list]
+  - apiGroups: [apps]
+    resources: [deployments, statefulsets, daemonsets]
+    verbs: [list]
+  - apiGroups: [batch]
+    resources: [cronjobs]
+    verbs: [list]
+  - apiGroups: [cert-manager.io]
+    resources: [clusterissuers]
+    verbs: [list]
+  - apiGroups: [external-secrets.io]
+    resources: [clustersecretstores]
+    verbs: [list]
+  - nonResourceURLs: [/version]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: memql-recovery-bundle-inventory
+  labels:
+    app.kubernetes.io/name: memql-recovery-bundle
+    app.kubernetes.io/part-of: memql
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: memql-recovery-bundle-inventory
+subjects:
+  - kind: ServiceAccount
+    name: memql-recovery-bundle
+    namespace: memql
+---
+# The one thing the job writes in the cluster: its status record. create
+# cannot be narrowed by name (the object does not exist yet), so it is granted
+# on configmaps; reading and updating are by name only. The record is in no
+# repository, so no sync resets or prunes it.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: memql-recovery-bundle-status
+  namespace: memql
+  labels:
+    app.kubernetes.io/name: memql-recovery-bundle
+    app.kubernetes.io/part-of: memql
+rules:
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [create]
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [memql-recovery-bundle-status]
+    verbs: [get, update]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: memql-recovery-bundle-status
+  namespace: memql
+  labels:
+    app.kubernetes.io/name: memql-recovery-bundle
+    app.kubernetes.io/part-of: memql
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: memql-recovery-bundle-status
+subjects:
+  - kind: ServiceAccount
+    name: memql-recovery-bundle
+    namespace: memql

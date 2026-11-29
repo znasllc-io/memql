@@ -44,6 +44,10 @@ export const EMAIL_COPY = {
     writing: "MemQL is writing this email", writeFailed: "Couldn’t write this email", unreachable: "Can’t reach MemQL", retry: "Retry",
     justStarted: "Just started", minutes: "{minutes} min", hours: "{hours} h", hoursMinutes: "{hours} h {minutes} min",
     connect: "Connect", openSource: "Open Source", saveToMemQL: "Save to MemQL", publish: "Publish", cancel: "Cancel",
+    // Email as code: a newer version of the template's file from the organization's package waits on it.
+    waiting: "Newer version waiting", waitingNote: "A newer version from the package is waiting.",
+    waitingElsewhere: "A newer version from the package is waiting. Use it or dismiss it in the Email app.",
+    useVersion: "Use it", dismissVersion: "Dismiss", usingVersion: "Using the newer version", dismissingVersion: "Dismissing the newer version",
     renderFailed: "Couldn’t show this email.", invalidJson: "This email has invalid JSON. Open Source and correct its formatting.",
     emailPreview: "Email preview", removeLink: "Remove link", colourDefault: "Default",
     emailView: "Email view", previewWidth: "Preview width",
@@ -69,11 +73,22 @@ export const EMAIL_COPY = {
     openEmail: "Open an email first.", openFailed: "The email was made but couldn’t open. Try again to open it.", saveFirst: "Save the email on this computer first.",
     pictures: "Pictures", pictureType: "Choose a PNG, JPEG or GIF picture.",
     unlistedOrganization: "an organization you can’t see",
+    // Export to the package (email as code): the template written into the open package's email/ folder.
+    exportNoPackage: "Open the package’s folder first: no folder in this workspace has a memql-package.yaml.",
+    exportConnectFirst: "Connect to the email’s cluster in MemQL before exporting it.",
+    exportChoosePackage: "Choose the package to export into",
+    exportNoName: "The package’s memql-package.yaml has no name. Add one, then export again.",
+    exportNeedsTemplate: "Publish the email first: a published template is what is exported.",
+    exportConfirm: "Write {count} files into {folder}?",
+    exportConfirmDetail: "They are written into the package for you to review and commit. Files already there are replaced.",
+    exportWrite: "Write files",
+    exported: "Exported to {path}",
     // The phrases that finish "Couldn’t <operation>." when something goes wrong that the person cannot fix.
     operations: {
       render: "show the email", organization: "find the email’s organization", published: "check where the email is published", edit: "change the email",
       picture: "add the picture", publish: "publish the email", copy: "save the email to MemQL", connect: "connect",
       view: "open the email view", cancel: "stop the writing", write: "write the email", layouts: "load the layouts", references: "add references", description: "transcribe your description",
+      useVersion: "use the newer version", dismissVersion: "dismiss the newer version", export: "export the email",
     },
   },
 } as const;

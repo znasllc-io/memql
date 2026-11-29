@@ -110,6 +110,25 @@ import (
 // send. The content in the call is not even read, and the stored content is
 // written back as it is. Publishing takes the revision AND the exact content the
 // person reviewed, so the bytes that go live are the bytes they saw.
+//
+// # What a save leaves as it is
+//
+// A template a package made records what it was synced from (packageSource)
+// and the newer version of its file waiting on it (pendingVersion), and only
+// the package sync writes them (package_seed.go). A save, a publish, a change
+// of purpose, an archive and a restore never name them, and neither does a
+// composition's write, and the engine keeps a field a write leaves out (an
+// update is merged into the stored row). So both are carried forward exactly as
+// they are stored, under every write here, and a person's save never clears a
+// waiting version: only Use it and Dismiss do. They are deliberately not read
+// here and written back, so no write can put back a value the package sync has
+// since replaced.
+//
+// Use it on a ready template puts new content live as publishing does, so it
+// asks publishCheck too, judged by the purpose the template will have: the
+// version's when its file named one, else the template's own
+// (TestUseOnAReadyTemplateIsJudgedAsPublishingIt,
+// TestUseJudgesAReadyTemplateUnderTheVersionsPurpose).
 
 var templateIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,160}$`)
 
@@ -452,14 +471,11 @@ func (w *Worker) changeTemplate(ctx context.Context, req templateRequest, row ma
 		content = storedTemplate(row)
 	default:
 		content, issues = rendered.content, rendered.issues
-		if req.action == "publish" && len(issues) > 0 {
-			return nil, publishRefusal(issues)
-		}
 		if req.action == "publish" {
 			// Publishing gates what goes out; sending of an already published
 			// template is not re-checked here.
-			if unknown := UnknownMergeTags(content.subject, content.preheader, content.textBody, content.htmlBody); len(unknown) > 0 {
-				return nil, unknownTagRefusal(unknown)
+			if err := publishCheck(content, issues); err != nil {
+				return nil, err
 			}
 		}
 		// A call that names no file keeps the one the template has, and one that
@@ -471,20 +487,14 @@ func (w *Worker) changeTemplate(ctx context.Context, req templateRequest, row ma
 			content.purpose = str(row, "purpose")
 		}
 		// A save does not touch the composition: the stored one is written back
-		// explicitly, not left to an omitted argument. Except that a person's
-		// save or publish ends a composition that failed: the email is theirs
-		// now, so nothing offers to write it again (a retry would write over
-		// their work). It is done from this moment, and keeps what was asked,
-		// why it failed and what it left out.
-		content.composition = storedTemplate(row).composition
-		var ended bool
-		if c, has := compositionFromRow(row); has && c.State == compositionFailed {
-			c.State, c.FinishedAt = compositionDone, w.nowUTC()
-			object, err := c.object()
-			if err != nil {
-				return nil, err
-			}
-			content.composition, ended = object, true
+		// explicitly, not left to an omitted argument, except that a person's
+		// save or publish ends one that failed (compositionAPersonKeeps).
+		var (
+			ended bool
+			err   error
+		)
+		if content.composition, ended, err = w.compositionAPersonKeeps(row); err != nil {
+			return nil, err
 		}
 		same = sameTemplate(row, content)
 		// The same content already saved, or published, answers with the receipt
@@ -508,6 +518,24 @@ func (w *Worker) changeTemplate(ctx context.Context, req templateRequest, row ma
 		return nil, err
 	}
 	return templateReceipt(req.templateID, revision, target, issues)
+}
+
+// compositionAPersonKeeps is the composition a person's write of a template
+// keeps: the stored one, except that one which failed is ended (ended says so).
+// The email is the person's now, so nothing offers to write it again (a retry
+// would write over their work). It is done from this moment, and keeps what was
+// asked, why it failed and what it left out.
+func (w *Worker) compositionAPersonKeeps(row map[string]any) (composition map[string]any, ended bool, err error) {
+	c, has := compositionFromRow(row)
+	if !has || c.State != compositionFailed {
+		return storedTemplate(row).composition, false, nil
+	}
+	c.State, c.FinishedAt = compositionDone, w.nowUTC()
+	object, err := c.object()
+	if err != nil {
+		return nil, false, err
+	}
+	return object, true, nil
 }
 
 // renderedTemplate is a document rendered as it will be sent: what a template
@@ -592,7 +620,9 @@ func storedTemplate(row map[string]any) templateContent {
 // values is the arguments of the mutation that writes the content. All of them
 // are always named, so a save that leaves out the layout or the preheader clears
 // it instead of keeping the stale one. A template saved before documents
-// existed has no document to write back.
+// existed has no document to write back. The package sync record and the
+// waiting version are not content and are never named here (see the header);
+// the package sync adds them to the call itself.
 func (c templateContent) values(templateID string, revision time.Time) map[string]any {
 	values := map[string]any{
 		"templateId": templateID, "name": c.name, "subject": c.subject, "textBody": c.textBody, "htmlBody": c.htmlBody,
@@ -725,6 +755,21 @@ func (w *Worker) templateRevision(prior time.Time) time.Time {
 		now = w.now()
 	}
 	return memql.VersionTimeAfter(prior, now)
+}
+
+// publishCheck is what keeps rendered content from going live: an issue the
+// render found (judged by the purpose it was rendered under), then a merge tag
+// no send fills in, which would go out literally to everyone. Publishing asks
+// it, and so does Use it on a ready template (package_seed.go), the one other
+// write that puts new content live; one rule, so the two cannot drift.
+func publishCheck(content templateContent, issues []emaildoc.Issue) error {
+	if len(issues) > 0 {
+		return publishRefusal(issues)
+	}
+	if unknown := UnknownMergeTags(content.subject, content.preheader, content.textBody, content.htmlBody); len(unknown) > 0 {
+		return unknownTagRefusal(unknown)
+	}
+	return nil
 }
 
 // publishRefusal is the refusal to publish a template that has issues: their

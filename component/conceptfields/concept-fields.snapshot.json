@@ -1714,7 +1714,9 @@
       "fields": [
         "accountId",
         "kit",
-        "ownerUserId"
+        "ownerUserId",
+        "packageSource",
+        "pendingVersion"
       ],
       "required": [
         "accountId",
@@ -2333,6 +2335,8 @@
         "layoutId",
         "name",
         "ownerUserId",
+        "packageSource",
+        "pendingVersion",
         "preheader",
         "purpose",
         "sourceArtifactId",
@@ -6027,6 +6031,7 @@
           "publishing",
           "refused",
           "rolling",
+          "seeding_email",
           "staging_dsl",
           "succeeded"
         ]

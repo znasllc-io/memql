@@ -46,7 +46,20 @@ export interface PublishPorts {
  * A template as the cluster keeps it. `document` is the copy it stores, which sameEmail compares an open email with;
  * `purpose` is its stored purpose, when it has one (none is marketing).
  */
-export interface TemplateState { templateId: string; status: string; revision: string; document?: Record<string, unknown>; purpose?: string }
+export interface TemplateState {
+  templateId: string; status: string; revision: string; document?: Record<string, unknown>; purpose?: string;
+  /** A newer version of the template's file from the organization's package waits on it (email as code). */
+  pending?: true;
+}
+
+/**
+ * Whether a template row carries a newer version from the package: the cluster keeps {} once one was used or dismissed (an
+ * object field cannot be null), so one waits exactly when it has a content hash.
+ */
+export function versionWaits(row: Record<string, unknown> | undefined): boolean {
+  const pending = row?.pendingVersion;
+  return isRecord(pending) && typeof pending.contentHash === "string" && pending.contentHash !== "";
+}
 
 /**
  * The purpose a preview names for an email: its template's, so that the preview's issues are the ones a save of it answers
@@ -147,18 +160,20 @@ export async function templateFor(target: EmailTarget, organization: Organizatio
   const row = (await ports.execute("templateById", buildTemplateById({ templateId })))[0];
   if (row === undefined) return undefined;
   return { templateId, status: text(row, "status"), revision: text(row, "createdAt"), ...(isRecord(row.document) ? { document: row.document } : {}),
-    ...(text(row, "purpose") ? { purpose: text(row, "purpose") } : {}) };
+    ...(text(row, "purpose") ? { purpose: text(row, "purpose") } : {}), ...(versionWaits(row) ? { pending: true as const } : {}) };
 }
 
 // -- The action bar -----------------------------------------------------------
 
 /** The acts the bar can offer. The page keeps the same list (emailView.ts) and a test holds the two together. */
-export type BarAct = "connect" | "openSource" | "saveToMemQL" | "publish" | "cancel" | "retry";
+export type BarAct = "connect" | "openSource" | "saveToMemQL" | "publish" | "cancel" | "retry" | "dismissVersion" | "useVersion";
 
 export interface BarInput {
   connected: boolean; domain?: string; invalid: boolean; local: boolean; organization?: Organization;
   dirty: boolean; issues: number; template?: TemplateState; unchanged: boolean;
-  busy?: "publish" | "copy";
+  busy?: "publish" | "copy" | "useVersion" | "dismissVersion";
+  /** The email open is the template itself, not a Library file published as one: Use it and Dismiss act on what is open. */
+  fromTemplate?: boolean;
   /** MemQL's writing of this email, with the time it is read at (a clock is no business of a pure function). */
   composition?: Composition & { now: number };
   /** While MemQL writes, the cluster has not answered the last few looks at the composition. */
@@ -188,7 +203,11 @@ const MOST_ACTS = 3;
  * What the email's action bar says and offers: the state in words and the acts that are legal in it, and no others.
  * The first row that fits wins:
  *   busy, not connected, MemQL writing, unreadable, no organization, on this computer, then
- *   issues, unsaved changes, published and unchanged, published and changed, otherwise a draft.
+ *   a newer version from the package waiting, issues, unsaved changes, published and unchanged, published and changed,
+ *   otherwise a draft.
+ * A newer version waiting (email as code) is the template's decision, offered as Dismiss and Use it, when the email open is
+ * the template and nothing in it is unsaved: Use it replaces what is open. On a Library file published as the template the
+ * acts would leave the file and its template apart, so the state says where to decide instead and the acts are the file's.
  * While MemQL writes the email the page is closed to edits and the only act is Cancel; when the cluster has not answered
  * the last few looks, the bar says it cannot reach MemQL instead of how long. After a failure the state is the
  * cluster's sentence as it gave it, and Retry joins the acts the email would have had, as the button last; where that
@@ -197,6 +216,8 @@ const MOST_ACTS = 3;
 export function editorBar(input: BarInput): Bar {
   if (input.busy === "publish") return { state: C.publishing, acts: [] };
   if (input.busy === "copy") return { state: C.savingCopy, acts: [] };
+  if (input.busy === "useVersion") return { state: C.usingVersion, acts: [] };
+  if (input.busy === "dismissVersion") return { state: C.dismissingVersion, acts: [] };
   if (!input.connected) return { state: input.local || !input.domain ? C.notConnected : fill(C.notConnectedTo, { domain: input.domain }), acts: ["connect"] };
   const composition = input.composition;
   if (composition?.state === "writing") {
@@ -207,6 +228,8 @@ export function editorBar(input: BarInput): Bar {
   if (input.invalid) return { state: C.unreadable, acts: ["openSource"] };
   if (!input.organization) return { state: C.chooseOrganization, acts: [] };
   if (input.local) return { state: C.local, acts: ["saveToMemQL"] };
+  const waiting = input.template?.pending === true && !input.dirty;
+  if (waiting && input.fromTemplate) return { state: C.waiting, acts: ["dismissVersion", "useVersion"] };
   const ready = input.template?.status === "ready";
   let state: string;
   let acts: BarAct[];
@@ -218,6 +241,7 @@ export function editorBar(input: BarInput): Bar {
   if (composition?.state === "failed") {
     return { state: composition.error || C.writeFailed, acts: acts.length + 1 > MOST_ACTS ? ["retry", ...acts.slice(-(MOST_ACTS - 1))] : [...acts, "retry"] };
   }
+  if (waiting && input.issues === 0) return { state: C.waiting, acts };
   return { state, acts };
 }
 

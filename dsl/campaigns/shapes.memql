@@ -92,6 +92,22 @@ shape template templateFull {
   sourceArtifactId
   composition
   purpose
+  packageSource
+  pendingVersion
+  row.createdAt
+}
+
+/// A template as a package sync reads it: which template, its revision, its lifecycle, and what it
+/// was last synced from and what waits. No content. Backs templateForPackage.
+@row
+shape template templatePackageRef {
+  row.id
+  name
+  status
+  accountId
+  composition
+  packageSource
+  pendingVersion
   row.createdAt
 }
 
@@ -118,6 +134,8 @@ shape brandKit brandKitFull {
   ownerUserId
   accountId
   kit
+  packageSource
+  pendingVersion
   row.createdAt
 }
 

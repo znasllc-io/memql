@@ -12,7 +12,16 @@ import { compositionFailed, isPublished, isWriting, mayRetry, templateIsArchived
 //   asking      Keep                     Archive (does it)
 //   archived                             Restore
 //   writing     Cancel                   (MemQL is writing the email)
+//   waiting     Open in editor, Dismiss  Use it (a newer version from the package)
 //   failed      the usual acts, then Retry (primary, last): at most three
+//
+// A NEWER VERSION FROM THE PACKAGE (email as code) is the decision the page's
+// notice asks for, so while one waits the bar is that decision: Use it
+// (primary, last) and Dismiss, with the editor beside them, within the three.
+// Archive comes back once it is decided. It never comes before Restore or
+// Cancel: an archived template is put away first, and a template MemQL is
+// writing is MemQL's until it stops. Use it ends a failed composition as a
+// person's save does, so it stands in for Retry as well.
 //
 // Retry is the person's who asked MemQL to write the email, and nobody else's:
 // a retry reads the files the request names as whoever runs it, and the engine
@@ -34,14 +43,20 @@ const OPEN_QUIETLY: ActSpec = { id: "open-editor", label: "Open in editor" };
 const CANCEL: ActSpec = { id: "cancel-composition", label: "Cancel" };
 const RETRY: ActSpec = { id: "retry-composition", label: "Retry", tone: "primary" };
 const RESTORE: ActSpec = { id: "restore", label: "Restore", tone: "primary" };
+const DISMISS_VERSION: ActSpec = { id: "dismiss-version", label: "Dismiss", text: true };
+const USE_VERSION: ActSpec = { id: "use-version", label: "Use it", tone: "primary" };
 
-/** What a template's page offers `viewer` (the signed-in user's id), given what is being asked of it. */
-export function templateActs(t: TemplateRow, asking: "" | "archive", viewer: string): ActSpec[] {
+/**
+ * What a template's page offers `viewer` (the signed-in user's id), given what
+ * is being asked of it and whether a newer version from the package waits.
+ */
+export function templateActs(t: TemplateRow, asking: "" | "archive", viewer: string, waiting = false): ActSpec[] {
   if (templateIsArchived(t)) return [RESTORE];
   // While MemQL writes the email, the only thing to do is stop it: the editor
   // and Archive would be racing the writer.
   if (isWriting(t)) return [CANCEL];
   if (asking === "archive" && isPublished(t)) return [KEEP, ARCHIVE_CONFIRMED];
+  if (waiting) return [OPEN_QUIETLY, DISMISS_VERSION, USE_VERSION];
   // After a failure Retry is what the state is for, so it is last; the usual
   // acts keep their order before it, and all three fit.
   if (mayRetry(t, viewer)) return [isPublished(t) ? ARCHIVE_ASKS : ARCHIVE_NOW, OPEN_QUIETLY, RETRY];

@@ -31,4 +31,11 @@ resources:
   # External Secrets v2.5.0 CRD bundle -- the same tag as the chart rendered
   # into ../install/external-secrets.yaml (helm.sh/chart: external-secrets-2.5.0,
   # app.kubernetes.io/version: v2.5.0).
-  - https://github.com/external-secrets/external-secrets/releases/download/v2.5.0/crds.yaml
+  #
+  # The bundle as the upstream repository keeps it AT THAT TAG
+  # (deploy/crds/bundle.yaml), not a release asset: v2.5.0 publishes no
+  # crds.yaml asset, and the releases/download/v2.5.0/crds.yaml this pinned
+  # before answered 404, so neither the operator installer nor the recovery
+  # bundle's restore drill could render it (checked 2026-11-28: the tag's
+  # bundle holds 23 CRDs, the three this tree uses among them).
+  - https://raw.githubusercontent.com/external-secrets/external-secrets/v2.5.0/deploy/crds/bundle.yaml

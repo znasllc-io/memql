@@ -224,6 +224,16 @@ Publishing never sends a message. Editing a published template returns it to
 draft; concurrent edits require comparing with the latest revision.
 Plain-text emails remain supported with an empty `htmlBody`.
 
+**Export to the package** (the email editor's title menu, or the command
+palette) writes a published template into the open package's `email/` folder:
+`email/templates/<slug>.email.json` with its pictures beside it, the files a
+deploy of that package brings back. The package is the workspace folder whose
+root holds `memql-package.yaml`, chosen when there are several; the editor
+lists every file before writing and never commits. When a deploy left a newer
+version of a template's file waiting, the editor says so once; on the template
+itself the bar offers **Use it** and **Dismiss**, and a Library file published
+as that template says to decide in the Email app.
+
 The Email app keeps templates, campaigns, automations, audiences and delivery
 results. Browser VS Code is the default; the Files editor preference can select
 installed VS Code or Cursor. Queued sends keep a copy of the reviewed template,

@@ -3985,8 +3985,9 @@ subject or aggregation is added: the ClusterRoleBinding through which the engine
 reads the ceiling and gets and patches the queue, each by resource name, and the
 promoter's list and patch of Jobs in the steps' namespace under its own ServiceAccount.
 Because the AppProject cannot narrow a kind by name, a further gate holds the local
-render's cluster-wide grants to exactly that ClusterRole and binding
-(`TestTheLocalOverlaysOnlyClusterWideGrantIsTheQueues`), and the project file to one
+render's cluster-wide grants to exactly that ClusterRole and binding plus the recovery
+bundle's two ClusterRoles and one binding, which its own component test holds rule by rule
+(`TestTheLocalOverlaysClusterWideGrantsAreTheReviewedOnes`), and the project file to one
 document, since `make up` applies all of it with the person's own credentials. The mesh Application ignores the
 ClusterQueue's `stopPolicy`, its four budgets and its change annotation, which are the
 fields the first installation delegates, so selfHeal does not undo a save from the Cluster
@@ -4038,7 +4039,7 @@ own tests, which render the local overlay as it ships; `TestTheLocalAppProjectIs
 `TestTheMeshApplicationLeavesTheQueuesOwnerControlsAlone` (`scripts/k3d/up_local_queue_test.go`);
 `TestKueueIsTheThirdOperatorOnTheSharedDeadline`, `TestOperatorApplicationPinsItsFirstApply`,
 the two checkout tests above and `TestTheProjectFileMayHoldOneDocumentOnly` (`scripts/k3d`);
-`TestTheLocalOverlaysOnlyClusterWideGrantIsTheQueues`; and
+`TestTheLocalOverlaysClusterWideGrantsAreTheReviewedOnes`; and
 `editors/vscode/test/imageTag.test.ts`, with the pin's floor and the repair's spelling in
 `installSession.test.ts`.
 

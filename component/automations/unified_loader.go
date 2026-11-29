@@ -178,6 +178,9 @@ func (l *Loader) loadFromTree(tree fs.FS) ([]*Automation, []automationLoadProble
 	// front end of the edition the file's domain declares (memql#5358), as
 	// baseloader.ReadAll does for every other construct kind.
 	lines, _ := memql.ResolveLanguageLines(tree)
+	// One function source for every automation this pass compiles and for its
+	// loop check (passFunctionSource).
+	sources := l.passFunctionSource()
 
 	err := fs.WalkDir(tree, ".", func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -282,7 +285,7 @@ func (l *Loader) loadFromTree(tree fs.FS) ([]*Automation, []automationLoadProble
 		}
 		for _, slice := range slices {
 			origin := "unified:" + path + ":" + slice.Name
-			automation, compileErr := l.compileUnifiedSlice(authoredFile, slice, origin)
+			automation, compileErr := l.compileUnifiedSliceIn(sources, authoredFile, slice, origin)
 			if compileErr != nil {
 				// EVERY compile error is a hard problem -- there is no
 				// by-design skip left to carve out. The old code exempted
@@ -387,7 +390,7 @@ func (l *Loader) loadFromTree(tree fs.FS) ([]*Automation, []automationLoadProble
 	// The static loop check (memql#5381) over every automation the walk
 	// loaded. Uncovered cycles join the strict load problem list.
 	if l.functions != nil {
-		g, loopProblems := l.checkLoops(out)
+		g, loopProblems := l.checkLoopsWith(out, sources())
 		l.logLoopCheck(g, loopProblems)
 		problems = append(problems, loopProblems...)
 	} else {
@@ -706,7 +709,13 @@ var _ = fs.ValidPath
 // compileUnifiedSlice compiles one automation slice, reporting positions
 // against the file it was cut from.
 func (l *Loader) compileUnifiedSlice(authoredFile string, slice automationSlice, origin string) (*Automation, error) {
-	return l.compileMemQLFrom(authoredAutomationText(authoredFile, slice), slice.Source, origin)
+	return l.compileUnifiedSliceIn(l.freshFunctionSource, authoredFile, slice, origin)
+}
+
+// compileUnifiedSliceIn is compileUnifiedSlice reading a load pass's function
+// source (passFunctionSource).
+func (l *Loader) compileUnifiedSliceIn(sources functionSourceOf, authoredFile string, slice automationSlice, origin string) (*Automation, error) {
+	return l.compileMemQLIn(sources, authoredAutomationText(authoredFile, slice), slice.Source, origin)
 }
 
 // authoredAutomationText is a slice placed on its line of the file

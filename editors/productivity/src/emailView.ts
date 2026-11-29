@@ -20,7 +20,7 @@ import { UserInputError } from "./userError.js";
 declare function acquireVsCodeApi(): { postMessage(message: unknown): void; getState(): unknown; setState(state: unknown): void };
 
 type Width = "desktop" | "mobile" | "plain";
-type BarAct = "connect" | "openSource" | "saveToMemQL" | "publish" | "cancel" | "retry";
+type BarAct = "connect" | "openSource" | "saveToMemQL" | "publish" | "cancel" | "retry" | "dismissVersion" | "useVersion";
 interface ViewState { width: Width; selected?: string; themeOpen?: boolean; samplesOpen?: boolean; samples?: Record<string, string> }
 interface Issue { code: string; block?: string; message: string }
 interface Placed { block: EmailBlock; brand: boolean }
@@ -29,10 +29,13 @@ const C = EMAIL_COPY.editor;
 /** Typing is sent once the person pauses this long, or leaves the field. */
 const PAUSE = 250;
 /** The states in which the host is working: the bar shows its spinner. */
-const BUSY: readonly string[] = [C.publishing, C.savingCopy, C.writing];
+const BUSY: readonly string[] = [C.publishing, C.savingCopy, C.writing, C.usingVersion, C.dismissingVersion];
 /** Acts that can be drawn as the bar's button (the last act is the button, when it is one of these); the others are text acts. */
-const BUTTON_ACTS: readonly BarAct[] = ["connect", "openSource", "saveToMemQL", "publish", "retry"];
-const ACT_WORDS: Readonly<Record<BarAct, string>> = { connect: C.connect, openSource: C.openSource, saveToMemQL: C.saveToMemQL, publish: C.publish, cancel: C.cancel, retry: C.retry };
+const BUTTON_ACTS: readonly BarAct[] = ["connect", "openSource", "saveToMemQL", "publish", "retry", "useVersion"];
+const ACT_WORDS: Readonly<Record<BarAct, string>> = {
+  connect: C.connect, openSource: C.openSource, saveToMemQL: C.saveToMemQL, publish: C.publish, cancel: C.cancel, retry: C.retry,
+  dismissVersion: C.dismissVersion, useVersion: C.useVersion,
+};
 const HEX = /^#[0-9a-fA-F]{6}$/;
 /** The most links a social or footer block takes. */
 const MAX_LINKS = 8;

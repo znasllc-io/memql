@@ -1,0 +1,221 @@
+# Restore checklist: {{.Namespace}}
+
+`memql recovery-bundle open` wrote this directory from one recovery bundle. It
+holds the installation's Secrets in the clear: keep it on encrypted storage,
+never commit or share it, and delete it once the restore is done.
+`manifest.json` holds a digest of every value and the places of the master
+key: treat it like the Secrets.
+
+Run only what a step names, from this directory. Secrets and the database
+are created, never applied (steps 3 and 4 say why). Never apply or create the
+whole directory, and never apply `reference/`: it keeps objects as they ran,
+among them every database Cluster with its WAL archiver, which would archive
+into the old server name.
+
+## 1. What this bundle is
+
+- Sealed at {{.SealedAt}} by engine {{.EngineVersion}}, with the master key
+  whose fingerprint is `{{.KeyFingerprint}}`. Only that key opens it: keep it,
+  labelled with its fingerprint.
+- Installation: namespace `{{.Namespace}}`{{if .Domain}}, domain `{{.Domain}}`{{end}}{{if .KubernetesVersion}}, Kubernetes {{.KubernetesVersion}}{{end}}.
+{{- if .KindsNotInstalled}}
+- Not served by the cluster when it was sealed, so the bundle holds none:{{range $i, $k := .KindsNotInstalled}}{{if $i}},{{end}} {{$k}}{{end}}.
+{{- end}}
+{{- with .Pairing}}
+{{- if .Backup}}
+- Pairs with backup `{{.Backup}}`{{if .BackupID}} (backup id `{{.BackupID}}`){{end}}, phase `{{.Phase}}`{{if .StartedAt}}, started {{.StartedAt}}{{end}}{{if .StoppedAt}}, stopped {{.StoppedAt}}{{end}}.
+{{- else}}
+- The bundle pairs with no backup.
+{{- end}}
+{{- if .Flags}}
+- Pairing flags:{{range $i, $f := .Flags}}{{if $i}},{{end}} `{{$f}}`{{end}}. A flagged pairing is not a
+  completed backup of the night the bundle was sealed: choose the recovery
+  point from the recovery window.
+{{- end}}
+{{- if .ServerName}}
+- The database Cluster had UID `{{.ClusterUID}}` and archived to ObjectStore
+  `{{.ObjectStore}}` under server name `{{.ServerName}}`.
+{{- if .Window}}
+- Recovery window of `{{.ServerName}}`:{{range $i, $w := .Window}}{{if $i}};{{end}} {{$w}}{{end}}.
+{{- else}}
+- No recovery window was recorded for `{{.ServerName}}`.
+{{- end}}
+{{- end}}
+{{- end}}
+- Holds {{.ClusterOnly}} cluster-only, {{.Certificate}} certificate and {{.KeyVault}} key-vault
+  Secrets and {{.Objects}} objects. Places of the master key written back here: {{.Withheld}}.
+  Secrets left out: {{.LeftOut}}; `manifest.json` names them and says why.
+
+## 2. Before anything
+
+- A Kubernetes cluster{{if .KubernetesVersion}} (the bundle's ran {{.KubernetesVersion}}){{end}}, running these
+  operators at the versions recorded:
+{{- range .Operators}}
+  - {{.Name}}: {{if .Images}}{{range $i, $img := .Images}}{{if $i}}, {{end}}`{{$img}}`{{end}} (in {{range $i, $w := .Where}}{{if $i}}, {{end}}{{$w}}{{end}}){{else}}not in the bundle's inventory{{end}}
+{{- end}}
+- The workload identities, each with a federated credential for the new
+  cluster's OIDC issuer and its ServiceAccount:
+{{- range .Identities}}
+  - {{.What}}: client id `{{.ClientID}}`, subject `{{.Subject}}`
+{{- else}}
+  - none recorded: no captured ServiceAccount or Cluster names a client id
+{{- end}}
+- DNS for the recorded hosts, pointing at the new cluster's front door:
+  {{- range $i, $h := .Hosts}}{{if $i}},{{end}} `{{$h}}`{{else}} none recorded{{end}}.
+
+## 3. Namespaces, then Secrets
+{{if or .HasNamespaces .ClusterOnly .Certificate}}
+```sh
+{{- if .HasNamespaces}}
+kubectl apply -R -f objects/core/namespace/
+{{- end}}
+{{- if .ClusterOnly}}
+kubectl create -R -f secrets/cluster-only/
+{{- end}}
+{{- if .Certificate}}
+kubectl create -R -f secrets/certificate/   # optional: skips re-issuance and ACME rate limits
+{{- end}}
+```
+{{end}}
+{{- if or .ClusterOnly .Certificate .KeyVault}}
+Secrets are created, never applied: `create` refuses a Secret that already
+exists rather than merge into it, and stores no
+`kubectl.kubernetes.io/last-applied-configuration` copy of its data for a
+later three-way merge (Argo CD's install declaring `argocd-secret` empty, say)
+to empty it with; delete one that exists first when the bundle's copy must
+win. `objects/` is applied: it is configuration, which may already exist (a
+namespace an operator's install made) and which Argo CD manages afterwards.
+{{end}}
+{{- if .HasExternalSecrets}}
+Then the vault's mappings, so External Secrets recreates the `key-vault`
+Secrets while Key Vault exists:
+
+```sh
+kubectl apply -R -f objects/external-secrets.io/
+```
+{{end}}
+{{- if .KeyVault}}
+{{if .HasExternalSecrets}}Create `secrets/key-vault/` instead only if Key Vault is lost, then refill these
+vault entries by name:{{else}}The bundle holds no ExternalSecret that would recreate the `key-vault`
+Secrets from Key Vault, so create them from `secrets/key-vault/`. Their keys
+came from these vault entries:{{end}}
+
+```sh
+kubectl create -R -f secrets/key-vault/
+```
+{{range .VaultKeys}}
+- `{{.Secret}}` key `{{.Key}}`: {{.Source}}
+{{- end}}
+{{end}}
+{{- if .HasClusterIssuers}}
+Then the issuers, which exist in no repository:
+
+```sh
+kubectl apply -R -f objects/cert-manager.io/
+```
+{{end}}
+## 4. The database, before any GitOps sync
+{{range .Databases}}
+Cluster `{{.Namespace}}/{{.Name}}`, image `{{if .Image}}{{.Image}}{{else}}none named{{end}}`, archived to ObjectStore
+`{{.ObjectStore}}` under server name `{{.ServerName}}`:
+
+```sh
+{{- if .HasObjectStore}}
+kubectl create -f {{.Dir}}objectstore.yaml
+{{- end}}
+kubectl create -f {{.Dir}}recovery-cluster.yaml
+kubectl -n {{.Namespace}} wait cluster/{{.Name}} --for=condition=Ready --timeout=4h
+```
+
+Created, never applied: `create` refuses a Cluster that already exists, which
+`apply` would patch in place, turning its WAL archiver off and recovering
+nothing while `wait` reports it Ready at once. A recovery is never an in-place
+operation.
+{{- if not .HasObjectStore}}
+
+The bundle holds no ObjectStore `{{.ObjectStore}}`: create it, from the
+instance repository, before the recovery Cluster.
+{{- end}}
+{{- if not .Image}}
+
+WARNING: the Cluster names no `spec.imageName`, so CloudNativePG would recover
+it onto its default image, which does not load TimescaleDB. Set
+`spec.imageName` in `{{.Dir}}recovery-cluster.yaml` to the image the database
+ran before creating it.
+{{- end}}
+
+Then, before anything else, verify the recovered database as the disaster
+recovery runbook does: the critical schema (`"MemoryNodes"`,
+`automation_execution_claims`), the continuous aggregates
+(`timescaledb_information.continuous_aggregates`) and non-zero row counts. A
+database that accepts connections is not a restored database.
+
+Then, in the instance repository, record a new archive generation for this
+Cluster before its archiver is attached again: a new `serverName`, not
+`{{.ServerName}}`, and the new Cluster's UID
+(`kubectl -n {{.Namespace}} get cluster {{.Name}} -o jsonpath='{.metadata.uid}'`{{if .ClusterUID}}; the
+Cluster the bundle was sealed from had `{{.ClusterUID}}`{{end}}). Commit and push
+it. A GitOps sync before this step would re-enable archiving into the old
+server name `{{.ServerName}}`.
+{{end}}
+{{- if .Databases}}
+The recovery {{if gt (len .Databases) 1}}Clusters recover{{else}}Cluster recovers{{end}} to {{if .TargetTime}}{{.TargetTime}}, the
+time open was given{{else}}the latest point the archive holds (to stop at an earlier
+moment inside the recovery window, open the bundle again with
+`--target-time`){{end}}, and {{if gt (len .Databases) 1}}run{{else}}runs{{end}} with no WAL archiver (`plugins: []`): a
+recovered database must not archive into the store it was restored from.
+{{- else}}
+This bundle holds no Cluster to recover from an object store, so open wrote no
+`database/` directory.
+{{- end}}
+{{- range .DatabaseNotes}}
+
+- {{.}}
+{{- end}}
+
+## 5. GitOps
+
+Only once step 4 is done: install Argo CD at the recorded version (step 2),
+{{- if .RepositorySecrets}} with
+its repository Secrets, which step 3 created or Key Vault holds:
+{{range .RepositorySecrets}}
+- `{{.}}`
+{{- end}}
+
+Then
+{{- end}} apply the projects and Applications, at these revisions. A target
+that is a branch moves: the first sync takes the branch's newest commit, which
+may not be the one last synced.
+{{if .ArgoDirs}}
+```sh
+{{- range .ArgoDirs}}
+kubectl apply -R -f {{.}}
+{{- end}}
+```
+{{end}}
+{{- range .Applications}}
+{{- if .Sources}}
+- `{{.Name}}`, {{len .Sources}} sources:{{range $i, $s := .Sources}}{{if $i}};{{end}} repository `{{$s.Repo}}`, path `{{$s.Path}}`, target `{{$s.Target}}`, last synced `{{$s.Synced}}`{{end}}
+{{- else}}
+- `{{.Name}}`: repository `{{.Repo}}`, path `{{.Path}}`, target `{{.Target}}`, last synced `{{.Synced}}`
+{{- end}}
+{{- else}}
+- none recorded: the bundle captured no Application
+{{- end}}
+
+Then sync. An Application that syncs by itself starts as soon as it is
+applied, which is why this step comes after the database's.
+
+## 6. Verify
+
+- Run `memql recovery-bundle check --manifest=manifest.json` in the rebuilt
+  cluster, as a one-off Job that may read the Secrets of the captured
+  namespaces and nothing else. It compares every live value with the digests
+  in `manifest.json` and prints names only.
+- Compare the Applications' images with the ones the bundle recorded:
+{{- range .Applications}}
+  - `{{.Name}}`:{{range $i, $img := .Images}}{{if $i}},{{end}} `{{$img}}`{{else}} none recorded{{end}}
+{{- else}}
+  - none recorded
+{{- end}}
+- Then delete this directory.

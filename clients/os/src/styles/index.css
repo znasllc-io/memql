@@ -6426,6 +6426,17 @@ a.os-button {
   border-top: 1px solid var(--os-line);
 }
 
+/* The email files a deploy will skip, one to a line, inside the notice that
+   counts them; a path wraps where it must rather than widening the report. */
+.os-report-skipped {
+  margin: 4px 0 0;
+  padding-left: 1.2em;
+  overflow-wrap: anywhere;
+}
+.os-report-skipped > li + li {
+  margin-top: 2px;
+}
+
 .os-report-heading {
   display: flex;
   align-items: center;

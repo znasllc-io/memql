@@ -11,7 +11,9 @@ owner: znas
 
 Rehearsed recovery for the MemQL + product stack on AKS. Three independent
 recovery domains — **deploy/config**, **secrets**, **database** — each with a
-rehearsal you can run on staging without risk.
+rehearsal you can run on staging without risk, and a fourth path for when the
+cluster, or the cluster and the vault, are gone: **rebuilding from a recovery
+bundle** (section 4).
 
 > Convention: rollback is **`git revert` + reconcile**, never imperative
 > `kubectl rollout undo` (deployment-v2 Phase 1, #699). Argo CD (Phase 2)
@@ -208,6 +210,68 @@ is exactly how stale your belief about recoverability is allowed to get.
 The drill emits a single JSON envelope on stdout, so a CI schedule or a cron
 automation can consume it directly and alert on `ok: false`.
 
+## 4. Rebuilding from a recovery bundle
+
+Sections 2 and 3 assume pieces survive: Key Vault for the Secrets, the cluster
+for the Secrets that live only there. The recovery bundle covers losing them.
+Every night, ten minutes after the database backup, the CronJob
+`memql-recovery-bundle` (`deploy/k8s/components/recovery-bundle`) writes one
+sealed file beside the backups: every Secret of the captured namespaces except
+the master key, the restore configuration (vault mappings, the database Cluster
+and its backup store, the GitOps Applications and their revisions), an
+inventory of operator versions and engine digests, the backup it pairs with,
+and a digest of every value. Only the master key opens it; the operator guide
+is [`docs/public/operate/recovery-bundle.md`](../../public/operate/recovery-bundle.md).
+
+**Before anything: the master key, offline.** The bundle is worth nothing
+without it, and the master key is the one thing a bundle never holds. Keep it,
+and every retired key for 90 days after a rotation, labelled with its
+fingerprint.
+
+**The order.** `open` writes a `RESTORE.md` filled in with the bundle's own
+values; follow it. In short:
+
+1. Download a bundle from the backup account's `memql-recovery-bundles`
+   container (or the off-site bucket), and open it on an encrypted volume:
+
+   ```bash
+   docker run --rm -i --user "$(id -u):$(id -g)" -v "$PWD:/work" \
+     <registry>/memql-bff:<version> recovery-bundle open \
+     --in=/work/<bundle>.mrb --key-file=/work/master.key --out=/work/restore
+   ```
+
+2. A cluster with the operators at the recorded versions, the workload
+   identities and federated credentials RESTORE.md lists, and DNS.
+3. The namespaces, then `kubectl create -R -f secrets/cluster-only/` and
+   (optionally) `secrets/certificate/`; `secrets/key-vault/` only if Key Vault
+   is lost, then refill the vault from the list RESTORE.md gives.
+4. **The database, before any GitOps sync**: create `database/`, wait for
+   Ready, run the section 3 verification, then record the new archive
+   generation (a new `serverName`, the new Cluster UID) in the instance
+   repository before the archiver is attached. A sync first re-enables
+   archiving into the old server name, which is the September 15 outage.
+5. GitOps: Argo CD at the recorded version, its repository Secrets, then the
+   AppProjects and Applications at the recorded revisions, then sync.
+6. Verify: `memql recovery-bundle check --manifest=manifest.json` as a one-off
+   Job in the rebuilt cluster (it fails on a `cluster-only` Secret missing or
+   different), compare the images with the inventory, and delete the opened
+   directory.
+
+**Rehearsing it.** `make recovery-bundle-drill DIR=<opened dir>` applies every
+file of the tree to a throwaway k3d cluster holding only the operators' CRDs
+(so nothing acts on it), runs `check --strict` there and deletes the cluster.
+It proves the files apply and every Secret comes back byte for byte; restoring
+the data stays the section 3 drill's job. A drill run on 2026-11-28 against a
+night sealed by the component's own CronJob in a throwaway cluster (real CRDs,
+real RBAC, the emulator as its store) passed with 44 CRDs, 7 Secrets and 17
+objects.
+
+**Knowing the bundles are there.** The ConfigMap
+`memql-recovery-bundle-status` records every night. An installation's health
+check reports `lastSuccessAt` older than 26 hours, a key that is not the
+expected one, and an off-site copy older than 8 days, outside the database's
+own verdict, so a broken bundle job never blocks the release that fixes it.
+
 ## Recovery objectives (staging targets; tighten for prod)
 
 | Domain | Mechanism | RTO (target) | RPO |
@@ -217,6 +281,7 @@ automation can consume it directly and alert on `ok: false`.
 | Database — **instance loss** | CNPG promotes a replica | **seconds**, measured by `make db-failover-litmus` | 0 for committed writes |
 | Database — **zone loss** | promotion within the surviving zones; no restore | seconds | 0 for committed writes |
 | Database — **data loss / corruption** | new Cluster from the object store + PITR | measured by the restore drill; scales with data size | **≤ 5 min** (continuous WAL archiving; tighter with `archive_timeout`) |
+| Secrets and configuration — **cluster or vault lost** | the nightly recovery bundle, opened with the offline master key (section 4) | hours: a rebuild by RESTORE.md, the database restore inside it | **≤ 24 h** for Secrets (one bundle a night; a Secret changed since the last bundle comes back at its earlier value) |
 
 The database now has **three** rows rather than one because it now has three
 distinct failure modes with three different answers. Conflating them is how an
@@ -254,3 +319,13 @@ an hours-long recovery for no reason.
       drill's JSON envelope and alerting on `ok: false`).
 - [ ] Prod RTO/RPO targets agreed with the owner; prod Key Vault + the 30-day
       Blob retention window confirmed against the table above.
+- [x] §4 recovery bundle drilled locally (2026-11-28): a night sealed by the
+      component's CronJob in a throwaway cluster, opened with its key, applied
+      to a CRD-only cluster, `check --strict` passing; a changed byte and a
+      wrong key both refused with nothing written.
+- [ ] §4 the first production bundle opened with the owner's OFFLINE master
+      key and drilled (`make recovery-bundle-drill`, `"pass":true`), and only
+      then `--expect-key-fingerprint` committed: the proof that the key held
+      offline opens what the installation writes.
+- [ ] §4 the weekly off-site copy seen in the second provider's bucket, with
+      its 90-day lifecycle rule.

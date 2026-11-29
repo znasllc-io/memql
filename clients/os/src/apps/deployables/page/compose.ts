@@ -468,7 +468,7 @@ export type ComposePhase =
   | "stopped";
 
 /** The stages a run passes through, in the D6 order the pipeline enforces. */
-const DEPLOYING_STATUSES = ["building", "staging_dsl", "rolling", "publishing"];
+const DEPLOYING_STATUSES = ["building", "staging_dsl", "rolling", "seeding_email", "publishing"];
 
 export function phaseOf(input: {
   path: ComposePath;

@@ -24,12 +24,14 @@ package memql
 // tree that serves its file (dsl.SourceOf), never a name its author chose.
 
 import (
+	"crypto/sha256"
 	"errors"
 	"io"
 	"io/fs"
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 
 	languageAst "github.com/znasllc-io/memql/component/language/ast"
 	languageParser "github.com/znasllc-io/memql/component/language/parser"
@@ -220,6 +222,7 @@ func readOwnedDeclarations(tree fs.FS) []ownedDeclaration {
 	}
 	lines, _ := languageParser.ResolveLanguageLines(tree, memqldsl.EmbeddedTree{})
 	var out []ownedDeclaration
+	pins := map[string]string{}
 	for _, p := range paths {
 		f, openErr := tree.Open(p)
 		if openErr != nil {
@@ -242,46 +245,23 @@ func readOwnedDeclarations(tree fs.FS) []ownedDeclaration {
 			namespace: dslfs.NamespaceFromFilePath(p),
 			owner:     source == memqldsl.SourceEngine || source == memqldsl.SourcePack,
 		}
-		for _, s := range ExtractFunctionSlices(content) {
-			switch s.Kind {
-			case languageParser.FunctionTypeQuery, languageParser.FunctionTypeMutation, languageParser.FunctionTypeLogic:
-				if s.Name != "" {
-					d := base
-					d.kind, d.group, d.name = string(s.Kind), "functions", s.Name
-					out = append(out, d)
-				}
-			}
+		pin, seen := pins[base.namespace]
+		if !seen {
+			pin = namespacePin(tree, base.namespace)
+			pins[base.namespace] = pin
 		}
-		// A concept by the id it assembles, which is what it is held and
-		// found by.
-		conceptDecls, _ := ExtractConceptDecls(content)
-		for _, decl := range conceptDecls {
-			id, idErr := languageAst.AssembleConceptIdFromDeclInDir(decl, base.namespace, namespacePin(tree, base.namespace))
-			if idErr != nil || id == "" {
-				continue
-			}
-			d := base
-			d.kind, d.group, d.name = "concept", "concepts", id
-			out = append(out, d)
+		if !base.owner {
+			out = append(out, extractOwnedDeclarations(base, content, pin)...)
+			continue
 		}
-		for keyword, group := range ownershipKeywordGroups {
-			if !memqldsl.LoaderReadsConstruct(keyword, p) {
-				continue // a kind's loader reads it from no other file
-			}
-			for _, s := range ExtractKeywordSlices(content, keyword) {
-				if s.Name == "" {
-					continue
-				}
-				d := base
-				d.kind, d.group, d.name = keyword, group, s.Name
-				if keyword == "builtin" {
-					if m := executorAnnotation.FindStringSubmatch(languageParser.BlankComments(s.Source)); m != nil {
-						d.executor = strings.TrimSpace(m[1])
-					}
-				}
-				out = append(out, d)
-			}
+		key := ownerFileKey{path: p, pin: pin, sum: sha256.Sum256(prepared)}
+		if cached, ok := ownerFileDeclarations.Load(key); ok {
+			out = append(out, cached.([]ownedDeclaration)...)
+			continue
 		}
+		decls := extractOwnedDeclarations(base, content, pin)
+		ownerFileDeclarations.Store(key, decls)
+		out = append(out, decls...)
 	}
 	sort.SliceStable(out, func(i, j int) bool {
 		if out[i].file != out[j].file {
@@ -289,5 +269,76 @@ func readOwnedDeclarations(tree fs.FS) []ownedDeclaration {
 		}
 		return out[i].name < out[j].name
 	})
+	return out
+}
+
+// ownerFileDeclarations remembers the declarations of the engine's files and
+// the compiled packs', by path, namespace pin and content. Those files are
+// compiled into the binary, so every call reads the same bytes, and extracting
+// their declarations was most of what a call cost: about a second of every
+// package analysis on a laptop (2026-11-29). The content is part of the key,
+// so a file whose bytes differ is read again. A candidate's files and an
+// installed domain's are read on every call and never remembered
+// (TestOwnershipReadsTheEnginesFilesOnce). The values are never modified: a
+// call copies them into its own result.
+var ownerFileDeclarations sync.Map // ownerFileKey -> []ownedDeclaration
+
+// ownerFileKey names one engine or pack file's bytes.
+type ownerFileKey struct {
+	path, pin string
+	sum       [sha256.Size]byte
+}
+
+// extractOwnedDeclarations is how readOwnedDeclarations reads one file: a
+// variable so a test can count the files a call reads
+// (TestOwnershipReadsTheEnginesFilesOnce).
+var extractOwnedDeclarations = fileOwnedDeclarations
+
+// fileOwnedDeclarations is every declaration of one file whose content is
+// content, base carrying the file's path, domain, namespace and owner flag,
+// and pin its namespace's pin.
+func fileOwnedDeclarations(base ownedDeclaration, content, pin string) []ownedDeclaration {
+	var out []ownedDeclaration
+	p := base.file
+	for _, s := range ExtractFunctionSlices(content) {
+		switch s.Kind {
+		case languageParser.FunctionTypeQuery, languageParser.FunctionTypeMutation, languageParser.FunctionTypeLogic:
+			if s.Name != "" {
+				d := base
+				d.kind, d.group, d.name = string(s.Kind), "functions", s.Name
+				out = append(out, d)
+			}
+		}
+	}
+	// A concept by the id it assembles, which is what it is held and
+	// found by.
+	conceptDecls, _ := ExtractConceptDecls(content)
+	for _, decl := range conceptDecls {
+		id, idErr := languageAst.AssembleConceptIdFromDeclInDir(decl, base.namespace, pin)
+		if idErr != nil || id == "" {
+			continue
+		}
+		d := base
+		d.kind, d.group, d.name = "concept", "concepts", id
+		out = append(out, d)
+	}
+	for keyword, group := range ownershipKeywordGroups {
+		if !memqldsl.LoaderReadsConstruct(keyword, p) {
+			continue // a kind's loader reads it from no other file
+		}
+		for _, s := range ExtractKeywordSlices(content, keyword) {
+			if s.Name == "" {
+				continue
+			}
+			d := base
+			d.kind, d.group, d.name = keyword, group, s.Name
+			if keyword == "builtin" {
+				if m := executorAnnotation.FindStringSubmatch(languageParser.BlankComments(s.Source)); m != nil {
+					d.executor = strings.TrimSpace(m[1])
+				}
+			}
+			out = append(out, d)
+		}
+	}
 	return out
 }

@@ -441,6 +441,8 @@ var tierDecidesTheRead = map[string]string{
 	"templateById":                  "memql#5598: the mandatory organization and app boundary decides this read; creator-only filtering would exclude authorized organization peers.",
 	"templateAtRevision":            "memql#6032: the same mandatory organization and Email app boundary as templateById applies to the pinned revision; creator-only filtering would hide a peer's published template.",
 	"templateForSource":             "memql#5598: the mandatory organization and app boundary decides this read; creator-only filtering would exclude authorized organization peers.",
+	"templateForPackage":            "memql#5598: the mandatory organization and Email app boundary decides this read, as templateForSource. A deploy and an export find a package's template by its file through it, as the deploy's or the exporter's actor; creator-only filtering would hide a colleague's template, and a deploy that colleague confirms would make a second template for a file the organization already has. TestThePackageReadsAreTheOrganizations.",
+	"templatesForAccount":           "memql#5598: the mandatory organization and Email app boundary decides this read, as templates. The email export lists the organization's templates through it; creator-only filtering would export only the exporter's own. TestThePackageReadsAreTheOrganizations.",
 	"templates":                     "memql#5598: the mandatory organization and app boundary decides this read; creator-only filtering would exclude authorized organization peers.",
 
 	// The four store reads (Connect Shopify, decision D3, design record
