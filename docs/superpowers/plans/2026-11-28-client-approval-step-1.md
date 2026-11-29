@@ -438,6 +438,23 @@ func TestThePassNamesThePrimaryAccountsOwner(t *testing.T)
 
 ---
 
+## Task A6: Write down what Push A changed
+
+**Files:**
+- Modify: `docs/public/operate/auth/access-model.md` (the account hierarchy sections: who places people, ownership, removal)
+- Modify: `CLAUDE.md` (the "Account hierarchy" paragraph of "Authorization model")
+- Modify: `docs/superpowers/specs/2026-11-28-client-approval-and-required-accounts-design.md` (status line; append the section "Decisions made while building" from the text the controller supplies)
+- Modify: `dsl/accounts/builtins.memql` only if a builtin's `///` or `@description` text states a rule Push A changed
+
+**What must be true afterwards.** A reader of `access-model.md` learns, in plain sentences and in the present tense: that a membership of a client account records who approved it and what makes an approval count; that an account's own managers can place primary staff below their own role, and nobody else new; that the primary account's named owner stands in as owner of a client account a primary developer or admin creates, with the creator in it as a Developer, and what happens on a cluster with no owner; that an admin reads and edits the account they created through their place in it; that a removed member's shared things pass to the account's owner and which kinds do not; that a one-time pass places the primary people who own shared things in a client account and records what the account's owner will be told; and that none of this yet changes what primary staff can read (the boundary is the next change). Each statement names the regression test that holds it. Nothing describes intended behaviour as built: check every sentence against the code and the tests on this branch.
+
+- [ ] **Step 1:** Read the six task reports in the plan workspace and the code they name. List the statements above with the file and test that proves each.
+- [ ] **Step 2:** Write the documentation. Follow `docs/DOCS_STANDARD.md` and the house rules (no emojis, relative links, front-matter untouched except `status` where the standard requires it).
+- [ ] **Step 3:** Run `go test -count=1 -run 'Docs|Positioning|Claude|Glossary|Link' . ./docs/...` and whatever doc gates `docs/CLAUDE.md` names. Expected: PASS.
+- [ ] **Step 4:** Commit.
+
+---
+
 # Push B: what takes away
 
 Push B is planned in detail when Push A is on `main`, because its tasks lift named hunks from the held branch onto whatever `main` is then. Its tasks and what each must prove are fixed here.
