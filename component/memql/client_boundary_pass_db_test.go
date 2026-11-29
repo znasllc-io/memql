@@ -21,7 +21,7 @@ import (
 // The two-engine fixture copies only the row tables.
 func withBoundaryTables(t *testing.T, e *MemQLEngine) {
 	t.Helper()
-	raw, err := os.ReadFile("../database/memory-nodes/migrations/20261129040000_client_boundary.up.sql")
+	raw, err := os.ReadFile("../database/memory-nodes/migrations/20261129050000_client_boundary.up.sql")
 	require.NoError(t, err)
 	_, err = e.database().ExecContext(context.Background(), string(raw))
 	require.NoError(t, err)
@@ -380,6 +380,50 @@ func TestThePassCountsAnActiveMembershipAsItStands(t *testing.T) {
 
 	require.Equal(t, auth.AccountDeveloper, boundaryState(t, e, "client").inAccount("dev2"))
 	require.Equal(t, []string{"adm", "dev", "dev2"}, noticePeople(t, e, "client"), "the notice lists who was made to count and who was placed")
+}
+
+// Whether a membership counts is asked of the row's own evidence, not of
+// inAccount. The two agree wherever the account's own group row is there. For
+// an account whose group row is missing (its group automation never ran)
+// inAccount answers nobody at all, and a pass that went by it would write over
+// a row the account itself approved and erase who approved it. Such a row is
+// left exactly as it is, and a row nobody in the account gave is still made to
+// count; both answer once the group exists.
+func TestThePassLeavesAnApprovalAloneWhereTheAccountsGroupIsMissing(t *testing.T) {
+	e, _, _ := boundaryFixture(t)
+	seedPrincipal(t, e, "dev", auth.RoleDeveloper)
+	seedPrincipal(t, e, "adm", auth.RoleAdmin)
+	seedAccountOwnedBy(t, e, "client-owner", auth.Role("viewer"), "groupless", "Groupless")
+	member := func(user string, extra map[string]any) {
+		payload := map[string]any{
+			"groupId": conceptIdentityGroup + ":acct-groupless", "userId": conceptIdentityUser + ":" + user, "accountId": conceptAccount + ":groupless",
+			"ownerUserId": "", "origin": "added", "status": "active", "addedBy": "client-owner", "organizationRole": "admin",
+		}
+		for k, v := range extra {
+			payload[k] = v
+		}
+		seedAuthorityFixture(t, e, conceptIdentityGroupMembership, "acct-groupless-"+user, payload)
+	}
+	member("dev", map[string]any{"clientApprovedBy": "client-owner"})
+	member("adm", nil)
+	for _, person := range []string{"dev", "adm"} {
+		require.Equal(t, auth.AccountRole(""), boundaryState(t, e, "groupless").inAccount(person), "precondition: with no group row inAccount answers nobody")
+	}
+
+	require.True(t, runBoundaryPass(t, e))
+
+	require.Equal(t, 1, boundaryMembershipVersions(t, e, "acct-groupless", "dev"), "a row the account approved was written over")
+	p, _ := membershipPayload(t, e, "acct-groupless", "dev")
+	require.Equal(t, "client-owner", p["clientApprovedBy"])
+	require.Equal(t, "added", p["origin"])
+	p, _ = membershipPayload(t, e, "acct-groupless", "adm")
+	require.Equal(t, membershipOriginBoundary, p["origin"], "a row nobody in the account gave is made to count")
+	require.Equal(t, "admin", p["organizationRole"])
+	require.Equal(t, []string{"adm"}, noticePeople(t, e, "groupless"))
+
+	seedGroup(t, e, "acct-groupless", "Groupless", "account", "groupless")
+	require.Equal(t, auth.AccountAdmin, boundaryState(t, e, "groupless").inAccount("dev"))
+	require.Equal(t, auth.AccountAdmin, boundaryState(t, e, "groupless").inAccount("adm"))
 }
 
 // On main an ownership transfer leaves the previous owner a Developer row of

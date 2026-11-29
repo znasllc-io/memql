@@ -21,10 +21,18 @@ import (
 // Only a mandatory concept equality makes this bounded. Never extract a
 // constraint from OR, NOT, relationships, or other expression wrappers. ID
 // conjuncts are also safe to push down: an ID never changes across versions.
-// A mandatory equality or membership on an indexed payload field narrows the
-// enumeration to the ids that index finds (latestLookupKeys). A mandatory
+// A mandatory equality or membership on a payload field a lookup serves narrows
+// the enumeration to the ids that lookup finds, through its index or the lookup
+// table (latestLookupKeys, lookupPlace). A mandatory
 // row.createdAt lower bound narrows it to the versions written since
 // (latestScanLowerBounds).
+//
+// A read whose filter requires ONE row id does not come here:
+// executeCombinedFilterQuery reads that row through the latest-node function
+// first (latestPointScan), because this enumeration and the payload probe
+// joined to it each name the hypertable and are planned across every chunk on
+// every call. The id conjuncts pushed down here are the rest: a
+// membership, several ids, an inequality, two equalities that disagree.
 func (e *MemQLEngine) latestScanKeys(expr ExpressionNode, timestamp *time.Time) *bun.SelectQuery {
 	concept, terms, ids := latestScanTerms(expr, e.specBody)
 	if concept == "" {
@@ -177,7 +185,7 @@ func latestScanLowerBounds(expr ExpressionNode) []compiledExpression {
 // one that spells the comparison out does, and the trait is the spelling the
 // DSL requires (test/dslconformance TestNoInlineTraitablePredicates). So a
 // reference is expanded through specBody and its body's payload lookup terms
-// count, which is what lets a partial lookup index serve the read (the calls
+// count, which is what lets a partial lookup serve the read (the calls
 // capacity read's open rooms; payloadLookupFor requires every
 // equality of a partial index). Only terms are taken from a body, never the
 // concept or an id comparison, which the read itself names; a reference under

@@ -214,9 +214,16 @@ normal app destinations without acknowledgment tracking.
   `component/conceptfields/concept-fields.snapshot.json` until the `retired`
   ledger records a repairing migration or a waiver. Write the migration
   SCOPED BY CONCEPT, never by key name
+- **A new index on "MemoryNodes" fails the build** (2026-11-29): every index
+  is copied to every chunk and planned by every read of the hypertable, which
+  saturated production's database. A feature that finds rows by a payload
+  field adds a key to the lookup table (`memorynodes.LookupKeys`,
+  `component/database/memory-nodes/lookup_table.go`); the 13 indexes that stay
+  are `memorynodes.ReviewedMemoryNodesIndexes`
 - [Node Identifier Conventions](docs/public/concepts/identifiers.md) -- canonical `{concept}:{shortId}` internally vs BARE ids at every wire seam (the engine bare-ifies on egress and resolves bare args inbound; clients never compose, parse or compare canonical ids)
 - [`core/num`](core/num/num.go) -- the ONE narrowing from a decoded payload number to a Go `int`, in three NAMED answers (saturate / zero / caller-default). A bare `int(x)` on a `float64` is implementation-defined out of range; `TestEveryPayloadNarrowingCarriesAnAnswer` fails the build on a narrowing that declares no answer (memql#4779)
 - [LLM cost control](docs/public/ai/llm-cost-control.md) -- read before touching `ai_guard.go`, an LLM loop, or an automation that drives model calls
+- [Database self-check](docs/public/operate/database-self-check.md) -- **a read that names `"MemoryNodes"` is planned over every index of every chunk**, so a new index there or a read that plans more fails `TestStandardReadsPlanWithinTheirBudgets` (`component/memql/planning_budget_db_test.go`); on a live installation the identity node measures the same costs daily, read-only (2026-11-29 saturation)
 - [Tool ↔ Knowledge Domain Pattern](docs/public/concepts/tool-knowledge-domain-pattern.md) -- operational knowledge goes in a knowledge domain the tool requires, not in the agent prompt template
 - [Environment variables](docs/public/operate/env-vars.md) · [Auto-generated architecture diagrams](docs/internal/design/auto-generated-diagrams.md)
 
@@ -1481,13 +1488,19 @@ primary developer or admin creates is owned by the active OWNER-role person
 a fellow admin no longer reads its row, and an operator in a client account reads that
 account's own row (`accountInRowAdmits`). **NOTHING A PERSON BUILT CHANGES OWNER**, on
 a removal or ever: the engine puts the stored owner back on every write to an
-organization-owned row recorded under an account (`organizationRestore`), and call
-keys, a package's source credential, a pipeline's fleet steps and an email rule's
-arming are keyed on it, so a removed person keeps what they built and it keeps running
-(`TestNobodyChangesTheOwnerOfAnOrganizationRow`; `account_built_kinds.go` names the 15
-BUILT kinds and the records). **A client account's group does not bind primary staff**:
+organization-owned row recorded under an account (`organizationRestore`, the site,
+package and campaign kinds among them), and call keys, a package's source credential
+and an email rule's arming are keyed on that owner. A pipeline's fleet steps are keyed
+on the pipeline's owner too, but a pipeline is not an organization-owned kind, so the
+restore does not cover it and nothing here writes its owner. A removed person keeps
+what they built and it keeps running (`TestNobodyChangesTheOwnerOfAnOrganizationRow`,
+and `TestNoConditionIsAddedToTheOrganizationOwnerRestore` pins the restore;
+`account_built_kinds.go` names the 15 BUILT kinds and the records). **A client
+account's group binds primary staff only in decisions about that account**: elsewhere
 its grants are left out of their resolution, allow and deny alike (`GroupsBinding` in
-`rbac_grants.go`, asked in `auth.readGrants`), and they do not rank it for `grantSet`.
+`rbac_grants.go`, asked in `auth.readGrants` when `Subject.Account` is empty), and
+inside it a deny on the group still keeps them out of that organization's data
+(`organizationCapabilityDecision` names the account).
 `auth.ContextWithUnattendedAccount` has two callers; `unattended_callers_test.go` gates
 a third. The one-time pass (`client_boundary_pass.go`) is built and NOTHING STARTS IT
 YET: it makes existing memberships count as they stand, places a builder with no row

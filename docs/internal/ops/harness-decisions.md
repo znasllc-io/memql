@@ -5499,6 +5499,362 @@ over ten).
 versions of a source, the collapse it always had. The bound excludes nothing
 there.
 
+## A read of one row is scanned through the latest-node function (2026-11-29)
+
+Production's database was CPU-saturated on 2026-11-29 with almost no user
+traffic, and for reads of one row the cost was planning, not execution. A named
+by-id read (`emailConnectionStateById`, `clientAccountById`, `workRunById`)
+built the latest-key form: `latestScanKeys` and a LATERAL payload probe, each
+of which names the hypertable. The engine sends every statement with
+its values inlined, so PostgreSQL planned that statement from nothing on every
+call, across every chunk and every index of every chunk (14 chunks and 45
+indexes there). Measured read-only on production for one
+`v1:email:connectionState` row: 4.1 to 5.5 ms a read on a connection that had
+planned it before, against 1.3 to 2.5 ms through `memql_latest_node`. The owner
+approved building this the same day. Operator view:
+[database-platform.md](../../public/operate/database-platform.md#reads-of-one-row-reuse-a-plan).
+
+**Chosen path.** `latestPointScan` (`component/memql/latest_scan_point.go`)
+builds the scan as `FROM public.memql_latest_node(<id>, <asOf>) AS mn WHERE
+<the whole compiled filter>`, with the declared order, the keyset predicate and
+the limit above it as before (`executeCombinedFilterQuery`). The statement
+names no table, so it plans no chunk. Inside the function (migration
+`20261127020000_latest_node_read`) the key read keeps one generic plan on the
+connection, made again only when the hypertable changes under it (a new chunk,
+an ANALYZE, an index), and the payload read is planned with the row's own
+instant, so TimescaleDB plans the one chunk that holds it.
+
+**The trigger, and only it.** A top-level AND conjunct `concept == C` beside a
+top-level AND conjunct `id == X`: the terms `latestScanTerms` already reads for
+the key enumeration. Every other read builds the statement it built before,
+byte for byte:
+- an id under OR or NOT, an inequality, an id inside a spec body;
+- a membership (`id in [...]`), one id included, and a read of several ids;
+- two equalities that name different ids (such a read returns nothing either
+  way);
+- a read with no mandatory concept.
+
+**Why it returns the same rows.** The function yields row X at its newest
+version across `"MemoryNodes"` and `memory_liveness`, at or before asOf when
+the read has one, for a liveness concept and a plain one alike. The whole
+compiled filter runs on that row in the same statement: the concept, every
+payload term, the row-authorization terms and the staged-data conjunct. A
+latest version that stopped matching (renamed, archived, moved to another
+concept, staged, another owner's) is refused by that WHERE clause, which is
+where the key enumeration's recheck used to refuse it. `latestMatchingNodes`
+still reloads and rechecks what the scan returns.
+
+**Before the lookup.** A read that pins one row and also requires a payload
+term a lookup index serves (`latestLookupKeys`) is still one row: it is read
+through the function and the term is judged on that row. The lookup would find
+the same id from its index and then probe the hypertable twice more. The
+newest-first walk and the Library scan decline every read that carries an id
+term, so their precedence does not meet this one.
+
+**Rejected.**
+- Routing a membership of one id, or joining `unnest(ids)` to the function for
+  several. Both are correct. Lists were left on the enumeration so that this
+  change has one trigger, and a one-member list is what the tests read as the
+  path every by-id read took before.
+- Skipping the true-latest reload for a row the function returned. That row is
+  already the latest at the scan's snapshot, so the reload is a second round
+  trip of the same function (about 0.3 ms locally). It is kept because the
+  staged co-gate and the in-process recheck are written against it; removing
+  it is a change to `latestMatchingNodes` with its own tests.
+
+**The production-plan class, and the function's key read.** A read by id is
+also how a caller asks whether a row exists, so the function now answers for
+ids nothing was written under and for rows last written long ago. Until this
+change it ran only for ids a scan had already found. Its key read, as migration
+`20261127020000` wrote it, was `ORDER BY "createdAt" DESC LIMIT 1`: the shape
+TimescaleDB plans as an ordered walk of the chunks costed by its first chunk
+alone, which on 2026-11-12 read a 5.5 GB chunk through its `createdAt` index
+for a row about to be created and stopped an installation's pipeline runs
+(`88159e2e7`, `versionsOfOneID` in `component/memql/executor.go`). An
+independent review of this change found the function still had that shape.
+- **Chosen path.** Migration `20261129030000_latest_node_read_by_id` gives the
+  key read the shape the engine's other newest-version reads took then: the id
+  matched with `= ANY` and sorted first. Ordered append needs the time column
+  first, so it is ruled out, and PostgreSQL's own merge probes every chunk
+  through an index the id leads, whatever the statistics say. The answer is the
+  same instant.
+- **What it costs.** One probe per chunk on every call, where a walk stops at
+  the first chunk holding the id. At 20 chunks the scan touched 181 buffers
+  against 104 and took the same 0.35 ms; at 54 chunks 317 buffers and 0.5 ms
+  against 104 and 0.46 ms. It also takes one index entry per chunk, where one
+  plan of the old shape sorted every version of a busy row (49 buffers for 401
+  versions over five chunks, 21 now).
+- **What was not reproduced.** Locally the old key read never read a chunk
+  whole. In a fixture with that outage's ingredients (long ids, a busy row, a
+  quiet newest day, and the same with a busy newest day never analyzed) it kept
+  its id-led probes, with ordered append on and off: 15 buffers for an id with
+  no version, 120 for a row whose one version is in the oldest of five chunks,
+  against 1,257 pages for one full day. What it did there was plan as the
+  ordered walk. The migration removes the plan class, not a failure seen here.
+- The key read's plan lists the hypertable's chunks as they were when it was
+  made, and a new chunk is where every new version lands once time moves on.
+  Creating a chunk invalidates the plans that name the hypertable, so the next
+  call plans again: a connection that had cached the plan returned a version
+  written into a chunk created afterwards from another connection.
+- Production's statistics were not consulted for this change. The plan above is
+  the one PostgreSQL chose for the local fixtures.
+
+**Across replicas.** The function is STABLE: its two reads share the calling
+statement's snapshot. A connection keeps plans between calls, never row values,
+and nothing is kept in the engine process, so a read made after another
+replica's write committed returns that write. The result cache sits above the
+scan and is unchanged, as is `ContextWithFreshRead`, which bypasses it.
+
+**Measured** (local, one-day chunks, 44 indexes, production's planner settings;
+`todoById` for a row with fifty versions a day, read by its owner past the
+result cache, on the tree before this change and on this one, one after the
+other). Scan is the scan statement's planning plus execution on a connection
+that had run it before; whole read is the median of 201 on one connection.
+
+| Chunks | Scan, before | Scan, after | Whole read, before | Whole read, after |
+|---:|---:|---:|---:|---:|
+| 16 | 4.1 ms | 0.3 ms | 5.4 ms | 1.5 ms |
+| 20 | 4.8 ms | 0.35 ms | 6.5 ms | 1.5 ms |
+| 54 | 26 ms | 0.5 ms | 28 ms | 2.0 ms |
+
+The scan read 1,972 buffers at 20 chunks before, nearly all of them the
+planner's, and 181 after. The first read on a new connection builds the
+function's plans: 23 to 25 ms at 20 chunks, against 24 to 25 ms for the
+latest-key form's first plan there. The figures recorded on production were
+86.8 ms for the function's first call and 33 ms for the form it replaces, so
+there a pool that opens connections often may pay more at each one than it
+did; the request pool keeps four idle since `6069fc3f6`.
+
+**Tests** (`component/memql/latest_scan_point_db_test.go`; the database cases
+need `MEMQL_REQUIRE_DB=1`). Each case reads the equality and the one-member
+list, holds both to rows written out by hand and each to its own scan
+statement.
+- `TestSingleIdReadReturnsTheLatestVersionThroughTheFunction`: a plain concept,
+  a payload term the latest version fails, a row that left its concept, an
+  absent id, asOf, the page forms, and a version written after a read.
+- `TestSingleIdReadSeesTheObservationNewerThanTheVersion`: a liveness concept.
+- `TestSingleIdReadRefusesAStrangerInTheScan` and
+  `TestSingleIdReadWithholdsAStagedConceptInTheScan`: the refusal happens in the
+  scan statement, which is the only statement such a read issues for the row.
+- `TestSingleIdReadWithALookupTermIsStillOneRow`: the lookup precedence above.
+- `TestOnlyAMandatoryIdEqualityPinsARead`: the trigger, and the shapes that
+  must not pin.
+- `TestTheMeasuredByIdQueriesScanThroughTheFunction`: the four named queries
+  the production measurement named, read as the engine's own code reads them.
+- `TestSingleIdReadPlansNoChunkOfTheHypertable` and
+  `TestSingleIdReadOfAnAbsentOrOldRowProbesEachChunk`: the plans, at
+  production's planner settings.
+- `TestSingleIdReadSeesAChunkCreatedAfterItsPlanWasCached`: one connection,
+  its plan cached, and a chunk created from another.
+- `TestTheLatestNodeFunctionProbesEveryChunkByItsId`: the function's key read,
+  taken from the installed function and planned as it plans there, held to
+  what `TestNewestVersionReadsOfOneIDDoNotDependOnOrderedAppend` holds the
+  engine's other newest-version reads to, on two layouts. It fails on the key
+  read migration `20261127020000` installed.
+- `TestLatestPointIDIsOnlyAMandatoryEqualityOnTheId` and
+  `TestLatestPointScanCallsTheFunctionWithItsValues`
+  (`latest_scan_point_test.go`) need no database.
+- `TestFreshReadSeesAnotherReplicasWriteThisNodesCacheHasNotHeardAbout` reads
+  `todoById`, which takes this path, through the result cache and past it.
+
+**Still open.**
+- The effect on production can be measured only after the release that carries
+  this, with the reads in
+  [database-platform.md](../../public/operate/database-platform.md#measure-query-latency-before-increasing-resources).
+- The reload (`loadLatestNodes`) is now a second call of the same function for
+  the same row. Removing it for a row the function scan returned would leave a
+  by-id read one statement.
+- The key read probes every chunk on each call. `"MemoryNodes"` gains a chunk
+  every four weeks, so that grows by one probe a month.
+- Other small reads still plan the hypertable on every call, and none is
+  changed here: a one-member list; the relationship lookups
+  (`executeFilterQuery`, an `id IN (...)` of one id when a row has one
+  relative); and the group-membership read (`activeGroupIdsForUser`) that
+  `planCacheSignature` makes for the cache key of a raw query string, and by
+  the code of a query over a concept with an account tier. Measured for a raw
+  query string: it is issued on every execution, the result cache answering
+  or not, and took 2.0, 2.4 and 12 ms at 16, 20 and 54 chunks locally.
+
+## The database measures its own planning cost (2026-11-29)
+
+The saturation of 2026-11-29 (the section above) had to be reconstructed by
+hand: nothing measured planning, indexes per chunk or connection churn, and
+engine 0.31.40's 17 lookup indexes reached production four days earlier with no
+measurement of what they did to every read. The owner approved "a scheduled
+self-check that reports and alerts" and "a build gate", after being advised
+against a system that adds or drops indexes by itself. Record:
+`docs/superpowers/specs/2026-11-29-database-self-check-design.md`; operator
+view: [database-self-check.md](../../public/operate/database-self-check.md).
+
+**Chosen path.** The measurement is the engine's: `component/database/selfcheck`,
+scheduled on the identity node only (`app/database_selfcheck.go`, called from
+`build_identity.go`), ten minutes after start once migrations settle and daily
+at 05:10 UTC. It logs each reading and exports it on identity's `/metrics`
+(`component/metrics/database_selfcheck.go`); an installation's monitor routes
+it. The ZNAS monitor (memql-znas `database-health`) adds the database pod's CPU
+and the before and after of an install, and posts to the owner's Discord.
+
+- *Why the engine and not the monitor.* The engine knows its schema, its reads
+  and which indexes are rare by design, and holds the credential; the monitor
+  holds no SQL credential by design and exists on one installation. A copy of
+  the yardstick or the rare list in the monitor would drift from the engine.
+- *Why identity.* It migrates, so its start after an install is the reading of
+  the new release; it runs on every installation; the monitor already reads its
+  `/metrics`. `TestOnlyTheIdentityNodeRunsTheDatabaseSelfCheck` holds it there.
+- *Why no lease.* Each identity replica measures on its own session and exports
+  its own reading, and the monitor takes the newest. A lease would be a row or a
+  held session for a read-only minute a day.
+- *Why a fixed yardstick.* The statement is the latest-row read the
+  investigation timed on production, so a before and after of an install
+  compares one statement and the first production reading compares with that
+  day. The engine's current SQL is the build gate's to hold
+  (`component/memql/planning_budget_db_test.go`).
+- *Why buffers beside time.* Planning time is wall clock and rises with the
+  contention it is part of; warm planning buffers are a count, identical on
+  every run for a given schema, which makes them the gate's exact measure and
+  the monitor's before-and-after.
+
+**Read-only, and what survives.** Every statement the check sends is in a
+read-only transaction of its own, with a 5 s statement timeout, a 2 s lock
+timeout and its application name set by `SET LOCAL`: a session-level setting
+would, behind a transaction-mode pooler, stay on a backend other clients get
+next. The session is closed when the reading is done. It writes no row, so the latest reading lives
+in the identity process's memory: a restart exports nothing until the next
+reading. What survives an install is the monitor's: it keeps the last reading
+under each engine version in its Event. Nothing in the check, its metrics or
+its alerts changes an index, a setting or a row.
+
+**Unused indexes, conservatively.** An index is named unused only with no scan
+on any chunk copy, statistics and index both at least seven days old (the age
+proven by object id order against a chunk created at least seven days ago),
+every copy matched by name, no constraint enforced, and not rare by design
+(`selfcheck/rare.go`, one entry: refresh-token reuse detection). The rest are
+listed unjudged. TimescaleDB's own catalog is not read: its columns changed
+between 2.27 and 2.29.
+
+**Regression evidence.** `component/database/selfcheck/selfcheck_db_test.go`
+(the whole check as a non-superuser on a read-only session, the yardstick
+planning every chunk, the unused-index judgement, the rare list naming real
+indexes, connection counting); `selfcheck_test.go` (thresholds, schedule,
+parsing); `component/metrics/database_selfcheck_test.go`;
+`app/database_selfcheck_test.go`; the gate and its proof that seventeen more
+lookup indexes break its budgets.
+
+**Not verified.** Nothing ran against production; its first reading is the
+first production evidence. `pg_stat_statements` was read only in its absent
+states; the available path has unit coverage of its arithmetic and no database
+test, because no test database preloads the library.
+
+## Lookups by a payload field read one shared table; "MemoryNodes" keeps 13 indexes (2026-11-29)
+
+**Trigger and evidence.** Production's database was CPU-saturated on
+2026-11-29 largely by planning: every read of `"MemoryNodes"` is planned
+against every index of every chunk, 14 chunks times 45 indexes, and 29 of the
+45 were partial lookup indexes that let one feature find rows by one payload
+field (engine 0.31.40 alone added 14 for calls, and the database node went
+from 40-45% to 64-82% CPU). Measured locally on a production-shaped copy,
+planning a read by id took 2.28 ms with the 45 indexes and 0.75 ms with the
+13 left. The owner chose the fast path of the design record
+(`docs/superpowers/specs/2026-11-29-memory-nodes-lookup-table-design.md`):
+everything at install, no waiting days and no go-ahead along the way, and no
+data deleted. Operator view:
+[database-platform.md](../../public/operate/database-platform.md#memorynodes-lookups).
+
+**Chosen path.** 27 lookups read `memory_lookup` (one entry per stored version
+per key, 32 keys), kept by row triggers on `"MemoryNodes"` in the version's own
+transaction (migration `20261129040000_memory_lookup_table`). The lookup job
+(`component/database/memory-nodes/lookup_table.go`), on one node at a time
+under a lease, drops five indexes nothing needs, fills and checks every concept
+and marks its keys ready; once every key is ready and every running node has
+advertised, a one-way switch turns on (the reader handshake of liveness and
+account stamping); a minute later the job drops the 27 indexes. The read
+(`lookupPlace`, `component/memql/latest_scan_lookup.go`) uses the index until
+this node has read the switch as on, the table after for a ready key, and the
+whole concept for a key being refilled. Every node copies the switch every
+five seconds and before it serves (`component/memql/lookup_table_runner.go`).
+
+**Why the rows are the same.** The table holds what the partial index held:
+every version that carries the value, under the same condition. The read takes
+only candidate ids from it and reads each at its latest version, where the
+whole filter, row authorization and the staged-data gate included, decides.
+Two fine-grained terms are intersected by id, which can only add candidates.
+
+**Kept as indexes.** The work journal and the sign-in session lookups. Seven
+hand-written statements read journal versions exactly (retention's delete
+guards among them), and the revocation check lets a request through when it
+finds no row; a missed entry there would be a wrong answer, not a slow one.
+
+**Rejected.** Keeping the indexes and merging chunks (no help for writes or for
+index builds that strand rollouts, and it erodes); a table of each row's current
+value only (writers of one row would contend, deletes of a latest version need
+the main table, asOf could not use it); one generic expression index (still one
+per chunk, a GIN that cannot return ids in order, and every new lookup a
+rebuild); the cautious rollout (seven days, compare-then-switch, holds), which
+the owner rejected for an installation with no users yet.
+
+**Fallback and stop conditions.** A step that fails drops nothing: keys that
+are not ready keep the switch off and reads on the indexes, and the job retries
+after a minute. Missing or disabled lookup triggers on the table or any chunk
+(a trigger enabled for replica sessions only counts as disabled) send every
+ready key back to filling, so lookups read whole concepts rather than a table
+that gets no entries, and pause the job with an error; with the triggers back
+the job refills every key by itself. A `TRUNCATE` of `"MemoryNodes"` does the
+same, because converting a plain table to a hypertable truncates it while its
+rows survive in the chunks (measured, TimescaleDB 2.29.0). A drop waits at most
+500 ms for each lock, since every read and write of the table waits behind it;
+one that times out holds every drop 30 s, so a long transaction on the table
+costs one short pause per backoff, not one per step. A drop that fails
+otherwise sets that index aside for ten minutes and the job goes on, so one
+index never stalls the fill or the daily check. A refill (operator page)
+bumps a key's generation, so a pass that began before it cannot mark it ready
+(nor report that it did), and it never empties the table first: a node reads a
+key as ready until its next reading of the switch after it is marked, so the
+fill adds and removes entries per stored version instead, and entries of
+versions that are gone take a separate delete.
+Retries and replica changes keep nothing in memory that matters: a node that
+takes the lease starts the unfinished concept over, and entries are keyed by
+their content. The daily check reads the last two days' versions and repairs
+what is missing or extra (`memql_lookup_table_repairs_total`). A node that has
+never read the switch retries at every tick after a failed reading, since its
+lookups go to indexes that may be gone; one that has read it waits a minute.
+
+**Invariants.** No row of `"MemoryNodes"` is deleted or rewritten. No index is
+dropped while another session builds one on the table, or before the switch
+has been on for a minute. A new lookup is a key, never an index:
+`TestMemoryNodesCarriesOnlyTheReviewedIndexes` fails the build on any index
+outside the 13 reviewed.
+
+**Tests.** `component/database/memory-nodes/lookup_table_test.go` (the lists);
+`component/memql/lookup_table_test.go` (where a lookup reads, the statement);
+`component/memql/lookup_table_db_test.go` (the migrated keys, every trigger
+case, every key read three ways latest and as of a moment, a key being refilled,
+the gate); `component/database/lookup_table_job_db_test.go` (the job end to end
+on a scratch database: drops, fill, check, switch, exactly the 13 indexes left,
+the daily check, a refill, a pass that began before a refill, a drop that waits
+for its lock, a drop that fails, the lease, missing and replica-only triggers, a
+truncate); `component/memql/lookup_table_runner_db_test.go` (the first reading
+before the node starts, the handshake, the retry of a node that never read the
+switch). Undoing each fix of the review made its test fail (checked once by
+hand).
+
+**Not verified.** Nothing on production or on TimescaleDB 2.29.1. The suites
+ran on 2.27.1 (the local server), and the lookup and compression tests also on
+2.29.0, the pipeline's database image. Not verified either: two engine replicas
+over one database for the switch itself; the fill's duration on payloads of
+production's size (estimated in minutes from one earlier index build there); the
+plans that replace the five dropped indexes, measured on the local copy only; a
+session that switches triggers off writing a keyed row (only the daily check,
+within two days, or a refill would repair it).
+
+**Known limitation.** A fill or check batch reads its versions in one snapshot,
+so a version deleted or rewritten in place by a commit landing during that
+statement can get back an entry its trigger just removed. The entry changes no
+answer, because every candidate is read again at its latest version, but a
+check counts it as a repair (a Warn line and `memql_lookup_table_repairs_total`)
+and an entry of a deleted version stays until the operator page's delete
+removes it. Row locks on every version read would close it at the price of
+writing every page the fill reads, so it is documented rather than closed.
+
 ## Pipeline AI is off until the owner turns it on (2026-10-29)
 
 The owner decided that a pipeline should mostly run by itself: AI review and AI

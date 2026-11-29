@@ -27,15 +27,16 @@ func (e setupDBEngine) Execute(ctx context.Context, q string) (any, error) {
 	return e.MemQLEngine.Execute(ctx, q)
 }
 
-// Run the authored boot seed and the real ownership completion in an empty
-// connection-local graph. No installation account or principal is modified.
-func TestSeedSelfAccountThenConfigureWithRealEngine(t *testing.T) {
-	t.Setenv("MEMQL_DOMAIN", "memql.localhost")
+// connectionLocalEngine is a real engine over an empty graph of its own: one
+// connection, on which "MemoryNodes" and memory_liveness are temporary tables,
+// so nothing a test writes reaches the shared database or another test.
+func connectionLocalEngine(t *testing.T, purpose string) (*memql.MemQLEngine, *bun.DB) {
+	t.Helper()
 	ctx := context.Background()
 	reachable, err := dbtest.EnsureSchema(ctx)
 	require.NoError(t, err)
 	if !reachable {
-		dbtest.Unreachable(t, "self account seed", dbtest.DSN(), sql.ErrConnDone)
+		dbtest.Unreachable(t, purpose, dbtest.DSN(), sql.ErrConnDone)
 	}
 	db := bun.NewDB(sql.OpenDB(pgdriver.NewConnector(pgdriver.WithDSN(dbtest.DSN()))), pgdialect.New())
 	db.SetMaxOpenConns(1)
@@ -50,6 +51,15 @@ func TestSeedSelfAccountThenConfigureWithRealEngine(t *testing.T) {
 	require.NoError(t, err)
 	eng.Logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	require.NoError(t, eng.Init(memorynodes.DefaultRegistry()))
+	return eng, db
+}
+
+// Run the authored boot seed and the real ownership completion in an empty
+// connection-local graph. No installation account or principal is modified.
+func TestSeedSelfAccountThenConfigureWithRealEngine(t *testing.T) {
+	t.Setenv("MEMQL_DOMAIN", "memql.localhost")
+	ctx := context.Background()
+	eng, db := connectionLocalEngine(t, "self account seed")
 	reg := steps.NewRegistry()
 	eng.SetLogicRunner(automations.NewLogicRunner(eng, reg, eng.Logger))
 	loaded, err := automations.NewLoader(automations.LoaderOptions{Logger: eng.Logger, Functions: eng.Functions()}).LoadFromTree(memqldsl.Tree())

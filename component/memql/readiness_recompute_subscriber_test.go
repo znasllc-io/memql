@@ -536,11 +536,16 @@ func TestARegistrationHeartbeatOnTheBusDoesNotRewrite(t *testing.T) {
 
 	id := "v1:worker:registration:m-bus"
 	seen := time.Now()
-	bus.Publish(updated(registrationRow(id, seen)))
-	waitFor(t, 3*time.Second, "the first sighting's rewrite", func() bool { return writes.Load() == 1 })
+	bus.Publish(created(registrationRow(id, seen), true))
+	waitFor(t, 3*time.Second, "the paired machine's rewrite", func() bool { return writes.Load() == 1 })
 
+	// Each heartbeat publishes what the write path publishes for a write to an
+	// existing row: .created with firstVersion false, and .updated. Publishing
+	// only .updated here is what let 0.32.5 ship a filter that never filtered.
 	for i := 1; i <= 3; i++ {
-		bus.Publish(updated(registrationRow(id, seen.Add(time.Duration(i)*time.Second))))
+		for _, ev := range heartbeatWrite(registrationRow(id, seen.Add(time.Duration(i)*time.Second))) {
+			bus.Publish(ev)
+		}
 	}
 	time.Sleep(6 * testDebounce)
 	if got := writes.Load(); got != 1 {
@@ -549,7 +554,9 @@ func TestARegistrationHeartbeatOnTheBusDoesNotRewrite(t *testing.T) {
 
 	changed := registrationRow(id, seen.Add(4*time.Second))
 	changed["apps"] = []any{}
-	bus.Publish(updated(changed))
+	for _, ev := range heartbeatWrite(changed) {
+		bus.Publish(ev)
+	}
 	waitFor(t, 3*time.Second, "the rewrite a changed app inventory causes", func() bool { return writes.Load() == 2 })
 }
 

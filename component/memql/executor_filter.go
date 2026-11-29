@@ -546,6 +546,15 @@ func (e *MemQLEngine) executeCombinedFilterQuery(ctx context.Context, expr Expre
 			if filter.sql != "" {
 				q = q.Where(filter.sql, filter.args...)
 			}
+		} else if point := e.latestPointScan(db, rows, expr, timestamp); point != nil {
+			// A read pinned to ONE row id: the function returns that row's
+			// latest version and the whole filter runs on it here, so the
+			// statement names no hypertable and plans no chunk
+			// (latest_scan_point.go).
+			q = point
+			if filter.sql != "" {
+				q = q.Where(filter.sql, filter.args...)
+			}
 		} else if keys := e.latestScanKeys(expr, timestamp); keys != nil {
 			// Collapse covering-index keys before reading payloads. Heartbeats
 			// may give a few machines hundreds of thousands of versions; the

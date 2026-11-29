@@ -319,6 +319,7 @@ func init() {
 		resultCacheQueryReads,
 		queryDuration,
 		cacheCollector{},
+		databaseSelfCheckCollector{},
 		automationLoopsStopped,
 		meshEventsTotal,
 		meshCopiesTotal,
@@ -328,6 +329,8 @@ func init() {
 		accountAssignmentRows,
 		accountFollowTasks,
 		accountExports,
+		lookupTableRepairs,
+		lookupTableReads,
 	)
 	// Explicit zero so the series exists before the first keyset is
 	// observed; an alert on a missing series is harder to reason about

@@ -1,7 +1,6 @@
 package rbac
 
 import (
-	"context"
 	"fmt"
 	"os"
 	"regexp"
@@ -116,102 +115,22 @@ func TestADeveloperGivesAClientGroupItsAppsAndReadsWhatTheClientCanOpen(t *testi
 	expectAccess(t, got, "", "read", "app:logs", false, "scoped-role-limit", onboardModeratorRole)
 }
 
-// THE OWNER IN A CLIENT'S GROUP DOES NOT LOCK IT. Since the primary owner
-// stands in for a client account primary staff create, he is a member of that
-// account's group from its first minute. A group used to rank as its
-// highest-ranked member, so only the owner could then give the client its
-// apps: the developer in the case above was refused. A client account's group
-// does not bind primary staff (component/memql's GroupsBinding), so they do
-// not rank it either: the developer writes the grant, and it does not reach
-// the owner.
-func TestADeveloperGrantsToAClientsGroupTheOwnerIsIn(t *testing.T) {
+// THE OWNER STAYS OUT OF REACH. A group with the owner in it ranks as the owner,
+// and nobody below an owner writes a grant for it -- grantSet's third rule,
+// unchanged. Production consequence, stated: if the owner is ever a MEMBER of a
+// client's group, only the owner can change that group's apps.
+func TestADeveloperCannotGrantToAGroupTheOwnerIsIn(t *testing.T) {
 	w := newAccessWorld(t)
 	account := w.id("fylo")
 	componentAuth.SetCapabilityCatalog(seededCatalogWithModerator(t, account))
 	group := w.organization(account)
-	owner := w.person("owner", "owner")
-	w.join(group, account, owner)
-	client := w.person("carlos", onboardModeratorRole)
-	w.join(group, account, client)
+	w.join(group, account, w.person("owner", "owner"))
 	developer := accessCaller(w.id("jesus"), componentAuth.RoleDeveloper)
 	w.person("jesus", "developer")
 
-	ok, code := grantSetOutcome(t, w, developer, group, "read", "app:files", "deny")
-	if !ok {
-		t.Fatalf("a developer was refused a grant on a client's group because the owner is in it: %q", code)
-	}
-
-	// The deny is the client's: it bars the client's own member and not the
-	// owner, whose answer is still his role's.
-	asPerson := func(id string, role componentAuth.Role) componentAuth.Decision {
-		ctx := accessCaller(id, role)
-		subject, _ := componentAuth.SubjectFromContext(ctx)
-		return componentAuth.DecideFor(ctx, subject, "read", "app:files")
-	}
-	if d := asPerson(owner, componentAuth.RoleOwner); !d.Held || d.Source != componentAuth.SourceRole {
-		t.Fatalf("a grant on a client's group reached the owner: %+v", d)
-	}
-	if d := asPerson(client, onboardModeratorRole); d.Held {
-		t.Fatalf("the deny on the client's group does not reach the client's own member: %+v", d)
-	}
-}
-
-// THE OWNER STAYS OUT OF REACH IN EVERY OTHER GROUP. A group that is not a
-// client account's binds everybody in it, so it still ranks as its
-// highest-ranked member and nobody below an owner writes a grant for one the
-// owner is in -- grantSet's third rule, unchanged.
-func TestADeveloperCannotGrantToAGroupOfNoAccountTheOwnerIsIn(t *testing.T) {
-	w := newAccessWorld(t)
-	account := w.id("fylo")
-	componentAuth.SetCapabilityCatalog(seededCatalogWithModerator(t, account))
-	w.organization(account)
-	group := w.id("board")
-	w.group(group, "custom", "")
-	w.join(group, "", w.person("owner", "owner"))
-	developer := accessCaller(w.id("jesus"), componentAuth.RoleDeveloper)
-	w.person("jesus", "developer")
-
-	ok, code := grantSetOutcome(t, w, developer, group, "read", "app:files", "allow")
-	if ok {
-		t.Fatal("a developer wrote a grant for a group of no account the owner is in")
-	}
-	if code != codeGrantSubjectOutranksCaller {
-		t.Fatalf("refused with %q, want %q", code, codeGrantSubjectOutranksCaller)
-	}
-}
-
-// A CLIENT'S ADMINISTRATOR IS NOT LOCKED OUT EITHER. A primary developer placed
-// in a client's group outranks everybody the client has, so the group ranked
-// as a developer and the client's own administrator could no longer write a
-// grant for their own group.
-//
-// The administrator here is one of the client's people holding `update` on
-// `principal` through a grant naming them. That is the one way a client's own
-// person reaches grantSet today: its first rule asks for that pair, and a role
-// scoped to an organization may not hold it (auth.ScopedRoleMayUse).
-func TestAClientsAdministratorWritesAGrantForAGroupAPrimaryDeveloperIsIn(t *testing.T) {
-	w := newAccessWorld(t)
-	account := w.id("fylo")
-	componentAuth.SetCapabilityCatalog(seededCatalogWithModerator(t, account))
-	group := w.organization(account)
-	w.join(group, account, w.person("carlos", onboardModeratorRole))
-	w.join(group, account, w.person("jesus", "developer"))
-	administrator := w.person("ana", "viewer")
-	w.join(group, account, administrator)
-	w.grantTo(componentAuth.SubjectKindUser, administrator, "update", "principal", "allow")
-
-	ok, code := grantSetOutcome(t, w, accessCaller(administrator, "viewer"), group, "read", "app:files", "allow")
-	if !ok {
-		t.Fatalf("a client's administrator was refused a grant on their own group because a primary developer is in it: %q", code)
-	}
-}
-
-// grantSetOutcome calls grantSet as a client does and answers its decision.
-func grantSetOutcome(t *testing.T, w *accessWorld, caller context.Context, group, verb, resource, effect string) (bool, string) {
-	t.Helper()
-	res, err := w.eng.Execute(caller, fmt.Sprintf(
-		`builtin grantSet(subjectKind: "group", subjectId: %s, verb: %s, resourceType: %s, effect: %s)`,
-		langparser.QuoteString(group), langparser.QuoteString(verb), langparser.QuoteString(resource), langparser.QuoteString(effect)))
+	res, err := w.eng.Execute(developer, fmt.Sprintf(
+		`builtin grantSet(subjectKind: "group", subjectId: %s, verb: "read", resourceType: "app:files", effect: "allow")`,
+		langparser.QuoteString(group)))
 	if err != nil {
 		t.Fatalf("grantSet: %v", err)
 	}
@@ -219,7 +138,10 @@ func grantSetOutcome(t *testing.T, w *accessWorld, caller context.Context, group
 	if len(rows) != 1 {
 		t.Fatalf("grantSet answered %d rows", len(rows))
 	}
-	ok, _ := rows[0]["ok"].(bool)
-	code, _ := rows[0]["code"].(string)
-	return ok, code
+	if ok, _ := rows[0]["ok"].(bool); ok {
+		t.Fatal("a developer wrote a grant for a group the owner is in")
+	}
+	if code, _ := rows[0]["code"].(string); code != codeGrantSubjectOutranksCaller {
+		t.Fatalf("refused with %q, want %q", code, codeGrantSubjectOutranksCaller)
+	}
 }

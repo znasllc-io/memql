@@ -1009,9 +1009,17 @@ change with this half:
   account owner's or the cluster owner's to make (`changeAccountAccess`,
   `component/memql/account_access.go`; by construction, no test names this
   case).
-- A client account's group no longer binds primary staff: its grants neither
-  bar them nor give them anything
+- A client account's group's grants no longer follow a primary person in it
+  outside that account, allow and deny alike
   ([How a decision is resolved](#how-a-decision-is-resolved)).
+- When a cluster operator manages groups, only some of their groups count, as
+  in the engine's decisions about one organization: for a client's groups,
+  that client's groups and the groups of no account; for a group of no
+  account, the groups of no account alone. Another client's group and the
+  primary account's group (`acct-self`) no longer count there; before, every
+  group an operator was in counted (`requireOrganizationCapability`,
+  `integrations/groups/guards.go`;
+  `TestManagingAClientsGroupsIsDecidedAboutThatClient` pins the client case).
 
 ### Creating a client account
 
@@ -1278,40 +1286,80 @@ holds, and a bar on a group can be lifted for one person in it. The
 alternative -- deny anywhere wins -- was rejected because it makes "give this
 one person access" fail silently whenever any group they are in says no.
 
-**A client account's group does not bind primary staff.** Primary staff are
-people whose stored role is unscoped and at admin rank or above: the primary
-owner, primary developers and primary admins. They can be members of a client
-account's group ([Client approval](#client-approval-who-is-in-a-client-account)):
-the account admits them, the primary owner stands in for an account staff
-create, the one-time pass records who already works there. For such a person,
-every group whose `accountId` names a client account (the account's own group
-and its custom groups alike) is left out of step 2, for an `allow` as for a
-`deny`. A client's deny on its own group therefore does not bar the cluster
-owner from an app on the whole cluster, and its allow gives a primary admin
-nothing their role lacks
-(`TestAClientGroupsDenyDoesNotBarThePrimaryOwnerOnAnotherReplica`,
-`TestAClientGroupsAllowGivesAPrimaryAdminNothingTheirRoleLacks`, in
-`component/memql/client_group_grants_db_test.go`).
+**A client account's group binds primary staff only in decisions about that
+account.** Primary staff are people whose stored role is unscoped and at admin
+rank or above: the primary owner, primary developers and primary admins. They
+can be members of a client account's group
+([Client approval](#client-approval-who-is-in-a-client-account)): the account
+admits them, the primary owner stands in for an account staff create, the
+one-time pass records who already works there. In a decision about the cluster,
+or about another account, every group whose `accountId` names a client account
+(the account's own group and its custom groups alike) is left out of step 2 for
+such a person, for an `allow` as for a `deny`. A client's deny on its own group
+therefore does not bar the cluster owner from an app on the whole cluster, and
+its allow gives a primary admin nothing there that their role lacks. In a
+decision about that account the group binds them as it binds the client's own
+people, so a deny on it still keeps them out of that organization's data, as it
+always has (`TestAClientGroupsDenyBindsThePrimaryOwnerInThatAccountAndNowhereElse`,
+`TestAClientGroupsAllowReachesAPrimaryAdminInThatAccountAndNowhereElse` and
+`TestADecisionAboutAnotherAccountIsNotTouchedByTheFirstAccountsGroup`, written
+on one replica and decided on another, in
+`component/memql/client_group_grants_db_test.go`;
+`TestScopedEmailStatisticsThroughWireHonorsOrganizationDenials`, in
+`app/scoped_email_statistics_gate_test.go`).
 
-- The role that decides is the one the person's row stores, never the one a
-  call carries (`TestItIsTheStoredRoleThatDecidesWhichGroupsBind`).
-- Nothing changes for anybody who is not primary staff, for a custom group tied
-  to no account, or for a group of the primary account
-  (`TestAGroupThatIsNotAClientAccountsStillBindsAPrimaryPerson`).
+- A decision about an account is the engine's per-organization decision
+  (`organizationCapabilityDecision`, `component/memql/organization_ownership.go`),
+  or the groups guard's decision about who may manage an account's groups
+  (`requireOrganizationCapability`, `integrations/groups/guards.go`), which a
+  cluster operator meets too. Each keeps that account's groups and the groups
+  of no account, and names the account on the subject, so every group it
+  carries takes part and no group of another account does, the primary
+  account's included
+  (`TestManagingAClientsGroupsIsDecidedAboutThatClient`, in
+  `integrations/groups/organization_capability_db_test.go`).
+- Whether the person is primary staff is read off the role the call carries,
+  when that role is theirs, so an ordinary session costs no read
+  (`TestOnlyASubjectWhoseRoleIsNotItsOwnCostsTheRoleRead`). Work under a
+  person's borrowed authority carries a stand-in role. In a decision about an
+  account the engine judges it by the role the person's row stores, so it gets
+  their own session's answers
+  (`TestBorrowedAuthorityOfAPrimaryPersonIsDecidedAsTheirOwnSession`); in a
+  decision about the cluster it consults no grants at all (below); and asked
+  directly which groups bind it, the engine reads that stored role, once per
+  request. A call that carries a role below the person's own without being
+  borrowed authority, such as restored work with no recorded grant (which runs
+  as writer), is judged by the role it carries: for it a client's group binds
+  in decisions about the cluster too, as before this rule.
+- Nothing changes for anybody who is not primary staff. For primary staff, in a
+  decision about the cluster nothing changes for a custom group tied to no
+  account or for a group of the primary account
+  (`TestAGroupThatIsNotAClientAccountsStillBindsAPrimaryPerson`). Managing
+  groups is decided the way the engine decides about one organization (the
+  first bullet): when a cluster operator manages a client's groups, only that
+  client's groups and the groups of no account count, and when they manage a
+  group of no account, only the groups of no account count. Another client's
+  group and the primary account's group (`acct-self`) no longer count when an
+  operator manages groups, where every group of theirs counted before.
 - Only grants are narrowed. The person's memberships are untouched, so the
   group still lists them and what a client shares with its group still reaches
   them (the first test above asserts the membership is still answered).
-- A failed read of the person's role leaves their groups as they were, and is
-  noted for a read that would rather refuse
-  (`TestAFailedReadOfTheRoleLeavesEveryGroupBinding`).
+- A failed read leaves the person's groups as they were, and is noted for a
+  read that would rather refuse (`TestAFailedReadLeavesEveryGroupBinding`).
 
 The question is asked in the one place every gate's group grants are read
 (`readGrants`, `component/auth/grant_resolver.go`;
-`TestAGroupThatDoesNotBindASubjectDecidesNothingForThem`) and answered from
-rows by the engine (`GroupsBinding`, `component/memql/rbac_grants.go`). One
-gate does not ask it: starting a [role test](role-testing.md) reads a
-developer's group grants itself and refuses on any deny, a client group's
-included (`testingGate`, `component/identity/roletest/service.go`).
+`TestAGroupThatDoesNotBindASubjectDecidesNothingForThem`,
+`TestADecisionAboutAnAccountBindsEveryGroupItCarries`) and answered from rows by
+the engine (`GroupsBinding`, `component/memql/rbac_grants.go`). Starting a
+[role test](role-testing.md) meets the rule in one direction and not the
+other (`testingGate`, `component/identity/roletest/service.go`). Its deny check
+reads the developer's group grants itself and refuses on any deny, a client
+group's included, so a client's deny still stops a primary developer's tests.
+What the developer holds is resolved as a decision about the cluster, so a
+client group's allow no longer counts toward it, and a test that was allowed
+before only because of such an allow is now refused. Both fail closed, and the
+gate is left as it is for the second half of client approval.
 
 Grants are read **per request** and memoised beside the account scope; there
 is no cache and no cross-node reload, so a grant written on one replica is
@@ -1334,17 +1382,9 @@ beside the control.
    hands out, or takes away, an app they do not have.
 3. The subject ranks no higher than the caller
    (`grant_subject_outranks_caller`). A user ranks as their role; a group as
-   the highest-ranked active member its grants bind, so a developer cannot
-   deny an app to a group that contains the owner; an empty group ranks zero.
-   An unresolvable rank -- the caller's or the subject's -- denies. Primary
-   staff do not rank a client account's group, because its grants do not bind
-   them (above): a developer gives a client's group its apps although the
-   primary owner is in it, and a primary developer in a client's group does not
-   lock the client's own administrator out of it
-   (`TestADeveloperGrantsToAClientsGroupTheOwnerIsIn`,
-   `TestAClientsAdministratorWritesAGrantForAGroupAPrimaryDeveloperIsIn`,
-   `TestADeveloperCannotGrantToAGroupOfNoAccountTheOwnerIsIn`, in
-   `integrations/rbac/developer_onboards_client_db_test.go`).
+   its highest-ranked active member, so a developer cannot deny an app to a
+   group that contains the owner; an empty group ranks zero. An unresolvable
+   rank -- the caller's or the subject's -- denies.
 4. Nobody grants to themselves (`grant_self`), mirroring the membership rule
    that nobody adds themselves to a group.
 
@@ -1354,9 +1394,10 @@ malformed call is `grant_invalid`; a revoke naming no active grant is
 lifting a deny is handing somebody the app and lifting an allow is barring
 them from it. Only the owner can therefore write a grant that names an owner,
 or a group an owner is in when the grant is written. The rule is asked at the
-write: a grant written first binds whoever joins the group later. A client
-account's group is the exception, because its grants never bind primary staff
-at all.
+write: a grant written first binds whoever joins the group later. A grant on a
+client account's group binds the primary staff in it only in decisions about
+that account, whenever they joined
+([How a decision is resolved](#how-a-decision-is-resolved)).
 
 Every write lands on `v1:identity:auditEvent` with `targetType: "grant"`,
 action `grant_set` or `grant_revoked`, `targetId` the grant row, and the

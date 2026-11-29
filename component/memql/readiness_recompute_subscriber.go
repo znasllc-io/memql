@@ -27,7 +27,10 @@ import (
 // 2026-11-29). The subscription now passes each event through registrationWatch
 // (readiness_registration_watch.go), which drops a heartbeat that changes
 // nothing a pass reads and raises a pass of its own when a machine goes silent
-// past its online window.
+// past its online window. A heartbeat publishes TWO events, the .created every
+// write publishes (marked firstVersion false) and an .updated; the watch's
+// first version (0.32.5) judged only the second and so dropped nothing, which
+// the watch's header records.
 //
 // ===========================================================================
 // WHAT "BROADCAST" DELIVERS, AND WHY EVENTS ALONE ARE NOT ENOUGH
@@ -173,9 +176,12 @@ func ReadinessBootJitter() time.Duration {
 // and a concept id carries no dots, so the trailing remainder is one segment
 // too.
 //
-// ALL THREE VERBS MATTER and each is a different fact: created is a machine
-// paired, updated is a reconnect re-advertising its models and apps or an
-// owner revoking it, deleted is a registration removed. All three carry a
+// ALL THREE VERBS MATTER: created with firstVersion true is a machine paired,
+// updated is a reconnect re-advertising its models and apps or an owner
+// revoking it, deleted is a registration removed. Created is NOT only a
+// pairing: every write publishes it (the store is append-only), firstVersion
+// false for a later version, next to the write's updated, so the watch judges
+// a later version's created by its row like an update. All three carry a
 // broadcast rule (component/node/routing.go); see the header for what a
 // broadcast actually reaches, and for why the node that WROTE the registration
 // is the one that always hears it.
@@ -401,8 +407,9 @@ func (e *MemQLEngine) startReadinessRecompute(ctx context.Context, sub *Readines
 // subscribe opens the registration subscription on bus, scoped to ctx.
 //
 // Only a registration event that changes what a pass reads notifies: the
-// watch drops a machine's heartbeat and raises a pass of its own when a
-// machine goes silent past its online window (readiness_registration_watch.go).
+// watch drops a machine's heartbeat, both the .created and the .updated event
+// its write publishes, and raises a pass of its own when a machine goes silent
+// past its online window (readiness_registration_watch.go).
 func (s *ReadinessRecomputeSubscriber) subscribe(ctx context.Context, bus *events.Bus) {
 	for _, pattern := range readinessRegistrationPatterns() {
 		unsubscribe := bus.Subscribe(

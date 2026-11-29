@@ -504,20 +504,32 @@ first half of step 1 (what adds); the second half adds its own.
   lock, so the account authority lock is held for one identity load and the
   writes; that part is to be measured before the pass is run on a large
   installation.
-- **A client account's group does not bind primary staff.** A group grant
-  replaces the role's answer for every member of the group, and this half puts
-  primary people in clients' groups in three ways (the account admits them, the
-  primary owner stands in, the pass). A client's deny on its own group would
-  have barred the cluster owner from an app on the whole cluster, and its allow
-  would have given a primary admin an app their role lacks. For a person whose
-  stored role is primary staff, the groups of a client account are therefore left
-  out of the groups their grants are resolved from, allow and deny alike, and they
-  do not count when the grant writer asks whether a grant on that group would
-  bind somebody the writer may not bind. Nothing changes for anybody else, for a
-  custom group with no account, or for a group of the primary account. One gate
-  does not follow the rule: starting a role test reads a developer's group grants
-  itself and refuses on any deny, a client group's included. That is left for a
-  decision.
+- **A client account's group binds primary staff only in decisions about that
+  account.** A group grant replaces the role's answer for every member of the
+  group, and this half puts primary people in clients' groups in three ways (the
+  account admits them, the primary owner stands in, the pass). A client's deny on
+  its own group would have barred the cluster owner from an app on the whole
+  cluster, and its allow would have given a primary admin an app their role lacks.
+  For primary staff the groups of a client account are therefore left out of
+  every decision that is not about that account (one about the cluster or about
+  another account), allow and deny alike, while in a decision about the account
+  they bind them as they bind the client's own people, so a deny on a client's
+  group still keeps them out of that organization's data as on `main`, and the
+  grant writer's rank check is the one on `main`. Nothing changes for anybody
+  who is not primary staff, and for primary staff, in decisions about the
+  cluster, nothing else changes for a custom group with no account or for a
+  group of the primary account. Managing groups is decided as the engine
+  decides about one organization, for a cluster operator as for the client's
+  own people: for a client's groups only that client's groups and the groups of
+  no account count, and for a group of no account only the groups of no
+  account. So when an operator manages groups, another client's group and the
+  primary account's group no longer count, where `main` counted every group of
+  theirs. Starting a role test follows the rule in one direction and not the
+  other: it reads a developer's group grants itself and refuses on any deny, a
+  client group's included, while what the developer holds is resolved as a
+  decision about the cluster, so a client group's allow no longer counts toward
+  it and a test `main` allowed only because of such an allow is now refused.
+  Both fail closed, and the gate is the second half's to change.
 
 Found on the way and not changed, for the owner to decide:
 

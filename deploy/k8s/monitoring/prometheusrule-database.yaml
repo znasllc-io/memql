@@ -210,3 +210,45 @@ spec:
               stopped: docs/public/operate/env-vars.md, Database tuning.
               Identity's ERROR log names the holder and the next migration
               waiting.
+
+    # The database's own planning cost, from the identity node's daily
+    # self-check (component/database/selfcheck; docs/public/operate/
+    # database-self-check.md). Not a silent loss like the rules above, but the
+    # same property: on 2026-11-29 the database served every request while
+    # planning over 14 chunks x 45 indexes held its CPU at 64-82%, and nothing
+    # named the cause. A reading changes once a day, so these rules wait only
+    # long enough to skip a scrape gap. They report; nothing acts on them.
+    - name: memql-database-self-check
+      rules:
+        - alert: MemqlDatabaseSelfCheckWarning
+          expr: |
+            max by (namespace, check) (memql_database_selfcheck_warning{app="identity"}) == 1
+          for: 15m
+          labels:
+            severity: warning
+            team: memql
+          annotations:
+            summary: "MemQL database self-check: {{ $labels.check }} is past its threshold ({{ $labels.namespace }})"
+            description: >
+              The identity node's latest database self-check found
+              {{ $labels.check }} past its threshold
+              (memql_database_selfcheck_value against
+              memql_database_selfcheck_threshold). The engine's WARN line
+              "database self-check: values past their thresholds" names the
+              value, the line and the measurement the line was set from.
+              docs/public/operate/database-self-check.md says what to read next.
+              Nothing is changed by the check or by this alert.
+        - alert: MemqlDatabaseSelfCheckStale
+          expr: |
+            time() - max by (namespace) (memql_database_selfcheck_last_run_timestamp_seconds{app="identity"}) > 26 * 3600
+          for: 1h
+          labels:
+            severity: warning
+            team: memql
+          annotations:
+            summary: "MemQL database self-check has not run for over a day ({{ $labels.namespace }})"
+            description: >
+              No identity pod has a database self-check reading newer than 26
+              hours, though the check runs daily at 05:10 UTC. Its last log
+              line "database self-check" says what it could not measure; a
+              reading that cannot open its session names "session".

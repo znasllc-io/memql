@@ -299,6 +299,19 @@ func (e *MemQLEngine) organizationCapabilityDecision(ctx context.Context, accoun
 		return refused
 	}
 	if e != nil {
+		// The decision is about THIS account, and the subject says so. Inside
+		// its account a group binds every member, primary staff included: a
+		// deny on a client's group is how the client keeps a person out of its
+		// organization's data. So the resolver does not ask which groups bind
+		// (auth.GroupBindingSource asks that only for the cluster, where a
+		// client's group must not follow a primary person). Set together with
+		// the narrowing below, never apart from it: a subject that names an
+		// account carries that account's groups and the groups of no account
+		// and nothing more, which is why every one of them may bind
+		// (integrations/groups' requireOrganizationCapability does the same).
+		// An empty account is the targetless decision and stays one about the
+		// cluster.
+		subject.Account = BareShortId(account)
 		memberships := e.membershipsFor(ctx, subject.UserId)
 		subject.GroupIds = nil
 		for _, group := range memberships.groupIds {

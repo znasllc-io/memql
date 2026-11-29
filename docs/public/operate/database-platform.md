@@ -152,13 +152,75 @@ additional connections can increase lock contention without increasing capacity.
 
 Library folder/run lookups and chronological pages have dedicated partial
 indexes. Migration `20261127010000` builds and verifies them on the hypertable
-and its chunks through the normal resumable migration path. Point reads use
-`memql_latest_node`, installed by migration `20261127020000`: it reuses a key
-plan and plans the payload read with the selected timestamp. The function is
-read-only and uses one statement snapshot, including mutable observations.
-It caches query plans, not row values. Apply these through the normal engine
-release/migration lifecycle before comparing latency; no PostgreSQL resource
-or global planner setting change is required by these optimizations.
+and its chunks through the normal resumable migration path.
+
+### Reads of one row reuse a plan
+
+A statement that names the row table is planned across every chunk and every
+index of every chunk, and the engine sends each statement with its values
+inlined, so PostgreSQL plans it again on every call. For a read of one row that
+planning costs more than running it, and it grows with the number of chunks.
+Such reads go through `memql_latest_node`, installed by migration
+`20261127020000` and given its present key read by `20261129030000`: the
+statement names no table, the function keeps one plan for finding the row's
+newest version, and it plans the payload read with that version's own
+timestamp, which is one chunk. Finding the newest version probes every chunk
+once, through an index the row id leads, so a read of a row that does not
+exist costs those probes and nothing more.
+
+Two reads use it:
+
+- **A query whose filter requires one row id**: an equality on the id beside
+  its concept, as in `emailConnectionStateById`, `clientAccountById` and
+  `workRunById`. The whole filter, row authorization and the staged-data gate
+  included, is applied in the same statement to the row the function returns.
+- **The check every read makes of a single returned row** against its latest
+  version.
+
+Everything else plans the row table as before: a list, a membership
+(`id in [...]`, one id included), a read of several ids, and an id under `||`
+or `!`.
+
+Measured on a local hypertable of one-day chunks with 44 indexes at
+production's planner settings: `todoById` for a row with fifty versions a day,
+read by its owner past the result cache, on a connection that had run the
+statement before.
+
+| Chunks | Scan, before | Scan, after | Whole read, before | Whole read, after |
+|---:|---:|---:|---:|---:|
+| 16 | 4.1 ms | 0.3 ms | 5.4 ms | 1.5 ms |
+| 20 | 4.8 ms | 0.35 ms | 6.5 ms | 1.5 ms |
+| 54 | 26 ms | 0.5 ms | 28 ms | 2.0 ms |
+
+The scan is the one statement that changed. The whole read is what a caller
+waits for when the result cache does not answer: the scan and the check of the
+returned row.
+
+The function is read-only and uses one statement snapshot, including mutable
+observations. It caches query plans on its connection, never row values, so a
+read made after a write returns that write. The first read on a new connection
+builds those plans (about 24 ms at 20 chunks locally, what a first plan of the
+old statement cost there), so a pool that opens connections often pays that
+each time.
+
+Apply these through the normal engine release/migration lifecycle before
+comparing latency; no PostgreSQL resource or global planner setting change is
+required by these optimizations. Compare `memql_query_duration_seconds` for the
+by-id queries on the same workload before and after the release that carries
+the change. `EXPLAIN (ANALYZE, BUFFERS)` of such a read shows one Function
+Scan with almost no planning time: what the function plans and reads is inside
+that node's execution time and buffers.
+
+### The database checks its own planning cost
+
+The identity node takes a reading of these costs ten minutes after it starts and
+daily at 05:10 UTC: the planning time and buffers of a fixed latest-row read
+over every chunk, the chunks and indexes per chunk of `"MemoryNodes"`, the
+indexes no read uses, new connections a minute and, when `pg_stat_statements`
+is loaded, the share of statement time spent planning. Each value has a
+threshold set from the 2026-11-29 measurements, and a build gate holds the
+engine's standard reads to planning budgets before a change lands. Read-only;
+it changes nothing. See [Database self-check](database-self-check.md).
 
 ---
 
@@ -176,6 +238,8 @@ noticed:
 | `MemqlDatabaseReplicaLagging` | > 5m behind, 10m | your failover target is worse than you think |
 | `MemqlDatabaseReplicaNotStreaming` | in recovery with the WAL receiver down, 10m | not lagging — not replicating. Lag would read flat, so the rule above cannot see it |
 | `MemqlMigrationLockStuck` | a migrating node has found the same stalled holder of the migration lock for 15m: a migration session running no statement, or a row an engine that locks by row left in `bun_migration_locks` | no later migration or post-migration hook runs while every pod stays Ready ([recovery](env-vars.md#database-tuning)) |
+| `MemqlDatabaseSelfCheckWarning` | identity's latest [self-check](database-self-check.md) reading has a value past its threshold, 15m | planning cost grows with every index and chunk while every read still succeeds, only slower and at more CPU |
+| `MemqlDatabaseSelfCheckStale` | no self-check reading newer than 26h on any identity pod, 1h | a check that stopped reads exactly like one that finds nothing |
 
 A stalled archiver becomes a full WAL volume within hours: WAL is *retained*
 rather than recycled while archiving is broken. Fix the archiver before resizing.
@@ -611,6 +675,161 @@ decided for it.
 The existing weekly chunks are not merged. Merging rewrites them, which is a
 maintenance operation to plan for separately if the chunk count of an older
 installation still matters after this change.
+
+## MemoryNodes lookups
+
+A feature that finds rows by a payload field (a call key by its digest, the
+runs of a goal, the failed deliveries) reads **one shared table**,
+`memory_lookup`, not an index of its own on `MemoryNodes`. Every index of the
+hypertable is copied to every chunk, and every read of the hypertable is planned
+against every index of every chunk it could touch, whatever the read is for. On
+production on 2026-11-29 that was 14 chunks times 45 indexes, 29 of them
+single-field lookups, and the database was saturated by planning. Measured
+locally on a copy shaped like production, planning a read by id took 2.28 ms
+with the 45 indexes and 0.75 ms with the 13 left after this change. Design
+record: `docs/superpowers/specs/2026-11-29-memory-nodes-lookup-table-design.md`.
+
+- **What an entry is.** One row per stored version per lookup key whose field
+  that version carries: `(key, value, id, created_at)`. The 32 keys are in
+  `memory_lookup_keys`, one field of one concept each. A lookup finds candidate
+  ids there and the engine reads each at its latest version, where the whole
+  filter, row authorization included, decides, as it did through the indexes.
+- **Who writes it.** The database, through row triggers on `MemoryNodes`, in
+  the same transaction as the version. Every writer is covered: the engine,
+  maintenance jobs, restores and an older engine still running in a rollout.
+  A `TRUNCATE` of `MemoryNodes` empties the table and sends every key back to
+  filling, because it is not always the end of the rows: converting a plain
+  table to a hypertable, as an installation that gains TimescaleDB later does
+  at its next start, copies the rows into chunks and then truncates the table.
+- **Two lookups stay indexes**, because readers outside the engine need their
+  answer exact: the work journal (`memory_nodes_work_journal_lookup_idx`) and
+  the sign-in session (`memory_nodes_auth_session_hash_lookup_idx`).
+
+### What happens at install
+
+Nothing needs an operator. The migration
+`20261129040000_memory_lookup_table` creates the tables, the triggers and the
+keys, and reads no row, so it is quick. Then, on one node at a time, the lookup
+job:
+
+1. drops five indexes nothing needs: the two JSON-search indexes on `metadata`
+   and `provenance`, `memory_nodes_work_recovery_idx`,
+   `memory_nodes_auth_activity_created_at_idx` and, where an installation has
+   it, TimescaleDB's default `MemoryNodes_createdAt_idx`;
+2. fills the table for the rows already stored, concept by concept, checks each
+   concept once, and marks its keys ready;
+3. once every key is ready and every running node has said it reads the table,
+   the switch turns on, one way, and every node reads the lookups from the
+   table within five seconds;
+4. a minute later, drops the 27 lookup indexes the table replaces.
+
+Locally the fill wrote 714,336 entries in 10 seconds. On production the three
+lookups on runs read every run version twice, once to fill and once to check:
+minutes after the last pod is up. If a step fails, nothing is dropped: keys
+that are not ready keep the switch off and reads on the indexes, and the job
+logs an error and tries again. A drop waits at most half a second for the
+table, because every read and write of it waits behind the drop meanwhile;
+when one times out, every drop waits 30 seconds, so a long transaction on the
+table (an export, a slow read) costs one short pause per half minute. A drop
+that fails for another reason is logged as an error and set aside for ten
+minutes, and the job goes on. Once a day the job checks the versions written
+in the last two days and repairs any entry that is missing or extra.
+
+Nothing here deletes or rewrites a row of `MemoryNodes`. Every index it drops
+can be rebuilt from the rows, and the table can be rewritten from the rows at
+any time (below). This work never blocks installing a later release.
+
+### Checking an instance
+
+```sql
+-- The switch (enabled), when the job first saw it on, the last daily check,
+-- and which node holds the job
+SELECT enabled, reads_since, checked_at, lease_node, lease_until
+  FROM memory_lookup_storage;
+
+-- The keys: filling (the job is writing and checking them) or ready
+SELECT state, count(*) FROM memory_lookup_keys GROUP BY state;
+
+-- What is left of the indexes the job drops (none once it has finished)
+SELECT indexname FROM pg_indexes
+ WHERE schemaname = 'public' AND tablename = 'MemoryNodes'
+ ORDER BY indexname;
+```
+
+Log lines start `lookup table:`. A dropped index, a drop that waits for the
+table and a concept made ready are Info lines; a check that repaired entries is
+a Warn line; a drop that failed, and a job paused because a lookup trigger is
+missing or disabled on some chunk, are Error lines. Metrics:
+`memql_lookup_table_reads` is 1 on a node that reads the table, and
+`memql_lookup_table_repairs_total{kind="missing|extra"}` counts entries the
+job repaired. Repairs at every daily check mean writes reach `MemoryNodes`
+without the triggers, for example from a session that switched triggers off
+(`session_replication_role = replica`), and deserve a look. A few during the
+fill can be versions deleted or rewritten in place while the check read them,
+whose entries it put back; such an entry is never returned.
+
+### Refilling the table
+
+One statement. The job then rewrites those keys' entries from the stored
+versions, adding the missing and removing the wrong, checks them and marks them
+ready by itself; until it has, those lookups read the whole concept, slow for a
+small concept and a timeout for the three run lookups, for the minutes it takes.
+
+```sql
+UPDATE memory_lookup_keys SET state = 'filling', generation = generation + 1 WHERE concept = 'v1:calls:room';
+```
+
+Leave out the `WHERE` clause to refill every key. Do not empty the table
+first: each node goes on reading a key as ready until it next reads the switch
+(every five seconds, or a minute after a failed reading), and an emptied key
+answers nothing meanwhile. Never turn the switch
+(`memory_lookup_storage.enabled`) off by hand: the indexes the lookups would go
+back to are gone.
+
+Refill every key after anything that changed `MemoryNodes` without firing its
+row triggers, such as a session with `session_replication_role = replica`: its
+versions have no entries, so lookups miss them, and the daily check repairs only
+the last two days. A refill reads the versions that are stored, so it leaves the
+entries of versions that are gone, which an administrative `drop_chunks` leaves
+behind. Every candidate is read again, so they are never returned, but they take
+space. This removes them and nothing else; narrow it to the range the drop
+removed, for example `AND l.created_at < '2026-01-01'`, to read less:
+
+```sql
+DELETE FROM memory_lookup l
+ WHERE NOT EXISTS (SELECT 1 FROM "MemoryNodes" n WHERE n.id = l.id AND n."createdAt" = l.created_at);
+```
+
+If the trigger function ever failed writes, dropping the four triggers
+(`memory_lookup_insert`, `_update`, `_delete`, `_truncate` on `MemoryNodes`)
+restores writes at once. Within seconds the job sends every key back to
+filling, so lookups read whole concepts (slow, never wrong) rather than a table
+that misses every row written since, and it pauses with an error until the
+triggers are back, from the `CREATE TRIGGER` statements in the migration file.
+Then it refills every key by itself. A trigger disabled, or enabled for replica
+sessions only, counts as missing.
+
+### Rolling back to an older engine
+
+An engine older than the lookup table, started after the job has dropped the
+27 lookup indexes, answers those lookups by reading whole concepts. Rebuild the
+indexes first. Each is
+`((payload->>'<field>'), concept, id, "createdAt" DESC)`, partial on its
+concepts, and the migrations that built them have the exact definitions
+(`component/database/2026*lookup_index*.go`); build them one at a time with
+`WITH (timescaledb.transaction_per_chunk)` and a `lock_timeout`, as the
+migration-lock runbook describes.
+
+### A new lookup
+
+A new lookup is a key of the table, never a new index on `MemoryNodes`:
+`TestMemoryNodesCarriesOnlyTheReviewedIndexes` fails the build on an index
+outside the 13 reviewed ones. Add the key to `memorynodes.LookupKeys`
+(`component/database/memory-nodes/lookup_table.go`) and insert its row in a new
+migration that holds `SHARE ROW EXCLUSIVE` on `MemoryNodes` while it does, so no
+write in flight misses it. The job fills and checks it by itself.
+
+---
 
 ## Closed-chunk compaction
 

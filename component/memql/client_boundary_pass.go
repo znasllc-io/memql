@@ -411,7 +411,8 @@ func (e *MemQLEngine) clientBoundaryAccount(ctx context.Context, tx bun.Tx, s *a
 	// not of inAccount: the two agree wherever the account's group row is
 	// there, and where it is missing (an account whose group automation never
 	// ran) inAccount answers nobody, which would overwrite a row the account
-	// itself approved and erase who approved it.
+	// itself approved and erase who approved it
+	// (TestThePassLeavesAnApprovalAloneWhereTheAccountsGroupIsMissing).
 	//
 	// appendRow, not writeMember: writeMember stamps the writer as addedBy and
 	// decides the role and the approval, and this rule keeps all three as they

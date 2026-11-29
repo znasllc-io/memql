@@ -210,6 +210,14 @@ func explainNewestByID(t *testing.T, db *bun.DB, query string) newestByIDPlan {
 	t.Helper()
 	var raw []byte
 	require.NoError(t, db.QueryRowContext(context.Background(), `EXPLAIN (ANALYZE,FORMAT JSON) `+query).Scan(&raw))
+	return parseNewestByIDPlan(t, raw)
+}
+
+// parseNewestByIDPlan reads an EXPLAIN (ANALYZE, FORMAT JSON) answer, however
+// the statement was run: inlined here, or prepared on one connection as the
+// stored point reader's key read is (latest_scan_point_db_test.go).
+func parseNewestByIDPlan(t *testing.T, raw []byte) newestByIDPlan {
+	t.Helper()
 	var plans []map[string]any
 	require.NoError(t, json.Unmarshal(raw, &plans))
 	out := newestByIDPlan{raw: string(raw)}

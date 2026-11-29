@@ -239,28 +239,62 @@ func (i *Integration) requireOrganizationTarget(ctx context.Context, c caller, a
 	return refusal(CodeCapabilityMissing, "a cluster operator must first admit that person into this organization")
 }
 
-// Organization-bound group grants are evaluated only in their own account;
-// membership of Beta cannot lend an Acme-only management grant to Beta.
+// requireOrganizationCapability decides one group-management verb ABOUT ONE
+// ACCOUNT, the way the engine decides every question about one organization
+// (component/memql's organizationCapabilityDecision): the caller's groups are
+// those whose account is that account or none, and the subject names the
+// account. So that account's groups bind every member, primary staff
+// included: a client's deny on managing its groups stops a primary developer
+// in its group as it stops the client's own member. And no other client
+// account's group takes part: membership of Beta lends no Acme-only grant to
+// Beta, and Beta's deny does not reach Acme.
+//
+// A CLUSTER OPERATOR IS ASKED THE SAME QUESTION. Asked with their whole subject
+// as a question about the cluster, another client's group would decide here,
+// and this client's group would not: a question about the cluster leaves a
+// client's groups out for primary staff (auth.GroupBindingSource), so the
+// client's own deny would not bind them inside its own account. For a group of
+// no account, which only an operator manages (requireOrganizationAuthority),
+// the groups of no account alone take part, the primary account's group not
+// among them, as in the engine's decision that names no organization.
+// Regression: TestManagingAClientsGroupsIsDecidedAboutThatClient
+// (organization_capability_db_test.go).
 func (i *Integration) requireOrganizationCapability(ctx context.Context, c caller, accountID, verb string) error {
 	if err := i.requireOrganizationAuthority(ctx, c, accountID); err != nil {
 		return err
 	}
-	if auth.IsClusterOperator(c.role) {
-		return c.requireCapability(ctx, verb)
+	subject, err := i.subjectAboutAccount(ctx, c, accountID)
+	if err != nil {
+		return err
 	}
-	subject := c.subject
-	subject.GroupIds = nil
-	for _, id := range c.subject.GroupIds {
-		group, err := i.store.GroupByID(ctx, id)
-		if err != nil {
-			return err
-		}
-		if group != nil && group.Status == StatusActive && (group.AccountID == "" || memql.BareShortId(group.AccountID) == memql.BareShortId(accountID)) {
-			subject.GroupIds = append(subject.GroupIds, id)
-		}
+	if auth.IsClusterOperator(c.role) {
+		// The same decision, refused in the words an operator has always
+		// read.
+		c.subject = subject
+		return c.requireCapability(ctx, verb)
 	}
 	if !auth.CapableFor(ctx, subject, verb, auth.ResourceGroup) {
 		return refusal(CodeCapabilityMissing, "you do not hold this group-management permission in this organization")
 	}
 	return nil
+}
+
+// subjectAboutAccount is the caller's subject for a decision about one
+// account: their active groups tied to that account or to none, with the
+// account named on it (auth.Subject.Account), so the resolver binds every
+// group it carries.
+func (i *Integration) subjectAboutAccount(ctx context.Context, c caller, accountID string) (auth.Subject, error) {
+	subject := c.subject
+	subject.Account = memql.BareShortId(accountID)
+	subject.GroupIds = nil
+	for _, id := range c.subject.GroupIds {
+		group, err := i.store.GroupByID(ctx, id)
+		if err != nil {
+			return auth.Subject{}, err
+		}
+		if group != nil && group.Status == StatusActive && (group.AccountID == "" || memql.BareShortId(group.AccountID) == subject.Account) {
+			subject.GroupIds = append(subject.GroupIds, id)
+		}
+	}
+	return subject, nil
 }

@@ -209,7 +209,18 @@ func timescaleExtensionPostHook(fallbackLogger *slog.Logger) PostMigrationHook {
 					logger.Warn("failed to read the hypertable catalog; relying on create_hypertable", "table", table, "error", err)
 				}
 
-				query := fmt.Sprintf("SELECT create_hypertable('%s'::regclass, 'createdAt', migrate_data => TRUE, if_not_exists => TRUE)", quoteIdentifier(table))
+				// "MemoryNodes" gets no default ("createdAt" DESC) index. Every
+				// index is copied to every chunk and planned by every read, and
+				// that one serves no read the reviewed indexes do not
+				// (memorynodes.UnneededMemoryNodesIndexes). TimescaleDB skips it
+				// anyway while a one-column createdAt index exists, which on a
+				// new install is the sign-in activity index the lookup job
+				// drops; asking for none keeps the result from resting on that.
+				defaults := ""
+				if table == memoryNodesTableName {
+					defaults = ", create_default_indexes => FALSE"
+				}
+				query := fmt.Sprintf("SELECT create_hypertable('%s'::regclass, 'createdAt', migrate_data => TRUE, if_not_exists => TRUE%s)", quoteIdentifier(table), defaults)
 				if _, err := bunDB.ExecContext(ctx, query); err != nil {
 					if isUndefinedRelationError(err) {
 						logger.Warn("failed to ensure hypertable; table missing (run migrations?)", "table", table, "error", err)

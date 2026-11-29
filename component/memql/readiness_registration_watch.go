@@ -16,8 +16,9 @@ import (
 //
 // Every connected machine's v1:worker:registration row is written on its
 // heartbeat flush, every 15 s (component/worker.HeartbeatBatchInterval), and
-// the graph.node.updated event of that write is broadcast to every mesh node
-// (component/node/routing.go). The readiness subscriber ran a FULL
+// the write's two events, graph.node.created and graph.node.updated, are
+// broadcast to every mesh node (component/node/routing.go). The readiness
+// subscriber ran a FULL
 // WriteModuleReadiness pass on every one of them, on every node, after its
 // 2 s debounce. Production on 2026-11-29, 16 engine pods and a few machines:
 // about 1.97 passes a second across the cluster (a planner pod: 484 passes in
@@ -40,14 +41,34 @@ import (
 //
 // # So a registration event starts a pass only when
 //
-//   - it is a created or deleted event (a machine paired or removed);
+//   - it is a deleted event (a machine removed), or the .created event of the
+//     row's FIRST version (a machine paired), or a .created event that does
+//     not say which version it is;
 //   - the registration is new to this node since it started;
 //   - any fact other than lastSeenAt differs from the one this node last heard
 //     (fingerprinted, so an app signing out or a model label appearing counts);
 //   - the machine was heard again after a gap longer than its online window,
 //     so it was offline in between by readiness's own rule;
 //   - the event does not carry the row at all (a path that publishes the id
-//     alone), because then nothing can be judged and the old behaviour stands.
+//     alone), or is a mesh copy thinned of its largest fields
+//     (component/node eventbridge_thin.go), because then nothing can be judged
+//     and the old behaviour stands.
+//
+// # A write publishes .created as well as .updated (what 0.32.5 got wrong)
+//
+// The store is append-only, so EVERY write lands a new version and publishes
+// graph.node.created; firstVersion on that event says whether the write
+// materialised the row's first version (executor_mutation.go). A write to an
+// existing row publishes it with firstVersion false AND an .updated event
+// carrying the same row, each delivered on its own goroutine, in either order.
+// The first version of this watch (0.32.5) judged only .updated and counted
+// every .created as a machine paired, so in production it filtered nothing:
+// measured after the 0.32.5 install, about 400 passes per pod in 40 minutes,
+// the same rate as before, and 58 of 63 row-writing passes said
+// "registration". Its tests built their own events, only .updated ones. A
+// .created event of a later version is now judged by its row exactly like an
+// .updated one, and readiness_registration_watch_db_test.go drives the
+// machine's real mutations through the engine and judges what they publish.
 //
 // # And silence, which writes nothing, is noticed on a timer
 //
@@ -72,8 +93,10 @@ import (
 // each recomputes. It holds one small entry per registration id, removed on a
 // delete event.
 //
-// Tests: readiness_registration_watch_test.go, and
-// TestARegistrationHeartbeatOnTheBusDoesNotRewrite through the real bus.
+// Tests: readiness_registration_watch_test.go;
+// TestARegistrationHeartbeatOnTheBusDoesNotRewrite through the real bus; and
+// readiness_registration_watch_db_test.go through the real write path, with
+// heartbeats stored as versions and as liveness observations.
 type registrationWatch struct {
 	window time.Duration
 	grace  time.Duration
@@ -113,16 +136,37 @@ func (w *registrationWatch) observe(ev events.Event) bool {
 	}
 	id, _ := ev.Payload["id"].(string)
 	id = strings.TrimSpace(id)
+	// paired is a change whatever the row says. The row is still learned from
+	// the event, so the same write's other event is not a second first sighting.
+	paired := false
 	switch {
 	case strings.HasPrefix(ev.Topic, events.TopicGraphNodeDeleted+"."):
 		w.forget(id)
 		return true
-	case !strings.HasPrefix(ev.Topic, events.TopicGraphNodeUpdated+"."):
-		// Created, or a topic this watch does not know: a machine paired is
-		// always a change. Its facts are learned from its first update.
+	case strings.HasPrefix(ev.Topic, events.TopicGraphNodeCreated+"."):
+		// EVERY write publishes .created, because the store is append-only and
+		// every write lands a new version (executor_mutation.go), so the topic
+		// does not mean "a machine paired": firstVersion does. A later version
+		// is judged by its row like an .updated event; the write publishes one
+		// of those too, carrying the same row. A .created event that does not
+		// say (no firstVersion, or not a boolean) cannot be judged and counts
+		// as a pairing. 0.32.5 counted every .created as one, and that alone
+		// kept every heartbeat starting a pass.
+		first, marked := ev.Payload["firstVersion"].(bool)
+		paired = !marked || first
+	case strings.HasPrefix(ev.Topic, events.TopicGraphNodeUpdated+"."):
+	default:
+		// A topic this watch does not know.
 		return true
 	}
 	if id == "" {
+		return true
+	}
+	// A row event too large for the mesh arrives without its largest fields
+	// (component/node eventbridge_thin.go). A fingerprint of what is left reads
+	// an omitted fact as absent, and two thinned copies would agree although
+	// the fact changed, so a thinned copy is not judged, nor learned from.
+	if _, thinned := ev.Payload[events.PayloadOmittedFieldsKey]; thinned {
 		return true
 	}
 	facts, lastSeen, live, ok := registrationReadinessFacts(ev.Payload, w.now(), w.window)
@@ -135,6 +179,8 @@ func (w *registrationWatch) observe(ev events.Event) bool {
 	w.seen[id] = &registrationSighting{facts: facts, lastSeen: lastSeen, live: live}
 	w.rescheduleLocked()
 	switch {
+	case paired:
+		return true
 	case prev == nil:
 		return true
 	case prev.facts != facts:

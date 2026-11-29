@@ -278,6 +278,29 @@ The heart of the system - executes all MemQL queries.
   `memql.ContextWithFreshRead` (`fresh_read.go`, memql#5431): that one call
   is answered by the database and neither consults nor fills the cache,
   while the same query stays cached for every other caller.
+- **One-row reads reuse a plan** - a read whose filter requires one row id
+  (`row.id == X` beside its concept) is scanned through `memql_latest_node`
+  (`memql/latest_scan_point.go`). That statement names no table, so
+  PostgreSQL plans no chunk of the hypertable for it. A list, a membership
+  (`row.id in [...]`) and an id under `||` or `!` name the hypertable and are
+  planned across every chunk and index on every call, which costs more as
+  chunks and indexes are added. The function keeps plans on its connection,
+  never rows.
+- **Lookups by a payload field read one table** - a filter that requires a
+  field a lookup serves (`payloadLookups`) reads candidate ids from
+  `memory_lookup` once the cluster's switch is on, and its old partial index
+  before (`memql/latest_scan_lookup.go`, `lookupPlace`). The database keeps the
+  table in step through triggers; a job drops the old indexes
+  (`database/memory-nodes/lookup_table.go`). **Never add an index to
+  "MemoryNodes"**: every index is planned by every read of every chunk, and
+  `TestMemoryNodesCarriesOnlyTheReviewedIndexes` fails the build on one outside
+  the 13 reviewed. A new lookup is a key in `memorynodes.LookupKeys`.
+- **Planning has a budget** - `component/memql/planning_budget_db_test.go`
+  plans four standard reads over a 17-chunk copy of the migrated
+  `"MemoryNodes"` and fails a change that raises their warm planning buffers
+  or time past a budget: a new index on the table is exactly such a change. On
+  a live installation the identity node measures the same costs daily
+  (`database/selfcheck`, docs/public/operate/database-self-check.md).
 
 ---
 
