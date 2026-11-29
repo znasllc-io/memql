@@ -20,7 +20,17 @@ classes: |
   # package alarm while a new test was 0s and 3s old; the same shard took 838s
   # on the tree before it. Give the suite headroom; keep every test and its
   # operation deadlines.
-  db      memql     component/memql     1200s    serial    2
+  # On 2026-11-29 the suite exhausted the 1200s alarm on the bounded AKS
+  # runner (main's 27f026351 push run, db-tests#1, 1201s) after passing in
+  # the three push runs before it, whose steps took 22 to 26 minutes. That
+  # push changed this package by one 60-line test, so the suite had reached
+  # its budget rather than gained a slow test; with this lane's flags the
+  # same tree plus the Callkey landing passes in 1115s on a loaded laptop
+  # with no test hanging. NOT read: which test the alarm named, because the
+  # run's check keeps only the last lines of the output. 1800s keeps 1.5
+  # times the budget the suite just reached; keep every test and its
+  # operation deadlines.
+  db      memql     component/memql     1800s    serial    2
   # 300s until 2026-11-29. The package hardening (908dee8d2) and the email
   # package work add about twenty package analyses, each booting the engine
   # over the whole DSL tree, and main's push run for 908dee8d2 exhausted 300s
