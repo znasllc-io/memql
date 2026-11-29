@@ -469,7 +469,10 @@ func TestALookupWhoseKeyIsNotReadyReadsTheWholeConcept(t *testing.T) {
 // table keeps once the lookup job has dropped the 27 lookups the lookup table
 // replaced and the five nothing needed (component/database/memory-nodes
 // lookup_table.go); those 32 are still built by their old migrations on a new
-// database, which is why they are allowed here.
+// database, which is why they are allowed here. So one of them re-added under
+// its old name passes this gate; the job drops it again wherever it appears,
+// and component/database's TestTheLookupJobFillsChecksMovesReadsAndDrops holds
+// that end state, exactly the 13, after the job has run.
 func TestMemoryNodesCarriesOnlyTheReviewedIndexes(t *testing.T) {
 	_, db, _ := sharedReadMergeEngine(t)
 	rows, err := db.QueryContext(context.Background(), `SELECT ic.relname, pg_get_indexdef(i.indexrelid)
