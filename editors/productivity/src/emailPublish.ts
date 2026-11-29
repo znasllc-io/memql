@@ -171,6 +171,11 @@ export type BarAct = "connect" | "openSource" | "saveToMemQL" | "publish" | "can
 export interface BarInput {
   connected: boolean; domain?: string; invalid: boolean; local: boolean; organization?: Organization;
   dirty: boolean; issues: number; template?: TemplateState; unchanged: boolean;
+  /**
+   * The email is a package's template file (packageEmail.ts): a deploy of its package brings it to MemQL, so nothing here
+   * publishes or saves it to MemQL, and VS Code's own Save keeps it in the package.
+   */
+  packageFile?: boolean;
   busy?: "publish" | "copy" | "useVersion" | "dismissVersion";
   /** The email open is the template itself, not a Library file published as one: Use it and Dismiss act on what is open. */
   fromTemplate?: boolean;
@@ -227,7 +232,7 @@ export function editorBar(input: BarInput): Bar {
   }
   if (input.invalid) return { state: C.unreadable, acts: ["openSource"] };
   if (!input.organization) return { state: C.chooseOrganization, acts: [] };
-  if (input.local) return { state: C.local, acts: ["saveToMemQL"] };
+  if (input.local) return input.packageFile ? { state: C.packageFile, acts: [] } : { state: C.local, acts: ["saveToMemQL"] };
   const waiting = input.template?.pending === true && !input.dirty;
   if (waiting && input.fromTemplate) return { state: C.waiting, acts: ["dismissVersion", "useVersion"] };
   const ready = input.template?.status === "ready";

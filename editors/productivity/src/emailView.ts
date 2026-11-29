@@ -1104,6 +1104,9 @@ function onRenderFailed(message: Record<string, unknown>): void {
 
 function onContext(message: Record<string, unknown>): void {
   connected = message.connected === true;
+  // A package's template file takes its pictures from the package's own folder: a picture from Files means nothing on
+  // another cluster, so the page does not offer one (packageEmail.ts).
+  byId("picture-choose").hidden = message.packageFile === true;
   // A context answers an act too (a Connect that was cancelled).
   actPending = false;
   // Without a connection the last render may no longer be the email: the next one shows when it loads.

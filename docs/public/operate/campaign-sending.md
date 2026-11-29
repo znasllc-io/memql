@@ -457,6 +457,14 @@ Both act at the revision read, with the permission a save needs:
 - **Dismiss** records the version's hash as seen, so the same file is never
   offered again.
 
+**A package's template file opens in VS Code's email editor** as it is: its
+name and purpose are kept first, its preview is the email a deploy reads (the
+`file:` pictures read from the package's `email/` folder, judged under the
+file's purpose, and a picture a deploy would refuse named before the preview),
+and its bar offers nothing to publish, because deploying the package is what
+brings it to MemQL. An uploaded picture is written beside the file; a picture
+from Files is not offered.
+
 **Exporting goes the other way** (`campaignExportEmail`): Email, Settings,
 Package, **Export emails** downloads `email.zip` of every template that is not
 archived and the kit, for the package loaded there; VS Code's **Export to the
