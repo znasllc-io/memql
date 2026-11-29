@@ -245,14 +245,19 @@ func (s *azureStore) EnsureContainer(ctx context.Context) error {
 	case err == nil, bloberror.HasCode(err, bloberror.ContainerAlreadyExists):
 		return nil
 	case responseStatus(err) == http.StatusForbidden:
+		// Azure gives one answer to several causes, so the message names each:
+		// the setup not run, a role it granted not yet in effect (assignments
+		// take minutes to reach the storage service), or the account's network
+		// rules refusing this pod.
+		const causes = ": the Azure setup capability, " + azureSetup + ", which creates the container and gives the job's identity Storage Blob Data Contributor on it," +
+			" has not been run for this installation, or a role it granted has not taken effect yet (that can take a few minutes; the next night retries)," +
+			" or the storage account's network rules refuse this pod"
 		if absent {
 			return &PrerequisiteError{What: "the container " + s.container + " does not exist in storage account " + s.account +
-				", and this credential may not create it (" + statusText(err, s.secrets) + "): the Azure setup capability, " + azureSetup +
-				", has not been run for this installation; it creates the container and gives the job's identity Storage Blob Data Contributor on it"}
+				", and this credential may not create it (" + statusText(err, s.secrets) + ")" + causes}
 		}
 		return &PrerequisiteError{What: "the container " + s.container + " in storage account " + s.account +
-			" is out of this credential's reach (" + statusText(err, s.secrets) + " to read it and to create it): it does not exist, or the job's identity holds no role on it;" +
-			" the Azure setup capability, " + azureSetup + ", has not been run for this installation; it creates the container and gives the job's identity Storage Blob Data Contributor on it"}
+			" is out of this credential's reach (" + statusText(err, s.secrets) + " to read it and to create it)" + causes}
 	}
 	return s.failure("creating container "+s.container, err)
 }
@@ -456,7 +461,9 @@ var entraCodes = regexp.MustCompile(`AADSTS[0-9]{1,10}`)
 //   - anything else: its text, on one line.
 //
 // Text that is kept has every fragment in secrets taken out, and every sig=,
-// AccountKey= and SharedAccessSignature= value, as a second line of defence.
+// AccountKey= and SharedAccessSignature= value, as a second line of defence,
+// and only then is cut to one line: cut first, a credential straddling the
+// cut would leave a prefix that no longer matches the whole and so survives.
 func storeFailure(op string, err error, secrets []string) error {
 	var re *azcore.ResponseError
 	if errors.As(err, &re) {
@@ -465,7 +472,7 @@ func storeFailure(op string, err error, secrets []string) error {
 	var af *azidentity.AuthenticationFailedError
 	if errors.As(err, &af) {
 		if af.RawResponse == nil {
-			return &blobError{op: op, detail: "the workload identity token request failed: " + scrubbed(firstLine(af.Error()), secrets)}
+			return &blobError{op: op, detail: "the workload identity token request failed: " + firstLine(scrubbed(af.Error(), secrets))}
 		}
 		status := af.RawResponse.StatusCode
 		var found []string
@@ -495,7 +502,7 @@ func storeFailure(op string, err error, secrets []string) error {
 	if errors.As(err, &ue) && ue.Err != nil {
 		text = ue.Err.Error()
 	}
-	return &blobError{op: op, detail: scrubbed(firstLine(text), secrets)}
+	return &blobError{op: op, detail: firstLine(scrubbed(text, secrets))}
 }
 
 // credentialValue is a sig=, AccountKey= or SharedAccessSignature= value in

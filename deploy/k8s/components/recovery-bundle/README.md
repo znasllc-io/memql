@@ -95,7 +95,11 @@ authenticated client.
 - Requests 20m and 64Mi, limits 500m and 512Mi, `GOMEMLIMIT` 400MiB: during the
   proof the sealed file, its read-back, the opened payload and its decoded form
   are live at once, which near the 64 MiB payload cap is several times the
-  payload.
+  payload. Measured on 2026-11-28, a night sealing 59 MiB of incompressible
+  values (the worst case: real values compress) held about 290 MiB live at its
+  peak, which puts the full cap near 320 MiB, inside both limits. An
+  installation's bundles are far smaller (tens of kilobytes to a few
+  megabytes).
 - `concurrencyPolicy: Forbid`, `backoffLimit: 0`, `activeDeadlineSeconds: 9000`:
   the subcommand waits at most `--wait` (2h) for the backup and ends itself 20
   minutes after that, so the deadline leaves room for its status write.

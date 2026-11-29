@@ -3,6 +3,7 @@ package recoverybundle
 import (
 	"context"
 	"errors"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -54,9 +55,15 @@ const (
 	MetadataCreatedAt      = "createdat"
 )
 
+// bundleName is the shape BlobName gives a name: the sealing time, two
+// hyphens, a name-safe backup id or "none" (with an attempt number from the
+// second attempt on, which the id's own alphabet already covers), and .mrb.
+// Retention considers no blob of any other name, so nothing a person puts in
+// the container is deleted, even a file that ends in .mrb.
+var bundleName = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{6}Z--[A-Za-z0-9._-]{1,70}\.mrb$`)
+
 const (
-	// bundleSuffix ends every bundle's name; retention considers no other
-	// blob.
+	// bundleSuffix ends every bundle's name.
 	bundleSuffix = ".mrb"
 	// blobNameTime is the sealing time in a name: fixed width, so names sort
 	// by time to the second.

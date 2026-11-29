@@ -117,12 +117,16 @@ const (
 	// IssueStatusNotWritten: the status record could not be read or written.
 	// It is in the envelope only: the record cannot say it was not written.
 	IssueStatusNotWritten = "status-not-written"
-	// IssueUnprovenDeleted: the night's bundle failed its proof and was
-	// deleted, so an unproven file never takes one of the places retention
-	// keeps for the newest seven. The night still fails (exit 5).
+	// IssueUnprovenDeleted: the night's bundle failed its proof, or its write
+	// ended without the service's answer (it may have been stored all the
+	// same), and was deleted, so an unproven file never takes one of the
+	// places retention keeps for the newest seven. After a write with no
+	// answer it says the name is gone, not that it had been written. The
+	// night still fails, with the proof's or the write's exit code (5, or 4
+	// for a store that refused this credential the read-back).
 	IssueUnprovenDeleted = "unproven-bundle-deleted"
-	// IssueUnprovenLeft: the night's bundle failed its proof and could not be
-	// deleted; it stays in the container, unproven, until retention ages it out.
+	// IssueUnprovenLeft: an unproven bundle (as above) could not be deleted; it
+	// stays in the container until retention ages it out.
 	IssueUnprovenLeft = "unproven-bundle-left"
 	// IssueBadFlagPrefix starts the issue an option Validate refused records:
 	// bad-flag:<flag name>, the name only and never the value (BadFlagIssue).
@@ -154,7 +158,9 @@ const (
 	sealBudget = 20 * time.Minute
 	// statusBudget bounds the status write, which runs on a context of its own:
 	// the night's may have just ended, and that is exactly the night whose
-	// record matters most.
+	// record matters most. Deleting an unproven bundle (dropUnproven) gets the
+	// same bound, also on a context of its own, so the worst night is
+	// Wait + sealBudget + two statusBudgets, still inside the CronJob's deadline.
 	statusBudget = 30 * time.Second
 	// maxPutAttempts is how many names one night tries (BlobName's attempt
 	// suffix): a second run the same night, or a retry whose first attempt
@@ -358,6 +364,8 @@ func (o SealOptions) Validate() error {
 		{"cluster", d.Cluster},
 		{"container", d.Container},
 		{"offsite-secret", o.OffsiteSecret},
+		{"retention", o.Retention},
+		{"engine-version", o.EngineVersion},
 		{"master-key", d.MasterKey.Namespace},
 		{"master-key", d.MasterKey.Secret},
 		{"master-key", d.MasterKey.Key},
@@ -805,12 +813,31 @@ func (n *night) put(ctx context.Context, store Store, file []byte, header Header
 			return name, 0
 		}
 		if !errors.Is(err, ErrExists) {
-			return "", n.fail("writing the bundle", err)
+			code := n.fail("writing the bundle", err)
+			if writeMayHaveLanded(err) {
+				// No answer, or a 5xx: the service may have stored the whole
+				// file before the answer was lost. Never read back, it would be
+				// an unproven bundle among the newest seven.
+				n.dropUnproven(ctx, store, name)
+			}
+			return "", code
 		}
 		n.log.Warn("recovery bundle: the name is taken; trying the next attempt's", "blob", name, "attempt", attempt)
 	}
 	return "", n.failText(5, "writing the bundle: the names of attempts 1 to "+strconv.Itoa(maxPutAttempts)+
 		" are all taken in container "+n.opts.Container+"; nothing was overwritten")
+}
+
+// writeMayHaveLanded says whether a write that failed may have been stored
+// anyway: it got no answer (a refused or dropped connection, a deadline), or a
+// 5xx, which a service can give after committing. A 4xx is the service's
+// considered refusal, after which nothing was written.
+func writeMayHaveLanded(err error) bool {
+	var be *blobError
+	if errors.As(err, &be) {
+		return be.status == 0 || be.status >= 500
+	}
+	return !errors.As(err, new(*PrerequisiteError)) && !errors.As(err, new(*RefusedError))
 }
 
 // prove is step 8, and a bundle that fails it is deleted (dropUnproven).

@@ -705,3 +705,38 @@ func TestStoreFailureKeepsContextErrors(t *testing.T) {
 	}
 	requireNoCredential(t, "a timed-out request", err)
 }
+
+// Text is scrubbed before it is cut to one line: a credential straddling the
+// 512-byte cut would otherwise leave its prefix, which no longer matches the
+// whole credential and so is not taken out.
+func TestStoreFailureScrubsBeforeItCuts(t *testing.T) {
+	secret := "fx-straddling-credential-0123456789abcdef"
+	for _, at := range []int{490, 500, 505, 511} {
+		err := storeFailure("writing c/n", errors.New(strings.Repeat("x", at)+secret+" and more"), []string{secret})
+		if text := err.Error(); strings.Contains(text, secret[:6]) {
+			t.Errorf("a credential at byte %d leaves %q in the error", at, text[max(0, len(text)-40):])
+		}
+	}
+}
+
+// Only a 409 or a 412 means the name is taken: a refusal, a missing container
+// or a failing service is reported as itself, and the night does not move to
+// the next name for it.
+func TestPutFailuresOtherThanATakenNameAreNotErrExists(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		code   string
+	}{
+		{http.StatusForbidden, "AuthorizationPermissionMismatch"},
+		{http.StatusNotFound, "ContainerNotFound"},
+		{http.StatusInternalServerError, "InternalError"},
+		{http.StatusServiceUnavailable, "ServerBusy"},
+	} {
+		b := newFakeBlobService(t, func(w http.ResponseWriter, r *http.Request) { blobErrorReply(w, r, tc.status, tc.code, "no") })
+		s, _ := newConnectionStringStore(t, b.accountKeyConnectionString())
+		err := s.Put(context.Background(), "2026-11-26T031640Z--none.mrb", []byte("x"), nil)
+		if err == nil || errors.Is(err, ErrExists) {
+			t.Errorf("%d %s: Put = %v, want a failure that is not ErrExists", tc.status, tc.code, withoutCredentials(err))
+		}
+	}
+}

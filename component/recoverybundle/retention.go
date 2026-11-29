@@ -57,8 +57,9 @@ func ParseRetention(s string) (time.Duration, error) {
 // retention, less the two floors. It deletes nothing when retention is zero or
 // negative.
 //
-// Only blobs named like a bundle (BlobName's .mrb) are considered, so nothing
-// else a person puts in the container is ever deleted, and only those with a
+// Only blobs named the way BlobName names a bundle are considered
+// (bundleName), so nothing else a person puts in the container is ever
+// deleted, a file that merely ends in .mrb included, and only those with a
 // known creation time: an age the service did not report cannot be judged, so
 // such a blob is kept and takes none of the seven places. Age and order are
 // the service's creation time (BlobInfo.Created), ties broken by name.
@@ -74,7 +75,7 @@ func PlanRetention(blobs []BlobInfo, now time.Time, retention time.Duration, exp
 	}
 	bundles := make([]BlobInfo, 0, len(blobs))
 	for _, b := range blobs {
-		if strings.HasSuffix(b.Name, bundleSuffix) && !b.Created.IsZero() {
+		if bundleName.MatchString(b.Name) && !b.Created.IsZero() {
 			bundles = append(bundles, b)
 		}
 	}

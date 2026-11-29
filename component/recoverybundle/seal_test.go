@@ -65,6 +65,10 @@ type memStore struct {
 	deletes   []string
 	alter     func([]byte) []byte
 	deleteErr error
+	// putErr, when set, is every Put's answer; putLands stores the file first,
+	// as a service that committed it before the answer was lost.
+	putErr   error
+	putLands bool
 }
 
 type memBlob struct {
@@ -93,8 +97,11 @@ func (s *memStore) Put(_ context.Context, name string, data []byte, meta map[str
 	if _, ok := s.blobs[name]; ok {
 		return fmt.Errorf("%w: %s", ErrExists, name)
 	}
+	if s.putErr != nil && !s.putLands {
+		return s.putErr
+	}
 	s.blobs[name] = memBlob{data: bytes.Clone(data), meta: maps.Clone(meta), created: s.now()}
-	return nil
+	return s.putErr
 }
 
 func (s *memStore) Get(_ context.Context, name string) ([]byte, error) {
@@ -1186,5 +1193,64 @@ func TestRunSealRetriesAReadThatCanPass(t *testing.T) {
 				t.Fatalf("the Cluster was read %d times, want %d", n, tc.wantGets)
 			}
 		})
+	}
+}
+
+// A write that ended without the service's answer, or with a 5xx, may have
+// been stored all the same; never read back, it would be an unproven bundle
+// among the newest seven, so it is deleted like one. After a 4xx, the
+// service's considered refusal, nothing was written and nothing is deleted.
+func TestRunSealDropsAWriteThatMayHaveLanded(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		err     error
+		lands   bool
+		deleted bool
+	}{
+		{"no answer", &blobError{op: "writing", detail: "connection reset by peer"}, true, true},
+		{"a 503", &blobError{op: "writing", status: http.StatusServiceUnavailable}, true, true},
+		{"a 403", &blobError{op: "writing", status: http.StatusForbidden}, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newSealRun(t)
+			r.store.putErr, r.store.putLands = tc.err, tc.lands
+			e, code := r.run(sealOptions(t))
+			if code != 5 || e.OK {
+				t.Fatalf("exit %d, ok %v; want a failed night", code, e.OK)
+			}
+			if got := len(r.store.deletes) == 1; got != tc.deleted {
+				t.Fatalf("deleted %v (%q), want %v", got, r.store.deletes, tc.deleted)
+			}
+			if hasIssue(e.Issues, IssueUnprovenDeleted) != tc.deleted {
+				t.Fatalf("issues %q", e.Issues)
+			}
+			if blobs, _ := r.store.List(context.Background()); len(blobs) != 0 {
+				t.Fatalf("%d blobs left in the container", len(blobs))
+			}
+			if s := r.status(t); s.LastSuccessAt != nil {
+				t.Fatal("a failed write recorded a success")
+			}
+		})
+	}
+}
+
+// Every flag's value is checked for a key's form, --retention and
+// --engine-version among them: they are printed in the envelope and the log.
+func TestSealOptionsRefuseAKeyInEveryFlag(t *testing.T) {
+	k := keyHexFrom(0x44)
+	for _, tc := range []struct {
+		flag string
+		edit func(o *SealOptions)
+	}{
+		{"retention", func(o *SealOptions) { o.Retention = k }},
+		{"engine-version", func(o *SealOptions) { o.EngineVersion = k }},
+	} {
+		o := sealOptions(t)
+		tc.edit(&o)
+		err := o.Validate()
+		var fe *FlagError
+		if !errors.As(err, &fe) || fe.Flag != tc.flag || strings.Contains(err.Error(), k) {
+			t.Errorf("--%s holding a key: %v, want a FlagError naming the flag and not the value", tc.flag, err != nil)
+		}
 	}
 }

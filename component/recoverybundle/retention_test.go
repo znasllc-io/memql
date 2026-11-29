@@ -176,3 +176,26 @@ func TestPlanRetentionLeavesWhatIsNotABundleOrHasNoAge(t *testing.T) {
 		t.Errorf("PlanRetention = %v, want %v", got, want)
 	}
 }
+
+// Retention deletes only what the job names: a file a person put in the
+// container is never deleted, even when it ends in .mrb and is old.
+func TestPlanRetentionLeavesOtherNamesAlone(t *testing.T) {
+	day := 24 * time.Hour
+	old := retentionNow.Add(-90 * day)
+	blobs := []BlobInfo{
+		{Name: "copy-of-a-bundle.mrb", Created: old},
+		{Name: "2026-08-01T031640Z--20260801T030006.mrb.bak", Created: old},
+		{Name: "nested/2026-08-01T031640Z--none.mrb", Created: old},
+		{Name: BlobName(old, "20260801T030006", 1), Created: old},
+	}
+	// Seven recent bundles, so the old one is not among the newest seven.
+	for i := 0; i < 7; i++ {
+		c := retentionNow.Add(-time.Duration(i) * time.Hour)
+		blobs = append(blobs, BlobInfo{Name: BlobName(c, "", 1), Created: c})
+	}
+	got := PlanRetention(blobs, retentionNow, 30*day, "", "")
+	want := []string{BlobName(old, "20260801T030006", 1)}
+	if !slices.Equal(got, want) {
+		t.Fatalf("PlanRetention = %q, want only the job's own bundles past the window: %q", got, want)
+	}
+}

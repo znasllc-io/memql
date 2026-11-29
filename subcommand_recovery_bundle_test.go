@@ -65,6 +65,8 @@ func TestRecoveryBundleSubcommandIsRouted(t *testing.T) {
 	}
 	realStderr := os.Stderr
 	os.Stderr = captured
+	// Restored however the test ends, so no later test writes into the file.
+	t.Cleanup(func() { os.Stderr = realStderr })
 	handled, code := dispatchSubcommand([]string{"recovery-bundle", "--help"})
 	os.Stderr = realStderr
 	if err := captured.Close(); err != nil {

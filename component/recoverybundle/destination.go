@@ -96,8 +96,13 @@ func ParseDestination(destinationPath string) (Destination, error) {
 	}
 	segments := strings.Split(strings.TrimPrefix(u.Path, "/"), "/")
 
-	// u.Host keeps a port, as barman's netloc does: a real host with a port
-	// reads as the emulator to barman, and so it does here.
+	// u.Host keeps a port, as barman's netloc does (it tests
+	// parsed_url.netloc.endswith("blob.core.windows.net"), and Python's netloc
+	// keeps the port), so a real host with a port reads as the emulator to
+	// barman and here too. The cnpg-db component's gate strips the port before
+	// its suffix test; here barman's own reading wins, because barman is what
+	// writes the backups beside which the bundles go. For the same reason the
+	// suffix is compared as written, as barman's endswith compares it.
 	if strings.HasSuffix(u.Host, azureBlobHostSuffix) {
 		switch u.Scheme {
 		case "https", "http", "azure":
@@ -109,7 +114,9 @@ func ParseDestination(destinationPath string) (Destination, error) {
 			return Destination{}, &RefusedError{Why: "the ObjectStore's destinationPath " + where +
 				" names no container after the host (barman refuses it too, as \"Please specify a container name\"): " + destinationForms}
 		}
-		account := strings.TrimSuffix(u.Host, azureBlobHostSuffix)
+		// Azure names a storage account in lower case and DNS reads a host in
+		// any case, so a host typed with capitals names the same account.
+		account := strings.ToLower(u.Host[:len(u.Host)-len(azureBlobHostSuffix)])
 		if !storageAccountName.MatchString(account) {
 			return Destination{}, &RefusedError{Why: "the ObjectStore's destinationPath " + where +
 				" does not name a storage account in its host (3 to 24 lower-case letters and digits before .blob.core.windows.net)"}

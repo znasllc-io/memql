@@ -81,7 +81,10 @@ spec:
                 # Under the 512Mi limit, so the collector works before the kernel
                 # does. During the proof the sealed file, its read-back, the opened
                 # payload and its decoded form are live at once, which near the
-                # 64 MiB payload cap is several times the payload.
+                # 64 MiB payload cap is several times the payload. Measured on
+                # 2026-11-28: a night sealing 59 MiB of incompressible values
+                # (the worst case; real values compress) held about 290 MiB live
+                # at its peak, so the full cap is about 320 MiB.
                 - { name: GOMEMLIMIT, value: "400MiB" }
               resources:
                 requests: { cpu: 20m, memory: 64Mi }

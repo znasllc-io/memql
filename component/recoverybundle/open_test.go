@@ -1053,3 +1053,45 @@ func TestChecklistNamesAFlaggedPairing(t *testing.T) {
 		t.Fatal("RESTORE.md does not say the bundle pairs with no backup, and why")
 	}
 }
+
+// A reference copy that yaml.v3 cannot write exactly is written as JSON, and
+// keeps its never-apply line in front, a YAML comment before a JSON flow
+// document; the pair reads back to the fingerprint it was sealed with.
+func TestReferenceWrittenAsJSONKeepsItsNeverApplyLine(t *testing.T) {
+	p := openPayload(t, newOpenFixture(t))
+	b, err := json.Marshal(map[string]any{
+		"apiVersion": "cert-manager.io/v1", "kind": "Certificate",
+		"metadata": map[string]any{"name": "awkward", "namespace": fxAppNS, "annotations": map[string]any{"note": "\nleading line break", "merge": "<<"}},
+		"spec":     map[string]any{"secretName": "awkward-tls", "keyed": map[string]any{"<<": "x"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	obj, err := DecodeObject(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fp, err := ObjectFingerprint(obj)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := ObjectEntry{Group: "cert-manager.io", Version: "v1", Kind: "Certificate", Namespace: fxAppNS, Name: "awkward", Set: SetReference, Object: obj, Fingerprint: fp}
+	p.Objects = append(p.Objects, e)
+	out := filepath.Join(t.TempDir(), "out")
+	if _, err := OpenToDir(sealForOpen(t, p), fxMasterKey, OpenOptions{OutDir: out}); err != nil {
+		t.Fatalf("OpenToDir: %v", err)
+	}
+	written, err := os.ReadFile(filepath.Join(out, filepath.FromSlash(e.FileName())))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.HasPrefix(written, []byte(referenceHeader)) {
+		t.Fatal("the reference copy written as JSON lost its never-apply line")
+	}
+	if !bytes.Contains(written, []byte("\n{\n")) {
+		t.Fatal("the reference copy is not the JSON form after its line: the YAML form was expected to fail here")
+	}
+	if got, err := manifestFingerprint(written); err != nil || got != fp {
+		t.Fatal("the reference copy does not read back to the object that was sealed")
+	}
+}

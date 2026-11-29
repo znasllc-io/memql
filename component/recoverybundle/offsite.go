@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/znasllc-io/memql/component/deploycontrol"
 )
@@ -191,7 +192,13 @@ func PutOffsite(ctx context.Context, client *http.Client, t OffsiteTarget, name 
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, offsiteReadCap))
 		text := redactOffsite(string(b), t)
 		if len(text) > offsiteErrorBody {
-			text = text[:offsiteErrorBody]
+			// Cut at a character's start, so the record never holds half of
+			// one (an invalid UTF-8 tail would be replaced on the way to JSON).
+			cut := offsiteErrorBody
+			for cut > 0 && !utf8.RuneStart(text[cut]) {
+				cut--
+			}
+			text = text[:cut]
 		}
 		return "", fmt.Errorf("recovery bundle: off-site PUT %s/%s: %s: %s", t.Bucket, key, resp.Status, strings.TrimSpace(text))
 	}
@@ -200,12 +207,21 @@ func PutOffsite(ctx context.Context, client *http.Client, t OffsiteTarget, name 
 
 var hex64 = regexp.MustCompile(`[0-9A-Fa-f]{64}`)
 
-// redactOffsite removes what must not be echoed: the key id, the secret and
-// anything shaped like a signature or payload hash (64 hex characters).
+// redactOffsite removes what must not be echoed: the key id and the secret,
+// as written and in the spellings a provider's answer or a client's error
+// could carry them in (percent-encoded, as in a query or a URL, and base64,
+// as in a Basic header echoed back), and anything shaped like a signature or
+// payload hash (64 hex characters).
 func redactOffsite(s string, t OffsiteTarget) string {
 	for _, secret := range []string{t.SecretAccessKey, t.AccessKeyID} {
-		if secret != "" {
-			s = strings.ReplaceAll(s, secret, "<redacted>")
+		if secret == "" {
+			continue
+		}
+		for _, spelling := range []string{
+			secret, url.QueryEscape(secret), url.PathEscape(secret),
+			base64.StdEncoding.EncodeToString([]byte(secret)), base64.RawURLEncoding.EncodeToString([]byte(secret)),
+		} {
+			s = strings.ReplaceAll(s, spelling, "<redacted>")
 		}
 	}
 	return hex64.ReplaceAllString(s, "<redacted>")

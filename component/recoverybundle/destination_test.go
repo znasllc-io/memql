@@ -21,6 +21,13 @@ func TestParseDestination(t *testing.T) {
 			want: Destination{Account: "stexample", ServiceURL: "https://stexample.blob.core.windows.net/"},
 		},
 		{
+			// Azure names accounts in lower case and DNS reads a host in any
+			// case, so capitals in the account name the same account.
+			name: "real Azure, the account typed with capitals",
+			path: "https://StExample.blob.core.windows.net/memql-db-backups/",
+			want: Destination{Account: "stexample", ServiceURL: "https://stexample.blob.core.windows.net/"},
+		},
+		{
 			name: "the storage emulator, the account in the first path segment",
 			path: "http://azurite:10000/devstoreaccount1/memql-db-backups",
 			want: Destination{Account: "devstoreaccount1", ServiceURL: "http://azurite:10000/devstoreaccount1/", Emulator: true},

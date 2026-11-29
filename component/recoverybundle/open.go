@@ -498,6 +498,12 @@ var (
 // written bare and reads back as a merge key (TestOpenWritesEveryObjectExactly
 // holds both). Rather than refuse such an object, which would stop a restore
 // over one annotation, it is written as JSON.
+//
+// A reference copy keeps its never-apply header in that case too: the header
+// is a YAML comment, and the JSON after it is a YAML flow document, so the
+// pair is kept when it reads back exactly (it is then read as YAML, which
+// takes JSON's double-quoted strings and numbers as written). Should it not,
+// the file is the JSON alone; RESTORE.md still says never to apply reference/.
 func renderManifest(v any, want, header string) ([]byte, error) {
 	if y, err := encodeYAML(v); err == nil {
 		y = append([]byte(header), y...)
@@ -510,6 +516,12 @@ func renderManifest(v any, want, header string) ([]byte, error) {
 		return nil, errNoJSONForm
 	}
 	j = append(j, '\n')
+	if header != "" {
+		withHeader := append([]byte(header), j...)
+		if got, err := manifestFingerprint(withHeader); err == nil && got == want {
+			return withHeader, nil
+		}
+	}
 	if got, err := manifestFingerprint(j); err != nil || got != want {
 		return nil, errNotExact
 	}

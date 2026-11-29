@@ -6,12 +6,15 @@ import (
 	"crypto/md5" //nolint:gosec // matches Content-MD5
 	"encoding/base64"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func offsiteSecret(f *fakeAPI, data map[string]string) {
@@ -193,5 +196,82 @@ func TestPutOffsiteDoesNotFollowRedirects(t *testing.T) {
 	}
 	if client.CheckRedirect != nil {
 		t.Fatal("caller's client was modified")
+	}
+}
+
+// The server checks the signature over the request as it arrived: it rebuilds
+// that request from what it received (method, the path as sent, the host and
+// every header the Authorization says it signed), re-signs it with the same
+// key and time, and the two signatures agree. SignV4 itself reproduces AWS's
+// published example (sigv4_test.go); this proves PutOffsite sends the request
+// it signed, with the body whose hash it signed.
+func TestPutOffsiteSignsTheRequestItSends(t *testing.T) {
+	body := []byte("bundle bytes, signed as sent")
+	var checked bool
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got, _ := io.ReadAll(r.Body)
+		if r.Header.Get("x-amz-content-sha256") != sha256Hex(got) {
+			t.Error("the signed payload hash is not the body's")
+		}
+		auth := r.Header.Get("Authorization")
+		i := strings.Index(auth, "SignedHeaders=")
+		if i < 0 {
+			t.Fatalf("no SignedHeaders in %q", auth)
+		}
+		signed := strings.Split(strings.SplitN(auth[i+len("SignedHeaders="):], ",", 2)[0], ";")
+		when, err := time.Parse("20060102T150405Z", r.Header.Get("x-amz-date"))
+		if err != nil {
+			t.Fatalf("x-amz-date: %v", err)
+		}
+		again, err := http.NewRequest(r.Method, "https://"+r.Host+r.URL.EscapedPath(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, h := range signed {
+			if h != "host" && !strings.HasPrefix(h, "x-amz-") {
+				again.Header.Set(h, r.Header.Get(h))
+			}
+		}
+		SignV4(again, sha256Hex(got), "AKIDTEST123", "SECRET-TEST-KEY", "us-west-004", "s3", when)
+		if again.Header.Get("Authorization") != auth {
+			t.Error("the signature does not hold over the request as it arrived")
+		}
+		checked = true
+	}))
+	defer srv.Close()
+	if _, err := PutOffsite(context.Background(), srv.Client(), testTarget(srv), "night 1.mrb", body, time.Now()); err != nil || !checked {
+		t.Fatalf("PutOffsite: %v (checked %v)", err, checked)
+	}
+}
+
+// A provider's refusal that echoes the secret or the key id in another
+// spelling (percent-encoded, base64) has every spelling taken out, and a
+// refusal cut to its 512 bytes is cut at a character's start.
+func TestPutOffsiteRefusalRedactsEncodedSpellingsAndCutsCleanly(t *testing.T) {
+	var target OffsiteTarget
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		for _, s := range []string{target.SecretAccessKey, target.AccessKeyID} {
+			fmt.Fprintf(w, "%s %s %s ", url.QueryEscape(s), base64.StdEncoding.EncodeToString([]byte(s)), base64.RawURLEncoding.EncodeToString([]byte(s)))
+		}
+		fmt.Fprint(w, strings.Repeat("é", 400))
+	}))
+	defer srv.Close()
+	target = testTarget(srv)
+	target.SecretAccessKey = "SECRET/TEST+KEY=="
+	_, err := PutOffsite(context.Background(), srv.Client(), target, "n", []byte("b"), time.Now())
+	if err == nil {
+		t.Fatal("a refusal is not an error")
+	}
+	msg := err.Error()
+	for i, s := range []string{target.SecretAccessKey, target.AccessKeyID} {
+		for j, spelling := range []string{url.QueryEscape(s), base64.StdEncoding.EncodeToString([]byte(s)), base64.RawURLEncoding.EncodeToString([]byte(s))} {
+			if strings.Contains(msg, spelling) {
+				t.Errorf("credential %d leaks in spelling %d", i, j)
+			}
+		}
+	}
+	if !utf8.ValidString(msg) {
+		t.Fatal("the refusal was cut inside a character")
 	}
 }
