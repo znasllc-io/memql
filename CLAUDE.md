@@ -1488,13 +1488,19 @@ primary developer or admin creates is owned by the active OWNER-role person
 a fellow admin no longer reads its row, and an operator in a client account reads that
 account's own row (`accountInRowAdmits`). **NOTHING A PERSON BUILT CHANGES OWNER**, on
 a removal or ever: the engine puts the stored owner back on every write to an
-organization-owned row recorded under an account (`organizationRestore`), and call
-keys, a package's source credential, a pipeline's fleet steps and an email rule's
-arming are keyed on it, so a removed person keeps what they built and it keeps running
-(`TestNobodyChangesTheOwnerOfAnOrganizationRow`; `account_built_kinds.go` names the 15
-BUILT kinds and the records). **A client account's group does not bind primary staff**:
+organization-owned row recorded under an account (`organizationRestore`, the site,
+package and campaign kinds among them), and call keys, a package's source credential
+and an email rule's arming are keyed on that owner. A pipeline's fleet steps are keyed
+on the pipeline's owner too, but a pipeline is not an organization-owned kind, so the
+restore does not cover it and nothing here writes its owner. A removed person keeps
+what they built and it keeps running (`TestNobodyChangesTheOwnerOfAnOrganizationRow`,
+and `TestNoConditionIsAddedToTheOrganizationOwnerRestore` pins the restore;
+`account_built_kinds.go` names the 15 BUILT kinds and the records). **A client
+account's group binds primary staff only in decisions about that account**: elsewhere
 its grants are left out of their resolution, allow and deny alike (`GroupsBinding` in
-`rbac_grants.go`, asked in `auth.readGrants`), and they do not rank it for `grantSet`.
+`rbac_grants.go`, asked in `auth.readGrants` when `Subject.Account` is empty), and
+inside it a deny on the group still keeps them out of that organization's data
+(`organizationCapabilityDecision` names the account).
 `auth.ContextWithUnattendedAccount` has two callers; `unattended_callers_test.go` gates
 a third. The one-time pass (`client_boundary_pass.go`) is built and NOTHING STARTS IT
 YET: it makes existing memberships count as they stand, places a builder with no row
