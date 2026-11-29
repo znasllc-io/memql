@@ -46,11 +46,21 @@
 # (znasllc-io/memql-znas#110).
 # Generic guidance: docs/public/operate/db-connection-budget.md.
 #
-# Idle is held at 2 (not 0/1) so a steadily-busy node keeps a small warm pool
-# without round-tripping a fresh TCP+TLS connect per query, while idle nodes
-# release back toward 2 rather than pinning 10. Lifetime/idle-time rotation
-# (ConnMaxLifetime 1h, ConnMaxIdleTime 2min) is set in the engine default and
-# is unchanged here.
+# IDLE EQUALS OPEN (4/4), so a connection given back stays open while it keeps
+# being used. With idle 2 of 4, every burst that used all four closed two of
+# them the moment they came back, and the next burst opened two more. Production
+# on 2026-11-29 opened 182 database connections in 89 seconds (about two a
+# second across 16 pods) while about 80 were open at any moment. A new
+# PostgreSQL connection is a forked backend, a TLS handshake and a SCRAM
+# exchange, and it starts with cold catalog caches: the same latest-row read
+# planned in 56.6 ms as a connection's first query and in 4-11 ms once warm,
+# because a query against "MemoryNodes" plans over every index of every chunk.
+# Holding four instead of two changes no bound in the budget below (the open
+# limit is what it counts) and costs about 7 MB of backend memory per held
+# connection (production: 630 MB of private memory across about 80 backends).
+# An idle node still releases everything: ConnMaxIdleTime (2 min, the engine
+# default) closes a connection nobody used for two minutes, and ConnMaxLifetime
+# (1 h) still rotates the rest.
 #
 # Per-instance override: patch these values only after checking that instance's
 # full connection budget. Raising max_connections also consumes database memory.
@@ -64,4 +74,4 @@ metadata:
     app.kubernetes.io/part-of: memql
 data:
   MEMORY_NODES_DATABASE_MAX_OPEN_CONNS: "4"
-  MEMORY_NODES_DATABASE_MAX_IDLE_CONNS: "2"
+  MEMORY_NODES_DATABASE_MAX_IDLE_CONNS: "4"
