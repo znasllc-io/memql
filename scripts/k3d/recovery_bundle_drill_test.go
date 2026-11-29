@@ -75,6 +75,8 @@ elif rest[:2] == ['get', 'job']:
 elif rest[:1] == ['logs']:
     print('recovery-bundle check: 3 result(s) for 2 Secret(s), mode strict')
     print(os.environ.get('FAKE_CHECK_LINE', '{"pass":true,"failures":0,"results":[]}'))
+    if os.environ.get('FAKE_LINE_AFTER'):
+        print(os.environ['FAKE_LINE_AFTER'])
 elif rest[:1] in (['wait'], ['create']):
     pass
 else:
@@ -374,6 +376,17 @@ func TestDrillReportsTheCheck(t *testing.T) {
 	failing, _ := r.result(t)["failing"].([]any)
 	if r.result(t)["pass"] != false || len(failing) != 1 || failing[0].(map[string]any)["key"] != "K" {
 		t.Fatalf("a failing check's result %v", r.result(t))
+	}
+
+	// kubectl logs interleaves the two streams in no fixed order: a stderr line
+	// (or a stray JSON line of another shape) after check's own does not hide it.
+	r = runDrill(t, []string{"FAKE_LINE_AFTER=recovery-bundle check: PASSED", "FAKE_CHECK_LINE={\"pass\":true,\"failures\":0,\"results\":[]}"}, "--dir="+drillTree(t))
+	if r.code != 0 || r.result(t)["pass"] != true {
+		t.Fatalf("a stderr line after the result: exit %d, result %v", r.code, r.result(t))
+	}
+	r = runDrill(t, []string{`FAKE_LINE_AFTER={"level":"info"}`}, "--dir="+drillTree(t))
+	if r.code != 0 || r.result(t)["pass"] != true {
+		t.Fatalf("a JSON line of another shape after the result: exit %d, result %v", r.code, r.result(t))
 	}
 
 	r = runDrill(t, []string{"FAKE_CHECK_LINE=started a server instead"}, "--dir="+drillTree(t))

@@ -210,12 +210,17 @@ A pool is a `nodeSelector` patch on the pod, and another schedule a patch of
 
 ```bash
 kubectl -n memql create job --from=cronjob/memql-recovery-bundle rb-$(date -u +%Y%m%d%H%M)
-kubectl -n memql logs -f job/rb-<...>        # stderr lines, then one JSON envelope
+kubectl -n memql wait --for=condition=complete job/rb-<...> --timeout=3h
+kubectl -n memql logs job/rb-<...> | grep '^{'   # the one JSON envelope
 kubectl -n memql get configmap memql-recovery-bundle-status -o yaml
 ```
 
-A second run the same night writes under a name of its own and overwrites
-nothing.
+The log holds the job's stderr lines and its one JSON envelope, which names
+the bundle, its size, SHA-256 and key fingerprint, the pairing, the counts and
+the issues, and never a value. `kubectl logs` interleaves a container's two
+streams in no fixed order, so a stderr line can follow the envelope; find it by
+its shape, not by its place. A second run the same night writes under a name of
+its own and overwrites nothing.
 
 ## Limits
 

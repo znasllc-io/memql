@@ -265,10 +265,16 @@ function run_check() {
     done
     [[ "$state" == 1/* || "$state" == */1 ]] || cap_fail 5 "the check Job did not finish within ${TIMEOUT} s"
 
-    # Only the last line: check's one JSON line, printed after its stderr.
+    # Only check's own JSON line is read. kubectl logs interleaves a
+    # container's stdout and stderr in no fixed order (a stderr line written
+    # before the JSON line can come after it), so the line is found by its
+    # shape, not its place: the last line that is a JSON object with pass and
+    # failures. check's stderr lines name Secrets and states, never a value,
+    # and are not printed here either.
     local last
-    last="$("${KUBECTL[@]}" -n "$DRILL_NAMESPACE" logs "job/${CHECK_NAME}" 2>/dev/null | tail -n 1)"
-    jq -e 'has("pass") and has("failures")' <<<"$last" >/dev/null 2>&1 \
+    last="$("${KUBECTL[@]}" -n "$DRILL_NAMESPACE" logs "job/${CHECK_NAME}" 2>/dev/null \
+        | { grep '^{' || true; } | jq -c 'select(type == "object" and has("pass") and has("failures"))' 2>/dev/null | tail -n 1)"
+    [[ -n "$last" ]] \
         || cap_fail 5 "the check Job printed no check result: is ${IMAGE} an engine image with recovery-bundle check?"
     local pass failures failing
     pass="$(jq -r '.pass' <<<"$last")"
