@@ -2,12 +2,15 @@ package packages
 
 import (
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"path"
 	"sort"
+	"strconv"
 	"strings"
 
+	"github.com/znasllc-io/memql/component/automations"
 	languageAst "github.com/znasllc-io/memql/component/language/ast"
 	"github.com/znasllc-io/memql/component/memql"
 	"github.com/znasllc-io/memql/component/memql/dslimports"
@@ -35,6 +38,12 @@ type Options struct {
 	Limits Limits
 	// Logger receives the DSL gate's own diagnostics. Optional.
 	Logger *slog.Logger
+	// OwnDomains are the DSL domains this package has deployed before
+	// (package.dslDomains). A deploy does not remove a domain the package no
+	// longer ships, so a construct whose name one of them already declares is
+	// told apart from one another package's domain declares: the repair is
+	// the package's own.
+	OwnDomains []string
 }
 
 // Analyze decides whether tree is a deployable package, and what deploying it
@@ -85,7 +94,7 @@ func Analyze(tree fs.FS, opts Options) (*Report, error) {
 		}
 	}
 	analyzeGoPacks(tree, rep)
-	analyzeDSL(tree, rep, opts.Logger)
+	analyzeDSL(tree, rep, opts)
 
 	if p := rep.FirstFatal(); p != nil {
 		return rep, &Refusal{Code: p.Code, Detail: p.Message, Scope: p.Scope}
@@ -194,7 +203,8 @@ func analyzeGoPacks(tree fs.FS, rep *Report) {
 
 // analyzeDSL discovers the package's DSL domains, counts what they hold, and
 // runs the Init-grade gates strict boot runs (D12).
-func analyzeDSL(tree fs.FS, rep *Report, logger *slog.Logger) {
+func analyzeDSL(tree fs.FS, rep *Report, opts Options) {
+	logger := opts.Logger
 	dslTree, err := fs.Sub(tree, DslRoot)
 	if err != nil {
 		return // no dsl/ -- an SPAs-only package, which is ordinary (D6)
@@ -229,8 +239,15 @@ func analyzeDSL(tree fs.FS, rep *Report, logger *slog.Logger) {
 			d), true))
 	}
 
+	for _, p := range result.InvalidDomainNames {
+		rep.add(problemFrom(refuseScoped(CodeDslDomainNameInvalid, path.Join(DslRoot, p.Name),
+			"this package ships a DSL directory that cannot be a domain: %v. Nothing would be mounted under it. Rename the directory.",
+			p.Err), true))
+	}
+
 	// An automation is found by its bare name across the whole cluster, so a
-	// name belongs to one automation.
+	// name belongs to one automation. This is the one check of an automation's
+	// name: analyzeOwnership below judges every other kind, and no automation.
 	for _, c := range result.AutomationNameConflicts {
 		scope := path.Join(DslRoot, c.File)
 		if c.Engine {
@@ -243,6 +260,13 @@ func analyzeDSL(tree fs.FS, rep *Report, logger *slog.Logger) {
 			"automation %q has a name another DSL domain on this cluster already declares. Automations are found by their name alone, so only one of the two could be the automation the name reaches. Rename the automation.",
 			c.Name), true))
 	}
+
+	analyzeOwnership(rep, result.OwnershipConflicts, opts.OwnDomains)
+
+	// The automation loader's own checks, by its own code, over the tree this
+	// pass validated: what a node's strict automation load would refuse, the
+	// analysis refuses (dsl_refuses_boot below).
+	result.Diagnostics = append(result.Diagnostics, candidateAutomationProblems(result, logger)...)
 
 	domains := make([]string, 0, len(result.Mounted)+len(result.SkippedCore))
 	domains = append(domains, result.Mounted...)
@@ -297,6 +321,91 @@ func analyzeDSL(tree fs.FS, rep *Report, logger *slog.Logger) {
 	// and a gate judged over a tree that does not load is judged over part of
 	// it.
 	analyzeAccessGates(rep, result.AccessGates)
+}
+
+// analyzeOwnership refuses every construct of the candidate that takes what is
+// another's (memql.ConstructOwnershipConflicts), scoped to the file that
+// declares it. An automation is not among them: its name is judged once,
+// above, by memql.AutomationNameConflicts (dsl_automation_name_taken).
+//
+// A name another installed domain declares is named only when that domain is
+// one this package deployed before: another package's domain is not this
+// package's to read.
+func analyzeOwnership(rep *Report, conflicts []memql.OwnershipConflict, ownDomains []string) {
+	own := make(map[string]struct{}, len(ownDomains))
+	for _, d := range ownDomains {
+		own[d] = struct{}{}
+	}
+	for _, c := range conflicts {
+		scope := path.Join(DslRoot, c.File)
+		switch c.Taken {
+		case memql.TakenEngineExecutor:
+			rep.add(problemFrom(refuseScoped(CodeDslExecutorTaken, scope,
+				"builtin %q binds the executor %q, which the engine's builtin %q (%s) binds. A gate belongs to the construct, not to the executor, so a second builtin of that executor would reach it without the requirements the engine's builtin carries; a node leaves this domain out. Call the engine's builtin instead: import it with use, and remove this builtin.",
+				c.Name, c.Executor, c.OwnerName, c.OwnerFile), true))
+		case memql.TakenEngineName:
+			if c.Kind == "concept" {
+				rep.add(problemFrom(refuseScoped(CodeDslConstructNameTaken, scope,
+					"a concept in %s assembles the id %q, which the engine's own concept in %s holds. A concept is held and found by its id, so the engine's must be the one the id reaches; a node leaves this domain out. Give the concept another name, or remove the namespace.pin that moves it into the engine's namespace.",
+					c.File, c.Name, c.OwnerFile), true))
+				continue
+			}
+			rep.add(problemFrom(refuseScoped(CodeDslConstructNameTaken, scope,
+				"%s %q has the name of the engine's own %s %q (%s). A construct is reached by its bare name wherever no namespace is written, so a name the engine uses is the engine's; a node leaves this domain out rather than let the name reach either. Rename the %s, or, if the engine's is what you meant, import it with use.",
+				c.Kind, c.Name, c.OwnerKind, c.OwnerName, c.OwnerFile, c.Kind), true))
+		case memql.TakenSharedName:
+			var mine []string
+			for _, d := range c.OtherDomains {
+				if _, ok := own[d]; ok {
+					mine = append(mine, d)
+				}
+			}
+			if len(mine) > 0 {
+				rep.add(problemFrom(refuseScoped(CodeDslConstructNameTaken, scope,
+					"%s %q has a name the DSL domain %s already declares, and that domain is one this package deployed before. A deploy does not remove a domain the package no longer ships, so both would be on the cluster and the name would reach neither. Keep the %s in the domain that has it, or give it a new name here.",
+					c.Kind, c.Name, strings.TrimSpace(namesPhrase("", "", mine)), c.Kind), true))
+				continue
+			}
+			rep.add(problemFrom(refuseScoped(CodeDslConstructNameTaken, scope,
+				"%s %q has a name another DSL domain on this cluster already declares. A construct is reached by its bare name wherever no namespace is written, so the name would reach neither. Rename the %s.",
+				c.Kind, c.Name, c.Kind), true))
+		}
+	}
+}
+
+// candidateAutomationProblems runs the automation loader's checks over the
+// tree the candidate pass validated and answers, as diagnostics, the problems
+// in the candidate's own domains.
+func candidateAutomationProblems(result memql.PackageDSLResult, logger *slog.Logger) []memql.LintDiagnostic {
+	if result.Tree == nil || result.Concepts == nil || len(result.Mounted) == 0 {
+		return nil
+	}
+	if logger == nil {
+		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
+	}
+	loader := automations.NewLoader(automations.LoaderOptions{Logger: logger, Registry: result.Concepts, Functions: result.Functions})
+	problems, err := loader.CheckTree(result.Tree)
+	own := make(map[string]struct{}, len(result.Mounted))
+	for _, d := range result.Mounted {
+		own[d] = struct{}{}
+	}
+	var out []memql.LintDiagnostic
+	if err != nil {
+		out = append(out, memql.LintDiagnostic{Message: "the automation loader could not read the tree: " + err.Error(), Severity: memql.LintSeverityError})
+	}
+	for _, p := range problems {
+		domain, _, _ := strings.Cut(path.Clean(p.Path), "/")
+		if _, mine := own[domain]; !mine {
+			continue
+		}
+		msg := "automation"
+		if p.Name != "" {
+			msg += " " + strconv.Quote(p.Name)
+		}
+		msg += " [" + p.Phase + "]: " + p.Err
+		out = append(out, memql.LintDiagnostic{File: p.Path, Message: msg, Severity: memql.LintSeverityError})
+	}
+	return out
 }
 
 // analyzeAccessGates binds the candidate's access gates to the package that

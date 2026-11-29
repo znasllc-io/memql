@@ -12,6 +12,7 @@ import (
 	"github.com/znasllc-io/memql/component/memql"
 	"github.com/znasllc-io/memql/component/metrics"
 	"github.com/znasllc-io/memql/component/observe"
+	"github.com/znasllc-io/memql/component/packages"
 	"github.com/znasllc-io/memql/component/server"
 	memqldsl "github.com/znasllc-io/memql/dsl"
 	"github.com/znasllc-io/memql/integrations/azureblob"
@@ -58,6 +59,13 @@ func (a *App) databaseAndConcepts() {
 	// #2472). No-op when MEMQL_DSL_PATH is unset (every carrier/engine node
 	// that ships its DSL at compile time).
 	memqldsl.MountRuntimeDomainsFromEnv(a.Logger)
+
+	// A runtime domain this node cannot take -- one with a construct that
+	// takes the engine's or a pack's name or executor, or one a strict start
+	// would refuse -- is unmounted here, before the first loader reads the
+	// tree, and logged. The node starts without it; a refusal caused by the
+	// engine's own tree still stops the node below.
+	packages.AdmitRuntimeDomains(a.Logger)
 
 	// Load concepts from the unified domain-first tree
 	// (dsl/<domain>/concepts.memql) into the global registry. This is

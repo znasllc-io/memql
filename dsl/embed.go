@@ -178,6 +178,59 @@ func registerTree(domain string, tree fs.FS, runtime bool) {
 	runtimeTrees[trimmed] = runtime
 }
 
+// registerRuntimeTree mounts a runtime domain, or answers why it cannot.
+//
+// The runtime mount's registration: unlike RegisterTree, which a compiled
+// pack's init() calls and which panics on a collision so a build defect fails
+// loudly, a runtime domain is DSL a package shipped, and a name it cannot
+// claim is a domain left out, never a node that does not start.
+func registerRuntimeTree(domain string, tree fs.FS) error {
+	if tree == nil {
+		return fmt.Errorf("runtime domain %q has no tree", domain)
+	}
+	pluginTreesMu.Lock()
+	defer pluginTreesMu.Unlock()
+	if err := ValidatePackDomain(domain, coreDomains(), registeredPluginDomainsLocked()); err != nil {
+		return err
+	}
+	pluginTrees[domain] = tree
+	runtimeTrees[domain] = true
+	return nil
+}
+
+// RuntimeDomains lists the domains mounted as runtime domains (the runtime
+// mount's, MEMQL_DSL_PATH), sorted.
+func RuntimeDomains() []string {
+	pluginTreesMu.RLock()
+	defer pluginTreesMu.RUnlock()
+	var out []string
+	for domain, runtime := range runtimeTrees {
+		if runtime {
+			out = append(out, domain)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// TreeWithout is Tree with the named runtime domains left out of the view. A
+// compiled pack's or the engine's domain is never left out. Nothing registered
+// changes: the view is private to the caller.
+func TreeWithout(leftOut map[string]bool) fs.FS {
+	pluginTreesMu.RLock()
+	overlays := make(map[string]fs.FS, len(pluginTrees))
+	runtime := make(map[string]bool, len(pluginTrees))
+	for k, v := range pluginTrees {
+		if runtimeTrees[k] && leftOut[k] {
+			continue
+		}
+		overlays[k] = v
+		runtime[k] = runtimeTrees[k]
+	}
+	pluginTreesMu.RUnlock()
+	return &layeredFS{base: embedFS, overlays: overlays, runtime: runtime}
+}
+
 // pluginTreeRegistered reports whether a plugin tree is already registered
 // under domain. Read-only companion to RegisterTree for callers that must
 // decide BEFORE registering whether a registration would collide -- the

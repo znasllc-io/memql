@@ -270,6 +270,29 @@ tree. An automation in a package runs as the ordinary system actor whatever it
 is named, and the analysis refuses a package automation that takes the name of
 one of the engine's (`dsl_automation_name_taken`).
 
+The same holds for every name and binding the engine uses. A package may
+declare its own constructs under its own names, call the engine's through
+`use`, and bind an executor no construct of the engine or of a pack binds --
+which is how a client's DSL reaches an integration made for clients. It may
+not declare a construct under the bare name of an engine or pack construct
+(`dsl_construct_name_taken`; for a concept, the id it assembles), nor a
+builtin binding an executor one of their builtins binds: a gate belongs to
+the construct, not to the executor (`dsl_executor_taken`). A call the engine
+cannot resolve to exactly one construct is refused rather than run.
+
+What the analysis accepts, a node loads; what a node cannot load, it leaves out
+and keeps starting. Before it loads anything, a node judges each runtime domain
+it holds -- a package's staged DSL and a product bundle's alike, everything
+under `MEMQL_DSL_PATH` -- and a domain with a construct that takes an engine or
+pack name or executor, the domains sharing a construct's name with each other,
+and one its start would refuse are left out whole
+(`component/packages/admission.go`), with an error in the node's log, and the
+engine's own constructs are unchanged. An automation's name is the one
+exception, because it has a rule of its own: the automation loader leaves out
+only the automation holding an engine automation's name and loads the rest of
+its domain, and automations of two other domains that share a name are both
+kept. A refusal of the engine's own DSL still stops the node.
+
 Every refusal is a stable machine-readable code
 (`component/packages/refusal.go`). The OS renders its own sentence for the ones
 it knows and the server's own sentence verbatim for the rest -- inventing a
@@ -288,7 +311,10 @@ somebody's mistake.
 | `deployable_hostname_unchosen` | A never-deployed app whose placement names no hostname. Split out of `deployable_binding_missing`, because its repair is choosing an address rather than editing the tree |
 | `dsl_domain_reserved` | A `dsl/<domain>/` whose name the engine already owns |
 | `dsl_automation_name_taken` | A package automation whose name another DSL domain on the cluster already declares -- one of the engine's own automations, or another installed domain's. Automations are found by their name alone across the whole cluster, so a name belongs to one automation. A node that finds a package automation holding the name of one of the engine's own leaves the package's out and logs it; it does not refuse to start. Scoped to the declaring file |
-| `dsl_refuses_boot` | The package's DSL does not survive the Init-grade gates; carries the construct-level errors |
+| `dsl_construct_name_taken` | A package construct of any other kind -- a query, a mutation, a builtin, a shape, a prompt, ... -- under a bare name an engine or pack construct of the same registry declares, or another installed domain declares; for a concept, an id an engine or pack concept holds. When the other domain is one this package deployed before, the refusal says so: a deploy does not remove a domain the package no longer ships. Scoped to the declaring file |
+| `dsl_executor_taken` | A package builtin binding an executor an engine or pack builtin binds. The refusal names the engine's builtin to call instead. Scoped to the declaring file |
+| `dsl_domain_name_invalid` | A `dsl/<domain>/` whose name is not exactly a domain name: lower-case letters and digits joined by single underscores, starting with a letter, and not an engine or pack domain's name in another case or spelling |
+| `dsl_refuses_boot` | The package's DSL does not survive the Init-grade gates, or the automation loader's own checks; carries the construct-level errors |
 | `dsl_access_gate_foreign_deployable` | A construct gated with `@accessGate` names a deployable the manifest does not declare. A site opens a gate only for the deployable name its own package gave it, so the construct could only ever answer 404, and a name that happens to match another product's deployable must not reach into that product. Scoped to the construct's file |
 | `dsl_access_gate_foreign_domain` | A gated construct is bound to a concept of a DSL domain the package does not ship -- an engine concept, or another package's. A site opens a gate only when its package ships that domain, which a deploy that serves visitors records on the package after its DSL is staged and its roll requested (`dslDomains`, spelled as a concept id spells it, so a `namespace.pin` is recorded as the pin, and a pin with no concept behind it ships nothing; a run with every app skipped that carries DSL records it too, and a run that publishes only candidates records nothing), so the construct could only ever answer 404. Scoped to the construct's file |
 | `source_too_large` | Over the per-file, whole-tree or file-count cap |

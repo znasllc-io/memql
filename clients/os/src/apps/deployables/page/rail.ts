@@ -270,6 +270,9 @@ const STOP_FOR_CODE: Readonly<Record<string, StopId>> = {
   deployable_hostname_unchosen: "whereItLives",
   dsl_domain_reserved: "whatItIs",
   dsl_automation_name_taken: "whatItIs",
+  dsl_construct_name_taken: "whatItIs",
+  dsl_executor_taken: "whatItIs",
+  dsl_domain_name_invalid: "whatItIs",
   dsl_refuses_boot: "whatItIs",
   // A gate the package cannot open is a question about what its MemQL IS, and
   // the repair is in the source, as dsl_refuses_boot's is.

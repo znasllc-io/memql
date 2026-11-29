@@ -120,6 +120,24 @@ const COPY: Record<string, RefusalCopy> = {
     title: "An automation in this package has a name that is already taken",
     next: "Nothing was deployed. Give the automation a name of its own, then deploy again.",
   },
+  dsl_construct_name_taken: {
+    // A construct is reached by its bare name wherever no namespace is
+    // written, so a name the engine uses is the engine's, and one another
+    // installed domain declares reaches neither. The server's sentence names
+    // the construct and what holds the name.
+    title: "A construct in this package has a name that is already taken",
+    next: "Nothing was deployed. Give the construct a name of its own, or import the engine's with use, then deploy again.",
+  },
+  dsl_executor_taken: {
+    // A gate belongs to the construct, not to the executor: the server's
+    // sentence names the executor and the engine's builtin to call instead.
+    title: "A builtin in this package binds an executor the engine's own builtin binds",
+    next: "Nothing was deployed. Call the engine's builtin instead, then deploy again.",
+  },
+  dsl_domain_name_invalid: {
+    title: "A MemQL directory in this package is not named like a domain",
+    next: "Nothing was deployed. Rename the directory with lower-case letters, digits and underscores, then deploy again.",
+  },
   dsl_refuses_boot: {
     title: "This package's MemQL would stop a node starting",
     next: "These are the same checks a node runs at boot, so nothing was deployed. Fix them in the source and deploy again.",

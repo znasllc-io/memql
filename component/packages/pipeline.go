@@ -711,6 +711,7 @@ func runDeploy(ctx context.Context, d *Deps, req DeployRequest, pkg map[string]a
 		SourceVersion: snapshot.Version,
 		Limits:        d.Limits,
 		Logger:        d.Logger,
+		OwnDomains:    rowStrings(pkg, "dslDomains"),
 	})
 	out.Report = rep
 	if rep != nil {

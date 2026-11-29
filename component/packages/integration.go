@@ -303,7 +303,7 @@ func (i *Integration) handleAnalyze(ctx context.Context, args map[string]any, _ 
 	}
 	defer snapshot.Close()
 
-	rep, aerr := Analyze(snapshot.Tree, Options{SourceVersion: snapshot.Version, Limits: deps.Limits, Logger: i.logger})
+	rep, aerr := Analyze(snapshot.Tree, Options{SourceVersion: snapshot.Version, Limits: deps.Limits, Logger: i.logger, OwnDomains: rowStrings(pkg, "dslDomains")})
 	if aerr == nil {
 		repository := ""
 		if rowString(pkg, "sourceKind") == "repo" {
