@@ -1,7 +1,7 @@
 ---
 title: Client approval for primary staff, owner replacement and required accounts
 audience: internal
-status: proposed, awaiting the owner's approval
+status: approved by the owner on 2026-11-28; implementation not started
 area: design
 owner: znas
 ---
