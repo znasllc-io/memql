@@ -10,6 +10,30 @@ already under way.
 Every number below says whether it is from production or from a local copy.
 How the local ones were made is in the appendix.
 
+## In short
+
+- **The problem.** Every read of the main table is planned against 14 chunks
+  times 45 indexes, and every write opens the 45. 29 of them are single-field
+  lookups, one for each thing a feature needs to find (production).
+- **The recommendation.** Move 27 of the 29 into one small table that the
+  database itself keeps in step through triggers, and read that table where
+  an index is read today. Keep the two whose readers need exact answers. Drop
+  five more indexes that nothing needs. 45 indexes become 13.
+- **The gain, measured locally** on a copy shaped like production: planning a
+  read by id goes from 2.28 ms to 0.95 ms after the move and 0.75 ms after
+  the drops, and the first plan on a new connection from 17.7 ms to 7.3 ms.
+  Applied to production's 4 to 8 ms, that projects 1.3 to 2.6 ms.
+- **The cost.** An insert of a row that carries lookups is 12 to 27
+  microseconds slower. On production the table takes about 0.85 GB while
+  0.95 GB of indexes go.
+- **The risk.** An index cannot be wrong. A table kept by a trigger can, and a
+  missed entry would make a feature answer as if a row did not exist. Section
+  3 is what stands against that, and the two lookups where a miss would be
+  worst stay indexes.
+- **The plan.** Five steps, each checked on its own and each reversible until
+  the lookup indexes are dropped, which waits for the owner's word.
+- **Five questions for the owner** are at the end.
+
 ## Intent
 
 On 2026-11-29 production's Postgres, on two virtual CPUs, was saturated with
@@ -30,11 +54,12 @@ needs to find a row by a field adds another, and each is built by reading the
 whole table during a rollout. An index build of that kind is what stranded the
 migration lock on 2026-09-26, 2026-10-30 and 2026-11-25.
 
-This design moves those lookups into one ordinary table beside the main one.
-A feature that needs a lookup then adds rows to a small table, never an index
-to the big one. It also removes six indexes that nothing needs: three have
-no reader at all, and three are chosen by readers that another index serves
-just as well.
+This design moves 27 of those 29 lookups into one ordinary table beside the
+main one. A feature that needs a lookup then adds rows to a small table, never
+an index to the big one. Two lookups stay as indexes, because their readers
+need an exact answer and not a list of candidates. The design also removes
+five indexes that nothing needs: two have no reader at all, and three are
+chosen by readers that another index serves just as well.
 
 ## The problem in numbers
 
@@ -56,48 +81,45 @@ just as well.
   the failed-delivery lookup 649,000, the open-room lookup 162,000; the goal
   lookup 1,658 times and the host digest lookup twice.
 
-**Local, on a copy shaped like production: 14 weekly chunks, the same 45
-indexes, 500,000 row versions.** Median planning time on a warm connection:
+**Local, on a copy shaped like production: 14 weekly chunks and the same 45
+indexes.** Median planning time on a warm connection:
 
 | Indexes on the table | One row by id | A page of a concept | A lookup read |
 |---|---|---|---|
-| 45, as today | 2.56 ms | 2.00 ms | 4.05 ms |
-| 16, the 29 lookups moved | 0.82 ms | 0.75 ms | 0.78 ms |
-| 10, and six that nothing needs dropped | 0.59 ms | 0.57 ms | 0.59 ms |
+| 45, as today | 2.28 ms | 1.93 ms | 3.43 ms |
+| 18, the 27 lookups moved | 0.95 ms | 0.82 ms | 0.89 ms |
+| 13, and five that nothing needs dropped | 0.75 ms | 0.68 ms | 0.77 ms |
 
-On this copy the 29 lookup indexes account for two thirds of the planning of
-a read that has nothing to do with any of them. They are partial indexes
-(each covers only some concepts), and Postgres has to prove for each one, on
-each chunk, that the query cannot use it.
+On this copy the 27 lookup indexes that move account for more than half of
+the planning of a read that has nothing to do with any of them. They are
+partial indexes (each covers only some concepts), and Postgres has to prove
+for each one, on each chunk, that the query cannot use it.
 
 **Local, a second copy with small tables, to see how planning grows with the
 number of chunks.** One row by id, median planning time:
 
-| Chunks | 45 indexes | 16 indexes |
+| Chunks | 45 indexes | 18 indexes |
 |---|---|---|
-| 5 | 1.02 ms | 0.37 ms |
-| 14, as today | 3.82 ms | 0.94 ms |
-| 27, a year from now at four-week chunks | 12.06 ms | 2.05 ms |
-| 53 | 28.24 ms | 4.90 ms |
-
-The two tables come from two different local copies. Compare numbers within a
-table, not across them.
+| 5 | 0.99 ms | 0.38 ms |
+| 14, as today | 2.40 ms | 0.98 ms |
+| 27, a year from now at four-week chunks | 8.28 ms | 1.92 ms |
+| 53 | 17.63 ms | 6.74 ms |
 
 Two more local figures explain the rest of the cost. Planning one read takes
-694 locks on tables and indexes today and 259 with the lookups moved. Postgres
+694 locks on tables and indexes today and 289 with the lookups moved. Postgres
 keeps 16 locks per session on a fast path and takes the rest through a shared
 structure; on production, sessions spent 11.5% of their active time waiting on
 that structure. And the first plan on a new connection, which has to load every
-index's description, takes 18.4 ms with 45 indexes and 6.8 ms with 16.
+index's description, takes 17.7 ms with 45 indexes and 7.3 ms with 18.
 
 ## Goals, non-goals, anti-goals
 
 **Goals**
 
-1. Cut what every read of the table pays to be planned, by taking the 29
-   lookup indexes and the indexes nothing needs off the table.
-2. Make adding a lookup a matter of rows in a table. No feature should again
-   build an index on the big table to find its rows.
+1. Cut what every read of the table pays to be planned, by taking 27 lookup
+   indexes and the indexes nothing needs off the table.
+2. Make adding a lookup a matter of rows in a table. A feature should not
+   again build an index on the big table to find its rows.
 3. Every lookup read returns exactly the rows it returns today, including a
    read as of a past time.
 4. Roll out in steps that can each be checked and undone, with old and new
@@ -118,10 +140,13 @@ index's description, takes 18.4 ms with 45 indexes and 6.8 ms with 16.
 
 - A lookup that misses a row whose latest version matches. Today a missing
   index makes a read slow. A missing entry in a side table would make it
-  wrong: a session not found, a key not recognized. Most of this design is
-  about making that impossible, and detectable if it happens anyway.
+  wrong: a call key not recognized, an open room not counted, an unsubscribe
+  not found. Most of this design is about making that impossible, and
+  detectable if it happens anyway.
 - A lookup that returns a row whose latest version no longer carries the
   value, or a row the caller may not see.
+- A reader that treats the table as exact, or that treats "no row found" as
+  permission. Such a reader keeps an index.
 - A migration that reads the big table while holding the migration lock.
 - Writers waiting on each other where they do not wait today.
 - A step that can only be undone by rebuilding indexes, taken without the
@@ -146,18 +171,27 @@ index's description, takes 18.4 ms with 45 indexes and 6.8 ms with 16.
   every other condition), and `latestMatchingNodes` reads each id's latest
   version once more and applies the filter again. Because the index holds
   every version, it also finds ids by values they no longer carry. Those are
-  read at their latest version and the filter rejects them there.
+  read at their latest version and the filter rejects them there. So the
+  index only proposes candidates, and the latest row decides.
 - **Only three paths in the engine use a payload index:** the lookup, the
   newest-first walk for an owner's runs, and the Library page scan. The
   ordinary filter writes a field as `payload #>> '{field}'`, and Postgres does
   not match that to an index on `(payload->>'field')`. Confirmed locally: the
   same condition uses the index in the first spelling and scans the concept in
   the second.
-- **Hand-written SQL depends on one of them.** Seven statements in four files
-  read the work journal by `payload->>'runId'` and are served by the journal
-  lookup index: `integrations/worktrace/reader.go` (two),
-  `integrations/work/versions.go`, `integrations/library/training_availability.go`
-  and `integrations/work/operational_retention.go` (three).
+- **Two lookups have readers that need more than candidates.**
+  - *The work journal.* Seven hand-written statements in four files read the
+    journal by `payload->>'runId'` and are served by the journal lookup index:
+    `integrations/worktrace/reader.go` (two), `integrations/work/versions.go`,
+    `integrations/library/training_availability.go` and
+    `integrations/work/operational_retention.go` (three). They read versions,
+    not candidates. One reads every version of a run's steps, and the three
+    in retention decide which runs may be deleted and guard the delete.
+  - *The sign-in session.* The check that blocks a revoked session
+    (`NewSessionRevocationHTTPMiddleware`, `component/grpc`) looks the session
+    up by its token hash and blocks the request only when it finds the row and
+    the row is revoked. If no row is found, or the lookup fails, the request
+    goes through.
 - **Nothing in the DSL declares a lookup.** The list is engine code, and each
   entry is backed by an engine migration. A product bundle writes queries; the
   engine uses a lookup when a query's filter requires a listed field of a
@@ -176,9 +210,8 @@ index's description, takes 18.4 ms with 45 indexes and 6.8 ms with 16.
   machines, cluster nodes, module readiness, custom domains, sync state and
   pipeline runs, a write that only changes heartbeat-like fields is diverted
   by a trigger (a function the database itself runs when a row changes) into
-  `memory_liveness` and never becomes a version. No lookup
-  serves these concepts, and the engine refuses to use one for them
-  (`latestScanKeys`).
+  `memory_liveness` and never becomes a version. No lookup serves these
+  concepts, and the engine refuses to use one for them (`latestScanKeys`).
 
 ## Constraints
 
@@ -202,30 +235,33 @@ index's description, takes 18.4 ms with 45 indexes and 6.8 ms with 16.
 ## Approaches
 
 **A. One lookup table with an entry per stored version, written by the
-database itself. Recommended.** The table holds exactly what the 29 indexes
-hold today, in one place with one index. A trigger on the main table writes
-and removes entries as versions are written and removed. Reads use the table
-where they use an index today, and everything after that step is unchanged.
-It keeps today's rule (find candidates by value, let the latest version
-decide), so the proof that reads return the same rows carries over. It costs
-about 10 microseconds per entry on the write path, and a third to a half more
-disk than the indexes it replaces.
+database itself. Recommended.** The table holds what the lookup indexes hold
+today, in one place. A trigger on the main table writes and removes entries
+as versions are written and removed. Reads use the table where they use an
+index today, and everything after that step is unchanged. It keeps today's
+rule (find candidates by value, let the latest row decide), so the proof that
+reads return the same rows carries over. It costs about 8 to 10 microseconds
+per entry on the write path, and about 1.7 times the disk of the indexes it
+replaces. What it gives up is that Postgres keeps an index right by itself,
+and a table kept by a trigger is right only as long as the trigger runs and is
+correct. Section 3 is about that.
 
 **B. One lookup table holding only each row's current value.** Smaller, and a
-range would hold only rows that carry the value now. Rejected for three
+range would hold only rows that carry the value now. Rejected for four
 reasons. Knowing which version is the latest means every writer of a row
 updates the same entry, so writers of one row wait on each other and can
 deadlock, which they do not today. Deleting a row's latest version means
-reading the main table again inside the delete. And a read as of a past time
-could not use it. It is a new meaning to get right, where A is a copy of the
-old one.
+reading the main table again inside the delete. A read as of a past time
+could not use it. And a row would be found through one entry only, where in A
+any one of its versions is enough.
 
 **C. Keep the indexes and merge the old chunks.** Planning depends on chunks
 times indexes, so this attacks the other factor. Locally, going from 14 chunks
-to 5 with all 45 indexes cut planning from 3.82 ms to 1.02 ms: about as much
-as moving the lookups (0.94 ms). Doing both gives 0.37 ms. Not chosen as the
-answer because it rewrites 17 GB of production data under locks that have to
-be measured on TimescaleDB 2.29.1 first, it does nothing for the cost of
+to 5 with all 45 indexes cut planning from 2.40 ms to 0.99 ms: about as much
+as moving the lookups (0.98 ms). Doing both gives 0.38 ms. Its strength is
+that nothing can go wrong with a read: the indexes stay exact. Not chosen as
+the answer because it rewrites 17 GB of production data under locks that have
+to be measured on TimescaleDB 2.29.1 first, it does nothing for the cost of
 writes or for the index builds that strand rollouts, and its gain erodes: the
 indexes grow with features (14 in one release) and the chunks with time. It is
 worth doing afterwards as its own decision.
@@ -249,13 +285,13 @@ latest row decide) would still hold.
 over a computed list of "field=value" terms. Postgres would keep it right by
 itself, with no trigger. Rejected: it still exists once per chunk and the
 lookup still runs once per chunk; it has to be the JSON-search kind of index
-(GIN), which cannot return ids in order and is slower to write; and the function that computes
-the terms would have the list of lookups written into it, so adding a lookup
-would mean rebuilding the index on every chunk, which is the rollout hazard
-this design is meant to end.
+(GIN), which cannot return ids in order and is slower to write; and the
+function that computes the terms would have the list of lookups written into
+it, so adding a lookup would mean rebuilding the index on every chunk, which
+is the rollout hazard this design is meant to end.
 
 **G. Only drop what nothing needs.** Part of the recommendation, not an
-alternative to it: six indexes can go without any new machinery (45 to 39),
+alternative to it: five indexes can go without any new machinery (45 to 40),
 but the lookup family is what costs the most.
 
 ## The design
@@ -272,7 +308,8 @@ CREATE TABLE memory_lookup_keys (
   concept  text  NOT NULL,
   field    text  NOT NULL,
   partial  jsonb NOT NULL DEFAULT '{}',    -- {"status":"open"}: only versions that meet it
-  state    text  NOT NULL DEFAULT 'filling' -- filling | ready | retired
+  state    text  NOT NULL DEFAULT 'filling', -- filling | ready | retired
+  index_state text NOT NULL DEFAULT 'present' -- present | retiring | gone (section 6)
 );
 
 -- one row per stored version that carries a value for a key
@@ -283,15 +320,21 @@ CREATE TABLE memory_lookup (
   created_at timestamptz NOT NULL,  -- that version's createdAt
   PRIMARY KEY (key, value, id, created_at)
 );
+CREATE INDEX memory_lookup_version ON memory_lookup (id, created_at);
 ```
 
-- **One index, the primary key.** For one key and one value the ids are one
-  range, in order, each id's versions together. That is what today's index
-  gives a reader, so the read keeps its shape.
+- **The primary key is what reads use.** For one key and one value the ids
+  are one range, in order, each id's versions together. That is what today's
+  index gives a reader, so the read keeps its shape.
+- **The second index is what deletes use.** With it the entries of one version
+  are removed by `(id, created_at)` alone, without reading the deleted row's
+  payload or the key list. Locally that makes a delete cost what it costs
+  today (section 8), adds 14% to the table's size, and changes nothing
+  measurable on inserts.
 - **A key is one field of one concept.** An index that serves two concepts
   today (a guest link's digest on a room and on a scheduled call) becomes two
-  keys. The 29 indexes become 37 keys. A small number stands for the concept
-  and field, which keeps an entry short.
+  keys. The 27 indexes that move become 32 keys. A small number stands for
+  the concept and field, which keeps an entry short.
 - **An entry is written only when the version carries a value.** An absent or
   empty field has no entry. The engine never looks up an empty value
   (`payloadLookupTermOf` refuses one), so nothing is lost, and the
@@ -309,13 +352,17 @@ CREATE TABLE memory_lookup (
 
 ### 2. What moves, what stays, what goes
 
-**Move to the table: the 29 lookup indexes** (production: 734 MB). Everything
-in `payloadLookups`: Library folder and run; the email provider id; the work
-journal's run; a run's owner, goal, signature and revision; the sign-in
-session hash; the recipient and consent digests; the three access-code
-lookups; the 14 calls lookups; failed deliveries.
+**The rule.** A lookup moves only if every one of its readers treats what it
+finds as candidates and lets the latest row decide. The engine's own lookup
+read does that. A reader that needs every version, or that takes "nothing
+found" as a yes, keeps an index, because an index cannot be incomplete.
 
-**Stay on the table: 10 indexes.**
+**Move to the table: 27 lookup indexes** (production: 497 MB). Library folder
+and run; the email provider id; a run's owner, goal, signature and revision;
+the recipient and consent digests; the three access-code lookups; the 14
+calls lookups; failed deliveries.
+
+**Stay on the table: 13 indexes.**
 
 | Index | Production size, scans | Why it stays |
 |---|---|---|
@@ -324,34 +371,46 @@ lookups; the 14 calls lookups; failed deliveries.
 | `(concept, id, createdAt DESC)`, the latest-row index | 564 MB, 2.1 billion | Every concept read |
 | `(concept, createdAt, id)` | 684 MB, 516 million | Retention walks and reads since a point in time |
 | `(concept)` | 41 MB, 613 million | In principle covered by the two above, but the planner chooses it 613 million times. Removing it needs plan checks on production. Left for later |
+| The work journal lookup | 224 MB, 17.3 million | Seven hand-written statements read versions through it, among them the guards of retention's deletes. They need it exact |
+| The sign-in session lookup | 13 MB, 103,576 | The revocation check lets a request through when it finds no row. A missed row there is a revoked session that still works |
 | A run owner's newest-first walk | 215 MB, 6.9 million | An ordered feed, not a lookup. Its read must be exact page by page (`latestScanWalk`) |
 | Library owner page | 5.5 MB, 34,848 | The Files page's own order |
 | Retention by goal | 17 MB, 747,057 | The nightly work retention |
 | Account | 13 MB, 56,458 | Account inventory and export. It will grow as rows are assigned |
 | Document version history | 112 kB, 2,086 | One reader, in Library removal |
+| Sign-in activity by retired token hash | 5 MB, 0 | No reader can use it: its one reader, the refresh-token reuse check, goes through the ordinary filter. So that check is unindexed today. Left alone here, because the fix is to give the check an index it can use, and by the rule above that has to be an index. A separate small change |
 
-**Drop: 6 indexes** (production: 455 MB).
+**Drop: 5 indexes** (production: 450 MB).
 
 | Index | Production size, scans | Evidence |
 |---|---|---|
 | The JSON-search (GIN) index on `metadata` | 134 MB, 0 | No code filters on that column |
 | The JSON-search (GIN) index on `provenance` | 58 MB, 119 | The engine compares one leaf (`provenance->>'kind' = ...`), which this kind of index cannot answer. No reader |
 | Work recovery | 101 MB, 148,154, and 0 on a mid-October chunk | Built for the recovery reader, which now reads `work_run_heads`. The nightly work retention's parent check still picks it on chunks where it is nearly empty and uses the latest-row index on the others (seen locally), so that check does not need it |
-| Sign-in activity by retired token hash | 5 MB, 0 | Its one reader, the refresh-token reuse check, goes through the ordinary filter and cannot use it. That check is unindexed today. It becomes a key in the table (section 4) |
-| Sign-in activity by time | 1.1 MB, 95,606 | The prune asks for one concept before a time, which `(concept, createdAt, id)` answers. Locally a read of that shape already used that index on 12 of 13 chunks, and on all of them once this one was gone |
-| Plain `createdAt` | 156 MB, 18.0 billion | Not built by any migration: TimescaleDB made it when the table was first converted, and a fresh install has none (the local copy came up with 44 indexes). No read is by time alone. The scans are the step that fetches one version by id and time: at production's page cost that step picks this index locally, with the id as a filter. Without it the step uses `(id, createdAt DESC)` with both columns, in the same time (0.117 against 0.120 ms locally). It is production's most-scanned index, so it goes last, alone, after production's plan for that step is read |
+| Sign-in activity by time | 1.1 MB, 95,606 | The prune asks for one concept before a time, which `(concept, createdAt, id)` answers. Locally a read of that shape already used that index on 12 of 13 chunks, and on all of them once this one was gone. Dropping it needs one more change, below |
+| Plain `createdAt` | 156 MB, 18.0 billion | Not built by any migration: TimescaleDB made it when the table was first converted. No read is by time alone. The scans are the step that fetches one version by id and time: at production's page cost that step picks this index locally, with the id as a filter. Without it the step uses `(id, createdAt DESC)` with both columns, in the same time (0.117 against 0.120 ms locally). It is production's most-scanned index, so it goes last, alone, after production's plan for that step is read |
 
-That is 45 today, 16 after the move, 10 after the drops.
+That is 45 today, 18 after the move, 13 after the drops.
+
+**Why a new installation has no plain time index, and how to keep it so.**
+When it converts the table, TimescaleDB adds a plain index on the time column
+unless the table already has a one-column index on it. Today that one-column
+index is the sign-in activity index by time, which is why a new installation
+comes up with 44 indexes and production, converted before that index existed,
+has 45. Checked locally: a table with such an index gets no default index, and
+a table without one does. So dropping the sign-in activity index alone would
+give every new installation, and every test database, the plain time index
+this design removes. The conversion step is therefore told not to create
+default indexes, in the same change.
 
 ### 3. How it is kept correct
 
 **The database writes the entries, not the engine.** Three row triggers on
-`"MemoryNodes"` (after insert; after an update of `payload`, `concept`, `id`
-or `createdAt`; after delete) call one function. It reads the keys of the
-row's concept from `memory_lookup_keys` and writes or removes that version's
-entries. A statement trigger empties the lookup table when the main one is
-truncated. One SQL function says what a version's entry for a key is, and the
-trigger, the backfill and the checker all call it, so they cannot disagree.
+`"MemoryNodes"` keep the table: after an insert, after an update of
+`payload`, `concept`, `id` or `createdAt`, and after a delete. A statement
+trigger empties the lookup table when the main one is truncated. One SQL
+function says what a version's entry for a key is, and the insert trigger,
+the backfill and the checker all call it, so they cannot disagree.
 
 Why a trigger and not the engine's write path:
 
@@ -369,10 +428,10 @@ Why a trigger and not the engine's write path:
 The repository already keeps derived tables this way (`memory_liveness`,
 shared row schemas, `work_run_heads`).
 
-**An entry is a fact about one version and nothing else.** The trigger reads
-only the row it fired for and the small key list. It reads no other version,
-compares no timestamps and takes no lock except on the rows it writes. Three
-things follow.
+**An entry is a fact about one version and nothing else.** The insert trigger
+reads only the row it fired for and the small key list. It reads no other
+version, compares no timestamps and takes no lock except on the rows it
+writes. Four things follow.
 
 - *Writers on different replicas.* Two writers of the same row write two
   different versions and so two different entries. Neither waits for the
@@ -390,18 +449,22 @@ things follow.
   row whose latest version no longer carries the value. This is the argument
   written in `latest_scan_lookup.go`, unchanged, because the table holds what
   the index holds.
+- *A row is found through any one of its versions.* A row whose value does
+  not change has one entry per version, and one is enough to find it. A row
+  is missed only if every one of its versions lost its entry.
 
-**Versions deleted by retention and purges.** The delete trigger removes that
-version's entries. Checked locally: after the retention rule for call rooms
-removed superseded versions, one media server's open-room range went from
-3,334 entries to 1, and the table matched the versions exactly; after the
-rows were purged nothing was left.
+**Versions deleted by retention and purges.** The delete trigger removes the
+version's entries by `(id, created_at)` through the second index. It reads no
+payload and no key list, so it cannot leave an entry behind whatever the keys
+were when the version was written. Checked locally: after the retention rule
+for call rooms removed superseded versions, one media server's open-room
+range went from 3,334 entries to 1, and the table matched the versions
+exactly; after the rows were purged nothing was left.
 
-**Rows rewritten in place.** The update trigger removes the old version's
-entries and writes the new one's, and does nothing when no key's value
-changed. A change to `schema` alone, which the schema compactor makes all
-day, does not fire it. Checked locally for a rewrite that touches a key and
-one that does not.
+**Rows rewritten in place.** The update trigger compares what the old and the
+new payload give for each key, and writes only what changed. A change to
+`schema` alone, which the schema compactor makes all day, does not fire it.
+Checked locally for a rewrite that touches a key and one that does not.
 
 **The six liveness concepts get no lookup,** as today. An observation-only
 write never becomes a version, so no trigger fires for it. The key list
@@ -420,26 +483,38 @@ write whose transaction was held open that long, and then went through.
 when a new key's row is committed may not have seen the key, and may commit
 after the backfill has passed its row. So a new key's backfill and its first
 full check start only once every transaction that was open when the key was
-added has ended. Postgres can be asked that directly, and it is what building
-an index without blocking writes waits for too. The alternative is to add
-the key while briefly holding the lock that creating a trigger takes.
+added has ended. The account assignment job already holds its cursor back to
+the oldest open transaction for the same reason
+(`component/memql/account_assignment.go`). The alternative is to add the key
+while briefly holding the lock that creating a trigger takes.
 
-**Finding a hole if one opens anyway.** Triggers can be switched off by a
-session with enough rights (one development script that imports knowledge
-rows does it; no lookup concept is involved). So:
+**Finding a hole if one opens anyway.** There are three ways the triggers can
+fail to run, and they are found differently.
 
-- The engine checks at start and on a schedule that the four triggers exist
-  and are enabled, as `refresh_work_run_heads` does for its own. If not,
-  every key goes back to `filling` and reads stop using the table.
-- A checker compares, key by key, what the versions say the table should hold
-  with what it holds, in both directions. A full pass runs before a key is
-  first marked `ready`, and a nightly pass covers everything written in the
-  last two days and a rotating share of the rest. An extra entry is harmless
-  (the latest row decides) and is removed. A missing entry is repaired,
-  counted on a metric, logged, and sends that key back to `filling` until a
-  full pass is clean. Locally the checker compared 2.16 million entries both
-  ways in 26 seconds, and found exactly the 181,993 entries I had left out on
-  purpose and the 120,000 I had planted.
+- *A trigger is disabled or dropped.* That changes the catalog. The engine
+  checks at start and on a schedule that the four triggers exist and are
+  enabled on the table and on every chunk, as `refresh_work_run_heads` checks
+  its own on the table. If not, the keys go out of use (section 5).
+- *A session switches triggers off for itself.* A privileged session can do
+  that (`session_replication_role`), and it leaves no trace in the catalog.
+  One development script that imports knowledge rows does it; no lookup
+  concept is involved. Checked locally: such a write gets no entry. Marking
+  the triggers to fire regardless does not close this: a chunk created
+  afterwards got its copy of the trigger in the ordinary mode. Only the
+  checker finds what such a session wrote.
+- *A fault in the trigger function or the backfill.* Found by the checker,
+  and before that by the tests, which can be exhaustive because an entry
+  depends on one row only.
+
+**The checker** compares, key by key, what the versions say the table should
+hold with what it holds, in both directions. A full pass runs before a key is
+first marked `ready`, and a nightly pass covers everything written in the
+last two days and a rotating share of the rest. An extra entry is harmless
+(the latest row decides) and is removed. A missing entry is repaired at once,
+counted on a metric and logged; what happens to the key then is in section 5.
+Locally the checker compared 2.16 million entries both ways in 26 seconds,
+and found exactly the 181,993 entries I had left out on purpose and the
+120,000 I had planted.
 
 **Backups and restores.** Production's backups are physical, so both tables
 come back together. The logical export and restore insert rows, and the
@@ -453,7 +528,7 @@ where it reads them from an index:
 
 ```sql
 -- today
-SELECT DISTINCT id FROM "MemoryNodes" WHERE concept = ? AND (payload->>'tokenHash') = ?
+SELECT DISTINCT id FROM "MemoryNodes" WHERE concept = ? AND (payload->>'emailDigest') = ?
 -- with the table
 SELECT DISTINCT id FROM memory_lookup WHERE key = ? AND value = ?
 ```
@@ -474,32 +549,37 @@ SELECT DISTINCT id FROM memory_lookup WHERE key = ? AND value = ?
   still re-reads each id's true latest version and applies the filter and
   the staged-data check again. The lookup table holds no payload and no row
   ever leaves it; it yields candidate ids inside one statement.
-- **The walk and the Library page scan do not change.** Their indexes stay.
+- **The list keeps two kinds of entry.** The journal and session lookups stay
+  backed by their indexes and read as today. The other 27 are backed by the
+  table. `payloadLookups` says which is which.
+- **The walk and the Library page scan do not change,** and the walk does not
+  depend on a key's state. It is chosen from the declaration of the owner
+  lookup (`latestScanWalk` asks `lookupDrivers`), so the owner's feed keeps
+  walking while the owner key is still filling.
 - **The planner gets real numbers.** Today Postgres ignores a partial index's
   statistics when it estimates a payload equality, which is why the engine
   has rules about which index may drive a read. The table has ordinary
   statistics on key and value.
-- **The seven hand-written statements** that read the journal by run move to
-  one helper that reads the table, before their index is dropped. A build
-  check forbids a new hand-written equality on a lookup field of the main
-  table.
-- **The reuse check gets a lookup.** `authActivityByRetiredHash` becomes a
-  key in the table. It is the first lookup that never has an index.
+- **No hand-written SQL reads the table.** The seven statements that read the
+  journal keep their index. A build check forbids hand-written SQL that
+  filters the main table on a field whose lookup has moved, and forbids any
+  reader of the table other than `latestLookupKeys`, the backfill and the
+  checker.
 
 What a lookup read costs, locally, with all 45 indexes still in place
 (planning, then running, then pages touched):
 
 | Read | Through its index | Through the table |
 |---|---|---|
-| One session by token digest | 4.39 ms, 0.165 ms, 70 | 2.78 ms, 0.111 ms, 52 |
-| The runs of one goal | 4.61 ms, 0.223 ms, 111 | 3.05 ms, 0.136 ms, 76 |
-| The seats of one room | 4.74 ms, 0.195 ms, 77 | 3.32 ms, 0.158 ms, 55 |
-| The steps of one run | 4.61 ms, 0.254 ms, 93 | 3.16 ms, 0.169 ms, 62 |
-| Failed deliveries (195) | 3.61 ms, 4.55 ms, 4,779 | 3.36 ms, 5.27 ms, 5,542 |
+| One recipient by email digest | 4.07 ms, 0.145 ms, 73 | 2.56 ms, 0.103 ms, 58 |
+| One call key by digest | 3.66 ms, 0.183 ms, 54 | 2.24 ms, 0.082 ms, 52 |
+| The seats of one room | 3.79 ms, 0.172 ms, 80 | 2.38 ms, 0.121 ms, 57 |
+| The runs of one goal | 3.49 ms, 0.145 ms, 109 | 2.39 ms, 0.103 ms, 77 |
+| Failed deliveries (195) | 4.96 ms, 4.63 ms, 4,967 | 2.68 ms, 4.71 ms, 5,730 |
 
 A lookup through the table is one descent of one index where today it is one
-per chunk. With the lookup indexes gone, the four point reads plan in about
-1 ms and run in 0.11 to 0.14 ms.
+per chunk. With the 27 lookup indexes gone, the four point reads plan in
+about 1 ms and run in 0.08 to 0.11 ms.
 
 One more local result, on a range far larger than production has: 27,159
 rooms open on one media server. Through the index the read took 15.5 seconds
@@ -512,19 +592,42 @@ on a large range.
 Each key has a state in `memory_lookup_keys`.
 
 - `filling`: entries are being written by the trigger and the backfill. Reads
-  do not use it.
+  do not use the table for it.
 - `ready`: the backfill finished and a full check found nothing missing.
   Reads may use it.
 - `retired`: the trigger writes nothing and the entries are removed.
 
-Every node reads the states at start and every few seconds after. A node
-that has not yet seen a key become `ready` reads the way it did before, which
-is right either way: through the index while the index exists, and by
-enumerating the concept afterwards (slow, never wrong). A key sent back to
-`filling` reaches every node within the same few seconds, and whatever sent
-it back has already repaired the entries it found missing. A key is retired
-only by a named retirement in code, never because a node's list lacks it, so
-an older engine cannot retire a newer engine's key.
+Every node reads the states at start and every few seconds after. A key is
+retired only by a named retirement in code, never because a node's list lacks
+it, so an older engine cannot retire a newer engine's key.
+
+**What a node does for a key that is not `ready`** depends on whether the
+key's index still exists, which the key's row records (`index_state`,
+section 6). While the index is there, the node reads through the index, as
+today, at no cost. Once the index is marked as going or gone, the node never
+sends the index form of that lookup again. Without its index that statement
+would read the payload of every version of the concept. The node enumerates
+the concept the ordinary way, which is correct, slow for a small concept, and
+a timeout for the three run lookups.
+
+**What sends a key back to `filling`.**
+
+- While its index exists: anything. A missing entry found by the checker, or
+  triggers found disabled. Reads fall back to the index, so being careful
+  costs nothing.
+- After its index is gone, a missing entry does not take the key out of use
+  by itself. The entry is repaired at once, the miss is counted and raises an
+  alert, and a full pass of that key starts immediately; the key stays in
+  use meanwhile. Taking it out of use would turn one repaired entry into
+  slow or failing reads for a whole feature, and the readers that could not
+  tolerate a miss were kept on indexes for that reason.
+- After its index is gone, keys go out of use only when the table is not
+  being kept: the triggers are missing or disabled, or a full pass finds more
+  than a handful of entries missing. That is an emergency, and it pages the
+  operator.
+
+This last rule is a trade between a possibly missed row for a short time and
+a slow or failing feature. It is put to the owner below.
 
 The engine's own list (`payloadLookups`) remains what the planner reads. The
 table's list is what the trigger reads. One declaration in Go produces both,
@@ -533,7 +636,7 @@ and a test holds them equal, as today's test holds the list to the indexes.
 ### 6. The migration
 
 **The migration itself is small.** It creates two tables, one function and
-four triggers, and inserts 37 key rows. Creating a trigger needs a brief lock
+four triggers, and inserts 32 key rows. Creating a trigger needs a brief lock
 on the main table and its chunks, so the migration waits at most five seconds
 for it and tries again at the next start, as the pipeline run observation
 migration does. It reads no rows. Nothing in it can outlive the engine's
@@ -547,15 +650,15 @@ on. It reads rows the way any query does and holds no lock that a writer
 waits for. That is the difference from an index build, which makes writes to
 the chunk being read wait. An operator can hold it with a setting.
 
-- Locally it filled 596,050 entries in 6.8 seconds. The slow part is reading
-  payloads stored out of line: 130,000 run versions with 2 KB payloads gave
-  282,100 entries in 4.4 seconds.
-- On production the 25 small lookups are seconds of work. The four large ones
-  mean reading about 1.5 million run versions and the journal once. An index
-  build over the run payloads took 3 minutes 40 seconds there. Spread over
-  batches with pauses that is tens of minutes. The builder measures it on
-  data of production's size before the release, and the first production run
-  is started in a quiet hour.
+- Locally it filled 596,050 entries in 6.8 seconds, the journal included. The
+  slow part is reading payloads stored out of line: 130,000 run versions with
+  2 KB payloads gave 282,100 entries in 4.4 seconds.
+- On production the 24 small lookups are seconds of work. The three large
+  ones are all on runs, and mean reading about 1.5 million run versions once.
+  An index build over the run payloads took 3 minutes 40 seconds there.
+  Spread over batches with pauses that is tens of minutes. The builder
+  measures it on data of production's size before the release, and the first
+  production run is started in a quiet hour.
 
 **Reads switch per key in two steps, and the indexes stay until the end.**
 Once a key is `ready`, the engine first only compares: a lookup read still
@@ -568,23 +671,29 @@ table. An operator setting holds each step on an installation.
 **The lookup indexes are dropped last, by a guarded step.** Not in a
 migration: a migration runs when the first new pod starts, while old pods
 still serve. A start-up step, as the compression and chunk-interval steps
-are, drops an index only when all of these hold:
+are, retires an index in this order.
 
-- every key that replaces it is `ready` and reads answer from the table;
-- every node that has not stopped has said within 30 seconds that it reads
-  lookups from the table (the reader handshake that liveness and account
-  stamping use);
-- the last nightly check found nothing missing;
-- the operator has not held it.
+1. It checks that every key the index serves is `ready` and that reads answer
+   from the table, that the last nightly check found nothing missing, and
+   that the operator has not held the step.
+2. It marks those keys' index as `retiring`. From the moment a node has seen
+   that mark it sends no index form of that lookup: not to compare, and not
+   as a fallback.
+3. It waits until every node that has not stopped has confirmed, within 30
+   seconds, that it has loaded the mark. This is the reader handshake that
+   liveness and account stamping use, carrying the mark a node has seen. An
+   older engine does not confirm, so the step waits for it to be gone.
+4. It drops the index, waiting at most five seconds for its lock, and marks
+   it `gone`.
 
-Each drop waits at most five seconds for its lock. Dropping all 29 took 70 ms
-locally. Production holds this step. The owner lifts the hold at least seven
-days after reads moved to the table, after reading that the indexes' scan
-counts have stopped moving.
+Dropping the 27 took 30 ms locally. Production holds this step. The owner
+lifts the hold at least seven days after reads moved to the table on that
+installation, after reading that the indexes' scan counts have stopped
+moving.
 
 A new installation still runs the old index migrations, because a migration
 on `main` is never edited. They build 29 indexes on an empty table, and the
-guarded step drops them as soon as its conditions hold.
+guarded step drops 27 of them as soon as its conditions hold.
 
 **A rolling deploy stays correct at every step.**
 
@@ -592,7 +701,8 @@ guarded step drops them as soon as its conditions hold.
 |---|---|
 | A version before the table and the one that adds it | Old pods write rows and the database writes the entries. Rows written before the triggers existed are filled by the backfill. Nobody reads the table yet |
 | The version that adds the table and the one that reads it | One reads through the indexes and the other through the table. Both exist and hold the same versions |
-| Any two versions that read the table, while indexes are being dropped | Neither uses the indexes |
+| A version that reads the table and an older one, when an index is to be dropped | The index is not dropped while the older one runs: it never confirms the mark |
+| Two versions that both read the table, while an index is dropped | Both saw the mark first, so neither sends the index form again |
 
 **Rolling back.**
 
@@ -602,13 +712,14 @@ guarded step drops them as soon as its conditions hold.
   still there and complete.
 - After the indexes are dropped: an engine older than the one that reads the
   table would still answer correctly, but by reading whole concepts, which on
-  the work journal means timeouts. So the restore baseline in Cluster >
+  the run lookups means timeouts. So the restore baseline in Cluster >
   Updates has to be at or after the release that reads the table before any
   index is dropped. The way back for the indexes is to rebuild them with the
   existing ensure functions: seconds for the small ones, minutes each for the
-  four large ones, with the write pauses seen before.
-- At any time, if the table is in doubt: put the keys back to `filling`.
-  Reads fall back, slow and correct, while the checker repairs.
+  three large ones, with the write pauses seen before. Rebuilding all 29 on
+  the local copy took 9 seconds.
+- At any time while an index exists, if the table is in doubt: put its keys
+  back to `filling`. Reads use the index while the checker repairs.
 
 ### 7. Outside this repository
 
@@ -618,7 +729,7 @@ guarded step drops them as soon as its conditions hold.
 - **A bundle cannot declare a lookup today and still cannot.** What changes
   is that it becomes possible later: a declaration would add a row to a
   table, where today it would mean an engine migration and an index build on
-  every installation. Whether to offer that is a question below.
+  every installation. It stays a non-goal here.
 - **Product code with its own SQL.** A pack in a product repository that
   filters the main table on `payload->>'<a lookup field>'` in hand-written
   SQL would slow down when that index is dropped. I cannot see those
@@ -634,47 +745,59 @@ named in the phases.
 
 | | Today | After the move | After the drops too |
 |---|---|---|---|
-| Indexes on each chunk | 45 | 16 | 10 |
-| Plan one row by id, warm, local | 2.56 ms | 0.82 ms | 0.59 ms |
-| The same on production | 4 to 8 ms measured | 1.3 to 2.6 ms projected | 0.9 to 1.8 ms projected |
-| First plan on a new connection, local | 18.4 ms | 6.8 ms | not measured |
-| The same on production | 25 to 57 ms measured | 9 to 21 ms projected | |
-| Plan a lookup read, local | 4.05 ms | 0.78 ms | 0.59 ms |
-| Locks to plan one read, local | 694 | 259 | not measured |
+| Indexes on each chunk | 45 | 18 | 13 |
+| Plan one row by id, warm, local | 2.28 ms | 0.95 ms | 0.75 ms |
+| The same on production | 4 to 8 ms measured | 1.7 to 3.3 ms projected | 1.3 to 2.6 ms projected |
+| First plan on a new connection, local | 17.7 ms | 7.3 ms | not measured |
+| The same on production | 25 to 57 ms measured | 10 to 23 ms projected | |
+| Plan a lookup read, local | 3.43 ms | 0.89 ms | 0.77 ms |
+| Locks to plan one read, local | 694 | 289 | not measured |
 
-**Writes.** Microseconds per single-row insert, local, best of five runs of
+**Inserts.** Microseconds per single-row insert, local, best of five runs of
 3,000:
 
 | Row written | Today | Indexes and table both kept | End state |
 |---|---|---|---|
-| A concept with no lookup | 54 | about 60 | 50 |
+| A concept with no lookup | 54 | about 60 | 47 |
 | A call seat, 3 keys | 64 | 121 | 82 |
-| A work run, 4 keys, 2 KB payload | 81 | 142 | 105 |
-| A call room, 6 keys | 69 | 146 | 110 |
+| A work run, 4 keys, 2 KB payload | 81 | 142 | 93 |
+| A call room, 6 keys | 69 | 146 | 96 |
 
-An insert of a row with lookups gets slower, by 18 to 41 microseconds here.
-Writing an entry through a trigger costs about 10 microseconds, where adding
-it to an index costs about 2. An insert of any other row gets slightly
-faster, because 29 fewer indexes are opened and tested. At production's 17
-inserts a second, the worst case adds 0.7 ms of CPU each second. The same
-second holds 345 commits, most of them reads that each save milliseconds of
-planning.
+An insert of a row with lookups gets slower, by 12 to 27 microseconds here.
+Writing an entry through a trigger costs about 8 to 10 microseconds, where
+adding it to an index costs about 2. An insert of any other row gets slightly
+faster, because 27 fewer indexes are opened and tested. At production's 17
+inserts a second, the worst case adds under half a millisecond of CPU each
+second. The same second holds 345 commits, most of them reads that each save
+milliseconds of planning.
 
-The write-ahead log (what Postgres writes to disk for every change) is
-unchanged per row for rows without lookups, 9% larger for a run version (5.3
-to 5.8 KB) and 16% larger for a room version (3.4 to 4.0 KB), local, with
-full-page images off.
+**Deletes and in-place rewrites.** Microseconds per row, local, on run
+versions with 2 KB payloads:
+
+| | No lookup trigger | With it |
+|---|---|---|
+| Delete a superseded version | 19.5 | 20.2 |
+| Rewrite a payload in place, no key touched | 57.9 | 83.8 |
+
+A first version of the delete trigger, which worked out the entries from the
+deleted row's payload, cost 171 microseconds per row. The second index is
+what brings it to 20.
+
+**The write-ahead log** (what Postgres writes to disk for every change) is
+about the same per row for rows without lookups, 17% larger for a run version
+(5.3 to 6.3 KB) and 61% larger for a room version with its six keys (3.4 to
+5.5 KB), local, with full-page images off.
 
 **Disk.** The table is larger than the indexes it replaces, because Postgres
-stores a table's rows and its index separately: 369 MB against 281 MB locally
-after a rewrite, 182 against 122 before one. On production that is about 1.0
-to 1.1 GB against 734 MB. The six dropped indexes free 455 MB. While both
-exist the installation carries about 1 GB more. At the end it carries 0.1 to
-0.2 GB less than today.
+stores a table's rows and its indexes separately: about 1.7 times, locally
+(rows and primary key 1.5 times, the second index another 14%). On production
+that is about 0.85 GB against the 497 MB of indexes that move. The five
+dropped indexes free 450 MB. While both exist the installation carries about
+0.85 GB more. At the end it carries about what it carries today.
 
 **What does not change.** How long a read takes to run once planned, apart
 from the lookup step. And the chunk factor: at 27 chunks a by-id read plans
-in 2.05 ms locally with 16 indexes, against 12.06 ms with 45, but it still
+in 1.92 ms locally with 18 indexes, against 8.28 ms with 45, but it still
 grows.
 
 **Beside plan reuse.** A single-row read that goes through `memql_latest_node`
@@ -685,40 +808,53 @@ shown.
 
 ### 9. Risks
 
-1. **A missed entry makes a read wrong.** The trigger cannot be skipped by
-   code. The backfill and trigger together leave no gap. A key is used only
-   after a full check. The nightly check and the trigger check find a hole,
-   and the keys fall back to the slow, correct path. During the first period
-   every lookup is answered from the index and compared.
-2. **Triggers switched off by hand or by tooling.** Detected at start and on
-   a schedule. The restore runbook runs the checker.
-3. **Writes of rows with lookups cost more.** Measured above. Roughly double
+1. **A missed entry makes a read wrong.** This is the price of the approach.
+   What stands against it: the trigger cannot be skipped by code and commits
+   with the row; the backfill and trigger together leave no gap; a row is
+   found through any one of its versions; a key is used only after a full
+   check, and first only compared with its index; the nightly check and the
+   trigger check find a hole; and the two lookups whose readers cannot
+   tolerate a miss stay indexes. What a miss would mean for the 27 that move
+   is a feature answering as if a row did not exist: a call key not
+   recognized, an open room not counted against a server's capacity, a
+   delivery report with no send to attach to.
+2. **Triggers switched off.** A disabled or dropped trigger is found at start
+   and on a schedule. A session that switches them off for itself is not, and
+   what it wrote is found by the checker within a day. The restore runbook
+   runs the checker, and nothing in the product switches triggers off for a
+   lookup concept.
+3. **Once its index is gone, a key taken out of use is slow.** For the small
+   concepts that is a slower read. For the three run lookups it is a timeout.
+   Section 5 limits when that happens, and the owner decides the rule.
+4. **Writes of rows with lookups cost more.** Measured above. Roughly double
    while indexes and table are both kept.
-4. **A fault in the trigger function fails writes.** It runs on every insert.
+5. **A fault in the trigger function fails writes.** It runs on every insert.
    It is small, reads one tiny table, and its tests cover every key and every
    kind of change. A value too long for an index entry already fails the
    write today, and still will.
-5. **Production plans differently from the local copy.** The local server
+6. **Production plans differently from the local copy.** The local server
    runs TimescaleDB 2.27.1 with a page cost of 1.1; production runs 2.29.1
    with 4. With the page cost set to 4 for a session, the table-based reads
    kept their plan locally: one range of the table's index, an index
    condition per id, no scan. The plan tests set production's values, and
    each switch waits for a read of production.
-6. **Rolling back after the indexes are gone.** Guarded by the handshake, the
-   hold, the seven days on production, the baseline rule and the owner's
-   word.
-7. **The backfill competes with a saturated database.** Small batches,
+7. **Rolling back after the indexes are gone.** Guarded by the mark and the
+   handshake, the hold, the seven days on production, the baseline rule and
+   the owner's word.
+8. **The backfill competes with a saturated database.** Small batches,
    pauses, a hold, a quiet hour, and a measurement on production-size data
    first.
-8. **The six drops remove something a person uses by hand.** The provenance
+9. **The five drops remove something a person uses by hand.** The provenance
    index has 119 scans from somewhere. Each drop is preceded by a second read
    of the scan counts, and each index can be rebuilt.
 
 ## Tests and acceptance
 
 - The key list in Go equals the rows of `memory_lookup_keys`, both ways, and
-  no key names a liveness concept. Until the indexes are dropped the existing
-  test still holds the list to them; afterwards it holds that none exists.
+  no key names a liveness concept. The journal and session lookups are marked
+  as index-backed and have no key. Until the indexes are dropped the existing
+  test still holds the list to them; afterwards it holds that only those two
+  remain.
 - After inserts, in-place rewrites, deletes of superseded versions and a
   purge, the checker finds nothing missing and nothing extra (db-gated).
 - Every existing lookup test passes through the table and through the index
@@ -731,17 +867,24 @@ shown.
   on the other straight after the commit, and two writers of the same row do
   not wait for each other.
 - A write that is in flight when the triggers are created, on the chunked
-  table with several chunks, ends up with its entry: creating the triggers waits
-  for it, and the backfill sees it.
+  table with several chunks, ends up with its entry: creating the triggers
+  waits for it, and the backfill sees it.
 - A row inserted by plain SQL, as an older engine or a maintenance job would,
   gets its entries.
 - A key added while a write is in flight misses nothing: the write's entry is
   there once the key is `ready`.
 - A read as of a past time returns what it returns today.
 - The backfill resumes from its cursor on another replica. The checker
-  catches a removed entry and a planted one. Disabled triggers send the keys
-  back to `filling` and reads fall back.
-- The seven hand-written readers return the same rows through the helper.
+  catches a removed entry and a planted one. A trigger disabled on one chunk
+  only is found.
+- A node that has seen a key's index marked `retiring` sends no index form of
+  that lookup, for comparison or as a fallback, and the index is not dropped
+  while a node has not confirmed.
+- The owner's feed still walks while the owner key is `filling`.
+- A new installation has no plain time index once the sign-in activity index
+  by time is gone.
+- The work retention's parent check and the sign-in prune run as fast without
+  the indexes they lose.
 - The differential conformance lane is unchanged.
 
 ## Phases
@@ -749,81 +892,93 @@ shown.
 Each phase lands and is checked on its own. A production read needs the
 owner's word in that session.
 
-1. **Drop five indexes nothing needs.** The two JSON-search indexes, work
-   recovery, and the two sign-in activity indexes. One small migration, no new
-   machinery; each drop waits at most five seconds for its lock, as the
+1. **Drop four indexes nothing needs.** The two JSON-search indexes, work
+   recovery, and sign-in activity by time. The conversion step stops creating
+   TimescaleDB's default index in the same change. One small migration, no
+   new machinery; each drop waits at most five seconds for its lock, as the
    latest-row index's does. Before: read their scan counts again; run the
    sign-in prune and the work retention's parent check without their index,
-   with the real statements. After: 40 indexes on each chunk; the by-id
+   with the real statements. After: 41 indexes on each chunk; the by-id
    read's planning time on production, against 4 to 8 ms.
 2. **The table, its triggers, the key list, the backfill and the checker.
    Nothing reads it.** After: the checker finds nothing missing for every
-   key; the backfill's duration and its load on production; write duration
-   and log volume against the figures above; the table's size.
-3. **Reads compared with the index, then answered from the table.** The 25
-   small lookups first, then the four large ones with their seven
-   hand-written readers. The reuse check gets its key. After the comparing
-   step: no miss counted. After the switch: the per-query durations of the
-   lookup reads (`memql_query_duration_seconds` for, say,
-   `authSessionByTokenHash`, `callsOpenRoomsOnServer`,
-   `recipientInAudienceByDigest`), and the lookup indexes' scan counts stop
+   key; the backfill's duration and its load on production; insert and delete
+   duration and log volume against the figures above; the table's size.
+3. **Reads compared with the index, then answered from the table.** The 24
+   small lookups first, then the three large run lookups. After the
+   comparing step: no miss counted. After the switch: the per-query durations
+   of the lookup reads (`memql_query_duration_seconds` for, say,
+   `callsKeyByDigest`, `callsOpenRoomsOnServer`,
+   `recipientInAudienceByDigest`), and the moved indexes' scan counts stop
    moving.
-4. **Drop the lookup indexes,** the 25 small ones, then the four large ones,
-   when the guarded step's conditions hold and the owner lifts the hold.
-   After: 11 indexes on each chunk; planning time on production; the node's
-   CPU and the share of time sessions wait for locks, against 64 to 82% and
-   11.5%.
+4. **Drop the 27 lookup indexes,** the 24 small ones, then the three large
+   ones, when the guarded step's conditions hold and the owner lifts the
+   hold. After: 14 indexes on each chunk; planning time on production; the
+   node's CPU and the share of time sessions wait for locks, against 64 to
+   82% and 11.5%.
 5. **Drop the plain time index,** alone, after reading production's plan for
-   the step that fetches one version by id and time. After: 10 indexes.
+   the step that fetches one version by id and time. After: 13 indexes.
 
-Phases 1 and 5 do not depend on the others.
+Phases 1 and 5 need nothing from phases 2 to 4.
 
 ## Left to the builder
 
 - Names of the tables, the function, the settings and the metrics.
-- Whether the trigger reads the key list on each call or the function is
-  regenerated from it. Locally the two cost the same for rows with lookups
+- Whether the insert trigger reads the key list on each call or the function
+  is regenerated from it. Locally the two cost the same for rows with lookups
   (110 against 117 microseconds for a room), and reading the list costs 4 to
   5 microseconds on a row without any. Reading the list is preferred, because
   a new key then needs no change to the function.
+- Whether an in-place rewrite compares old and new entries, as measured here,
+  or removes the version's entries and writes them again.
+- How a new key waits out the transactions open when it was added.
 - Batch size, pause, and the nightly check's share of old entries.
 - How the backfill walks a concept, and how the checker is batched so no
   statement runs long.
+- How many missing entries in a full pass count as "the table is not being
+  kept".
 - Autovacuum settings for the lookup table, so reads of fresh entries stay on
   the index.
 - How long the comparison with the index runs, and whether it covers every
   read or a sample.
-- The helper for the seven hand-written readers.
 - The operator page and the entries in the harness decision map.
 
 ## Calls made without the owner (to check)
 
 - An entry per stored version, not only the current value (approach A over
-  B). The cost is disk, a third to a half more than the indexes replaced.
+  B). The cost is disk, about 1.7 times the indexes replaced.
 - The database writes the entries through triggers. The engine's write path
   does not change.
-- All 29 lookups move, the four large work ones included. Leaving those four
-  would keep 708 MB of indexes where they are and four partial indexes in
-  every plan.
+- 27 of the 29 lookups move. The journal and sign-in session lookups stay
+  indexes, because their readers need exact answers. That keeps two partial
+  indexes in every plan: about 0.1 ms of the 2.28 locally, going by the
+  average cost of one.
+- The three large run lookups move with the rest. Leaving them would keep 484
+  MB of indexes where they are and three partial indexes in every plan.
+- The table has a second index so that deletes read no payload.
 - No lookup on the six liveness concepts, as today.
 - The walk index, the Library page index, the account index and `(concept)`
   stay. `(id, createdAt DESC)` stays because it is not a duplicate.
-- The refresh-token reuse check gets a lookup. It was outside the request. It
-  is unindexed today and the index meant for it serves nothing.
+- The index on the retired token hash is left alone, and the unindexed reuse
+  check behind it is reported, not fixed here.
 - The backfill is a background job with a hold. No migration reads the big
   table.
 - Reads first only compare the table with the index, and answer from the
   table after a period with no miss.
-- The indexes are dropped by a guarded step, held on production until the
-  owner lifts it.
+- The indexes are dropped by a guarded step that marks first, waits for every
+  node, then drops; held on production until the owner lifts it.
 - Dropping the indexes nothing needs comes first, because it needs none of
   the rest.
+- No declaration of lookups in the DSL. It stays a non-goal.
 
 ## Open questions for the owner
 
-1. **The approach.** The per-version lookup table kept by a database trigger
-   (recommended), or one of the others in Approaches.
-2. **The five drops in phase 1, now.** Recommended: yes, as the first small
+1. **The approach.** A lookup table kept by a database trigger for 27 of the
+   29 lookups (recommended), or keep every lookup as an index and attack the
+   chunk count instead (approach C). The first ends index builds on the big
+   table and cuts the cost of every plan and write. The second can never
+   answer a lookup wrongly. The trade is in section 9, risk 1.
+2. **The four drops in phase 1, now.** Recommended: yes, as the first small
    release, after one more read of their scan counts on production. They
    need nothing else in this design.
 3. **How cautious to be on production.** Recommended: hold both switches
@@ -832,8 +987,11 @@ Phases 1 and 5 do not depend on the others.
    seven days after reads moved. The alternative is to let both run by
    themselves as they would on a new installation: sooner, with no pause to
    look.
-4. **Declaring a lookup in the DSL.** Recommended: not now. Nothing asks for
-   it, and the table makes it cheap to add later.
+4. **A missing entry found after an index is gone.** Recommended: repair it,
+   raise an alert, re-check the whole key at once, and keep the key in use.
+   The alternative is to take the key out of use until the re-check is clean:
+   no chance of a second missed row meanwhile, and that feature's lookups are
+   slow or time out for as long as the re-check takes.
 5. **Merging the old chunks afterwards.** Recommended: decide after phase 4,
    with production's numbers. Locally it is worth about as much again as the
    whole lookup move, and it needs a rehearsal on a copy of production first.
@@ -843,9 +1001,9 @@ Phases 1 and 5 do not depend on the others.
 - **Where.** A Docker container on a laptop: PostgreSQL 16.14 and TimescaleDB
   2.27.1, with the image's default planner settings (page cost 1.1) and
   full-page images off. Production runs TimescaleDB 2.29.1 with a page cost
-  of 4. Another session's tests ran on the same server at times, so write
-  timings carry noise of about a tenth; the best of several runs is reported
-  for those.
+  of 4. Another session's tests ran on the same server at times, so timings
+  carry noise of about a tenth; the best of several runs is reported for
+  writes, and the median of 15 for planning.
 - **Schema.** The repository's own migrations at `6069fc3f6`, in a scratch
   database, plus the plain `createdAt` index production carries and a fresh
   install does not. Chunks set to seven days, as production's existing chunks
@@ -855,23 +1013,31 @@ Phases 1 and 5 do not depend on the others.
   that do not compress, their steps, observations and model calls, the calls,
   sign-in, campaign, access, email, Library and delivery concepts with their
   lookup fields, and three concepts no lookup serves, one of them with 5,200
-  versions for each of ten ids. The second copy, for the chunk table, has 400
-  rows of two concepts in each weekly chunk.
+  versions for each of ten ids. The write tests added to it, and it held 1.12
+  million versions when the planning and read tables above were taken, in one
+  run at the end. The second copy, for the chunk table, has 400 rows of two
+  concepts in each weekly chunk.
 - **Statements.** The engine's own, copied from
   `component/memql/executor_filter.go`, `latest_scan_keys.go` and
   `latest_scan_lookup.go`, with the lookup step swapped for the table read.
 - **Planning time** is the figure `EXPLAIN` reports, the median of 15 runs on
   one connection. The first plan on a new connection is the median of nine
   new connections. Index sets were changed inside a transaction that was
-  rolled back, except the final state, which was made for real.
-- **Insert cost** is 3,000 single-row inserts in a loop, best of five. Log
-  volume is what `EXPLAIN (ANALYZE, WAL)` reports around a function that does
-  the insert, so that trigger work is counted.
-- **Sizes** are what Postgres reports for the tables and indexes.
+  rolled back, except the end state, which was made for real.
+- **Insert cost** is 3,000 single-row inserts in a loop, best of five. The
+  "today" column was taken at the start of the session and the end state at
+  its end, on the larger copy. Log volume is what `EXPLAIN (ANALYZE, WAL)`
+  reports around a function that does the insert, so that trigger work is
+  counted.
+- **Delete and rewrite cost** is one statement over 8,000 or 10,000 run
+  versions of one week, with the trigger and without it, on different weeks.
+- **Sizes** are what Postgres reports for the tables and indexes. The ratio
+  of 1.7 compares a table and indexes that were both filled by ordinary
+  inserts.
 - **Not measured:** anything on production for this design; TimescaleDB
   2.29.1; two engine replicas; the trigger under sustained concurrent
-  writes (one two-session case was checked); the backfill on payloads of
-  production's size.
+  writes (one two-session case was checked); deletes of versions whose
+  payloads are not in memory; the backfill on payloads of production's size.
 
 The scripts and their outputs are kept with the investigation's notes,
 outside the repository.
