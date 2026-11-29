@@ -77,10 +77,22 @@ func TestPublicScheduledCallDatabaseCarriesSkillIntoRealRoom(t *testing.T) {
 	live := workflowDo(t, cw, k, callrules.WorkflowRequest{Action: "snapshot"})
 	require.NotNil(t, live.Binding)
 	require.Nil(t, live.Run)
+	// The invitee opened this room, so it was created naming no host seat. The host
+	// link's seat became the room's host when it was admitted (Service.hostIsIn), and
+	// that is what makes the person who published the page the call's facilitator.
 	hostSeat := live.Binding.Bindings["facilitator"]
 	require.NotEmpty(t, hostSeat)
-	_, err = cw.svc.Workflow(ctx, cw.ref, k.result.Session.Token, callrules.WorkflowRequest{Action: "start", SkillID: "working-session", Version: 1, Bindings: map[string]string{"facilitator": "another-seat"}, IdempotencyKey: "wrong-facilitator"})
-	require.ErrorContains(t, err, "workflow_host_facilitates")
+	require.True(t, live.Facilitation.IsFacilitator)
+	require.Equal(t, hostSeat, live.Facilitation.SeatID)
+	// The facilitator role belongs to the room's current facilitator in every call, not
+	// only in a booking whose host facilitates, so a start may not hand it to another
+	// admitted seat. (A seat nobody occupies is refused earlier, as an invalid binding.)
+	require.NoError(t, cw.svc.Host(ctx, *k.result.Session, callrules.HostActionRequest{Action: callrules.HostAdmit, Seat: guestSession.SeatID}))
+	admitted, err := cw.svc.Queue(ctx, guestSession)
+	require.NoError(t, err)
+	require.Equal(t, callrules.OutcomeAdmit, admitted.Outcome)
+	_, err = cw.svc.Workflow(ctx, cw.ref, k.result.Session.Token, callrules.WorkflowRequest{Action: "start", SkillID: "working-session", Version: 1, Bindings: map[string]string{"facilitator": guestSession.SeatID}, IdempotencyKey: "wrong-facilitator"})
+	require.ErrorContains(t, err, "workflow_facilitator_binding")
 	running := workflowDo(t, cw, k, callrules.WorkflowRequest{Action: "start", SkillID: "working-session", Version: 1, IdempotencyKey: "start-published-guidance"})
 	require.Equal(t, "working-session", running.Run.DefinitionID)
 	require.Equal(t, hostSeat, running.Run.Bindings["facilitator"])
