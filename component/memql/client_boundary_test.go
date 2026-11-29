@@ -343,9 +343,9 @@ func TestTheBoundarySqlAndThePostFilterAgree(t *testing.T) {
 	require.True(t, contentRowAllowed(bare, "v1:commerce:quote", "row-1", []byte(`{}`)))
 }
 
-// The empty list is no account in both evaluators of a lowered account node,
-// and the organization node, which passes allowUntied over a string field,
-// answers as it did.
+// The empty list is no account: a lowered account node that admits untied
+// rows admits it, in the row gate and in the SQL it compiles to. A node that
+// does not admit untied rows still matches nothing for it.
 func TestAnEmptyAccountListIsNoAccount(t *testing.T) {
 	row := func(payload string) memorynodes.MemoryNode {
 		return memorynodes.MemoryNode{ID: "row-1", Payload: json.RawMessage(payload)}

@@ -178,9 +178,11 @@ func TestTheBoundarySqlMatchesTheRowGate(t *testing.T) {
 		concept string
 		list    bool
 	}{
-		// The brief's kind: owned, with no account= argument.
+		// An owned kind with no account= argument: the recorded account
+		// decides alone, and the list is not read.
 		{"v1:library:folder", false},
-		// A kind whose account= names the list, so the list arms reach SQL.
+		// A kind whose account= names the list, so the list arms reach SQL,
+		// the empty list among them.
 		{"v1:work:goal", true},
 	} {
 		prefix := map[bool]string{false: "f-", true: "g-"}[kind.list]
