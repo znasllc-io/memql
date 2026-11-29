@@ -857,6 +857,31 @@ exercises the existing durable delivery hop. App doors and the eventual model
 invocation are fixtures in the dispatch test; these checks do not claim a live
 computer session, MCP readiness or production rollout was verified.
 
+The maintenance leader can be the identity node, which is not a mesh node type
+(2026-11-29). The cluster phase installed the run claimer, the recovery
+publisher and the RunDelivery producer only for mesh nodes, so a sweep led
+from identity answered "Apps recovery requires shared claim observation" on
+every pass and the stale run was neither recovered nor closed for as long as
+identity held the lock. A non-mesh node that hosts the Work integration now gets
+the same strict claimer, the local bus as publisher and a producer-only
+RunDelivery over a durable-only substrate (`app/work_recovery_off_mesh.go`); it
+installs no dispatcher or compiler, so it still executes nothing, and the hint
+reaches the agents through their durable consumers rather than the mesh. The
+producer also publishes identity's own run writes durably, which is additive for
+the reason the consumer claims before executing. Wiring test:
+`TestWorkRecoveryOffMeshInstallsTheSweepsSeams`; the durable hop itself is the
+test above. Not verified on a live cluster.
+
+A failure that stops the sweep acting on one run (its authority cannot be
+restored, its Apps recovery cannot be decided) is reported at WARN once per run
+and path on each process, then DEBUG while it is the same failure
+(`integrations/work/authority_notes.go`). A role-test persona's run whose
+grant expired with its session fails that way permanently: nothing may act as
+the persona without its live session, so no pass can resume or close it, and
+the run stays in flight. Closing such runs when a test ends is an open owner
+decision, not something the sweep does. Test:
+`TestSweepReportsAStrandedRunsAuthorityOncePerRun`.
+
 ## Context pressure and optional work
 
 ### An answer received before the App stops

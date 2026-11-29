@@ -2,10 +2,18 @@ package auth
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 )
+
+// ErrPersistedWorkAuthorityExpired: a run's recorded badge or role-test grant
+// has passed its expiry, so no replica can restore its owner any more. For a
+// role-test persona that is permanent -- nothing may act as one without its
+// live session -- which is how a sweep tells a stranded run from a failure
+// worth retrying (integrations/work/authority_notes.go).
+var ErrPersistedWorkAuthorityExpired = errors.New("auth: persisted work authority expired")
 
 type executionAuthorityKey struct{}
 type executionAuthorityStamp struct {
@@ -80,7 +88,7 @@ func ContextWithPersistedOwner(ctx context.Context, ownerUserId string, grant ma
 			var err error
 			expires, err = time.Parse(time.RFC3339Nano, value)
 			if err != nil || !time.Now().Before(expires) {
-				return nil, fmt.Errorf("auth: persisted work authority expired")
+				return nil, ErrPersistedWorkAuthorityExpired
 			}
 			if class == ForwardedClassBadge {
 				ceiling = Role(storedCeiling)
