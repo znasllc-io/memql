@@ -110,7 +110,7 @@ func workflowBuildParallels(d WorkflowDefinition, specs map[string]WorkflowParal
 					return true
 				}
 				n, exists := nodes[id]
-				if !exists {
+				if !exists || n.OnTimeout != "" || n.Condition != nil {
 					return false
 				}
 				switch n.Type {

@@ -659,6 +659,31 @@ QueryClient.prototype.branchRun = function (this: QueryClient, args: BranchRunAr
   return this.executeNamed("branchRun", buildBranchRun(args), opts);
 };
 
+/** A page of the signed-in owner's calendar occurrences, including events that started before the half-open window. The opaque cursor continues the same person's window. */
+export interface CalendarOccurrencesInWindowArgs {
+  windowStart: string;
+  windowEnd: string;
+  cursor?: string;
+}
+
+export function buildCalendarOccurrencesInWindow(args: CalendarOccurrencesInWindowArgs): string {
+  const parts: string[] = [];
+  parts.push("windowStart: " + renderMemQLValue(args.windowStart));
+  parts.push("windowEnd: " + renderMemQLValue(args.windowEnd));
+  if (args.cursor !== undefined) parts.push("cursor: " + renderMemQLValue(args.cursor));
+  return "builtin calendarOccurrencesInWindow(" + parts.join(", ") + ")";
+}
+
+declare module "./query.js" {
+  interface QueryClient {
+    calendarOccurrencesInWindow(args: CalendarOccurrencesInWindowArgs, opts?: QueryCallOptions): Promise<Result>;
+  }
+}
+
+QueryClient.prototype.calendarOccurrencesInWindow = function (this: QueryClient, args: CalendarOccurrencesInWindowArgs = {} as CalendarOccurrencesInWindowArgs, opts?: QueryCallOptions): Promise<Result> {
+  return this.executeNamed("calendarOccurrencesInWindow", buildCalendarOccurrencesInWindow(args), opts);
+};
+
 /** The media servers rooms are placed on.
 THE CLUSTER OWNER'S. The servers are the cluster's, so the list admits a cluster owner and nobody else, a check the handler makes: the calls part, held by role or granted through an organization, is not enough. EVERY ACTIVE SERVER, one row each: {id, provider, publicUrl, region, seats, state, createdAt}. NEVER A CREDENTIAL, never the name of the secret holding one, and never the control address, which only the engine uses. `provider` is the value the environment recorded (docker-local or hetzner); nothing decides by it. */
 export interface CallsMediaServersArgs {

@@ -1,0 +1,179 @@
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+import type { Connection, Row } from "@znasllc-io/memql-sdk-core/client";
+import { CalendarApp } from "../../src/apps/calendar/CalendarApp";
+import { dayLabel, eventDraft, eventFrom, eventTime, eventValues } from "../../src/apps/calendar/events";
+import { dayOf } from "../../src/kit/CalendarMonth";
+import { instantToLocal } from "../../src/apps/email/when";
+import { disposeSessionCollections } from "../../src/live/sessionCollections";
+import { CONFIRM_SETTLE_MS } from "../../src/kit/pressHold";
+import { installSeededAccess } from "../seededAccess";
+import { scrollNextPage } from "../scrollNextPage";
+import { rowsResult, withSession } from "../email/harness";
+
+const session = vi.hoisted(() => ({ connection: null as unknown as Connection, linkRead: vi.fn() }));
+vi.mock("../../src/apps/calendar/linkAPI", () => ({ useCallkeyLinkAPI: () => ({ active: true, call: session.linkRead }) }));
+vi.mock("../../src/live/connection", () => ({ useOsConnection: () => session.connection }));
+afterEach(() => { disposeSessionCollections(session.connection); });
+
+const day = { year: 2026, month: 10, day: 28 };
+function fixture(events: Row[] = [], role = "writer", occurrences?: Row[], nextOccurrences?: Row[]) {
+  const query = {
+    calendarOccurrencesInWindow: vi.fn(async ({ cursor }: { windowStart: string; windowEnd: string; cursor?: string }) => {
+      if (cursor) return rowsResult([{ occurrences: nextOccurrences, nextCursor: "" }]);
+      return rowsResult([{ occurrences: occurrences ?? events.map(event => ({ ...event, occurrenceId: event.id, recurrenceStatus: "single" })), nextCursor: nextOccurrences ? "more-occurrences" : "" }]);
+    }),
+    calendarEventById: vi.fn(async ({ eventId }: { eventId: string }) => rowsResult(events.filter(event => event.id === eventId))),
+    createCalendarEvent: vi.fn(async ({ eventId, ...fields }: { eventId: string } & Row) => { events.push({ id: eventId, source: "native", ...fields }); }),
+    updateCalendarEvent: vi.fn(async ({ eventId, payload }: { eventId: string; payload: Row }) => Object.assign(events.find(event => event.id === eventId)!, payload)),
+    deleteCalendarEvent: vi.fn(async ({ eventId }: { eventId: string }) => { events.splice(events.findIndex(e => e.id === eventId), 1); }),
+  };
+  session.connection = { query, status: "connected" } as unknown as Connection;
+  installSeededAccess(role);
+  const content = (sectionId: string) => withSession(<CalendarApp sectionId={sectionId} navigate={() => {}} askContext={() => {}} />, { role });
+  session.linkRead.mockReset().mockResolvedValue({ links: [] });
+  const view = render(content("agenda"));
+  return { ...query, section: (sectionId: string) => view.rerender(content(sectionId)) };
+}
+
+it("creates, renames and removes a personal event through the agenda", async () => {
+  const query = fixture();
+  await screen.findByText("No events");
+  fireEvent.click(screen.getByRole("button", { name: "Add event" }));
+  fireEvent.change(screen.getByLabelText("Title"), { target: { value: "Studio review" } });
+  await new Promise(resolve => setTimeout(resolve, CONFIRM_SETTLE_MS + 10));
+  fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+  await new Promise(resolve => setTimeout(resolve, CONFIRM_SETTLE_MS + 10));
+  fireEvent.click(screen.getByRole("button", { name: "Add event" }));
+  await waitFor(() => expect(query.createCalendarEvent).toHaveBeenCalledTimes(1));
+  expect(query.createCalendarEvent.mock.calls[0]![0]).toMatchObject({ title: "Studio review", allDay: false, eventId: expect.any(String) });
+  fireEvent.click(await screen.findByRole("button", { name: /Studio review/ }));
+  fireEvent.click(await screen.findByRole("button", { name: "Edit event" }));
+  fireEvent.change(screen.getByLabelText("Title"), { target: { value: "Design review" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+  await waitFor(() => expect(query.updateCalendarEvent.mock.calls[0]?.[0].payload).toEqual({ title: "Design review" }));
+  fireEvent.click(await screen.findByRole("button", { name: /Design review/ }));
+  fireEvent.click(await screen.findByRole("button", { name: "Delete event" }));
+  expect(query.deleteCalendarEvent).not.toHaveBeenCalled();
+  await waitFor(() => {
+    fireEvent.click(screen.getByRole("button", { name: "Confirm deletion" }));
+    expect(query.deleteCalendarEvent).toHaveBeenCalledTimes(1);
+  });
+  await screen.findByText("No events");
+});
+
+it("opens the chosen occurrence while mutations and edit fields refer to the original series", async () => {
+  const start = new Date(2026, 9, 7, 11);
+  const seed = { id: "series-1", title: "Writing group", source: "native", recurrence: "FREQ=DAILY",
+    startsAt: start.toISOString(), endsAt: new Date(2026, 9, 9, 12).toISOString(), createdAt: start.toISOString() };
+  // A multi-day daily event can have overlapping occurrences on a single day.
+  const instances = [27, 28].map(date => ({ ...seed, occurrenceId: "series-1/" + date, recurrenceStatus: "expanded",
+    startsAt: new Date(2026, 10, date, 11).toISOString(), endsAt: new Date(2026, 10, date + 2, 12).toISOString() }));
+  const query = fixture([seed], "writer", instances);
+  const rows = await screen.findAllByRole("button", { name: /Writing group/ });
+  expect(rows).toHaveLength(2);
+  expect(rows[1]!.textContent).toContain(eventTime(eventFrom(instances[1]!)));
+  fireEvent.click(rows[1]!);
+  await screen.findByText(dayLabel(dayOf(new Date(instances[1]!.startsAt))));
+  expect(query.calendarEventById).toHaveBeenCalledWith({ eventId: seed.id }, expect.anything());
+  fireEvent.click(screen.getByRole("button", { name: "Edit series" }));
+  expect((screen.getByLabelText("Starts") as HTMLInputElement).value).toEqual(instantToLocal(start));
+  fireEvent.change(screen.getByLabelText("Location"), { target: { value: "Library" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+  await waitFor(() => expect(query.updateCalendarEvent).toHaveBeenCalledWith({ eventId: seed.id, payload: { location: "Library" } }));
+  expect(query.calendarOccurrencesInWindow.mock.calls.at(-1)?.[0].windowStart).toBe(query.calendarOccurrencesInWindow.mock.calls[0]?.[0].windowStart);
+  fireEvent.click((await screen.findAllByRole("button", { name: /Writing group/ }))[0]!);
+  fireEvent.click(await screen.findByRole("button", { name: "Delete series" }));
+  await screen.findByText(/Remove every occurrence/);
+  expect(query.deleteCalendarEvent).not.toHaveBeenCalled();
+  await waitFor(() => {
+    fireEvent.click(screen.getByRole("button", { name: "Confirm deletion" }));
+    expect(query.deleteCalendarEvent).toHaveBeenCalledWith({ eventId: seed.id });
+  });
+});
+
+it("shows an unsupported rule as an undated notice, keeps its details accessible and preserves its explicit start", async () => {
+  const seed = { id: "series-2", title: "On-call reminders", source: "native", startsAt: "2026-11-01T12:00:00Z",
+    recurrence: "DTSTART:20261101T120000Z\nRRULE:FREQ=MINUTELY" };
+  fixture([seed], "writer", [{ ...seed, occurrenceId: "series-2/unsupported", recurrenceStatus: "unsupported", startsAt: "", endsAt: "" }]);
+  const entry = await screen.findByRole("button", { name: /On-call reminders/ });
+  expect(entry.textContent).toContain("Dates unavailable");
+  expect(entry.textContent).not.toContain(eventTime(eventFrom(seed)));
+  fireEvent.click(entry);
+  await screen.findByText("Series starts");
+  expect(screen.queryByText("Invalid Date")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Edit series" }));
+  expect(screen.getByLabelText("Starts").matches(":disabled")).toBe(true);
+  expect(screen.getByLabelText("Title").matches(":enabled")).toBe(true);
+});
+
+it("retains the series wall-clock offset when rescheduling a rule with an implicit start", () => {
+  const series = eventFrom({ id: "evening", recurrence: "FREQ=WEEKLY;BYDAY=WE", startsAt: "2026-12-02T22:00:00-08:00" });
+  const target = new Date("2026-12-03T23:00:00-08:00");
+  const value = eventValues({ ...eventDraft(day, series), start: instantToLocal(target) }, series).value;
+  expect(value?.startsAt).toBe("2026-12-03T23:00:00-08:00");
+});
+
+it("continues a sparse source page before declaring the day empty", async () => {
+  const row = { id: "point", title: "Evening reminder", startsAt: "2026-11-28T23:00:00Z", occurrenceId: "point@evening", recurrenceStatus: "expanded" };
+  const query = fixture([], "writer", [], [row]);
+  await waitFor(() => expect(document.querySelector(".os-next-page-sentinel")).toBeTruthy());
+  expect(screen.queryByText("No events")).toBeNull();
+  await scrollNextPage();
+  await screen.findByRole("button", { name: /Evening reminder/ });
+  expect(query.calendarOccurrencesInWindow.mock.calls.at(-1)?.[0]).toMatchObject({ cursor: "more-occurrences" });
+});
+
+it("keeps externally managed bookings readable without offering local edits", async () => {
+  const event = { id: "booking-1", title: "Booked call", startsAt: new Date().toISOString(), source: "externalSync", externalRef: "callkey:booking-1" };
+  fixture([event], "writer");
+  fireEvent.click(await screen.findByRole("button", { name: /Booked call/ }));
+  await screen.findByText(/Manage this booking in Callkey/);
+  expect(screen.queryByRole("button", { name: "Edit event" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Delete event" })).toBeNull();
+});
+
+it("preserves a draft when the user visits Calendar settings", async () => {
+  const ui = fixture();
+  await screen.findByText("No events");
+  fireEvent.click(screen.getByRole("button", { name: "Add event" }));
+  fireEvent.change(screen.getByLabelText("Title"), { target: { value: "Draft meeting" } });
+  ui.section("settings");
+  await screen.findByText("Linked Callkeys");
+  ui.section("agenda");
+  expect((screen.getByLabelText("Title") as HTMLInputElement).value).toBe("Draft meeting");
+  expect(ui.createCalendarEvent).not.toHaveBeenCalled();
+});
+
+it.each(["active", "detached", "unavailable"])("allows removing a synced event only after verifying its grant is detached (%s)", async state => {
+  fixture([{ id: "projected", title: "Synced call", source: "externalSync", externalRef: "callkey:booking:grant-id", startsAt: new Date().toISOString() }]);
+  if (state === "unavailable") session.linkRead.mockRejectedValue(new Error("Cannot establish link state"));
+  else session.linkRead.mockResolvedValue({ links: state === "active" ? [{ id: "grant-id" }] : [] });
+  fireEvent.click(await screen.findByRole("button", { name: /Synced call/ }));
+  await waitFor(() => expect(session.linkRead).toHaveBeenCalledWith("links"));
+  expect(screen.queryByRole("button", { name: "Edit event" })).toBeNull();
+  if (state === "detached") await screen.findByRole("button", { name: "Delete event" });
+  else expect(screen.queryByRole("button", { name: "Delete event" })).toBeNull();
+});
+
+it("does not offer writers’ actions to a reader", async () => {
+  fixture([{ id: "mine", title: "Personal reminder", source: "native", startsAt: new Date().toISOString() }], "reader");
+  expect(screen.queryByRole("button", { name: "Add event" })).toBeNull();
+  fireEvent.click(await screen.findByRole("button", { name: /Personal reminder/ }));
+  await screen.findByText("Time zone");
+  expect(screen.queryByRole("button", { name: "Edit event" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Delete event" })).toBeNull();
+});
+
+it("uses exclusive local midnights for multi-day events, preserves point reminders and rejects inverted times", () => {
+  const draft = eventDraft(day);
+  const spanning = eventValues({ ...draft, allDay: true, lastDay: { ...day, day: 30 } });
+  expect(spanning.value?.startsAt).toEqual(new Date(2026, 10, 28).toISOString());
+  expect(spanning.value?.endsAt).toEqual(new Date(2026, 11, 1).toISOString());
+  expect(eventValues({ ...draft, end: "" }).value?.endsAt).toBeUndefined();
+  expect(eventValues({ ...draft, end: draft.start }).error).toBeTruthy();
+  const legacy = eventFrom({ id: "old", source: "native", allDay: true, startsAt: "2026-11-28T00:00:00+02:00" });
+  const legacyEdit = eventValues({ ...eventDraft(day, legacy), title: "Rename only" }, legacy);
+  expect(legacyEdit.value?.startsAt).toBe(legacy.startsAt);
+  expect(legacyEdit.value?.endsAt).toBeUndefined();
+});

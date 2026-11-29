@@ -4342,6 +4342,43 @@ func EventsByDayBuild(args EventsByDayArgs) string {
 	return b.String()
 }
 
+// EventsInWindow -- Events intersecting the caller's half-open window. A reminder with no end is shown at its start. An all-day event without an explicit end occupies one day. With includeSeries, also return earlier recurring seeds for the occurrence-page reader.
+//
+// Bound concept: v1:calendar:calendarEvent (machine-readable: BoundConcepts["eventsInWindow"] in generated_concepts.go).
+type EventsInWindowArgs struct {
+	WindowStart      string
+	WindowEnd        string
+	IncludeSeries    bool
+	IncludeSeriesSet bool // set true to send includeSeries; required because zero-value bool is ambiguous
+}
+
+// EventsInWindow calls the engine query eventsInWindow.
+func (qc *QueryClient) EventsInWindow(ctx context.Context, args EventsInWindowArgs) (*Result, error) {
+	call := EventsInWindowBuild(args)
+	return qc.executeNamed(ctx, "eventsInWindow", call)
+}
+
+func EventsInWindowBuild(args EventsInWindowArgs) string {
+	var b strings.Builder
+	b.WriteString("query eventsInWindow(")
+	b.WriteString("windowStart: ")
+	b.WriteString(quoteMemQL(args.WindowStart))
+	if b.Len() > 21 {
+		b.WriteString(", ")
+	}
+	b.WriteString("windowEnd: ")
+	b.WriteString(quoteMemQL(args.WindowEnd))
+	if args.IncludeSeriesSet {
+		if b.Len() > 21 {
+			b.WriteString(", ")
+		}
+		b.WriteString("includeSeries: ")
+		b.WriteString(fmt.Sprintf("%v", args.IncludeSeries))
+	}
+	b.WriteString(")")
+	return b.String()
+}
+
 // ExistingCluster -- Returns the existing cluster record, if any
 //
 // Bound concept: v1:cluster:cluster (machine-readable: BoundConcepts["existingCluster"] in generated_concepts.go).

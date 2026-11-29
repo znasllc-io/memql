@@ -1,6 +1,7 @@
 package calls
 
 import (
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -10,6 +11,8 @@ import (
 type CalendarEvent struct {
 	UID, Summary, Description, URL, ProductID string
 	Start, End, Stamp                         time.Time
+	Sequence                                  int
+	Cancelled                                 bool
 }
 
 const (
@@ -50,7 +53,15 @@ func RenderICS(e CalendarEvent) []byte {
 	line("DTEND:" + e.End.UTC().Format(icsTimeLayout))
 	line("SUMMARY:" + icsText.Replace(e.Summary))
 	line("DESCRIPTION:" + icsText.Replace(e.Description))
-	line("URL:" + e.URL)
+	if e.URL != "" {
+		line("URL:" + e.URL)
+	}
+	if e.Sequence > 0 {
+		line("SEQUENCE:" + strconv.Itoa(e.Sequence))
+	}
+	if e.Cancelled {
+		line("STATUS:CANCELLED")
+	}
 	line("END:VEVENT")
 	line("END:VCALENDAR")
 	return []byte(sb.String())

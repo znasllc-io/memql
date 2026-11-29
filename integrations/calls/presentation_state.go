@@ -36,6 +36,10 @@ func (p presentationAdmission) matches(seat seatRow) bool {
 	return p.SeatID == seat.ID && p.Identity == seat.Identity && p.JoinedAt.Equal(seat.JoinedAt) && seat.occupying()
 }
 func (s *Service) presentationAdmission(ctx context.Context, r roomRow, seat seatRow) (presentationAdmission, callrules.GrantSpec, error) {
+	return s.presentationAdmissionForSeats(ctx, r, seat, nil)
+}
+
+func (s *Service) presentationAdmissionForSeats(ctx context.Context, r roomRow, seat seatRow, seats *[]seatRow) (presentationAdmission, callrules.GrantSpec, error) {
 	p := presentationAdmission{SeatID: seat.ID, Identity: seat.Identity, Name: seat.DisplayName, Kind: seat.Kind, JoinedAt: seat.JoinedAt}
 	base, e := callrules.GrantFor(callrules.SeatKind(seat.Kind))
 	if e != nil {
@@ -45,7 +49,7 @@ func (s *Service) presentationAdmission(ctx context.Context, r roomRow, seat sea
 	if !seat.occupying() || seat.RoomID != r.ID {
 		return p, base, accountRefusal("presentation_admission_changed")
 	}
-	resource, e := s.mediaResourceIdentityAllowed(ctx, r, seat.Identity)
+	resource, e := s.mediaResourceSeatAllowed(ctx, r, seat)
 	if e != nil {
 		return p, base, e
 	}
@@ -74,7 +78,7 @@ func (s *Service) presentationAdmission(ctx context.Context, r roomRow, seat sea
 	if e != nil {
 		return p, base, e
 	}
-	if e = s.checkMediaBinding(ctx, r, b); e != nil {
+	if e = s.checkMediaBindingSeats(ctx, r, b, true, seats); e != nil {
 		return p, base, e
 	}
 	return p, base, nil
@@ -82,7 +86,7 @@ func (s *Service) presentationAdmission(ctx context.Context, r roomRow, seat sea
 
 // Only concrete native loss releases workflow-owned permissions. A failed read
 // is not evidence that a presenter left or that the account lost entitlement.
-func (s *Service) presentationCurrent(ctx context.Context, r roomRow, p presentationAdmission) (bool, error) {
+func (s *Service) presentationCurrent(ctx context.Context, r roomRow, p presentationAdmission, seats *[]seatRow) (bool, error) {
 	seat, e := s.store.seatByID(ctx, r.OwnerUserID, p.SeatID)
 	if e != nil {
 		return false, e
@@ -110,7 +114,7 @@ func (s *Service) presentationCurrent(ctx context.Context, r roomRow, p presenta
 			return false, nil
 		}
 	}
-	current, _, e := s.presentationAdmission(ctx, r, *seat)
+	current, _, e := s.presentationAdmissionForSeats(ctx, r, *seat, seats)
 	if e != nil {
 		switch callrules.ReasonOf(e) {
 		case "presentation_admission_changed", "presentation_resource_changed", "media_admission_closed", "media_session_closed", "media_account_closed", "delegation_inactive", "delegation_scope", "agent_acceptance_required", "agent_approval_changed", "agent_review_expired", "agent_review_closed", "agent_admission_closed":
@@ -124,6 +128,10 @@ func (s *Service) presentationCurrent(ctx context.Context, r roomRow, p presenta
 	return current.ResourceID == p.ResourceID && current.LeaseID == p.LeaseID, nil
 }
 func (s *Service) presentationEffective(ctx context.Context, r roomRow, v *workflowState) (bool, string, error) {
+	return s.presentationEffectiveForSeats(ctx, r, v, nil)
+}
+
+func (s *Service) presentationEffectiveForSeats(ctx context.Context, r roomRow, v *workflowState, seats *[]seatRow) (bool, string, error) {
 	if v == nil || v.Run == nil || v.Presentation == nil || !v.Presentation.Active {
 		return false, "", nil
 	}
@@ -151,7 +159,7 @@ func (s *Service) presentationEffective(ctx context.Context, r roomRow, v *workf
 		}
 		return false, "presentation_insights_unavailable", nil
 	}
-	current, e := s.presentationCurrent(ctx, r, p.Presenter)
+	current, e := s.presentationCurrent(ctx, r, p.Presenter, seats)
 	if e != nil {
 		return false, "", e
 	}
@@ -343,6 +351,10 @@ func (s *Service) drainMediaPermission(ctx context.Context, r roomRow, j *mediaS
 	return true, nil
 }
 func (s *Service) currentMediaGrant(ctx context.Context, r roomRow, b mediaSignalBinding) (callrules.GrantSpec, error) {
+	return s.currentMediaGrantForSeats(ctx, r, b, nil)
+}
+
+func (s *Service) currentMediaGrantForSeats(ctx context.Context, r roomRow, b mediaSignalBinding, seats *[]seatRow) (callrules.GrantSpec, error) {
 	base, e := callrules.GrantFor(callrules.SeatKind(b.Kind))
 	if e != nil {
 		return base, e
@@ -355,12 +367,20 @@ func (s *Service) currentMediaGrant(ctx context.Context, r roomRow, b mediaSigna
 	if e != nil {
 		return base, e
 	}
-	active, _, e := s.presentationEffective(ctx, r, v)
+	active, _, e := s.presentationEffectiveForSeats(ctx, r, v, seats)
 	if e != nil {
 		return callrules.GrantSpec{}, e
 	}
 	if !active {
 		return base, nil
+	}
+	if seats != nil {
+		for _, seat := range *seats {
+			if seat.ID == b.SeatID {
+				return presentationGrant(base, v.Presentation, seat, s.now()), nil
+			}
+		}
+		return base, accountRefusal("media_admission_closed")
 	}
 	seat, e := s.store.seatByID(ctx, r.OwnerUserID, b.SeatID)
 	if e != nil {

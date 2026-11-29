@@ -64,7 +64,7 @@ func (s *Service) processingSeatAuthorized(ctx context.Context, r roomRow, seat 
 		return false, nil
 	}
 	if seat.CredentialID != "" {
-		cred, e := s.store.credentialByID(ctx, r.OwnerUserID, seat.CredentialID)
+		cred, e := s.store.authenticationBinding(ctx, r.OwnerUserID, seat.CredentialID)
 		if e != nil {
 			return false, e
 		}

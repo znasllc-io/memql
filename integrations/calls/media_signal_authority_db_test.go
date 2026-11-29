@@ -252,3 +252,68 @@ func TestMediaSignalDatabaseReconcileRechecksSessionExpiryAfterInventory(t *test
 	require.Error(t, lease.Forward(ctx, func(context.Context) error { forwarded = true; return nil }))
 	require.False(t, forwarded)
 }
+
+// Live workflow transitions and media forwarding are serialized with departure.
+// A frame awaiting that gate must neither disappear early nor use old admission.
+func TestMediaSignalActiveFrameWaitsForBusyWorkflowAndRechecksAuthority(t *testing.T) {
+	for _, leave := range []bool{false, true} {
+		name := "still-admitted"
+		if leave {
+			name = "departed"
+		}
+		t.Run(name, func(t *testing.T) {
+			cw, host, start := mediaSignalFixture(t, "busy-workflow-"+name)
+			if cw == nil {
+				return
+			}
+			ctx := context.Background()
+			lease, err := cw.svc.BeginMediaSignal(ctx, start.Join.Pass)
+			require.NoError(t, err)
+			cw.media.setPresent(start.Call.ID, person(lease.Identity))
+			require.NoError(t, lease.Confirm(ctx))
+			seat, err := cw.svc.store.seatByID(ctx, cw.owner, host.SeatID)
+			require.NoError(t, err)
+			require.NotNil(t, seat)
+			release, err := cw.svc.gates(ctx, roomGate(start.Call.ID))
+			require.NoError(t, err)
+			defer release()
+			// The caller's admission deadline also bounds time queued on the gate.
+			short, cancel := context.WithTimeout(ctx, 150*time.Millisecond)
+			err = lease.Forward(short, func(context.Context) error {
+				t.Fatal("a frame was forwarded after its admission deadline")
+				return nil
+			})
+			cancel()
+			require.Error(t, err)
+			var forwarded atomic.Int32
+			result := make(chan error, 1)
+			go func() {
+				result <- lease.Forward(ctx, func(write context.Context) error {
+					deadline, ok := write.Deadline()
+					if !ok || time.Until(deadline) > mediaForwardBound {
+						return context.DeadlineExceeded
+					}
+					forwarded.Add(1)
+					return nil
+				})
+			}()
+			select {
+			case err := <-result:
+				t.Fatalf("frame finished while a workflow held its gate: %v", err)
+			case <-time.After(350 * time.Millisecond):
+			}
+			if leave {
+				require.NoError(t, cw.svc.store.updateSeat(ctx, cw.owner, *seat, map[string]any{"status": seatLeft}, cw.clock.Now()))
+			}
+			release()
+			err = <-result
+			if leave {
+				require.ErrorContains(t, err, "media_admission_closed")
+				require.Zero(t, forwarded.Load())
+			} else {
+				require.NoError(t, err)
+				require.EqualValues(t, 1, forwarded.Load())
+			}
+		})
+	}
+}

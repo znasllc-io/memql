@@ -1,17 +1,5 @@
-// mutations.memql
-//
-// Write surface for the app-native calendar (#642). The calendar tool's
-// create/update/delete actions and the frontend call these. Native is
-// the only writer in v1: create stamps source="native" and stamps
-// ownerUserId from actor.userId so every row is caller-owned (the
-// per-row authz guard). Update + delete are partial updates BY ID and
-// are NOT themselves ownership-gated: the calendar tool reads the row
-// through the owner-scoped calendarEventById first, but these are also
-// exposed as typed SDK methods on `conn.query`, where nothing performs
-// that read. So the guard is a convention in one caller, not
-// enforcement -- see memql#2991. updateCalendarEvent re-stamps
-// ownerUserId so a caller cannot at least FORGE ownership through the
-// payload splat (memql#2988).
+// Native events belong to the caller. The engine checks the existing row's owner
+// before merging each write. A linked booking projection is server-managed.
 
 /// Create a native calendar event owned by the authenticated caller. ownerUserId is stamped from
 /// actor.userId (caller-scoped write); createdAt + createdBy are engine-stamped row intrinsics (NOT
@@ -78,8 +66,7 @@ mutation calendarEvent updateCalendarEvent {
 /// Soft-delete a calendarEvent by stamping deleted=true. The time-series row survives for history +
 /// so a future external-sync reconciler can propagate the deletion upstream; queries hide it via
 /// isNotDeleted. Writes a field map, not a payload splat, so it carries no memql#2988-style
-/// forging hole. It is NOT ownership-gated on the target row, though: the calendar tool reads
-/// through the owner-scoped calendarEventById first, but a direct SDK caller does not (memql#2991).
+/// forging hole. The engine checks ownership on the stored row before merging the update.
 mutation calendarEvent deleteCalendarEvent {
   args {
     eventId  string!
@@ -87,6 +74,34 @@ mutation calendarEvent deleteCalendarEvent {
   update {
     id: args.eventId
     deleted: true
+  }
+}
+
+/// Persist the current booking projection under the linked person's identity. Its stable id and
+/// fenced prior version make retries converge, including a retry after the write response is lost.
+/// actor.userId proves calendar ownership. Only a validated source booking and active Callkey link
+/// authorize writing its source marker and revision.
+@serverOnly
+@actor
+mutation calendarEvent saveLinkedCalendarEvent {
+  args {
+    eventId string!
+    externalRef string!
+    title string!
+    startsAt datetime!
+    endsAt datetime!
+    deleted bool!
+    versionTime datetime!
+  }
+  insert {
+    accept { title, startsAt, endsAt, externalRef, deleted }
+    stamp {
+      id: args.eventId
+      createdAt: args.versionTime
+      ownerUserId: actor.userId
+      allDay: false
+      source: "externalSync"
+    }
   }
 }
 

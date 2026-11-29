@@ -1257,21 +1257,43 @@ func (s *Service) joinGated(ctx context.Context, site callrules.SiteRef, room ro
 	}
 	*current = funded
 	if taken.Host {
-		if err := s.hostIsBack(fresh, owner, *current, now); err != nil {
+		if err := s.hostIsIn(fresh, owner, *current, taken, now); err != nil {
 			return callrules.JoinResult{}, out, seatRow{}, err
 		}
 	}
 	return callrules.JoinResult{Outcome: callrules.OutcomeAdmit}, out, taken, nil
 }
 
-// hostIsBack clears a room's record that its last host left (hostLeftAt), now that a host
-// seat is in the call again, fenced on the version the caller holds. A room with no such
-// record is not written.
-func (s *Service) hostIsBack(ctx context.Context, owner string, room roomRow, now time.Time) error {
-	if room.HostLeftAt.IsZero() {
+// hostIsIn records on a room what a host seat's admission changes, in one write fenced on
+// the version the caller holds. A room neither change applies to is not written.
+//
+// The record that its last host left (hostLeftAt) is cleared: a host is in the call again,
+// so the countdown stops.
+//
+// A room that names no host seat takes this one. A room is created naming its opener only
+// when the opener is a host, and a booked call's guest may open the room before the host
+// arrives (host.go: the host is whoever joins with the host link). Until this was recorded,
+// such a room named no host for the rest of the call, and the two readers of hostSeatId
+// refused the person who booked it: they were not the call's default facilitator
+// (workflowDesignatedFacilitator), so they could neither run the booking's skill nor
+// control what is presented, and the room had no family guardian seat (familyRoomState).
+// A room that already names a host seat keeps it, whether that seat opened the room or was
+// handed the call (handOver): a second host seat is a cohost, and one facilitator is decided
+// by the seat the room names. A host who comes back as a new seat while the named seat is
+// gone therefore reclaims the role explicitly (reclaim_facilitator); this does not move it
+// for them.
+func (s *Service) hostIsIn(ctx context.Context, owner string, room roomRow, seat seatRow, now time.Time) error {
+	fields := map[string]any{}
+	if !room.HostLeftAt.IsZero() {
+		fields["hostLeftAt"] = ""
+	}
+	if room.HostSeatID == "" {
+		fields["hostSeatId"] = seat.ID
+	}
+	if len(fields) == 0 {
 		return nil
 	}
-	return s.store.updateRoom(ctx, owner, room, map[string]any{"hostLeftAt": ""}, memql.VersionTimeAfter(room.Version, now))
+	return s.store.updateRoom(ctx, owner, room, fields, memql.VersionTimeAfter(room.Version, now))
 }
 
 // seatJoiner records on the joiner's session the seat a join gave them: a new session
@@ -1555,8 +1577,9 @@ func (s *Service) answerWaiting(ctx context.Context, site callrules.SiteRef, roo
 			return refuseJoin(callrules.ReasonOf(err)), seatRow{}, err
 		}
 		if seat.Host {
-			// A host is back in the call: the countdown stops (joinGated's note).
-			if err := s.hostIsBack(ctx, owner, room, now); err != nil {
+			// A host is in the call: the countdown stops (joinGated's note), and a room
+			// that named no host seat takes this one (hostIsIn).
+			if err := s.hostIsIn(ctx, owner, room, admittedSeat, now); err != nil {
 				return callrules.JoinResult{}, seatRow{}, err
 			}
 		}
@@ -1769,7 +1792,7 @@ func (s *Service) leaveGatedOptions(ctx context.Context, owner string, room room
 		if departure != nil {
 			leftAt = memql.VersionTimeAfter(seat.LeftAt, now)
 		}
-		fields["status"], fields["leftAt"] = seatLeft, leftAt
+		fields["status"], fields["leftAt"], fields["absentSince"] = seatLeft, leftAt, "" // An explicit leave ends any pending facilitator timer authority.
 		if err := s.store.updateSeat(fresh, owner, *seat, fields, memql.VersionTimeAfter(seat.Version, now)); err != nil {
 			return nil, false, err
 		}

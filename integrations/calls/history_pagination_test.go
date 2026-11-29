@@ -62,7 +62,7 @@ func TestHistoryPaginationRejectsIncompleteOrUnscopedPages(t *testing.T) {
 				}
 				result = inventoryResult(rows, "", false)
 			}
-			store := &Store{engine: inventoryEngineFunc(func(context.Context, string) (any, error) { return result, nil })}
+			store := NewStore(inventoryEngineFunc(func(context.Context, string) (any, error) { return result, nil }), nil)
 			rowsOut, more, err := store.historyForKey(context.Background(), "owner", "site", "key", rowString(historyPageFixture(0), "orderKey"), false)
 			require.Error(t, err)
 			require.Nil(t, rowsOut)
@@ -73,10 +73,10 @@ func TestHistoryPaginationRejectsIncompleteOrUnscopedPages(t *testing.T) {
 
 func TestHistoryPaginationKeepsNativeContinuationAndCancellation(t *testing.T) {
 	ctx := memql.ContextWithCursor(context.Background(), "unrelated incoming cursor")
-	store := &Store{engine: inventoryEngineFunc(func(ctx context.Context, _ string) (any, error) {
+	store := NewStore(inventoryEngineFunc(func(ctx context.Context, _ string) (any, error) {
 		require.Empty(t, memql.CursorFromContext(ctx), "history uses its authenticated orderKey, never an incoming native cursor")
 		return inventoryResult([]map[string]any{historyPageFixture(1)}, "native-continuation", true), nil
-	})}
+	}), nil)
 	rows, more, err := store.historyForKey(ctx, "owner", "site", "key", "", false)
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
@@ -98,10 +98,10 @@ func TestHistoryPaginationKeepsNativeContinuationAndCancellation(t *testing.T) {
 
 func TestHistoryPaginationOverviewIsLimitedAtReadBudget(t *testing.T) {
 	reads := 0
-	store := &Store{engine: inventoryEngineFunc(func(context.Context, string) (any, error) {
+	store := NewStore(inventoryEngineFunc(func(context.Context, string) (any, error) {
 		reads++
 		return inventoryResult([]map[string]any{historyPageFixture(reads)}, fmt.Sprint(reads), true), nil
-	})}
+	}), nil)
 	svc := &Service{store: store, now: func() time.Time { return time.Date(2026, 11, 21, 12, 0, 0, 0, time.UTC) }}
 	h := keyHolder{site: callrules.SiteRef{SiteID: "site", OwnerUserID: "owner"}, row: &sessionRow{KeyID: "key"}}
 	out, err := svc.historyOverview(context.Background(), h, 7)

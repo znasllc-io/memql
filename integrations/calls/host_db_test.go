@@ -473,6 +473,41 @@ func TestABookedCallWhoseHostNeverCameWaitsForItUntilItsEnd(t *testing.T) {
 	require.Equal(t, callrules.BookingEnded, cw.row(scheduledCallConcept, unhosted.ID)["status"], "the call ended and its booking did not")
 }
 
+// TestTheFirstHostAdmittedToACallAGuestOpenedIsItsHostSeat: a booked call's guest may open
+// its room before the host arrives, and that room is created naming no host seat. The
+// first host seat admitted to it is recorded as the room's host (Service.hostIsIn), which
+// is what makes the person who booked the call its default facilitator
+// (workflowDesignatedFacilitator) and its family guardian (familyRoomState). A second
+// holder of the host link is a cohost: the room keeps the seat it names.
+func TestTheFirstHostAdmittedToACallAGuestOpenedIsItsHostSeat(t *testing.T) {
+	cw := newCallWorld(t, "guestopensbooked", 50)
+	if cw == nil {
+		return
+	}
+	hostSeatOf := func(roomID string) string {
+		recorded, _ := cw.row(roomConcept, roomID)["hostSeatId"].(string)
+		return bare(recorded)
+	}
+	sc := cw.booked(cw.host(), 5*time.Minute, 60, "The guest opens it")
+	cw.advanceTo(sc.Start)
+	waits, _, err := cw.joinBy(callrules.JoinBody{Token: sc.GuestToken, Name: "Guest"})
+	require.NoError(t, err)
+	require.Equal(t, callrules.OutcomeWait, waits.Outcome)
+	roomID, _ := cw.bookingRoom(sc.ID)
+	require.Empty(t, hostSeatOf(roomID), "a guest's seat opened the room as its host")
+
+	in, host, err := cw.joinBy(callrules.JoinBody{HostToken: sc.HostToken, Name: "Host"})
+	require.NoError(t, err)
+	require.Equal(t, callrules.OutcomeAdmit, in.Outcome)
+	require.Equal(t, host.SeatID, hostSeatOf(roomID), "the host who arrived after the guest is not the room's host seat")
+
+	also, cohost, err := cw.joinBy(callrules.JoinBody{HostToken: sc.HostToken, Name: "Co-host"})
+	require.NoError(t, err)
+	require.Equal(t, callrules.OutcomeAdmit, also.Outcome)
+	require.NotEqual(t, host.SeatID, cohost.SeatID)
+	require.Equal(t, host.SeatID, hostSeatOf(roomID), "a second holder of the host link replaced the room's host seat")
+}
+
 // TestAHostWhoCameAndLeftABookedCallGetsTheCountdown: a host who was in a booked call and
 // left it after its start is counted from that leave, as in any call: the call ends
 // host_left the grace after it, its booked end still far off.

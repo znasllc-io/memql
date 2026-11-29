@@ -922,6 +922,11 @@ func (e *MemQLEngine) canonicalizeRelationshipComparisons(ctx context.Context, e
 			return expr
 		}
 		fieldName := strings.TrimSpace(n.Field.Parts[1])
+		if instant, ok := calendarRangeInstant(concept, fieldName, n.Operator, n.Value); ok {
+			bound := *n
+			bound.Value = instant
+			return &bound
+		}
 		canon, ok := e.canonicalizeRelationshipFieldValue(ctx, concept, fieldName, n.Value)
 		if !ok {
 			return expr
@@ -1733,6 +1738,10 @@ func compilePayloadComparison(path []string, op ComparisonOperator, value any) (
 	textExpr, err := buildJSONPathExpression(path)
 	if err != nil {
 		return compiledExpression{}, err
+	}
+
+	if instant, ok := value.(calendarInstant); ok {
+		return instant.compile(textExpr, op)
 	}
 
 	// Also build JSONB path expression for array operations (OpIn, OpOut)
@@ -2572,6 +2581,17 @@ func nodeMatchesComparison(node memorynodes.MemoryNode, cmp *ComparisonExpressio
 // compareScalarValues applies the same two rules the SQL does (one notion of
 // unset, typed comparisons).
 func matchJSONValue(value any, exists bool, op ComparisonOperator, expected any) (bool, error) {
+	if instant, ok := expected.(calendarInstant); ok {
+		stamp, ok := value.(string)
+		if !ok || stamp == "" {
+			return false, nil
+		}
+		actual, err := time.Parse(time.RFC3339Nano, stamp)
+		if err != nil {
+			return false, err
+		}
+		return compareTimestamp(actual, string(instant), op)
+	}
 	if !exists {
 		value = nil
 	}

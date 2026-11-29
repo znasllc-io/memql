@@ -2,8 +2,10 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"github.com/stretchr/testify/require"
 	"github.com/znasllc-io/memql/component/calls"
+	"github.com/znasllc-io/memql/component/memql"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -23,6 +25,10 @@ func (f *workflowHandlerFake) Resource(context.Context, calls.SiteRef, string, c
 	f.invoked++
 	return calls.ResourceResult{}, nil
 }
+func (f *workflowHandlerFake) WatchResources(_ context.Context, _ calls.Session, cursor string) (calls.ResourceWatchResult, error) {
+	f.invoked++
+	return calls.ResourceWatchResult{LibraryCursor: cursor}, nil
+}
 func TestWorkflowTransportRequiresOneTypedOperationAndHumanSession(t *testing.T) {
 	rig := newCallsRig(t)
 	svc := &workflowHandlerFake{callsFakeService: rig.svc}
@@ -33,6 +39,10 @@ func TestWorkflowTransportRequiresOneTypedOperationAndHumanSession(t *testing.T)
 		status int
 	}{
 		{`{"workflow":{"action":"catalog"}}`, false, 401},
+		{`{"resourceWatch":{"cursor":"a"}}`, false, 401},
+		{`{"resourceWatch":{"cursor":"a"}}`, true, 200},
+		{`{"resourceWatch":{"cursor":"a"},"resource":{"action":"list"}}`, true, 400},
+		{`{"resourceWatch":{"cursor":"a","keyId":"other"}}`, true, 400},
 		{`{"workflow":{"action":"catalog"}}`, true, 200},
 		{`{"resource":{"action":"list"}}`, true, 200},
 		{`{"workflow":{"action":"catalog"},"resource":{"action":"list"}}`, true, 400},
@@ -54,5 +64,15 @@ func TestWorkflowTransportRequiresOneTypedOperationAndHumanSession(t *testing.T)
 		h.ServeHTTP(rec, req)
 		require.Equal(t, tc.status, rec.Code, rec.Body.String())
 	}
-	require.Equal(t, 2, svc.invoked)
+	require.Equal(t, 3, svc.invoked)
+}
+
+func TestWorkflowControlContentionHasRetryableResponse(t *testing.T) {
+	for _, route := range []string{callsOpWorkflows, callsOpAgent} {
+		answer := callsAnswerFor(route, fmt.Errorf("acquiring room gate: %w", memql.ErrWriteGateBusy), calls.JoinResult{})
+		require.Equal(t, http.StatusServiceUnavailable, answer.status)
+		require.True(t, answer.known)
+		require.Equal(t, "call_controls_busy", answer.body.Reason)
+		require.EqualValues(t, 1000, answer.body.RetryAfterMs)
+	}
 }

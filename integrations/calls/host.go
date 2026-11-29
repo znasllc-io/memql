@@ -1096,7 +1096,7 @@ func (v roomView) abandonedHostAt() time.Time {
 
 // recordAbandonedHost freezes an ad hoc room's abandonment before a join/poll can
 // replace its expired host lease or create another host waiter. Merely requeueing is
-// not returning to the call: only hostIsBack after admission may clear this record.
+// not returning to the call: only hostIsIn after admission may clear this record.
 // Callers already hold the room/server gates and have read this load fresh; filtering
 // it to this room avoids extra queries and keeps other sites' rows out of the decision.
 func (s *Service) recordAbandonedHost(ctx context.Context, room roomRow, load serverLoad, policy callrules.Policy, now time.Time) (roomRow, error) {

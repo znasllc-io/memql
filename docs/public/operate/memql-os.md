@@ -251,6 +251,7 @@ Two consequences worth knowing:
 | **Cluster** | Readiness, modules, data origins, agents, and the audit trail |
 | **Training** | Training from Library files and reviewing knowledge |
 | **Materializer** | Making a new file from a description, from your data, or both |
+| **Calendar** | Your day’s events and linked Callkey bookings |
 | **Email** | Campaigns, automations, audiences, templates and, for owners and developers, the capture inbox |
 | **Stores** | Shopify store configuration, health, subscriptions, and mirror state |
 | **Users** | People, roles, invitations, enrolment, and sessions |
@@ -267,6 +268,26 @@ Access is granted by app and section through the engine's access model, not by a
 single universal role floor. The current roster is declared in
 `clients/os/src/apps/registry.tsx`. An app's presence does not grant permission
 to its operations. See [app access](auth/access-model.md).
+
+### Calendar
+
+Calendar currently opens the signed-in person's events. Cluster and account
+owners see their own calendars here too. Team-wide browsing is not available.
+
+Choose a day to see its agenda in your browser's time zone. Use **Add event**
+for a timed event, an all-day event, or a reminder with no end time. Select
+a native event to edit or remove it. A recurring event appears on each day it
+occupies. Selecting an occurrence opens the series, so editing or removing it
+affects the whole series. A repeat rule with a named time zone follows that
+zone through daylight-saving changes. Rules with only a numeric offset retain
+that offset. If the engine cannot expand a rule, the agenda shows a notice
+with a link to the series and still displays the day's other events.
+
+A linked Callkey checks busy intervals when calculating booking availability.
+Guests see the available slots. Personal OS events stay in MemQL OS. Creating or moving a booking updates its
+calendar event, and cancelling removes it from the agenda. Manage the booking
+in Callkey. After unlinking, a retained calendar copy can be removed from its
+event details. See [linking a Callkey](auth/identity-service.md#link-a-callkey-to-a-memql-account).
 
 ### Materializer
 

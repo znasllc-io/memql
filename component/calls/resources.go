@@ -66,11 +66,16 @@ type ResourceCapabilities struct {
 	Available        bool     `json:"available"`
 	Readiness        string   `json:"readiness"`
 }
+type ResourceWatchResult struct {
+	LibraryCursor string `json:"libraryCursor"`
+}
+
 type ResourceResult struct {
-	Resources    []ResourceInfo       `json:"resources"`
-	Publication  *ResourcePublication `json:"publication,omitempty"`
-	Capabilities ResourceCapabilities `json:"capabilities"`
-	Reason       string               `json:"reason,omitempty"`
+	LibraryCursor string               `json:"libraryCursor,omitempty"`
+	Resources     []ResourceInfo       `json:"resources"`
+	Publication   *ResourcePublication `json:"publication,omitempty"`
+	Capabilities  ResourceCapabilities `json:"capabilities"`
+	Reason        string               `json:"reason,omitempty"`
 }
 
 func ValidResourceSpec(r ResourceSpec) bool {

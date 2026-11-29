@@ -3,6 +3,7 @@ package calls
 import (
 	"context"
 	"encoding/json"
+	"time"
 
 	callrules "github.com/znasllc-io/memql/component/calls"
 	"github.com/znasllc-io/memql/component/memql"
@@ -26,7 +27,7 @@ func (s *Service) configuredSchedule(ctx context.Context, h keyHolder, req callr
 	if err != nil {
 		return none, err
 	}
-	release, err := s.gates(ctx, accountGate(h.row.KeyID), keyGate(h.row.KeyID), bookingGate(callID))
+	release, err := s.calendarBookingGates(ctx, h.site, h.row.KeyID, accountGate(h.row.KeyID), keyGate(h.row.KeyID), bookingGate(callID))
 	if err != nil {
 		return none, err
 	}
@@ -49,6 +50,9 @@ func (s *Service) configuredSchedule(ctx context.Context, h keyHolder, req callr
 	}
 	if current == nil && !isNew {
 		return none, callrules.ErrNotFound
+	}
+	if current != nil && current.PublicBooking != "" {
+		return none, accountRefusal("booking_page_management_required")
 	}
 	if current != nil {
 		if err := delegatedBookingAllowed(ctx, current); err != nil {
@@ -123,23 +127,8 @@ func (s *Service) configuredSchedule(ctx context.Context, h keyHolder, req callr
 			return none, callrules.Refuse(callrules.ErrConflict, callrules.ReasonStarted, "only an upcoming call can be rescheduled")
 		}
 	}
-	upcoming, err := s.upcoming(fresh, owner, h.row.KeyID, now, callID)
-	if err != nil {
+	if err = s.checkConfiguredBookingSlot(fresh, h.site, h.row.KeyID, callID, now, span, p, c, callrules.BookingAvailabilityRules{}); err != nil {
 		return none, err
-	}
-	if err = callrules.ValidateSchedule(now, span, p, upcoming); err != nil {
-		return none, callrules.BookingRefusal(err)
-	}
-	wallet, err := s.simulatedWallet(fresh, owner, h.site.SiteID, h.row.KeyID)
-	if err != nil {
-		return none, err
-	}
-	available, _, err := s.usageWalletAmounts(fresh, owner, h.site.SiteID, h.row.KeyID, wallet)
-	if err != nil {
-		return none, err
-	}
-	if available < callrules.PreviewReservation(c) {
-		return none, fundingConflict("insufficient_balance")
 	}
 	title := callTitle(want.title, span.Start)
 	if current != nil && want.title == "" {
@@ -174,4 +163,38 @@ func configuredBookingReply(b bookingRow, links callrules.CallLinks, host string
 		out.Configuration = &c
 	}
 	return out
+}
+
+// Configured bookings share the payer's ordinary busy intervals and available
+// wallet balance. A future booking holds time. Actual funds are reserved when
+// the first join opens its room. The caller holds the account and key gates.
+func (s *Service) checkConfiguredBookingSlot(ctx context.Context, site callrules.SiteRef, key, except string, now time.Time, span callrules.Interval, p callrules.Policy, c callrules.CallConfiguration, timing callrules.BookingAvailabilityRules) error {
+	upcoming, err := s.upcoming(ctx, site.OwnerUserID, key, now, except)
+	if err != nil {
+		return err
+	}
+	if err := upcoming.validate(now, span, p); err != nil {
+		return callrules.BookingRefusal(err)
+	}
+	if timing.BufferBeforeMinutes > 0 || timing.BufferAfterMinutes > 0 {
+		occupied := timing.BufferedInterval(span)
+		if callrules.ConflictsWith(occupied, upcoming.meetings) || callrules.ConflictsWith(occupied, upcoming.breaks) {
+			return callrules.BookingRefusal(callrules.ErrOverlaps)
+		}
+	}
+	if err := s.checkConnectedSlot(ctx, site, key, except, timing.BufferedInterval(span)); err != nil {
+		return err
+	}
+	wallet, err := s.simulatedWallet(ctx, site.OwnerUserID, site.SiteID, key)
+	if err != nil {
+		return err
+	}
+	available, _, err := s.usageWalletAmounts(ctx, site.OwnerUserID, site.SiteID, key, wallet)
+	if err != nil {
+		return err
+	}
+	if available < callrules.PreviewReservation(c) {
+		return fundingConflict("insufficient_balance")
+	}
+	return nil
 }

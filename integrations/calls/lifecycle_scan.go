@@ -14,7 +14,7 @@ import (
 // share them; a new process starts a fresh traversal. Every attempted effect
 // still rereads its rows under the existing cross-replica database gates.
 type lifecycleScans struct {
-	workflows, resources, legacyResources lifecycleScan
+	workflows, resources, legacyResources, calendarDeliveries lifecycleScan
 }
 
 type lifecycleScan struct {

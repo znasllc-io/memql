@@ -53,7 +53,29 @@ func (s *Service) Invite(ctx context.Context, sess callrules.Session, req callru
 		return callrules.InviteResult{}, err
 	}
 	key := callrules.Digest(pepper, []byte("invitation:"+site.SiteID+":"+target+":"+recipient))
-	release, err := s.gates(ctx, invitationSiteGate(site.SiteID), invitationTargetGate(target, req.BookingID != ""), invitationGate(key))
+	authorize := func(ctx context.Context) error {
+		_, current, _, _, err := s.invitationAuthority(ctx, sess, req)
+		if err == nil && target != current {
+			return callrules.ErrConflict
+		}
+		return err
+	}
+	build := func(ctx context.Context) (email.Message, error) {
+		message, err := s.store.invitationMessage(ctx, site, recipient, req.Token)
+		if err == nil && !startsAt.IsZero() {
+			when := startsAt.UTC().Format(time.RFC1123)
+			message.TextBody += "\n\nScheduled for " + when + "."
+			message.HTMLBody = strings.Replace(message.HTMLBody, "</body>", "<p>Scheduled for "+when+".</p></body>", 1)
+		}
+		return message, err
+	}
+	return s.deliverInvitation(ctx, site, target, invitationTargetGate(target, req.BookingID != ""), key, authorize, build)
+}
+
+// Invitation and booking mail share one provider receipt and admission budget.
+// Callers supply the authority check for their particular link and revision.
+func (s *Service) deliverInvitation(ctx context.Context, site callrules.SiteRef, target, targetGate, key string, authorize func(context.Context) error, build func(context.Context) (email.Message, error)) (callrules.InviteResult, error) {
+	release, err := s.gates(ctx, invitationSiteGate(site.SiteID), targetGate, invitationGate(key))
 	if err != nil {
 		return callrules.InviteResult{}, err
 	}
@@ -64,12 +86,8 @@ func (s *Service) Invite(ctx context.Context, sess callrules.Session, req callru
 		}
 	}()
 	fresh := memql.ContextWithFreshRead(ctx)
-	_, currentTarget, _, _, err := s.invitationAuthority(fresh, sess, req)
-	if err != nil {
+	if err = authorize(fresh); err != nil {
 		return callrules.InviteResult{}, err
-	}
-	if currentTarget != target {
-		return callrules.InviteResult{}, callrules.ErrConflict
 	}
 	prior, err := s.store.invitationByID(fresh, site.OwnerUserID, key)
 	if err != nil {
@@ -121,14 +139,9 @@ func (s *Service) Invite(ctx context.Context, sess callrules.Session, req callru
 		}
 		return callrules.InviteResult{}, invitationLimited(delay)
 	}
-	message, err := s.store.invitationMessage(fresh, site, recipient, req.Token)
+	message, err := build(fresh)
 	if err != nil {
 		return callrules.InviteResult{}, callrules.ErrInvitationUnavailable
-	}
-	if !startsAt.IsZero() {
-		when := startsAt.UTC().Format(time.RFC1123)
-		message.TextBody += "\n\nScheduled for " + when + "."
-		message.HTMLBody = strings.Replace(message.HTMLBody, "</body>", "<p>Scheduled for "+when+".</p></body>", 1)
 	}
 	if err := message.Validate(); err != nil {
 		return callrules.InviteResult{}, callrules.ErrInvitationUnavailable
@@ -169,7 +182,7 @@ func (s *Service) Invite(ctx context.Context, sess callrules.Session, req callru
 	if err = s.store.writeInvitation(fresh, site.OwnerUserID, receipt, prior == nil, now); err != nil {
 		return callrules.InviteResult{}, err
 	}
-	if _, _, _, _, err = s.invitationAuthority(memql.ContextWithFreshRead(ctx), sess, req); err != nil {
+	if err = authorize(memql.ContextWithFreshRead(ctx)); err != nil {
 		// No provider send happened. Persist that fact so a later authorized retry
 		// cannot be trapped behind an ambiguous-delivery receipt.
 		receipt.Status = "retryable"

@@ -20,7 +20,17 @@ classes: |
   # package alarm while a new test was 0s and 3s old; the same shard took 838s
   # on the tree before it. Give the suite headroom; keep every test and its
   # operation deadlines.
-  db      memql     component/memql     1200s    serial    2
+  # On 2026-11-29 the suite exhausted the 1200s alarm on the bounded AKS
+  # runner (main's 27f026351 push run, db-tests#1, 1201s) after passing in
+  # the three push runs before it, whose steps took 22 to 26 minutes. That
+  # push changed this package by one 60-line test, so the suite had reached
+  # its budget rather than gained a slow test; with this lane's flags the
+  # same tree plus the Callkey landing passes in 1115s on a loaded laptop
+  # with no test hanging. NOT read: which test the alarm named, because the
+  # run's check keeps only the last lines of the output. 1800s keeps 1.5
+  # times the budget the suite just reached; keep every test and its
+  # operation deadlines.
+  db      memql     component/memql     1800s    serial    2
   # 300s until 2026-11-29. The package hardening (908dee8d2) and the email
   # package work add about twenty package analyses, each booting the engine
   # over the whole DSL tree, and main's push run for 908dee8d2 exhausted 300s
@@ -111,11 +121,25 @@ classes: |
   # on a laptop; where each alarm caught it the runner was 1.40 to 1.65 times
   # slower, so a slow complete pass takes about 1150s to 1360s. (Unmeasured as
   # the cause: the runner's database service holds only the namespace's
-  # default quarter-core request.) 1800s keeps 1.3 times the slowest. The
+  # default quarter-core request.) 1800s kept 1.3 times the slowest.
+  # By 2026-11-28 the suite had grown to 555 tests (1,044 cases with their
+  # subtests). The 40 that arrived with the bookings, calendar, Skills and
+  # facilitator work are 16% of its time, 150s of it one test that takes
+  # every published skill version through a real room
+  # (TestWorkflowCatalogDatabaseFacilitatorAndParticipant). With this lane's
+  # flags a complete pass took 2079s on a laptop running other builds (load
+  # averages 18 to 58), and under that load the 1800s alarm had already
+  # ended one pass in which no finished test had failed. Unmeasured on the
+  # bounded AKS runner with those 40. Measured there without them: the
+  # longest db-tests shard of main's 908dee8d2 push run took 2190s. If that
+  # is the shard holding this class, as on 62d0d4711, and the 555s of setup
+  # below still holds, this class took about 1640s of the 1800s it had, so
+  # the alarm was already within a tenth of a passing run. 16% more is about
+  # 1900s, and 2700s keeps 1.4 times that. The
   # db-tests step's timeout in memql-package.yaml must exceed this class plus
   # the shard's setup, 555s on main's a734eb107 run: raise both together
   # (pipeline_db_tests_test.py's
   # test_db_step_timeout_outlasts_the_largest_class_and_its_shard_setup).
   # Keep every test and its operation deadlines.
-  db      calls     integrations/calls  1800s    serial    1
+  db      calls     integrations/calls  2700s    serial    1
   db      default   -                   180s     -         2

@@ -1282,3 +1282,39 @@ func TestCallsAQueryStringTravelsNoFurther(t *testing.T) {
 		}
 	}
 }
+
+func TestBookingPageProfileKeepsNativeBookingLimitsAndBudgetsSeparate(t *testing.T) {
+	up := newAccessUpstream(t)
+	h := callsHandler(t, callsSite(nil), up.server.URL)
+	send := func(contentType, body string) *httptest.ResponseRecorder {
+		r := accessRequest(http.MethodPost, "/_memql/calls/schedule", body)
+		r.Header.Set("Content-Type", contentType)
+		return serveAccess(h, r)
+	}
+	const profile = "application/json; profile=booking-page"
+	large := strings.Repeat("x", 4097)
+	if rec := send("application/json", large); rec.Code != 413 {
+		t.Fatalf("legacy cap: %d", rec.Code)
+	}
+	if rec := send(profile, large); rec.Code != 200 {
+		t.Fatalf("profile cap: %d", rec.Code)
+	}
+	if got := up.only(t); got.path != "/calls/schedule" || got.header.Get("Content-Type") != profile || got.body != large {
+		t.Fatalf("booking-page envelope was not forwarded intact to the existing route")
+	}
+	if rec := send(profile, strings.Repeat("x", 65537)); rec.Code != 413 {
+		t.Fatalf("profile cap: %d", rec.Code)
+	}
+	for i := 1; i < callsJoinPerMinutePerAddress; i++ {
+		if rec := send(profile, `{"bookingPage":{"action":"page"}}`); rec.Code != 200 {
+			t.Fatal(rec.Code)
+		}
+	}
+	requireCallsLimited(t, send(profile, `{"bookingPage":{"action":"page"}}`), 2000, "2")
+	if rec := send("application/json", `{}`); rec.Code != 200 {
+		t.Fatalf("legacy scheduling shares the exhausted booking-page budget: %d", rec.Code)
+	}
+	if rec := serveAccess(h, callsFrom(http.MethodPost, "/_memql/calls/join", "")); rec.Code != 200 {
+		t.Fatalf("join shares the exhausted booking-page budget: %d", rec.Code)
+	}
+}

@@ -64,6 +64,27 @@
     "records": []
   },
   {
+    "id": "calendar",
+    "name": "Calendar",
+    "requires": "app:calendar",
+    "sections": [
+      {
+        "id": "agenda",
+        "name": "Agenda"
+      },
+      {
+        "id": "logs",
+        "name": "Logs",
+        "requires": "app:calendar/logs"
+      },
+      {
+        "id": "settings",
+        "name": "Settings"
+      }
+    ],
+    "records": []
+  },
+  {
     "id": "email",
     "name": "Email",
     "requires": "app:email",

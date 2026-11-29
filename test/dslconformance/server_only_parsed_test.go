@@ -173,6 +173,13 @@ func TestServerOnlyParsedSetMatchesTheTree(t *testing.T) {
 			"attribute name changed, which would silently exempt nothing and gate nothing.")
 	}
 	want := map[serverOnlyKey]bool{
+		// Recurrence candidates precede the window and are internal input to
+		// a complete busy result. OS callers render their window via eventsInWindow.
+		{Path: "calendar/queries.memql", Name: "calendarBusyCandidates"}: true,
+		// A calendar copy belongs to the signed-in user, but only the worker
+		// holding the dual-proof link may project a booking or inspect its tombstone.
+		{Path: "calendar/mutations.memql", Name: "saveLinkedCalendarEvent"}: true,
+		{Path: "calendar/queries.memql", Name: "calendarCopyById"}:          true,
 		// Agent admission is a human-reviewed, exact grant/purpose/room revision.
 		// A borrowed site-owner actor proves none of that; raw access would forge
 		// approval or expose another guest's unreviewed declaration.
@@ -248,16 +255,21 @@ func TestServerOnlyParsedSetMatchesTheTree(t *testing.T) {
 		{Path: "calls/mutations.memql", Name: "saveCallsQuestion"}:      true,
 		{Path: "calls/mutations.memql", Name: "saveCallsReport"}:        true,
 		{Path: "calls/mutations.memql", Name: "createCallsReportAudit"}: true,
+		// The native calls session authorizes publication on this key. The site owner
+		// is shared by its host accounts and cannot distinguish their booking pages.
+		{Path: "calls/queries.memql", Name: "callsBookingPageById"}:   true,
+		{Path: "calls/mutations.memql", Name: "saveCallsBookingPage"}: true,
 		// A borrowed owner is not an occupied room host or delegated source owner.
 		// Native checks bind runs, private instructions and media lease secrets to
 		// the current site/session/grant; caller row ownership alone cannot do so.
-		{Path: "calls/mutations.memql", Name: "saveCallsWorkflowState"}:  true,
-		{Path: "calls/mutations.memql", Name: "saveCallsResourceState"}:  true,
-		{Path: "calls/queries.memql", Name: "callsWorkflowStateById"}:    true,
-		{Path: "calls/queries.memql", Name: "callsResourceStateById"}:    true,
-		{Path: "calls/queries.memql", Name: "callsWorkflowStates"}:       true,
-		{Path: "calls/queries.memql", Name: "callsResourceStates"}:       true,
-		{Path: "calls/queries.memql", Name: "callsResourceLegacyStates"}: true,
+		{Path: "calls/mutations.memql", Name: "saveCallsWorkflowState"}:       true,
+		{Path: "calls/mutations.memql", Name: "saveCallsResourceState"}:       true,
+		{Path: "calls/queries.memql", Name: "callsWorkflowStateById"}:         true,
+		{Path: "calls/queries.memql", Name: "callsResourceStateById"}:         true,
+		{Path: "calls/queries.memql", Name: "callsPendingCalendarDeliveries"}: true,
+		{Path: "calls/queries.memql", Name: "callsWorkflowStates"}:            true,
+		{Path: "calls/queries.memql", Name: "callsResourceStates"}:            true,
+		{Path: "calls/queries.memql", Name: "callsResourceLegacyStates"}:      true,
 		// A borrowed site-owner actor is not a verified payer or provider. Only
 		// native signed-provider/account gates may journal paid credit and age proof.
 		{Path: "calls/mutations.memql", Name: "createCallsCommerceState"}: true,

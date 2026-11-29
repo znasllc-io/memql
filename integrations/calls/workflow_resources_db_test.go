@@ -135,7 +135,9 @@ func TestWorkflowResourcesDatabaseOwnerCohostAndDelegatedScopes(t *testing.T) {
 	require.Len(t, view.ResourceOptions, 1)
 	require.Equal(t, source.ID, view.ResourceOptions[0].ResourceID)
 	require.Equal(t, "Reviewed demonstration", view.ResourceOptions[0].Label)
-	req := workflowCommand(view.Run, "change", "cohost-cannot-expand")
+	require.False(t, view.Facilitation.IsFacilitator)
+	assigned := workflowDo(t, cw, k, callrules.WorkflowRequest{Action: "assign_facilitator", FacilitatorSeatID: cohost.SeatID, ExpectedFacilitationRevision: view.Facilitation.Revision, IdempotencyKey: "let-cohost-guide"})
+	req := workflowCommand(assigned.Run, "change", "cohost-cannot-expand")
 	req.SkillID = d.ID
 	req.Version = 1
 	req.ResourceBindings = workflowResourceRefsFor(other)
@@ -156,7 +158,7 @@ func TestWorkflowResourcesDatabaseOwnerCohostAndDelegatedScopes(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, guestView.ResourceOptions)
 	require.Nil(t, guestView.Run.ResourceBindings)
-	r = workflowDo(t, cw, k, workflowCommand(r, "handoff", "owner-reviewed-handoff")).Run
+	r = workflowDo(t, cw, k, callrules.WorkflowRequest{Action: "reclaim_facilitator", ExpectedFacilitationRevision: assigned.Facilitation.Revision, IdempotencyKey: "owner-reclaims-guidance"}).Run
 	grantReq := delegationTestRequest(cw)
 	grantReq.Scopes = append(grantReq.Scopes, "skills_read", "skills_control")
 	grantReq.RoomIDs = []string{start.Call.ID}

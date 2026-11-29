@@ -351,7 +351,7 @@ func (s *Service) guestAgentAdmissionAllowed(ctx context.Context, site callrules
 	if e = agentGuestRoomAllowed(d, &room, s.now()); e != nil {
 		return e
 	}
-	cred, e := s.store.credentialByID(ctx, site.OwnerUserID, a.ReviewerCredential)
+	cred, e := s.store.authenticationBinding(ctx, site.OwnerUserID, a.ReviewerCredential)
 	if e != nil {
 		return e
 	}

@@ -26,6 +26,7 @@ require (
 	github.com/kljensen/snowball v0.10.0 // indirect
 	github.com/microcosm-cc/bluemonday v1.0.27 // indirect
 	github.com/robfig/cron/v3 v3.0.1 // indirect
+	github.com/teambition/rrule-go v1.8.2 // indirect
 	github.com/yuin/goldmark v1.8.6 // indirect
 	github.com/znasllc-io/memql/component/work v0.0.0 // indirect
 )

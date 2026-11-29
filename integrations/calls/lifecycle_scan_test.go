@@ -13,13 +13,13 @@ func TestLifecycleScanAdvancesAfterRowFailureAndWraps(t *testing.T) {
 	firstError := errors.New("unavailable row")
 	seen := []string{}
 	scan := lifecycleScan{}
-	store := &Store{engine: inventoryEngineFunc(func(ctx context.Context, _ string) (any, error) {
+	store := NewStore(inventoryEngineFunc(func(ctx context.Context, _ string) (any, error) {
 		if memql.CursorFromContext(ctx) == "" {
 			return inventoryResult([]map[string]any{{"id": "held"}, {"id": "broken"}}, "later", true), nil
 		}
 		require.Equal(t, "later", memql.CursorFromContext(ctx))
 		return inventoryResult([]map[string]any{{"id": "due"}}, "", false), nil
-	})}
+	}), nil)
 	visit := func(row map[string]any) error {
 		seen = append(seen, rowString(row, "id"))
 		if rowString(row, "id") == "broken" {
@@ -39,10 +39,10 @@ func TestLifecycleScanAdvancesAfterRowFailureAndWraps(t *testing.T) {
 func TestLifecycleScanCancellationRetainsPageAndSkipsConcurrentPass(t *testing.T) {
 	scan := lifecycleScan{cursor: "before"}
 	reads := 0
-	store := &Store{engine: inventoryEngineFunc(func(context.Context, string) (any, error) {
+	store := NewStore(inventoryEngineFunc(func(context.Context, string) (any, error) {
 		reads++
 		return inventoryResult([]map[string]any{{"id": "one"}, {"id": "two"}}, "after", true), nil
-	})}
+	}), nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	visited := 0
 	require.ErrorIs(t, scan.run(ctx, store, "callsResourceStates", 200, func(map[string]any) error {
@@ -62,7 +62,7 @@ func TestLifecycleScanCancellationRetainsPageAndSkipsConcurrentPass(t *testing.T
 func TestLifecycleScanResetsOnlyInvalidNativeCursor(t *testing.T) {
 	for _, failure := range []error{memql.ErrCursorMalformed, memql.ErrCursorSortMismatch, errors.New("read unavailable")} {
 		scan := lifecycleScan{cursor: "old"}
-		store := &Store{engine: inventoryEngineFunc(func(context.Context, string) (any, error) { return nil, failure })}
+		store := NewStore(inventoryEngineFunc(func(context.Context, string) (any, error) { return nil, failure }), nil)
 		require.ErrorIs(t, scan.run(context.Background(), store, "callsWorkflowStates", 200, nil), failure)
 		if errors.Is(failure, memql.ErrCursorMalformed) || errors.Is(failure, memql.ErrCursorSortMismatch) {
 			require.Empty(t, scan.cursor)
@@ -83,7 +83,7 @@ func TestLifecycleScanRejectsIncompleteContinuationWithoutVisiting(t *testing.T)
 		memql.NewResultWithOutput("invalid"),
 	} {
 		scan := lifecycleScan{cursor: "old"}
-		store := &Store{engine: inventoryEngineFunc(func(context.Context, string) (any, error) { return result, nil })}
+		store := NewStore(inventoryEngineFunc(func(context.Context, string) (any, error) { return result, nil }), nil)
 		require.Error(t, scan.run(context.Background(), store, "callsResourceStates", 1, func(map[string]any) error {
 			t.Fatal("an incomplete page is not safe to process")
 			return nil
@@ -95,11 +95,11 @@ func TestLifecycleScanRejectsShortCursorCycleAndRestarts(t *testing.T) {
 	scan := lifecycleScan{}
 	next := []string{"page-two", "page-three", "page-two"}
 	reads, visits := 0, 0
-	store := &Store{engine: inventoryEngineFunc(func(context.Context, string) (any, error) {
+	store := NewStore(inventoryEngineFunc(func(context.Context, string) (any, error) {
 		cursor := next[reads]
 		reads++
 		return inventoryResult([]map[string]any{{"id": cursor}}, cursor, true), nil
-	})}
+	}), nil)
 	visit := func(map[string]any) error { visits++; return nil }
 	require.NoError(t, scan.run(context.Background(), store, "callsResourceStates", 200, visit))
 	require.NoError(t, scan.run(context.Background(), store, "callsResourceStates", 200, visit))

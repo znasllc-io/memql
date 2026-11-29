@@ -1,0 +1,10 @@
+/// A page of the signed-in owner's calendar occurrences, including events that started before
+/// the half-open window. The opaque cursor continues the same person's window.
+@executor("calendarOccurrencesInWindow")
+@sdk
+@description("One page with occurrences and nextCursor. Each occurrence identifies its source event and carries its own times. A series whose rule cannot be expanded returns an unsupported notice with its original seed times.")
+builtin calendarOccurrencesInWindow {
+  windowStart datetime!
+  windowEnd datetime!
+  cursor string
+}

@@ -153,7 +153,11 @@ func accountRegister(t *testing.T, cw *callWorld, a *softwareAuthenticator) acco
 }
 func accountAssert(t *testing.T, cw *callWorld, k accountTestKey, token, prefix, key string) (callrules.AccountResult, error) {
 	t.Helper()
-	begin, err := cw.svc.Account(context.Background(), cw.ref, token, &callrules.AccountRequest{Action: prefix + "_begin", Key: key})
+	req := callrules.AccountRequest{Action: prefix + "_begin", Key: key}
+	if prefix == "platform_link" {
+		req.AccountID = k.result.Account.KeyID
+	}
+	begin, err := cw.svc.Account(context.Background(), cw.ref, token, &req)
 	if err != nil {
 		return callrules.AccountResult{}, err
 	}
@@ -630,4 +634,84 @@ func TestAccountsRevocationDisconnectsOnlyItsCredentialSeatsAndReplay(t *testing
 			}
 		})
 	}
+}
+
+func TestAccountSettingsFollowTheKeyAcrossSessions(t *testing.T) {
+	cw := newCallWorld(t, "account-settings", 20)
+	if cw == nil {
+		return
+	}
+	ctx := context.Background()
+	holder := accountRegister(t, cw, newSoftwareAuthenticator(t))
+	first := holder.result.Session.Token
+	accountID := holder.result.Account.AccountID
+	other := accountRegister(t, cw, newSoftwareAuthenticator(t))
+	update := func(token, accountID string, settings callrules.AccountSettingsPatch) (callrules.AccountResult, error) {
+		return cw.svc.Account(ctx, cw.ref, token, &callrules.AccountRequest{Action: "update_settings", AccountID: accountID, Settings: &settings})
+	}
+	keyName, participantName, leave := "Research", "Ada", "wrap_up"
+	patch := callrules.AccountSettingsPatch{KeyDisplayName: &keyName, DefaultDisplayName: &participantName, HostLeaveDefault: &leave}
+	updated, err := update(first, accountID, patch)
+	require.NoError(t, err)
+	require.Equal(t, keyName, updated.Account.KeyDisplayName)
+	require.Equal(t, participantName, updated.Account.DefaultDisplayName)
+	require.Equal(t, leave, updated.Account.HostLeaveDefault)
+	require.Equal(t, holder.result.Account.CreatedAt, updated.Account.CreatedAt)
+
+	second, err := accountAssert(t, cw, holder, "", "login", "")
+	require.NoError(t, err)
+	require.Equal(t, updated.Account, second.Account)
+	_, err = update(other.result.Session.Token, accountID, patch)
+	require.ErrorContains(t, err, "account_changed")
+	_, err = update("", accountID, patch)
+	require.ErrorIs(t, err, callrules.ErrNoSession)
+
+	blank := ""
+	cleared, err := update(second.Session.Token, accountID, callrules.AccountSettingsPatch{DefaultDisplayName: &blank})
+	require.NoError(t, err)
+	require.Empty(t, cleared.Account.DefaultDisplayName)
+	require.Equal(t, keyName, cleared.Account.KeyDisplayName)
+	require.Equal(t, leave, cleared.Account.HostLeaveDefault)
+	otherSnapshot, err := cw.svc.Account(ctx, cw.ref, other.result.Session.Token, nil)
+	require.NoError(t, err)
+	require.Empty(t, otherSnapshot.Account.KeyDisplayName)
+
+	legacy, call := cw.started("Host")
+	_, guest, err := cw.join(call.Call.GuestToken, "Guest")
+	require.NoError(t, err)
+	_, err = update(guest.Token, guest.KeyID, patch)
+	require.ErrorContains(t, err, "unclaimed_key")
+	updated, err = update(legacy.Token, legacy.KeyID, patch)
+	require.NoError(t, err)
+	require.Equal(t, participantName, updated.Account.DefaultDisplayName)
+
+	invalid := strings.Repeat("x", 65)
+	_, err = update(first, accountID, callrules.AccountSettingsPatch{KeyDisplayName: &invalid})
+	require.ErrorIs(t, err, callrules.ErrInvalid)
+	_, err = update(first, accountID, callrules.AccountSettingsPatch{HostLeaveDefault: &invalid})
+	require.ErrorIs(t, err, callrules.ErrInvalid)
+}
+
+func TestAccountSettingsArePrivateToTheHolder(t *testing.T) {
+	cw, holder, _ := commerceFixture(t, "private-account-settings")
+	if cw == nil {
+		return
+	}
+	ctx := context.Background()
+	cleanupDelegationTestRows(t, cw)
+	commerceVerified(t, cw, holder)
+	keyName, participant, leave := "Research", "Ada", "wrap_up"
+	_, err := cw.svc.Account(ctx, cw.ref, holder.result.Session.Token, &callrules.AccountRequest{
+		Action: "update_settings", AccountID: holder.result.Account.AccountID,
+		Settings: &callrules.AccountSettingsPatch{KeyDisplayName: &keyName, DefaultDisplayName: &participant, HostLeaveDefault: &leave},
+	})
+	require.NoError(t, err)
+	credential, _ := delegationTestGrant(t, cw, holder, delegationTestRequest(cw))
+	balance, err := cw.svc.Agent(ctx, cw.ref, credential, callrules.AgentRequest{Action: "balance"})
+	require.NoError(t, err)
+	result := balance.(*callrules.AccountInfo)
+	require.Equal(t, holder.result.Account.AccountID, result.AccountID)
+	require.Empty(t, result.KeyDisplayName)
+	require.Empty(t, result.DefaultDisplayName)
+	require.Empty(t, result.HostLeaveDefault)
 }

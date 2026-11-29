@@ -22,6 +22,62 @@ query calendarEvent calendarEventById {
   shape   calendarEventFull
 }
 
+/// Events intersecting the caller's half-open window. A reminder with no end is shown at its
+/// start. An all-day event without an explicit end occupies one day. With includeSeries,
+/// also return earlier recurring seeds for the occurrence-page reader.
+@actor
+@cache(0)
+query calendarEvent eventsInWindow {
+  args {
+    windowStart datetime!
+    windowEnd datetime!
+    includeSeries bool
+  }
+  filter row => row.ownerUserId == actor.userId && isNotDeleted(row)
+             && row.startsAt < args.windowEnd
+             && (row.startsAt >= args.windowStart || row.endsAt > args.windowStart
+                 || (args.includeSeries == true && row.recurrence != nil)
+                 || (row.endsAt == nil && row.allDay == true && row.startsAt > addDuration(args.windowStart, "-P1D")))
+  sort "row.createdAt", "desc"
+  paginate 50
+  shape calendarEventFull
+}
+
+/// Private availability candidates. A recurring seed may start years before the requested
+/// window. Returning every eligible seed lets the booking adapter expand it before deciding
+/// availability. Point reminders occupy no time. actor.userId scopes the calendar; the internal
+/// consumer must also establish the booking link before using one person's time for another session.
+@serverOnly
+@actor
+@cache(0)
+query calendarEvent calendarBusyCandidates {
+  args {
+    windowStart datetime!
+    windowEnd datetime!
+  }
+  filter row => row.ownerUserId == actor.userId && isNotDeleted(row)
+             && row.startsAt < args.windowEnd
+             && (row.endsAt > args.windowStart
+                 || (row.allDay == true && row.endsAt == nil && row.startsAt > addDuration(args.windowStart, "-P1D"))
+                 || (row.recurrence != nil && (row.endsAt != nil || row.allDay == true)))
+  sort "row.createdAt", "desc"
+  paginate 50
+  shape calendarBusyCandidate
+}
+
+/// A projection worker needs to distinguish an absent row from a cancelled copy, so it also
+/// reads tombstones. actor.userId limits the owner, while the worker also verifies the active
+/// Callkey link before reading a source-managed copy, including one removed from normal views.
+@serverOnly
+@actor
+@cache(0)
+query calendarEvent calendarCopyById {
+  args { eventId string! }
+  filter row => row.id == args.eventId && row.ownerUserId == actor.userId
+  paginate 1
+  shape calendarCopyState
+}
+
 /// List the authenticated caller's events whose start falls within a [windowStart, windowEnd]
 /// instant range, in start order. The reactive harness's reminder responsibilities read this for
 /// the 'remind me the day before X' condition (pass windowStart=now, windowEnd=now+lookahead).

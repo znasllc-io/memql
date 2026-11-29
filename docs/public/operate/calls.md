@@ -294,7 +294,12 @@ A call's room records why it ended (`endReason`):
 it and leaves is counted from the booked start, so the call never ends before it begins.
 A host who never came has not left: a guest who opens the call, early, on time or late,
 waits behind its lock, nothing counts down before the booked end, and a host who arrives
-late is let in by the host link and runs the call. After the booked end a call whose host
+late is let in by the host link and runs the call. A room its guest opened names no host
+seat until then: the first host seat admitted to it becomes the room's host seat, which
+is what makes that person the call's facilitator (they run the booking's skill and decide
+what is presented) and is the seat family supervision takes as the guardian's. A later
+holder of the host link is a cohost; the room keeps the seat it names. After the booked
+end a call whose host
 never came is counted from the end: it ends `host_left` the grace later if somebody still
 waits in it, and `empty` if nobody does. **It ends empty only after its booked end**:
 before that, a booked call that empties stays open for the people still to come. A call
@@ -380,6 +385,50 @@ links, so the old ones open nothing, and hands out a calendar file with the firs
 UID. A booking can be cancelled (`POST /cancel`) only before its
 room opens; its links then answer `cancelled`, and those of a booking whose end passed
 unopened answer `call_ended`.
+
+#### Host booking pages
+
+The browser uses the existing `POST /_memql/calls/schedule` route with
+`Content-Type: application/json; profile=booking-page`. Its JSON body wraps
+one typed operation in `{"bookingPage": {...}}`. The host uses a verified
+Callkey account session for `settings`, `publish` and `calendar_status`. A visitor uses the
+published page ID for `page`, `slots`, and `book`. The confirmation contains a
+guest join link and a private management token for `manage`, `slots`, `move`,
+and `cancel`. Keep this token in the management link’s fragment. Guest operations
+ignore any host cookie that happens to accompany the request.
+
+A meeting type defines its format, offered durations, and optional published
+Skill version. Weekly hours use the host’s named time zone. Slot values are UTC
+instants, including both occurrences of a repeated hour. The invitee chooses a
+display time zone. The booking and move operations check the selected instant
+again against current host hours, native scheduled calls and the host’s linked MemQL Calendar. With this profile,
+both edge and BFF cap the request at 64 KiB, and the edge applies separate
+per-address and per-site budgets. Ordinary scheduling retains its 4 KiB cap.
+
+A holder links their Callkey in **Dashboard → Settings → Link to MemQL**.
+After both passkey approvals, busy periods on that person's MemQL Calendar
+block guest reservations and direct scheduling. Two Callkeys linked to the
+same person share the conflict check. Guests receive available times only.
+The conflict check uses the same recurring event times as the MemQL Calendar
+agenda, including events that started before the requested window. A reminder
+with no duration leaves the time free. If a busy series has an unsupported
+rule, or the calendar cannot be read, the availability check returns an error.
+
+Linking also queues existing upcoming bookings. Creating, moving and cancelling
+a booking update its calendar copy. The booking row records pending delivery
+with the new time or cancellation. The calls maintenance pass retries an
+interrupted delivery with a stable event identifier. Personal calendar events
+show the booking title and time. Call admission and management links stay on
+the Callkey surfaces.
+
+**Dashboard → Calendar** shows bookings for the signed-in Callkey and calls
+it hosted or joined. The feed uses Callkey records only. Linking a MemQL
+account keeps its personal events and other linked keys’ bookings out of this
+view. Archived and purged calls stay hidden for the person who removed them.
+Restoring an archived call makes it visible again.
+
+Manual calendar-file import and download are available. Live Google Calendar
+and Microsoft Calendar connections are planned for a later release.
 
 ### Simulated room-time allowance
 

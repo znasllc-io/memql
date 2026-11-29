@@ -1,0 +1,10 @@
+.os-calendar-app { container-type: inline-size; }
+.os-calendar-agenda { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: clamp(1rem, 4cqi, 3rem); align-items: start; }
+.os-calendar-agenda-list { min-width: 0; }
+.os-calendar-day-heading { display: grid; gap: .2rem; margin-bottom: 1rem; }
+.os-calendar-day-heading h3 { margin: 0; color: var(--os-ink); font-size: var(--os-text-lg); font-weight: 550; }
+.os-calendar-fields { display: grid; gap: 1rem; margin: 0; padding: 0; border: 0; min-width: 0; }
+.os-calendar-acts { display: flex; align-items: center; flex-wrap: wrap; gap: .75rem; }
+@container (max-width: 34rem) {
+  .os-calendar-agenda { grid-template-columns: minmax(0, 1fr); }
+}

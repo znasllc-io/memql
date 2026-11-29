@@ -213,7 +213,10 @@ func (s *Store) writeHistorySync(ctx context.Context, owner string, r historySyn
 	return s.writeAs(auth.ContextWithInternalOrigin(ctx), owner, at(historySyncConcept, r.ID, r.Version), "private history repair progress", call, err)
 }
 func (s *Store) historySources(ctx context.Context, owner string, state historySync) ([]map[string]any, string, error) {
-	args := map[string]any{"siteId": state.SiteID, "keyId": state.KeyID}
+	return s.scopedHistorySources(ctx, owner, state, map[string]any{"siteId": state.SiteID, "keyId": state.KeyID})
+}
+
+func (s *Store) scopedHistorySources(ctx context.Context, owner string, state historySync, args map[string]any) ([]map[string]any, string, error) {
 	var call string
 	var err error
 	switch state.Phase {

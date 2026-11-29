@@ -1,5 +1,7 @@
 package memql
 
+import "mime"
+
 // calls_surface.go -- THE WIRE NAMES OF THE CALLS SURFACE, shared by the edge, which
 // answers a deployable's own origin at CallsInboundPath, and the bff, which serves the
 // routes under CallsSurfacePathPrefix (component/server calls_handler.go). The owner
@@ -43,6 +45,7 @@ const (
 	CallsMessagesPath                = CallsSurfacePathPrefix + "messages"
 	CallsMessageBodyBytes      int64 = 12 << 10
 	CallsFamilyPath                  = CallsSurfacePathPrefix + "family"
+	CallsBookingPageBodyBytes  int64 = 64 << 10
 	CallsWorkflowsPath               = CallsSurfacePathPrefix + "workflows"
 	CallsWorkflowBodyBytes     int64 = 128 << 10
 	CallsDelegationPath              = CallsSurfacePathPrefix + "delegation"
@@ -109,3 +112,11 @@ const (
 // it is Secure, has Path=/ and names no Domain, so a sibling deployable on the same parent
 // domain cannot plant one to catch somebody's seat.
 const CallsCookieName = "__Host-memql_calls"
+
+// CallsBookingPageProfile selects the booking-page envelope on the existing
+// schedule route before either server reads the body. Legacy schedule requests
+// retain their original cap and require a host session.
+func CallsBookingPageProfile(contentType string) bool {
+	media, params, err := mime.ParseMediaType(contentType)
+	return err == nil && media == "application/json" && params["profile"] == "booking-page"
+}

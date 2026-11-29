@@ -16,7 +16,7 @@ func TestHistoryAnalyticsMalformedInventoryNeverBecomesCompleteZero(t *testing.T
 	for _, scenario := range []string{"nil", "missing_meta", "missing_payload", "scalar", "malformed_list", "without_cursor", "empty_cursor_page", "duplicate_row", "short_cursor_cycle"} {
 		t.Run(scenario, func(t *testing.T) {
 			calls := 0
-			store := &Store{engine: inventoryEngineFunc(func(context.Context, string) (any, error) {
+			store := NewStore(inventoryEngineFunc(func(context.Context, string) (any, error) {
 				calls++
 				switch scenario {
 				case "nil":
@@ -42,7 +42,7 @@ func TestHistoryAnalyticsMalformedInventoryNeverBecomesCompleteZero(t *testing.T
 				}
 				row := map[string]any{"id": rowID, "siteId": "site", "keyId": "key", "kind": "topup", "requestDigest": strings.Repeat("a", 64), "createdAt": first.Add(time.Hour), "balanceCents": 1000, "creditedCents": 1000, "debitedCents": 0}
 				return inventoryResult([]map[string]any{row}, fmt.Sprint(calls%2), true), nil
-			})}
+			}), nil)
 			rows, limited, err := store.historyLedgerEntries(context.Background(), "owner", "site", "key", first, first.AddDate(0, 0, 1))
 			require.True(t, err != nil || limited, "missing/partial source must never become a completed zero")
 			require.Nil(t, rows)
@@ -53,10 +53,10 @@ func TestHistoryAnalyticsMalformedInventoryNeverBecomesCompleteZero(t *testing.T
 func TestHistoryAnalyticsInventoryCancellationAfterRead(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	store := &Store{engine: inventoryEngineFunc(func(context.Context, string) (any, error) {
+	store := NewStore(inventoryEngineFunc(func(context.Context, string) (any, error) {
 		cancel()
 		return inventoryResult([]map[string]any{}, "", false), nil
-	})}
+	}), nil)
 	first := time.Date(2026, 11, 21, 0, 0, 0, 0, time.UTC)
 	rows, _, err := store.historyLedgerEntries(ctx, "owner", "site", "key", first, first.AddDate(0, 0, 1))
 	require.ErrorIs(t, err, context.Canceled)

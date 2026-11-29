@@ -502,7 +502,12 @@ func formatGitHubUserId(id int64) string {
 // state URL alone is insufficient: another person's browser must never attach
 // its GitHub account to the initiating user's MemQL account.
 func (s *Server) githubSessionMatches(r *http.Request, state *identity.GithubConnectStateRow) bool {
-	if s.Store == nil || state == nil || state.SessionId == "" || state.UserId == "" {
+	return state != nil && s.browserSessionMatches(r, state.SessionId, state.UserId)
+}
+
+// browserSessionMatches requires a live session of the expected person on this browser.
+func (s *Server) browserSessionMatches(r *http.Request, sessionID, userID string) bool {
+	if s.Store == nil || sessionID == "" || userID == "" {
 		return false
 	}
 	cookie, err := r.Cookie(refreshCookieName)
@@ -521,8 +526,8 @@ func (s *Server) githubSessionMatches(r *http.Request, state *identity.GithubCon
 			return false
 		}
 	}
-	return sameGithubID(session.ID, state.SessionId, "v1:identity:authSession:") &&
-		sameGithubID(session.UserId, state.UserId, "v1:identity:user:") && session.RevokedAt.IsZero() && !session.ExpiresAt.IsZero() && now.Before(session.ExpiresAt)
+	return sameGithubID(session.ID, sessionID, "v1:identity:authSession:") &&
+		sameGithubID(session.UserId, userID, "v1:identity:user:") && session.RevokedAt.IsZero() && !session.ExpiresAt.IsZero() && now.Before(session.ExpiresAt)
 }
 
 func sameGithubID(a, b, prefix string) bool {

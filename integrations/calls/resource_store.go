@@ -180,6 +180,7 @@ func (s *Store) saveResourceState(ctx context.Context, d *resourceRow, now time.
 	if err == nil {
 		d.Version = version
 		d.ProjectionKnown = true
+		s.resourceChanges.notify(d.ID)
 	}
 	return err
 }

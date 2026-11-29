@@ -160,6 +160,7 @@ type CallsService interface {
 const (
 	callsOpDelegation    = "delegation"
 	callsOpMessages      = "messages"
+	callsOpBookingPage   = "booking-page"
 	callsOpWorkflows     = "workflows"
 	callsOpAgent         = "agent"
 	callsOpUTCP          = "utcp"
@@ -280,6 +281,9 @@ func (h *callsHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.refuse(w, callsCall{}, errCallsNotHere, calls.JoinResult{})
 		return
 	}
+	if route.op == callsOpSchedule && memql.CallsBookingPageProfile(r.Header.Get("Content-Type")) {
+		route.op, route.maxBody = callsOpBookingPage, memql.CallsBookingPageBodyBytes
+	}
 	// THE REAL CAP, on before anything can read the body, which is every branch below.
 	r.Body = http.MaxBytesReader(w, r.Body, route.maxBody)
 
@@ -300,6 +304,8 @@ func (h *callsHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.serveMessage(w, r, c)
 	case callsOpFamily:
 		h.serveFamily(w, r, c)
+	case callsOpBookingPage:
+		h.serveBookingPage(w, r, c)
 	case callsOpWorkflows:
 		h.serveWorkflow(w, r, c)
 	case callsOpDelegation, callsOpAgent, callsOpUTCP:
@@ -966,6 +972,8 @@ func callsAnswerFor(op string, err error, result calls.JoinResult) callsAnswer {
 	var paused *calls.TesterCodePaused
 	var incorrect *calls.TesterCodeIncorrect
 	switch {
+	case (op == callsOpWorkflows || op == callsOpAgent) && errors.Is(err, memql.ErrWriteGateBusy):
+		return callsAnswer{http.StatusServiceUnavailable, callsErrorReply{Error: "unavailable", Reason: "call_controls_busy", RetryAfterMs: 1000}, true}
 	case errors.As(err, &paused):
 		// An account's tester code pause: a rate limit with its own reason, so a
 		// client never mistakes an address's request budget for wrong codes.
@@ -1195,6 +1203,7 @@ func rosterReply(roster *calls.Roster) *callsRosterReply {
 // carries the media server's address, the pass and the seat's identity; a wait or a place in
 // line, when to ask again and, in line, the place counted from one.
 type callsJoinReply struct {
+	JoinMuted    bool   `json:"joinMuted,omitempty"`
 	Outcome      string `json:"outcome"`
 	URL          string `json:"url,omitempty"`
 	Pass         string `json:"pass,omitempty"`
@@ -1209,7 +1218,7 @@ type callsJoinReply struct {
 func joinReply(result calls.JoinResult) callsJoinReply {
 	return callsJoinReply{
 		Outcome: string(result.Outcome), URL: result.URL, Pass: result.Pass, Identity: result.Identity,
-		Reason: result.Reason, Host: result.Host,
+		Reason: result.Reason, Host: result.Host, JoinMuted: result.JoinMuted,
 		ExpiresInMs: callsMs(result.ExpiresIn), RetryAfterMs: callsMs(result.RetryAfter), Position: result.Position,
 	}
 }

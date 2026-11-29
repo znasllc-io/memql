@@ -2,6 +2,7 @@ package calls
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
@@ -178,6 +179,7 @@ func (s *Service) Schedule(ctx context.Context, sess callrules.Session, req call
 		out, e := s.configuredSchedule(ctx, h, req, "")
 		if e == nil {
 			s.observeBookedHistory(ctx, h, out.ID)
+			s.syncWrittenCalendarBooking(ctx, h.site, h.row.KeyID, out.ID)
 		}
 		return out, e
 	}
@@ -205,13 +207,14 @@ func (s *Service) Schedule(ctx context.Context, sess callrules.Session, req call
 		return none, err
 	}
 	s.observeBookedHistory(ctx, h, callID)
+	s.syncWrittenCalendarBooking(ctx, h.site, h.row.KeyID, callID)
 	return scheduledCall(callID, span, want.title, links, host, n.CalendarUID, now), nil
 }
 
 // bookGated is a booking's check against the key's other bookings and its write, under
 // the key's gate. It answers the time the booking was decided at.
 func (s *Service) bookGated(ctx context.Context, h keyHolder, policy callrules.Policy, n newBooking) (time.Time, error) {
-	release, err := s.gates(ctx, keyGate(h.row.KeyID))
+	release, err := s.calendarBookingGates(ctx, h.site, h.row.KeyID, keyGate(h.row.KeyID))
 	if err != nil {
 		return time.Time{}, err
 	}
@@ -228,8 +231,11 @@ func (s *Service) bookGated(ctx context.Context, h keyHolder, policy callrules.P
 	if err != nil {
 		return now, err
 	}
-	if err := callrules.ValidateSchedule(now, callrules.Interval{Start: n.Start, End: n.End}, policy, upcoming); err != nil {
+	if err := upcoming.validate(now, callrules.Interval{Start: n.Start, End: n.End}, policy); err != nil {
 		return now, callrules.BookingRefusal(err)
+	}
+	if err := s.checkConnectedSlot(fresh, h.site, h.row.KeyID, "", callrules.Interval{Start: n.Start, End: n.End}); err != nil {
+		return now, err
 	}
 	return now, s.store.createBooking(fresh, h.site.OwnerUserID, n, now)
 }
@@ -262,6 +268,7 @@ func (s *Service) Reschedule(ctx context.Context, sess callrules.Session, callID
 		out, e := s.configuredSchedule(ctx, h, req, b.ID)
 		if e == nil {
 			s.observeBookedHistory(ctx, h, out.ID)
+			s.syncWrittenCalendarBooking(ctx, h.site, h.row.KeyID, out.ID)
 		}
 		return out, e
 	}
@@ -287,13 +294,14 @@ func (s *Service) Reschedule(ctx context.Context, sess callrules.Session, callID
 		// existed is given the one its first file would have carried.
 		uid = moved.ID + "@" + host
 	}
+	s.syncWrittenCalendarBooking(ctx, h.site, h.row.KeyID, moved.ID)
 	return scheduledCall(moved.ID, span, moved.Title, links, host, uid, now), nil
 }
 
 // moveGated is a move's decision and its write, under the key's gate and the booking's.
 // It answers the booking as written and the time it was decided at.
 func (s *Service) moveGated(ctx context.Context, h keyHolder, callID string, policy callrules.Policy, title string, span callrules.Interval, links callrules.CallLinks) (bookingRow, time.Time, error) {
-	release, err := s.gates(ctx, keyGate(h.row.KeyID), bookingGate(callID))
+	release, err := s.calendarBookingGates(ctx, h.site, h.row.KeyID, keyGate(h.row.KeyID), bookingGate(callID))
 	if err != nil {
 		return bookingRow{}, time.Time{}, err
 	}
@@ -324,8 +332,11 @@ func (s *Service) moveGated(ctx context.Context, h keyHolder, callID string, pol
 	if err != nil {
 		return bookingRow{}, now, err
 	}
-	if err := callrules.ValidateSchedule(now, span, policy, upcoming); err != nil {
+	if err := upcoming.validate(now, span, policy); err != nil {
 		return bookingRow{}, now, callrules.BookingRefusal(err)
+	}
+	if err := s.checkConnectedSlot(fresh, h.site, h.row.KeyID, current.ID, span); err != nil {
+		return bookingRow{}, now, err
 	}
 	if err := s.checkFundingBooking(fresh, h, span.Start, span.End); err != nil {
 		return bookingRow{}, now, err
@@ -354,7 +365,7 @@ func (s *Service) moveGated(ctx context.Context, h keyHolder, callID string, pol
 // Cancel cancels a booking that has not started: from then on both of its links are
 // answered that the call was cancelled. Cancelling a cancelled booking changes nothing
 // and is not an error; a started call is a conflict, and an ended one has ended.
-func (s *Service) Cancel(ctx context.Context, sess callrules.Session, callID string) error {
+func (s *Service) Cancel(ctx context.Context, sess callrules.Session, callID string) (err error) {
 	ctx = context.WithValue(ctx, agentScopeContext{}, "schedule")
 	h, err := s.keyHolderOf(ctx, sess)
 	if err != nil {
@@ -363,6 +374,20 @@ func (s *Service) Cancel(ctx context.Context, sess callrules.Session, callID str
 	b, err := s.bookingOf(ctx, h, callID)
 	if err != nil {
 		return err
+	}
+	defer func() {
+		if err == nil {
+			s.syncWrittenCalendarBooking(ctx, h.site, h.row.KeyID, b.ID)
+		}
+	}()
+	if b.PublicBooking != "" {
+		// Direct host cancellation and the private management link share one revision receipt.
+		// Register this before taking the gate so delivery happens after release, even on a replay.
+		defer func() {
+			if err == nil {
+				s.notifyHostBookingCancellation(ctx, h, b.ID)
+			}
+		}()
 	}
 	release, err := s.gates(ctx, bookingGate(b.ID))
 	if err != nil {
@@ -396,6 +421,13 @@ func (s *Service) Cancel(ctx context.Context, sess callrules.Session, callID str
 		return callrules.Refuse(callrules.ErrEnded, callrules.ReasonCallEnded, "the call is over")
 	case callrules.BookingStarted:
 		return callrules.Refuse(callrules.ErrConflict, callrules.ReasonStarted, "a call that has started is not cancelled")
+	}
+	if current.PublicBooking != "" {
+		var meta pageBookingMetadata
+		if json.Unmarshal([]byte(publicBookingMetadata(*current)), &meta) != nil {
+			return accountRefusal("booking_unavailable")
+		}
+		return s.cancelPageBooking(fresh, h.site, current, &meta)
 	}
 	return s.store.updateBooking(fresh, owner, *current, map[string]any{"status": callrules.BookingCancelled}, memql.VersionTimeAfter(current.Version, now))
 }
@@ -443,32 +475,50 @@ func (s *Service) bookingOf(ctx context.Context, h keyHolder, callID string) (*b
 	return b, nil
 }
 
-// upcoming is the spans a key's bookings hold at now, but the one named by except: what a
-// booking or a move is checked against, and what counts toward the key's
-// MaxUpcomingScheduled. The read returns only bookings that may still hold a slot
-// (callsScheduledCallsForKey), and heldSpan decides each from the service's own clock. It
-// leaves out a key's past, cancelled and ended bookings, and keeps a started one until its
-// call ends, which marks it ended (the file note), so its size is the key's open calls
-// and upcoming bookings rather than every booking the key ever opened.
-func (s *Service) upcoming(ctx context.Context, owner, keyID string, now time.Time, except string) ([]callrules.Interval, error) {
+// upcoming excludes the booking being moved. Only live or upcoming meetings
+// count toward MaxUpcomingScheduled. A confirmed break still blocks overlap
+// until it expires, even when its meeting has ended.
+func (s *Service) upcoming(ctx context.Context, owner, keyID string, now time.Time, except string) (bookingConflicts, error) {
+	var result bookingConflicts
 	rows, err := s.store.bookingsForKey(ctx, owner, keyID)
 	if err != nil {
-		return nil, err
+		return result, err
 	}
-	var spans []callrules.Interval
 	for _, b := range rows {
-		if b.ID == except {
+		if b.ID == except || b.status() == callrules.BookingCancelled {
 			continue
 		}
 		span, holds, err := s.heldSpan(ctx, owner, b, now)
 		if err != nil {
-			return nil, err
+			return result, err
 		}
 		if holds {
-			spans = append(spans, span)
+			result.meetings = append(result.meetings, span)
+		}
+		if b.BufferedEnd.After(now) && !b.BufferedStart.IsZero() {
+			// After an early room end, only its reserved follow-up window remains.
+			start := b.BufferedStart
+			if b.status() == callrules.BookingEnded {
+				start = b.End
+			}
+			if start.Before(b.BufferedEnd) {
+				result.breaks = append(result.breaks, callrules.Interval{Start: start, End: b.BufferedEnd})
+			}
 		}
 	}
-	return spans, nil
+	return result, nil
+}
+
+type bookingConflicts struct{ meetings, breaks []callrules.Interval }
+
+func (b bookingConflicts) validate(now time.Time, want callrules.Interval, policy callrules.Policy) error {
+	if err := callrules.ValidateSchedule(now, want, policy, b.meetings); err != nil {
+		return err
+	}
+	if callrules.ConflictsWith(want, b.breaks) {
+		return callrules.ErrOverlaps
+	}
+	return nil
 }
 
 // heldSpan is the span of the key's time a booking holds at now, and whether it holds
@@ -868,6 +918,11 @@ func bookingsAs(ctx context.Context, owner string) (context.Context, bool) {
 // bookingRow is one v1:calls:scheduledCall. Its ids are BARE; its digests are filtered
 // on and read back only by bookingDigests.
 type bookingRow struct {
+	CalendarPending                                         bool
+	CalendarRetryAt                                         time.Time
+	CalendarReceipt                                         string
+	BufferedStart, BufferedEnd                              time.Time
+	PublicBooking                                           string
 	DelegationID                                            string
 	UsageConfig, UsageOperation, UsageDigest, UsageRequests string
 	HistoryPending                                          bool
@@ -886,8 +941,11 @@ func (r bookingRow) status() string {
 
 func bookingFromRow(r map[string]any) bookingRow {
 	return bookingRow{
-		DelegationID: rowString(r, "delegationId"),
-		UsageConfig:  rowString(r, "usageConfig"), UsageOperation: rowString(r, "usageOperation"), UsageDigest: rowString(r, "usageDigest"), UsageRequests: rowString(r, "usageRequests"),
+		CalendarPending: rowBool(r, "calendarPending"), CalendarRetryAt: rowTime(r, "calendarRetryAt"), CalendarReceipt: rowString(r, "calendarReceipt"),
+		BufferedStart: rowTime(r, "bufferedStart"), BufferedEnd: rowTime(r, "bufferedEnd"),
+		PublicBooking: rowString(r, "publicBooking"),
+		DelegationID:  rowString(r, "delegationId"),
+		UsageConfig:   rowString(r, "usageConfig"), UsageOperation: rowString(r, "usageOperation"), UsageDigest: rowString(r, "usageDigest"), UsageRequests: rowString(r, "usageRequests"),
 		HistoryPending: rowBool(r, "historyPending"),
 		ID:             memql.BareShortId(rowString(r, "id")),
 		SiteID:         memql.BareShortId(rowString(r, "siteId")),
@@ -936,9 +994,8 @@ func (s *Store) bookingByLink(ctx context.Context, owner, siteID, digest string,
 	return s.oneBooking(ctx, owner, "a booking by its guest link", call, err)
 }
 
-// bookingsForKey is the bookings of one key that may still hold a slot: not cancelled,
-// not ended, and ending after now or started, by the engine's clock
-// (callsScheduledCallsForKey). The service decides each from its own (heldSpan).
+// bookingsForKey returns upcoming or open meetings and public bookings whose
+// protected break remains within the scheduling horizon.
 func (s *Store) bookingsForKey(ctx context.Context, owner, keyID string) ([]bookingRow, error) {
 	call, err := langparser.RenderCall("callsScheduledCallsForKey", map[string]any{"keyId": memql.BareShortId(keyID)})
 	rows, err := s.readBookings(ctx, owner, "the key's bookings", call, err)
@@ -972,6 +1029,8 @@ func (s *Store) bookingDigests(ctx context.Context, owner, callID string) (guest
 
 // newBooking is what a booking's create writes: digests of its links, never the links.
 type newBooking struct {
+	BufferedStart, BufferedEnd                                     time.Time
+	PublicBooking                                                  string
 	DelegationID                                                   string
 	UsageConfig, UsageOperation, UsageDigest, UsageRequests        string
 	ID, SiteID, KeyID, Title, GuestDigest, HostDigest, CalendarUID string
@@ -980,6 +1039,8 @@ type newBooking struct {
 
 func (s *Store) createBooking(ctx context.Context, owner string, n newBooking, versionTime time.Time) error {
 	args := map[string]any{
+		"calendarPending": true,
+		"calendarRetryAt": versionStamp(versionTime),
 		"historyPending":  true,
 		"scheduledCallId": n.ID,
 		"delegationId":    n.DelegationID,
@@ -995,6 +1056,12 @@ func (s *Store) createBooking(ctx context.Context, owner string, n newBooking, v
 	// Absent rather than empty: a call booked with no title has none.
 	if n.Title != "" {
 		args["title"] = n.Title
+	}
+	if !n.BufferedStart.IsZero() {
+		args["bufferedStart"], args["bufferedEnd"] = versionStamp(n.BufferedStart), versionStamp(n.BufferedEnd)
+	}
+	if n.PublicBooking != "" {
+		args["publicBooking"] = n.PublicBooking
 	}
 	if n.UsageConfig != "" {
 		args["usageConfig"], args["usageOperation"], args["usageDigest"], args["usageRequests"] = n.UsageConfig, n.UsageOperation, n.UsageDigest, n.UsageRequests
@@ -1012,6 +1079,9 @@ func (s *Store) updateBooking(ctx context.Context, owner string, prior bookingRo
 			value = versionStamp(stamp)
 		}
 		args[name] = value
+	}
+	if fields["title"] != nil || fields["start"] != nil || fields["end"] != nil || fields["status"] == callrules.BookingCancelled {
+		args["calendarPending"], args["calendarRetryAt"] = true, versionStamp(versionTime)
 	}
 	for _, field := range []string{"title", "status", "start", "end", "roomId"} {
 		if _, changed := fields[field]; changed {

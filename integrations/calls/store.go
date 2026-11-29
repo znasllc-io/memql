@@ -2,6 +2,7 @@ package calls
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -99,15 +100,25 @@ type Engine interface {
 }
 
 // Store reads and writes the calls rows through the engine.
+//
+// The two registries are held by pointer because they belong to the process,
+// not to one Store value. Database tests substitute a faulty engine on a
+// shallow copy of the store; by value, each copy took its own lock and, once a
+// map was created lazily, its own waiters and timers, so a write through the
+// copy woke nobody (TestAStoreCopySharesItsWaitersAndTimers). NewStore is the
+// only constructor, so neither pointer is ever nil.
 type Store struct {
-	engine  Engine
-	secrets func(ctx context.Context, name string) (string, error)
+	turnTimers      *workflowTurnTimers
+	resourceChanges *resourceChanges
+	platformDB      func() *sql.DB
+	engine          Engine
+	secrets         func(ctx context.Context, name string) (string, error)
 }
 
 // NewStore wraps an engine and the engine's system secret resolver
 // (PluginContext.ResolveSystemSecret).
 func NewStore(engine Engine, resolveSystemSecret func(ctx context.Context, name string) (string, error)) *Store {
-	return &Store{engine: engine, secrets: resolveSystemSecret}
+	return &Store{turnTimers: &workflowTurnTimers{}, resourceChanges: &resourceChanges{}, engine: engine, secrets: resolveSystemSecret}
 }
 
 // asCluster is the context the cluster's own reads and writes run under: the
@@ -148,6 +159,7 @@ var errNoOwner = errors.New("calls: a deployable's calls rows belong to its owne
 // digest is not here: it is filtered on and never read back.
 type Key struct {
 	ID, SiteID, OwnerUserID, AccountID, Label, Kind, Status string
+	KeyDisplayName, DefaultDisplayName, HostLeaveDefault    string
 	UserHandle, KeySuffix                                   string
 	IssuedAt                                                time.Time
 	Version                                                 time.Time
@@ -203,18 +215,24 @@ func (s *Store) KeyByDigest(ctx context.Context, owner, siteID, digest string) (
 	if err != nil || len(rows) == 0 {
 		return nil, err
 	}
-	r := rows[0]
+	return keyFromRow(rows[0]), nil
+}
+
+func keyFromRow(r map[string]any) *Key {
 	return &Key{
-		ID:          memql.BareShortId(rowString(r, "id")),
-		SiteID:      memql.BareShortId(rowString(r, "siteId")),
-		OwnerUserID: memql.BareShortId(rowString(r, "ownerUserId")),
-		AccountID:   memql.BareShortId(rowString(r, "accountId")),
-		Label:       rowString(r, "label"),
-		Kind:        rowString(r, "kind"),
-		Status:      rowString(r, "status"),
-		UserHandle:  rowString(r, "userHandle"), KeySuffix: rowString(r, "keySuffix"), IssuedAt: rowTime(r, "issuedAt"),
+		ID:                 memql.BareShortId(rowString(r, "id")),
+		SiteID:             memql.BareShortId(rowString(r, "siteId")),
+		OwnerUserID:        memql.BareShortId(rowString(r, "ownerUserId")),
+		AccountID:          memql.BareShortId(rowString(r, "accountId")),
+		Label:              rowString(r, "label"),
+		KeyDisplayName:     rowString(r, "keyDisplayName"),
+		DefaultDisplayName: rowString(r, "defaultDisplayName"),
+		HostLeaveDefault:   rowString(r, "hostLeaveDefault"),
+		Kind:               rowString(r, "kind"),
+		Status:             rowString(r, "status"),
+		UserHandle:         rowString(r, "userHandle"), KeySuffix: rowString(r, "keySuffix"), IssuedAt: rowTime(r, "issuedAt"),
 		Version: rowTime(r, "createdAt"),
-	}, nil
+	}
 }
 
 // ---------------------------------------------------------------------------

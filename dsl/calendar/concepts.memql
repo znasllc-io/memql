@@ -4,9 +4,8 @@
 // events (#642, Epic #633 / Program #629). Distinct from external
 // Google Calendar: native events are canonical here; an external sync
 // (Google etc.) would write rows carrying source="externalSync" +
-// externalRef. No sync path exists: the knowledge:liveSource /
-// liveConnector mechanism once planned for it was retired in memql#5432.
-// This domain owns only the native side.
+// externalRef. A linked booking projects into this calendar with a stable
+// external reference and is managed through its source.
 //
 // Per-user authz: every calendarEvent carries ownerUserId; queries
 // self-scope on actor.userId, mutations stamp ownerUserId from
@@ -17,10 +16,9 @@ use identity.concepts.{ user }
 /// A single calendar event owned by one user. The app-native source of truth for that user's
 /// schedule (#642): the reactive harness's reminder triggers read upcomingEvents over these rows
 /// ('remind me the day before X'), and the calendar tool/skill lets agents create + list + edit
-/// them. source discriminates native (first-party, the only writer in v1) from externalSync (a
-/// future Google/CalDAV sync, which would stamp externalRef back to the upstream event id; no sync
-/// path exists today). recurrence is an optional RFC-5545 RRULE string carried verbatim for v1 --
-/// expansion into concrete occurrences is a downstream concern, not stored here.
+/// them. source discriminates native entries from externalSync projections, whose externalRef identifies the
+/// source booking. The agenda and booking availability expand supported recurrence rules at read time.
+/// Edits and removals use the stored series id.
 @displayCard(primary="title", secondary="startsAt", tertiary="location", status="source")
 @rowAuthz(owner="ownerUserId")
 @belongsTo(account)
@@ -32,9 +30,9 @@ concept calendarEvent {
   allDay       bool @description("True = a date-scoped event with no meaningful clock time (birthdays, holidays, 'out of office'). The frontend renders these in the all-day band; reminder logic uses the date rather than the instant.")
   location     string  @description("Free-form location text ('Dojo on 5th', 'Zoom', a street address). Not geocoded in v1.")
   notes        string  @description("Free-form notes / agenda / description body for the event.")
-  recurrence   string  @description("Optional RFC-5545 RRULE recurrence rule carried verbatim (e.g. 'FREQ=WEEKLY;BYDAY=TU,TH'). Empty = a one-off event. v1 stores the rule but does not expand occurrences server-side; the reminder + listing surfaces treat the row as its next/seed instance.")
-  source       enum("native", "externalSync")! @description("Provenance discriminator. native = created in-app (the only writer in v1; the calendar tool + frontend stamp this). externalSync = mirrored from an external calendar (Google / CalDAV) by a sync that does not exist yet -- the knowledge:liveConnector path once planned for it was retired in memql#5432; such rows would carry externalRef and be owned by the sync, not hand-edited.")
-  externalRef  string  @description("When source=externalSync: the upstream event id (e.g. the Google Calendar event id) this row mirrors. Used by the future sync reconciler for idempotent upsert + deletion-propagation. Empty for native events.")
+  recurrence   string  @description("Optional RFC-5545 RRULE recurrence rule carried verbatim (e.g. 'FREQ=WEEKLY;BYDAY=TU,TH'). Empty = a one-off event. The OS agenda and linked booking availability expand supported daily, weekly, monthly and yearly rules. The reminder trigger reads the stored event start.")
+  source       enum("native", "externalSync")! @description("Provenance. Native entries are editable by their owner. A linked booking is projected as externalSync and changes at its source.")
+  externalRef  string  @description("Stable source reference for a projected event. A linked booking uses the callkey: prefix. Empty for native events.")
   deleted      bool @description("Soft-delete flag. The calendar delete action stamps this true rather than hard-deleting so the time-series history survives and a future external-sync reconciler can propagate the deletion upstream. Queries filter it out via isNotDeleted.")
   accountId  string  @description("The account this row belongs to (see @belongsTo). The engine fills it in at insert and carries it forward on every update.")
 

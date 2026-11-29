@@ -67,6 +67,13 @@ func (s *Service) workflowBooking(ctx context.Context, site callrules.SiteRef, t
 	if err = s.workflowBookingAuthority(fresh, site, h.row.KeyID, *b, req); err != nil {
 		return out, err
 	}
+	if b.PublicBooking != "" {
+		if req.Action != "snapshot_binding" {
+			return out, accountRefusal("booking_page_management_required")
+		}
+		out.Binding, err = publicBookingBinding(*b)
+		return out, err
+	}
 	sid := workflowStateID(site.SiteID, "booking", b.ID)
 	v, err := s.store.workflowState(fresh, site.OwnerUserID, sid)
 	if err != nil {
@@ -178,6 +185,9 @@ func (s *Service) workflowLiveBinding(ctx context.Context, site callrules.SiteRe
 	}
 	if !workflowBookingUsable(*b) {
 		return nil, nil
+	}
+	if b.PublicBooking != "" {
+		return publicBookingBinding(*b)
 	}
 	v, err := s.store.workflowState(ctx, site.OwnerUserID, workflowStateID(site.SiteID, "booking", b.ID))
 	if err != nil || v == nil {

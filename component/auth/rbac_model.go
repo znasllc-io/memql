@@ -192,6 +192,8 @@ var appReadFloors = map[string][]Role{
 	"app:pipelines/logs":         {RoleOwner, RoleDeveloper},
 	"app:accounts":               {RoleOwner, RoleDeveloper, RoleAdmin},
 	"app:accounts/logs":          {RoleOwner, RoleDeveloper, RoleAdmin},
+	"app:calendar":               {RoleOwner, RoleDeveloper, RoleAdmin, RoleWriter, RoleReader},
+	"app:calendar/logs":          {RoleOwner, RoleDeveloper, RoleAdmin},
 	"app:email":                  {RoleOwner, RoleDeveloper, RoleAdmin, RoleWriter, RoleReader},
 	"app:email/inbox":            {RoleOwner, RoleDeveloper},
 	"app:email/logs":             {RoleOwner, RoleDeveloper, RoleAdmin},

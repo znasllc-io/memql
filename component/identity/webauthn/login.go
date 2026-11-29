@@ -166,6 +166,10 @@ type CredentialResolver func(credentialId string) (*Row, error)
 // gesture proves possession of a device and nothing about who is
 // holding it.
 func (c *Ceremony) BeginLogin(oauth OAuthContext) (*LoginChallenge, error) {
+	return c.beginAssertion(CeremonyLogin, "", oauth, nil)
+}
+
+func (c *Ceremony) beginAssertion(tag, userID string, oauth OAuthContext, handoff *CallkeyHandoff) (*LoginChallenge, error) {
 	if c == nil || c.rp == nil {
 		return nil, errors.New("webauthn: ceremony not configured")
 	}
@@ -182,7 +186,7 @@ func (c *Ceremony) BeginLogin(oauth OAuthContext) (*LoginChallenge, error) {
 	if len(session.AllowedCredentialIDs) != 0 || len(assertion.Response.AllowedCredentials) != 0 {
 		return nil, errors.New("webauthn: discoverable login produced a non-empty allowCredentials list")
 	}
-	challengeId, expiresAt, err := c.challenges.Put("", CeremonyLogin, session, oauth)
+	challengeId, expiresAt, err := c.challenges.put(userID, tag, session, oauth, handoff)
 	if err != nil {
 		return nil, err
 	}
@@ -216,6 +220,10 @@ func (c *Ceremony) FinishLogin(challengeId string, body io.Reader, resolve Crede
 	if err != nil {
 		return nil, err
 	}
+	return c.verifyAssertion(entry, body, resolve)
+}
+
+func (c *Ceremony) verifyAssertion(entry *ChallengeEntry, body io.Reader, resolve CredentialResolver) (*AssertedLogin, error) {
 	parsed, err := protocol.ParseCredentialRequestResponseBody(body)
 	if err != nil {
 		return nil, fmt.Errorf("webauthn: assertion response rejected: %w", err)
