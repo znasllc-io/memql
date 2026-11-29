@@ -4,7 +4,7 @@ description: Every night, right after the database backup, an installation write
 audience: public
 status: stable
 area: operate
-sinceVersion: 0.32.6
+sinceVersion: 0.32.5
 owner: znas
 ---
 
