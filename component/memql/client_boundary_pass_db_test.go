@@ -21,7 +21,7 @@ import (
 // The two-engine fixture copies only the row tables.
 func withBoundaryTables(t *testing.T, e *MemQLEngine) {
 	t.Helper()
-	raw, err := os.ReadFile("../database/memory-nodes/migrations/20261129040000_client_boundary.up.sql")
+	raw, err := os.ReadFile("../database/memory-nodes/migrations/20261129050000_client_boundary.up.sql")
 	require.NoError(t, err)
 	_, err = e.database().ExecContext(context.Background(), string(raw))
 	require.NoError(t, err)

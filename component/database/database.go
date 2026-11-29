@@ -1891,6 +1891,15 @@ func (d *Database) migrationsPending() bool {
 	return !d.migrationsRan || d.migrationErr != nil
 }
 
+// MigrationsPending reports whether this node migrates and its migrations
+// have not yet completed successfully (migrationsPending). A node that does
+// not migrate answers false. Read by the database self-check, which waits for
+// it so its reading after a start is of the installed schema
+// (component/database/selfcheck, schedule.go).
+func (d *Database) MigrationsPending() bool {
+	return d.migrationsPending()
+}
+
 // migrationBun picks the handle a migration attempt's custom migrator and
 // post-migration hooks run on: the DIRECT (non-pooled) endpoint when
 // configured, else the main pool. Same rule the reconnect path applies,

@@ -92,7 +92,7 @@ import (
 // most one row.
 //
 // BEFORE THE LOOKUP, BY DESIGN. A read that pins a row and also requires a
-// payload term a lookup index serves (latestLookupKeys) is still one row, so
+// payload term a lookup serves (latestLookupKeys) is still one row, so
 // it is read here and the term is judged on that row. The lookup would find
 // the same id from the index and then probe the hypertable twice more. The
 // newest-first walk and the Library scan decline every read that carries an id

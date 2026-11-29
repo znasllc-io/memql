@@ -228,7 +228,7 @@ query run workRunSummaryForOwner {
   shape workRunSummary
 }
 
-// Served by the run goal lookup index, so it costs one goal's runs. The owner's index range is
+// Served by the run goal lookup, so it costs one goal's runs. The owner's lookup range is
 // their whole run history, and for the owner of every pipeline run reading goalId across it ran
 // past the statement limit (2026-10-29; component/memql latestLookupKeys).
 
@@ -258,7 +258,7 @@ query run workContinuationConflictsForOwnerGoal {
   shape workContinuationConflict
 }
 
-// Served by the run signature lookup index, which holds only succeeded versions: the read may use it
+// Served by the run signature lookup, which holds only succeeded versions: the read may use it
 // because it requires `row.status == "succeeded"` (component/memql payloadLookup.partial). Without
 // that condition it would fall back to the owner's whole history.
 
@@ -608,7 +608,7 @@ query approval workApprovalsForOwnedRun {
  shape workApprovalFull
 }
 
-// The three revision reads below are served by the run revision lookup index, which holds only the
+// The three revision reads below are served by the run revision lookup, which holds only the
 // reviseLibraryDocument automation's runs: they may use it because each requires that automation by
 // its literal name (component/memql payloadLookup.partial). Without it they cost the owner's history.
 

@@ -53,6 +53,23 @@ func updated(row map[string]any) events.Event {
 	return events.NewEvent(events.TopicNodeUpdated(WorkerRegistrationConcept), events.KindNodeUpdated, row)
 }
 
+// created is the graph.node.created event of a write, marked as the write
+// path marks it (executor_mutation.go): the store is append-only, so EVERY
+// write publishes .created, and firstVersion says whether this one
+// materialised the row's first version. A write to an existing row publishes
+// this with firstVersion false AND an .updated event carrying the same row.
+func created(row map[string]any, firstVersion bool) events.Event {
+	payload := copyRow(row)
+	payload["firstVersion"] = firstVersion
+	return events.NewEvent(events.TopicNodeCreated(WorkerRegistrationConcept), events.KindNodeCreated, payload)
+}
+
+// heartbeatWrite is everything one heartbeat flush publishes, in the order
+// the write path publishes it.
+func heartbeatWrite(row map[string]any) []events.Event {
+	return []events.Event{created(row, false), updated(row)}
+}
+
 func copyRow(row map[string]any) map[string]any {
 	out := make(map[string]any, len(row))
 	for k, v := range row {
@@ -87,6 +104,57 @@ func TestAHeartbeatIsNotAReadinessChange(t *testing.T) {
 	}
 }
 
+// WHAT A HEARTBEAT WRITE REALLY PUBLISHES (production 0.32.5, 2026-11-29):
+// .created with firstVersion false, then .updated, both carrying the row. The
+// watch judged only .updated and let every .created through as "a machine
+// paired", so every heartbeat still started a pass on every pod: about 400 per
+// pod in 40 minutes, the rate this watch was written to remove.
+func TestAHeartbeatWriteIsNotAReadinessChange(t *testing.T) {
+	clock := &fakeClock{t: time.Date(2026, 11, 29, 1, 0, 0, 0, time.UTC)}
+	w, _ := newTestWatch(clock, time.Minute)
+	t.Cleanup(w.stop)
+	id := "v1:worker:registration:m-1"
+
+	if !w.observe(created(registrationRow(id, clock.now()), true)) {
+		t.Fatal("a machine paired (the row's first version) must recompute")
+	}
+	for i := 0; i < 5; i++ {
+		clock.advance(15 * time.Second)
+		row := registrationRow(id, clock.now())
+		row["rttMs"] = float64(30 + i)
+		row["activeCount"] = float64(i)
+		for _, ev := range heartbeatWrite(row) {
+			if w.observe(ev) {
+				t.Fatalf("heartbeat %d's %s event started a readiness pass", i+1, ev.Topic)
+			}
+		}
+	}
+}
+
+// A node that starts after the machine paired first hears of it through a
+// heartbeat. That is a first sighting, so it recomputes once -- on whichever
+// of the write's two events arrives first -- and never again for a beat.
+func TestALaterNodeCountsAHeartbeatAsAFirstSightingOnce(t *testing.T) {
+	clock := &fakeClock{t: time.Date(2026, 11, 29, 1, 0, 0, 0, time.UTC)}
+	w, _ := newTestWatch(clock, time.Minute)
+	t.Cleanup(w.stop)
+	id := "v1:worker:registration:m-1"
+
+	first := heartbeatWrite(registrationRow(id, clock.now()))
+	if !w.observe(first[0]) {
+		t.Fatal("the first sighting of a registration since this node started must recompute")
+	}
+	if w.observe(first[1]) {
+		t.Fatal("the same write's second event is not a second sighting")
+	}
+	clock.advance(15 * time.Second)
+	for _, ev := range heartbeatWrite(registrationRow(id, clock.now())) {
+		if w.observe(ev) {
+			t.Fatalf("the next heartbeat's %s event started a readiness pass", ev.Topic)
+		}
+	}
+}
+
 func TestEachFactReadinessReadsIsAChange(t *testing.T) {
 	cases := map[string]func(map[string]any){
 		"apps":                  func(r map[string]any) { r["apps"] = []any{} },
@@ -97,26 +165,37 @@ func TestEachFactReadinessReadsIsAChange(t *testing.T) {
 		"connectedNodeId clear": func(r map[string]any) { delete(r, "connectedNodeId") },
 		"connectedNodeId moved": func(r map[string]any) { r["connectedNodeId"] = "agent-b" },
 	}
+	// Either event of a write may arrive first, so each must notice a change
+	// on its own: the .updated event, and the .created event of a later
+	// version.
+	shapes := map[string]func(map[string]any) events.Event{
+		"updated":               updated,
+		"created later version": func(row map[string]any) events.Event { return created(row, false) },
+	}
 	for name, change := range cases {
-		t.Run(name, func(t *testing.T) {
-			clock := &fakeClock{t: time.Date(2026, 11, 29, 1, 0, 0, 0, time.UTC)}
-			w, _ := newTestWatch(clock, time.Minute)
-			t.Cleanup(w.stop)
-			id := "v1:worker:registration:m-1"
-			w.observe(updated(registrationRow(id, clock.now())))
-			clock.advance(15 * time.Second)
-			row := copyRow(registrationRow(id, clock.now()))
-			change(row)
-			if !w.observe(updated(row)) {
-				t.Fatalf("a change of %s did not start a readiness pass", name)
-			}
-			clock.advance(15 * time.Second)
-			again := copyRow(registrationRow(id, clock.now()))
-			change(again)
-			if w.observe(updated(again)) {
-				t.Fatalf("the heartbeat after the %s change started another pass", name)
-			}
-		})
+		for shape, event := range shapes {
+			t.Run(name+" by "+shape, func(t *testing.T) {
+				clock := &fakeClock{t: time.Date(2026, 11, 29, 1, 0, 0, 0, time.UTC)}
+				w, _ := newTestWatch(clock, time.Minute)
+				t.Cleanup(w.stop)
+				id := "v1:worker:registration:m-1"
+				w.observe(updated(registrationRow(id, clock.now())))
+				clock.advance(15 * time.Second)
+				row := copyRow(registrationRow(id, clock.now()))
+				change(row)
+				if !w.observe(event(row)) {
+					t.Fatalf("a change of %s did not start a readiness pass", name)
+				}
+				clock.advance(15 * time.Second)
+				again := copyRow(registrationRow(id, clock.now()))
+				change(again)
+				for _, ev := range heartbeatWrite(again) {
+					if w.observe(ev) {
+						t.Fatalf("the heartbeat after the %s change started another pass (%s)", name, ev.Topic)
+					}
+				}
+			})
+		}
 	}
 }
 
@@ -170,16 +249,35 @@ func TestABeatingMachineIsNeverQuiet(t *testing.T) {
 	}
 }
 
-func TestCreatedAndDeletedAlwaysRecompute(t *testing.T) {
+// A row's first version is a machine paired, and a .created event that does
+// not say which version it is (no firstVersion, or not a boolean) cannot be
+// judged: both recompute even when the row's facts are already known. A
+// delete always recomputes and forgets the registration.
+func TestAPairedOrRemovedMachineRecomputes(t *testing.T) {
 	clock := &fakeClock{t: time.Date(2026, 11, 29, 1, 0, 0, 0, time.UTC)}
 	w, _ := newTestWatch(clock, time.Minute)
 	t.Cleanup(w.stop)
 	id := "v1:worker:registration:m-1"
-	created := events.NewEvent(events.TopicNodeCreated(WorkerRegistrationConcept), events.KindNodeCreated, map[string]any{"id": id})
-	if !w.observe(created) {
+	row := registrationRow(id, clock.now())
+	if !w.observe(created(row, true)) {
 		t.Fatal("a paired machine must recompute")
 	}
-	w.observe(updated(registrationRow(id, clock.now())))
+	if !w.observe(created(row, true)) {
+		t.Fatal("a row's first version recomputes even when its facts are already known")
+	}
+	unmarked := events.NewEvent(events.TopicNodeCreated(WorkerRegistrationConcept), events.KindNodeCreated, copyRow(row))
+	if !w.observe(unmarked) {
+		t.Fatal("a .created event without firstVersion cannot be judged, so it must recompute")
+	}
+	notBool := copyRow(row)
+	notBool["firstVersion"] = "false"
+	if !w.observe(events.NewEvent(events.TopicNodeCreated(WorkerRegistrationConcept), events.KindNodeCreated, notBool)) {
+		t.Fatal("a firstVersion that is not a boolean cannot be judged, so it must recompute")
+	}
+	idOnly := events.NewEvent(events.TopicNodeCreated(WorkerRegistrationConcept), events.KindNodeCreated, map[string]any{"id": id})
+	if !w.observe(idOnly) {
+		t.Fatal("a .created event carrying only the id must recompute")
+	}
 	deleted := events.NewEvent(events.TopicNodeDeleted(WorkerRegistrationConcept), events.KindNodeDeleted, map[string]any{"id": id})
 	if !w.observe(deleted) {
 		t.Fatal("a removed registration must recompute")
@@ -187,6 +285,30 @@ func TestCreatedAndDeletedAlwaysRecompute(t *testing.T) {
 	clock.advance(15 * time.Second)
 	if !w.observe(updated(registrationRow(id, clock.now()))) {
 		t.Fatal("after a delete the registration is unknown again, so its next update is a first sighting")
+	}
+}
+
+// A row event too large for the mesh crosses it without its largest fields
+// (component/node eventbridge_thin.go, events.PayloadOmittedFieldsKey). A
+// fingerprint of what is left would read an omitted fact as absent on every
+// thinned copy, and two thinned copies would agree although the fact changed,
+// so a thinned event is not judged: it recomputes, as every event did before.
+func TestAThinnedEventRecomputes(t *testing.T) {
+	clock := &fakeClock{t: time.Date(2026, 11, 29, 1, 0, 0, 0, time.UTC)}
+	w, _ := newTestWatch(clock, time.Minute)
+	t.Cleanup(w.stop)
+	id := "v1:worker:registration:m-1"
+	w.observe(updated(registrationRow(id, clock.now())))
+	for i := 0; i < 2; i++ {
+		clock.advance(15 * time.Second)
+		thinned := registrationRow(id, clock.now())
+		delete(thinned, "apps")
+		thinned[events.PayloadOmittedFieldsKey] = []any{"apps"}
+		for _, ev := range heartbeatWrite(thinned) {
+			if !w.observe(ev) {
+				t.Fatalf("thinned copy %d (%s) was judged; an omitted fact cannot be compared", i+1, ev.Topic)
+			}
+		}
 	}
 }
 

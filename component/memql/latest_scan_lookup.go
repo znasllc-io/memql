@@ -59,26 +59,41 @@ func payloadLookupTermOf(n *ComparisonExpression) (payloadLookupTerm, bool) {
 // enumerated id's current row, and latestMatchingNodes still rechecks the true
 // latest version.
 //
-// THE LOOKUP: ENUMERATE ONLY THE IDS A LOOKUP INDEX FINDS.
+// THE LOOKUP: ENUMERATE ONLY THE IDS A LOOKUP FINDS.
 //
 // latestScanKeys enumerates every id of the concept at its latest version and
 // the filter runs on those rows afterwards, so a read that requires
 // payload.emailDigest == D still reads every recipient's latest version to keep
 // one (measured at 200,000 recipients: 804,053 buffers, about a second per
 // read, hit or miss). When the filter REQUIRES a payload field to equal a set
-// value or belong to a set-string list, and a lookup index serves that field
-// for the concept (payloadLookups), the enumeration starts from the ids carrying
-// one of the accepted values on some version, each taken at its latest version.
+// value or belong to a set-string list, and a lookup serves that field for the
+// concept (payloadLookups), the enumeration starts from the ids carrying one of
+// the accepted values on some version, each taken at its latest version.
 //
-// IT RETURNS THE SAME ROWS, BY CONSTRUCTION. A row the read returns is an id
-// whose latest version satisfies the whole filter, so that version carries
-// an accepted value for every required term -- and it is a version of the id,
-// so the lookup finds the id. Dropping ids the lookup does not find drops only
-// rows the filter would have dropped: same rows, order, page, and cursor. The index
-// holds every version, so it also finds ids by values they no longer carry;
-// those are enumerated at their latest version and the filter rejects them
-// there, as it did before. Nothing here returns a version -- only an id, read
-// again at its latest -- so a stale version can never match.
+// TWO PLACES HOLD A LOOKUP'S VERSIONS (2026-11-29). Two lookups are partial
+// indexes on "MemoryNodes" (the work journal and the sign-in session, whose
+// readers need exact answers). The other 27 are keys of one shared table,
+// memory_lookup, which the database keeps in step through triggers
+// (component/database/memory-nodes/lookup_table.go). Every index is copied to
+// every chunk and planned by every read of the hypertable, so 27 indexes that
+// served one feature each made the planning of every read cost about three
+// times what it does without them (2.28 against 0.75 ms locally, at 45 against
+// 13 indexes); a lookup through the table is one descent of one ordinary index,
+// however many chunks there are. Which place a read uses is lookupPlace's to
+// say: the index until the cluster's switch is on, the table after, and the
+// whole concept when the switch is on and a key is still being refilled (its
+// index may be gone).
+//
+// IT RETURNS THE SAME ROWS, BY CONSTRUCTION, through either place. A row the
+// read returns is an id whose latest version satisfies the whole filter, so
+// that version carries an accepted value for every required term -- and it is
+// a version of the id, so the lookup finds the id. Dropping ids the lookup does
+// not find drops only rows the filter would have dropped: same rows, order,
+// page, and cursor. Both places hold every version, so they also find ids by
+// values they no longer carry; those are enumerated at their latest version and
+// the filter rejects them there, as it did before. Nothing here returns a
+// version -- only an id, read again at its latest -- so a stale version can
+// never match.
 //
 // WHAT CANNOT NARROW THE LOOKUP:
 //   - a term under OR or NOT, or inside any other wrapper: it is not required.
@@ -92,16 +107,16 @@ func payloadLookupTermOf(n *ComparisonExpression) (payloadLookupTerm, bool) {
 //   - anything but a string: the lookup compares the TEXT extraction, which
 //     agrees with the typed comparison only for strings (5.0 is not the text of
 //     5, so an id whose latest version matches could go unfound);
-//   - a nested path: no lookup index leads with one.
+//   - a nested path: no lookup leads with one.
 //
-// ONLY AN INDEXED TERM IS READ IN THE LOOKUP, AND ONLY OF THE FINEST GRAIN.
+// ONLY A SERVED TERM IS READ IN THE LOOKUP, AND ONLY OF THE FINEST GRAIN.
 //
-// The lookup visits every VERSION in its range, and a term in its WHERE clause
-// that no index answers is read from each of those versions' payloads: a heap
-// fetch and a TOAST read per version. So a term is ANDed into the lookup only
-// when a lookup index serves it, and every other required term is decided by
+// The index form visits every VERSION in its range, and a term in its WHERE
+// clause that no index answers is read from each of those versions' payloads:
+// a heap fetch and a TOAST read per version. So a term is ANDed into the lookup
+// only when a lookup serves it, and every other required term is decided by
 // the filter on each found id's latest version -- once per id, not once per
-// version. Without an index serving at least one term there is no lookup at
+// version. Without a lookup serving at least one term there is no lookup at
 // all: reading every version's payload is the cost the latest-key enumeration
 // exists to avoid (a heartbeat concept carries hundreds of thousands of
 // versions of a few ids).
@@ -122,7 +137,10 @@ func payloadLookupTermOf(n *ComparisonExpression) (payloadLookupTerm, bool) {
 // term to the filter leaves the planner one index to use. A coarse term alone
 // still starts a lookup -- one person's runs among many system runs, the read
 // its index was built for -- unless the read is a newest-first feed the term
-// decides, which latestScanWalk walks to its page instead.
+// decides, which latestScanWalk walks to its page instead. Through the table
+// the same grains apply, and two fine terms are each one range of its key,
+// intersected: an id must carry each value, on any of its versions, which can
+// only add candidates the latest version then rejects.
 //
 // TestWorkRunReadsDoNotScanTheOwnersHistory holds both rules to the real SQL.
 //
@@ -135,33 +153,69 @@ func (e *MemQLEngine) latestLookupKeys(concept string, terms []payloadLookupTerm
 	if len(drivers) == 0 {
 		return nil
 	}
+	place, keys := e.lookupPlace(concept, drivers)
 	db := e.database()
-	lookup := db.NewSelect().Model((*memorynodes.MemoryNode)(nil)).Column("id").Distinct().
-		Where("concept = ?", concept)
-	for _, driver := range drivers {
-		term := driver.term
-		if len(term.values) == 1 {
-			lookup = lookup.Where("(payload->>?) = ?", term.field, term.values[0])
-		} else {
-			lookup = lookup.Where("(payload->>?) IN (?)", term.field, bun.In(term.values))
+	var lookup *bun.SelectQuery
+	switch place {
+	case lookupInIndex:
+		lookup = db.NewSelect().Model((*memorynodes.MemoryNode)(nil)).Column("id").Distinct().
+			Where("concept = ?", concept)
+		for _, driver := range drivers {
+			term := driver.term
+			if len(term.values) == 1 {
+				lookup = lookup.Where("(payload->>?) = ?", term.field, term.values[0])
+			} else {
+				lookup = lookup.Where("(payload->>?) IN (?)", term.field, bun.In(term.values))
+			}
+			// A partial index is usable only when the query implies its
+			// predicate, so its equalities are spelled out. The read requires
+			// each of them (payloadLookupFor), and the index answers them for
+			// free: none is read from a payload.
+			for _, equality := range driver.lookup.partial {
+				lookup = lookup.Where("(payload->>?) = ?", equality.field, equality.value)
+			}
 		}
-		// A partial index is usable only when the query implies its
-		// predicate, so its equalities are spelled out. The read requires
-		// each of them (payloadLookupFor), and the index answers them for
-		// free: none is read from a payload.
-		for _, equality := range driver.lookup.partial {
-			lookup = lookup.Where("(payload->>?) = ?", equality.field, equality.value)
+		// An id never changes across versions, so an id term holds for every
+		// version of a row exactly when it holds for the latest.
+		for _, filter := range idFilters {
+			lookup = lookup.Where(filter.sql, filter.args...)
 		}
-	}
-	// An id never changes across versions, so an id term holds for every
-	// version of a row exactly when it holds for the latest.
-	for _, filter := range idFilters {
-		lookup = lookup.Where(filter.sql, filter.args...)
+		if timestamp != nil {
+			lookup = lookup.Where(`"createdAt" <= ?`, timestamp.UTC())
+		}
+	case lookupInTable:
+		// One range of the table's primary key per term: (key, value) leads
+		// it, and a key's condition (open rooms only, succeeded runs only)
+		// is part of the key, so nothing else is spelled out.
+		for i, driver := range drivers {
+			term := driver.term
+			q := db.NewSelect().TableExpr("memory_lookup").Column("id").Where("key = ?", keys[i])
+			if len(term.values) == 1 {
+				q = q.Where("value = ?", term.values[0])
+			} else {
+				q = q.Where("value IN (?)", bun.In(term.values))
+			}
+			for _, filter := range idFilters {
+				q = q.Where(filter.sql, filter.args...)
+			}
+			if timestamp != nil {
+				q = q.Where("created_at <= ?", timestamp.UTC())
+			}
+			if lookup == nil {
+				lookup = q
+			} else {
+				lookup = lookup.Intersect(q)
+			}
+		}
+		if len(drivers) == 1 {
+			lookup = lookup.Distinct()
+		}
+	default:
+		return nil
 	}
 	latest := `CROSS JOIN LATERAL (SELECT id, "createdAt" FROM "MemoryNodes" WHERE concept = ? AND id = lookup.id`
 	args := []any{concept}
 	if timestamp != nil {
-		lookup = lookup.Where(`"createdAt" <= ?`, timestamp.UTC())
 		latest += ` AND "createdAt" <= ?`
 		args = append(args, timestamp.UTC())
 	}
@@ -169,6 +223,72 @@ func (e *MemQLEngine) latestLookupKeys(concept string, terms []payloadLookupTerm
 	return db.NewSelect().TableExpr("(?) AS lookup", lookup).
 		ColumnExpr(`latest.id, latest."createdAt"`).
 		Join(latest, args...)
+}
+
+// lookupPlaceKind is where a lookup reads the ids carrying a value.
+type lookupPlaceKind int
+
+const (
+	// lookupNowhere: no lookup; the read enumerates the whole concept.
+	lookupNowhere lookupPlaceKind = iota
+	// lookupInIndex: the lookup's partial index on "MemoryNodes".
+	lookupInIndex
+	// lookupInTable: memory_lookup, one key per driver.
+	lookupInTable
+)
+
+// lookupPlace says where drivers read for concept, and for the table each
+// driver's key.
+//
+//   - A lookup with no key in memorynodes.LookupKeys is an index, always (the
+//     work journal and the sign-in session).
+//   - A lookup with keys reads its index until this node has read the cluster's
+//     switch as on: before then the index exists and the table may still be
+//     filling. The switch turns on only once every key is ready and every
+//     running node has said it reads the table, and the indexes are dropped a
+//     minute later (memorynodes.EnableLookupTableReadsWhenReady), so a node
+//     whose copy of the switch is a few seconds old still finds its index.
+//   - With the switch on, a lookup whose key is ready reads the table, and one
+//     whose key is being refilled reads nowhere: its index may be gone, and the
+//     index form without its index reads every version's payload, where the
+//     whole concept costs only its latest versions. Slow, never wrong.
+//
+// No concept is served both ways (TestEveryLookupIsAnIndexOrKeysForEachConcept),
+// so the drivers of one read agree; drivers that did not would read nowhere.
+func (e *MemQLEngine) lookupPlace(concept string, drivers []lookupDriver) (lookupPlaceKind, []int16) {
+	keys := make([]int16, len(drivers))
+	keyed := 0
+	for i, driver := range drivers {
+		if key, ok := memorynodes.LookupKeyFor(concept, driver.lookup.field, lookupEqualities(driver.lookup.partial)); ok {
+			keys[i] = key
+			keyed++
+		}
+	}
+	switch {
+	case keyed == 0:
+		return lookupInIndex, nil
+	case keyed != len(drivers):
+		return lookupNowhere, nil
+	}
+	state := e.lookupTable.Load()
+	if state == nil || !state.Reads {
+		return lookupInIndex, nil
+	}
+	for _, key := range keys {
+		if !state.Ready[key] {
+			return lookupNowhere, nil
+		}
+	}
+	return lookupInTable, keys
+}
+
+// lookupEqualities is a lookup's partial condition as the key list spells it.
+func lookupEqualities(partial []payloadEquality) []memorynodes.LookupEquality {
+	out := make([]memorynodes.LookupEquality, len(partial))
+	for i, equality := range partial {
+		out[i] = memorynodes.LookupEquality{Field: equality.field, Value: equality.value}
+	}
+	return out
 }
 
 // lookupDriver is a required term a lookup reads its range through, with the

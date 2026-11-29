@@ -302,6 +302,12 @@ type MemQLEngine struct {
 	// cleared by it. Atomic because every write reads it while the runner's
 	// goroutine sets it. See account_ownership_runner.go.
 	accountStamping atomic.Bool
+	// lookupTable is this node's copy of the lookup table's switch and key
+	// states: whether a lookup served by memory_lookup reads the table or its
+	// old index. Nil, as before the first reading, means the indexes. Set by
+	// LookupTableRunner every few seconds; read by every lookup. See
+	// lookup_table_runner.go.
+	lookupTable atomic.Pointer[concept.LookupTableState]
 	// accountParents remembers the account of rows other rows follow
 	// (`@belongsTo(account, via=...)`), so a child write does not read its
 	// parent every time. Only parents whose account is fixed once set are

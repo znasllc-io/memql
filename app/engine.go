@@ -388,6 +388,20 @@ func (a *App) engineAndBus() {
 	}
 	a.Dependencies = append(a.Dependencies, accountOwnership)
 
+	// The lookup table's runner (component/memql/lookup_table_runner.go). Every
+	// lookup asks the engine whether to read memory_lookup or the old index, and
+	// the engine learns the cluster's answer only from this runner, which also
+	// speaks for this node in the switch's handshake and, on the node holding
+	// the lease, runs the job that fills the table, checks it and drops the old
+	// indexes. On EVERY node type, for the same reason as account stamping:
+	// every node type runs lookups. Registered after the engine; it reads the
+	// switch once, bounded at five seconds, before it reports started.
+	lookupTable, err := memql.NewLookupTableRunner(a.engine, a.BunDB, a.startupNodeID, a.Logger)
+	if err != nil {
+		a.fatal("could not build the lookup table runner", "error", err, "component", memql.ComponentName)
+	}
+	a.Dependencies = append(a.Dependencies, lookupTable)
+
 	// Stand up the owner-scoped authored-construct runtime (epic memql#954,
 	// #961 / #959 live glue): registry + per-owner scheduler (run hook -> the
 	// authored runner: event firings claimed once per event across replicas,

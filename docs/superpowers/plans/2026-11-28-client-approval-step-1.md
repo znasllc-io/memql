@@ -405,7 +405,7 @@ func TestOnlyTheServersOwnEntryPointsMarkUnattendedWork(t *testing.T)
 ## Task A5: The one-time pass
 
 **Files:**
-- Create: `component/database/memory-nodes/migrations/20261129040000_client_boundary.up.sql` and `.down.sql` (Task A3 added `20261129030000_account_hand_on` before it)
+- Create: `component/database/memory-nodes/migrations/20261129050000_client_boundary.up.sql` and `.down.sql` (Task A3 added `20261129030000_account_hand_on` before it)
 - Create: `component/memql/client_boundary_pass.go`, `component/memql/client_boundary_runner.go`
 - Modify: `app/engine.go` (beside `NewAccountOwnershipRunner`, about :385), `embed_inventory_test.go`
 - Test: `component/memql/client_boundary_pass_db_test.go`, `app/client_boundary_runner_wiring_test.go` (model on `app/account_ownership_runner_wiring_test.go`)
