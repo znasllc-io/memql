@@ -190,11 +190,16 @@ again.
 - **32 indexes are dropped.** Every one can be rebuilt from the rows with the
   statement that built it. Rebuilding all 29 lookup indexes took 9 seconds on
   the local copy; on production each large one takes minutes.
-- **The table can be emptied and refilled at any time.** Emptying it and
-  setting its keys back to `filling` (two statements) makes the job fill and
-  check it again. While that runs, those lookups read whole concepts: slow
-  for small ones, and a timeout for the three run lookups, for the minutes it
-  takes.
+- **The table can be rewritten from the rows at any time.** Setting keys back
+  to `filling` (one statement) makes the job rewrite and check their entries
+  again. While that runs, those lookups read whole concepts: slow for small
+  ones, and a timeout for the three run lookups, for the minutes it takes. As
+  built, a refill does not empty the table first (2026-11-29, found while
+  verifying): a node reads a key as ready until its next reading of the
+  switch after it is marked, and an emptied key would answer nothing in that
+  time. The fill adds and removes entries per stored version instead. Entries
+  of versions that are no longer stored, which only a `drop_chunks` leaves,
+  take a separate delete.
 - **The triggers can be removed and put back.** If the trigger function ever
   failed a write, dropping the triggers restores writes at once. The table is
   refilled after they are put back.

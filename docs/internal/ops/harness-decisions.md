@@ -5726,11 +5726,14 @@ the owner rejected for an installation with no users yet.
 are not ready keep the switch off and reads on the indexes, and the job retries
 after a minute. Missing or disabled lookup triggers on the table or any chunk
 pause the job with an error. A refill (operator page) bumps a key's
-generation, so a pass that began before it cannot mark it ready. Retries and
-replica changes keep nothing in memory that matters: a node that takes the
-lease starts the unfinished concept over, and entries are keyed by their
-content. The daily check reads the last two days' versions and repairs what is
-missing or extra (`memql_lookup_table_repairs_total`).
+generation, so a pass that began before it cannot mark it ready, and it never
+empties the table first: a node reads a key as ready until its next reading of
+the switch after it is marked, so the fill adds and removes entries per stored
+version instead, and entries of versions that are gone take a separate delete.
+Retries and replica changes keep nothing in memory that matters: a node that
+takes the lease starts the unfinished concept over, and entries are keyed by
+their content. The daily check reads the last two days' versions and repairs
+what is missing or extra (`memql_lookup_table_repairs_total`).
 
 **Invariants.** No row of `"MemoryNodes"` is deleted or rewritten. No index is
 dropped while another session builds one on the table, or before the switch
@@ -5746,11 +5749,13 @@ the gate); `component/database/lookup_table_job_db_test.go` (the job end to end
 on a scratch database: drops, fill, check, switch, the daily check, a refill,
 the lease, missing triggers); `component/memql/lookup_table_runner_db_test.go`.
 
-**Not verified.** Nothing on production or on TimescaleDB 2.29.1 (the local
-server runs 2.27.1); two engine replicas over one database for the switch
-itself; the fill's duration on payloads of production's size (estimated in
-minutes from one earlier index build there); a session that switches triggers
-off writing a keyed row (only the daily check would repair it, within two days).
+**Not verified.** Nothing on production or on TimescaleDB 2.29.1. The suites
+ran on 2.27.1 (the local server), and the lookup and compression tests also on
+2.29.0, the pipeline's database image. Not verified either: two engine replicas
+over one database for the switch itself; the fill's duration on payloads of
+production's size (estimated in minutes from one earlier index build there); a
+session that switches triggers off writing a keyed row (only the daily check,
+within two days, or a refill would repair it).
 
 ## Pipeline AI is off until the owner turns it on (2026-10-29)
 

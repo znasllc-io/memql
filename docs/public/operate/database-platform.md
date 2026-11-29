@@ -714,8 +714,8 @@ logs an error and tries again. Once a day the job checks the versions written
 in the last two days and repairs any entry that is missing or extra.
 
 Nothing here deletes or rewrites a row of `MemoryNodes`. Every index it drops
-can be rebuilt from the rows, and the table can be emptied and refilled at any
-time. This work never blocks installing a later release.
+can be rebuilt from the rows, and the table can be rewritten from the rows at
+any time (below). This work never blocks installing a later release.
 
 ### Checking an instance
 
@@ -745,24 +745,41 @@ without the triggers, for example from a session that switched triggers off
 
 ### Refilling the table
 
-Two statements. The job fills the keys again, checks them and marks them ready
-by itself; until it has, those lookups read the whole concept, slow for a small
-concept and a timeout for the three run lookups, for the minutes it takes.
+One statement. The job then rewrites those keys' entries from the stored
+versions, adding the missing and removing the wrong, checks them and marks them
+ready by itself; until it has, those lookups read the whole concept, slow for a
+small concept and a timeout for the three run lookups, for the minutes it takes.
 
 ```sql
-DELETE FROM memory_lookup WHERE key IN (SELECT key FROM memory_lookup_keys WHERE concept = 'v1:calls:room');
 UPDATE memory_lookup_keys SET state = 'filling', generation = generation + 1 WHERE concept = 'v1:calls:room';
 ```
 
-Leave out both `WHERE` clauses to refill every key. Never turn the switch
+Leave out the `WHERE` clause to refill every key. Do not empty the table
+first: each node goes on reading a key as ready until it next reads the switch
+(every five seconds, or a minute after a failed reading), and an emptied key
+answers nothing meanwhile. Never turn the switch
 (`memory_lookup_storage.enabled`) off by hand: the indexes the lookups would go
 back to are gone.
+
+Refill every key after anything that changed `MemoryNodes` without firing its
+row triggers, such as a session with `session_replication_role = replica`: its
+versions have no entries, so lookups miss them, and the daily check repairs only
+the last two days. A refill reads the versions that are stored, so it leaves the
+entries of versions that are gone, which an administrative `drop_chunks` leaves
+behind. Every candidate is read again, so they are never returned, but they take
+space. This removes them and nothing else; narrow it to the range the drop
+removed, for example `AND l.created_at < '2026-01-01'`, to read less:
+
+```sql
+DELETE FROM memory_lookup l
+ WHERE NOT EXISTS (SELECT 1 FROM "MemoryNodes" n WHERE n.id = l.id AND n."createdAt" = l.created_at);
+```
 
 If the trigger function ever failed writes, dropping the four triggers
 (`memory_lookup_insert`, `_update`, `_delete`, `_truncate` on `MemoryNodes`)
 restores writes at once. The job then pauses with an error until they are put
 back, from the `CREATE TRIGGER` statements in the migration file, after which
-the table is refilled with the statements above.
+every key is refilled with the statement above.
 
 ### Rolling back to an older engine
 

@@ -170,10 +170,23 @@ func TestTheLookupJobFillsChecksMovesReadsAndDrops(t *testing.T) {
 		}
 	})
 
-	t.Run("a refill rewrites a key from the rows", func(t *testing.T) {
-		// The two statements of the operator page: empty the keys, then mark
-		// them for filling.
-		execScratch(t, db, `DELETE FROM memory_lookup WHERE key IN (SELECT key FROM memory_lookup_keys WHERE concept IN ('v1:calls:room', 'v1:campaigns:recipient'))`)
+	t.Run("a refill rewrites a key from the rows and empties nothing", func(t *testing.T) {
+		// Damage of the two kinds a refill repairs on stored versions: d3's
+		// entry is still missing (the daily check above left it, its version
+		// being older than two days), and a wrong entry sits on a room version.
+		// And an entry of a version that is not stored, which an administrative
+		// drop_chunks leaves behind.
+		if count(t, db, `SELECT count(*) FROM memory_lookup WHERE key = 8 AND value = 'd3'`) != 0 {
+			t.Fatal("the fixture expects d3's entry to be missing still")
+		}
+		room := "v1:calls:room:job-0"
+		execScratch(t, db, `INSERT INTO memory_lookup (key, value, id, created_at) VALUES (28, 'wrong', ?, ?)`, room, lastVersion(t, db, room))
+		execScratch(t, db, `INSERT INTO memory_lookup (key, value, id, created_at) VALUES (8, 'gone', 'v1:campaigns:recipient:gone', ?)`, t0)
+		entriesBefore := count(t, db, `SELECT count(*) FROM memory_lookup`)
+
+		// The operator page's one statement. Nothing is emptied first: a node
+		// still reading a key as ready for the seconds before it re-reads the
+		// switch finds every entry it found before.
 		execScratch(t, db, `UPDATE memory_lookup_keys SET state = 'filling', generation = generation + 1 WHERE concept IN ('v1:calls:room', 'v1:campaigns:recipient')`)
 		state, err := memorynodes.ReadLookupTableState(ctx, db)
 		if err != nil {
@@ -181,6 +194,9 @@ func TestTheLookupJobFillsChecksMovesReadsAndDrops(t *testing.T) {
 		}
 		if state.AllReady || state.Ready[28] {
 			t.Fatal("a key being refilled reads as ready")
+		}
+		if got := count(t, db, `SELECT count(*) FROM memory_lookup`); got != entriesBefore {
+			t.Fatalf("marking keys for a refill changed the table: %d entries, %d before", got, entriesBefore)
 		}
 		runUntilIdle(t)
 		state, err = memorynodes.ReadLookupTableState(ctx, db)
@@ -190,8 +206,26 @@ func TestTheLookupJobFillsChecksMovesReadsAndDrops(t *testing.T) {
 		if !state.AllReady {
 			t.Fatal("the refilled keys were not marked ready")
 		}
+		if count(t, db, `SELECT count(*) FROM memory_lookup WHERE key = 8 AND value = 'd3'`) != 1 {
+			t.Fatal("the refill did not restore the missing entry")
+		}
+		if count(t, db, `SELECT count(*) FROM memory_lookup WHERE value = 'wrong'`) != 0 {
+			t.Fatal("the refill left a wrong entry on a stored version")
+		}
+		// A refill reads stored versions, so the entry of the version that is
+		// gone stays: the one entry above what the versions call for.
+		if got, want := count(t, db, `SELECT count(*) FROM memory_lookup`), expectedEntries(t, db)+1; got != want {
+			t.Fatalf("after the refill the table holds %d entries; want the versions' %d and the one of a version that is gone", got, want-1)
+		}
+
+		// The operator page's statement for entries of versions that are no
+		// longer stored removes that one and nothing else.
+		execScratch(t, db, `DELETE FROM memory_lookup l WHERE NOT EXISTS (SELECT 1 FROM "MemoryNodes" n WHERE n.id = l.id AND n."createdAt" = l.created_at)`)
+		if count(t, db, `SELECT count(*) FROM memory_lookup WHERE value = 'gone'`) != 0 {
+			t.Fatal("the entry of a version that is gone is still there")
+		}
 		if got := count(t, db, `SELECT count(*) FROM memory_lookup`); got != expectedEntries(t, db) {
-			t.Fatalf("after the refill the table holds %d entries; the versions call for %d", got, expectedEntries(t, db))
+			t.Fatalf("after removing entries of versions that are gone the table holds %d entries; the versions call for %d", got, expectedEntries(t, db))
 		}
 	})
 

@@ -51,10 +51,13 @@ package memoryNodes
 //     indexes.
 //
 // Nothing here deletes or rewrites a row of "MemoryNodes". Every index it drops
-// can be rebuilt from the rows by the migration that built it, and the table
-// can be emptied and refilled at any time (the operator page has the two
-// statements). If a step fails nothing is dropped: keys that are not ready
-// keep the switch off and reads on the indexes.
+// can be rebuilt from the rows by the migration that built it, and a key's
+// entries can be rewritten from the rows at any time by marking it filling
+// (the operator page has the statement). A refill never empties the table
+// first: a node reads a key as ready until its next reading of the switch, and
+// the fill adds and removes entries per stored version, so it never takes away
+// an entry a version calls for. If a step fails nothing is dropped: keys that
+// are not ready keep the switch off and reads on the indexes.
 //
 // Tests: lookup_table_test.go (the lists), component/database
 // lookup_table_job_db_test.go (the job against a scratch database), and
