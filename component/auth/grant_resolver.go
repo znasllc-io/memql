@@ -88,12 +88,13 @@ const (
 // grants are not consulted -- see the header.
 //
 // Account says WHAT THE DECISION IS ABOUT: the bare id of one account, or
-// empty for a decision about the cluster. Only component/memql's
-// organizationCapabilityDecision sets it, the engine's decision for one
-// organization, which narrows GroupIds to that account's groups in the same
-// step; nothing a request carries sets it. It changes one thing here: which
-// groups bind is asked only for a decision about the cluster
-// (GroupBindingSource).
+// empty for a decision about the cluster. It is set only where a subject is
+// narrowed to that account's groups (and the groups of no account) in the
+// same step: component/memql's organizationCapabilityDecision, the engine's
+// decision for one organization, and integrations/groups'
+// requireOrganizationCapability, who may manage an account's groups. Nothing a
+// request carries sets it. It changes one thing here: which groups bind is
+// asked only for a decision about the cluster (GroupBindingSource).
 type Subject struct {
 	Role     Role
 	UserId   string
