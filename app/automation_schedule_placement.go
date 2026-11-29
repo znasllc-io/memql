@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 	"github.com/znasllc-io/memql/component/automations"
+	"github.com/znasllc-io/memql/component/campaigns"
 	"github.com/znasllc-io/memql/component/envregistry"
 	"github.com/znasllc-io/memql/component/node"
 	"strings"
@@ -12,6 +13,15 @@ type placedSchedule struct {
 	automation string
 	nodeType   node.NodeType
 	scope      string
+}
+
+// nativeLeaseScopes are the cron leader scopes Go code holds for itself, each
+// with what holds it. An authored lease naming one would share its advisory
+// lock: the schedule would fire only where the native holder happened to be
+// placed, and the native work would sit on that schedule's node type. So the
+// placement refuses it at boot, naming the holder.
+var nativeLeaseScopes = map[string]string{
+	campaigns.DrainLeaseScope: "the campaign drain (component/campaigns/drain_lease.go)",
 }
 
 // Placement is authored beside the schedule. Go validates the deployment role
@@ -36,6 +46,9 @@ func schedulePlacements(definitions []*automations.Automation) ([]placedSchedule
 		}
 		if scopes[scope] {
 			return nil, fmt.Errorf("automation %s repeats schedule lease %q", a.Name, scope)
+		}
+		if holder, native := nativeLeaseScopes[scope]; native {
+			return nil, fmt.Errorf("automation %s names schedule lease %q, which is held by %s; choose another lease", a.Name, scope, holder)
 		}
 		scopes[scope] = true
 		out = append(out, placedSchedule{automation: a.Name, nodeType: role, scope: scope})

@@ -33,17 +33,21 @@ import (
 // looks like, so pacing against the same shape is more accurate than
 // pacing against a smooth one.
 //
-// # Scope: per process, deliberately
+// # Scope: per process, and one process drains
 //
-// This is not a cluster-wide limit. Every replica has its own bucket, so N
-// replicas can emit N times the configured rate -- and that is correct for
-// what it defends, because the CROSS-REPLICA bound is the send claim: only
-// one replica drains a given campaign at a time, so a single campaign is
-// paced by exactly one bucket. What N replicas can exceed is the aggregate
-// across DIFFERENT campaigns, which is the case the provider's own 429
-// handling covers. A distributed limiter would need a shared counter on
-// the hot path of every message; the claim already buys the property that
-// matters.
+// The bucket is not a distributed counter: every replica has its own, and a
+// shared one would put a database write on the hot path of every message.
+// What makes the configured rate the CLUSTER's rate for the drain is that one
+// replica drains at a time, the holder of the drain lease (drain_lease.go).
+// Before the lease every replica drained with its own bucket, and successive
+// batches of one campaign could come from different replicas with full
+// buckets: the send claim admits one replica per batch, not one bucket per
+// campaign, so N replicas could emit up to N times the configured rate.
+//
+// Two things still add to the holder's rate, stated rather than hidden: a
+// single send made through a builtin draws on the bucket of the node the call
+// reached, and a node that takes the lease over may start with a full bucket,
+// one minute's allowance. The provider's own 429 handling covers both.
 
 // rateLimiter is a token bucket refilled continuously at ratePerMinute.
 type rateLimiter struct {
