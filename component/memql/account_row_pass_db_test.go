@@ -404,6 +404,28 @@ func TestAFailingHandOnBacksOffAndBlocksNothing(t *testing.T) {
 	require.Equal(t, "client-owner", rowOwner(t, e, conceptPlatformSite, "a3-ownerless"))
 }
 
+// An intent that has failed for a long time still backs off by at most an
+// hour, and its bookkeeping does not error (an uncapped 30s * 2^attempts is
+// out of interval range from attempts 39), so it blocks nothing.
+func TestALongFailingHandOnStillBacksOffAnHour(t *testing.T) {
+	e, _, _ := handOnFixture(t)
+	seedAuthorityFixture(t, e, conceptAccount, "ownerless", map[string]any{"name": "Ownerless", "status": "active", "domainStatus": "unverified", "allowedApps": []string{"app:deployables"}})
+	plantHandOnIntent(t, e, "ownerless", "stranger")
+	_, err := e.database().ExecContext(context.Background(), `UPDATE account_owner_hand_on SET attempts = 40 WHERE account_id = 'ownerless'`)
+	require.NoError(t, err)
+	plantAccountSite(t, e, "a3-after-long", "stranger", "client")
+	plantHandOnIntent(t, e, "client", "stranger")
+	before := time.Now()
+	done, err := e.RunPendingAccountHandOns(context.Background())
+	require.Error(t, err, "the ownerless intent fails again")
+	require.NotContains(t, err.Error(), "out of range")
+	require.Equal(t, 1, done, "the other account's intent is done in the same call")
+	require.NotNil(t, handOnIntentFor(t, e, "client", "stranger").Done)
+	failed := handOnIntentFor(t, e, "ownerless", "stranger")
+	require.Equal(t, 41, failed.Attempts)
+	require.WithinDuration(t, before.Add(time.Hour), failed.NextAt, 2*time.Minute)
+}
+
 // An archived account's intent completes with nothing moved.
 func TestAnArchivedAccountsHandOnCompletesWithNothingMoved(t *testing.T) {
 	e, _, _ := handOnFixture(t)

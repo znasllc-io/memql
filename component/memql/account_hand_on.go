@@ -16,6 +16,7 @@ package memql
 // Regression tests (account_row_pass_db_test.go):
 // TestTheHandOnIntentIsWrittenWithTheRemovalAndDone,
 // TestAFailingHandOnBacksOffAndBlocksNothing,
+// TestALongFailingHandOnStillBacksOffAnHour,
 // TestAnOpenHandOnIsFinishedOnTheOtherEngine,
 // TestAPersonAddedBackBeforeTheRunKeepsTheirRows,
 // TestAnArchivedAccountsHandOnCompletesWithNothingMoved,
@@ -131,15 +132,27 @@ func (e *MemQLEngine) RunPendingAccountHandOns(ctx context.Context) (done int, e
 // runPendingAccountHandOns works up to accountHandOnBatch due intents, of one
 // account or of every account when accountID is empty (the request path asks
 // for its own account only: a person's removal should not pay for other
-// accounts' backlog). Each is taken FOR UPDATE SKIP LOCKED in one
+// accounts' backlog). The batch is taken FOR UPDATE SKIP LOCKED in one
 // transaction, so two replicas never work the same intent. For each it loads
 // the account's state afresh: an account no longer active, or a person back
 // in it, completes the intent with nothing moved; otherwise the person's rows
-// pass to the account's CURRENT owner and the intent records done_at and
-// rows_moved. An intent whose pass failed, or whose account has no owner to
-// receive, stays open and backs off (the file header), and the loop goes on;
-// that bookkeeping commits with the intent's own transaction although the
-// pass failed. A missing table answers 0, nil (the migration has not run).
+// pass to the account's CURRENT owner. An intent whose work failed, or whose
+// account has no owner to receive, stays open and backs off (the file
+// header), and the loop goes on. A missing table answers 0, nil.
+//
+// WHAT IS DURABLE. Every intent is worked inside a savepoint of its own, so a
+// SQL error while working ONE (a failed read of its account's state, a failed
+// bookkeeping update) rolls back only that intent's bookkeeping and the batch
+// goes on: the done_at and rows_moved of intents finished earlier in it, and
+// the backoff recorded for intents that failed, commit with the batch. An
+// intent whose own bookkeeping failed stays as it was (open, due) and is
+// counted in the joined error. The row writes themselves are NOT in this
+// transaction: passAccountRows writes through e.Execute on its own
+// connections, so a row it handed on stays handed on whatever happens to the
+// intent's bookkeeping, and a later run of the same intent finds nothing left
+// to move (rows_moved then reads 0). A context that has expired ends the run:
+// its statements fail, nothing of the batch commits, and every intent of it
+// stays as it was for the next run.
 func (e *MemQLEngine) runPendingAccountHandOns(ctx context.Context, accountID string) (done int, err error) {
 	if e == nil || e.database() == nil {
 		return 0, nil
@@ -162,25 +175,16 @@ func (e *MemQLEngine) runPendingAccountHandOns(ctx context.Context, accountID st
 			return err
 		}
 		for _, in := range intents {
-			moved, workErr := e.workAccountHandOn(ctx, tx, in.Account, in.Person)
-			if workErr != nil {
-				failures = append(failures, fmt.Errorf("%s/%s: %w", in.Account, in.Person, workErr))
-				text := workErr.Error()
-				if len(text) > accountHandOnErrorLimit {
-					text = text[:accountHandOnErrorLimit]
-				}
-				if _, err := tx.ExecContext(ctx, `UPDATE account_owner_hand_on SET attempts = attempts + 1,
-					next_attempt_at = now() + least(interval '30 seconds' * power(2, attempts), interval '1 hour'), last_error = ?
-					WHERE account_id = ? AND from_user_id = ? AND requested_at = ?`, text, in.Account, in.Person, in.At); err != nil {
-					return err
-				}
-				continue
+			finished, err := e.workAccountHandOnInSavepoint(ctx, tx, in.Account, in.Person, in.At)
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return ctxErr
 			}
-			if _, err := tx.ExecContext(ctx, `UPDATE account_owner_hand_on SET done_at = clock_timestamp(), rows_moved = ?
-				WHERE account_id = ? AND from_user_id = ? AND requested_at = ?`, moved, in.Account, in.Person, in.At); err != nil {
-				return err
+			if err != nil {
+				failures = append(failures, fmt.Errorf("%s/%s: %w", in.Account, in.Person, err))
 			}
-			done++
+			if finished {
+				done++
+			}
 		}
 		return nil
 	})
@@ -188,6 +192,56 @@ func (e *MemQLEngine) runPendingAccountHandOns(ctx context.Context, accountID st
 		return 0, err
 	}
 	return done, errors.Join(failures...)
+}
+
+// workAccountHandOnInSavepoint works one intent inside a savepoint and
+// records the outcome: done (finished true) or a backoff with last_error. A
+// SQL error rolls back to the savepoint, so the run's transaction stays
+// usable; the backoff is then recorded on the clean savepoint, and if even
+// that fails the intent is left as it was. The answer's error is the work's
+// failure (or the bookkeeping's), for the run's joined error.
+func (e *MemQLEngine) workAccountHandOnInSavepoint(ctx context.Context, tx bun.Tx, account, person string, at time.Time) (finished bool, err error) {
+	if _, err := tx.ExecContext(ctx, "SAVEPOINT account_hand_on_intent"); err != nil {
+		return false, err
+	}
+	rollback := func() error {
+		_, err := tx.ExecContext(ctx, "ROLLBACK TO SAVEPOINT account_hand_on_intent")
+		return err
+	}
+	moved, workErr := e.workAccountHandOn(ctx, tx, account, person)
+	if workErr == nil {
+		_, workErr = tx.ExecContext(ctx, `UPDATE account_owner_hand_on SET done_at = clock_timestamp(), rows_moved = ?
+			WHERE account_id = ? AND from_user_id = ? AND requested_at = ?`, moved, account, person, at)
+		if workErr == nil {
+			_, err := tx.ExecContext(ctx, "RELEASE SAVEPOINT account_hand_on_intent")
+			return err == nil, err
+		}
+	}
+	// The work or its completion failed. Roll back to the savepoint, which
+	// clears an aborted transaction, and record the backoff there.
+	if err := rollback(); err != nil {
+		return false, errors.Join(workErr, err)
+	}
+	text := workErr.Error()
+	if len(text) > accountHandOnErrorLimit {
+		text = text[:accountHandOnErrorLimit]
+	}
+	// The exponent is capped at 7 (30 s * 2^7 = 64 min, so the hour cap
+	// decides): least() evaluates both arguments, and 30 s * 2^39 is out of
+	// interval range, which would fail this update for every intent that has
+	// failed for about 33 hours.
+	if _, err := tx.ExecContext(ctx, `UPDATE account_owner_hand_on SET attempts = attempts + 1,
+		next_attempt_at = now() + least(interval '30 seconds' * power(2, least(attempts, 7)), interval '1 hour'), last_error = ?
+		WHERE account_id = ? AND from_user_id = ? AND requested_at = ?`, text, account, person, at); err != nil {
+		if rbErr := rollback(); rbErr != nil {
+			return false, errors.Join(workErr, err, rbErr)
+		}
+		return false, errors.Join(workErr, err)
+	}
+	if _, err := tx.ExecContext(ctx, "RELEASE SAVEPOINT account_hand_on_intent"); err != nil {
+		return false, errors.Join(workErr, err)
+	}
+	return false, workErr
 }
 
 // workAccountHandOn decides and carries out one intent, answering the rows
@@ -219,9 +273,20 @@ func (e *MemQLEngine) workAccountHandOn(ctx context.Context, tx bun.Tx, accountI
 // would.
 func (e *MemQLEngine) passRemovedRowsDirectly(ctx context.Context, accountID string, people []string) {
 	s, err := loadAccountAccess(ctx, e.database(), accountID)
-	if err != nil || s.owner() == "" {
-		e.accountRowPassLogger().Error("a removed member's rows were not handed on: the account has no owner to receive",
+	switch {
+	case errors.Is(err, errAccountUnavailable):
+		// Archived or gone between the commit and here: nothing to do, as
+		// the queue treats it.
+		e.accountRowPassLogger().Info("a removed member's rows were not handed on: the account is no longer active",
+			slog.String("account", accountID), slog.Any("people", people))
+		return
+	case err != nil:
+		e.accountRowPassLogger().Error("a removed member's rows were not handed on: the account's state could not be read",
 			slog.String("account", accountID), slog.Any("people", people), slog.Any("error", err))
+		return
+	case s.owner() == "":
+		e.accountRowPassLogger().Error("a removed member's rows were not handed on: the account has no owner to receive",
+			slog.String("account", accountID), slog.Any("people", people))
 		return
 	}
 	for _, person := range people {

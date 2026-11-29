@@ -160,7 +160,7 @@ func (e *MemQLEngine) placeCreatorAfterCreate(ctx context.Context, accountID str
 		return
 	}
 	fail := func(err error) {
-		if e.Logger != nil {
+		if e.Component != nil && e.Logger != nil {
 			e.Logger.Error("account creator was not placed in the account", slog.String("account", BareShortId(accountID)), slog.String("person", actor), slog.Any("error", err))
 		}
 	}

@@ -396,7 +396,7 @@ func (e *MemQLEngine) accountAccessOperation(ctx context.Context, args map[strin
 			}
 			// The hand-on's intent commits with the removal, so a crash, a
 			// timeout or a replica change after the commit cannot lose it
-			// (account_row_pass.go).
+			// (account_hand_on.go).
 			if handOnsRecorded, err = e.recordAccountHandOns(ctx, tx, accountID, removedFromAccount(accountID, written)); err != nil {
 				return err
 			}
