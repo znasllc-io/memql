@@ -138,7 +138,7 @@ REQUIRE:  peak_connections  ≤  max_connections − reserved_connections
 - **The maintenance session** (`component/database/maintenance_session.go`) is
   one connection, opened on the direct endpoint for one run of the work that
   uses it and closed after, with no statement timeout and no client read
-  deadline beyond the run's own: the work bounds every statement itself. Four
+  deadline beyond the run's own: the work bounds every statement itself. Five
   kinds of work open one. A closed-chunk compaction pass holds it for its
   duration (a `reorder_chunk` of a large chunk runs for minutes): an advisory
   lock admits one pass at a time cluster-wide, the nightly one on the cron
@@ -161,10 +161,17 @@ REQUIRE:  peak_connections  ≤  max_connections − reserved_connections
   each use and opens another if the server ended it, closing the old one first.
   While one of its erasures removes an export from the Library, the Library's
   removal holds a second session of its own for that one transaction, each
-  statement again bounded at ten minutes. Count them per **installation**, not
-  per process, under separate jobs and monitors: four at once -- the nightly
-  pass, a rollup run, a privacy run and a Library removal inside it -- and one
-  more while the cron lead changes hands. An idle process holds none.
+  statement again bounded at ten minutes. The database self-check
+  ([database self-check](database-self-check.md)) holds one on each identity
+  replica for about a minute, its new-connection count's window: once ten
+  minutes after the process starts and once a day at 05:10 UTC. It takes no
+  lease, so two identity replicas hold two for that minute, each read-only with
+  a five-second statement timeout. Count them per **installation**, not per
+  process, under separate jobs and monitors: four at once -- the nightly pass, a
+  rollup run, a privacy run and a Library removal inside it -- one more while
+  the cron lead changes hands, and one per identity replica in the minute after
+  05:10 UTC and the tenth minute after an identity pod starts. An idle process
+  holds none.
 
 ## The knobs (per-pod pool — `component/database/database.go`)
 

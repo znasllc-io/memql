@@ -5675,6 +5675,76 @@ statement.
   query string: it is issued on every execution, the result cache answering
   or not, and took 2.0, 2.4 and 12 ms at 16, 20 and 54 chunks locally.
 
+## The database measures its own planning cost (2026-11-29)
+
+The saturation of 2026-11-29 (the section above) had to be reconstructed by
+hand: nothing measured planning, indexes per chunk or connection churn, and
+engine 0.31.40's 17 lookup indexes reached production four days earlier with no
+measurement of what they did to every read. The owner approved "a scheduled
+self-check that reports and alerts" and "a build gate", after being advised
+against a system that adds or drops indexes by itself. Record:
+`docs/superpowers/specs/2026-11-29-database-self-check-design.md`; operator
+view: [database-self-check.md](../../public/operate/database-self-check.md).
+
+**Chosen path.** The measurement is the engine's: `component/database/selfcheck`,
+scheduled on the identity node only (`app/database_selfcheck.go`, called from
+`build_identity.go`), ten minutes after start once migrations settle and daily
+at 05:10 UTC. It logs each reading and exports it on identity's `/metrics`
+(`component/metrics/database_selfcheck.go`); an installation's monitor routes
+it. The ZNAS monitor (memql-znas `database-health`) adds the database pod's CPU
+and the before and after of an install, and posts to the owner's Discord.
+
+- *Why the engine and not the monitor.* The engine knows its schema, its reads
+  and which indexes are rare by design, and holds the credential; the monitor
+  holds no SQL credential by design and exists on one installation. A copy of
+  the yardstick or the rare list in the monitor would drift from the engine.
+- *Why identity.* It migrates, so its start after an install is the reading of
+  the new release; it runs on every installation; the monitor already reads its
+  `/metrics`. `TestOnlyTheIdentityNodeRunsTheDatabaseSelfCheck` holds it there.
+- *Why no lease.* Each identity replica measures on its own session and exports
+  its own reading, and the monitor takes the newest. A lease would be a row or a
+  held session for a read-only minute a day.
+- *Why a fixed yardstick.* The statement is the latest-row read the
+  investigation timed on production, so a before and after of an install
+  compares one statement and the first production reading compares with that
+  day. The engine's current SQL is the build gate's to hold
+  (`component/memql/planning_budget_db_test.go`).
+- *Why buffers beside time.* Planning time is wall clock and rises with the
+  contention it is part of; warm planning buffers are a count, identical on
+  every run for a given schema, which makes them the gate's exact measure and
+  the monitor's before-and-after.
+
+**Read-only, and what survives.** Every statement the check sends is in a
+read-only transaction of its own, with a 5 s statement timeout, a 2 s lock
+timeout and its application name set by `SET LOCAL`: a session-level setting
+would, behind a transaction-mode pooler, stay on a backend other clients get
+next. The session is closed when the reading is done. It writes no row, so the latest reading lives
+in the identity process's memory: a restart exports nothing until the next
+reading. What survives an install is the monitor's: it keeps the last reading
+under each engine version in its Event. Nothing in the check, its metrics or
+its alerts changes an index, a setting or a row.
+
+**Unused indexes, conservatively.** An index is named unused only with no scan
+on any chunk copy, statistics and index both at least seven days old (the age
+proven by object id order against a chunk created at least seven days ago),
+every copy matched by name, no constraint enforced, and not rare by design
+(`selfcheck/rare.go`, one entry: refresh-token reuse detection). The rest are
+listed unjudged. TimescaleDB's own catalog is not read: its columns changed
+between 2.27 and 2.29.
+
+**Regression evidence.** `component/database/selfcheck/selfcheck_db_test.go`
+(the whole check as a non-superuser on a read-only session, the yardstick
+planning every chunk, the unused-index judgement, the rare list naming real
+indexes, connection counting); `selfcheck_test.go` (thresholds, schedule,
+parsing); `component/metrics/database_selfcheck_test.go`;
+`app/database_selfcheck_test.go`; the gate and its proof that seventeen more
+lookup indexes break its budgets.
+
+**Not verified.** Nothing ran against production; its first reading is the
+first production evidence. `pg_stat_statements` was read only in its absent
+states; the available path has unit coverage of its arithmetic and no database
+test, because no test database preloads the library.
+
 ## Lookups by a payload field read one shared table; "MemoryNodes" keeps 13 indexes (2026-11-29)
 
 **Trigger and evidence.** Production's database was CPU-saturated on

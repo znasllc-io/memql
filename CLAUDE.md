@@ -223,6 +223,7 @@ normal app destinations without acknowledgment tracking.
 - [Node Identifier Conventions](docs/public/concepts/identifiers.md) -- canonical `{concept}:{shortId}` internally vs BARE ids at every wire seam (the engine bare-ifies on egress and resolves bare args inbound; clients never compose, parse or compare canonical ids)
 - [`core/num`](core/num/num.go) -- the ONE narrowing from a decoded payload number to a Go `int`, in three NAMED answers (saturate / zero / caller-default). A bare `int(x)` on a `float64` is implementation-defined out of range; `TestEveryPayloadNarrowingCarriesAnAnswer` fails the build on a narrowing that declares no answer (memql#4779)
 - [LLM cost control](docs/public/ai/llm-cost-control.md) -- read before touching `ai_guard.go`, an LLM loop, or an automation that drives model calls
+- [Database self-check](docs/public/operate/database-self-check.md) -- **a read that names `"MemoryNodes"` is planned over every index of every chunk**, so a new index there or a read that plans more fails `TestStandardReadsPlanWithinTheirBudgets` (`component/memql/planning_budget_db_test.go`); on a live installation the identity node measures the same costs daily, read-only (2026-11-29 saturation)
 - [Tool ↔ Knowledge Domain Pattern](docs/public/concepts/tool-knowledge-domain-pattern.md) -- operational knowledge goes in a knowledge domain the tool requires, not in the agent prompt template
 - [Environment variables](docs/public/operate/env-vars.md) · [Auto-generated architecture diagrams](docs/internal/design/auto-generated-diagrams.md)
 

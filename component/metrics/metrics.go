@@ -319,6 +319,7 @@ func init() {
 		resultCacheQueryReads,
 		queryDuration,
 		cacheCollector{},
+		databaseSelfCheckCollector{},
 		automationLoopsStopped,
 		meshEventsTotal,
 		meshCopiesTotal,
