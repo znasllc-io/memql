@@ -821,8 +821,10 @@ developer, including primary developers with an older, lower client membership.
 The primary account's role and membership rules remain unchanged.
 
 A client's own owner and lower managers can invite people, organize custom groups
-and distribute only the apps assigned to that account. Managers may change only
-people below their own account role; ownership has a separate transfer action.
+and distribute only the apps assigned to that account, and can place primary
+staff in it directly ([Who may place whom](#who-may-place-whom)). Managers may
+change only people below their own account role; ownership has a separate
+transfer action.
 Client roles grant no cluster role. Cluster Admins, inactive users and
 account-scoped roles do not receive standing staff access.
 
@@ -864,9 +866,195 @@ because an owned row admits its owner's inserts.
 ### Who may place whom
 
 For account-bound groups, current account authority is checked transactionally:
-Owner, Developer and Admin can manage only lower account roles. The primary
-owner can add an existing person; client managers invite new people into their
-account. The owner cannot leave their account before transferring ownership.
+Owner, Developer and Admin can manage only lower account roles. The owner cannot
+leave their account before transferring ownership.
+
+Who may put somebody who is not yet in the account into it
+(`placesNewMembers`, `component/memql/account_access.go`):
+
+- the cluster owner, in any account;
+- standing staff (primary developers and above), in a client account, anybody
+  who is not standing staff themselves;
+- a client account's own Owner, Developers and Admins, judged by the role the
+  account gave them and never by a cluster role, but only **primary staff**:
+  people whose stored cluster role is unscoped and at admin rank or above. The
+  role they give is strictly below their own, and the account's roster offers
+  these people, by name and email, among its candidates
+  (`TestAnAccountsOwnerPlacesAPrimaryPerson`,
+  `TestAnAccountsOwnerPlacesThePrimaryOwner`,
+  `TestAnAccountsDeveloperPlacesAPrimaryPersonOnlyBelowThemselves`,
+  `TestTheRosterOffersPrimaryStaffToTheAccountsOwner`, all in
+  `component/memql/client_accounts_db_test.go`).
+
+Everybody else arrives through an account invitation. A client's manager who
+names anybody else is refused with
+`account_member_refused: add people through an account invitation first`
+(`TestAnAccountsManagerStillCannotPlaceAStranger`).
+
+### Client approval: who is in a client account
+
+A primary person is **in** a client account when they are its owner, or when
+an active membership of the account's own group (`acct-<accountId>`) counts.
+For anybody who is not primary staff, the membership row places them, as it
+always has (`TestAnOrdinaryMembersRoleIsUnchanged`). For primary staff a
+membership counts only when one of these holds:
+
+- **The account approved it.** `clientApprovedBy` on the membership names the
+  person who gave it, who was then in the account at Admin or above and above
+  the role given, and was not the person themselves. Account access management
+  writes the field (`writeMember`, `component/memql/account_access_writer.go`);
+  nothing a client sends sets it. A membership the cluster owner or standing
+  staff write from outside the account is active and does not count, because
+  their authority over the account is not the account's consent
+  (`TestAMembershipGivenFromOutsideTheAccountDoesNotCount`,
+  `TestAStandingRoleDoesNotApproveAboveTheRoleTheAccountGave`).
+- **The engine placed them for a recorded reason.** `origin` is `transfer`
+  (the previous owner's Developer place after an ownership transfer),
+  `creator` or `boundary` (both below). The store refuses every other writer
+  that would create one of these origins, or add, change or revive an approval
+  (`holdMembershipApproval`, `component/memql/account_authority_store.go`;
+  `TestThePreviousOwnerStaysInAfterATransfer`,
+  `TestALifecycleWriterCannotApprove`,
+  `TestALifecycleWriterCannotReviveAnApproval`).
+
+A removal by any path ends an approval: a removed membership carries no
+`clientApprovedBy`, and a person added back is approved again by whoever adds
+them (`TestRemovingAMemberEndsTheirApproval`,
+`TestALifecycleRemovalDropsTheApproval`). An edit from outside the account that
+does not raise the role (the cluster owner adjusting apps, say) keeps what the
+account approved, origin included; one that raises the role leaves the
+membership uncounted, so an approval is never widened from outside
+(`TestAnOutsideEditKeepsWhatTheAccountApproved`,
+`TestAnOutsideEditCannotWidenAnApproval`,
+`TestAnOutsideEditKeepsThePreviousOwnersPlace`).
+
+The answer has two forms: `inAccount` over one loaded account, and
+`clientAccountRoles` (`component/memql/client_accounts.go`) for every client
+account at once, read from rows on every request, so a place given on one
+replica is seen by the next request to another
+(`TestTheResolverAgreesWithTheAccountState`,
+`TestAPlaceGivenOnOneReplicaIsSeenByTheOther`).
+
+**None of this yet changes what primary staff can read.** Being in a client
+account is recorded and answered, and the only read that asks it is the
+account row in [Staff are a rule, not rows](#staff-are-a-rule-not-rows).
+Standing staff still manage every client account as its Developer, and primary
+staff still reach every account's rows. The boundary that limits primary staff
+to the client accounts they are in is the next change and is not built.
+
+### Creating a client account
+
+When a primary developer or admin creates a client account, the person the
+primary account names as its owner (`ownerUserId` of the `self` account, when
+that person is an active user) stands in as the new account's owner, and the
+creator is placed in it as a Developer with origin `creator`
+(`standInAccountOwner` in the store and `placeCreatorAfterCreate` after the
+write, `component/memql/account_stand_in.go`;
+`TestADeveloperCreatesAClientAccountAndTheOwnerStandsIn`,
+`TestTheCreatorIsADeveloperOfTheAccount`, in
+`component/memql/account_stand_in_db_test.go`). Only a create stands somebody
+in; an update never moves an owner
+(`TestAnAccountUpdateDoesNotMoveItsOwner`). The cluster owner who creates one
+owns it, with no creator place
+(`TestTheOwnerCreatingAClientAccountOwnsItAndGetsNoCreatorRow`), and a creator
+the account later removes is not placed again
+(`TestARemovedCreatorIsNotPlacedAgain`).
+
+On a cluster whose primary account names no active owner, the creator keeps
+the account, as before, and nothing is refused
+(`TestWithNoNamedPrimaryOwnerTheCreatorKeepsTheAccount`,
+`TestAPrimaryAccountNamingAnInactivePersonStandsNobodyIn`). The one-time pass
+below names the owner and moves such accounts to them.
+
+### When somebody leaves a client account
+
+When a person is removed from a client account's own group, or leaves it, the
+shared things they built there pass to the account's owner
+(`component/memql/account_row_pass.go`). Fifteen kinds pass: a site, a
+package, a pipeline and its channels, and the campaign kinds people build
+(campaign, series, journey, email rule, newsletter binding, sender identity,
+audience, template, email layout, brand kit and test settings)
+(`TestARemovedMembersSiteAndPackagePassToTheAccountOwner`,
+`TestAMemberWhoLeavesPassesTheirThingsToo`,
+`TestOnlyTheThingsPeopleBuildPassToTheOwner`, in
+`component/memql/account_row_pass_db_test.go`).
+
+What does not pass:
+
+- records of what happened keep who made them: deliveries, engagement and
+  consent events, journey enrollments, newsletter signups, recipients, package
+  deployments and pipeline runs (`TestARemovedMembersRecordsKeepTheirOwner`);
+- a source connection stays with the person who made it
+  (`TestTheRemovedMembersSourceConnectionStays`);
+- the person's rows under another account or under none
+  (`TestTheRemovedMembersRowsElsewhereStay`), and rows they share with accounts
+  by a list of accounts, such as Library artifacts and goals, which are not an
+  organization's kinds (`TestOrganizationKindsAreTheSharedOwnedKinds`);
+- a removal from a custom group or from the primary account passes nothing
+  (`TestRemovingFromACustomGroupPassesNothing`,
+  `TestRemovingFromThePrimaryAccountPassesNothing`).
+
+A kind on neither list stays, and `TestEveryOrganizationKindIsClassified`
+fails until whoever adds a kind decides which it is.
+
+The hand-on survives a crash, a timeout and a replica change. The removal
+writes one intent row (`account_owner_hand_on`) in its own transaction, the
+call works it right after the commit, and a background runner on every node
+works any intent left open (`component/memql/account_hand_on.go`). Each run
+decides afresh: an account no longer active, or a person back in it,
+completes the intent with nothing moved; otherwise the rows pass to the
+account's current owner. An intent that fails backs off, 30 seconds doubled
+per failure up to an hour, and holds up no other
+(`TestTheHandOnIntentIsWrittenWithTheRemovalAndDone`,
+`TestAFailingHandOnBacksOffAndBlocksNothing`,
+`TestAPersonAddedBackBeforeTheRunKeepsTheirRows`,
+`TestAnArchivedAccountsHandOnCompletesWithNothingMoved`). Two replicas never
+work the same intent, and each row moves once
+(`TestAnOpenHandOnIsFinishedOnTheOtherEngine`,
+`TestTwoEnginesHandOnEachRowOnce`). A node serving before the table exists
+still removes the person and hands the rows on directly after the commit
+(`TestARemovalWithTheTableMissingStillHandsTheRowsOn`).
+
+The engine puts the stored owner back on every other write to an
+organization-owned row recorded under an account. The hand-on is the one write
+allowed past that, and only when the cluster itself makes it: a person's
+context carrying the same mark changes nothing
+(`TestAPersonCarryingTheHandOnMarkDoesNotChangeTheOwner`).
+
+### The one-time pass
+
+Existing accounts are readied once per installation by a background job that
+every node runs (`RunClientBoundaryPass`, `component/memql/client_boundary_pass.go`,
+driven by `ClientBoundaryRunner` in `client_boundary_runner.go`). A lock of its
+own makes one node do the work. In one transaction, under the account
+authority lock:
+
+1. the primary account names its owner, if it did not yet
+   (`TestThePassNamesThePrimaryAccountsOwner`);
+2. a client account owned by a primary developer or admin passes to the
+   primary owner, and the previous owner keeps a Developer place with origin
+   `boundary` (`TestThePassMovesADeveloperOwnedAccountToTheOwner`);
+3. every primary person who owns a row of a kind that passes in a client
+   account, and is not in that account, is placed in it as a Developer with
+   origin `boundary`, whatever role an uncounted membership of theirs said
+   (`TestThePassPlacesAPrimaryPersonWhoBuiltAClientsSite`,
+   `TestThePassCountsAnActiveMembershipNobodyInTheAccountGave`). A person the
+   account removed is not put back: what they still own there is handed to the
+   account's owner, as a removal would
+   (`TestThePassDoesNotPutBackSomebodyTheAccountRemoved`);
+4. when it placed anybody in an account whose owner is an active client
+   person, it records who, by name and email, in `client_boundary_notice`, for
+   that owner to be told. Nothing sends the notice yet
+   (`TestThePassPlacesAPrimaryPersonWhoBuiltAClientsSite`,
+   `TestThePassTellsNobodyWhenTheOwnerIsPrimaryStaff`).
+
+Its completion is recorded in `client_boundary_state` in the same transaction,
+so it runs once, and a pass stopped half way left nothing and runs again
+(`TestThePassRunsOnce`, `TestTwoNodesRunningThePassPlaceEachPersonOnce`, in
+`component/memql/client_boundary_pass_db_test.go`). On a cluster with no owner
+yet it writes nothing, asks again every five minutes and logs why
+(`TestThePassWaitsForAClusterWithNoOwner`, `TestTheRunnerSaysWhyItWaits`).
+There is no switch.
 
 For legacy unbound groups, `update` on `group`, plus rank governance: a caller may add or remove somebody
 who ranks **strictly below** them, and may remove themselves. **Nobody adds
@@ -893,6 +1081,18 @@ rows stays bounded by the concept's rank tier (`rankVisible`): accounts owned at
 or below the admin's rank. The SQL filter and the row gate both ask
 `accountsStaff`, so they never disagree about a row (a disagreement reads as a
 short page, and a short page as the end of the list).
+
+Because the primary owner stands in for an account an admin creates
+([Creating a client account](#creating-a-client-account)), that rank bound
+would hide from the admin the account they just made. So primary staff who are
+in a client account also read its `v1:accounts:account` row, and edit it when
+the account gave them Developer or above (`accountInRowAdmits` and its SQL
+half, `component/memql/account_stand_in.go`; both read `clientAccountRoles`).
+They read no other account the owner holds
+(`TestAnAdminStillReadsAndEditsTheAccountTheyCreated`,
+`TestAnOperatorBelowDeveloperInAnAccountReadsItsRowAndCannotWriteIt`,
+`TestAnAdminDoesNotReadTheOwnersOtherAccounts`,
+`TestAPageOfAccountsIsFullForAnAdminInSome`).
 
 ### Two ways a person lands in a group
 
