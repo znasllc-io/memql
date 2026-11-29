@@ -122,7 +122,23 @@ type peerConnection struct {
 	// lastAttemptEstablished records whether the latest attempt received at
 	// least one message, which is what resets the giveUpAfter count.
 	lastAttemptEstablished bool
+
+	// peerLeaving is what the peer's last server heartbeat said about it:
+	// true once it advertised DRAINING or STOPPED (its lifecycle's shutdown
+	// states), false again on any other health. It decides how loudly the
+	// loss of its stream is reported (logReconnect).
+	peerLeaving bool
+	// lossStreak counts the reconnect attempts since the last stream that
+	// answered; lastLossWarn is when the current run last logged at WARN.
+	lossStreak   int
+	lastLossWarn time.Time
 }
+
+// reconnectWarnEvery bounds how often one unbroken run of failed re-dials
+// warns again after its first WARN. The re-dials between are DEBUG: the
+// backoff reaches maxBackoff within a minute, and a WARN on every attempt
+// told an operator nothing the first one had not.
+const reconnectWarnEvery = 5 * time.Minute
 
 // ErrPeerUnreachable is returned by Connect when a connection configured with
 // SetGiveUpAfter has failed that many attempts in a row without the peer
@@ -282,12 +298,7 @@ func (pc *peerConnection) Connect(ctx context.Context, onMessage func(*nodev1.No
 				ErrPeerUnreachable, pc.address, unanswered, err)
 		}
 
-		pc.logger.Warn("peer connection lost, reconnecting",
-			"peer_id", pc.nodeId,
-			"address", pc.address,
-			"error", err,
-			"backoff", backoff,
-		)
+		pc.logReconnect(err, backoff, established)
 
 		select {
 		case <-ctx.Done():
@@ -561,10 +572,74 @@ func (pc *peerConnection) connectOnce(parentCtx context.Context, onMessage func(
 		case recvActivity <- struct{}{}:
 		default:
 		}
+		pc.notePeerHealth(msg)
 		if onMessage != nil {
 			onMessage(msg)
 		}
 	}
+}
+
+// notePeerHealth remembers whether the peer's latest server heartbeat said it
+// was shutting down. Any other message, and a heartbeat with no health (a
+// peer built before memql#1268), leaves the last answer as it was.
+func (pc *peerConnection) notePeerHealth(msg *nodev1.NodeServerMessage) {
+	hb := msg.GetHeartbeat()
+	if hb == nil || hb.GetHealth() == nodev1.NodeHealthStatus_NODE_HEALTH_UNSPECIFIED {
+		return
+	}
+	leaving := announcedLeaving(hb.GetHealth())
+	pc.mu.Lock()
+	pc.peerLeaving = leaving
+	pc.mu.Unlock()
+}
+
+// logReconnect reports a lost stream or a failed re-dial at the level it
+// deserves (the 2026-11-29 rollout logged 44 WARNs of these, every one about a
+// pod of the replaced ReplicaSet that the dialer had not yet dropped):
+//
+//   - a peer whose last heartbeat said DRAINING or STOPPED is leaving on
+//     purpose: its loss is INFO once and its re-dials DEBUG, until the
+//     WorkerDialer drops it from its desired set, the ParentConnector
+//     re-resolves its parent, or a healthy heartbeat (a Service address now
+//     reaching a new pod) clears it;
+//   - any other loss WARNs on the first attempt of a run, and the re-dials
+//     after it are DEBUG except a WARN every reconnectWarnEvery for as long
+//     as the run lasts, so an operator still learns that a peer is down and
+//     that it is still down.
+//
+// established says whether the attempt that just ended had a live stream: a
+// stream that came back and was lost again starts a new run, and warns again.
+// Regression tests: connection_reconnect_log_test.go.
+func (pc *peerConnection) logReconnect(err error, backoff time.Duration, established bool) {
+	pc.mu.Lock()
+	if established {
+		pc.lossStreak = 0
+	}
+	pc.lossStreak++
+	attempt, leaving, now := pc.lossStreak, pc.peerLeaving, time.Now()
+	level := slog.LevelDebug
+	switch {
+	case leaving && attempt == 1:
+		level = slog.LevelInfo
+	case leaving:
+	case attempt == 1 || now.Sub(pc.lastLossWarn) >= reconnectWarnEvery:
+		level = slog.LevelWarn
+		pc.lastLossWarn = now
+	}
+	nodeId, address := pc.nodeId, pc.address
+	pc.mu.Unlock()
+
+	msg := "peer connection lost, reconnecting"
+	if leaving {
+		msg = "peer that announced its shutdown is gone; re-dialling until it is dropped or answers again"
+	}
+	pc.logger.Log(context.Background(), level, msg,
+		"peer_id", nodeId,
+		"address", address,
+		"error", err,
+		"backoff", backoff,
+		"attempt", attempt,
+	)
 }
 
 // readLivenessWatchdog cancels the per-attempt context when no inbound message

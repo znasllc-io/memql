@@ -232,6 +232,15 @@ func timescaleExtensionPostHook(fallbackLogger *slog.Logger) PostMigrationHook {
 			memoryNodesTableName: ensureMemoryNodesCompression(ctx, bunDB, logger),
 		}
 
+		// Four-week chunks instead of TimescaleDB's weekly default, applied
+		// here for the reason compression is: a fresh install's table becomes
+		// a hypertable only in this hook (memory_nodes_chunk_interval.go).
+		// Self-guarding as well: it replaces only the default, leaves an
+		// operator's own interval alone, and never fails the boot.
+		chunkIntervals := map[string]string{
+			memoryNodesTableName: ensureMemoryNodesChunkInterval(ctx, bunDB, logger),
+		}
+
 		installed := info.Version.Valid
 		version := ""
 
@@ -262,6 +271,7 @@ func timescaleExtensionPostHook(fallbackLogger *slog.Logger) PostMigrationHook {
 		}
 
 		payload["compression"] = compression
+		payload["chunkInterval"] = chunkIntervals
 
 		payloadJSON, payloadErr := json.Marshal(payload)
 
@@ -315,6 +325,7 @@ func timescaleExtensionPostHook(fallbackLogger *slog.Logger) PostMigrationHook {
 				"hasCreateHypertable", hasCreateHypertable,
 				"hypertables", hypertableResults,
 				"compression", compression,
+				"chunkInterval", chunkIntervals,
 			)
 		} else if activationErr == nil {
 			logger.Error("TimescaleDB extension not enabled after attempted activation")

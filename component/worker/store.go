@@ -279,7 +279,22 @@ func (s *EngineStore) UpdateLastSeen(ctx context.Context, flush HeartbeatFlush) 
 	if err != nil {
 		return fmt.Errorf("worker.store: render lastSeen: %w", err)
 	}
-	if _, err := s.Engine.Execute(writeCtx, query); err != nil {
+	// ONE RETRY FOR A LOST RACE (2026-11-29). The registration row is also
+	// written by the router's lastSelectedAt stamp and the sharing-activity
+	// publisher, each a read-merge of fields of its own, and the engine fences
+	// every read-merge against the version it read -- so a concurrent write
+	// answers ErrRowVersionChanged and this beat was dropped (15 WARNs in the
+	// window). Two dropped beats in a row read as a machine gone offline
+	// (OnlineWindow is two batch intervals). This flush carries only this
+	// stream's current facts, so writing it once more merges onto the newer
+	// version and loses no other writer's field. Once, because a row that
+	// keeps moving is the next beat's to write, and the caller tells the lost
+	// race from a failure (TestUpdateLastSeen_RetriesOnceWhenAnotherWriterMovedTheRow).
+	_, err = s.Engine.Execute(writeCtx, query)
+	if memqlengine.IsRowVersionChanged(err) {
+		_, err = s.Engine.Execute(writeCtx, query)
+	}
+	if err != nil {
 		return fmt.Errorf("worker.store: update lastSeen: %w", err)
 	}
 	return nil

@@ -181,7 +181,14 @@ Source of truth is the code; defaults are conservative and overridable per env:
 
 `MAX_OPEN_CONNS` is a **hard cap on that pool**, not on the whole pod. The
 memory-nodes instance reads the `MEMORY_NODES_DATABASE_` prefix; the shared
-`memql-db-pool` ConfigMap sets its main open/idle limits to four/two. The direct
+`memql-db-pool` ConfigMap sets its main open/idle limits to four/four. Idle
+equals open so a busy process keeps its connections instead of closing two
+after every burst and opening two more: with four/two, production opened about
+two new connections a second across 16 pods (2026-11-29), each one a forked
+backend, a TLS and SCRAM handshake and cold catalog caches (a latest-row read
+planned in 56.6 ms as a new connection's first query, 4-11 ms warm). Idle does
+not enter the budget; an unused connection still closes after two minutes
+(`CONN_MAX_IDLE_TIME_MS`). The direct
 pool has a separate fixed limit of four and ignores these knobs; startup SQL
 migrations can use one dedicated connection. Check
 `component/database/database.go` when those implementation bounds change: the

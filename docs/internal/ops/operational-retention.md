@@ -158,6 +158,30 @@ remain in the mutation path. Retiring all base versions also removes the current
 observation. The earlier bounded status-history sweep continues to clear legacy
 versions and keeps the latest base record.
 
+**A stopped cluster node is deleted after a week (2026-11-29).** For
+`v1:cluster:node` the latest base record that sweep keeps is often a pod that is
+gone: every pod registers under its own name, and retiring one records
+`health: "stopped"` without deleting anything, so a cluster running 16 engine pods
+held 2,258 node ids, and every topology read (`staleClusterNodes`, behind the
+reconciler, the worker dialer, readiness and parent discovery) collapsed all of
+them on each call. The topology reconciler's leader now deletes a node whose
+latest observed version records `stopped` and is older than
+`MEMQL_NODE_STOPPED_RETENTION_HOURS` (default 168): its remaining version and its
+current observation together. A node waits while it still has superseded versions
+(the history sweep's, which is what holds a batch to one version per node) or
+readiness rows (the readiness sweep finds those through the node's stopped row).
+The purge tries the writers' observed-version lock, never waits for it, and
+re-reads under it, so a pod that comes back under the same name in that instant
+keeps its row. Up to 100 nodes a batch, a round at most hourly, on the reconciler
+ticks the history sweep leaves free; no archive and no graph event. No engine
+reader needs a stopped row; what disappears is a pod stopped more than the window
+ago from Cluster > Mesh's unlisted count, Fleet > Workbenches > Replicas and the
+deployment-scoped node reads. Rationale and the readers checked:
+`component/node/stopped_node_purge.go`; tests against a real database in
+`stopped_node_purge_db_test.go` beside it. Counter:
+`memql_cluster_nodes_purged_total`. Not yet run against production data: the
+first round there drains the existing backlog, about 23 batches.
+
 Historical reads retain business versions and, when within the requested time,
 the current observation. Superseded heartbeat samples are deliberately absent;
 backups retain the durable business records, and fresh heartbeats rebuild current

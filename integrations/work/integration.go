@@ -67,6 +67,9 @@ type Integration struct {
 	reviewValidators       map[string]func(context.Context, map[string]any) error
 	reviewAnswerValidators map[string]func(context.Context, map[string]any, map[string]any) error
 	logger                 *slog.Logger
+	// authNotes remembers which runs' authority failures this process has
+	// already reported (authority_notes.go).
+	authNotes authorityNotes
 
 	// bunDB is the raw handle the two sweeps need. Both ask questions the
 	// work namespace has no query for -- "every run in flight, whoever owns

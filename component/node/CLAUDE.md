@@ -88,7 +88,11 @@ component/node/
 ├── delivery_substrate.go  # DeliverySubstrate: Publish/Subscribe/Ack contract
 ├── forwarded_authority.go # Mandatory ForwardedAuthority carried on AiForwardRequest
 ├── plan_delivery.go       # Plan-scoped delivery helpers
-├── reconciler.go          # Peer/worker reconciliation loop
+├── reconciler.go          # Peer/worker reconciliation loop; its leader's tick runs the three purges below
+├── readiness_row_purge.go # A stopped node's readiness rows: on retire, and a ten-minute sweep
+├── status_history_purge.go # Superseded heartbeat versions, an hour after they were superseded
+├── stopped_node_purge.go  # A node stopped longer than MEMQL_NODE_STOPPED_RETENTION_HOURS (a week):
+│                          #   every version + its memory_liveness observation, after the two above
 ├── status_writer.go       # Node status/heartbeat writer
 ├── self_status_writer.go  # This node's own row, once a minute, with its mesh report
 ├── stream_channel.go      # Streaming-over-substrate primitive (RoutingKey, Deliverable)

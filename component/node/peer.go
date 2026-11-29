@@ -794,11 +794,41 @@ func (pm *PeerManager) run(ctx context.Context, markStarted func()) error {
 	}
 }
 
+// announcedLeaving reports whether a peer's last advertised health said it was
+// going away on purpose: DRAINING or STOPPED, the two states a node's own
+// lifecycle advertises from the moment it begins to shut down (lifecycle.go).
+func announcedLeaving(h nodev1.NodeHealthStatus) bool {
+	return h == nodev1.NodeHealthStatus_NODE_HEALTH_DRAINING || h == nodev1.NodeHealthStatus_NODE_HEALTH_STOPPED
+}
+
 // checkLiveness scans the peer table and transitions peers across liveness
 // thresholds. Peers past the offline threshold are downgraded to OFFLINE and
 // removed from the in-memory routing table (so no further traffic is sent
 // their way), but the StatusChangeHandler is invoked first so the concept
 // record survives with health="offline".
+//
+// A PEER THAT SAID IT WAS LEAVING IS NOT A LOST PEER (2026-11-29 rollout
+// logs). A node that drains advertises DRAINING, then STOPPED, and then goes
+// silent because its process ends. Every replica that monitored it used to
+// read that silence as missed heartbeats: a WARN at the liveness window
+// ("degraded"), another at the offline window ("marked offline"), and a health
+// write per observer per step onto the node's own row. With sixteen pods that
+// was every rollout's largest burst of warnings, and the writes were wrong as
+// well as noisy: STOPPED is terminal (NodeLifecycle has no backward edge), the
+// node's SelfStatusWriter records it as its last act, and each observer then
+// rewrote that row from "stopped" to "degraded" to "offline", colliding with
+// the others on ErrRowVersionChanged and leaving the topology reconciler to
+// retire the node a second time.
+//
+// So a peer whose last word was DRAINING or STOPPED is never demoted and, once
+// silent past the offline window, leaves the table at INFO with NO transition.
+// The node's own terminal write is the record; a node that died mid-drain
+// before writing it is the topology reconciler's to mark stopped (the
+// crashed-pod path in reconciler.go), which needs no observer's row. A peer
+// that went silent while it still said HEALTHY keeps the WARN path: that one
+// is news. Regression tests: TestPeerManager_ALeavingPeerIsRemovedWithoutWarnings
+// and its control TestPeerManager_ASilentHealthyPeerStillWarns
+// (peer_leaving_test.go).
 func (pm *PeerManager) checkLiveness() {
 	now := time.Now()
 
@@ -843,7 +873,12 @@ func (pm *PeerManager) checkLiveness() {
 				}
 				delete(pm.peers, nodeId)
 
-				pm.logger.Info("stale unmonitored peer reaped from peer table",
+				// DEBUG, not INFO: table hygiene with no routing effect (the
+				// entry was already unroutable, above), and every node reaps
+				// every gossiped sibling once per rollout -- 186 lines in the
+				// 40 minutes after the 2026-11-29 one, each a database row
+				// through the log store, none of them news.
+				pm.logger.Debug("stale unmonitored peer reaped from peer table",
 					"peer_id", nodeId,
 					"last_seen", entry.LastSeen,
 					"elapsed", now.Sub(entry.LastSeen),
@@ -855,6 +890,32 @@ func (pm *PeerManager) checkLiveness() {
 		prior := entry.Info.Health
 
 		switch {
+		case announcedLeaving(prior) && elapsed > pm.offlineTimeout:
+			// Said it was leaving and has gone: removed, with no transition
+			// and no WARN (the doc comment above says why nothing is written).
+			nodeType := NodeType(entry.Info.NodeType)
+			if typeMap, ok := pm.byType[nodeType]; ok {
+				delete(typeMap, nodeId)
+				if len(typeMap) == 0 {
+					delete(pm.byType, nodeType)
+				}
+			}
+			if entry.Connection != nil {
+				entry.Connection.Close()
+			}
+			delete(pm.peers, nodeId)
+
+			pm.logger.Info("peer that announced its shutdown went silent; removed from routing table",
+				"peer_id", nodeId,
+				"last_health", HealthLabel(prior),
+				"last_seen", entry.LastSeen,
+				"elapsed", elapsed,
+			)
+
+		case announcedLeaving(prior):
+			// Inside the offline window. A draining or stopped peer is never
+			// DEGRADED: missing heartbeats is what leaving looks like.
+
 		case elapsed > pm.offlineTimeout:
 			// Transition to OFFLINE and prepare for removal from the peer
 			// table. We fire the status change handler BEFORE deleting so
@@ -887,7 +948,7 @@ func (pm *PeerManager) checkLiveness() {
 				"elapsed", elapsed,
 			)
 
-		case elapsed > pm.livenessTimeout && prior != nodev1.NodeHealthStatus_NODE_HEALTH_DEGRADED && prior != nodev1.NodeHealthStatus_NODE_HEALTH_DRAINING:
+		case elapsed > pm.livenessTimeout && prior != nodev1.NodeHealthStatus_NODE_HEALTH_DEGRADED:
 			entry.Info.Health = nodev1.NodeHealthStatus_NODE_HEALTH_DEGRADED
 			transitions = append(transitions, transition{
 				peer:     entry.Info,

@@ -56,9 +56,10 @@ func (i *Integration) dispatchCompile(ctx context.Context, hint CompileRequest) 
 	}
 	base, err := i.runOwnerActor(context.WithoutCancel(ctx), hint.RunId, hint.OwnerUserId)
 	if err != nil {
-		i.log().Warn("work compile: could not restore intake authority", "run", hint.RunId, "error", err)
+		i.noteRunFailure("work compile: could not restore intake authority", hint.RunId, err)
 		return false
 	}
+	i.forgetRunFailure("work compile: could not restore intake authority", hint.RunId)
 	// Finish ownership well within the lease: an indefinitely stalled
 	// claimant must not wake after a peer took its expired claim.
 	claimCtx, cancelClaim := context.WithTimeout(base, compileHeartbeatInterval)

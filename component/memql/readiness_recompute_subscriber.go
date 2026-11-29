@@ -21,6 +21,14 @@ import (
 // verdict exactly as it was at boot. The event subscription fixed that for
 // every node the event reaches.
 //
+// It fixed it too eagerly: every registration write is an event, and every
+// connected machine's row is written on each 15 s heartbeat, so every node ran
+// a full pass per heartbeat (about half of production's engine query time on
+// 2026-11-29). The subscription now passes each event through registrationWatch
+// (readiness_registration_watch.go), which drops a heartbeat that changes
+// nothing a pass reads and raises a pass of its own when a machine goes silent
+// past its online window.
+//
 // ===========================================================================
 // WHAT "BROADCAST" DELIVERS, AND WHY EVENTS ALONE ARE NOT ENOUGH
 // ===========================================================================
@@ -88,6 +96,11 @@ type ReadinessRecomputeSubscriber struct {
 	// pending is a buffered channel of ONE, and that IS the coalescing: a
 	// burst of a thousand events costs one slot and one rewrite.
 	pending chan string
+
+	// watch decides which registration events are readiness changes; a
+	// machine's 15 s heartbeat is not one (readiness_registration_watch.go,
+	// production 2026-11-29: half of all engine query time).
+	watch *registrationWatch
 
 	mu   sync.Mutex
 	stop context.CancelFunc
@@ -181,11 +194,13 @@ func NewReadinessRecomputeSubscriber(eng *MemQLEngine) *ReadinessRecomputeSubscr
 }
 
 func newReadinessRecomputeSubscriberFor(write func(context.Context) (int, error), timings readinessTimings) *ReadinessRecomputeSubscriber {
-	return &ReadinessRecomputeSubscriber{
+	sub := &ReadinessRecomputeSubscriber{
 		write:   write,
 		timings: timings,
 		pending: make(chan string, 1),
 	}
+	sub.watch = newRegistrationWatch(registrationWatchWindow, registrationQuietGrace, time.Now, sub.Notify)
+	return sub
 }
 
 // Notify records that something changed. NON-BLOCKING and coalescing, so a
@@ -229,6 +244,7 @@ func (s *ReadinessRecomputeSubscriber) Stop() {
 		s.stop()
 		s.stop = nil
 	}
+	s.watch.stop()
 }
 
 // backoffFor is the wait before retry number `failures` (1-based): the base
@@ -383,11 +399,19 @@ func (e *MemQLEngine) startReadinessRecompute(ctx context.Context, sub *Readines
 }
 
 // subscribe opens the registration subscription on bus, scoped to ctx.
+//
+// Only a registration event that changes what a pass reads notifies: the
+// watch drops a machine's heartbeat and raises a pass of its own when a
+// machine goes silent past its online window (readiness_registration_watch.go).
 func (s *ReadinessRecomputeSubscriber) subscribe(ctx context.Context, bus *events.Bus) {
 	for _, pattern := range readinessRegistrationPatterns() {
 		unsubscribe := bus.Subscribe(
 			pattern,
-			func(events.Event) { s.Notify("registration") },
+			func(ev events.Event) {
+				if s.watch.observe(ev) {
+					s.Notify("registration")
+				}
+			},
 			events.WithSubscriberName("readiness:recompute"),
 		)
 		if unsubscribe == nil {
@@ -398,6 +422,10 @@ func (s *ReadinessRecomputeSubscriber) subscribe(ctx context.Context, bus *event
 			unsubscribe()
 		}()
 	}
+	go func() {
+		<-ctx.Done()
+		s.watch.stop()
+	}()
 }
 
 // NotifyReadinessRecompute asks this node to rewrite its readiness rows, on the

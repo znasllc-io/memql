@@ -452,3 +452,54 @@ VALUES ($1,$2,$3::jsonb,$4,$5,$6,1,'reserved')`, pipelineIntentID(identity), ide
 		t.Fatal("legacy statement missed fence committed while waiting", err)
 	}
 }
+
+// THE ADMISSION TRIGGER FINDS A FENCE BY INDEX (production, 2026-11-29).
+//
+// guard_pipeline_artifact_scope asks, on every artifact write, whether the
+// producer's scope is fenced: an EXISTS over the fences of the owner, matched on
+// the scope's work run, step and attempt. With only the (owner_user_id) index,
+// an installation whose owner runs every pipeline read every fence it had ever
+// written on each artifact write (29,550 fences, 1.33 billion rows read in
+// 93,356 scans), and fences never expire. This plans the trigger's own
+// predicate over a few thousand fences of one owner and requires the lookup
+// index, so the cost of an artifact write stops growing with the installation's
+// history.
+func TestPipelineScopeDBAdmissionFindsAFenceByIndex(t *testing.T) {
+	_, db := pipelineScopeSQLStore(t)
+	ctx := t.Context()
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	owner := "scope-index-" + id.NewShortId()
+	if _, err := tx.ExecContext(ctx, `INSERT INTO pipeline_artifact_scope_fences(scope_key, owner_user_id, scope)
+		SELECT $1 || '-' || g, $1, jsonb_build_object('WorkRunID', 'run-' || g, 'StepKey', 'checks.step', 'Attempt', '1')
+		FROM generate_series(1, 4000) g`, owner); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.ExecContext(ctx, `ANALYZE pipeline_artifact_scope_fences`); err != nil {
+		t.Fatal(err)
+	}
+	// The trigger's predicate, verbatim but for the values it reads off NEW.
+	rows, err := tx.QueryContext(ctx, fmt.Sprintf(`EXPLAIN SELECT 1 FROM pipeline_artifact_scope_fences
+		WHERE owner_user_id='%s' AND scope->>'WorkRunID'='run-3999' AND scope->>'StepKey'='checks.step' AND scope->>'Attempt'='1'`, owner))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var plan strings.Builder
+	for rows.Next() {
+		var line string
+		if err := rows.Scan(&line); err != nil {
+			t.Fatal(err)
+		}
+		plan.WriteString(line + "\n")
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(plan.String(), "pipeline_artifact_scope_fences_scope") {
+		t.Fatalf("the admission lookup does not use the scope index, so every artifact write reads every fence of its owner:\n%s", plan.String())
+	}
+}

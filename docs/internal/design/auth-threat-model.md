@@ -85,7 +85,7 @@ overstates the protection on that node.
 | `/memql/ws` | Bearer JWT (header or `?token`); `Guest` (header or `?guest_token`); `Worker`; `Operator` | proxies to `MemqlService.Stream` |
 | `/memql/audio` | Bearer JWT or Guest token | Polyphon audio |
 
-**Origin policy (F3):** the WebSocket bridge consumes `MEMQL_WS_ORIGIN_PATTERNS` (comma-separated glob list) and passes it to `nhooyr.io/websocket`'s `AcceptOptions.OriginPatterns`. When unset, the handler falls back to the legacy wildcard and emits a WARN log every upgrade. Production deployments must populate this; dev environments can leave it for the wildcard fallback.
+**Origin policy (F3):** the WebSocket bridge consumes `MEMQL_WS_ORIGIN_PATTERNS` (comma-separated glob list) and passes it to `nhooyr.io/websocket`'s `AcceptOptions.OriginPatterns`. When unset, the handler falls back to the legacy wildcard and emits a WARN log once per process, at the first upgrade after boot (it was every upgrade until 2026-11-29; a restart says it again). Production deployments must populate this; dev environments can leave it for the wildcard fallback.
 
 ### 1.6 Identity primitives
 
@@ -157,7 +157,7 @@ The conformance test `dsl.TestPerRowAuthzClassification` hard-fails on any new u
 | **F8** | `WorkerService.Stream` | Reject tokens whose `ExpiresAt` is set and elapsed. Tests in `worker_stream_interceptor_test.go`. (#97) |
 | **F9** | Guest interceptor | Stow `tokenHash` (sha-256 hex) on claims instead of the plain token; handler re-reads hash, not plain. (#98) |
 | **F10** | `/spaces/{id}/attachments` | Explicit caller-owns-space check via `queryOwnedSpaceById` before any GCS upload. DSL mutation re-enforces; this is defense in depth. (Wave 3 closeout) |
-| **F3** | `/memql/ws` WebSocket bridge | Configurable origin allow-list via `MEMQL_WS_ORIGIN_PATTERNS`; legacy `*` fallback emits a WARN log every upgrade so misconfigurations surface. (Wave 3 closeout) |
+| **F3** | `/memql/ws` WebSocket bridge | Configurable origin allow-list via `MEMQL_WS_ORIGIN_PATTERNS`; legacy `*` fallback emits a WARN log once per process so misconfigurations surface. (Wave 3 closeout) |
 | **F5** | `/pair/codes`, `/pair/redeem` | `requireSecureRequest`: reject HTTP-only requests; dev escape hatch via `MEMQL_IDENTITY_ALLOW_INSECURE_PAIR=1` (logs WARN every use). (Wave 3 closeout) |
 
 ---

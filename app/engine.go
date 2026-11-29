@@ -221,7 +221,9 @@ func (a *App) engineAndBus() {
 	//
 	// It is wired here rather than as a self-registering plug-in for the
 	// reason app/plugins_core.go states: the cluster guard is not on
-	// PluginContext, and without it two replicas drain the same campaign.
+	// PluginContext, and without it two replicas drain the same campaign
+	// whenever a drain lease handover overlaps two passes. Nor is the cron
+	// leader, whose scoped lease decides which ONE node drains.
 	//
 	// The email sender is resolved at SEND time off the integration
 	// registry, mirroring outbound.EmailTransport: on a booting node the
@@ -234,6 +236,12 @@ func (a *App) engineAndBus() {
 		a.Logger,
 		a.gateDBGetter(),
 	)
+	// The drain runs on one node at a time: the one holding the cron
+	// leader's campaigns.DrainLeaseScope lease (app/campaign_drain_lease.go,
+	// component/campaigns/drain_lease.go). Before it, every node drained
+	// every 15 s and the drain's reads and per-journey lock waits multiplied
+	// by the pod count while one pod at a time did the work.
+	wireCampaignDrainLease(campaignWorker, cronLeader)
 	// memql#6022: the sweep that puts the address digest on recipients written
 	// without one. It runs from the worker, ten minutes after this node boots and
 	// hourly after that -- NOT from a migration, which would run before the

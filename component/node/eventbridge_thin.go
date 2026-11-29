@@ -1,9 +1,11 @@
 package node
 
 import (
+	"context"
+	"log/slog"
 	"sort"
-	"sync/atomic"
-	"time"
+	"strings"
+	"sync"
 
 	"github.com/znasllc-io/memql/component/events"
 	"github.com/znasllc-io/memql/component/metrics"
@@ -46,7 +48,8 @@ import (
 //     thinned copy and the whole one would never dedup and it would run twice.
 //     The writer's node fires it from the whole row. KNOWN LIMIT: an automation
 //     loaded only on OTHER node types does not fire for a row this large. The
-//     warning below names every row it could affect.
+//     line noteThinned logs names each kind of row it could affect, once per
+//     process.
 //   - A Go subscriber reads the small fields it decides on (status, ids), which
 //     stay: largest first means they are the last to go.
 //
@@ -69,9 +72,6 @@ const (
 	// meshOmittedMarkerBudget is held back from the limit so that adding the
 	// marker cannot push a copy back over it.
 	meshOmittedMarkerBudget = 2 << 10
-
-	// meshThinLogEvery rate-limits the warning, as meshDropLogEvery does.
-	meshThinLogEvery = 10 * time.Second
 )
 
 // meshIdentityFields are what a reader needs to find the row and to judge the
@@ -159,31 +159,62 @@ func thinOversizedRowEvent(payload *structpb.Struct) (size int, omitted []string
 	return size, omitted
 }
 
-// noteThinned counts a thinned event and says so at most once per
-// meshThinLogEvery. This line is how the next large row gets named: nothing else
-// on this node records what a write weighed.
+// noteThinned counts a thinned event and names each KIND of oversized row --
+// a concept and the fields it lost -- once per process, at INFO. This line is
+// how the next large row gets named: nothing else on this node records what a
+// write weighed.
+//
+// ONCE PER KIND, NOT ONCE PER TEN SECONDS (2026-11-29). Thinning is designed
+// behaviour and memql_mesh_events_total{outcome="thinned"} already counts every
+// occurrence, so the line has one job, naming, and a kind it has named is not
+// news. It was a WARN rate-limited per ten seconds, and a pipeline run's
+// policySnapshot, which thins on every write of every run, made it 68 WARNs in
+// the 40 minutes after a rollout on the agents and bffs alone. A repeat is DEBUG
+// and carries how many of that kind this node has thinned. A process restart
+// names each kind again, which is the right frequency for a fact about the
+// deployed DSL. Regression test: TestEventBridge_ThinningNamesEachKindOfRowOnce.
 func (eb *EventBridge) noteThinned(event events.Event, size int, omitted []string) {
 	metrics.MeshEvent(metrics.MeshThinned, 1)
-	n := eb.thinned.since.Add(1)
-	now := time.Now().UnixNano()
-	last := eb.thinned.lastLog.Load()
-	if now-last < int64(meshThinLogEvery) || !eb.thinned.lastLog.CompareAndSwap(last, now) {
-		return
-	}
-	eb.thinned.since.Add(-n)
 	concept, _ := event.Payload["concept"].(string)
 	id, _ := event.Payload["id"].(string)
 	listed := omitted
 	if len(listed) > meshOmittedNamesMax {
 		listed = listed[:meshOmittedNamesMax]
 	}
-	eb.logger.Warn("mesh: a row too large to broadcast went out without its largest fields; the row itself is whole",
+	n, first := eb.thinned.note(concept + "\x1f" + strings.Join(listed, ","))
+	level := slog.LevelDebug
+	if first {
+		level = slog.LevelInfo
+	}
+	eb.logger.Log(context.Background(), level, "mesh: a row too large to broadcast went out without its largest fields; the row itself is whole",
 		logger.Subject(concept, id), "bytes", size, "limit", meshMaxEventBytes,
 		"omitted", listed, "thinned", n)
 }
 
-// meshThinStats rate-limits noteThinned's warning.
+// meshThinKindsMax bounds how many kinds of oversized row one process
+// remembers having named. Past it the memory starts over, so a node that met
+// an unbounded variety of field sets names some twice rather than growing.
+const meshThinKindsMax = 256
+
+// meshThinStats remembers which kinds of oversized row this process has named,
+// and how many of each it has thinned since.
 type meshThinStats struct {
-	since   atomic.Int64
-	lastLog atomic.Int64 // unix nanos
+	mu    sync.Mutex
+	kinds map[string]int64
+}
+
+// note counts one thinned event of kind and reports the count, and whether
+// this is the first this process has seen of that kind.
+func (s *meshThinStats) note(kind string) (int64, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.kinds == nil || len(s.kinds) >= meshThinKindsMax {
+		if _, known := s.kinds[kind]; !known {
+			s.kinds = map[string]int64{}
+		}
+	}
+	n, known := s.kinds[kind]
+	n++
+	s.kinds[kind] = n
+	return n, !known
 }

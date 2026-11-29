@@ -248,8 +248,12 @@ func (c *resultCache) Stats() ResultCacheStats {
 }
 
 // startStatsEmitter logs Stats() every interval, only when the
-// cache has been touched (any counter non-zero). Cancellable via
-// context. Spawned by the engine bootstrap.
+// cache has been touched (any counter non-zero) and has served a read since
+// the line before (2026-11-29: the counters are cumulative, so a node whose
+// cache went quiet repeated the same line every five minutes -- 128 in the 40
+// minutes after a rollout across sixteen pods). Cancellable via context.
+// Spawned by the engine bootstrap. /metrics is where hit ratios are read
+// (component/CLAUDE.md); this line is the no-metrics fallback.
 func (c *resultCache) startStatsEmitter(ctx context.Context, logger *slog.Logger, interval time.Duration) {
 	if c == nil || logger == nil {
 		return
@@ -260,15 +264,18 @@ func (c *resultCache) startStatsEmitter(ctx context.Context, logger *slog.Logger
 	go func() {
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
+		var lastReads uint64
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
 				stats := c.Stats()
-				if stats.Hits == 0 && stats.Misses == 0 {
+				reads := stats.Hits + stats.Misses
+				if reads == 0 || reads == lastReads {
 					continue
 				}
+				lastReads = reads
 				logger.Info("resultCache: stats",
 					"hits", stats.Hits,
 					"misses", stats.Misses,

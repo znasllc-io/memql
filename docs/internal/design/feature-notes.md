@@ -120,10 +120,14 @@ off a campaign row the STARTING CALLER had already read under their own actor.
 - *Idempotency is the ledger.* One `v1:campaigns:delivery` row per (campaign,
   recipient) at a derived id; the batch is "roster minus ledger, plus retries
   that are due". The absence of the row IS the work queue.
+- *One node drains.* The drain runs only on the holder of the cron leader's
+  scoped lease `campaigns:drain` (`component/campaigns/drain_lease.go`); every
+  other node's pass reads nothing for it. The per-job claims and per-journey
+  locks stay, because a handover can overlap two passes.
 - *Two rate limits.* Ours is a per-process token bucket
-  (`MEMQL_CAMPAIGNS_SEND_RATE_PER_MINUTE`); theirs is the 429, surfaced as a
-  typed `email.SendError` and honoured by parking the job until its
-  `Retry-After`.
+  (`MEMQL_CAMPAIGNS_SEND_RATE_PER_MINUTE`), and because one node drains it is
+  the cluster's rate for the drain; theirs is the 429, surfaced as a typed
+  `email.SendError` and honoured by parking the job until its `Retry-After`.
 
 **RFC 8058 one-click** rides two headers, which forced the Graph sender onto its
 base64-MIME form (Graph's structured payload only carries `x-` headers).

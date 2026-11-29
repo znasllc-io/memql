@@ -83,6 +83,10 @@ type (
 		// (migration_session.go). Per process on purpose: a restarted process
 		// owns no statement the last one left running.
 		migrationBackends []migrationBackend
+
+		// poolLog is what the pool-stats line last said, which decides the
+		// level of the next one (pool_stats_log.go).
+		poolLog poolStatsLog
 	}
 
 	DatabaseEnvOptions struct {
@@ -950,7 +954,9 @@ func (d *Database) logPoolStats() {
 		return
 	}
 
-	d.Logger.Info("db pool stats",
+	now := time.Now()
+	ctx := context.Background()
+	d.Logger.Log(ctx, d.poolLog.main.level(stats.WaitCount, now), "db pool stats",
 		"open", stats.OpenConnections,
 		"inUse", stats.InUse,
 		"idle", stats.Idle,
@@ -963,7 +969,7 @@ func (d *Database) logPoolStats() {
 	// that waits for a connection here is the pod being busy, and the line says so.
 	if gate := d.GateDB(); gate != nil {
 		g := gate.Stats()
-		d.Logger.Info("db gate pool stats",
+		d.Logger.Log(ctx, d.poolLog.gate.level(g.WaitCount, now), "db gate pool stats",
 			"open", g.OpenConnections,
 			"inUse", g.InUse,
 			"maxOpen", g.MaxOpenConnections,

@@ -44,7 +44,8 @@ automation ingestCampaignFeedback {
 }
 
 /// Advance scheduled work, apply the authored warmup policy, then drain selected delivery jobs.
-/// Native delivery polling owns transport liveness; it enters this workflow once per pass.
+/// Native delivery polling owns transport liveness and placement; it enters this workflow once per pass,
+/// on the one node holding the campaign drain lease.
 @template
 automation campaignDrainWorkflow {
  builtin campaignPromoteSeries()

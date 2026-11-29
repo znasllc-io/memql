@@ -162,9 +162,13 @@ func (i *Integration) SweepWaiting(ctx context.Context, olderThan time.Duration)
 		// owner; the value comes off the row just read.
 		writeCtx, authorityErr := i.runOwnerActor(ctx, runId, owner)
 		if authorityErr != nil {
-			i.log().Warn("work sweep: could not restore intake authority", "run", runId, "error", authorityErr)
+			// Once per run, not once per pass: a run whose test persona's
+			// grant expired fails here on every pass for good
+			// (authority_notes.go).
+			i.noteRunFailure("work sweep: could not restore intake authority", runId, authorityErr)
 			continue
 		}
+		i.forgetRunFailure("work sweep: could not restore intake authority", runId)
 		status := rowString(run, "status")
 		triggeredBy := rowString(run, "triggeredBy")
 		if runnerOwnsRecovery(triggeredBy) {
@@ -337,7 +341,13 @@ func (i *Integration) SweepWaiting(ctx context.Context, olderThan time.Duration)
 		if status == runStatusRunning && !driverOwned && appOwnedRun(run) {
 			claimed, abandoned, err := i.recoverAppRun(writeCtx, run, now, cutoff)
 			if err != nil {
-				i.log().Warn("work: Apps recovery could not be decided", "run", runId, "error", err)
+				// Once per run while the failure is the same
+				// (authority_notes.go). A node missing the recovery seams
+				// answered this on every pass it led; the identity node now
+				// gets them (app/work_recovery_off_mesh.go).
+				i.noteRunFailure("work: Apps recovery could not be decided", runId, err)
+			} else {
+				i.forgetRunFailure("work: Apps recovery could not be decided", runId)
 			}
 			if claimed {
 				res.Redispatched++

@@ -85,14 +85,17 @@ wire leaves without its largest fields, flat and nested alike, and carries
   The largest fields go first, and a row's identity always travels.
 
 **A known limit:** an automation loaded only on node types that did not write the
-row does not fire for a row this large. Every row it could affect is named by the
-warning below.
+row does not fire for a row this large. Each kind of row it could affect is named
+by the line below.
 
-When this happens the node that wrote the row logs, at most every ten seconds,
+When this happens the node that wrote the row counts
+`memql_mesh_events_total{outcome="thinned"}`, and the first time a process meets
+a kind of oversized row -- a concept and the fields it lost -- it logs at INFO
 `mesh: a row too large to broadcast went out without its largest fields`, naming
-the row, its size and the fields left out, and counts
-`memql_mesh_events_total{outcome="thinned"}`. A concept that shows up here is
-carrying something that does not belong in a row a cluster broadcasts.
+the row, its size and the fields left out. Later rows of the same kind are DEBUG
+lines carrying how many of that kind the process has thinned: thinning is the
+design working, and the counter is where its rate lives. A concept that shows up
+here is carrying something that does not belong in a row a cluster broadcasts.
 
 Only row events on a broadcast rule are thinned. A non-graph topic has no row to
 read instead, and a targeted rule reaches one node type with nothing to multiply
@@ -154,7 +157,10 @@ in place.
 
 Read the rows with the `clusterNodes` query. `v1:cluster:node` declares no row
 tier, so any signed-in user can read them, and they broadcast, so a live
-subscription follows each report as it is written.
+subscription follows each report as it is written. A node's row is kept for a
+week after the node stops (`MEMQL_NODE_STOPPED_RETENTION_HOURS`) and then
+deleted, without an event: an open page keeps showing it in its count of
+unlisted nodes until it next reads.
 
 ### MemQL OS: Cluster > Mesh
 

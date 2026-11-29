@@ -33,10 +33,11 @@ import (
 )
 
 const (
-	// defaultPollSeconds is how often the drain loop looks for work.
-	// Slower than the outbound worker's 15s because a campaign batch is
-	// bounded by the send rate anyway -- polling faster would only find
-	// an empty token bucket.
+	// defaultPollSeconds is how often the drain loop looks for work. Every
+	// node whose drain runs ticks at it, and only the holder of the drain
+	// lease reads the queues (drain_lease.go). Slower than the outbound
+	// worker's 15s because a campaign batch is bounded by the send rate
+	// anyway -- polling faster would only find an empty token bucket.
 	defaultPollSeconds = 15
 
 	// defaultStartupDelaySeconds defers the first drain past engine +
@@ -55,7 +56,10 @@ const (
 	// 30 messages/minute before it starts returning 429, so the default
 	// sits at that shape deliberately: the point of a self-imposed limit
 	// is to stay under the provider's rather than to discover it. An
-	// operator with a higher-throughput relay raises it.
+	// operator with a higher-throughput relay raises it. It is the
+	// cluster's rate for what the drain sends, because one node drains at a
+	// time (drain_lease.go); a builtin's single send draws on the bucket of
+	// the node it runs on.
 	defaultSendRatePerMinute = 30
 
 	// defaultMaxAttempts bounds per-recipient delivery attempts before

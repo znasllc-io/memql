@@ -55,6 +55,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"mime"
@@ -193,6 +194,12 @@ type NDRPoller struct {
 	stagedTotal  atomic.Int64
 	skippedTotal atomic.Int64
 	failedTotal  atomic.Int64
+
+	// passFailure is the kind of failure that stopped this process's last
+	// pass before it could read the mailbox, or "" when that pass read it
+	// (reportPassFailure).
+	passMu      sync.Mutex
+	passFailure string
 }
 
 // NewNDRPoller constructs the reader.
@@ -339,14 +346,17 @@ func (p *NDRPoller) PollOnce(ctx context.Context) {
 
 	token, err := g.getToken(ctx)
 	if err != nil {
-		p.logger.Warn("email ndr: could not acquire a Graph token; the mailbox was not read this pass", "error", err)
+		p.reportPassFailure("token "+passFailureKind(err),
+			"email ndr: could not acquire a Graph token; the mailbox was not read this pass", "error", err)
 		return
 	}
 	ids, err := p.listUnread(ctx, g, mailbox, token)
 	if err != nil {
-		p.logger.Warn("email ndr: could not list the mailbox", "mailbox", mailbox, "error", err)
+		p.reportPassFailure("list "+passFailureKind(err),
+			"email ndr: could not list the mailbox", "mailbox", mailbox, "error", err)
 		return
 	}
+	p.reportPassRead(mailbox)
 	if len(ids) == 0 {
 		return
 	}
@@ -359,6 +369,51 @@ func (p *NDRPoller) PollOnce(ctx context.Context) {
 		}
 		p.processMessage(ctx, g, mailbox, token, id)
 	}
+}
+
+// reportPassFailure says why a pass could not read the mailbox, ONCE PER
+// STATE CHANGE (2026-11-29). The failures that stop a pass here -- a refused
+// token, a mailbox the application may not read -- are states an operator
+// changes, not events: production's sender holds Mail.Send and not Mail.Read,
+// so every pass logged the same Graph 403 at WARN. The first pass that meets a
+// failure of a new kind WARNs, saying it is reported again only when it
+// changes; passes that meet the same kind are DEBUG; the pass that reads the
+// mailbox again says so at INFO (reportPassRead). Passes rotate among replicas
+// (claimPass), so each replica says it once. Bounces and complaints are not
+// ingested while it lasts, which is why the first line stays a WARN.
+// Test: TestNDRReportsAListingFailureOncePerStateChange.
+func (p *NDRPoller) reportPassFailure(kind, msg string, args ...any) {
+	p.passMu.Lock()
+	same := p.passFailure == kind
+	p.passFailure = kind
+	p.passMu.Unlock()
+	if same {
+		p.logger.Debug(msg, args...)
+		return
+	}
+	p.logger.Warn(msg, append(args, "reported", "once; again only when the failure changes or the mailbox is read")...)
+}
+
+// reportPassRead closes a failure reportPassFailure opened.
+func (p *NDRPoller) reportPassRead(mailbox string) {
+	p.passMu.Lock()
+	was := p.passFailure
+	p.passFailure = ""
+	p.passMu.Unlock()
+	if was != "" {
+		p.logger.Info("email ndr: the mailbox can be read again", "mailbox", mailbox, "after", was)
+	}
+}
+
+// passFailureKind is what makes two failures the same for reportPassFailure:
+// a provider's status code, which a stable refusal keeps from pass to pass,
+// else the error's text.
+func passFailureKind(err error) string {
+	var se *SendError
+	if errors.As(err, &se) && se.StatusCode != 0 {
+		return fmt.Sprintf("status %d", se.StatusCode)
+	}
+	return err.Error()
 }
 
 // graphSender resolves this node's sender and reports it only when it is

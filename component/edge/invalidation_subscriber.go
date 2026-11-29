@@ -201,7 +201,12 @@ func (s *SiteInvalidationSubscriber) handle(ev events.Event) {
 		return
 	}
 	s.resolver.Invalidate(hostname)
-	s.logger.Info("site resolver cache invalidated",
+	// DEBUG (2026-11-29). An eviction is routine: every write of a site or
+	// custom-domain row evicts, and a custom domain still waiting for its DNS
+	// is rewritten by the reconcile pass every two minutes (lastCheckedAt), so
+	// this was 720 INFO lines in 40 minutes across two edge pods with nothing
+	// to act on. A cache that fails to evict shows as a stale page, not here.
+	s.logger.Debug("site resolver cache invalidated",
 		"hostname", hostname,
 		"topic", ev.Topic,
 		"originNode", ev.OriginNodeId,
@@ -219,7 +224,8 @@ func (s *SiteInvalidationSubscriber) handle(ev events.Event) {
 // the first time a third one started being served.
 func (s *SiteInvalidationSubscriber) handleStore(ev events.Event) {
 	s.resolver.InvalidateAll()
-	s.logger.Info("site resolver cache flushed for a store write",
+	// DEBUG, for the reason handle's eviction is: a store write is routine.
+	s.logger.Debug("site resolver cache flushed for a store write",
 		"topic", ev.Topic,
 		"originNode", ev.OriginNodeId,
 	)

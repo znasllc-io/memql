@@ -205,9 +205,11 @@ func (c *reputationCollector) needsSeed(key reputationKey) bool {
 	return !c.seeded[key]
 }
 
-// flushReputation writes every dirty bucket. Called once per drain pass;
-// best-effort, because a lost counter delays a ramp decision and nothing
-// worse.
+// flushReputation writes every dirty bucket. Called once per pass of the
+// loop on every node, the drain lease's holder and the rest alike
+// (drain_lease.go): a node that does not drain still counts the sends its
+// builtins make and the feedback it ingests. Best-effort, because a lost
+// counter delays a ramp decision and nothing worse.
 func (w *Worker) flushReputation(systemCtx context.Context) {
 	if w.reputation == nil || w.store == nil {
 		return

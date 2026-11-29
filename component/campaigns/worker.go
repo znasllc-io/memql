@@ -130,7 +130,9 @@ type gateHold interface {
 // ExecutionClaimer is the cross-replica claim gate (the automations
 // ClusterExecutionGuard satisfies it). Nil leaves a single-replica
 // deployment correct -- the poll is the only driver -- but MUST be wired
-// in the mesh: without it two replicas drain the same campaign
+// in the mesh. The drain lease (drain_lease.go) leaves one replica draining
+// at a time, yet a handover can overlap the old holder's last pass with the
+// new holder's first; without the claim those two drain the same campaign
 // concurrently and the only thing standing between that and a duplicate
 // message is the ledger read, which they would both do before either
 // wrote.
@@ -209,7 +211,8 @@ type Worker struct {
 	blobErr       error
 
 	// reputation accumulates the per-domain counters this replica observes
-	// (memql#3462), flushed once per drain pass.
+	// (memql#3462), flushed once per pass of the loop, whether or not this
+	// node holds the drain lease (drain_lease.go).
 	reputation *reputationCollector
 	// warmupEvaluatedAt bounds how often the ramp re-reads the evidence.
 	// Guarded by mu.
@@ -247,6 +250,13 @@ type Worker struct {
 	goalStarter   GoalStarter
 	goalCanceller GoalCanceller
 	appReach      AppReachability
+
+	// drainGate is the cluster lease a pass drains under (drain_lease.go),
+	// installed by the application; nil means this process drains on every
+	// pass. Guarded by mu. drainLeaseSeen is what the last pass found, so a
+	// change of holder is logged once.
+	drainGate      func() bool
+	drainLeaseSeen atomic.Bool
 
 	cancel      context.CancelFunc
 	running     atomic.Bool
@@ -370,6 +380,8 @@ func NewWorker(engine Engine, claimer ExecutionClaimer, resolveSender func() ema
 // because recipients are written on a node whether or not it sends campaigns --
 // a signup, an email rule, the portal -- and a recipient written without a digest
 // (during a rollout) is found by the slower path until the sweep has filled it in.
+// Where the loop runs, a pass drains only while this node holds the cluster's
+// drain lease (drain_lease.go); the sweep takes no lease.
 func (w *Worker) Start(_ context.Context) {
 	w.startOnce.Do(func() {
 		defer close(w.readyCh)
@@ -401,14 +413,16 @@ func (w *Worker) Start(_ context.Context) {
 }
 
 // drainWanted says whether the drain loop should run on this node, and says why
-// when it should not.
+// when it should not. The decision is DrainRunsHere's, the one the application
+// also asks before this node competes for the drain lease (drain_lease.go), so
+// the loop and the lease cannot disagree about a node.
 func (w *Worker) drainWanted() bool {
-	if !w.cfg.Enabled {
-		w.logger.Info("campaigns worker: disabled (MEMQL_CAMPAIGNS_ENABLED=false)")
-		return false
-	}
-	if w.store == nil || w.store.engine == nil {
-		w.logger.Warn("campaigns worker: no engine wired; not starting")
+	if !w.DrainRunsHere() {
+		if !w.cfg.Enabled {
+			w.logger.Info("campaigns worker: disabled (MEMQL_CAMPAIGNS_ENABLED=false)")
+		} else {
+			w.logger.Warn("campaigns worker: no engine wired; not starting")
+		}
 		return false
 	}
 	// A loud, ONE-TIME warning rather than a refusal to start. The
@@ -549,10 +563,17 @@ func (w *Worker) WarnOnUnrotatableUnsubscribeSecret(ctx context.Context) {
 		"currentKeyId", UnsubscribeKeyID(w.cfg.UnsubscribeSecret))
 }
 
-// DrainOnce runs one pass over every drainable job. Exported so a test
+// DrainOnce runs one pass of the loop. On the node holding the campaign drain
+// lease (drain_lease.go) that is the drain: every drainable job, journey,
+// welcome and due schedule. On any other node it keeps only this process's
+// own send state and asks the database nothing else. Exported so a test
 // drives the loop synchronously (the outbound worker's precedent) rather
 // than racing a ticker.
 func (w *Worker) DrainOnce(ctx context.Context) {
+	if !w.holdsDrainLease() {
+		w.keepLocalSendState(ctx)
+		return
+	}
 	if err := w.drainWorkflow(ctx); err != nil {
 		w.logger.Warn("campaign workflow failed", "error", err)
 	}

@@ -275,6 +275,23 @@ func (a *App) cluster() {
 			}
 			work.SetAppRecoveryPublisher(a.eventBus.Publish)
 		}
+	} else if a.eventBus != nil && a.clusterGuard != nil {
+		// A non-mesh node (identity) can still lead cron and run the work
+		// sweep, which needs the claimer, the recovery publisher and a
+		// durable way to offer a stale Apps run to the agents. Producer only:
+		// this node executes nothing. Why, and what is deliberately left
+		// out: work_recovery_off_mesh.go.
+		if work := a.lookupWorkIntegration(); work != nil {
+			substrate := node.NewSubstrateWithStore(func() *bun.DB {
+				if a.db == nil {
+					return nil
+				}
+				return a.db.BunDB()
+			}, a.Logger)
+			if rd := wireWorkRecoveryOffMesh(work, a.clusterGuard.StrictClaimer(), a.eventBus, nodeIdentity, substrate, a.Logger); rd != nil {
+				a.Dependencies = append(a.Dependencies, rd)
+			}
+		}
 	}
 
 	// Install the class="node" JWT enforcement interceptor on

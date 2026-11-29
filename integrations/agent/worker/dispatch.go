@@ -629,7 +629,17 @@ func (d *Dispatcher) Dispatch(ctx context.Context, req Request) (Result, error) 
 			// The owner's fallback for an agent's call; always the next
 			// matching machine for a pipeline step (fallbackFor, RULING R19).
 			if fallbackFor(req, plan.Policy) == FallbackNextMatching && !last {
-				d.logger.Info("worker router: candidate refused before start, trying the next",
+				// A machine that is busy (or fenced) is the ordinary answer
+				// while pipeline steps wait for capacity: one per candidate
+				// per admission attempt, 182 INFO lines in the 2026-11-29
+				// window. The re-pick is recorded on the invocation row
+				// (ReroutedFrom), so that case is DEBUG; any other refusal
+				// before start stays INFO.
+				level := slog.LevelInfo
+				if res.ErrorCode == "pipeline_capacity_busy" || res.ErrorCode == "pipeline_capacity_fenced" {
+					level = slog.LevelDebug
+				}
+				d.logger.Log(ctx, level, "worker router: candidate refused before start, trying the next",
 					"owner_user_id", req.OwnerUserId,
 					"registration_id", cand.RegistrationId,
 					"machine", cand.Label(),
@@ -909,11 +919,30 @@ func (d *Dispatcher) attemptRemote(
 // stampSelected records the pick. Best-effort: roundRobin degrades to a
 // stickier rotation if this fails, which is a worse rotation and not a broken
 // call, so it must never fail the dispatch.
+//
+// A LOST RACE IS RETRIED ONCE AND IS NOT A WARNING (2026-11-29). The stamp
+// shares the registration row with the heartbeat flush and the
+// sharing-activity publisher, each a read-merge of its own fields that the
+// engine fences against the version it read, so a beat landing first answers
+// ErrRowVersionChanged (35 WARNs in the window). The stamp is "now" for one
+// field, so writing it once more onto the newer version is exactly what it
+// meant. A row still moving after that costs one pick a stickier rotation and
+// is DEBUG; any other failure still WARNs
+// (stamp_selected_conflict_test.go).
 func (d *Dispatcher) stampSelected(ctx context.Context, ownerUserId, registrationId string) {
 	if d.store == nil {
 		return
 	}
-	if err := d.store.TouchWorkerSelected(ctx, registrationId, ownerUserId); err != nil {
+	err := d.store.TouchWorkerSelected(ctx, registrationId, ownerUserId)
+	if memqlengine.IsRowVersionChanged(err) {
+		err = d.store.TouchWorkerSelected(ctx, registrationId, ownerUserId)
+	}
+	switch {
+	case err == nil:
+	case memqlengine.IsRowVersionChanged(err):
+		d.logger.Debug("worker router: lastSelectedAt not stamped; the registration kept moving under it",
+			"registration_id", registrationId, "error", err)
+	default:
 		d.logger.Warn("worker router: stamping lastSelectedAt failed",
 			"registration_id", registrationId, "error", err)
 	}

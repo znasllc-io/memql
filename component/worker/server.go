@@ -19,6 +19,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	memqlv1 "github.com/znasllc-io/memql/component/grpc/gen"
+	memqlengine "github.com/znasllc-io/memql/component/memql"
 )
 
 // CapabilityHeadless and CapabilityComputerUse name the host and desktop
@@ -1331,7 +1332,14 @@ func (s *streamSession) handleHeartbeat(hb *memqlv1.Heartbeat, sourceIP string) 
 		CredentialExpiresAt: s.credentialExpiresAt,
 	}); err != nil {
 		if s.server.logger != nil {
-			s.server.logger.Warn("worker: persist heartbeat failed",
+			// A row that moved twice under the flush (the store already
+			// retried once) is contention, not a failure: lastPersistedAt is
+			// left alone, so the next beat flushes again.
+			level := slog.LevelWarn
+			if memqlengine.IsRowVersionChanged(err) {
+				level = slog.LevelDebug
+			}
+			s.server.logger.Log(s.ctx, level, "worker: persist heartbeat failed",
 				"registration_id", s.worker.RegistrationId,
 				"error", err,
 			)

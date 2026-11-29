@@ -62,7 +62,10 @@ export const CLUSTER_NODE_CONCEPT = "v1:cluster:node";
 //
 // staleClusterNodes would have collapsed server-side, but it also filters
 // `health!="stopped"`, and a replica that STOPPED is the most interesting row
-// on a screen whose job is saying where a workspace's files went.
+// on a screen whose job is saying where a workspace's files went. For a week:
+// a stopped node's row is deleted a week after it stops
+// (component/node/stopped_node_purge.go). Past that the workspaces released
+// node_lost still carry the replica's id and the reason.
 
 export interface WorkbenchesState {
   page: PagedCollectionHandle<Row>;

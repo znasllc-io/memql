@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
@@ -89,9 +90,9 @@ type Options struct {
 	// nhooyr.io/websocket's AcceptOptions; that library matches with
 	// shell-style globs (so "https://*.example.com" works). Empty means
 	// "fall back to the legacy wildcard". Production deployments should
-	// always supply an explicit list (e.g. via MEMQL_WEBSOCKET_ORIGIN_PATTERNS
-	// in the bootstrap config) so the upgrade can't be triggered from an
-	// arbitrary attacker page. See docs/internal/design/auth-threat-model.md.
+	// always supply an explicit list (MEMQL_WS_ORIGIN_PATTERNS, read by
+	// env.go) so the upgrade can't be triggered from an arbitrary attacker
+	// page. See docs/internal/design/auth-threat-model.md.
 	OriginPatterns []string
 }
 
@@ -111,6 +112,10 @@ type Handler struct {
 	// cap; it is a field so that a test can put the bridge in front of a server with
 	// a small one, and try the measure without building requests of 32 MiB.
 	serverMessageBytes int
+	// openOriginWarned makes the empty-allow-list WARN once per process (see
+	// ServeHTTP): it is a fact about this node's configuration, not about one
+	// upgrade.
+	openOriginWarned sync.Once
 }
 
 // New constructs a Handler.
@@ -195,11 +200,21 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(originPatterns) == 0 {
 		// No allow-list configured. Fall back to wildcard for backwards
-		// compatibility, but log so the operator knows the upgrade is
+		// compatibility, but say so, so the operator knows the upgrade is
 		// effectively unauthenticated by origin. Production deployments
-		// must populate MEMQL_WEBSOCKET_ORIGIN_PATTERNS.
-		h.logWarn("memql websocket origin allow-list empty; accepting any origin -- configure MEMQL_WEBSOCKET_ORIGIN_PATTERNS in production",
-			"remote", remoteAddr(r))
+		// must populate MEMQL_WS_ORIGIN_PATTERNS.
+		//
+		// ONCE PER PROCESS, AND THE RIGHT NAME (2026-11-29). It was a WARN on
+		// every upgrade, naming MEMQL_WEBSOCKET_ORIGIN_PATTERNS -- a variable
+		// nothing reads (env.go reads MEMQL_WS_ + ORIGIN_PATTERNS). The
+		// allow-list is configuration: one WARN at the first upgrade after
+		// boot surfaces the gap as surely as a line per browser session, and
+		// a restart says it again. Test:
+		// TestAnEmptyOriginAllowListWarnsOncePerProcess.
+		h.openOriginWarned.Do(func() {
+			h.logWarn("memql websocket origin allow-list empty; accepting any origin -- set MEMQL_WS_ORIGIN_PATTERNS (comma-separated host patterns) to restrict which pages may open it; reported once per process",
+				"remote", remoteAddr(r))
+		})
 		originPatterns = []string{"*"}
 	}
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
@@ -257,10 +272,38 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	})
 
 	if err := session.run(); err != nil && !errors.Is(err, context.Canceled) {
-		h.logWarn("memql websocket session ended", "subject", identity.Subject, "error", err)
+		if clientEndedSession(err) {
+			// The browser ended it -- a closed tab, a navigation, a laptop
+			// that slept through two pings -- which is how every session
+			// ends sooner or later. It was a WARN (2026-11-29).
+			h.logInfo("memql websocket session closed by the client", "subject", identity.Subject, "reason", err.Error())
+		} else {
+			h.logWarn("memql websocket session ended", "subject", identity.Subject, "error", err)
+		}
 	} else {
 		h.logInfo("memql websocket session closed", "subject", identity.Subject)
 	}
+}
+
+// errPingUnanswered is what pingLoop ends a session with when the client
+// stopped answering pings: it slept, lost its network, or went away without a
+// close frame.
+var errPingUnanswered = errors.New("ping failed")
+
+// clientEndedSession reports whether a session's error says the CLIENT ended
+// it: a close frame for a normal end, a page going away, or none at all; a
+// connection that dropped; or pings it stopped answering. Everything else --
+// a policy close, the gRPC stream failing -- is the bridge's and still WARNs.
+// Test: TestClientEndedSession.
+func clientEndedSession(err error) bool {
+	if errors.Is(err, errPingUnanswered) || errors.Is(err, io.EOF) || errors.Is(err, net.ErrClosed) {
+		return true
+	}
+	switch websocket.CloseStatus(err) {
+	case websocket.StatusNormalClosure, websocket.StatusGoingAway, websocket.StatusNoStatusRcvd:
+		return true
+	}
+	return false
 }
 
 func (h *Handler) openStream(ctx context.Context, r *http.Request) (memqlv1.MemqlService_StreamClient, *grpc.ClientConn, error) {
@@ -1107,7 +1150,7 @@ func (s *session) pingLoop() error {
 				)
 				continue
 			}
-			return fmt.Errorf("ping failed: %w", err)
+			return fmt.Errorf("%w: %w", errPingUnanswered, err)
 		}
 	}
 }
