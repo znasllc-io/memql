@@ -3,6 +3,7 @@ package memql
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
@@ -290,4 +291,99 @@ func TestAPlaceGivenOnOneReplicaIsSeenByTheOther(t *testing.T) {
 	_, err = accessChange(t, a, "client-owner", clientOwnerRole, "client", map[string]any{"operation": "members", "userIds": []string{"dev"}, "remove": true})
 	require.NoError(t, err)
 	require.NotContains(t, b.clientAccountRoles(contextWithAccountScopeMemo(context.Background(), b), "dev"), "client")
+}
+
+// An approval is the account's decision and lasts until somebody removes the
+// person: an edit by someone outside the account (the cluster owner or a
+// standing staff role, let through by manager()) can neither end it nor
+// widen it (fix round 1 of Task A1).
+
+func TestAnOutsideEditKeepsWhatTheAccountApproved(t *testing.T) {
+	e := approvalFixture(t)
+	_, err := accessChange(t, e, "client-owner", clientOwnerRole, "client", map[string]any{"operation": "members", "userIds": []string{"dev"}, "role": "developer"})
+	require.NoError(t, err)
+	_, err = accessChange(t, e, "client-owner", clientOwnerRole, "client", map[string]any{"operation": "members", "userIds": []string{"primary-owner"}, "remove": true})
+	require.NoError(t, err)
+	_, err = accessChange(t, e, "primary-owner", auth.RoleOwner, "client", map[string]any{"operation": "members", "userIds": []string{"dev"}, "apps": []string{"app:deployables"}})
+	require.NoError(t, err)
+	require.Equal(t, auth.AccountDeveloper, inAccountOf(t, e, "client", "dev"))
+	require.Equal(t, "client-owner", membershipRow(t, e, "acct-client", "dev")["clientApprovedBy"])
+	_, err = accessChange(t, e, "primary-owner", auth.RoleOwner, "client", map[string]any{"operation": "members", "userIds": []string{"dev"}, "role": "viewer"})
+	require.NoError(t, err)
+	require.Equal(t, auth.AccountViewer, inAccountOf(t, e, "client", "dev"))
+	require.Equal(t, "client-owner", membershipRow(t, e, "acct-client", "dev")["clientApprovedBy"])
+}
+
+func TestAnOutsideEditCannotWidenAnApproval(t *testing.T) {
+	e := approvalFixture(t)
+	_, err := accessChange(t, e, "client-owner", clientOwnerRole, "client", map[string]any{"operation": "members", "userIds": []string{"dev"}, "role": "viewer"})
+	require.NoError(t, err)
+	_, err = accessChange(t, e, "client-owner", clientOwnerRole, "client", map[string]any{"operation": "members", "userIds": []string{"primary-owner"}, "remove": true})
+	require.NoError(t, err)
+	_, err = accessChange(t, e, "primary-owner", auth.RoleOwner, "client", map[string]any{"operation": "members", "userIds": []string{"dev"}, "role": "developer"})
+	require.NoError(t, err)
+	row := membershipRow(t, e, "acct-client", "dev")
+	require.Equal(t, "active", row["status"])
+	require.NotContains(t, row, "clientApprovedBy")
+	require.Equal(t, auth.AccountRole(""), inAccountOf(t, e, "client", "dev"))
+}
+
+func TestAnOutsideEditKeepsThePreviousOwnersPlace(t *testing.T) {
+	e := approvalFixture(t)
+	// The writer itself: a standing-staff developer who is not in the account
+	// rewrites the previous owner's transfer row without raising its role.
+	// The action cannot reach this (staffPeer refuses dev editing a staff
+	// peer), so the writer is driven directly and the transaction rolled back.
+	rollback := errors.New("rollback")
+	err := e.database().RunInTx(context.Background(), nil, func(ctx context.Context, tx bun.Tx) error {
+		if _, err := tx.ExecContext(ctx, accountAuthorityLock); err != nil {
+			return err
+		}
+		s, err := loadAccountAccess(ctx, tx, "client")
+		if err != nil {
+			return err
+		}
+		require.Equal(t, auth.AccountRole(""), s.inAccount("dev"))
+		wctx, w := e.newAccountAccessWriter(ctx, tx, s, "dev", accountAuthorityMutation{}, "accountAccessUpdate")
+		require.NoError(t, w.writeMember(wctx, "acct-client", "primary-owner", auth.AccountDeveloper, false, nil, "added"))
+		p := accountRowPayload(s.members["acct-client-primary-owner"])
+		require.Equal(t, membershipOriginTransfer, p["origin"])
+		require.NotContains(t, p, "clientApprovedBy")
+		require.Equal(t, auth.AccountDeveloper, s.inAccount("primary-owner"))
+		return rollback
+	})
+	require.ErrorIs(t, err, rollback)
+	// The account's owner lowering him is an approving write: it becomes the
+	// account's own decision.
+	_, err = accessChange(t, e, "client-owner", clientOwnerRole, "client", map[string]any{"operation": "members", "userIds": []string{"primary-owner"}, "role": "viewer"})
+	require.NoError(t, err)
+	row := membershipRow(t, e, "acct-client", "primary-owner")
+	require.Equal(t, "added", row["origin"])
+	require.Equal(t, "client-owner", row["clientApprovedBy"])
+	require.Equal(t, auth.AccountViewer, inAccountOf(t, e, "client", "primary-owner"))
+}
+
+func TestALifecycleWriterCannotReviveAnApproval(t *testing.T) {
+	e := approvalFixture(t)
+	_, err := accessChange(t, e, "client-owner", clientOwnerRole, "client", map[string]any{"operation": "members", "userIds": []string{"dev"}, "role": "developer"})
+	require.NoError(t, err)
+	_, err = accessChange(t, e, "client-owner", clientOwnerRole, "client", map[string]any{"operation": "members", "userIds": []string{"dev"}, "remove": true})
+	require.NoError(t, err)
+	revived := membershipRow(t, e, "acct-client", "dev")
+	revived["status"], revived["clientApprovedBy"] = "active", "client-owner"
+	delete(revived, "removedAt")
+	delete(revived, "removedBy")
+	require.ErrorContains(t, lifecycleMembership(t, e, "dev", revived), "account_access_managed")
+	delete(revived, "clientApprovedBy")
+	require.NoError(t, lifecycleMembership(t, e, "dev", revived))
+	require.Equal(t, auth.AccountRole(""), inAccountOf(t, e, "client", "dev"))
+}
+
+func TestALifecycleWriterCarriesAnActiveCountedRowForward(t *testing.T) {
+	e := approvalFixture(t)
+	row := membershipRow(t, e, "acct-client", "primary-owner")
+	require.Equal(t, membershipOriginTransfer, row["origin"])
+	require.Equal(t, "active", row["status"])
+	require.NoError(t, lifecycleMembership(t, e, "primary-owner", row))
+	require.Equal(t, auth.AccountDeveloper, inAccountOf(t, e, "client", "primary-owner"))
 }
