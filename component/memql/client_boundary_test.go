@@ -346,7 +346,7 @@ func TestTheBoundarySqlAndThePostFilterAgree(t *testing.T) {
 // The empty list is no account: a lowered account node that admits untied
 // rows admits it, in the row gate and in the SQL it compiles to. A node that
 // does not admit untied rows still matches nothing for it.
-func TestAnEmptyAccountListIsNoAccount(t *testing.T) {
+func TestAnAccountScopeMatchTakesAnEmptyListForNoAccount(t *testing.T) {
 	row := func(payload string) memorynodes.MemoryNode {
 		return memorynodes.MemoryNode{ID: "row-1", Payload: json.RawMessage(payload)}
 	}
