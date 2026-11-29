@@ -102,6 +102,8 @@ func (cl *CronLeader) IsLeader() bool { return cl.leader.Load() }
 // session. Adding schedules must not consume another lifetime connection:
 // enough scopes otherwise exhaust the bounded direct pool before Ready closes.
 // Call during composition; each scope retains its existing lock key and gate.
+// Besides the placed schedules (app/automation_schedule_placement.go), the
+// campaign drain runs under one (app/campaign_drain_lease.go).
 func (cl *CronLeader) ScopedGate(scope string) func() bool {
 	cl.mu.Lock()
 	defer cl.mu.Unlock()

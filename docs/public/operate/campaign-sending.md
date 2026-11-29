@@ -1087,7 +1087,8 @@ Ordinary users and admins cannot read it. It is not a connected personal mailbox
                            has passed)
                             │
        drain worker  ──────▶│  every 15s, one batch per job
-                            │
+   (on the node holding     │
+    the drain lease)        │
                             ├── roster page ⨯ its ledger   = who is left
                             ├── cluster suppression list   = who may not
                             ├── token bucket               = how fast
@@ -1272,17 +1273,58 @@ claim lost to a dead replica all converge on the same behaviour, and none of
 them needs anything to remember what it did. **The absence of the row is the
 work queue.**
 
-Cross-replica, a Postgres claim (`campaignSend`, keyed per job and progress
-count, leased for `MEMQL_CAMPAIGNS_CLAIM_TTL_SECONDS`) means one replica
-drains a given campaign at a time.
+Cross-replica, one node drains at a time ([below](#one-node-drains-at-a-time)),
+and a Postgres claim (`campaignSend`, keyed per job and progress count, leased
+for `MEMQL_CAMPAIGNS_CLAIM_TTL_SECONDS`) admits one replica per batch. The
+claim is what keeps a handover of the drain correct, when the old holder's last
+pass runs beside the new holder's first.
+
+### One node drains at a time
+
+The drain (send jobs, automation steps, welcomes, deferred single sends and
+due schedules) runs on one engine node at a time: the holder of the campaign
+drain lease, a PostgreSQL advisory lock on the cron leader's database session.
+Every node whose drain runs polls for it every 10 seconds, and a node that does
+not hold it asks the database nothing for the drain. Before the lease every
+node drained every 15 seconds, so the drain's reads and its waits on the
+automation locks grew with the number of pods while one pod at a time did the
+work.
+
+- **Which node.** Any node with `MEMQL_CAMPAIGNS_ENABLED` on, which is the
+  default: every node type has the sender and the same configuration. To keep
+  the drain off a node type, set it to `false` on that type; at least one node
+  must leave it on. The node that takes the lease logs `campaigns worker: this
+  node holds the campaign drain lease and drains for the cluster`, and the one
+  that loses it logs that it no longer does.
+- **Failover.** When the holder stops (a rollout, a drained machine, a crash),
+  its session ends, the lock is released and another node takes it within about
+  10 seconds; it drains on its next pass. If the holder loses its connection
+  without closing it (its machine disappears, or the network between it and
+  the database fails), PostgreSQL keeps the lock until it notices the session
+  is gone, and nothing drains until then, as with every schedule the cron
+  leader places.
+- **No database.** With the database unreachable no node holds the lease and
+  nothing drains. A delayed message can be sent later; a duplicate cannot be
+  recalled.
+- **Still on every node.** The recipient digest sweep, the campaign builtins on
+  whichever node a call reaches, and each node's own send state: the warming
+  step on its own token bucket and the reputation counters it observed.
 
 ### Two rate limits, and both are needed
 
-**Ours** is a token bucket, `MEMQL_CAMPAIGNS_SEND_RATE_PER_MINUTE`, per
-process. It exists so the provider's limit is not *discovered* by exceeding it
-on every send. Per-process rather than cluster-wide is correct for what it
-defends: only one replica drains a given campaign, so a campaign is paced by
-exactly one bucket.
+**Ours** is a token bucket, `MEMQL_CAMPAIGNS_SEND_RATE_PER_MINUTE`. It exists
+so the provider's limit is not *discovered* by exceeding it on every send. The
+bucket belongs to a process and one node drains at a time, so for everything
+the drain sends the configured rate is the **cluster's** rate. Two things still
+add to it: a single send made through `campaignSendToRecipient` or a test send
+draws on the bucket of the node the call reached, and a node that takes the
+drain lease over may start with a full bucket, one minute's allowance.
+
+Before the drain lease every node drained with its own bucket, and successive
+batches of one campaign could come from different nodes, so the cluster could
+send at up to the configured rate times the number of pods. If campaigns go out
+slower after upgrading, that multiplication is what went away: raise the rate
+only as far as the provider allows.
 
 **Theirs** is the 429. Microsoft Graph throttles a mailbox and answers `429`
 with a `Retry-After`; the sender surfaces that as a typed error, and the
@@ -2499,7 +2541,10 @@ loop that has never seen it, which is why you have to ask for it.
 **It can only ever slow you down.** The effective rate is min(the current
 step, `MEMQL_CAMPAIGNS_SEND_RATE_PER_MINUTE`). The ramp holds your configured
 rate down while the evidence is thin; it never raises it past what you
-allowed.
+allowed. Every node holds its own bucket to the step, and
+[one node drains](#one-node-drains-at-a-time), so a step of 5 is the drain's
+5 a minute for the whole cluster; a single send made on another node draws
+on that node's bucket, also held to the step.
 
 ### It advances on evidence, not on a clock
 
@@ -2560,7 +2605,7 @@ Still perfectly reasonable, and unchanged:
 | `startSend` refuses: "over the ceiling" | The audience is larger than `MEMQL_CAMPAIGNS_MAX_AUDIENCE` (default 250,000). Nothing is technically wrong with a send that size — raise it if you mean it, or check the audience is scoped the way you think. |
 | Scheduled campaign did not send | Read the campaign row's `lastError` — the fire-time preflight records its reason there. An environment refusal (no sender, no unsubscribe config) retries; an authoring one leaves the campaign `failed`. |
 | Scheduled campaign sent later than its time | Expected after downtime: a late send is sent rather than dropped. The log line carries `lateBy`. |
-| Campaign stuck at `sending`, counters not moving | Check the job's `throttledUntil` — the provider parked it. Otherwise check that a node with a configured sender is running the worker. |
+| Campaign stuck at `sending`, counters not moving | Check the job's `throttledUntil` — the provider parked it. Otherwise find the node whose last drain-lease log line says it `holds the campaign drain lease`: that node drains, and needs a configured sender. If no node holds it, `MEMQL_CAMPAIGNS_ENABLED` is off everywhere, no node reaches the database, or the last holder's machine vanished and PostgreSQL still keeps its session ([one node drains at a time](#one-node-drains-at-a-time)). |
 | The warming ramp never advances | Read `warmupStateForIdentity`'s `reason` — it names which condition is unmet. Most often the step has not sent `_WARMUP_MIN_VOLUME_PER_STEP` messages yet, which is the ramp refusing to treat a clean rate over four messages as evidence. |
 | The warming ramp is enabled and nothing paces | Check the boot log for a malformed `MEMQL_CAMPAIGNS_WARMUP_STEPS`; the ramp disables itself rather than inventing a ladder. |
 | Bounces never appear on the suppression list | The source is not in `MEMQL_CAMPAIGNS_FEEDBACK_SOURCES`, or its format is misspelled (a misspelling is dropped, not defaulted). Check `inboundRequestsByStatus(status: "failed")` for payloads that arrived and could not be read. |

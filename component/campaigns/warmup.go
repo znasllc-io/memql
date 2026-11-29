@@ -92,7 +92,10 @@ type warmupDecision struct {
 }
 
 // applyWarmup re-evaluates the ramp if it is enabled and due, and sets the
-// limiter accordingly. Called once per drain pass.
+// limiter accordingly. Called once per pass of the loop on every node, the
+// drain lease's holder and the rest alike (drain_lease.go): the limiter is
+// this process's, and a builtin's single send on a node that does not drain
+// still draws on it.
 //
 // # One ladder per identity, one rate per process (memql#4821)
 //

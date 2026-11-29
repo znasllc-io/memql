@@ -3,6 +3,7 @@ package app
 import (
 	"github.com/uptrace/bun"
 	"github.com/znasllc-io/memql/component/automations"
+	"github.com/znasllc-io/memql/component/campaigns"
 	"sync"
 	"testing"
 )
@@ -137,6 +138,10 @@ func TestSchedulePlacementRejectsInvalidContracts(t *testing.T) {
 		{{Name: "template", Schedule: "@hourly", ScheduleNode: "planner", Template: true}},
 		{{Name: "unscheduled", ScheduleNode: "planner"}},
 		{{Name: "one", Schedule: "@hourly", ScheduleNode: "planner", ScheduleLease: "shared"}, {Name: "two", Schedule: "@hourly", ScheduleNode: "agent", ScheduleLease: "shared"}},
+		// A native lease is not an authored one's to take: sharing the drain's
+		// advisory lock, the schedule would fire only on an agent that happened
+		// to hold the campaign drain, and the drain would sit on that agent.
+		{{Name: "borrowsTheDrain", Schedule: "@hourly", ScheduleNode: "agent", ScheduleLease: campaigns.DrainLeaseScope}},
 	} {
 		if _, err := schedulePlacements(defs); err == nil {
 			t.Fatalf("accepted invalid placement: %+v", defs)
