@@ -388,6 +388,17 @@ func (a *App) engineAndBus() {
 	}
 	a.Dependencies = append(a.Dependencies, accountOwnership)
 
+	// The client approval boundary's one-time pass and the account owner
+	// hand-on retries (component/memql/client_boundary_runner.go). On EVERY
+	// node type: no node knows in advance which one is up when the pass is
+	// due, and a removal on any replica can leave a hand-on intent that only a
+	// later run works. Without it the pass never runs, so the boundary's
+	// preconditions never hold, and an intent a removal could not finish stays
+	// open for good. Registered after the engine, so it is stopped before it.
+	// It reports ready at once: nothing waits on it before serving. The
+	// database handle is the app's own getter, resolved on every tick.
+	a.Dependencies = append(a.Dependencies, memql.NewClientBoundaryRunner(a.engine, a.BunDB, a.Logger))
+
 	// Stand up the owner-scoped authored-construct runtime (epic memql#954,
 	// #961 / #959 live glue): registry + per-owner scheduler (run hook -> the
 	// authored runner: event firings claimed once per event across replicas,
