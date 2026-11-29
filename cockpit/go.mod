@@ -27,6 +27,7 @@ require (
 
 require (
 	github.com/kljensen/snowball v0.10.0 // indirect
+	github.com/teambition/rrule-go v1.8.2 // indirect
 	github.com/znasllc-io/memql/component/work v0.0.0 // indirect
 )
 
