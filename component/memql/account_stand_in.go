@@ -249,18 +249,29 @@ func (e *MemQLEngine) accountInRowComparison(ctx context.Context) ExpressionNode
 }
 
 // clientAccountRolesFingerprint is the result-cache term for a read carrying
-// the account-row arm: a digest of the caller's sorted account=role pairs.
-// The lowered arm is one caller's answer, and a place given or removed
-// changes it without changing who the caller is or writing the account
-// concept (a membership write evicts nothing keyed on accounts), so the key
-// has to move with it. Empty when the context carries no actor.
+// the account-row arm: a digest of the caller's sorted account=role pairs, as
+// operatorClientAccounts answers them -- exactly what the arm lowers to. The
+// lowered arm is one caller's answer, and a place given or removed changes it
+// without changing who the caller is or writing the account concept (a
+// membership write evicts nothing keyed on accounts), so the key has to move
+// with it.
+//
+// Empty when the arm lowers to false: no actor, a caller who is not an
+// organization operator (operatorClientAccounts reads nothing for them), or
+// an operator in no client account. Such a caller pays no extra read and gets
+// no term; their key is still their own through the actor term, and a key
+// without the term never equals one with it.
 func (e *MemQLEngine) clientAccountRolesFingerprint(ctx context.Context) string {
 	ac, _ := auth.AccessFromContext(ctx)
 	if ac == nil || strings.TrimSpace(ac.UserId) == "" {
 		return ""
 	}
+	roles := e.operatorClientAccounts(ctx)
+	if len(roles) == 0 {
+		return ""
+	}
 	pairs := map[string]struct{}{}
-	for account, role := range e.clientAccountRoles(ctx, ac.UserId) {
+	for account, role := range roles {
 		pairs[account+"="+string(role)] = struct{}{}
 	}
 	return fingerprintAccountSet(ac.UserId, pairs)

@@ -207,3 +207,105 @@ func TestAPlaceGivenAfterAReadIsSeenAtOnce(t *testing.T) {
 	require.True(t, accountsVisibleTo(t, reader, "adm", auth.RoleAdmin)["later"],
 		"the admin's earlier answer was served after they were placed in the account")
 }
+
+// The write half of the account-row arm needs Developer or above: a place the
+// account gave as Viewer opens the row to reads and not to edits.
+func TestAnOperatorBelowDeveloperInAnAccountReadsItsRowAndCannotWriteIt(t *testing.T) {
+	e := standInFixture(t, true)
+	standInCreate(t, e, "primary-owner", auth.RoleOwner, "viewed", "Viewed")
+	seedGroup(t, e, "acct-viewed", "Viewed", "account", "viewed")
+	_, err := hierarchyCall(t, e, "primary-owner", auth.RoleOwner, "viewed", map[string]any{"revision": "", "operation": "members", "userIds": []string{"adm"}, "role": "viewer"})
+	require.NoError(t, err)
+	require.Equal(t, auth.AccountViewer, e.clientAccountRoles(context.Background(), "adm")["viewed"], "the owner's place counts")
+
+	require.True(t, accountsVisibleTo(t, e, "adm", auth.RoleAdmin)["viewed"], "a Viewer place opens the row to reads")
+	_, err = e.Execute(rankActorCtx("adm", auth.RoleAdmin), `mutation updateClientAccount(accountId: "viewed", name: "Renamed by a viewer")`)
+	require.Error(t, err, "a Viewer place must not open the row to writes")
+	row, _, err := authorityRow(context.Background(), e.database(), conceptAccount, "viewed")
+	require.NoError(t, err)
+	require.Equal(t, "Viewed", accountRowPayload(row)["name"])
+}
+
+func TestAnOperatorInNoAccountCannotWriteAnotherOwnersAccount(t *testing.T) {
+	e := standInFixture(t, true)
+	standInCreate(t, e, "primary-owner", auth.RoleOwner, "theirs", "Theirs")
+	seedGroup(t, e, "acct-theirs", "Theirs", "account", "theirs")
+	_, err := e.Execute(rankActorCtx("adm", auth.RoleAdmin), `mutation updateClientAccount(accountId: "theirs", name: "Renamed by an outsider")`)
+	require.Error(t, err)
+	row, _, err := authorityRow(context.Background(), e.database(), conceptAccount, "theirs")
+	require.NoError(t, err)
+	require.Equal(t, "Theirs", accountRowPayload(row)["name"])
+}
+
+// The self row is outside the stand-in. Through the store a create of self can
+// never reach the rule with a named owner (namedPrimaryOwner reads self
+// itself, and there is none yet), so the guard is asked directly with a self
+// row present, and the create is checked to be stored as written.
+func TestThePrimaryAccountIsStoredAsWritten(t *testing.T) {
+	named := standInFixture(t, true)
+	stood, err := standInAccountOwner(context.Background(), named.database(), "self", "dev")
+	require.NoError(t, err)
+	require.Equal(t, "dev", stood, "a write to self naming an owner is not rewritten")
+
+	e := standInFixture(t, false)
+	standInCreate(t, e, "primary-owner", auth.RoleOwner, "self", "Primary")
+	require.Equal(t, "primary-owner", storedAccountOwner(t, e, "self"))
+	require.Empty(t, membershipVersions(t, e, "acct-self-primary-owner"))
+}
+
+func TestAPrimaryAccountNamingAnInactivePersonStandsNobodyIn(t *testing.T) {
+	e := standInFixture(t, false)
+	seedAuthorityFixture(t, e, conceptIdentityUser, "gone", map[string]any{"displayName": "gone", "primaryEmail": "gone@example.test", "role": "owner", "active": false})
+	seedAuthorityFixture(t, e, conceptAccount, "self", map[string]any{"ownerUserId": "gone", "name": "Primary", "status": "active", "domainStatus": "unverified"})
+	standInCreate(t, e, "dev", auth.RoleDeveloper, "acme", "Acme")
+	require.Equal(t, "dev", storedAccountOwner(t, e, "acme"))
+	require.Empty(t, membershipVersions(t, e, "acct-acme-dev"))
+}
+
+// One admin writing an account that names another admin as its owner.
+//
+// An admin's raw insert cannot name anybody else: stampRowAuthzOwner
+// overwrites the owner field with the caller on the raw insert surface for
+// everyone outside the write escape (internal origin, the cluster owner). So
+// the first write below is stored owned by the primary owner with the writer,
+// adm, as its creator -- the admin really did create it for themselves.
+//
+// Only a trusted server-side writer (internal origin) can name another
+// person. Then the written owner is adm2, primary staff below the owner, so
+// the primary owner still stands in, and since the write did not name its
+// own actor nobody gets a creator place.
+func TestAnAdminNamingAnotherAdminGetsTheOwnerAndNoCreatorRow(t *testing.T) {
+	e := standInFixture(t, true)
+	require.NoError(t, organizationInsert(t, e, rankActorCtx("adm", auth.RoleAdmin), conceptAccount, "stamped",
+		map[string]any{"ownerUserId": "adm2", "name": "Stamped", "status": "active", "domainStatus": "unverified"}))
+	require.Equal(t, "primary-owner", storedAccountOwner(t, e, "stamped"))
+	require.Len(t, membershipVersions(t, e, "acct-stamped-adm"), 1, "the raw insert was stamped as adm's own, so adm is its creator")
+	require.Empty(t, membershipVersions(t, e, "acct-stamped-adm2"))
+
+	internal := auth.ContextWithInternalOrigin(rankActorCtx("adm", auth.RoleAdmin))
+	require.NoError(t, organizationInsert(t, e, internal, conceptAccount, "named",
+		map[string]any{"ownerUserId": "adm2", "name": "Named", "status": "active", "domainStatus": "unverified"}))
+	require.Equal(t, "primary-owner", storedAccountOwner(t, e, "named"), "internal origin does not escape the stand-in")
+	require.Empty(t, membershipVersions(t, e, "acct-named-adm"))
+	require.Empty(t, membershipVersions(t, e, "acct-named-adm2"))
+}
+
+// The cache-key term is what the arm lowers to: nothing for a caller it never
+// admits, and a digest that moves with the caller's places for one it does.
+func TestTheAccountKeyTermIsTheArmsOwnAnswer(t *testing.T) {
+	e := standInFixture(t, true)
+	seedPrincipal(t, e, "writer", auth.RoleWriter)
+	key := func(user string, role auth.Role) string {
+		return e.clientAccountRolesFingerprint(contextWithAccountScopeMemo(rankActorCtx(user, role), e))
+	}
+	require.Empty(t, key("writer", auth.RoleWriter), "a non-operator gets no term")
+	require.Empty(t, key("adm", auth.RoleAdmin), "an operator in no account gets no term")
+	standInCreate(t, e, "primary-owner", auth.RoleOwner, "keyed", "Keyed")
+	seedGroup(t, e, "acct-keyed", "Keyed", "account", "keyed")
+	require.NoError(t, e.placeAccountCreator(context.Background(), "keyed", "adm"))
+	first := key("adm", auth.RoleAdmin)
+	require.NotEmpty(t, first)
+	_, err := hierarchyCall(t, e, "primary-owner", auth.RoleOwner, "keyed", map[string]any{"revision": "", "operation": "members", "userIds": []string{"adm"}, "role": "viewer"})
+	require.NoError(t, err)
+	require.NotEqual(t, first, key("adm", auth.RoleAdmin), "a changed role must change the key")
+}

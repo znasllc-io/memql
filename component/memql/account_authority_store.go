@@ -169,6 +169,13 @@ func validateAccountAuthorityAppend(ctx context.Context, db bun.IDB, node *memor
 		// the authority lock, so the decision reads the same self row the pass
 		// naming the primary owner writes and cannot race it. Only with no
 		// stored row: an update never moves an owner.
+		//
+		// Deliberately for EVERY writer, an authorized account-access write and
+		// internal origin included: a client account whose owner is primary
+		// staff below the owner must not exist, whoever wrote it, because its
+		// Owner is the one who admits primary staff to it. A later importer
+		// that means to name such an owner has to be decided as a rule here,
+		// not slipped past it by the origin it writes under.
 		if !found && owner != "" && stringFromAny(next["status"]) == "active" {
 			stood, err := standInAccountOwner(ctx, db, node.ID, owner)
 			if err != nil {
