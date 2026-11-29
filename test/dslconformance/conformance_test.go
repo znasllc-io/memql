@@ -550,6 +550,14 @@ var idBearingFieldExemptions = map[string]string{
 	// into the slug and make every join and every selection miss.
 	"platform/modelMeasurement.modelId": "a runtime's own model tag, not a node id: the modelProfile row lives at a SLUG of it, and canonicalizing would break the byte-identity with the `model:<id>` label the router selects on (epic memql#5146)",
 	"platform/modelEvidence.modelId":    "a runtime's own model tag, not a node id; same reason as modelMeasurement.modelId (epic memql#5146)",
+	// packageDeployment.snapshotArtifactId is named for an artifact and has
+	// only ever held the `blob://packages/snapshots/...` object reference that
+	// component/packages' StoreSnapshot mints (ReadSnapshot accepts nothing
+	// else). Its references edge to v1:library:artifact named an id no row has,
+	// so every traversal over a deployment logged it missing; the edge was
+	// removed on 2026-11-29 and the field kept, since renaming it would strand
+	// every stored row.
+	"platform/packageDeployment.snapshotArtifactId": "a blob:// object reference despite its name, never a node id; the bytes are declared by @bytes (2026-11-29)",
 	// --- epic memql#5477 (pipelines) ---
 	// v1:pipelines:run.workRunId names a v1:work:run, and the relationship
 	// CANNOT be written: dsl/pipelines declares its own `run`, and a
