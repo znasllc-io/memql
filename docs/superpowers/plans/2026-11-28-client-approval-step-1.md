@@ -466,22 +466,26 @@ func TestThePassNamesThePrimaryAccountsOwner(t *testing.T)
 # Push B: what takes away
 
 FINAL. This replaces the plan's "# Push B: what takes away" section as it stands.
-Fifteen tasks. Review Focus 3, 4 and 5 of the plan name B2, B4 and B6, which are
+Sixteen tasks. Review Focus 3, 4 and 5 of the plan name B2, B4 and B6, which are
 unchanged in number.
 
-Read on the branch at `d68c95e15` (Tasks A1 and A4), again at `2b02212f3` (A2, and A3 as
-amended), and again at `910577f93` (A3 and A5 committed under the names used here).
-Line numbers in `component/memql` are `d68c95e15`'s; those in other packages are
-`910577f93`'s unless a task says otherwise. A function's name is the address; a line
-number is a hint.
+It is written against Push A AS FIXED by `pushA-fix-wave.md` (in the plan's workspace):
+nothing changes a row's owner, the hand-on is gone, the kinds people build are
+`builtKind` in `component/memql/account_built_kinds.go`, and `RunClientBoundaryPass`
+exists with nothing calling it. Where this text and that file disagree about Push A,
+that file is right.
 
-It carries the controller's rulings on the first draft, on Task A3's amendment, on the
-work that borrows a record owner's name, and on the audit of every other place the
-server acts as a person (`borrowed-authority-audit.md` in the plan's workspace, which
-Task B9 folds in).
+The code was read at `d68c95e15`, `2b02212f3` and `910577f93`. Line numbers in
+`component/memql` are `d68c95e15`'s; those in other packages are `910577f93`'s. A
+function's name is the address; a line number is a hint.
 
-Push B is one push. Between B2 and B14 the database classes other than `memql` are
-expected red in the worktree; B14 turns them green and nothing is pushed before the
+It carries the controller's rulings on the first draft, on the work the server does in
+a row owner's name, on the audit of every place the server acts as a person
+(`borrowed-authority-audit.md`), and on the whole-branch review of Push A (no ownership
+change; the placement is an action the cluster owner runs).
+
+Push B is one push. Between B2 and B15 the database classes other than `memql` are
+expected red in the worktree; B15 turns them green and nothing is pushed before the
 matrix passes.
 
 ## What every Push B task relies on
@@ -524,23 +528,24 @@ matrix passes.
   with no `account=`, 38 owned with `account="accountId"`, 5 owned with
   `account="accountIds"` (library artifact, work goal, three compose kinds), 18
   cluster-owner tier, 19 with no `@rowAuthz` at all.
-- **Organization kind, built kind, record kind** (Task A3 as amended). An organization
-  kind is `organizationKind(concept)`, the base predicate: the owned tier, a named owner
-  field, and `account="accountId"` or `organizationOwnedConcept`; never an owner-held
-  kind, an access code or its session, or an authority record. Twenty-three kinds on
-  this branch. Fifteen of them are BUILT kinds, the things people build:
-  `passesToAccountOwner(concept)` is true and a removal hands them to the account's
-  owner (site, package, pipeline, channel, campaign, campaignSeries, journey, emailRule,
+- **Organization kind, built kind, record kind** (Push A,
+  `component/memql/account_built_kinds.go`). An organization kind is
+  `organizationKind(concept)`: the owned tier, a named owner field, and
+  `account="accountId"` or `organizationOwnedConcept`; never an owner-held kind, an
+  access code or its session, or an authority record. Twenty-three kinds on this branch.
+  Fifteen of them are BUILT kinds, the things people build, `builtKind(concept)`: site,
+  package, pipeline, channel, campaign, campaignSeries, journey, emailRule,
   newsletterBinding, senderIdentity, audience, template, emailLayout, brandKit,
-  testSettings). The rest are RECORD kinds, the records of what happened: delivery,
+  testSettings. The rest are RECORD kinds, the records of what happened: delivery,
   engagementEvent, consentEvent, journeyEnrollment, newsletterSignup, recipient,
-  packageDeployment, pipeline run, and any organization kind a pack adds. A record keeps
-  the name of whoever made it, through a removal too.
+  packageDeployment, pipeline run, and any organization kind a pack adds. The only use
+  of the difference is the placement (Task B11), which places a primary person who
+  owns something built. NOTHING changes the owner of either.
 - **Own-row kind.** A kind on the owned tier whose owner is a named field other than
   `id` and that is NOT an organization kind: the private kinds, and the kinds shared by
   a list field (`account="accountIds"`). `ownRowField(concept)` (Task B1) answers the
-  owner field and is the one test of it. A record kind is an organization kind, so it is
-  not an own-row kind, although its owner never changes. By the rule's letter
+  owner field and is the one test of it. No organization kind is an own-row kind, built
+  or record, although its owner never changes. By the rule's letter
   `ownRowField` also answers for group, membership and access-code rows, whose owner
   field is empty or stamped at birth; nothing is gained or lost there.
 
@@ -548,43 +553,46 @@ matrix passes.
 
 These are decided. A task that finds one of them inconvenient stops and reports.
 
+- **Nothing changes owner.** On `main` an organization's rows never change owner: the
+  engine puts the stored owner back on every write to an organization-owned row that
+  records an account (`organizationRestore`, `executor_mutation.go`), and paid call
+  keys, a package's source credential, a pipeline's machines and owner-keyed reads, an
+  email rule's arming and package sync all rest on it. This work keeps that true. So a
+  built row can name, as its owner, a primary person the account removed or one nobody
+  has placed, and that is a normal state. Push B relies on NO statement of the form
+  "nobody outside the account owns anything in it".
 - **A person's own row is never hidden from them.** On an own-row kind, the row whose
   owner field names the caller passes the boundary whatever account it records, for
   reads and for edits in place. The same test (`ownRowField`) is used by the predicate
   and by the write rules. It does not let anybody FILE a new row under a client account
-  they are not in. And it does not reach a record kind: a primary person removed from a
-  client account does not read the deliveries or the runs they once made there, although
-  those rows still name them.
-- **What Push B may rely on from Push A is narrower than "nobody outside owns anything
-  shared".** After Push A a primary person outside a client account owns none of the
-  fifteen BUILT kinds in it. They may still be named as owner on RECORD rows there. The
-  one-time pass (Task A5) places a primary person only for built kinds: one who owns
-  only records in a client account is not placed and loses those rows. That is intended.
-- **Unattended work adds its account.** A context marked
-  `auth.ContextWithUnattendedAccount` for an account gives a judged person their allowed
-  set PLUS that account, never that account alone. Two entry points carry the mark
-  today (a shopper's form, an access-code call). Task B4 adds the record of a provider
-  bounce. Task B9 adds the rest, all ruled: the three routes a person reaches from an
-  email already sent (tracked opens and clicks, unsubscribing, the recipient's pages),
-  the pipeline driver's own write of a run, an email rule firing on its own event (with
-  its breaker's record and its mail the rate limit held back), a wholesale
-  application's own records, a reviewer's erasure, and the first media-signalling row
-  of a call. Task B10 adds a recipient's notice of a share they may read. Fourteen
-  callers in all. Each is one file on the gate's list with its reason, and each is a
-  decision made for the owner that is reported to him: every task that adds a caller
-  says so in one sentence of its commit message (the gate asks for the owner's
-  decision, the controller made it, it is reported to him).
+  they are not in. And it does not reach an organization kind, built or record: a
+  primary person who is not in a client account reads, in their own session, neither
+  the site they built there nor the deliveries and runs they once made, although those
+  rows still name them.
+- **The row's own work is marked; a person's wish is not.** Wherever the server acts
+  for a row of an account under that row's owner's borrowed authority, the borrow is
+  marked as unattended work for the row's account
+  (`auth.ContextWithUnattendedAccount`), built kinds and record kinds alike, so nothing
+  the server does for a client stops because of who a row names. A context so marked
+  gives a judged person their allowed set PLUS that account, never that account alone.
+  Work that exists because one person asked for it for themselves (a single send made
+  by hand, their own automation, agent, goal or preview) is not marked and is judged as
+  that person. Task B9 has the table and says where the line falls in each component.
+- **One borrow per component, and a gate that counts.** A component marks in ONE
+  unexported function that borrows and marks in one call, in one file, and that file is
+  the component's entry on the gate's list (`unattended_callers_test.go`), with the
+  function's name, the number of its call sites and the reason. A new caller trips the
+  gate. Every mark is a decision made for the owner and reported to him: each task that
+  adds one says so in one sentence of its commit message.
 - **The mark belongs to one borrow.** It is set on a context that already carries the
   borrowed person, and it holds only while that person is the actor: a context whose
   actor has become somebody else answers as if it were not marked (Task B1). So the
-  borrow comes first and the mark wraps it, in every caller, and a borrow made inside
-  marked work (a pack acting as another person inside a shopper's form) needs a mark of
-  its own.
+  borrow comes first and the mark wraps it, and a borrow made inside marked work (a pack
+  acting as another person inside a shopper's form) needs a mark of its own.
 - **The account a mark names is the server's own word.** It is read off a row in the
-  same call or carried inside a link this server signed, never taken from the request,
-  and no new read is made to learn it. Two exceptions, each one row read by the engine
-  itself (`RecordedAccountOfRow`, Task B7): an email rule's automation holds only the
-  rule's id, and a call's media signalling holds only the site's id (both Task B9).
+  same call or carried inside a link this server signed, never taken from the request.
+  Where the code holds only an id, the engine reads the account itself, one row
+  (`RecordedAccountOfRow`, Task B7); Task B9 names the four places and what each costs.
 - **An authored automation is not handed a client's row its owner may not read.** An
   event fires a judged owner's automation only for a row that passes the boundary for
   that owner, or that is recorded under the account the automation belongs to. A row
@@ -593,13 +601,18 @@ These are decided. A task that finds one of them inconvenient stops and reports.
 - **A share does not cross the boundary.** A file recorded under a client account is not
   shared with a primary person who is not in that account: a direct share is refused
   before anything is written, and a group share leaves that member out (Task B10).
-- **Work that borrows a RECORD's owner is decided site by site** (the table in Task
-  B9). Where a member of the public or a provider is on the other end, where a client's
-  own automation or a client's own staff would be stopped by a name on an old record,
-  or where the server would be left with a row it can never close, the work is marked.
-  Where the work is a person's own (a send they queued, an automation or an agent of
-  theirs, a goal they started), it is refused at the moment it would run, as it is
-  today for a client's own member who left.
+- **What only a row's owner can do stays the owner's.** Arming an email rule, a
+  pipeline's owner-keyed lists, a package's source, a calls deployable's paid keys:
+  none is widened here, although the owner may be outside the account. Each is a stated
+  limit (Task B9) and a question for the owner (Task B16): how ownership of a built
+  thing should move, kind by kind.
+- **The boundary is on from the deploy, and the placement is an action.** There is no
+  switch. Nothing starts the placement: the cluster owner previews it and runs it from
+  Accounts, once (Task B11). Until then a primary person who was never admitted reads
+  only the primary account and the client accounts they own.
+- **A client group's grants never bind primary staff**, in either direction (Push A as
+  fixed). Being placed in a client's group gives a primary person the role the account
+  gave, in that account, and changes nothing else about what they may do.
 - **Inside a client account only the ROLE binds a primary person.** The account's app
   list and the person's app assignment do not: for an `app:` resource the answer is what
   their cluster role and grants give today, except that a Viewer holds no verb but
@@ -654,23 +667,26 @@ These are decided. A task that finds one of them inconvenient stops and reports.
 - `clientAccountRoles` counts ACTIVE accounts only (`client_accounts.go`, the account
   loop). Nobody is in an archived client account.
 - The unattended mark is carried today by two entry points only, a shopper's form and
-  an access-code call (`component/auth/unattended.go`), held to that list by
+  an access-code call (`component/server/shopper_handler.go:247`,
+  `access_handler.go:879`), held to that list by
   `TestOnlyTheServersOwnEntryPointsMarkUnattendedWork` (`unattended_callers_test.go`).
-  The comments Task A4 left in `component/packages/credentials.go` and
-  `component/pipelinerun/store_dsl.go` say that such work keeps running because a client
-  account's shared rows are never owned by a primary person outside it. For a BUILT kind
-  that is still true. For a pipeline run it no longer is (Task B9 rewrites that comment).
-- Who is borrowed, by component (read at `2b02212f3`; the full table is in Task B9).
-  A NEW pipeline run names the pipeline's owner as its opener read the pipeline
-  (`component/pipelinerun/open.go:347`, the one place a run's owner is set); every later
-  write of that run borrows the RUN's own owner (`UpdateRun`, twelve call sites). A
-  package's automatic deploy borrows the PACKAGE's owner as the feed read it, and a new
-  deployment names that person; nothing borrows a deployment's owner. The campaign drain
-  borrows the owner RECORDED on the send job when the send was queued; journeys, series
-  and newsletters borrow the built thing's current owner; the routes reached from an
-  email borrow the owner signed into the link or recorded on the send job. An email
-  rule's automation runs as the person who turned the rule on. `component/emailstats`
-  borrows nobody (its sweep is the maintenance actor).
+  Both mark AFTER the site has been read as its owner, which the three surfaces in
+  `app/` do with no mark (`transport_shopper_surface.go:73`, `transport_access_surface.go:120`,
+  `transport_calls_surface.go:113`). An organization kind has no owner arm, so for a
+  site whose owner is outside its account that first read comes back empty and the
+  handler's mark is never reached (Task B9, row 22).
+- Who is borrowed, by component (the full table is in Task B9). A pipeline's run names
+  the pipeline's owner (`component/pipelinerun/open.go:347`, the one place a run's owner
+  is set), and every write of a pipeline or a run borrows that person. A package's
+  automatic deploy and a deployment's opening record borrow the PACKAGE's owner. A
+  campaign's send job records the CAMPAIGN's owner, whoever pressed Send
+  (`component/campaigns/capabilities.go:283`), and the drain borrows that person;
+  journeys, series and a newsletter's welcome borrow the built row's owner; the routes
+  reached from an email borrow the owner signed into the link or recorded on the job.
+  An email rule's automation runs as the person who turned the rule on, who is its
+  owner: only a rule's owner may arm it (`component/emailrules/activate.go:155`). The
+  storefront, access-code and calls surfaces borrow the SITE's owner. With nothing
+  changing owner, each of these people may be outside the account.
 - `accountHierarchyDecision` returns the cluster role's answer for an operator before it
   loads anything (`account_access_policy.go:40`). For everybody else it loads the whole
   account state through `accountAccessFor`, and `loadAccountAccess`
@@ -805,9 +821,9 @@ this plan's; "left" means it does not come.
   `apps` and `groupApps`, the badge and role-test refusals, every `initialOwnerUserId`
   line, `CanRedeemInvitationGroups`.
 - `account_authority_store.go`. Lifted: the `joinOnDomain` hunk (Task B4) and the
-  invitation redeem hunk (Task B11), each narrowed to a judged actor or issuer. Left:
+  invitation redeem hunk (Task B12), each narrowed to a judged actor or issuer. Left:
   the badge block, the appointment hunks, the widened `accountAuthorityConcept`.
-- `account_access_grants.go`. Replaced by a check in the grant builtin (Task B12). The
+- `account_access_grants.go`. Replaced by a check in the grant builtin (Task B13). The
   store hook does not come: it also refuses every grant write that is not internal
   origin, which nobody decided (the one item still open, at the end).
 - `account_bulk_access.go`, `account_move.go`, `integrations/accounts/*`. Lifted: the
@@ -822,7 +838,7 @@ this plan's; "left" means it does not come.
 - `engine.go`. Replaced: `mayExpand` becomes the `boundary:` term of Task B2. Left: the
   `clientCreationContext` hunk.
 - `authoring_rearm.go`. Lifted: `Synthetic` and `Unranked` on `rearmClusterOwnerContext`.
-- `fleet_share_directory.go`. Lifted: the group filter (Task B12).
+- `fleet_share_directory.go`. Lifted: the group filter (Task B13).
 - `graph_bundle_builder.go`. Left, with a test in Task B2 that says whether it is needed.
 - `component/edge/publish.go`, `platform_site_preview_guard.go`,
   `integrations/rbac/grants.go` (`systemReadContext`): the `Synthetic` flags are left.
@@ -959,12 +975,19 @@ func SeedClientAccount(t testing.TB, db *sql.DB, accountID, name, ownerID string
   and is not `id`, and `organizationKind(concept)` is false. It answers the owner field.
   It is the one definition of "a person's own row" for the predicate here and for the
   write rules of Task B3.
-- **A record kind gets no owner arm.** The test is `organizationKind` (the base
-  predicate), NOT `passesToAccountOwner`. A delivery, a recipient, a deployment and a
-  pipeline run are organization kinds that a removal leaves with whoever made them, and
-  they are still the account's rows: a primary person who is not in the account does not
-  read the ones that name them, and does not write them. Using `passesToAccountOwner`
-  here would hand a removed person every record they ever made in the account.
+- **No organization kind gets an owner arm, built or record.** The test is
+  `organizationKind`, NOT `builtKind`. A site, a campaign, a delivery and a pipeline
+  run are the account's rows whoever they name, and nothing changes that name: a
+  primary person who is not in the account does not read the ones that name them, and
+  does not write them, in their own session. The server's work for those rows goes on
+  under a mark (Task B9), which is a different question.
+- **Both spellings of an id are one person and one group** (from the review of Push A).
+  A membership stored with a canonical `userId` or `groupId` and one stored bare must
+  not make `inAccount` and `clientAccountRoles` disagree. Both compare ids bare on both
+  sides, and where two rows of one person in one group differ only in the spelling of an
+  id, the newer one is the place, as it is for one spelling. `resolveClientAccountRoles`
+  and `(*accountAccessState).inAccount` go through one helper for this, so they cannot
+  drift.
 - `contentOwnerMatch(field, user)` is `&accountScopeMatch{field: field, accounts: [bare, "v1:identity:user:"+bare]}`.
   No account-recorded kind is self-owned today, and `ownRowField` answers none.
 - **An empty list is no account.** `allowUntied` today admits an absent key, JSON null
@@ -1054,8 +1077,8 @@ func TestTheOwnRowKindsAreTheOwnedKindsThatAreNotOrganizationKinds(t *testing.T)
 //   v1:library:artifact, v1:compose:recipe, v1:campaigns:singleSendReceipt; and nothing for the built kinds
 //   v1:platform:site, v1:platform:package, v1:campaigns:campaign, v1:pipelines:pipeline, for the record kinds
 //   v1:campaigns:delivery, v1:campaigns:recipient, v1:platform:packageDeployment, v1:pipelines:run (organization
-//   kinds, whether or not a removal passes them on), for v1:commerce:quote (no owner tier) and v1:agents:agent
-//   (no tier). And for every concept in the registry: ownRowField and organizationKind are never both true.
+//   kinds, built or record), for v1:commerce:quote (no owner tier) and v1:agents:agent (no tier). And for
+//   every concept in the registry: ownRowField and organizationKind are never both true.
 func TestWhoTheBoundaryJudges(t *testing.T)
 //   table over contexts built by hand, engine nil unless said:
 //   own session role owner / developer / admin -> judged; role writer, viewer, a role scoped to an account -> not;
@@ -1102,6 +1125,11 @@ func TestManagingAClientsPerson(t *testing.T)
 func TestTheResolverStillAgreesAfterItReadsLess(t *testing.T)
 //   re-run of TestTheResolverAgreesWithTheAccountState's table, plus one membership stored with the canonical
 //   userId and groupId and one stored bare: both are found.
+func TestBothSpellingsOfAnIdAreOnePlace(t *testing.T)
+//   for one person in acct-client: an approved Developer row stored bare, then a newer row for the same person
+//   and group stored with canonical ids and status removed. inAccount and clientAccountRoles both answer ""
+//   (the newer row decides). The other order (removed bare, then an approved canonical row): both answer
+//   Developer. In neither case do the two functions disagree.
 func TestSeedClientAccountPlacesItsOwner(t *testing.T)
 //   dbtest.SeedClientAccount(t, db.DB, "acme-<suffix>", "Acme", dev, "app:deployables"): clientAccountRoles(dev)
 //   has it as Owner, and an engine update of the account row (rename) succeeds, so no undeclared field was written.
@@ -1124,7 +1152,7 @@ func TestWithoutAMemoAnAccountStateIsLoadedAsBefore(t *testing.T)
 
 - [ ] **Step 2: Run them; they fail to compile.**
 - [ ] **Step 3: Lift and write** as "The held branch, hunk by hunk" says for the files of this task.
-- [ ] **Step 4: Run** `go test -count=1 ./component/auth/ ./component/database/dbtest/` and, with a database, `go test -count=1 -run 'Boundary|Judges|Judged|OwnRow|Unattended|RoleRead|Fingerprint|Managing|Resolver|SeedClientAccount|AllowedSet|Directory|AccountState|InTheirAccount|Places|Approv|AccountGrant|AccountScope|AccountHierarchy|RowAuthz|Organization' ./component/memql/`. Expected: PASS, including every test that existed before.
+- [ ] **Step 4: Run** `go test -count=1 ./component/auth/ ./component/database/dbtest/` and, with a database, `go test -count=1 -run 'Boundary|Judges|Judged|OwnRow|Unattended|RoleRead|Fingerprint|Managing|Resolver|Spellings|SeedClientAccount|AllowedSet|Directory|AccountState|InTheirAccount|Places|Approv|AccountGrant|AccountScope|AccountHierarchy|RowAuthz|Organization' ./component/memql/`. Expected: PASS, including every test that existed before.
 - [ ] **Step 5: Run** `go build github.com/znasllc-io/memql/... && go vet ./component/memql/ ./component/auth/`. Expected: clean.
 - [ ] **Step 6: Commit.**
 
@@ -1275,7 +1303,7 @@ func TestARecordAPersonMadeInAClientAccountIsNotTheirOwnRow(t *testing.T)
 //   dev, and a v1:notes:note of dev's under "third" too; dev is in nothing. dev reads the note and neither
 //   record: through the bound queries a person uses (read their names in dsl/campaigns and dsl/pipelines),
 //   through `query pipelineRunsBrowseAll()`, through a raw read and through rowAuthzAdmits. The same three
-//   answers under auth.ContextWithUserActor(ctx, dev), which is how the server reads in a record owner's
+//   answers under auth.ContextWithUserActor(ctx, dev), which is how the server reads in a row owner's
 //   name (Task B9); and under auth.ContextWithUnattendedAccount(that context, "third") both records are
 //   read. After placeStaff(third, dev, viewer) dev reads all three.
 func TestAnUndeclaredKindIsCutForAJudgedReaderOnly(t *testing.T)
@@ -1314,8 +1342,7 @@ func TestAnArchivedClientAccountsRowsAreReadByNobodyFromThePrimarySide(t *testin
 - Test: `component/memql/client_boundary_writes_db_test.go` (create)
 
 **Interfaces:**
-- Consumes: Task B1; the hand-on of Task A3 as amended (`RunPendingAccountHandOns`,
-  which a test calls itself: nothing in a test starts the background runner).
+- Consumes: Task B1.
 - Produces:
 
 ```go
@@ -1414,18 +1441,12 @@ func TestAShopperFormStillWritesToAClientsSiteWhoseBuilderLeft(t *testing.T)
 //   ContextWithVisitorBorrow(ContextWithCallAccount(ContextWithUserActor(ctx, dev), "third")), "third")):
 //   the site is read by id, and an organization-owned row with no references (a v1:campaigns:audience) is
 //   created under "third". The same two calls without the unattended mark are refused.
-func TestAPackageOfAClientStillDeploysWhenItsBuilderIsNotInTheAccount(t *testing.T)
-//   "client"'s app list holds app:deployables. A v1:platform:package under "client" is planted with ownerUserId
-//   dev, with a v1:platform:packageDeployment of it that also names dev, and placeStaff(client, dev, developer).
-//   client-owner removes dev (members, remove: true), and the test then calls e.RunPendingAccountHandOns(ctx)
-//   itself and requires no error (it answers 0 when the removal's own call already did the work; nothing in a
-//   test starts the runner that would retry). The stored package's ownerUserId is client-owner; the old
-//   deployment still names dev (a record stays with whoever made it). Then, under auth.ContextWithUserActor(ctx, <the
-//   stored package owner>): the package is read, the old deployment is read (through the account, not through
-//   its owner), and a NEW v1:platform:packageDeployment row is written with the mutation and the origin
-//   component/packages uses for it (read openDeployment there). Under auth.ContextWithUserActor(ctx, dev) the
-//   same write is refused and the old deployment is not read, which is the stop condition if a package were
-//   ever left behind.
+func TestABuiltRowsOwnerOutsideTheAccountIsRefusedInTheirOwnName(t *testing.T)
+//   a v1:platform:package under "third" that names dev (dev is in nothing): nothing changes owner, so this is
+//   a normal state. Under auth.ContextWithUserActor(ctx, dev), with and without internal origin: the package is
+//   not read, an update of it is refused, and a v1:platform:packageDeployment for it is refused. Under
+//   auth.ContextWithUnattendedAccount(that context, "third") all three pass. This is what Task B9's marks
+//   stand on; the package's own deploy is tested there.
 func TestAnOrganizationActionIsBarredOutsideTheAccount(t *testing.T)
 //   e.OrganizationCapable(devCtx, "client", read, "data") is false and the decision is Barred;
 //   for "self" it is what it is on main; for primary-owner in "client" it is true.
@@ -1433,7 +1454,7 @@ func TestAnOrganizationActionIsBarredOutsideTheAccount(t *testing.T)
 
 - [ ] **Step 2: Run them and see them fail.**
 - [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run**, with a database, `go test -count=1 -run 'CannotCreate|CannotMove|CannotEdit|Viewer|OwnRow|WrittenAsBefore|ClusterActing|ShopperForm|StillDeploys|Barred|Organization|RowAuthz|WriteGuard|AccountStamp|Stamp|Package|Site' ./component/memql/`. Expected: PASS. Fix the fixtures of any existing write test the same way Task B2 fixed reads, and list them in the commit.
+- [ ] **Step 4: Run**, with a database, `go test -count=1 -run 'CannotCreate|CannotMove|CannotEdit|Viewer|OwnRow|WrittenAsBefore|ClusterActing|ShopperForm|BuiltRow|Barred|Organization|RowAuthz|WriteGuard|AccountStamp|Stamp|Package|Site' ./component/memql/`. Expected: PASS. Fix the fixtures of any existing write test the same way Task B2 fixed reads, and list them in the commit.
 - [ ] **Step 5: Commit.**
 
 ## Task B4: The role inside a client account, and administering one from outside
@@ -1539,9 +1560,9 @@ names and arguments do not change.
   against the delivery's own account a few lines above (:62). Add the file to `allowed`
   in `unattended_callers_test.go` with the comment "the record of a provider bounce",
   and rewrite the "WHO MARKS" paragraph of `ContextWithUnattendedAccount`'s comment to
-  name three entry points (Tasks B9 and B10 add eleven more files and finish that
-  paragraph). The mark wraps the context that already carries the borrowed person, as
-  every mark must (Task B1).
+  name three entry points. The mark wraps the context that already carries the borrowed
+  person, as every mark must (Task B1). Task B9 moves this mark behind the component's
+  one borrow and rewrites the gate; until then the file is listed by itself.
   The commit message says that the gate's own text asks for the owner's decision, that
   the controller made it for him, and that it is to be reported to him.
 - **Opening a door by domain is adding people.** In `validateAccountAuthorityAppend`,
@@ -1552,6 +1573,18 @@ names and arguments do not change.
   Editing name, contact and domain with `joinOnDomain` off stays open to staff outside.
 - Kept and not edited: creating a client account, `updateClientAccount`,
   `archiveClientAccount`, `assignsApps`.
+- From the review of Push A, closed by the rules above and each with a test below. The
+  roster does not list as a member a primary person whose membership does not count:
+  `people` is built from `role(uid) != ""`, which on a client account is `inAccount`,
+  and such a person is offered as a candidate instead. An edit of a member's
+  `allowedApps` from outside the account ends, because `members` is refused at the gate
+  for anybody outside. `placedBy` tells the three origins Push A added apart
+  (`"transfer"`, `"creator"`, `"boundary"`); the screen of Task B16 words each, where
+  today it shows all three as "added".
+- A client group's grants never bind primary staff (Push A as fixed), so `d`, the
+  decision this function starts from, already holds nothing a client's group gave or
+  took: "what their cluster role and grants give" means their role, their own grants,
+  and the grants of groups that are not a client account's.
 
 **Existing tests this task rewrites** (`account_access_staff_db_test.go`, read whole):
 
@@ -1601,7 +1634,7 @@ func TestAPlacedPrimaryDeveloperOpensWhatTheirClusterRoleHolds(t *testing.T)
 //   e.OrganizationCapable(devCtx, "bare", verb, resource) equals the same call for "self", and
 //   read, create and update "data" are true. A client's own Developer of "bare" (cluster role viewer) is
 //   refused the same apps: the list still binds the client's people. dev reads a site of "bare" and creates one.
-//   This test is the pin for the limit the documents state (Task B15).
+//   This test is the pin for the limit the documents state (Task B16).
 func TestAPrimaryPersonOutsideIsBarredFromEveryDecisionOfThatAccount(t *testing.T)
 //   dev, in nothing: for "client", every pair above and read/create/update data and update group answer not
 //   held and Barred, through OrganizationCapable and through organizationReadAllows; a personal grant that
@@ -1620,6 +1653,9 @@ func TestTheRosterSaysHowEachPrimaryPersonCameIn(t *testing.T)
 func TestAnOperatorWhoseMembershipDoesNotCountIsNotListedAsAMember(t *testing.T)
 //   dev with a membership row nobody in the account gave (seedMembership): absent from people; offered as a
 //   candidate to the owner.
+func TestAnOutsidersEditOfAMembersAppsIsRefused(t *testing.T)
+//   dev outside: `members` with only allowedApps changed for "member" -> "account_access_refused", and the
+//   stored membership is unchanged. The owner's same edit is stored.
 func TestJoiningByDomainNeedsAManagerOfTheAccount(t *testing.T)
 //   "client" stored with domainStatus "verified": dev's updateClientAccount(joinOnDomain: true) ->
 //   "account_domain_join_refused"; the owner's succeeds; dev renaming the account with joinOnDomain already on
@@ -1881,7 +1917,7 @@ func (e *MemQLEngine) SetAuthoredAccountResolver(name string, resolver AuthoredA
 - **`RecordedAccountOfRow` is the engine's own read, and deliberately not an `Execute`.**
   It reads the newest version of `<concept>:<bare id>` with the package's own row
   reader in a read-only transaction (`AccountRowHeads`, `account_rows.go:836`, the
-  reader the hand-on uses; read that file for how an id is spelled), under no actor,
+  reader the placement uses; read that file for how an id is spelled), under no actor,
   touching neither a request's memo nor the result cache. It answers for a boundary
   kind only (`accountContentConcept`), and nothing of the row but its bare `accountId`
   leaves it. It adds no direct `"MemoryNodes"` read site. Why not an `Execute` as a
@@ -1905,7 +1941,7 @@ func (e *MemQLEngine) SetAuthoredAccountResolver(name string, resolver AuthoredA
 - **What this does not add.** Row admission by tier. An author the boundary does not
   judge (a client's own member) still receives the fields of rows their tier would not
   let them read, another client's among them, exactly as on `main`. Adding admission by
-  tier would change every author's automations and is the owner's decision; Task B15
+  tier would change every author's automations and is the owner's decision; Task B16
   puts it to him.
 - **A failed read answers false**, and is logged at Warn at most once per owner per
   window. The event is dropped for that automation; nothing retries an event.
@@ -2007,12 +2043,13 @@ with the rows before it moved and no audit entry.
   `TestTheWholeUserTransfersWriteLeavesAnAccountSitesOwner`, `component/memql`).
   `executeWrite` puts the stored owner back on every write to an existing
   `organizationOwnedConcept` row that records an account (`organizationRestore`,
-  `executor_mutation.go` about :1047, applied about :1306; the hand-on of Task A3 is the
-  one writer allowed past it). `reassignRow` writes through that path, so today the
+  `executor_mutation.go` about :1047, applied about :1306; no writer is allowed past it,
+  `TestNobodyChangesTheOwnerOfAnOrganizationRow`). `reassignRow` writes through that path, so today the
   transfer counts a site, a package or a campaign of an account as moved while its
-  stored owner is unchanged, and its audit entry lists it. That is NOT fixed here:
-  whether a whole-user transfer may change the owner of an account's shared row is the
-  owner's decision (Task B15 puts it to him). The handler only stops claiming it. After
+  stored owner is unchanged, and its audit entry lists it. That is NOT fixed here, and it
+  is not a defect to fix: nothing changes the owner of an organization's row, and how
+  ownership of a built thing should move is the owner's decision (Task B16 puts it to
+  him). The handler only stops claiming a move that did not happen. After
   `reassignRow` returns nil for a row whose stored payload records an account, the
   handler reads the row's newest version again and compares its owner field, bare, with
   the heir. A row that still names the leaver is left out of `moved` and `rows` and
@@ -2023,7 +2060,7 @@ with the rows before it moved and no audit entry.
   (`organization_required: attribute this existing record before changing it`), and
   because any failure other than the boundary's still fails the call, a leaver who owns
   such a row stops the transfer where it stands. Rows with no account are outside this
-  step. The fixtures below avoid it; Task B15 lists it for the owner.
+  step. The fixtures below avoid it; Task B16 lists it for the owner.
 
 - [ ] **Step 0: Read what Task A3 found** (`task-A3-report.md` in the plan's workspace,
   "What the whole-user transfer does today"), and its test, which shows how to
@@ -2064,321 +2101,364 @@ func TestTheOperatorCredentialSkipsNothing(t *testing.T)
 - [ ] **Step 4: Run**, with a database, `go test -count=1 ./integrations/identity/`. Expected: PASS, the twelve existing tests of `ownership_transfer_test.go` unedited.
 - [ ] **Step 5: Commit.**
 
-## Task B9: Work the server does in a record owner's name
+## Task B9: Work the server does in a row owner's name
 
-A removal hands on the fifteen built kinds and leaves every record with whoever made it
-(Task A3 as amended), and the one-time pass places a primary person only for built
-kinds. So a primary person who is not in a client account can still be the named owner
-of that account's deliveries, send jobs, signups, deployments, runs, applications and
-rooms, and many paths of the server borrow exactly that name
-(`auth.ContextWithUserActor`, `automations.AuthorContext`). After Tasks B2 and B3 the
-borrowed person is judged by their stored role and is refused the account's rows. This
-task decides each such path.
+Nothing changes a row's owner (Push A as fixed; `TestNobodyChangesTheOwnerOfAnOrganizationRow`).
+So a site, a package, a pipeline, a campaign or a rule can name, as its owner, a primary
+person the account has removed, or one nobody has placed yet. That is a normal state.
+The server keeps working for such a row in its owner's name
+(`auth.ContextWithUserActor`, `automations.AuthorContext`), and after Tasks B2 and B3
+that borrowed person is judged by their stored role and refused the account's rows.
 
-**Every site.** Rows 1 to 21 were walked by this plan in five components. Rows 22 to 30
-are the rows that stop in the audit of every other place the server acts as a person
-(`borrowed-authority-audit.md` in the plan's workspace: about 150 sites, all the rest
-of which stop nothing, for three reasons it gives: a borrowed primary person's new row
-with no parent goes to `self`; own-row kinds; kinds that belong to the cluster).
-"Stops" is what happens after Task B3 when the borrowed person is primary staff and not
-in the row's account.
+**The rule.** Wherever the server acts for a row of an account under that row's owner's
+borrowed authority, the borrow is marked as unattended work for the row's account:
+built kinds and record kinds alike. The person, in their own session, reads none of it
+(`TestARecordAPersonMadeInAClientAccountIsNotTheirOwnRow`, Task B2). What is NOT marked
+is a person's own wish: work that exists because one person asked for it for
+themselves, which is judged as that person.
 
-| # | Site | Who is borrowed | Stops? | Decision |
-|---|------|-----------------|--------|----------|
-| 1 | `pipelinerun/store_dsl.go` `UpdateRun`, twelve callers (`driver.go:2436`, `:2463`; `lease.go:310`, `:495`; `cancel.go:123`, `:165`; `checkrun.go:337`; `open.go:475`; `maintenance.go:113`; `selection_facts.go:234`, `:286`; `independent_review.go:153`) | The RUN's own owner | Yes, all of it: the driver cannot conclude the run, the lease sweep cannot recover it, nobody can cancel it, its check run is never reconciled. The run stays open for good | MARK with the run's account |
-| 2 | `pipelinerun/open.go:347`, written by `CreateRun` | The PIPELINE's owner, as the opener's caller read the pipeline (a delivery, a poll tick, a schedule, a re-run). The one place a run's owner is set | No. After a hand-on the next run, a re-run included, names the account's owner | A test pins it |
-| 3 | The retention passes: `artifact_retention_schedule.go:167` (run read at `:184`); `artifact_retention_legacy.go:212` (run read at `:305`), `:74`; `artifact_retention.go:94` | The work run's owner, who is the run's owner | Yes: the pass reads the run as its owner (`RunForOwner`), gets nothing and answers "artifact maintenance run differs from its producing work" (the legacy pass: "legacy log enrollment requires the owner's completed pipeline run") on every visit. The run's files are never retired | LIMIT |
-| 4 | `pipelinerun/repository_cleanup.go:21`, `run_detail.go:48` (`RunDetailRows`), `artifact_retention_schedule.go:92` | The run's owner | No: they read work steps and Library files, the owner's own rows | - |
-| 5 | `pipelinerun/maintenance.go:86` | The run's owner | Already refused a few lines above when the pipeline's owner is no longer the run's ("maintenance source ownership changed") | - |
-| 6 | `pipelinerun/notify.go:301`, `:366`, `:636`; `secrets.go:50`; `report.go:39`; `repository_change.go:290`; `UpdatePipeline` (`connect.go`, `poll.go:310`, `timings.go:75`) | The PIPELINE's owner (built) | No. A drive keeps the owner it loaded when it began: see "in flight" | - |
-| 7 | `packages/autodeploy.go:219` (`startAutoRun`), `packages/store.go:306` (`openDeployment`) | The PACKAGE's owner, read off the package row (built) | No. A new deployment names that person; nothing borrows a deployment's owner | - |
-| 8 | `packages/credentials.go:171`, `source_connections.go:114` | The package's owner | No: the rows read are the cluster's or the owner's own | - |
-| 9 | `campaigns/tracking.go:226` (`TrackingHandler.record`) | The owner recorded on the send job (`CampaignOwnerAndAccountForSend`, `tracking.go:329`) | Yes: a new engagement event is filed under the job's account and refused. Every open and click of every email that person sent stops being counted, and those emails stay in inboxes for years | MARK with the account read off the same send-job row |
-| 10 | `campaigns/unsubscribe.go:179`, `:221` (`unsubscribeMailbox`, also reached from `email_links.go:284`) | The owner signed into the link when the email was sent | Partly. The mailbox suppression is written by the package's system actor and still happens. The recipient's row is not found, so it is not marked unsubscribed and no consent event is appended | MARK with the account signed into the link. A legacy `u2` link carries none: LIMIT |
-| 11 | `campaigns/email_links.go:121` (confirm, preferences, view) | The owner signed into the link | Yes: the recipient is not found and the page says the link is not valid | MARK with the account signed into the link |
-| 12 | `campaigns/azure_feedback.go:93` | The delivery's owner | Yes | Marked in Task B4 |
-| 13 | `campaigns/feedback_ingest.go:269` | The owner recorded on the send job | No: the consent event it files names no account | - |
-| 14 | `campaigns/worker.go:630` (the drain), `schedule.go:100`, `worker.go:1246` (`failJob`) | The owner recorded on the send job when the send was queued | Yes: the campaign is not readable as that person and the job fails with "campaign is not readable as its recorded owner; refusing to send" (`worker.go:640`). `failJob`'s write of the campaign's status is refused too, and logged | REFUSED, on purpose |
-| 15 | `campaigns/deferred_send.go:36` | The deferred delivery's owner | Yes: the send is attempted as that person and refused | REFUSED, on purpose, when a person asked for the send. MARK with the delivery's account (on the scanned row) when the delivery names an `emailRuleId`: it is a rule's own mail, held back by the rate limit |
-| 16 | `campaigns/send_row.go:745`, `journey_retry.go:174` | The delivery's or the enrollment's owner | No: they read that person's own send receipt (`v1:campaigns:singleSendReceipt`, an own-row kind) | - |
-| 17 | `campaigns/journey.go:168`, `:307`; `series.go:299`; `email_link_store.go:75` | The journey's or the campaign's current owner (built) | No | - |
-| 18 | `campaigns/newsletter.go:742` (the welcome) | The pending signup's owner: the site's owner when the shopper signed up | Yes, for a signup pending at the moment of a hand-on: the binding and the site read as empty and the welcome is settled `blocked` | LIMIT |
-| 19 | `emailrules/fire.go:139` (`Fire`, under `AuthorContext`), `breaker_pause.go:67` | The person who turned the rule on (the author of its generated automation) | Yes. The hand-on gives the rule's row to the account's owner and the automation still runs as its author: every firing answers `emailrules: rule "<id>" is gone; retire its construct` (`fire.go:150`), and the rule's row goes on saying active. On `main` it keeps firing | MARK with the rule's account, read by the engine itself (ruled: a client's order mail must not stop silently) |
-| 20 | `emailstats/rollup.go:454` | Nobody: the sweep is the maintenance actor | No | - |
-| 21 | `pipelinerun/qualification.go:414` | The PACKAGE's owner, already refused when the package's owner changed | No | - |
-| 22 | `packs/wholesalepack/entitlement.go:640` (`asMerchant`), four callers: `entitlement.go:359` (`applyEntitlement`), `links.go:160` (`mintLink`), `email.go:1077` (the send record), `acceptance.go:111` | The APPLICATION's owner: the owner of the site it was submitted through, at submission | Yes. Approving an application tags the buyer at Shopify and then the entitlement row is refused, so MemQL records none and a retry repeats it; the terms link is never minted and the buyer gets no email; the client's staff see a refusal that names a person who is not them | MARK with the application's own `accountId` |
-| 23 | `packs/reviewspack/erase.go:162` (`eraseReviewer`) | The review REQUEST's owner: the site's owner when the request was issued | Yes: the request's rewrite is refused and the function returns before both redactions, so the reviewer's name, email, title and body stay in the database. This is the privacy-law case | MARK with the request's `accountId` |
-| 24 | `integrations/calls/media_signal_store.go:131` (`saveMediaSignals`, twelve callers) | The ROOM's owner: the site's owner when the room was made | Yes, for a room made before a hand-on: the first save is a new row and is refused, and the call cannot set up media. Later saves edit the owner's own row and pass | MARK with the site's account, read by the engine itself on the first save |
-| 25 | `packs/wholesalepack/backfill.go:236` (`backfillRun.tie`) | The application's owner | Yes: the application is reported as not tied | LIMIT |
-| 26 | Journal writes of a work run: `component/workjournal/journal.go` (nine sites), `component/automations/journal.go:416`, `integrations/work/store.go:96`, `integrations/workbench/workspace_store.go:254`, `integrations/agent/worker/app_session_delegate.go:420`, `:539`, `app/procedure_*` | The work RUN's or GOAL's owner | Only when the GOAL records a client account, which happens when the call that opened it stated one. Then every new step, model call, observation and workspace is refused and the run cannot finish | LIMIT |
-| 27 | `component/automations/authored_scheduler.go:471` (`runUnderAuthor`), `before_write_authored.go:33` | The AUTHOR of the authoring bundle | Yes: an authored automation of a primary person reads nothing of a client account they are not in and its writes there are refused; the breaker pauses it after repeated failures. An email rule is row 19 | REFUSED, on purpose |
-| 28 | `integrations/sitepreview/order.go:106` | The preview GRANT's owner, the person running the preview exercise | Yes: the "order arrived" observation is refused and the exercise never shows the order | REFUSED, on purpose |
-| 29 | Tool work: `app/procedure_dispatch.go:469`, `procedure_machine_dispatch.go:298`, `procedure_app_fallback.go:119`, `procedure_workbench_dispatch.go:159`, `integrations/agents/integration.go:670`, `integrations/agent/streaming.go:1599`, `integrations/agent/worker/integration.go:790` | The goal's or the run's owner, or the agent's owner | Yes: a procedure replay, an agent's tool loop or an app session acting for a primary person stops at the rows of a client account they are not in | REFUSED, on purpose |
-| 30 | `integrations/library/share.go:320`, `:388` | Each RECIPIENT of a share, so the notice is theirs | Yes, half way: the share is written, then the first recipient outside the account is refused | Task B10 |
+**Every site.** Read at `910577f93`. Rows 1 to 21 are the five components this plan
+walked; rows 22 to 34 are what matters in the audit of every other place the server
+acts as a person (`borrowed-authority-audit.md` in the plan's workspace, about 150
+sites), read again for this rule: a site the audit passed because the borrowed person
+was "the current owner of a built row" is now marked. The sites not listed stop
+nothing: the row borrowed for is the borrowed person's own row (work
+goals, runs and steps, Library files, notes, authoring bundles, send receipts: the
+own-row arm of Task B1), or belongs to the cluster. "Stops" is what happens after Task
+B3, without a mark, when the borrowed person is primary staff and not in the row's
+account.
 
-A row added later (the matrix of Task B14 may find one) takes the next number and the
-same four answers, and is decided by the rules below: a mark adds its file to the
-gate's list in this task; a refusal or a limit adds its test and its line in Task B15.
+| # | Site | Who is borrowed | Stops? | Decision and the account's source |
+|---|------|-----------------|--------|-----------------------------------|
+| 1 | `pipelinerun/store_dsl.go` `UpdateRun`, twelve callers (`driver.go:2436`, `:2463`; `lease.go:310`, `:495`; `cancel.go:123`, `:165`; `checkrun.go:337`; `open.go:475`; `maintenance.go:113`; `selection_facts.go:234`, `:286`; `independent_review.go:153`) | The run's owner, who is its pipeline's owner (`open.go:347` copies it, the one place a run's owner is set) | Yes: the run cannot be concluded, recovered or cancelled, and stays open for good | MARK. The run's `AccountID`, on the run the caller holds or the one the store's fence reads |
+| 2 | `pipelinerun/open.go:400`, `:437` (`CreateRun`) | The pipeline's owner | Yes: the new run row is refused, so the pipeline opens no run | MARK. `run.AccountID`, copied from the pipeline row |
+| 3 | `UpdatePipeline` by the server: `poll.go:310`, `timings.go:75`, `connect.go:172`, `:194`, `:386`, `channels.go:228` | The pipeline's owner | Yes: heads and timings are not saved | MARK. The pipeline row's `AccountID` |
+| 4 | The driver's other borrows: `notify.go:301` (a channel by name), `:366` and `secrets.go:50` (secrets), `notify.go:636` (file names), `report.go:39`, `repository_change.go:290`, `maintenance.go:86`, `repository_cleanup.go:21`, `run_detail.go:48` | The pipeline's or the run's owner | The channel read does (no notification is sent). The others read the cluster's rows or the owner's own | MARK all of them, through the one borrow. `dr.p.AccountID` or the run's |
+| 5 | The retention passes: `artifact_retention_schedule.go:167` (run read at `:184`); `artifact_retention_legacy.go:212` (run read at `:305`), `:74`; `artifact_retention.go:94` | The work run's owner, who is the run's owner | Yes: the run is read as its owner, comes back empty, and its files are never retired | MARK. The run's account is not in hand: the engine reads it (`RecordedAccountOfRow(ctx, "v1:pipelines:run", runID)`), one row per visit of the sweep |
+| 6 | `pipelinerun/qualification.go:414` | The package's owner | Yes: the package is read as its owner and comes back empty | MARK. The qualification's pipeline row, `p.AccountID` |
+| 7 | `CreatePipeline` (`connect.go:177`, `qualification.go:390`), `CreateChannel`, the channel reads of `channels.go:95`, `:138`, `:204` | The CALLER, for a row they file in their own name | It should: a person outside the account must not connect a pipeline or make a channel in it | A PERSON'S WISH. Not marked |
+| 8 | `packages/autodeploy.go:219` (`startAutoRun`) | The package's owner | Yes: the live-run check, the opening and the deploy are refused, so automatic deploys stop | MARK. `pkg["accountId"]`, on the package row the feed read |
+| 9 | `packages/store.go:306` (`openDeployment`) | The package's owner | Yes: a deploy started by somebody in the account cannot open its record | MARK. The account on the deployment seed (add it to the seed from the package row the starting caller resolved, if it is not there) |
+| 10 | `packages/credentials.go:171`, `source_connections.go:114` | The package's owner | No: a source credential and a connection belong to the cluster and never change owner | Unmarked. A package keeps fetching under its owner's credential |
+| 11 | `packages/sweep.go:179`, `emailstats/rollup.go:454` | Nobody: the maintenance actor | No | - |
+| 12 | `campaigns/worker.go:630` (the drain), `schedule.go:100`, `worker.go:1246` (`failJob`) | The campaign's owner. The job records `campaign.OwnerUserID` (`capabilities.go:283`), whoever pressed Send | Yes: the client's own people could not send a campaign whose owner is outside ("campaign is not readable as its recorded owner; refusing to send", `worker.go:640`) | MARK. `job.CampaignAccountID` |
+| 13 | `campaigns/series.go:299`, `journey.go:168`, `:307`, `journey_retry.go:174`, `email_link_store.go:75` | The series' campaign's owner, the journey's owner | Yes: the series and the journey stop advancing | MARK. `campaign.AccountID`, `j.AccountID` |
+| 14 | `campaigns/newsletter.go:742` (the welcome) | The signup's owner, who is the site's owner | Yes: the binding and the site read as empty and the welcome is settled `blocked` | MARK. The signup row's `accountId` |
+| 15 | `campaigns/tracking.go:226` (`TrackingHandler.record`) | The owner recorded on the send job | Yes: opens and clicks stop being counted | MARK. The account read off the same job row (`CampaignOwnerAndAccountForSend`) |
+| 16 | `campaigns/unsubscribe.go:179`, `:221` (`unsubscribeMailbox`, also from `email_links.go:284`), `email_links.go:121` | The owner signed into the link | The recipient's row is not found: the page says the link is not valid, or the opt-out is recorded for the mailbox and not on the recipient | MARK. The account signed into the link. A legacy `u2` link carries none: LIMIT |
+| 17 | `campaigns/azure_feedback.go:93` | The delivery's owner | Yes | Marked in Task B4; it moves behind the component's one borrow here |
+| 18 | `campaigns/feedback_ingest.go:269` | The owner recorded on the send job | Not today (the consent event it files names no account) | MARK all the same, with the account the same job read answers |
+| 19 | `campaigns/deferred_send.go:36` | The deferred delivery's owner | Yes | MARK when the delivery names the built thing it came from (an `emailRuleId`): the row's account is on the scanned row. A PERSON'S WISH when it names none: a send one person made by hand, retried as that person, not marked |
+| 20 | `campaigns/send_row.go:745` | The delivery's owner | No: their own send receipt (`v1:campaigns:singleSendReceipt`, an own-row kind) | Marked through the one borrow like the rest; nothing changes |
+| 21 | `emailrules/fire.go:139` (`Fire`, under `AuthorContext`), `breaker_pause.go:67` | The rule's owner, who turned it on (only its owner may arm it) | Yes: every firing answers `emailrules: rule "<id>" is gone; retire its construct` and the rule goes on saying active | MARK. The automation holds only the rule's id: the engine reads the rule's account, one row per firing |
+| 22 | `app/transport_shopper_surface.go:73`, `transport_access_surface.go:120`, `transport_calls_surface.go:113` | The site's owner, as the edge stamped it | Yes, before anything else: the site's own row is not readable as its owner, so every shopper form, access code and call on that deployable answers as if there were no site | MARK. Only the site's id is in hand: the plain read is tried first; when it is empty the engine reads the site's account (one row) and the site is read again under the mark |
+| 23 | `component/server/shopper_handler.go:247`, `access_handler.go:879` | The site's owner | - | Marked on `main` (Task A4) |
+| 24 | `integrations/siteaccess/store.go:196` (`asOwner`) | The site's owner | Yes: a code's session and its calls are refused | MARK. The site the caller of `asOwner` holds |
+| 25 | `integrations/calls/store.go:148` and every `writeAs`, `readAs`, `rowsAs`, `bookingsAs`, `policyContext` caller; `media_signal_store.go:131` | The site's owner (a room names the same person) | Yes: every NEW calls row is refused (a key, a room, a booking, a session, the media state), so no call starts. Reads and edits of the owner's own rows pass | MARK in the store's one borrow. The site's account, from the site the calls surface holds; on the media routes, which hold only the room, the engine reads it once per room |
+| 26 | `integrations/shopify/compliance.go:1481` | The store's owner | No: what it files is the owner's own, in their own account | - |
+| 27 | `packs/wholesalepack/entitlement.go:640` (`asMerchant`, callers `entitlement.go:359`, `links.go:160`, `email.go:1077`, `acceptance.go:111`), `email.go:499` (`asStoreMerchant`), `documents.go:137`, `buyers.go:130` | The application's owner, or the site's | Yes: an approval tags the buyer at Shopify and then records no entitlement; no terms link is minted; the client's staff see a refusal that names somebody else | MARK. `app["accountId"]`, or the `accountId` of the site row in hand |
+| 28 | `packs/reviewspack/erase.go:162`, `due.go:172`, `request.go:501` | The request's owner, or the site's | Yes: a request is not issued; an erasure returns before both redactions and the reviewer's data stays | MARK. `request["accountId"]`, `site["accountId"]` |
+| 29 | `packs/wholesalepack/backfill.go:236` (`backfillRun.tie`) | The application's owner, in a tool a person runs | Yes: the application is reported as not tied | LIMIT |
+| 30 | Journal writes of a work run: `component/workjournal/journal.go` (nine sites), `component/automations/journal.go:416`, `integrations/work/store.go:96`, `integrations/workbench/workspace_store.go:254`, `integrations/agent/worker/app_session_delegate.go:420`, `:539`, `app/procedure_*` | The work run's or the goal's owner | Only when the GOAL records a client account, which happens when the call that opened it stated one. Then every new step, model call, observation and workspace is refused | A PERSON'S WISH. LIMIT, stated |
+| 31 | `component/automations/authored_scheduler.go:471` (`runUnderAuthor`), `before_write_authored.go:33` | The author of the bundle | Yes: a person's own authored automation reads nothing of a client account they are not in, and its writes there are refused. An email rule is row 21 | A PERSON'S WISH. Refused on purpose |
+| 32 | `integrations/sitepreview/order.go:106` | The preview grant's owner, the person running the exercise | Yes: the "order arrived" observation is refused | A PERSON'S WISH. Refused on purpose |
+| 33 | Tool work: `app/procedure_dispatch.go:469`, `procedure_machine_dispatch.go:298`, `procedure_app_fallback.go:119`, `procedure_workbench_dispatch.go:159`, `integrations/agents/integration.go:670`, `integrations/agent/streaming.go:1599`, `integrations/agent/worker/integration.go:790` | The goal's or the run's owner, or the agent's | Yes: it stops at the rows of a client account that person is not in | A PERSON'S WISH. Refused on purpose |
+| 34 | `integrations/library/share.go:320`, `:388` | Each recipient of a share | Half way | Task B10 |
+
+A row added later (the matrix of Task B15 may find one) takes the next number and the
+same answers, and is decided by the rule: the row's own work is marked through its
+component's one borrow; a person's wish is not, and gets its test and its line in Task
+B16.
+
+**Where the line falls, component by component.**
+
+- **Pipelines.** Everything the opener, the driver, the poll, the lease sweep, the
+  notifier and retention do for a pipeline or a run is the row's own work. So is a write
+  in the row owner's name that a person asked for (a re-run, a cancel, attaching a
+  channel): that person was judged first, by their own read of the row in their own
+  session. A person's wish is a row they file in their own name: connecting a pipeline,
+  making a channel.
+- **Packages.** The feed's automatic deploy and a deployment's opening record are the
+  package's own work. A manual deploy runs in the session of the person who asked, and
+  is judged as them; only the opening record is written in the owner's name.
+- **Email.** A campaign's job, a series, a journey, a rule's firing and its mail, a
+  newsletter's welcome, the links in mail already sent and a provider's feedback are the
+  row's own work. A person's wish is a single send made by hand: its delivery names the
+  person who sent it, and its retry after a rate limit is theirs. A campaign's job is
+  NOT a person's wish, although a person pressed Send: the job names the campaign's
+  owner, not who pressed, and the press was judged then. So a send the outside owner
+  queued or scheduled before the account removed them cannot be told apart from one the
+  client's own people queued, and goes out.
+- **Storefronts, access codes, calls, wholesale, reviews.** A member of the public or
+  the store's own staff is on the other end; all of it is the row's own work. The
+  wholesale backfill is a tool one person runs.
+- **Work, agents, procedures, authored automations, the site preview.** A person's own.
 
 **Files:**
-- Modify: `component/pipelinerun/store_dsl.go` (`fenceRunWrite`, `UpdateRun`, new `runWriteContext` and `ownerWriteFor`, the comment on `ownerWrite`), `component/pipelinerun/cancel.go` (:164), `component/pipelinerun/lease.go` (:309, :352)
-- Modify: `component/campaigns/tracking.go` (`record`), `component/campaigns/unsubscribe.go` (the handler's read at :179, `unsubscribeMailbox`), `component/campaigns/email_links.go` (:121), `component/campaigns/deferred_send.go` (:36)
-- Modify: `component/emailrules/fire.go` (`Firer`, `Fire`, the file header's note on the actor), `component/emailrules/breaker_pause.go` (`recordBreakerPause`), `component/emailrules/integration.go` (`firer`, `Bind`)
-- Modify: `packs/wholesalepack/entitlement.go` (`asMerchant`), `packs/reviewspack/erase.go` (`eraseReviewer`, :162)
-- Modify: `integrations/calls/media_signal_store.go` (`saveMediaSignals`), `integrations/calls/store.go` (`writeAs`, split so its fence and call can run on a context it is given)
-- Modify: `component/auth/unattended.go` (the doc comment of `ContextWithUnattendedAccount`), `unattended_callers_test.go` (the `allowed` map)
-- Test: `component/pipelinerun/client_boundary_db_test.go`, `component/campaigns/client_boundary_db_test.go`, `component/emailrules/client_boundary_db_test.go`, `packs/wholesalepack/client_boundary_db_test.go`, `packs/reviewspack/client_boundary_db_test.go`, `integrations/calls/client_boundary_db_test.go` (create); `component/memql/client_boundary_writes_db_test.go` (one test added)
+- Modify: `component/pipelinerun/store_dsl.go` (new `ownerContext`, `ownerWrite`, `ownerRead`, `fenceRunWrite`, `UpdateRun`, `CreateRun`, `UpdatePipeline`, new `runWriteContext`), and every borrow in `cancel.go`, `lease.go`, `notify.go`, `secrets.go`, `report.go`, `repository_change.go`, `repository_cleanup.go`, `maintenance.go`, `qualification.go`, `artifact_retention.go`, `artifact_retention_schedule.go`, `artifact_retention_legacy.go`
+- Modify: `component/packages/store.go` (new `ownerContext`, `openDeployment`, `deploymentSeed`), `component/packages/autodeploy.go` (`startAutoRun`)
+- Modify: `component/campaigns/worker.go` (`ownerActorContext` gains the account), `unsubscribe.go` (its twin at :267 and both borrows), and every caller: `schedule.go`, `series.go`, `journey.go`, `journey_retry.go`, `email_link_store.go`, `email_links.go`, `newsletter.go`, `tracking.go`, `feedback_ingest.go`, `deferred_send.go`, `send_row.go`, `azure_feedback.go`
+- Modify: `component/emailrules/fire.go` (`Firer`, `Fire`, new `ruleContext`, the file header's note on the actor), `breaker_pause.go` (`recordBreakerPause`), `integration.go` (`firer`, `Bind`)
+- Create: `app/transport_site_owner.go` (`readSiteAsOwner`); modify `app/transport_shopper_surface.go`, `transport_access_surface.go`, `transport_calls_surface.go`
+- Modify: `integrations/siteaccess/store.go` (`asOwner` and its callers), `integrations/calls/store.go` (the one borrow behind `writeAs`, `readAs`, `rowsAs`, `bookingsAs`, `policyContext`), `integrations/calls/media_signal_store.go` (`saveMediaSignals`)
+- Modify: `packs/wholesalepack/entitlement.go` (new `merchantContext`, `asMerchant`), `email.go` (`asStoreMerchant`), `documents.go`, `buyers.go`; `packs/reviewspack/request.go` (new `merchantContext`), `erase.go`, `due.go`
+- Modify: `component/auth/unattended.go` (the doc comment of `ContextWithUnattendedAccount`), `unattended_callers_test.go` (rewritten)
+- Test: `client_boundary_db_test.go` (create) in `component/pipelinerun`, `component/packages`, `component/campaigns`, `component/emailrules`, `integrations/calls`, `integrations/siteaccess`, `packs/wholesalepack`, `packs/reviewspack`; `app/transport_site_owner_db_test.go` (create); `component/memql/client_boundary_writes_db_test.go` (one test added)
 
 **Interfaces:**
-- Consumes: Task B1 (who is judged; the mark belongs to one borrow), Task B2 (a request's
-  scope is memoised per mark), Task B3 (the write rules, with the marked account exempt
-  from the role test), Task B4 (a decision about an account the context is marked for
-  is the one `main` gives), Task B7 (`RecordedAccountOfRow`,
-  `SetAuthoredAccountResolver`), `dbtest.SeedClientAccount`.
-- Produces: nothing exported. `runWriteContext` and `ownerWriteFor` are private to
-  `component/pipelinerun`.
+- Consumes: Task B1 (who is judged; the mark belongs to one borrow), Task B2 (a
+  request's scope is memoised per mark), Task B3 (the write rules, with the marked
+  account exempt from the role test), Task B4 (a decision about an account the context
+  is marked for is the one `main` gives), Task B7 (`RecordedAccountOfRow`,
+  `SetAuthoredAccountResolver`, `AuthoredTriggerAllowed`), `dbtest.SeedClientAccount`.
+- Produces: nothing exported from the engine. One unexported borrow per component,
+  below.
 
 **Rules.**
 
-- **A mark is written where the borrow is, by a direct call, after the borrow.** Each
-  file that marks calls
-  `auth.ContextWithUnattendedAccount(<the context that already carries the borrowed person>, <account>)`
-  itself. The order matters: the mark holds only for the person the context carried
-  when it was set (Task B1). No shared helper wraps the call for another file: the gate
-  counts files, and a helper would let the next caller through unseen. The account is
-  always the server's own word: read off a row in the same call, or carried inside a
-  link this server signed. It never comes from the request, and no new read is made to
-  learn it, with TWO exceptions, each one row read by the engine itself
-  (`RecordedAccountOfRow`): an email rule's automation holds only the rule's id, and a
-  call's media signalling holds only the site's id. A blank account marks nothing,
-  which is the function's own contract.
-- **A run's row.** `updatePipelineRun` is `@serverOnly`: only the server writes a run,
-  in its owner's name, through `UpdateRun` and then `ownerWrite`, which makes the
-  borrow. So the run's account has to reach the line after that borrow:
-  - a context key private to the package carries it. `fenceRunWrite` already reads the
-    run fresh when its caller did not fence the write; in that branch it now also puts
-    the run's `AccountID` under that key. The three callers that fence with a run they
-    hold (`cancel.go:164`, `lease.go:309`, `lease.go:352`) call the new
-    `func runWriteContext(ctx context.Context, r Run) context.Context`, which is the
-    fence they set today plus that key;
-  - `UpdateRun` writes through the new
-    `ownerWriteFor(ctx, owner, account, name, args)`, which is `ownerWrite` with one
-    more line after the borrow, wrapping the borrowed context with the account.
-    `ownerWrite` becomes `ownerWriteFor` with a blank account, so a pipeline's and a
-    channel's writes are unmarked as today.
-  After this task `memql.ContextWithRowVersionFence(..., RunConcept, ...)` appears in
-  `store_dsl.go` only. No signature of `Store` changes, so the two test stores
-  (`fakes_test.go:675`, `driver_recovery_test.go:23`) are not edited. The comment on
-  `ownerWrite` ("NOT MARKED AS UNATTENDED WORK") is rewritten: a run's write is marked
-  and why; a pipeline's and a channel's are not, because they are built kinds and their
-  owner is in the account.
-- **A tracked open or click.** `record` wraps the context it hands
-  `RecordEngagementEvent` (`ownerActorContext(ctx, owner)`) with `account`, the second
-  value `CampaignOwnerAndAccountForSend` returned a few lines above.
-- **An opt-out and a recipient's page.** `unsubscribe.go` wraps both of its borrows with
-  `payload.AccountID`; `email_links.go:121` wraps its borrow with `p.AccountID`. Both
-  values are inside the signed token. A legacy `u2` link has no account, so nothing is
-  marked for it and its reads stay the signer's own.
-- **A rule firing on its own event** (ruled). A client's rule that sends its order mail
-  must not stop because the primary person who turned it on was later removed from the
-  account. Three things keep it running:
+- **One borrow per component, in one file, and it is the only place the component
+  marks.** Each component named in the table gets one small unexported function that
+  makes the borrow and the mark in one call, in that order (the mark holds only for the
+  person the context carried when it was set, Task B1):
+
+  | Component | File | The function |
+  |---|---|---|
+  | `component/pipelinerun` | `store_dsl.go` | `ownerContext(ctx, owner, account string) context.Context` |
+  | `component/packages` | `store.go` | `ownerContext(ctx, owner, account string) context.Context` |
+  | `component/campaigns` | `worker.go` | `ownerActorContext(ctx, ownerUserID, account string) context.Context` (the existing function, with the account added; the twin in `unsubscribe.go:267` delegates) |
+  | `component/emailrules` | `fire.go` | `ruleContext(ctx context.Context, account string) context.Context` (the context already carries the author) |
+  | `app` | `transport_site_owner.go` | `readSiteAsOwner` (below) |
+  | `integrations/siteaccess` | `store.go` | `asOwner(ctx, owner, account string) (context.Context, bool)` |
+  | `integrations/calls` | `store.go` | `ownerContext(ctx, owner, account string) context.Context` |
+  | `packs/wholesalepack` | `entitlement.go` | `merchantContext(ctx, owner, account string) context.Context` |
+  | `packs/reviewspack` | `request.go` | `merchantContext(ctx, owner, account string) context.Context` |
+
+  Each is `auth.ContextWithUnattendedAccount(auth.ContextWithUserActor(ctx, owner), account)`,
+  keeping whatever the component does today for a blank owner. A blank account marks
+  nothing, which is how a caller says "this borrow is a person's wish": it passes `""`,
+  and the function's comment lists which callers do and why. The function's doc comment
+  is the component's record: every caller, the row it acts for, and where its account
+  comes from.
+- **The gate keeps a flat list, and counts.** `unattended_callers_test.go` is rewritten
+  on `go/parser` (a call hidden behind a `//` earlier on its line, a URL in a string for
+  one, is no longer missed; the old line filter is the defect the review found). Its
+  list is one entry per file that calls `auth.ContextWithUnattendedAccount`:
+  `{file, helper, calls, why}`. It fails when a file not on the list calls the mark,
+  and when the number of call sites of `helper(` in that file's directory, outside
+  tests, is not `calls`. So a component has ONE listed file, and a new caller of its
+  borrow still trips the gate: whoever adds it decides whether it is the row's own work,
+  writes the reason in the borrow's comment and raises the count in the same commit.
+  The test's comment says what it does not see: the function taken as a value and not
+  called. The entries after this task: the definition; `component/server/shopper_handler.go`
+  and `access_handler.go` (no helper: one direct call each, as on `main`); the nine
+  files of the table above. `component/campaigns/azure_feedback.go`, listed by Task B4,
+  leaves the list: its mark moves behind `ownerActorContext`. The implementer fills in
+  each `calls` with the number the code ends with and lists the callers in the commit.
+  The doc comment of `ContextWithUnattendedAccount` says who marks (by component, each
+  with its reason) and who does not, on purpose (the rows of the table marked "a
+  person's wish", and the wholesale backfill). The commit message says, in one
+  sentence, that the gate's own text asks for the owner's decision on every new caller,
+  that the controller made these for him, and that they are reported to him.
+- **The account is the server's own word.** It is read off a row in the same call or
+  carried inside a link this server signed, never taken from the request. Where the
+  code holds only an id, the engine reads the account itself (`RecordedAccountOfRow`,
+  Task B7): for an email rule's firing (one row per firing), for a retention visit (one
+  row per visit), for the first media-signalling row of a room (one row per room), and
+  for a site whose plain read came back empty (below).
+- **Pipelines.** `ownerWrite` and `ownerRead` take the row's account and borrow through
+  `ownerContext`; `CreateRun`, `UpdateRun`, `UpdatePipeline` and the channel read of
+  the notifier pass it. For `UpdateRun` the account reaches the borrow on a context key
+  private to the package: `fenceRunWrite` puts the run's `AccountID` there when it reads
+  the run itself, and the three callers that fence with a run they hold
+  (`cancel.go:164`, `lease.go:309`, `lease.go:352`) call the new
+  `runWriteContext(ctx, r Run)`, which is the fence they set today plus that key. No
+  signature of `Store` changes that a caller outside the package sees for `UpdateRun`,
+  so the two test stores (`fakes_test.go:675`, `driver_recovery_test.go:23`) are not
+  edited for it. The driver's direct borrows (row 4) call `ownerContext` with the
+  pipeline's account. A retention visit reads the work run as its owner (the owner's
+  own row), then asks the engine for the run's account before it reads the run. The
+  rows a person files in their own name (row 7) pass `""`. The comment on `ownerWrite`
+  ("NOT MARKED AS UNATTENDED WORK") is rewritten for all of this.
+- **Packages.** `startAutoRun` borrows through `ownerContext` with the package row's
+  account, and everything it then does (the live-run check, the opening, the deploy,
+  the heartbeats) inherits the mark, because the actor does not change. `openDeployment`
+  borrows through it with the account on the seed. `credentials.go` and
+  `source_connections.go` are not touched.
+- **Email.** `ownerActorContext` takes the account. Each caller passes the account of
+  the row it acts for (the table says which), and `deferred_send.go` passes `""` for a
+  delivery that names no built thing it came from. The bounce record of Task B4 passes
+  `report.AccountID` through the same function.
+- **An email rule** (ruled). Three things keep it running:
   - **The event still reaches it.** `Bind` registers, through a one-method interface
     asserted on the engine as it already asserts `pauseListenerEngine`,
     `SetAuthoredAccountResolver(IntegrationName, ...)`: for a bundle of a rule
     (`RuleOfBundle`, read as the bundle's owner, whose own row it is) it answers the
-    account the rule's row records (`RecordedAccountOfRow(ctx, "v1:campaigns:emailRule", ruleID)`),
-    and `ok` false for any other bundle. The gate of Task B7 then hands the rule's
-    automation the rows of the rule's account.
+    account the rule's row records, and `ok` false for any other bundle.
   - **The firing is marked.** `Firer` gains
     `WithRuleAccount(func(ctx context.Context, ruleID string) (string, error))`, wired
-    in `firer()` to the same engine read. `Fire` begins with it: an account that is not
-    blank gives `ctx = auth.ContextWithUnattendedAccount(ctx, account)` (the context
-    already carries the author); a blank account, no reader, or a read that failed
-    (logged at Warn) marks nothing and the firing goes on as its author, exactly as
-    today.
+    in `firer()` to `RecordedAccountOfRow(ctx, "v1:campaigns:emailRule", ruleID)`.
+    `Fire` begins with `ctx = ruleContext(ctx, account)`; a blank account, no reader, or
+    a read that failed (logged at Warn) marks nothing and the firing goes on as its
+    author, exactly as today.
   - **The breaker's record is marked.** `recordBreakerPause` reads the bundle as its
-    owner as today, and once it has the rule's id wraps `ownerCtx` the same way before
-    `RuleStateByID` and `RecordGeneration`.
+    owner as today, and once it has the rule's id wraps `ownerCtx` the same way.
   An engine that does not implement the two methods (the package's unit-test engines)
   registers nothing and marks nothing. `fire.go`'s header says the firing runs under
   `AuthorContext` and is NOT the system actor. That stays true: the package still never
   acts as the cluster. Add to it what the engine reads for it and why.
-- **A rule's own mail, held back by the rate limit.** A firing that is rate-limited
-  leaves a pending delivery, and `retryDeferredSends` sends it later as the delivery's
-  owner, who is the rule's author (`deferred_send.go:36`). Without a mark that retry is
-  refused and the mail the rule decided to send is lost. When the scanned row names an
-  `emailRuleId`, the borrowed context is wrapped with the row's own `accountId` (both
-  are on the row the system scan returned; `:38` and `:144` already read them). A
-  deferred send with no `emailRuleId` is one a person asked for and stays refused on
-  purpose.
-- **A wholesale application's own records** (ruled). `asMerchant(ctx, app)` holds the
-  application row and all four callers go through it, so the mark is one line there:
-  the borrowed context is wrapped with `app["accountId"]`. An application with no
-  account marks nothing. The acceptance path is reached through a shopper's form, whose
-  own mark was set for the SITE's owner; since the mark belongs to one borrow it does
-  not cover the application's owner, and this mark is what does.
-- **A reviewer's data erased** (ruled). `eraseReviewer` wraps the context it borrows
-  for `writeRequest` with `request["accountId"]`; the request row was read two lines
-  above (`currentRequest`, :150). The order of the two redactions that follow is NOT
-  changed in this work.
-- **The first media-signalling row of a call** (ruled: repoint when the site's current
-  owner is in hand, else mark). It is not in hand, so it is marked. `saveMediaSignals`
-  and its twelve callers (`media_signal.go`, `presentation.go`, `presentation_state.go`)
-  are reached from the media routes, which authenticate a media token and hold the ROOM
-  row: its `SiteID` and its `OwnerUserID`. The calls surface's `CallsSite`, which
-  carries the current owner and the account, is held by the `/calls/*` handlers and
-  never reaches this path, and `roomRow` has no account field. Repointing was also the
-  worse choice on its merits: the new row would belong to the site's current owner
-  while every later read of it borrows the room's owner (`readAs(..., r.OwnerUserID, ...)`,
-  `media_signal_store.go:139`). So: on the FIRST save of a room's journal only
-  (`j.Version.IsZero()`, the one write that files a new row; every later save edits the
-  room owner's own row and needs nothing), `saveMediaSignals` asks the engine for
-  `RecordedAccountOfRow(ctx, "v1:platform:site", r.SiteID)` and wraps the borrowed
-  context with it. `writeAs` makes its borrow inside (`store.go:148`), so it is split:
-  its fence and its call run on a context it is given, `writeAs` keeps borrowing for
-  every other caller, and `saveMediaSignals` builds
-  `auth.ContextWithUnattendedAccount(auth.ContextWithUserActor(ctx, r.OwnerUserID), account)`
-  itself. The engine's reader is reached through a one-method interface asserted on the
-  engine the store holds; a store whose engine does not implement it, a site with no
-  account and a read that failed (logged) mark nothing.
-- **The gate and its text.** `allowed` in `unattended_callers_test.go` gains ten files,
-  each with its reason as a comment: `component/pipelinerun/store_dsl.go` ("the
-  driver's own write of a run"), `component/campaigns/tracking.go` ("an open or a click
-  of an email already sent"), `component/campaigns/unsubscribe.go` ("a recipient opting
-  out from an email already sent"), `component/campaigns/email_links.go` ("a
-  recipient's own pages, reached from an email already sent"),
-  `component/emailrules/fire.go` and `component/emailrules/breaker_pause.go` ("a
-  client's rule firing on its own event"), `component/campaigns/deferred_send.go` ("a
-  rule's own mail, retried after the rate limit held it back"),
-  `packs/wholesalepack/entitlement.go` ("a wholesale application's own records, written
-  as the merchant it was submitted to"), `packs/reviewspack/erase.go` ("a reviewer's
-  data erased on the store's word") and `integrations/calls/media_signal_store.go`
-  ("the first media-signalling row of a call"). The doc comment of
-  `ContextWithUnattendedAccount` names all thirteen callers under "WHO MARKS" (the two
-  of today, the bounce record of Task B4, these ten), and its "WHO DOES NOT, ON
-  PURPOSE" list becomes: a package's own work (it borrows the package's owner, a built
-  kind's, and its sweep closes what was in flight); a pipeline's writes other than a
-  run's; the campaign drain and a deferred send a person asked for; a person's own
-  authored automation, agent, procedure or app session; the site preview's order
-  observation; a work run's journal; the wholesale backfill. The commit message says,
-  in one sentence, that the gate's own text asks for the owner's decision on every new
-  caller, that the controller made these for him, and that they are reported to him.
-- **What a mark does not do.** It changes nobody's ownership: the engagement event, the
-  consent event, the delivery, the entitlement and the run's version still name the
-  borrowed person. It does not make that person a reader: the same person in their own
-  session reads none of it (`TestARecordAPersonMadeInAClientAccountIsNotTheirOwnRow`,
-  Task B2).
-- **A mark added inside a request.** The routes reached from an email and the worker's
-  retry mark at the top of a call, and every engine call they make gets a memo of its
-  own. An email rule's firing does not: it is a builtin's handler, inside the request
-  that called it, and so are a write of a run made from inside a capability (a cancel)
-  and a pack's borrow inside a shopper's form. The reads that follow such a mark see
-  the marked account because Task B2 memoises the request's scope per mark.
+- **The three public surfaces.** Each reads the site as the owner the edge stamped, and
+  holds nothing but the site's id and that owner. `readSiteAsOwner` runs the read each
+  surface makes today, on the plain borrowed context first: for a site whose owner is in
+  its account, or is somebody the boundary does not judge, nothing changes and nothing
+  more is read. When it comes back empty, the site may still be that person's: the
+  engine reads the site's account, the borrow is marked with it, and the read is made
+  again. Then the row's owner must equal the stamped owner, bare, or the answer is "no
+  site": under a mark the account's own arm could admit somebody who is not its owner,
+  and the stamp is a pointer, not a credential. The calls and access surfaces already
+  make that comparison; the shopper surface gains it. Cost: two more reads (one row by
+  id, and the site again) for a site whose owner is outside its account and for a site
+  that does not exist or a stamp that names the wrong person, which the edge's rate
+  limits bound; none otherwise.
+- **Access codes and calls.** `asOwner` takes the account of the site its caller holds.
+  The calls store makes every borrow through `ownerContext`; the site's account reaches
+  it the way the site's owner does (the site the calls surface hands the service;
+  `server.CallsSite` carries it), and no signature that takes an owner is left without
+  the account beside it. On the media routes, which authenticate a media token and hold
+  only the room row (`SiteID`, `OwnerUserID`, no account), `saveMediaSignals` asks the
+  engine for the site's account on the FIRST save of a room's journal only
+  (`j.Version.IsZero()`, the one write that files a new row), through a one-method
+  interface on the engine the store holds; a store whose engine does not implement it,
+  a site with no account and a read that failed (logged) mark nothing. This was ruled
+  "repoint when the site's current owner is in hand, else mark": it is not in hand
+  there, and a room's owner IS the site's owner now that nothing changes owner.
+- **Wholesale and reviews.** `asMerchant` and `asStoreMerchant` borrow through
+  `merchantContext` with the application's or the site's `accountId`; so do
+  `documents.go:137` and `buyers.go:130`, with the site in hand. The acceptance path is
+  reached through a shopper's form, whose own mark was set for the SITE's owner; since
+  the mark belongs to one borrow it does not cover another person, and the pack's own
+  mark is what does. In reviews `erase.go:162`, `due.go:172` and `request.go:501` borrow
+  through `merchantContext` with the request's or the site's `accountId`. The order of
+  the two redactions in `eraseReviewer` is NOT changed in this work.
+- **What a mark does not do.** It changes nobody's ownership, and it does not make the
+  owner a reader: the same person in their own session reads none of it.
+- **A mark added inside a request.** A builtin's handler shares the account memo of the
+  request that called it. The reads that follow a mark added there see the marked
+  account because Task B2 memoises the request's scope per mark.
   `TestARuleKeepsFiringWhenItsAuthorIsNotInTheAccount` is the test that fails if that is
   missing, so it must fire through the builtin (a call the engine executes), not only
   through `Fire` called directly.
 
-**Refused on purpose** (no code; Task B15 writes each down).
+**A person's wish** (no code; Task B16 writes each down).
 
-- **A send that a person queued, scheduled or deferred is not sent once that person is
-  no longer in the account** (rows 14 and 15). The worker borrows the authority of
-  whoever asked for the send and never out-ranks it; that is the rule today for a
-  client's own member who left, and the boundary now applies it to primary staff.
-  Somebody in the account queues it again. The campaign row keeps the status it had
-  when the job failed. A rule's own deferred mail is not this case (above). Two tests
-  state it.
-- **A person's own authored automation** (row 27), other than an email rule: it reads
+- A single send made by hand, retried after a rate limit, is not sent once the person
+  who made it is no longer in the account (row 19). Two tests state it.
+- A person's own authored automation, other than an email rule (row 31): it reads
   nothing of a client account its author is not in, its writes there are refused, and
-  its breaker pauses it after repeated failures. Task B7 already keeps that account's
-  rows out of its arguments.
-- **The site preview's order observation** (row 28): the exercise is that person's own,
-  and its grant is short-lived.
-- **Agent, procedure and app-session tool work** (row 29): the work is that person's,
-  and it stops at the rows of a client account they are not in.
+  its breaker pauses it. Task B7 already keeps that account's rows out of its
+  arguments.
+- The site preview's order observation (row 32), and agent, procedure and app-session
+  tool work (row 33).
+- Work a primary person started while acting in a client account stops after they leave
+  it (row 30). A goal records a client account only when the call that opened it STATED
+  one: an automation fired by a client's row, or a forwarded stated account. Edits of
+  its run pass (the run is its owner's own row); every new step, model call,
+  observation and workspace is refused by placement. One test pins it.
 
-**Limits** (no code; stated, tested where a test is cheap, written down in Task B15).
+**Limits** (no code; stated, tested where a test is cheap, written down in Task B16).
 
-- **A rule keeps running in its author's name.** The mark keeps a primary author's rule
-  sending after they leave the account; it does not make the rule its new owner's. The
-  deliveries it writes go on naming the author, and the rule's generated automation is
-  theirs until the account's owner turns the rule off and on. And the mark is for
-  primary staff only, because only they are judged: a rule turned on by a client's OWN
-  member still stops when that member leaves the account, exactly as on `main` (the
-  member path refuses them, mark or no mark). That is not new and not closed here.
-- **In flight.** A pipeline run or a package deployment that is running when its owner
-  is removed from the account does not finish. The run's remaining steps fail where they
-  file new rows under the account (with account recording off they do not, and the run
-  completes); because the run's own row is marked, its failure is written and it
-  closes. The deployment's remaining writes and heartbeats are refused, and
-  `SweepAbandoned` (`packages/sweep.go:179`, the maintenance actor) closes it as
-  `deployment_abandoned`. The next run and the next deployment name the account's owner.
-- **Work a primary person started while acting in a client account stops after they
-  leave it** (row 26). A goal records a client account only when the call that opened
-  it STATED one: an automation fired by a client's row, or a forwarded stated account.
-  Edits of its run pass (the run is its owner's own row); every new step, model call,
-  observation and workspace is refused by placement, and the run cannot finish. The
-  goal's account is not in hand at those writes, so nothing is marked. One test pins it.
-- **Files of a finished run** whose owner is not in the account are not retired (row
-  3). Nothing a person sees breaks; storage is not given back and the pass logs its
-  error on every visit.
-- **The wholesale backfill** (row 25) reports an application whose owner is outside its
-  account as not tied. It already reports what it leaves; run it before a removal.
-- **A welcome pending at the moment of a hand-on** is settled `blocked` (row 18).
+- **What only a row's owner can do stays the owner's**, and the owner may be outside the
+  account. Nothing here widens it. Found by searching for a comparison of the row's
+  owner with the caller that the account's grant does not cover:
+  - turning an email rule on, or off and on again (`emailrules/activate.go:155`: "cannot
+    arm a rule owned by ..."). Arming is also open only to a cluster role that may author
+    (`activate.go:143`), so a client's own member never arms one;
+  - a pipeline's owner-keyed lists (`pipelinesForOwner`, `pipelineChannelsForOwner`,
+    `pipelineDirectory`, `dsl/pipelines/queries.memql`), and its fleet steps, which run
+    on its owner's machines;
+  - connecting or changing a package's source: the credential and the connection are
+    its owner's and never change owner (`packagesForSourceRegistration`,
+    `dsl/platform/queries.memql`);
+  - a calls deployable's paid keys, which are keyed on the site's owner
+    (`docs/public/operate/calls.md`).
+  The account's people edit such a row through the account and cannot do these. A step
+  of this task repeats the search and adds what it finds to this list.
+- **A rule keeps running in its owner's name.** The mark keeps it sending after its
+  owner leaves the account. Nobody else can turn it off and on.
+- **A campaign send the outside owner queued themselves still goes out** (above).
+- **The wholesale backfill** (row 29) reports an application whose owner is outside its
+  account as not tied. It already reports what it leaves.
 - **A legacy `u2` unsubscribe link** signed by a person who is not in the recipient's
-  account does not record the opt-out (row 10): it carries neither its account nor the
+  account does not record the opt-out (row 16): it carries neither its account nor the
   address digest and resolves both from the recipient, read as its signer.
 
-**Seen on the way, not changed, put to the owner in Task B15.**
-
-- If the request's rewrite in `eraseReviewer` fails for any reason, the function
-  returns before both redactions (`erase.go:166` to `:181`) and the reviewer's data
-  stays in the database. That predates this plan. Redacting before returning is his
-  call.
-- Calls rows do not follow a site's hand-on: `v1:calls:*` kinds are not among the
-  fifteen built kinds and keep the old site owner. Whether keys, rooms and bookings made
-  before a hand-on stay reachable for the new owner is a question about the hand-on
-  (Task A3), not about the boundary.
+**Seen on the way, not changed, put to the owner in Task B16.** If the request's
+rewrite in `eraseReviewer` fails for any reason, the function returns before both
+redactions (`erase.go:166` to `:181`) and the reviewer's data stays in the database.
+That predates this plan.
 
 - [ ] **Step 1: Write the failing tests.** Each package's own database harness
   (`dbEngine` in `component/pipelinerun/store_db_test.go`; the harness of
-  `component/campaigns/email_pages_org_db_test.go`; the one of
-  `component/emailrules/firing_gate_db_test.go`; for the two packs and for
-  `integrations/calls`, the harness of the package's existing `_db_test.go` files). In
-  each: `dev` is a user row with role `developer`, in no account; `acme` is
+  `component/campaigns/email_pages_org_db_test.go`; of
+  `component/emailrules/firing_gate_db_test.go`; of the existing `_db_test.go` files in
+  `component/packages`, `integrations/calls`, `integrations/siteaccess` and the two
+  packs). In each: `dev` is a user row with role `developer`, in no account; `acme` is
   `dbtest.SeedClientAccount(t, db, "acme-<suffix>", "Acme", clientOwner, "app:email", "app:pipelines", "app:deployables")`
   with `clientOwner` a `viewer` row; rows that name `dev` under `acme` are planted
-  directly, the way each harness plants rows. "Placed" means a planted active membership
-  of the account's own group (`acct-<id>`), approved by `clientOwner`.
+  directly, the way each harness plants rows. That is the state this task is about: a
+  built row of `acme` whose owner is a primary person `acme` does not count. Every test
+  of a marked path has two halves: the work is done; and the same call with the account
+  passed as `""`, which is the mark removed by hand, is refused.
 
 ```go
 // component/pipelinerun/client_boundary_db_test.go
-func TestANewRunNamesThePipelinesOwnerOfTheMoment(t *testing.T)
-//   a pipeline under acme owned by "builder", a client's own person in acme (a viewer row with a planted
-//   membership): Open for one commit -> the run names builder. The pipeline's stored owner becomes clientOwner
-//   (a direct write, standing in for the hand-on). Open for another commit, and a re-run of the first run:
-//   both new runs name clientOwner. The first run still names builder. It passes before this task: it pins
-//   the claim the documents make.
-func TestARunIsStillClosedWhenItsOwnerIsNotInTheAccount(t *testing.T)
-//   a queued run under acme that names dev. Store.UpdateRun(ctx, dev, id, RunPatch{Status, Conclusion,
-//   FinishedAt}) succeeds and the stored run is completed; its newest version's createdBy is dev. The same
-//   through each fenced path: a cancel asked by a person cancel.go admits (read cancel.go:46 for who that is),
-//   a lease recovery (lease.go:310) and a guarded driver write (lease.go:352). Without the mark the write is
-//   refused: the same mutation through engine.Execute under
-//   auth.ContextWithInternalOrigin(auth.ContextWithUserActor(ctx, dev)).
+func TestAPipelineOpensAndFinishesARunWhenItsOwnerIsNotInTheAccount(t *testing.T)
+//   a pipeline and a channel under acme that name dev. Open for one commit: a run is stored under acme, naming
+//   dev (open.go:347). The driver's guarded write, a lease recovery, a cancel asked by a person cancel.go
+//   admits (read cancel.go:46 for who that is) and Store.UpdateRun(..., RunPatch{Status, Conclusion,
+//   FinishedAt}) all succeed and the stored run is completed. The poll's UpdatePipeline stores the head. The
+//   notifier's channel read (notify.go:301) finds the channel. The same writes through engine.Execute under
+//   auth.ContextWithInternalOrigin(auth.ContextWithUserActor(ctx, dev)) are refused.
+func TestTheFilesOfARunAreRetiredWhenItsOwnerIsNotInTheAccount(t *testing.T)
+//   with artifact_retention_db_test.go's fixture, the finished run under acme naming dev: the pass retires
+//   the file, and the engine read one run row for it (a bun.QueryHook on statements naming v1:pipelines:run
+//   made outside Execute: 1). With the engine's reader absent the pass answers "artifact maintenance run
+//   differs from its producing work".
+func TestConnectingAPipelineIsJudgedAsThePersonWhoConnects(t *testing.T)     // a person's wish
+//   CreatePipeline and CreateChannel for dev under acme are refused "organization_forbidden"; under "self"
+//   they are stored. After dev is placed in acme they are stored under acme.
 func TestARunWithNoAccountIsWrittenAsBefore(t *testing.T)
-func TestARunWriteIsFencedAndMarkedInOnePlace(t *testing.T)
+func TestThePipelinesBorrowIsOneFunction(t *testing.T)
 //   no database: no file of the package but store_dsl.go names both ContextWithRowVersionFence and RunConcept
-//   on one line, and none but store_dsl.go calls auth.ContextWithUnattendedAccount.
-func TestTheFilesOfARunWhoseOwnerIsOutsideAreNotRetired(t *testing.T)       // states a limit
-//   with artifact_retention_db_test.go's fixture, the run under acme naming dev: the pass answers
-//   "artifact maintenance run differs from its producing work" and retires nothing. After dev is placed in
-//   acme, the same pass retires the file.
+//   on one line, and none but store_dsl.go calls auth.ContextWithUnattendedAccount or auth.ContextWithUserActor.
+func TestOnlyItsOwnerSeesAPipelineInTheOwnerKeyedLists(t *testing.T)        // states a limit
+//   that pipeline, read by clientOwner: pipelinesForOwner and pipelineDirectory do not name it (they did not
+//   on main either); the read through the account (the query the Pipelines app uses for one pipeline) does.
+
+// component/packages/client_boundary_db_test.go
+func TestAPackageOfAClientStillDeploysWhenItsBuilderIsNotInTheAccount(t *testing.T)
+//   a v1:platform:package under acme, autoDeploy on, naming dev, who was placed in acme and whose membership is
+//   then stored removed. The stored package still names dev: nothing changes owner. startAutoRun for a new
+//   version opens a deployment under acme naming dev and the deploy writes its records (stub the fetch and
+//   the publish as the package's deploy tests do). A manual deploy by clientOwner opens its record too
+//   (openDeployment borrows dev). With the account passed as "" both are refused. dev, in their own session,
+//   reads neither the package nor the deployment.
+func TestSomebodyElseInTheAccountCannotConnectThePackagesSource(t *testing.T)   // states a limit
+//   packagesForSourceRegistration as clientOwner does not name the package; as dev's own session it is not
+//   readable either (dev is outside). The package keeps fetching under dev's credential (credentials.go).
 
 // component/campaigns/client_boundary_db_test.go
+func TestAClientSendsACampaignWhoseOwnerIsNotInTheAccount(t *testing.T)
+//   a campaign, its template and audience under acme naming dev; a drainable send job for it, as startSend
+//   writes one (CampaignOwnerUserID dev, CampaignAccountID acme). One drain pass sends: delivery rows under
+//   acme. With the account passed as "" the job fails with "campaign is not readable as its recorded owner;
+//   refusing to send".
+func TestAJourneyASeriesAndAWelcomeKeepRunningWhenTheirOwnerIsNotInTheAccount(t *testing.T)
+//   one subtest each, on the fixtures of journey_db_test.go, series_db_test.go and newsletter_db_test.go, with
+//   the built row naming dev under acme: the journey advances an enrollment, the series opens its next
+//   campaign, the welcome is sent and not settled "blocked".
 func TestAnOpenIsCountedWhenItsSenderIsNotInTheAccount(t *testing.T)
-//   a send job under acme recording dev as the campaign's owner; a tracking token for it. The handler's record
-//   stores one v1:campaigns:engagementEvent under acme naming dev. With the mark removed by hand (the same
-//   store call under ownerActorContext alone) the write is refused.
+//   a send job under acme recording dev; a tracking token for it. The handler's record stores one
+//   v1:campaigns:engagementEvent under acme naming dev.
 func TestAnUnsubscribeUpdatesTheRecipientWhenItsSenderIsNotInTheAccount(t *testing.T)
 //   a recipient under acme and a bound token (account and digest) signed with dev as owner: after the POST the
 //   organization suppression exists, the recipient reads unsubscribed, and one consent event is stored.
@@ -2386,84 +2466,87 @@ func TestARecipientsPageOpensWhenItsSenderIsNotInTheAccount(t *testing.T)
 //   the preferences page of that recipient answers 200 with the account's name, and a saved choice is stored.
 func TestALegacyLinkOfASenderOutsideIsNotMarked(t *testing.T)                // states a limit
 //   a u2 token (no account, no digest) with dev as owner for the same recipient: nothing is marked, the
-//   recipient stays subscribed, and the test records what the page answers. With clientOwner as the token's
-//   owner the same link unsubscribes.
-func TestAQueuedSendIsRefusedWhenItsSenderIsNotInTheAccount(t *testing.T)    // refused on purpose
-//   a drainable send job under acme recording dev: one drain pass fails the job with "campaign is not
-//   readable as its recorded owner; refusing to send", and no delivery row is written. With dev placed in
-//   acme the same job sends.
-func TestADeferredSendIsRefusedWhenItsSenderIsNotInTheAccount(t *testing.T)  // refused on purpose
+//   recipient stays subscribed, and the test records what the page answers.
+func TestASingleSendMadeByHandIsNotRetriedOnceItsSenderIsOutside(t *testing.T)   // a person's wish
 //   a pending delivery under acme that names dev and no emailRuleId: retryDeferredSends does not send it.
-func TestARulesDeferredMailIsStillSentWhenItsAuthorIsNotInTheAccount(t *testing.T)
+func TestARulesDeferredMailIsStillSentWhenItsOwnerIsNotInTheAccount(t *testing.T)
 //   the same pending delivery naming an emailRuleId of acme: one pass sends it and the delivery reads sent,
-//   still naming dev. With the delivery's accountId blank nothing is marked and it is not sent.
+//   still naming dev.
 
 // component/emailrules/client_boundary_db_test.go
 func TestARuleKeepsFiringWhenItsAuthorIsNotInTheAccount(t *testing.T)
-//   a rule under acme turned on by dev while dev was in acme (plant the membership, activate, then store the
-//   membership removed and the rule's owner as clientOwner, standing in for the hand-on). The fire builtin,
-//   executed by the engine under automations.AuthorContext(ctx, dev) (the call the generated automation makes;
-//   read generate.go for its text), fires and sends: one delivery under acme, naming dev, and the rule's
-//   fired count rises. The same firing through a Firer built WITHOUT WithRuleAccount, which is the mark
-//   removed by hand, answers the error "is gone; retire its construct" and sends nothing.
+//   a rule under acme that names dev, turned on by dev while dev was in acme (plant the membership, activate,
+//   then store the membership removed). The rule's row still names dev. The fire builtin, executed by the
+//   engine under automations.AuthorContext(ctx, dev) (the call the generated automation makes; read
+//   generate.go for its text), fires and sends: one delivery under acme, naming dev, and the rule's fired
+//   count rises. The same firing through a Firer built WITHOUT WithRuleAccount answers the error "is gone;
+//   retire its construct" and sends nothing.
 func TestARulesAutomationStillReceivesItsAccountsRows(t *testing.T)
 //   after Bind on the real engine: engine.AuthoredTriggerAllowed(ctx, dev, <that rule's bundle id>,
 //   "v1:campaigns:recipient", id, <a recipient payload under acme>) is true, and false for a recipient under
-//   another client account. For a bundle that is not a rule's the resolver answers ok false and the gate
-//   falls back to the bundle's own row.
+//   another client account. For a bundle that is not a rule's the resolver answers ok false.
 func TestARuleOfNoAccountMarksNothing(t *testing.T)
-//   a rule that records no account, fired as its author: the context Fire works under carries no unattended
-//   account (observe it through a store stub), and the firing answers what it answers on main.
 func TestABreakerPauseIsRecordedWhenTheAuthorIsNotInTheAccount(t *testing.T)
 //   the bundle of that rule reads paused: recordBreakerPause marks the rule paused with the breaker's
 //   sentence. Bound to an engine that does not implement the account reader, it records nothing, as today.
-func TestARuleOfAClientsOwnMemberStillStopsWhenTheyLeave(t *testing.T)       // states what is not new
-//   the same rule turned on by "builder", a client's own person (a viewer row), whose membership is then
-//   removed: the firing answers "is gone". Expected to be the answer on main too: establish it at 8816f9dcb
-//   before asserting. The mark changes nothing for somebody the boundary does not judge.
+func TestSomebodyElseInTheAccountCannotArmARuleWhoseOwnerIsOutside(t *testing.T)   // states a limit
+//   a developer placed in acme activates that rule: "cannot arm a rule owned by". clientOwner: "owner or
+//   developer only". Both are what main answers.
 
-// packs/wholesalepack/client_boundary_db_test.go
+// app/transport_site_owner_db_test.go (the harness of the package's existing surface tests)
+func TestTheSurfacesStillFindASiteWhoseOwnerIsNotInTheAccount(t *testing.T)
+//   a site under acme that names dev. ShopperSite, SiteAsOwner (access) and the calls surface's reader, each
+//   given (site, dev): the site. Given (site, somebody else), a primary person and a client's member in turn:
+//   nil, although the marked read admits a primary person through the account. For a site of clientOwner's
+//   the plain read answers and the engine's row read is not made (a bun.QueryHook: zero).
+func TestAShopperFormAnAccessCodeAndACallWorkOnASiteWhoseOwnerIsNotInTheAccount(t *testing.T)
+//   end to end through component/server's three handlers on that site: a declared shopper form writes its
+//   row; an access code minted by clientOwner unlocks a session and a gated call runs; a call is started with
+//   a key. Each wrote its rows under acme, naming dev.
+
+// integrations/siteaccess and integrations/calls
+func TestAnAccessSessionIsWrittenOnASiteWhoseOwnerIsNotInTheAccount(t *testing.T)
+func TestACallIsStartedOnASiteWhoseOwnerIsNotInTheAccount(t *testing.T)
+//   a key, a room and a booking are stored under acme, naming dev; with the account passed as "" the first
+//   new row is refused.
+func TestACallSetsUpMediaWhenTheSitesOwnerIsNotInTheAccount(t *testing.T)
+//   the first saveMediaSignals of a room stores the state row; a second save reads no site row (a
+//   bun.QueryHook on statements naming v1:platform:site made outside Execute: 1, then still 1).
+
+// packs/wholesalepack and packs/reviewspack
 func TestAnApplicationIsApprovedWhenItsMerchantIsNotInTheAccount(t *testing.T)
-//   an application under acme that names dev as owner. applyEntitlement: the adapter was called once and one
-//   v1:wholesale:entitlement is stored under acme, naming dev. mintLink mints a link. With the mark removed by
-//   hand (the same write under auth.ContextWithUserActor(ctx, dev) alone) the entitlement is refused
-//   "organization_forbidden". An application with no accountId is written as on main.
-func TestAnAcceptanceThroughAShopperFormRestsOnTheApplicationsOwnMark(t *testing.T)
+//   an application under acme that names dev. applyEntitlement: the adapter was called once and one
+//   v1:wholesale:entitlement is stored under acme, naming dev. mintLink mints a link. An application with no
+//   accountId is written as on main.
+func TestAnAcceptanceThroughAShopperFormRestsOnThePacksOwnMark(t *testing.T)
 //   the site is owned by clientOwner and the application names dev. Under the context a shopper's form builds
-//   for the site (server.shopperContext: clientOwner borrowed, marked for acme), the buyer's acceptance is
-//   recorded, naming dev. auth.UnattendedAccountFromContext on the context asMerchant returns is ("acme-...",
-//   true) because of asMerchant's own mark: with that line removed by hand it is false, although the outer
-//   context is marked.
-
-// packs/reviewspack/client_boundary_db_test.go
-func TestAReviewerIsErasedWhenTheRequestsOwnerIsNotInTheAccount(t *testing.T)
-//   a review and its request under acme, the request naming dev; clientOwner erases the reviewer. The request
-//   reads erasedAt set and its email blank, and both redactions ran: the review's authorName, authorEmail,
-//   title and body are blank in every stored version. A request with no accountId is erased as on main.
-
-// integrations/calls/client_boundary_db_test.go
-func TestACallSetsUpMediaWhenTheRoomsOwnerIsNotInTheAccount(t *testing.T)
-//   a site under acme owned by clientOwner and a room of it that names dev (the site's owner when the room was
-//   made). The first saveMediaSignals stores the state row, naming dev. A second save reads no site row (a
-//   bun.QueryHook counting statements that name v1:platform:site: 1 after the first save, still 1 after the
-//   second). A room of a site with no account marks nothing and saves as on main. With the engine's reader
-//   absent (a store over an engine that does not implement it) the first save is refused, which is what the
-//   mark is for.
+//   for the site (clientOwner borrowed, marked for acme), the buyer's acceptance is recorded, naming dev.
+//   auth.UnattendedAccountFromContext on the context asMerchant returns is true because of merchantContext;
+//   with the account passed as "" it is false, although the outer context is marked.
+func TestAReviewIsRequestedAndAReviewerErasedWhenTheOwnerIsNotInTheAccount(t *testing.T)
+//   the site names dev: a due order issues a request under acme (due.go). clientOwner erases a reviewer: the
+//   request reads erasedAt set and both redactions ran.
 
 // component/memql/client_boundary_writes_db_test.go (added)
-func TestWorkStartedInAClientAccountStopsAfterItsOwnerLeaves(t *testing.T)      // states a limit
-//   a v1:work:goal under "third" owned by dev and a v1:work:run of it, both planted; dev is in nothing. Under
+func TestWorkStartedInAClientAccountStopsAfterItsOwnerLeaves(t *testing.T)      // a person's wish
+//   a v1:work:goal under "third" owned by dev and a v1:work:run of it, both planted. Under
 //   auth.ContextWithUserActor(ctx, dev): updating the run's status is accepted (it is dev's own row). With
 //   e.SetAccountStampingEnabled(true) (restored in a cleanup), creating a v1:work:step of that run through
-//   its mutation is refused ErrClientAccountNotJoined and nothing is stored. After placeStaff(third, dev,
-//   member) the same create is stored.
+//   its mutation is refused ErrClientAccountNotJoined. After placeStaff(third, dev, member) it is stored.
+
+// repository root: unattended_callers_test.go, rewritten
+func TestOnlyTheServersOwnEntryPointsMarkUnattendedWork(t *testing.T)
+//   the list and the counts of "The gate keeps a flat list, and counts". Its own negative controls: a file
+//   that calls the mark and is not listed; a listed file whose helper has one call more than its entry; a
+//   call that sits after a "//" inside a string on the same line (the case the old filter missed).
 ```
 
-- [ ] **Step 2: Run them.** The tests of the marks fail. The first test, the five marked as stating a limit or a refusal on purpose, and the one that states what is not new pass as soon as Tasks B2 and B3 are in: run them to see what they pin.
-- [ ] **Step 3: Implement** the marks in the ten files, the resolver, the gate's list and the comments.
-- [ ] **Step 4: Rewrite the fixtures this breaks.** Read by name only, not run. `TestEmailPagesShowAnOrganizationTheAutomationOwnerDidNotCreate` and `TestAnAutomationEmailNamesAnOrganizationItsOwnerDidNotCreate` (`email_pages_org_db_test.go`) have a developer whose automation mails for an organization that person did not create: they encode the standing rule and are expected to fail since Task B3. `TestRuleDeliveryPersistsOrganizationAndOwnerWithoutFalseCampaign`, `TestSingleSendDeliveriesAreKeyedByTheirRequestInTheDatabase` (`delivery_organization_db_test.go`) and `TestAStorefrontSignupBorrowsTheOwnerTheEdgeStamps` (`newsletter_shopper_owner_db_test.go`) have an owner-role person who creates the client account they then send for; they fail only if that person does not end up in the account (Task A2 keeps the creator as its owner when the primary account names nobody). Run all five. Where one fails because the person is not in the account, place them in it (a planted active membership of the account's own group, approved by its owner), keep every assertion, and list each in the commit. A test that still fails after that is a defect to report, not a fixture to bend.
-- [ ] **Step 5: Run**, with a database, `go test -count=1 -run 'NotInTheAccount|Outside|PipelinesOwner|NoAccount|OnePlace|Legacy|Lease|Cancel|Fence|Retention|RunDetail' ./component/pipelinerun/`, `go test -count=1 -run 'NotInTheAccount|Outside|Legacy|Tracking|Unsubscribe|EmailLink|EmailPage|Deferred|Drain|Newsletter|Feedback|Delivery' ./component/campaigns/`, `go test -count=1 ./component/emailrules/`, `go test -count=1 -run 'NotInTheAccount|ShopperForm|Application|Entitlement|Acceptance|Link' ./packs/wholesalepack/`, `go test -count=1 -run 'NotInTheAccount|Erase' ./packs/reviewspack/`, `go test -count=1 -run 'NotInTheAccount|MediaSignal' ./integrations/calls/`, `go test -count=1 -run 'WorkStarted|Boundary' ./component/memql/`, and from the root `go test -count=1 -run 'Unattended' .`. Expected: PASS.
-- [ ] **Step 6: Commit.** The message carries the sentence about the gate.
+- [ ] **Step 2: Run them.** The tests of the marked paths fail. The ones marked as stating a limit or a person's wish pass as soon as Tasks B2 and B3 are in: run them to see what they pin.
+- [ ] **Step 3: Implement**, one component at a time, each with its borrow, its callers and its gate entry. After each, run that component's tests.
+- [ ] **Step 4: Repeat the search behind the limits.** `grep -rn 'row.ownerUserId == actor.userId' dsl/ packs/ deploy/fleet/dsl` over queries and mutations bound to a built kind, and in Go a comparison of a row's owner with the caller that is followed by a refusal. Anything not already in the list under "Limits" is added there and in Task B16. Nothing is widened.
+- [ ] **Step 5: Rewrite the fixtures this breaks.** Read by name only, not run. `TestEmailPagesShowAnOrganizationTheAutomationOwnerDidNotCreate` and `TestAnAutomationEmailNamesAnOrganizationItsOwnerDidNotCreate` (`email_pages_org_db_test.go`) have a developer whose automation mails for an organization that person did not create; `TestRuleDeliveryPersistsOrganizationAndOwnerWithoutFalseCampaign`, `TestSingleSendDeliveriesAreKeyedByTheirRequestInTheDatabase` (`delivery_organization_db_test.go`) and `TestAStorefrontSignupBorrowsTheOwnerTheEdgeStamps` (`newsletter_shopper_owner_db_test.go`) have an owner-role person who creates the client account they then send for (Task A2 keeps the creator as its owner when the primary account names nobody). Run all five. One that fails on a path this task marks should pass again with no edit. One that fails because a PERSON acts in an account they are not in is fixed by placing them (a planted active membership of the account's own group, approved by its owner), every assertion kept, and listed in the commit. A test that still fails after that is a defect to report, not a fixture to bend.
+- [ ] **Step 6: Run**, with a database, `go test -count=1 -run 'NotInTheAccount|Outside|OneFunction|NoAccount|OwnerKeyed|Connecting|Lease|Cancel|Fence|Retention|RunDetail' ./component/pipelinerun/`, `go test -count=1 -run 'NotInTheAccount|Outside|Deploy|Source' ./component/packages/`, `go test -count=1 -run 'NotInTheAccount|Outside|Legacy|Tracking|Unsubscribe|EmailLink|EmailPage|Deferred|Drain|Journey|Series|Newsletter|Feedback|Delivery' ./component/campaigns/`, `go test -count=1 ./component/emailrules/ ./integrations/siteaccess/`, `go test -count=1 -run 'NotInTheAccount|Surfaces|Shopper|Access|Calls' ./app/ ./component/server/`, `go test -count=1 -run 'NotInTheAccount|MediaSignal' ./integrations/calls/`, `go test -count=1 -run 'NotInTheAccount|ShopperForm|Application|Entitlement|Acceptance|Link|Review|Erase' ./packs/wholesalepack/ ./packs/reviewspack/`, `go test -count=1 -run 'WorkStarted|Boundary' ./component/memql/`, and from the root `go test -count=1 -run 'Unattended' .`. Expected: PASS.
+- [ ] **Step 7: Commit**, one commit per component. Each message carries the sentence about the gate.
 
 ## Task B10: Sharing a client's file
 
@@ -2523,8 +2606,9 @@ artifact row beside it; a recipient must pass for both.
    the file's recorded account: `auth.ContextWithUnattendedAccount(<the borrowed context>, account)`.
    It is the server's bookkeeping in the recipient's name, for a file they have just
    been found able to read; the account is on the row in hand. `integrations/library/share.go`
-   joins the gate's list ("a recipient's notice of a share they may read"), and the
-   commit message carries the sentence about the gate.
+   joins the gate's list as an entry with no helper and one direct call ("a recipient's
+   notice of a share they may read"), and the commit message carries the sentence about
+   the gate.
 5. **Opening a shared file asks again.** The fallback that serves a file through a share
    reads the share and the artifact as the sharer. Before it answers, it asks
    `PersonMayReadRow(caller, ...)` over the rows it read, through a one-method interface
@@ -2581,7 +2665,173 @@ func TestWouldTheBoundaryLetThisPersonReadThisRow(t *testing.T)
 - [ ] **Step 4: Run**, with a database, `go test -count=1 -run 'Share|Shared' ./integrations/library/ ./component/server/`, `go test -count=1 -run 'WouldTheBoundary|Boundary' ./component/memql/`, and from the root `go test -count=1 -run 'Unattended' .`. Expected: PASS, the existing tests of `share_db_test.go` unedited.
 - [ ] **Step 5: Commit.**
 
-## Task B11: Role tests, sign-in credentials and invitations
+## Task B11: The placement, previewed and run by the cluster owner
+
+The boundary is on from the deploy: there is no switch. With the marks of Task B9
+nothing the server does for a client stops. What a deploy does take away is personal:
+a primary person reads only the client accounts they own or were admitted to. Push A
+built the pass that turns the places primary people already have into places that
+count (`RunClientBoundaryPass`, `component/memql/client_boundary_pass.go`), and nothing
+calls it. It changes account owners and memberships, so it is not a side effect of a
+release: the cluster owner reads what it will do, and runs it.
+
+**Files:**
+- Modify: `component/memql/client_boundary_pass.go` (the decision split from the writing; `PreviewClientBoundaryPass`; `RunClientBoundaryPass` answers what it wrote; two added rules)
+- Create: `integrations/accounts/approval.go` (`handleClientApprovalPreview`, `handleClientApprovalRun`); modify `integrations/accounts/plugin.go` (the two capabilities)
+- Modify: `dsl/accounts/builtins.memql` (`clientApprovalPreview`, `clientApprovalRun`), `dsl/rbac/seeds.memql` (the part `app:accounts/approval`, on the owner role only), then `make sdk-gen`
+- Create: `clients/os/src/apps/accounts/ClientApproval.tsx`; modify the Accounts app's section list and `clients/os/README.md`
+- Test: `component/memql/client_boundary_pass_db_test.go` (tests added, existing ones updated for the new result), `integrations/accounts/approval_db_test.go` (create), `clients/os/test/accounts/clientApproval.test.tsx` (create)
+
+**Interfaces:**
+- Consumes: Push A as fixed: `RunClientBoundaryPass`, `namedPrimaryOwner`, `builtKind`,
+  `accountBuiltRows`, `accountAccessWriter` (`appendRow`), `announceAccountAccessWrites`,
+  `membershipOriginBoundary`, tables `client_boundary_state` and `client_boundary_notice`.
+  `auth.RequirePersonSession`.
+- Produces:
+
+```go
+// component/memql/client_boundary_pass.go
+type ClientBoundaryPerson struct{ ID, Name, Email string }
+type ClientBoundaryPlace struct {
+	Person ClientBoundaryPerson
+	Role   auth.AccountRole
+}
+type ClientBoundaryAccountPlan struct {
+	AccountID, Name string
+	OwnerFrom, OwnerTo *ClientBoundaryPerson // both nil when the owner stays
+	Counted            []ClientBoundaryPlace // places that exist today and start to count, at the role they hold
+	Placed             []ClientBoundaryPerson // placed as Developer
+	Told               *ClientBoundaryPerson  // the account's owner, when a notice is written for them
+}
+type ClientBoundaryPlan struct {
+	Done        bool      // the run was made earlier
+	CompletedAt time.Time // when, if Done
+	Blocked     string    // one sentence when the pass cannot run (the primary account names no owner); else ""
+	Accounts    []ClientBoundaryAccountPlan // only accounts where something changes, in id order
+	InNoAccount []ClientBoundaryPerson      // primary people who are in no client account afterwards
+}
+// Read-only: one read-only transaction, no lock, no write. What a run made now would do.
+func (e *MemQLEngine) PreviewClientBoundaryPass(ctx context.Context) (ClientBoundaryPlan, error)
+// Unchanged in name. It now answers the plan it wrote as its first result.
+func (e *MemQLEngine) RunClientBoundaryPass(ctx context.Context) (ClientBoundaryPlan, bool, error)
+```
+
+Builtins `clientApprovalPreview {}` and `clientApprovalRun { confirm string! }`, executors
+`integration.accounts.clientApprovalPreview` and `integration.accounts.clientApprovalRun`.
+
+**Rules.**
+
+- **One decision, two callers.** The pass's decision becomes one function over what was
+  read (the account states, the primary owner, the built rows found through the account
+  index), with no write in it. The preview calls it on a read-only transaction. The run
+  calls the same function inside its writing transaction, after its try-lock and the
+  account authority lock and after reading the state row and the account states again,
+  and writes exactly what that call answered. So a run does what the preview showed
+  unless rows changed in between, and its answer is what it wrote, which the panel
+  shows.
+- **The pass's rules**, as Push A fixed them, for every ACTIVE client account in id
+  order. The primary owner is the person the primary account names, who must be an
+  active user whose stored role is `owner`; when there is none the plan is `Blocked`
+  with a sentence that says so, and a run writes nothing.
+  1. A client account owned by primary staff below the owner moves to the primary
+     owner; the previous owner keeps their place or gets a Developer membership of
+     origin `boundary`.
+  2. Added here (design D1): an active client account whose row names NO owner is given
+     to the primary owner.
+  3. Every ACTIVE membership a primary person already has in the account's own group
+     that does not count today is made to count as it stands: the same row appended
+     with origin `boundary`, its role and every other field kept. The previous owner of
+     a transfer made before this release is such a place and counts
+     (`TestThePassKeepsThePreviousOwnerOfATransferMadeBeforeIt`).
+  4. A primary person with NO membership row in the account's own group who owns a
+     newest row of a built kind recorded under the account is placed as Developer.
+  5. A primary person whose row there is `removed` is left out, and nothing else is
+     done about them.
+  6. A notice row is written for an account whose owner is an active person who is not
+     primary staff, naming everybody steps 3 and 4 touched. Step 2 of the design sends
+     it; nothing here does.
+  `InNoAccount` is every active primary person who, after all of that, is in no client
+  account: the people a deploy leaves with the primary account only.
+- **Once per installation.** `client_boundary_state.pass_completed_at` is set in the
+  run's transaction. A run after that writes nothing and answers `Done` with the time.
+  A preview after that answers `Done`, the time, and `InNoAccount` as it stands now.
+- **Who may.** The part `app:accounts/approval` is seeded for the owner role only
+  (`read`, which shows the panel, and `execute`), and both builtins declare
+  `@requiresCapability("execute", "app:accounts/approval")`. Each handler then requires
+  two more things itself: `auth.RequirePersonSession(ctx)`, so neither runs inside a
+  run, from an app session or under a badge; and that the caller's STORED role is
+  `owner`, so a role somebody authored that was given the part does not carry it.
+  `clientApprovalRun` takes `confirm`, which must be the word `run`: a call made by
+  accident does nothing.
+- **Nothing starts it.** No runner, no automation, no boot step. A test holds that
+  `RunClientBoundaryPass` has exactly one caller outside tests.
+- **The panel** (read `.agents/skills/memql-ui-design/SKILL.md` and `clients/os/DESIGN.md`
+  first). A section of Accounts named "Client approval", `requires: "app:accounts/approval"`.
+  Until the run was made it says so in one sentence, then shows the preview as plain
+  lists, one block per account where something changes: the owner change if any ("Acme
+  moves from <name> to you"), who starts to count and at which role, who is placed as
+  Developer, and who will be told; then the primary people who will be in no client
+  account; then one button, "Run client approval", whose confirmation restates the
+  counts. When nothing would change it says that and still offers the button, because
+  the run is what records that the installation was looked at. After the run it shows
+  what was done, from the run's answer, and from then on the date. A plan that is
+  `Blocked` shows its sentence and no button.
+
+- [ ] **Step 1: Write the failing tests.**
+
+```go
+// component/memql/client_boundary_pass_db_test.go (the file's own fixtures; update the existing tests for
+// the new first result of RunClientBoundaryPass and change nothing else in them)
+func TestThePreviewWritesNothingAndTheRunDoesWhatItShowed(t *testing.T)
+//   accounts in each state: owned by a primary developer; with an active Viewer place of a primary person
+//   that does not count; with a primary person who built a site there and has no row; with a primary person
+//   whose row is removed; owned by a client's own person. Preview: the plan names each change, and no row, no
+//   state row and no notice row was written (compare the newest version time of every authority row before
+//   and after). Run: the stored rows are exactly the plan, the answer equals the preview, and
+//   pass_completed_at is set.
+func TestThePassGivesAnOwnerlessClientAccountToThePrimaryOwner(t *testing.T)
+func TestThePreviewNamesThePrimaryPeopleWhoEndUpInNoClientAccount(t *testing.T)
+//   a primary admin with no place and no built row anywhere: in InNoAccount before and after the run.
+func TestARunAfterTheRunWritesNothing(t *testing.T)
+//   the second call answers Done and the first run's time; no row has a newer version; the preview answers Done.
+func TestTwoReplicasRunItOnce(t *testing.T)
+//   livenessEngines: both engines call RunClientBoundaryPass at the same moment. One answers the plan; the
+//   other answers Done or that another node is running it; every membership the plan names has exactly one
+//   new version.
+func TestWithNoNamedOwnerThePlanIsBlockedAndARunWritesNothing(t *testing.T)
+func TestTheRunSeesAChangeMadeAfterThePreview(t *testing.T)
+//   after the preview, the owner of one account places the builder themselves: the run's answer no longer
+//   places that person, and the stored row is the account's own approval, not origin boundary.
+func TestNothingStartsThePass(t *testing.T)
+//   no database: outside tests, RunClientBoundaryPass is called from integrations/accounts/approval.go only
+//   (go/parser over `git ls-files`, the repository's convention for such a gate).
+
+// integrations/accounts/approval_db_test.go (the package's harness)
+func TestOnlyTheClusterOwnerPreviewsAndRunsClientApproval(t *testing.T)
+//   a developer and an admin: both builtins refused "capability_not_held". A person whose stored role is a
+//   custom role that was given execute app:accounts/approval: refused by the handler. The owner under a badge,
+//   in an app session and inside a run (the three contexts auth.RequirePersonSession refuses; build them as
+//   its own tests do): refused. The owner's own session: the preview answers, and clientApprovalRun with
+//   confirm "run" answers the plan; with any other confirm it is refused and nothing is written.
+func TestTheBuiltinsAnswerThePlanAsThePanelReadsIt(t *testing.T)
+//   the JSON of both answers has done, completedAt, blocked, accounts[] (accountId, name, ownerFrom, ownerTo,
+//   counted[], placed[], told) and inNoAccount[], each person as {id, name, email}.
+```
+
+```ts
+// clients/os/test/accounts/clientApproval.test.tsx
+// before the run: the sentence, one block per account of the preview, the list of people in no client
+//   account, and the button; pressing it asks for confirmation with the counts, then calls clientApprovalRun.
+// after the run: what was done, and no button. A blocked plan: its sentence and no button.
+// a session that does not hold read app:accounts/approval does not see the section.
+```
+
+- [ ] **Step 2: Run them and see them fail.**
+- [ ] **Step 3: Implement.** The engine first, then the builtins and the seeds (`make sdk-gen` after the DSL change; a new seeded part is a row in `dsl/rbac/seeds.memql` beside `app:accounts/inventory`), then the panel.
+- [ ] **Step 4: Run**, with a database, `go test -count=1 -run 'Pass|Preview|Replicas|NothingStarts|RunAfter|NamedOwner' ./component/memql/`, `go test -count=1 -run 'ClientApproval|Plan' ./integrations/accounts/`, `make sdk-gen-check`, `go test -count=1 -run 'OsRegistry|Seed' . ./component/auth/ ./test/dslconformance/`, and `(cd clients/os && npm run typecheck && npx vitest run test/accounts)`. Expected: PASS.
+- [ ] **Step 5: Commit.**
+
+## Task B12: Role tests, sign-in credentials and invitations
 
 **Files:**
 - Modify: `component/identity/roletest/service.go` (`testingGate`, `allows`)
@@ -2625,7 +2875,7 @@ a refusal for a client account: nothing is opened by a missing hook.
   state and their `inAccount` role is below Admin, refuse
   `account_invitation_refused: the person who sent this invitation is not a manager of this account`.
   An issuer who is not primary staff is judged as today.
-- The operator credential is outside all of this. Task B15 says so in the documents.
+- The operator credential is outside all of this. Task B16 says so in the documents.
 
 - [ ] **Step 1: Write the failing tests.**
 
@@ -2658,7 +2908,7 @@ func TestTheOwnerRemovingAnIssuerEndsTheirPendingInvitations(t *testing.T)
 - [ ] **Step 5: Run**, with a database, `go test -count=1 ./component/identity/roletest/ ./component/identity/adminops/ ./component/identity/invitation/` and `go test -count=1 -run 'Invitation|Membership|Approv' ./component/memql/`. Expected: PASS.
 - [ ] **Step 6: Commit.**
 
-## Task B12: Grants, and the rosters outside account access
+## Task B13: Grants, and the rosters outside account access
 
 **Files:**
 - Modify: `integrations/rbac/grants.go` (`checkGrantAuthority`, new `refuseClientGrant`, `groupAccess`, `personAccess`)
@@ -2676,6 +2926,13 @@ the cluster owner's one kept power, seeing its people.
   sentence "only a manager of that client account changes what its people and groups
   may open". A group with no account, a group of `self` and a primary person are judged
   as today.
+- **Whom a grant binds is not this task's.** A grant on a client account's group never
+  binds a primary person in that group, in either direction, and the writer's rank
+  check does not count such a person among the people a grant on that group would bind
+  (Push A as fixed: `component/auth/grant_resolver.go`, `integrations/rbac/grants.go`).
+  This task adds who may WRITE and READ a client's grants and leaves both of those
+  rules exactly as they are: the manager test above is asked in addition to the rank
+  check, never in its place.
 - **Reading somebody's access** (`effectiveAccessForSubject`): `groupAccess` for a
   client account's group, and `personAccess` for a person `MayManageClientPerson`
   refuses, answer `access_caller_not_permitted` unless the caller is a manager of the
@@ -2697,6 +2954,10 @@ the cluster owner's one kept power, seeing its people.
 // integrations/rbac
 func TestAGrantToAClientsGroupNeedsItsManager(t *testing.T)     // owner outside: grantSet and grantRevoke -> "grant_client_not_managed"; the account's owner: accepted
 func TestAGrantToAClientsPersonNeedsTheirManager(t *testing.T)
+func TestAGrantOnAClientsGroupStillDoesNotBindThePrimaryPeopleInIt(t *testing.T)
+//   after this task's change: the manager of acme writes `deny read app:deployables` on acme's own group,
+//   although a primary developer placed in acme is in it. It bars a client's own member of the group and
+//   not that developer; an `allow` there gives a primary admin in the group nothing their role lacks.
 func TestGrantsToPrimaryPeopleAndUntiedGroupsAreAsBefore(t *testing.T)
 func TestReadingAClientsAccessNeedsAManagerOrTheClusterOwner(t *testing.T)   // developer outside refused; cluster owner outside answered
 
@@ -2714,7 +2975,7 @@ func TestTheShareDirectoryNamesNoGroupOfAClientTheCallerIsNotIn(t *testing.T)
 - [ ] **Step 5: Run**, with a database, `go test -count=1 ./integrations/rbac/ ./integrations/groups/` and `go test -count=1 -run 'ShareDirectory|Fleet' ./component/memql/`. Expected: PASS.
 - [ ] **Step 6: Commit.**
 
-## Task B13: What MyAccess says, and the shell's staff checks
+## Task B14: What MyAccess says, and the shell's staff checks
 
 After Task B2 a primary person's `MyAccess` reply is `every_account: false` with
 `account_ids: ["self", ...]`, and `resolveOrganizationDecisions` starts answering per
@@ -2778,7 +3039,7 @@ func TestApplyAccessGrantCarriesThePrimaryStaffFlag(t *testing.T)         // bes
 - [ ] **Step 4: Run** `make proto-gen-check`, `go test -count=1 -run 'MyAccess|AccessGrant' ./component/grpc/`, `(cd sdk/ts && npm test)`, `(cd clients/os && npm run typecheck && npx vitest run test/accounts test/users test/identity test/deployables test/system)`. Expected: PASS.
 - [ ] **Step 5: Commit.**
 
-## Task B14: Everything the matrix finds
+## Task B15: Everything the matrix finds
 
 Run the whole matrix of "The matrix before each push". Almost every failure is one of
 two things, and the commit message says which, test by test.
@@ -2797,16 +3058,18 @@ two things, and the commit message says which, test by test.
    `app/pipeline_review_owner_db_test.go`, `app/repository_authority_db_test.go`.
    The held branch's rule was wider than this one, so some of these will pass unedited.
    Do not copy its edits; read each failure.
-2. **A defect in B1 to B13**: fix it in the code of the task it belongs to, with a test
+2. **A defect in B1 to B14**: fix it in the code of the task it belongs to, with a test
    that fails without the fix.
 
 A third thing may show up and is neither: work that borrows a person
 (`auth.ContextWithUserActor`, `automations.AuthorContext`) on a path that neither this
 plan nor the audit decided (Task B9's table is the list), stopped because the
-borrowed person is primary staff outside the row's account. Do not mark it and do not
-bend the fixture. Add its row to Task B9's table (who is borrowed, what stops), decide
-it by B9's rules only when it is plainly one of them, and otherwise report it to the
-controller: a new caller of the mark is a decision for the owner.
+borrowed person is primary staff outside the row's account. Do not bend the fixture.
+Add its row to Task B9's table (who is borrowed, what stops). When it is plainly the
+row's own work in a component that already has its borrow, route it through that
+borrow and raise the gate's count, with the reason in the borrow's comment. When it is
+a new component, or it is not plain whose wish the work is, report it to the
+controller: a new file on the gate's list is a decision for the owner.
 
 Also in this task, because only the matrix shows them: the storefront packs
 (`packs/reviewspack`, `packs/wholesalepack`) call `auth.IsClusterOperator(ac.Role)` in
@@ -2820,13 +3083,13 @@ the rule working, and the fixture places them.
 - [ ] **Step 3:** Run the whole matrix again. Every line says PASS.
 - [ ] **Step 4: Commit**, one commit per package group, each message listing its tests and which of the two kinds each was.
 
-## Task B15: Words and screens
+## Task B16: Words and screens
 
 **Files:**
 - Modify: `CLAUDE.md` ("Authorization model": the `account="<field>"` paragraph at :1379 and the "Account hierarchy" paragraph at :1461)
-- Modify: `docs/public/operate/auth/access-model.md` (:282, :816 to :827, :882, :888, :916 and the account hierarchy sections), `organization-ownership.md` (:29, :131, :163 to :168), `per-row-authz-audit.md` (:59, :158 and a new section for the boundary), `operator-credential.md`, `role-testing.md`, `docs/public/operate/account-export.md`, `docs/public/operate/campaign-sending.md` (a send of a person who left; email rules; the links in an email already sent), `docs/public/operate/pipelines.md` and `packages.md` (who a run and a deployment name; what is in flight at a removal), `docs/public/operate/library.md` (sharing a client's file), `docs/internal/ops/harness-decisions.md` (the driver's write of a run under a mark, inserted beside a related section and not at the end; CLAUDE.md, "Harness changes")
+- Modify: `docs/public/operate/auth/access-model.md` (:282, :816 to :827, :882, :888, :916 and the account hierarchy sections), `organization-ownership.md` (:29, :131, :163 to :168), `per-row-authz-audit.md` (:59, :158 and a new section for the boundary), `operator-credential.md`, `role-testing.md`, `docs/public/operate/account-export.md`, `docs/public/operate/campaign-sending.md` (a send of a person who left; email rules; the links in an email already sent), `docs/public/operate/pipelines.md`, `packages.md`, `deployables.md` and `calls.md` (who a run, a deployment and a site name; what the server keeps doing in that name; what only the owner can do), `docs/public/operate/library.md` (sharing a client's file), `docs/internal/ops/harness-decisions.md` (the driver's write of a run under a mark, inserted beside a related section and not at the end; CLAUDE.md, "Harness changes")
 - Modify: `docs/superpowers/specs/2026-11-25-developer-access-design.md` (a dated note at the top), `docs/superpowers/specs/2026-11-28-client-approval-and-required-accounts-design.md` (status; "Decisions made while building")
-- Modify: `component/memql/rowauthz_account.go` (the file header's "Staff are a RULE" section), `component/grpc/memql.proto` comments if Task B13 left any stale
+- Modify: `component/memql/rowauthz_account.go` (the file header's "Staff are a RULE" section), `component/grpc/memql.proto` comments if Task B14 left any stale
 - Modify: `clients/os/src/apps/accounts/AccountAccessEditor.tsx`, `useAccountAccess.ts`, `clients/os/README.md` (the Accounts section)
 - Test: `clients/os/test/accounts/people.test.tsx`
 
@@ -2839,27 +3102,34 @@ the test that holds it. Nothing describes intended behaviour as built.
   powerful as the database password.
 - Who is judged, in the four steps of "Words".
 - The predicate, in one sentence; that a row with no account is untouched; that a
-  person's own row is never hidden from them, with the kinds that covers; and that a
-  record (a delivery, a recipient, a deployment, a run) is the account's row whoever it
-  names, so a person who left the account does not read the ones they made.
-- The unattended mark: every caller with its reason and where it takes its account
-  from, that it belongs to one borrow, and everything that does not mark on purpose.
-  `component/auth/unattended.go`'s own comment is the reference; the documents point at
-  it and do not keep a second list.
-- **What a deploy does**, as a list. A primary person keeps the client accounts they
-  were placed in and loses the rows of the others until somebody adds them. The one-time
-  pass places a primary person in a client account only when they own something people
-  BUILD there (the fifteen kinds, named). A primary person who owns only records in a
-  client account is not placed and no longer reads those records. That is intended, and
-  the paragraph says so in those words.
-- **What a removal does**, as a list: the fifteen built kinds pass to the account's
-  owner; records keep the name of whoever made them; and then the three lists of the
-  owner's section below, which the public page repeats without its questions.
+  person's own row is never hidden from them, with the kinds that covers; and that an
+  organization's row, built or record, is the account's whoever it names, so a person
+  who is not in the account does not read it in their own session.
+- Nothing changes owner, and why (the rule in "Rules the controller set", in the
+  document's own words, with `TestNobodyChangesTheOwnerOfAnOrganizationRow`).
+- The unattended mark: that it belongs to one borrow, that each component marks in one
+  function, and what does not mark on purpose. `component/auth/unattended.go`'s own
+  comment and each component's borrow are the reference; the documents point at them
+  and do not keep a second list of call sites.
+- **What a deploy does now, in this order.** The boundary is on: there is no switch.
+  Nothing the server does for a client stops: every place it acts for a client's row in
+  its owner's name is marked. Primary people see only the client accounts they own or
+  were admitted to; a primary person nobody admitted has the primary account only,
+  whatever they built elsewhere. The cluster owner opens Accounts, reads the preview
+  under "Client approval", and runs it: from then on the places primary people already
+  had count, and whoever built something in a client account is in it as a Developer.
+- **Rolling this out.** Roll forward. This release adds one wire field
+  (`primary_staff` on `MyAccess`); Push A added one field and three enum values to
+  membership rows. During a roll a node of the previous release can refuse to rewrite a
+  membership row a new node wrote, so a member edit can fail on a node not yet upgraded,
+  and a rollback leaves such rows unwritable for the older release. A shell of the
+  previous release reads `every_account: false` for staff and offers them no client
+  until it is reloaded.
 - **The limit, stated as one.** Inside a client account only the role the account gave
-  binds a primary person. The account's app list and their app assignment do not: a
-  placed primary Developer opens every app their cluster role holds, even in an account
-  whose list is empty. The paragraph names its pin,
-  `TestAPlacedPrimaryDeveloperOpensWhatTheirClusterRoleHolds`.
+  binds a primary person. The account's app list, their app assignment and the grants
+  of the account's groups do not: a placed primary Developer opens every app their
+  cluster role holds, even in an account whose list is empty. The paragraph names its
+  pin, `TestAPlacedPrimaryDeveloperOpensWhatTheirClusterRoleHolds`.
 - The kept and the ended powers of decision 6, the three routes of decision 7, the
   redemption rule for old invitations, joining by domain.
 - An open stream follows a removal within two seconds per replica, and so does the gate
@@ -2870,53 +3140,66 @@ the test that holds it. Nothing describes intended behaviour as built.
 (`docs/superpowers/specs/2026-11-28-client-approval-and-required-accounts-design.md`),
 under the heading "What stops, what keeps running, and what was decided for you". Plain
 sentences, one per line of a list, each naming its test in brackets. No table wider
-than three columns. `docs/public/operate/auth/access-model.md` repeats the three lists
-without the questions. The lists are taken from Tasks B7 to B10 and are complete: a
-line is added here whenever one of those tasks gains a row.
+than three columns. `docs/public/operate/auth/access-model.md` repeats the lists
+without the questions. They are taken from Tasks B7 to B11 and are complete: a line is
+added here whenever one of those tasks gains a row.
 
-1. **Keeps running**, although the person it is done in the name of is not in the
-   account. Each of these was decided for him, and the list says so:
-   - a shopper's form and an access-code call on a client's storefront (as before);
-   - the record of a provider bounce;
-   - opens and clicks of emails already sent are still counted;
-   - an unsubscribe link and a recipient's pages in an email already sent still work;
-   - a pipeline run can always be closed, recovered or cancelled;
-   - an email rule keeps firing, with its breaker's record and the mail the rate limit
-     held back, in its author's name, until the account's owner turns it off and on;
+1. **Nothing changes owner.** A site, a package, a pipeline, a campaign or a rule keeps
+   the owner it has, also when that person is removed from the account. The list of
+   what rests on a row's owner (paid call keys, a package's source credential, a
+   pipeline's machines, an email rule's arming, package sync), in one sentence each,
+   and that a removed person reads none of it in their own session.
+2. **Keeps running**, although the person it is done in the name of is not in the
+   account. Each of these is a mark, and each was decided for him:
+   - a shopper's form, an access code and a call on a client's deployable, from the
+     first read of the site on;
+   - a pipeline: its runs open, finish, can be cancelled and recovered, its heads and
+     timings are saved, its notifications are sent, its old files are retired;
+   - a package: its automatic deploys, and the record a manual deploy opens;
+   - email: a campaign's send, a series, a journey, a newsletter's welcome, a rule's
+     firing with its breaker's record and the mail a rate limit held back, the record of
+     a provider bounce, the count of opens and clicks, an unsubscribe link and a
+     recipient's pages in mail already sent;
    - an automation recorded under a client account keeps receiving that account's rows;
    - a wholesale application is still approved, linked, mailed and accepted;
-   - a reviewer's data can still be erased;
-   - a call still sets up its media;
+   - a review is still requested, and a reviewer's data can still be erased;
    - a share's notice is written for a recipient who may read the file.
-2. **Refused, on purpose.**
-   - A send a person queued, scheduled or deferred, once they are no longer in the
-     account. Somebody in the account queues it again.
-   - A person's own authored automation at a client's rows: it is not handed them, it
-     reads none of them and its writes there are refused.
-   - The site preview's order observation, for a person who is not in the site's account.
-   - An agent, a procedure replay or an app session acting for a person, at the rows of
-     a client account they are not in.
+3. **Refused, on purpose**: what one person asked for, for themselves, once they are not
+   in the account.
+   - A single send made by hand is not retried.
+   - Their own authored automation is not handed a client's rows, reads none of them and
+     its writes there are refused.
+   - The site preview's order observation.
+   - An agent, a procedure replay or an app session acting for them.
+   - Work they started while acting in a client account stops.
    - A direct share of a client's file with a primary person who is not in that
      account. A group share leaves that member out.
    - A transfer of a leaver's rows skips the rows in a client account the person who
-     runs it is not in, and says which.
-3. **Limits**, known and not solved.
-   - A pipeline run or a deployment that is running when its owner is removed does not
-     finish. The next one names the account's owner.
-   - Work a primary person started while acting in a client account stops after they
-     leave it.
-   - The files of a finished run whose owner is outside the account are not retired.
+     runs it is not in, and says which. It also says which organization rows the engine
+     kept: none of them moves.
+4. **Limits**, known and not solved.
+   - What only a row's owner can do stays the owner's, and the owner may be outside the
+     account: turning an email rule on or off and on; a pipeline's owner-keyed lists and
+     the machines its steps run on; connecting or changing a package's source; a calls
+     deployable's paid keys. The account's people edit such a row through the account
+     and cannot do these. One line per kind, each with its test.
+   - A rule therefore keeps running in its owner's name, and nobody else can turn it
+     off and on.
+   - A campaign send that the owner queued or scheduled before the account removed them
+     still goes out: the job names the campaign's owner, not who pressed Send.
    - The wholesale backfill reports an application whose owner is outside as not tied.
-   - A welcome pending at the moment of a hand-on is blocked.
    - An unsubscribe link from before links carried their account, signed by a person
      outside, does not record the opt-out.
-   - A removed primary person still reads and edits their OWN rows recorded in the
-     account: notes, Library files, shares they made, calls keys and rooms. Intended.
+   - A primary person who is not in an account still reads and edits their OWN rows
+     recorded there: notes, Library files, shares they made. Intended.
    - Nobody is in an archived client account, so it is exported before it is archived.
    - A mesh hop carries neither the mark nor the fact that a role was borrowed, so
      forwarded work is judged as on `main`; a context built by hand for a person at a
      lower role is judged by that role.
-4. **For him to decide.** Each with what was done meanwhile.
+5. **For him to decide.** Each with what was done meanwhile.
+   - How should ownership of a built thing move, kind by kind? Meanwhile: it does not.
+     D12's last clause (a removed person's things pass to the account's owner) is not
+     built.
    - Does a client's app list bind primary staff who are in the account? Meanwhile: no,
      only the role binds.
    - May an explicit share cross the boundary, as the account's consent for that one
@@ -2925,26 +3208,27 @@ line is added here whenever one of those tasks gains a row.
      everybody? Meanwhile: only the boundary is asked, and only of the people it judges;
      a client's own member still receives fields of rows they could not read, as on
      `main`.
-   - A rule turned on by a client's OWN member stops when that member leaves the
-     account, on `main` as after this. Should a hand-on turn it on again under its new
-     owner?
    - The whole-user transfer reported organization rows as moved when the engine had
-     kept their owner (what Task A3's test showed; Task B8 stops the claim and does not
-     move them). May it move them?
-   - Fourteen places now mark work as unattended where he approved two. The list, with
-     the reason for each, is the comment of `ContextWithUnattendedAccount`.
+     kept their owner (`TestTheWholeUserTransfersWriteLeavesAnAccountSitesOwner`). Task
+     B8 stops the claim. It also stops where it stands at an organization-owned row with
+     no account, as on `main`.
+   - Every place that marks work as unattended, where he approved two: the list by
+     component, with the reason for each, is the gate's (`unattended_callers_test.go`).
+   - An account's own managers see the name and email of primary staff as people they
+     can add (Push A).
    - Seen on the way and not changed: erasing a reviewer returns before redacting when
-     the request's own write fails; calls rows do not follow a site's hand-on; a
-     whole-user transfer stops where it stands at an organization-owned row that has no
-     account.
+     the request's own write fails.
 
 **The screen** (read `.agents/skills/memql-ui-design/SKILL.md` and `clients/os/DESIGN.md` first).
 
 - `AccountAccess` gains `inAccount`, `seesPeople`, `canManageMembers`, `canTransfer`;
   `AccountPerson` gains `primaryStaff?`, `placedBy?`, `placedByName?`.
-- Each primary person's row says how they came to be in the account: "Added by <name>",
-  "Stayed when ownership was handed over", "Created this account", "Placed when client
-  approval began", or "Owner".
+- Each primary person's row says how they came to be in the account, from `placedBy`:
+  "Added by <name>" (`added`), "Stayed when ownership was handed over" (`transfer`),
+  "Created this account" (`creator`), "Counted or placed when client approval was run"
+  (`boundary`), or "Owner". Today the screen shows the three origins Push A added as
+  "added"; a test holds each wording.
+- The panel that previews and runs the placement is Task B11's, not this task's.
 - Somebody outside who can only set apps sees the apps control and one sentence: "This
   account has not added you. You can set which apps it may use; its owner or a manager
   adds people." The cluster owner outside sees the people, read-only, and the transfer
@@ -2981,67 +3265,75 @@ rewrites it unless another is named.
 | same | `TestAnAccountsReadCarriesTheTierForOperatorsOnly`, `TestAScopedRoleIsNeverAccountsStaffWhateverItsRank` | Account rows | Do not break |
 | `component/memql/organization_data_plane_test.go` | `TestOrganizationReadDataDenialAppliesToAccountRowsAndOperators` | A denied data read shuts an operator's account rows | Does not break (sites 2 and 15's `RowID` half are unchanged) |
 | `component/memql/pipeline_run_developer_view_db_test.go` | `TestDevelopersReadEveryPipelineRunAndWriteNone` | A developer reads a run tied to no account | Does not break |
-| `component/grpc/my_access_grant_test.go` | `TestMyAccessResolvesGrantFromSessionActor` ("operator from user row"), `TestApplyAccessGrantCarriesTheStaffFlag` | An owner's reply is `every_account` with no ids | B2; rewritten in B13 |
-| `component/identity/roletest/service_db_test.go` | the nine organization-role tests named in Task B11 | An owner in no account tests a client's role | B11 |
-| `integrations/rbac/developer_onboards_client_db_test.go` | the onboarding test | A developer nobody placed grants a client's group its apps | B4; rewritten in B12 |
+| `component/grpc/my_access_grant_test.go` | `TestMyAccessResolvesGrantFromSessionActor` ("operator from user row"), `TestApplyAccessGrantCarriesTheStaffFlag` | An owner's reply is `every_account` with no ids | B2; rewritten in B14 |
+| `component/identity/roletest/service_db_test.go` | the nine organization-role tests named in Task B12 | An owner in no account tests a client's role | B12 |
+| `integrations/rbac/developer_onboards_client_db_test.go` | the onboarding test | A developer nobody placed grants a client's group its apps | B4; rewritten in B13 |
 | `integrations/accounts/*_db_test.go` | export and move tests | The cluster owner exports and moves any client account | B5 |
 | `integrations/identity` | any database test that transfers a leaver's rows in a client account as a cluster owner who is in none | Every row moves | B3; B8 makes the skip the stated answer |
-| `clients/os/test/accounts/clientScope.test.tsx`, `organization.test.tsx`, four `harness.tsx` | staff sessions built with `everyAccount: true` | Staff choose among all clients | B13 |
-| `unattended_callers_test.go` (repository root) | `TestOnlyTheServersOwnEntryPointsMarkUnattendedWork` | Two entry points call the mark, and the file that defines it | Fails when a caller is added; its list is edited in B4 (one file), B9 (ten) and B10 (one) |
+| `clients/os/test/accounts/clientScope.test.tsx`, `organization.test.tsx`, four `harness.tsx` | staff sessions built with `everyAccount: true` | Staff choose among all clients | B14 |
+| `unattended_callers_test.go` (repository root) | `TestOnlyTheServersOwnEntryPointsMarkUnattendedWork` | Two entry points call the mark, and the file that defines it | Fails when a caller is added. B4 adds one file to its list; B9 rewrites the test (one entry per component, with the borrow's name and the number of its call sites); B10 adds one entry |
 | `component/campaigns/email_pages_org_db_test.go` | `TestEmailPagesShowAnOrganizationTheAutomationOwnerDidNotCreate`, `TestAnAutomationEmailNamesAnOrganizationItsOwnerDidNotCreate` | A developer's automation mails for an organization that person is not in | B3; rewritten in B9 |
 | `component/campaigns/delivery_organization_db_test.go`, `newsletter_shopper_owner_db_test.go` | three tests named in Task B9, Step 4 | An owner-role person sends for a client account they created | B3 only if the creator does not end up in the account; B9 |
 | `component/pipelinerun` | any test that asserts the context of a run write (`grep -n ContextWithRowVersionFence component/pipelinerun/*_test.go`) | The fence is set where the caller holds the run | Does not break (the fence is unchanged, the mark is added beside it); checked in B9 |
 | `component/auth/unattended_test.go` | `TestAnUnattendedAccountIsCarriedBare`, `TestABlankUnattendedAccountMarksNothing`, `TestTheCallAccountIsNotAnUnattendedMark` | A mark set and read on one context | Do not break (the actor does not change between the mark and its read); checked in B1 |
 | `component/automations/authored_*_test.go` (`authored_scheduler_test.go`, `authored_origin_firing_test.go`, `authored_owner_gate_test.go`, `authored_breaker_test.go`) | every test that fires an authored automation on an event | The event's fields are bound and the automation runs | Do not break: they build the scheduler with no `TriggerGate`, which is ungated; checked in B7 |
 | `test/clustere2e/email_rule_firing_db_test.go`, `email_rule_arming_db_test.go` | the firing and arming tests | A rule's author fires for rows of the rule's account | B2 or B3 if the author is primary staff outside that account; green again at B9 (the resolver and the mark), rewritten there only if still red |
+| `component/memql/client_boundary_pass_db_test.go` | every test that calls `RunClientBoundaryPass` | It answers `(done, err)` | B11 changes the result (the plan it wrote comes first); the tests are updated for that and nothing else |
+| `app/*surface*_test.go`, `component/server/shopper_handler*_test.go`, `access_handler*_test.go`, the calls handlers' tests | a site read as the owner the edge stamped, in a fixture where that owner is an owner-role or developer person and the site records a client account they are not in | The site is found | B2 (the site's own row has no owner arm); green again at B9 with no edit |
 | `integrations/library/share_db_test.go` | the share tests | Anybody offered by the directory can be shared with | B3 only where the recipient is primary staff outside the file's client account; B10 |
-| `packs/wholesalepack`, `packs/reviewspack`, `integrations/calls` | database tests whose rows name a person who is primary staff outside the row's account | The borrowed person writes | B3; B9 marks the three paths, B14 fixes any other fixture |
-| the files listed in Task B14 | fixture rows that name a client account, read or written by an operator who is in none | found by the matrix | B2 or B3; rewritten in B14 |
+| `packs/wholesalepack`, `packs/reviewspack`, `integrations/calls`, `integrations/siteaccess`, `component/packages`, `component/pipelinerun`, `component/campaigns` | database tests whose built or record rows name a person who is primary staff outside the row's account (the usual fixture: an owner-role user who owns a client's site, package or campaign and was never placed) | The server's work in that person's name is done | B2 or B3; green again at B9 with no edit where the path is the row's own work; B15 fixes a fixture only where a PERSON acts outside their accounts |
+| the files listed in Task B15 | fixture rows that name a client account, read or written by an operator who is in none | found by the matrix | B2 or B3; rewritten in B15 |
 
-Not found by reading and left to B14: every other package's tests. A grep for test
+Not found by reading and left to B15: every other package's tests. A grep for test
 files that create a client account finds about 180; with recording off, only the ones
 whose fixture rows NAME an account (organization-owned kinds, pipelines, the packs) can
 change.
 
 ## Risks and what would prove them wrong
 
-1. **A borrow that stops in production and that no test reaches.** The server acts in a
-   person's name in about 150 places. Twenty-one were walked by this plan, the audit
-   read the rest, and Task B9 decides the thirty that matter: ten files marked there,
-   one in Task B4 and one in Task B10; a person's own send, automation, agent work and
-   preview refused on purpose; seven stated limits. Both walks were made by reading, at
-   two commits, while other sessions were editing the tree. What they can miss: a path
-   that borrows through a helper nobody opened, a pack or bundle outside this
-   repository, and anything written after the audit. Caught by the tests of B9 and B10
-   for what was found, by the matrix of B14 for what a test exercises, and by nothing
-   else. Before release: count rows of the record kinds (the eight named, wholesale
-   applications, review requests, calls rooms) under a client account whose owner is
-   primary staff and not in it. Zero means none of the marks and none of the limits is
-   live on the day.
-2. **Three small mechanisms that many things now rest on.** (a) The request's scope is
-   memoised per mark (Task B2), because a mark can be added inside a request; if that
-   is wrong a marked firing reads nothing, or one mark's scope answers for another. (b)
-   The mark belongs to one borrow (Task B1); a caller that marks before it borrows gets
-   no mark at all, silently, and its work is refused as if nothing had been planned.
-   (c) The engine's own read of an account (`RecordedAccountOfRow`, Task B7) is the
-   server's word in three places. Caught by `TestAMarkAddedInsideARequestIsSeenByItsScope`
-   (B2), `TestTheMarkHoldsOnlyForThePersonItWasSetFor` (B1), the "with the mark removed
-   by hand" half of every marked path's test (B9, B10), and
+1. **Server work that stops because of who a row names.** With nothing changing owner,
+   a built row whose owner is outside its account is a normal state, and every place the
+   server borrows that owner had to be found and marked: about 150 sites, read at
+   several commits while other sessions were editing the tree, of which Task B9 marks
+   the ones that act for a client's row. Before this ruling most of them were "the
+   current owner, who is in the account"; now each is load-bearing. The first read of a
+   site on a storefront, an access code or a call is the sharpest: unmarked, a client's
+   whole deployable answers "no site". Caught by the tests of B9, component by
+   component, each with its "mark removed by hand" half, and by
+   `TestAShopperFormAnAccessCodeAndACallWorkOnASiteWhoseOwnerIsNotInTheAccount`. Not
+   caught: a path nobody listed and no test reaches. Before release, on production's
+   data: list every built row under a client account whose owner is primary staff and
+   not in it (there will be some: that is what the placement is for), and exercise one
+   of each kind on a copy.
+2. **The marks are wide.** A dozen files now mark, through one borrow per component
+   with dozens of call sites behind them, where the owner approved two. Each call is a
+   way for a primary person's borrowed name to reach a client account that has not
+   admitted them, bounded by the handler around it and by the account it read off a
+   row. Three mechanisms carry all of it: the mark holds for one borrow only (B1), a
+   request's scope is memoised per mark (B2), and the engine's own read of an account
+   (B7). A caller that marks before it borrows gets no mark, silently. Caught by the
+   gate, which counts every call site of every component's borrow, by
+   `TestTheMarkHoldsOnlyForThePersonItWasSetFor` (B1),
+   `TestAMarkAddedInsideARequestIsSeenByItsScope` (B2), and
    `TestARuleKeepsFiringWhenItsAuthorIsNotInTheAccount` (B9), which must fire through
-   the builtin. A reviewer should read those four before anything else in Tasks B7 to
-   B10.
-3. **Fourteen callers of the unattended mark where the owner approved two, and an email
-   rule that keeps acting for a person the account removed.** Each caller is a way for a
-   primary person's borrowed name to reach a client account that has not added them.
-   All twelve additions have a member of the public, a provider, a client's own
-   automation, a client's own staff or the server's bookkeeping on the other end, take
-   their account from a row, a signed link or the engine's own read, and are bounded by
-   the handler's code. The email rule reaches furthest: it keeps reading and sending in
-   a client account in the name of somebody that account removed, until its owner turns
-   the rule off and on. These are decisions made for the owner and are put to him (Task
-   B15). If he refuses one, its row in Task B9's table becomes a limit and its test is
-   turned round.
-4. **Every staff request now reads who they are in.** One user row, the account rows,
+   the builtin. A reviewer should read those and the gate before anything else in Tasks
+   B7 to B10.
+3. **What only an owner can do, with the owner outside.** A client's rule keeps sending
+   and nobody in the account can turn it off and on; a pipeline is in nobody's
+   owner-keyed list; a package's source cannot be changed; a calls deployable's keys are
+   its owner's. None of that is new, and all of it now lasts, because the person is not
+   coming back by a hand-on. A campaign send the outside owner queued still goes out.
+   These are stated limits with a test each (B9) and the first question on the owner's
+   list (B16): how ownership of a built thing should move, kind by kind.
+4. **Between the deploy and the owner's click, primary people work in fewer accounts
+   than they did the day before.** The boundary is on from the deploy and the placement
+   waits for the cluster owner. Until he runs it, a developer who built a client's site
+   cannot open it. The run happens once, can move a client account to the primary owner,
+   and writes memberships under the account authority lock. Caught by
+   `TestThePreviewWritesNothingAndTheRunDoesWhatItShowed`, `TestTwoReplicasRunItOnce` and
+   `TestTheRunSeesAChangeMadeAfterThePreview` (B11). Not caught by any test: that he
+   knows to do it. The deploy's own notes must say so first (Task B16).
+5. **Every staff request now reads who they are in.** One user row, the account rows,
    the person's own membership rows and their groups, on every request, cache hits
    included; and for a person in at least one client account, one read of the five
    directory concepts on a request that decides anything in such an account. Before,
@@ -3052,21 +3344,21 @@ change.
    `TestAStreamReadsMembershipAtMostOncePerWindow` (B6) pins the stream. None of those
    says what it costs under production's load: measure statements and time per read for
    a judged caller, before and after, on a database shaped like production's.
-5. **The shell shows staff the wrong things.** A primary person's `MyAccess` reply
+6. **The shell shows staff the wrong things.** A primary person's `MyAccess` reply
    changes shape and they start receiving per-organization answers, which flips ten
    reads of `everyAccount` and every `holdsForOrganization` call for them. Caught by the
-   B13 tests; the untied-row case by `holdsForOrganization.test.ts`. What they do not
+   B14 tests; the untied-row case by `holdsForOrganization.test.ts`. What they do not
    catch is a surface nobody listed: walk the Users, Identity, Deployables, Pipelines,
    Email and Accounts apps as a primary developer in one client account before the push.
-6. **The SQL predicate and the row gate disagree, and a page comes back short.** Both
+7. **The SQL predicate and the row gate disagree, and a page comes back short.** Both
    read one lowered expression, so they can only disagree where SQL and Go read a jsonb
    value differently. Caught by `TestTheBoundarySqlMatchesTheRowGate` (B1, nine account
    shapes) and `TestAPageOfAKindWithAClientsRowsComesBackFull` (B2).
-7. **A cached answer outlives a removal, on this replica or another.** Caught by
+8. **A cached answer outlives a removal, on this replica or another.** Caught by
    `TestBeingAddedOpensTheClientsRowsOnAnotherReplica` (B2), which adds and removes with
    no wait, and `TestAnUndeclaredKindIsCutForAJudgedReaderOnly` (B2) for the kinds whose
    key carries no actor.
-8. **The server's own actors are judged and something stops.** They are told apart by
+9. **The server's own actors are judged and something stops.** They are told apart by
    id prefix and by `Synthetic`. Caught by `TestWhoTheBoundaryJudges` (B1),
    `TestTheClusterActingStillWritesAClientsRows` (B3) and
    `TestAuthoredAutomationsOfAClientAreStillRearmed` (B2). A new owner-role actor whose
@@ -3074,7 +3366,7 @@ change.
    `AccessContext` with an operator role would close that, and is not in this plan.
    Every such actor found by reading today is under `system:` or `cluster:`, except the
    one Task B2 flags.
-9. **A person seen at a lower role than their own is not judged.** A context built by
+10. **A person seen at a lower role than their own is not judged.** A context built by
    hand as `{UserId: person, Role: writer}` with neither `Unranked` nor `RoleStandIn`
    (the authoring writers, `app/mcp_automation_runner.go:281`, restored work under a
    lower ceiling) takes the member path, where a membership that does not place them
@@ -3084,16 +3376,17 @@ change.
    this is the answer). A test that plants such a
    membership for a developer and reads through `AuthorContext` (judged, has
    `RoleStandIn`) and through the hand-built form shows the difference.
-10. **A leaver's skipped rows stay with the leaver, and a transfer may already be
+11. **A leaver's skipped rows stay with the leaver, and a transfer may already be
     claiming moves that did not happen.** Task B8 makes the transfer finish and say what
-    it left; if Task A3's test confirms that the engine puts the old owner back on an
-    account's shared rows, B8 also stops counting those as moved and does not fix it. Rows
-    left behind are owned by somebody who is gone until a person in that account moves
-    them, and work that borrows a deactivated owner is refused, as on `main`.
+    it left. The engine puts the old owner back on an account's shared rows (confirmed
+    on `main`), so B8 also stops counting those as moved, and moves none. A leaver's
+    built rows therefore go on naming somebody who is gone. What the server does in a
+    deactivated person's name is what it does on `main`: the boundary does not judge
+    them, so no mark changes it.
     `TestATransferMovesWhatItMayAndListsWhatItSkipped` and
     `TestARowTheEngineKeptIsReportedAsNotMoved` (B8) pin the answers; the screen that runs
     a transfer must show the list, which is not in this plan.
-11. **A nested call under another actor inherits the outer caller's account scope.**
+12. **A nested call under another actor inherits the outer caller's account scope.**
     The request's scope is resolved once per unattended account, for the first actor
     that asks (`accountScopeFromContext`, `rowauthz_account.go:317`), and a call made
     under borrowed authority inside that request reuses it. Today an operator's outer
@@ -3101,45 +3394,49 @@ change.
     borrows; after Task B2 the outer scope is that person's accounts, and a nested
     borrowed read that relied on the account arm returns less. Nothing opens: the
     boundary's own predicate is per actor (Task B1). It is also why the engine's read of
-    a rule's account is not an `Execute` (Task B9): a system actor resolving the shared
+    a row's account is not an `Execute` (Task B7): a system actor resolving the shared
     scope first would hand every account to the reads that follow. Not found by reading
-    where else it bites; the matrix of B14 is what shows it.
-12. **Nobody is in an archived client account.** `clientAccountRoles` counts active
+    where else it bites; the matrix of B15 is what shows it.
+13. **Nobody is in an archived client account.** `clientAccountRoles` counts active
     accounts, so once a client account is archived its rows are read by no primary
     person, its owner included, and it cannot be exported. Today staff still read them.
     `TestAnArchivedClientAccountsRowsAreReadByNobodyFromThePrimarySide` (B2) states it;
-    the documents of B15 must say "export before archiving".
+    the documents of B16 must say "export before archiving".
 
 ## Questions for the controller
 
-None blocks. Every question put so far is answered and folded in. Four things the
-controller should know about how the last rulings were carried out.
+None blocks. Everything ruled is folded in. Five things the controller should know
+about how the last rulings were carried out; each can be struck without touching the
+rest.
 
-1. **An email rule's bundle is not recorded under the rule's account.** The ruling on
-   authored automations lets one "recorded under a client account" keep receiving that
-   account's rows, with the email rule as its main case. A rule's bundle is created by
-   the person who turns the rule on, from their own session, and a primary person's own
-   call acts in the primary account (`call_account.go:95`); with account recording off
-   it records nothing at all. So the bundle's own row cannot be what admits the rule's
-   account. Task B7 therefore lets an integration name the account of an automation it
-   generated (`SetAuthoredAccountResolver`, the shape of the existing pause listener),
-   and Task B9 registers the rule's own account for a rule's bundle. Without it the
-   gate would stop exactly the rule the earlier ruling keeps running.
-2. **Calls media signalling is marked, not repointed.** The site's current owner is not
-   in hand on that path: the media routes authenticate a media token and hold the room
-   row, which has the site's id and the room's owner and no account. So the account is
-   read by the engine itself, on the first save of a room's journal only. That is the
-   second place a read is made to learn a mark's account, after the email rule.
-3. **A share's notice is marked for a recipient who may read the file.** After the
-   refusals the ruling asks for, one path could still fail half way: a primary person
-   who is in the account as a Viewer may read the file, and the notice written in their
-   name is a new row filed by a Viewer. Task B10 marks that one write, which makes
-   `integrations/library/share.go` the fourteenth caller on the gate's list. Opening a
-   shared file also asks again, so a recipient removed after the share stops opening it.
-4. **Two things that predate this plan were found and left alone, and are on the
-   owner's list.** A whole-user transfer stops where it stands at an organization-owned
-   row with no account (`organization_required`). And a rule turned on by a client's own
-   member stops when that member leaves the account.
+1. **A campaign's queued send is the row's own work, not a person's wish.** The ruling
+   keeps a send "that a person asked for" refused when that person is outside. The job
+   does not record who asked: `startSend` writes `CampaignOwnerUserID: campaign.OwnerUserID`
+   (`capabilities.go:283`). With nothing changing owner, refusing the drain when that
+   owner is outside would stop the client's own people sending their own campaign, so
+   the drain is marked. What stays a person's wish is a single send made by hand, whose
+   delivery names the sender. The cost: a send the outside owner queued before the
+   account removed them cannot be told apart, and goes out. Telling them apart needs
+   the job to record who pressed Send, which is a new field and is not planned.
+2. **The gate.** One unexported borrow per component, one listed file per component,
+   and the gate pins the number of call sites of each borrow, so a new caller inside a
+   component still trips it. Rewritten on `go/parser`, which also closes the comment
+   filter the review found. `shopper_handler.go`, `access_handler.go` and
+   `library/share.go` keep one direct call each.
+3. **The three public surfaces read the site before any mark.** That is where a
+   deployable whose owner is outside would have failed first. They try the plain read,
+   and only when it is empty ask the engine for the site's account, mark, read again,
+   and require the row's owner to equal the stamped owner (under a mark the account's
+   arm could admit somebody who is not the owner). No extra read for a site whose owner
+   is in its account.
+4. **`RunClientBoundaryPass` gains a first result** (the plan it wrote), so Push A's
+   tests of it are updated for the signature. The preview and the run share one
+   decision function; the run recomputes under the locks, so its answer can differ from
+   a preview read earlier, and the panel shows the answer.
+5. **An email rule can only be armed by a cluster role that may author** (`activate.go:143`),
+   so a client's own member never arms one. The earlier note that such a member's rule
+   stops when they leave was wrong and is gone; what is true is the limit in Task B9:
+   nobody but the rule's owner can turn it off and on.
 
 ---
 
