@@ -84,6 +84,11 @@
         "icon": "$(preview)"
       },
       {
+        "command": "memql.productivity.email.exportToPackage",
+        "title": "Export to the package",
+        "category": "MemQL"
+      },
+      {
         "command": "memql.productivity.email.source",
         "title": "Email Source",
         "category": "MemQL",
@@ -247,6 +252,11 @@
           "command": "memql.productivity.email.source",
           "when": "resourceFilename =~ /\\.email\\.json$/i",
           "group": "navigation@2"
+        },
+        {
+          "command": "memql.productivity.email.exportToPackage",
+          "when": "resourceFilename =~ /\\.email\\.json$/i",
+          "group": "2_email@4"
         },
         {
           "command": "memql.productivity.email.split",

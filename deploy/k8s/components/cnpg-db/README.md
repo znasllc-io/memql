@@ -145,3 +145,7 @@ ObjectStore's `azureCredentials` block with `inheritFromAzureAD: true`.
   the two-`.so` upgrade choreography, and the tag constraint
 - [`docs/internal/ops/timescaledb-license-compliance.md`](../../../../docs/internal/ops/timescaledb-license-compliance.md)
   — why Community edition, and the positioning it obliges
+- [`deploy/k8s/components/recovery-bundle`](../recovery-bundle/README.md) — the
+  nightly sealed copy of the Secrets and restore configuration, written beside
+  this component's backups ten minutes after them; the backups hold the data,
+  the bundle what a rebuild needs besides

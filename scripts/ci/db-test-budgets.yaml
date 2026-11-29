@@ -21,7 +21,17 @@ classes: |
   # on the tree before it. Give the suite headroom; keep every test and its
   # operation deadlines.
   db      memql     component/memql     1200s    serial    2
-  db      packages  component/packages  300s     -         1
+  # 300s until 2026-11-29. The package hardening (908dee8d2) and the email
+  # package work add about twenty package analyses, each booting the engine
+  # over the whole DSL tree, and main's push run for 908dee8d2 exhausted 300s
+  # in db-tests#5 mid-analysis. With each analysis reading the engine's files
+  # once (TestOwnershipReadsTheEnginesFilesOnce,
+  # TestALoadPassBuildsTheFunctionSourceOnce), the whole suite with its
+  # database cases and this lane's flags, side by side on one loaded laptop,
+  # took 698s against 512s on the tree before the hardening: 1.36 times. From
+  # that tree's passes under 300s, expect up to about 410s; 900s keeps twice
+  # that. Keep every test and its operation deadlines.
+  db      packages  component/packages  900s     -         1
   # All 809 Work cases pass in 176.217s on the bounded AKS runner.
   # Give this whole package headroom over the old 180s alarm; keep
   # its operation deadlines, uncached native pass and isolated DB.

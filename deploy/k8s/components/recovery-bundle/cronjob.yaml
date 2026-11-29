@@ -1,0 +1,96 @@
+# The night: `memql recovery-bundle seal` (component/recoverybundle/seal.go
+# says what one run does, in order). It waits for the night's database backup
+# before reading any Secret, so the Secrets spend only the minutes of the seal
+# in this pod's memory, then seals, writes, proves, prunes and records.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: memql-recovery-bundle
+  namespace: memql
+  labels:
+    app.kubernetes.io/name: memql-recovery-bundle
+    app.kubernetes.io/part-of: memql
+spec:
+  # Ten minutes after the 03:00 ScheduledBackup the cnpg-db component ships,
+  # in UTC whatever zone the controller manager runs in. Five fields: a
+  # Kubernetes CronJob's grammar, not the ScheduledBackup's six (seconds
+  # first), so the job does not derive one from the other. An installation
+  # whose backup runs at another time patches this beside it.
+  schedule: "10 3 * * *"
+  timeZone: Etc/UTC
+  # One run at a time; a second run the same night (kubectl create job
+  # --from=cronjob/memql-recovery-bundle) writes under a name of its own and
+  # overwrites nothing.
+  concurrencyPolicy: Forbid
+  # A controller that was down at 03:10 still starts the night within ten
+  # minutes; later than that the next night is the run.
+  startingDeadlineSeconds: 600
+  successfulJobsHistoryLimit: 2
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      # The subcommand waits at most --wait (2h) for the backup and ends itself
+      # 20 minutes after that (8400 s), then writes the night's status: 9000 s
+      # leaves that write its time, so a stuck API server still gets its
+      # envelope and its record out instead of a kill with nothing said.
+      activeDeadlineSeconds: 9000
+      # One shot a night: the next night repeats nothing, and a retry would
+      # read every Secret again for the same answer.
+      backoffLimit: 0
+      ttlSecondsAfterFinished: 86400
+      template:
+        metadata:
+          # The NAME label alone, and not part-of=memql: the node PodMonitor
+          # scrapes every pod carrying that, and this one serves nothing.
+          labels:
+            app.kubernetes.io/name: memql-recovery-bundle
+        spec:
+          serviceAccountName: memql-recovery-bundle
+          # The ServiceAccount mounts no token by default; this pod is the one
+          # place it is mounted.
+          automountServiceAccountToken: true
+          restartPolicy: Never
+          # 65532 is the runtime image's nonroot user. No nodeSelector and no
+          # toleration: a pool name is one installation's value, which its
+          # overlay adds (README.md).
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: seal
+              image: acrmemql.azurecr.io/memql-bff:0.9.9
+              command: ["/app/memql", "recovery-bundle", "seal"]
+              # An installation APPENDS to this list from its overlay
+              # (--namespaces, --offsite-secret, --expect-key-fingerprint,
+              # --exclude, --retention; the README has the patch), which needs
+              # it to exist.
+              args:
+                - --cluster=memql-db
+                - --container=memql-recovery-bundles
+              env:
+                # The installation's namespace, the default for --namespace. The
+                # job reads everything else, the master key among it, through the
+                # API: no env var and no mount carries or shows a value.
+                - name: POD_NAMESPACE
+                  valueFrom:
+                    fieldRef:
+                      fieldPath: metadata.namespace
+                # Under the 512Mi limit, so the collector works before the kernel
+                # does. During the proof the sealed file, its read-back, the opened
+                # payload and its decoded form are live at once, which near the
+                # 64 MiB payload cap is several times the payload. Measured on
+                # 2026-11-28: a night sealing 59 MiB of incompressible values
+                # (the worst case; real values compress) held about 290 MiB live
+                # at its peak, so the full cap is about 320 MiB.
+                - { name: GOMEMLIMIT, value: "400MiB" }
+              resources:
+                requests: { cpu: 20m, memory: 64Mi }
+                limits: { cpu: 500m, memory: 512Mi }
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: [ALL]

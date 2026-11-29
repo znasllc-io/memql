@@ -292,6 +292,8 @@ func abandonedMessage(row map[string]any, last time.Time) string {
 	switch rowString(row, "status") {
 	case StatusRolling:
 		changed = "no site was published, but the DSL it carried may already be live"
+	case StatusSeedingEmail:
+		changed = "no site was published, but the DSL it carried may already be live, and some of its emails may already be in the organization (a seeded email is a draft or a version that waits, and seeding again finishes the rest)"
 	case StatusPublishing:
 		changed = "the DSL it carried may already be live, and some sites may already be serving the new version"
 	}

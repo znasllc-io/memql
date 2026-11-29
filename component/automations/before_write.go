@@ -31,7 +31,7 @@ type BeforeWriteConfig struct {
 
 var beforeWritesTotal = promauto.NewCounterVec(prometheus.CounterOpts{Name: "memql_automation_before_writes_total", Help: "Before-write automation bodies applied to incoming rows."}, []string{"automation"})
 
-func (l *Loader) prepareBeforeWrite(a *Automation) error {
+func (l *Loader) prepareBeforeWrite(a *Automation, sources functionSourceOf) error {
 	b := a.BeforeWrite
 	if b == nil {
 		for _, s := range a.Steps {
@@ -62,7 +62,7 @@ func (l *Loader) prepareBeforeWrite(a *Automation) error {
 		}
 		properties = obj.Properties
 	}
-	reg := newFunctionSource(l.functions, l.registry).Registry()
+	reg := sources().Registry()
 	var pure func(string, map[string]bool) bool
 	pure = func(name string, seen map[string]bool) bool {
 		if seen[name] {

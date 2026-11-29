@@ -655,6 +655,8 @@ export function stageWord(status: string): string {
       return "Staging MemQL";
     case "rolling":
       return "Rolling";
+    case "seeding_email":
+      return "Seeding emails";
     case "publishing":
       return "Putting files in place";
     default:

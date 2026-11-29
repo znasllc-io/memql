@@ -34,6 +34,7 @@ var stageOrder = []string{
 	StatusBuilding,
 	StatusStagingDsl,
 	StatusRolling,
+	StatusSeedingEmail,
 	StatusPublishing,
 }
 
@@ -57,10 +58,16 @@ const (
 	// the build will refuse it, in a file that has nothing to do with deploys.
 	StatusStagingDsl = "staging_dsl"
 	StatusRolling    = "rolling"
-	StatusPublishing = "publishing"
-	StatusSucceeded  = "succeeded"
-	StatusRefused    = "refused"
-	StatusFailed     = "failed"
+	// StatusSeedingEmail is email as code (email_seed.go): the package's email/
+	// files synced into its organization, after the roll (a template may use
+	// the DSL just rolled) and before the publish. A run enters it only when a
+	// file changed, and it never fails the deploy, so it moves nothing a
+	// visitor is served. Not cancellable: it is past the roll.
+	StatusSeedingEmail = "seeding_email"
+	StatusPublishing   = "publishing"
+	StatusSucceeded    = "succeeded"
+	StatusRefused      = "refused"
+	StatusFailed       = "failed"
 	// StatusAbandoned is the sweep's (epic memql#4900, task memql#4902): a run
 	// that stopped saying it was alive. Terminal, and deliberately NOT a flavour
 	// of failed -- see sweep.go.
@@ -927,6 +934,19 @@ func runDeploy(ctx context.Context, d *Deps, req DeployRequest, pkg map[string]a
 		d.log().Info("packages: this run publishes no serving version, so the DSL domains this package ships are left as they were",
 			"component", "packages.pipeline", logger.Subject(packageDeploymentConcept, out.DeploymentId),
 			"deployment", out.DeploymentId)
+	}
+
+	// ---- seed the package's emails (email as code), never failing the run ----
+	//
+	// After the roll and the DSL domains, before the publish. A package with no
+	// email/ folder never reaches here (seedsEmail), and deploys exactly as it
+	// did before the stage existed; what the stage did is a line per file on
+	// the run's report, a refusal included (email_seed.go). Only the stage's
+	// own status write can stop the run, as every stage's can.
+	if seedsEmail(rep, req.Placements, bundles) {
+		if err := d.seedEmail(ctx, snapshot.Tree, pkg, rep, out); err != nil {
+			return err
+		}
 	}
 
 	// ---- publish ----

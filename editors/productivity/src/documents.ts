@@ -45,7 +45,7 @@ export interface OpenDocument {
   resource: Resource; lease: ConnectionLease; content: Uint8Array; mime: string;
   sourceId: string; kind: string; version: number; revision?: string;
   /** A template's own: its name, organization and status, and its purpose when it has one (none is marketing). */
-  template?: { name: string; accountId: string; status: string; purpose?: string };
+  template?: { name: string; accountId: string; status: string; purpose?: string; pending?: true };
   /** A template MemQL wrote (or is writing) from a description; the others have none. */
   composition?: Composition;
   /** The organizations a Library file is labelled with (artifacts only; empty when it has none). */
@@ -78,6 +78,9 @@ export function isReadOnly(doc: OpenDocument): boolean {
   return !["file", "generated_output", "campaign_template"].includes(doc.kind);
 }
 const text = (row: Record<string, unknown>, field: string) => typeof row[field] === "string" ? row[field] as string : "";
+/** A template row's pendingVersion is a version waiting when it has a content hash; {} is one used or dismissed. */
+const isPendingVersion = (value: unknown): boolean =>
+  typeof value === "object" && value !== null && !Array.isArray(value) && typeof (value as Record<string, unknown>).contentHash === "string" && (value as Record<string, unknown>).contentHash !== "";
 /** What a template opens as: its document when it has one, else the custom email its bodies make, written as every email file is. */
 function templateText(row: Record<string, unknown>): string {
   const document = row.document;
@@ -117,7 +120,9 @@ export class Documents {
       if (!revision) throw new Error("The cluster did not return the template revision.");
       const content = new TextEncoder().encode(templateText(row));
       return { resource, lease, content, mime: "application/json", sourceId: resource.id, kind: "campaign_template", version: 0, revision,
-        template: { name: text(row,"name"), accountId: text(row,"accountId"), status: text(row,"status"), ...(text(row,"purpose") ? { purpose: text(row,"purpose") } : {}) },
+        template: { name: text(row,"name"), accountId: text(row,"accountId"), status: text(row,"status"), ...(text(row,"purpose") ? { purpose: text(row,"purpose") } : {}),
+          // Email as code: a newer version from the package waits exactly when pendingVersion has a content hash.
+          ...(isPendingVersion(row.pendingVersion) ? { pending: true as const } : {}) },
         ...(readComposition(row.composition) ? { composition: readComposition(row.composition) } : {}) };
     }
     const artifact = (await this.api.execute(lease, "libraryArtifactById", buildLibraryArtifactById({ artifactId: resource.id })))[0];

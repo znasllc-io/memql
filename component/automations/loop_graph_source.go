@@ -20,6 +20,7 @@ package automations
 import (
 	"sort"
 	"strings"
+	"sync"
 
 	memoryNodes "github.com/znasllc-io/memql/component/database/memory-nodes"
 	"github.com/znasllc-io/memql/component/language/ast"
@@ -53,6 +54,32 @@ func (s registrySource) Registry() work.Registry { return s.reg }
 // (newFunctionSource).
 func NewFunctionSource(fns *memql.FunctionRegistry) FunctionSource {
 	return newFunctionSource(fns, nil)
+}
+
+// buildFunctionSource is how the loader builds a function source: a variable
+// so a test can count the builds a load pass makes
+// (TestALoadPassBuildsTheFunctionSourceOnce).
+var buildFunctionSource = newFunctionSource
+
+// functionSourceOf hands a compile the function source it reads: one load
+// pass's, or a fresh one for a compile outside a pass.
+type functionSourceOf func() FunctionSource
+
+// freshFunctionSource builds a function source for one compile.
+func (l *Loader) freshFunctionSource() FunctionSource {
+	return buildFunctionSource(l.functions, l.registry)
+}
+
+// passFunctionSource is the function source one load pass hands every
+// automation it compiles and its loop check, built on first use. A pass reads
+// registries no automation's compile changes, and building a source walks
+// every function the engine has: built per automation, as each compile did
+// before 2026-11-29, a pass cost automations times functions, about a second
+// of every package analysis on a laptop and as much at every node start. A
+// second pass builds its own, because the registries may have changed between
+// passes (TestALoadPassBuildsTheFunctionSourceOnce).
+func (l *Loader) passFunctionSource() functionSourceOf {
+	return sync.OnceValue(l.freshFunctionSource)
 }
 
 // newFunctionSource is NewFunctionSource reading each mutation's concept from

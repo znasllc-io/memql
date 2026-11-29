@@ -23,7 +23,7 @@ export interface HeadInput {
 }
 
 /** The stages a run is AT while it moves. Mirrors the pipeline's non-terminal set. */
-const IN_FLIGHT = new Set(["analyzing", "building", "staging_dsl", "rolling", "publishing"]);
+const IN_FLIGHT = new Set(["analyzing", "building", "staging_dsl", "rolling", "seeding_email", "publishing"]);
 
 /**
  * headStateFor names the row of the table this page is on, or null when the

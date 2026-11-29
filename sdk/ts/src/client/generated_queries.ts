@@ -13607,6 +13607,32 @@ QueryClient.prototype.templateById = function (this: QueryClient, args: Template
   return this.executeNamed("templateById", buildTemplateById(args), opts);
 };
 
+/** The template an organization's package sync made from one package file, for the seed stage and the export: the row with this package and path in its sync record. It answers the template's revision, lifecycle, composition, sync record and waiting version, and none of its content. Newest first and one row, so a stray duplicate can never make a sync ambiguous. The concept's account tier answers a template outside the caller's organizations as not found. Owned. */
+// Bound concept: v1:campaigns:template (machine-readable: BoundConcepts["templateForPackage"] in generated_concepts.ts).
+export interface TemplateForPackageArgs {
+  accountId: string;
+  package: string;
+  path: string;
+}
+
+export function buildTemplateForPackage(args: TemplateForPackageArgs): string {
+  const parts: string[] = [];
+  parts.push("accountId: " + renderMemQLValue(args.accountId));
+  parts.push("package: " + renderMemQLValue(args.package));
+  parts.push("path: " + renderMemQLValue(args.path));
+  return "query templateForPackage(" + parts.join(", ") + ")";
+}
+
+declare module "./query.js" {
+  interface QueryClient {
+    templateForPackage(args: TemplateForPackageArgs, opts?: QueryCallOptions): Promise<Result>;
+  }
+}
+
+QueryClient.prototype.templateForPackage = function (this: QueryClient, args: TemplateForPackageArgs = {} as TemplateForPackageArgs, opts?: QueryCallOptions): Promise<Result> {
+  return this.executeNamed("templateForPackage", buildTemplateForPackage(args), opts);
+};
+
 /** The template an organization published from one Library file, for campaignSaveTemplate and the editors that open a file: publishing a file again updates this template, so there is one per organization and file. It answers the template's id and its revision (createdAt) and nothing of its content, which templateById reads. Newest first and one row, so a stray duplicate can never make a save ambiguous. The concept's account tier answers a template outside the caller's organizations as not found, so the file id is not a way into somebody else's templates. Owned. */
 // Bound concept: v1:campaigns:template (machine-readable: BoundConcepts["templateForSource"] in generated_concepts.ts).
 export interface TemplateForSourceArgs {
@@ -13679,6 +13705,28 @@ declare module "./query.js" {
 
 QueryClient.prototype.templatesBrowse = function (this: QueryClient, args: TemplatesBrowseArgs = {} as TemplatesBrowseArgs, opts?: QueryCallOptions): Promise<Result> {
   return this.executeNamed("templatesBrowse", buildTemplatesBrowse(args), opts);
+};
+
+/** An organization's templates as an email export lists them, a page at a time: which template, its name, its lifecycle and its sync record, and none of its content, which the export reads one template at a time with templateById. Oldest first, so a template saved while the pages are read is met again rather than passed over. The concept's account tier answers an organization outside the caller's as none. Owned. */
+// Bound concept: v1:campaigns:template (machine-readable: BoundConcepts["templatesForAccount"] in generated_concepts.ts).
+export interface TemplatesForAccountArgs {
+  accountId: string;
+}
+
+export function buildTemplatesForAccount(args: TemplatesForAccountArgs): string {
+  const parts: string[] = [];
+  parts.push("accountId: " + renderMemQLValue(args.accountId));
+  return "query templatesForAccount(" + parts.join(", ") + ")";
+}
+
+declare module "./query.js" {
+  interface QueryClient {
+    templatesForAccount(args: TemplatesForAccountArgs, opts?: QueryCallOptions): Promise<Result>;
+  }
+}
+
+QueryClient.prototype.templatesForAccount = function (this: QueryClient, args: TemplatesForAccountArgs = {} as TemplatesForAccountArgs, opts?: QueryCallOptions): Promise<Result> {
+  return this.executeNamed("templatesForAccount", buildTemplatesForAccount(args), opts);
 };
 
 /** Territories for a store. */

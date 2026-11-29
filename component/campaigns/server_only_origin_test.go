@@ -202,3 +202,31 @@ func TestOrdinaryWritesAreNotStamped(t *testing.T) {
 func (e *originEngine) OrganizationCapable(context.Context, string, string, string) bool {
 	return false
 }
+
+// TestSeedPackageEmailRefusesAClientBeforeAnythingElse: the seed builtin has no
+// @serverOnly (a builtin cannot carry it), so the handler is the gate. A call
+// with ordinary origin is refused for its origin before anything is read, even
+// one that names everything a seed needs, and one with internal origin passes
+// the gate (and is refused for what it leaves out, still before any read).
+func TestSeedPackageEmailRefusesAClientBeforeAnythingElse(t *testing.T) {
+	engine := &originEngine{}
+	w := newTestWorker(t, engine, &recordingSender{})
+	w.templateGate, w.brandGate = (&layoutGateLog{}).acquire, (&layoutGateLog{}).acquire
+	client := auth.ContextWithUserActor(context.Background(), testOwner)
+	everything := map[string]any{"accountId": "acme", "package": "acme-site", "templates": []any{
+		map[string]any{"path": "templates/welcome.email.json", "name": "Welcome", "document": map[string]any{}, "contentHash": strings.Repeat("a", 64)},
+	}}
+	if _, err := w.handleSeedPackageEmail(client, everything, 0); err == nil || !strings.Contains(err.Error(), "refuses a call from a client") {
+		t.Fatalf("client call: %v", err)
+	}
+	if n := len(engine.calls); n != 0 {
+		t.Fatalf("a client's call read or wrote %d times before it was refused", n)
+	}
+	ctx := auth.ContextWithInternalOrigin(context.Background())
+	if _, err := w.handleSeedPackageEmail(ctx, map[string]any{}, 0); err == nil || strings.Contains(err.Error(), "refuses a call from a client") || strings.Contains(err.Error(), "not available yet") {
+		t.Fatalf("internal call: %v", err)
+	}
+	if n := len(engine.calls); n != 0 {
+		t.Fatalf("an internal call with nothing in it read %d times", n)
+	}
+}

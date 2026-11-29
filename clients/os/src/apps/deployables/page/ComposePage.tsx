@@ -1,4 +1,5 @@
 import { accountDeployableDomain } from "../../accounts/defaults";
+import { accountName } from "../../accounts/rows";
 import { RecordListSkeleton } from "../../../kit/RecordListSkeleton";
 import { runIsCancellable } from "./acts";
 import { archivePackage, deactivateDeployable, cancelDeployment } from "../packages/calls";
@@ -248,6 +249,9 @@ export function ComposePage(props: ComposePageProps) {
     if (defaultAccountId && !accountChosenManually) setAccountId(held => held || defaultAccountId);
   }, [defaultAccountId, accountChosenManually]);
   const sourceAccountId = parked?.pkg.accountId || fixedSource?.accountId || pickedAccountId || defaultAccountId;
+  // The organization a package's emails are seeded into: the source's own.
+  const sourceAccount = accounts.find((account) => account.id === sourceAccountId);
+  const organizationOfSource = sourceAccount ? accountName(sourceAccount) : undefined;
   // Reuse only this person's exact ownership and GitHub access tuple. The
   // same repository may be registered through another identity or account.
   const matchingPackage = draft.choice === "repo" && draft.repoUrl
@@ -861,7 +865,7 @@ export function ComposePage(props: ComposePageProps) {
         }
         return (
           <div className="os-stop-body">
-            <ReportView report={report} only={only} />
+            <ReportView report={report} only={only} organization={organizationOfSource} />
           </div>
         );
       case "whereItLives":

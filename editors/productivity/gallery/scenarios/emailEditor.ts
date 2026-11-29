@@ -13,7 +13,7 @@ const C = EMAIL_COPY.editor;
 const ACME = { id: "acme", name: "Acme Co" };
 const CONNECTED = { type: "context", connected: true, organization: ACME, choices: [] };
 
-type Act = "connect" | "openSource" | "saveToMemQL" | "publish" | "cancel" | "retry";
+type Act = "connect" | "openSource" | "saveToMemQL" | "publish" | "cancel" | "retry" | "dismissVersion" | "useVersion";
 const bar = (state: string, acts: Act[], more: { meta?: string; writing?: true } = {}) => ({ type: "bar", state, acts, ...more });
 const restore = (state: Record<string, unknown>) => ({ type: "restore", state });
 const shown = (fixture: EmailFixture) => ({ type: "document", version: 1, email: fixture.document });
@@ -72,6 +72,13 @@ export function scenarios(fixtures: Fixtures): Scenario[] {
       render: () => page("Calmer mornings.email.json", [restore({ width: "desktop", selected: "intro" }), CONNECTED, draft,
         { type: "notes", notes: ["Left out brochure.pdf: not a picture or text file.", "Left out STAGE B - 1__team.png: a picture over 24 million pixels."] },
         shown(article), rendered(article)], { reveal: "intro" }),
+    },
+    {
+      id: "email-version-waiting",
+      group: GROUP,
+      title: "A newer version from the package waits on the template: the sentence once, Dismiss and Use it",
+      render: () => page("Welcome.email.json", [restore({ width: "desktop", selected: "intro" }), CONNECTED, bar(C.waiting, ["dismissVersion", "useVersion"]),
+        { type: "notes", notes: [C.waitingNote] }, shown(article), rendered(article)], { reveal: "intro" }),
     },
     {
       id: "email-unreachable",

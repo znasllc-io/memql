@@ -83,6 +83,10 @@ func (w *Worker) Capabilities() []memql.IntegrationCapability {
 		{Name: "composeSubmit", Description: "Save a running email composition as its template's draft and finish it. Never publishes.", Handler: w.handleComposeSubmit},
 		{Name: "runComposition", Description: "Run an email composition, the step of the composeEmailRun template: file its material, hand it with three tools to the email composer on the Apps route, and settle the composition when the composer is done. Never publishes.", Handler: w.handleRunComposition},
 		{Name: "composeEmail", Description: "Start an email composition: create a draft template from a built-in layout with the organization's brand kit, marked writing, and open its goal on the Apps route, where MemQL writes the email in Claude Code on the caller's machine. Answers at once. Never publishes.", Handler: w.handleComposeEmail},
+		{Name: "seedPackageEmail", Description: "Sync a package's email files into an organization. Called only by the package deploy.", Handler: w.handleSeedPackageEmail},
+		{Name: "usePackageVersion", Description: "Make a waiting package version current.", Handler: w.handleUsePackageVersion},
+		{Name: "dismissPackageVersion", Description: "Set aside a waiting package version.", Handler: w.handleDismissPackageVersion},
+		{Name: "exportEmail", Description: "Write an organization's templates and brand kit as the files of a package's email/ folder, and record on each the file it now is.", Handler: w.handleExportEmail},
 		{Name: "cancelComposition", Description: "Cancel a writing email composition: ask its goal to stop and fail the composition as Cancelled. The draft stays.", Handler: w.handleCancelComposition},
 		{Name: "retryComposition", Description: "Start a failed email composition again with the request it recorded, under a new goal on the Apps route.", Handler: w.handleRetryComposition},
 		{

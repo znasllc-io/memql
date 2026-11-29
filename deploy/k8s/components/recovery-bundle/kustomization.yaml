@@ -1,0 +1,25 @@
+# The nightly recovery bundle: a CronJob that runs `memql recovery-bundle seal`
+# ten minutes after the database backup, writes one sealed file of every Secret
+# and the restore configuration beside the backups, proves it opens, and
+# records the night in ConfigMap memql-recovery-bundle-status. What it captures,
+# every grant below and why, and what an installation adds: README.md here. The
+# design record is docs/superpowers/specs/2026-11-25-recovery-bundle-design.md.
+#
+# THE IMAGE IS THE BFF'S, and nothing new is pinned: the job is a subcommand of
+# the engine binary, so an installation's `images:` entry for memql-bff retargets
+# it from the same line, to a digest its release already qualified and scanned.
+# Compose this component in the same layer as that block, or the placeholder in
+# cronjob.yaml is what the kubelet is asked to pull.
+#
+# WHO COMPOSES IT. The local overlay does. The cloud overlays do not, and must
+# not: they deploy under the shared AppProject (deploy/argocd/apps/project.yaml),
+# which admits no ClusterRole or ClusterRoleBinding, so Argo CD would refuse
+# their whole sync (deploy/k8s/overlays/render_cloud_test.go holds that). A cloud
+# installation composes it in its own layer, under its own project, pinned at
+# the engine commit its bff image was built from, as it does
+# pipelines-capacity. README.md has the lines.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources:
+  - rbac.yaml
+  - cronjob.yaml

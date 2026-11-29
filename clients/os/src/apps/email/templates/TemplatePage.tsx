@@ -7,7 +7,7 @@ import { ActionBar, type ActionBarTone } from "../../../kit/ActionBar";
 import { InlineSkeleton } from "../../../kit/ContentSkeleton";
 import { openHandoff, VSCODE_NO_ANSWER_MESSAGE } from "../../../items/vscode";
 import { useAccountOptions } from "../../accounts/tie";
-import { useCancelComposition, useRetryComposition, useTemplateLifecycle } from "../actions";
+import { useCancelComposition, usePackageVersion, useRetryComposition, useTemplateLifecycle } from "../actions";
 import { toKitActs, type ActSpec } from "../acts";
 import { useLanding } from "../campaigns/landing";
 import { organizationName } from "../organizations";
@@ -33,7 +33,7 @@ import { lifecycleContent, templateActs, templateEditorURL } from "./templateAct
 // restores and nothing else. An archived template stays on its page with
 // Restore right there, whatever the list is showing.
 
-type Lifecycle = "archive" | "restore" | "cancel" | "retry" | "purpose";
+type Lifecycle = "archive" | "restore" | "cancel" | "retry" | "purpose" | "use" | "dismiss";
 
 const REFUSED: Record<Lifecycle, string> = {
   archive: "The template wasn't archived.",
@@ -41,6 +41,8 @@ const REFUSED: Record<Lifecycle, string> = {
   cancel: "The writing wasn't stopped.",
   retry: "The email wasn't started again.",
   purpose: "The purpose wasn't saved.",
+  use: "The newer version wasn't used.",
+  dismiss: "The newer version wasn't dismissed.",
 };
 
 const LOST: Record<Lifecycle, string> = {
@@ -49,7 +51,15 @@ const LOST: Record<Lifecycle, string> = {
   cancel: "Couldn't confirm that it was stopped.",
   retry: "Couldn't confirm that it was started again.",
   purpose: "Couldn't confirm that the purpose was saved.",
+  use: "Couldn't confirm that the newer version was used.",
+  dismiss: "Couldn't confirm that the newer version was dismissed.",
 };
+
+// A NEWER VERSION FROM THE PACKAGE (email as code): a deploy that could not
+// write its file over this template left it waiting. Said once, quietly, above
+// the email; the bar carries the decision (templateActs), each act held to the
+// revision on screen. The email shown is the template's own until Use it.
+const WAITING = "A newer version from the package is waiting.";
 
 // WHAT THE TEMPLATE IS FOR (X10): a message about one person's own request has
 // no unsubscribe, and campaigns and automations do not offer it. Choosing is a
@@ -118,6 +128,7 @@ export function TemplatePage({ template, layouts, automations = NO_AUTOMATIONS, 
   const lifecycle = useTemplateLifecycle();
   const cancelling = useCancelComposition();
   const retrying = useRetryComposition();
+  const versions = usePackageVersion();
   const [asking, setAsking] = useState<"" | "archive">("");
   const [busyId, setBusyId] = useState("");
   const working = useRef(false);
@@ -151,10 +162,13 @@ export function TemplatePage({ template, layouts, automations = NO_AUTOMATIONS, 
   // and not being written by MemQL.
   const purposeEditable = !templateIsArchived(template) && !isWriting(template);
 
+  // A version waits on the template as it was read at this revision; once the
+  // row moves, the record is read again and says whether one still does.
+  const waiting = record.value !== null && record.value.createdAt === template.createdAt && record.value.pendingVersion !== null && !templateIsArchived(template) && !isWriting(template);
   const specs =
     landing !== null ? [landing.spec]
     : purposeChanged && purposeEditable ? [DISCARD, SAVE]
-    : templateActs(template, askingNow, viewer);
+    : templateActs(template, askingNow, viewer, waiting);
 
   async function change(spec: ActSpec, act: Lifecycle) {
     // One change at a time: a second press while the first is on its way is the same press.
@@ -170,6 +184,8 @@ export function TemplatePage({ template, layouts, automations = NO_AUTOMATIONS, 
         act === "archive" ? await lifecycle.archive(template)
         : act === "restore" ? await lifecycle.restore(template)
         : act === "purpose" ? purpose !== null && (await lifecycle.setPurpose(template, purpose))
+        : act === "use" ? (await versions.use({ templateId: template.id }, template.createdAt)) !== ""
+        : act === "dismiss" ? (await versions.dismiss({ templateId: template.id }, template.createdAt)) !== ""
         : act === "cancel" ? await cancelling.run(template.id)
         : await retrying.run(template.id);
       if (done) {
@@ -177,7 +193,7 @@ export function TemplatePage({ template, layouts, automations = NO_AUTOMATIONS, 
         return;
       }
       flight.drop();
-      const doing = act === "cancel" ? cancelling : act === "retry" ? retrying : lifecycle;
+      const doing = act === "cancel" ? cancelling : act === "retry" ? retrying : act === "use" || act === "dismiss" ? versions : lifecycle;
       const lost = doing.lost();
       setOutcome({ act, lost, from });
       if (lost) onReread();
@@ -216,6 +232,12 @@ export function TemplatePage({ template, layouts, automations = NO_AUTOMATIONS, 
         return;
       case "retry-composition":
         void change(spec, "retry");
+        return;
+      case "use-version":
+        void change(spec, "use");
+        return;
+      case "dismiss-version":
+        void change(spec, "dismiss");
         return;
       case "open-editor":
         setEditorSilent(false);
@@ -268,7 +290,7 @@ export function TemplatePage({ template, layouts, automations = NO_AUTOMATIONS, 
 
   function outcomeNotice(): ReactNode {
     if (missed === null) return null;
-    const said = missed.act === "cancel" ? cancelling.error : missed.act === "retry" ? retrying.error : lifecycle.error;
+    const said = missed.act === "cancel" ? cancelling.error : missed.act === "retry" ? retrying.error : missed.act === "use" || missed.act === "dismiss" ? versions.error : lifecycle.error;
     if (missed.lost) return <Notice tone="warn" sentence={LOST[missed.act]} next="Its state will update here." detail={said} />;
     return <Notice tone="error" sentence={REFUSED[missed.act]} next="Nothing changed." detail={said} />;
   }
@@ -334,6 +356,7 @@ export function TemplatePage({ template, layouts, automations = NO_AUTOMATIONS, 
           ) : null}
         </Panel>
         {notes.length === 0 ? null : <Notice tone="info" sentence={notes.join(" ")} />}
+        {waiting && landing === null ? <Notice tone="info" sentence={WAITING} /> : null}
         {preview()}
       </div>
 

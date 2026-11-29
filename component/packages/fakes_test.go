@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/znasllc-io/memql/component/auth"
 	memorynodes "github.com/znasllc-io/memql/component/database/memory-nodes"
 	memqlv1 "github.com/znasllc-io/memql/component/grpc/gen"
 	"github.com/znasllc-io/memql/component/memql"
@@ -28,15 +29,28 @@ type recordingEngine struct {
 	fail map[string]error
 	// Denied by default; lifecycle ordering tests opt in explicitly.
 	allowOrganizationActions bool
+	// ran is who each statement ran as, in step with queries: the actor's
+	// user id ("" for none) and whether it carried internal origin.
+	ran []ranAs
+}
+
+type ranAs struct {
+	userId   string
+	internal bool
 }
 
 func (e *recordingEngine) OrganizationCapable(context.Context, string, string, string) bool {
 	return e.allowOrganizationActions
 }
 
-func (e *recordingEngine) Execute(_ context.Context, query string) (*memql.ExecuteResult, error) {
+func (e *recordingEngine) Execute(ctx context.Context, query string) (*memql.ExecuteResult, error) {
 	e.mu.Lock()
 	e.queries = append(e.queries, query)
+	who := ranAs{internal: auth.OriginFromContext(ctx).IsInternal()}
+	if ac, ok := auth.AccessFromContext(ctx); ok {
+		who.userId = ac.UserId
+	}
+	e.ran = append(e.ran, who)
 	e.mu.Unlock()
 
 	for key, err := range e.fail {
@@ -110,6 +124,18 @@ func asBuiltinNodeSet(rows []map[string]any) map[string]memorynodes.MemoryNode {
 		out[id] = memorynodes.MemoryNode{ID: id, Concept: concept, Payload: raw}
 	}
 	return out
+}
+
+// ranAsFor is who the first statement containing sub ran as, and whether one did.
+func (e *recordingEngine) ranAsFor(sub string) (ranAs, bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for i, q := range e.queries {
+		if strings.Contains(q, sub) {
+			return e.ran[i], true
+		}
+	}
+	return ranAs{}, false
 }
 
 func (e *recordingEngine) statements() []string {

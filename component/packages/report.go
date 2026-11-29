@@ -58,6 +58,15 @@ type Report struct {
 	// where their Go went, and deferred so the rest of the package deploys.
 	GoPacks []GoPackReport `json:"goPacks,omitempty"`
 
+	// Email is what the package's email/ folder holds (email as code,
+	// docs/superpowers/specs/2026-11-05-email-as-code-design.md): the templates
+	// and the brand kit the seeding_email stage writes into the package's
+	// organization, and each file it will skip. ABSENT when the package has no
+	// email/ folder -- every package before email as code -- and such a package
+	// deploys exactly as it did: no seed stage runs and its plan fingerprint is
+	// unchanged.
+	Email *EmailReport `json:"email,omitempty"`
+
 	// Problems is every problem found, fatal or not, in the order the
 	// analysis reached them.
 	Problems []Problem `json:"problems"`
@@ -221,6 +230,55 @@ type DslDomainReport struct {
 	// sorted: what the deploy review tells whoever presses Deploy will use their
 	// machines (docs/superpowers/specs/2026-10-31-deployer-fleet-design.md, D13).
 	FleetWorkflows []string `json:"fleetWorkflows,omitempty"`
+}
+
+// EmailReport is a package's email/ folder, read as the seed stage reads it
+// (emaildoc.ReadPackageEmail).
+//
+// Its problems are NEVER FATAL and are not the report's Problems: a broken
+// email file is skipped by the seed with its sentence and must not block a
+// storefront fix, and the report's non-fatal notes are about the deploy
+// itself. The confirm gate shows them under the emails.
+type EmailReport struct {
+	// Templates is how many template files the seed will sync.
+	Templates int `json:"templates"`
+	// Kit is whether brand.json is one the seed will sync.
+	Kit bool `json:"kit"`
+	// Problems is each file the seed will skip, by its path in the package.
+	// Always an array, so a client reads "nothing skipped" as such.
+	Problems []EmailProblem `json:"problems"`
+
+	// What the seeding_email stage did (email_seed.go), recorded on the run's
+	// report once the stage has run, so a run's page says what happened to its
+	// emails: ABSENT on an analysis, and on a run the stage left alone.
+	//
+	// Synced is whether the stage looked at the organization at all; Unchanged
+	// counts the files whose hash it already held, which were not sent and are
+	// not listed; Seeded is the seed's line for each file it was sent, in the
+	// seed's order (the kit, then the templates by path), a refusal included.
+	Synced    bool            `json:"synced,omitempty"`
+	Unchanged int             `json:"unchanged,omitempty"`
+	Seeded    []EmailSeedLine `json:"seeded,omitempty"`
+	// Note is why the stage seeded nothing a person could otherwise expect it
+	// to: the package belongs to no organization, or its email/ folder could
+	// not be read again.
+	Note string `json:"note,omitempty"`
+}
+
+// EmailSeedLine is one file as the seed answered it: its path in email/, the
+// outcome (created, updated, waiting, unchanged, archived, writing, failed;
+// component/campaigns/package_seed.go) and the sentence.
+type EmailSeedLine struct {
+	Path    string `json:"path"`
+	Outcome string `json:"outcome"`
+	Message string `json:"message"`
+}
+
+// EmailProblem is one skipped file: its path in the package (email/...) and
+// the sentence emaildoc gave.
+type EmailProblem struct {
+	Path    string `json:"path"`
+	Message string `json:"message"`
 }
 
 // GoPackReport is a detected, deferred Go pack (D3).

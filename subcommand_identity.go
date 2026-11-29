@@ -41,6 +41,12 @@ func dispatchSubcommand(args []string) (bool, int) {
 	// dependencies of its own.
 	case "pipeline-deadline-priority":
 		return true, runPipelineDeadlinePrioritySubcommand(args[1:])
+	// Available on EVERY node binary: a CronJob runs `seal` on the engine image
+	// an installation pins, and a restore runs its verbs from any public image;
+	// it reads the Kubernetes API and blob storage, never the database, mesh or
+	// a node boot, so it has no build-tag dependencies of its own.
+	case "recovery-bundle":
+		return true, runRecoveryBundleSubcommand(args[1:])
 	case "pat":
 		return true, runPATSubcommand(args[1:])
 	case "enrolment-token":

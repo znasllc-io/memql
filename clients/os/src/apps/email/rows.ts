@@ -800,6 +800,29 @@ export interface TemplateRecord extends TemplateRow {
   document: Record<string, unknown> | null;
   textBody: string;
   htmlBody: string;
+  /** A newer version of the template's file from its package, waiting (email as code), or null. */
+  pendingVersion: PendingVersion | null;
+}
+
+/**
+ * A newer version of a template's or the brand kit's file from the
+ * organization's package (email as code): a deploy that could not write it over
+ * a person's work, or over what a ready template sends, leaves it waiting for
+ * Use it or Dismiss. Only the package sync writes it. The engine keeps {} once
+ * one was used or dismissed (an object field cannot be null), so a version
+ * waits exactly when it has a content hash -- the one rule a client applies.
+ */
+export interface PendingVersion {
+  contentHash: string;
+  /** When the deploy left it waiting (an instant), or "". */
+  at: string;
+}
+
+export function pendingVersionFrom(flat: Record<string, unknown>): PendingVersion | null {
+  const object = rowObject(flat, "pendingVersion");
+  const contentHash = object !== null && typeof object.contentHash === "string" ? object.contentHash : "";
+  if (object === null || contentHash === "") return null;
+  return { contentHash, at: typeof object.at === "string" ? object.at : "" };
 }
 
 export function templateRecordFromRow(row: Row): TemplateRecord {
@@ -811,6 +834,7 @@ export function templateRecordFromRow(row: Row): TemplateRecord {
     document: document !== null && Object.keys(document).length > 0 ? document : null,
     textBody: rowString(flat, "textBody"),
     htmlBody: rowString(flat, "htmlBody"),
+    pendingVersion: pendingVersionFrom(flat),
   };
 }
 
@@ -969,11 +993,13 @@ export function renderFromRow(row: Row): EmailRender {
 export interface BrandKitRecord {
   kit: Record<string, unknown>;
   revision: string;
+  /** A newer version of brand.json from the package, waiting (email as code); absent on a kit saved here. */
+  pendingVersion?: PendingVersion | null;
 }
 
 export function brandKitFromRow(row: Row): BrandKitRecord {
   const flat = flatten(row);
-  return { kit: rowObject(flat, "kit") ?? {}, revision: rowString(flat, "createdAt") };
+  return { kit: rowObject(flat, "kit") ?? {}, revision: rowString(flat, "createdAt"), pendingVersion: pendingVersionFrom(flat) };
 }
 
 /** Something a kit does that is allowed but worth knowing: a pair of colours under WCAG AA, or pictures that leave an email little room. */

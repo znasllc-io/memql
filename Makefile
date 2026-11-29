@@ -211,7 +211,7 @@ db:
 
 ##@ Local cluster (k3d + ArgoCD -- the blessed local topology, #2061)
 ##> This IS the deploy path (same manifests as the cloud) -- there is no imperative alternative.
-.PHONY: up up-refresh down secrets dev status federation-keys scale media-up media-down
+.PHONY: up up-refresh down secrets dev status federation-keys scale media-up media-down recovery-bundle-drill
 
 ## Fresh k3d bring-up: cluster + ArgoCD + secrets + images, wait healthy (SERVERS=2 AGENTS=1 for multi-node)
 ## install ArgoCD (pinned v2.13.3, same as the cloud), apply the memql-local
@@ -350,6 +350,22 @@ federation-keys:
 	@bash scripts/k3d/federation-keys.sh \
 		$${CONTEXT:+--context=$${CONTEXT}} \
 		$${NAMESPACE:+--namespace=$${NAMESPACE}}
+
+## The restore test for a recovery bundle: apply a directory that
+## `memql recovery-bundle open` wrote (DIR=) to a throwaway k3d cluster that has
+## only the operators' CRDs, run `recovery-bundle check --strict` there, and
+## delete the cluster. Needs network (the CRDs are rendered from their pinned
+## upstream installs) and an engine image with the check verb in local Docker
+## (IMAGE=, default memql-bff:local). Never touches the development cluster or
+## the current kubectl context.
+##   make recovery-bundle-drill DIR=/Volumes/Vault/restore
+##   make recovery-bundle-drill DIR=... KEEP=1     # keep the cluster to look at it
+recovery-bundle-drill:
+	@bash scripts/k3d/recovery-bundle-drill.sh \
+		$${DIR:+--dir="$${DIR}"} \
+		$${IMAGE:+--image="$${IMAGE}"} \
+		$${DRILL_CLUSTER:+--cluster="$${DRILL_CLUSTER}"} \
+		$${KEEP:+--keep="$${KEEP}"}
 
 ## Scale the app Deployments to N replicas, in namespace `memql` (NAMESPACE
 ## overrides). ArgoCD ignoreDifferences excludes /spec/replicas so selfHeal

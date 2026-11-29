@@ -267,7 +267,7 @@ func TestOperatorInstallsArePinnedToExactVersions(t *testing.T) {
 		// helm.sh/chart / app.kubernetes.io/version in
 		// deploy/external-secrets/install/external-secrets.yaml.
 		"deploy/external-secrets/crds/kustomization.yaml": {
-			"/external-secrets/releases/download/v2.5.0/crds.yaml",
+			"/external-secrets/external-secrets/v2.5.0/deploy/crds/bundle.yaml",
 		},
 		"deploy/ingress-nginx/install/kustomization.yaml": {
 			"/ingress-nginx/releases/download/controller-v1.13.2/deploy.yaml",
@@ -346,7 +346,9 @@ func TestExternalSecretsCRDsMatchTheRenderedChart(t *testing.T) {
 			"either the render changed shape or this gate stopped matching, and either way it " +
 			"is no longer watching the coupling")
 	}
-	want := "/external-secrets/releases/download/" + version[1] + "/crds.yaml"
+	// The bundle at the chart's tag in the upstream repository: that version
+	// publishes no crds.yaml release asset (deploy/external-secrets/crds says so).
+	want := "/external-secrets/external-secrets/" + version[1] + "/deploy/crds/bundle.yaml"
 	if !strings.Contains(crds, want) {
 		t.Errorf("the rendered ESO chart is %s but deploy/external-secrets/crds pins a different "+
 			"tag. They are ONE version: pin %s, or re-render the chart at the version the CRDs "+
