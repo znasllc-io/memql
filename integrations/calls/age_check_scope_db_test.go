@@ -401,3 +401,54 @@ func TestCreditAndAccountsIgnoreAgeCheckCapacity(t *testing.T) {
 	paid := commerceDo(t, cw, k, callrules.AccountRequest{Action: "mock_checkout_complete", OperationID: out.Lifecycle.Checkout.ID, Outcome: "paid", TesterCode: testTesterCode})
 	require.EqualValues(t, 2000, *paid.Account.BalanceCents)
 }
+
+// A passed check is kept for good: Didit's default document monitoring moves an
+// approved session to "Kyc Expired" when the ID document itself expires, which
+// says nothing about the person's age. Only a decline reverses a result.
+func TestKycExpiredKeepsAPassedCheck(t *testing.T) {
+	cw, k, c, _ := commerceSandboxFixture(t, "agecheck-kyc-expired")
+	if cw == nil {
+		return
+	}
+	ctx := memql.ContextWithFreshRead(context.Background())
+	key := k.result.Account.AccountID
+	commerceSandboxVerified(t, cw, k)
+	// A consistent state: an older abandoned attempt, then the current approved
+	// one whose provider id is the account's adult reference.
+	seed, err := cw.svc.store.commerceState(ctx, cw.owner, cw.site, key)
+	require.NoError(t, err)
+	at := cw.clock.Now().UTC()
+	oldID := callrules.HistoryDigest(nil, "commerce-operation", cw.site, key, "kyc-old")[:32]
+	curID := callrules.HistoryDigest(nil, "commerce-operation", cw.site, key, "kyc-current")[:32]
+	seed.Operations = append(seed.Operations,
+		commerceOperation{ID: oldID, Kind: "verification", RequestDigest: callrules.HistoryDigest(nil, "commerce-request", "kyc-old"), CreatedAt: at, CostCents: 100, Status: "abandoned", ProviderID: "didit-old"},
+		commerceOperation{ID: curID, Kind: "verification", RequestDigest: callrules.HistoryDigest(nil, "commerce-request", "kyc-current"), CreatedAt: at, CostCents: 100, Status: "approved", ProviderID: seed.AdultReference})
+	require.NoError(t, cw.svc.store.saveCommerce(ctx, cw.owner, seed, cw.clock.Now()))
+	before, err := cw.svc.store.commerceState(ctx, cw.owner, cw.site, key)
+	require.NoError(t, err)
+	attempts, _, _ := before.verificationCosts()
+	fake := c.Verifications.(*commerceFakeVerification)
+
+	for _, tc := range []struct{ name, op, provider, opStatus string }{
+		{"current", curID, before.AdultReference, "approved"},
+		{"older attempt", oldID, "didit-old", "abandoned"},
+	} {
+		err = cw.svc.applyCommerceVerification(ctx, cw.ref, key, tc.op, providers.Verification{ID: tc.provider, Status: "Kyc Expired", AccountID: key, OperationID: tc.op}, true)
+		require.NoError(t, err, tc.name)
+		after, err := cw.svc.store.commerceState(ctx, cw.owner, cw.site, key)
+		require.NoError(t, err)
+		require.Equal(t, "verified", after.Adult.Status, tc.name)
+		require.Equal(t, before.Adult.VerifiedAt, after.Adult.VerifiedAt, tc.name)
+		require.Equal(t, before.AdultReference, after.AdultReference, tc.name)
+		require.Equal(t, tc.opStatus, after.operation(tc.op).Status, tc.name)
+		n, _, _ := after.verificationCosts()
+		require.Equal(t, attempts, n, tc.name)
+		require.Zero(t, fake.creates, tc.name)
+	}
+
+	// A decline after Didit's own review of the current proof still withdraws it.
+	require.NoError(t, cw.svc.applyCommerceVerification(ctx, cw.ref, key, curID, providers.Verification{ID: before.AdultReference, Status: "Declined", AccountID: key, OperationID: curID}, true))
+	declined, err := cw.svc.store.commerceState(ctx, cw.owner, cw.site, key)
+	require.NoError(t, err)
+	require.Equal(t, "recheck_required", declined.Adult.Status)
+}

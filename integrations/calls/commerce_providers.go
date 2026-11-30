@@ -198,6 +198,15 @@ func (s *Service) applyCommerceVerification(ctx context.Context, site callrules.
 		if !authoritative && !verificationPending(o.Status) {
 			return nil
 		}
+		// Age does not decrease, and a passed check is kept for good. Didit's
+		// default document monitoring ("Reject expired") sends "Kyc Expired" when
+		// the person's ID document itself reaches its expiry date, which says
+		// nothing about their age. On a verified account it changes nothing: not
+		// the proof, and not the operation's own status, so no new paid check is
+		// asked for. Only a decline after Didit's own review withdraws a result.
+		if mapped := verificationStatus(out.Status); mapped == "recheck_required" && v.Adult.Status == "verified" {
+			return nil
+		}
 		o.Status = verificationStatus(out.Status)
 		if latest := v.latest("verification"); latest == nil || latest.ID != o.ID {
 			return nil
