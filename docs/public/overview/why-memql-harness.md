@@ -107,7 +107,8 @@ mints a resumable token (memql#2888, memql#2890).
 The same rows answer three questions that are usually three systems.
 `workTrace` renders a run's full timeline from every version of its run
 and step rows plus its observations, ordered by `createdAt`
-(`integrations/worktrace`). Resume replays from those rows (above).
+(`integrations/worktrace`), for whoever may read the run itself; to anyone
+else a run answers as an unknown id does. Resume replays from those rows (above).
 And `recall` reads `v1:work:observation` as episodic memory, blending
 semantic similarity with recency and consolidating into durable beliefs
 under `v1:memory:belief` rather than dumping everything into a vector

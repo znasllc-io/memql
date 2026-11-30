@@ -17,6 +17,16 @@ package worktrace
 // present-and-empty owner. Reading them through the DSL would answer the
 // CURRENT-STATE question the tier is about; this asks a different one, and
 // the staged-data ruling below is the same reasoning one layer down.
+//
+// WHO MAY ASK IS DECIDED FIRST, by the run's own newest row (runVisible). The
+// history is read whole only for a caller the per-row gate admits to the run
+// itself (PluginContext.AdmitSourceRow: the run's tier and the client
+// boundary, the gate every engine read of the run answers from). Before
+// that, anybody holding a run's id read its whole trace, whoever's it was and
+// whichever account it was done in. A run the caller may not see answers
+// exactly what an id that names no run answers, an empty trace: a refusal
+// worded any other way would confirm the id exists. Regression:
+// TestATraceIsReadOnlyByWhoeverMayReadTheRun (trace_db_test.go).
 
 import (
 	"context"
@@ -34,12 +44,17 @@ import (
 // reusable, importable surface the cockpit CLI (and eval) call.
 type TraceReader struct {
 	db func() *bun.DB
+	// admit is the per-row gate (PluginContext.AdmitSourceRow) asked about the
+	// run before anything is read for it. Required: Trace refuses to read
+	// without it rather than answering for every caller.
+	admit func(ctx context.Context, node memorynodes.MemoryNode) bool
 }
 
 // NewTraceReader builds a trace reader over a lazily-resolved bun handle
-// (same shape as NewBunStepReader so app wiring is symmetric).
-func NewTraceReader(db func() *bun.DB) *TraceReader {
-	return &TraceReader{db: db}
+// (same shape as NewBunStepReader so app wiring is symmetric) and the per-row
+// gate that decides whether the caller may see the run.
+func NewTraceReader(db func() *bun.DB, admit func(ctx context.Context, node memorynodes.MemoryNode) bool) *TraceReader {
+	return &TraceReader{db: db, admit: admit}
 }
 
 func (r *TraceReader) handle() *bun.DB {
@@ -51,11 +66,22 @@ func (r *TraceReader) handle() *bun.DB {
 
 // Trace reconstructs the full ordered timeline for runID: every run +
 // step version transition and every observation, ordered by createdAt.
-// Returns an empty (non-error) trace when the run does not exist.
+// Returns an empty (non-error) trace when the run does not exist, and the
+// same empty trace when it exists and the caller may not see it.
 func (r *TraceReader) Trace(ctx context.Context, runID string) (Trace, error) {
 	db := r.handle()
 	if db == nil {
 		return Trace{}, fmt.Errorf("work trace reader: database not configured")
+	}
+	if r.admit == nil {
+		return Trace{}, fmt.Errorf("work trace reader: row admission not configured")
+	}
+	visible, err := r.runVisible(ctx, db, runID)
+	if err != nil {
+		return Trace{}, err
+	}
+	if !visible {
+		return AssembleTrace(runID, nil), nil
 	}
 
 	events := make([]TraceEvent, 0, 64)
@@ -81,6 +107,29 @@ func (r *TraceReader) Trace(ctx context.Context, runID string) (Trace, error) {
 	return AssembleTrace(runID, events), nil
 }
 
+// runVisible reads the run's NEWEST version and asks the per-row gate whether
+// the caller may see it. False for a run that does not exist.
+//
+// The newest version, because that is the row every engine read of the run
+// is decided by: gating every version and keeping what survives would let an
+// older version the caller was once admitted to answer for a run they may no
+// longer see (AdmitSourceRow's ordering rule). Once the run is admitted, its
+// whole history is the caller's to read, by the ruling on runEvents below.
+func (r *TraceReader) runVisible(ctx context.Context, db *bun.DB, runID string) (bool, error) {
+	var nodes []memorynodes.MemoryNode
+	err := db.NewSelect().
+		Model(&nodes).
+		Where("concept = ?", memorynodes.ConceptWorkRun).
+		Where("id = ?", runID).
+		OrderExpr(`"createdAt" DESC`).
+		Limit(1).
+		Scan(ctx)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return false, fmt.Errorf("read run %q: %w", runID, err)
+	}
+	return len(nodes) == 1 && r.admit(ctx, nodes[0]), nil
+}
+
 // runEvents reads every version of the run row (one per boundary).
 //
 // staged-data: MUST-NOT-GATE -- and the same ruling covers stepEvents and
@@ -97,7 +146,8 @@ func (r *TraceReader) Trace(ctx context.Context, runID string) (Trace, error) {
 // so they are not a read of current state at all. The tier withholds current
 // rows from the ordinary read path; the history of transitions is a different
 // question, asked by a different consumer, for a purpose the tier does not
-// speak to.
+// speak to. Whether the caller may ask it at all is the run's own question,
+// answered before these run (runVisible).
 func (r *TraceReader) runEvents(ctx context.Context, db *bun.DB, runID string) ([]TraceEvent, error) {
 	var nodes []memorynodes.MemoryNode
 	err := db.NewSelect().

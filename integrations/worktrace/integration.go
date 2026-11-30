@@ -30,15 +30,23 @@
 //	  "stepCount": <int -- len(tr.Steps)>
 //	}
 //
-// OWNER-SCOPING IS UPSTREAM, AND THE READER IS DELIBERATELY NOT SCOPED.
-// v1:work:run and v1:work:step declare the composite owner tier, but the
-// reader goes to raw SQL by run id -- because a TRACE with holes does not
-// read as "rows were withheld", it reads as "this never happened", which
-// is a worse failure than disclosure for an audit surface. The same
-// reasoning is recorded per-query in reader.go under the staged-data
-// ruling. We resolve the calling actor here and log it for the audit
-// trail; narrowing the read itself is an owner decision that belongs with
-// the surface that exposes traces to more than their own owner.
+// THE RUN DECIDES WHO MAY READ ITS TRACE; ITS HISTORY IS THEN READ WHOLE.
+// The reader goes to raw SQL by run id, and it reads every version of the
+// run, its steps and its observations ungated -- because a TRACE with holes
+// does not read as "rows were withheld", it reads as "this never happened",
+// which is a worse failure than disclosure for an audit surface (the
+// staged-data ruling in reader.go). What it asks first is whether the caller
+// may see the run at all: its newest row goes through the per-row gate
+// (PluginContext.AdmitSourceRow), the run's composite owner tier and the
+// client boundary, so the trace is read by the run's owner, a cluster owner
+// whom the run's account admitted, and the cluster acting for itself. A run
+// the caller may not see answers exactly what an unknown id answers, an empty
+// trace and never "forbidden", which would confirm the id exists.
+//
+// Until the client approval work (step 1, Task B2) this read was not scoped
+// at all: anybody holding a run's id got its whole trace. The only callers
+// are the SDKs (sdk/go, sdk/ts) on a person's own stream. Regression:
+// TestATraceIsReadOnlyByWhoeverMayReadTheRun (trace_db_test.go).
 package worktrace
 
 import (
@@ -70,13 +78,15 @@ const runConcept = memorynodes.ConceptWorkRun
 const traceConcept = "v1:work:trace"
 
 // Integration holds the state the workTrace handler needs:
-// a lazily-resolved bun handle (the trace reader reads via bun). It is
-// constructed by the plug-in factory and populated via SetDBGetter at
-// registration time, mirroring integrations/harnessrecall.
+// a lazily-resolved bun handle (the trace reader reads via bun) and the
+// per-row gate the run is asked through. It is constructed by the plug-in
+// factory and populated via SetDBGetter and SetRowAdmission at registration
+// time, mirroring integrations/harnessrecall.
 type Integration struct {
 	Logger *slog.Logger
 
 	dbGetter func() *bun.DB
+	admit    func(ctx context.Context, node memorynodes.MemoryNode) bool
 }
 
 // New constructs a workTrace integration.
@@ -91,6 +101,13 @@ func New(logger *slog.Logger) *Integration {
 // (NewTraceReader) takes exactly this shape, so we hand it
 // straight through -- no adapter.
 func (i *Integration) SetDBGetter(f func() *bun.DB) { i.dbGetter = f }
+
+// SetRowAdmission injects the per-row gate (PluginContext.AdmitSourceRow)
+// the handler asks about the run before it reads the run's history. Without
+// it the handler refuses every call rather than reading for anybody.
+func (i *Integration) SetRowAdmission(f func(ctx context.Context, node memorynodes.MemoryNode) bool) {
+	i.admit = f
+}
 
 // IntegrationName implements memql.IntegrationProvider.
 func (i *Integration) IntegrationName() string { return "workTrace" }
@@ -122,13 +139,16 @@ func (i *Integration) traceHandler(ctx context.Context, args map[string]any, _ i
 	if i.dbGetter == nil || i.dbGetter() == nil {
 		return nil, fmt.Errorf("workTrace.trace: database not configured")
 	}
+	if i.admit == nil {
+		return nil, fmt.Errorf("workTrace.trace: row admission not configured")
+	}
 
-	// Owner-scope: the trace is for the caller's own plan. Resolve the
-	// authenticated actor (mirroring recall) for the audit trail. Empty
-	// in dev mode / no auth.
+	// The calling actor, for the audit trail (mirroring recall). Who may
+	// read the trace is the run's question, asked inside Trace. Empty in dev
+	// mode / no auth.
 	owner := ownerFromContext(ctx)
 
-	reader := NewTraceReader(i.dbGetter)
+	reader := NewTraceReader(i.dbGetter, i.admit)
 	tr, err := reader.Trace(ctx, runID)
 	if err != nil {
 		return nil, fmt.Errorf("workTrace.trace: assemble trace for %q: %w", runID, err)
