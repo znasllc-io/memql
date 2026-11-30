@@ -17,7 +17,16 @@ type AccountLifecycle struct {
 	BlockingReason            string             `json:"blockingReason,omitempty"`
 	MinimumTopUpCents         int64              `json:"minimumTopUpCents"`
 	SavedPaymentMethod        bool               `json:"savedPaymentMethod"`
+	// AdultVerificationRequiredFor names what still needs the completed 18+
+	// check, so a client can explain it at the point of use. Ordinary hosting
+	// is not on the list: it works on the 18+ declaration made at purchase.
+	AdultVerificationRequiredFor []string `json:"adultVerificationRequiredFor"`
 }
+
+// AdultVerificationActions is the closed set of things that need the completed
+// age check (wire names, fixed by the age-check scope design).
+var AdultVerificationActions = []string{"agents", "booking_pages", "family_calls", "sources"}
+
 type AdultEvidence struct {
 	Status     string     `json:"status"`
 	Provider   string     `json:"provider"`

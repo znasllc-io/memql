@@ -36,6 +36,38 @@ func (s *Service) commerceAdultAllowed(ctx context.Context, site callrules.SiteR
 	return nil
 }
 
+// commerceHostAllowed is the check for ordinary hosting: starting, scheduling
+// and opening a call. Hosting works on the 18+ declaration made at purchase, so
+// an account that has not completed the age check (or whose proof needs a
+// recheck) may host. Only a blocked (under-18) result, a financial hold and a
+// provider-mode mismatch refuse it; the completed check is asked by
+// commerceAdultAllowed for agents, booking pages, family calls and sources.
+// Durable state is read fresh, so every replica answers the same.
+func (s *Service) commerceHostAllowed(ctx context.Context, site callrules.SiteRef, keyID string) error {
+	c := s.commerceConfig()
+	if !c.enabled() {
+		return nil
+	}
+	v, err := s.store.commerceState(memql.ContextWithFreshRead(ctx), site.OwnerUserID, site.SiteID, keyID)
+	if err != nil {
+		return err
+	}
+	if v == nil {
+		// Never paid: funding, not age, refuses this account further on.
+		return nil
+	}
+	if err = v.validateMode(c); err != nil {
+		return err
+	}
+	if v.FinancialHold {
+		return accountRefusal("payment_review_required")
+	}
+	if v.Adult.Status == "blocked" {
+		return accountRefusal("age_requirement_not_met")
+	}
+	return nil
+}
+
 // commerceCapacity is called while the GLOBAL admission gate is held, together
 // with the account gate. The existing room's final insert is the reservation;
 // unfinished/uncertain provider operations retain their whole maximum cost.
@@ -118,7 +150,9 @@ func (s *Service) commerceOpeningAllowed(ctx context.Context, site callrules.Sit
 	if !c.enabled() {
 		return nil
 	}
-	if err := s.commerceAdultAllowed(ctx, site, keyID); err != nil {
+	// Opening a configured call is ordinary hosting: the host check, not the
+	// completed age check.
+	if err := s.commerceHostAllowed(ctx, site, keyID); err != nil {
 		return err
 	}
 	if cfg == nil {
@@ -153,17 +187,16 @@ func commerceSnapshot(v *commerceState, c CommerceConfig, canHost bool) *callrul
 	if o := v.latest("verification"); o != nil {
 		out.Verification = &callrules.VerificationState{ID: o.ID, Status: o.Status, URL: o.URL}
 	}
-	out.HostingAllowed = canHost && v.Adult.Status == "verified" && v.Adult.VerifiedAt != nil && v.AdultReference != "" && !v.FinancialHold
+	// Ordinary hosting works on the 18+ declaration: a held or blocked
+	// (under-18) account refuses, an unchecked one does not. What needs the
+	// completed check is listed for the client instead of blocking hosting.
+	out.AdultVerificationRequiredFor = append([]string(nil), callrules.AdultVerificationActions...)
+	out.HostingAllowed = canHost && !v.FinancialHold && v.Adult.Status != "blocked"
 	switch {
 	case v.FinancialHold:
 		out.BlockingReason = "payment_review_required"
-		out.HostingAllowed = false
 	case v.Adult.Status == "blocked":
 		out.BlockingReason = "age_requirement_not_met"
-	case v.PaidCents < 1000:
-		out.BlockingReason = "purchase_required"
-	case v.Adult.Status != "verified":
-		out.BlockingReason = "adult_verification_required"
 	case !canHost:
 		out.BlockingReason = "funding_required"
 	}

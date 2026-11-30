@@ -433,7 +433,9 @@ func (s *Service) openRefusal(ctx context.Context, site callrules.SiteRef, keyID
 	if err := s.delegatedEffectAllowed(ctx, site, keyID); err != nil {
 		return callrules.JoinResult{}, err
 	}
-	if err := s.commerceAdultAllowed(ctx, site, keyID); err != nil {
+	// Starting or opening a call is ordinary hosting: the 18+ declaration is
+	// enough; only a blocked result or a financial hold refuses.
+	if err := s.commerceHostAllowed(ctx, site, keyID); err != nil {
 		return callrules.JoinResult{}, err
 	}
 	if c := s.commerceConfig(); c.enabled() {

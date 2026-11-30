@@ -168,7 +168,8 @@ func (s *Service) Schedule(ctx context.Context, sess callrules.Session, req call
 		return none, err
 	}
 	owner := h.site.OwnerUserID
-	if err := s.commerceAdultAllowed(ctx, h.site, h.row.KeyID); err != nil {
+	// Scheduling is ordinary hosting (see commerceHostAllowed).
+	if err := s.commerceHostAllowed(ctx, h.site, h.row.KeyID); err != nil {
 		return none, err
 	}
 	policy, err := s.store.PolicyFor(ctx, owner, h.site.SiteID)
