@@ -39,6 +39,28 @@ builtin accountInventory {
 @requiresCapability("execute", "app:accounts/inventory")
 builtin accountAssignmentStatus { }
 
+// THE ACCOUNT NOTICES PASS (client approval design,
+// docs/superpowers/specs/2026-11-28-client-approval-and-required-accounts-design.md,
+// step 2), backed by integrations/accounts (notices.go). A change to a client
+// account its people must hear about writes its notice in its own transaction
+// (component/memql/account_notices.go); this sends what is owed. It declares no
+// capability because no person may call it: the handler answers only to the
+// engine's own accountNotices automation, by the mark the engine puts on its
+// own automations, and refuses everybody else before it claims anything.
+
+/// Send the account notices that are owed: to a client account's previous and new owner when its
+/// owner is replaced or handed on, to its owner when somebody is placed in it, and to its owner the
+/// list of primary staff the client boundary pass placed there. Each notice is claimed by one pass
+/// only and carries no link; one whose send failed is tried again half an hour later, and one
+/// nobody can be told (the person is inactive or has no address) is settled unsent.
+///
+/// Only the engine's own scheduled automation accountNotices may run it. A person is refused, a
+/// cluster owner included, and so is any other automation. One row: {owed, sent, failed, nobody}:
+/// the notices this pass took on, and how many of them were sent, failed (tried again half an hour
+/// later) or had nobody to tell. A node with no mail sender takes none and answers zeros.
+@executor("integration.accounts.sendNotices")
+builtin accountNoticesSend { }
+
 // THE EXPORT CALLS (account export, design record
 // docs/superpowers/specs/2026-11-12-account-export-design.md, sections F and H),
 // backed by integrations/accounts (export_builtins.go). Each declares execute on

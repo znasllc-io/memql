@@ -51,7 +51,7 @@ func init() {
 		if e, ok := pctx.Engine.(*memql.MemQLEngine); ok && e != nil {
 			inv.accountAccess = e.AccountBulkAccess
 		}
-		return &Provider{Integration: inv, Exports: wireExports(inv, pctx), Moves: wireMoves(inv, pctx), Approval: wireApproval(pctx)}, nil
+		return &Provider{Integration: inv, Exports: wireExports(inv, pctx), Moves: wireMoves(inv, pctx), Approval: wireApproval(pctx), Notices: wireNotices(pctx)}, nil
 	})
 }
 
@@ -78,11 +78,13 @@ type Provider struct {
 	*Exports
 	*Moves    // the move calls (move_builtins.go)
 	*Approval // client approval, the cluster owner's one-time action (approval.go)
+	// The pass that sends the account notices (notices.go).
+	*Notices
 }
 
 // Capabilities implements memql.IntegrationProvider: every half's.
 func (p *Provider) Capabilities() []memql.IntegrationCapability {
-	return append(append(append(p.Integration.Capabilities(), p.Exports.exportCapabilities()...), p.Moves.moveCapabilities()...), p.Approval.approvalCapabilities()...)
+	return append(append(append(append(p.Integration.Capabilities(), p.Exports.exportCapabilities()...), p.Moves.moveCapabilities()...), p.Approval.approvalCapabilities()...), p.Notices.noticeCapabilities()...)
 }
 
 // engineWithIntegrations is the concrete engine's registry accessor, which the
