@@ -14,8 +14,10 @@ import (
 	"github.com/znasllc-io/memql/integrations/calls/providers"
 )
 
-// Ordinary hosting works on the 18+ declaration made at purchase. Only a
-// blocked (under-18) result, a financial hold and a mode mismatch refuse it.
+// Ordinary hosting works on the host's 18+ declaration, made with every purchase
+// and again at every start and join. A blocked (under-18) result, a financial
+// hold, a mode mismatch and an account with no commerce state (funding_required)
+// refuse it.
 
 func TestUnverifiedAccountHostsOrdinaryCalls(t *testing.T) {
 	cw, k, c := commerceFixture(t, "agecheck-unverified-host")
@@ -88,6 +90,15 @@ func TestRecheckRequiredHostsOrdinaryCalls(t *testing.T) {
 	require.NoError(t, err)
 	v.Adult.Status = "recheck_required"
 	require.NoError(t, cw.svc.store.saveCommerce(ctx, cw.owner, v, cw.clock.Now()))
+	// The snapshot the client's notices read: hosting stays allowed with no
+	// blocking reason, and the same four kinds of action need the check.
+	snapshot, err := cw.svc.Account(ctx, cw.ref, k.result.Session.Token, nil)
+	require.NoError(t, err)
+	require.Equal(t, "recheck_required", snapshot.Lifecycle.Adult.Status)
+	require.True(t, snapshot.Lifecycle.HostingAllowed)
+	require.True(t, snapshot.Account.CanHost)
+	require.Empty(t, snapshot.Lifecycle.BlockingReason)
+	require.Equal(t, []string{"agents", "booking_pages", "family_calls", "sources"}, snapshot.Lifecycle.AdultVerificationRequiredFor)
 	q := meteredQuote(t, cw, k, 2, 60)
 	start, err := cw.svc.Start(ctx, *k.result.Session, callrules.StartBody{Name: "Host", Confirm: confirmed, QuoteID: q.QuoteID, IdempotencyKey: "agecheck-start-0001"})
 	require.NoError(t, err)
@@ -245,6 +256,46 @@ func TestAgentBookedOpeningKeepsTheAgeCheck(t *testing.T) {
 	require.Empty(t, cw.rowsOf(roomConcept))
 }
 
+// Everything an agent does keeps the completed age check. An agent's request is
+// authenticated first (agentAuthority asks the check then, without the gates),
+// so its effect asks again: a proof withdrawn after authentication stops the
+// agent's start, and the agent opening a call its host booked, before any media
+// room is placed (openRefusal, asked before placement and again under the
+// gates). The host still opens that call: for the host it is ordinary hosting.
+func TestAgentOpeningRechecksTheAgeCheckAfterAuthentication(t *testing.T) {
+	cw, k, c := commerceFixture(t, "agecheck-agent-late")
+	if cw == nil {
+		return
+	}
+	cleanupDelegationTestRows(t, cw)
+	c.ValidUntil = cw.clock.Now().Add(3 * time.Hour)
+	commerceVerified(t, cw, k)
+	credential, grant := delegationTestGrant(t, cw, k, delegationTestRequest(cw))
+	ctx := context.Background()
+	d, pepper, err := cw.svc.agentAuthority(ctx, cw.ref, credential)
+	require.NoError(t, err)
+	sess, err := cw.svc.delegationSessionReady(ctx, cw.ref, d, pepper)
+	require.NoError(t, err)
+	quoted, err := delegationTestAgent(t, cw, cw.svc, ctx, cw.ref, credential, callrules.AgentRequest{Action: "quote", ParticipantLimit: 2, DurationMinutes: 60})
+	require.NoError(t, err)
+	q := meteredQuote(t, cw, k, 2, 30)
+	booked, err := cw.svc.Schedule(ctx, *k.result.Session, callrules.ScheduleRequest{Title: "Host booked", Start: cw.clock.Now().Add(time.Hour).Truncate(time.Second), Minutes: 30, QuoteID: q.QuoteID, IdempotencyKey: "agecheck-agent-late-book"})
+	require.NoError(t, err)
+	commerceRecheck(t, cw, k)
+	// Requests already in flight hold the agent's internal session.
+	late := context.WithValue(ctx, agentCallContext{}, grant)
+	_, err = cw.svc.Start(late, sess, callrules.StartBody{Name: "Assistant", Confirm: confirmed, QuoteID: quoted.(*callrules.CallQuote).QuoteID, IdempotencyKey: "agecheck-agent-late-start"})
+	requireAdultRefused(t, err)
+	cw.advanceTo(booked.Start)
+	_, _, err = cw.svc.Join(late, cw.ref, &sess, callrules.JoinBody{HostToken: booked.HostToken, Name: "Assistant", Confirm: confirmed})
+	requireAdultRefused(t, err)
+	require.Empty(t, cw.media.rooms(), "a refused agent opening places no media room")
+	require.Empty(t, cw.rowsOf(roomConcept))
+	in, _, err := cw.joinBy(callrules.JoinBody{HostToken: booked.HostToken, Name: "Host"})
+	require.NoError(t, err)
+	require.Equal(t, callrules.OutcomeAdmit, in.Outcome)
+}
+
 // Resource sharing starts external sources and is charged for the whole call,
 // so it keeps the completed age check at quote, start and schedule.
 func TestResourceSharingNeedsTheAgeCheck(t *testing.T) {
@@ -364,11 +415,137 @@ func TestNeverPaidResourceQuoteIsRefusedForFunding(t *testing.T) {
 	require.Equal(t, "funding_required", callrules.ReasonOf(err), "%v", err)
 }
 
+// A supervised family call keeps the guardian's completed age check. A family
+// booking made while verified is refused at its opening once the proof is
+// withdrawn, and before a media room is placed, as every other booking that
+// keeps the check is (bookingNeedsAdultVerification).
+func TestFamilyBookingOpeningRefusedBeforeMediaRoom(t *testing.T) {
+	t.Setenv("MEMQL_CALLS_FAMILY_MODE", "mock")
+	cw, k, _ := commerceFixture(t, "agecheck-family-open")
+	if cw == nil {
+		return
+	}
+	ctx := context.Background()
+	commerceVerified(t, cw, k)
+	q := commerceDo(t, cw, k, callrules.AccountRequest{Action: "quote_call", ParticipantLimit: 4, DurationMinutes: 30, ParticipationMode: familyMode})
+	booked, err := cw.svc.Schedule(ctx, *k.result.Session, callrules.ScheduleRequest{Title: "Family", Start: cw.clock.Now().Add(10 * time.Minute), Minutes: 30, QuoteID: q.Quote.QuoteID, IdempotencyKey: "agecheck-family-book-0001"})
+	require.NoError(t, err)
+	require.Equal(t, familyMode, booked.Configuration.ParticipationMode)
+	commerceRecheck(t, cw, k)
+	cw.advanceTo(booked.Start)
+	_, _, err = cw.svc.Join(ctx, cw.ref, k.result.Session, callrules.JoinBody{HostToken: booked.HostToken, Name: "Guardian", Confirm: confirmed})
+	requireAdultRefused(t, err)
+	require.Empty(t, cw.media.rooms(), "a refused family opening places no media room")
+	require.Empty(t, cw.rowsOf(roomConcept))
+}
+
+// Configuring a supervised family call keeps the guardian's completed age check
+// (familyConfigurationAllowed): an account that has paid and only declared 18+ is
+// refused a family quote.
+func TestFamilyConfigurationNeedsTheAgeCheck(t *testing.T) {
+	t.Setenv("MEMQL_CALLS_FAMILY_MODE", "mock")
+	cw, k, _ := commerceFixture(t, "agecheck-family-quote")
+	if cw == nil {
+		return
+	}
+	paid := commercePurchase(t, cw, k, "agecheck-family-buy-0001")
+	require.NotEqual(t, "verified", paid.Lifecycle.Adult.Status)
+	_, err := cw.svc.Account(context.Background(), cw.ref, k.result.Session.Token, &callrules.AccountRequest{Action: "quote_call", AccountID: k.result.Account.AccountID, ParticipantLimit: 4, DurationMinutes: 60, ParticipationMode: familyMode})
+	requireAdultRefused(t, err)
+}
+
+// Starting an external source keeps the completed age check, asked at every
+// start: a source registered while verified is refused once the proof is
+// withdrawn, and no gateway ingress is created for it.
+func TestSourceStartNeedsTheAgeCheckAfterWithdrawal(t *testing.T) {
+	cw, k, room, provider := resourceFixture(t, "agecheck-source-start")
+	if cw == nil {
+		return
+	}
+	source := registerTestResource(t, cw, k, "agecheck-source-register")
+	commerceRecheck(t, cw, k)
+	_, err := cw.svc.Resource(context.Background(), cw.ref, k.result.Session.Token, callrules.ResourceRequest{Action: "start", ResourceID: source.ID, RoomID: room.Call.ID, ExpectedRevision: source.Revision, RequestID: "agecheck-source-start-0001"})
+	requireAdultRefused(t, err)
+	require.Zero(t, provider.created)
+}
+
+// Authorizing an agent keeps the completed age check: an account that has paid
+// and only declared 18+, and then one whose proof Didit withdrew, are refused a
+// grant, and no grant is written.
+func TestAgentGrantNeedsTheAgeCheck(t *testing.T) {
+	cw, k, _ := commerceFixture(t, "agecheck-agent-grant")
+	if cw == nil {
+		return
+	}
+	cleanupDelegationTestRows(t, cw)
+	ctx := context.Background()
+	paid := commercePurchase(t, cw, k, "agecheck-grant-buy-0001")
+	require.NotEqual(t, "verified", paid.Lifecycle.Adult.Status)
+	req := delegationTestRequest(cw)
+	_, err := cw.svc.Delegation(ctx, cw.ref, k.result.Session.Token, &req)
+	requireAdultRefused(t, err)
+	begun := commerceBeginVerification(t, cw, k, "agecheck-grant-verify-0001")
+	commerceDo(t, cw, k, callrules.AccountRequest{Action: "mock_verification_complete", OperationID: begun.Lifecycle.Verification.ID, Outcome: "approved", TesterCode: testTesterCode})
+	commerceRecheck(t, cw, k)
+	_, err = cw.svc.Delegation(ctx, cw.ref, k.result.Session.Token, &req)
+	requireAdultRefused(t, err)
+	listed, err := cw.svc.Delegation(ctx, cw.ref, k.result.Session.Token, nil)
+	require.NoError(t, err)
+	require.Empty(t, listed.Grants)
+}
+
+// Booking through a published page keeps the completed age check, asked again at
+// every booking (publicBookingPayer): once the payer's proof is withdrawn, a
+// visitor's booking is refused and nothing is written. Another replica answers
+// the booking and reads the withdrawal fresh from the database.
+func TestPublicPageBookingKeepsTheAgeCheck(t *testing.T) {
+	cw, k, commerce := commerceFixture(t, "agecheck-public-book")
+	if cw == nil {
+		return
+	}
+	ctx := context.Background()
+	commerceVerified(t, cw, k)
+	template := callrules.BookingPageSettings{Title: "Studio", Published: true, TimeZone: "America/Phoenix",
+		Types: []callrules.BookingType{{ID: "intro", Title: "Intro", Format: "one-on-one", Durations: []int{30}}}}
+	for day := range 7 {
+		template.Hours = append(template.Hours, callrules.BookingHours{Weekday: day, Start: "08:00", End: "18:00"})
+	}
+	host, err := cw.svc.BookingPage(ctx, cw.ref, k.result.Session.Token, callrules.BookingPageRequest{Action: "publish", AccountID: k.result.Account.AccountID, Settings: &template})
+	require.NoError(t, err)
+	pageID := host.Settings.PageID
+	slots, err := cw.svc.BookingPage(ctx, cw.ref, "", callrules.BookingPageRequest{Action: "slots", PageID: pageID, TypeID: "intro", DurationMinutes: 30})
+	require.NoError(t, err)
+	require.NotEmpty(t, slots.Slots)
+	commerceRecheck(t, cw, k)
+	replica := allowanceReplica(t, cw)
+	replica.commerce = func() CommerceConfig { return *commerce }
+	_, err = replica.BookingPage(ctx, cw.ref, "", callrules.BookingPageRequest{Action: "book", InviteeName: "Taylor", PageID: pageID, TypeID: "intro", Start: slots.Slots[0], DurationMinutes: 30, TimeZone: "UTC", RequestID: "4f8c3a52-7e1d-4b6a-9c2e-1d5f8a3b7c90"})
+	requireAdultRefused(t, err)
+	require.Empty(t, cw.rowsOf(scheduledCallConcept))
+}
+
+// A family quote taken while verified is judged again when it is used, before
+// any media room is placed.
+func TestStaleFamilyQuoteRefusedBeforeMediaRoom(t *testing.T) {
+	t.Setenv("MEMQL_CALLS_FAMILY_MODE", "mock")
+	cw, k, _ := commerceFixture(t, "agecheck-family-stale")
+	if cw == nil {
+		return
+	}
+	commerceVerified(t, cw, k)
+	q := commerceDo(t, cw, k, callrules.AccountRequest{Action: "quote_call", ParticipantLimit: 4, DurationMinutes: 60, ParticipationMode: familyMode})
+	commerceRecheck(t, cw, k)
+	_, err := cw.svc.Start(context.Background(), *k.result.Session, callrules.StartBody{Name: "Guardian", Confirm: confirmed, QuoteID: q.Quote.QuoteID, IdempotencyKey: "agecheck-family-start-0001"})
+	requireAdultRefused(t, err)
+	require.Empty(t, cw.media.rooms(), "a refused family start places no media room")
+	require.Empty(t, cw.rowsOf(roomConcept))
+}
+
 // Credit and accounts never depend on age-check capacity: with the
 // installation's check budget spent, registering, claiming a guest Callkey,
 // starting a checkout and applying a paid result all succeed, while the check
-// itself (verification_begin) is still refused for capacity. Callkey never
-// pays for a check from its own money.
+// itself (verification_begin) is refused for capacity before them and after
+// them. None of it prices, holds or starts a check.
 func TestCreditAndAccountsIgnoreAgeCheckCapacity(t *testing.T) {
 	cw, k, c := commerceFixture(t, "agecheck-credit-capacity")
 	if cw == nil {
@@ -384,7 +561,7 @@ func TestCreditAndAccountsIgnoreAgeCheckCapacity(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, cw.svc.Leave(ctx, guest))
 
-	c.VerificationBudgetCents = 0 // every check slot is spent
+	c.VerificationBudgetCents = 0 // the installation's check budget is spent
 
 	_, err = cw.svc.Account(ctx, cw.ref, k.result.Session.Token, &callrules.AccountRequest{Action: "verification_begin", AccountID: k.result.Account.AccountID, IdempotencyKey: "agecheck-cap-verify-0001", AdultDeclared: true, TermsAccepted: true})
 	require.ErrorContains(t, err, "verification_capacity")
@@ -402,6 +579,73 @@ func TestCreditAndAccountsIgnoreAgeCheckCapacity(t *testing.T) {
 	out := commerceDo(t, cw, k, callrules.AccountRequest{Action: "checkout_begin", AmountCents: 1000, IdempotencyKey: "agecheck-cap-checkout-0001", AdultDeclared: true, TermsAccepted: true})
 	paid := commerceDo(t, cw, k, callrules.AccountRequest{Action: "mock_checkout_complete", OperationID: out.Lifecycle.Checkout.ID, Outcome: "paid", TesterCode: testTesterCode})
 	require.EqualValues(t, 2000, *paid.Account.BalanceCents)
+
+	// A check started after the paid result is still refused for capacity, and
+	// nothing in the account's journal prices, holds or starts one.
+	_, err = cw.svc.Account(ctx, cw.ref, k.result.Session.Token, &callrules.AccountRequest{Action: "verification_begin", AccountID: k.result.Account.AccountID, IdempotencyKey: "agecheck-cap-verify-0002", AdultDeclared: true, TermsAccepted: true})
+	require.ErrorContains(t, err, "verification_capacity")
+	state, err := cw.svc.store.commerceState(memql.ContextWithFreshRead(ctx), cw.owner, cw.site, k.result.Account.AccountID)
+	require.NoError(t, err)
+	require.NotEmpty(t, state.Operations)
+	for _, o := range state.Operations {
+		require.NotEqual(t, "verification", o.Kind, o.ID)
+		require.Zero(t, o.CostCents, o.ID)
+		require.True(t, o.CapacityUntil.IsZero(), o.ID)
+	}
+}
+
+// An older engine priced an age check into an unverified account's checkout and
+// held a check slot until CapacityUntil. Credit never needs a check now, so such a
+// stored hold is ignored (commerceCapacity): it fills no pending slot and spends
+// none of the check budget, and verification_begin is judged without it. The
+// capacity itself still holds: once that check is pending, the next is refused.
+func TestOldCheckoutHoldLeavesAgeCheckCapacity(t *testing.T) {
+	// Sandbox mode: in mock mode a pending checkout was never counted at all.
+	cw, k, c, _ := commerceSandboxFixture(t, "agecheck-old-hold")
+	if cw == nil {
+		return
+	}
+	ctx := memql.ContextWithFreshRead(context.Background())
+	at := cw.clock.Now().UTC()
+	checkout := func(acct accountTestKey, name, status string) commerceOperation {
+		key := acct.result.Account.AccountID
+		return commerceOperation{ID: callrules.HistoryDigest(nil, "commerce-operation", cw.site, key, name)[:32], Kind: "checkout",
+			RequestDigest: callrules.HistoryDigest(nil, "commerce-request", name), CreatedAt: at, AmountCents: 1000, Status: status, ProviderID: "cs_test_" + name}
+	}
+	seed := func(acct accountTestKey, ops ...commerceOperation) {
+		v := newCommerceState(cw.site, acct.result.Account.AccountID, providers.Sandbox)
+		for _, o := range ops {
+			if o.Status == "paid" {
+				v.PaidCents += o.AmountCents
+			}
+		}
+		v.Operations = append(v.Operations, ops...)
+		require.NoError(t, cw.svc.store.saveCommerce(ctx, cw.owner, v, cw.clock.Now()))
+	}
+	// Both accounts have paid $10 and started no check. The second also holds a
+	// checkout exactly as an older engine wrote one: a check priced in and its slot
+	// held for 15 minutes.
+	other := accountRegister(t, cw, newSoftwareAuthenticator(t))
+	seed(k, checkout(k, "agecheck-oldhold-paid-1", "paid"))
+	hold := checkout(other, "agecheck-oldhold-hold", "pending")
+	hold.CostCents, hold.CapacityUntil = c.VerificationUnitCents, cw.clock.Now().Add(15*time.Minute)
+	seed(other, checkout(other, "agecheck-oldhold-paid-2", "paid"), hold)
+	// Under the old rule that hold alone filled the only pending slot and the whole
+	// check budget.
+	c.MaxPendingVerifications = 1
+	c.VerificationBudgetCents = c.VerificationUnitCents
+	key := k.result.Account.AccountID
+	nonce := "agecheck-oldhold-verify-0001"
+	fake := c.Verifications.(*commerceFakeVerification)
+	fake.result = providers.Verification{ID: "didit-agecheck-oldhold", AccountID: key, OperationID: callrules.HistoryDigest(nil, "commerce-operation", cw.site, key, nonce)[:32], Status: "Not Started"}
+	begun, err := cw.svc.Account(ctx, cw.ref, k.result.Session.Token, &callrules.AccountRequest{Action: "verification_begin", AccountID: key, IdempotencyKey: nonce, AdultDeclared: true, TermsAccepted: true})
+	require.NoError(t, err)
+	require.Equal(t, 1, fake.creates)
+	require.NotNil(t, begun.Lifecycle.Verification)
+	require.Equal(t, "not_started", begun.Lifecycle.Verification.Status)
+	_, err = cw.svc.Account(ctx, cw.ref, other.result.Session.Token, &callrules.AccountRequest{Action: "verification_begin", AccountID: other.result.Account.AccountID, IdempotencyKey: "agecheck-oldhold-verify-0002", AdultDeclared: true, TermsAccepted: true})
+	require.ErrorContains(t, err, "verification_capacity")
+	require.Equal(t, 1, fake.creates)
 }
 
 // A passed check is kept for good: Didit's default document monitoring moves an
