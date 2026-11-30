@@ -379,6 +379,22 @@ seed capability cap-owner-execute-app-accounts-move { roleSlug: "owner"  verb: "
 @description("developer: the move part of the Accounts app -- listing an account's rows, moving them between accounts and placing rows that have none.")
 seed capability cap-developer-execute-app-accounts-move { roleSlug: "developer"  verb: "execute"  resourceType: "app:accounts/move"  predefined: true }
 
+// ---- app:accounts/approval -- client approval, the cluster owner's one-time action ----
+//
+// THE OWNER ROLE ALONE (client approval design 2026-11-28, step 1): a run moves
+// client accounts to the primary owner and writes the memberships that let
+// primary people keep their reach, across the installation and once, and that is
+// the cluster owner's to decide. `read` opens the Client approval section of
+// Accounts (ACCOUNTS_SECTIONS, clients/os/src/apps/accounts/settings.ts), and
+// `execute` is what clientApprovalPreview and clientApprovalRun declare
+// (dsl/accounts/builtins.memql). Both handlers also require the caller's own
+// signed-in session and a STORED role of owner, so a role authored and given
+// this part still cannot run it.
+@description("owner: open the Client approval section of the Accounts app.")
+seed capability cap-owner-read-app-accounts-approval { roleSlug: "owner"  verb: "read"  resourceType: "app:accounts/approval"  predefined: true }
+@description("owner: the approval part of the Accounts app -- previewing and running client approval, the one-time pass that makes primary people's places in client accounts count.")
+seed capability cap-owner-execute-app-accounts-approval { roleSlug: "owner"  verb: "execute"  resourceType: "app:accounts/approval"  predefined: true }
+
 // ---- app:calendar (owner-scoped personal events) ----
 @description("owner: open Calendar.")
 seed capability cap-owner-read-app-calendar { roleSlug: "owner" verb: "read" resourceType: "app:calendar" predefined: true }

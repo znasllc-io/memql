@@ -2620,6 +2620,42 @@ func CancelGoalBuild(args CancelGoalArgs) string {
 	return b.String()
 }
 
+// ClientApprovalPreview -- What client approval would do if it ran now, or that it was run: one {kind: "clientApproval", done, completedAt, blocked, accounts, inNoAccount}. accounts lists only the accounts where something changes, each {accountId, name, ownerFrom, ownerTo, counted, placed, told}: the owner change (ownerFrom and ownerTo, both null when the owner stays; ownerTo alone for an account that named no owner), the places that start to count ({id, name, email, role}), the people placed as Developer and the owner who is told. inNoAccount is the primary people in no client account afterwards. A person is {id, name, email}. Once done: done, completedAt and inNoAccount as it stands. blocked is a sentence when the run cannot be made. Writes nothing.
+type ClientApprovalPreviewArgs struct {
+}
+
+// ClientApprovalPreview calls the engine builtin clientApprovalPreview.
+func (qc *QueryClient) ClientApprovalPreview(ctx context.Context, args ClientApprovalPreviewArgs) (*Result, error) {
+	call := ClientApprovalPreviewBuild(args)
+	return qc.executeNamed(ctx, "clientApprovalPreview", call)
+}
+
+func ClientApprovalPreviewBuild(args ClientApprovalPreviewArgs) string {
+	_ = args
+	return "builtin clientApprovalPreview()"
+}
+
+// ClientApprovalRun -- Run client approval, once per installation, and answer what it did in clientApprovalPreview's shape. confirm must be the word run, or nothing is done. A run after the first writes nothing and answers done with the time; a blocked one writes nothing and answers its sentence. Refused with client_approval_busy, writing nothing, while another node is running it.
+type ClientApprovalRunArgs struct {
+	// The word run.
+	Confirm string
+}
+
+// ClientApprovalRun calls the engine builtin clientApprovalRun.
+func (qc *QueryClient) ClientApprovalRun(ctx context.Context, args ClientApprovalRunArgs) (*Result, error) {
+	call := ClientApprovalRunBuild(args)
+	return qc.executeNamed(ctx, "clientApprovalRun", call)
+}
+
+func ClientApprovalRunBuild(args ClientApprovalRunArgs) string {
+	var b strings.Builder
+	b.WriteString("builtin clientApprovalRun(")
+	b.WriteString("confirm: ")
+	b.WriteString(quoteMemQL(args.Confirm))
+	b.WriteString(")")
+	return b.String()
+}
+
 // ClusterBackgroundCapacity -- Read the installation's protected background resource budget. Cluster owner only.
 type ClusterBackgroundCapacityArgs struct {
 }

@@ -192,6 +192,7 @@ var appReadFloors = map[string][]Role{
 	"app:pipelines/logs":         {RoleOwner, RoleDeveloper},
 	"app:accounts":               {RoleOwner, RoleDeveloper, RoleAdmin},
 	"app:accounts/logs":          {RoleOwner, RoleDeveloper, RoleAdmin},
+	"app:accounts/approval":      {RoleOwner},
 	"app:calendar":               {RoleOwner, RoleDeveloper, RoleAdmin, RoleWriter, RoleReader},
 	"app:calendar/logs":          {RoleOwner, RoleDeveloper, RoleAdmin},
 	"app:email":                  {RoleOwner, RoleDeveloper, RoleAdmin, RoleWriter, RoleReader},
@@ -323,6 +324,12 @@ var appPartGrants = map[string][]Role{
 	// signed-in session (RequirePersonSession).
 	"app:accounts/export": {RoleOwner, RoleDeveloper},
 	"app:accounts/move":   {RoleOwner, RoleDeveloper},
+	// Client approval (client approval design 2026-11-28, step 1): previewing
+	// and running the one-time pass that moves client accounts to the primary
+	// owner and makes primary people's places count. The owner role alone; the
+	// two builtins also require the caller's own session and a stored role of
+	// owner (integrations/accounts/approval.go).
+	"app:accounts/approval": {RoleOwner},
 	// The reviews part: see a store's reviews and act on them in the
 	// Deployables app. Held by the cluster's operators so they can host and
 	// set a store up; the reviews pack still refuses an operator's moderation

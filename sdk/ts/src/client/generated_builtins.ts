@@ -1933,6 +1933,47 @@ QueryClient.prototype.cancelGoal = function (this: QueryClient, args: CancelGoal
   return this.executeNamed("cancelGoal", buildCancelGoal(args), opts);
 };
 
+/** What client approval would do if it ran now, or that it was run: one {kind: "clientApproval", done, completedAt, blocked, accounts, inNoAccount}. accounts lists only the accounts where something changes, each {accountId, name, ownerFrom, ownerTo, counted, placed, told}: the owner change (ownerFrom and ownerTo, both null when the owner stays; ownerTo alone for an account that named no owner), the places that start to count ({id, name, email, role}), the people placed as Developer and the owner who is told. inNoAccount is the primary people in no client account afterwards. A person is {id, name, email}. Once done: done, completedAt and inNoAccount as it stands. blocked is a sentence when the run cannot be made. Writes nothing. */
+export interface ClientApprovalPreviewArgs {
+}
+
+export function buildClientApprovalPreview(args: ClientApprovalPreviewArgs): string {
+  void args;
+  return "builtin clientApprovalPreview()";
+}
+
+declare module "./query.js" {
+  interface QueryClient {
+    clientApprovalPreview(args?: ClientApprovalPreviewArgs, opts?: QueryCallOptions): Promise<Result>;
+  }
+}
+
+QueryClient.prototype.clientApprovalPreview = function (this: QueryClient, args: ClientApprovalPreviewArgs = {} as ClientApprovalPreviewArgs, opts?: QueryCallOptions): Promise<Result> {
+  return this.executeNamed("clientApprovalPreview", buildClientApprovalPreview(args), opts);
+};
+
+/** Run client approval, once per installation, and answer what it did in clientApprovalPreview's shape. confirm must be the word run, or nothing is done. A run after the first writes nothing and answers done with the time; a blocked one writes nothing and answers its sentence. Refused with client_approval_busy, writing nothing, while another node is running it. */
+export interface ClientApprovalRunArgs {
+  /** The word run. */
+  confirm: string;
+}
+
+export function buildClientApprovalRun(args: ClientApprovalRunArgs): string {
+  const parts: string[] = [];
+  parts.push("confirm: " + renderMemQLValue(args.confirm));
+  return "builtin clientApprovalRun(" + parts.join(", ") + ")";
+}
+
+declare module "./query.js" {
+  interface QueryClient {
+    clientApprovalRun(args: ClientApprovalRunArgs, opts?: QueryCallOptions): Promise<Result>;
+  }
+}
+
+QueryClient.prototype.clientApprovalRun = function (this: QueryClient, args: ClientApprovalRunArgs = {} as ClientApprovalRunArgs, opts?: QueryCallOptions): Promise<Result> {
+  return this.executeNamed("clientApprovalRun", buildClientApprovalRun(args), opts);
+};
+
 /** Read the installation's protected background resource budget. Cluster owner only. */
 export interface ClusterBackgroundCapacityArgs {
 }

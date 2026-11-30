@@ -1121,9 +1121,25 @@ who is placed. They change the owner of nothing.
 
 Accounts that exist before client approval are readied once per installation
 by `RunClientBoundaryPass` (`component/memql/client_boundary_pass.go`). **The
-pass is built and nothing starts it yet.** The next change gives the cluster
-owner an action that previews it and runs it; until then nothing calls it
-outside tests.
+cluster owner starts it, and nothing else does**: Accounts > Client approval
+shows what a run made now would do (`clientApprovalPreview`, one read-only
+transaction, no lock and no write) and runs it (`clientApprovalRun`). Both
+builtins require `execute app:accounts/approval`, seeded on the owner role
+alone, and their handlers (`integrations/accounts/approval.go`) also require
+the caller's own signed-in session and a stored role of owner, so a role
+authored and given the part, a badge, an app session or a call inside a run
+is refused (`TestOnlyTheClusterOwnerPreviewsAndRunsClientApproval`). A run
+must be confirmed with the word `run`. No runner, automation or boot step
+calls the pass (`TestNothingStartsThePass`).
+
+The preview and the run make one decision: the run makes it again under its
+locks, from the rows read there, and writes exactly what it answered, so a run
+does what the preview showed unless rows changed in between, and its answer is
+what it wrote (`TestThePreviewWritesNothingAndTheRunDoesWhatItShowed`,
+`TestTheRunSeesAChangeMadeAfterThePreview`). The plan also names the active
+primary people who will be in no client account afterwards: the people the
+boundary leaves with the primary account alone until a client admits them
+(`TestThePreviewNamesThePrimaryPeopleWhoEndUpInNoClientAccount`).
 
 It first finds, with no lock held, who owns something built in each active
 client account. Then, in one transaction under a lock of its own and the
@@ -1133,11 +1149,15 @@ account authority lock, reading the accounts, people and memberships again:
    (`TestThePassNamesThePrimaryAccountsOwner`);
 2. a client account owned by a primary developer or admin passes to the
    primary owner, and the previous owner keeps a Developer place with origin
-   `boundary` (`TestThePassMovesADeveloperOwnedAccountToTheOwner`);
-3. **existing places count as they stand.** An active membership of a primary
-   person in the account's own group that does not count (somebody outside the
-   account wrote it, or it was written before approvals were recorded) is
-   written again with origin `boundary` and nothing else changed: the same
+   `boundary` (`TestThePassMovesADeveloperOwnedAccountToTheOwner`); a client
+   account whose row names no owner passes to the primary owner too, and
+   nobody keeps a place for owning it
+   (`TestThePassGivesAnOwnerlessClientAccountToThePrimaryOwner`);
+3. **existing places count as they stand.** A primary person whose newest
+   membership row in the account's own group is active and does not count
+   (somebody outside the account wrote it, or it was written before approvals
+   were recorded) has that row written again with origin `boundary` and
+   nothing else changed: the same
    role, the same `addedBy`, the same apps. The role is not raised, even for
    somebody who built something there, and a row with no role counts as Viewer
    (`TestThePassCountsAnActiveMembershipAsItStands`). This keeps the previous
@@ -1149,7 +1169,9 @@ account authority lock, reading the accounts, people and memberships again:
    (`TestThePassPlacesABuilderWithNoRowAsADeveloper`);
 5. a person the account removed is left out. Their row stays `removed`,
    nothing is written about them, and what they built stays theirs
-   (`TestThePassLeavesOutSomebodyTheAccountRemoved`);
+   (`TestThePassLeavesOutSomebodyTheAccountRemoved`). It is their newest row
+   that says so: an older active row behind the removal is not written again
+   (`TestThePassJudgesAPersonByTheirNewestRow`);
 6. when steps 3 or 4 changed anything in an account whose owner is an active
    person who is not primary staff, it records the people it placed or made
    count, by id, name and email, in `client_boundary_notice`, for that owner
@@ -1166,22 +1188,29 @@ and the locks is not seen, and its owner is not placed by the pass (by
 construction; no test pins the window).
 
 Its completion is recorded in `client_boundary_state` in the same transaction,
-so it runs once (`TestThePassRunsOnce`,
+so it runs once: a later run writes nothing and answers when the first was
+made, and so does the preview (`TestThePassRunsOnce`,
+`TestARunAfterTheRunWritesNothing`, `TestTwoReplicasRunItOnce`,
 `TestTwoNodesRunningThePassPlaceEachPersonOnce`, in
-`component/memql/client_boundary_pass_db_test.go`). A pass that fails half way
+`component/memql/client_boundary_pass_db_test.go`). A run pressed while
+another node runs it does nothing and is refused in words,
+`client_approval_busy` (`TestARunWhileAnotherNodeRunsItIsRefusedInWords`). A pass that fails half way
 leaves nothing and runs again from the start, because everything it writes is
 in that one transaction (`TestAPassThatFailsHalfWayLeavesNothing`). One thing
 makes it fail every time: a membership row the concept's own schema refuses,
 such as one a direct insert left with a role outside the four a membership may
 carry. The pass then fails naming the account and stays not done until that
-row is repaired. A row written through the engine carries a role the concept
+row is repaired. The preview cannot see this coming: it shows such a place as
+one that starts to count. A row written through the engine carries a role the concept
 declares, or none.
 
 On a cluster with nobody to give a client account to (the primary account
 names nobody and there is no single active owner, or it names somebody who is
-not an active user holding the owner role) the pass writes nothing and answers
-not done (`TestThePassWaitsForAClusterWithNoOwner`,
-`TestThePassWaitsWhenThePrimaryAccountNamesSomebodyWhoIsNotAnOwner`). A run
+not an active user holding the owner role) the plan is Blocked with one
+sentence, which the section shows with nothing to press, and a run writes
+nothing and answers not done (`TestThePassWaitsForAClusterWithNoOwner`,
+`TestThePassWaitsWhenThePrimaryAccountNamesSomebodyWhoIsNotAnOwner`,
+`TestWithNoNamedOwnerThePlanIsBlockedAndARunWritesNothing`). A run
 that changed something logs one line of counts, with no names
 (`TestThePassSaysWhatItDid`). There is no switch.
 
