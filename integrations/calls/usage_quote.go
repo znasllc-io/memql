@@ -42,15 +42,21 @@ func (s *Service) quoteCall(ctx context.Context, site callrules.SiteRef, token s
 	if err := s.familyConfigurationAllowed(ctx, site, h.row.KeyID, c); err != nil {
 		return callrules.AccountResult{}, err
 	}
+	if err := configuredPolicyAllows(policy, c); err != nil {
+		return callrules.AccountResult{}, err
+	}
 	// Resource sharing keeps the completed age check (see commerceOpeningAllowed);
-	// the quote refuses it early so nothing is priced that could not be started.
+	// the quote refuses it early so nothing is priced that could not be started. It
+	// asks after the configuration is judged valid, and the host check first, so a
+	// never-paid account is told funding_required and an invalid configuration keeps
+	// its own reason.
 	if c.Resources {
+		if err := s.commerceHostAllowed(ctx, site, h.row.KeyID); err != nil {
+			return callrules.AccountResult{}, err
+		}
 		if err := s.commerceAdultAllowed(ctx, site, h.row.KeyID); err != nil {
 			return callrules.AccountResult{}, err
 		}
-	}
-	if err := configuredPolicyAllows(policy, c); err != nil {
-		return callrules.AccountResult{}, err
 	}
 	out, err := s.accountSnapshot(ctx, site, token)
 	if err != nil {

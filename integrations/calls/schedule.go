@@ -723,6 +723,13 @@ func (s *Service) joinBooking(ctx context.Context, site callrules.SiteRef, sess 
 	if refused, err := s.openRefusal(ctx, site, b.KeyID, held, false); err != nil {
 		return refused, held.state(sess, site), err
 	}
+	// The booking's completed-age-check rule, asked before a media room is placed so a
+	// refusal takes no lock and opens no room; openGated asks it again under the gates.
+	if bookingNeedsAdultVerification(*b) {
+		if err := s.commerceAdultAllowed(ctx, site, b.KeyID); err != nil {
+			return callrules.JoinResult{}, held.state(sess, site), err
+		}
+	}
 	policy, err := s.store.PolicyFor(ctx, owner, site.SiteID)
 	if err != nil {
 		return callrules.JoinResult{}, held.state(sess, site), err
@@ -762,6 +769,26 @@ func (s *Service) joinBooking(ctx context.Context, site callrules.SiteRef, sess 
 		return callrules.JoinResult{}, opened.out, err
 	}
 	return result, opened.out, nil
+}
+
+// bookingNeedsAdultVerification says whether opening this booking keeps the
+// completed age check (design 2026-11-29-age-check-scope, "What needs the check").
+// A call booked through a public booking page: a standing public page brings
+// strangers to the host. A call an agent arranged: the booking is the agent's act,
+// not the host's own hosting. A call whose stored configuration shares resources:
+// resource sharing exists only to start external sources, which keep the check, and
+// the whole call is charged for it. Every other booked call opens on the host check.
+// An unreadable stored configuration does not decide here; the join's own decode
+// refuses it. One helper, so the ungated and gated asks cannot drift apart.
+func bookingNeedsAdultVerification(b bookingRow) bool {
+	if b.PublicBooking != "" || b.DelegationID != "" {
+		return true
+	}
+	if b.UsageConfig == "" {
+		return false
+	}
+	c, err := decodeUsageConfig(b.UsageConfig)
+	return err == nil && c.Resources
 }
 
 // bookingJoinRefusal is a join of a booking whose room is not open, refused by
@@ -846,12 +873,11 @@ func (s *Service) openGated(ctx context.Context, site callrules.SiteRef, b booki
 	if room, err := s.bookedRoom(fresh, owner, *current); err != nil || room != nil {
 		return opening{out: held.stateOf(ask.token, site), joinIn: room}, err
 	}
-	// A call booked through a public booking page keeps the completed age check
-	// when it opens: a standing public page brings strangers to the host. A call an
-	// agent arranged does too: the booking is the agent's act, not the host's own
-	// hosting. Read fresh under the key and global gates already held. An already
-	// open room above joins without it, as it was admitted when it opened.
-	if current.PublicBooking != "" || current.DelegationID != "" {
+	// The gated ask of bookingNeedsAdultVerification (joinBooking asks it first,
+	// ungated, so a refusal opens no media room); read fresh under the key and
+	// global gates already held. An already open room above joins without it, as it
+	// was admitted when it opened.
+	if bookingNeedsAdultVerification(*current) {
 		if err := s.commerceAdultAllowed(fresh, site, current.KeyID); err != nil {
 			return opening{}, err
 		}

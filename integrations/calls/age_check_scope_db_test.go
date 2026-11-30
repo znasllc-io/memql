@@ -215,6 +215,7 @@ func TestPublicBookingOpeningKeepsTheAgeCheck(t *testing.T) {
 	cw.advanceTo(start)
 	_, _, err = cw.joinBy(callrules.JoinBody{Token: strings.Split(booked.Booking.GuestURL, "#j=")[1]})
 	requireAdultRefused(t, err)
+	require.Empty(t, cw.media.rooms())
 	require.Empty(t, cw.rowsOf(roomConcept))
 }
 
@@ -238,6 +239,7 @@ func TestAgentBookedOpeningKeepsTheAgeCheck(t *testing.T) {
 	cw.advanceTo(booking.Start)
 	_, _, err = cw.joinBy(callrules.JoinBody{Token: booking.GuestToken})
 	requireAdultRefused(t, err)
+	require.Empty(t, cw.media.rooms())
 	require.Empty(t, cw.rowsOf(roomConcept))
 }
 
@@ -266,8 +268,10 @@ func TestResourceSharingNeedsTheAgeCheck(t *testing.T) {
 	commerceRecheck(t, cw, k)
 	_, err = cw.svc.Start(ctx, *k.result.Session, callrules.StartBody{Name: "Host", Confirm: confirmed, QuoteID: q.Quote.QuoteID, IdempotencyKey: "agecheck-start-0001"})
 	requireAdultRefused(t, err)
+	require.Empty(t, cw.media.rooms(), "a refused start places no media room")
 	_, err = cw.svc.Schedule(ctx, *k.result.Session, callrules.ScheduleRequest{Title: "Later", Start: cw.clock.Now().Add(time.Hour), Minutes: 30, QuoteID: q.Quote.QuoteID, IdempotencyKey: "agecheck-schedule-0001"})
 	requireAdultRefused(t, err)
+	require.Empty(t, cw.media.rooms())
 	require.Empty(t, cw.rowsOf(roomConcept))
 	require.Empty(t, cw.rowsOf(scheduledCallConcept))
 }
@@ -313,4 +317,47 @@ func TestResourceSharingRescheduleNeedsTheAgeCheck(t *testing.T) {
 	moved, err := cw.svc.store.bookingByID(fresh, cw.owner, booked.ID)
 	require.NoError(t, err)
 	require.NotEqual(t, before.UsageConfig, moved.UsageConfig)
+}
+
+// A booking with resource sharing made while verified is judged again when it
+// opens, and funds are reserved then: once the payer has fallen to
+// recheck_required it is refused, whoever opens it, before any room exists.
+func TestResourceBookingOpeningKeepsTheAgeCheck(t *testing.T) {
+	cw, k, c := commerceFixture(t, "agecheck-resources-open")
+	if cw == nil {
+		return
+	}
+	c.ValidUntil = cw.clock.Now().Add(72 * time.Hour)
+	ctx := context.Background()
+	commerceVerified(t, cw, k)
+	book := func(start time.Duration, nonce string) callrules.ScheduledCall {
+		out, err := cw.svc.Account(ctx, cw.ref, k.result.Session.Token, &callrules.AccountRequest{Action: "quote_call", AccountID: k.result.Account.KeyID, ParticipantLimit: 2, DurationMinutes: 30, Resources: true})
+		require.NoError(t, err)
+		sc, err := cw.svc.Schedule(ctx, *k.result.Session, callrules.ScheduleRequest{Title: "Resources", Start: cw.clock.Now().Add(start).Truncate(time.Second), Minutes: 30, QuoteID: out.Quote.QuoteID, IdempotencyKey: nonce})
+		require.NoError(t, err)
+		return sc
+	}
+	byHost := book(5*time.Minute, "agecheck-resopen-0001")
+	byGuest := book(2*time.Hour, "agecheck-resopen-0002")
+	commerceRecheck(t, cw, k)
+	cw.advanceTo(byHost.Start)
+	_, _, err := cw.joinBy(callrules.JoinBody{HostToken: byHost.HostToken, Name: "Host"})
+	requireAdultRefused(t, err)
+	cw.advanceTo(byGuest.Start)
+	_, _, err = cw.joinBy(callrules.JoinBody{Token: byGuest.GuestToken})
+	requireAdultRefused(t, err)
+	require.Empty(t, cw.media.rooms())
+	require.Empty(t, cw.rowsOf(roomConcept))
+}
+
+// A never-paid account asking for a resource quote is told what it lacks,
+// funding, not the age check.
+func TestNeverPaidResourceQuoteIsRefusedForFunding(t *testing.T) {
+	cw, k, _ := commerceFixture(t, "agecheck-resources-never-paid")
+	if cw == nil {
+		return
+	}
+	_, err := cw.svc.Account(context.Background(), cw.ref, k.result.Session.Token, &callrules.AccountRequest{Action: "quote_call", AccountID: k.result.Account.KeyID, ParticipantLimit: 2, DurationMinutes: 30, Resources: true})
+	require.Error(t, err)
+	require.Equal(t, "funding_required", callrules.ReasonOf(err), "%v", err)
 }

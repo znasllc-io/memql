@@ -29,6 +29,13 @@ func (s *Service) startConfigured(ctx context.Context, sess callrules.Session, b
 	if err != nil {
 		return callrules.StartResult{}, err
 	}
+	// A quote taken while verified is judged again when it is used, and before any
+	// media room is placed: resource sharing keeps the completed age check.
+	if c.Resources {
+		if err = s.commerceAdultAllowed(memql.ContextWithFreshRead(ctx), h.site, h.row.KeyID); err != nil {
+			return callrules.StartResult{}, err
+		}
+	}
 	if err = configuredPolicyAllows(p, c); err != nil {
 		return callrules.StartResult{}, err
 	}

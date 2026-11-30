@@ -160,7 +160,9 @@ func (s *Service) commerceOpeningAllowed(ctx context.Context, site callrules.Sit
 		return accountRefusal("configured_call_required")
 	}
 	// Resource sharing exists only to start external sources, and the whole call
-	// is charged for it, so it keeps the completed age check.
+	// is charged for it, so it keeps the completed age check. It is judged at
+	// opening too, and funds are reserved then: a booking made while verified is
+	// refused here once the payer has fallen to recheck_required, whoever opens it.
 	if cfg.Resources {
 		if err := s.commerceAdultAllowed(ctx, site, keyID); err != nil {
 			return err
