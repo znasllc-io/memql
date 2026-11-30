@@ -361,3 +361,43 @@ func TestNeverPaidResourceQuoteIsRefusedForFunding(t *testing.T) {
 	require.Error(t, err)
 	require.Equal(t, "funding_required", callrules.ReasonOf(err), "%v", err)
 }
+
+// Credit and accounts never depend on age-check capacity: with the
+// installation's check budget spent, registering, claiming a guest Callkey,
+// starting a checkout and applying a paid result all succeed, while the check
+// itself (verification_begin) is still refused for capacity. Callkey never
+// pays for a check from its own money.
+func TestCreditAndAccountsIgnoreAgeCheckCapacity(t *testing.T) {
+	cw, k, c := commerceFixture(t, "agecheck-credit-capacity")
+	if cw == nil {
+		return
+	}
+	ctx := context.Background()
+	commercePurchase(t, cw, k, "agecheck-cap-buy-0001")
+	// A guest in a call the paid account hosts, to claim below.
+	q := meteredQuote(t, cw, k, 2, 30)
+	start, err := cw.svc.Start(ctx, *k.result.Session, callrules.StartBody{Name: "Host", Confirm: confirmed, QuoteID: q.QuoteID, IdempotencyKey: "agecheck-cap-start-0001"})
+	require.NoError(t, err)
+	_, guest, err := cw.join(start.Call.GuestToken, "Guest")
+	require.NoError(t, err)
+	require.NoError(t, cw.svc.Leave(ctx, guest))
+
+	c.VerificationBudgetCents = 0 // every check slot is spent
+
+	_, err = cw.svc.Account(ctx, cw.ref, k.result.Session.Token, &callrules.AccountRequest{Action: "verification_begin", AccountID: k.result.Account.AccountID, IdempotencyKey: "agecheck-cap-verify-0001", AdultDeclared: true, TermsAccepted: true})
+	require.ErrorContains(t, err, "verification_capacity")
+
+	accountRegister(t, cw, newSoftwareAuthenticator(t))
+
+	a := newSoftwareAuthenticator(t)
+	begin, err := cw.svc.Account(ctx, cw.ref, guest.Token, &callrules.AccountRequest{Action: "claim_begin"})
+	require.NoError(t, err)
+	challenge, rp, _ := accountCreation(t, begin)
+	claimed, err := cw.svc.Account(ctx, cw.ref, guest.Token, &callrules.AccountRequest{Action: "claim_finish", ChallengeID: begin.ChallengeID, Label: "Keep guest key", Credential: a.Attest(challenge, rp, "https://"+rp)})
+	require.NoError(t, err)
+	require.False(t, claimed.Account.Unclaimed)
+
+	out := commerceDo(t, cw, k, callrules.AccountRequest{Action: "checkout_begin", AmountCents: 1000, IdempotencyKey: "agecheck-cap-checkout-0001", AdultDeclared: true, TermsAccepted: true})
+	paid := commerceDo(t, cw, k, callrules.AccountRequest{Action: "mock_checkout_complete", OperationID: out.Lifecycle.Checkout.ID, Outcome: "paid", TesterCode: testTesterCode})
+	require.EqualValues(t, 2000, *paid.Account.BalanceCents)
+}

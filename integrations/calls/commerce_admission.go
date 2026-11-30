@@ -102,10 +102,9 @@ func (s *Service) commerceCapacity(ctx context.Context, c CommerceConfig, verifi
 			if o.Kind != "verification" && paymentPending(o.Status) {
 				liability += (o.AmountCents*c.FulfillmentReserveBPS + 9999) / 10000
 			}
-			if o.Kind == "checkout" && paymentPending(o.Status) && s.now().Before(o.CapacityUntil) {
-				verificationTotal += o.CostCents
-				pending++
-			}
+			// A checkout holds no age check (credit never needs one), so a stored
+			// checkout's CostCents/CapacityUntil, written by an older engine, are
+			// ignored: neither its cost nor a pending slot is counted.
 			if o.Kind == "verification" && verificationPending(o.Status) {
 				pending++
 			}
@@ -186,7 +185,9 @@ func (s *Service) commerceRegistrationAllowed(ctx context.Context) error {
 	if count >= c.MaxAccounts {
 		return accountRefusal("registration_capacity")
 	}
-	return s.commerceCapacity(ctx, c, c.VerificationUnitCents, 0, 0, 0)
+	// Registering or claiming an account needs no age check, so it reserves
+	// none; only the account cap and the business reserve apply.
+	return s.commerceCapacity(ctx, c, 0, 0, 0, 0)
 }
 func commerceSnapshot(v *commerceState, c CommerceConfig, canHost bool) *callrules.AccountLifecycle {
 	out := &callrules.AccountLifecycle{Mode: string(c.Mode), Adult: v.Adult, MinimumTopUpCents: 1000, SavedPaymentMethod: v.CustomerID != "" && v.PaymentMethodID != ""}
