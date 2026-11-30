@@ -18,7 +18,9 @@ import (
 // same guardRowAuthzWrite, with the rank and account scopes installed exactly as
 // executeWrite installs them. A caller that skipped the scopes would be refused
 // every row the account grant admits, and the answer would disagree with the
-// write it stands in front of.
+// write it stands in front of. The guard's client boundary half is part of the
+// answer (contentWriteAllowed), so a primary person a client account has not
+// added, or made a Viewer, is answered no here, before Connect writes anything.
 //
 // executeWrite asks more than this of a write onto an existing row: the
 // organization boundary's checks (validateOrganizationSensitiveChanges and

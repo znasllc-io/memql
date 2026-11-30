@@ -96,9 +96,26 @@ func (e *MemQLEngine) validateOrganizationOwnership(ctx context.Context, concept
 	account, _ := payload["accountId"].(string)
 	account = strings.TrimSpace(account)
 	scope := e.accountScopeFor(ctx)
+	// A person the client boundary judges (client approval design, step 1;
+	// Task B3), whose account scope is their allowed set.
+	judged := e.humanContentOperator(ctx)
 	if account == "" {
 		if existed {
 			return fmt.Errorf("organization_required: attribute this existing record before changing it")
+		}
+		// A JUDGED PERSON WHOSE CONTEXT IS NOT AN OPERATOR'S (their borrowed
+		// authority, a writer actor the server built for them) is offered no
+		// default, as on main. There their scope was every account and named
+		// none to choose from, so such a write met organization_required. The
+		// boundary narrowed that scope to their allowed set, which would file
+		// the row under the primary account whenever the set held nothing else
+		// and refuse it whenever it held a client account too: one person's
+		// writes decided by where they happen to be placed. Work run in a
+		// person's name says which account it is for. An operator's own session
+		// keeps defaulting to the primary account, as on main
+		// (TestABorrowedPrimaryPersonsOrganizationRowWithNoAccountIsRefusedAsOnMain).
+		if judged && !organizationOperator(ctx) {
+			scope = nil
 		}
 		var err error
 		account, err = organizationDefaultAccount(organizationOperator(ctx), scope)
@@ -106,7 +123,18 @@ func (e *MemQLEngine) validateOrganizationOwnership(ctx context.Context, concept
 			return err
 		}
 	}
-	if !organizationOperator(ctx) && (scope == nil || !scope.admits(account)) {
+	// THE CLIENT BOUNDARY ON THE ORGANIZATION-OWNED KINDS. An organization
+	// operator used to pass here on their role, which is how primary staff
+	// filed sites, packages and campaigns in, and moved them into, client
+	// accounts that had not added them. A judged person, operator or not, must
+	// now be in the account (MayAccessAccountContent: their allowed set, with
+	// the account their work is marked for). An operator the boundary does not
+	// judge (the cluster acting, the operator credential) passes as before, and
+	// anybody else is asked their account scope as before. The call's origin is
+	// not asked, here as before: internal origin does not make the actor
+	// somebody else (TestAPrimaryPersonCannotCreateARowInAClientAccountTheyAreNotIn,
+	// TestAPrimaryPersonCannotMoveARowIntoOne).
+	if (!organizationOperator(ctx) || judged) && !e.MayAccessAccountContent(ctx, account) {
 		return fmt.Errorf("organization_forbidden: you are not a member of the selected organization")
 	}
 	if !organizationOperator(ctx) && !e.organizationAppAllows(ctx, account, organizationApp(concept)) {
@@ -255,6 +283,20 @@ func (e *MemQLEngine) OrganizationCapable(ctx context.Context, account string, v
 // operator's read of somebody's access (ResolveOrganizationDecisionsFor)
 // cannot disagree about one person in one organization.
 func (e *MemQLEngine) organizationDecision(ctx context.Context, account string, verb, resource string) auth.Decision {
+	// THE CLIENT BOUNDARY, FIRST (client approval design, step 1; Task B3). A
+	// person it judges holds nothing in a client account outside their allowed
+	// set, whatever their role or grants say, and the decision is BARRED rather
+	// than unheld: no grant lifts it. Every caller of OrganizationCapable (the
+	// action guards, campaigns, packages, statistics, the organization rules in
+	// this file) gets the boundary from this one place, and a person's own
+	// session and their borrowed work now give one answer about such an
+	// account, where the two differed in provenance before. The primary account
+	// and no account are answered as before
+	// (TestAnOrganizationActionIsBarredOutsideTheAccount).
+	if e.humanContentOperator(ctx) && strings.TrimSpace(account) != "" &&
+		BareShortId(strings.TrimSpace(account)) != primaryAccountBareId() && !e.MayAccessAccountContent(ctx, account) {
+		return auth.Decision{Verb: verb, Resource: resource, Source: auth.SourceRole, Barred: true}
+	}
 	if strings.TrimSpace(account) != "" && !organizationOperator(ctx) {
 		scope := e.accountScopeFor(ctx)
 		if scope == nil || !scope.admits(account) {

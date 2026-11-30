@@ -74,10 +74,13 @@ func (f *stampFixture) person(user string, role auth.Role) context.Context {
 	return rankActorCtx(user, role)
 }
 
-// trusted is server-side Go writing for somebody: a cluster owner with internal
-// origin, optionally acting in a stated account.
+// trusted is server-side Go writing for somebody: the server's own owner-role
+// actor with internal origin, optionally acting in a stated account. Its id is
+// under system:, as the server's own actors' ids are, so the client boundary
+// does not judge it: server Go writing in a PERSON's name is that person to the
+// boundary, internal origin or not, and these cases are about the stamp.
 func (f *stampFixture) trusted(account string) context.Context {
-	ctx := auth.ContextWithInternalOrigin(rankActorCtx("stamp-operator-"+f.suffix, auth.RoleOwner))
+	ctx := auth.ContextWithInternalOrigin(rankActorCtx("system:stamp-operator-"+f.suffix, auth.RoleOwner))
 	if account != "" {
 		ctx = auth.ContextWithCallAccount(ctx, account)
 	}
@@ -318,9 +321,17 @@ func TestAccountStampRawSurface(t *testing.T) {
 		run = f.mustInsert(member, conceptRun, f.id("run"), runPayload(own))
 		require.Equal(t, f.acme, f.accountOf(conceptRun, run), "a parent in the writer's own account is followed")
 
-		operator := f.person("stamp-raw-operator-"+f.suffix, auth.RoleOwner)
-		run = f.mustInsert(operator, conceptRun, f.id("run"), runPayload(theirs))
-		require.Equal(t, f.beta, f.accountOf(conceptRun, run), "a cluster operator's raw child follows its parent")
+		// A cluster operator is asked the same since the client boundary
+		// (client approval, step 1): one the parent's client account has not
+		// added files the raw child under their own account, the primary one,
+		// and one it has added follows the parent.
+		operatorID := "stamp-raw-operator-" + f.suffix
+		run = f.mustInsert(f.person(operatorID, auth.RoleOwner), conceptRun, f.id("run"), runPayload(theirs))
+		require.Equal(t, "self", f.accountOf(conceptRun, run), "a parent id filed an operator's row under a client account that has not added them")
+		seedPrincipal(t, f.engine, operatorID, auth.RoleOwner)
+		admitToAccount(t, f.engine, f.beta, operatorID, auth.AccountDeveloper)
+		run = f.mustInsert(f.person(operatorID, auth.RoleOwner), conceptRun, f.id("run"), runPayload(theirs))
+		require.Equal(t, f.beta, f.accountOf(conceptRun, run), "a cluster operator's raw child follows a parent in an account they are in")
 	})
 
 	// A template that accepts a payload passes its caller's `accountId` through,
@@ -599,9 +610,16 @@ func TestAccountStampListIsHeldToThePersonsAccounts(t *testing.T) {
 		require.Equal(t, []string{f.acme}, f.listOf(conceptGoal, goal))
 	})
 
-	t.Run("a cluster operator may name any account", func(t *testing.T) {
-		operator := f.person("stamp-list-operator-"+f.suffix, auth.RoleOwner)
-		goal := f.mustInsert(operator, conceptGoal, f.id("goal"), tagged(f.beta))
+	// A cluster operator named any account here until the client boundary
+	// (client approval, step 1): now a client account only once it has added
+	// them.
+	t.Run("a cluster operator names a client account once it has added them", func(t *testing.T) {
+		operatorID := "stamp-list-operator-" + f.suffix
+		_, err := f.insert(f.person(operatorID, auth.RoleOwner), conceptGoal, f.id("goal"), tagged(f.beta))
+		require.ErrorContains(t, err, "organization_forbidden")
+		seedPrincipal(t, f.engine, operatorID, auth.RoleOwner)
+		admitToAccount(t, f.engine, f.beta, operatorID, auth.AccountDeveloper)
+		goal := f.mustInsert(f.person(operatorID, auth.RoleOwner), conceptGoal, f.id("goal"), tagged(f.beta))
 		require.Equal(t, f.beta, f.accountOf(conceptGoal, goal))
 	})
 }
@@ -893,7 +911,14 @@ func TestAccountReapplyDoesNotUndoAPersonsReTag(t *testing.T) {
 	_, order, err := assignmentConcepts()
 	require.NoError(t, err)
 	require.NoError(t, ensureAssignmentProgressRows(ctx, f.db, order))
-	operator := f.person("stamp-retag-operator-"+f.suffix, auth.RoleOwner)
+	// The person re-tagging is a cluster operator both accounts have added: the
+	// client boundary refuses anybody else a write to a row of either.
+	operatorID := "stamp-retag-operator-" + f.suffix
+	seedPrincipal(t, f.engine, operatorID, auth.RoleOwner)
+	for _, account := range []string{f.acme, f.beta} {
+		admitToAccount(t, f.engine, account, operatorID, auth.AccountDeveloper)
+	}
+	operator := f.person(operatorID, auth.RoleOwner)
 	p := goalPayload()
 	p["accountIds"] = []string{f.acme}
 	goal := f.mustInsert(f.trusted(""), conceptGoal, f.id("goal"), p)

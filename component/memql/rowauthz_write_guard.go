@@ -67,7 +67,9 @@ import (
 
 // rowAuthzWriteEscape is THE enumeration of what bypasses this guard.
 // Nothing else does, and nothing else should be added without the same
-// kind of written decision the two entries below carry.
+// kind of written decision the two entries below carry. Neither entry
+// bypasses the client boundary, which guardRowAuthzWrite asks before it
+// asks this (contentWriteAllowed).
 //
 // It returns the reason so a caller can log or explain the bypass; the
 // bool is the answer.
@@ -192,6 +194,23 @@ func rowAuthzActorIsUnranked(ctx context.Context) bool {
 // attacker and always agree. Called before the merge, it compares the
 // attacker against the row's real owner.
 func guardRowAuthzWrite(ctx context.Context, conceptName, id string, prior map[string]any, existed, requirePrior bool) error {
+	// THE CLIENT BOUNDARY, FIRST (client approval design, step 1; Task B3). A
+	// person the boundary judges changes a stored row recorded under a client
+	// account only when that account added them, at Member or above, when the
+	// row is their own, or when the work is marked as the server's own for that
+	// account (contentWriteAllowed). It is asked before the return
+	// for an undeclared kind, because nineteen boundary kinds declare no tier,
+	// and before rowAuthzWriteEscapeFor, because neither escape lifts it: the
+	// cluster owner's is about the tier, and internal origin says trusted Go is
+	// writing while the actor is still that person. Nobody the boundary does
+	// not judge is asked anything. Regressions:
+	// TestAPrimaryPersonCannotEditAClientsRowThroughTheClusterOwnerEscape,
+	// TestAViewerOfAClientAccountCannotChangeAnyOfItsRows.
+	if existed {
+		if err := contentEngine(ctx).contentWriteAllowed(ctx, conceptName, id, prior); err != nil {
+			return err
+		}
+	}
 	decl := rowAuthzDeclFor(conceptName)
 	if decl == nil {
 		// Undeclared concept: nothing to enforce. 88 of 101 concepts sit

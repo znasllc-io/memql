@@ -38,7 +38,7 @@ package memql
 // the account their work is marked for and nothing else, the primary account
 // included (approvedOperatorAccounts).
 //
-// WHERE IT IS ENFORCED (Task B2 of
+// WHERE IT IS ENFORCED (Tasks B2 and B3 of
 // docs/superpowers/plans/2026-11-28-client-approval-step-1.md). A read is cut
 // where its plan carries the boundary node
 // (AccountScopeExpression.ContentConcept), which enforceRowAuthzOnPlan ANDs
@@ -48,7 +48,17 @@ package memql
 // its way out, the unbound reads, graph expansion and the subscription gate
 // included. A judged person's account scope is their allowed set
 // (resolveAccountScope), and the result cache keys their reads by
-// clientBoundaryFingerprint (planCacheSignature). Writes are later tasks'.
+// clientBoundaryFingerprint (planCacheSignature).
+//
+// A write is judged twice (the write half, below). The stored row is asked the
+// read's question first in the write guard, ahead of its escapes, and a Viewer
+// changes nothing in the account that made them one (contentWriteAllowed). The
+// row about to be stored is held, after the account stamp, to accounts the
+// caller is in at Member or above (validateContentPlacement), and an account a
+// write names is held to the same set (callerMayWriteAccount, and
+// validateOrganizationOwnership and organizationDecision for the
+// organization-owned kinds). Internal origin lifts none of it: it says trusted
+// Go is writing, and the actor is still the person.
 //
 // EVERY ANSWER IS READ FROM ROWS, per request, and memoised only on the
 // request's own memo (accountScopeMemo). A place given or taken on one
@@ -66,10 +76,16 @@ package memql
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"sort"
 	"strings"
 	"sync"
+	"time"
+
+	"github.com/uptrace/bun"
 
 	"github.com/znasllc-io/memql/component/auth"
 	memorynodes "github.com/znasllc-io/memql/component/database/memory-nodes"
@@ -391,6 +407,25 @@ func (e *MemQLEngine) allowedSetFor(ctx context.Context) (allowedSet, bool) {
 	return entry.set, true
 }
 
+// allowedRoleIn is the role a client account gave a judged caller, "" for the
+// primary account, for an account they are not in and for a caller the
+// boundary does not judge.
+//
+// It reads the actor's one allowed set (allowedSetFor), never
+// clientAccountRoles itself, so the role a write is judged by comes from the
+// answer the request's reads, its cache key and MayAccessAccountContent were
+// built from (judgedActorKey says why that is one answer). The two can differ:
+// when the request's read of the person's stored role failed, the set holds no
+// account and no role (resolveAllowedSet), while clientAccountRoles still
+// answers where the person is placed.
+func (e *MemQLEngine) allowedRoleIn(ctx context.Context, account string) auth.AccountRole {
+	allowed, judged := e.allowedSetFor(ctx)
+	if !judged {
+		return ""
+	}
+	return allowed.roles[BareShortId(strings.TrimSpace(account))]
+}
+
 // resolveAllowedSet is a judged person's allowed set without the mark: the
 // primary account and every client account they are in, or nothing at all
 // when the request's read of their stored role failed (approvedOperatorAccounts
@@ -523,11 +558,12 @@ func (e *MemQLEngine) storedRoleReadFailed(ctx context.Context, userID string) b
 // check the verb, the app and the row's own tier.
 //
 // For a judged person: the account is in their allowed set. For everybody
-// else the answer is the one the account stamp asked before the boundary
-// existed (callerMayWriteAccount): an organization operator the boundary does
-// not judge (the cluster acting, the operator credential) may name any
-// account, and anybody else only one their account scope admits. So nobody
-// the boundary does not judge gets a different answer.
+// else the answer is the one the account stamp's callerMayWriteAccount gave
+// before the boundary existed, and that function now asks this one: an
+// organization operator the boundary does not judge (the cluster acting, the
+// operator credential) may name any account, and anybody else only one their
+// account scope admits. So nobody the boundary does not judge gets a different
+// answer.
 //
 // A blank account and a context with no actor answer false.
 func (e *MemQLEngine) MayAccessAccountContent(ctx context.Context, account string) bool {
@@ -727,6 +763,277 @@ func contentRowAllowed(ctx context.Context, concept, id string, payload []byte) 
 	}
 	ok, err := nodeMatchesExpression(memorynodes.MemoryNode{ID: id, Payload: json.RawMessage(payload)}, expr, map[string]map[string]any{})
 	return err == nil && ok
+}
+
+// THE WRITE HALF (Task B3 of
+// docs/superpowers/plans/2026-11-28-client-approval-step-1.md). A cut read is
+// half a boundary: a person who may not read a client's row must not change
+// it, file a row in the client's account or move one in. Every rule below
+// holds for a person the boundary judges, on a boundary kind, and for nobody
+// else, and a row that records no account is decided by none of them.
+// Regression tests: client_boundary_writes_db_test.go.
+
+// ErrClientAccountNotJoined refuses a judged person putting a row in a client
+// account that has not added them (validateContentPlacement).
+var ErrClientAccountNotJoined = errors.New("organization_forbidden: this client account has not added you, so you cannot put data in it")
+
+// ErrClientAccountViewer refuses a judged person who is a Viewer of the client
+// account a row records, changing that row or putting one there. Reading is
+// what the account gave a Viewer; a change to its data is not.
+var ErrClientAccountViewer = errors.New("organization_forbidden: you are a Viewer of this client account, and a Viewer does not change its data")
+
+// recordedAccounts is the accounts a row records, as bare ids, in the
+// predicate's own order (contentPredicate): its accountId when that names one;
+// else, for a kind whose account= names another field (the list of accounts a
+// row is shared with), every account that field names; else none.
+func recordedAccounts(concept string, row map[string]any) []string {
+	if account := bareAccount(row[accountField]); account != "" {
+		return []string{account}
+	}
+	decl := rowAuthzDeclFor(concept)
+	if decl == nil {
+		return nil
+	}
+	shared := strings.TrimSpace(decl.Account)
+	if shared == "" || shared == accountField {
+		return nil
+	}
+	if account := bareAccount(row[shared]); account != "" {
+		return []string{account}
+	}
+	return distinctAccounts(accountList(row[shared]))
+}
+
+// sameRecordedAccounts reports whether two rows record the same accounts,
+// whatever order a list names them in.
+func sameRecordedAccounts(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	set := make(map[string]bool, len(a))
+	for _, account := range a {
+		set[account] = true
+	}
+	for _, account := range b {
+		if !set[account] {
+			return false
+		}
+	}
+	return true
+}
+
+// contentOwnRow reports whether a stored row is the caller's own by the
+// boundary's one definition (ownRowField): an own-row kind whose owner field
+// names them, in either spelling of their id, compared as every write guard
+// compares an owner (sameRowAuthzOwner). It is the predicate's owner arm asked
+// of one stored row, so a row the write rules call the caller's own is one the
+// row gate admitted for that reason.
+func contentOwnRow(ctx context.Context, concept string, row map[string]any) bool {
+	owner, own := ownRowField(concept)
+	if !own {
+		return false
+	}
+	ac, _ := auth.AccessFromContext(ctx)
+	if ac == nil {
+		return false
+	}
+	return sameRowAuthzOwner(stringFromAny(row[owner]), ac.UserId)
+}
+
+// contentRoleWrites is the role test of the write rules, for one account a row
+// records that the caller already reaches: does it let them change the
+// account's data? A Viewer's place does not. Member and above do.
+//
+// Two accounts are not asked. The primary account is not a client's, and its
+// rows stay with their tier. The account the work on this context is marked
+// unattended for is the other: nobody is writing there. The server acts for
+// one of that account's rows under the borrowed authority of the row's owner,
+// who may hold no role in the account at all, and the allowed set the mark
+// gives is the whole test. Without it a storefront a primary person built and
+// then left would refuse every shopper's form
+// (TestAShopperFormStillWritesToAClientsSiteWhoseBuilderLeft,
+// TestABuiltRowsOwnerOutsideTheAccountIsRefusedInTheirOwnName).
+func (e *MemQLEngine) contentRoleWrites(ctx context.Context, account string) bool {
+	account = BareShortId(strings.TrimSpace(account))
+	if account == "" || account == primaryAccountBareId() {
+		return true
+	}
+	if marked, ok := auth.UnattendedAccountFromContext(ctx); ok && marked == account {
+		return true
+	}
+	return auth.AccountRoleRank(e.allowedRoleIn(ctx, account)) >= auth.AccountRoleRank(auth.AccountMember)
+}
+
+// contentWriteAllowed is the write guard's half of the boundary: may this
+// caller change the stored row? guardRowAuthzWrite asks it first for every
+// write onto an existing row, and prior is the row as stored, read before the
+// read-merge for the guard's own reason (after it, the caller's delta is the
+// row).
+//
+//  1. The stored row must pass the predicate a read of it would
+//     (contentRowAllowed): the caller's allowed set, or their own-row arm.
+//     Refused ErrOrganizationRowForbidden.
+//  2. A row that records a client account and is not the caller's own is
+//     changed only by a person the account gave Member or above
+//     (contentRoleWrites). Refused ErrClientAccountViewer.
+//
+// NEITHER OF THE GUARD'S ESCAPES LIFTS EITHER RULE, which is why the guard asks
+// this before them and before its return for a kind that declares no tier. The
+// cluster-owner escape is about the tier, and internal origin says trusted Go
+// is writing, not for whom: the actor is still the person, and a client account
+// that has not added them, or made them a Viewer, has not let them change its
+// rows. Asked after the escapes, a cluster owner outside a client account
+// edited its rows, because the escape returns before any row is read, and so
+// did any server code stamped for one of their writes
+// (TestAPrimaryPersonCannotEditAClientsRowThroughTheClusterOwnerEscape).
+//
+// Rule 2 holds for every boundary kind. The organization-owned kinds are
+// refused again by validateOrganizationOwnership's data verb once the role an
+// account gives decides it (Task B4); the other kinds have no second check,
+// and the cluster-owner escape would let a Viewer through them
+// (TestAViewerOfAClientAccountCannotChangeAnyOfItsRows).
+//
+// Nobody the boundary does not judge is asked anything, and a kind it does not
+// cover returns before anything is read.
+func (e *MemQLEngine) contentWriteAllowed(ctx context.Context, concept, id string, prior map[string]any) error {
+	if !accountContentConcept(concept) {
+		return nil
+	}
+	// The request's memo, installed when the caller has none (a direct call):
+	// the predicate reaches the engine through it (contentEngine), and the
+	// judged answer and the allowed set are memoised on it.
+	ctx = contextWithAccountScopeMemo(ctx, e)
+	if !e.humanContentOperator(ctx) {
+		return nil
+	}
+	payload, err := json.Marshal(prior)
+	if err != nil || !contentRowAllowed(ctx, concept, id, payload) {
+		return ErrOrganizationRowForbidden
+	}
+	if contentOwnRow(ctx, concept, prior) {
+		return nil
+	}
+	recorded := recordedAccounts(concept, prior)
+	if len(recorded) == 0 {
+		return nil
+	}
+	// Any one account that lets the caller change it is enough: a row shared
+	// with several is admitted by the predicate through any of them, and the
+	// role is asked of the accounts that admitted it.
+	for _, account := range recorded {
+		if e.contentRoleWrites(ctx, account) {
+			return nil
+		}
+	}
+	return ErrClientAccountViewer
+}
+
+// ClientBoundaryWriteRefusal is contentWriteAllowed for a caller that must
+// know before it writes: Task B8's transfer of a leaver's rows skips a row the
+// boundary refuses the caller rather than stopping half way. It is the
+// function the write guard calls, not a copy, so its answer is the error the
+// write onto this stored row is refused with
+// (TestClientBoundaryWriteRefusalIsWhatTheWriteReturns). nil says only that the
+// boundary does not refuse it: the tier, the organization rules and the rest
+// of executeWrite still decide the write.
+func (e *MemQLEngine) ClientBoundaryWriteRefusal(ctx context.Context, concept, id string, stored map[string]any) error {
+	return e.contentWriteAllowed(ctx, concept, id, stored)
+}
+
+// validateContentPlacement is the placement half: may this caller store the
+// row under the accounts it now records? executeWrite asks it directly after
+// the account stamp, the last step that decides a row's account (the
+// read-merge, the organization rules and the before-write hooks run before
+// it), so it judges the account the row will be stored with. prior is the row
+// as stored, nil on a create.
+//
+// A row that records no account is decided by nothing here, and neither is an
+// edit in place, a row that records the same accounts it was stored with,
+// whose stored row the write guard has judged. Otherwise every account the
+// row records must be in the caller's allowed set (ErrClientAccountNotJoined),
+// and every client account among them must let them change its data
+// (contentRoleWrites, ErrClientAccountViewer).
+//
+// THERE IS NO OWNER ARM. A person's own row is theirs wherever it is recorded,
+// to read and to edit in place; it is not theirs to FILE under a client
+// account that has not added them. A child of somebody else's row would
+// otherwise do exactly that: the stamp files a `via` child under its parent's
+// account, and a new row is its writer's own
+// (TestAPrimaryPersonCannotMoveARowIntoOne).
+//
+// Internal origin lifts nothing here either, for contentWriteAllowed's reason.
+func (e *MemQLEngine) validateContentPlacement(ctx context.Context, concept string, row, prior map[string]any) error {
+	if !accountContentConcept(concept) {
+		return nil
+	}
+	ctx = contextWithAccountScopeMemo(ctx, e)
+	if !e.humanContentOperator(ctx) {
+		return nil
+	}
+	next := recordedAccounts(concept, row)
+	if len(next) == 0 || (prior != nil && sameRecordedAccounts(next, recordedAccounts(concept, prior))) {
+		return nil
+	}
+	allowed := map[string]bool{}
+	for _, account := range e.approvedOperatorAccounts(ctx) {
+		allowed[account] = true
+	}
+	for _, account := range next {
+		if !allowed[account] {
+			return ErrClientAccountNotJoined
+		}
+	}
+	for _, account := range next {
+		if !e.contentRoleWrites(ctx, account) {
+			return ErrClientAccountViewer
+		}
+	}
+	return nil
+}
+
+// RecordedAccountOfRow is the account a row records, read by the engine itself
+// and never as the caller: the server's own word, for work it is about to do in
+// a person's name when it holds only the row's id (Tasks B7 and B9). found is
+// false for no such row and for a kind that records no account
+// (accountContentConcept); account is "" for a row that records none.
+//
+// IT IS NOT AN Execute, deliberately, and not one as a system actor either. A
+// builtin's handler shares the account memo of the request that called it,
+// that memo holds ONE resolved scope (accountScopeFromContext), and a system
+// actor resolving it first would answer the caller's later reads with every
+// account. So the newest version of the row is read with the package's own row
+// reader (AccountRowHeads) in a read-only transaction, under no actor: no row
+// admission, no request memo, no result cache, and no read site of its own.
+// Both spellings of the id are read and the newer head wins, as the move act
+// resolves one row (newestRowOf). Nothing of the row but its bare accountId
+// leaves this function.
+func (e *MemQLEngine) RecordedAccountOfRow(ctx context.Context, concept, id string) (account string, found bool, err error) {
+	concept = strings.TrimSpace(concept)
+	bare := BareShortId(strings.TrimSpace(id))
+	if bare == "" || !accountContentConcept(concept) {
+		return "", false, nil
+	}
+	if e == nil || e.database() == nil {
+		return "", false, errors.New("client boundary: the row store is not available, so the account a row records cannot be read")
+	}
+	var newest time.Time
+	err = e.database().RunInTx(ctx, &sql.TxOptions{ReadOnly: true}, func(ctx context.Context, tx bun.Tx) error {
+		return AccountRowHeads(ctx, tx.Tx, concept, distinctIds([]string{concept + ":" + bare, bare}), func(head memorynodes.MemoryNode, _ bool, _ time.Time) error {
+			if found && !head.CreatedAt.After(newest) {
+				return nil
+			}
+			var payload map[string]any
+			if err := json.Unmarshal(head.Payload, &payload); err != nil {
+				return fmt.Errorf("decode %s: %w", head.ID, err)
+			}
+			account, found, newest = bareAccount(payload[accountField]), true, head.CreatedAt
+			return nil
+		})
+	})
+	if err != nil {
+		return "", false, fmt.Errorf("client boundary: reading the account %s %s records: %w", concept, bare, err)
+	}
+	return account, found, nil
 }
 
 // clientBoundaryFingerprint identifies the boundary's answer for the result

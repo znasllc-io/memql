@@ -1324,6 +1324,18 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 	if err := e.stampAccount(ctx, conceptMeta, payload, organizationPrior, accountDeltaBefore, mutation.FromTemplate); err != nil {
 		return nil, meta, err
 	}
+	// THE CLIENT BOUNDARY'S PLACEMENT (client approval design, step 1; Task
+	// B3): a person the boundary judges stores a row only under accounts they
+	// are in, at Member or above. Directly after the account stamp, because the
+	// stamp is the last step that decides which account a row records (it
+	// files a `via` child under its parent's account); judged before it, a
+	// child the stamp filed under a client's account would go unasked. Before
+	// validation and the store, so a refused row is never written.
+	// organizationPrior is the stored row, nil on a create: an edit in place is
+	// not a placement. See validateContentPlacement.
+	if err := e.validateContentPlacement(ctx, conceptMeta.Name, payload, organizationPrior); err != nil {
+		return nil, meta, err
+	}
 
 	// A MACHINE'S SHARING IS ITS OWNER'S CONSENT (memql#5658), server-written
 	// only. Here rather than beside the construct ladder above for one reason:
