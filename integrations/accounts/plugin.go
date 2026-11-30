@@ -43,7 +43,7 @@ func init() {
 			return nil, err
 		}
 		inv := New(pctx.BunDB, memorynodes.List, activate != nil && !*activate, pctx.Logger)
-		return &Provider{Integration: inv, Exports: wireExports(inv, pctx), Moves: wireMoves(inv, pctx)}, nil
+		return &Provider{Integration: inv, Exports: wireExports(inv, pctx), Moves: wireMoves(inv, pctx), Notices: wireNotices(pctx)}, nil
 	})
 }
 
@@ -69,11 +69,13 @@ type Provider struct {
 	*Integration
 	*Exports
 	*Moves // the move calls (move_builtins.go)
+	// The pass that sends the account notices (notices.go).
+	*Notices
 }
 
-// Capabilities implements memql.IntegrationProvider: both halves'.
+// Capabilities implements memql.IntegrationProvider: every half's.
 func (p *Provider) Capabilities() []memql.IntegrationCapability {
-	return append(append(p.Integration.Capabilities(), p.Exports.exportCapabilities()...), p.Moves.moveCapabilities()...)
+	return append(append(append(p.Integration.Capabilities(), p.Exports.exportCapabilities()...), p.Moves.moveCapabilities()...), p.Notices.noticeCapabilities()...)
 }
 
 // engineWithIntegrations is the concrete engine's registry accessor, which the
