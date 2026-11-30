@@ -489,8 +489,10 @@ func TestTheResolverStillAgreesAfterItReadsLess(t *testing.T) {
 	e := approvalFixture(t)
 	_, err := accessChange(t, e, "client-owner", clientOwnerRole, "client", map[string]any{"operation": "members", "userIds": []string{"dev"}, "role": "developer"})
 	require.NoError(t, err)
-	_, err = accessChange(t, e, "primary-owner", auth.RoleOwner, "client", map[string]any{"operation": "members", "userIds": []string{"dev2"}, "role": "developer"})
-	require.NoError(t, err)
+	// An active row nobody in the account gave, which account access
+	// management no longer writes (Task B4): planted, as a row from before
+	// that rule would stand.
+	seedMembership(t, e, "acct-client", "dev2", "active")
 
 	// One membership stored with the canonical userId and groupId, as the
 	// engine writes it, and one stored bare, as a direct insert or a row from

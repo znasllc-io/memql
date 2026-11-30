@@ -365,13 +365,18 @@ func TestSiteCrossUserWritesAreRefusedThroughTheMutationPath(t *testing.T) {
 		})
 	}
 
-	// The owner still writes their own, and a cluster owner writes anybody's.
+	// The owner still writes their own, and a cluster owner the organization
+	// admitted writes anybody's in it (client approval ended the cluster
+	// owner's standing access to every organization, Task B4).
 	if _, err := runSiteMutation(t, ownerCtx, eng, "updateSiteStatus", map[string]any{
 		"siteId": id, "status": "live",
 	}); err != nil {
 		t.Fatalf("the site's own owner was refused: %v", err)
 	}
-	if _, err := runSiteMutation(t, clusterOwnerCtx("root-cross-"+uniqueSuffix("site")), eng,
+	root := "root-cross-" + uniqueSuffix("site")
+	seedPrincipal(t, eng, root, auth.RoleOwner)
+	admitToAccount(t, eng, accountID, root, auth.AccountDeveloper)
+	if _, err := runSiteMutation(t, clusterOwnerCtx(root), eng,
 		"updateSiteStatus", map[string]any{"siteId": id, "status": "disabled"}); err != nil {
 		t.Fatalf("a cluster owner was refused a write onto a user's site: %v", err)
 	}

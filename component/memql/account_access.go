@@ -110,7 +110,35 @@ func accountRoleForClusterRole(role string) auth.AccountRole {
 	}
 }
 
+// role is the role this account gives a person, "" for none: the one answer
+// every decision about the account's people asks (the gate, the roster, the
+// members rule, the app decisions).
+//
+// ON A CLIENT ACCOUNT IT IS inAccount, the role the account itself gave (client
+// approval design, step 1, "Being in a client account"; Task B4). It used to be
+// rowRole, which counts any active membership of the account's group whoever
+// wrote it; for a primary person that made a row written from outside the
+// account a role inside it, which is exactly what the account never consented
+// to. For a client's own person the two answer alike
+// (TestAnOrdinaryMembersRoleIsUnchanged).
+//
+// On the primary account cluster roles keep their meaning, and the answer is
+// rowRole, unchanged.
 func (s *accountAccessState) role(userID string) auth.AccountRole {
+	if BareShortId(s.account.ID) != "self" {
+		return s.inAccount(userID)
+	}
+	return s.rowRole(userID)
+}
+
+// rowRole is what the account's rows say about a person without asking who
+// wrote them: the Owner by the account's owner reference, on the primary
+// account an operator's cluster role, and otherwise the role of any active
+// membership of the account's own group. It is role() as it stood before
+// client approval. Two callers keep it on purpose: role() for the primary
+// account, and the transfer's choice of a new owner, which must accept exactly
+// whom it accepted on main until step 2 replaces that operation.
+func (s *accountAccessState) rowRole(userID string) auth.AccountRole {
 	userID = BareShortId(userID)
 	user, exists := s.users[userID]
 	if !exists || !activeAuthorityUser(accountRowPayload(user)) {
@@ -145,9 +173,14 @@ func (s *accountAccessState) clusterOwner(userID string) bool {
 	return ok && activeAuthorityUser(p) && p["role"] == "owner"
 }
 
-// staff is the standing staff rule (groups-and-grants design, D6): developer
-// rank and above, cluster-wide (not a role scoped to one account), stand in
-// every account-kind group without a membership row.
+// staff is cluster developer rank and above, cluster-wide (not a role scoped to
+// one account). It was the standing staff rule (groups-and-grants design, D6),
+// under which such a person stood in every account-kind group without a
+// membership row. Client approval ended that: nobody manages a client
+// account's people from outside it (Task B4). What staff still decides is
+// what D14 keeps: setting a client account's app list (assignsApps), bringing
+// a person who is not cluster staff into a client account they manage from
+// inside it (placesNewMembers), and the peer rule on the primary account.
 func (s *accountAccessState) staff(userID string) bool {
 	u, ok := s.users[BareShortId(userID)]
 	p := accountRowPayload(u)
@@ -171,12 +204,13 @@ func (s *accountAccessState) operator(userID string) bool {
 // role the account gave them, "" for not in it (client approval design,
 // "Being in a client account"). clientAccountRoles answers the same from rows
 // per request, and TestTheResolverAgreesWithTheAccountState holds the two
-// together. It differs from role() for a primary person only: a membership
-// row in a client account places them only when the account itself gave it
-// (membershipPlaces), because a row written by the cluster owner or a
-// standing staff role from outside records authority over the account, not
-// the account's consent. On the primary account cluster roles keep their
-// meaning, so the answer is role().
+// together. On a client account it IS role() (Task B4). It differs from
+// rowRole() for a primary person only: a membership row in a client account
+// places them only when the account itself gave it (membershipPlaces),
+// because a row written by the cluster owner or a standing staff role from
+// outside records authority over the account, not the account's consent. On
+// the primary account cluster roles keep their meaning, so the answer is
+// role(), which there is rowRole().
 //
 // The place itself is decided by accountOwnGroup and membershipPlace
 // (client_accounts.go), the two tests the resolver uses, so the answers
@@ -202,31 +236,30 @@ func (s *accountAccessState) inAccount(userID string) auth.AccountRole {
 }
 
 // placesNewMembers: who may put somebody not yet in this account into it.
-// The cluster owner anywhere; standing staff in client accounts only -- on the
-// primary account a membership change rewrites the person's cluster role, and
-// that stays the owner's. Staff never place a fellow staff member, who already
-// stands in every client account; a row would only misstate them.
 //
-// A client account's own managers (Admin and above by the role the account
-// gave them, inAccount) place primary staff (design D7, D8): without this arm
-// a client's owner had no way to admit a primary person, and admission is now
-// what puts one in the account. They place nobody else new -- a person from
-// outside the cluster's staff still arrives through an invitation. The role
-// they may give stays MayManageAccountMember's (strictly below their own).
+// On the primary account, the cluster owner alone: there a membership change
+// rewrites the person's cluster role, and that stays the owner's.
+//
+// On a client account, only one of its own managers (Admin and above by the
+// role the account gave them, inAccount): adding a client account's people is
+// the account's decision (design D7, D14), so being the cluster owner or
+// cluster staff gives nobody a way in from outside (Task B4). Such a manager
+// places primary staff (D7, D8): without this a client's owner had no way to
+// admit a primary person, and admission is what puts one in the account. A
+// manager who is also the cluster owner or cluster staff still brings in a
+// person from outside the cluster's staff, as they could before, but only from
+// inside the account; a client's own manager does not, because a person from
+// outside the cluster's staff arrives through an invitation. A fellow primary
+// developer is placed like any primary person, at a role below the actor's
+// (MayManageAccountMember), where the standing staff rule used to refuse it.
 func (s *accountAccessState) placesNewMembers(actor, target string) bool {
-	if s.clusterOwner(actor) {
-		return true
-	}
 	if BareShortId(s.account.ID) == "self" {
+		return s.clusterOwner(actor)
+	}
+	if auth.AccountRoleRank(s.inAccount(actor)) < auth.AccountRoleRank(auth.AccountAdmin) {
 		return false
 	}
-	if s.staff(actor) {
-		// The staff-peer rule holds on the new arm too: changeAccountAccess
-		// refuses a staff actor editing a staff peer (staffPeer), so offering
-		// one as a candidate would only offer a refusal.
-		return !s.staff(target)
-	}
-	return s.operator(target) && auth.AccountRoleRank(s.inAccount(actor)) >= auth.AccountRoleRank(auth.AccountAdmin)
+	return s.operator(target) || s.clusterOwner(actor) || s.staff(actor)
 }
 
 // assignsApps: a client account's app list (its ceiling) is cluster staff's
@@ -236,17 +269,18 @@ func (s *accountAccessState) assignsApps(userID string) bool {
 	return BareShortId(s.account.ID) != "self" && s.staff(userID)
 }
 
+// manager is the role a person manages this account's people with: on a client
+// account the role the account gave them and nothing more (role, which there
+// is inAccount), so a primary rank adds nothing inside a client account (client
+// approval design, "How much and how long"; Task B4). The two standing arms are
+// gone: the cluster owner no longer manages every client account as its Owner,
+// nor cluster staff as its Developer. On the primary account the cluster owner
+// is its Owner, as before.
 func (s *accountAccessState) manager(userID string) auth.AccountRole {
-	if s.clusterOwner(userID) {
+	if BareShortId(s.account.ID) == "self" && s.clusterOwner(userID) {
 		return auth.AccountOwner
 	}
-	role := s.role(userID)
-	// Standing staff manage a client account as its Developer, under the
-	// client's owner. The primary account already maps cluster roles in role().
-	if role != auth.AccountOwner && BareShortId(s.account.ID) != "self" && s.staff(userID) {
-		return auth.AccountDeveloper
-	}
-	return role
+	return s.role(userID)
 }
 
 func accessStrings(value any) []string {
@@ -381,10 +415,38 @@ func (e *MemQLEngine) accountAccessOperation(ctx context.Context, args map[strin
 		if !activeAuthorityUser(accountRowPayload(s.users[actor])) {
 			return errors.New("account_access_refused: this person is not active")
 		}
+		// WHO MAY DO WHAT HERE (client approval design, step 1, "Administering
+		// a client account from outside it", D14; Task B4). An account's
+		// managers (Admin and above by the role the account gave them) do
+		// everything; anybody may leave a group they are in. On the primary
+		// account that is all. A client account also answers primary staff who
+		// are not its managers, for the powers D14 keeps outside it and
+		// nothing else: the cluster owner sees its people (step 2, replacing
+		// its owner, needs them), a cluster developer reads and sets its app
+		// list (decision 6), and the cluster owner transfers it, as on main
+		// until step 2 replaces that operation. Every other change (its
+		// people, groups, apps given to people, invitations) is its managers'.
+		// The roster below gives each of the kept readers only what their
+		// power needs (seesPeople).
 		role := s.manager(actor)
-		leaving := write && stringFromAny(args["operation"]) == "leave"
-		if !leaving && auth.AccountRoleRank(role) < auth.AccountRoleRank(auth.AccountAdmin) {
+		op := stringFromAny(args["operation"])
+		leaving := write && op == "leave"
+		manages := auth.AccountRoleRank(role) >= auth.AccountRoleRank(auth.AccountAdmin)
+		switch {
+		case leaving, manages:
+		case accountID == "self":
 			return errors.New("account_access_refused: this account requires an owner, developer or admin")
+		case !write && (s.clusterOwner(actor) || s.assignsApps(actor)):
+			// Seeing its people; reading its app list.
+		case write && op == "apps" && s.assignsApps(actor):
+			// Decision 6: the app list is primary staff's to set.
+		case write && op == "transfer" && s.clusterOwner(actor):
+			// As on main, until step 2.
+		case role != "":
+			// In the account, below Admin: the refusal it had before.
+			return errors.New("account_access_refused: this account requires an owner, developer or admin")
+		default:
+			return errors.New("account_access_refused: this client account has not added you; its owner or one of its managers can")
 		}
 		if write {
 			if _, present := args["revision"]; !leaving && (!present || stringFromAny(args["revision"]) != stringFromAny(accountRowPayload(s.account)["accessRevision"])) {
@@ -417,46 +479,85 @@ func (e *MemQLEngine) accountAccessOperation(ctx context.Context, args map[strin
 	return []memorynodes.MemoryNode{{ID: "account-access:" + accountID, Concept: "account:access", Type: memorynodes.NodeTypeObject, CreatedAt: time.Now().UTC(), Payload: encoded}}, nil
 }
 
+// roster is the reduced answer accountAccess returns, for the actor the gate
+// let through.
+//
+// WHAT EACH READER SEES (Task B4). The account's managers see everything. A
+// reader the gate admits for a kept power only (D14) sees what that power
+// needs: the cluster owner sees its people, groups and invitations, which
+// replacing its owner needs; a cluster developer outside it sees its app list
+// and no person. The lists are then present and empty, never absent, because
+// the screen's parser requires people to be an array.
+//
+// actorRole is the role the account gave the actor, "" for somebody outside
+// it, and four flags say where the actor stands and what the engine accepts
+// from them, so the screen offers exactly those controls: inAccount,
+// canManageMembers (Admin and above), seesPeople, and canTransfer (the
+// account's owner, or the cluster owner until step 2).
+//
+// A person listed who is primary staff carries primaryStaff and, on a client
+// account, how they came to be in it (placedBy), which the three counted
+// origins Push A added tell apart. The candidates of a client account's
+// manager include primary staff, so a candidate who is primary staff says so
+// too. The people list is built from role(), which on a client account is
+// inAccount: a primary person whose membership row does not count is not one
+// of the account's people, and is offered as a candidate instead.
 func (s *accountAccessState) roster(actor string) map[string]any {
+	role := s.manager(actor)
+	manages := auth.AccountRoleRank(role) >= auth.AccountRoleRank(auth.AccountAdmin)
+	seesPeople := manages || s.clusterOwner(actor)
+	client := BareShortId(s.account.ID) != "self"
 	invitations := []map[string]any{}
-	for iid, row := range s.invitations {
-		if s.invitationBelongs(row) {
+	groups := []map[string]any{}
+	people := []map[string]any{}
+	candidates := []map[string]any{}
+	if seesPeople {
+		for iid, row := range s.invitations {
+			if s.invitationBelongs(row) {
+				p := accountRowPayload(row)
+				invitations = append(invitations, map[string]any{"id": iid, "email": p["inviteeEmail"], "expiresAt": p["expiresAt"], "groupIds": p["groupIds"]})
+			}
+		}
+		for gid, row := range s.groups {
 			p := accountRowPayload(row)
-			invitations = append(invitations, map[string]any{"id": iid, "email": p["inviteeEmail"], "expiresAt": p["expiresAt"], "groupIds": p["groupIds"]})
+			if p["status"] == "active" && BareShortId(stringFromAny(p["accountId"])) == BareShortId(s.account.ID) {
+				ids := []string{}
+				for _, m := range s.members {
+					mp := accountRowPayload(m)
+					if mp["status"] == "active" && BareShortId(stringFromAny(mp["groupId"])) == gid {
+						ids = append(ids, BareShortId(stringFromAny(mp["userId"])))
+					}
+				}
+				groups = append(groups, map[string]any{"id": gid, "name": p["name"], "kind": p["kind"], "apps": accessStrings(p["allowedApps"]), "userIds": ids})
+			}
+		}
+		for uid, row := range s.users {
+			p := accountRowPayload(row)
+			if !activeAuthorityUser(p) {
+				continue
+			}
+			personRole := s.role(uid)
+			person := map[string]any{"id": uid, "name": p["displayName"], "email": p["primaryEmail"], "role": personRole}
+			if s.operator(uid) {
+				person["primaryStaff"] = true
+			}
+			if personRole != "" {
+				apps, _ := s.assignedApps(uid)
+				person["apps"] = apps
+				if client && s.operator(uid) {
+					placedBy, approver := s.placedBy(uid)
+					person["placedBy"] = placedBy
+					if placedBy == "added" {
+						person["placedByName"] = s.displayName(approver)
+					}
+				}
+				people = append(people, person)
+			} else if s.placesNewMembers(actor, uid) {
+				candidates = append(candidates, person)
+			}
 		}
 	}
 	sort.Slice(invitations, func(i, j int) bool { return fmt.Sprint(invitations[i]["email"]) < fmt.Sprint(invitations[j]["email"]) })
-	groups := []map[string]any{}
-	for gid, row := range s.groups {
-		p := accountRowPayload(row)
-		if p["status"] == "active" && BareShortId(stringFromAny(p["accountId"])) == BareShortId(s.account.ID) {
-			ids := []string{}
-			for _, m := range s.members {
-				mp := accountRowPayload(m)
-				if mp["status"] == "active" && BareShortId(stringFromAny(mp["groupId"])) == gid {
-					ids = append(ids, BareShortId(stringFromAny(mp["userId"])))
-				}
-			}
-			groups = append(groups, map[string]any{"id": gid, "name": p["name"], "kind": p["kind"], "apps": accessStrings(p["allowedApps"]), "userIds": ids})
-		}
-	}
-	people := []map[string]any{}
-	candidates := []map[string]any{}
-	for uid, row := range s.users {
-		p := accountRowPayload(row)
-		if !activeAuthorityUser(p) {
-			continue
-		}
-		role := s.role(uid)
-		person := map[string]any{"id": uid, "name": p["displayName"], "email": p["primaryEmail"], "role": role}
-		if role != "" {
-			apps, _ := s.assignedApps(uid)
-			person["apps"] = apps
-			people = append(people, person)
-		} else if s.placesNewMembers(actor, uid) {
-			candidates = append(candidates, person)
-		}
-	}
 	sort.Slice(people, func(i, j int) bool {
 		return fmt.Sprint(people[i]["name"], people[i]["id"]) < fmt.Sprint(people[j]["name"], people[j]["id"])
 	})
@@ -466,7 +567,43 @@ func (s *accountAccessState) roster(actor string) map[string]any {
 	sort.Slice(groups, func(i, j int) bool {
 		return fmt.Sprint(groups[i]["name"], groups[i]["id"]) < fmt.Sprint(groups[j]["name"], groups[j]["id"])
 	})
-	return map[string]any{"accountId": BareShortId(s.account.ID), "ownerUserId": s.owner(), "primary": BareShortId(s.account.ID) == "self", "actorRole": s.manager(actor), "clusterOwner": s.clusterOwner(actor), "assignsApps": s.assignsApps(actor), "revision": stringFromAny(accountRowPayload(s.account)["accessRevision"]), "apps": s.ceiling(), "people": people, "candidates": candidates, "groups": groups, "invitations": invitations}
+	return map[string]any{
+		"accountId": BareShortId(s.account.ID), "ownerUserId": s.owner(), "primary": !client,
+		"actorRole": role, "inAccount": role != "", "canManageMembers": manages, "seesPeople": seesPeople,
+		"canTransfer": actor == s.owner() || s.clusterOwner(actor), "clusterOwner": s.clusterOwner(actor), "assignsApps": s.assignsApps(actor),
+		"revision": stringFromAny(accountRowPayload(s.account)["accessRevision"]), "apps": s.ceiling(),
+		"people": people, "candidates": candidates, "groups": groups, "invitations": invitations,
+	}
+}
+
+// placedBy says how a primary person in a client account came to be in it:
+// "owner" for its owner, the counted origin of the membership row that places
+// them ("transfer", "creator" or "boundary", membershipPlaces), and otherwise
+// "added", with the person whose approval placed them. It reads the row
+// inAccount decided by (newestMembership), so the roster cannot name a place
+// other than the one that counts.
+func (s *accountAccessState) placedBy(userID string) (origin, approver string) {
+	userID = BareShortId(userID)
+	if userID == s.owner() {
+		return "owner", ""
+	}
+	place := newestMembership(s.members, "acct-"+BareShortId(s.account.ID), userID)
+	switch origin := stringFromAny(place["origin"]); origin {
+	case membershipOriginTransfer, membershipOriginCreator, membershipOriginBoundary:
+		return origin, ""
+	}
+	return "added", BareShortId(stringFromAny(place["clientApprovedBy"]))
+}
+
+// displayName is a person's display name for the roster, falling back to
+// their id when the row names none, so a placement is never shown as made by
+// nobody.
+func (s *accountAccessState) displayName(userID string) string {
+	userID = BareShortId(userID)
+	if name := strings.TrimSpace(stringFromAny(accountRowPayload(s.users[userID])["displayName"])); name != "" {
+		return name
+	}
+	return userID
 }
 
 // Only active Viewer invitations wholly confined to this account can be
@@ -594,7 +731,10 @@ func (e *MemQLEngine) changeAccountAccess(ctx context.Context, tx bun.Tx, s *acc
 			return nil, errors.New("account_transfer_refused: only an owner can transfer ownership")
 		}
 		target := BareShortId(stringFromAny(args["userId"]))
-		if target == s.owner() || s.role(target) == "" {
+		// rowRole, not role: this operation is not edited by client
+		// approval, so it accepts exactly the people it accepted on main,
+		// whoever wrote their membership, until step 2 replaces it.
+		if target == s.owner() || s.rowRole(target) == "" {
 			return nil, errors.New("account_transfer_refused: choose an active member of this account")
 		}
 		oldOwner := s.owner()
@@ -666,11 +806,17 @@ func (e *MemQLEngine) changeAccountAccess(ctx context.Context, tx bun.Tx, s *acc
 			if op == "groupMembers" || (!remove && stringFromAny(args["role"]) == "" && current != "") {
 				memberNext = current
 			}
-			// A promotion to cluster staff can leave an older, lower client
-			// membership behind. Check the current cluster authority too, so
-			// that stale account role never lets one staff developer edit a
-			// peer's membership or custom groups. The cluster owner still may.
-			staffPeer := s.staff(actor) && !s.clusterOwner(actor) && s.staff(uid)
+			// ON THE PRIMARY ACCOUNT a member's role there is their cluster
+			// role, so a membership change rewrites it: one staff developer
+			// must not change a fellow staff member's, whatever an older
+			// membership row says. The cluster owner still may.
+			//
+			// INSIDE A CLIENT ACCOUNT the role the account gave each of them
+			// is the whole rule (MayManageAccountMember), and a primary rank
+			// adds nothing on either side (Task B4): a primary developer the
+			// account made its Developer gives a fellow primary developer a
+			// place below their own, as for anybody else.
+			staffPeer := accountID == "self" && s.staff(actor) && !s.clusterOwner(actor) && s.staff(uid)
 			if uid == actor || staffPeer || !auth.MayManageAccountMember(role, current, memberNext) {
 				return nil, errors.New("account_member_refused: you can manage only roles below your own; transfer ownership separately")
 			}

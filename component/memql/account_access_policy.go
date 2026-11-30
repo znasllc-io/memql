@@ -146,12 +146,60 @@ func (e *MemQLEngine) accountAccessFor(ctx context.Context, account string) (*ac
 	return entry.state, entry.err
 }
 
-// accountHierarchyDecision narrows every app decision to the current account
-// ceiling. Per-account roles can supply organization authority, never cluster
-// authority. Explicit user/group denials remain denials.
+// accountHierarchyDecision narrows a decision about one client account to what
+// that account gave the subject. Per-account roles can supply organization
+// authority, never cluster authority. Explicit user/group denials remain
+// denials. d is the decision made with that account's groups and the groups of
+// no account (organizationCapabilityDecision), all of which bind.
+//
+// A client's own person is bound by everything the account decides: the role
+// it gave them, its app list (the ceiling) and their app assignment.
+//
+// PRIMARY STAFF (a subject whose role is an operator's) ARE BOUND BY THE ROLE
+// ALONE (client approval design, step 1, "How much and how long"; Task B4 of
+// docs/superpowers/plans/2026-11-28-client-approval-step-1.md). Before client
+// approval this returned their cluster role's answer for every client account
+// without reading it. Now, for a person the client boundary judges:
+//   - not in the account (inAccount ""): barred from every decision about it,
+//     whatever their role or a grant of their own allows
+//     (TestAPrimaryPersonOutsideIsBarredFromEveryDecisionOfThatAccount);
+//   - in it: an app decision is d, what their cluster role and grants give,
+//     except that a Viewer holds no verb but read. The account's app list and
+//     their assignment do not bind them: binding the list would stop primary
+//     work in every client account whose list is absent or short, and whether
+//     a client's list should limit primary staff is the owner's to decide (the
+//     controller's ruling; TestAPlacedPrimaryDeveloperOpensWhatTheirClusterRoleHolds
+//     pins it). Data and group fall through to the role switch below, as for a
+//     client's own member at that role.
+//
+// Two kinds of operator subject keep the old answer, with nothing read:
+//   - one the boundary does not judge (humanContentOperator): the operator
+//     credential, the server's own owner-role actors and the local development
+//     shim, which are no person and are in no account. The subject is the
+//     actor on ctx (organizationCapabilityDecision builds it from ctx), so the
+//     judged test is asked of the same person;
+//   - work marked unattended for THIS account: the server acting for a row of
+//     the account in its owner's name, an owner who may hold no role there
+//     at all (TestUnattendedWorkKeepsTheAnswerItHasToday). A mark for another
+//     account changes nothing here.
+//
+// THE COST for a judged operator is the account's state, built over the
+// request's one account directory (accountAccessFor): one account row per
+// account asked about, the directory once per request however many accounts
+// (TestAPrimaryPersonInThreeAccountsReadsNoMoreThanInOne). A state that cannot
+// be loaded bars, as it does for a client's own person.
 func (e *MemQLEngine) accountHierarchyDecision(ctx context.Context, account string, subject auth.Subject, d auth.Decision) auth.Decision {
-	if account == "" || BareShortId(account) == "self" || auth.IsClusterOperator(subject.Role) {
+	if account == "" || BareShortId(account) == "self" {
 		return d
+	}
+	operator := auth.IsClusterOperator(subject.Role)
+	if operator {
+		if !e.humanContentOperator(ctx) {
+			return d
+		}
+		if marked, ok := auth.UnattendedAccountFromContext(ctx); ok && marked == BareShortId(account) {
+			return d
+		}
 	}
 	s, err := e.accountAccessFor(ctx, account)
 	if err != nil {
@@ -162,6 +210,18 @@ func (e *MemQLEngine) accountHierarchyDecision(ctx context.Context, account stri
 	role := s.role(subject.UserId)
 
 	denied := !d.Held && (d.Source == auth.SourceGroup || d.Source == auth.SourceUser)
+	if operator {
+		if role == "" {
+			d.Held, d.Barred = false, true
+			return d
+		}
+		if strings.HasPrefix(d.Resource, "app:") {
+			if role == auth.AccountViewer && d.Verb != auth.VerbRead {
+				d.Held = false
+			}
+			return d
+		}
+	}
 	if strings.HasPrefix(d.Resource, "app:") {
 		if _, err := normalizeAccessApps([]string{d.Resource}); err != nil {
 			d.Held, d.Barred = false, true

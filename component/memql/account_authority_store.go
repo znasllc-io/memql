@@ -164,6 +164,55 @@ func validateAccountAuthorityAppend(ctx context.Context, db bun.IDB, node *memor
 				}
 			}
 		}
+		// OPENING A DOOR BY DOMAIN IS ADDING PEOPLE (client approval, Task B4).
+		// With joinOnDomain on, everybody who arrives with a verified address
+		// on the domain joins the account's group (integrations/groups,
+		// domainjoin.go), so turning it on, or pointing a door that stays open
+		// at another domain, admits people as surely as adding them one by
+		// one, and adding a client account's people is for its managers (D7,
+		// D14). A primary person is refused it unless the role the account
+		// gave them is Admin or above, here as account access management
+		// refuses them a members change. Editing the name, contact and domain
+		// with joining off stays open to primary staff outside the account
+		// (D14). The domain is compared normalized, as resetAccountDomainOnChange
+		// compares it. Through updateClientAccount a changed domain turns
+		// joining off, so the domain half of this test is for a writer that
+		// keeps the flag on while it changes the domain.
+		//
+		// Only a person whose stored role is primary staff is judged: the
+		// cluster acting, the operator credential and the server's own actors
+		// have no such row, and a client's own people write an account row
+		// only through its governed actions (validateOrganizationOwnership),
+		// whose edit of the domain needs a cluster rank they do not hold.
+		// Internal origin does not lift it: the stamp says trusted Go wrote,
+		// and the actor is still that person. An account that is not active
+		// places nobody (clientAccountRoles counts active accounts only), so
+		// there a primary person is refused whatever row they hold.
+		// TestJoiningByDomainNeedsAManagerOfTheAccount.
+		if found && BareShortId(node.ID) != "self" && boolFromAny(next["joinOnDomain"]) &&
+			(!boolFromAny(before["joinOnDomain"]) || normalizeDomainValue(stringFromAny(next["domain"])) != normalizeDomainValue(stringFromAny(before["domain"]))) {
+			if ac, _ := auth.AccessFromContext(ctx); actorIsAPerson(ac) && !auth.ActsForNoPerson(ctx, ac.UserId) {
+				actor := BareShortId(ac.UserId)
+				state, err := loadAccountAccess(ctx, db, BareShortId(node.ID))
+				if err != nil && !errors.Is(err, errAccountUnavailable) {
+					return err
+				}
+				operator, place := false, auth.AccountRole("")
+				if err == nil {
+					operator, place = state.operator(actor), state.inAccount(actor)
+				} else {
+					user, known, err := authorityRow(ctx, db, conceptIdentityUser, actor)
+					if err != nil {
+						return err
+					}
+					p := accountRowPayload(user)
+					operator = known && activeAuthorityUser(p) && auth.IsClusterOperator(auth.Role(stringFromAny(p["role"])))
+				}
+				if operator && auth.AccountRoleRank(place) < auth.AccountRoleRank(auth.AccountAdmin) {
+					return errors.New("account_domain_join_refused: a manager of this client account must turn on joining by domain")
+				}
+			}
+		}
 		// THE PRIMARY OWNER STANDS IN on the create of a client account that
 		// primary staff below the owner make (account_stand_in.go). Here, under
 		// the authority lock, so the decision reads the same self row the pass
