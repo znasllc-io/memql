@@ -49,8 +49,9 @@ import (
 // key calls.ParseKey reads. Each shape is the one the service itself refuses unread, so a
 // request turned away here gets the answer the service gives that credential, without the
 // site read and without the service's digest read. A credential of the right shape pays
-// for one read of the site, then the service does the rest. A session is not resolved
-// first: the service reads the row its token names on every call it is handed.
+// for one read of the site (two reads more on a site whose owner its client account does
+// not count, app readSiteAsOwner), then the service does the rest. A session is not
+// resolved first: the service reads the row its token names on every call it is handed.
 //
 // # What a session is
 //

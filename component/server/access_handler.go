@@ -69,9 +69,11 @@ import (
 // THE OWNER'S AUTHORITY IS READ ONCE, RIGHT BEFORE IT IS LENT. A call reads the site and
 // its package under the owner just ahead of running the construct, which already pays for
 // that authority, and answers 404 if the owner cannot read them. That is what closes a
-// tied site whose owner left its organization. The other four requests never lend it, so
-// such a site still unlocks, still lets guests in and still says who is in, and nothing
-// gated runs.
+// tied site whose owner, one of its client's own people, left its organization; an owner
+// from the primary side whom the account does not count is read under a borrow marked
+// for the site's account instead (app, readSiteAsOwner). The other four requests never
+// lend it, so such a site still unlocks, still lets guests in and still says who is in,
+// and nothing gated runs.
 //
 // # What a session is and is not
 //
@@ -835,9 +837,13 @@ func (h *AccessHandler) serveCall(w http.ResponseWriter, r *http.Request, stamp 
 	// THE OWNER HAS TO BE ABLE TO SEE WHAT THEY ARE ABOUT TO LEND, asked last, because it
 	// costs what resolving that person costs and everything above can say no for less. It
 	// is what closes a tied site whose owner left its organization: the site reads as zero
-	// rows under them, and a construct would run under somebody with no standing here. The
-	// row is held to the one the cluster read, and the construct's domain to the list they
-	// can see, so this cannot lend authority over anything but what was just decided on.
+	// rows under them, and a construct would run under somebody with no standing here. An
+	// owner from the primary side whom the site's account does not count is the exception:
+	// nothing changes a row's owner, so the read is made again under a borrow marked for
+	// the site's account (app, readSiteAsOwner), and the site's own work goes on in their
+	// name while they read none of it in their own session. The row is held to the one the
+	// cluster read, and the construct's domain to the list they can see, so this cannot lend
+	// authority over anything but what was just decided on.
 	owned, err := h.store.SiteAsOwner(r.Context(), site.ID, site.OwnerUserID)
 	if err != nil {
 		h.logger.Warn("access surface: reading the site under its owner failed",

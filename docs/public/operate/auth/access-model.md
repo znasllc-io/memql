@@ -431,12 +431,19 @@ storefront; the shopper's name and email are fields on the row, never an
 identity, and are never verified. A cluster-owned site -- one with no owner --
 is refused outright rather than run under a synthetic actor.
 
-**The owner the edge names is self-checking.** The bff re-reads the site row
-*under* that user, and `v1:platform:site` is composite-owner tier, so a user
-who does not own the site reads zero rows. A forged owner refuses itself, with
-no comparison written down to get wrong. The store is checked the same way: it
-must be the site's own binding or its preview binding, so a stamp cannot aim a
-row at somebody else's store.
+**The owner the edge names is checked, not believed.** The bff re-reads the
+site row *under* that user and answers no site unless the row's own owner is
+that user, compared bare (`readSiteAsOwner`, `app/transport_site_owner.go`, which
+the access-code and calls surfaces share). The comparison is needed:
+`v1:platform:site` admits a member of the site's account through its account
+arm, so a row coming back is not yet the named user's. A site whose owner is a
+primary person its client account does not count (nothing changes a row's
+owner) reads as empty under that person; the bff then reads the account the
+site records and reads the site again under the owner's borrow marked as
+unattended work for that account, because the site's own work goes on in its
+owner's name while that person reads none of it. The store is checked the same
+way: it must be the site's own binding or its preview binding, so a stamp cannot
+aim a row at somebody else's store.
 
 **What this does NOT do:** it does not authenticate the shopper, and nothing
 here should be read as doing so. A route that needs to know *which buyer* is

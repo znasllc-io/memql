@@ -60,8 +60,10 @@ func TestOnlyTheServersOwnEntryPointsMarkUnattendedWork(t *testing.T) {
 		"component/server/shopper_handler.go": true, // a shopper's form on a deployable
 		"component/server/access_handler.go":  true, // an access-code call on a deployable
 		// Task B9c, decided by the controller for the owner and reported to him: the
-		// store borrows behind access codes and calls, each the row's own work for the
-		// site's account. Task B9e rewrites this list with counts.
+		// read of a deployable's own row by its three public surfaces, and the store
+		// borrows behind access codes and calls, each the row's own work for the site's
+		// account. Task B9e rewrites this list with counts.
+		"app/transport_site_owner.go":      true, // readSiteAsOwner
 		"integrations/siteaccess/store.go": true, // asOwner: a code's and a session's creates
 		"integrations/calls/store.go":      true, // ownerContext: every calls row of a site
 	}
