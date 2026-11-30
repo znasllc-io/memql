@@ -85,6 +85,29 @@ func seedPlace(t *testing.T, db *bun.DB, account, user, role, approvedBy string)
 	})
 }
 
+// ownSessionOf is a person's own signed-in session: the actor
+// IdentityResolver.LoadFromClaims resolves at role, the one whose role the
+// boundary takes as the person's own (auth.RoleIsOwnSession) and judges by.
+func ownSessionOf(t *testing.T, user, role string) context.Context {
+	t.Helper()
+	claims := map[string]any{"sub": user}
+	resolver := auth.NewIdentityResolver(auth.QueryRunnerFunc(func(context.Context, string) (any, error) {
+		return map[string]any{"role": role}, nil
+	}), nil)
+	ac, err := resolver.LoadFromClaims(context.Background(), claims)
+	require.NoError(t, err)
+	ctx := auth.ContextWithClaims(context.Background(), claims)
+	ctx = auth.ContextWithToken(ctx, auth.BuildTokenInfo(claims))
+	return auth.ContextWithAccess(ctx, ac)
+}
+
+// operatorCredential is a stream the operator credential's interceptor
+// admitted: the boundary does not judge it, and the design keeps it outside.
+func operatorCredential() context.Context {
+	claims := map[string]any{"sub": auth.OperatorSubject, "role": string(auth.RoleOwner), auth.OperatorClaimKey: map[string]any{"source": "operator_key"}}
+	return auth.ContextWithAccess(auth.ContextWithClaims(context.Background(), claims), auth.FallbackFromClaims(claims))
+}
+
 // seedFixtureRow inserts one version directly, so no engine rule runs, and
 // removes it when the test ends.
 func seedFixtureRow(t *testing.T, db *bun.DB, concept, id string, payload map[string]any) {
@@ -166,10 +189,19 @@ func TestABulkToolRefusesAClientAccountTheCallerIsNotIn(t *testing.T) {
 	h := newBulkTools(t)
 	c := newBulkCast(t, h.f.db)
 	owner := mvRole(c.owner, "owner")
-	for name, call := range h.tools(c.acme) {
-		before := h.reads.Load()
-		require.EqualError(t, call(owner), errAccountAccess.Error(), "%s for an owner-role person the account never admitted", name)
-		require.Equal(t, before, h.reads.Load(), "%s read the database before it refused", name)
+	// A primary developer in their own session holds an operator's role, and
+	// the boundary judges them: the operator credential's opening is not theirs.
+	outsideDev := userPrefix + "b5devout-" + c.s
+	seedPerson(t, h.f.db, outsideDev, "developer")
+	for who, ctx := range map[string]context.Context{
+		"an owner-role person the account never admitted":         owner,
+		"a primary developer, in their own session, not admitted": ownSessionOf(t, outsideDev, "developer"),
+	} {
+		for name, call := range h.tools(c.acme) {
+			before := h.reads.Load()
+			require.EqualError(t, call(ctx), errAccountAccess.Error(), "%s for %s", name, who)
+			require.Equal(t, before, h.reads.Load(), "%s read the database before it refused %s", name, who)
+		}
 	}
 	// Canonical spelling, and an account that does not exist, read the same.
 	for _, account := range []string{canonicalPrefix + c.acme, "b5nobody-" + c.s} {
@@ -434,6 +466,8 @@ func TestTheAccountListLeavesOutWhatTheCallerCannotOpen(t *testing.T) {
 	require.Equal(t, map[string]bool{primaryAccount: true, c.acme: true}, totals(mvRole(c.dev, "developer")), "the account's Developer")
 	cluster := totals(auth.ContextWithSystemActor(context.Background(), "accounts"))
 	require.True(t, cluster[primaryAccount] && cluster[c.acme], "the cluster acting for itself counts every account: %v", cluster)
+	operator := totals(operatorCredential())
+	require.True(t, operator[primaryAccount] && operator[c.acme], "the operator credential, outside the boundary, counts every account: %v", operator)
 }
 
 // goalIn writes one v1:work:goal of the cast's developer recording account
@@ -553,6 +587,7 @@ func TestThePlugInAsksTheEngineForTheAccount(t *testing.T) {
 	require.Same(t, p.Integration, p.Exports.inv, "the export half asks another integration")
 	require.Same(t, p.Integration, p.Moves.rowsInv, "the move half asks another integration")
 	require.True(t, p.Integration.allowed(cluster, c.acme))
+	require.True(t, p.Integration.allowed(operatorCredential(), c.acme))
 	require.True(t, p.Integration.allowed(mvRole(c.dev, "developer"), c.acme))
 	require.False(t, p.Integration.allowed(mvRole(c.owner, "owner"), c.acme))
 	require.True(t, p.Integration.allowed(mvRole(c.owner, "owner"), primaryAccount))
