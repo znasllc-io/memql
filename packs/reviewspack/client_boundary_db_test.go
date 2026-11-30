@@ -263,8 +263,9 @@ func TestAReviewIsRequestedAndAReviewerErasedWhenTheOwnerIsNotInTheAccount(t *te
 }
 
 // A LINK ISSUED BY HAND is written as the site's owner, who is not in the
-// account. The operator who issues it is judged first, by their own read of
-// the site, and is placed in acme (row 28: request.go through merchantContext).
+// account. The operator who issues it is judged first, by the organization
+// gate and their own read of the site: refused before acme places them, and
+// served once it has (row 28: request.go through merchantContext).
 //
 // The operator is an ADMIN: a developer placed in acme would not read dev's
 // rows through the account at all, because a developer's peers' rows stay
@@ -274,10 +275,25 @@ func TestALinkIssuedByHandIsWrittenAsTheSitesOwnerWhoIsNotInTheAccount(t *testin
 	op := "user-b9d-operator-" + c.n
 	plantReviewsRow(t, c.eng, "v1:identity:user", op, map[string]any{"displayName": op,
 		"primaryEmail": op + "@example.test", "role": string(auth.RoleAdmin), "active": true})
-	c.placeInAcme(t, op, "developer")
 	grantReviewsPart(t, c.eng, op)
-	issued := payloadOf(t, c.eng, asPerson(op, auth.RoleAdmin), `builtin reviewsIssueRequest(storeId: `+quote(c.store)+
-		`, orderGid: `+quote(c.orderGid)+`, productHandle: `+quote(c.handle)+`, siteId: `+quote(c.site)+`)`)
+	issue := `builtin reviewsIssueRequest(storeId: ` + quote(c.store) + `, orderGid: ` + quote(c.orderGid) +
+		`, productHandle: ` + quote(c.handle) + `, siteId: ` + quote(c.site) + `)`
+
+	// THE MARK IS THE BORROW'S, NOT THE CALLER'S: before acme places the
+	// operator, the operator is refused before anything is written in the
+	// site owner's name, although that write would be marked. Today the
+	// organization gate refuses first (capability_not_held), and the
+	// handler's own read of the site as the operator would refuse next; a
+	// placement refusal here would mean the borrowed write had been tried.
+	if _, err := c.eng.Execute(asPerson(op, auth.RoleAdmin), issue); err == nil || errors.Is(err, memql.ErrClientAccountNotJoined) {
+		t.Fatalf("an operator acme has not placed issued a link: %v, want the operator refused before the write", err)
+	}
+	if id := c.requestOfOrder(t); id != "" {
+		t.Fatalf("a refused issue stored the link %s", id)
+	}
+
+	c.placeInAcme(t, op, "developer")
+	issued := payloadOf(t, c.eng, asPerson(op, auth.RoleAdmin), issue)
 	if asText(issued["url"]) == "" {
 		t.Fatalf("the hand-issued link answered %+v, want its url", issued)
 	}
