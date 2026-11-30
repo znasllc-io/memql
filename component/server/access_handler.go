@@ -296,8 +296,9 @@ type AccessStore interface {
 	// ended session still answers.
 	SessionByTokenHash(ctx context.Context, tokenHash string) (*AccessSession, error)
 	// CreateSession writes a session under the site's owner, minting an id when in has
-	// none.
-	CreateSession(ctx context.Context, owner string, in AccessSession, tokenHash string) error
+	// none. account is the account the site records: the session is a record of the site
+	// and is filed in it, so the owner's borrow is marked as unattended work for it.
+	CreateSession(ctx context.Context, owner, account string, in AccessSession, tokenHash string) error
 	// EndSession marks a session as left.
 	EndSession(ctx context.Context, sessionID string, at time.Time) error
 }
@@ -550,7 +551,7 @@ func (h *AccessHandler) openSession(w http.ResponseWriter, r *http.Request, site
 		return accessResultRefused
 	}
 	session := AccessSession{SiteID: site.ID, CodeID: code.ID, Generation: code.Generation, IssuedAt: issuedAt}
-	if err := h.store.CreateSession(r.Context(), site.OwnerUserID, session, digest); err != nil {
+	if err := h.store.CreateSession(r.Context(), site.OwnerUserID, site.AccountID, session, digest); err != nil {
 		h.logger.Warn("access surface: writing a session failed",
 			"component", "server", "site", site.ID, "err", err)
 		writeAccessJSON(w, http.StatusBadGateway, accessBodyRefused)

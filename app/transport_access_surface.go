@@ -197,8 +197,8 @@ func (s *accessStore) SessionByTokenHash(ctx context.Context, tokenHash string) 
 	return &converted, err
 }
 
-func (s *accessStore) CreateSession(ctx context.Context, owner string, in server.AccessSession, tokenHash string) error {
-	return s.graph.CreateSession(ctx, owner, siteaccess.Session(in), tokenHash)
+func (s *accessStore) CreateSession(ctx context.Context, owner, account string, in server.AccessSession, tokenHash string) error {
+	return s.graph.CreateSession(ctx, owner, account, siteaccess.Session(in), tokenHash)
 }
 
 func (s *accessStore) EndSession(ctx context.Context, sessionID string, at time.Time) error {
