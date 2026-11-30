@@ -5,13 +5,36 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/znasllc-io/memql/component/auth"
 	"github.com/znasllc-io/memql/component/identity"
+	"github.com/znasllc-io/memql/component/identity/magiclink"
 	"github.com/znasllc-io/memql/component/identity/oidc"
 	"github.com/znasllc-io/memql/component/identity/registration"
 )
+
+// ErrAwaitingPlacement is provisionOidcUser's answer for a person the
+// directory authenticated and the registration mode admits, whom nothing
+// places in an account (client approval design, step 4; open question 3:
+// directory sign-ins that nothing places wait). An access request was filed
+// and NO user row, upstream link or session was written. The callback shows
+// it as the request-received page (oidcSignInDidNotFinish), not as a failed
+// sign-in.
+var ErrAwaitingPlacement = errors.New("identity: your sign-in is waiting for somebody to place you in an account")
+
+// arrivalOrigin is where a directory sign-in came from, recorded on the access
+// request it files when nothing places the person: the two fields a waitlist
+// request records, so a reviewer reads both kinds alike.
+type arrivalOrigin struct{ sourceIP, userAgent string }
+
+func arrivalOriginOf(r *http.Request) arrivalOrigin {
+	if r == nil {
+		return arrivalOrigin{}
+	}
+	return arrivalOrigin{sourceIP: clientIP(r), userAgent: r.Header.Get("User-Agent")}
+}
 
 // TURNING A VERIFIED UPSTREAM IDENTITY INTO A SESSION (memql#4611).
 //
@@ -71,7 +94,10 @@ func (s *Server) DefaultOIDCSignIn(
 			return errors.New("oidc sign-in: link decision named no user")
 		}
 	case oidc.LinkRegister:
-		newId, err := s.provisionOidcUser(ctx, c)
+		// ErrAwaitingPlacement returns from here unchanged, before the link
+		// below and before any session: a person who waits is linked to
+		// nothing and signed in nowhere.
+		newId, err := s.provisionOidcUser(ctx, c, arrivalOriginOf(r))
 		if err != nil {
 			return err
 		}
@@ -121,7 +147,17 @@ func (s *Server) DefaultOIDCSignIn(
 // every OTHER mode has its own answer, and a federated sign-in must not become
 // a way around `invite_only`. So a cluster that turned federation on without
 // choosing `directory` admits only people it would have admitted anyway.
-func (s *Server) provisionOidcUser(ctx context.Context, c oidc.Claims) (string, error) {
+//
+// AND THE MODE IS NO LONGER THE WHOLE GATE (client approval design, step 4).
+// A person the mode admits -- `directory` admits everybody the provider
+// authenticated -- gets a user row only when ArrivalPlaced says something
+// places them in an account: a role that is primary staff by rule (a
+// directory group mapped to one, or the internal default), or a domain join.
+// Anybody else waits in the access-request queue, as a stranger on the
+// magic-link path does, and this answers ErrAwaitingPlacement having written
+// nothing but the request. So directory mode is no longer self-service for
+// people it does not place (open question 3, the default the owner was told).
+func (s *Server) provisionOidcUser(ctx context.Context, c oidc.Claims, from arrivalOrigin) (string, error) {
 	email := strings.TrimSpace(c.Email)
 	if email == "" {
 		// No address means no way to reach them, no way to match them later,
@@ -149,14 +185,32 @@ func (s *Server) provisionOidcUser(ctx context.Context, c oidc.Claims) (string, 
 		}
 	}
 
-	userId, err := identity.NewRandomId("")
-	if err != nil {
-		return "", fmt.Errorf("oidc sign-in: user id mint: %w", err)
-	}
 	role := s.oidcRoleFor(c)
 	internal := cfg.IsInternalEmail(email)
 	if role == "" && internal {
 		role = cfg.InternalDefaultRole
+	}
+
+	// THE ARRIVAL CHECK, asked about the role the row will carry
+	// (CreateUserOnFirstLogin writes reader for none), because a role that is
+	// primary staff by rule is membership of the primary account by rule.
+	if s.ArrivalPlaced != nil {
+		asked := role
+		if asked == "" {
+			asked = string(auth.RoleReader)
+		}
+		placed, err := s.ArrivalPlaced(ctx, email, asked)
+		if err != nil {
+			return "", fmt.Errorf("oidc sign-in: could not tell whether this address joins an account: %w", err)
+		}
+		if !placed {
+			return "", s.awaitPlacement(ctx, email, c.Name, from)
+		}
+	}
+
+	userId, err := identity.NewRandomId("")
+	if err != nil {
+		return "", fmt.Errorf("oidc sign-in: user id mint: %w", err)
 	}
 	if err := s.Store.CreateUserOnFirstLogin(ctx, userId, c.Name, email, role, internal, identity.UserProfileSeed{}); err != nil {
 		return "", fmt.Errorf("oidc sign-in: create user: %w", err)
@@ -170,6 +224,54 @@ func (s *Server) provisionOidcUser(ctx context.Context, c oidc.Claims) (string, 
 		s.OnUserProvisioned(ctx, userId, email, true)
 	}
 	return userId, nil
+}
+
+// awaitPlacement files the access request of a directory sign-in nothing
+// places, through the magic-link issuer's one implementation (the same row,
+// reviewers' notice and audit, reason awaiting_placement), and answers
+// ErrAwaitingPlacement once it is filed.
+//
+// With no issuer wired there is no queue to wait in, and the person is refused
+// outright: a user row in no account is the one outcome worse than a refusal.
+func (s *Server) awaitPlacement(ctx context.Context, email, name string, from arrivalOrigin) error {
+	if s.MLIssuer == nil {
+		return errors.New("oidc sign-in: nothing places this person in an account, and no access-request queue is wired to hold them")
+	}
+	err := s.MLIssuer.AwaitPlacement(ctx, magiclink.IssueInput{
+		Email:        email,
+		WaitlistName: strings.TrimSpace(name),
+		SourceIP:     from.sourceIP,
+		UserAgent:    from.userAgent,
+	})
+	if err != nil && !errors.Is(err, magiclink.ErrAccessRequestPath) {
+		return fmt.Errorf("oidc sign-in: could not file the access request: %w", err)
+	}
+	return ErrAwaitingPlacement
+}
+
+// oidcSignInDidNotFinish answers the browser when the sign-in seam started no
+// session. Two outcomes end here, and they must not look alike to the person:
+//
+//   - ErrAwaitingPlacement. The directory authenticated them, the mode admits
+//     them and nothing places them in an account, so an access request was
+//     filed and audited (access_request_created, reason awaiting_placement).
+//     They are owed the receipt a waitlist request gets -- the identity web
+//     server's /check-email page with action=access_request_created, the URL
+//     its sign-in form builds -- and this is not a failed sign-in, so no
+//     oidc_sign_in_failed row is written.
+//   - Anything else. Provisioning failed: audited as before, and the person is
+//     sent back to the sign-in page with its stable reason.
+func (s *Server) oidcSignInDidNotFinish(w http.ResponseWriter, r *http.Request, claims oidc.Claims, d oidc.LinkDecision, err error) {
+	if errors.Is(err, ErrAwaitingPlacement) {
+		q := url.Values{}
+		q.Set("email", strings.TrimSpace(claims.Email))
+		q.Set("action", "access_request_created")
+		http.Redirect(w, r, "/check-email?"+q.Encode(), http.StatusSeeOther)
+		return
+	}
+	s.auditOIDC(r, "oidc_sign_in_failed", d.UserId,
+		map[string]any{"reason": "provision", "error": err.Error()})
+	s.oidcRedirectToLogin(w, r, "provision_failed")
 }
 
 // oidcRoleFor maps the provider's groups onto a cluster role, or "" for the

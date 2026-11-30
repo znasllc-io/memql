@@ -69,6 +69,17 @@ type Server struct {
 	// returns nothing: it must never fail a sign-in that has succeeded.
 	OnUserProvisioned func(ctx context.Context, userId, email string, emailVerified bool)
 
+	// ArrivalPlaced answers, BEFORE a user row exists, whether a person the
+	// registration mode admits with no invitation is placed in an account by
+	// arriving (client approval design, step 4). provisionOidcUser asks it
+	// after the mode's verdict and before CreateUserOnFirstLogin: false files
+	// an access request through MLIssuer and answers ErrAwaitingPlacement, and
+	// an error refuses with nothing written. The identity node installs the
+	// check it installs on the magic-link issuer (app/groups_placement.go,
+	// pinned by TestTheArrivalCheckIsInstalled). Nil admits as before, which
+	// is what a test's server is.
+	ArrivalPlaced func(ctx context.Context, email, role string) (bool, error)
+
 	// OnOwnerClaimed fires after an ownership claim completes -- the first owner
 	// passkey is registered and the cluster is stamped claimed. The app wires
 	// the recovery-key invariant here (memql#3965): it otherwise ran only when
