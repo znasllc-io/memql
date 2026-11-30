@@ -216,7 +216,11 @@ func (d *Deps) startAutoRun(ctx context.Context, pkg map[string]any, version str
 	// live-run check: the composite tier would answer zero rows under the
 	// schedule's own blank actor, and "no run is live" is exactly the wrong
 	// thing to conclude from a read that could not see one.
-	ownerCtx := auth.ContextWithUserActor(ctx, owner)
+	//
+	// MARKED for the package's own account, off the row the feed read
+	// (store.go ownerContext): the owner may be outside it, and the deploy is
+	// the source's own work, not that person's wish.
+	ownerCtx := ownerContext(ctx, owner, rowString(pkg, "accountId"))
 	live, lerr := d.Store.liveDeploymentsForPackage(ownerCtx, packageId)
 	if lerr != nil {
 		return false, lerr

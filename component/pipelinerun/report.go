@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/znasllc-io/memql/component/auth"
 	"github.com/znasllc-io/memql/component/automations/workflowhost"
 	"github.com/znasllc-io/memql/component/pipelines"
 )
@@ -36,7 +35,7 @@ func (dr *runDriver) runSARIFReport(ctx context.Context, t *stepTrack) {
 	if deadline <= 0 {
 		deadline = 5 * time.Minute
 	}
-	callCtx, cancel := context.WithTimeout(auth.ContextWithUserActor(ctx, dr.p.OwnerUserID), deadline)
+	callCtx, cancel := context.WithTimeout(ownerContext(ctx, dr.p.OwnerUserID, dr.p.AccountID), deadline)
 	defer cancel()
 	// Stop in-flight HTTP and storage operations as soon as the lease stops.
 	done := make(chan struct{})

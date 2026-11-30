@@ -202,6 +202,23 @@ hand-authored mistakes today too).
 
 - Authored automations run under the **author's authz envelope** -- per-row authz
   enforces no privilege escalation.
+- **The triggering row is gated before it is handed over** (client approval,
+  2026-11-29). An event's fields are bound into the automation's arguments,
+  and read by its `@filter`, before anything runs under the author, so the
+  scheduler first asks its trigger gate
+  (`memql.MemQLEngine.AuthoredTriggerAllowed`, wired by
+  `automations.AuthoredTriggerGate`). For an author the client boundary judges,
+  a row recorded under an account is handed over only when it passes the
+  boundary for that author, or is recorded under the account the automation
+  belongs to: the account a generating integration names for it, else the one
+  its bundle's row records. A row with no account, a scheduled firing and an
+  author the boundary does not judge are not gated; a client's own member
+  still receives rows their tier would not admit, as before. The answers are
+  read from rows and kept two seconds per author, so a place given or taken on
+  another replica, and a read that failed, last one window. Tests:
+  `component/memql/client_boundary_trigger_db_test.go`,
+  `component/automations/authored_trigger_gate_test.go`,
+  `test/clustere2e/authored_trigger_boundary_db_test.go`.
 - An authored automation calling computer-use / webhooks / mutations clears the
   **same scope grants + kill-switch** the planner already enforces. Reuse, don't
   reinvent.

@@ -322,6 +322,11 @@ type MemQLEngine struct {
 	// remembered: engine-managed ones that carry no list of accounts. See
 	// account_stamp.go.
 	accountParents accountParentCache
+	// authoredTrigger is what the trigger gate of authored automations keeps
+	// between events: a memo per owner, renewed every two seconds, and the
+	// resolvers integrations register for the automations they generate. See
+	// AuthoredTriggerAllowed in client_boundary.go.
+	authoredTrigger authoredTriggerState
 }
 
 // #250: the useLegacyMemqlParser field + UseLangparserRuntime

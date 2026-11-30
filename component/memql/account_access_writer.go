@@ -120,12 +120,14 @@ func (w *accountAccessWriter) appendRow(ctx context.Context, concept, id string,
 //     re-add has to be approved again by whoever re-adds;
 //   - "added" records the writer only when the writer is someone else, in the
 //     account, at Admin or above and strictly above the role given -- judged
-//     by inAccount, the role the ACCOUNT gave them. manager() lets a standing
-//     staff role or the cluster owner through to make the change at all; that
-//     is authority over the account, not the account's consent, so it never
-//     makes an approval. Such a write over a row the account already counted
-//     keeps that row's approval and counted origin when it does not raise the
-//     role, and otherwise leaves the row uncounted (see keeps below);
+//     by inAccount, the role the ACCOUNT gave them. Since Task B4 account
+//     access management lets only such a manager change a client account's
+//     people, so its members changes are approvals. One write still reaches
+//     here as "added" without one: the cluster owner's transfer from outside
+//     the account (the new owner's Developer row), which is authority over the
+//     account, not its consent. Such a write over a row the account already
+//     counted keeps that row's approval and counted origin when it does not
+//     raise the role, and otherwise leaves the row uncounted (see keeps below);
 //   - any other origin deletes it, because transfer, boundary and creator
 //     place by their origin and need no approver.
 //
@@ -159,12 +161,12 @@ func (w *accountAccessWriter) writeMember(ctx context.Context, groupID, userID s
 			auth.MayManageAccountMember(s.inAccount(w.actor), "", next)
 		// keeps: a write the writer cannot approve, over a row the account had
 		// already counted, that does not raise the role. An approval is the
-		// account's decision and lasts until somebody removes the person, so an
-		// edit by someone outside it (the cluster owner or a standing staff
-		// role, both let through by manager(), adjusting apps or lowering the
-		// role) must not end it -- and must not widen it either, which is why a
-		// raised role falls through to deletion. A write that passes no new
-		// role arrives here with the stored role and qualifies.
+		// account's decision and lasts until somebody removes the person, so a
+		// write from outside it (the cluster owner's transfer) must not end it
+		// -- and must not widen it either, which is why a raised role falls
+		// through to deletion. A write that passes no new role arrives here
+		// with the stored role and qualifies.
+		// TestAnOutsideEditKeepsThePreviousOwnersPlace drives this directly.
 		keeps := !remove && !approves && origin == "added" &&
 			stringFromAny(stored["status"]) == "active" &&
 			membershipPlaces(stored, userID, true) &&

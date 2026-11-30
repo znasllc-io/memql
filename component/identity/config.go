@@ -181,6 +181,12 @@ const (
 )
 
 // RegistrationMode controls who can self-register on this cluster.
+//
+// A mode is the FIRST question about a stranger, not the whole gate: under
+// open, domain_restricted and directory, a new arrival the mode admits signs
+// in only when arriving places them in an account (a role that is primary
+// staff by rule, or a domain join), and otherwise waits in the access-request
+// queue (client approval design, step 4; magiclink.Issuer.ArrivalPlaced).
 type RegistrationMode string
 
 const (
@@ -197,8 +203,9 @@ const (
 	RegistrationModeWaitlist RegistrationMode = "waitlist"
 	// RegistrationModeDirectory — DIRECTORY MEMBERSHIP IS THE INVITATION
 	// (memql#4611). Nobody self-registers by email; a person who authenticates
-	// through the configured upstream provider is admitted, and everybody else
-	// is refused.
+	// through the configured upstream provider is admitted (and, like any new
+	// arrival, waits unless something places them in an account), and
+	// everybody else is refused.
 	//
 	// This is the mode that removes the entire class of defect memql#4601
 	// exists to fix, by removing invitations from the path for internal staff

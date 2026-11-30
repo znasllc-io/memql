@@ -306,7 +306,7 @@ func (i *Integration) claimInLane(ctx context.Context, d Deps, runID string, lan
 			}
 		}
 		claimID := id.NewShortId()
-		wctx := memql.ContextWithRowVersionFence(gctx, RunConcept, r.ID, r.CreatedAt)
+		wctx := runWriteContext(gctx, *r)
 		if err := d.Store.UpdateRun(wctx, r.OwnerUserID, r.ID, RunPatch{
 			DriverNodeID: ptr(d.NodeID), DriverLeaseID: ptr(claimID), DriverHeartbeatAt: ptr(now),
 		}); err != nil {
@@ -349,7 +349,7 @@ func (dr *runDriver) underLease(ctx context.Context, fn func(gctx context.Contex
 		if dr.lease.isLost() {
 			return errLeaseLost
 		}
-		return fn(memql.ContextWithRowVersionFence(gctx, RunConcept, r.ID, r.CreatedAt), *r)
+		return fn(runWriteContext(gctx, *r), *r)
 	})
 }
 

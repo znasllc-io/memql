@@ -237,7 +237,13 @@ func TestAViewerOfAClientAccountCannotChangeAnyOfItsRows(t *testing.T) {
 	require.ErrorIs(t, err, ErrClientAccountViewer)
 	require.Equal(t, "developer", storedVersionOf(t, e, conceptPlatformSite, "site-client")["settings"].(map[string]any)["theme"])
 
-	require.ErrorIs(t, writeOn(e, owner(), site), ErrClientAccountViewer, "a Viewer filed a new site in the account")
+	// A NEW site is refused before the placement rule is reached: since Task
+	// B4 the organization's own data verb bars a Viewer of a client account
+	// (validateOrganizationOwnership), so the refusal is that decision's. The
+	// placement rule's ErrClientAccountViewer is what refuses a Viewer's new
+	// row of every kind that is not organization-owned.
+	err = writeOn(e, owner(), site)
+	require.ErrorContains(t, err, "organization_forbidden", "a Viewer filed a new site in the account")
 	require.Nil(t, storedVersionOf(t, e, conceptPlatformSite, "site-viewer-client"))
 }
 

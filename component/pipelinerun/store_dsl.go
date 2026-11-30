@@ -137,7 +137,9 @@ type dslStore struct {
 //   - as the CALLER, unstamped: callerRead, a person-facing read;
 //   - as the OWNER of the rows, borrowed: ownerRead, a person-facing read made
 //     for a person who is not on the line (unstamped), and ownerWrite, a write
-//     (stamped);
+//     (stamped). Both borrow through ownerContext, which marks the borrow as
+//     the server's own work for the account of the row it acts for, or marks
+//     nothing for a person's wish;
 //   - as this package's own SYSTEM actor, stamped: systemRead, a server-only
 //     read, and systemWrite, a write to a row with no owner to borrow.
 //
@@ -179,21 +181,89 @@ func (s *dslStore) systemRead(ctx context.Context, name string, args map[string]
 	return s.executeInternal(auth.ContextWithSystemActor(ctx, systemActorName), name, query)
 }
 
-// ownerWrite runs a write under owner's borrowed authority. The mutations
-// stamp ownerUserId from the actor, so the actor must BE the owner -- and an
-// empty owner is refused here, before anything is written: auth's helper
-// leaves ctx untouched for a blank id, which would write the row under
-// whichever actor the caller happened to carry.
+// ownerContext is THE ONE BORROW this package makes, and the only place it
+// marks work as unattended (client approval design, step 1; Task B9): the
+// row's owner becomes the actor, and the borrow is then marked as work the
+// server does for the account the row records (auth.ContextWithUnattendedAccount).
+// In that order, because the mark holds only for the person the context
+// carries when it is set.
 //
-// NOT MARKED AS UNATTENDED WORK YET (auth.ContextWithUnattendedAccount). Two
-// entry points mark today (a shopper's form and an access-code call), and only
-// the owner is in hand here, not the run's account. No ownership rule makes
-// this borrow safe under the client boundary: a pipeline somebody built in a
-// client account can name as its owner a primary person who is not in that
-// account. The second half of the client approval work marks every place the
-// server acts for such a row, and until the boundary exists nothing reads the
-// mark. ownerRead below is the same.
-func (s *dslStore) ownerWrite(ctx context.Context, owner, name string, args map[string]any) error {
+// WHY THE MARK. Nothing changes who owns a row, so a pipeline, its runs and its
+// channels keep naming the person who connected them, who may since have been
+// removed from the client account the pipeline belongs to, or never placed in
+// it. Judged as that person, the client boundary refuses the account's rows:
+// a run could not be opened, concluded, recovered or cancelled and would stay
+// open for good, and no head, timing or notification would land. Marked, the
+// borrow reaches the row's own account as well as everything the owner may
+// reach. The mark changes no owner and makes the owner no reader: the same
+// person in their own session reads none of it.
+//
+// A BLANK ACCOUNT MARKS NOTHING, which is how a caller says the borrow is a
+// person's wish (a row they file in their own name) or that no row of an
+// account is in hand. A BLANK OWNER borrows nothing and marks nothing: ctx
+// comes back unchanged, as auth.ContextWithUserActor leaves it, so no mark is
+// ever set for whichever actor the caller happened to carry.
+//
+// Every caller, the row it acts for, and where its account comes from. Each
+// account is read off a row in the same call, never taken from a request:
+//
+//   - ownerWrite, for the Store's writes. CreateRun: the run being opened, its
+//     r.AccountID copied from the pipeline row at open (open.go). UpdateRun:
+//     the run written, its account read off the run row by fenceRunWrite, or
+//     by the caller that read the row fresh under the run's gate and fences
+//     with runWriteContext (a claim, the lease's writes, an undriven run's
+//     conclusion). UpdatePipeline: the pipeline written, the account of the
+//     row its caller read fresh under the repository's gate (the poll's heads,
+//     the timing table, connect clearing heads, a disconnect, allowing a
+//     channel). A write a person asked for (a re-run, a cancel, a disconnect,
+//     allowing a channel) is marked too: that person was judged first, by
+//     their own read of the row in their own session.
+//   - ownerWrite with "": CreatePipeline, CreateChannel and UpdateChannel, a
+//     person connecting a pipeline or saving and archiving a channel of their
+//     own. A person's wish, judged as that person: somebody outside a client
+//     account must not connect a pipeline or make a channel in it
+//     (TestConnectingAPipelineIsJudgedAsThePersonWhoConnects).
+//   - ownerRead, for reads in an owner's name. ChannelForOwnerByName from the
+//     notifier (dr.p.AccountID) and with "" from a person's own channel save,
+//     archive and allow (channels.go); LibraryFileNames from the notifier
+//     (dr.p.AccountID); RunDetailRows from a run's page (the run the caller
+//     read first).
+//   - the driver's own borrows, each with the account of the row whose owner
+//     it borrows: a step's and a channel's secrets (secrets.go, notify.go), a
+//     report and a repository change (report.go, repository_change.go) with
+//     dr.p.AccountID; a repository change's evidence cleanup
+//     (repository_cleanup.go) with dr.run.AccountID; a failed run's
+//     maintenance goal (maintenance.go) with the run's; a qualification's
+//     source fence (qualification.go) with its pipeline's.
+//   - retention. A pass reads the producing work journal with "", because it
+//     is the owner's own row, which the boundary never hides from them; then
+//     the pipeline run and everything after it with the account the engine
+//     itself reads off that run (recordedRunAccount, one row per visit:
+//     artifact_retention_schedule.go, artifact_retention_legacy.go). An
+//     installation preparation's files are cleaned up with "": they are the
+//     owner's own Library rows, and no row of an account is in hand.
+//
+// A NEW CALLER decides whether its borrow is the row's own work or a person's
+// wish, says which here, and raises this function's count on the gate's list
+// (unattended_callers_test.go at the repository root, which asks the owner's
+// decision for every caller). Regression tests: client_boundary_db_test.go;
+// TestThePipelinesBorrowIsOneFunction holds every borrow and every run fence of
+// the package to this file.
+func ownerContext(ctx context.Context, owner, account string) context.Context {
+	owner = strings.TrimSpace(owner)
+	if owner == "" {
+		return ctx
+	}
+	return auth.ContextWithUnattendedAccount(auth.ContextWithUserActor(ctx, owner), account)
+}
+
+// ownerWrite runs a write under owner's borrowed authority, marked for the
+// account the written row records (ownerContext names who passes which). The
+// mutations stamp ownerUserId from the actor, so the actor must BE the owner
+// -- and an empty owner is refused here, before anything is written: auth's
+// helper leaves ctx untouched for a blank id, which would write the row under
+// whichever actor the caller happened to carry.
+func (s *dslStore) ownerWrite(ctx context.Context, owner, account, name string, args map[string]any) error {
 	if strings.TrimSpace(owner) == "" {
 		return fmt.Errorf("pipelines: %s: the row's owner is unknown, and a pipelines row is written only under its owner's authority", name)
 	}
@@ -201,25 +271,25 @@ func (s *dslStore) ownerWrite(ctx context.Context, owner, name string, args map[
 	if err != nil {
 		return err
 	}
-	_, err = s.executeInternal(auth.ContextWithUserActor(ctx, strings.TrimSpace(owner)), name, query)
+	_, err = s.executeInternal(ownerContext(ctx, owner, account), name, query)
 	return err
 }
 
-// ownerRead runs a person-facing read under owner's borrowed authority, for a
-// caller who is not that person -- a driver on an agent replica reading the
-// pipeline owner's channel. UNSTAMPED, like callerRead: the construct is not
-// @serverOnly and its owner conjunct decides the rows, so the borrowed actor
-// reads exactly what that person could and a stamp would buy nothing but
+// ownerRead runs a person-facing read under owner's borrowed authority,
+// marked for account (ownerContext), for a caller who is not that person -- a
+// driver on an agent replica reading the pipeline owner's channel. UNSTAMPED,
+// like callerRead: the construct is not @serverOnly and its owner conjunct
+// decides the rows, so the borrowed actor reads exactly what that person
+// could, with the marked account added, and a stamp would buy nothing but
 // reach. An empty owner is refused for ownerWrite's reason: auth's helper
 // leaves ctx untouched for a blank id, and the read would run as whichever
-// actor the caller happened to carry. Not marked as unattended work yet, as
-// ownerWrite says.
-func (s *dslStore) ownerRead(ctx context.Context, owner, name string, args map[string]any) ([]map[string]any, error) {
+// actor the caller happened to carry.
+func (s *dslStore) ownerRead(ctx context.Context, owner, account, name string, args map[string]any) ([]map[string]any, error) {
 	owner, err := requireOwner(owner, name)
 	if err != nil {
 		return nil, err
 	}
-	return s.callerRead(auth.ContextWithUserActor(ctx, owner), name, args)
+	return s.callerRead(ownerContext(ctx, owner, account), name, args)
 }
 
 // requireOwner is the person a borrowed read is made for, refused when blank.
@@ -360,12 +430,12 @@ func (s *dslStore) RunView(ctx context.Context, runID string) (*Run, error) {
 	return oneRun(s.callerRead(ctx, qPipelineRunView, map[string]any{"runId": bareID(runID)}))
 }
 
-func (s *dslStore) RunDetailRows(ctx context.Context, owner, workRunID string) ([]WorkStep, []map[string]any, error) {
+func (s *dslStore) RunDetailRows(ctx context.Context, owner, account, workRunID string) ([]WorkStep, []map[string]any, error) {
 	id := bareID(workRunID)
 	if id == "" {
 		return nil, nil, nil
 	}
-	rows, err := s.ownerRead(ctx, owner, qWorkStepsForOwnerRun, map[string]any{"runId": id})
+	rows, err := s.ownerRead(ctx, owner, account, qWorkStepsForOwnerRun, map[string]any{"runId": id})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -373,7 +443,7 @@ func (s *dslStore) RunDetailRows(ctx context.Context, owner, workRunID string) (
 	for _, row := range rows {
 		steps = append(steps, workStepFromRow(row))
 	}
-	files, err := s.ownerRead(ctx, owner, qArtifactsForRun, map[string]any{"runId": id})
+	files, err := s.ownerRead(ctx, owner, account, qArtifactsForRun, map[string]any{"runId": id})
 	return steps, files, err
 }
 
@@ -392,7 +462,7 @@ func (s *dslStore) ChannelsForOwner(ctx context.Context) ([]Channel, error) {
 // Owner-scoped reads, under the owner's borrowed authority
 // ---------------------------------------------------------------------------
 
-func (s *dslStore) ChannelForOwnerByName(ctx context.Context, owner, name string) (*Channel, error) {
+func (s *dslStore) ChannelForOwnerByName(ctx context.Context, owner, account, name string) (*Channel, error) {
 	// The owner is refused first, even when there is nothing to look for: a
 	// call that names nobody is a defect to surface, not a read to skip.
 	if _, err := requireOwner(owner, qPipelineChannelForOwnerByName); err != nil {
@@ -402,7 +472,7 @@ func (s *dslStore) ChannelForOwnerByName(ctx context.Context, owner, name string
 	if name = strings.TrimSpace(name); name == "" {
 		return nil, nil
 	}
-	return oneChannel(s.ownerRead(ctx, owner, qPipelineChannelForOwnerByName, map[string]any{"name": name}))
+	return oneChannel(s.ownerRead(ctx, owner, account, qPipelineChannelForOwnerByName, map[string]any{"name": name}))
 }
 
 // LibraryFileNames reads each file once, however its id is spelled, and keys
@@ -410,7 +480,7 @@ func (s *dslStore) ChannelForOwnerByName(ctx context.Context, owner, name string
 // -- so the caller looks a name up with the id it asked with, trimmed. A blank
 // id asks nothing. A file the owner cannot read comes back as zero rows -- the
 // same answer as one that does not exist -- and is left out.
-func (s *dslStore) LibraryFileNames(ctx context.Context, owner string, ids []string) (map[string]string, error) {
+func (s *dslStore) LibraryFileNames(ctx context.Context, owner, account string, ids []string) (map[string]string, error) {
 	if _, err := requireOwner(owner, qLibraryFileByID); err != nil {
 		return nil, err
 	}
@@ -424,7 +494,7 @@ func (s *dslStore) LibraryFileNames(ctx context.Context, owner string, ids []str
 		}
 		name, done := read[bare]
 		if !done {
-			rows, err := s.ownerRead(ctx, owner, qLibraryFileByID, map[string]any{"fileId": bare})
+			rows, err := s.ownerRead(ctx, owner, account, qLibraryFileByID, map[string]any{"fileId": bare})
 			if err != nil {
 				return nil, err
 			}
@@ -637,6 +707,10 @@ func (s *dslStore) WorkSteps(ctx context.Context, workRunID string) ([]WorkStep,
 // organization, the source's as it is NOW -- a source untied from one must
 // untie its pipeline, or that organization's members keep reading and, through
 // the account tier, writing it.
+//
+// UNMARKED: a person connecting a pipeline files it in their own name, and is
+// judged as themselves (ownerContext). The account the row names is still the
+// one it is written under.
 func (s *dslStore) CreatePipeline(ctx context.Context, p Pipeline) error {
 	compute := p.Compute
 	if compute == "" {
@@ -661,11 +735,13 @@ func (s *dslStore) CreatePipeline(ctx context.Context, p Pipeline) error {
 	if len(p.ChannelIDs) > 0 {
 		args["channelIds"] = stringList(p.ChannelIDs)
 	}
-	return s.ownerWrite(ctx, p.OwnerUserID, mCreatePipeline, args)
+	return s.ownerWrite(ctx, p.OwnerUserID, "", mCreatePipeline, args)
 }
 
-// UpdatePipeline writes the named fields of patch and nothing else.
-func (s *dslStore) UpdatePipeline(ctx context.Context, owner, pipelineID string, patch PipelinePatch) error {
+// UpdatePipeline writes the named fields of patch and nothing else, under the
+// owner's borrowed authority marked for account, the account of the pipeline
+// row the caller read (ownerContext).
+func (s *dslStore) UpdatePipeline(ctx context.Context, owner, account, pipelineID string, patch PipelinePatch) error {
 	args := map[string]any{"pipelineId": bareID(pipelineID)}
 	setNamed(args, "name", patch.Name)
 	setNamed(args, "defaultBranch", patch.DefaultBranch)
@@ -692,12 +768,14 @@ func (s *dslStore) UpdatePipeline(ctx context.Context, owner, pipelineID string,
 	if patch.TimingsUpdatedAt != nil {
 		args["timingsUpdatedAt"] = formatTimeIfSet(*patch.TimingsUpdatedAt)
 	}
-	return s.ownerWrite(ctx, owner, mUpdatePipeline, args)
+	return s.ownerWrite(ctx, owner, account, mUpdatePipeline, args)
 }
 
 // CreateRun opens a run with every open-time field. An empty optional field
 // is OMITTED rather than written empty: the row is new, so absent is the
 // truth, and the mutation stamps conclusion and checkRunState empty itself.
+// The borrow is marked for the run's own account, which the opening copied off
+// its pipeline (ownerContext).
 func (s *dslStore) CreateRun(ctx context.Context, r Run) error {
 	if _, err := requireOwner(r.OwnerUserID, mCreatePipelineRun); err != nil {
 		return err
@@ -758,10 +836,15 @@ func (s *dslStore) CreateRun(ctx context.Context, r Run) error {
 	if r.DurationMs > 0 {
 		args["durationMs"] = r.DurationMs
 	}
-	return s.ownerWrite(ctx, r.OwnerUserID, mCreatePipelineRun, args)
+	return s.ownerWrite(ctx, r.OwnerUserID, r.AccountID, mCreatePipelineRun, args)
 }
 
-// UpdateRun writes the named fields of patch and nothing else.
+// UpdateRun writes the named fields of patch and nothing else, under the
+// owner's borrowed authority marked for the account the run row records. That
+// account rides the run's fence (runWriteContext), so every caller's fence --
+// its own, or the one fenceRunWrite sets from its own read -- names it, and
+// this signature, which a dozen callers and the test stores share, did not
+// change for it.
 func (s *dslStore) UpdateRun(ctx context.Context, owner, runID string, patch RunPatch) error {
 	if _, err := requireOwner(owner, mUpdatePipelineRun); err != nil {
 		return err
@@ -821,7 +904,7 @@ func (s *dslStore) UpdateRun(ctx context.Context, owner, runID string, patch Run
 	if patch.DurationMs != nil {
 		args["durationMs"] = *patch.DurationMs
 	}
-	return s.ownerWrite(ctx, owner, mUpdatePipelineRun, args)
+	return s.ownerWrite(ctx, owner, runAccountFor(ctx, runID), mUpdatePipelineRun, args)
 }
 
 // CreateChannel writes a channel at the caller's id, as its owner. An empty
@@ -831,6 +914,10 @@ func (s *dslStore) UpdateRun(ctx context.Context, owner, runID string, patch Run
 // A blank id is refused here: `string!` means present, not non-empty, and the
 // engine answers an empty id by minting one -- a channel its writer never
 // learns the id of, and so can never allow a pipeline on.
+//
+// UNMARKED, as UpdateChannel is: a channel is saved and archived by the person
+// whose channel it is, in their own name, and they are judged as themselves
+// (ownerContext).
 func (s *dslStore) CreateChannel(ctx context.Context, c Channel) error {
 	if bareID(c.ID) == "" {
 		return fmt.Errorf("pipelines: %s: a channel needs an id", mCreatePipelineChannel)
@@ -845,7 +932,7 @@ func (s *dslStore) CreateChannel(ctx context.Context, c Channel) error {
 	if len(c.Recipients) > 0 {
 		args["recipients"] = stringList(c.Recipients)
 	}
-	return s.ownerWrite(ctx, c.OwnerUserID, mCreatePipelineChannel, args)
+	return s.ownerWrite(ctx, c.OwnerUserID, "", mCreatePipelineChannel, args)
 }
 
 // UpdateChannel writes the named fields of patch and nothing else. The owner it
@@ -860,7 +947,7 @@ func (s *dslStore) UpdateChannel(ctx context.Context, owner, channelID string, p
 	if patch.Recipients != nil {
 		args["recipients"] = stringList(*patch.Recipients)
 	}
-	return s.ownerWrite(ctx, owner, mUpdatePipelineChannel, args)
+	return s.ownerWrite(ctx, owner, "", mUpdatePipelineChannel, args)
 }
 
 // StageNotification stages one outbound row as the system actor, through a
@@ -1517,6 +1604,11 @@ func rowTime(row map[string]any, key string) time.Time {
 // Every writer of the ownership row participates, including cancellation and
 // re-staging. A caller's earlier witness must survive unchanged: refreshing it
 // here would authorize a decision made before another replica's claim.
+//
+// The fence it sets from its own read also carries the account that row
+// records (runWriteContext), for UpdateRun's borrow. A run that does not exist
+// yet (a create) is fenced to stay absent and carries no account: CreateRun
+// marks with the new row's own.
 func (s *dslStore) fenceRunWrite(ctx context.Context, runID string) (context.Context, error) {
 	if memql.HasRowVersionFence(ctx, RunConcept, runID) {
 		return ctx, nil
@@ -1525,9 +1617,35 @@ func (s *dslStore) fenceRunWrite(ctx context.Context, runID string) (context.Con
 	if err != nil {
 		return nil, err
 	}
-	var version time.Time
-	if run != nil {
-		version = run.CreatedAt
+	if run == nil {
+		return memql.ContextWithRowVersionFence(ctx, RunConcept, runID, time.Time{}), nil
 	}
-	return memql.ContextWithRowVersionFence(ctx, RunConcept, runID, version), nil
+	return runWriteContext(ctx, *run), nil
+}
+
+// runAccountKey carries the account ONE run's row records, keyed by the run's
+// bare id, from the read that fenced the run to UpdateRun's borrow: the fence
+// is where the row was read, so its account rides beside it and no Store
+// signature changes for it. Keyed per run, so a context fenced for one run never
+// lends its account to a write of another, which then marks nothing and is
+// judged as its owner.
+type runAccountKey struct{ run string }
+
+// runWriteContext is the fence a caller that holds the run row sets for the
+// writes it decides on, plus the account that row records (runAccountKey). The
+// row is the one it read fresh under the run's gate: a claim, every write under
+// the lease (underLease), an undriven run's conclusion. With fenceRunWrite it
+// is the only way this package fences a run, so no write of a run reaches
+// UpdateRun's borrow without its account (TestThePipelinesBorrowIsOneFunction).
+func runWriteContext(ctx context.Context, r Run) context.Context {
+	ctx = memql.ContextWithRowVersionFence(ctx, RunConcept, r.ID, r.CreatedAt)
+	return context.WithValue(ctx, runAccountKey{run: bareID(r.ID)}, bareID(r.AccountID))
+}
+
+// runAccountFor is the account the fence on ctx carries for runID, "" when it
+// carries none: a run with no account, or a fence some caller set without it.
+// "" marks nothing, so a write it reaches is judged as the run's owner.
+func runAccountFor(ctx context.Context, runID string) string {
+	account, _ := ctx.Value(runAccountKey{run: bareID(runID)}).(string)
+	return account
 }
