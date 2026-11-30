@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/znasllc-io/memql/component/auth"
 	"github.com/znasllc-io/memql/component/automations/workflowhost"
 	"github.com/znasllc-io/memql/component/memql"
 )
@@ -83,7 +82,7 @@ func (i *Integration) reconcileMaintenance(ctx context.Context, d Deps, runID st
 		if err := i.recordMaintenance(ctx, d, *r, "pending", "", reason); err != nil {
 			return err
 		}
-		goalID, err = d.OpenMaintenanceGoal(auth.ContextWithUserActor(ctx, r.OwnerUserID), MaintenanceRequest{
+		goalID, err = d.OpenMaintenanceGoal(ownerContext(ctx, r.OwnerUserID, r.AccountID), MaintenanceRequest{
 			Key: "pipeline-maintenance:" + bareID(r.ID), OwnerUserID: r.OwnerUserID, Template: template,
 			Statement: "Diagnose the failed delivery for " + r.Repository + ": " + reason,
 			Input:     map[string]any{"pipelineId": r.PipelineID, "repository": r.Repository, "sha": r.SHA, "runId": r.ID, "failureCode": r.RefusalCode, "reason": reason},

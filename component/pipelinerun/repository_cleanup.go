@@ -18,7 +18,7 @@ func (dr *runDriver) releaseRepositoryChangeEvidence(ctx context.Context) error 
 	if dr.run.WorkRunID == "" || dr.d.SARIF == nil || dr.d.SARIF.Library == nil {
 		return nil
 	}
-	ctx = auth.ContextWithUserActor(ctx, dr.run.OwnerUserID)
+	ctx = ownerContext(ctx, dr.run.OwnerUserID, dr.run.AccountID)
 	rows, err := dr.d.Store.WorkSteps(memql.ContextWithFreshRead(ctx), dr.run.WorkRunID)
 	if err != nil {
 		return err
