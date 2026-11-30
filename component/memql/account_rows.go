@@ -66,9 +66,13 @@ package memql
 // These functions read rows directly and apply no per-row admission, and a
 // staged concept's rows are the account's all the same. Every caller sits
 // behind a capability (the inventory's app:accounts/inventory, the export's
-// own), which is the wall. AccountQuerier is the only handle taken, so a read
-// runs on the request pool, on the export's snapshot session, or in a test's
-// transaction alike.
+// own, the move's), and a read of one account's rows also behind that
+// account's word that the caller may handle them in bulk (AccountBulkAccess,
+// client_boundary.go), which integrations/accounts asks before it reads
+// anything. Those two are the wall; the rows in no account have only the
+// first. AccountQuerier is the only handle taken, so a read runs on the
+// request pool, on the export's snapshot session, or in a test's transaction
+// alike.
 //
 // Measurements behind these shapes: the account export's design record
 // (docs/superpowers/specs/2026-11-12-account-export-design.md, "Measured on a
@@ -175,7 +179,7 @@ const newestAccountSQL = `(SELECT v.account FROM (
 // candidates as it needs to fill its limit. An observation is a candidate only
 // beside a versioned row, the invariant accountDecisionSQL states.
 //
-// staged-data: MUST-NOT-GATE -- which rows are an account's; a staged concept's rows are the account's all the same, and the caller's capability is the wall.
+// staged-data: MUST-NOT-GATE -- which rows are an account's; a staged concept's rows are the account's all the same, and the caller's capability and their bulk access to the account (AccountBulkAccess) are the wall.
 const accountRowIDsSQL = `SELECT c.id FROM (
   SELECT $3::text AS concept, id FROM (
     SELECT id FROM "MemoryNodes"

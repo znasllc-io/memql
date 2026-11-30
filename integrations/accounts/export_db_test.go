@@ -166,13 +166,21 @@ func exportPool(t *testing.T) *bun.DB {
 	return db
 }
 
+// newExportFixture is the export half over the real tables, with the engine's
+// rule for whose account a call may open (AccountBulkAccess, boundary.go) as
+// its hook, the way the plug-in wires it. The exporter is an owner-role person
+// with an active user row, and every account the fixture makes is a client
+// account the exporter owns (account below), so the person who exports it may.
 func newExportFixture(t *testing.T) *exportFixture {
 	t.Helper()
 	t.Setenv(secret.EnvMasterKey, strings.Repeat("ab", 32))
+	eng, _ := moveEngine(t)
 	db := exportPool(t)
 	f := &exportFixture{db: db, exec: &recordingExecutor{}, blobs: &fakeBlobs{content: map[string][]byte{}}, logs: &lockedBuffer{}}
 	logger := slog.New(slog.NewTextHandler(f.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	inv := New(func() *bun.DB { return db }, func() []*memorynodes.Concept { return exportFixtureConcepts }, false, logger)
+	inv.accountAccess = eng.AccountBulkAccess
+	seedPerson(t, db, exportPerson, "owner")
 	f.x = NewExports(inv, f.exec, logger)
 	f.x.blobs = func() (ExportBlobs, error) { return f.blobs, nil }
 	// Every kind finished and nothing waiting, until a test says otherwise.
@@ -198,15 +206,11 @@ func newExportFixture(t *testing.T) *exportFixture {
 	return f
 }
 
-// account writes an account row so prepare can name it.
+// account makes a client account the exporter owns, so prepare can name it and
+// the exporter may export it.
 func (f *exportFixture) account(t *testing.T, bare, name string) string {
 	t.Helper()
-	encoded, err := json.Marshal(map[string]any{"name": name})
-	require.NoError(t, err)
-	_, err = f.db.ExecContext(context.Background(),
-		`INSERT INTO "MemoryNodes" (id, "createdAt", "createdBy", schema, payload, concept) VALUES (?, clock_timestamp(), 'test', '{}', ?, 'v1:accounts:account')`,
-		canonicalPrefix+bare, string(encoded))
-	require.NoError(t, err)
+	dbtest.SeedClientAccount(t, f.db.DB, bare, name, bareUser(exportPerson))
 	return bare
 }
 
@@ -314,7 +318,7 @@ func conditions(t *testing.T, nodes []memorynodes.MemoryNode) map[string]map[str
 
 func TestExportReadinessEachConditionMetAndUnmet(t *testing.T) {
 	f := newExportFixture(t)
-	ctx := context.Background()
+	ctx := person(exportPerson)
 	acme := f.account(t, "aex-acme", "Acme")
 	read := func() map[string]map[string]any {
 		nodes, err := f.x.handleReadiness(ctx, map[string]any{"accountId": acme}, 0)
@@ -415,7 +419,7 @@ func TestExportReadinessFailsClosedOnAnUnwiredSeam(t *testing.T) {
 	f.x.undeclared = nil
 	f.x.followPending = nil
 	f.x.assignmentStates = nil
-	nodes, err := f.x.handleReadiness(context.Background(), map[string]any{"accountId": acme}, 0)
+	nodes, err := f.x.handleReadiness(person(exportPerson), map[string]any{"accountId": acme}, 0)
 	require.NoError(t, err)
 	got := conditions(t, nodes)
 	require.Equal(t, false, got["declared"]["met"])
@@ -436,7 +440,7 @@ func TestExportReadinessCountsRowsInNoAccountFromTheJobsCounters(t *testing.T) {
 		('v1:testa:skill', 100, 0, 0),
 		('v1:testz:other', 9, 9, 9)`)
 	require.NoError(t, err)
-	nodes, err := f.x.handleReadiness(context.Background(), map[string]any{"accountId": acme}, 0)
+	nodes, err := f.x.handleReadiness(person(exportPerson), map[string]any{"accountId": acme}, 0)
 	require.NoError(t, err)
 	require.EqualValues(t, 6, conditions(t, nodes)["unplaced"]["rows"])
 }
@@ -798,14 +802,14 @@ func TestExportRemoveDeletesTheFileAndKeepsTheRecord(t *testing.T) {
 	r.wait()
 
 	// The download route's three methods.
-	x, ok, err := f.x.ResolveExportForDownload(context.Background(), id)
+	x, ok, err := f.x.ResolveExportForDownload(person(exportPerson), id)
 	require.NoError(t, err)
 	require.True(t, ok)
-	body, err := f.x.OpenExport(context.Background(), x, 3, -1)
+	body, err := f.x.OpenExport(person(exportPerson), x, 3, -1)
 	require.NoError(t, err)
 	got, _ := io.ReadAll(body)
 	require.Equal(t, "3456789", string(got))
-	body, err = f.x.OpenExport(context.Background(), x, 2, 3)
+	body, err = f.x.OpenExport(person(exportPerson), x, 2, 3)
 	require.NoError(t, err)
 	got, _ = io.ReadAll(body)
 	require.Equal(t, "234", string(got))
@@ -823,7 +827,7 @@ func TestExportRemoveDeletesTheFileAndKeepsTheRecord(t *testing.T) {
 	require.Equal(t, []string{key}, f.blobs.deleted)
 	require.Len(t, f.exec.audits("account_export_removed"), 1)
 
-	_, ok, err = f.x.ResolveExportForDownload(context.Background(), id)
+	_, ok, err = f.x.ResolveExportForDownload(person(exportPerson), id)
 	require.NoError(t, err)
 	require.False(t, ok, "a removed file is not served")
 	_, err = f.x.handleRemove(person(exportPerson), map[string]any{"exportId": id}, 0)
@@ -831,7 +835,7 @@ func TestExportRemoveDeletesTheFileAndKeepsTheRecord(t *testing.T) {
 
 	// A draft is not served either.
 	draft := f.prepare(t, acme, false)["id"].(string)
-	_, ok, err = f.x.ResolveExportForDownload(context.Background(), draft)
+	_, ok, err = f.x.ResolveExportForDownload(person(exportPerson), draft)
 	require.NoError(t, err)
 	require.False(t, ok)
 }

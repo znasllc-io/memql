@@ -858,6 +858,79 @@ func (e *MemQLEngine) MayManageClientAccount(ctx context.Context, accountID stri
 	return auth.AccountRoleRank(e.clientAccountRoles(ctx, ac.UserId)[account]) >= auth.AccountRoleRank(auth.AccountAdmin)
 }
 
+// AccountBulkAccess reports whether the caller may handle account's rows in
+// bulk: count them (the inventory and the status's totals), list them
+// (accountRows, accountMoves), move or place them (accountRowsMove) and export
+// them (the export calls and the download). integrations/accounts asks it
+// before a handler reads anything, and MoveAccountRows asks it again under
+// accountAuthorityLock, for the destination and for each row's own account
+// (account_move.go).
+//
+// THESE TOOLS READ AN ACCOUNT WHOLE: every kind of row, straight from storage,
+// with no per-row admission. The part (`execute app:accounts/...`) opens the
+// tool and says nothing about which account. So being in the account is not
+// enough here, as it is for MayAccessAccountContent, whose rows the tier, the
+// apps and the role then cut for a Viewer. Handling everything an account holds
+// is its Owner's and its Developers' (client approval design, step 1, "The
+// other ways in are closed in this step too"):
+//
+//   - "" and anything that is not an account id: false.
+//   - The primary account: true. Who may handle it is the part's question, as
+//     it was before this step.
+//   - The cluster acting for itself (AccessContext.Synthetic): true. The
+//     export's run and its runner call none of the tools that ask
+//     (export_run.go, export_runner.go); work the cluster ever does through
+//     them is its own and is not refused.
+//   - Anybody else: a person whose role in the account is Owner or Developer.
+//     THE SAME FOR EVERY PERSON, judged by the boundary or not: the tools hand
+//     over every kind of row with no per-row admission, which no other role
+//     in an account is given, so a client's own Admin is refused like primary
+//     staff the account placed as one. The operator credential and the local
+//     development shim are in no account, so a client account is refused to
+//     them too: the boundary leaves them outside its predicate, but these
+//     tools ask the account and not the boundary.
+//
+// The role is read where the request already holds it: a judged person's from
+// their allowed set (allowedSetFor), the one answer the request's predicates and
+// cache key also read, and anybody else's from clientAccountRoles. Each is
+// memoised on the request's memo when one is installed (Execute installs one),
+// so the asks made on one memo read the person's places once: a handler's and
+// the move's first. The move's asks under the authority lock use a memo of
+// their own (moveAccountRows says why), and the download route, which runs
+// outside Execute, reads them at each ask. A read that failed answers no role,
+// and so false: the allowed set of a person whose stored role could not be
+// read is empty, and clientAccountRoles answers a failure as in nothing.
+//
+// Read from rows on every request and never from memory one node holds, so a
+// person an account removed on one replica is refused at their next request to
+// any other (TestARemovalOnOneReplicaEndsBulkAccessOnTheOther).
+func (e *MemQLEngine) AccountBulkAccess(ctx context.Context, account string) bool {
+	bare, err := BareAccountID(account)
+	if err != nil {
+		return false
+	}
+	if bare == primaryAccountBareId() {
+		return true
+	}
+	ac, _ := auth.AccessFromContext(ctx)
+	if ac == nil {
+		return false
+	}
+	if ac.Synthetic {
+		return true
+	}
+	if e == nil || !actorIsAPerson(ac) {
+		return false
+	}
+	var role auth.AccountRole
+	if set, judged := e.allowedSetFor(ctx); judged {
+		role = set.roles[bare]
+	} else {
+		role = e.clientAccountRoles(ctx, ac.UserId)[bare]
+	}
+	return role == auth.AccountOwner || role == auth.AccountDeveloper
+}
+
 // MayManageClientPerson reports whether the caller may act on a person as
 // that person's manager: mint a sign-in credential for them, grant to them.
 //

@@ -193,12 +193,12 @@ func TestExportRecordObjectIsGuardedOnTheAttempt(t *testing.T) {
 	require.Equal(t, "exports/accounts/"+id+"/1/f", got.ObjectKey)
 
 	// A key recorded on a row that is not complete is never served.
-	_, served, err := f.x.ResolveExportForDownload(context.Background(), id)
+	_, served, err := f.x.ResolveExportForDownload(person(exportPerson), id)
 	require.NoError(t, err)
 	require.False(t, served, "a running row's key is not served")
 	_, err = f.db.ExecContext(context.Background(), `UPDATE account_exports SET state = 'failed' WHERE id = ?`, id)
 	require.NoError(t, err)
-	_, served, err = f.x.ResolveExportForDownload(context.Background(), id)
+	_, served, err = f.x.ResolveExportForDownload(person(exportPerson), id)
 	require.NoError(t, err)
 	require.False(t, served, "a failed row's key is not served")
 }
@@ -441,7 +441,7 @@ func TestExportSweepDeletesKeptFilesOfEndedRows(t *testing.T) {
 		got, _ := f.row(t, id)
 		require.Equal(t, "", got.ObjectKey)
 		require.False(t, f.holds(key))
-		_, served, err := f.x.ResolveExportForDownload(context.Background(), id)
+		_, served, err := f.x.ResolveExportForDownload(person(exportPerson), id)
 		require.NoError(t, err)
 		require.False(t, served)
 	}

@@ -17,6 +17,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/znasllc-io/memql/component/auth"
 	"github.com/znasllc-io/memql/integrations/email"
 )
 
@@ -26,10 +27,12 @@ func (f *fakeBlobs) deletedKeys() []string {
 	return append([]string(nil), f.deleted...)
 }
 
-// user writes a person's row so their name can be resolved.
+// user writes a person's row so their name can be resolved. The person stays an
+// active owner: who may open an account is read from the row of the person
+// asking (boundary.go), and the fixture's people act.
 func (f *exportFixture) user(t *testing.T, id, displayName string) {
 	t.Helper()
-	encoded, err := json.Marshal(map[string]any{"displayName": displayName, "primaryEmail": "p@example.test"})
+	encoded, err := json.Marshal(map[string]any{"displayName": displayName, "primaryEmail": "p@example.test", "role": "owner", "active": true})
 	require.NoError(t, err)
 	_, err = f.db.ExecContext(context.Background(), `DELETE FROM "MemoryNodes" WHERE concept = 'v1:identity:user' AND id = ?`, id)
 	require.NoError(t, err)
@@ -37,12 +40,19 @@ func (f *exportFixture) user(t *testing.T, id, displayName string) {
 		`INSERT INTO "MemoryNodes" (id, "createdAt", "createdBy", schema, payload, concept) VALUES (?, clock_timestamp(), 'test', '{}', ?, 'v1:identity:user')`,
 		id, string(encoded))
 	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, _ = f.db.ExecContext(context.Background(), `DELETE FROM "MemoryNodes" WHERE concept = 'v1:identity:user' AND id = ?`, id)
+	})
 }
 
-// 1. An unknown account is refused, never answered ready.
+// 1. An unknown account is refused, never answered ready. To a person it reads
+// as an account they may not open (boundary.go); the cluster acting for
+// itself may open any, and is told the account does not exist.
 func TestExportReadinessRefusesAnUnknownAccount(t *testing.T) {
 	f := newExportFixture(t)
-	_, err := f.x.handleReadiness(context.Background(), map[string]any{"accountId": "aex-made-up"}, 0)
+	_, err := f.x.handleReadiness(person(exportPerson), map[string]any{"accountId": "aex-made-up"}, 0)
+	require.EqualError(t, err, errAccountAccess.Error())
+	_, err = f.x.handleReadiness(auth.ContextWithSystemActor(context.Background(), "accounts"), map[string]any{"accountId": "aex-made-up"}, 0)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), `there is no account "aex-made-up"`)
 
