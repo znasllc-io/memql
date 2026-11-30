@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/znasllc-io/memql/component/auth"
 	"github.com/znasllc-io/memql/component/pipelines"
 )
 
@@ -47,7 +46,7 @@ func (dr *runDriver) resolveSecrets(ctx context.Context, step pipelines.Step) (m
 		}
 		value := ""
 		if dr.d.Secrets != nil {
-			v, err := dr.d.Secrets(auth.ContextWithUserActor(ctx, dr.p.OwnerUserID), name)
+			v, err := dr.d.Secrets(ownerContext(ctx, dr.p.OwnerUserID, dr.p.AccountID), name)
 			if err == nil {
 				value = v
 			} else {

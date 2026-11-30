@@ -282,6 +282,10 @@ func (e *MemQLEngine) executeUpdate(ctx context.Context, mutation MutationNode) 
 // when no row is present -- the create case. Partition is not a filter
 // dimension post-#56 phase 3, so a bare id lookup is correct.
 //
+// The read itself is loadPriorRow's, which executeWrite calls directly because
+// it needs the version's time as well. Everything below is about that one read,
+// whichever of the two names reaches it.
+//
 // THIS READ IS NOT STAGED-FILTERED, AND MUST NEVER BE (memql#3985). It looks
 // exactly like a read the staged-DATA tier should hide, which is why it is
 // called out here rather than left to inference -- a later pass aligning "every
@@ -304,26 +308,38 @@ func (e *MemQLEngine) executeUpdate(ctx context.Context, mutation MutationNode) 
 // it. TestStagedWrite_PartialUpdatePreservesOmittedFields (staged_write_test.go)
 // fails loudly if this ever grows a gate.
 func (e *MemQLEngine) loadPriorPayload(ctx context.Context, conceptMeta *memorynodes.Concept, id string) (payload map[string]any, exists bool, err error) {
+	payload, _, exists, err = e.loadPriorRow(ctx, conceptMeta, id)
+	return payload, exists, err
+}
+
+// loadPriorRow is loadPriorPayload's read, answering also the time the version
+// it found was written (createdAt, zero when no row exists).
+//
+// The rule for rows with no account judges a stored row by the age of its
+// newest version, as a read of it does (unplacedWriteAllowed). That version is
+// the one this read returns, so its time comes from the same row rather than
+// from a second read, which could find a version written in between.
+func (e *MemQLEngine) loadPriorRow(ctx context.Context, conceptMeta *memorynodes.Concept, id string) (payload map[string]any, createdAt time.Time, exists bool, err error) {
 	store := newBunStore(e.database())
 	priorNodes, err := conceptMeta.Query(ctx, store, memorynodes.QueryParams{
 		IDs:   []string{id},
 		Limit: 1,
 	})
 	if err != nil {
-		return nil, false, fmt.Errorf("read latest row for concept %q id %q: %w", conceptMeta.Name, id, err)
+		return nil, time.Time{}, false, fmt.Errorf("read latest row for concept %q id %q: %w", conceptMeta.Name, id, err)
 	}
 	if len(priorNodes) == 0 {
-		return nil, false, nil
+		return nil, time.Time{}, false, nil
 	}
 	priorJSON, err := priorNodes[0].Payload.MarshalJSON()
 	if err != nil {
-		return nil, false, fmt.Errorf("marshal prior payload for concept %q id %q: %w", conceptMeta.Name, id, err)
+		return nil, time.Time{}, false, fmt.Errorf("marshal prior payload for concept %q id %q: %w", conceptMeta.Name, id, err)
 	}
 	decoded := make(map[string]any)
 	if err := json.Unmarshal(priorJSON, &decoded); err != nil {
-		return nil, false, fmt.Errorf("decode prior payload for concept %q id %q: %w", conceptMeta.Name, id, err)
+		return nil, time.Time{}, false, fmt.Errorf("decode prior payload for concept %q id %q: %w", conceptMeta.Name, id, err)
 	}
-	return decoded, true, nil
+	return decoded, priorNodes[0].CreatedAt, true, nil
 }
 
 // mergePayloadFields splats the partial update payload onto the prior
@@ -971,7 +987,7 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 		}
 	}
 	if id != "" {
-		priorPayload, existed, err := e.loadPriorPayload(ctx, conceptMeta, id)
+		priorPayload, priorCreatedAt, existed, err := e.loadPriorRow(ctx, conceptMeta, id)
 		if err != nil {
 			return nil, meta, err
 		}
@@ -1017,6 +1033,16 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 			return nil, meta, err
 		}
 		if existed {
+			// A ROW WITH NO ACCOUNT THE ASSIGNMENT JOB HAS JUDGED is changed only
+			// by those a read shows it to: its owner, the primary owner and the
+			// cluster acting for itself (unplaced_rows_write.go). Here, before
+			// the merge, for the guard's reason: after it a delta naming the
+			// writer as owner, or naming an account, would pass the rule it is
+			// changing. Neither of the guard's escapes lifts it. Regression:
+			// TestALeftoverIsChangedOnlyByItsOwnerThePrimaryOwnerOrTheCluster.
+			if err := e.unplacedWriteAllowed(ctx, conceptMeta.Name, id, priorPayload, priorCreatedAt); err != nil {
+				return nil, meta, err
+			}
 			if err := e.validateSourceConnectionWrite(ctx, conceptMeta.Name, priorPayload, payload); err != nil {
 				return nil, meta, err
 			}
@@ -1029,7 +1055,7 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 			}
 			organizationPrior = maps.Clone(priorPayload)
 			if conceptMeta.Name == conceptPlatformPackage {
-				// loadPriorPayload decoded JSON maps/slices. A shallow copy would
+				// loadPriorRow decoded JSON maps/slices. A shallow copy would
 				// let an in-place hook rewrite both sides of the lifecycle check.
 				organizationPrior = cloneAnyMap(priorPayload)
 			}
@@ -2005,7 +2031,7 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 		// firstVersion: did THIS write materialise the row's first version?
 		// Every write publishes graph.node.created (append-only), so the
 		// topic cannot say "a row was created" -- this can, and costs nothing:
-		// it is the prior-version read above (loadPriorPayload), and a write
+		// it is the prior-version read above (loadPriorRow), and a write
 		// with no explicit id is a new row by construction. Set after the
 		// flatten, like oldStatus on .updated, so a payload field of the same
 		// name cannot shadow it. Two writes RACING on a new id both read "no

@@ -403,7 +403,8 @@ func (p *Provider) engineOrders(ctx context.Context, storeID, orderGid string) (
 // issueRequest mints one link by hand, for the cluster's operators: testing a
 // store before it goes live, and re-sending a buyer's link on the store's
 // request. The request row is written as the SITE OWNER, whose borrowed
-// authority the shopper path reads it under.
+// authority the shopper path reads it under, marked for the site's account
+// (merchantContext).
 func (p *Provider) issueRequest(ctx context.Context, args map[string]any, _ int) ([]memorynodes.MemoryNode, error) {
 	ac, ok := auth.AccessFromContext(ctx)
 	if !ok || !auth.IsClusterOperator(ac.Role) {
@@ -498,7 +499,7 @@ func (p *Provider) issueRequest(ctx context.Context, args map[string]any, _ int)
 	setIfPresent(write, "accountId", strings.TrimSpace(asString(site["accountId"])))
 	setIfPresent(write, "orderName", strings.TrimSpace(asString(order["name"])))
 	setIfPresent(write, "productTitle", strings.TrimSpace(chosen.ProductTitle))
-	if err := p.writeRequest(auth.ContextWithUserActor(held, owner), hold, requestID, at, write); err != nil {
+	if err := p.writeRequest(merchantContext(held, owner, strings.TrimSpace(asString(site["accountId"]))), hold, requestID, at, write); err != nil {
 		return nil, err
 	}
 	return receipt("v1:reviews:issued", requestID, map[string]any{
@@ -506,6 +507,53 @@ func (p *Provider) issueRequest(ctx context.Context, args map[string]any, _ int)
 		"url":       linkURL(host, handle, token),
 		"expiresAt": expires.Format(time.RFC3339Nano),
 	})
+}
+
+// merchantContext is THE PACK'S ONE BORROW: ctx acting as owner, the merchant a
+// buyer's link names, marked as the server's own work for account, the account
+// of the row the pack acts for (auth.ContextWithUnattendedAccount). It is the
+// only place this package marks, and every place the pack acts as a merchant
+// goes through it.
+//
+// WHY A MARK (client approval design, step 1; Task B9, row 28). A link is
+// written as the owner of the store's site, and nothing changes a row's owner,
+// so the person a site and its links name can be a primary developer the
+// client account never admitted, or one it removed. The client boundary judges
+// such a person by their stored role, and under the bare borrow it refuses the
+// account's own link. Then no buyer is asked for a review, and an erasure
+// returns before either redaction and leaves the reviewer's words in the
+// database, although the store's named owner asked for it on the reviewer's
+// request. A buyer or the store's own people are on the other end of every
+// caller below, so the work is the row's own and not that person's wish. The
+// mark adds the row's account to what the borrowed person reaches, and only
+// while that person is the actor. It makes nobody a reader and changes no
+// owner.
+//
+// THE CALLERS, the row each acts for, and where its account comes from. The
+// account is always read off a row the caller holds, never from the request:
+//   - askLine (due.go): the store's automation writes each due line's link as
+//     the serving site's owner. The account is the site's accountId, and
+//     servingSite chose that site only when its account is the store's.
+//   - issueRequest (this file): a cluster operator mints one link by hand,
+//     judged first by their own read of the site. The account is the site's
+//     accountId.
+//   - eraseReviewer (erase.go): the store's named owner erases a reviewer, and
+//     the link is rewritten as the person it names. The account is the link's
+//     accountId, read two lines before the write.
+//
+// A row that records no account passes "", which marks nothing: the boundary
+// decides nothing about such a row.
+//
+// A BLANK OWNER BORROWS NOBODY AND MARKS NOTHING, as before the mark: the
+// context comes back unchanged. Marking it would put the mark on whoever the
+// context carried, the person erasing among them, and widen that person to the
+// account. Every caller refuses a blank owner first; this is the backstop.
+// Regression: client_boundary_db_test.go.
+func merchantContext(ctx context.Context, owner, account string) context.Context {
+	if strings.TrimSpace(owner) == "" {
+		return ctx
+	}
+	return auth.ContextWithUnattendedAccount(auth.ContextWithUserActor(ctx, owner), account)
 }
 
 // linkURL is a buyer's link on the store's own site.

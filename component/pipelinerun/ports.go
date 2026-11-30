@@ -61,6 +61,14 @@ type Secrets func(ctx context.Context, name string) (string, error)
 //     StageNotification: an outbound row is nobody's, so it is staged as the
 //     SYSTEM actor, stamped.
 //
+// EVERY BORROW NAMES AN ACCOUNT, and is marked as the server's own work for
+// it (client approval design, step 1): the account of the row the call acts
+// for, which the caller read in the same call (store_dsl.go ownerContext lists
+// every caller). The owner a row names may be outside that account, and judged
+// as that person the call would be refused. "" marks nothing: a person's own
+// act on a row they file in their own name. UpdateRun takes its run's account
+// from the run's fence (runWriteContext), CreateRun from the row.
+//
 // OWNERSHIP OF A ROW THAT EXISTS IS NOT CHECKED BY A WRITE. A stamped write
 // escapes the engine's owner write guard (rowauthz_write_guard.go: internal
 // origin is trusted server-side Go), so the owner an Update* names is
@@ -87,7 +95,9 @@ type Store interface {
 	// (pipelineChannelsForOwner).
 	ChannelsForOwner(ctx context.Context) ([]Channel, error)
 
-	// Owner-scoped, under the OWNER's borrowed authority and not the caller's.
+	// Owner-scoped, under the OWNER's borrowed authority and not the caller's,
+	// marked for account: the account of the pipeline or run the caller acts
+	// for, "" for a person's own read of their own channel.
 	//
 	// ChannelForOwnerByName is the owner's channel of one name
 	// (pipelineChannelForOwnerByName) -- what a notify stage names -- and nil
@@ -96,17 +106,17 @@ type Store interface {
 	// decides on the answer reads it FRESH (memql.ContextWithFreshRead): a
 	// channel archived or renamed on another replica a moment ago must not be
 	// delivered to from this node's result cache.
-	ChannelForOwnerByName(ctx context.Context, owner, name string) (*Channel, error)
+	ChannelForOwnerByName(ctx context.Context, owner, account, name string) (*Channel, error)
 	// LibraryFileNames is the name of each of the owner's Library files
 	// (libraryFileById), keyed by each id as it was passed, trimmed of
 	// surrounding space; a blank id asks nothing. A file the owner cannot read,
 	// or that is not there, is simply absent from the map.
-	LibraryFileNames(ctx context.Context, owner string, ids []string) (map[string]string, error)
+	LibraryFileNames(ctx context.Context, owner, account string, ids []string) (map[string]string, error)
 	// RunDetailRows is one work run's steps and Library index rows under the
 	// run owner's borrowed authority (workStepsForOwnerRun, artifactsForRun):
 	// what pipelinesRunDetail projects for a caller who may read the run and
 	// not its owner's rows. A blank work run reads nothing.
-	RunDetailRows(ctx context.Context, owner, workRunID string) ([]WorkStep, []map[string]any, error)
+	RunDetailRows(ctx context.Context, owner, account, workRunID string) ([]WorkStep, []map[string]any, error)
 
 	// Server-only, under the pipelines system actor.
 	//
@@ -181,8 +191,11 @@ type Store interface {
 
 	// Writes, under the owner's borrowed authority. Create* borrow the
 	// value's own OwnerUserID; Update* take the owner explicitly.
+	// UpdatePipeline is marked for account, the account of the pipeline row
+	// its caller read; UpdateRun for its run's (see above). CreatePipeline,
+	// CreateChannel and UpdateChannel are a person's own and are not marked.
 	CreatePipeline(ctx context.Context, p Pipeline) error
-	UpdatePipeline(ctx context.Context, owner, pipelineID string, patch PipelinePatch) error
+	UpdatePipeline(ctx context.Context, owner, account, pipelineID string, patch PipelinePatch) error
 	CreateRun(ctx context.Context, r Run) error
 	UpdateRun(ctx context.Context, owner, runID string, patch RunPatch) error
 	CreateChannel(ctx context.Context, c Channel) error

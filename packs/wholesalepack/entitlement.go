@@ -631,7 +631,8 @@ func errorCodeOf(err error) string {
 }
 
 // asMerchant is ctx acting as the application's merchant: its ownerUserId,
-// the owner of the deployable it was submitted through.
+// the owner of the deployable it was submitted through, marked as the pack's
+// own work for the application's account (merchantContext).
 //
 // REFUSED WHEN THE APPLICATION NAMES NONE, because auth.ContextWithUserActor
 // returns ctx unchanged for a blank id, and the write would then go out as
@@ -643,7 +644,66 @@ func (p *Provider) asMerchant(ctx context.Context, app map[string]any) (context.
 		return nil, fmt.Errorf("wholesale: application %q names no ownerUserId, so there is no "+
 			"merchant to act as", trimmed(app["id"]))
 	}
-	return auth.ContextWithUserActor(ctx, owner), nil
+	return merchantContext(ctx, owner, trimmed(app["accountId"])), nil
+}
+
+// merchantContext is THE PACK'S ONE BORROW: ctx acting as owner, the merchant a
+// row of the store names, marked as the server's own work for account, the
+// account of the row the pack acts for (auth.ContextWithUnattendedAccount). It
+// is the only place this package marks, and every place the pack acts as a
+// merchant goes through it except the backfill (below).
+//
+// WHY A MARK (client approval design, step 1; Task B9, row 27). Nothing changes
+// a row's owner, so an application and everything the pack writes about it
+// name the person who owned the store's site when it arrived, and a site names
+// whoever built it. That person can be a primary developer the client account
+// never admitted, or one it removed, and the client boundary judges such a
+// person by their stored role. Under the bare borrow it refuses the account's
+// own rows: an approval tags the buyer at Shopify and records no entitlement,
+// no terms link is minted, and the store's staff see a refusal naming somebody
+// else. A buyer or the store's own people are on the other end of every caller
+// below, so the work is the row's own and not that person's wish. The mark adds
+// the row's account to what the borrowed person reaches, and only while that
+// person is the actor. It makes nobody a reader and changes no owner: the same
+// person signed in reads none of it.
+//
+// THE CALLERS, the row each acts for, and where its account comes from. The
+// account is always read off a row the caller holds, never from the request:
+//   - asMerchant: the application, its accountId as read in the same call (as
+//     the deployment, or through the link that names it). Its callers are
+//     applyEntitlement (the route's call and the entitlement row, for the
+//     store's automation or a person of the store retrying access), mintLink
+//     (the terms or price-sheet link the resolver mails), sendEmail (the
+//     email's record) and acceptTerms (the buyer's acceptance and the link
+//     marked used). acceptTerms is reached through a shopper's form, whose own
+//     mark belongs to its borrow of the SITE's owner and does not cover the
+//     application's merchant, so the acceptance rests on this mark.
+//   - asStoreMerchant: the site that serves the store now, its accountId as read
+//     fresh as the deployment. The store's sends and the sender line its
+//     settings show run as that site's owner.
+//   - publishDocument and addBuyer: the store's site (siteForStore), its
+//     accountId. A person of the store, judged first by their own read of the
+//     site, publishes a document or adds a buyer, and the row is written as the
+//     site's owner.
+//
+// A row that records no account (one written before organizations reached this
+// pack) passes "", which marks nothing: the boundary decides nothing about it.
+//
+// NOT HERE: the backfill (backfill.go, backfillRun.tie) borrows each
+// application's merchant itself and is not marked. It is a tool one person
+// runs, and it reports an application whose merchant is outside its account as
+// not tied, which is a stated limit (Task B16).
+//
+// A BLANK OWNER BORROWS NOBODY AND MARKS NOTHING, as before the mark: the
+// context comes back unchanged. Marking it would put the mark on whoever the
+// context carried, a person of the store among them, and widen that person to
+// the account. Every caller refuses a blank owner first; this is the backstop.
+// Regression: client_boundary_db_test.go.
+func merchantContext(ctx context.Context, owner, account string) context.Context {
+	if strings.TrimSpace(owner) == "" {
+		return ctx
+	}
+	return auth.ContextWithUnattendedAccount(auth.ContextWithUserActor(ctx, owner), account)
 }
 
 // storePlan reads v1:shopify:store.plan, or "" when this caller cannot.
