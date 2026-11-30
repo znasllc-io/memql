@@ -308,6 +308,14 @@ type MemQLEngine struct {
 	// LookupTableRunner every few seconds; read by every lookup. See
 	// lookup_table_runner.go.
 	lookupTable atomic.Pointer[concept.LookupTableState]
+	// unplacedRows is this node's copy of what the rule for rows with no
+	// account decides on: how far the assignment job has judged each kind
+	// (account_assignment_progress.verified_through) and who the primary
+	// owner is. Nil, as before the first reading, means the rule is in force
+	// for no kind. Set by AccountOwnershipRunner every few seconds; read once
+	// by each request, at its first use (unplacedStateFor). See
+	// unplaced_rows.go.
+	unplacedRows atomic.Pointer[unplacedRowState]
 	// accountParents remembers the account of rows other rows follow
 	// (`@belongsTo(account, via=...)`), so a child write does not read its
 	// parent every time. Only parents whose account is fixed once set are
