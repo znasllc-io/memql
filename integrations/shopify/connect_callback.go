@@ -226,8 +226,10 @@ func (c *Connector) personMayConnect(ctx context.Context, userID string, target 
 	// the Admin token sealed and the store created at steps 11 and 12, and be
 	// refused only by the attach at step 14. The account is the one step 7 read
 	// off the site as the deployment (target.AccountID), never the request's.
-	// A site that records no account, or the primary account, is no client's
-	// and asks nothing here. The person's own read of the site below is cut by
+	// Being a cluster owner, which this flow requires, does not lift it: the
+	// account has not added the person, whatever their cluster role. A site
+	// that records no account, or the primary account, is no client's and
+	// asks nothing here. The person's own read of the site below is cut by
 	// the boundary as well, and the write admission refuses a Viewer; this does
 	// not rest on either (TestAFirstConnectAsksTheBoundaryAboutTheStorefrontsAccount,
 	// and against a real engine TestAFirstConnectAsksTheClientBoundaryBeforeAnyWrite).

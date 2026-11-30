@@ -286,7 +286,9 @@ func (e *MemQLEngine) organizationDecision(ctx context.Context, account string, 
 	// THE CLIENT BOUNDARY, FIRST (client approval design, step 1; Task B3). A
 	// person it judges holds nothing in a client account outside their allowed
 	// set, whatever their role or grants say, and the decision is BARRED rather
-	// than unheld: no grant lifts it. Every caller of OrganizationCapable (the
+	// than unheld: no grant lifts it, the cluster-owner role does not, and
+	// internal origin is not asked, because the person decided about is the
+	// same whoever's code asks. Every caller of OrganizationCapable (the
 	// action guards, campaigns, packages, statistics, the organization rules in
 	// this file) gets the boundary from this one place, and a person's own
 	// session and their borrowed work now give one answer about such an

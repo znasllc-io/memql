@@ -405,6 +405,12 @@ func (e *MemQLEngine) callerIsAPerson(ctx context.Context) bool {
 // a primary person file a row in, or move a row into, a client account that had
 // not added them (TestAPersonEditsTheirOwnRowWhereverItIsRecorded). Nobody the
 // boundary does not judge gets another answer than before.
+//
+// The stamp asks this only of the writes it holds, and a write under internal
+// origin is not one: server code naming an account is its author's decision.
+// That is not a way round the boundary, because validateContentPlacement runs
+// after the stamp on every write and holds a judged person's row to their
+// allowed set whatever the origin.
 func (e *MemQLEngine) callerMayWriteAccount(ctx context.Context, account string) bool {
 	return e.MayAccessAccountContent(ctx, account)
 }
