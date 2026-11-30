@@ -463,6 +463,39 @@ func TestTheStoresPeopleActOnASiteWhoseOwnerIsNotInTheAccount(t *testing.T) {
 	}
 }
 
+// AN APPLICATION'S EMAIL IS RECORDED AS ITS MERCHANT, who is not in the
+// account (row 27: sendEmail through asMerchant). The store's automation sends
+// the terms email of acme's application; the store chose no terms template, so
+// the store's own check declines it, and the attempt is still recorded through
+// the same fenced write every attempt takes, as the application's merchant.
+// The record is the one write of sendEmail that asMerchant guards, and the
+// lane's own tests do not reach it with a merchant outside the account.
+func TestAnApplicationsEmailIsRecordedWhenItsMerchantIsNotInTheAccount(t *testing.T) {
+	eng := liveWholesaleEngine(t)
+	c := newClientStore(t, eng, "email", false)
+	app := c.plantApplication(t, eng, "email", c.dev, c.acme)
+
+	// THE MARK REMOVED BY HAND: the record written under merchantContext with
+	// a blank account is refused by placement, and nothing is stored.
+	unmarkedRow := wholesalepack.EmailSendRowID(wholesalepack.EmailTerms, app, 9)
+	_, err := eng.Execute(unmarkedMerchant(context.Background(), c.dev), `putEmailSendRow(emailSendId: `+quote(unmarkedRow)+
+		`, ownerUserId: `+quote(userRef(c.dev))+`, storeId: `+quote(c.store)+`, accountId: `+quote(c.acme)+
+		`, applicationId: `+quote(applicationConcept+":"+app)+`, kind: "terms", attempt: 9, requestId: `+
+		quote(wholesalepack.LaneRequestID(wholesalepack.EmailTerms, app, 9))+`, state: "skipped", reason: "Unmarked.")`)
+	refusedOutsideTheAccount(t, "the email's record", err)
+	if n := versionCount(t, "v1:wholesale:emailSend", unmarkedRow); n != 0 {
+		t.Fatalf("a refused record wrote %d versions", n)
+	}
+
+	// THE PACK'S OWN WORK: the client's automation sends the terms email.
+	wsExec(t, eng, automationContext(), `builtin wholesaleSendTermsEmail(applicationId: `+quote(app)+`)`)
+	row := latestPayload(t, "v1:wholesale:emailSend", wholesalepack.EmailSendRowID(wholesalepack.EmailTerms, app, 1))
+	if row["ownerUserId"] != userRef(c.dev) || bareID(asString(row["accountId"])) != c.acme ||
+		row["state"] != wholesalepack.SendSkipped || row["reason"] != "No terms email template is chosen." {
+		t.Fatalf("the terms email's record is %+v, want dev's, under %s, skipped for the missing template", row, c.acme)
+	}
+}
+
 // A BLANK OWNER BORROWS NOBODY AND MARKS NOTHING: merchantContext hands the
 // context back as it came, so the mark never lands on whoever it carried.
 func TestMerchantContextMarksOnlyABorrow(t *testing.T) {
