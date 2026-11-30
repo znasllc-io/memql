@@ -169,7 +169,9 @@ func Decide(cfg identity.Config, email string, invite *Invitation) (Decision, er
 		// The IdP path does not come through Decide at all: a verified
 		// upstream identity is admitted by the callback handler, which is the
 		// whole point -- the gate is somebody else's directory, and it cannot
-		// be evaluated from an email address here.
+		// be evaluated from an email address here. (Admitted to the next
+		// question, as every mode's yes is: whether arriving places them in an
+		// account, else they wait -- client approval design, step 4.)
 		return Decision{
 			Action: ActionReject,
 			Reason: "directory_sign_in_required",

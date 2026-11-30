@@ -287,7 +287,7 @@ func (dr *runDriver) runRepositoryChange(ctx context.Context, t *stepTrack) {
 	if deadline <= 0 {
 		deadline = 5 * time.Minute
 	}
-	callCtx, cancel := context.WithTimeout(auth.ContextWithUserActor(ctx, dr.p.OwnerUserID), deadline)
+	callCtx, cancel := context.WithTimeout(ownerContext(ctx, dr.p.OwnerUserID, dr.p.AccountID), deadline)
 	defer cancel()
 	done := make(chan struct{})
 	defer close(done)

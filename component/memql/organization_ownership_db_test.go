@@ -59,6 +59,10 @@ func TestOrganizationPersistedAttributionAndCrossReplicaMembership(t *testing.T)
 	for _, account := range []string{acme, beta} {
 		seedGroup(t, engine, "g-"+account, account, "account", account)
 	}
+	// The operator works in Beta below, as its Developer: since client
+	// approval a primary person acts in a client account only once it has
+	// admitted them (Task B4), and that is not what this test is about.
+	admitToAccount(t, engine, beta, operator, auth.AccountDeveloper)
 	seedMembership(t, engine, "g-"+acme, member, "active")
 	seedMembership(t, engine, "g-"+acme, multi, "active")
 	seedMembership(t, engine, "g-"+beta, multi, "active")

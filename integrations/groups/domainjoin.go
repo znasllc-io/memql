@@ -29,6 +29,15 @@ package groups
 // omission: a sweep would silently place people who joined the cluster for
 // some other reason, and the person turning the flag on has no list of who it
 // would move.
+//
+// # Asked before the arrival, too
+//
+// Since step 4 of the client approval design, a stranger the registration mode
+// admits with no invitation signs in only when something places them in an
+// account, and a domain join is one of the two things that do. JoinsOnArrival
+// answers this file's question with nothing written, for the sign-in seams
+// that decide that; the placement and the question share one reader, so they
+// cannot disagree.
 
 import (
 	"context"
@@ -57,32 +66,14 @@ func (i *Integration) ApplyDomainJoin(ctx context.Context, userID, email string,
 	if userID == "" || !emailVerified {
 		return "", nil
 	}
-	domain := emailDomain(email)
-	if domain == "" {
-		return "", nil
-	}
-
-	account, err := i.store.AccountByVerifiedJoinDomain(ctx, domain)
+	account, err := i.domainJoinAccount(ctx, email)
 	if err != nil {
 		return "", err
 	}
 	if account == "" {
 		return "", nil
 	}
-
 	groupID := AccountGroupID(account)
-	group, err := i.store.GroupByID(ctx, groupID)
-	if err != nil {
-		return "", err
-	}
-	// The account is verified and joining, but its group is missing or
-	// archived -- an account archived between the read and here, or a
-	// cluster whose backfill has not run. Joining somebody to a group that
-	// grants nothing is worse than not joining them: it reads as success on
-	// every screen.
-	if group == nil || group.Status != StatusActive {
-		return "", nil
-	}
 
 	m := Membership{
 		ID:      MembershipID(groupID, userID),
@@ -98,6 +89,62 @@ func (i *Integration) ApplyDomainJoin(ctx context.Context, userID, email string,
 		return "", err
 	}
 	return groupID, nil
+}
+
+// JoinsOnArrival answers the account ApplyDomainJoin would place a VERIFIED
+// address in, writing nothing (client approval design, step 4, "Arrivals with
+// no invitation": a domain join keeps joining that domain's account).
+//
+// The arrival seams ask it BEFORE a user row exists, to decide whether a
+// stranger the registration mode admits signs in or waits. So it reads exactly
+// what the placement reads, through the one helper both call: an answer that
+// said "joins" where the placement then joined nobody would let a person in
+// with no account, and the reverse would queue somebody the domain places.
+//
+// It assumes the address will be verified, because each seam that asks proves
+// it before the placement runs: the magic link is delivered to it, and the
+// directory sign-in refuses an unverified claim before asking.
+//
+// A failed read is an ERROR, never "": the caller refuses the arrival on it,
+// rather than queue somebody this domain may place. (ApplyDomainJoin returns
+// the same error; its caller only logs it, because by then the user row
+// exists and there is nothing left to refuse.)
+func (i *Integration) JoinsOnArrival(ctx context.Context, email string) (string, error) {
+	if i == nil || i.store == nil {
+		return "", nil
+	}
+	return i.domainJoinAccount(ctx, email)
+}
+
+// domainJoinAccount is the one answer to "which account's group does an
+// address on this domain join": the active account that has proven the domain
+// and switched joining on (the three conditions are in accountForDomainJoin),
+// provided that account's own group is active. "" when none.
+func (i *Integration) domainJoinAccount(ctx context.Context, email string) (string, error) {
+	domain := emailDomain(email)
+	if domain == "" {
+		return "", nil
+	}
+	account, err := i.store.AccountByVerifiedJoinDomain(ctx, domain)
+	if err != nil {
+		return "", err
+	}
+	if account == "" {
+		return "", nil
+	}
+	group, err := i.store.GroupByID(ctx, AccountGroupID(account))
+	if err != nil {
+		return "", err
+	}
+	// The account is verified and joining, but its group is missing or
+	// archived -- an account archived between the read and here, or a
+	// cluster whose backfill has not run. Joining somebody to a group that
+	// grants nothing is worse than not joining them: it reads as success on
+	// every screen.
+	if group == nil || group.Status != StatusActive {
+		return "", nil
+	}
+	return account, nil
 }
 
 // emailDomain reads the domain half of an address, lowercased.

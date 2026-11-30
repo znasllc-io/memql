@@ -142,26 +142,29 @@ func TestTheRosterOffersPrimaryStaffToTheAccountsOwner(t *testing.T) {
 	require.False(t, candidates["stranger"])
 }
 
+// The cluster owner, once the account's owner removed him, adds nobody: a
+// members change from outside the account is refused before it is written
+// (Task B4), where Push A wrote it and let it count for nothing.
 func TestAMembershipGivenFromOutsideTheAccountDoesNotCount(t *testing.T) {
 	e := approvalFixture(t)
 	_, err := accessChange(t, e, "client-owner", clientOwnerRole, "client", map[string]any{"operation": "members", "userIds": []string{"primary-owner"}, "remove": true})
 	require.NoError(t, err)
 	_, err = accessChange(t, e, "primary-owner", auth.RoleOwner, "client", map[string]any{"operation": "members", "userIds": []string{"dev"}, "role": "viewer"})
-	require.NoError(t, err)
-	row := membershipRow(t, e, "acct-client", "dev")
-	require.Equal(t, "active", row["status"])
-	require.NotContains(t, row, "clientApprovedBy")
+	require.ErrorContains(t, err, "account_access_refused")
+	require.Nil(t, membershipRow(t, e, "acct-client", "dev"), "a refused change wrote a membership")
 	require.Equal(t, auth.AccountRole(""), inAccountOf(t, e, "client", "dev"))
 }
 
+// Inside the account the cluster owner holds the role it gave him, here the
+// previous owner's Developer place, and gives only roles below it (D8): a
+// Developer place is refused and nothing is written, an Admin place is his
+// approval.
 func TestAStandingRoleDoesNotApproveAboveTheRoleTheAccountGave(t *testing.T) {
 	e := approvalFixture(t)
 	require.Equal(t, auth.AccountDeveloper, inAccountOf(t, e, "client", "primary-owner"))
 	_, err := accessChange(t, e, "primary-owner", auth.RoleOwner, "client", map[string]any{"operation": "members", "userIds": []string{"dev"}, "role": "developer"})
-	require.NoError(t, err)
-	row := membershipRow(t, e, "acct-client", "dev")
-	require.Equal(t, "active", row["status"])
-	require.NotContains(t, row, "clientApprovedBy")
+	require.ErrorContains(t, err, "account_member_refused")
+	require.Nil(t, membershipRow(t, e, "acct-client", "dev"), "a refused change wrote a membership")
 	require.Equal(t, auth.AccountRole(""), inAccountOf(t, e, "client", "dev"))
 	_, err = accessChange(t, e, "primary-owner", auth.RoleOwner, "client", map[string]any{"operation": "members", "userIds": []string{"dev2"}, "role": "admin"})
 	require.NoError(t, err)
@@ -255,8 +258,10 @@ func TestTheResolverAgreesWithTheAccountState(t *testing.T) {
 	e := approvalFixture(t)
 	_, err := accessChange(t, e, "client-owner", clientOwnerRole, "client", map[string]any{"operation": "members", "userIds": []string{"dev"}, "role": "developer"})
 	require.NoError(t, err)
-	_, err = accessChange(t, e, "primary-owner", auth.RoleOwner, "client", map[string]any{"operation": "members", "userIds": []string{"dev2"}, "role": "developer"})
-	require.NoError(t, err)
+	// An active row nobody in the account gave, which account access
+	// management no longer writes (Task B4): planted, as a row from before
+	// that rule would stand.
+	seedMembership(t, e, "acct-client", "dev2", "active")
 	people := []string{"primary-owner", "client-owner", "developer-a", "developer-b", "member", "stranger", "dev", "dev2", "adm"}
 	for _, memo := range []bool{false, true} {
 		for _, p := range people {
@@ -294,9 +299,11 @@ func TestAPlaceGivenOnOneReplicaIsSeenByTheOther(t *testing.T) {
 }
 
 // An approval is the account's decision and lasts until somebody removes the
-// person: an edit by someone outside the account (the cluster owner or a
-// standing staff role, let through by manager()) can neither end it nor
-// widen it (fix round 1 of Task A1).
+// person. Push A let an edit by someone outside the account (the cluster owner
+// or a standing staff role) through and made it neither end nor widen the
+// approval (fix round 1 of Task A1). Task B4 refuses the edit itself: nobody
+// outside a client account changes its people, so the stored row is exactly
+// what the account approved.
 
 func TestAnOutsideEditKeepsWhatTheAccountApproved(t *testing.T) {
 	e := approvalFixture(t)
@@ -304,13 +311,16 @@ func TestAnOutsideEditKeepsWhatTheAccountApproved(t *testing.T) {
 	require.NoError(t, err)
 	_, err = accessChange(t, e, "client-owner", clientOwnerRole, "client", map[string]any{"operation": "members", "userIds": []string{"primary-owner"}, "remove": true})
 	require.NoError(t, err)
-	_, err = accessChange(t, e, "primary-owner", auth.RoleOwner, "client", map[string]any{"operation": "members", "userIds": []string{"dev"}, "apps": []string{"app:deployables"}})
-	require.NoError(t, err)
+	approved := membershipRow(t, e, "acct-client", "dev")
+	for _, change := range []map[string]any{
+		{"operation": "members", "userIds": []string{"dev"}, "apps": []string{"app:deployables"}},
+		{"operation": "members", "userIds": []string{"dev"}, "role": "viewer"},
+	} {
+		_, err = accessChange(t, e, "primary-owner", auth.RoleOwner, "client", change)
+		require.ErrorContains(t, err, "account_access_refused")
+		require.Equal(t, approved, membershipRow(t, e, "acct-client", "dev"), "a refused outside edit changed the approved row")
+	}
 	require.Equal(t, auth.AccountDeveloper, inAccountOf(t, e, "client", "dev"))
-	require.Equal(t, "client-owner", membershipRow(t, e, "acct-client", "dev")["clientApprovedBy"])
-	_, err = accessChange(t, e, "primary-owner", auth.RoleOwner, "client", map[string]any{"operation": "members", "userIds": []string{"dev"}, "role": "viewer"})
-	require.NoError(t, err)
-	require.Equal(t, auth.AccountViewer, inAccountOf(t, e, "client", "dev"))
 	require.Equal(t, "client-owner", membershipRow(t, e, "acct-client", "dev")["clientApprovedBy"])
 }
 
@@ -320,22 +330,28 @@ func TestAnOutsideEditCannotWidenAnApproval(t *testing.T) {
 	require.NoError(t, err)
 	_, err = accessChange(t, e, "client-owner", clientOwnerRole, "client", map[string]any{"operation": "members", "userIds": []string{"primary-owner"}, "remove": true})
 	require.NoError(t, err)
+	approved := membershipRow(t, e, "acct-client", "dev")
 	_, err = accessChange(t, e, "primary-owner", auth.RoleOwner, "client", map[string]any{"operation": "members", "userIds": []string{"dev"}, "role": "developer"})
-	require.NoError(t, err)
-	row := membershipRow(t, e, "acct-client", "dev")
-	require.Equal(t, "active", row["status"])
-	require.NotContains(t, row, "clientApprovedBy")
-	require.Equal(t, auth.AccountRole(""), inAccountOf(t, e, "client", "dev"))
+	require.ErrorContains(t, err, "account_access_refused")
+	require.Equal(t, approved, membershipRow(t, e, "acct-client", "dev"), "a refused outside edit changed the approved row")
+	require.Equal(t, auth.AccountViewer, inAccountOf(t, e, "client", "dev"))
 }
 
 func TestAnOutsideEditKeepsThePreviousOwnersPlace(t *testing.T) {
 	e := approvalFixture(t)
-	// The writer itself: a standing-staff developer who is not in the account
-	// rewrites the previous owner's transfer row without raising its role.
-	// The action cannot reach this (staffPeer refuses dev editing a staff
-	// peer), so the writer is driven directly and the transaction rolled back.
+	// Through the action: a primary developer who is not in the account
+	// cannot touch the previous owner's transfer row at all.
+	transferred := membershipRow(t, e, "acct-client", "primary-owner")
+	_, err := accessChange(t, e, "dev", auth.RoleDeveloper, "client", map[string]any{"operation": "members", "userIds": []string{"primary-owner"}, "role": "developer"})
+	require.ErrorContains(t, err, "account_access_refused")
+	require.Equal(t, transferred, membershipRow(t, e, "acct-client", "primary-owner"), "a refused outside edit changed the previous owner's place")
+	// The writer itself keeps its rule for a write that reaches it without
+	// approving (the cluster owner's transfer from outside is the one the
+	// action still makes): a write that does not raise the role carries the
+	// counted origin forward. Driven directly and rolled back, because no
+	// members change from outside reaches the writer any more.
 	rollback := errors.New("rollback")
-	err := e.database().RunInTx(context.Background(), nil, func(ctx context.Context, tx bun.Tx) error {
+	err = e.database().RunInTx(context.Background(), nil, func(ctx context.Context, tx bun.Tx) error {
 		if _, err := tx.ExecContext(ctx, accountAuthorityLock); err != nil {
 			return err
 		}

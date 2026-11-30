@@ -115,7 +115,7 @@ func everyStoreCall(s Store, value string) []struct {
 		{"PipelinesForOwner", func() error { _, err := s.PipelinesForOwner(ctx); return err }},
 		{"RunForOwner", func() error { _, err := s.RunForOwner(ctx, value); return err }},
 		{"RunView", func() error { _, err := s.RunView(ctx, value); return err }},
-		{"RunDetailRows", func() error { _, _, err := s.RunDetailRows(ctx, value, value); return err }},
+		{"RunDetailRows", func() error { _, _, err := s.RunDetailRows(ctx, value, "", value); return err }},
 		{"RunsForOwner (one pipeline)", func() error { _, err := s.RunsForOwner(ctx, value); return err }},
 		{"RunsForOwner (every pipeline)", func() error { _, err := s.RunsForOwner(ctx, ""); return err }},
 		{"InboundDelivery", func() error { _, err := s.InboundDelivery(ctx, value); return err }},
@@ -139,20 +139,20 @@ func everyStoreCall(s Store, value string) []struct {
 		{"RunsFinalCheckRunUnavailable", func() error { _, err := s.RunsFinalCheckRunUnavailable(ctx, now); return err }},
 		{"RunByID", func() error { _, err := s.RunByID(ctx, value); return err }},
 		{"ChannelsForOwner", func() error { _, err := s.ChannelsForOwner(ctx); return err }},
-		{"ChannelForOwnerByName", func() error { _, err := s.ChannelForOwnerByName(ctx, value, value); return err }},
+		{"ChannelForOwnerByName", func() error { _, err := s.ChannelForOwnerByName(ctx, value, "", value); return err }},
 		{"PreviousRuns", func() error { _, err := s.PreviousRuns(ctx, value, pipelines.Event(value)); return err }},
 		{"OutboundStatuses", func() error { _, err := s.OutboundStatuses(ctx, []string{value, "second"}); return err }},
-		{"LibraryFileNames", func() error { _, err := s.LibraryFileNames(ctx, value, []string{value, "second"}); return err }},
+		{"LibraryFileNames", func() error { _, err := s.LibraryFileNames(ctx, value, "", []string{value, "second"}); return err }},
 		{"CreatePipeline", func() error { return s.CreatePipeline(ctx, p) }},
 		{"UpdatePipeline (every field)", func() error {
-			return s.UpdatePipeline(ctx, value, value, PipelinePatch{
+			return s.UpdatePipeline(ctx, value, "", value, PipelinePatch{
 				Name: ptr(value), DefaultBranch: ptr(value), Delivery: ptr(value), Compute: ptr(pipelines.Compute(value)),
 				Status: ptr(value), SecretNames: ptr([]string{value}), ChannelIDs: ptr([]string{}),
 				Heads: ptr(heads), Timings: ptr(timings), TimingsRunID: ptr(value), TimingsUpdatedAt: ptr(now),
 			})
 		}},
 		{"UpdatePipeline (clearing)", func() error {
-			return s.UpdatePipeline(ctx, value, value, PipelinePatch{Heads: ptr(map[string]string{}), SecretNames: ptr([]string(nil))})
+			return s.UpdatePipeline(ctx, value, "", value, PipelinePatch{Heads: ptr(map[string]string{}), SecretNames: ptr([]string(nil))})
 		}},
 		{"CreateRun", func() error { return s.CreateRun(ctx, r) }},
 		{"UpdateRun (every field)", func() error {
@@ -346,7 +346,7 @@ func TestEachCallRunsUnderItsAuthority(t *testing.T) {
 	if err := store.CreateRun(caller, Run{ID: "r2", RunKey: "k"}); err == nil {
 		t.Errorf("a run with no owner must not be written")
 	}
-	if err := store.UpdatePipeline(caller, "  ", "p1", PipelinePatch{Status: ptr(PipelineActive)}); err == nil {
+	if err := store.UpdatePipeline(caller, "  ", "", "p1", PipelinePatch{Status: ptr(PipelineActive)}); err == nil {
 		t.Errorf("an update with no owner must not be written")
 	}
 	if n := len(engine.recorded()); n != 4 {
@@ -409,7 +409,7 @@ func TestTheRenderedCallsSayWhatTheRowsAre(t *testing.T) {
 	if _, err := store.RunByCheckRun(ctx, "Acme/Shop", 42); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.UpdatePipeline(ctx, "v1:identity:user:u1", "p1", PipelinePatch{Heads: ptr(map[string]string{"pr:2": shaB, "branch:main": shaA})}); err != nil {
+	if err := store.UpdatePipeline(ctx, "v1:identity:user:u1", "", "p1", PipelinePatch{Heads: ptr(map[string]string{"pr:2": shaB, "branch:main": shaA})}); err != nil {
 		t.Fatal(err)
 	}
 	calls := engine.recorded()
@@ -646,10 +646,10 @@ func refusedChannelAndOutboundCalls(s Store) []struct {
 		name string
 		run  func() error
 	}{
-		{"a channel read for nobody", func() error { _, err := s.ChannelForOwnerByName(ctx, "  ", "releases"); return err }},
-		{"a channel read for nobody, with nothing to find", func() error { _, err := s.ChannelForOwnerByName(ctx, "", ""); return err }},
-		{"Library names for nobody", func() error { _, err := s.LibraryFileNames(ctx, "", []string{"f1"}); return err }},
-		{"Library names for nobody, none asked", func() error { _, err := s.LibraryFileNames(ctx, "", nil); return err }},
+		{"a channel read for nobody", func() error { _, err := s.ChannelForOwnerByName(ctx, "  ", "", "releases"); return err }},
+		{"a channel read for nobody, with nothing to find", func() error { _, err := s.ChannelForOwnerByName(ctx, "", "", ""); return err }},
+		{"Library names for nobody", func() error { _, err := s.LibraryFileNames(ctx, "", "", []string{"f1"}); return err }},
+		{"Library names for nobody, none asked", func() error { _, err := s.LibraryFileNames(ctx, "", "", nil); return err }},
 		{"a channel written for nobody", func() error {
 			return s.CreateChannel(ctx, Channel{ID: "c1", Name: "releases", Kind: "email", Recipients: []string{"a@example.test"}})
 		}},
@@ -724,10 +724,10 @@ func TestTheChannelAndOutboundCallsRunUnderTheirAuthority(t *testing.T) {
 		c.actor == nil || c.actor.UserId != otherID {
 		t.Errorf("a person's own channels are read under the caller, unstamped: %+v origin %v", c.actor, c.origin)
 	}
-	if c := one("ChannelForOwnerByName", func() error { _, err := store.ChannelForOwnerByName(caller, owner, "releases"); return err }); !asOwner(c, false) {
+	if c := one("ChannelForOwnerByName", func() error { _, err := store.ChannelForOwnerByName(caller, owner, "", "releases"); return err }); !asOwner(c, false) {
 		t.Errorf("a channel by name is read under its OWNER's borrowed authority, not the caller's, and unstamped: %+v origin %v", c.actor, c.origin)
 	}
-	if c := one("LibraryFileNames", func() error { _, err := store.LibraryFileNames(caller, owner, []string{"f1"}); return err }); !asOwner(c, false) {
+	if c := one("LibraryFileNames", func() error { _, err := store.LibraryFileNames(caller, owner, "", []string{"f1"}); return err }); !asOwner(c, false) {
 		t.Errorf("a Library file is read under its owner's borrowed authority, unstamped: %+v origin %v", c.actor, c.origin)
 	}
 	if c := one("PreviousRuns", func() error { _, err := store.PreviousRuns(caller, "p1", pipelines.EventPush); return err }); !asSystem(c) {
@@ -743,7 +743,7 @@ func TestTheChannelAndOutboundCallsRunUnderTheirAuthority(t *testing.T) {
 	// and the store hands the mark on rather than dropping it -- and adds none.
 	for name, read := range map[string]func(context.Context) error{
 		"ChannelForOwnerByName": func(ctx context.Context) error {
-			_, err := store.ChannelForOwnerByName(ctx, owner, "releases")
+			_, err := store.ChannelForOwnerByName(ctx, owner, "", "releases")
 			return err
 		},
 		"PreviousRuns": func(ctx context.Context) error {
@@ -787,7 +787,7 @@ func TestTheChannelAndOutboundCallsRunUnderTheirAuthority(t *testing.T) {
 		t.Errorf("a refused call reached the engine: %d calls", n)
 	}
 	// A name nobody typed asks nothing: there is no channel to find.
-	if none, err := store.ChannelForOwnerByName(caller, owner, "  "); err != nil || none != nil || len(engine.recorded()) != before {
+	if none, err := store.ChannelForOwnerByName(caller, owner, "", "  "); err != nil || none != nil || len(engine.recorded()) != before {
 		t.Errorf("no name is no read: %v %v", none, err)
 	}
 	if auth.OriginFromContext(caller).IsInternal() {
@@ -805,7 +805,7 @@ func TestTheFakeStoreRefusesWhatTheDSLStoreRefuses(t *testing.T) {
 				t.Errorf("the %s store did not refuse %s", name, c.name)
 			}
 		}
-		if none, err := store.ChannelForOwnerByName(context.Background(), "v1:identity:user:"+ownerID, " "); err != nil || none != nil {
+		if none, err := store.ChannelForOwnerByName(context.Background(), "v1:identity:user:"+ownerID, "", " "); err != nil || none != nil {
 			t.Errorf("the %s store: no name is no channel, and no error: %v %v", name, none, err)
 		}
 	}
@@ -831,10 +831,10 @@ func TestAFailedReadIsAnErrorNeverAnAbsentRow(t *testing.T) {
 	if got, err := store.OutboundStatuses(ctx, []string{"pn1", "pn2"}); !errors.Is(err, down) || got != nil {
 		t.Errorf("OutboundStatuses: %+v %v", got, err)
 	}
-	if got, err := store.ChannelForOwnerByName(ctx, "v1:identity:user:u1", "releases"); !errors.Is(err, down) || got != nil {
+	if got, err := store.ChannelForOwnerByName(ctx, "v1:identity:user:u1", "", "releases"); !errors.Is(err, down) || got != nil {
 		t.Errorf("ChannelForOwnerByName: %+v %v", got, err)
 	}
-	if got, err := store.LibraryFileNames(ctx, "v1:identity:user:u1", []string{"f1"}); !errors.Is(err, down) || got != nil {
+	if got, err := store.LibraryFileNames(ctx, "v1:identity:user:u1", "", []string{"f1"}); !errors.Is(err, down) || got != nil {
 		t.Errorf("LibraryFileNames: %+v %v", got, err)
 	}
 	if got, err := store.PreviousRuns(ctx, "p1", pipelines.EventPush); !errors.Is(err, down) || got != nil {
@@ -906,10 +906,10 @@ func TestTheFakeStoreKeepsTheChannelAndOutboxRules(t *testing.T) {
 	if c, _ := s.channel("c1"); c.Status != "active" {
 		t.Errorf("a channel is created active, whatever the value says: %q", c.Status)
 	}
-	if got, err := s.ChannelForOwnerByName(ctx, owner, "releases"); err != nil || got == nil || got.ID != "c3" {
+	if got, err := s.ChannelForOwnerByName(ctx, owner, "", "releases"); err != nil || got == nil || got.ID != "c3" {
 		t.Errorf("the owner's channel is read with nobody on the context, the newest of two sharing a name: %+v %v", got, err)
 	}
-	if got, _ := s.ChannelForOwnerByName(ctx, "user-bob", "releases"); got != nil {
+	if got, _ := s.ChannelForOwnerByName(ctx, "user-bob", "", "releases"); got != nil {
 		t.Errorf("another owner's borrowed read finds nobody else's channel: %+v", got)
 	}
 	if mine, _ := s.ChannelsForOwner(personCtx(ownerID)); len(mine) != 3 || mine[0].Name != "ops" {
@@ -951,10 +951,10 @@ func TestTheFakeStoreKeepsTheChannelAndOutboxRules(t *testing.T) {
 	}
 
 	s.addFile(owner, "v1:library:file:f1", "tests.log")
-	if names, _ := s.LibraryFileNames(ctx, owner, []string{"f1", "f2"}); len(names) != 1 || names["f1"] != "tests.log" {
+	if names, _ := s.LibraryFileNames(ctx, owner, "", []string{"f1", "f2"}); len(names) != 1 || names["f1"] != "tests.log" {
 		t.Errorf("an owner's file is named, under either spelling of its id: %v", names)
 	}
-	if names, _ := s.LibraryFileNames(ctx, "user-bob", []string{"f1"}); len(names) != 0 {
+	if names, _ := s.LibraryFileNames(ctx, "user-bob", "", []string{"f1"}); len(names) != 0 {
 		t.Errorf("another owner's file is not there to read: %v", names)
 	}
 }
@@ -984,7 +984,7 @@ func TestTheChannelAndOutboundCallsSayWhatTheRowsAre(t *testing.T) {
 	ok(store.UpdateChannel(ctx, owner, "c2", ChannelPatch{Name: ptr("deploys"), SecretRef: ptr("DISCORD_DEPLOYS")}))
 	_, err := store.ChannelsForOwner(ctx)
 	ok(err)
-	_, err = store.ChannelForOwnerByName(ctx, owner, " releases ")
+	_, err = store.ChannelForOwnerByName(ctx, owner, "", " releases ")
 	ok(err)
 	_, err = store.PreviousRuns(ctx, "v1:pipelines:pipeline:p1", pipelines.EventRelease)
 	ok(err)
@@ -997,7 +997,7 @@ func TestTheChannelAndOutboundCallsSayWhatTheRowsAre(t *testing.T) {
 	}))
 	_, err = store.OutboundStatuses(ctx, []string{"v1:platform:outboundRequest:pn1", "pn2"})
 	ok(err)
-	_, err = store.LibraryFileNames(ctx, owner, []string{"v1:library:file:f1", "f1", " f2 "})
+	_, err = store.LibraryFileNames(ctx, owner, "", []string{"v1:library:file:f1", "f1", " f2 "})
 	ok(err)
 
 	want := []string{
@@ -1057,7 +1057,7 @@ func TestChannelAndOutboundRowsAreReadBack(t *testing.T) {
 	store := NewDSLStore(engine)
 	ctx := context.Background()
 
-	ch, err := store.ChannelForOwnerByName(ctx, "v1:identity:user:u1", "ops")
+	ch, err := store.ChannelForOwnerByName(ctx, "v1:identity:user:u1", "", "ops")
 	if err != nil || ch == nil {
 		t.Fatalf("ChannelForOwnerByName: %+v %v", ch, err)
 	}
@@ -1071,7 +1071,7 @@ func TestChannelAndOutboundRowsAreReadBack(t *testing.T) {
 		t.Errorf("channels = %+v %v", list, err)
 	}
 	engine.answers[qPipelineChannelForOwnerByName] = []any{}
-	if none, err := store.ChannelForOwnerByName(ctx, "v1:identity:user:u1", "nobody-has-this"); err != nil || none != nil {
+	if none, err := store.ChannelForOwnerByName(ctx, "v1:identity:user:u1", "", "nobody-has-this"); err != nil || none != nil {
 		t.Errorf("a name nothing carries reads nothing: %+v %v", none, err)
 	}
 
@@ -1095,7 +1095,7 @@ func TestChannelAndOutboundRowsAreReadBack(t *testing.T) {
 		t.Errorf("a row nothing staged is an entry with no status, one entry per id asked, in order: %+v", got[2])
 	}
 
-	names, err := store.LibraryFileNames(ctx, "v1:identity:user:u1", []string{"v1:library:file:f1", " f2 ", "f1", " ", "f3"})
+	names, err := store.LibraryFileNames(ctx, "v1:identity:user:u1", "", []string{"v1:library:file:f1", " f2 ", "f1", " ", "f3"})
 	if err != nil {
 		t.Fatalf("LibraryFileNames: %v", err)
 	}

@@ -1321,11 +1321,11 @@ type namesTap struct {
 	calls [][]string
 }
 
-func (s *namesTap) LibraryFileNames(ctx context.Context, owner string, ids []string) (map[string]string, error) {
+func (s *namesTap) LibraryFileNames(ctx context.Context, owner, account string, ids []string) (map[string]string, error) {
 	s.mu.Lock()
 	s.calls = append(s.calls, slices.Clone(ids))
 	s.mu.Unlock()
-	return s.Store.LibraryFileNames(ctx, owner, ids)
+	return s.Store.LibraryFileNames(ctx, owner, account, ids)
 }
 
 func (s *namesTap) asked() [][]string {
@@ -1442,7 +1442,7 @@ type cancelOnChannelRead struct {
 	done   bool
 }
 
-func (s *cancelOnChannelRead) ChannelForOwnerByName(ctx context.Context, owner, name string) (*Channel, error) {
+func (s *cancelOnChannelRead) ChannelForOwnerByName(ctx context.Context, owner, account, name string) (*Channel, error) {
 	s.mu.Lock()
 	first := !s.done
 	s.done = true
@@ -1450,7 +1450,7 @@ func (s *cancelOnChannelRead) ChannelForOwnerByName(ctx context.Context, owner, 
 	if first {
 		s.cancel()
 	}
-	return s.Store.ChannelForOwnerByName(ctx, owner, name)
+	return s.Store.ChannelForOwnerByName(ctx, owner, account, name)
 }
 
 func (s *cancelOnChannelRead) fired() bool {
@@ -1479,7 +1479,7 @@ func TestAChannelOfAnotherOwnerIsNeverDeliveredTo(t *testing.T) {
 // anyOwnersChannel answers a channel by its name whoever owns it.
 type anyOwnersChannel struct{ *memStore }
 
-func (s *anyOwnersChannel) ChannelForOwnerByName(_ context.Context, _, name string) (*Channel, error) {
+func (s *anyOwnersChannel) ChannelForOwnerByName(_ context.Context, _, _, name string) (*Channel, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, c := range s.channels {

@@ -72,7 +72,7 @@ func (i *Integration) mergeTimings(ctx context.Context, d Deps, p Pipeline, runI
 			return err
 		}
 		merged := pipelines.MergeTimings(current.Timings, observed)
-		return d.Store.UpdatePipeline(gctx, current.OwnerUserID, current.ID, PipelinePatch{
+		return d.Store.UpdatePipeline(gctx, current.OwnerUserID, current.AccountID, current.ID, PipelinePatch{
 			Timings: ptr(merged), TimingsRunID: ptr(bareID(runID)), TimingsUpdatedAt: ptr(d.now()),
 		})
 	})
