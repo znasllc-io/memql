@@ -1,12 +1,15 @@
 import { useSessionIfPresent } from "../../chrome/access";
-import type { ProfileAccess } from "../../modules/profile/access";
+import { isClusterStaff, type ProfileAccess } from "../../modules/profile/access";
 import { accountIsArchived, accountIsSelf, type AccountRow } from "./rows";
 
-/** Operators default to the cluster's own organization. Other defaults come
- * from the server's resolved membership scope; list order carries no authority. */
+/** Cluster staff default to the cluster's own organization, as the engine does
+ * for them (organizationDefaultAccount): a primary person, whose scope since
+ * the client boundary also names the clients that admitted them, as much as
+ * the cluster acting for itself. Other defaults come from the server's
+ * resolved membership scope; list order carries no authority. */
 export function defaultOrganization(accounts: readonly AccountRow[], access: ProfileAccess | null): string {
   const active = accounts.filter((account) => !accountIsArchived(account));
-  if (access?.everyAccount === true) {
+  if (isClusterStaff(access)) {
     return active.find(accountIsSelf)?.id ?? "";
   }
   const allowed = new Set(access?.accountIds ?? access?.groups?.map((group) => group.accountId) ?? []);

@@ -23,12 +23,15 @@ afterEach(cleanup);
 // ===========================================================================
 // THE CLIENT A STATISTICS PAGE READS UNDER (spec D13)
 // ===========================================================================
-// The control appears only when there is a choice. Staff choose among every
-// client; somebody in more than one organization chooses among theirs; a
-// member of one organization never sees it, because a control with one option
-// is furniture and a control listing other clients would disclose them. The
-// read narrows on the server either way (D11): this is presentation, and a
-// stored choice that is not among the options reads everything in scope.
+// The control appears only when there is a choice. The cluster acting for
+// itself (every account) chooses among every client; somebody in more than one
+// organization chooses among theirs, and since the client boundary that is
+// primary staff too, who reach the primary account and the clients that
+// admitted them; a member of one organization never sees it, because a
+// control with one option is furniture and a control listing other clients
+// would disclose them. The read narrows on the server either way (D11): this
+// is presentation, and a stored choice that is not among the options reads
+// everything in scope.
 
 function account(id: string, name: string, status = "active") {
   return accountFromRow(accountRow({ id, name, status }));
@@ -39,7 +42,10 @@ function access(over: Partial<ProfileAccess>): ProfileAccess {
 }
 
 const ACCOUNTS = [account("acct-b", "Borden Ltd"), account("acct-a", "Acme"), account("acct-z", "Archived Client", "archived"), account("self", "Operator")];
-const STAFF = access({ role: "developer", everyAccount: true });
+/** Every account: the cluster acting for itself, which MyAccess never says of a person. */
+const EVERY_ACCOUNT = access({ role: "developer", everyAccount: true });
+/** A primary developer the client Acme admitted: what MyAccess says of them since the client boundary. */
+const PRIMARY = access({ role: "developer", primaryStaff: true, everyAccount: false, accountIds: ["self", "acct-a"] });
 const GROUP = { id: "g-c", name: "Client Three members", kind: "account", accountId: "acct-c", accountName: "Client Three" };
 
 function connectionWith(accounts: ReturnType<typeof accountRow>[]) {
@@ -68,8 +74,8 @@ function pendingAccountList() {
 }
 
 describe("the client scope", () => {
-  it("staff choose among every client", async () => {
-    const scope = clientScopeFor(STAFF, ACCOUNTS, "");
+  it("every account chooses among every client", async () => {
+    const scope = clientScopeFor(EVERY_ACCOUNT, ACCOUNTS, "");
     expect(scope.showControl).toBe(true);
     // All, then every active organization by name; a filed-away one is not a choice.
     expect(scope.options).toEqual([
@@ -80,7 +86,7 @@ describe("the client scope", () => {
     ]);
     expect(scope.value).toBe("");
     expect(scope.accountIds).toEqual([]);
-    expect(clientScopeFor(STAFF, ACCOUNTS, "acct-b")).toMatchObject({ value: "acct-b", accountIds: ["acct-b"] });
+    expect(clientScopeFor(EVERY_ACCOUNT, ACCOUNTS, "acct-b")).toMatchObject({ value: "acct-b", accountIds: ["acct-b"] });
 
     // The same, drawn: the control lists them and stores the one chosen.
     connectionWith([accountRow({ id: "acct-b", name: "Borden Ltd" }), accountRow({ id: "acct-a", name: "Acme" })]);
@@ -91,6 +97,35 @@ describe("the client scope", () => {
     await waitFor(() => expect(within(openSelect(trigger)).getAllByRole("option").map((option) => option.textContent)).toEqual(["All clients", "Acme", "Borden Ltd"]));
     chooseOption(trigger, "Borden Ltd");
     expect(onStore).toHaveBeenCalledWith("acct-b");
+  });
+
+  it("a primary developer chooses among the accounts that admitted them, never every client", async () => {
+    // Since the client boundary a primary person is not every account. MyAccess
+    // says primaryStaff beside the accounts they reach, the primary account and
+    // the clients that admitted them, and they choose among exactly those, like
+    // anybody in more than one organization.
+    const scope = clientScopeFor(PRIMARY, ACCOUNTS, "");
+    expect(scope.showControl).toBe(true);
+    expect(scope.options).toEqual([
+      { value: "", label: "All my clients" },
+      { value: "acct-a", label: "Acme" },
+      { value: "self", label: "Operator" },
+    ]);
+    // Borden Ltd is an active client that never admitted them: not offered,
+    // and a stored choice of it reads everything in scope instead.
+    expect(clientScopeFor(PRIMARY, ACCOUNTS, "acct-b")).toMatchObject({ value: "", accountIds: [] });
+    expect(clientScopeFor(PRIMARY, ACCOUNTS, "acct-a")).toMatchObject({ value: "acct-a", accountIds: ["acct-a"] });
+    // Their choices come from who they are, not from the account list, so
+    // they are answered before the list is.
+    expect(clientScopeFor(PRIMARY, [], "acct-a", false)).toMatchObject({ showControl: true, value: "acct-a" });
+
+    // The same, drawn: nothing on the page names the client they are not in.
+    connectionWith([accountRow({ id: "acct-b", name: "Borden Ltd" }), accountRow({ id: "acct-a", name: "Acme" }), accountRow({ id: "self", name: "Operator" })]);
+    render(inSession(<Page stored="" onStore={() => {}} />, { role: "developer", primaryStaff: true, everyAccount: false, accountIds: ["self", "acct-a"] }));
+    const trigger = await screen.findByLabelText("Client");
+    expect(selectedLabel(trigger)).toBe("All my clients");
+    await waitFor(() => expect(within(openSelect(trigger)).getAllByRole("option").map((option) => option.textContent)).toEqual(["All my clients", "Acme", "Operator"]));
+    expect(document.body.textContent).not.toContain("Borden Ltd");
   });
 
   it("a member of two chooses only theirs", () => {
@@ -114,15 +149,15 @@ describe("the client scope", () => {
     ]);
   });
 
-  it("names an unnamed organization the same way for staff and for members", () => {
+  it("names an unnamed organization the same way for every account and for members", () => {
     const unnamed = account("acct-n", "");
-    const forStaff = clientScopeFor(STAFF, [unnamed], "").options.find((option) => option.value === "acct-n");
+    const forEveryAccount = clientScopeFor(EVERY_ACCOUNT, [unnamed], "").options.find((option) => option.value === "acct-n");
     const forMember = clientScopeFor(access({ accountIds: ["acct-n", "acct-a"] }), [unnamed], "").options.find((option) => option.value === "acct-n");
-    expect(forStaff?.label).toBe("Untitled account (acct-n)");
-    expect(forMember?.label).toBe(forStaff?.label);
+    expect(forEveryAccount?.label).toBe("Untitled account (acct-n)");
+    expect(forMember?.label).toBe(forEveryAccount?.label);
     // A group that names it names it for both.
     const named = { ...GROUP, accountId: "acct-n", accountName: "Named by its group" };
-    expect(clientScopeFor({ ...STAFF, groups: [named] }, [unnamed], "").options.find((option) => option.value === "acct-n")?.label).toBe("Named by its group");
+    expect(clientScopeFor({ ...EVERY_ACCOUNT, groups: [named] }, [unnamed], "").options.find((option) => option.value === "acct-n")?.label).toBe("Named by its group");
     expect(clientScopeFor(access({ accountIds: ["acct-n", "acct-a"], groups: [named] }), [unnamed], "").options.find((option) => option.value === "acct-n")?.label).toBe("Named by its group");
   });
 
@@ -155,8 +190,8 @@ describe("the client scope", () => {
     // Another client's id, remembered from a different session or typed in.
     expect(clientScopeFor(member, ACCOUNTS, "acct-b")).toMatchObject({ value: "", accountIds: [] });
     // An organization since filed away, or gone.
-    expect(clientScopeFor(STAFF, ACCOUNTS, "acct-z")).toMatchObject({ value: "", accountIds: [] });
-    expect(clientScopeFor(STAFF, ACCOUNTS, "acct-gone")).toMatchObject({ value: "", accountIds: [] });
+    expect(clientScopeFor(EVERY_ACCOUNT, ACCOUNTS, "acct-z")).toMatchObject({ value: "", accountIds: [] });
+    expect(clientScopeFor(EVERY_ACCOUNT, ACCOUNTS, "acct-gone")).toMatchObject({ value: "", accountIds: [] });
   });
 
   it("stores only a choice it offers", async () => {
@@ -174,19 +209,19 @@ describe("the client scope", () => {
 });
 
 // ===========================================================================
-// A STAFF MEMBER'S CHOICE SURVIVES THE COLD OPEN
+// AN EVERY-ACCOUNT CHOICE SURVIVES THE COLD OPEN
 // ===========================================================================
-// Staff choose among every organization, and only the account list names
-// them. Until that read answers, the list holds at most the organizations
-// their own groups name, so validating the stored choice against it would
-// drop the choice and the page's FIRST read would ask for every client, the
-// one its person chose not to look at. The stored choice is kept, with no
-// control, until the list has answered; the reads narrow on the server
-// whatever is sent (D11), so a stale id costs an empty answer, never another
-// client's figures.
+// Every account (the cluster acting for itself) chooses among every
+// organization, and only the account list names them. Until that read
+// answers, the list holds at most the organizations its groups name, so
+// validating the stored choice against it would drop the choice and the
+// page's FIRST read would ask for every client, the one its person chose not
+// to look at. The stored choice is kept, with no control, until the list has
+// answered; the reads narrow on the server whatever is sent (D11), so a stale
+// id costs an empty answer, never another client's figures.
 
 describe("before the account list has answered", () => {
-  it("keeps a staff member's stored client from the very first scope", async () => {
+  it("keeps the stored client of every account from the very first scope", async () => {
     const list = pendingAccountList();
     const { result } = renderHook(() => useClientScope("acct-b", () => {}), {
       wrapper: ({ children }) => inSession(children, { role: "developer", everyAccount: true }),
@@ -219,8 +254,8 @@ describe("before the account list has answered", () => {
   });
 
   it("is the stored choice, or All, with no control, for the pure rule too", () => {
-    expect(clientScopeFor(STAFF, [], "acct-b", false)).toEqual({ showControl: false, value: "acct-b", options: [], accountIds: ["acct-b"] });
-    expect(clientScopeFor(STAFF, [], "", false)).toEqual({ showControl: false, value: "", options: [], accountIds: [] });
+    expect(clientScopeFor(EVERY_ACCOUNT, [], "acct-b", false)).toEqual({ showControl: false, value: "acct-b", options: [], accountIds: ["acct-b"] });
+    expect(clientScopeFor(EVERY_ACCOUNT, [], "", false)).toEqual({ showControl: false, value: "", options: [], accountIds: [] });
     // A member's choices come from who they are, not from the list, so a
     // member is answered at once.
     expect(clientScopeFor(access({ accountIds: ["acct-a", "acct-c"], groups: [GROUP] }), [], "acct-c", false)).toMatchObject({ showControl: true, value: "acct-c" });

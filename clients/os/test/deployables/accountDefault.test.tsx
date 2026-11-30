@@ -15,7 +15,7 @@ const BETA: Row = { id: "beta", name: "Beta", status: "active" };
 const cue = "Selected by default. Review account.";
 afterEach(cleanup);
 
-async function open(connection: FakeConnection, scope: { everyAccount?: boolean; accountIds?: string[] } = {}) {
+async function open(connection: FakeConnection, scope: { primaryStaff?: boolean; everyAccount?: boolean; accountIds?: string[] } = {}) {
   h.connection = connection;
   render(withSession(<DeployablesApp sectionId="deployables" navigate={vi.fn()} askContext={vi.fn()}
     store={new LocalDeployablesSettingsStore({ getItem: () => null, setItem: () => {} })} />,
@@ -40,14 +40,23 @@ describe("compose account default", () => {
     expect(selection()).toContain("Acme");
   });
 
+  it("defaults a primary person whom a client admitted to the cluster organization", async () => {
+    // Since the client boundary MyAccess names a primary person's accounts:
+    // the primary account and the clients that admitted them. Two of them is
+    // still no question for cluster staff (organization.ts).
+    await open(fakeConnection({ accounts: [ACME, BETA, SELF] }), { primaryStaff: true, everyAccount: false, accountIds: ["self", "acme"] });
+    await waitFor(() => expect(selection()).toContain("Operator organization"));
+    expect(screen.getByText(cue)).toBeTruthy();
+  });
+
   it("defaults a restricted scope to its sole authorized active account, not role or row order", async () => {
-    await open(fakeConnection({ accounts: [SELF, BETA, ACME] }), { everyAccount: false, accountIds: ["acme"] });
+    await open(fakeConnection({ accounts: [SELF, BETA, ACME] }), { primaryStaff: false, everyAccount: false, accountIds: ["acme"] });
     await waitFor(() => expect(selection()).toContain("Acme"));
     expect(screen.getByText(cue)).toBeTruthy();
   });
 
   it.each([{ label: "multiple memberships", accountIds: ["acme", "beta"] }, { label: "no scope", accountIds: [] }])("does not invent a default for $label", async ({ accountIds }) => {
-    await open(fakeConnection({ accounts: [BETA, SELF, ACME] }), { everyAccount: false, accountIds });
+    await open(fakeConnection({ accounts: [BETA, SELF, ACME] }), { primaryStaff: false, everyAccount: false, accountIds });
     await waitFor(() => expect(selection()).toContain("Choose an account"));
     expect(screen.queryByText(cue)).toBeNull();
   });
@@ -68,7 +77,7 @@ describe("compose account default", () => {
 
   it("keeps an already selected default when a later feed update changes the available choices", async () => {
     const connection = fakeConnection({ accounts: [ACME] });
-    await open(connection, { everyAccount: false, accountIds: ["acme", "beta"] });
+    await open(connection, { primaryStaff: false, everyAccount: false, accountIds: ["acme", "beta"] });
     await waitFor(() => expect(selection()).toContain("Acme"));
     await emit(connection, ACCOUNT_CONCEPT, BETA);
     expect(selection()).toContain("Acme");

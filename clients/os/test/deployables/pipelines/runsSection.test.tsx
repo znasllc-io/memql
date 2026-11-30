@@ -24,12 +24,17 @@ function memStore() {
   return new LocalDeployablesSettingsStore({ getItem: (k) => data.get(k) ?? null, setItem: (k, v) => void data.set(k, v) });
 }
 
-function mount(connection: FakeConnection | null, opts: { intent?: { id: string; payload: Record<string, unknown> }; navigate?: (id: string) => void; role?: string; everyAccount?: boolean } = {}) {
+function mount(connection: FakeConnection | null, opts: { intent?: { id: string; payload: Record<string, unknown> }; navigate?: (id: string) => void; role?: string; primaryStaff?: boolean; everyAccount?: boolean } = {}) {
   h.connection = connection;
   return render(
     withSession(
       <DeployablesApp surface="pipelines" sectionId="runs" navigate={opts.navigate ?? vi.fn()} askContext={vi.fn()} store={memStore()} {...(opts.intent ? { intent: opts.intent, consumeIntent: vi.fn() } : {})} />,
-      { role: opts.role ?? "owner", userId: VIEWER, ...(opts.everyAccount === undefined ? {} : { everyAccount: opts.everyAccount }) },
+      {
+        role: opts.role ?? "owner",
+        userId: VIEWER,
+        ...(opts.primaryStaff === undefined ? {} : { primaryStaff: opts.primaryStaff }),
+        ...(opts.everyAccount === undefined ? {} : { everyAccount: opts.everyAccount }),
+      },
     ),
   );
 }
@@ -186,17 +191,25 @@ describe("the Runs tab", () => {
     expect(await screen.findByRole("heading", { name: "Show the cart" })).toBeTruthy();
   });
 
-  it("lists every owner's runs for a developer, through the developer read", async () => {
+  // A primary developer's MyAccess reply is not every account since the client
+  // boundary: it says primaryStaff beside the accounts they reach. Every
+  // account is the cluster acting for itself. Both read every owner's runs.
+  it.each([
+    ["a primary developer", { primaryStaff: true, everyAccount: false }],
+    ["every account", { primaryStaff: false, everyAccount: true }],
+  ])("lists every owner's runs for %s, through the developer read", async (_who, flags) => {
     const connection = fakeConnection(seed({ pipelineRuns: [runRow({ id: "r-theirs", ownerUserId: OWNER, queuedAt: minutesAgo(5), title: "Their change" })] }));
-    mount(connection, { role: "developer" });
+    mount(connection, { role: "developer", ...flags });
     expect(await screen.findByText("Their change")).toBeTruthy();
     expect(connection.callsNamed("pipelineRunsBrowseAll")).toHaveLength(1);
     expect(connection.callsNamed("pipelineRunsBrowse")).toHaveLength(0);
   });
 
-  it.each([["writer", undefined], ["developer", false]])("keeps a %s who cannot use the developer reads on their own runs", async (role, everyAccount) => {
+  // The developer at developer rank whose reply is neither is a role scoped to
+  // one organization, which the developer reads refuse whatever its rank.
+  it.each([["writer", {}], ["developer", { primaryStaff: false, everyAccount: false }]])("keeps a %s who cannot use the developer reads on their own runs", async (role, flags) => {
     const connection = fakeConnection(seed({ pipelineRuns: [runRow({ id: "r-mine", ownerUserId: VIEWER, queuedAt: minutesAgo(5), title: "My change" })] }));
-    mount(connection, { role, ...(everyAccount === undefined ? {} : { everyAccount }) });
+    mount(connection, { role, ...flags });
     expect(await screen.findByText("My change")).toBeTruthy();
     expect(connection.callsNamed("pipelineRunsBrowse")).toHaveLength(1);
     expect(connection.callsNamed("pipelineRunsBrowseAll")).toHaveLength(0);

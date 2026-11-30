@@ -446,6 +446,14 @@ export function withSession(
     role?: string;
     domain?: string;
     /**
+     * What MyAccess says about the caller's reach. By default what the engine
+     * says since the client boundary: owner, admin and developer are primary
+     * staff, and nobody is every account, which is the cluster acting for
+     * itself.
+     */
+    primaryStaff?: boolean;
+    everyAccount?: boolean;
+    /**
      * Whether the email module reports configured.
      *
      * IT DEFAULTS TO TRUE, and that is the deliberate one. `gateFor` answers
@@ -468,7 +476,8 @@ export function withSession(
           userId: overrides.userId ?? "v1:identity:user:me",
           primaryEmail: "owner@example.com",
           role: overrides.role ?? "owner",
-          everyAccount: ["owner", "admin", "developer"].includes(overrides.role ?? "owner"),
+          primaryStaff: overrides.primaryStaff ?? ["owner", "admin", "developer"].includes(overrides.role ?? "owner"),
+          everyAccount: overrides.everyAccount ?? false,
           roleName: "",
           rank: 0,
         },

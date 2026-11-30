@@ -34,7 +34,7 @@ describe("accessFromSummary", () => {
     // `groups` rides through unchanged (epic memql#5165, section H): an empty
     // list is "not reported" as well as "none", and this layer must not turn
     // either into a claim of its own.
-    expect(accessFromSummary(summary)).toEqual({ ...ACCESS, groups: [], accountIds: [], everyAccount: false });
+    expect(accessFromSummary(summary)).toEqual({ ...ACCESS, groups: [], accountIds: [], everyAccount: false, primaryStaff: false });
   });
 
   it("KEEPS THE ROLE when there is no email", () => {
@@ -56,6 +56,7 @@ describe("accessFromSummary", () => {
       groups: [],
       accountIds: [],
       everyAccount: false,
+      primaryStaff: false,
     });
   });
 
@@ -78,7 +79,19 @@ describe("accessFromSummary", () => {
       groups: [],
       accountIds: [],
       everyAccount: false,
+      primaryStaff: false,
     });
+  });
+
+  it("carries who is primary staff beside the accounts they reach", () => {
+    // Since the client boundary a primary person's reply is primaryStaff with
+    // the accounts that admitted them, and everyAccount is the cluster acting
+    // for itself. Both flags are kept apart: the shell's staff surfaces read
+    // the first, a choice among every client the second.
+    const primary = { requestId: "r", sessionId: "s", ...ACCESS, primaryStaff: true, everyAccount: false, accountIds: ["self", "acme"] } as never;
+    expect(accessFromSummary(primary)).toMatchObject({ primaryStaff: true, everyAccount: false, accountIds: ["self", "acme"] });
+    const cluster = { requestId: "r", sessionId: "s", ...ACCESS, primaryStaff: false, everyAccount: true, accountIds: [] } as never;
+    expect(accessFromSummary(cluster)).toMatchObject({ primaryStaff: false, everyAccount: true, accountIds: [] });
   });
 
   it("keeps a user id even when the role is blank, and admits nothing gated", () => {

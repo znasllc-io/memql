@@ -78,7 +78,12 @@ export function accessFromSummary(summary: AccessSummary | null): ProfileAccess 
     // and this layer must not turn that into a claim of its own.
     groups: summary.groups ?? [],
     accountIds: summary.accountIds ?? [],
+    // Two flags kept apart (client approval design, step 1): every account is
+    // the cluster acting for itself, primary staff a person who reaches the
+    // accounts above. The shell's staff surfaces ask for either
+    // (isClusterStaff); a choice among every client asks for the first alone.
     everyAccount: summary.everyAccount === true,
+    primaryStaff: summary.primaryStaff === true,
   };
 }
 

@@ -17,6 +17,15 @@ describe("organization defaults from verified access", () => {
     expect(defaultOrganization(accounts.slice(1, 2), access({ everyAccount: true }))).toBe("");
     expect(defaultOrganization([accountFromRow({ id: "self", status: "archived" }), ...accounts.slice(1)], access({ everyAccount: true }))).toBe("");
   });
+  it("defaults primary staff to the cluster organization, whichever clients admitted them", () => {
+    // Since the client boundary a primary person is not every account: MyAccess
+    // names the accounts they reach. They still default to the cluster's own
+    // organization, as the engine does for them (organizationDefaultAccount),
+    // and never to a client because their list happens to hold one.
+    expect(defaultOrganization(accounts, access({ primaryStaff: true, everyAccount: false, accountIds: ["self", "acme"] }))).toBe("self");
+    expect(defaultOrganization([...accounts].reverse(), access({ primaryStaff: true, everyAccount: false, accountIds: ["acme", "self"] }))).toBe("self");
+    expect(defaultOrganization(accounts.slice(1), access({ primaryStaff: true, everyAccount: false, accountIds: ["acme"] }))).toBe("");
+  });
   it("defaults a client employee only to their sole authorized organization", () => {
     expect(defaultOrganization(accounts, access({ everyAccount: false, accountIds: ["acme"] }))).toBe("acme");
   });
@@ -35,6 +44,8 @@ describe("organization defaults from verified access", () => {
   });
   it("preserves the server scope when projecting MyAccess into the OS session", () => {
     const projected = accessFromSummary({ ...access({}), accountIds: ["acme"], everyAccount: false } as Parameters<typeof accessFromSummary>[0]);
-    expect(projected).toMatchObject({ accountIds: ["acme"], everyAccount: false });
+    expect(projected).toMatchObject({ accountIds: ["acme"], everyAccount: false, primaryStaff: false });
+    const primary = accessFromSummary({ ...access({}), accountIds: ["self", "acme"], everyAccount: false, primaryStaff: true } as Parameters<typeof accessFromSummary>[0]);
+    expect(primary).toMatchObject({ accountIds: ["self", "acme"], everyAccount: false, primaryStaff: true });
   });
 });

@@ -4,6 +4,7 @@ import { getRowByConceptAndId, rowString, type Row } from "@znasllc-io/memql-sdk
 
 import { useSessionIfPresent } from "../../../chrome/access";
 import { flatten } from "../../../kit/rows";
+import { isClusterStaff } from "../../../modules/profile/access";
 import { useOsConnection } from "../../../live/connection";
 import { roleAdmits } from "../../../system/roles";
 import { useLiveCollection, usePagedCollection, type LiveCollectionHandle, type PagedCollectionHandle } from "../../../live/useLiveCollection";
@@ -38,8 +39,8 @@ export type RunsFeed = PagedCollectionHandle<Row>;
 function useViewer(): { viewer: string; ready: boolean; developer: boolean } {
   const session = useSessionIfPresent();
   const viewer = session?.access?.userId ?? "";
-  return { viewer, ready: session === null || viewer !== "", // The developer reads refuse an organization-scoped role whatever its rank, so it needs everyAccount too.
-    developer: roleAdmits(session?.access?.role ?? "", { min: "developer" }) && session?.access?.everyAccount === true };
+  return { viewer, ready: session === null || viewer !== "", // The developer reads refuse an organization-scoped role whatever its rank, so it must be cluster staff too: a primary person, or the cluster acting for itself.
+    developer: roleAdmits(session?.access?.role ?? "", { min: "developer" }) && isClusterStaff(session?.access) };
 }
 
 /** Summary pages shared by every reader of the same owner and filter. `everyOwner` is the Runs list's: a developer's reads every run. */

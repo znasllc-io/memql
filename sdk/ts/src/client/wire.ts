@@ -771,11 +771,15 @@ export interface MyAccessResultPayload {
   rank?: number;
   sessionId?: string;
   displayName?: string;
-  // The caller's GRANT (epic memql#5165). `everyAccount` is the staff rule:
-  // when it is set, `accountIds` is EMPTY and empty means ALL, not none.
+  // The caller's GRANT (epic memql#5165; client approval design, step 1).
+  // `everyAccount` is the cluster acting for itself, never a person: when it
+  // is set, `accountIds` is EMPTY and empty means ALL, not none.
+  // `primaryStaff` is a person whose role is unscoped at admin rank or above,
+  // who reaches the primary account and the client accounts in `accountIds`.
   groups?: MyAccessGroupPayload[];
   accountIds?: string[];
   everyAccount?: boolean;
+  primaryStaff?: boolean;
 }
 
 export interface RotateAuthResultPayload {

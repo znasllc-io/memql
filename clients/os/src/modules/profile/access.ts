@@ -72,7 +72,42 @@ export interface ProfileAccess {
   groups?: AccessGroup[];
   /** Resolved organization scope reported by the server; absence grants nothing. */
   accountIds?: string[];
+  /**
+   * Every account: the cluster acting for itself (the operator credential,
+   * the server's own owner-role actors), which reaches every organization by
+   * rule, so `accountIds` is empty and means all. MyAccess never says it of a
+   * person.
+   */
   everyAccount?: boolean;
+  /**
+   * A person whose role is unscoped at admin rank or above: the primary owner,
+   * primary developers and primary admins (client approval design, step 1).
+   * They are cluster staff, and they reach the primary account and the client
+   * accounts in `accountIds`, not every client. Ask `isClusterStaff` rather
+   * than this or `everyAccount` alone.
+   */
+  primaryStaff?: boolean;
+}
+
+/**
+ * Whether this session is the cluster's staff: a primary person, or the
+ * cluster acting for itself.
+ *
+ * ONE PREDICATE FOR EVERY STAFF SURFACE (the people directory, access
+ * requests, every owner's pipeline runs, the cluster organization as the
+ * default). They used to ask `everyAccount`, because everybody at admin rank
+ * and above was a standing member of every account. Since the client boundary
+ * (client approval design, step 1) MyAccess says `everyAccount` only of the
+ * cluster acting for itself and `primaryStaff` of such a person, and a shell
+ * that kept asking `everyAccount` took those surfaces away from every primary
+ * person. Which clients somebody may choose among is a different question,
+ * answered by `accountIds` (apps/accounts/clientScope.ts).
+ *
+ * Presentation only, like every check in the shell: the engine decides each
+ * read and write for itself.
+ */
+export function isClusterStaff(access: ProfileAccess | null | undefined): boolean {
+  return access?.primaryStaff === true || access?.everyAccount === true;
 }
 
 /** One group, and the client it grants -- named, so a member can read it. */
