@@ -10863,25 +10863,34 @@ type MyAccessResult struct {
 	// registration insert, a PAT with no provisioned user). Not an error: a
 	// client renders the email instead, which it already holds.
 	DisplayName string `protobuf:"bytes,7,opt,name=display_name,json=displayName,proto3" json:"display_name,omitempty"`
-	// groups, account_ids and every_account are the caller's GRANT: which
-	// client groups they are in, and therefore whose rows they may reach
-	// (epic memql#5165, section H).
+	// groups, account_ids, every_account and primary_staff are the caller's
+	// GRANT: which client groups they are in, and therefore whose rows they
+	// may reach (epic memql#5165, section H; client approval design, step 1).
 	//
 	// Built from the SAME resolution the row gate uses, not a second read --
 	// so what a client is told it may see and what a read actually returns
-	// cannot disagree.
+	// cannot disagree. For a primary_staff caller the list leaves out a group
+	// whose account is not in account_ids: a membership row a client account
+	// never approved reaches none of that account's rows, and a group listed
+	// beside account_ids that do not reach it would name a client the caller
+	// cannot read.
 	Groups []*MyAccessGroup `protobuf:"bytes,8,rep,name=groups,proto3" json:"groups,omitempty"`
-	// account_ids is the resolved scope: the accounts this caller's
-	// memberships reach. EMPTY when every_account is set, and empty is not
-	// "no accounts" in that case -- read the flag first.
+	// account_ids is the resolved scope: the accounts whose rows this caller
+	// reaches, as bare ids. For a primary_staff caller it is the primary
+	// account ("self") and the client accounts that admitted them. EMPTY when
+	// every_account is set, and empty is not "no accounts" in that case --
+	// read that flag first.
 	AccountIds []string `protobuf:"bytes,9,rep,name=account_ids,json=accountIds,proto3" json:"account_ids,omitempty"`
-	// every_account is the STAFF rule (design D6): everyone at developer rank
-	// and above is a standing member of every account-kind group. It is a
-	// RULE the engine applies rather than rows an automation writes, so there
-	// is nothing to enumerate and account_ids is deliberately empty.
+	// every_account is the cluster acting for itself: the operator credential
+	// and the server's own owner-role actors, which reach every account by
+	// rule, so there is nothing to enumerate and account_ids is deliberately
+	// empty. It is NEVER a person. A person at admin rank and above was a
+	// standing member of every account until the client boundary (client
+	// approval design, step 1); such a person is primary_staff now, and
+	// reaches the accounts in account_ids.
 	//
-	// A client that ignores this flag and reads account_ids alone will show a
-	// developer as belonging to nothing, which is the opposite of the truth.
+	// A client that ignores this flag and reads account_ids alone will show
+	// the cluster as belonging to nothing, which is the opposite of the truth.
 	EveryAccount bool `protobuf:"varint,10,opt,name=every_account,json=everyAccount,proto3" json:"every_account,omitempty"`
 	// role is the caller's cluster role, as the SLUG their v1:identity:user row
 	// carries -- a catalog slug or one of its aliases (epic memql#5166).
@@ -10903,7 +10912,21 @@ type MyAccessResult struct {
 	// resolves to no rung -- and zero is a real answer here rather than
 	// "unknown", because an unrankable role admits nothing, which is exactly what
 	// rank 0 means everywhere else in this model.
-	Rank          int32 `protobuf:"varint,13,opt,name=rank,proto3" json:"rank,omitempty"`
+	Rank int32 `protobuf:"varint,13,opt,name=rank,proto3" json:"rank,omitempty"`
+	// primary_staff is set when the caller is a person whose role is unscoped
+	// and at admin rank or above: the primary owner, primary developers and
+	// primary admins (client approval design, step 1). Such a person reaches
+	// the primary account and the client accounts in account_ids, and no other
+	// client's rows; every_account stays false for them.
+	//
+	// It is the engine's own answer to who the client boundary judges, so it
+	// says who the person is and not what this session may do: a badge's
+	// ceiling bounds the role above, while this flag follows the person's
+	// stored role. A client reads it, not every_account, to decide whether
+	// somebody is cluster staff (the people directory, access requests, every
+	// owner's pipeline runs), and reads account_ids for which clients they may
+	// choose among.
+	PrimaryStaff  bool `protobuf:"varint,14,opt,name=primary_staff,json=primaryStaff,proto3" json:"primary_staff,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -11013,6 +11036,13 @@ func (x *MyAccessResult) GetRank() int32 {
 		return x.Rank
 	}
 	return 0
+}
+
+func (x *MyAccessResult) GetPrimaryStaff() bool {
+	if x != nil {
+		return x.PrimaryStaff
+	}
+	return false
 }
 
 // MyAccessGroup is one group the caller belongs to, as MyAccessResult
@@ -18905,7 +18935,7 @@ const file_memql_proto_rawDesc = "" +
 	"\x0fsubscription_id\x18\x06 \x01(\tR\x0esubscriptionId\",\n" +
 	"\vMyAccessMsg\x12\x1d\n" +
 	"\n" +
-	"request_id\x18\x01 \x01(\tR\trequestId\"\x99\x03\n" +
+	"request_id\x18\x01 \x01(\tR\trequestId\"\xbe\x03\n" +
 	"\x0eMyAccessResult\x12\x1d\n" +
 	"\n" +
 	"request_id\x18\x01 \x01(\tR\trequestId\x12\x17\n" +
@@ -18921,7 +18951,8 @@ const file_memql_proto_rawDesc = "" +
 	" \x01(\bR\feveryAccount\x12\x12\n" +
 	"\x04role\x18\v \x01(\tR\x04role\x12\x1b\n" +
 	"\trole_name\x18\f \x01(\tR\broleName\x12\x12\n" +
-	"\x04rank\x18\r \x01(\x05R\x04rankJ\x04\b\x04\x10\x05J\x04\b\x05\x10\x06R\fcluster_roleR\n" +
+	"\x04rank\x18\r \x01(\x05R\x04rank\x12#\n" +
+	"\rprimary_staff\x18\x0e \x01(\bR\fprimaryStaffJ\x04\b\x04\x10\x05J\x04\b\x05\x10\x06R\fcluster_roleR\n" +
 	"partitions\"\x89\x01\n" +
 	"\rMyAccessGroup\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +

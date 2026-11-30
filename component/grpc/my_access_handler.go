@@ -105,14 +105,18 @@ func sessionIdFromClaims(ctx context.Context) string {
 // bare IDs just like query rows so clients can compare identity and ownership.
 //
 // A SEPARATE FUNCTION so the mapping is testable without a stream: the
-// interesting part is the staff case, where account_ids is EMPTY and empty
-// means "all" rather than "none", and a mapping that silently dropped the flag
-// would be indistinguishable from a caller who belongs to nothing.
+// interesting parts are the two flags. Every account is the cluster acting for
+// itself, where account_ids is EMPTY and empty means "all" rather than "none",
+// and a mapping that silently dropped the flag would be indistinguishable from
+// a caller who belongs to nothing. Primary staff is a person who reaches the
+// accounts named, and a mapping that dropped it would show a client's member
+// where the cluster's staff is signed in (client approval design, step 1).
 func applyAccessGrant(result *memqlv1.MyAccessResult, grant memql.AccessGrant) {
 	if result == nil {
 		return
 	}
 	result.EveryAccount = grant.EveryAccount
+	result.PrimaryStaff = grant.PrimaryStaff
 	result.AccountIds = make([]string, len(grant.AccountIDs))
 	for i, accountID := range grant.AccountIDs {
 		result.AccountIds[i] = memql.BareShortId(accountID)

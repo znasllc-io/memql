@@ -31,12 +31,12 @@ function FileDestinationProbe() {
   return <output aria-label="Files destination">{JSON.stringify(window?.intent?.payload ?? null)}</output>;
 }
 
-function mount(connection: FakeConnection, runId = "r-1", role = "owner", everyAccount?: boolean) {
+function mount(connection: FakeConnection, runId = "r-1", role = "owner", flags: { primaryStaff?: boolean; everyAccount?: boolean } = {}) {
   h.connection = connection;
   return render(
     withSession(
       <><DeployablesApp surface="pipelines" sectionId="runs" navigate={vi.fn()} askContext={vi.fn()} store={memStore()} intent={{ id: `open-${runId}`, payload: { runId } }} consumeIntent={vi.fn()} /><FileDestinationProbe /></>,
-      { role, userId: VIEWER, ...(everyAccount === undefined ? {} : { everyAccount }) },
+      { role, userId: VIEWER, ...flags },
     ),
   );
 }
@@ -478,9 +478,11 @@ describe("a run somebody else owns", () => {
     await waitFor(() => expect(connection.callsNamed("pipelinesRunDetail").length).toBeGreaterThan(before));
   });
 
-  it.each([["writer", undefined], ["developer", false]])("a %s who cannot use the developer reads keeps the owner's", async (role, everyAccount) => {
+  // The developer whose reply is neither primary staff nor every account is a
+  // role scoped to one organization, which the developer reads refuse.
+  it.each([["writer", {}], ["developer", { primaryStaff: false, everyAccount: false }]])("a %s who cannot use the developer reads keeps the owner's", async (role, flags) => {
     const connection = fakeConnection(seed());
-    mount(connection, "r-1", role, everyAccount);
+    mount(connection, "r-1", role, flags);
     await screen.findByLabelText("The last lines of tests.unit's log");
     expect(connection.callsNamed("pipelineRunForOwner").length).toBeGreaterThan(0);
     expect(connection.callsNamed("pipelineRunView")).toHaveLength(0);

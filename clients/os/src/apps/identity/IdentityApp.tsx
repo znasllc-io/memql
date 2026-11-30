@@ -1,6 +1,7 @@
 import { useSession } from "../../chrome/access";
 import { AppLogsSection } from "../../logs/AppLogsSection";
 import { Head, Notice } from "../../kit";
+import { isClusterStaff } from "../../modules/profile/access";
 import { holds } from "../../system/roles";
 import type { OsAppProps } from "../../system/registry";
 import { AuditSection } from "../cluster/audit/AuditSection";
@@ -24,7 +25,9 @@ export function IdentityApp({ sectionId, intent, consumeIntent }: OsAppProps) {
 function AccessRequests() {
   const { access } = useSession();
   const catalog = useRoleCatalog();
-  return access?.everyAccount === true
-    ? <AccessRequestsSection catalog={catalog} viewerRole={access.role ?? ""} canReview={holds("create", "principal")} />
+  // Cluster staff review them: a primary person, or the cluster acting for
+  // itself. Not every account alone, which MyAccess no longer says of a person.
+  return isClusterStaff(access)
+    ? <AccessRequestsSection catalog={catalog} viewerRole={access?.role ?? ""} canReview={holds("create", "principal")} />
     : <Notice tone="info" sentence="Access requests are reviewed by cluster administrators." />;
 }

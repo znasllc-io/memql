@@ -349,9 +349,17 @@ export function availableInAnyOrganization(verb: string, resource: string): bool
 }
 
 /** An explicit organization is authoritative when the server reports scoped
- * decisions. Operators have no scoped entries and retain their global set. */
+ * decisions. The cluster acting for itself has no scoped entries and retains
+ * its global set.
+ *
+ * A ROW WITH NO ORGANIZATION ("") KEEPS THE GLOBAL CONTRACT, which is what the
+ * engine judges an act on it by (organization_action_capabilities.go: untied
+ * historic resources). The organization entries say nothing about it, and
+ * reading that silence as a refusal took every control off an untied
+ * deployable the moment a person had organization answers, which primary
+ * staff have since the client boundary (client approval design, step 1). */
 export function holdsForOrganization(accountId: string, verb: string, resource: string): boolean {
-  if (organizationEffective.length === 0) return holds(verb, resource);
+  if (organizationEffective.length === 0 || accountId === "") return holds(verb, resource);
   return organizationEffective.some(entry => entry.accountId === accountId && entry.verb === verb && entry.resource === resource && entry.effect === "allow");
 }
 

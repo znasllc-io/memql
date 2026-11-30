@@ -8,6 +8,7 @@ import { Concepts } from "@znasllc-io/memql-sdk-core/client";
 import { Check, ContentSkeleton, Head, Notice, Panel, SetupGroup, gateFor } from "../../kit";
 import { useSession, useSessionIfPresent } from "../../chrome/access";
 import { AppLogsSection } from "../../logs/AppLogsSection";
+import { isClusterStaff } from "../../modules/profile/access";
 import { useOsIfPresent } from "../../chrome/state";
 import type { OsAppProps } from "../../system/registry";
 import { useAccountOptions, useAccountOptionsFeed } from "../accounts/tie";
@@ -57,7 +58,13 @@ export function UsersApp(props: OsAppProps & { store?: UsersSettingsStore }) {
   // Access keeps the original settings/access door and its own reads. A
   // moved-section-only grant must not seed People, Groups or role catalogs.
   if (props.sectionId === "access") return <AccessSection intent={props.intent} consumeIntent={props.consumeIntent} />;
-  if (access?.everyAccount === false && !["owner", "developer", "admin"].includes(access.role)) return <AccountUsersApp {...props} />;
+  // A client's own person manages the people of their accounts; cluster staff
+  // get the directory: a primary person or the cluster acting for itself
+  // (isClusterStaff), and, as before, the three staff roles by name. A primary
+  // person's reply is not every account since the client boundary, so asking
+  // that alone sent a primary person holding a role the cluster authored to a
+  // client's people page.
+  if (access?.everyAccount === false && !isClusterStaff(access) && !["owner", "developer", "admin"].includes(access.role)) return <AccountUsersApp {...props} />;
   return <UsersDirectoryApp {...props} />;
 }
 
@@ -85,7 +92,7 @@ function UsersDirectoryApp({
 
   // A scoped group manager reads people through groupPeople on the opened
   // group, never through the cluster directory or invitation roster.
-  const operator = access?.everyAccount === true;
+  const operator = isClusterStaff(access);
   const [catalogDemand, setCatalogDemand] = useState(false);
   const users = usePeople(operator && (sectionId === "roles" || catalogDemand));
   const invites = useInvites(operator && catalogDemand);

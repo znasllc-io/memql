@@ -1431,7 +1431,7 @@ export function fakeConnection(seed: FakeSeed = {}): FakeConnection {
 
 export function withSession(
   children: ReactNode,
-  overrides: { userId?: string; role?: string; domain?: string; capabilities?: EffectiveCapability[]; everyAccount?: boolean; accountIds?: string[] } = {},
+  overrides: { userId?: string; role?: string; domain?: string; capabilities?: EffectiveCapability[]; primaryStaff?: boolean; everyAccount?: boolean; accountIds?: string[] } = {},
 ) {
   const config: OsRuntimeConfig = {
     ...UNKNOWN_RUNTIME_CONFIG,
@@ -1457,7 +1457,11 @@ export function withSession(
           userId: overrides.userId ?? "u-me",
           primaryEmail: "owner@example.com",
           role: role,
-          everyAccount: overrides.everyAccount ?? ["owner", "admin", "developer"].includes(role),
+          // What MyAccess says since the client boundary: owner, admin and
+          // developer are primary staff, who reach the accounts named, and
+          // nobody is every account, which is the cluster acting for itself.
+          primaryStaff: overrides.primaryStaff ?? ["owner", "admin", "developer"].includes(role),
+          everyAccount: overrides.everyAccount ?? false,
           accountIds: overrides.accountIds ?? ["self"],
           roleName: "",
           rank: 0,

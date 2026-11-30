@@ -482,7 +482,7 @@ export function fakeConnection(seed: FakeSeed = {}) {
 
 export type FakeConnection = ReturnType<typeof fakeConnection>;
 
-export function withSession(children: ReactNode, overrides: { role?: string; readiness?: Readiness; accountIds?: string[]; everyAccount?: boolean } = {}) {
+export function withSession(children: ReactNode, overrides: { role?: string; readiness?: Readiness; accountIds?: string[]; everyAccount?: boolean; primaryStaff?: boolean } = {}) {
   const config: OsRuntimeConfig = { ...UNKNOWN_RUNTIME_CONFIG, domain: "memql.example.com" };
   return (
     <SessionProvider
@@ -493,7 +493,11 @@ export function withSession(children: ReactNode, overrides: { role?: string; rea
           role: overrides.role ?? "owner",
           roleName: "",
           rank: 0,
-          everyAccount: overrides.everyAccount ?? (overrides.role === undefined || overrides.role === "owner"),
+          // What MyAccess says since the client boundary: the owner is primary
+          // staff, who reaches the accounts named, and nobody is every
+          // account, which is the cluster acting for itself.
+          primaryStaff: overrides.primaryStaff ?? (overrides.role === undefined || overrides.role === "owner"),
+          everyAccount: overrides.everyAccount ?? false,
           accountIds: overrides.accountIds ?? ["self"],
         },
         config,

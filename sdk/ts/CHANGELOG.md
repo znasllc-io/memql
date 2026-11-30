@@ -77,6 +77,20 @@ newer of two copies of a row by hand does not write a second.
 
 ### Changed
 
+**`AccessSummary.primaryStaff`, and what `everyAccount` means now**
+(`@znasllc-io/memql-sdk-core/client`, client approval design, step 1).
+`getMyAccess()` answers `primaryStaff: true` for a person whose role is
+unscoped at admin rank or above: the primary owner, primary developers and
+primary admins. Such a person used to answer `everyAccount: true` with an empty
+`accountIds`; since the client boundary they reach the primary account
+(`"self"`) and the client accounts that admitted them, which `accountIds` now
+names, and `everyAccount` is `false` for them. `everyAccount` is only ever the
+cluster acting for itself (the operator credential, the server's own
+owner-role actors), never a person. A client that asked `everyAccount` whether
+somebody is cluster staff asks `primaryStaff || everyAccount` instead, and keeps
+offering a choice among every client for `everyAccount` alone. Both are real
+booleans: an absent wire field is `false`.
+
 **A `LiveCollection` seed keeps what arrives while it reads** (memql#6033).
 A seed replaces the rows on screen with the read's answer, and the pages it
 read were answered before anything that arrived during the walk -- so an update

@@ -2232,32 +2232,37 @@ message MyAccessResult {
   // client renders the email instead, which it already holds.
   string display_name = 7;
 
-  // groups, account_ids and every_account are the caller's GRANT: which
-  // client groups they are in, and therefore whose rows they may reach
-  // (epic memql#5165, section H).
+  // groups, account_ids, every_account and primary_staff are the caller's
+  // GRANT: which client groups they are in, and therefore whose rows they
+  // may reach (epic memql#5165, section H; client approval design, step 1).
   //
   // Built from the SAME resolution the row gate uses, not a second read --
   // so what a client is told it may see and what a read actually returns
-  // cannot disagree.
+  // cannot disagree. For a primary_staff caller the list leaves out a group
+  // whose account is not in account_ids: a membership row a client account
+  // never approved reaches none of that account's rows, and a group listed
+  // beside account_ids that do not reach it would name a client the caller
+  // cannot read.
   repeated MyAccessGroup groups = 8;
 
-  // account_ids is the resolved scope: the accounts this caller's
-  // memberships reach. EMPTY when every_account is set, and empty is not
-  // "no accounts" in that case -- read the flag first.
+  // account_ids is the resolved scope: the accounts whose rows this caller
+  // reaches, as bare ids. For a primary_staff caller it is the primary
+  // account ("self") and the client accounts that admitted them. EMPTY when
+  // every_account is set, and empty is not "no accounts" in that case --
+  // read that flag first.
   repeated string account_ids = 9;
 
-  // every_account is the STAFF rule (design D6): everyone at developer rank
-  // and above is a standing member of every account-kind group. It is a
-  // RULE the engine applies rather than rows an automation writes, so there
-  // is nothing to enumerate and account_ids is deliberately empty.
+  // every_account is the cluster acting for itself: the operator credential
+  // and the server's own owner-role actors, which reach every account by
+  // rule, so there is nothing to enumerate and account_ids is deliberately
+  // empty. It is NEVER a person. A person at admin rank and above was a
+  // standing member of every account until the client boundary (client
+  // approval design, step 1); such a person is primary_staff now, and
+  // reaches the accounts in account_ids.
   //
-  // A client that ignores this flag and reads account_ids alone will show a
-  // developer as belonging to nothing, which is the opposite of the truth.
+  // A client that ignores this flag and reads account_ids alone will show
+  // the cluster as belonging to nothing, which is the opposite of the truth.
   bool every_account = 10;
-  // 8, 9 and 10 are LEFT FREE for the groups-and-grants epic (memql#5165),
-  // which edits this message too. Taking them would force a renumber in
-  // whichever of the two lands second, and a renumbered field on a message
-  // clients already decode is a silently mis-read value rather than an error.
 
   // role is the caller's cluster role, as the SLUG their v1:identity:user row
   // carries -- a catalog slug or one of its aliases (epic memql#5166).
@@ -2281,7 +2286,23 @@ message MyAccessResult {
   // resolves to no rung -- and zero is a real answer here rather than
   // "unknown", because an unrankable role admits nothing, which is exactly what
   // rank 0 means everywhere else in this model.
-  int32 rank = 13;}
+  int32 rank = 13;
+
+  // primary_staff is set when the caller is a person whose role is unscoped
+  // and at admin rank or above: the primary owner, primary developers and
+  // primary admins (client approval design, step 1). Such a person reaches
+  // the primary account and the client accounts in account_ids, and no other
+  // client's rows; every_account stays false for them.
+  //
+  // It is the engine's own answer to who the client boundary judges, so it
+  // says who the person is and not what this session may do: a badge's
+  // ceiling bounds the role above, while this flag follows the person's
+  // stored role. A client reads it, not every_account, to decide whether
+  // somebody is cluster staff (the people directory, access requests, every
+  // owner's pipeline runs), and reads account_ids for which clients they may
+  // choose among.
+  bool primary_staff = 14;
+}
 
 // MyAccessGroup is one group the caller belongs to, as MyAccessResult
 // reports it (epic memql#5165).

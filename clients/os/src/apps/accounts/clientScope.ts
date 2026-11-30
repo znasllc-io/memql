@@ -13,9 +13,15 @@ import { useAccountOptionsFeed } from "./tie";
 // organization scope the server resolved for them (MyAccess: `everyAccount`
 // or `accountIds`, the same resolution the row gate uses):
 //
-//   - Staff (`everyAccount`) choose All clients or any active organization.
+//   - Every account (`everyAccount`), the cluster acting for itself, chooses
+//     All clients or any active organization. MyAccess never says it of a
+//     person.
 //   - Somebody in more than one organization chooses All my clients or one
-//     of exactly those.
+//     of exactly those. Primary staff are among them since the client
+//     boundary (client approval design, step 1): their scope is the primary
+//     account and the clients that admitted them, never every client, so
+//     this asks `everyAccount` and not `isClusterStaff`, which would offer
+//     them every client and read none of the ones they were never let into.
 //   - Anybody else gets no control at all, and reads everything in scope:
 //     a member of one organization, whose scope IS that organization. A
 //     control with one option is furniture, and a control listing other
@@ -30,18 +36,18 @@ import { useAccountOptionsFeed } from "./tie";
 // sent, and "All" sends NO ids, which the reads take as everything the caller
 // reaches.
 //
-// A STAFF MEMBER'S CHOICE IS KEPT UNTIL THE ACCOUNT LIST HAS ANSWERED. Only
+// AN EVERY-ACCOUNT CHOICE IS KEPT UNTIL THE ACCOUNT LIST HAS ANSWERED. Only
 // that read names every organization; before it answers, the list holds at
-// most the organizations the person's own groups name. Validating the stored
+// most the organizations the session's own groups name. Validating the stored
 // choice against that partial list dropped it, so the page's FIRST read asked
 // for every client, the opposite of what its person had chosen, and the
 // choice came back when the list did. So until the first answer the scope is
 // the stored choice with no control. That is safe for the reason above: an id
 // the caller may not read answers nothing, never another client's figures.
 // A member's choices come from MyAccess, not from the list, so a member is
-// answered at once. A list that answers with an error counts as answered (the
-// control then offers what it could read), so a choice nothing can confirm is
-// never held forever behind a hidden control.
+// answered at once, primary staff included. A list that answers with an error
+// counts as answered (the control then offers what it could read), so a
+// choice nothing can confirm is never held forever behind a hidden control.
 // Regression: test/accounts/clientScope.test.tsx, "before the account list
 // has answered".
 //
@@ -81,9 +87,9 @@ function memberIds(access: ProfileAccess): string[] {
 }
 
 /**
- * An organization's name, the same way for staff and for members: its account
- * row's name, else the name the granting group carries, else the Accounts
- * app's spelling of an unnamed account, which keeps the id in sight.
+ * An organization's name, the same way for every account and for members:
+ * its account row's name, else the name the granting group carries, else the
+ * Accounts app's spelling of an unnamed account, which keeps the id in sight.
  */
 function organizationLabel(id: string, accounts: readonly AccountRow[], groups: readonly AccessGroup[]): string {
   const row = accounts.find((account) => account.id === id)?.name.trim() ?? "";
@@ -111,8 +117,8 @@ function optionsFor(access: ProfileAccess | null, accounts: readonly AccountRow[
  */
 export function clientScopeFor(access: ProfileAccess | null, accounts: readonly AccountRow[], stored: string, accountsAnswered = true): Omit<ClientScope, "set"> {
   // Until it is known who this is (the session's access has not landed), or,
-  // for staff, which clients there are, the stored choice stands with no
-  // control, so the page's first read already asks for it rather than for
+  // for every account, which clients there are, the stored choice stands with
+  // no control, so the page's first read already asks for it rather than for
   // everything and then again. Reads narrow on the server, so a choice that
   // turns out stale answers nothing rather than another client's figures, and
   // it becomes "" the moment the options are known.
@@ -120,7 +126,8 @@ export function clientScopeFor(access: ProfileAccess | null, accounts: readonly 
     return { showControl: false, value: stored, options: [], accountIds: stored === ALL ? [] : [stored] };
   }
   const options = optionsFor(access, accounts);
-  // One option is no choice: staff on a cluster with no organization yet.
+  // One option is no choice: every account on a cluster with no organization
+  // yet, or a primary person no client has admitted.
   if (options.length < 2) return NO_CHOICE;
   const value = options.some((option) => option.value === stored) ? stored : ALL;
   return { showControl: true, value, options, accountIds: value === ALL ? [] : [value] };

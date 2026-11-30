@@ -43,6 +43,11 @@ import type { FakeSeed } from "../harness";
 type Conn = ReturnType<typeof fakeConnection>;
 type Session = Parameters<typeof withSession>[1];
 
+/** Every account: the cluster acting for itself, which chooses among every
+ * client. Since the client boundary MyAccess says it of no person; a primary
+ * person chooses among the clients that admitted them. */
+const EVERY_ACCOUNT: Session = { everyAccount: true };
+
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
@@ -534,8 +539,8 @@ describe("a period with nothing to compare", () => {
 });
 
 describe("whose mail", () => {
-  it("lets staff choose among every client, and lists the clients", async () => {
-    mountWindow(seeded({ emailStatistics: [statisticsRow({ accounts: TWO_CLIENTS })] }));
+  it("lets every account choose among every client, and lists the clients", async () => {
+    mountWindow(seeded({ emailStatistics: [statisticsRow({ accounts: TWO_CLIENTS })] }), { session: EVERY_ACCOUNT });
 
     const control = await screen.findByLabelText("Client");
     expect(selectedLabel(control)).toBe("All clients");
@@ -549,9 +554,21 @@ describe("whose mail", () => {
     expect(within(clients).queryByText(/busiest of/)).toBeNull();
   });
 
+  it("lets a primary owner choose among the clients that admitted them, never every client", async () => {
+    // Since the client boundary the owner's MyAccess names the primary account
+    // and the clients that admitted them, here Acme alone.
+    mountWindow(seeded({ emailStatistics: [statisticsRow({ accounts: TWO_CLIENTS })] }), { session: { accountIds: ["self", "acct-a"] } });
+
+    const control = await screen.findByLabelText("Client");
+    expect(selectedLabel(control)).toBe("All my clients");
+    await waitFor(() => expect(within(openSelect(control)).getAllByRole("option").map((option) => option.textContent)).toEqual(["All my clients", "Acme", "Operator organization"]));
+    chooseOption(control, "All my clients");
+    expect(screen.queryByText("All clients")).toBeNull();
+  });
+
   it("says when the Clients list shows fewer clients than the read covers", async () => {
     const many = Array.from({ length: 10 }, (_, index) => ({ id: `acct-${index}`, sent: 1000 - index * 10, uniqueOpens: 100, uniqueClicks: 10, openRate: 0.1, clickRate: 0.01 }));
-    mountWindow(seeded({ emailStatistics: [statisticsRow({ accounts: many })] }));
+    mountWindow(seeded({ emailStatistics: [statisticsRow({ accounts: many })] }), { session: EVERY_ACCOUNT });
     const clients = await screen.findByRole("region", { name: "Clients" });
     await waitFor(() => expect(within(clients).getAllByRole("listitem")).toHaveLength(8));
     expect(within(clients).getByText("The 8 busiest of 10 clients that sent mail.")).toBeTruthy();
@@ -560,7 +577,7 @@ describe("whose mail", () => {
   it("lists the clients under All clients only, not once one client is chosen", async () => {
     // The read here answers two organizations whatever it is asked; the page
     // still draws them only while every client is in scope.
-    mountWindow(seeded({ emailStatistics: [statisticsRow({ accounts: TWO_CLIENTS })] }), { settings: { statisticsScope: "acct-b" } });
+    mountWindow(seeded({ emailStatistics: [statisticsRow({ accounts: TWO_CLIENTS })] }), { settings: { statisticsScope: "acct-b" }, session: EVERY_ACCOUNT });
 
     const control = await screen.findByLabelText("Client");
     await waitFor(() => expect(selectedLabel(control)).toBe("Borden Ltd"));
@@ -593,7 +610,7 @@ describe("whose mail", () => {
 
   it("sends the chosen client and period to the read, and remembers both", async () => {
     const conn = seeded();
-    const { store } = mountWindow(conn);
+    const { store } = mountWindow(conn, { session: EVERY_ACCOUNT });
 
     const control = await screen.findByLabelText("Client");
     await waitFor(() => expect(within(openSelect(control)).getAllByRole("option")).toHaveLength(4));
@@ -612,14 +629,14 @@ describe("whose mail", () => {
 
   it("reads under the remembered client from the first read", async () => {
     const conn = seeded();
-    mountWindow(conn, { settings: { statisticsScope: "acct-b", statisticsPeriod: "90d" } });
+    mountWindow(conn, { settings: { statisticsScope: "acct-b", statisticsPeriod: "90d" }, session: EVERY_ACCOUNT });
 
     await waitFor(() => expect(conn.query.emailStatistics).toHaveBeenCalled());
     expect(conn.query.emailStatistics.mock.calls[0]?.[0]).toEqual({ accountIds: ["acct-b"], period: "90d" });
   });
 
   it("counts what is true now over the chosen client's audiences and automations", async () => {
-    mountWindow(seeded(), { settings: { statisticsScope: "acct-b" } });
+    mountWindow(seeded(), { settings: { statisticsScope: "acct-b" }, session: EVERY_ACCOUNT });
 
     await waitFor(() => expect(fact("Subscriptions")).toBe("40"));
     expect(fact("Active automations")).toBe("1");
@@ -692,7 +709,7 @@ describe("a read that was refused", () => {
     conn.query.emailStatistics.mockImplementation((args, opts) => new Promise((resolve) => {
       asked.push({ args, signal: (opts as { signal: AbortSignal }).signal, answer: (row) => resolve(rowsResult([row])) });
     }));
-    mountWindow(conn);
+    mountWindow(conn, { session: EVERY_ACCOUNT });
     await waitFor(() => expect(asked).toHaveLength(1));
     expect(asked[0]?.args).toEqual({ accountIds: [], period: "30d" });
 

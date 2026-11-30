@@ -2,6 +2,7 @@ import { AccountAccessEditor } from "../accounts/AccountAccessEditor";
 import { useAskActivity } from "../../ask/AskProvider";
 import { RecordList, listCount } from "../../kit/RecordRow";
 import { useSessionIfPresent } from "../../chrome/access";
+import { isClusterStaff } from "../../modules/profile/access";
 import { useGroupPeople } from "./useGroupPeople";
 import { useOsIfPresent } from "../../chrome/state";
 import { holds } from "../../system/roles";
@@ -93,7 +94,7 @@ function LegacyGroupPage({
 
   const os = useOsIfPresent();
   const canUpdate = holds("update", "group");
-  const operator = useSessionIfPresent()?.access?.everyAccount === true;
+  const operator = isClusterStaff(useSessionIfPresent()?.access);
   const scopedPeople = useGroupPeople(!operator && canUpdate ? group.id : "", members.snapshot.version);
   const people = operator ? clusterPeople : scopedPeople.people;
   const account = accounts.find((a) => a.id === group.accountId) ?? null;

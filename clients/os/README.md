@@ -1664,13 +1664,14 @@ rules rather than repetitions of the five before it.
   deployables require one organization. The first ownership form requires the
   cluster organization's name. Its reserved `self` account cannot be archived
   or deleted; its name remains editable. The UI defaults from authoritative
-  `MyAccess.everyAccount/accountIds`: operators use `self`, a client with one
-  authorized organization uses that organization, and multiple memberships
-  require an explicit choice. The engine independently resolves the default,
-  checks current membership and app grants, verifies references belong to the
-  same organization, and stamps the persisted `accountId`. Creating or owning
-  a row does not bypass another organization's boundary. Group grants do not
-  grant cluster administration. See [Organization ownership](../../docs/public/operate/auth/organization-ownership.md)
+  `MyAccess.primaryStaff/everyAccount/accountIds`: cluster staff (a primary
+  person, or the cluster acting for itself; `isClusterStaff`) use `self`, a
+  client with one authorized organization uses that organization, and multiple
+  memberships require an explicit choice. The engine independently resolves
+  the default, checks current membership and app grants, verifies references
+  belong to the same organization, and stamps the persisted `accountId`.
+  Creating or owning a row does not bypass another organization's boundary.
+  Group grants do not grant cluster administration. See [Organization ownership](../../docs/public/operate/auth/organization-ownership.md)
   for the full resource audit and existing-data policy.
 
 - **THE LEDGER IS WHO, THEN WHAT** (account row ownership, section H). The

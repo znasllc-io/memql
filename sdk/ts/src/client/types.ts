@@ -81,15 +81,25 @@ export interface AccessSummary {
   // membership ROWS, so a person placed in none has an empty list.
   groups: AccessGroup[];
   // accountIds is the resolved scope: which accounts' rows this caller may
-  // reach.
+  // reach. For primary staff it is the primary account ("self") and the
+  // client accounts that admitted them.
   //
-  // READ everyAccount FIRST. It is the staff rule -- developer rank and above
-  // are standing members of every account-kind group, applied by the engine
-  // rather than written as rows -- and when it is set this list is EMPTY and
-  // empty means ALL. A client that reads the list alone shows a developer as
-  // belonging to nothing, which is the opposite of the truth.
+  // READ everyAccount FIRST. It is the cluster acting for itself (the
+  // operator credential, the server's own owner-role actors), which reaches
+  // every account by rule rather than by rows, and when it is set this list
+  // is EMPTY and empty means ALL. It is never a person. A client that reads
+  // the list alone shows the cluster as belonging to nothing, which is the
+  // opposite of the truth.
   accountIds: string[];
   everyAccount: boolean;
+  // primaryStaff is a person whose role is unscoped at admin rank or above:
+  // the primary owner, primary developers and primary admins (client
+  // approval design, step 1). They are cluster staff, and since the client
+  // boundary they reach the accounts in accountIds and no other client's
+  // rows, so everyAccount is false for them. Ask this, not everyAccount,
+  // whether somebody is cluster staff. It follows the person's stored role,
+  // not the role a badge's ceiling bounds this session to.
+  primaryStaff: boolean;
 }
 
 // AccessGroup is one group the caller belongs to.
@@ -653,10 +663,12 @@ export function accessSummaryFromWire(p: MyAccessResultPayload | undefined): Acc
       accountName: g.accountName ?? "",
     })),
     accountIds: (p.accountIds ?? []).filter((a): a is string => typeof a === "string"),
-    // Normalised to a real boolean: protojson omits a false bool, so the wire
-    // field is absent for every non-staff caller and a consumer reading it
-    // raw would see undefined rather than false.
+    // Both flags are normalised to a real boolean: protojson omits a false
+    // bool, so each wire field is absent for every caller it does not
+    // describe, and a consumer reading it raw would see undefined rather
+    // than false.
     everyAccount: p.everyAccount === true,
+    primaryStaff: p.primaryStaff === true,
   };
 }
 

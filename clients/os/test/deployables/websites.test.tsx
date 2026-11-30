@@ -40,6 +40,13 @@ function memStore() {
 }
 
 /**
+ * Every account: the cluster acting for itself, which chooses among every
+ * client. Since the client boundary MyAccess says it of no person; a primary
+ * person chooses among the clients that admitted them.
+ */
+const EVERY_ACCOUNT = { role: "owner", userId: "u-me", everyAccount: true };
+
+/**
  * The app on its Overview, with a `navigate` that moves the window the way
  * the shell does, so a link to another section lands there.
  */
@@ -152,12 +159,23 @@ describe("the Overview's websites", () => {
     expect(await screen.findByRole("region", { name: "Statistics for shop.memql.example.com" })).toBeTruthy();
   });
 
-  it("offers staff every client and a member of one organization no control at all", async () => {
-    mount({ sites: [SHOP, BLOG], siteStatistics: siteStatisticsRow({ sites: PER_SITE }), accounts: ACCOUNTS });
+  it("offers every account every client, a primary person their own, and a member of one organization no control at all", async () => {
+    mount({ sites: [SHOP, BLOG], siteStatistics: siteStatisticsRow({ sites: PER_SITE }), accounts: ACCOUNTS }, EVERY_ACCOUNT);
     let section = await websites();
-    // Staff are offered every client, and All clients first.
-    const client = await within(section).findByLabelText("Client");
+    // Every account is offered every client, and All clients first.
+    let client = await within(section).findByLabelText("Client");
     expect(within(openSelect(client)).getAllByRole("option").map((option) => option.textContent)).toEqual(["All clients", "Acme", "Borden Ltd"]);
+    cleanup();
+
+    // A primary owner Acme admitted chooses among the primary account and
+    // Acme, never Borden Ltd.
+    mount(
+      { sites: [SHOP, BLOG], siteStatistics: siteStatisticsRow({ sites: PER_SITE }), accounts: [...ACCOUNTS, { id: "self", name: "Operator organization", status: "active" }] },
+      { role: "owner", userId: "u-me", accountIds: ["self", "acme"] },
+    );
+    section = await websites();
+    client = await within(section).findByLabelText("Client");
+    await waitFor(() => expect(within(openSelect(client)).getAllByRole("option").map((option) => option.textContent)).toEqual(["All my clients", "Acme", "Operator organization"]));
     cleanup();
 
     const { connection } = mount(
@@ -173,7 +191,7 @@ describe("the Overview's websites", () => {
   });
 
   it("reads under the client chosen, and remembers it", async () => {
-    const { connection, store } = mount({ sites: [SHOP, BLOG], siteStatistics: siteStatisticsRow({ sites: PER_SITE }), accounts: ACCOUNTS });
+    const { connection, store } = mount({ sites: [SHOP, BLOG], siteStatistics: siteStatisticsRow({ sites: PER_SITE }), accounts: ACCOUNTS }, EVERY_ACCOUNT);
     const section = await websites();
     // All clients sends no organization at all.
     expect(connection.callsNamed("siteStatistics").at(-1)).not.toMatch(/accountIds: \["/);
@@ -184,11 +202,11 @@ describe("the Overview's websites", () => {
   });
 
   it("asks for the client it remembers from its very first read", async () => {
-    // A staff member's stored client stands before the account list answers,
+    // Every account's stored client stands before the account list answers,
     // so the page never reads every client first and then theirs.
     const store = memStore();
     store.save({ ...DEFAULT_DEPLOYABLES_SETTINGS, statisticsScope: "acme" });
-    const { connection } = mount({ sites: [SHOP, BLOG], siteStatistics: siteStatisticsRow({ sites: PER_SITE }), accounts: ACCOUNTS }, { role: "owner", userId: "u-me" }, store);
+    const { connection } = mount({ sites: [SHOP, BLOG], siteStatistics: siteStatisticsRow({ sites: PER_SITE }), accounts: ACCOUNTS }, EVERY_ACCOUNT, store);
     const section = await websites();
     const calls = connection.callsNamed("siteStatistics");
     expect(calls[0]).toContain('accountIds: ["acme"]');
@@ -198,7 +216,7 @@ describe("the Overview's websites", () => {
 
   it("shows the sources and countries of the websites in scope, crediting DB-IP", async () => {
     const seed: FakeSeed = { sites: [SHOP, BLOG], siteStatistics: siteStatisticsRow({ sites: PER_SITE }), accounts: ACCOUNTS };
-    mount(seed);
+    mount(seed, EVERY_ACCOUNT);
     let section = await websites();
     expect(within(within(section).getByRole("region", { name: "Sources" })).getByText("Direct")).toBeTruthy();
     const countries = within(section).getByRole("region", { name: "Countries" });
