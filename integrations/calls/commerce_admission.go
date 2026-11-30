@@ -159,6 +159,13 @@ func (s *Service) commerceOpeningAllowed(ctx context.Context, site callrules.Sit
 	if cfg == nil {
 		return accountRefusal("configured_call_required")
 	}
+	// Resource sharing exists only to start external sources, and the whole call
+	// is charged for it, so it keeps the completed age check.
+	if cfg.Resources {
+		if err := s.commerceAdultAllowed(ctx, site, keyID); err != nil {
+			return err
+		}
+	}
 	cost := (callrules.PreviewReservation(*cfg)*c.FulfillmentReserveBPS + 9999) / 10000
 	return s.commerceCapacity(ctx, c, 0, cost, 0, cfg.ParticipantLimit)
 }

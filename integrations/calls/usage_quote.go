@@ -42,6 +42,13 @@ func (s *Service) quoteCall(ctx context.Context, site callrules.SiteRef, token s
 	if err := s.familyConfigurationAllowed(ctx, site, h.row.KeyID, c); err != nil {
 		return callrules.AccountResult{}, err
 	}
+	// Resource sharing keeps the completed age check (see commerceOpeningAllowed);
+	// the quote refuses it early so nothing is priced that could not be started.
+	if c.Resources {
+		if err := s.commerceAdultAllowed(ctx, site, h.row.KeyID); err != nil {
+			return callrules.AccountResult{}, err
+		}
+	}
 	if err := configuredPolicyAllows(policy, c); err != nil {
 		return callrules.AccountResult{}, err
 	}

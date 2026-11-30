@@ -2,6 +2,7 @@ package calls
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -162,4 +163,111 @@ func TestUnverifiedHostScheduledCallOpensByHostAndByGuest(t *testing.T) {
 	require.NotContains(t, opened.Reason, "adult_verification_required")
 	require.Equal(t, callrules.OutcomeWait, opened.Outcome)
 	cw.bookingRoom(byGuest.ID)
+}
+
+// commerceRecheck leaves the key's proof needing a fresh check, the way the
+// store write in TestRecheckRequiredHostsOrdinaryCalls does.
+func commerceRecheck(t *testing.T, cw *callWorld, k accountTestKey) {
+	t.Helper()
+	ctx := memql.ContextWithFreshRead(context.Background())
+	v, err := cw.svc.store.commerceState(ctx, cw.owner, cw.site, k.result.Account.AccountID)
+	require.NoError(t, err)
+	require.NotNil(t, v)
+	v.Adult.Status = "recheck_required"
+	require.NoError(t, cw.svc.store.saveCommerce(ctx, cw.owner, v, cw.clock.Now()))
+}
+
+func requireAdultRefused(t *testing.T, err error) {
+	t.Helper()
+	require.Error(t, err)
+	require.Equal(t, "adult_verification_required", callrules.ReasonOf(err), "%v", err)
+}
+
+// A call booked through a public page brings a stranger to the host, so its
+// opening keeps the completed age check.
+func TestPublicBookingOpeningKeepsTheAgeCheck(t *testing.T) {
+	cw, k, commerce := commerceFixture(t, "agecheck-public-open")
+	if cw == nil {
+		return
+	}
+	ctx := context.Background()
+	// The clock moves to the booked start; keep the service envelope fresh for it.
+	commerce.ValidUntil = cw.clock.Now().Add(72 * time.Hour)
+	commerceVerified(t, cw, k)
+	template := callrules.BookingPageSettings{Title: "Studio", Published: true, TimeZone: "America/Phoenix",
+		Types: []callrules.BookingType{{ID: "intro", Title: "Intro", Format: "one-on-one", Durations: []int{30}}}}
+	for day := range 7 {
+		template.Hours = append(template.Hours, callrules.BookingHours{Weekday: day, Start: "08:00", End: "18:00"})
+	}
+	host, err := cw.svc.BookingPage(ctx, cw.ref, k.result.Session.Token, callrules.BookingPageRequest{Action: "publish", AccountID: k.result.Account.AccountID, Settings: &template})
+	require.NoError(t, err)
+	pageID := host.Settings.PageID
+	slots, err := cw.svc.BookingPage(ctx, cw.ref, "", callrules.BookingPageRequest{Action: "slots", PageID: pageID, TypeID: "intro", DurationMinutes: 30})
+	require.NoError(t, err)
+	require.NotEmpty(t, slots.Slots)
+	replica := allowanceReplica(t, cw)
+	replica.commerce = func() CommerceConfig { return *commerce }
+	booked, err := replica.BookingPage(ctx, cw.ref, "", callrules.BookingPageRequest{Action: "book", InviteeName: "Taylor", PageID: pageID, TypeID: "intro", Start: slots.Slots[0], DurationMinutes: 30, TimeZone: "UTC", RequestID: "b46d53f8-5f44-4a15-906a-a42bd9bc13cd"})
+	require.NoError(t, err)
+	commerceRecheck(t, cw, k)
+	start, err := time.Parse(time.RFC3339, booked.Booking.Start)
+	require.NoError(t, err)
+	cw.advanceTo(start)
+	_, _, err = cw.joinBy(callrules.JoinBody{Token: strings.Split(booked.Booking.GuestURL, "#j=")[1]})
+	requireAdultRefused(t, err)
+	require.Empty(t, cw.rowsOf(roomConcept))
+}
+
+// A call an agent arranged is the agent's act, so its opening keeps the check.
+func TestAgentBookedOpeningKeepsTheAgeCheck(t *testing.T) {
+	cw, k, c := commerceFixture(t, "agecheck-agent-open")
+	if cw == nil {
+		return
+	}
+	cleanupDelegationTestRows(t, cw)
+	c.ValidUntil = cw.clock.Now().Add(3 * time.Hour)
+	commerceVerified(t, cw, k)
+	credential, _ := delegationTestGrant(t, cw, k, delegationTestRequest(cw))
+	ctx := context.Background()
+	quoted, err := delegationTestAgent(t, cw, cw.svc, ctx, cw.ref, credential, callrules.AgentRequest{Action: "quote", ParticipantLimit: 2, DurationMinutes: 60})
+	require.NoError(t, err)
+	response, err := delegationTestAgent(t, cw, cw.svc, ctx, cw.ref, credential, callrules.AgentRequest{Action: "schedule", IdempotencyKey: "agecheck-agent-booking", QuoteID: quoted.(*callrules.CallQuote).QuoteID, Title: "Agent lesson", Start: cw.clock.Now().Add(time.Hour)})
+	require.NoError(t, err)
+	booking := response.(callrules.ScheduledCall)
+	commerceRecheck(t, cw, k)
+	cw.advanceTo(booking.Start)
+	_, _, err = cw.joinBy(callrules.JoinBody{Token: booking.GuestToken})
+	requireAdultRefused(t, err)
+	require.Empty(t, cw.rowsOf(roomConcept))
+}
+
+// Resource sharing starts external sources and is charged for the whole call,
+// so it keeps the completed age check at quote, start and schedule.
+func TestResourceSharingNeedsTheAgeCheck(t *testing.T) {
+	cw, k, _ := commerceFixture(t, "agecheck-resources")
+	if cw == nil {
+		return
+	}
+	ctx := context.Background()
+	commercePurchase(t, cw, k, "agecheck-buy-0001")
+	token := k.result.Session.Token
+	quote := func(resources bool) (callrules.AccountResult, error) {
+		return cw.svc.Account(ctx, cw.ref, token, &callrules.AccountRequest{Action: "quote_call", AccountID: k.result.Account.KeyID, ParticipantLimit: 2, DurationMinutes: 30, Resources: resources})
+	}
+	_, err := quote(true)
+	requireAdultRefused(t, err)
+	_, err = quote(false)
+	require.NoError(t, err)
+	// A quote taken while verified is checked again when it is used.
+	commerceVerified(t, cw, k)
+	q, err := quote(true)
+	require.NoError(t, err)
+	require.NotNil(t, q.Quote)
+	commerceRecheck(t, cw, k)
+	_, err = cw.svc.Start(ctx, *k.result.Session, callrules.StartBody{Name: "Host", Confirm: confirmed, QuoteID: q.Quote.QuoteID, IdempotencyKey: "agecheck-start-0001"})
+	requireAdultRefused(t, err)
+	_, err = cw.svc.Schedule(ctx, *k.result.Session, callrules.ScheduleRequest{Title: "Later", Start: cw.clock.Now().Add(time.Hour), Minutes: 30, QuoteID: q.Quote.QuoteID, IdempotencyKey: "agecheck-schedule-0001"})
+	requireAdultRefused(t, err)
+	require.Empty(t, cw.rowsOf(roomConcept))
+	require.Empty(t, cw.rowsOf(scheduledCallConcept))
 }

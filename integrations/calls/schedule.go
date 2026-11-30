@@ -846,6 +846,16 @@ func (s *Service) openGated(ctx context.Context, site callrules.SiteRef, b booki
 	if room, err := s.bookedRoom(fresh, owner, *current); err != nil || room != nil {
 		return opening{out: held.stateOf(ask.token, site), joinIn: room}, err
 	}
+	// A call booked through a public booking page keeps the completed age check
+	// when it opens: a standing public page brings strangers to the host. A call an
+	// agent arranged does too: the booking is the agent's act, not the host's own
+	// hosting. Read fresh under the key and global gates already held. An already
+	// open room above joins without it, as it was admitted when it opened.
+	if current.PublicBooking != "" || current.DelegationID != "" {
+		if err := s.commerceAdultAllowed(fresh, site, current.KeyID); err != nil {
+			return opening{}, err
+		}
+	}
 	if refused, err := bookingJoinRefusal(*current, now); err != nil {
 		return opening{result: refused, out: held.stateOf(ask.token, site)}, err
 	}
