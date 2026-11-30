@@ -312,6 +312,68 @@ func TestAzureFeedbackCampaignAttributionAcrossReplicas(t *testing.T) {
 	}
 }
 
+// A PROVIDER BOUNCE IS RECORDED FOR WHOEVER SENT THE MESSAGE, whatever they may
+// do in the account now (client approval, Task B4 of
+// docs/superpowers/plans/2026-11-28-client-approval-step-1.md).
+//
+// ApplyAzureDelivery writes the bounce's consent event as the delivery's owner
+// at the owner role, so that a sender who has lost the right to send still has
+// the outcome of what they sent recorded. Since the role rule
+// (accountHierarchyDecision), that context is a person the client boundary
+// judges (an owner role that is no stand-in, on a context that is not their
+// own session), and a decision about the delivery's account is the role the
+// account gives them now. WITHOUT THE UNATTENDED MARK ALL THREE SENDERS BELOW
+// ARE REFUSED THE WRITE: a Viewer creates no data, and a person removed from
+// the account or deactivated is barred from every decision about it. The
+// mark, for the delivery's own account, says the server is recording what
+// happened to that account's row and nobody is acting.
+func TestAProviderBounceIsRecordedWhenTheSenderLostTheirPlace(t *testing.T) {
+	h := newLedgerHarness(t)
+	n := h.n
+	// The account's own group, so that its places are real: an account whose
+	// group does not exist places nobody.
+	group := "acct-" + n.org
+	n.execute(t, n.system, fmt.Sprintf(`mutation writeGroup(groupId: %s, name: "Ledger client", kind: "account", accountId: %s, status: "active")`,
+		langparser.QuoteString(group), langparser.QuoteString(n.org)))
+	for _, sender := range []struct {
+		label, role, membership string
+		active                  bool
+	}{
+		// (a) a client's own person, a Viewer of the account now;
+		{"viewer", "viewer", "active", true},
+		// (b) a primary developer the account has since removed;
+		{"removed", "developer", "removed", true},
+		// (c) a person since deactivated.
+		{"deactivated", "writer", "active", false},
+	} {
+		t.Run(sender.label, func(t *testing.T) {
+			person := n.suffix + "-" + sender.label + "-sender"
+			n.execute(t, n.system, fmt.Sprintf(`insert("v1:identity:user", id=%s, payload={"primaryEmail":%s,"displayName":"Sender","role":%s,"active":%t})`,
+				langparser.QuoteString(person), langparser.QuoteString(person+"@example.test"), langparser.QuoteString(sender.role), sender.active))
+			n.execute(t, n.system, fmt.Sprintf(`mutation writeGroupMembership(membershipId: %s, groupId: %s, userId: %s, origin: "added", status: %s, accountId: %s)`,
+				langparser.QuoteString(group+"-"+person), langparser.QuoteString(group), langparser.QuoteString(person),
+				langparser.QuoteString(sender.membership), langparser.QuoteString(n.org)))
+			operation, address, delivery := h.receipt(sender.label, "failed", true)
+			// The delivery names its sender, as the send stamped it then.
+			if _, err := n.db.ExecContext(context.Background(), `UPDATE "MemoryNodes" SET payload=jsonb_set(payload,'{ownerUserId}',to_jsonb(?::text)) WHERE concept='v1:campaigns:delivery' AND id=?`,
+				"v1:identity:user:"+person, "v1:campaigns:delivery:"+delivery); err != nil {
+				t.Fatal(err)
+			}
+			if code := h.post(operation, address, "Bounced"); code != http.StatusNoContent {
+				t.Fatalf("a bounce for a message %s sent answered %d", sender.label, code)
+			}
+			var owner string
+			if err := n.db.QueryRowContext(context.Background(), `SELECT payload->>'ownerUserId' FROM "MemoryNodes" WHERE concept='v1:campaigns:consentEvent' AND payload->>'emailDigest'=? AND payload->>'kind'='bounce'`,
+				EmailDigest(address)).Scan(&owner); err != nil {
+				t.Fatalf("the bounce of a message %s sent was not recorded: %v", sender.label, err)
+			}
+			if bare(owner) != person {
+				t.Fatalf("the bounce was recorded for %q, want the sender %q", owner, person)
+			}
+		})
+	}
+}
+
 // Isolate the installation-wide fixture without weakening production lookup.
 type feedbackCampaignEngine struct {
 	*memql.MemQLEngine

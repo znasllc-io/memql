@@ -87,6 +87,17 @@ func (f *stampFixture) trusted(account string) context.Context {
 	return ctx
 }
 
+// server is the cluster's own Go writing an organization's row: an owner-role
+// actor under a `system:` id, as the server's own actors are, which acts for no
+// person, so the client boundary does not judge it. trusted is a PERSON at the
+// owner role who is in no account, and since client approval (Task B4) a
+// decision about a client account such a person is not in is barred, internal
+// origin or not; the two tests that move an organization row between accounts
+// write through this instead.
+func (f *stampFixture) server() context.Context {
+	return auth.ContextWithInternalOrigin(rankActorCtx("system:stamp-server-"+f.suffix, auth.RoleOwner))
+}
+
 // insert is the raw `insert(...)` literal. An id that already has a row makes it
 // an update: the executor read-merges onto the stored row.
 func (f *stampFixture) insert(ctx context.Context, concept, id string, payload map[string]any) (string, error) {
@@ -708,7 +719,7 @@ func TestAccountStampStatedFirstAccountAsksForItsFollowersPasses(t *testing.T) {
 	require.NoError(t, ensureAssignmentProgressRows(ctx, f.db, order))
 	before := progressXmins(t, f.db)
 
-	f.mustInsert(f.trusted(""), "v1:campaigns:campaign", BareShortId(campaign), map[string]any{"accountId": canonical})
+	f.mustInsert(f.server(), "v1:campaigns:campaign", BareShortId(campaign), map[string]any{"accountId": canonical})
 	require.Equal(t, f.acme, f.accountOf("v1:campaigns:campaign", campaign), "fixture: the campaign took its account")
 	require.Equal(t, 1, f.followTasksFor(campaign), "a stated first account writes a record, which is the request")
 	require.Equal(t, before, progressXmins(t, f.db), "a write updated the job's progress rows")
@@ -744,7 +755,7 @@ func TestAccountStampStatedChangeRecordsAFollowTask(t *testing.T) {
 	audience := conceptAudience + ":" + f.id("audience")
 	seedRawRow(t, context.Background(), f.db, conceptAudience, audience, time.Now().Add(-time.Hour), "stamp-test",
 		map[string]any{"name": "a", "ownerUserId": f.member, "accountId": conceptAccountsAccount + ":" + f.acme})
-	f.mustInsert(f.trusted(""), conceptAudience, BareShortId(audience), map[string]any{"accountId": conceptAccountsAccount + ":" + f.beta})
+	f.mustInsert(f.server(), conceptAudience, BareShortId(audience), map[string]any{"accountId": conceptAccountsAccount + ":" + f.beta})
 	require.Equal(t, f.beta, f.accountOf(conceptAudience, audience), "fixture: the audience changed account")
 	require.Equal(t, 1, f.followTasksFor(audience))
 }
