@@ -802,6 +802,7 @@ func (s *Service) workflowRunCommand(ctx context.Context, site callrules.SiteRef
 				if req.Action == "handoff" && agent {
 					return out, accountRefusal("workflow_human_handoff_required")
 				}
+				// The run's pinned definition decides whether the paying account needs the full age check or only the host check; re-asked on every command so a proof withdrawn mid-run stops the next action.
 				if err = s.workflowEntitlement(ctx, site, *room, &r.Definition); err != nil {
 					return out, err
 				}
@@ -853,6 +854,7 @@ func (s *Service) workflowRunCommand(ctx context.Context, site callrules.SiteRef
 					workflowEvent(r, "acknowledged", "The assigned participant acknowledged this step.", now)
 				}
 			case "fallback":
+				// The run's pinned definition decides whether the paying account needs the full age check or only the host check; re-asked on every command so a proof withdrawn mid-run stops the next action.
 				if err = s.workflowEntitlement(ctx, site, *room, &r.Definition); err != nil {
 					return out, err
 				}
@@ -882,6 +884,7 @@ func (s *Service) workflowRunCommand(ctx context.Context, site callrules.SiteRef
 				if r.Parallel != nil && req.Action == "next" && !workflowParallelJoined(r) {
 					return out, accountRefusal("workflow_parallel_join_required")
 				}
+				// The run's pinned definition decides whether the paying account needs the full age check or only the host check; re-asked on every command so a proof withdrawn mid-run stops the next action.
 				if err = s.workflowEntitlement(ctx, site, *room, &r.Definition); err != nil {
 					return out, err
 				}
