@@ -194,6 +194,43 @@ builtin accountMoves {
   limit      integer  @description("Moves per page: 50 when absent, at most 200.")
 }
 
+// CLIENT APPROVAL (client approval design
+// docs/superpowers/specs/2026-11-28-client-approval-and-required-accounts-design.md,
+// step 1), backed by integrations/accounts (approval.go) over the engine's
+// one-time pass (component/memql/client_boundary_pass.go): the places primary
+// people already have in client accounts are made to count, once per
+// installation, when the cluster owner runs it. Both declare execute on
+// app:accounts/approval, seeded on the owner role alone, and the engine refuses
+// every other caller before the executor runs. Each handler also refuses, before
+// it reads anything, a caller who is not a person in their own signed-in session
+// (person_session_required) or whose stored role is not owner
+// (client_approval_owner_only): a role authored and given the part does not
+// carry a change of client accounts' owners.
+
+/// What client approval would do if it ran now, or that it was run: one {kind: "clientApproval",
+/// done, completedAt, blocked, accounts, inNoAccount}. accounts lists only the accounts where
+/// something changes, each {accountId, name, ownerFrom, ownerTo, counted, placed, told}: the owner
+/// change (ownerFrom and ownerTo, both null when the owner stays; ownerTo alone for an account that
+/// named no owner), the places that start to count ({id, name, email, role}), the people placed as
+/// Developer and the owner who is told. inNoAccount is the primary people in no client account
+/// afterwards. A person is {id, name, email}. Once done: done, completedAt and inNoAccount as it
+/// stands. blocked is a sentence when the run cannot be made. Writes nothing.
+@sdk
+@executor("integration.accounts.clientApprovalPreview")
+@requiresCapability("execute", "app:accounts/approval")
+builtin clientApprovalPreview { }
+
+/// Run client approval, once per installation, and answer what it did in clientApprovalPreview's
+/// shape. confirm must be the word run, or nothing is done. A run after the first writes nothing and
+/// answers done with the time; a blocked one writes nothing and answers its sentence. Refused with
+/// client_approval_busy, writing nothing, while another node is running it.
+@sdk
+@executor("integration.accounts.clientApprovalRun")
+@requiresCapability("execute", "app:accounts/approval")
+builtin clientApprovalRun {
+  confirm  string!  @description("The word run.")
+}
+
 /// Read the account manager's reduced roster and current access revision.
 @executor("accountAccess")
 builtin accountAccess {

@@ -8,10 +8,12 @@ import type { OsAppProps } from "../../system/registry";
 import { AccountsSection } from "./AccountsSection";
 import { FirstRunCard } from "./FirstRunCard";
 import { useArchiveAccount, useCreateAccount, useUpdateAccount } from "./actions";
+import { ClientApprovalSection } from "./ClientApproval";
 import { accountFromRow, needsFirstRun, SELF_ACCOUNT_ID, type AccountRow } from "./rows";
 import { useAccountRecord } from "./useAccounts";
 import {
   ACCOUNTS_SECTIONS,
+  ACCOUNTS_START_SECTIONS,
   DEFAULT_ACCOUNTS_SETTINGS,
   LocalAccountsSettingsStore,
   type AccountsSettings,
@@ -77,6 +79,9 @@ export function AccountsApp({
   if (sectionId === "settings") {
     return <AccountsSettingsSection settings={settings} update={updateSettings} />;
   }
+  // The cluster owner's one-time action. It takes nothing from the rest of the
+  // app: it reads one builtin of its own and decides its own door.
+  if (sectionId === "approval") return <ClientApprovalSection />;
   // CREDENTIALS IS ITS OWN SECTION AND SHARES NOTHING WITH THE REST OF THIS
   // APP (memql#5013). It reads `v1:identity:account` -- the paying account of the
   // isolation model -- while everything else in this app reads
@@ -183,7 +188,7 @@ function AccountsSettingsSection({
         <fieldset className="os-field-group">
           <legend>Open Accounts on</legend>
           <div className="os-choice-row" role="radiogroup" aria-label="Default section">
-            {ACCOUNTS_SECTIONS.map((section) => (
+            {ACCOUNTS_START_SECTIONS.map((section) => (
               <button
                 key={section.id}
                 type="button"

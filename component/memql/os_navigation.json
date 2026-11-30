@@ -52,6 +52,11 @@
         "name": "Accounts"
       },
       {
+        "id": "approval",
+        "name": "Client approval",
+        "requires": "app:accounts/approval"
+      },
+      {
         "id": "logs",
         "name": "Logs",
         "requires": "app:accounts/logs"

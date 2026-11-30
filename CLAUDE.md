@@ -1502,10 +1502,15 @@ its grants are left out of their resolution, allow and deny alike (`GroupsBindin
 inside it a deny on the group still keeps them out of that organization's data
 (`organizationCapabilityDecision` names the account).
 `auth.ContextWithUnattendedAccount` has two callers; `unattended_callers_test.go` gates
-a third. The one-time pass (`client_boundary_pass.go`) is built and NOTHING STARTS IT
-YET: it makes existing memberships count as they stand, places a builder with no row
-as a Developer, leaves out somebody an account removed, and finds who built what
-before it takes the authority lock.
+a third. The one-time pass (`client_boundary_pass.go`) runs ONLY when the cluster
+owner runs Accounts > Client approval after reading its preview (`clientApprovalPreview`
+and `clientApprovalRun`: part `app:accounts/approval` on the owner role alone, and the
+handlers also require the owner's own session and STORED role;
+`TestNothingStartsThePass` holds it to that one caller): it gives the primary owner a
+client account owned by primary staff below the owner or by nobody, makes existing
+memberships count as they stand, places a builder with no row as a Developer, leaves
+out somebody an account removed, and finds who built what before it takes the
+authority lock.
 
 **A GRANT is what a person or a group holds over and above their role** (epic
 memql#5287): `v1:rbac:grant`, one `allow` / `deny` per `(verb, resource)`,

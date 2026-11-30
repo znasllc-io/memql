@@ -10,13 +10,19 @@ import type { OsAppSection } from "../../system/registry";
 /**
  * The sections this app declares, in manifest order.
  *
- * Exported because the manifest and the settings picker must offer the SAME
- * set. A second literal is one that can disagree, and a preference naming a
- * section the manifest does not declare leaves the window on the first
- * section with the nav highlighting nothing.
+ * Exported because the manifest and the settings picker must be drawn from
+ * ONE list: the picker offers it less what is no place to open on
+ * (ACCOUNTS_START_SECTIONS, below). A second literal is one that can disagree,
+ * and a preference naming a section the manifest does not declare leaves the
+ * window on the first section with the nav highlighting nothing.
  */
 export const ACCOUNTS_SECTIONS: OsAppSection[] = [
   { id: "accounts", name: "Accounts" },
+  // Client approval (client approval design 2026-11-28, step 1): the one-time
+  // pass the cluster owner previews and runs. `app:accounts/approval` is
+  // seeded on the owner role alone, and its two builtins declare `execute` on
+  // it, so this floor mirrors a gate rather than deciding one.
+  { id: "approval", name: "Client approval", requires: "app:accounts/approval" },
   // The app's slice of the cluster's logs (epic memql#4895): the lines it
   // tagged and the lines about the things it owns. Admin-floored because
   // every read on the log store is (spec L3), and this is the ONE section
@@ -25,7 +31,15 @@ export const ACCOUNTS_SECTIONS: OsAppSection[] = [
   { id: "settings", name: "Settings" },
 ];
 
-export const ACCOUNTS_SECTION_IDS = ACCOUNTS_SECTIONS.map((s) => s.id);
+/**
+ * The sections the app may be set to open on: every section but Client
+ * approval, an act done once rather than a place to start from, and one most
+ * of the people who open Accounts cannot open. A stored value naming it is
+ * repaired like any unknown one.
+ */
+export const ACCOUNTS_START_SECTIONS: OsAppSection[] = ACCOUNTS_SECTIONS.filter((s) => s.id !== "approval");
+
+export const ACCOUNTS_START_SECTION_IDS = ACCOUNTS_START_SECTIONS.map((s) => s.id);
 
 export interface AccountsSettings {
   version: 1;
@@ -72,7 +86,7 @@ export function sanitizeAccountsSettings(raw: unknown): AccountsSettings {
   if (doc.version !== 1) return { ...DEFAULT_ACCOUNTS_SETTINGS };
 
   const defaultSection =
-    typeof doc.defaultSection === "string" && ACCOUNTS_SECTION_IDS.includes(doc.defaultSection)
+    typeof doc.defaultSection === "string" && ACCOUNTS_START_SECTION_IDS.includes(doc.defaultSection)
       ? doc.defaultSection
       : DEFAULT_ACCOUNTS_SETTINGS.defaultSection;
 

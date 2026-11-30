@@ -1753,6 +1753,26 @@ rules rather than repetitions of the five before it.
   (`files/actions/download.ts`), the Files app's plan and runners over another
   content path, `/_memql/accounts/exports/{id}/content`, with the bearer.
 
+- **CLIENT APPROVAL IS THE CLUSTER OWNER'S, AND IT RUNS ONCE** (client approval
+  design 2026-11-28, step 1). A section of its own, `requires:
+  "app:accounts/approval"`, seeded on the owner role alone: the one-time pass
+  that makes the places primary people already have in client accounts count
+  (`component/memql/client_boundary_pass.go`). It reads
+  `clientApprovalPreview` when it opens, NOT LIVE, because the plan is a
+  decision over the whole installation and no event carries it. Until the run
+  it says so in one sentence and shows one block per account where something
+  changes -- the owner change (Owner: "Moves from Dana to you"), who starts to
+  count and at which role, who is placed as Developer, who is told -- then the
+  primary people left in no client account. Its one act, Run client approval,
+  stands in the action bar and asks in the bar first, restating the counts. A
+  plan that changes nothing still offers it, because the run is what records
+  that the installation was looked at; a Blocked plan says its sentence and
+  offers nothing. After the run the section shows the RUN'S OWN ANSWER, which
+  can differ from the preview (the engine decides again under its locks), and
+  from then on the date. It is no start page (`ACCOUNTS_START_SECTIONS`), and
+  somebody who reaches it without the part is told who runs it and nothing is
+  read. `test/accounts/clientApproval.test.tsx`.
+
 - **A REFUSAL IS NOT A ZERO.** `invitationsForAccount` carries
   `@requiresRank("developer")`, so below that floor the engine refuses the read.
   The band renders "Not yours to read" plus the server's own sentence, and

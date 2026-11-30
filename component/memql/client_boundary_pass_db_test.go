@@ -4,14 +4,21 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"log/slog"
 	"os"
+	"sort"
+	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 	"github.com/znasllc-io/memql/component/auth"
+	memorynodes "github.com/znasllc-io/memql/component/database/memory-nodes"
 )
 
 // The one-time pass that readies what already exists for the client boundary
@@ -62,7 +69,7 @@ func boundaryFixture(t *testing.T) (*MemQLEngine, *MemQLEngine, string) {
 
 func runBoundaryPass(t *testing.T, e *MemQLEngine) bool {
 	t.Helper()
-	done, err := e.RunClientBoundaryPass(context.Background())
+	_, done, err := e.RunClientBoundaryPass(context.Background())
 	require.NoError(t, err)
 	return done
 }
@@ -241,7 +248,7 @@ func TestTwoNodesRunningThePassPlaceEachPersonOnce(t *testing.T) {
 		go func(eng *MemQLEngine) {
 			defer wg.Done()
 			<-start
-			_, err := eng.RunClientBoundaryPass(context.Background())
+			_, _, err := eng.RunClientBoundaryPass(context.Background())
 			errs <- err
 		}(eng)
 	}
@@ -280,7 +287,7 @@ func TestThePassWaitsForAClusterWithNoOwner(t *testing.T) {
 	plantAccountSite(t, e, "a5-wait", "dev", "client")
 	versions := allRowVersions(t, e)
 
-	outcome, err := e.runClientBoundaryPass(context.Background())
+	_, outcome, err := e.runClientBoundaryPass(context.Background())
 	require.NoError(t, err)
 	require.Equal(t, clientBoundaryNoOwner, outcome, "a cluster with no owner is waited for, and the caller can say why")
 	require.Equal(t, versions, allRowVersions(t, e), "nothing is written while waiting")
@@ -304,7 +311,7 @@ func TestThePassWaitsWhenThePrimaryAccountNamesSomebodyWhoIsNotAnOwner(t *testin
 	seedAccountOwnedBy(t, e, "adm", auth.RoleAdmin, "built", "Built")
 	versions := allRowVersions(t, e)
 
-	outcome, err := e.runClientBoundaryPass(context.Background())
+	_, outcome, err := e.runClientBoundaryPass(context.Background())
 	require.NoError(t, err)
 	require.Equal(t, clientBoundaryNoOwner, outcome)
 	require.Equal(t, versions, allRowVersions(t, e), "nothing is written while waiting")
@@ -493,7 +500,7 @@ func TestThePassReadsRowsBeforeItLocks(t *testing.T) {
 	}
 	finished := make(chan answer, 1)
 	go func() {
-		done, err := e.RunClientBoundaryPass(context.Background())
+		_, done, err := e.RunClientBoundaryPass(context.Background())
 		finished <- answer{done, err}
 	}()
 	require.Eventually(t, func() bool { return thePassWaitsOnTheAuthorityLock(t, e) }, 20*time.Second, 20*time.Millisecond,
@@ -533,7 +540,7 @@ func TestAPassThatFailsHalfWayLeavesNothing(t *testing.T) {
 	plantAccountSite(t, e, "a5-half", "dev2", "client")
 	versions := allRowVersions(t, e)
 
-	done, err := e.RunClientBoundaryPass(context.Background())
+	_, done, err := e.RunClientBoundaryPass(context.Background())
 	require.ErrorContains(t, err, "client_boundary: account client")
 	require.False(t, done)
 
@@ -622,4 +629,557 @@ func TestThePassSaysWhatItDid(t *testing.T) {
 	logs.Reset()
 	require.True(t, runBoundaryPass(t, e))
 	require.NotContains(t, logs.String(), "client boundary pass ran")
+}
+
+// ---------------------------------------------------------------------------
+// The placement as the cluster owner's action: previewed, then run (Task B11 of
+// docs/superpowers/plans/2026-11-28-client-approval-step-1.md). The preview and
+// the run ask one decision (decideClientBoundaryPass); these tests hold that the
+// preview writes nothing, that the run writes exactly what it answers, and that
+// its answer is what the preview showed while the rows stood still.
+
+// boundaryPerson is how a plan names a fixture person: seedPrincipal stores the
+// id as the display name and <id>@example.test as the email.
+func boundaryPerson(id string) ClientBoundaryPerson {
+	return ClientBoundaryPerson{ID: id, Name: id, Email: id + "@example.test"}
+}
+
+func boundaryPersonRef(id string) *ClientBoundaryPerson {
+	p := boundaryPerson(id)
+	return &p
+}
+
+func previewBoundaryPass(t *testing.T, e *MemQLEngine) ClientBoundaryPlan {
+	t.Helper()
+	plan, err := e.PreviewClientBoundaryPass(context.Background())
+	require.NoError(t, err)
+	return plan
+}
+
+// newestVersions is the newest version time of every row id in the engine's
+// schema. Every write appends a version, so two equal maps are "nothing was
+// written", and the ids whose time moved are exactly what was written.
+func newestVersions(t *testing.T, e *MemQLEngine) map[string]time.Time {
+	t.Helper()
+	var rows []struct {
+		ID string    `bun:"id"`
+		At time.Time `bun:"at"`
+	}
+	require.NoError(t, e.database().NewRaw(`SELECT id, max("createdAt") AS at FROM "MemoryNodes" GROUP BY id`).Scan(context.Background(), &rows))
+	out := make(map[string]time.Time, len(rows))
+	for _, row := range rows {
+		out[row.ID] = row.At
+	}
+	return out
+}
+
+// changedSince answers the ids with a version newer than before, sorted.
+func changedSince(before, after map[string]time.Time) []string {
+	var out []string
+	for id, at := range after {
+		if was, seen := before[id]; !seen || at.After(was) {
+			out = append(out, id)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// passCompletedAt reads the completion record.
+func passCompletedAt(t *testing.T, e *MemQLEngine) (time.Time, bool) {
+	t.Helper()
+	var at []time.Time
+	require.NoError(t, e.database().NewRaw(`SELECT pass_completed_at FROM client_boundary_state WHERE pass_completed_at IS NOT NULL`).Scan(context.Background(), &at))
+	if len(at) == 0 {
+		return time.Time{}, false
+	}
+	return at[0], true
+}
+
+func accessRevisionOf(t *testing.T, e *MemQLEngine, account string) string {
+	t.Helper()
+	return stringFromAny(accountRowPayload(boundaryState(t, e, account).account)["accessRevision"])
+}
+
+// inSomeClientAccount answers, from the stored rows, whether person is in any
+// active client account: the account states' own inAccount, the one answer
+// the boundary asks.
+func inSomeClientAccount(t *testing.T, e *MemQLEngine, person string) bool {
+	t.Helper()
+	accounts, err := authorityRows(context.Background(), e.database(), conceptAccount)
+	require.NoError(t, err)
+	for _, account := range accounts {
+		id := BareShortId(account.ID)
+		if id == "self" || stringFromAny(accountRowPayload(account)["status"]) != "active" {
+			continue
+		}
+		if boundaryState(t, e, id).inAccount(person) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// The preview reads; the run writes exactly what the preview showed. One
+// fixture holds an account in every state the rules tell apart: owned by a
+// primary developer ("built"); owned by a client's own person ("client") with
+// an active Viewer place of a primary person that does not count (dev2), a
+// primary person who built a site there and has no row (dev3) and a primary
+// person whose row the account removed (adm, who built there too); and owned
+// by a client's own person with nothing to change ("third").
+func TestThePreviewWritesNothingAndTheRunDoesWhatItShowed(t *testing.T) {
+	e, _, _ := boundaryFixture(t)
+	for _, person := range []string{"dev", "dev2", "dev3"} {
+		seedPrincipal(t, e, person, auth.RoleDeveloper)
+	}
+	seedPrincipal(t, e, "adm", auth.RoleAdmin)
+	seedAccountOwnedBy(t, e, "dev", auth.RoleDeveloper, "built", "Built")
+	seedGroup(t, e, "acct-built", "Built", "account", "built")
+	plantClientMembership(t, e, "dev2", "active", "viewer")
+	plantAccountSite(t, e, "b11-show-site", "dev3", "client")
+	plantClientMembership(t, e, "adm", "removed", "viewer")
+	plantAccountSite(t, e, "b11-show-removed", "adm", "client")
+	seedAccountOwnedBy(t, e, "client-owner", auth.Role("viewer"), "third", "Third")
+	seedGroup(t, e, "acct-third", "Third", "account", "third")
+	revisions := map[string]string{}
+	for _, account := range []string{"built", "client", "third", "other"} {
+		revisions[account] = accessRevisionOf(t, e, account)
+	}
+	before := newestVersions(t, e)
+
+	plan := previewBoundaryPass(t, e)
+
+	require.Equal(t, ClientBoundaryPlan{
+		Accounts: []ClientBoundaryAccountPlan{
+			{AccountID: "built", Name: "Built", OwnerFrom: boundaryPersonRef("dev"), OwnerTo: boundaryPersonRef("primary-owner")},
+			{
+				AccountID: "client", Name: "Client",
+				Counted: []ClientBoundaryPlace{{Person: boundaryPerson("dev2"), Role: auth.AccountViewer}},
+				Placed:  []ClientBoundaryPerson{boundaryPerson("dev3")},
+				Told:    boundaryPersonRef("client-owner"),
+			},
+		},
+		InNoAccount: []ClientBoundaryPerson{boundaryPerson("adm")},
+	}, plan, "the plan names each change, only accounts where something changes, in id order")
+	require.Equal(t, before, newestVersions(t, e), "the preview wrote a row version")
+	_, completed := passCompletedAt(t, e)
+	require.False(t, completed, "the preview recorded the pass as done")
+	require.Empty(t, boundaryNotices(t, e), "the preview wrote a notice")
+
+	answer, done, err := e.RunClientBoundaryPass(context.Background())
+	require.NoError(t, err)
+	require.True(t, done)
+	require.Equal(t, plan, answer, "the run answers what it wrote, which is what the preview showed")
+
+	// The stored rows are exactly the plan: these rows and no other got a version.
+	require.Equal(t, []string{
+		conceptAccount + ":built",
+		conceptAccount + ":client",
+		conceptIdentityGroupMembership + ":acct-built-dev",
+		conceptIdentityGroupMembership + ":acct-client-dev2",
+		conceptIdentityGroupMembership + ":acct-client-dev3",
+	}, changedSince(before, newestVersions(t, e)))
+	require.Equal(t, "primary-owner", rowOwner(t, e, conceptAccount, "built"))
+	p, _ := membershipPayload(t, e, "acct-built", "dev")
+	require.Equal(t, membershipOriginBoundary, p["origin"])
+	require.Equal(t, "developer", p["organizationRole"], "the previous owner keeps a Developer place")
+	p, _ = membershipPayload(t, e, "acct-client", "dev2")
+	require.Equal(t, membershipOriginBoundary, p["origin"])
+	require.Equal(t, "viewer", p["organizationRole"], "a place counts at the role it holds")
+	require.Equal(t, "primary-owner", p["addedBy"], "and with every other field kept")
+	p, _ = membershipPayload(t, e, "acct-client", "dev3")
+	require.Equal(t, membershipOriginBoundary, p["origin"])
+	require.Equal(t, "developer", p["organizationRole"])
+	p, _ = membershipPayload(t, e, "acct-client", "adm")
+	require.Equal(t, "removed", p["status"], "somebody the account removed is left out")
+	require.Equal(t, "client-owner", rowOwner(t, e, conceptAccount, "client"))
+	require.NotEqual(t, revisions["built"], accessRevisionOf(t, e, "built"))
+	require.NotEqual(t, revisions["client"], accessRevisionOf(t, e, "client"))
+	require.Equal(t, revisions["third"], accessRevisionOf(t, e, "third"))
+	require.Equal(t, revisions["other"], accessRevisionOf(t, e, "other"))
+	notices := boundaryNotices(t, e)
+	require.Len(t, notices, 1)
+	require.Equal(t, "client", notices[0].Account)
+	require.Equal(t, "client-owner", notices[0].Owner)
+	require.Equal(t, []string{"dev2", "dev3"}, noticePeople(t, e, "client"))
+	_, completed = passCompletedAt(t, e)
+	require.True(t, completed)
+
+	// InNoAccount is what the boundary's own answer says once the rows are
+	// written, for every primary person.
+	for _, person := range []string{"primary-owner", "dev", "dev2", "dev3", "adm"} {
+		require.Equal(t, person != "adm", inSomeClientAccount(t, e, person), "%s", person)
+	}
+	after := previewBoundaryPass(t, e)
+	require.True(t, after.Done)
+	require.Equal(t, plan.InNoAccount, after.InNoAccount, "the done preview reads the same people from the stored rows")
+}
+
+// Design D1: a client account can exist before it has an owner of its own, and
+// the primary owner stands in for it. The pass gives such an account to the
+// primary owner, and keeps nobody a place for owning it, since nobody did.
+func TestThePassGivesAnOwnerlessClientAccountToThePrimaryOwner(t *testing.T) {
+	e, _, _ := boundaryFixture(t)
+	seedAuthorityFixture(t, e, conceptAccount, "orphan", map[string]any{"name": "Orphan", "status": "active", "domainStatus": "unverified"})
+	seedGroup(t, e, "acct-orphan", "Orphan", "account", "orphan")
+	revision := accessRevisionOf(t, e, "orphan")
+	before := newestVersions(t, e)
+
+	plan := previewBoundaryPass(t, e)
+	require.Equal(t, []ClientBoundaryAccountPlan{{AccountID: "orphan", Name: "Orphan", OwnerTo: boundaryPersonRef("primary-owner")}}, plan.Accounts)
+
+	answer, done, err := e.RunClientBoundaryPass(context.Background())
+	require.NoError(t, err)
+	require.True(t, done)
+	require.Equal(t, plan, answer)
+	require.Equal(t, []string{conceptAccount + ":orphan"}, changedSince(before, newestVersions(t, e)), "only the account row changes")
+	require.Equal(t, "primary-owner", rowOwner(t, e, conceptAccount, "orphan"))
+	require.NotEqual(t, revision, accessRevisionOf(t, e, "orphan"), "an open Accounts screen must not save over the pass")
+	require.Equal(t, auth.AccountOwner, boundaryState(t, e, "orphan").inAccount("primary-owner"))
+	require.Empty(t, boundaryNotices(t, e), "the primary owner needs no notice of their own account")
+}
+
+// InNoAccount is the people a deploy of the boundary leaves with the primary
+// account only: here a primary admin with no place and nothing built anywhere.
+// A builder the pass places is not among them, and neither is the primary
+// owner, who owns a client account of the fixture.
+func TestThePreviewNamesThePrimaryPeopleWhoEndUpInNoClientAccount(t *testing.T) {
+	e, _, _ := boundaryFixture(t)
+	seedPrincipal(t, e, "adm", auth.RoleAdmin)
+	seedPrincipal(t, e, "dev", auth.RoleDeveloper)
+	plantAccountSite(t, e, "b11-nowhere", "dev", "client")
+
+	plan := previewBoundaryPass(t, e)
+	require.Equal(t, []ClientBoundaryPerson{boundaryPerson("adm")}, plan.InNoAccount)
+	require.False(t, inSomeClientAccount(t, e, "dev"), "precondition: dev is in no client account before the run")
+
+	answer, done, err := e.RunClientBoundaryPass(context.Background())
+	require.NoError(t, err)
+	require.True(t, done)
+	require.Equal(t, []ClientBoundaryPerson{boundaryPerson("adm")}, answer.InNoAccount)
+
+	after := previewBoundaryPass(t, e)
+	require.True(t, after.Done)
+	require.Equal(t, []ClientBoundaryPerson{boundaryPerson("adm")}, after.InNoAccount, "as it stands after the run")
+}
+
+// The pass runs once per installation: a second run writes nothing and answers
+// when the first one was made, and so does the preview.
+func TestARunAfterTheRunWritesNothing(t *testing.T) {
+	e, _, _ := boundaryFixture(t)
+	seedPrincipal(t, e, "dev", auth.RoleDeveloper)
+	plantAccountSite(t, e, "b11-once", "dev", "client")
+	_, done, err := e.RunClientBoundaryPass(context.Background())
+	require.NoError(t, err)
+	require.True(t, done)
+	at, completed := passCompletedAt(t, e)
+	require.True(t, completed)
+	// Something a second run would act on: a site dev built in another account.
+	plantAccountSite(t, e, "b11-once-later", "dev", "other")
+	before := newestVersions(t, e)
+
+	second, done, err := e.RunClientBoundaryPass(context.Background())
+	require.NoError(t, err)
+	require.True(t, done)
+	require.True(t, second.Done)
+	require.True(t, second.CompletedAt.Equal(at), "the second call answers the first run's time: %s, want %s", second.CompletedAt, at)
+	require.Empty(t, second.Accounts)
+	require.Equal(t, before, newestVersions(t, e), "the second call wrote a row version")
+
+	preview := previewBoundaryPass(t, e)
+	require.True(t, preview.Done)
+	require.True(t, preview.CompletedAt.Equal(at))
+	require.Empty(t, preview.Accounts)
+}
+
+// Two replicas pressed at the same moment: one run does the work and answers
+// its plan; the other answers that it was done or that another node is running
+// it, and nothing is written twice.
+func TestTwoReplicasRunItOnce(t *testing.T) {
+	e, other, _ := boundaryFixture(t)
+	seedPrincipal(t, e, "dev", auth.RoleDeveloper)
+	seedPrincipal(t, e, "dev2", auth.RoleDeveloper)
+	plantAccountSite(t, e, "b11-race", "dev", "client")
+	plantClientMembership(t, e, "dev2", "active", "viewer")
+
+	type answer struct {
+		plan ClientBoundaryPlan
+		done bool
+		err  error
+	}
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	answers := make(chan answer, 2)
+	for _, eng := range []*MemQLEngine{e, other} {
+		wg.Add(1)
+		go func(eng *MemQLEngine) {
+			defer wg.Done()
+			<-start
+			plan, done, err := eng.RunClientBoundaryPass(context.Background())
+			answers <- answer{plan, done, err}
+		}(eng)
+	}
+	close(start)
+	wg.Wait()
+	close(answers)
+
+	worked := 0
+	for a := range answers {
+		require.NoError(t, a.err)
+		switch {
+		case a.done && !a.plan.Done:
+			worked++
+			require.Equal(t, []ClientBoundaryAccountPlan{{
+				AccountID: "client", Name: "Client",
+				Counted: []ClientBoundaryPlace{{Person: boundaryPerson("dev2"), Role: auth.AccountViewer}},
+				Placed:  []ClientBoundaryPerson{boundaryPerson("dev")},
+				Told:    boundaryPersonRef("client-owner"),
+			}}, a.plan.Accounts)
+		case a.done:
+			require.Empty(t, a.plan.Accounts, "a call that found the pass done answers no plan")
+		default:
+			require.Equal(t, ClientBoundaryPlan{}, a.plan, "a call that found another node running answers nothing else")
+		}
+	}
+	require.Equal(t, 1, worked, "exactly one call does the work")
+	require.Equal(t, 1, boundaryMembershipVersions(t, e, "acct-client", "dev"), "the placement has one version")
+	require.Equal(t, 2, boundaryMembershipVersions(t, e, "acct-client", "dev2"), "the planted row and one new version")
+	require.Len(t, boundaryNotices(t, e), 1)
+	for _, eng := range []*MemQLEngine{e, other} {
+		require.True(t, previewBoundaryPass(t, eng).Done)
+	}
+}
+
+// With nobody to give a client account to -- here the primary account names
+// nobody and two people hold the owner role, so it cannot be told which one --
+// the plan is Blocked with a sentence that says so, and a run writes nothing.
+func TestWithNoNamedOwnerThePlanIsBlockedAndARunWritesNothing(t *testing.T) {
+	e, _, _ := hierarchyOnTwoEngines(t)
+	seedSelfAccount(t, e, "")
+	seedPrincipal(t, e, "own2", auth.RoleOwner)
+	seedPrincipal(t, e, "dev", auth.RoleDeveloper)
+	seedAccountOwnedBy(t, e, "dev", auth.RoleDeveloper, "built", "Built")
+	plantAccountSite(t, e, "b11-blocked", "dev", "client")
+	before := newestVersions(t, e)
+
+	plan := previewBoundaryPass(t, e)
+	require.NotEmpty(t, plan.Blocked)
+	require.Contains(t, plan.Blocked, "owner")
+	require.Equal(t, ClientBoundaryPlan{Blocked: plan.Blocked}, plan, "a blocked plan names nothing else")
+
+	answer, done, err := e.RunClientBoundaryPass(context.Background())
+	require.NoError(t, err)
+	require.False(t, done)
+	require.Equal(t, plan, answer)
+	require.Equal(t, before, newestVersions(t, e), "a blocked run wrote a row version")
+	_, completed := passCompletedAt(t, e)
+	require.False(t, completed)
+	require.Empty(t, boundaryNotices(t, e))
+	require.Equal(t, "dev", rowOwner(t, e, conceptAccount, "built"))
+}
+
+// The run decides again from the rows it reads under its locks, so a change
+// made after the preview is not undone by it: here the account's owner admits
+// the builder themselves, and the run leaves that place exactly as the account
+// gave it instead of placing them.
+func TestTheRunSeesAChangeMadeAfterThePreview(t *testing.T) {
+	e, _, revision := boundaryFixture(t)
+	seedPrincipal(t, e, "dev", auth.RoleDeveloper)
+	plantAccountSite(t, e, "b11-seen", "dev", "client")
+	plan := previewBoundaryPass(t, e)
+	require.Equal(t, []ClientBoundaryAccountPlan{{
+		AccountID: "client", Name: "Client",
+		Placed: []ClientBoundaryPerson{boundaryPerson("dev")},
+		Told:   boundaryPersonRef("client-owner"),
+	}}, plan.Accounts, "precondition: the preview places dev")
+
+	clientOwnerChange(t, e, revision, map[string]any{"operation": "members", "userIds": []string{"dev"}, "role": "developer"})
+	versions := boundaryMembershipVersions(t, e, "acct-client", "dev")
+
+	answer, done, err := e.RunClientBoundaryPass(context.Background())
+	require.NoError(t, err)
+	require.True(t, done)
+	require.Empty(t, answer.Accounts, "the run no longer places dev")
+	require.Equal(t, versions, boundaryMembershipVersions(t, e, "acct-client", "dev"))
+	p, _ := membershipPayload(t, e, "acct-client", "dev")
+	require.Equal(t, "added", p["origin"], "the stored row is the account's own approval")
+	require.Equal(t, "client-owner", p["clientApprovedBy"])
+	require.Empty(t, boundaryNotices(t, e))
+}
+
+// NOTHING STARTS THE PASS: no runner, automation or boot step. It changes
+// account owners and memberships, so it runs only when the cluster owner runs
+// it from Accounts, through the one builtin handler in
+// integrations/accounts/approval.go. A second caller of RunClientBoundaryPass,
+// or a caller of the unexported halves outside this file, fails the build.
+//
+// The walk is the index (`git ls-files`, trackedGoFiles), this repository's
+// convention for such a gate: untracked files are invisible to it. Test files
+// are skipped, because a test of the pass calls it by necessity and runs
+// nowhere a client's rows live. Any selector naming the function counts, so a
+// method value handed to a scheduler counts like a call.
+func TestNothingStartsThePass(t *testing.T) {
+	allowed := map[string]string{
+		"RunClientBoundaryPass":       "integrations/accounts/approval.go",
+		"runClientBoundaryPass":       "component/memql/client_boundary_pass.go",
+		"writeClientBoundaryDecision": "component/memql/client_boundary_pass.go",
+		"writeClientBoundaryAccount":  "component/memql/client_boundary_pass.go",
+	}
+	files := trackedGoFiles(t)
+	if len(files) < 200 {
+		t.Fatalf("the walk found only %d tracked .go files; a gate that examines almost nothing passes for the wrong reason", len(files))
+	}
+	found := map[string][]string{}
+	for _, path := range files {
+		if strings.HasSuffix(path, "_test.go") || strings.Contains(path, "/gen/") || strings.HasSuffix(path, ".pb.go") {
+			continue
+		}
+		for name, sites := range passCallSites(t, path, nil) {
+			found[name] = append(found[name], sites...)
+		}
+	}
+	for name, file := range allowed {
+		sites := found[name]
+		if len(sites) != 1 || !strings.HasPrefix(sites[0], file+":") {
+			t.Errorf("%s is reached from %v; the one place allowed is %s.\n\n"+
+				"The client boundary pass changes client accounts' owners and memberships, once per installation, so "+
+				"nothing may start it but the cluster owner's clientApprovalRun (integrations/accounts/approval.go). A "+
+				"runner, an automation or a boot step that calls it makes it a side effect of a release. If the owner "+
+				"decided otherwise, change this list and the header of client_boundary_pass.go together.",
+				name, sites, file)
+		}
+	}
+}
+
+// TestTheNothingStartsGateSeesACall is the gate's negative control: a detector
+// that matched nothing would pass forever.
+func TestTheNothingStartsGateSeesACall(t *testing.T) {
+	src := strings.Join([]string{
+		"package app",
+		"// e.RunClientBoundaryPass(ctx) is only described here",
+		"func boot(e *memql.MemQLEngine) {",
+		"	_, _, _ = e.RunClientBoundaryPass(ctx)",
+		"	later(e.RunClientBoundaryPass)",
+		"	msg := \"RunClientBoundaryPass(\"",
+		"}",
+	}, "\n")
+	got := passCallSites(t, "app/boot.go", []byte(src))
+	require.Equal(t, map[string][]string{"RunClientBoundaryPass": {"app/boot.go:4", "app/boot.go:5"}}, got)
+}
+
+// passCallSites answers, per watched name, the path:line of every selector in
+// the file that names it (a call or a method value), parsed with go/parser so a
+// comment or a string is never one. src nil reads the tracked file.
+func passCallSites(t *testing.T, path string, src []byte) map[string][]string {
+	t.Helper()
+	watched := map[string]bool{"RunClientBoundaryPass": true, "runClientBoundaryPass": true, "writeClientBoundaryDecision": true, "writeClientBoundaryAccount": true}
+	fset := token.NewFileSet()
+	var file *ast.File
+	var err error
+	if src == nil {
+		file, err = parser.ParseFile(fset, repoPath(path), nil, parser.SkipObjectResolution)
+	} else {
+		file, err = parser.ParseFile(fset, path, src, parser.SkipObjectResolution)
+	}
+	if err != nil {
+		t.Fatalf("parse %s: %v", path, err)
+	}
+	out := map[string][]string{}
+	ast.Inspect(file, func(n ast.Node) bool {
+		sel, ok := n.(*ast.SelectorExpr)
+		if ok && watched[sel.Sel.Name] {
+			out[sel.Sel.Name] = append(out[sel.Sel.Name], path+":"+strconv.Itoa(fset.Position(sel.Pos()).Line))
+		}
+		return true
+	})
+	return out
+}
+
+// A person's NEWEST row in the account's own group speaks for them, as it does
+// for inAccount: here an older active row nobody approved stands behind a
+// newer removal under another id. Appending the older row "as it stands" would
+// make it the newest and undo the account's removal, so the person is left
+// out, and the site they built there places nobody either. A builder whose
+// only row is a removal under an id other than the one a place is written
+// under (dev2) has a row all the same, and is not placed beside it.
+func TestThePassJudgesAPersonByTheirNewestRow(t *testing.T) {
+	e, _, _ := boundaryFixture(t)
+	seedPrincipal(t, e, "dev", auth.RoleDeveloper)
+	seedPrincipal(t, e, "dev2", auth.RoleDeveloper)
+	legacy := func(user, status string) {
+		seedAuthorityFixture(t, e, conceptIdentityGroupMembership, "acct-client-"+user+"-legacy", map[string]any{
+			"groupId": conceptIdentityGroup + ":acct-client", "userId": conceptIdentityUser + ":" + user, "accountId": conceptAccount + ":client",
+			"ownerUserId": "", "origin": "added", "status": status, "addedBy": "primary-owner", "organizationRole": "viewer",
+		})
+	}
+	legacy("dev", "active")
+	legacy("dev2", "removed")
+	time.Sleep(2 * time.Millisecond)
+	plantClientMembership(t, e, "dev", "removed", "viewer")
+	plantAccountSite(t, e, "b11-newest", "dev", "client")
+	plantAccountSite(t, e, "b11-newest-2", "dev2", "client")
+	before := newestVersions(t, e)
+
+	plan := previewBoundaryPass(t, e)
+	require.Empty(t, plan.Accounts, "the account's removal is the person's place: nothing to do")
+
+	_, done, err := e.RunClientBoundaryPass(context.Background())
+	require.NoError(t, err)
+	require.True(t, done)
+	require.Empty(t, changedSince(before, newestVersions(t, e)), "a row was written for somebody the account removed")
+	require.Equal(t, auth.AccountRole(""), boundaryState(t, e, "client").inAccount("dev"))
+	require.Equal(t, auth.AccountRole(""), boundaryState(t, e, "client").inAccount("dev2"))
+}
+
+// An account row stored under both spellings of its id is one account, and the
+// pass decides about it once: deciding per stored row would list it twice and
+// write its places twice.
+func TestThePassDecidesOnceForAnAccountStoredUnderBothSpellings(t *testing.T) {
+	e, _, _ := boundaryFixture(t)
+	seedPrincipal(t, e, "dev", auth.RoleDeveloper)
+	payload, err := json.Marshal(map[string]any{"name": "Twice", "status": "active", "domainStatus": "unverified", "ownerUserId": conceptIdentityUser + ":client-owner"})
+	require.NoError(t, err)
+	at := time.Now().UTC().Add(-time.Minute).Truncate(time.Microsecond)
+	bareRow := memorynodes.MemoryNode{ID: "twice", Concept: conceptAccount, Type: memorynodes.NodeTypeObject, CreatedAt: at, CreatedBy: "test-fixture", Schema: json.RawMessage(`{}`), Payload: payload}
+	_, err = e.database().NewInsert().Model(&bareRow).Exec(context.Background())
+	require.NoError(t, err)
+	seedAuthorityFixture(t, e, conceptAccount, "twice", map[string]any{"name": "Twice", "status": "active", "domainStatus": "unverified", "ownerUserId": conceptIdentityUser + ":client-owner"})
+	seedGroup(t, e, "acct-twice", "Twice", "account", "twice")
+	plantAccountSite(t, e, "b11-twice", "dev", "twice")
+
+	plan := previewBoundaryPass(t, e)
+	require.Equal(t, []ClientBoundaryAccountPlan{{
+		AccountID: "twice", Name: "Twice",
+		Placed: []ClientBoundaryPerson{boundaryPerson("dev")},
+		Told:   boundaryPersonRef("client-owner"),
+	}}, plan.Accounts)
+
+	answer, done, err := e.RunClientBoundaryPass(context.Background())
+	require.NoError(t, err)
+	require.True(t, done)
+	require.Equal(t, plan, answer)
+	require.Equal(t, 1, boundaryMembershipVersions(t, e, "acct-twice", "dev"), "the place was written once")
+}
+
+// The answer is what was written. A notice row this run did not write (one an
+// earlier completion left after this installation's record of it was lost) is
+// not reported as a notice of the run's own.
+func TestARunReportsOnlyTheNoticeItWrote(t *testing.T) {
+	e, _, _ := boundaryFixture(t)
+	seedPrincipal(t, e, "dev", auth.RoleDeveloper)
+	plantAccountSite(t, e, "b11-told", "dev", "client")
+	_, err := e.database().ExecContext(context.Background(), `INSERT INTO client_boundary_notice (account_id, owner_user_id, people) VALUES ('client', 'client-owner', '[]'::jsonb)`)
+	require.NoError(t, err)
+
+	plan := previewBoundaryPass(t, e)
+	require.Len(t, plan.Accounts, 1)
+	require.Equal(t, boundaryPersonRef("client-owner"), plan.Accounts[0].Told, "the preview cannot know of the row")
+
+	answer, done, err := e.RunClientBoundaryPass(context.Background())
+	require.NoError(t, err)
+	require.True(t, done)
+	require.Len(t, answer.Accounts, 1)
+	require.Nil(t, answer.Accounts[0].Told, "the run reported a notice it did not write")
+	require.Equal(t, []ClientBoundaryPerson{boundaryPerson("dev")}, answer.Accounts[0].Placed)
+	require.Empty(t, noticePeople(t, e, "client"), "the row already there stands as it was")
 }

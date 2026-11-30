@@ -1,9 +1,10 @@
 package accounts
 
 // The accounts plug-in: the two reads behind the Accounts app's inventory part
-// (account row ownership, design record 2026-11-12, section H), and the
-// account export's calls (account export, design record 2026-11-12, sections F
-// and H).
+// (account row ownership, design record 2026-11-12, section H), the account
+// export's calls (account export, design record 2026-11-12, sections F and H),
+// the move calls, and client approval, the cluster owner's one-time action
+// (client approval design 2026-11-28, step 1; approval.go).
 //
 // Registered on EVERY node type, for the reason groups is: the builtins are
 // reached from whichever node serves the OS shell's stream, and gating the
@@ -43,7 +44,7 @@ func init() {
 			return nil, err
 		}
 		inv := New(pctx.BunDB, memorynodes.List, activate != nil && !*activate, pctx.Logger)
-		return &Provider{Integration: inv, Exports: wireExports(inv, pctx), Moves: wireMoves(inv, pctx)}, nil
+		return &Provider{Integration: inv, Exports: wireExports(inv, pctx), Moves: wireMoves(inv, pctx), Approval: wireApproval(pctx)}, nil
 	})
 }
 
@@ -68,12 +69,13 @@ func New(db func() *bun.DB, concepts func() []*memorynodes.Concept, held bool, l
 type Provider struct {
 	*Integration
 	*Exports
-	*Moves // the move calls (move_builtins.go)
+	*Moves    // the move calls (move_builtins.go)
+	*Approval // client approval, the cluster owner's one-time action (approval.go)
 }
 
-// Capabilities implements memql.IntegrationProvider: both halves'.
+// Capabilities implements memql.IntegrationProvider: every half's.
 func (p *Provider) Capabilities() []memql.IntegrationCapability {
-	return append(append(p.Integration.Capabilities(), p.Exports.exportCapabilities()...), p.Moves.moveCapabilities()...)
+	return append(append(append(p.Integration.Capabilities(), p.Exports.exportCapabilities()...), p.Moves.moveCapabilities()...), p.Approval.approvalCapabilities()...)
 }
 
 // engineWithIntegrations is the concrete engine's registry accessor, which the
