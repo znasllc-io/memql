@@ -35,17 +35,19 @@ func unattendedCallSites(data string) []int {
 }
 
 // TestOnlyTheServersOwnEntryPointsMarkUnattendedWork: the unattended mark
-// (component/auth/unattended.go) is placed by exactly two entry points, and a
-// third is a decision for the owner, not a refactor.
+// (component/auth/unattended.go) is placed by exactly three entry points, and a
+// fourth is a decision for the owner, not a refactor.
 //
 // The mark says "the server is doing this for one account's row and nobody is
 // reading". The client boundary will not judge marked work as the person whose
 // authority it borrows. That makes every caller a way for primary staff's
 // borrowed authority to reach a client account's rows without that account
 // having admitted anyone, which is the one thing the boundary exists to stop.
-// The two places that mark are a shopper's form and an access-code call, both
-// on a deployable, both in the site's own account, both with no person behind
-// them. Everything else that borrows an owner's authority with nobody watching
+// Two places that mark are a shopper's form and an access-code call, both on a
+// deployable, both in the site's own account, both with no person behind them.
+// The third is the record of a provider bounce, in the delivery's own account,
+// for a sender who may have lost their place in it since. Everything else that
+// borrows an owner's authority with nobody watching
 // (a package fetching its own source, a pipeline's own writes) is not marked
 // yet; the doc comment on ContextWithUnattendedAccount says what the second
 // half of the client approval work does about it.
@@ -56,9 +58,10 @@ func unattendedCallSites(data string) []int {
 // calls it by necessity and runs nowhere a client's rows live.
 func TestOnlyTheServersOwnEntryPointsMarkUnattendedWork(t *testing.T) {
 	allowed := map[string]bool{
-		"component/auth/unattended.go":        true, // the definition
-		"component/server/shopper_handler.go": true, // a shopper's form on a deployable
-		"component/server/access_handler.go":  true, // an access-code call on a deployable
+		"component/auth/unattended.go":          true, // the definition
+		"component/server/shopper_handler.go":   true, // a shopper's form on a deployable
+		"component/server/access_handler.go":    true, // an access-code call on a deployable
+		"component/campaigns/azure_feedback.go": true, // the record of a provider bounce
 	}
 
 	out, err := exec.Command("git", "ls-files", "--", "*.go").Output()
