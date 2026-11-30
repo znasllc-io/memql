@@ -48,10 +48,12 @@ import (
 // STORED role (client approval design, step 1;
 // component/memql/client_boundary.go, humanContentOperator). The engine asks
 // that on every read, because the result cache's key carries the answer
-// (planCacheSignature), so a request that reaches the engine reads the role
-// once and memoises it for the rest of the request. A route whose actor is
-// judged as primary staff also reads which client accounts they are in, once
-// per request.
+// (planCacheSignature). The memo the answer is kept in belongs to one engine
+// call (MemQLEngine.Execute installs it), not to the HTTP request: a route
+// reads the stored role once per engine call it makes, and the calls nested
+// inside one (a builtin's own reads) share that call's memo. A route whose
+// actor is judged as primary staff also reads which client accounts they are
+// in, once per engine call.
 
 // requestWithResolvedAccess returns the request carrying an AccessContext
 // resolved from the verified claims the HTTP auth middleware attached.

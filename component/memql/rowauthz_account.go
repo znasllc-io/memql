@@ -11,8 +11,10 @@ package memql
 //
 //   - a symbolic node (AccountScopeExpression) is OR-ed onto the concept's
 //     rendered predicate at plan time, when the actor is not yet known;
-//   - the actor's scope is resolved ONCE PER REQUEST and memoised on the
-//     context;
+//   - the actor's scope is resolved ONCE PER REQUEST PER UNATTENDED MARK and
+//     memoised on the context: one scope for the request's unmarked contexts,
+//     and one for each mark a context carries for its actor
+//     (accountScopeFromContext);
 //   - the node lowers to SQL against that resolution at execution;
 //   - the row gate evaluates the same three cases against one row's payload,
 //     so subscriptions inherit the branch with no work of their own
@@ -396,16 +398,38 @@ func contextWithAccountScopeMemo(ctx context.Context, e *MemQLEngine) context.Co
 // its own scope, memoised under {the person the mark is for, the account},
 // and a context with no mark takes the request's scope exactly as before.
 // Within one read the context does not change, so the SQL half and the row
-// gate still answer from one resolution. A nested call under ANOTHER actor
-// with no mark still inherits the request's scope, as it always has
-// (organization_capabilities.go works round that with a fresh memo).
-// Regression: TestAMarkAddedInsideARequestIsSeenByItsScope.
+// gate still answer from one resolution.
+//
+// A NESTED CALL UNDER ANOTHER ACTOR WITH NO MARK INHERITS THE REQUEST'S
+// SCOPE, as it always has (organization_capabilities.go works round that
+// with a fresh memo), and the request's scope is the FIRST actor's even when
+// the first resolution was a marked one. Marked work often borrows a second
+// person (a pack acting for a shopper's form borrows whoever it needs), and
+// the mark holds only for the person it was set for, so that second borrow
+// is unmarked. Before the marks were read, the request's one scope came from
+// whichever context asked first, the marked one included, and the second
+// person inherited it. Resolving the request's scope only at the first
+// UNMARKED ask would answer that second person from their own memberships
+// instead, a different answer for everybody the boundary does not judge. So
+// the first marked ask also resolves the request's scope, from the same
+// actor with its mark set aside (resolveUnmarkedAccountScope): what that
+// actor reaches unmarked, which for anybody the boundary does not judge is
+// what they reached before the boundary. A judged second person is still cut
+// by their own boundary predicate, which is lowered from their own allowed
+// set (contentPredicate), whatever scope they inherit.
+// Regressions: TestAMarkAddedInsideARequestIsSeenByItsScope,
+// TestANestedBorrowInsideMarkedWorkInheritsTheFirstPersonsScope.
 func accountScopeFromContext(ctx context.Context) *accountScope {
 	memo, _ := ctx.Value(accountScopeMemoKey{}).(*accountScopeMemo)
 	if memo == nil {
 		return nil
 	}
 	if account, actor, marked := auth.UnattendedMarkFromContext(ctx); marked {
+		memo.once.Do(func() {
+			if memo.engine != nil {
+				memo.scope = memo.engine.resolveUnmarkedAccountScope(ctx)
+			}
+		})
 		entry := memo.markedScopeEntry(markedScopeKey{actor: actor, account: account})
 		entry.once.Do(func() {
 			if memo.engine != nil {
@@ -433,9 +457,30 @@ func (e *MemQLEngine) accountScopeFor(ctx context.Context) *accountScope {
 // resolveAccountScope reads the actor's account set (design C, "Resolution,
 // per request").
 //
-// Two small reads at most, and usually fewer: no actor reads nothing, and a
-// staff actor reads only the ladder.
+// What it reads depends on who the actor is. No actor reads nothing. An actor
+// the client boundary does not judge reads their stored role when the role on
+// the context is a borrowed stand-in, and below staff their memberships and
+// the groups those name. A person the boundary judges reads
+// clientAccountRoles instead: their user row, every account row, their own
+// memberships and the groups those name; off their own signed-in session they
+// also read their stored role, the read that judged them. The request's memo
+// holds each of those answers, so a second ask in the request reads nothing.
 func (e *MemQLEngine) resolveAccountScope(ctx context.Context) *accountScope {
+	return e.resolveAccountScopeMarked(ctx, true)
+}
+
+// resolveUnmarkedAccountScope is the scope the actor on ctx resolves as if
+// ctx carried no unattended mark: the request's scope when its first
+// resolution was a marked one (accountScopeFromContext says why). The mark is
+// read only in the judged branch, so for anybody the boundary does not judge
+// this is resolveAccountScope's answer.
+func (e *MemQLEngine) resolveUnmarkedAccountScope(ctx context.Context) *accountScope {
+	return e.resolveAccountScopeMarked(ctx, false)
+}
+
+// resolveAccountScopeMarked is resolveAccountScope, with the unattended mark
+// counted or set aside.
+func (e *MemQLEngine) resolveAccountScopeMarked(ctx context.Context, withMark bool) *accountScope {
 	scope := &accountScope{accounts: map[string]struct{}{}}
 	ac, _ := auth.AccessFromContext(ctx)
 	if ac == nil {
@@ -460,7 +505,12 @@ func (e *MemQLEngine) resolveAccountScope(ctx context.Context) *accountScope {
 	// judged. Regressions: TestAPrimaryPersonsScopeIsThePrimaryAccountAndTheAccountsTheyAreIn,
 	// TestTheClusterActingKeepsEveryAccount.
 	if e.humanContentOperator(ctx) {
-		for _, account := range e.approvedOperatorAccounts(ctx) {
+		accounts := e.approvedOperatorAccounts(ctx)
+		if !withMark {
+			allowed, _ := e.allowedSetFor(ctx)
+			accounts = allowed.accounts
+		}
+		for _, account := range accounts {
 			addAccountSpellings(scope.accounts, account)
 		}
 		scope.fingerprint = fingerprintAccountSet(ac.UserId, scope.accounts)

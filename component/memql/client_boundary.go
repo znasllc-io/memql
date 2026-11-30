@@ -53,7 +53,12 @@ package memql
 // EVERY ANSWER IS READ FROM ROWS, per request, and memoised only on the
 // request's own memo (accountScopeMemo). A place given or taken on one
 // replica is the answer on every other at its next request, with nothing to
-// invalidate, because no node keeps an answer.
+// invalidate, because no node keeps an answer beyond the request it was read
+// for. The one memo that outlives a request is the subscription gate's:
+// SubscriptionRankContext installs one per stream, and only an organization
+// boundary kind gets a fresh one per event (AdmitSubscriptionRow). So a live
+// event of any other boundary kind is judged from what the stream resolved at
+// its first ask, until the stream reopens. Task B6 of the plan owns that.
 //
 // Regression tests: client_boundary_test.go (no database),
 // client_boundary_db_test.go (two engines over one database where an answer
@@ -132,8 +137,13 @@ func ownRowField(concept string) (field string, ok bool) {
 
 // contentEngine is the engine the package-level row gate reaches through the
 // request's account scope memo, or nil when no entry point installed one.
-// Every method below is safe on a nil engine: with nobody to ask who a person
-// is in, a judged person is given the primary account and nothing else.
+// Every method below is safe on a nil engine, and what a judged person is
+// given then depends on the role on the context. In the person's own
+// signed-in session it is the primary account and nothing else. Anybody whose
+// role is not their own (a borrow, a run, a delegation, a bare actor) is
+// judged by a stored role that cannot be read: judged, and given no account
+// at all. The organization arm then refuses such an operator every
+// organization row tied to an account, the primary account's included.
 func contentEngine(ctx context.Context) *MemQLEngine {
 	if memo, ok := ctx.Value(accountScopeMemoKey{}).(*accountScopeMemo); ok {
 		return memo.engine

@@ -371,9 +371,18 @@ func (e *MemQLEngine) organizationReadAllows(ctx context.Context, account, app s
 // Borrowed authority is a real person whose role was intentionally not copied
 // onto a worker context. Re-read it at the receiver before resolving app grants;
 // the synthetic writer rung is attribution, not their current permission.
+//
+// READ ONCE PER REQUEST, through the client boundary's memo of the same read
+// (contentIdentityRole). Both are storedUserRole, and they answer its three
+// misses alike: a failed read, no row and an inactive person (or a role the
+// catalog does not know) are each "no role" here and each refused by every
+// caller. So the two are one read, and a borrowed person the boundary judges
+// is not read again for each organization decision of the request. A failed
+// read is kept for the rest of the request, as the boundary keeps it, so one
+// request never answers a person two ways (Task B2, review item M4).
 // staged-data: MUST-NOT-GATE -- a current principal role is authorization state, not content visibility.
 func (e *MemQLEngine) organizationUserRole(ctx context.Context, userID string) (auth.Role, bool) {
-	role, found, err := e.storedUserRole(ctx, userID)
+	role, found, err := e.contentIdentityRole(ctx, userID)
 	if err != nil {
 		return "", false
 	}
@@ -531,8 +540,13 @@ func (e *MemQLEngine) organizationAuthorizationFingerprint(ctx context.Context) 
 				decisions[fmt.Sprintf("every/%s/%t", resource, e.organizationAppAllows(ctx, "", resource))] = struct{}{}
 			}
 		}
+		// The scope holds both spellings of each account (addAccountSpellings),
+		// and both ask the same three decisions: each bare id is asked once.
+		bareAccounts := map[string]struct{}{}
 		for account := range scope.accounts {
-			bare := BareShortId(account)
+			bareAccounts[BareShortId(account)] = struct{}{}
+		}
+		for bare := range bareAccounts {
 			for _, resource := range []string{auth.ResourceData, "app:email", "app:deployables"} {
 				decisions[fmt.Sprintf("%s/%s/%t", bare, resource, e.organizationAppAllows(ctx, bare, resource))] = struct{}{}
 			}

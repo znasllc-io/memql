@@ -1484,7 +1484,10 @@ func (e *MemQLEngine) planCacheSignature(ctx context.Context, plan *QueryPlan) s
 	// the actor's one answer for the request, the one its predicates are
 	// lowered from (allowedSetFor), so the key always names the set the
 	// cached rows were read with. A caller the boundary does not judge gets no
-	// term, so every key they had is byte-identical
+	// `boundary:` term, so their entries are shared exactly as they were
+	// before the boundary: the plan text a key is built from does gain the
+	// boundary node, lowered to an empty AND child for every such caller, but
+	// it gains it for all of them alike and so splits no entry
 	// (TestAnUndeclaredKindIsCutForAJudgedReaderOnly).
 	if fp := e.clientBoundaryFingerprint(ctx); fp != "" {
 		signature = "boundary:" + fp + "\x1f" + signature

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -230,6 +231,42 @@ func TestAMarkAddedInsideARequestIsSeenByItsScope(t *testing.T) {
 		"a client's own member is not judged, and a mark changes nothing about what they reach")
 	require.NotEqual(t, scopeAccounts(e.accountScopeFor(devMarked)), scopeAccounts(e.accountScopeFor(memberMarked)),
 		"the two marked borrows did not share one resolution")
+}
+
+// TestANestedBorrowInsideMarkedWorkInheritsTheFirstPersonsScope is review
+// item M6 of Task B2: a request whose first account scope is resolved on a
+// marked context still has one request scope, the first person's, and a
+// nested borrow of a second person (for whom the first person's mark does not
+// hold) inherits it, as every nested borrow did before the marks were read
+// (accountScopeFromContext).
+func TestANestedBorrowInsideMarkedWorkInheritsTheFirstPersonsScope(t *testing.T) {
+	e := boundaryCast(t)
+	// Two people the boundary does not judge, at a role the catalog knows (a
+	// borrowed person is resolved by the role on their row, and the cast's
+	// client people carry "viewer", which a borrow does not resolve): worker,
+	// a member of "client", and loner, in no account.
+	seedPrincipal(t, e, "worker", auth.RoleWriter)
+	seedPrincipal(t, e, "loner", auth.RoleWriter)
+	admitToAccount(t, e, "client", "worker", auth.AccountViewer)
+	alone := func(user string) []string {
+		t.Helper()
+		return scopeAccounts(e.accountScopeFor(borrowedRequest(e, user)))
+	}
+	require.Equal(t, accountSpellings("client"), alone("worker"))
+	require.Empty(t, alone("loner"), "the two people resolve different scopes on requests of their own, or this test proves nothing")
+
+	// The server acting for one of "client"'s rows in worker's name. This is
+	// the request's first resolution.
+	marked := auth.ContextWithUnattendedAccount(borrowedRequest(e, "worker"), "client")
+	require.True(t, e.accountScopeFor(marked).admits("client"))
+
+	// Inside it, the server borrows a second person. The mark is worker's, so
+	// the second person's context carries none.
+	nested := auth.ContextWithUserActor(marked, "loner")
+	_, markedForThem := auth.UnattendedAccountFromContext(nested)
+	require.False(t, markedForThem)
+	require.Equal(t, alone("worker"), scopeAccounts(e.accountScopeFor(nested)),
+		"the nested borrow inherits the request's scope, which is the first person's unmarked scope")
 }
 
 func TestTheClusterOwnerEscapeDoesNotOpenAClientsRows(t *testing.T) {
@@ -484,6 +521,54 @@ func TestAnUndeclaredKindIsCutForAJudgedReaderOnly(t *testing.T) {
 	require.Equal(t, before+1, hits(), "the judged reader's read was not answered from the shared entry")
 }
 
+// TestAPageOfAnUndeclaredKindWithAClientsRowsComesBackFull is
+// TestAPageOfAKindWithAClientsRowsComesBackFull for a kind that declares no
+// tier (review item M1 of Task B2). Such a kind gets no tier predicate to
+// carry the boundary, so the boundary node is ANDed onto the plan's root by
+// itself (enforceRowAuthzOnPlan). Were it left to the row gate, the newest
+// ten agents would be half the client's, the gate would drop them after the
+// window was cut, and the short page would read as exhaustion.
+func TestAPageOfAnUndeclaredKindWithAClientsRowsComesBackFull(t *testing.T) {
+	e := boundaryCast(t)
+	const agent = "v1:agents:agent"
+	require.Nil(t, rowAuthzDeclFor(agent), "the agent kind declares no tier")
+	self := map[string]bool{}
+	// Written alternately, so the newest-first order interleaves the two
+	// accounts all the way down.
+	for i := 0; i < 15; i++ {
+		seedRowIn(t, e, agent, fmt.Sprintf("agent-client-%02d", i), "ownerUserId", "agent-builder", "client",
+			map[string]any{"name": fmt.Sprintf("Client %02d", i), "kind": "specialist", "active": true})
+		if i < 12 {
+			id := fmt.Sprintf("agent-self-%02d", i)
+			self[id] = true
+			seedRowIn(t, e, agent, id, "ownerUserId", "agent-builder", "self",
+				map[string]any{"name": fmt.Sprintf("Primary %02d", i), "kind": "specialist", "active": true})
+		}
+	}
+
+	page := func(cursor string) (*ExecuteResult, []string) {
+		t.Helper()
+		res, err := e.Execute(ContextWithCursor(ownSession(t, e, "dev", auth.RoleDeveloper), cursor), `query allAgents()`)
+		require.NoError(t, err)
+		ids := []string{}
+		for _, id := range res.Bundle.GetRootIds() {
+			ids = append(ids, BareShortId(id))
+		}
+		return res, ids
+	}
+	first, firstIDs := page("")
+	require.Len(t, firstIDs, 10, "a full first page: the client's agents were cut in SQL, before the window")
+	require.NotEmpty(t, first.GetMeta().Cursor, "a full page continues")
+	second, secondIDs := page(first.GetMeta().Cursor)
+	require.Len(t, secondIDs, 2, "the rest of the primary account's agents")
+	require.Empty(t, second.GetMeta().Cursor, "and then the read is exhausted")
+	for _, id := range append(firstIDs, secondIDs...) {
+		require.True(t, self[id], "%s is not the primary account's", id)
+		delete(self, id)
+	}
+	require.Empty(t, self, "every primary account agent once")
+}
+
 func TestBeingAddedOpensTheClientsRowsOnAnotherReplica(t *testing.T) {
 	a, b, _, _, _ := livenessEngines(t)
 	t.Cleanup(a.cache.close)
@@ -505,6 +590,112 @@ func TestBeingAddedOpensTheClientsRowsOnAnotherReplica(t *testing.T) {
 	_, err = accessChange(t, a, "client-owner", clientOwnerRole, "client", map[string]any{"operation": "members", "userIds": []string{"dev"}, "remove": true})
 	require.NoError(t, err)
 	require.False(t, readOnB(), "and the next read after the removal closes it again: no cached answer outlives it")
+}
+
+// TestAClientsDenyOnItsOwnGroupBindsAPlacedPrimaryPersonsReads is review item
+// I1 of Task B2: the four places where a person the boundary judges stops
+// being answered as an organization operator. The boundary predicate cuts a
+// client account a person is not in, so those four are seen only when the
+// person IS in the account and the account's own decision refuses them. A
+// client's deny on its own group binds a primary person it placed, in
+// decisions about that account (TestAClientGroupsDenyBindsThePrimaryOwnerInThatAccountAndNowhereElse);
+// here it must bind their reads too:
+//
+//	(a) a page of sitesAll leaves the account's sites out in SQL, so every
+//	    page but the last comes back full (accountScopeComparisonBase's member
+//	    path, which asks organizationReadAllows per account);
+//	(b) the row gate refuses the account's site (rowAuthzAdmitsMode's
+//	    organization arm, the same organizationReadAllows);
+//	(c) a page read before the deny is not answered from the cache after it,
+//	    because the key carries the person's decision per account
+//	    (organizationAuthorizationFingerprint).
+//
+// Over two engines: the deny is written on A and every read is made on B,
+// whose cache nothing written on A invalidates. The capability catalog is the
+// compiled one, under which the cluster owner reads data and Deployables by
+// role (clientGroupWorld's fake catalog grants no data read, so nobody reads
+// a site there).
+func TestAClientsDenyOnItsOwnGroupBindsAPlacedPrimaryPersonsReads(t *testing.T) {
+	a, b, _, _, _ := livenessEngines(t)
+	t.Cleanup(a.cache.close)
+	t.Cleanup(b.cache.close)
+	seedHierarchy(t, a)
+	previousGrants, previousMembers := auth.InstalledGrantSource(), auth.InstalledMembershipSource()
+	b.InstallGrantResolution()
+	t.Cleanup(func() { auth.SetGrantSource(previousGrants); auth.SetMembershipSource(previousMembers) })
+	seedAccountOwnedBy(t, a, "primary-owner", auth.RoleOwner, "self", "Primary")
+	// Hostnames alternate between the two accounts in sitesAll's order.
+	self := map[string]bool{}
+	for i := 0; i < 15; i++ {
+		seedSiteFor(t, a, fmt.Sprintf("h%02d-client", 2*i), "client-owner", "client")
+		if i < 12 {
+			id := fmt.Sprintf("h%02d-self", 2*i+1)
+			self[id] = true
+			seedSiteFor(t, a, id, "primary-owner", "self")
+		}
+	}
+	// A page of ten, so that the read is paginated over the rows above.
+	b.config.MaxWindow = 10
+	admit(t, a, "primary-owner")
+	reader := func() context.Context { return ownSession(t, b, "primary-owner", auth.RoleOwner) }
+	page := func(cursor string) (ids []string, next string) {
+		t.Helper()
+		res, err := b.Execute(ContextWithCursor(reader(), cursor), `query sitesAll()`)
+		require.NoError(t, err)
+		for _, id := range res.Bundle.GetRootIds() {
+			ids = append(ids, BareShortId(id))
+		}
+		return ids, res.GetMeta().Cursor
+	}
+	hasClientSite := func(ids []string) bool {
+		for _, id := range ids {
+			if strings.HasSuffix(id, "-client") {
+				return true
+			}
+		}
+		return false
+	}
+	hits := func() float64 { return metrics.ResultCacheQueryReadValue("sitesAll", true) }
+
+	// Before the deny the placed person reads the account's sites, and the
+	// first page is cached on B.
+	first, _ := page("")
+	require.True(t, hasClientSite(first), "precondition: the account the person is placed in shows them its sites")
+	require.True(t, gateAdmitsStored(t, b, reader(), conceptPlatformSite, "h00-client"), "precondition: the gate admits the account's site")
+	before := hits()
+	page("")
+	require.Equal(t, before+1, hits(), "precondition: the first page is answered from B's cache")
+
+	// The client denies Deployables to its own group, on A.
+	writeGrant(t, a, auth.SubjectKindGroup, "acct-client", auth.VerbRead, clientGroupApp, auth.GrantDeny)
+	require.False(t, decideAbout(t, b, "primary-owner", auth.RoleOwner, "client", auth.VerbRead, clientGroupApp).Held,
+		"precondition: on B the account's deny keeps the placed person out of its Deployables")
+
+	// (c) The page cached before the deny is not the answer after it.
+	before = hits()
+	page("")
+	require.Equal(t, before, hits(), "(c) the first page read before the deny was answered from the cache after it")
+
+	// (b) The gate refuses the account's site.
+	require.False(t, gateAdmitsStored(t, b, reader(), conceptPlatformSite, "h00-client"), "(b) the row gate admits a site of an account whose own decision refuses the person")
+
+	// (a) Every page leaves the account's sites out and every page but the
+	// last is full.
+	cursor, pages := "", 0
+	for {
+		ids, next := page(cursor)
+		pages++
+		require.False(t, hasClientSite(ids), "(a) page %d carries a site of the account that denied the person: %v", pages, ids)
+		for _, id := range ids {
+			delete(self, id)
+		}
+		if next == "" {
+			break
+		}
+		require.Len(t, ids, 10, "(a) page %d is short but continues: the account's sites were cut after the window", pages)
+		cursor = next
+	}
+	require.Empty(t, self, "(a) a primary account site was never listed")
 }
 
 func TestAnExpansionNamesNoRowOfAClientThePersonIsNotIn(t *testing.T) {
