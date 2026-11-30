@@ -59,6 +59,9 @@ func TestOnlyTheServersOwnEntryPointsMarkUnattendedWork(t *testing.T) {
 		"component/auth/unattended.go":        true, // the definition
 		"component/server/shopper_handler.go": true, // a shopper's form on a deployable
 		"component/server/access_handler.go":  true, // an access-code call on a deployable
+		// merchantContext, the wholesale pack's one borrow of a store's merchant
+		// for the pack's own work on a row of the store (Task B9, row 27).
+		"packs/wholesalepack/entitlement.go": true,
 	}
 
 	out, err := exec.Command("git", "ls-files", "--", "*.go").Output()
