@@ -408,6 +408,19 @@ func TestTheStoresPeopleActOnASiteWhoseOwnerIsNotInTheAccount(t *testing.T) {
 		t.Fatalf("a refused application wrote %d versions", n)
 	}
 
+	// THE MARK IS THE BORROW'S, NOT THE CALLER'S: dev, the site's owner,
+	// signed in as themselves and holding the part, is refused before
+	// anything is written in the site owner's name, although that write
+	// would be marked. Today the organization gate refuses first
+	// (capability_not_held), and publishAdmission's read of the site as dev
+	// would refuse next; a placement refusal here would mean the borrowed
+	// write had been tried. The count of versions below holds the three the
+	// store's person publishes, and no fourth.
+	if _, err := eng.Execute(asDecider(t, eng, c.dev), `builtin wholesalePublishDocument(siteId: `+quote(c.site)+`, storeId: `+quote(c.store)+
+		`, kind: "terms", label: "terms by dev", body: "Mine.")`); err == nil || errors.Is(err, memql.ErrClientAccountNotJoined) {
+		t.Fatalf("dev, signed in, published acme's document: %v, want dev refused before the write", err)
+	}
+
 	// THE STORE'S PERSON PUBLISHES the three documents the store's terms rule
 	// needs, then adds a buyer by hand.
 	staff := asDecider(t, eng, c.clientOwner)
