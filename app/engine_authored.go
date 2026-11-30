@@ -18,6 +18,9 @@ package app
 //     on every replica, durably;
 //   - the global kill switch to v1:identity:clusterSettings
 //     .authoredAutomationsEnabled, so a single flag halts every node;
+//   - the trigger gate to the engine's client boundary, so an event hands an
+//     automation of a person the boundary judges only a row that person may
+//     read or a row of the account the automation belongs to;
 //   - the activation audit sink to the identity audit logger.
 //
 // The cluster owner gate (which node runs an owner's SCHEDULED automations) is
@@ -104,6 +107,13 @@ func (a *App) wireAuthoredRuntime() {
 		GlobalGate: func() bool {
 			return a.authoredAutomationsEnabledFlag()
 		},
+		// TriggerGate: an event hands an authored automation the triggering
+		// row's fields before anything runs under its author, so the engine is
+		// asked first whether the row is the automation's to see (client
+		// approval, Task B7; memql.MemQLEngine.AuthoredTriggerAllowed). A row
+		// with no account, and an owner the client boundary does not judge,
+		// pass as before.
+		TriggerGate: automations.AuthoredTriggerGate(a.engine),
 	})
 	if err != nil {
 		a.Logger.Warn("authored runtime scheduler not wired -- authored automations will not fire",
