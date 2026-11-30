@@ -109,7 +109,8 @@ func accountContentConcept(concept string) bool {
 
 // ownRowField answers the owner field of an OWN-ROW KIND, and whether concept
 // is one: a kind on the owned tier whose owner is a named field other than the
-// row's own id, and that is not an organization kind.
+// row's own id, that is not an organization kind, and that is not the server's
+// record of an organization row.
 //
 // It is the one definition of "a person's own row", for the predicate below
 // and for the write rules: on such a kind the row whose owner field names the
@@ -123,16 +124,53 @@ func accountContentConcept(concept string) bool {
 // ones that name them. What the server does for such a row in its owner's name
 // is a different question, and the unattended mark answers it
 // (approvedOperatorAccounts).
+//
+// NOR IS THE SERVER'S RECORD OF AN ORGANIZATION ROW (serverRecordOfAnOrganizationRow).
+// A call's room, key, seat, queue entry, history and report, and a visitor's
+// access session, follow their site and name the site's owner only because
+// the server wrote them under that owner's borrowed authority. They are the
+// site's records, so a primary person outside the client account does not
+// reach them by being named in them, as they do not reach the site itself.
+// A row a person makes for themselves under a site stays theirs: a preview
+// grant names the operator who asked for it, in their own session, and is not
+// server-written.
 func ownRowField(concept string) (field string, ok bool) {
 	decl := rowAuthzDeclFor(concept)
 	if decl == nil || decl.Tier != langparser.RowAuthzOwned {
 		return "", false
 	}
 	owner := strings.TrimSpace(decl.Owner)
-	if owner == "" || owner == langparser.RowAuthzSelfOwnedField || organizationKind(concept) {
+	if owner == "" || owner == langparser.RowAuthzSelfOwnedField || organizationKind(concept) || serverRecordOfAnOrganizationRow(concept) {
 		return "", false
 	}
 	return owner, true
+}
+
+// serverRecordOfAnOrganizationRow reports whether concept's rows are the
+// server's records of an organization row: the concept is @serverWritten, so
+// no person writes its rows, and the parent its `via` follows
+// (accountParentConcept, the engine's one resolution of a via parent) is an
+// organization kind.
+//
+// @serverWritten is the declared marker that tells the two apart, and it is
+// the honest one. A server-written row names a person only because a handler
+// stamped whoever it was acting for. A row a person makes is written in their
+// own call: a preview grant (v1:platform:sitePreviewGrant) and what the engine
+// observed of the exercise they ran (sitePreviewObservation) are such rows,
+// neither is server-written, and both stay their maker's.
+//
+// One step up only, as the ruling reads (client approval step 1, Task B2,
+// review item M7): every such kind follows its site directly. A grandchild
+// would follow a record, which this does not classify, and
+// TestTheRowsThatFollowAnOrganizationRowAreClassified fails on a new kind
+// under an organization row until somebody decides which it is.
+func serverRecordOfAnOrganizationRow(concept string) bool {
+	c, err := memorynodes.Get(strings.TrimSpace(concept))
+	if err != nil || c == nil || !c.ServerWritten {
+		return false
+	}
+	parent := accountParentConcept(c)
+	return parent != "" && organizationKind(parent)
 }
 
 // contentEngine is the engine the package-level row gate reaches through the

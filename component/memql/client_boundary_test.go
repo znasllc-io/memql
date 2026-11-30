@@ -13,6 +13,7 @@ import (
 
 	"github.com/znasllc-io/memql/component/auth"
 	memorynodes "github.com/znasllc-io/memql/component/database/memory-nodes"
+	langparser "github.com/znasllc-io/memql/component/language/parser"
 	"github.com/znasllc-io/memql/core/common"
 )
 
@@ -185,6 +186,7 @@ func TestTheOwnRowKindsAreTheOwnedKindsThatAreNotOrganizationKinds(t *testing.T)
 	for _, concept := range []string{
 		"v1:notes:note", "v1:library:file", "v1:work:run", "v1:work:goal",
 		"v1:library:artifact", "v1:compose:recipe", "v1:campaigns:singleSendReceipt",
+		"v1:platform:sitePreviewGrant",
 	} {
 		field, own := ownRowField(concept)
 		require.True(t, own, "%s is a person's own row", concept)
@@ -199,6 +201,8 @@ func TestTheOwnRowKindsAreTheOwnedKindsThatAreNotOrganizationKinds(t *testing.T)
 		"v1:campaigns:recipient":        "a record kind",
 		"v1:platform:packageDeployment": "a record kind",
 		"v1:pipelines:run":              "a record kind",
+		"v1:calls:room":                 "the server's record of its site, written under the site owner's borrowed authority",
+		"v1:platform:siteAccessSession": "the server's record of its site",
 		"v1:commerce:quote":             "the cluster-owner tier names no owner",
 		"v1:agents:agent":               "it declares no tier",
 		"v1:nowhere:nothing":            "it is not a concept",
@@ -214,6 +218,69 @@ func TestTheOwnRowKindsAreTheOwnedKindsThatAreNotOrganizationKinds(t *testing.T)
 			require.False(t, organizationKind(concept), "%s is an organization kind and an own-row kind at once", concept)
 		}
 	}
+}
+
+// TestTheRowsThatFollowAnOrganizationRowAreClassified holds every kind whose
+// rows follow an organization row and name a person to a decision (review
+// item M7 of Task B2): each is the server's record of that row, which is never
+// its owner's own row, or a row its owner makes for themselves, which always
+// is (serverRecordOfAnOrganizationRow). A new such kind is on neither list and
+// fails here until somebody decides which it is, and makes its declaration say
+// so: a record is @serverWritten, and a row a person makes is not.
+func TestTheRowsThatFollowAnOrganizationRowAreClassified(t *testing.T) {
+	if _, err := LoadUnifiedConcepts(nil); err != nil {
+		t.Fatalf("LoadUnifiedConcepts: %v", err)
+	}
+	records := map[string]bool{"v1:platform:siteAccessSession": true}
+	for _, kind := range []string{
+		"agentAdmissionState", "agentPortrait", "bookingPage", "commerceState", "credential",
+		"delegationState", "familyState", "history", "historyReceipt", "historySync",
+		"invitationBudget", "invitationLink", "invitationReceipt", "key", "mediaSignalState",
+		"messageReceipt", "observationState", "policy", "processingRate", "processingReceipt",
+		"processingState", "queueEntry", "reportAccessAudit", "reportCase", "resourceState",
+		"room", "scheduledCall", "seat", "session", "simulatedWalletEntry", "workflowQuestion",
+		"workflowState",
+	} {
+		records["v1:calls:"+kind] = true
+	}
+	ownRows := map[string]string{
+		"v1:platform:sitePreviewGrant":       "the operator who asked mints it for themselves, in their own session",
+		"v1:platform:sitePreviewObservation": "it records the exercise its owner ran, stamped from their own call",
+	}
+	seen := map[string]bool{}
+	for _, concept := range sortedConceptNames() {
+		c, err := memorynodes.Get(concept)
+		if err != nil || c == nil || organizationKind(concept) {
+			continue
+		}
+		parent := accountParentConcept(c)
+		decl := rowAuthzDeclFor(concept)
+		if parent == "" || !organizationKind(parent) || decl == nil || decl.Tier != langparser.RowAuthzOwned {
+			continue
+		}
+		if owner := strings.TrimSpace(decl.Owner); owner == "" || owner == langparser.RowAuthzSelfOwnedField {
+			continue
+		}
+		seen[concept] = true
+		_, own := ownRowField(concept)
+		switch {
+		case records[concept]:
+			require.True(t, c.ServerWritten, "%s is listed as the server's record of its %s, so its declaration must say @serverWritten", concept, parent)
+			require.False(t, own, "%s is the server's record of its %s, never its owner's own row", concept, parent)
+		case ownRows[concept] != "":
+			require.False(t, c.ServerWritten, "%s is listed as a row its owner makes (%s), so it cannot be @serverWritten", concept, ownRows[concept])
+			require.True(t, own, "%s stays its maker's own row: %s", concept, ownRows[concept])
+		default:
+			t.Errorf("%s follows a %s row and names a person, and nobody has decided what it is: if the server writes it for the row, declare it @serverWritten and list it in records; if a person makes it for themselves, list it in ownRows and say why", concept, parent)
+		}
+	}
+	for concept := range records {
+		require.True(t, seen[concept], "%s is listed as the server's record of an organization row but no longer follows one, or no longer names a person", concept)
+	}
+	for concept := range ownRows {
+		require.True(t, seen[concept], "%s is listed as a row its owner makes under an organization row but no longer follows one", concept)
+	}
+	t.Logf("%d kinds follow an organization row and name a person: %d records, %d rows their owners make", len(seen), len(records), len(ownRows))
 }
 
 func TestWhoTheBoundaryJudges(t *testing.T) {

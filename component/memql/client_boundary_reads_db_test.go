@@ -458,41 +458,63 @@ func TestARecordAPersonMadeInAClientAccountIsNotTheirOwnRow(t *testing.T) {
 	seedRowIn(t, e, "v1:pipelines:run", "run-third", "ownerUserId", userRef("dev"), "third",
 		map[string]any{"status": "queued", "queuedAt": "2026-11-01T10:00:00Z"})
 	seedRowIn(t, e, "v1:notes:note", "note-third", "ownerUserId", userRef("dev"), "third", map[string]any{"title": "Mine", "body": "In third"})
+	// Under a site dev built in "third": a call's room, which the server
+	// writes under the site owner's borrowed authority and which is therefore
+	// the site's record (serverRecordOfAnOrganizationRow), and a preview grant
+	// dev minted for themselves, which stays dev's own row.
+	seedSiteFor(t, e, "site-dev-third", "dev", "third")
+	site := conceptPlatformSite + ":site-dev-third"
+	seedRowIn(t, e, "v1:calls:room", "room-third", "ownerUserId", userRef("dev"), "third",
+		map[string]any{"siteId": site, "status": "open", "mediaRoom": "room-third"})
+	seedRowIn(t, e, "v1:platform:sitePreviewGrant", "grant-third", "ownerUserId", userRef("dev"), "third", map[string]any{
+		"siteId": site, "tokenHash": strings.Repeat("a", 64), "candidateRef": "blob://sites/site-dev-third/v2/",
+		"issuedAt": "2026-11-01T10:00:00Z", "expiresAt": "2026-11-01T10:30:00Z",
+	})
 
-	type answer struct{ note, delivery, run bool }
+	type answer struct{ note, delivery, run, room, grant bool }
 	reads := func(ctx func() context.Context, withBrowse bool) answer {
 		t.Helper()
+		// No client reads a call's rows (clientUnreadableConcepts): the calls
+		// store reads them at internal origin, under the actor it was handed,
+		// and that is where the boundary decides them.
+		store := func() context.Context { return auth.ContextWithInternalOrigin(ctx()) }
 		got := answer{
 			note:     rootsVisibleTo(t, e, ctx(), `query notes()`)["note-third"],
 			delivery: rootsVisibleTo(t, e, ctx(), `query deliveriesForCampaign(campaignId: "campaign-third")`)["delivery-third"],
 			run:      rootsVisibleTo(t, e, ctx(), `query pipelineRunsForOwner()`)["run-third"],
+			room:     rootsVisibleTo(t, e, store(), rawRead("v1:calls:room"))["room-third"],
+			grant:    rootsVisibleTo(t, e, ctx(), `query sitePreviewGrantById(grantId: "grant-third")`)["grant-third"],
 		}
 		// Every other path gives the same answer.
 		require.Equal(t, got.note, rootsVisibleTo(t, e, ctx(), rawRead("v1:notes:note"))["note-third"], "a raw read of the note")
 		require.Equal(t, got.delivery, rootsVisibleTo(t, e, ctx(), rawRead("v1:campaigns:delivery"))["delivery-third"], "a raw read of the delivery")
 		require.Equal(t, got.run, rootsVisibleTo(t, e, ctx(), rawRead("v1:pipelines:run"))["run-third"], "a raw read of the run")
+		require.Equal(t, got.grant, rootsVisibleTo(t, e, ctx(), rawRead("v1:platform:sitePreviewGrant"))["grant-third"], "a raw read of the grant")
 		if withBrowse {
 			require.Equal(t, got.run, rootsVisibleTo(t, e, ctx(), `query pipelineRunsBrowseAll()`)["run-third"], "the developer browse")
 		}
 		require.Equal(t, got.note, gateAdmitsStored(t, e, ctx(), "v1:notes:note", "note-third"), "the gate on the note")
 		require.Equal(t, got.delivery, gateAdmitsStored(t, e, ctx(), "v1:campaigns:delivery", "delivery-third"), "the gate on the delivery")
 		require.Equal(t, got.run, gateAdmitsStored(t, e, ctx(), "v1:pipelines:run", "run-third"), "the gate on the run")
+		require.Equal(t, got.room, gateAdmitsStored(t, e, store(), "v1:calls:room", "room-third"), "the gate on the room")
+		require.Equal(t, got.grant, gateAdmitsStored(t, e, ctx(), "v1:platform:sitePreviewGrant", "grant-third"), "the gate on the grant")
 		return got
 	}
 
 	own := func() context.Context { return ownSession(t, e, "dev", auth.RoleDeveloper) }
-	require.Equal(t, answer{note: true}, reads(own, true), "dev's own note; neither record of an account dev is not in")
+	require.Equal(t, answer{note: true, grant: true}, reads(own, true),
+		"dev's own note and own preview grant; no record of an account dev is not in, the call's room among them")
 
 	// How the server reads in a row owner's name (Task B9): the same answers.
 	borrowed := func() context.Context { return borrowedRequest(e, "dev") }
-	require.Equal(t, answer{note: true}, reads(borrowed, false), "the server reading in dev's name")
+	require.Equal(t, answer{note: true, grant: true}, reads(borrowed, false), "the server reading in dev's name")
 
-	// Marked as the server's own work for the account, both records are read.
+	// Marked as the server's own work for the account, every record is read.
 	marked := func() context.Context { return auth.ContextWithUnattendedAccount(borrowedRequest(e, "dev"), "third") }
-	require.Equal(t, answer{note: true, delivery: true, run: true}, reads(marked, false), "the server's own work for the account's rows")
+	require.Equal(t, answer{note: true, delivery: true, run: true, room: true, grant: true}, reads(marked, false), "the server's own work for the account's rows")
 
 	placeStaff(t, e, "third", "dev", auth.AccountViewer)
-	require.Equal(t, answer{note: true, delivery: true, run: true}, reads(own, true), "once the account admits dev")
+	require.Equal(t, answer{note: true, delivery: true, run: true, room: true, grant: true}, reads(own, true), "once the account admits dev")
 }
 
 func TestAnUndeclaredKindIsCutForAJudgedReaderOnly(t *testing.T) {
