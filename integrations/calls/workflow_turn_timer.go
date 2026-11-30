@@ -54,7 +54,7 @@ func (t *workflowTurnTimers) cancel(id string) {
 
 // Exact in-process wakeups are only hints. Every dispatcher claims the durable
 // intent under native gates, and every active replica may rediscover a timer.
-func (s *Service) scheduleWorkflowTurn(owner string, v *workflowState) {
+func (s *Service) scheduleWorkflowTurn(owner, siteAccount string, v *workflowState) {
 	t := s.store.turnTimers
 	id, key, due := v.ID, workflowDigest(v.Mute.Request), v.Mute.TimerDue
 	t.mu.Lock()
@@ -80,17 +80,17 @@ func (s *Service) scheduleWorkflowTurn(owner string, v *workflowState) {
 		t.mu.Unlock()
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
-		_ = s.workflowReconcileMute(ctx, owner, id)
+		_ = s.workflowReconcileMute(ctx, owner, siteAccount, id)
 	})
 }
 
-func (s *Service) fireWorkflowTurnTimer(ctx context.Context, owner string, hint *workflowState) error {
-	room, err := s.store.roomByID(memql.ContextWithFreshRead(ctx), owner, hint.Run.RoomID)
+func (s *Service) fireWorkflowTurnTimer(ctx context.Context, owner, siteAccount string, hint *workflowState) error {
+	room, err := s.store.roomByID(memql.ContextWithFreshRead(ctx), owner, siteAccount, hint.Run.RoomID)
 	if err != nil {
 		return err
 	}
 	if room == nil {
-		return s.workflowMuteMissingRoom(ctx, owner, hint)
+		return s.workflowMuteMissingRoom(ctx, owner, siteAccount, hint)
 	}
 	// Replacing a microphone, republishing under a different participant SID, or
 	// losing the next step's required media must never redirect a timed effect.
@@ -101,29 +101,29 @@ func (s *Service) fireWorkflowTurnTimer(ctx context.Context, owner string, hint 
 	}
 	defer release()
 	fresh := memql.ContextWithFreshRead(ctx)
-	v, err := s.store.workflowState(fresh, owner, hint.ID)
+	v, err := s.store.workflowState(fresh, owner, siteAccount, hint.ID)
 	if err != nil || v == nil || v.Mute == nil || !v.Mute.waitingForTimer() || workflowDigest(v.Mute.Request) != workflowDigest(hint.Mute.Request) {
 		return err
 	}
-	room, err = s.store.roomByID(fresh, owner, v.Run.RoomID)
+	room, err = s.store.roomByID(fresh, owner, siteAccount, v.Run.RoomID)
 	if err != nil {
 		return err
 	}
 	m := v.Mute
 	now := s.now()
 	if now.Before(m.TimerDue) {
-		s.scheduleWorkflowTurn(owner, v)
+		s.scheduleWorkflowTurn(owner, siteAccount, v)
 		return nil
 	}
 	reject := func(reason string) error {
 		workflowMuteFinish(v, "cancelled", reason)
 		v.Run.Revision++
-		return s.store.saveWorkflow(fresh, owner, v, now)
+		return s.store.saveWorkflow(fresh, owner, siteAccount, v, now)
 	}
 	if room == nil || !now.Before(m.ExpiresAt.Add(-10*time.Second)) {
 		return reject("workflow_turn_timer_elapsed")
 	}
-	site := callrules.SiteRef{SiteID: v.SiteID, OwnerUserID: owner}
+	site := callrules.SiteRef{SiteID: v.SiteID, OwnerUserID: owner, AccountID: siteAccount}
 	if err := s.workflowMuteAuthority(fresh, site, *room, v); err != nil {
 		return reject("workflow_authority_changed")
 	}
@@ -146,11 +146,11 @@ func (s *Service) fireWorkflowTurnTimer(ctx context.Context, owner string, hint 
 	m.DispatchUntil = minTime(now.Add(20*time.Second), m.ExpiresAt.Add(-time.Second))
 	v.Run.TurnTimerEndsAt = nil
 	workflowMuteStatus(v, "pending", "")
-	if err = s.store.saveWorkflow(fresh, owner, v, now); err != nil {
+	if err = s.store.saveWorkflow(fresh, owner, siteAccount, v, now); err != nil {
 		return err
 	}
 	// Only the successful durable claimant may deliver provider commands.
 	release()
-	s.workflowDispatchMute(ctx, owner, v.ID, workflowDigest(m.Request))
-	return s.workflowReconcileMute(ctx, owner, v.ID)
+	s.workflowDispatchMute(ctx, owner, siteAccount, v.ID, workflowDigest(m.Request))
+	return s.workflowReconcileMute(ctx, owner, siteAccount, v.ID)
 }

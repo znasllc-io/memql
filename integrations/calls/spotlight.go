@@ -116,5 +116,5 @@ func (s *Service) setSpotlight(ctx context.Context, sess callrules.Session, req 
 	state = spotlightState{Revision: id.NewShortId(), Seat: r.Seat, Identity: r.Identity, JoinedAt: target.JoinedAt,
 		RequestID: r.RequestID, RequestDigest: digest, Window: window}
 	data, _ := json.Marshal(state)
-	return s.store.updateRoom(fresh, h.site.OwnerUserID, room, map[string]any{"spotlightData": string(data)}, memql.VersionTimeAfter(room.Version, s.now()))
+	return s.store.updateRoom(fresh, h.site.OwnerUserID, h.site.AccountID, room, map[string]any{"spotlightData": string(data)}, memql.VersionTimeAfter(room.Version, s.now()))
 }

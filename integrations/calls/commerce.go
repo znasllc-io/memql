@@ -64,7 +64,7 @@ func (s *Service) accountCommerce(ctx context.Context, site callrules.SiteRef, t
 	if err != nil {
 		return callrules.AccountResult{}, err
 	}
-	v, err := s.store.commerceState(fresh, site.OwnerUserID, site.SiteID, h.row.KeyID)
+	v, err := s.store.commerceState(fresh, site.OwnerUserID, site.AccountID, site.SiteID, h.row.KeyID)
 	if err != nil {
 		return callrules.AccountResult{}, err
 	}
@@ -132,7 +132,7 @@ func (s *Service) accountCommerce(ctx context.Context, site callrules.SiteRef, t
 			o.CostCents = verificationCost
 			o.Status = "not_started"
 		} else {
-			wallet, err := s.simulatedWallet(fresh, site.OwnerUserID, site.SiteID, h.row.KeyID)
+			wallet, err := s.simulatedWallet(fresh, site.OwnerUserID, site.AccountID, site.SiteID, h.row.KeyID)
 			if err != nil {
 				return callrules.AccountResult{}, err
 			}
@@ -166,7 +166,7 @@ func (s *Service) accountCommerce(ctx context.Context, site callrules.SiteRef, t
 			o.DispatchClaimed = true
 		}
 		v.Operations = append(v.Operations, o)
-		if err = s.store.saveCommerce(fresh, site.OwnerUserID, v, s.now()); err != nil {
+		if err = s.store.saveCommerce(fresh, site.OwnerUserID, site.AccountID, v, s.now()); err != nil {
 			return callrules.AccountResult{}, err
 		}
 		unlock()
@@ -195,7 +195,7 @@ func (s *Service) accountCommerce(ctx context.Context, site callrules.SiteRef, t
 		if changed {
 			// A recorded failure must survive the refusal, and a cleared count the
 			// result; both are saved under the gates this request already holds.
-			if err = s.store.saveCommerce(fresh, site.OwnerUserID, v, s.now()); err != nil {
+			if err = s.store.saveCommerce(fresh, site.OwnerUserID, site.AccountID, v, s.now()); err != nil {
 				return callrules.AccountResult{}, err
 			}
 		}
@@ -205,7 +205,7 @@ func (s *Service) accountCommerce(ctx context.Context, site callrules.SiteRef, t
 		if err = s.completeMockCommerce(fresh, c, site, v, o, req); err != nil {
 			return callrules.AccountResult{}, err
 		}
-		if err = s.store.saveCommerce(fresh, site.OwnerUserID, v, s.now()); err != nil {
+		if err = s.store.saveCommerce(fresh, site.OwnerUserID, site.AccountID, v, s.now()); err != nil {
 			return callrules.AccountResult{}, err
 		}
 		unlock()
@@ -314,11 +314,11 @@ func (s *Service) creditCommerceCheckout(ctx context.Context, site callrules.Sit
 	if o.Status != "paid" {
 		return nil
 	}
-	if err := s.store.saveCommerce(ctx, site.OwnerUserID, v, s.now()); err != nil {
+	if err := s.store.saveCommerce(ctx, site.OwnerUserID, site.AccountID, v, s.now()); err != nil {
 		return err
 	}
 	id := callrules.HistoryDigest(nil, "commerce-credit", site.SiteID, v.KeyID, o.ID)[:32]
-	existing, err := s.store.simulatedWalletEntryByID(ctx, site.OwnerUserID, id)
+	existing, err := s.store.simulatedWalletEntryByID(ctx, site.OwnerUserID, site.AccountID, id)
 	if err != nil {
 		return err
 	}
@@ -328,7 +328,7 @@ func (s *Service) creditCommerceCheckout(ctx context.Context, site callrules.Sit
 		}
 		return nil
 	}
-	previous, err := s.simulatedWallet(ctx, site.OwnerUserID, site.SiteID, v.KeyID)
+	previous, err := s.simulatedWallet(ctx, site.OwnerUserID, site.AccountID, site.SiteID, v.KeyID)
 	if err != nil {
 		return err
 	}
@@ -343,7 +343,7 @@ func (s *Service) creditCommerceCheckout(ctx context.Context, site callrules.Sit
 		return fundingConflict("balance_limit")
 	}
 	entry.BalanceCents += o.AmountCents
-	return s.store.createSimulatedWalletEntry(ctx, site.OwnerUserID, entry)
+	return s.store.createSimulatedWalletEntry(ctx, site.OwnerUserID, site.AccountID, entry)
 }
 
 // Verification spends only the customer-funded margin AFTER conservatively

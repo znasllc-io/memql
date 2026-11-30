@@ -81,7 +81,7 @@ func (s *Service) workflowAdmittedAgentFacilitator(ctx context.Context, room roo
 	if json.Unmarshal([]byte(seat.AgentData), &proof) != nil || proof.GrantID == "" {
 		return false, nil
 	}
-	d, err := s.store.delegation(ctx, room.OwnerUserID, proof.GrantID)
+	d, err := s.store.delegation(ctx, room.OwnerUserID, room.AccountID, proof.GrantID)
 	if err != nil {
 		return false, err
 	}
@@ -103,11 +103,11 @@ func (s *Service) workflowRestoreFacilitator(ctx context.Context, room roomRow, 
 	if a == nil || a.SeatID == "" {
 		if v.Run != nil && v.Run.Bindings["facilitator"] != "" && v.Run.Bindings["facilitator"] != room.HostSeatID {
 			workflowSetFacilitator(v, room, nil, s.now())
-			return s.store.saveWorkflow(ctx, room.OwnerUserID, v, s.now())
+			return s.store.saveWorkflow(ctx, room.OwnerUserID, room.AccountID, v, s.now())
 		}
 		return nil
 	}
-	member, err := s.store.seatByID(ctx, room.OwnerUserID, a.SeatID)
+	member, err := s.store.seatByID(ctx, room.OwnerUserID, room.AccountID, a.SeatID)
 	if err != nil {
 		return err
 	}
@@ -124,7 +124,7 @@ func (s *Service) workflowRestoreFacilitator(ctx context.Context, room roomRow, 
 		}
 	}
 	workflowSetFacilitator(v, room, nil, s.now())
-	return s.store.saveWorkflow(ctx, room.OwnerUserID, v, s.now())
+	return s.store.saveWorkflow(ctx, room.OwnerUserID, room.AccountID, v, s.now())
 }
 
 func (s *Service) workflowAssignmentAllowed(ctx context.Context, room roomRow, actor seatRow, v *workflowState) bool {
@@ -137,7 +137,7 @@ func (s *Service) workflowAssignmentAllowed(ctx context.Context, room roomRow, a
 	if !s.workflowEligibleFacilitator(ctx, room, actor, v.Run) {
 		return false
 	}
-	site := callrules.SiteRef{SiteID: room.SiteID, OwnerUserID: room.OwnerUserID}
+	site := callrules.SiteRef{SiteID: room.SiteID, OwnerUserID: room.OwnerUserID, AccountID: room.AccountID}
 	return s.workflowAgentAllowed(ctx, site, actor.KeyID, "assign_facilitator") == nil && (v.Run == nil || v.Run.Hold != "human")
 }
 
@@ -167,7 +167,7 @@ func (s *Service) workflowFacilitationView(ctx context.Context, room roomRow, ac
 				return out, nil
 			}
 			var err error
-			current, err = s.store.seatByID(ctx, room.OwnerUserID, target)
+			current, err = s.store.seatByID(ctx, room.OwnerUserID, room.AccountID, target)
 			if err != nil {
 				return nil, err
 			}
@@ -177,7 +177,7 @@ func (s *Service) workflowFacilitationView(ctx context.Context, room roomRow, ac
 		}
 		return out, nil
 	}
-	seats, err := s.store.seatsForRoom(ctx, room.OwnerUserID, room.ID)
+	seats, err := s.store.seatsForRoom(ctx, room.OwnerUserID, room.AccountID, room.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -242,7 +242,7 @@ func (s *Service) workflowAssignFacilitator(ctx context.Context, room roomRow, a
 	}
 	target := &actor
 	if req.Action == "assign_facilitator" {
-		target, err = s.store.seatByID(ctx, room.OwnerUserID, req.FacilitatorSeatID)
+		target, err = s.store.seatByID(ctx, room.OwnerUserID, room.AccountID, req.FacilitatorSeatID)
 		if err != nil {
 			return err
 		}
@@ -252,7 +252,7 @@ func (s *Service) workflowAssignFacilitator(ctx context.Context, room roomRow, a
 	}
 	workflowSetFacilitator(v, room, target, s.now())
 	workflowRecord(v, req, session, v.Facilitation.Revision)
-	return s.store.saveWorkflow(ctx, room.OwnerUserID, v, s.now())
+	return s.store.saveWorkflow(ctx, room.OwnerUserID, room.AccountID, v, s.now())
 }
 
 func (s *Service) workflowFacilitatorOptions(ctx context.Context, site callrules.SiteRef, room roomRow) ([]callrules.WorkflowDefinition, error) {
@@ -260,7 +260,7 @@ func (s *Service) workflowFacilitatorOptions(ctx context.Context, site callrules
 	if err != nil {
 		return nil, err
 	}
-	lib, err := s.store.workflowState(ctx, site.OwnerUserID, workflowStateID(site.SiteID, "library", room.KeyID))
+	lib, err := s.store.workflowState(ctx, site.OwnerUserID, site.AccountID, workflowStateID(site.SiteID, "library", room.KeyID))
 	if err != nil {
 		return nil, err
 	}
@@ -272,7 +272,7 @@ func (s *Service) workflowFacilitatorOptions(ctx context.Context, site callrules
 	}
 	var grant *delegationRow
 	if id := agentContextGrant(ctx); id != "" {
-		grant, err = s.store.delegation(ctx, site.OwnerUserID, id)
+		grant, err = s.store.delegation(ctx, site.OwnerUserID, site.AccountID, id)
 		if err != nil {
 			return nil, err
 		}

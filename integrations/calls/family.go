@@ -45,7 +45,7 @@ func familyPending() error {
 	return callrules.Refuse(callrules.ErrConflict, "family_consent_required", "guardian approval is required before joining")
 }
 func (s *Service) familyRoomState(ctx context.Context, r roomRow) (*familyState, error) {
-	v, e := s.store.family(ctx, r.OwnerUserID, r.ID)
+	v, e := s.store.family(ctx, r.OwnerUserID, r.AccountID, r.ID)
 	if e != nil {
 		return nil, e
 	}
@@ -65,7 +65,7 @@ func (s *Service) familyCurrent(ctx context.Context, site callrules.SiteRef, tok
 	if e != nil {
 		return nil, nil, e
 	}
-	r, e := s.store.roomByID(ctx, site.OwnerUserID, row.RoomID)
+	r, e := s.store.roomByID(ctx, site.OwnerUserID, site.AccountID, row.RoomID)
 	if e != nil {
 		return row, nil, e
 	}
@@ -85,7 +85,7 @@ func (s *Service) familyGuardian(ctx context.Context, site callrules.SiteRef, to
 	if h.row.KeyID != r.KeyID || h.row.RoomID != r.ID || delegatedSeatKind(ctx) != string(callrules.KindPerson) {
 		return nil, accountRefusal("family_guardian_required")
 	}
-	seat, e := s.store.seatByID(ctx, site.OwnerUserID, h.row.SeatID)
+	seat, e := s.store.seatByID(ctx, site.OwnerUserID, site.AccountID, h.row.SeatID)
 	if e != nil {
 		return nil, e
 	}
@@ -120,7 +120,7 @@ func (s *Service) familyInvitation(ctx context.Context, site callrules.SiteRef, 
 		if row == nil {
 			return nil, nil, callrules.ErrNoSession
 		}
-		v, e := s.store.familyForSession(ctx, site.OwnerUserID, site.SiteID, row.ID)
+		v, e := s.store.familyForSession(ctx, site.OwnerUserID, site.AccountID, site.SiteID, row.ID)
 		if e != nil {
 			return nil, row, e
 		}
@@ -136,7 +136,7 @@ func (s *Service) familyInvitation(ctx context.Context, site callrules.SiteRef, 
 	if e != nil {
 		return nil, row, e
 	}
-	rows, e := s.store.familyRows(ctx, site.OwnerUserID, "callsFamilyByToken", map[string]any{"siteId": site.SiteID, "tokenDigest": callrules.Digest(pepper, []byte(invitationToken))})
+	rows, e := s.store.familyRows(ctx, site.OwnerUserID, site.AccountID, "callsFamilyByToken", map[string]any{"siteId": site.SiteID, "tokenDigest": callrules.Digest(pepper, []byte(invitationToken))})
 	if e != nil {
 		return nil, row, e
 	}
@@ -199,7 +199,7 @@ func (s *Service) Family(ctx context.Context, site callrules.SiteRef, token stri
 		}
 	}()
 	fresh := memql.ContextWithFreshRead(ctx)
-	r, e = s.store.roomByID(fresh, site.OwnerUserID, r.ID)
+	r, e = s.store.roomByID(fresh, site.OwnerUserID, site.AccountID, r.ID)
 	if e != nil {
 		return out, e
 	}
@@ -213,7 +213,7 @@ func (s *Service) Family(ctx context.Context, site callrules.SiteRef, token stri
 	if e != nil {
 		return out, e
 	}
-	currentSeat, e := s.store.seatByID(fresh, site.OwnerUserID, guardian.SeatID)
+	currentSeat, e := s.store.seatByID(fresh, site.OwnerUserID, site.AccountID, guardian.SeatID)
 	if e != nil {
 		return out, e
 	}
@@ -227,7 +227,7 @@ func (s *Service) Family(ctx context.Context, site callrules.SiteRef, token stri
 	if !state.Data.ClosingAt.IsZero() && req.Action != "revoke" {
 		return out, familyEnded()
 	}
-	invitations, e := s.store.familyRows(fresh, site.OwnerUserID, "callsFamilyForRoom", map[string]any{"siteId": site.SiteID, "roomId": r.ID})
+	invitations, e := s.store.familyRows(fresh, site.OwnerUserID, site.AccountID, "callsFamilyForRoom", map[string]any{"siteId": site.SiteID, "roomId": r.ID})
 	if e != nil {
 		return out, e
 	}
@@ -249,7 +249,7 @@ func (s *Service) Family(ctx context.Context, site callrules.SiteRef, token stri
 			return out, e
 		}
 		secret := configuredLinks(pepper, operation).GuestToken
-		v, e := s.store.family(fresh, site.OwnerUserID, operation)
+		v, e := s.store.family(fresh, site.OwnerUserID, site.AccountID, operation)
 		if e != nil {
 			return out, e
 		}
@@ -258,7 +258,7 @@ func (s *Service) Family(ctx context.Context, site callrules.SiteRef, token stri
 				return out, accountRefusal("family_invitation_limit")
 			}
 			v = &familyState{ID: operation, SiteID: site.SiteID, RoomID: r.ID, KeyID: r.KeyID, Kind: "invitation", TokenDigest: callrules.Digest(pepper, []byte(secret)), Data: familyData{Status: "pending", ExpiresAt: minTime(s.now().Add(30*time.Minute), r.FundingDeadline)}}
-			if e = s.store.saveFamily(fresh, site.OwnerUserID, v, s.now()); e != nil {
+			if e = s.store.saveFamily(fresh, site.OwnerUserID, site.AccountID, v, s.now()); e != nil {
 				return out, e
 			}
 		}
@@ -268,7 +268,7 @@ func (s *Service) Family(ctx context.Context, site callrules.SiteRef, token stri
 		out.Status = view.Status
 		return out, nil
 	}
-	v, e := s.store.family(fresh, site.OwnerUserID, req.InvitationID)
+	v, e := s.store.family(fresh, site.OwnerUserID, site.AccountID, req.InvitationID)
 	if e != nil {
 		return out, e
 	}
@@ -292,7 +292,7 @@ func (s *Service) Family(ctx context.Context, site callrules.SiteRef, token stri
 			v.Data.ConsentVersion = req.ConsentVersion
 			v.Data.ApprovalCredential = guardian.CredentialID
 			v.Data.RequestDigest = configuredRequestDigest(pepper, "family-consent", req)
-			if e = s.store.saveFamily(fresh, site.OwnerUserID, v, s.now()); e != nil {
+			if e = s.store.saveFamily(fresh, site.OwnerUserID, site.AccountID, v, s.now()); e != nil {
 				return out, e
 			}
 		}
@@ -300,7 +300,7 @@ func (s *Service) Family(ctx context.Context, site callrules.SiteRef, token stri
 		if state.Data.ClosingAt.IsZero() {
 			state.Data.ClosingAt = minTime(s.now(), r.FundingDeadline)
 			state.Data.Reason = "family_consent_revoked"
-			if e = s.store.saveFamily(fresh, site.OwnerUserID, state, s.now()); e != nil {
+			if e = s.store.saveFamily(fresh, site.OwnerUserID, site.AccountID, state, s.now()); e != nil {
 				return out, e
 			}
 		}
@@ -309,7 +309,7 @@ func (s *Service) Family(ctx context.Context, site callrules.SiteRef, token stri
 		v.Data.Status = "revoked"
 		if v.Data.RevokedAt.IsZero() {
 			v.Data.RevokedAt = s.now()
-			if e = s.store.saveFamily(fresh, site.OwnerUserID, v, s.now()); e != nil {
+			if e = s.store.saveFamily(fresh, site.OwnerUserID, site.AccountID, v, s.now()); e != nil {
 				return out, e
 			}
 		}
@@ -343,14 +343,14 @@ func (s *Service) familyChildStatus(ctx context.Context, site callrules.SiteRef,
 	}
 	defer release()
 	fresh := memql.ContextWithFreshRead(ctx)
-	v, e = s.store.family(fresh, site.OwnerUserID, v.ID)
+	v, e = s.store.family(fresh, site.OwnerUserID, site.AccountID, v.ID)
 	if e != nil {
 		return out, e
 	}
 	if v == nil {
 		return out, callrules.ErrNotFound
 	}
-	r, e := s.store.roomByID(fresh, site.OwnerUserID, v.RoomID)
+	r, e := s.store.roomByID(fresh, site.OwnerUserID, site.AccountID, v.RoomID)
 	if e != nil {
 		return out, e
 	}
@@ -361,7 +361,7 @@ func (s *Service) familyChildStatus(ctx context.Context, site callrules.SiteRef,
 		return out, accountRefusal("family_invitation_claimed")
 	}
 	if held != nil {
-		held, e = s.store.sessionByID(fresh, site.OwnerUserID, held.ID)
+		held, e = s.store.sessionByID(fresh, site.OwnerUserID, site.AccountID, held.ID)
 		if e != nil {
 			return out, e
 		}
@@ -387,12 +387,12 @@ func (s *Service) familyChildStatus(ctx context.Context, site callrules.SiteRef,
 			if held.CredentialID != "" || held.KeyID == r.KeyID {
 				return out, accountRefusal("family_separate_device_required")
 			}
-			other, e := s.store.familyForSession(fresh, site.OwnerUserID, site.SiteID, held.ID)
+			other, e := s.store.familyForSession(fresh, site.OwnerUserID, site.AccountID, site.SiteID, held.ID)
 			if e != nil {
 				return out, e
 			}
 			if other != nil {
-				prior, e := s.store.roomByID(fresh, site.OwnerUserID, other.RoomID)
+				prior, e := s.store.roomByID(fresh, site.OwnerUserID, site.AccountID, other.RoomID)
 				if e != nil {
 					return out, e
 				}
@@ -417,7 +417,7 @@ func (s *Service) familyChildStatus(ctx context.Context, site callrules.SiteRef,
 			return out, e
 		}
 		v.SessionID = child.ID
-		if e = s.store.saveFamily(fresh, site.OwnerUserID, v, s.now()); e != nil {
+		if e = s.store.saveFamily(fresh, site.OwnerUserID, site.AccountID, v, s.now()); e != nil {
 			return out, e
 		}
 		// Do not disclose a cookie until its restricted child binding is durable.
@@ -450,7 +450,7 @@ func (s *Service) FamilySession(ctx context.Context, site callrules.SiteRef, tok
 		return nil, e
 	}
 	if row.RoomID != "" {
-		r, e := s.store.roomByID(ctx, site.OwnerUserID, row.RoomID)
+		r, e := s.store.roomByID(ctx, site.OwnerUserID, site.AccountID, row.RoomID)
 		if e != nil {
 			return nil, e
 		}
@@ -469,11 +469,11 @@ func (s *Service) FamilySession(ctx context.Context, site callrules.SiteRef, tok
 			return &callrules.FamilySession{Mode: "mock", Role: "guardian", Status: status}, nil
 		}
 	}
-	v, e := s.store.familyForSession(ctx, site.OwnerUserID, site.SiteID, row.ID)
+	v, e := s.store.familyForSession(ctx, site.OwnerUserID, site.AccountID, site.SiteID, row.ID)
 	if e != nil || v == nil {
 		return nil, e
 	}
-	r, e := s.store.roomByID(ctx, site.OwnerUserID, v.RoomID)
+	r, e := s.store.roomByID(ctx, site.OwnerUserID, site.AccountID, v.RoomID)
 	if e != nil || r == nil {
 		return nil, e
 	}

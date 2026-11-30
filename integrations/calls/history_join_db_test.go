@@ -91,9 +91,9 @@ func TestHistoryJoinPreservesGuestAuthorityRemovalAndAnotherCall(t *testing.T) {
 	require.Len(t, page.Calls, 1)
 	id := page.Calls[0].ID
 	// Even a wrong projection role cannot manufacture live host authority.
-	row, err := cw.svc.store.historyByID(ctx, cw.owner, id)
+	row, err := cw.svc.store.historyByID(ctx, cw.owner, "", id)
 	require.NoError(t, err)
-	require.NoError(t, cw.svc.store.updateHistory(ctx, cw.owner, *row, map[string]any{"role": "host"}, cw.clock.Now()))
+	require.NoError(t, cw.svc.store.updateHistory(ctx, cw.owner, "", *row, map[string]any{"role": "host"}, cw.clock.Now()))
 	fresh, err := cw.svc.Unlock(ctx, cw.ref, cw.keyOf(guest))
 	require.NoError(t, err)
 	joined, returned, err := historyJoin(t, cw.svc, fresh, id)
@@ -318,9 +318,9 @@ func TestHistoryJoinRechecksAuthorityAfterInitialLookup(t *testing.T) {
 				require.NoError(t, err)
 				want = callrules.ErrConflict
 			case "credential-revoked":
-				credential, e := cw.svc.store.credentialByID(ctx, cw.owner, account.result.Credentials[0].ID)
+				credential, e := cw.svc.store.credentialByID(ctx, cw.owner, "", account.result.Credentials[0].ID)
 				require.NoError(t, e)
-				require.NoError(t, cw.svc.store.updateCredential(ctx, cw.owner, *credential, map[string]any{"revokedAt": versionStamp(cw.clock.Now())}, cw.clock.Now()))
+				require.NoError(t, cw.svc.store.updateCredential(ctx, cw.owner, "", *credential, map[string]any{"revokedAt": versionStamp(cw.clock.Now())}, cw.clock.Now()))
 				want = callrules.ErrConflict
 			}
 			release()
@@ -361,7 +361,7 @@ func TestHistoryJoinBindsRecoveredSeatToFreshCredential(t *testing.T) {
 	require.ErrorIs(t, err, callrules.ErrNoSession)
 	_, err = cw.svc.Session(ctx, cw.ref, returned.Token)
 	require.NoError(t, err)
-	seat, err := cw.svc.store.seatByID(ctx, cw.owner, returned.SeatID)
+	seat, err := cw.svc.store.seatByID(ctx, cw.owner, "", returned.SeatID)
 	require.NoError(t, err)
 	require.True(t, seat.occupying(), "revoking the old credential must not disconnect the recovered seat")
 	require.NotEqual(t, first.result.Credentials[0].ID, seat.CredentialID)

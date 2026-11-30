@@ -151,7 +151,7 @@ func TestMeteredConcurrentStartReservesOnce(t *testing.T) {
 		}
 		require.Equal(t, id, r.Call.ID)
 	}
-	rooms, err := cw.svc.store.openRoomsForKey(context.Background(), cw.owner, k.result.Account.KeyID)
+	rooms, err := cw.svc.store.openRoomsForKey(context.Background(), cw.owner, "", k.result.Account.KeyID)
 	require.NoError(t, err)
 	require.Len(t, rooms, 1)
 }
@@ -198,7 +198,7 @@ func TestMeteredFailuresDoNotOrphanOrDoubleDebitReservations(t *testing.T) {
 			start, err := allowanceReplica(t, cw).Start(ctx, host, body)
 			require.NoError(t, err)
 			require.Equal(t, callrules.OutcomeAdmit, start.Join.Outcome)
-			seats, e := cw.svc.store.seatsForRoom(ctx, cw.owner, start.Call.ID)
+			seats, e := cw.svc.store.seatsForRoom(ctx, cw.owner, "", start.Call.ID)
 			require.NoError(t, e)
 			require.Equal(t, 1, occupants(seats, start.Call.ID))
 		})

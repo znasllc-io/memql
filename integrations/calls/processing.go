@@ -18,7 +18,7 @@ func processingRoomEligible(r roomRow, p callrules.Policy, now time.Time) bool {
 	return e == nil && c.ParticipationMode != familyMode
 }
 func (s *Service) processingStatus(ctx context.Context, r roomRow, seat seatRow, seats []seatRow) (*callrules.ProcessingStatus, error) {
-	p, e := s.store.PolicyFor(ctx, r.OwnerUserID, r.SiteID)
+	p, e := s.store.PolicyFor(ctx, r.OwnerUserID, r.AccountID, r.SiteID)
 	if e != nil {
 		return nil, e
 	}
@@ -27,7 +27,7 @@ func (s *Service) processingStatus(ctx context.Context, r roomRow, seat seatRow,
 		c, _ := decodeUsageConfig(r.UsageConfig)
 		out.Capabilities = callrules.ProcessingCapabilities{Safety: true, Transcription: c.Insights, Insights: c.Insights}
 	}
-	j, e := s.store.processing(ctx, r.OwnerUserID, r.ID)
+	j, e := s.store.processing(ctx, r.OwnerUserID, r.AccountID, r.ID)
 	if e != nil || j == nil {
 		if j == nil && !p.ProcessingEnabled {
 			return nil, e
@@ -64,7 +64,7 @@ func (s *Service) processingSeatAuthorized(ctx context.Context, r roomRow, seat 
 		return false, nil
 	}
 	if seat.CredentialID != "" {
-		cred, e := s.store.authenticationBinding(ctx, r.OwnerUserID, seat.CredentialID)
+		cred, e := s.store.authenticationBinding(ctx, r.OwnerUserID, r.AccountID, seat.CredentialID)
 		if e != nil {
 			return false, e
 		}
@@ -76,7 +76,7 @@ func (s *Service) processingSeatAuthorized(ctx context.Context, r roomRow, seat 
 		if c.GrantID == "" {
 			return false, nil
 		}
-		d, e := s.store.delegation(ctx, r.OwnerUserID, c.GrantID)
+		d, e := s.store.delegation(ctx, r.OwnerUserID, r.AccountID, c.GrantID)
 		if e != nil {
 			return false, e
 		}
@@ -112,7 +112,7 @@ func (s *Service) processingConsent(ctx context.Context, sess callrules.Session,
 	if e != nil {
 		return e
 	}
-	seat, r, e := s.seatAndRoom(fresh, site.OwnerUserID, row)
+	seat, r, e := s.seatAndRoom(fresh, site.OwnerUserID, site.AccountID, row)
 	if e != nil {
 		return e
 	}
@@ -123,11 +123,11 @@ func (s *Service) processingConsent(ctx context.Context, sess callrules.Session,
 	if e = s.delegatedEffectAllowed(fresh, site, seat.KeyID); e != nil {
 		return e
 	}
-	p, e := s.store.PolicyFor(fresh, r.OwnerUserID, r.SiteID)
+	p, e := s.store.PolicyFor(fresh, r.OwnerUserID, r.AccountID, r.SiteID)
 	if e != nil {
 		return e
 	}
-	j, e := s.store.processing(fresh, r.OwnerUserID, r.ID)
+	j, e := s.store.processing(fresh, r.OwnerUserID, r.AccountID, r.ID)
 	if e != nil {
 		return e
 	}
@@ -155,7 +155,7 @@ func (s *Service) processingConsent(ctx context.Context, sess callrules.Session,
 		return nil
 	}
 	// At most one current consent per live seat. Prune departed admission metadata.
-	seats, e := s.store.seatsForRoom(fresh, r.OwnerUserID, r.ID)
+	seats, e := s.store.seatsForRoom(fresh, r.OwnerUserID, r.AccountID, r.ID)
 	if e != nil {
 		return e
 	}
@@ -184,7 +184,7 @@ func (s *Service) processingConsent(ctx context.Context, sess callrules.Session,
 	j.Consents[seat.ID] = c
 	oldIdentity = j.Lease.Identity
 	j.revoke()
-	return s.store.saveProcessing(fresh, r.OwnerUserID, j, s.now())
+	return s.store.saveProcessing(fresh, r.OwnerUserID, r.AccountID, j, s.now())
 }
 func (s *Service) disconnectProcessing(ctx context.Context, r roomRow, identity string) {
 	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
@@ -198,18 +198,18 @@ func (s *Service) disconnectProcessing(ctx context.Context, r roomRow, identity 
 // Called under the room gate. Identity alone is insufficient: only the exact
 // live native lease for an eligible room exempts a sampler from reconciliation.
 func (s *Service) processingSampler(ctx context.Context, r roomRow, identity string) (bool, error) {
-	j, e := s.store.processing(ctx, r.OwnerUserID, r.ID)
+	j, e := s.store.processing(ctx, r.OwnerUserID, r.AccountID, r.ID)
 	if e != nil || j == nil {
 		return false, e
 	}
 	if j.Lease.Identity != identity || j.Lease.ID == "" || !s.now().Before(j.Lease.ExpiresAt) {
 		return false, nil
 	}
-	p, e := s.store.PolicyFor(ctx, r.OwnerUserID, r.SiteID)
+	p, e := s.store.PolicyFor(ctx, r.OwnerUserID, r.AccountID, r.SiteID)
 	if e != nil || !processingRoomEligible(r, p, s.now()) {
 		return false, e
 	}
-	seats, e := s.store.seatsForRoom(ctx, r.OwnerUserID, r.ID)
+	seats, e := s.store.seatsForRoom(ctx, r.OwnerUserID, r.AccountID, r.ID)
 	if e != nil {
 		return false, e
 	}

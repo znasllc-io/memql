@@ -14,7 +14,7 @@ func (s *Service) workflowObservedTarget(ctx context.Context, site callrules.Sit
 	if err != nil {
 		return "", accountRefusal("workflow_media_unavailable")
 	}
-	seats, err := s.store.seatsForRoom(memql.ContextWithFreshRead(ctx), site.OwnerUserID, room.ID)
+	seats, err := s.store.seatsForRoom(memql.ContextWithFreshRead(ctx), site.OwnerUserID, site.AccountID, room.ID)
 	if err != nil {
 		return "", err
 	}

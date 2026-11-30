@@ -80,14 +80,14 @@ func bookingMail(siteHost, recipient string, b bookingRow, meta pageBookingMetad
 func (s *Service) bookingMailStatus(ctx context.Context, site callrules.SiteRef, pepper []byte, b bookingRow, meta pageBookingMetadata, confirmation callrules.PublicBooking, send bool) string {
 	key := callrules.HistoryDigest(pepper, "booking-confirmation", site.SiteID, b.ID, b.UsageOperation, b.status())
 	if !send {
-		prior, err := s.store.invitationByID(memql.ContextWithFreshRead(ctx), site.OwnerUserID, key)
+		prior, err := s.store.invitationByID(memql.ContextWithFreshRead(ctx), site.OwnerUserID, site.AccountID, key)
 		if err != nil || prior == nil {
 			return "retryable"
 		}
 		return bookingReceiptStatus(*prior, s.now())
 	}
 	authorized := func(fresh context.Context) error {
-		current, err := s.store.bookingByID(fresh, site.OwnerUserID, b.ID)
+		current, err := s.store.bookingByID(fresh, site.OwnerUserID, site.AccountID, b.ID)
 		if err != nil {
 			return err
 		}
@@ -105,7 +105,7 @@ func (s *Service) bookingMailStatus(ctx context.Context, site callrules.SiteRef,
 		if err != nil {
 			return email.Message{}, err
 		}
-		host, err := s.store.publicHost(fresh, site.OwnerUserID, site.SiteID)
+		host, err := s.store.publicHost(fresh, site.OwnerUserID, site.AccountID, site.SiteID)
 		if err != nil {
 			return email.Message{}, err
 		}
@@ -143,7 +143,7 @@ func (s *Service) cancelPageBooking(ctx context.Context, site callrules.SiteRef,
 }
 
 func (s *Service) notifyHostBookingCancellation(ctx context.Context, h keyHolder, id string) {
-	b, err := s.store.bookingByID(memql.ContextWithFreshRead(ctx), h.site.OwnerUserID, id)
+	b, err := s.store.bookingByID(memql.ContextWithFreshRead(ctx), h.site.OwnerUserID, h.site.AccountID, id)
 	if err != nil || b == nil || b.SiteID != h.site.SiteID || b.KeyID != h.row.KeyID || b.status() != callrules.BookingCancelled {
 		return
 	}

@@ -45,17 +45,17 @@ func (s *Store) credentialByDigest(ctx context.Context, raw []byte) (*credential
 	}
 	return credentialFromRow(rows[0])
 }
-func (s *Store) credentialByID(ctx context.Context, owner, rowID string) (*credentialRow, error) {
+func (s *Store) credentialByID(ctx context.Context, owner, siteAccount, rowID string) (*credentialRow, error) {
 	call, err := langparser.RenderCall("callsCredentialById", map[string]any{"id": memql.BareShortId(rowID)})
-	rows, err := s.readAs(auth.ContextWithInternalOrigin(ctx), owner, "the public credential", call, err)
+	rows, err := s.readAs(auth.ContextWithInternalOrigin(ctx), owner, siteAccount, "the public credential", call, err)
 	if err != nil || len(rows) == 0 {
 		return nil, err
 	}
 	return credentialFromRow(rows[0])
 }
-func (s *Store) credentialsForKey(ctx context.Context, owner, keyID string) ([]credentialRow, error) {
+func (s *Store) credentialsForKey(ctx context.Context, owner, siteAccount, keyID string) ([]credentialRow, error) {
 	call, err := langparser.RenderCall("callsCredentialsForKey", map[string]any{"keyId": memql.BareShortId(keyID)})
-	rows, err := s.readAs(auth.ContextWithInternalOrigin(ctx), owner, "the key's public credentials", call, err)
+	rows, err := s.readAs(auth.ContextWithInternalOrigin(ctx), owner, siteAccount, "the key's public credentials", call, err)
 	if err != nil {
 		return nil, err
 	}
@@ -69,25 +69,25 @@ func (s *Store) credentialsForKey(ctx context.Context, owner, keyID string) ([]c
 	}
 	return out, nil
 }
-func (s *Store) createCredential(ctx context.Context, owner string, c credentialRow, atTime time.Time) error {
+func (s *Store) createCredential(ctx context.Context, owner, siteAccount string, c credentialRow, atTime time.Time) error {
 	data, err := json.Marshal(c.Credential)
 	if err != nil {
 		return fmt.Errorf("calls: cannot encode public credential")
 	}
 	call, err := langparser.RenderCall("createCallsCredential", map[string]any{"credentialRowId": c.ID, "siteId": c.SiteID, "keyId": c.KeyID, "credentialDigest": credentialDigest(c.Credential.ID), "credentialData": string(data), "label": c.Label, "addedAt": versionStamp(c.AddedAt), "versionTime": versionStamp(atTime)})
-	return s.writeAs(auth.ContextWithInternalOrigin(ctx), owner, absent(credentialConcept, c.ID), "the public credential", call, err)
+	return s.writeAs(auth.ContextWithInternalOrigin(ctx), owner, siteAccount, absent(credentialConcept, c.ID), "the public credential", call, err)
 }
-func (s *Store) updateCredential(ctx context.Context, owner string, c credentialRow, fields map[string]any, now time.Time) error {
+func (s *Store) updateCredential(ctx context.Context, owner, siteAccount string, c credentialRow, fields map[string]any, now time.Time) error {
 	fields["credentialRowId"] = c.ID
 	fields["versionTime"] = versionStamp(memql.VersionTimeAfter(c.Version, now))
 	call, err := langparser.RenderCall("updateCallsCredential", fields)
-	return s.writeAs(auth.ContextWithInternalOrigin(ctx), owner, at(credentialConcept, c.ID, c.Version), "the public credential", call, err)
+	return s.writeAs(auth.ContextWithInternalOrigin(ctx), owner, siteAccount, at(credentialConcept, c.ID, c.Version), "the public credential", call, err)
 }
-func (s *Store) updateAccountSession(ctx context.Context, owner string, row *sessionRow, fields map[string]any, now time.Time) error {
+func (s *Store) updateAccountSession(ctx context.Context, owner, siteAccount string, row *sessionRow, fields map[string]any, now time.Time) error {
 	fields["sessionId"] = row.ID
 	fields["versionTime"] = versionStamp(memql.VersionTimeAfter(row.Version, now))
 	call, err := langparser.RenderCall("updateCallsSession", fields)
-	return s.writeAs(auth.ContextWithInternalOrigin(ctx), owner, at(sessionConcept, row.ID, row.Version), "the account session", call, err)
+	return s.writeAs(auth.ContextWithInternalOrigin(ctx), owner, siteAccount, at(sessionConcept, row.ID, row.Version), "the account session", call, err)
 }
 
 // authenticatedKey is the account boundary shared with private history. It
@@ -105,7 +105,7 @@ func (s *Service) authenticatedKey(ctx context.Context, sess callrules.Session) 
 	if row.KeyID == "" {
 		return keyHolder{}, callrules.ErrNoSession
 	}
-	key, err := s.store.keyByID(ctx, site.OwnerUserID, row.KeyID)
+	key, err := s.store.keyByID(ctx, site.OwnerUserID, site.AccountID, row.KeyID)
 	if err != nil {
 		return keyHolder{}, err
 	}
@@ -118,9 +118,9 @@ func (s *Service) authenticatedKey(ctx context.Context, sess callrules.Session) 
 // Every session read, including rechecks under room gates, rejects revoked
 // authentication. A revoke cannot leave a queue poll or media-token renewal
 // using a session that was read before the credential changed.
-func (s *Store) checkedSessionRow(ctx context.Context, owner string, row *sessionRow) (*sessionRow, error) {
+func (s *Store) checkedSessionRow(ctx context.Context, owner, siteAccount string, row *sessionRow) (*sessionRow, error) {
 	if row.KeyID != "" {
-		key, err := s.keyByID(ctx, owner, row.KeyID)
+		key, err := s.keyByID(ctx, owner, siteAccount, row.KeyID)
 		if err != nil {
 			return nil, err
 		}
@@ -130,12 +130,12 @@ func (s *Store) checkedSessionRow(ctx context.Context, owner string, row *sessio
 	}
 	if row.CredentialID == "" {
 		if row.KeyID != "" {
-			key, err := s.keyByID(ctx, owner, row.KeyID)
+			key, err := s.keyByID(ctx, owner, siteAccount, row.KeyID)
 			if err != nil {
 				return nil, err
 			}
 			if key != nil && key.Kind == "guest" && key.UserHandle != "" {
-				credentials, err := s.credentialsForKey(ctx, owner, key.ID)
+				credentials, err := s.credentialsForKey(ctx, owner, siteAccount, key.ID)
 				if err != nil {
 					return nil, err
 				}
@@ -146,7 +146,7 @@ func (s *Store) checkedSessionRow(ctx context.Context, owner string, row *sessio
 		}
 		return row, nil
 	}
-	cred, err := s.authenticationBinding(ctx, owner, row.CredentialID)
+	cred, err := s.authenticationBinding(ctx, owner, siteAccount, row.CredentialID)
 	if err != nil {
 		return nil, err
 	}
@@ -163,7 +163,7 @@ func (s *Service) disconnectCredentialSeats(ctx context.Context, site callrules.
 	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 	defer cancel()
 	call, err := langparser.RenderCall("callsSeatsForCredential", map[string]any{"credentialId": credentialID})
-	rows, err := s.store.readAs(auth.ContextWithInternalOrigin(memql.ContextWithFreshRead(cleanup)), site.OwnerUserID, "seats authenticated by the revoked credential", call, err)
+	rows, err := s.store.readAs(auth.ContextWithInternalOrigin(memql.ContextWithFreshRead(cleanup)), site.OwnerUserID, site.AccountID, "seats authenticated by the revoked credential", call, err)
 	if err != nil {
 		return
 	}
@@ -172,7 +172,7 @@ func (s *Service) disconnectCredentialSeats(ctx context.Context, site callrules.
 			return
 		}
 		seat := seatFromRow(r)
-		room, err := s.store.roomByID(cleanup, site.OwnerUserID, seat.RoomID)
+		room, err := s.store.roomByID(cleanup, site.OwnerUserID, site.AccountID, seat.RoomID)
 		if err != nil || room == nil || room.SiteID != site.SiteID || !room.open() {
 			continue
 		}
@@ -181,7 +181,7 @@ func (s *Service) disconnectCredentialSeats(ctx context.Context, site callrules.
 				continue
 			}
 		}
-		_, ended, err := s.leaveGated(cleanup, site.OwnerUserID, *room, seat.ID)
+		_, ended, err := s.leaveGated(cleanup, site.OwnerUserID, site.AccountID, *room, seat.ID)
 		if err == nil && ended {
 			_ = s.deleteMediaRoom(cleanup, *room)
 		}
@@ -240,7 +240,7 @@ func (s *Service) updateAccountSettings(ctx context.Context, site callrules.Site
 	if holder.row.KeyID != req.AccountID {
 		return out, fundingConflict("account_changed")
 	}
-	key, err := s.store.keyByID(fresh, site.OwnerUserID, holder.row.KeyID)
+	key, err := s.store.keyByID(fresh, site.OwnerUserID, site.AccountID, holder.row.KeyID)
 	if err != nil {
 		return out, err
 	}
@@ -261,7 +261,7 @@ func (s *Service) updateAccountSettings(ctx context.Context, site callrules.Site
 			fields["issuedAt"] = versionStamp(key.Version)
 		}
 		call, err := langparser.RenderCall("updateCallsKey", fields)
-		if err := s.store.writeAs(auth.ContextWithInternalOrigin(fresh), site.OwnerUserID, at(keyConcept, key.ID, key.Version), "the calls key settings", call, err); err != nil {
+		if err := s.store.writeAs(auth.ContextWithInternalOrigin(fresh), site.OwnerUserID, site.AccountID, at(keyConcept, key.ID, key.Version), "the calls key settings", call, err); err != nil {
 			return out, err
 		}
 	}

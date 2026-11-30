@@ -107,7 +107,7 @@ func (s *Service) nativeCalendarBusy(ctx context.Context, site callrules.SiteRef
 			continue
 		}
 		fresh := memql.ContextWithFreshRead(ctx)
-		siteActor, ok := bookingsAs(fresh, linked.Site.OwnerUserID)
+		siteActor, ok := bookingsAs(fresh, linked.Site.OwnerUserID, linked.Site.AccountID)
 		if !ok {
 			return nil, errNoOwner
 		}
@@ -119,7 +119,7 @@ func (s *Service) nativeCalendarBusy(ctx context.Context, site callrules.SiteRef
 			if excluded[calendarBookingKey(booking.SiteID, booking.KeyID, booking.ID)] || booking.status() == callrules.BookingCancelled {
 				return nil
 			}
-			span, held, err := s.heldSpan(fresh, linked.Site.OwnerUserID, booking, now)
+			span, held, err := s.heldSpan(fresh, linked.Site.OwnerUserID, linked.Site.AccountID, booking, now)
 			if err != nil {
 				return err
 			}

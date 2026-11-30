@@ -53,7 +53,7 @@ func TestUsageQualificationCommittedRoomResponseReplaysAfterQuoteExpiry(t *testi
 	_, err := broken.Start(ctx, host, body)
 	require.Error(t, err)
 	require.True(t, fault.failed)
-	rooms, err := cw.svc.store.openRoomsForKey(ctx, cw.owner, host.KeyID)
+	rooms, err := cw.svc.store.openRoomsForKey(ctx, cw.owner, "", host.KeyID)
 	require.NoError(t, err)
 	require.Len(t, rooms, 1)
 	roomID := rooms[0].ID
@@ -79,7 +79,7 @@ func TestUsageQualificationCommittedRoomResponseReplaysAfterQuoteExpiry(t *testi
 		require.Equal(t, roomID, answers[index].Call.ID)
 		require.Equal(t, callrules.OutcomeAdmit, answers[index].Join.Outcome)
 	}
-	seats, err := cw.svc.store.seatsForRoom(ctx, cw.owner, roomID)
+	seats, err := cw.svc.store.seatsForRoom(ctx, cw.owner, "", roomID)
 	require.NoError(t, err)
 	require.Equal(t, 1, occupants(seats, roomID))
 	require.Len(t, cw.rowsOf(simulationWalletConcept), 1)

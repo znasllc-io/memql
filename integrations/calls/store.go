@@ -40,6 +40,9 @@ import (
 //     (reconcile.go) has no session and no site handed to it: it finds the open rooms
 //     through the media servers' load, as the cluster acting, and then reads and
 //     writes each room's rows as THAT ROOM'S site owner, the owner the room row names.
+//     EVERY SUCH BORROW IS MARKED AS UNATTENDED WORK FOR THE SITE'S ACCOUNT
+//     (ownerContext), which travels beside the owner in every signature that takes one
+//     (siteAccount): see ownerContext for why and where each account comes from.
 //   - THE CLUSTER'S ROWS (media servers) and the sealed secrets are read and written
 //     AS THE CLUSTER ACTING: the system actor `system:calls`, a synthetic owner-role
 //     actor, with internal origin (asCluster). Their queries require
@@ -99,6 +102,15 @@ type Engine interface {
 	Execute(ctx context.Context, query string) (any, error)
 }
 
+// siteAccountReader is the one more thing the store may ask of its engine: the account a
+// row records, read by the engine itself (memql.MemQLEngine.RecordedAccountOfRow). It is
+// asked for a site's account in exactly one place, the first save of a room's media
+// journal when the room records none (saveMediaSignals). An engine that does not have it
+// marks nothing there.
+type siteAccountReader interface {
+	RecordedAccountOfRow(ctx context.Context, concept, id string) (account string, found bool, err error)
+}
+
 // Store reads and writes the calls rows through the engine.
 //
 // The two registries are held by pointer because they belong to the process,
@@ -113,6 +125,9 @@ type Store struct {
 	platformDB      func() *sql.DB
 	engine          Engine
 	secrets         func(ctx context.Context, name string) (string, error)
+	// logger says when the engine's read of a site's account failed (saveMediaSignals).
+	// New sets it; nil is quiet.
+	logger *slog.Logger
 }
 
 // NewStore wraps an engine and the engine's system secret resolver
@@ -137,15 +152,57 @@ func asCluster(ctx context.Context) (context.Context, error) {
 }
 
 // asOwner is the context a site's rows are read and written under: the site's owner,
-// with internal origin. A BLANK OWNER ANSWERS FALSE, because auth.ContextWithUserActor
-// leaves a context unchanged for one, and the row would belong to whoever happened to
-// be calling.
-func asOwner(ctx context.Context, owner string) (context.Context, bool) {
+// with internal origin, marked for the site's account (ownerContext). A BLANK OWNER
+// ANSWERS FALSE, because auth.ContextWithUserActor leaves a context unchanged for one,
+// and the row would belong to whoever happened to be calling, and a mark would then be
+// set for that caller.
+func asOwner(ctx context.Context, owner, siteAccount string) (context.Context, bool) {
 	owner = memql.BareShortId(strings.TrimSpace(owner))
 	if owner == "" {
 		return ctx, false
 	}
-	return auth.ContextWithInternalOrigin(auth.ContextWithUserActor(ctx, owner)), true
+	return ownerContext(ctx, owner, siteAccount), true
+}
+
+// ownerContext is the calls store's ONE BORROW: the site's owner as the actor, internal
+// origin, and the borrow marked as unattended work for the account the site records
+// (auth.ContextWithUnattendedAccount, Task B9 of the client approval build). asOwner is
+// its one caller, and every read and write of a site's calls rows as its owner reaches it
+// through asOwner, directly or through rowsAs, readAs, writeAs, bookingsAs and
+// policyContext, so no calls row is read or written as its owner any other way.
+//
+// WHY A MARK. Every v1:calls row is a record of its site (Task B2): it follows the site's
+// account and is never its owner's own row. Nothing changes a row's owner, so a site in a
+// client account can name, as its owner, a primary person the account removed or never
+// placed, and the client boundary refuses that person every row of the account, internal
+// origin or not. Unmarked, a key could not be read, and no session, room, seat, booking
+// or media state could be filed: no call on the deployable would start. Nobody is
+// reading: on the other end is somebody holding a key, a call's link or a media token,
+// who is nobody to MemQL. So the borrow is the row's own work and is marked. The mark
+// opens nothing the tier does not (it answers only the boundary's narrower question), it
+// changes no owner, and it holds only while the owner is the actor (the mark belongs to
+// one borrow), so a person borrowed later in the same request is judged as themselves.
+//
+// WHERE THE ACCOUNT COMES FROM, which is always the server's own word and never the
+// request's. It travels beside the owner in every signature that takes one, so a borrow
+// cannot be made without deciding it:
+//   - a request through the calls surface: the site row the surface read, held to the
+//     edge's stamp (component/server calls_handler.go resolveSite), as SiteRef.AccountID;
+//   - work that starts from a room or another calls row (reconciliation, the media routes,
+//     the sweeps and timers, a revocation): the account that row records (roomRow,
+//     historyRow, resourceRow and resourceRevocation carry it), which is its site's,
+//     because the engine copies the site's account onto every calls row it files;
+//   - an operator's act: the site the act read under the caller (siteView.AccountID);
+//   - the first save of a room's media journal, when the room records no account: the
+//     engine's own read of the site's (saveMediaSignals, one row per room);
+//   - a platform calendar link that holds only the link: "", which marks nothing
+//     (activeCalendarKey; a limit).
+//
+// A BLANK ACCOUNT MARKS NOTHING, and the borrow is judged as the owner, as it was before
+// this: a site in no account, and every row filed before account recording began, are
+// outside every client account's boundary and need no mark.
+func ownerContext(ctx context.Context, owner, siteAccount string) context.Context {
+	return auth.ContextWithUnattendedAccount(auth.ContextWithInternalOrigin(auth.ContextWithUserActor(ctx, owner)), siteAccount)
 }
 
 // errNoOwner is a site row write with no owner to write as.
@@ -174,8 +231,8 @@ type newKey struct {
 }
 
 // createKey writes a minted key as the site's owner, at an id nobody holds yet.
-func (s *Store) createKey(ctx context.Context, owner string, k newKey, versionTime time.Time) error {
-	owned, ok := asOwner(ctx, owner)
+func (s *Store) createKey(ctx context.Context, owner, siteAccount string, k newKey, versionTime time.Time) error {
+	owned, ok := asOwner(ctx, owner, siteAccount)
 	if !ok {
 		return errNoOwner
 	}
@@ -205,8 +262,8 @@ func (s *Store) createKey(ctx context.Context, owner string, k newKey, versionTi
 // KeyByDigest finds a key by the digest of what its holder presented, on one site,
 // as the site's owner. A miss is (nil, nil), and that covers a key of another site.
 // A frozen or banned key still answers: which of those means what is the caller's.
-func (s *Store) KeyByDigest(ctx context.Context, owner, siteID, digest string) (*Key, error) {
-	owned, ok := asOwner(ctx, owner)
+func (s *Store) KeyByDigest(ctx context.Context, owner, siteAccount, siteID, digest string) (*Key, error) {
+	owned, ok := asOwner(ctx, owner, siteAccount)
 	if !ok {
 		return nil, errNoOwner
 	}

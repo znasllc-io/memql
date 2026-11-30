@@ -19,6 +19,9 @@ type resourceRevocation struct {
 	SourcePresent              bool
 	SourceRevision             int
 	SourceSpec                 callrules.ResourceSpec
+	// AccountID is the account Room records, which every borrow the finalizer makes is
+	// marked with (ownerContext).
+	AccountID string
 }
 
 func resourceGates(r roomRow) []string {
@@ -36,7 +39,7 @@ func (c resourceRoomClose) matches(r roomRow) bool {
 	return c.OwnerUserID == r.OwnerUserID && c.SiteID == r.SiteID && c.KeyID == r.KeyID && c.RoomID == r.ID && c.MediaServerID == r.MediaServerID && c.MediaRoom == r.MediaRoom
 }
 func resourceRevocationSnapshot(d *resourceRow, l resourceLease, room roomRow) resourceRevocation {
-	p := resourceRevocation{OwnerUserID: d.State.OwnerUserID, SiteID: d.SiteID, KeyID: d.KeyID, Room: room, Lease: l}
+	p := resourceRevocation{OwnerUserID: d.State.OwnerUserID, AccountID: room.AccountID, SiteID: d.SiteID, KeyID: d.KeyID, Room: room, Lease: l}
 	if l.RoomClosing != nil {
 		c := *l.RoomClosing
 		p.Lease.RoomClosing = &c
@@ -105,11 +108,11 @@ func sameResourceLease(a, b resourceLease) bool {
 	return a.ID == b.ID && a.ResourceID == b.ResourceID && a.RoomID == b.RoomID && a.SeatID == b.SeatID && a.Identity == b.Identity && a.IngressID == b.IngressID && a.RequestID == b.RequestID && a.Digest == b.Digest && a.GrantID == b.GrantID && a.CreatedAt.Equal(b.CreatedAt) && a.ExpiresAt.Equal(b.ExpiresAt) && sameResourceClose(a.RoomClosing, b.RoomClosing)
 }
 func (s *Service) resourceRevocationState(ctx context.Context, p resourceRevocation) (*resourceRow, roomRow, error) {
-	d, err := s.store.resourceState(ctx, p.OwnerUserID, p.SiteID, p.KeyID)
+	d, err := s.store.resourceState(ctx, p.OwnerUserID, p.AccountID, p.SiteID, p.KeyID)
 	if err != nil {
 		return nil, roomRow{}, err
 	}
-	room, err := s.store.roomByID(ctx, p.OwnerUserID, p.Room.ID)
+	room, err := s.store.roomByID(ctx, p.OwnerUserID, p.AccountID, p.Room.ID)
 	if err != nil {
 		return nil, roomRow{}, err
 	}
@@ -144,7 +147,7 @@ func (s *Service) finalizeResourceRevocation(ctx context.Context, d *resourceRow
 		if (source != nil) != p.SourcePresent || (source != nil && (source.Revision != p.SourceRevision || source.ResourceSpec != p.SourceSpec)) {
 			return resourceRefusal("resource_state_changed")
 		}
-		seat, err := s.store.seatByID(ctx, p.OwnerUserID, l.SeatID)
+		seat, err := s.store.seatByID(ctx, p.OwnerUserID, p.AccountID, l.SeatID)
 		if err != nil {
 			return err
 		}
@@ -154,7 +157,7 @@ func (s *Service) finalizeResourceRevocation(ctx context.Context, d *resourceRow
 				return resourceRefusal("resource_state_changed")
 			}
 			if seat.occupying() {
-				if err = s.store.updateSeat(ctx, p.OwnerUserID, *seat, map[string]any{"status": seatLeft, "leftAt": s.now()}, memql.VersionTimeAfter(seat.Version, s.now())); err != nil {
+				if err = s.store.updateSeat(ctx, p.OwnerUserID, p.AccountID, *seat, map[string]any{"status": seatLeft, "leftAt": s.now()}, memql.VersionTimeAfter(seat.Version, s.now())); err != nil {
 					return err
 				}
 			}
@@ -207,7 +210,7 @@ func (s *Service) resourceAnswerAfterRevocation(ctx context.Context, sess callru
 	if err = s.resourceDelegationAllowed(fresh, h, req, roomRow{}); err != nil {
 		return empty, err
 	}
-	d, err := s.store.resourceState(fresh, h.site.OwnerUserID, h.site.SiteID, key)
+	d, err := s.store.resourceState(fresh, h.site.OwnerUserID, h.site.AccountID, h.site.SiteID, key)
 	if err != nil {
 		return empty, err
 	}
@@ -300,7 +303,7 @@ func (s *Service) prepareResourceRoomEnd(ctx context.Context, h acting) (*resour
 	if !sameResourceRoom(room, h.room) {
 		return nil, resourceRefusal("resource_state_changed")
 	}
-	d, err := s.store.resourceState(fresh, room.OwnerUserID, room.SiteID, room.KeyID)
+	d, err := s.store.resourceState(fresh, room.OwnerUserID, room.AccountID, room.SiteID, room.KeyID)
 	if err != nil {
 		return nil, err
 	}
@@ -365,7 +368,7 @@ func uniqueResourceGates(keys []string) []string {
 // an ingress alone cannot release its resource fence while the room is open.
 func (s *Service) resumeResourceRoomEnd(ctx context.Context, ending resourceRoomEnd) error {
 	close := &ending.Close
-	p := resourceRevocation{OwnerUserID: close.OwnerUserID, SiteID: close.SiteID, KeyID: close.KeyID, Room: ending.Room}
+	p := resourceRevocation{OwnerUserID: close.OwnerUserID, AccountID: ending.Room.AccountID, SiteID: close.SiteID, KeyID: close.KeyID, Room: ending.Room}
 	if !close.matches(p.Room) {
 		return resourceRefusal("resource_state_changed")
 	}
@@ -465,7 +468,7 @@ func (s *Service) resumeResourceRoomEnd(ctx context.Context, ending resourceRoom
 		if e = s.endRows(fresh, v, callrules.EndReasonEnded, s.now()); e != nil {
 			return e
 		}
-		current, e := s.store.roomByID(fresh, p.OwnerUserID, room.ID)
+		current, e := s.store.roomByID(fresh, p.OwnerUserID, p.AccountID, room.ID)
 		if e != nil {
 			return e
 		}

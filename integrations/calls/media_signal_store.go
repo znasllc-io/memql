@@ -86,7 +86,7 @@ func (j *mediaSignalJournal) remove(id string) {
 }
 func (s *Store) mediaSignals(ctx context.Context, r roomRow) (*mediaSignalJournal, error) {
 	call, e := langparser.RenderCall("callsMediaSignalsById", map[string]any{"id": r.ID})
-	rows, e := s.readAs(auth.ContextWithInternalOrigin(memql.ContextWithFreshRead(ctx)), r.OwnerUserID, "media signalling barriers", call, e)
+	rows, e := s.readAs(auth.ContextWithInternalOrigin(memql.ContextWithFreshRead(ctx)), r.OwnerUserID, r.AccountID, "media signalling barriers", call, e)
 	if e != nil {
 		return nil, e
 	}
@@ -125,19 +125,55 @@ func (s *Store) saveMediaSignals(ctx context.Context, r roomRow, j *mediaSignalJ
 	v := memql.VersionTimeAfter(j.Version, now)
 	call, e := langparser.RenderCall("saveCallsMediaSignals", map[string]any{"stateId": j.ID, "versionTime": versionStamp(v), "siteId": j.SiteID, "roomId": j.RoomID, "stateData": string(raw)})
 	fence := absent(mediaSignalConcept, j.ID)
+	account := r.AccountID
 	if !j.Version.IsZero() {
 		fence = at(mediaSignalConcept, j.ID, j.Version)
+	} else if account == "" {
+		account = s.siteAccountOfRoom(ctx, r)
 	}
-	e = s.writeAs(auth.ContextWithInternalOrigin(ctx), r.OwnerUserID, fence, "media signalling barriers", call, e)
+	e = s.writeAs(auth.ContextWithInternalOrigin(ctx), r.OwnerUserID, account, fence, "media signalling barriers", call, e)
 	if e == nil {
 		j.Version = v
 	}
 	return e
 }
 
+// siteAccountOfRoom is the account a room's site records, read by the engine itself, for
+// the one write on the media routes that files a new row: the first save of a room's
+// journal (Task B9, row 25).
+//
+// WHY HERE AND NOWHERE ELSE. The media routes authenticate a token and hold only the room
+// it names, read as the cluster, and every borrow they make is marked with the account
+// that room records (ownerContext). A room filed before account recording began records
+// none, while the journal it is about to get is filed in its site's account, so the site's
+// account is read once, for that first write. Reading it on every save would cost one row
+// per signalling request for every room that records no account, the rooms of a site in
+// no account among them, for ever; this costs one per room.
+//
+// WHAT IT DOES NOT COVER, a limit (Task B16): such a room's later reads of the rows filed
+// since recording began, this journal included, are unmarked, so for an owner the site's
+// account does not count they are refused until the assignment job records the room's
+// account. An engine without the read, a site with no account and a read that failed (said
+// at Warn) mark nothing, and the write is judged as the owner, as it was before.
+func (s *Store) siteAccountOfRoom(ctx context.Context, r roomRow) string {
+	reader, ok := s.engine.(siteAccountReader)
+	if !ok {
+		return ""
+	}
+	account, _, err := reader.RecordedAccountOfRow(ctx, siteConcept, r.SiteID)
+	if err != nil {
+		if s.logger != nil {
+			s.logger.Warn("calls: reading the account of a room's site failed; its media journal is filed unmarked",
+				"component", pluginName, "room", r.ID, "err", err)
+		}
+		return ""
+	}
+	return account
+}
+
 func (s *Store) mediaSeatSession(ctx context.Context, r roomRow, seat seatRow, now time.Time) (*sessionRow, error) {
 	call, e := langparser.RenderCall("callsMediaSessionsForSeat", map[string]any{"seatId": seat.ID})
-	rows, e := s.readAs(auth.ContextWithInternalOrigin(ctx), r.OwnerUserID, "the media admission's session", call, e)
+	rows, e := s.readAs(auth.ContextWithInternalOrigin(ctx), r.OwnerUserID, r.AccountID, "the media admission's session", call, e)
 	if e != nil {
 		return nil, e
 	}
@@ -145,7 +181,7 @@ func (s *Store) mediaSeatSession(ctx context.Context, r roomRow, seat seatRow, n
 		return nil, accountRefusal("media_session_unavailable")
 	}
 	for _, row := range rows {
-		v, e := s.checkedSessionRow(ctx, r.OwnerUserID, sessionFromRow(row))
+		v, e := s.checkedSessionRow(ctx, r.OwnerUserID, r.AccountID, sessionFromRow(row))
 		if e != nil {
 			return nil, e
 		}

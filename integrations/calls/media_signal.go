@@ -95,7 +95,7 @@ func (s *Service) BeginMediaSignal(ctx context.Context, token string) (admission
 			return accountRefusal("media_connection_limit")
 		}
 		if b.SeatID != "" {
-			seat, e := s.store.seatByID(ctx, r.OwnerUserID, b.SeatID)
+			seat, e := s.store.seatByID(ctx, r.OwnerUserID, r.AccountID, b.SeatID)
 			if e != nil {
 				return e
 			}
@@ -590,7 +590,7 @@ func (s *Service) mediaResourceSeatAllowed(ctx context.Context, r roomRow, seat 
 	if seat.KeyID == "" || !seat.occupying() || seat.RoomID != r.ID || !r.open() || fundingRoomAllowed(r, s.now()) != nil {
 		return false, nil
 	}
-	d, e := s.store.resourceState(ctx, r.OwnerUserID, r.SiteID, seat.KeyID)
+	d, e := s.store.resourceState(ctx, r.OwnerUserID, r.AccountID, r.SiteID, seat.KeyID)
 	if e != nil {
 		return false, e
 	}
@@ -603,7 +603,7 @@ func (s *Service) mediaResourceSeatAllowed(ctx context.Context, r roomRow, seat 
 			return false, nil
 		}
 		if seat.CredentialID != "" {
-			credential, e := s.store.authenticationBinding(ctx, r.OwnerUserID, seat.CredentialID)
+			credential, e := s.store.authenticationBinding(ctx, r.OwnerUserID, r.AccountID, seat.CredentialID)
 			if e != nil {
 				return false, e
 			}
@@ -612,7 +612,7 @@ func (s *Service) mediaResourceSeatAllowed(ctx context.Context, r roomRow, seat 
 			}
 		}
 		if l.GrantID != "" {
-			grant, e := s.store.delegation(ctx, r.OwnerUserID, l.GrantID)
+			grant, e := s.store.delegation(ctx, r.OwnerUserID, r.AccountID, l.GrantID)
 			if e != nil {
 				return false, e
 			}

@@ -54,7 +54,7 @@ func TestInvitationLinkLookupIsBoundedGuestOnlyAndChecksBindings(t *testing.T) {
 				}
 				return []map[string]any{room}, nil
 			}), nil)
-			room, err := store.roomByLink(context.Background(), "owner", "site", digest, test.host)
+			room, err := store.roomByLink(context.Background(), "owner", "", "site", digest, test.host)
 			require.NoError(t, err)
 			require.Equal(t, test.wantRoom, room != nil)
 			require.Equal(t, test.wantReads, reads)
@@ -83,9 +83,9 @@ func TestInvitationLinkStoreRetainsOwnerOriginAndAbsentFence(t *testing.T) {
 	for _, write := range []bool{false, true} {
 		run := func(owner string) error {
 			if write {
-				return store.createInvitationLink(incoming, owner, row, time.Now())
+				return store.createInvitationLink(incoming, owner, "", row, time.Now())
 			}
-			_, err := store.invitationLinkByID(incoming, owner, row.SiteID, row.ID)
+			_, err := store.invitationLinkByID(incoming, owner, "", row.SiteID, row.ID)
 			return err
 		}
 		require.NoError(t, run("site-owner"))

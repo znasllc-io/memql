@@ -32,8 +32,8 @@ func TestCallsSiteReadAnswersWhatTheTierAdmits(t *testing.T) {
 	t.Run("the owner reads the site and its switch", func(t *testing.T) {
 		site, err := surface.SiteAsOwner(ctx, on, world.owner)
 		require.NoError(t, err)
-		require.Equal(t, &server.CallsSite{ID: on, OwnerUserID: world.owner, DeployableName: "meetings", Calls: true}, site,
-			"ids bare and the switch projected: siteById's shape has to carry calls, or every site reads as off")
+		require.Equal(t, &server.CallsSite{ID: on, OwnerUserID: world.owner, AccountID: world.account, DeployableName: "meetings", Calls: true}, site,
+			"ids bare and the switch and the account projected: siteById's shape has to carry calls, or every site reads as off")
 	})
 
 	// THE ACCOUNT ARM ADMITS A MEMBER OF THE SITE'S ORGANIZATION, so the row coming back

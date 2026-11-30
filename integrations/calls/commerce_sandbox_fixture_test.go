@@ -103,6 +103,6 @@ func commerceSandboxVerified(t *testing.T, cw *callWorld, k accountTestKey) {
 	v.CustomerID, v.PaymentMethodID = "cus_test_seed", "pm_test_seed"
 	v.Adult = verifiedAdult(at)
 	v.AdultReference, v.AdultWorkflowID, v.AdultWorkflowVersion = "didit-sandbox-seed", "sandbox-document-liveness-face-match", 1
-	require.NoError(t, cw.svc.store.saveCommerce(ctx, cw.owner, v, cw.clock.Now()))
+	require.NoError(t, cw.svc.store.saveCommerce(ctx, cw.owner, "", v, cw.clock.Now()))
 	require.NoError(t, cw.svc.creditCommerceCheckout(ctx, cw.ref, v, &v.Operations[0]))
 }

@@ -34,7 +34,7 @@ func (s *Store) platformLinks() callkeylinks.PlatformLinks {
 	return callkeylinks.PlatformLinks{DB: s.platformDB()}
 }
 
-func (s *Store) authenticationBinding(ctx context.Context, owner, ref string) (*accountBinding, error) {
+func (s *Store) authenticationBinding(ctx context.Context, owner, siteAccount, ref string) (*accountBinding, error) {
 	if linkID, ok := strings.CutPrefix(ref, platformBindingPrefix); ok {
 		l, err := s.platformLinks().ByID(ctx, owner, linkID)
 		if l == nil || err != nil {
@@ -42,7 +42,7 @@ func (s *Store) authenticationBinding(ctx context.Context, owner, ref string) (*
 		}
 		return &accountBinding{SiteID: l.SiteID, KeyID: l.KeyID}, nil
 	}
-	row, err := s.credentialByID(ctx, owner, ref)
+	row, err := s.credentialByID(ctx, owner, siteAccount, ref)
 	if row == nil || err != nil {
 		return nil, err
 	}
@@ -175,7 +175,7 @@ func (s *Service) platformRedeem(ctx context.Context, c *passkeys.Ceremony, site
 	out.LinkedAccounts = []callrules.LinkedAccount{}
 	for _, l := range links {
 		if l.SiteID == site.SiteID && l.SiteOwnerID == site.OwnerUserID && l.Origin == h.Origin {
-			key, err := s.store.keyByID(memql.ContextWithFreshRead(ctx), site.OwnerUserID, l.KeyID)
+			key, err := s.store.keyByID(memql.ContextWithFreshRead(ctx), site.OwnerUserID, site.AccountID, l.KeyID)
 			if err != nil {
 				return out, err
 			}
@@ -206,14 +206,14 @@ func (s *Service) commitPlatformLink(ctx context.Context, site callrules.SiteRef
 	if held.row.KeyID != h.KeyID || held.row.ID != h.SessionID {
 		return accountRefusal("account_changed")
 	}
-	key, err := s.store.keyByID(fresh, site.OwnerUserID, h.KeyID)
+	key, err := s.store.keyByID(fresh, site.OwnerUserID, site.AccountID, h.KeyID)
 	if err != nil {
 		return err
 	}
 	if key == nil || key.SiteID != site.SiteID || !keyActive(key.Status) || key.UserHandle == "" {
 		return accountRefusal("key_not_active")
 	}
-	cred, err := s.store.credentialByID(fresh, site.OwnerUserID, h.CredentialID)
+	cred, err := s.store.credentialByID(fresh, site.OwnerUserID, site.AccountID, h.CredentialID)
 	if err != nil {
 		return err
 	}
@@ -242,7 +242,7 @@ func (s *Service) selectPlatformKey(ctx context.Context, site callrules.SiteRef,
 	if link == nil || link.UserID != h.UserID || link.Origin != h.Origin || !slices.Contains(h.SelectionLinks, link.ID) {
 		return out, accountRefusal("invalid_platform_grant")
 	}
-	key, err := s.store.keyByID(fresh, site.OwnerUserID, keyID)
+	key, err := s.store.keyByID(fresh, site.OwnerUserID, site.AccountID, keyID)
 	if err != nil {
 		return out, err
 	}
@@ -274,17 +274,24 @@ func (s *Service) nativeCalendarLink(ctx context.Context, site callrules.SiteRef
 	if err != nil || link == nil {
 		return "", "", err
 	}
-	if ok, err := s.activeCalendarKey(ctx, *link); !ok || err != nil {
+	// The link was found by this site and its owner, so the site's account is the
+	// account of the key and the host it names.
+	if ok, err := s.activeCalendarKey(ctx, *link, site.AccountID); !ok || err != nil {
 		return "", "", err
 	}
 	return link.UserID, link.ID, nil
 }
-func (s *Service) activeCalendarKey(ctx context.Context, l callkeylinks.PlatformLink) (bool, error) {
-	key, err := s.store.keyByID(memql.ContextWithFreshRead(ctx), l.SiteOwnerID, l.KeyID)
+
+// activeCalendarKey reads a link's key and the site's live host as the site's owner.
+// siteAccount is the account the linked site records, which the two reads are marked
+// with (ownerContext): the caller passes it when it holds the site the link was found
+// by, and "" when it holds only the link.
+func (s *Service) activeCalendarKey(ctx context.Context, l callkeylinks.PlatformLink, siteAccount string) (bool, error) {
+	key, err := s.store.keyByID(memql.ContextWithFreshRead(ctx), l.SiteOwnerID, siteAccount, l.KeyID)
 	if err != nil || key == nil || key.SiteID != l.SiteID || !keyActive(key.Status) {
 		return false, err
 	}
-	host, err := s.store.publicHost(ctx, l.SiteOwnerID, l.SiteID)
+	host, err := s.store.publicHost(ctx, l.SiteOwnerID, siteAccount, l.SiteID)
 	return err == nil && l.Origin == "https://"+host, err
 }
 func (s *Service) nativeCalendarKeys(ctx context.Context, owner string) ([]nativeCalendarKey, error) {
@@ -294,7 +301,12 @@ func (s *Service) nativeCalendarKeys(ctx context.Context, owner string) ([]nativ
 	}
 	var keys []nativeCalendarKey
 	for _, link := range links {
-		ok, err := s.activeCalendarKey(ctx, link)
+		// NOT MARKED: a person's calendar listing holds only their links, and a link
+		// names no account. Reading each linked site's account would be one more read
+		// per link, so the key of a deployable whose owner is outside the deployable's
+		// account reads as not active here (a limit, Task B16), as it would to anybody
+		// else reading as that owner.
+		ok, err := s.activeCalendarKey(ctx, link, "")
 		if err != nil {
 			return nil, err
 		}

@@ -32,7 +32,7 @@ func (s *Service) workflowBindings(ctx context.Context, site callrules.SiteRef, 
 	if len(bindings) > 16 {
 		return callrules.ErrInvalid
 	}
-	seats, err := s.store.seatsForRoom(ctx, site.OwnerUserID, room.ID)
+	seats, err := s.store.seatsForRoom(ctx, site.OwnerUserID, site.AccountID, room.ID)
 	if err != nil {
 		return err
 	}
@@ -94,7 +94,7 @@ func (s *Service) workflowRequirementsObserved(ctx context.Context, site callrul
 			var member *seatRow
 			if seatID := r.Bindings[n.RoleID]; seatID != "" {
 				var err error
-				member, err = s.store.seatByID(ctx, site.OwnerUserID, seatID)
+				member, err = s.store.seatByID(ctx, site.OwnerUserID, site.AccountID, seatID)
 				if err != nil {
 					return nil, err
 				}
@@ -106,7 +106,7 @@ func (s *Service) workflowRequirementsObserved(ctx context.Context, site callrul
 		resources, err := s.workflowResourceRequirements(ctx, site, room, r, n, participants, available)
 		return append(blockers, resources...), err
 	}
-	seats, err := s.store.seatsForRoom(ctx, site.OwnerUserID, room.ID)
+	seats, err := s.store.seatsForRoom(ctx, site.OwnerUserID, site.AccountID, room.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -416,22 +416,23 @@ func (s *Service) ReconcileWorkflows(ctx context.Context) error {
 	}
 	return s.lifecycle.workflows.run(ctx, s.store, "callsWorkflowStates", 200, func(row map[string]any) error {
 		owner := memql.BareShortId(rowString(row, "ownerUserId"))
+		siteAccount := memql.BareShortId(rowString(row, "accountId"))
 		stateID := memql.BareShortId(rowString(row, "id"))
 		if owner == "" || stateID == "" {
 			return accountRefusal("workflow_state_unavailable")
 		}
-		v, err := s.store.workflowState(memql.ContextWithFreshRead(ctx), owner, stateID)
+		v, err := s.store.workflowState(memql.ContextWithFreshRead(ctx), owner, siteAccount, stateID)
 		if err != nil {
 			return err
 		}
 		if v == nil || v.Kind != "run" || !workflowActive(v) {
 			return nil
 		}
-		return s.workflowReconcileOne(ctx, owner, v)
+		return s.workflowReconcileOne(ctx, owner, siteAccount, v)
 	})
 }
-func (s *Service) workflowReconcileOne(ctx context.Context, owner string, v *workflowState) error {
-	roomHint, err := s.store.roomByID(memql.ContextWithFreshRead(ctx), owner, v.Run.RoomID)
+func (s *Service) workflowReconcileOne(ctx context.Context, owner, siteAccount string, v *workflowState) error {
+	roomHint, err := s.store.roomByID(memql.ContextWithFreshRead(ctx), owner, siteAccount, v.Run.RoomID)
 	if err != nil {
 		return err
 	}
@@ -444,7 +445,7 @@ func (s *Service) workflowReconcileOne(ctx context.Context, owner string, v *wor
 	if workflowTerminal(v.Run) {
 		return nil
 	}
-	if err := s.workflowReconcileMute(ctx, owner, v.ID); err != nil {
+	if err := s.workflowReconcileMute(ctx, owner, siteAccount, v.ID); err != nil {
 		return err
 	}
 	release, err := s.gates(ctx, roomGate(v.Run.RoomID))
@@ -453,24 +454,24 @@ func (s *Service) workflowReconcileOne(ctx context.Context, owner string, v *wor
 	}
 	defer release()
 	fresh := memql.ContextWithFreshRead(ctx)
-	v, err = s.store.workflowState(fresh, owner, v.ID)
+	v, err = s.store.workflowState(fresh, owner, siteAccount, v.ID)
 	if err != nil || v == nil || v.Run == nil {
 		return err
 	}
-	room, err := s.store.roomByID(fresh, owner, v.Run.RoomID)
+	room, err := s.store.roomByID(fresh, owner, siteAccount, v.Run.RoomID)
 	if err != nil {
 		return err
 	}
 	if room == nil {
 		return accountRefusal("workflow_room_unavailable")
 	}
-	site := callrules.SiteRef{SiteID: v.SiteID, OwnerUserID: owner}
+	site := callrules.SiteRef{SiteID: v.SiteID, OwnerUserID: owner, AccountID: siteAccount}
 	changed, err := s.workflowObserve(fresh, site, *room, v.Run, s.now())
 	if err != nil {
 		return err
 	}
 	if changed {
-		return s.store.saveWorkflow(fresh, owner, v, s.now())
+		return s.store.saveWorkflow(fresh, owner, siteAccount, v, s.now())
 	}
 	return nil
 }

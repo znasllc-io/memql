@@ -59,6 +59,10 @@ func TestOnlyTheServersOwnEntryPointsMarkUnattendedWork(t *testing.T) {
 		"component/auth/unattended.go":        true, // the definition
 		"component/server/shopper_handler.go": true, // a shopper's form on a deployable
 		"component/server/access_handler.go":  true, // an access-code call on a deployable
+		// Task B9c, decided by the controller for the owner and reported to him: the
+		// calls store's borrows of a site's owner, the row's own work for the site's
+		// account. Task B9e rewrites this list with counts.
+		"integrations/calls/store.go": true, // ownerContext: every calls row of a site
 	}
 
 	out, err := exec.Command("git", "ls-files", "--", "*.go").Output()

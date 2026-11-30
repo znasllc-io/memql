@@ -19,7 +19,7 @@ func TestLinkedCallkeysRaceForOneCalendarSlotAcrossReplicas(t *testing.T) {
 		return
 	}
 	ctx := context.Background()
-	host, err := cw.svc.store.publicHost(ctx, cw.owner, cw.site)
+	host, err := cw.svc.store.publicHost(ctx, cw.owner, "", cw.site)
 	require.NoError(t, err)
 	links := cw.svc.store.platformLinks()
 	other := allowanceReplica(t, cw)
@@ -99,7 +99,7 @@ func TestLinkedCallkeysRaceForOneCalendarSlotAcrossReplicas(t *testing.T) {
 			require.Empty(t, snapshot.Upcoming)
 		}
 	}
-	stored, err := cw.svc.store.bookingByID(memql.ContextWithFreshRead(ctx), cw.owner, winner.booking.ID)
+	stored, err := cw.svc.store.bookingByID(memql.ContextWithFreshRead(ctx), cw.owner, "", winner.booking.ID)
 	require.NoError(t, err)
 	require.NotNil(t, stored)
 	var receipt bookingCalendarReceipt

@@ -18,7 +18,7 @@ func (s *Service) startConfigured(ctx context.Context, sess callrules.Session, b
 	links := configuredLinks(h.pepper, operation)
 	// A durable room is the operation receipt and reservation. Resolve it before
 	// quote expiry: a committed start whose response was lost must replay.
-	existing, err := s.store.roomByID(memql.ContextWithFreshRead(ctx), h.site.OwnerUserID, operation)
+	existing, err := s.store.roomByID(memql.ContextWithFreshRead(ctx), h.site.OwnerUserID, h.site.AccountID, operation)
 	if err != nil {
 		return callrules.StartResult{}, err
 	}
@@ -34,7 +34,7 @@ func (s *Service) startConfigured(ctx context.Context, sess callrules.Session, b
 	}
 	if refused, err := s.openRefusal(ctx, h.site, h.row.KeyID, h.row, true); err != nil {
 		// A sibling may have committed after the first operation lookup.
-		if won, e := s.store.roomByID(memql.ContextWithFreshRead(ctx), h.site.OwnerUserID, operation); e == nil && won != nil {
+		if won, e := s.store.roomByID(memql.ContextWithFreshRead(ctx), h.site.OwnerUserID, h.site.AccountID, operation); e == nil && won != nil {
 			return s.configuredStartAnswer(ctx, sess, h, *won, digest, links)
 		}
 		return callrules.StartResult{Join: refused}, err
@@ -50,7 +50,7 @@ func (s *Service) startConfigured(ctx context.Context, sess callrules.Session, b
 				familyRelease()
 			}
 		}()
-		if existing, e := s.store.roomByID(memql.ContextWithFreshRead(ctx), h.site.OwnerUserID, operation); e != nil {
+		if existing, e := s.store.roomByID(memql.ContextWithFreshRead(ctx), h.site.OwnerUserID, h.site.AccountID, operation); e != nil {
 			return callrules.StartResult{}, e
 		} else if existing != nil {
 			familyRelease()
@@ -78,7 +78,7 @@ func (s *Service) startConfigured(ctx context.Context, sess callrules.Session, b
 	if err != nil {
 		return callrules.StartResult{}, err
 	}
-	existing, err = s.store.roomByID(memql.ContextWithFreshRead(ctx), h.site.OwnerUserID, operation)
+	existing, err = s.store.roomByID(memql.ContextWithFreshRead(ctx), h.site.OwnerUserID, h.site.AccountID, operation)
 	if err != nil || existing == nil {
 		return callrules.StartResult{}, err
 	}
@@ -95,7 +95,7 @@ func (s *Service) configuredStartAnswer(ctx context.Context, sess callrules.Sess
 	if !r.open() {
 		return callrules.StartResult{}, callrules.ErrEnded
 	}
-	current, err := s.store.sessionByID(ctx, h.site.OwnerUserID, h.row.ID)
+	current, err := s.store.sessionByID(ctx, h.site.OwnerUserID, h.site.AccountID, h.row.ID)
 	if err != nil {
 		return callrules.StartResult{}, err
 	}
@@ -111,26 +111,26 @@ func (s *Service) configuredStartAnswer(ctx context.Context, sess callrules.Sess
 // same deterministic room id, retire those orphan seats so they cannot become
 // phantom occupants when the room is finally created. The payer+room+server
 // gates exclude a simultaneous winning insert.
-func (s *Service) retireUnopenedSeats(ctx context.Context, owner, roomID string) error {
-	seats, err := s.store.seatsForRoom(ctx, owner, roomID)
+func (s *Service) retireUnopenedSeats(ctx context.Context, owner, siteAccount, roomID string) error {
+	seats, err := s.store.seatsForRoom(ctx, owner, siteAccount, roomID)
 	if err != nil {
 		return err
 	}
 	now := s.now()
 	for _, seat := range seats {
 		if seat.placed() {
-			if err = s.store.updateSeat(ctx, owner, seat, map[string]any{"status": seatLeft, "leftAt": now}, memql.VersionTimeAfter(seat.Version, now)); err != nil {
+			if err = s.store.updateSeat(ctx, owner, siteAccount, seat, map[string]any{"status": seatLeft, "leftAt": now}, memql.VersionTimeAfter(seat.Version, now)); err != nil {
 				return err
 			}
 		}
 	}
-	entries, err := s.store.queueEntriesForRoom(ctx, owner, roomID)
+	entries, err := s.store.queueEntriesForRoom(ctx, owner, siteAccount, roomID)
 	if err != nil {
 		return err
 	}
 	for _, entry := range entries {
 		if entry.waiting() {
-			if err = s.store.updateQueueEntry(ctx, owner, entry, entryExpired, time.Time{}, memql.VersionTimeAfter(entry.Version, now)); err != nil {
+			if err = s.store.updateQueueEntry(ctx, owner, siteAccount, entry, entryExpired, time.Time{}, memql.VersionTimeAfter(entry.Version, now)); err != nil {
 				return err
 			}
 		}

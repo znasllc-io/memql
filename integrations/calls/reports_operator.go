@@ -47,7 +47,7 @@ func (i *Integration) reportOperator(ctx context.Context, args map[string]any, a
 	if e != nil {
 		return callrules.SiteRef{}, "", accountRefusal("report_unavailable")
 	}
-	return callrules.SiteRef{SiteID: site.ID, OwnerUserID: site.OwnerUserID}, a.UserId + ":" + a.IdentityId, nil
+	return callrules.SiteRef{SiteID: site.ID, OwnerUserID: site.OwnerUserID, AccountID: site.AccountID}, a.UserId + ":" + a.IdentityId, nil
 }
 func (i *Integration) reportNode(value any) ([]memorynodes.MemoryNode, error) {
 	raw, e := json.Marshal(value)
@@ -73,7 +73,7 @@ func (i *Integration) handleReportList(ctx context.Context, args map[string]any,
 			return nil, callrules.ErrInvalid
 		}
 	}
-	rows, next, e := i.store.reportPage(ctx, site.OwnerUserID, site.SiteID, "", "", cursor, i.now())
+	rows, next, e := i.store.reportPage(ctx, site.OwnerUserID, site.AccountID, site.SiteID, "", "", cursor, i.now())
 	if e != nil {
 		return nil, e
 	}
@@ -105,17 +105,17 @@ func (s *Service) readReport(ctx context.Context, site callrules.SiteRef, actor,
 	}
 	defer release()
 	fresh := memql.ContextWithFreshRead(ctx)
-	r, e := s.store.report(fresh, site.OwnerUserID, caseID)
+	r, e := s.store.report(fresh, site.OwnerUserID, site.AccountID, caseID)
 	if e != nil {
 		return nil, e
 	}
 	if r == nil || r.SiteID != site.SiteID || !s.now().Before(r.ExpiresAt) {
 		return nil, accountRefusal("report_unavailable")
 	}
-	if e = s.store.auditReport(fresh, site.OwnerUserID, r, actor, "read", s.now()); e != nil {
+	if e = s.store.auditReport(fresh, site.OwnerUserID, site.AccountID, r, actor, "read", s.now()); e != nil {
 		return nil, e
 	}
-	audit, e := s.store.reportAudits(fresh, site.OwnerUserID, r.ID)
+	audit, e := s.store.reportAudits(fresh, site.OwnerUserID, site.AccountID, r.ID)
 	if e != nil {
 		return nil, e
 	}
@@ -165,7 +165,7 @@ func (s *Service) reviewReport(ctx context.Context, site callrules.SiteRef, acto
 	}
 	defer release()
 	fresh := memql.ContextWithFreshRead(ctx)
-	r, e := s.store.report(fresh, site.OwnerUserID, q.CaseID)
+	r, e := s.store.report(fresh, site.OwnerUserID, site.AccountID, q.CaseID)
 	if e != nil {
 		return none, e
 	}
@@ -192,7 +192,7 @@ func (s *Service) reviewReport(ctx context.Context, site callrules.SiteRef, acto
 	}
 	// Audit precedes mutation. An uncertain write may spend audit capacity, never
 	// review authority or a second case revision. There is no sanction side effect.
-	if e = s.store.auditReport(fresh, site.OwnerUserID, r, actor, "review", s.now()); e != nil {
+	if e = s.store.auditReport(fresh, site.OwnerUserID, site.AccountID, r, actor, "review", s.now()); e != nil {
 		return none, e
 	}
 	r.State.Reviews = append(r.State.Reviews, reportReview{Actor: actor, Operation: q.IdempotencyKey, RequestHash: reportHash(q), Outcome: q.Outcome, Note: q.Note, At: persistedCallTime(s.now()), Revision: q.Revision})
@@ -202,7 +202,7 @@ func (s *Service) reviewReport(ctx context.Context, site callrules.SiteRef, acto
 		r.State.Status = "reviewed"
 	}
 	r.Revision++
-	if e = s.store.saveReport(fresh, site.OwnerUserID, r, s.now()); e != nil {
+	if e = s.store.saveReport(fresh, site.OwnerUserID, site.AccountID, r, s.now()); e != nil {
 		return none, e
 	}
 	out := r.receipt()

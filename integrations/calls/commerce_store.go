@@ -89,9 +89,9 @@ func commerceFromRow(row map[string]any) (*commerceState, error) {
 	}
 	return &v, nil
 }
-func (s *Store) commerceState(ctx context.Context, owner, site, key string) (*commerceState, error) {
+func (s *Store) commerceState(ctx context.Context, owner, siteAccount, site, key string) (*commerceState, error) {
 	call, err := langparser.RenderCall("callsCommerceStateById", map[string]any{"id": commerceID(site, key)})
-	rows, err := s.readAs(auth.ContextWithInternalOrigin(ctx), owner, "the private commerce account", call, err)
+	rows, err := s.readAs(auth.ContextWithInternalOrigin(ctx), owner, siteAccount, "the private commerce account", call, err)
 	if err != nil || len(rows) == 0 {
 		return nil, err
 	}
@@ -101,7 +101,7 @@ func (s *Store) commerceState(ctx context.Context, owner, site, key string) (*co
 	}
 	return v, err
 }
-func (s *Store) saveCommerce(ctx context.Context, owner string, v *commerceState, now time.Time) error {
+func (s *Store) saveCommerce(ctx context.Context, owner, siteAccount string, v *commerceState, now time.Time) error {
 	data, err := json.Marshal(v)
 	if err != nil || len(data) > 524288 {
 		return allowanceUnavailable()
@@ -117,7 +117,7 @@ func (s *Store) saveCommerce(ctx context.Context, owner string, v *commerceState
 		args["keyId"] = v.KeyID
 	}
 	call, err := langparser.RenderCall(name, args)
-	if err = s.writeAs(auth.ContextWithInternalOrigin(ctx), owner, fence, "the private commerce account", call, err); err == nil {
+	if err = s.writeAs(auth.ContextWithInternalOrigin(ctx), owner, siteAccount, fence, "the private commerce account", call, err); err == nil {
 		v.Version = version
 	}
 	return err

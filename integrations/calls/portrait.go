@@ -54,7 +54,7 @@ func (s *Service) uploadPortrait(ctx context.Context, sess callrules.Session, en
 	if err != nil {
 		return nil, err
 	}
-	key, err := s.store.keyByID(fresh, h.site.OwnerUserID, h.row.KeyID)
+	key, err := s.store.keyByID(fresh, h.site.OwnerUserID, h.site.AccountID, h.row.KeyID)
 	if err != nil {
 		return nil, err
 	}
@@ -75,7 +75,7 @@ func (s *Service) uploadPortrait(ctx context.Context, sess callrules.Session, en
 	if err != nil {
 		return nil, err
 	}
-	items, err := s.store.portraits(fresh, h.site.OwnerUserID, h.site.SiteID, key.ID)
+	items, err := s.store.portraits(fresh, h.site.OwnerUserID, h.site.AccountID, h.site.SiteID, key.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -98,7 +98,7 @@ func (s *Service) uploadPortrait(ctx context.Context, sess callrules.Session, en
 		// An explicit successful selection gets its own approval window. Provider
 		// maintenance retries never update this timestamp.
 		p.UnusedSince = s.now()
-		if err = s.store.savePortrait(fresh, h.site.OwnerUserID, p, s.now()); err != nil {
+		if err = s.store.savePortrait(fresh, h.site.OwnerUserID, h.site.AccountID, p, s.now()); err != nil {
 			return nil, err
 		}
 		return &p.PortraitInfo, nil
@@ -120,7 +120,7 @@ func (s *Service) uploadPortrait(ctx context.Context, sess callrules.Session, en
 		assetID := id.NewShortId()
 		image.Portrait.ID = assetID
 		p = &portraitRow{PortraitInfo: image.Portrait, SiteID: h.site.SiteID, KeyID: key.ID, IssuedAt: s.now(), Status: "active", Size: int64(len(image.Data))}
-		if err = s.store.savePortrait(fresh, h.site.OwnerUserID, p, s.now()); err != nil {
+		if err = s.store.savePortrait(fresh, h.site.OwnerUserID, h.site.AccountID, p, s.now()); err != nil {
 			return nil, err
 		}
 	}
@@ -135,7 +135,7 @@ func (s *Service) uploadPortrait(ctx context.Context, sess callrules.Session, en
 	}
 	p.BlobRef = ref
 	p.UnusedSince = s.now()
-	if err = s.store.savePortrait(fresh, h.site.OwnerUserID, p, s.now()); err != nil {
+	if err = s.store.savePortrait(fresh, h.site.OwnerUserID, h.site.AccountID, p, s.now()); err != nil {
 		return nil, err
 	}
 	return &p.PortraitInfo, nil
@@ -148,7 +148,7 @@ func (s *Service) approvedPortrait(ctx context.Context, site callrules.SiteRef, 
 	if !callrules.ValidPortraitReference(req.PortraitID, req.PortraitDigest) {
 		return callrules.ErrInvalid
 	}
-	p, err := s.store.portrait(ctx, site.OwnerUserID, req.PortraitID)
+	p, err := s.store.portrait(ctx, site.OwnerUserID, site.AccountID, req.PortraitID)
 	if err != nil {
 		return err
 	}
@@ -159,7 +159,7 @@ func (s *Service) approvedPortrait(ctx context.Context, site callrules.SiteRef, 
 	// reference acquired between maintenance scans must restart the unused grace.
 	if !p.UnusedSince.IsZero() {
 		p.UnusedSince = time.Time{}
-		return s.store.savePortrait(ctx, site.OwnerUserID, p, s.now())
+		return s.store.savePortrait(ctx, site.OwnerUserID, site.AccountID, p, s.now())
 	}
 	return nil
 }
@@ -179,7 +179,7 @@ func (s *Service) Portrait(ctx context.Context, sess callrules.Session, id strin
 		return out, err
 	}
 	fresh := memql.ContextWithFreshRead(ctx)
-	p, err := s.store.portrait(fresh, site.OwnerUserID, id)
+	p, err := s.store.portrait(fresh, site.OwnerUserID, site.AccountID, id)
 	if err != nil {
 		return out, err
 	}
@@ -202,7 +202,7 @@ func (s *Service) Portrait(ctx context.Context, sess callrules.Session, id strin
 }
 
 func (s *Service) portraitReadable(ctx context.Context, sess callrules.Session, p *portraitRow) error {
-	current, e := s.store.portrait(memql.ContextWithFreshRead(ctx), sess.Site.OwnerUserID, p.ID)
+	current, e := s.store.portrait(memql.ContextWithFreshRead(ctx), sess.Site.OwnerUserID, sess.Site.AccountID, p.ID)
 	if e != nil {
 		return e
 	}
@@ -219,14 +219,14 @@ func (s *Service) portraitReadable(ctx context.Context, sess callrules.Session, 
 	if row.CredentialID != "" && row.KeyID == p.KeyID {
 		return nil
 	}
-	seat, room, err := s.seatAndRoom(ctx, sess.Site.OwnerUserID, row)
+	seat, room, err := s.seatAndRoom(ctx, sess.Site.OwnerUserID, sess.Site.AccountID, row)
 	if err != nil {
 		return err
 	}
 	if seat == nil || room == nil || !room.open() || !seat.occupying() {
 		return callrules.ErrNotFound
 	}
-	seats, err := s.store.seatsForRoom(ctx, sess.Site.OwnerUserID, room.ID)
+	seats, err := s.store.seatsForRoom(ctx, sess.Site.OwnerUserID, sess.Site.AccountID, room.ID)
 	if err != nil {
 		return err
 	}
@@ -244,7 +244,7 @@ func (s *Service) portraitReadable(ctx context.Context, sess callrules.Session, 
 		if a.PortraitID == p.ID && a.PortraitDigest == p.Digest {
 			// Do not turn a stale review card into authority to fetch its asset.
 			// Recheck only the selected request, not every grant on each room poll.
-			journal, e := s.store.agentAdmissions(ctx, sess.Site.OwnerUserID, room.ID)
+			journal, e := s.store.agentAdmissions(ctx, sess.Site.OwnerUserID, sess.Site.AccountID, room.ID)
 			if e != nil {
 				return e
 			}
@@ -252,7 +252,7 @@ func (s *Service) portraitReadable(ctx context.Context, sess callrules.Session, 
 			if request == nil || request.Status != "pending" || !s.now().Before(request.ExpiresAt) {
 				return callrules.ErrNotFound
 			}
-			d, e := s.store.delegation(ctx, sess.Site.OwnerUserID, request.GrantID)
+			d, e := s.store.delegation(ctx, sess.Site.OwnerUserID, sess.Site.AccountID, request.GrantID)
 			if e != nil {
 				return e
 			}

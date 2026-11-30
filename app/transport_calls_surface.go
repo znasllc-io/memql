@@ -124,6 +124,7 @@ func (s *callsSurface) SiteAsOwner(ctx context.Context, siteID, owner string) (*
 }
 
 // callsSiteFromRow projects a site row onto the four fields the handler decides on, and
+// the account the calls service marks its borrows of the owner with (calls.SiteRef), and
 // nothing else of it. Ids bare, because the handler compares them and hands them on.
 func callsSiteFromRow(row map[string]any) *server.CallsSite {
 	deployable, _ := row["packageDeployableName"].(string)
@@ -133,6 +134,7 @@ func callsSiteFromRow(row map[string]any) *server.CallsSite {
 	return &server.CallsSite{
 		ID:             accessBareField(row, "id"),
 		OwnerUserID:    accessBareField(row, "ownerUserId"),
+		AccountID:      accessBareField(row, "accountId"),
 		DeployableName: strings.TrimSpace(deployable),
 		Calls:          on,
 	}

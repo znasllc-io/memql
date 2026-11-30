@@ -25,11 +25,11 @@ func TestCommerceAccountingInventoryTraversesActualEngineCapAndRefusesOverflow(t
 	cfg := callrules.CallConfiguration{ParticipantLimit: 2, DurationMinutes: 60, RateVersion: callrules.PreviewRateVersion}
 	for i := range 600 {
 		keyID := id.NewShortId()
-		require.NoError(t, cw.svc.store.createKey(ctx, cw.owner, newKey{ID: keyID, SiteID: cw.site, Digest: fmt.Sprintf("%064x", i+1), Kind: "test", UserHandle: "fixture-user-" + keyID}, cw.clock.Now()))
+		require.NoError(t, cw.svc.store.createKey(ctx, cw.owner, "", newKey{ID: keyID, SiteID: cw.site, Digest: fmt.Sprintf("%064x", i+1), Kind: "test", UserHandle: "fixture-user-" + keyID}, cw.clock.Now()))
 		state := newCommerceState(cw.site, keyID, providers.Mock)
 		state.PaidCents = 1000
-		require.NoError(t, cw.svc.store.saveCommerce(ctx, cw.owner, state, cw.clock.Now()))
-		require.NoError(t, cw.svc.store.createRoom(ctx, cw.owner, newRoom{ID: id.NewShortId(), SiteID: cw.site, KeyID: keyID, MediaServerID: BootstrapMediaServerID, MediaRoom: fmt.Sprint("inventory-room-", i), GuestDigest: strings.Repeat("a", 64), HostDigest: strings.Repeat("b", 64), OpenedAt: cw.clock.Now(), roomFunding: roomFunding{FundingMode: usageMeteredMode, FundingDeadline: cw.clock.Now().Add(time.Hour), FundingMaxPeople: 2, UsageConfig: encodeUsageConfig(cfg), UsageReservedCents: 30, UsageMeter: "[]"}}, cw.clock.Now()))
+		require.NoError(t, cw.svc.store.saveCommerce(ctx, cw.owner, "", state, cw.clock.Now()))
+		require.NoError(t, cw.svc.store.createRoom(ctx, cw.owner, "", newRoom{ID: id.NewShortId(), SiteID: cw.site, KeyID: keyID, MediaServerID: BootstrapMediaServerID, MediaRoom: fmt.Sprint("inventory-room-", i), GuestDigest: strings.Repeat("a", 64), HostDigest: strings.Repeat("b", 64), OpenedAt: cw.clock.Now(), roomFunding: roomFunding{FundingMode: usageMeteredMode, FundingDeadline: cw.clock.Now().Add(time.Hour), FundingMaxPeople: 2, UsageConfig: encodeUsageConfig(cfg), UsageReservedCents: 30, UsageMeter: "[]"}}, cw.clock.Now()))
 	}
 	states, err := cw.svc.store.commerceAll(ctx)
 	require.NoError(t, err)
@@ -48,7 +48,7 @@ func TestCommerceAccountingInventoryTraversesActualEngineCapAndRefusesOverflow(t
 	require.Equal(t, "business_reserve", callrules.ReasonOf(cw.svc.commerceCapacity(ctx, *c, 0, 0, 0, 0)))
 	for range 400 {
 		state := newCommerceState(cw.site, id.NewShortId(), providers.Mock)
-		require.NoError(t, cw.svc.store.saveCommerce(ctx, cw.owner, state, cw.clock.Now()))
+		require.NoError(t, cw.svc.store.saveCommerce(ctx, cw.owner, "", state, cw.clock.Now()))
 	}
 	states, err = cw.svc.store.commerceAll(ctx)
 	require.Equal(t, "allowance_unavailable", callrules.ReasonOf(err))
