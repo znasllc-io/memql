@@ -16,7 +16,9 @@ package automations
 //     its event topic (event-triggered) or add a cron entry (scheduled). The
 //     run executes under an AccessContext stamped with the author's userId and
 //     a non-privileged role -- per-row authz then enforces, so an authored
-//     automation can only touch what its author could (NO escalation).
+//     automation can only touch what its author could (NO escalation). The
+//     row an event carries is bound into its arguments before the run, so it
+//     reaches the automation only through the trigger gate (subscribeEvent).
 //   - Deactivate(owner, name): tear down the subscription / cron entry.
 //
 // The actual step execution is delegated to a RunAutomationFunc the app wires
@@ -27,7 +29,9 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
+	"time"
 
 	"github.com/robfig/cron/v3"
 
@@ -74,6 +78,14 @@ type AuthoredSchedulerOptions struct {
 	// hard stop. Checked before owner-gating + the breaker so a globally-halted
 	// cluster runs nothing. nil = always enabled (no global switch wired).
 	GlobalGate func() bool
+	// TriggerGate, when set, is asked before an event's fields are bound into
+	// an authored automation's arguments, with the construct's owner and
+	// bundle id and the event. False means the event is not this automation's
+	// to see: nothing is bound, nothing runs and the breaker is not told
+	// (subscribeEvent says why it is asked first). nil = ungated, which is
+	// every existing test and tool. A node wires AuthoredTriggerGate over its
+	// engine (client approval, Task B7).
+	TriggerGate func(ownerUserId, bundleId string, event *events.Event) bool
 }
 
 // authoredEntry is one live authored automation's subscription bookkeeping:
@@ -100,6 +112,7 @@ type AuthoredScheduler struct {
 	breaker             *AuthoredBreaker
 	ownerGate           func(ownerUserId string) bool
 	globalGate          func() bool
+	triggerGate         func(ownerUserId, bundleId string, event *events.Event) bool
 
 	activationMu sync.Mutex // Serialize graph check and subscription installation.
 	mu           sync.Mutex
@@ -142,6 +155,8 @@ func NewAuthoredScheduler(opts AuthoredSchedulerOptions) (*AuthoredScheduler, er
 		globalGate: opts.GlobalGate,
 		cron:       c,
 		entries:    make(map[string]*authoredEntry),
+
+		triggerGate: opts.TriggerGate,
 	}, nil
 }
 
@@ -349,6 +364,19 @@ func (s *AuthoredScheduler) Stop() {
 // used to run every event matching the trigger pattern with the filter
 // unread, so an email rule's "only when" condition changed nothing: a rule
 // for the users at one domain mailed on every user change.
+//
+// THE TRIGGER GATE IS ASKED BEFORE EITHER (client approval, Task B7). Binding
+// hands the automation the triggering row's fields, and so does the filter,
+// which reads them, before anything runs under the author: a person outside a
+// client account would be handed that client's rows by their own automation,
+// although their reads of the same rows are refused. So the gate decides first
+// whether the event is this automation's to see at all, and a refused event
+// binds nothing and runs nothing. It returns with one Debug line, because a
+// Warn per event would drown the log, and the breaker is not told, because
+// nothing ran. A forwarded copy never reaches it (its origin decides the event
+// it copied), and a scheduled firing has no row to ask about. A before-write
+// automation is not asked either: it applies only to its author's own writes
+// (subscribeBeforeWrite), which the client boundary's write rules judge.
 func (s *AuthoredScheduler) subscribeEvent(run armedRun, automation *Automation) func() {
 	owner := run.owner
 	a := automation
@@ -358,6 +386,13 @@ func (s *AuthoredScheduler) subscribeEvent(run armedRun, automation *Automation)
 			return
 		}
 		ev := event
+		if s.triggerGate != nil && !s.triggerGate(owner, run.bundleId, &ev) {
+			if s.logger != nil {
+				s.logger.Debug("authored automation not handed an event its owner may not read",
+					"owner", owner, "automation", a.Name, "topic", ev.Topic)
+			}
+			return
+		}
 		bound, _, argErr := bindEventArgs(a, &ev)
 		if argErr != nil {
 			refuseFireForArgs(s.logger, a.Name, ev.Topic, argErr)
@@ -378,6 +413,55 @@ func (s *AuthoredScheduler) subscribeEvent(run armedRun, automation *Automation)
 		}
 		s.fireOnEvent(run, a, &ev)
 	}, events.WithSubscriberName("authored:"+owner+":"+a.Name))
+}
+
+// AuthoredTriggerJudge is the question the node's trigger gate asks about the
+// row an event carries: memql.MemQLEngine.AuthoredTriggerAllowed, which says
+// what it answers and why.
+type AuthoredTriggerJudge interface {
+	AuthoredTriggerAllowed(ctx context.Context, owner, bundleID, concept, rowID string, payload map[string]any) bool
+}
+
+// authoredTriggerGateTimeout bounds the reads one gate decision may make. The
+// gate runs on the event's delivery to this automation, so a read that hung
+// would hold that delivery, and the answer is false when it runs out (a read
+// that failed). It is the bound the kill switch's read has
+// (app/engine_authored.go, authoredAutomationsEnabledFlag).
+const authoredTriggerGateTimeout = 5 * time.Second
+
+// AuthoredTriggerGate is the TriggerGate a node wires (app/engine_authored.go):
+// it asks judge about the row a graph event carries, on a context of its own.
+//
+//   - The concept comes off the TOPIC (events.ConceptFromGraphNodeTopic), not
+//     the payload's `concept` key: a graph event's payload is the row's fields
+//     flattened over the event's own, so a row with a field of that name would
+//     answer for it (contextWithTriggerAccount in executor.go reads it the same
+//     way, for the same reason). A topic that names no concept is no row's,
+//     and passes without a question.
+//   - The row's id is the event's `id`, else its `nodeId`.
+//   - The row's payload is the copy a write nests under `payload`, else the
+//     event's own fields (an event built by hand).
+func AuthoredTriggerGate(judge AuthoredTriggerJudge) func(ownerUserId, bundleId string, event *events.Event) bool {
+	return func(ownerUserId, bundleId string, event *events.Event) bool {
+		if event == nil {
+			return true
+		}
+		concept, ok := events.ConceptFromGraphNodeTopic(event.Topic)
+		if !ok {
+			return true
+		}
+		id, _ := event.Payload["id"].(string)
+		if strings.TrimSpace(id) == "" {
+			id, _ = event.Payload["nodeId"].(string)
+		}
+		payload := event.Payload
+		if nested, isMap := event.Payload["payload"].(map[string]any); isMap && nested != nil {
+			payload = nested
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), authoredTriggerGateTimeout)
+		defer cancel()
+		return judge.AuthoredTriggerAllowed(ctx, ownerUserId, bundleId, concept, id, payload)
+	}
 }
 
 // scheduleCron wires a scheduled authored automation.

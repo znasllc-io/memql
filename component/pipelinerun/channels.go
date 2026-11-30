@@ -92,7 +92,9 @@ func (i *Integration) SaveChannel(ctx context.Context, req ChannelSaveRequest) (
 		return Channel{}, fmt.Errorf("pipelines: channel kind must be discord or email")
 	}
 	err = d.gate(ctx, channelGateKey(owner, ch.Name), func(gctx context.Context) error {
-		existing, err := d.Store.ChannelForOwnerByName(memql.ContextWithFreshRead(gctx), owner, ch.Name)
+		// UNMARKED (""): the caller saves a channel of their own, in their own
+		// name, and is judged as themselves (store_dsl.go ownerContext).
+		existing, err := d.Store.ChannelForOwnerByName(memql.ContextWithFreshRead(gctx), owner, "", ch.Name)
 		if err != nil {
 			return err
 		}
@@ -135,7 +137,7 @@ func (i *Integration) ArchiveChannel(ctx context.Context, name string) (Channel,
 	}
 	var ch Channel
 	err = d.gate(ctx, channelGateKey(owner, name), func(gctx context.Context) error {
-		existing, err := d.Store.ChannelForOwnerByName(memql.ContextWithFreshRead(gctx), owner, name)
+		existing, err := d.Store.ChannelForOwnerByName(memql.ContextWithFreshRead(gctx), owner, "", name)
 		if err != nil {
 			return err
 		}
@@ -201,7 +203,7 @@ func (i *Integration) AllowChannel(ctx context.Context, pipelineID, name string,
 		if current.Repository != p.Repository {
 			return fmt.Errorf("pipelines: the repository changed; refresh before changing channel access")
 		}
-		ch, err := d.Store.ChannelForOwnerByName(fresh, owner, name)
+		ch, err := d.Store.ChannelForOwnerByName(fresh, owner, "", name)
 		if err != nil {
 			return err
 		}
@@ -225,7 +227,11 @@ func (i *Integration) AllowChannel(ctx context.Context, pipelineID, name string,
 		}
 		slices.Sort(ids)
 		ids = slices.Compact(ids)
-		return d.Store.UpdatePipeline(gctx, owner, current.ID, PipelinePatch{ChannelIDs: &ids})
+		// Marked for the pipeline's account, off the row read just above, as
+		// every write in its owner's name is: the caller was judged first, by
+		// that read in their own session. The channel read above is the
+		// caller's own and unmarked (store_dsl.go ownerContext).
+		return d.Store.UpdatePipeline(gctx, owner, current.AccountID, current.ID, PipelinePatch{ChannelIDs: &ids})
 	})
 	return ids, err
 }

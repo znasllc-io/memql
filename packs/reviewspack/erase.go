@@ -159,7 +159,10 @@ func (p *Provider) eraseReviewer(ctx context.Context, args map[string]any, _ int
 			if owner == "" {
 				return nil, fmt.Errorf("reviews: request has no owner")
 			}
-			if err := p.writeRequest(auth.ContextWithUserActor(ctx, owner), hold, requestID, at, write); err != nil {
+			// AS THE PERSON THE LINK NAMES, marked for the link's account
+			// (merchantContext): that person can be outside the account, and a
+			// refusal here returns before both redactions below.
+			if err := p.writeRequest(merchantContext(ctx, owner, strings.TrimSpace(asString(request["accountId"]))), hold, requestID, at, write); err != nil {
 				return nil, err
 			}
 		}

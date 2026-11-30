@@ -13,7 +13,6 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/znasllc-io/memql/component/auth"
 	"github.com/znasllc-io/memql/component/automations/workflowhost"
 	"github.com/znasllc-io/memql/component/memql"
 	"github.com/znasllc-io/memql/component/pipelinenotify"
@@ -298,7 +297,7 @@ type notifyTarget struct {
 func (dr *runDriver) targetOf(ctx context.Context, step pipelines.Step) (notifyTarget, *pipelines.Failure) {
 	owner := dr.p.OwnerUserID
 	name := strings.TrimSpace(step.Channel)
-	ch, err := dr.d.Store.ChannelForOwnerByName(memql.ContextWithFreshRead(ctx), owner, name)
+	ch, err := dr.d.Store.ChannelForOwnerByName(memql.ContextWithFreshRead(ctx), owner, dr.p.AccountID, name)
 	if err != nil {
 		return notifyTarget{}, notifyFailure(pipelines.CodeNotifyFailed,
 			"Nothing was sent to %s: the channel could not be read (%s). Re-run to try again.", name, oneLine(dr.mask(err.Error())))
@@ -363,7 +362,7 @@ func (dr *runDriver) discordTarget(ctx context.Context, name string, ch Channel)
 	}
 	value := ""
 	if dr.d.Secrets != nil {
-		v, err := dr.d.Secrets(auth.ContextWithUserActor(ctx, dr.p.OwnerUserID), secret)
+		v, err := dr.d.Secrets(ownerContext(ctx, dr.p.OwnerUserID, dr.p.AccountID), secret)
 		if err == nil {
 			value = v
 		} else {
@@ -633,7 +632,7 @@ func (dr *runDriver) notifyFiles(ctx context.Context, ids []string, origin strin
 	if len(files) == 0 {
 		return nil
 	}
-	names, err := dr.d.Store.LibraryFileNames(ctx, dr.p.OwnerUserID, files[:min(len(files), notifyListedFiles)])
+	names, err := dr.d.Store.LibraryFileNames(ctx, dr.p.OwnerUserID, dr.p.AccountID, files[:min(len(files), notifyListedFiles)])
 	if err != nil {
 		dr.log.Warn("pipelines: the run's file names could not be read; the notification numbers its files", "error", dr.mask(err.Error()))
 		names = nil

@@ -59,37 +59,43 @@ func TestOnlyAnAccountsOwnerOrDevelopersHandleItInBulk(t *testing.T) {
 	}
 	operatorClaims := map[string]any{"sub": auth.OperatorSubject, "role": string(auth.RoleOwner), auth.OperatorClaimKey: map[string]any{"source": "operator_key"}}
 
+	// every is an account nobody placed the caller in: only the cluster acting
+	// for itself and an organization operator the boundary does not judge open
+	// it (unjudgedOrganizationOperator).
 	cases := []struct {
-		who  string
-		ctx  context.Context
-		acme bool
+		who         string
+		ctx         context.Context
+		acme, every bool
 	}{
-		{"a primary developer the account placed as its Developer", boundaryTestSession(t, "staff-dev", auth.RoleDeveloper, places), true},
-		{"the same developer outside their own session", staffBorrowed("staff-dev", auth.RoleDeveloper), true},
-		{"a primary owner who owns the account", boundaryTestSession(t, "staff-owner", auth.RoleOwner, places), true},
-		{"a primary admin placed as its Admin", boundaryTestSession(t, "staff-admin", auth.RoleAdmin, places), false},
-		{"a primary owner placed as a Viewer", boundaryTestSession(t, "staff-viewer", auth.RoleOwner, places), false},
-		{"a primary owner the account never admitted", boundaryTestSession(t, "staff-none", auth.RoleOwner, places), false},
-		{"the client's own owner", clientPerson("client-owner"), true},
-		{"the client's own owner in their own session", boundaryTestSession(t, "client-owner", auth.Role("viewer"), places), true},
-		{"the client's own developer", clientPerson("client-dev"), true},
-		{"the client's own admin", clientPerson("client-admin"), false},
-		{"the client's own member", clientPerson("client-member"), false},
-		{"the client's own viewer", clientPerson("client-viewer"), false},
+		{"a primary developer the account placed as its Developer", boundaryTestSession(t, "staff-dev", auth.RoleDeveloper, places), true, false},
+		{"the same developer outside their own session", staffBorrowed("staff-dev", auth.RoleDeveloper), true, false},
+		{"a primary owner who owns the account", boundaryTestSession(t, "staff-owner", auth.RoleOwner, places), true, false},
+		{"a primary admin placed as its Admin", boundaryTestSession(t, "staff-admin", auth.RoleAdmin, places), false, false},
+		{"a primary owner placed as a Viewer", boundaryTestSession(t, "staff-viewer", auth.RoleOwner, places), false, false},
+		{"a primary owner the account never admitted", boundaryTestSession(t, "staff-none", auth.RoleOwner, places), false, false},
+		{"the client's own owner", clientPerson("client-owner"), true, false},
+		{"the client's own owner in their own session", boundaryTestSession(t, "client-owner", auth.Role("viewer"), places), true, false},
+		{"the client's own developer", clientPerson("client-dev"), true, false},
+		{"the client's own admin", clientPerson("client-admin"), false, false},
+		{"the client's own member", clientPerson("client-member"), false, false},
+		{"the client's own viewer", clientPerson("client-viewer"), false, false},
 		// The engine has no database, so this person's stored role cannot be
 		// read: judged, and given no account at all, although the memo knows
 		// they are its Developer.
-		{"a primary developer whose stored role could not be read", auth.ContextWithAccess(boundaryTestRequest(places), &auth.AccessContext{UserId: "staff-dev", Role: auth.RoleDeveloper}), false},
-		{"the cluster acting for itself", auth.ContextWithSystemActor(boundaryTestRequest(places), "accounts"), true},
-		{"the operator credential, which is in no account", auth.ContextWithAccess(auth.ContextWithClaims(boundaryTestRequest(places), operatorClaims), auth.FallbackFromClaims(operatorClaims)), false},
-		{"a connector", auth.ContextWithConnectorActor(boundaryTestRequest(places), "shopify"), false},
-		{"nobody", boundaryTestRequest(places), false},
+		{"a primary developer whose stored role could not be read", auth.ContextWithAccess(boundaryTestRequest(places), &auth.AccessContext{UserId: "staff-dev", Role: auth.RoleDeveloper}), false, false},
+		{"the cluster acting for itself", auth.ContextWithSystemActor(boundaryTestRequest(places), "accounts"), true, true},
+		// The design keeps the operator credential outside the boundary, and
+		// with it the server's other owners that are no person.
+		{"the operator credential", auth.ContextWithAccess(auth.ContextWithClaims(boundaryTestRequest(places), operatorClaims), auth.FallbackFromClaims(operatorClaims)), true, true},
+		{"the local development shim", auth.ContextWithAccess(boundaryTestRequest(places), &auth.AccessContext{UserId: auth.LocalDevSubject, Role: auth.RoleOwner}), true, true},
+		{"a server actor holding the owner role", auth.ContextWithAccess(boundaryTestRequest(places), &auth.AccessContext{UserId: "system:edge-publish", Role: auth.RoleOwner}), true, true},
+		{"a connector", auth.ContextWithConnectorActor(boundaryTestRequest(places), "shopify"), false, false},
+		{"nobody", boundaryTestRequest(places), false, false},
 	}
 	for _, c := range cases {
 		require.Equal(t, c.acme, e.AccountBulkAccess(c.ctx, "acme"), "%s, the client account acme", c.who)
 		require.Equal(t, c.acme, e.AccountBulkAccess(c.ctx, accountCanonicalPrefix+"acme"), "%s, acme spelled canonical", c.who)
-		synthetic := c.who == "the cluster acting for itself"
-		require.Equal(t, synthetic, e.AccountBulkAccess(c.ctx, "gamma"), "%s, an account nobody placed them in", c.who)
+		require.Equal(t, c.every, e.AccountBulkAccess(c.ctx, "gamma"), "%s, an account nobody placed them in", c.who)
 		require.True(t, e.AccountBulkAccess(c.ctx, "self"), "%s: the primary account is the part's question, as before", c.who)
 		require.True(t, e.AccountBulkAccess(c.ctx, selfAccountId), "%s: the primary account spelled canonical", c.who)
 		require.False(t, e.AccountBulkAccess(c.ctx, ""), "%s: no account", c.who)
@@ -144,6 +150,29 @@ func TestBulkAccessIsReadFromTheRowsThatPlaceAPerson(t *testing.T) {
 			require.True(t, e.AccountBulkAccess(ctx, "self"), "%s (%s), self", c.user, how)
 		}
 	}
+}
+
+// A primary developer's own session carries an organization operator's role,
+// and the boundary judges it. So the opening the operator credential is given
+// is not theirs: a client account they are not in is refused them in bulk, as
+// to anybody the account did not make its Owner or a Developer, until the
+// account places them.
+func TestAJudgedPrimaryDeveloperIsRefusedAnAccountTheyAreNotIn(t *testing.T) {
+	e, account, _ := hierarchyFixture(t)
+	seedPrincipal(t, e, "dev", auth.RoleDeveloper)
+	own := ownSession(t, e, "dev", auth.RoleDeveloper)
+	require.True(t, organizationOperator(own), "fixture: a developer's own session carries an operator's role")
+	require.True(t, e.humanContentOperator(own), "fixture: the boundary judges it")
+	require.False(t, e.AccountBulkAccess(own, account), "a judged developer opened a client account they are not in")
+	require.False(t, e.AccountBulkAccess(own, "other"))
+	require.True(t, e.AccountBulkAccess(own, "self"))
+
+	operatorClaims := map[string]any{"sub": auth.OperatorSubject, "role": string(auth.RoleOwner), auth.OperatorClaimKey: map[string]any{"source": "operator_key"}}
+	operator := contextWithAccountScopeMemo(auth.ContextWithAccess(auth.ContextWithClaims(context.Background(), operatorClaims), auth.FallbackFromClaims(operatorClaims)), e)
+	require.True(t, e.AccountBulkAccess(operator, account), "fixture: the operator credential, on the same rows, may")
+
+	placeStaff(t, e, account, "dev", auth.AccountDeveloper)
+	require.True(t, e.AccountBulkAccess(ownSession(t, e, "dev", auth.RoleDeveloper), account), "the account's Developer may")
 }
 
 // A place is read from rows on every request: one taken away through account

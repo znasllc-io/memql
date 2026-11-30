@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/mail"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/yuin/goldmark"
 	"github.com/znasllc-io/memql/component/identity"
+	"github.com/znasllc-io/memql/component/identity/magiclink"
 	"github.com/znasllc-io/memql/component/identity/registration"
 	webtempl "github.com/znasllc-io/memql/component/identity/web/templ"
 )
@@ -342,6 +344,16 @@ func (s *Server) handleLoginPost(w http.ResponseWriter, r *http.Request) {
 	}
 
 	res, err := s.IssueMagicLink(r.Context(), in)
+	accessRequested := in.IsAccessRequest
+	if errors.Is(err, magiclink.ErrAccessRequestPath) {
+		// A NEW ARRIVAL NOTHING PLACES WAITS (client approval design, step 4).
+		// The issuer filed an access request instead of minting a link, so
+		// this is the waitlist's outcome reached from the email form: the
+		// same receipt, no link and no binding cookie (res carries no nonce).
+		// It is not a failure, and rendering it as one would tell the person
+		// to retry a request that already reached the reviewers.
+		accessRequested, err = true, nil
+	}
 	if err != nil {
 		s.Logger.Warn("identity-web: issue magic link failed",
 			"error", err, "form", formKind, "remote", clientIP(r))
@@ -357,7 +369,7 @@ func (s *Server) handleLoginPost(w http.ResponseWriter, r *http.Request) {
 	// first-come-first-served credential.
 	s.setMagicLinkCookie(w, res.BindingNonce, s.bindingLifetime(res))
 	destination := checkEmailURL(email, res.RequestId)
-	if in.IsAccessRequest {
+	if accessRequested {
 		destination += "&action=access_request_created"
 	}
 	http.Redirect(w, r, destination, http.StatusSeeOther)
@@ -411,7 +423,11 @@ func (s *Server) magicLinkTTL() time.Duration {
 //	                  the issuer skips the registration-mode gate.
 //	existing=false -- new user that the registration mode permits
 //	                  on the spot (open mode, or domain_restricted
-//	                  with an allowed domain).
+//	                  with an allowed domain). The issuer still sends
+//	                  them a link only when something places them in
+//	                  an account; otherwise it files an access request
+//	                  and handleLoginPost shows its receipt (client
+//	                  approval design, step 4).
 //
 // Returns a non-nil LoginData when the page should be re-rendered
 // in a different stage:
@@ -423,10 +439,15 @@ func (s *Server) magicLinkTTL() time.Duration {
 //	stage=needs_invite     new user, mode=invite_only.
 //
 // Anti-enumeration: the page never tells the operator "this email
-// is registered" vs "this email is new". Existing users are routed
-// through the same magic-link path regardless of mode, which from
-// outside the server is indistinguishable from a successful
-// registration in open mode.
+// is registered" vs "this email is new" in any way a successful
+// registration does not. Existing users are routed through the same
+// magic-link path regardless of mode, which from outside the server
+// is indistinguishable from a placed arrival's registration in open
+// mode. A new address nothing places gets the access-request receipt
+// instead -- as an unknown address under waitlist or invite_only
+// already gets its own stage -- so in open mode the receipt does say
+// the address has no account yet (client approval design, step 4:
+// arrivals with no invitation wait).
 func (s *Server) routeLoginEmail(r *http.Request, email, returnTo string) (*webtempl.LoginData, bool) {
 	settings := s.snapshotSettings(r)
 	mode := string(settings.RegistrationMode)

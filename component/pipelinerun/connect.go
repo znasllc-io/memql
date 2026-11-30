@@ -169,7 +169,7 @@ func (i *Integration) Connect(ctx context.Context, req ConnectRequest) (ConnectR
 			// the other.
 			movedFrom = existing.Repository
 			if len(existing.Heads) > 0 {
-				if err := d.Store.UpdatePipeline(gctx, existing.OwnerUserID, p.ID, PipelinePatch{Heads: ptr(map[string]string{})}); err != nil {
+				if err := d.Store.UpdatePipeline(gctx, existing.OwnerUserID, existing.AccountID, p.ID, PipelinePatch{Heads: ptr(map[string]string{})}); err != nil {
 					return err
 				}
 			}
@@ -191,7 +191,7 @@ func (i *Integration) Connect(ctx context.Context, req ConnectRequest) (ConnectR
 			if err != nil || current == nil || current.Repository != p.Repository || len(current.Heads) == 0 {
 				return err
 			}
-			return d.Store.UpdatePipeline(gctx, current.OwnerUserID, current.ID, PipelinePatch{Heads: ptr(map[string]string{})})
+			return d.Store.UpdatePipeline(gctx, current.OwnerUserID, current.AccountID, current.ID, PipelinePatch{Heads: ptr(map[string]string{})})
 		})
 		if err != nil {
 			return ConnectResult{}, err
@@ -383,7 +383,7 @@ func (i *Integration) Disconnect(ctx context.Context, pipelineID string) (Pipeli
 		if current.Status == PipelineQualification || current.Status == PipelineQualificationRevoked {
 			status = PipelineQualificationRevoked
 		}
-		if err := d.Store.UpdatePipeline(gctx, current.OwnerUserID, current.ID, PipelinePatch{Status: ptr(status)}); err != nil {
+		if err := d.Store.UpdatePipeline(gctx, current.OwnerUserID, current.AccountID, current.ID, PipelinePatch{Status: ptr(status)}); err != nil {
 			return err
 		}
 		current.Status = status
