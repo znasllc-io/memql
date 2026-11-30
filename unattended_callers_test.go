@@ -62,6 +62,12 @@ func TestOnlyTheServersOwnEntryPointsMarkUnattendedWork(t *testing.T) {
 		"component/server/shopper_handler.go":   true, // a shopper's form on a deployable
 		"component/server/access_handler.go":    true, // an access-code call on a deployable
 		"component/campaigns/azure_feedback.go": true, // the record of a provider bounce
+		// Task B9 (part B9a), decided for the owner and reported to him: a
+		// pipeline's and a package's own work in its owner's name, each
+		// through its component's one borrow (ownerContext), which lists every
+		// caller and where its account comes from.
+		"component/pipelinerun/store_dsl.go": true,
+		"component/packages/store.go":        true,
 	}
 
 	out, err := exec.Command("git", "ls-files", "--", "*.go").Output()

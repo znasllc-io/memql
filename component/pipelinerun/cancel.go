@@ -161,7 +161,7 @@ func concludeUndriven(gctx context.Context, d Deps, r *Run, by string) error {
 		Status: ptr(StatusCompleted), Conclusion: ptr(ConclusionCancelled),
 		CancelRequested: ptr(true), CancelledBy: ptr(by), FinishedAt: ptr(d.now()),
 	}
-	wctx := memql.ContextWithRowVersionFence(gctx, RunConcept, r.ID, r.CreatedAt)
+	wctx := runWriteContext(gctx, *r)
 	if err := d.Store.UpdateRun(wctx, r.OwnerUserID, r.ID, patch); err != nil {
 		return err
 	}

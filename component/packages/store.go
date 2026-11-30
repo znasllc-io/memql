@@ -281,6 +281,61 @@ func (s *store) writeInternal(ctx context.Context, query string) error {
 	return err
 }
 
+// ownerContext is THE ONE BORROW of a package's owner that this package marks,
+// and the only place it marks work as unattended (client approval design, step
+// 1; Task B9): the package's owner becomes the actor, and the borrow is then
+// marked as work the server does for the account the package records
+// (auth.ContextWithUnattendedAccount). In that order, because the mark holds
+// only for the person the context carries when it is set.
+//
+// WHY THE MARK. Nothing changes who owns a row, so a source keeps naming the
+// person who registered it, who may since have been removed from the client
+// account the source belongs to, or never been placed in it. Judged as that
+// person, the client boundary refuses the account's rows: the feed could not
+// read the source or its runs, so automatic deploys would stop, and a deploy a
+// person in the account starts could not open its record. Marked, the borrow
+// reaches the package's own account as well as everything the owner may reach.
+// The mark changes no owner and makes the owner no reader: the same person in
+// their own session reads none of it.
+//
+// A BLANK ACCOUNT MARKS NOTHING (a package tied to no account), and a BLANK
+// OWNER borrows nothing and marks nothing: ctx comes back unchanged, as
+// auth.ContextWithUserActor leaves it, so no mark is set for whichever actor
+// the caller happened to carry.
+//
+// Every caller, the row it acts for, and where its account comes from, each
+// read off the package row in the same call:
+//
+//   - startAutoRun (autodeploy.go), a feed's automatic deploy: the package row
+//     the feed read, pkg["accountId"]. Everything the run then does (the
+//     live-run check, the opening, the deploy, its heartbeats) runs on that
+//     context and inherits the mark, because the actor does not change.
+//   - openDeployment, a run's opening record, which every deploy writes in
+//     the package owner's name: the account on the deployment seed, copied off
+//     the package row the STARTING caller resolved. A deploy a person starts by
+//     hand runs in that person's own session and is judged as them; only this
+//     record is written in the owner's name.
+//
+// NOT HERE, on purpose: the fetch's credential read (credentials.go) and the
+// source connection's (source_connections.go). Both read a row of the
+// cluster's that never changes owner and records no account, under the
+// package owner, so the boundary has nothing to cut there; an automatic
+// deploy's fetch borrows the same owner again inside the marked run and keeps
+// its mark. Connecting or changing a package's source stays its owner's alone
+// (TestSomebodyElseInTheAccountCannotConnectThePackagesSource).
+//
+// A NEW CALLER decides whether its borrow is the package's own work, says so
+// here, and raises this function's count on the gate's list
+// (unattended_callers_test.go at the repository root, which asks the owner's
+// decision for every caller). Regression tests: client_boundary_db_test.go.
+func ownerContext(ctx context.Context, owner, account string) context.Context {
+	owner = strings.TrimSpace(owner)
+	if owner == "" {
+		return ctx
+	}
+	return auth.ContextWithUnattendedAccount(auth.ContextWithUserActor(ctx, owner), account)
+}
+
 // openDeployment is the ONE write in this package that runs under a BORROWED
 // actor, and the reason is the row-authz declaration.
 //
@@ -298,13 +353,14 @@ func (s *store) writeInternal(ctx context.Context, query string) error {
 // not act as. That is component/campaigns' argument exactly -- the engine
 // borrows the owner's authority rather than out-ranking it.
 //
+// The borrow is MARKED for the account on the seed, which came off that same
+// package row (ownerContext): the owner may be outside the package's account,
+// and the record is the run's own, not that person's wish.
+//
 // An EMPTY owner is left alone: it is the cluster-owned state, and stamping a
 // synthetic actor over it would turn a meaningful empty into a false name.
 func (s *store) openDeployment(ctx context.Context, d deploymentSeed) error {
-	writeCtx := ctx
-	if owner := strings.TrimSpace(d.OwnerUserId); owner != "" {
-		writeCtx = auth.ContextWithUserActor(ctx, owner)
-	}
+	writeCtx := ownerContext(ctx, d.OwnerUserId, d.AccountId)
 	return s.withDeploymentOpeningGate(writeCtx, d.PackageId, func(ctx context.Context) error {
 		prior, err := s.deploymentById(ctx, d.DeploymentId)
 		if err != nil {
