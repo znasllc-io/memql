@@ -111,13 +111,14 @@ func (s *Service) workflowBooking(ctx context.Context, site callrules.SiteRef, t
 		return out, err
 	}
 	// Pinning a skill to a booking takes the same account check as running it
-	// (workflowEntitlement; memql-callkey design record 2026-11-29-age-check-scope,
-	// decisions 4 and 5), so the definition is resolved first, a read with no
-	// effect. A skill whose effective requirement is set, by its field or by a
-	// supervisor step or an external source, needs the account's completed age
-	// check; any other skill is pinned on the host check. Both read the commerce
-	// state fresh under the account, key and booking gates held above, and both
-	// still come before the replay answer and before anything is written.
+	// (workflowEntitlement; memql-callkey
+	// docs/design/2026-11-29-age-check-scope.md, decisions 4 and 5), so the
+	// definition is resolved first, a read with no effect. A skill whose effective
+	// requirement is set, by its field or by a supervisor step or an external
+	// source, needs the account's completed age check; any other skill is pinned
+	// on the host check. Both read the commerce state fresh under the account,
+	// key and booking gates held above, and both still come before the replay
+	// answer and before anything is written.
 	d, err := s.workflowDefinition(fresh, site, h.row.KeyID, req)
 	if err != nil {
 		return out, err

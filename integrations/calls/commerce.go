@@ -148,11 +148,12 @@ func (s *Service) accountCommerce(ctx context.Context, site callrules.SiteRef, t
 			if balance > 50000-req.AmountCents {
 				return callrules.AccountResult{}, fundingConflict("balance_limit")
 			}
-			// Credit never needs an age check (design 2026-11-29-age-check-scope):
-			// a checkout neither prices one, holds a check slot, nor needs margin
-			// for one, so it passes verificationCost 0 below. The check's own gates
-			// at verification_begin above keep the rule that a check is paid only
-			// from the margin of the person's own payments.
+			// Credit never needs an age check (memql-callkey
+			// docs/design/2026-11-29-age-check-scope.md): a checkout neither prices
+			// one, holds a check slot, nor needs margin for one, so it passes
+			// verificationCost 0 below. The check's own gates at verification_begin
+			// above keep the rule that a check is paid only from the margin of the
+			// person's own payments.
 		}
 		if err = s.commerceCapacity(fresh, c, verificationCost, 0, req.AmountCents, 0); err != nil {
 			return callrules.AccountResult{}, err

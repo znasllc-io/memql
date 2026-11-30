@@ -1878,11 +1878,14 @@ A browser redirect only resumes the interface: provider reads determine results.
 
 ### What needs the age check
 
-Adding credit, creating a Passkey account and claiming a guest Callkey never
-need the age check, and none of them reserves or prices one. Ordinary hosting
-(start, schedule, and opening a call the host booked) needs the host's 18+
-declaration, funded credit and no financial hold. The check is asked for only
-where an account reaches beyond the person themselves. The design record is
+The age check is the engine's adult verification:
+`adult_verification_required`, `requiresAdultVerification` and
+`adultVerificationRequiredFor` all name it. Adding credit, creating a Passkey
+account and claiming a guest Callkey never need the age check, and none of them
+reserves or prices one. Ordinary hosting (start, schedule, and opening a call
+the host booked) needs the host's 18+ declaration, funded credit and no
+financial hold. The check is asked for only where an account reaches beyond the
+person themselves. The design record is
 `memql-callkey docs/design/2026-11-29-age-check-scope.md`.
 
 | Action | Needs the check |
@@ -1904,35 +1907,60 @@ Account states:
 - `verified`: every action above. A passed check is kept for the account with no
   expiry. No other Passkey, device, sign-in or replaced Callkey repeats it, and
   asking again never contacts Didit. Callkey never starts a check by itself.
-- `unverified`, and `recheck_required` (Didit withdrew the result after its own
-  review): every action marked No. The rest is refused with
+- `unverified`, and `recheck_required` (an authoritative Didit result withdrew a
+  passed check): every action marked No. The rest is refused with
   `adult_verification_required`. Only the person starts another check, within the
   account's attempt limit.
 - `blocked` (the check found the person under 18): hosting is refused with
   `age_requirement_not_met`, no credit can be added and no check can start. A
   declaration never overrides a negative result.
 - A financial hold (refund or dispute): hosting and new commerce are refused with
-  `payment_review_required`. A never-funded account is refused hosting with
-  `funding_required`.
+  `payment_review_required`.
+- An account with no commerce state (it never paid) is refused with
+  `funding_required` where it would host: a start, a schedule, a configured
+  call's opening, a resource-sharing quote, and running or pinning a skill that
+  does not need the check.
 
-The account snapshot reports this. `hostingAllowed` and `canHost` no longer
-depend on the check; their blocking reasons are `payment_review_required`,
+The account snapshot reports this. `hostingAllowed` and `canHost` do not depend
+on the check; their blocking reasons are `payment_review_required`,
 `age_requirement_not_met`, `funding_required` and the admission and mode reasons.
-`adultVerificationRequiredFor` lists which kinds of action need the check
-(`agents`, `booking_pages`, `family_calls`, `sources`), so a client keeps no list
-of its own. A host's session reply carries `pendingAgentsAwaitingVerification`,
-the number of guest-agent requests waiting for the host's check, without their
-details. A resource-sharing quote from an unverified account is refused with
-`adult_verification_required`.
+`adultVerificationRequiredFor` lists the kinds of action that need the check
+(`agents`, `booking_pages`, `family_calls`, `sources`), the same list for every
+account, so a client keeps no list of its own. A host's session reply carries
+`pendingAgentsAwaitingVerification`, the number of guest-agent requests waiting
+for the host's check, without their details. A resource-sharing quote from an
+unverified account is refused with `adult_verification_required`.
 
 A skill definition carries `requiresAdultVerification` beside `requiresInsights`.
 The effective value is true when the field is set, when any step has a
 `supervisorRoleId`, when the definition declares a source slot, or when any step
 has `resourceIds`. Every response that returns a definition reports the effective
-value. Stored definitions and published-version digests are not rewritten. The
-UTCP manual's workflow definition schema carries the field and `manual_version`
-is 2.10.0. Entitlement and booking pins apply the check only when the effective
-value is set.
+value, and a save or publish stores it. Definitions stored earlier and the
+catalog file (`workflows/catalog.json`) are not rewritten, so published-version
+digests do not change. The UTCP manual's workflow definition schema carries the
+field and `manual_version` is 2.10.0. Running a skill and pinning it to a
+booking need the check only when the effective value is set.
+
+**Known limitation during a rolling update.** While replicas of an older engine
+still run beside this one:
+
+- An older replica decodes stored skill state without
+  `requiresAdultVerification`. A library save it makes rewrites that account's
+  stored definitions without the field, and a run state it rewrites drops the
+  field from the run's pinned definition. A requirement implied by a supervisor
+  step or a source is recomputed on the next read; one only the author declared
+  is lost from those stored copies until the author declares it again in a new
+  save or version.
+- An older replica still treats Didit's `Kyc Expired` as withdrawing a passed
+  check. An account withdrawn that way stays `recheck_required` until a new
+  check passes.
+- An older bff refuses a request body that carries `requiresAdultVerification`,
+  since request decoding is strict. The save and publish idempotency digests are
+  computed over the request as decoded, which includes the field on an updated
+  engine and cannot on an older one, so they differ across versions for such a
+  body and its retry replays only on an updated replica.
+
+None of these can begin once every replica runs this version.
 
 ### Simulated results and tester codes
 
@@ -1977,24 +2005,27 @@ Two other effects change in `mock` mode only. A pending simulated checkout holds
 no fulfillment liability, since only a tester's result can finish it; a
 code-checked `paid` checks the room instead and is refused with
 `business_reserve`, crediting nothing, when there is none. It is never measured
-against age-check capacity. And automatic top-ups are refused with `automatic_topup_unavailable`,
-because nobody is present to type a code (see
+against age-check capacity. And automatic top-ups are refused with
+`automatic_topup_unavailable`, because nobody is present to type a code (see
 [agent top-ups](#agent-authority-and-utcp)).
 
 Before an initial checkout, the visitor declares adulthood and accepts the
 terms. A checkout reserves no age-check capacity and holds no check slot;
-pending purchases reserve their maximum credit and fulfillment liability, and a
-new account passes the account limit and business reserve only. Starting an age
-check keeps the purchase-first rules: payment must be confirmed first, the
-minimum purchase is USD 10 and the full amount becomes hosting credit. The check
-is free to the person. Its cost consumes the business envelope, not a hidden
-debit from the advertised credit or Callkey's own money. Only the funded portion
-remaining after the service fulfillment reserve can cover that account's bounded
-verification attempts; service-reserved funds cannot subsidize another check. A
-paid account may wait for capacity, the attempt limit or the pending limit before
-a check starts. Refund and dispute events
-put the account on financial hold without discarding its adult result or creating
-a new verification charge. An exact refund policy remains a product decision.
+pending purchases reserve their maximum credit and fulfillment liability. A new
+account, registered or claimed, is refused only while the admission window is
+closed, at the account limit, while an unmetered commitment is open or when the
+business reserve is short. Starting an age check keeps the purchase-first rules:
+payment must be confirmed first, the minimum purchase is USD 10 and the full
+amount becomes hosting credit. The check is free to the person. Its cost
+consumes the business envelope, not a hidden debit from the advertised credit or
+Callkey's own money. Only the funded portion remaining after the service
+fulfillment reserve can cover that account's bounded verification attempts;
+service-reserved funds cannot subsidize another check. A paid account may wait
+for capacity or the pending limit before a check starts. The attempt limit is
+per account and does not reset, so once it is reached there is nothing to wait
+for. Refund and dispute events put the account on financial hold without
+discarding its adult result or creating a new verification charge. An exact
+refund policy remains a product decision.
 
 The native journal binds each provider operation to one account and idempotency
 nonce. A paid fact is committed before its independently idempotent wallet
@@ -2015,11 +2046,12 @@ attempt cap is per private account, not per passkey. Reuse of an accepted accoun
 result makes no provider call and has no arbitrary annual expiry. A passed check
 survives Didit's `Kyc Expired` status, which reports the ID document's own expiry
 date, since age does not decrease; Didit's default of rejecting an expired
-document stays, so a new check still refuses one. Only a decline after Didit's
-review withdraws a result, and the account is then `recheck_required`. A
-withdrawn proof cannot be revived by a stale response for that same provider
-reference. Age verification does not establish parenthood, school
-permissions or child consent.
+document stays, so a new check still refuses one. Two authoritative results
+about the account's current check withdraw a passed one, and the account is then
+`recheck_required`: a decline after Didit's review, and an `Approved` result
+that lacks the explicit 18+ evidence. A withdrawn proof cannot be revived by a
+stale response for that same provider reference. The age check does not
+establish parenthood, school permissions or child consent.
 
 ### Admission configuration
 
@@ -2050,7 +2082,12 @@ managed in MemQL OS, and refreshing the envelope never touches them.
 The server requires all values in mock and sandbox modes. Values are not a
 profit forecast or proof of hardware capacity. The global PostgreSQL gate spans
 accounts, provider reservations and room admission across replicas. Room creation
-rechecks adulthood, current policy, remaining budget and physical media capacity.
+rechecks the host check (no financial hold, not blocked, a funded account, the
+provider mode), current policy, remaining budget and physical media capacity. It
+rechecks the completed age check only for the kinds the
+[table](#what-needs-the-age-check) lists: a call booked through a public page or
+arranged by an agent, an agent's own start or opening, resource sharing and a
+supervised family call.
 The room's final durable insert holds its full configured credit; existing funded
 rooms retain their reservations when new admission closes. Calls conservatively
 consume their full configured quote against the business envelope. The global
@@ -2070,7 +2107,12 @@ pending, even if the old visible balance still meets the trigger.
 `commerce_db_test.go` exercises purchase-first gates, prepaid settlement replay,
 replica-safe verification capacity, retries, underage refusal, proof reuse across
 passkeys, unknown-create recovery, strict age evidence and interrupted credit
-reconciliation against the real database. Provider contract tests fake the HTTP
+reconciliation against the real database. `age_check_scope_db_test.go`
+exercises which actions need the age check: ordinary hosting, credit and
+accounts without it; every kind of action that keeps it, refused before a room,
+booking, grant or source ingress is written, including after a withdrawal and on
+another replica; a passed check surviving `Kyc Expired`; and older checkout
+holds left out of capacity. Provider contract tests fake the HTTP
 server and test signatures and environment isolation. These do not replace an
 end-to-end provider sandbox qualification. Production activation additionally
 requires a real settled-cash reconciliation, qualified metering and moderation
@@ -2108,9 +2150,9 @@ changes do not reach already running pods.
 The fixture sets **simulated**, not real, cents: cash 100000; protected cushion
 10000; fixed commitments 10000; verification budget and provider credit 10000
 each; maximum workflow attempt cost 100; cumulative call budget 50000; service
-reserve 5000 basis points. It caps durable accounts at 200, pending verification
-holds/checks at 10, attempts per account at 3, open calls at 5 and committed
-participant capacity at 40. The participant ceiling leaves headroom below the
+reserve 5000 basis points. It caps durable accounts at 200, pending checks at
+10, attempts per account at 3, open calls at 5 and committed participant
+capacity at 40. The participant ceiling leaves headroom below the
 default local media server's 50 seats. These are test limits, not measured
 hardware capacity or Didit prices. Existing account, room and provider receipts
 remain part of admission; running the helper does not reset them.
@@ -2254,9 +2296,9 @@ also needs the host's passed [age check](#what-needs-the-age-check) when the
 skill's effective `requiresAdultVerification` is set (the field, a supervisor
 step, a source slot or a step's `resourceIds`); any other skill runs for a host
 with only the 18+ declaration. Authoring, saving, publishing and simulating
-never need it. The original fourteen curated template
-versions stay immutable; newer Presentation, Office hours and Planning workshop versions
-and Training add bounded graph behavior. The graph vocabulary includes readiness,
+never need it. The original fourteen curated template versions stay immutable;
+newer Presentation, Office hours and Planning workshop versions and Training add
+bounded graph behavior. The graph vocabulary includes readiness,
 instruction, turn, discussion, presentation, acknowledgment, condition, handoff,
 repeat, parallel, effect and finish. Repeat permits one to eight rounds; parallel
 permits two to four disjoint branches with an all-branches join. Unbounded cycles,
@@ -2323,8 +2365,9 @@ happened. Cancel keeps the call open; pause does not stop usage charges or hard
 deadlines.
 Required interview video checks the assigned interviewee's actual track, not the
 host's camera. A camera track is not identity or age evidence. Supervision
-requirements need an occupied, non-agent human host who has passed the age check; this
-does not substitute for parental authority or child-use launch review.
+requirements need an occupied, non-agent human host who has passed the age
+check; this does not substitute for parental authority or child-use launch
+review.
 
 Moderated questions use the same workflow transport with a separate `question`
 request (`questions`, `question_submit`, `question_withdraw`, `question_select`,

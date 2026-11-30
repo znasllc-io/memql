@@ -272,7 +272,7 @@ func (s *Service) workflowLibrary(ctx context.Context, site callrules.SiteRef, t
 		d.ID = id.NewShortId()
 	}
 	// The saved or published version stores the effective age-check requirement
-	// (memql-callkey design record 2026-11-29-age-check-scope, decision 4): a
+	// (memql-callkey docs/design/2026-11-29-age-check-scope.md, decision 4): a
 	// supervisor step or a source slot sets the field whatever the author sent, so
 	// the stored definition says what the engine enforces. The gates recompute it
 	// from the structure anyway (callrules.WorkflowNeedsAdultVerification); this is

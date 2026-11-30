@@ -17,7 +17,7 @@ import (
 // d is the definition the action runs under: the run's pinned definition, or
 // the one being started or changed. nil means no run exists and asks only the
 // host check. Which account check applies is the owner's rule for skills
-// (memql-callkey design record 2026-11-29-age-check-scope, decisions 4 and 5): a
+// (memql-callkey docs/design/2026-11-29-age-check-scope.md, decisions 4 and 5): a
 // skill whose effective requirement is set, by its requiresAdultVerification
 // field or, whatever the field says, by a supervisor step (a verified adult must
 // hold that role) or an external source (sources keep the check), needs the
