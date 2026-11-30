@@ -412,8 +412,10 @@ func (s *Service) keyHolderOf(ctx context.Context, sess callrules.Session) (keyH
 		return keyHolder{}, err
 	}
 	// A legacy host session or a credential-backed persistent key is necessary,
-	// not sufficient: openRefusal also checks hosting entitlement. A host invitation's
-	// unfunded guest key does not acquire that entitlement from its seat authority.
+	// not sufficient: openRefusal also checks hosting entitlement (with commerce on,
+	// an account with no commerce state is refused funding_required). A host
+	// invitation's unfunded guest key does not acquire that entitlement from its seat
+	// authority.
 	if row.KeyID == "" || (row.Kind != callrules.SessionHost && row.CredentialID == "") {
 		return keyHolder{}, fmt.Errorf("%w: only a session opened with a key starts, books, moves or cancels a call", callrules.ErrForbidden)
 	}
