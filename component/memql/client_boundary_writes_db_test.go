@@ -584,3 +584,46 @@ func TestRecordedAccountOfRowIsTheEnginesOwnRead(t *testing.T) {
 	require.False(t, rootsVisibleTo(t, e, ownSession(t, e, "dev", auth.RoleDeveloper), `query siteById(siteId: "site-third")`)["site-third"],
 		"dev still reads nothing of the row")
 }
+
+// TestWorkStartedInAClientAccountStopsAfterItsOwnerLeaves states a person's
+// wish (Task B9, row 30, a limit): the work spine a primary person opened
+// while acting in a client account is their own work, not the account's, so
+// nothing marks the journal's writes, and it stops when they are not in the
+// account. A goal records a client account only when the call that opened it
+// stated one. Edits of its run pass, because the run is its owner's own row;
+// every new step is refused by the placement, which has no owner arm. Placed
+// in the account, the same person's step is stored there.
+func TestWorkStartedInAClientAccountStopsAfterItsOwnerLeaves(t *testing.T) {
+	e := boundaryCast(t)
+	seedRowIn(t, e, conceptGoal, "goal-b9d-third", "ownerUserId", userRef("dev"), "third",
+		map[string]any{"accountIds": []string{"third"}, "statement": "Mine, in third", "origin": "user", "status": "open"})
+	seedRowIn(t, e, conceptRun, "run-b9d-third", "ownerUserId", userRef("dev"), "third", runPayload("goal-b9d-third"))
+	// The journal's writers: dev's borrowed authority at internal origin, with
+	// no mark, which is what every work-spine writer runs under.
+	journal := func() context.Context {
+		return auth.ContextWithInternalOrigin(auth.ContextWithUserActor(context.Background(), "dev"))
+	}
+	step := func(id string) string {
+		return fmt.Sprintf(`mutation createWorkStep(stepId: %s, runId: "run-b9d-third", key: %s, seq: 0, stepType: "function", status: "running", attempt: 1)`,
+			langparser.QuoteString(id), langparser.QuoteString(id))
+	}
+
+	require.NoError(t, writeOn(e, journal(), `mutation updateWorkRun(runId: "run-b9d-third", status: "succeeded")`),
+		"the run is dev's own row, recorded under third")
+	run := storedVersionOf(t, e, conceptRun, "run-b9d-third")
+	require.Equal(t, "succeeded", run["status"])
+	require.Equal(t, "third", bareAccount(run["accountId"]), "an edit in place leaves the run where it is recorded")
+
+	// With recording on, a new step follows its run into third.
+	e.SetAccountStampingEnabled(true)
+	t.Cleanup(func() { e.SetAccountStampingEnabled(false) })
+	require.ErrorIs(t, writeOn(e, journal(), step("step-b9d-outside")), ErrClientAccountNotJoined,
+		"a new step of dev's run was filed in a client account dev is not in")
+	require.Nil(t, storedVersionOf(t, e, conceptStep, "step-b9d-outside"))
+
+	placeStaff(t, e, "third", "dev", auth.AccountMember)
+	require.NoError(t, writeOn(e, journal(), step("step-b9d-placed")), "placed in third, dev's work continues there")
+	stored := storedVersionOf(t, e, conceptStep, "step-b9d-placed")
+	require.Equal(t, "third", bareAccount(stored["accountId"]))
+	require.Equal(t, userRef("dev"), stored["ownerUserId"])
+}
