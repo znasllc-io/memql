@@ -388,6 +388,19 @@ func (a *App) engineAndBus() {
 	}
 	a.Dependencies = append(a.Dependencies, accountOwnership)
 
+	// Required accounts' day-one list (component/memql/account_required.go,
+	// client approval design step 4). Once per installation the engine records
+	// who is in no account on the day this release first runs, and places a
+	// person whose role is scoped to a client account in that account. The
+	// pass has no other caller, so without this runner the list is never
+	// recorded and nobody is placed by their role. On EVERY node type, as the
+	// account ownership runner is: whichever node asks first records the list,
+	// and the others find it recorded and stop asking. Registered after the
+	// engine, so it is started after it and, at the same order, stopped before
+	// it; it reports started at once and first asks thirty seconds later.
+	accountRequired := memql.NewAccountRequiredRunner(a.engine, a.BunDB, a.Logger)
+	a.Dependencies = append(a.Dependencies, accountRequired)
+
 	// The lookup table's runner (component/memql/lookup_table_runner.go). Every
 	// lookup asks the engine whether to read memory_lookup or the old index, and
 	// the engine learns the cluster's answer only from this runner, which also
