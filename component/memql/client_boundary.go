@@ -747,7 +747,7 @@ func (e *MemQLEngine) MayAccessAccountContent(ctx context.Context, account strin
 		}
 		return false
 	}
-	if organizationOperator(ctx) {
+	if e.unjudgedOrganizationOperator(ctx) {
 		return true
 	}
 	if e == nil {
@@ -755,6 +755,23 @@ func (e *MemQLEngine) MayAccessAccountContent(ctx context.Context, account strin
 	}
 	scope := e.accountScopeFor(ctx)
 	return scope != nil && scope.admits(account)
+}
+
+// unjudgedOrganizationOperator reports whether the caller holds an
+// organization operator's role on the context (organizationOperator) and the
+// boundary does not judge them (humanContentOperator): the cluster acting with
+// an operator's role, the operator credential, the local development shim and
+// the server's own owner-role actors. The design keeps them outside the
+// boundary: the operator credential is how the cluster is operated, as
+// powerful as the database's password. So every account is theirs to name
+// (MayAccessAccountContent) and to handle in bulk (AccountBulkAccess), as
+// before the boundary. A person in their own operator session is judged and
+// never answered true here.
+//
+// The role is read first, so for a caller with no operator's role on the
+// context the judged test is not asked at all.
+func (e *MemQLEngine) unjudgedOrganizationOperator(ctx context.Context) bool {
+	return organizationOperator(ctx) && !e.humanContentOperator(ctx)
 }
 
 // contentOwnerMatch is "this row's owner field names this person", in both
@@ -1317,14 +1334,18 @@ func (e *MemQLEngine) MayManageClientAccount(ctx context.Context, accountID stri
 //     export's run and its runner call none of the tools that ask
 //     (export_run.go, export_runner.go); work the cluster ever does through
 //     them is its own and is not refused.
+//   - An organization operator the boundary does not judge
+//     (unjudgedOrganizationOperator: the operator credential, the local
+//     development shim, the server's own owner-role actors): true, as
+//     MayAccessAccountContent answers them. The design keeps the operator
+//     credential outside the boundary, and these tools are no exception.
 //   - Anybody else: a person whose role in the account is Owner or Developer.
 //     THE SAME FOR EVERY PERSON, judged by the boundary or not: the tools hand
 //     over every kind of row with no per-row admission, which no other role
 //     in an account is given, so a client's own Admin is refused like primary
-//     staff the account placed as one. The operator credential and the local
-//     development shim are in no account, so a client account is refused to
-//     them too: the boundary leaves them outside its predicate, but these
-//     tools ask the account and not the boundary.
+//     staff the account placed as one. A primary person's own operator
+//     session is judged and takes this rule, not the one above
+//     (TestAJudgedPrimaryDeveloperIsRefusedAnAccountTheyAreNotIn).
 //
 // The role is read where the request already holds it: a judged person's from
 // their allowed set (allowedSetFor), the one answer the request's predicates and
@@ -1357,6 +1378,9 @@ func (e *MemQLEngine) AccountBulkAccess(ctx context.Context, account string) boo
 	}
 	if e == nil || !actorIsAPerson(ac) {
 		return false
+	}
+	if e.unjudgedOrganizationOperator(ctx) {
+		return true
 	}
 	var role auth.AccountRole
 	if set, judged := e.allowedSetFor(ctx); judged {

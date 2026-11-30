@@ -12,8 +12,11 @@ package accounts
 // (memql.MemQLEngine.AccountBulkAccess) right after it has parsed the id and
 // before it reads anything, and every handler handed an export resolves it
 // through visibleExport. The engine's rule is the account's own word: its Owner
-// and its Developers, the primary account as before, and the cluster acting for
-// itself.
+// and its Developers, the primary account as before, the cluster acting for
+// itself, and an organization operator the boundary does not judge (the
+// operator credential among them, which the design keeps outside the
+// boundary). A primary person's own session is judged and takes the account's
+// word like anybody else.
 //
 // A REFUSAL AND A MISSING THING READ THE SAME. An account the caller may not
 // open answers errAccountAccess whether or not it exists, and an export of such
