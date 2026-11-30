@@ -73,11 +73,12 @@ package memql
 // WHICH ACCOUNTS is decided here (client approval design, step 1): the caller
 // must be allowed to handle both ends in bulk (AccountBulkAccess: the primary
 // account, an account they are in as its Owner or a Developer, or anything for
-// the cluster acting for itself). The destination is asked before anything is
-// read, and asked again under accountAuthorityLock on a request memo of its own
-// (moveAccountRows says why); each row's own account is asked in judgeMoveRoot
-// under the same lock. A row in no account has no account to ask and is judged
-// as before.
+// the cluster acting for itself and for an organization operator the boundary
+// does not judge, such as the operator credential). The destination is asked
+// before anything is read, and asked again under accountAuthorityLock on a
+// request memo of its own (moveAccountRows says why); each row's own account
+// is asked in judgeMoveRoot under the same lock. A row in no account has no
+// account to ask and is judged as before.
 //
 // Tests: account_move_db_test.go, and account_move_boundary_db_test.go for who
 // may.

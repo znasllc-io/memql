@@ -349,6 +349,53 @@ QueryClient.prototype.accountUnplaced = function (this: QueryClient, args: Accou
   return this.executeNamed("accountUnplaced", buildAccountUnplaced(args), opts);
 };
 
+/** The people who are in no account, for the cluster's owner to place one by one: {id, name, email, role, listed} per person, by name and then id, and no row when everybody has an account. role is the person's cluster role; listed is whether they were in no account on the day the list was recorded. Writes nothing. */
+export interface AccountlessPeopleArgs {
+}
+
+export function buildAccountlessPeople(args: AccountlessPeopleArgs): string {
+  void args;
+  return "builtin accountlessPeople()";
+}
+
+declare module "./query.js" {
+  interface QueryClient {
+    accountlessPeople(args?: AccountlessPeopleArgs, opts?: QueryCallOptions): Promise<Result>;
+  }
+}
+
+QueryClient.prototype.accountlessPeople = function (this: QueryClient, args: AccountlessPeopleArgs = {} as AccountlessPeopleArgs, opts?: QueryCallOptions): Promise<Result> {
+  return this.executeNamed("accountlessPeople", buildAccountlessPeople(args), opts);
+};
+
+/** Place one person who is in no account. In the primary account at developer, admin, member or viewer, which also makes their cluster role developer, admin, user or viewer; or in an active client account at admin, member or viewer, and developer only in an account the cluster's owner owns. A client account's owner who is not on the cluster's own staff is told by email. One transaction, audited as account_person_placed. Answers {placed: true}, or a refusal in words: account_placement_refused (the person is no longer waiting, among others), account_role_invalid (owner, or no role of the four), account_owner_required (an account that names no owner) or account_unavailable (an account that is not active). */
+export interface AccountlessPlaceArgs {
+  /** The person, as accountlessPeople answered them. */
+  userId: string;
+  /** self for the primary account, or a client account as its bare id or v1:accounts:account:<bare>. */
+  accountId: string;
+  /** developer, admin, member or viewer. */
+  role: string;
+}
+
+export function buildAccountlessPlace(args: AccountlessPlaceArgs): string {
+  const parts: string[] = [];
+  parts.push("userId: " + renderMemQLValue(args.userId));
+  parts.push("accountId: " + renderMemQLValue(args.accountId));
+  parts.push("role: " + renderMemQLValue(args.role));
+  return "builtin accountlessPlace(" + parts.join(", ") + ")";
+}
+
+declare module "./query.js" {
+  interface QueryClient {
+    accountlessPlace(args: AccountlessPlaceArgs, opts?: QueryCallOptions): Promise<Result>;
+  }
+}
+
+QueryClient.prototype.accountlessPlace = function (this: QueryClient, args: AccountlessPlaceArgs = {} as AccountlessPlaceArgs, opts?: QueryCallOptions): Promise<Result> {
+  return this.executeNamed("accountlessPlace", buildAccountlessPlace(args), opts);
+};
+
 /** Ask what kind of tree a zip in the caller's Library is (epic memql#4885, D11). Opens it through the same fetch a deploy uses -- the caller's own bytes, expanded by OpenZip under the packages limits, so a zip the deploy would refuse is refused here by the same code -- and answers {isPackage, isBuiltSite, fileCount, totalBytes}. isPackage: memql-package.yaml sits at the root, and the package path takes it from here. isBuiltSite: index.html sits at the root and there is no manifest, and the hand-made path takes it and asks for the kind. Neither: the zip is something else, commonly a folder wrapping the site one level down. fileCount and totalBytes are counted over the opened tree. Writes nothing; the artifact stays exactly the Library row it was. */
 export interface ArtifactProbeArgs {
   /** The v1:library:artifact index row of the zip to probe. */

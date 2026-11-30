@@ -8,6 +8,7 @@ import (
 	"slices"
 
 	"github.com/znasllc-io/memql/component/memql"
+	"github.com/znasllc-io/memql/component/server"
 	"github.com/znasllc-io/memql/core/common"
 )
 
@@ -257,6 +258,21 @@ type AttachmentEngineAdapter struct {
 func (a *AttachmentEngineAdapter) Execute(ctx context.Context, query string) (any, error) {
 	return a.Engine.Execute(ctx, query)
 }
+
+// RecordedAccountOfRow and PersonMayReadRow are the engine's client boundary
+// as the download route's Library store asks it (server.LibraryShareBoundary):
+// a shared file is served only to a person the boundary would let read it, and
+// a store whose engine cannot be asked serves none (EngineLibraryStore.SharedFile).
+func (a *AttachmentEngineAdapter) RecordedAccountOfRow(ctx context.Context, concept, id string) (string, bool, error) {
+	return a.Engine.RecordedAccountOfRow(ctx, concept, id)
+}
+
+func (a *AttachmentEngineAdapter) PersonMayReadRow(ctx context.Context, userID, concept, id string, payload map[string]any) (bool, error) {
+	return a.Engine.PersonMayReadRow(ctx, userID, concept, id, payload)
+}
+
+// The adapter must answer the boundary, or every shared file is refused.
+var _ server.LibraryShareBoundary = (*AttachmentEngineAdapter)(nil)
 
 // ShopperEngineAdapter wraps MemQLEngine to satisfy server.MemQLExecutor for
 // a pack's declared SHOPPER SURFACE (epic memql#5532, issue memql#5551).

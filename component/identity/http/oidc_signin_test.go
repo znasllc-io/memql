@@ -49,7 +49,7 @@ func TestOidcProvisionRespectsTheRegistrationMode(t *testing.T) {
 		identity.RegistrationModeWaitlist,
 	} {
 		s := &Server{Cfg: identity.Config{RegistrationMode: identity.RegistrationModeOpen}, Store: &identity.Store{Engine: &oidcJoiningEngine{mode: string(mode)}}}
-		if _, err := s.provisionOidcUser(t.Context(), claims); err == nil {
+		if _, err := s.provisionOidcUser(t.Context(), claims, arrivalOrigin{}); err == nil {
 			t.Errorf("%s admitted a federated stranger with no invitation; federation would be a "+
 				"way around the mode the operator chose", mode)
 		} else if !strings.Contains(err.Error(), "registration mode does not admit") {
@@ -62,7 +62,7 @@ func TestOidcProvisionRespectsTheRegistrationMode(t *testing.T) {
 		RegistrationMode:    identity.RegistrationModeDomainRestricted,
 		RegistrationDomains: []string{"allowed.example"},
 	}, Store: &identity.Store{Engine: &oidcJoiningEngine{mode: "domain_restricted"}}}
-	if _, err := s.provisionOidcUser(t.Context(), claims); err == nil {
+	if _, err := s.provisionOidcUser(t.Context(), claims, arrivalOrigin{}); err == nil {
 		t.Error("domain_restricted admitted an address outside its allowlist through federation")
 	}
 }
@@ -70,7 +70,7 @@ func TestOidcProvisionRespectsTheRegistrationMode(t *testing.T) {
 func TestOidcSavedOpenPolicyProvisionsWithSavedInternalRole(t *testing.T) {
 	engine := &oidcJoiningEngine{mode: "open"}
 	s := &Server{Cfg: identity.Config{RegistrationMode: identity.RegistrationModeInviteOnly, InternalDefaultRole: "owner"}, Store: &identity.Store{Engine: engine}}
-	_, err := s.provisionOidcUser(t.Context(), oidc.Claims{Issuer: "https://idp", Subject: "new", Email: "new@example.com", EmailVerified: true})
+	_, err := s.provisionOidcUser(t.Context(), oidc.Claims{Issuer: "https://idp", Subject: "new", Email: "new@example.com", EmailVerified: true}, arrivalOrigin{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,7 +87,7 @@ func TestOidcProvisionRefusesAnUnverifiedEmail(t *testing.T) {
 	_, err := s.provisionOidcUser(t.Context(), oidc.Claims{
 		Issuer: "https://idp", Subject: "sub-1",
 		Email: "unverified@example.com", EmailVerified: false,
-	})
+	}, arrivalOrigin{})
 	if err == nil {
 		t.Fatal("an unverified email created an account")
 	}
@@ -102,7 +102,7 @@ func TestOidcProvisionRefusesNoEmail(t *testing.T) {
 	s := &Server{Cfg: identity.Config{RegistrationMode: identity.RegistrationModeDirectory}}
 	if _, err := s.provisionOidcUser(t.Context(), oidc.Claims{
 		Issuer: "https://idp", Subject: "sub-1", EmailVerified: true,
-	}); err == nil {
+	}, arrivalOrigin{}); err == nil {
 		t.Fatal("an account was created for a claim set carrying no email")
 	}
 }

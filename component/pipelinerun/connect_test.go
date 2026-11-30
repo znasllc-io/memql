@@ -293,7 +293,7 @@ func TestAReconnectElsewhereClearsHeadsALatePollWrote(t *testing.T) {
 	h.store.afterCreatePipeline = func() {
 		if late {
 			late = false
-			if err := h.store.UpdatePipeline(context.Background(), existing.OwnerUserID, existing.ID,
+			if err := h.store.UpdatePipeline(context.Background(), existing.OwnerUserID, "", existing.ID,
 				PipelinePatch{Heads: ptr(map[string]string{"branch:main": shaB, "pr:4": shaC})}); err != nil {
 				t.Errorf("the late poll's write: %v", err)
 			}

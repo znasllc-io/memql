@@ -411,7 +411,7 @@ func qualificationPipelineEqual(a, b Pipeline) bool {
 }
 
 func qualificationSourceFence(ctx context.Context, d Deps, p Pipeline, q PullRequestQualification) error {
-	pkg, err := d.Store.PackageForCaller(memql.ContextWithFreshRead(auth.ContextWithUserActor(ctx, q.OwnerUserID)), q.PackageID)
+	pkg, err := d.Store.PackageForCaller(memql.ContextWithFreshRead(ownerContext(ctx, q.OwnerUserID, p.AccountID)), q.PackageID)
 	if err != nil {
 		return err
 	}

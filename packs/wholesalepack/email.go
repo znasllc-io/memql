@@ -487,6 +487,11 @@ func emailsWouldSend(s Settings, sender senderLine) map[string]any {
 // ctx is answered as it came: nothing is asked of the lane as anybody else. An
 // error is a read of the store's sites that failed: nothing is known, and
 // nothing is decided on it.
+//
+// MARKED FOR THE SITE'S ACCOUNT (merchantContext). The site's owner can be a
+// primary person outside the account the site belongs to, and the sends and
+// the sender line are the store's own work, not that person's: the lane must
+// read and send for the account's rows in their name.
 func (p *Provider) asStoreMerchant(ctx context.Context, s Settings, storeID string, app map[string]any) (merchant context.Context, nobody string, err error) {
 	// A FRESH READ, as the deployment: who owns the site is asked of the rows as
 	// they stand at this moment, not as a node last heard of them.
@@ -496,7 +501,7 @@ func (p *Provider) asStoreMerchant(ctx context.Context, s Settings, storeID stri
 		if owner == "" {
 			return ctx, SiteNamesNoOwnerSentence, nil
 		}
-		return auth.ContextWithUserActor(ctx, owner), "", nil
+		return merchantContext(ctx, owner, trimmed(site["accountId"])), "", nil
 	}
 	// 1. THE SITE THE APPLICATION CAME THROUGH, while it still serves the store.
 	if own := bareID(trimmed(app["siteId"])); own != "" {

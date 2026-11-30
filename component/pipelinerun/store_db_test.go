@@ -212,7 +212,7 @@ func TestTheDSLStoreOverRealRows(t *testing.T) {
 
 	// ---- the poll's heads, then a reconnect that must keep them ----
 	heads := map[string]string{"branch:main": shaA, "pr:7": shaB}
-	if err := store.UpdatePipeline(ctx, mine.OwnerUserID, p.ID, PipelinePatch{Heads: ptr(heads)}); err != nil {
+	if err := store.UpdatePipeline(ctx, mine.OwnerUserID, "", p.ID, PipelinePatch{Heads: ptr(heads)}); err != nil {
 		t.Fatalf("updatePipeline heads: %v", err)
 	}
 	reconnect := p
@@ -227,7 +227,7 @@ func TestTheDSLStoreOverRealRows(t *testing.T) {
 	if got.Heads["branch:main"] != shaA || got.Heads["pr:7"] != shaB {
 		t.Errorf("a reconnect keeps what the poll saw (createPipeline is a read-merge insert): %v", got.Heads)
 	}
-	if err := store.UpdatePipeline(ctx, got.OwnerUserID, p.ID, PipelinePatch{Status: ptr(PipelineDisconnected)}); err != nil {
+	if err := store.UpdatePipeline(ctx, got.OwnerUserID, "", p.ID, PipelinePatch{Status: ptr(PipelineDisconnected)}); err != nil {
 		t.Fatalf("disconnect: %v", err)
 	}
 	if got := mustPipeline(t, store, p.ID); got.Status != PipelineDisconnected || got.Heads["pr:7"] != shaB {
@@ -576,7 +576,7 @@ func TestTheChannelsAndTheOutboxOverRealRows(t *testing.T) {
 			t.Fatalf("createPipelineChannel %s: %v", c.Name, err)
 		}
 	}
-	got, err := store.ChannelForOwnerByName(fresh, owner, discord.Name)
+	got, err := store.ChannelForOwnerByName(fresh, owner, "", discord.Name)
 	if err != nil || got == nil {
 		t.Fatalf("the owner's channel by name: %+v %v", got, err)
 	}
@@ -589,13 +589,13 @@ func TestTheChannelsAndTheOutboxOverRealRows(t *testing.T) {
 	}
 	// The driver borrows the owner under the spelling the pipeline row stores
 	// it in -- canonical -- and finds the same channel.
-	if again, err := store.ChannelForOwnerByName(fresh, got.OwnerUserID, discord.Name); err != nil || again == nil || again.ID != discord.ID {
+	if again, err := store.ChannelForOwnerByName(fresh, got.OwnerUserID, "", discord.Name); err != nil || again == nil || again.ID != discord.ID {
 		t.Errorf("the channel is found under the owner's stored spelling too: %+v %v", again, err)
 	}
-	if other, err := store.ChannelForOwnerByName(fresh, stranger, discord.Name); err != nil || other != nil {
+	if other, err := store.ChannelForOwnerByName(fresh, stranger, "", discord.Name); err != nil || other != nil {
 		t.Errorf("a stranger's borrowed authority finds nobody else's channel: %+v %v", other, err)
 	}
-	if none, err := store.ChannelForOwnerByName(fresh, owner, "nobody-has-"+suffix); err != nil || none != nil {
+	if none, err := store.ChannelForOwnerByName(fresh, owner, "", "nobody-has-"+suffix); err != nil || none != nil {
 		t.Errorf("a name no channel carries reads nothing: %+v %v", none, err)
 	}
 	mine, err := store.ChannelsForOwner(signedIn(owner))
@@ -605,7 +605,7 @@ func TestTheChannelsAndTheOutboxOverRealRows(t *testing.T) {
 	if theirs, err := store.ChannelsForOwner(signedInAs(stranger, auth.RoleWriter)); err != nil || hasChannel(theirs, discord.ID) {
 		t.Errorf("a stranger lists nobody else's channels: %v", err)
 	}
-	mail, err := store.ChannelForOwnerByName(fresh, owner, email.Name)
+	mail, err := store.ChannelForOwnerByName(fresh, owner, "", email.Name)
 	if err != nil || mail == nil || mail.Kind != "email" || len(mail.Recipients) != 2 || mail.Recipients[1] != "oncall@example.test" || mail.SecretRef != "" {
 		t.Fatalf("an email channel keeps its recipients, in order: %+v %v", mail, err)
 	}
@@ -615,7 +615,7 @@ func TestTheChannelsAndTheOutboxOverRealRows(t *testing.T) {
 	if err := store.UpdateChannel(ctx, owner, discord.ID, ChannelPatch{Status: ptr("archived")}); err != nil {
 		t.Fatalf("archive: %v", err)
 	}
-	if arch, _ := store.ChannelForOwnerByName(fresh, owner, discord.Name); arch == nil || arch.Status != "archived" ||
+	if arch, _ := store.ChannelForOwnerByName(fresh, owner, "", discord.Name); arch == nil || arch.Status != "archived" ||
 		arch.SecretRef != "DISCORD_RELEASES" || arch.Kind != "discord" || arch.AccountID != account {
 		t.Errorf("a status write changes the status and nothing else: %+v", arch)
 	}
@@ -627,7 +627,7 @@ func TestTheChannelsAndTheOutboxOverRealRows(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("switch to email: %v", err)
 	}
-	if sw, _ := store.ChannelForOwnerByName(fresh, owner, discord.Name); sw == nil || sw.Kind != "email" || sw.SecretRef != "" ||
+	if sw, _ := store.ChannelForOwnerByName(fresh, owner, "", discord.Name); sw == nil || sw.Kind != "email" || sw.SecretRef != "" ||
 		len(sw.Recipients) != 1 || sw.Recipients[0] != "a@example.test" || sw.Status != "archived" || sw.Name != discord.Name || sw.AccountID != account {
 		t.Errorf("a secret reference named empty is cleared, and the rest is kept: %+v", sw)
 	}
@@ -635,16 +635,16 @@ func TestTheChannelsAndTheOutboxOverRealRows(t *testing.T) {
 	if err := store.UpdateChannel(ctx, owner, email.ID, ChannelPatch{Recipients: ptr([]string{})}); err != nil {
 		t.Fatalf("clear: %v", err)
 	}
-	if cleared, _ := store.ChannelForOwnerByName(fresh, owner, email.Name); cleared == nil || len(cleared.Recipients) != 0 || cleared.Name != email.Name || cleared.Status != "active" {
+	if cleared, _ := store.ChannelForOwnerByName(fresh, owner, "", email.Name); cleared == nil || len(cleared.Recipients) != 0 || cleared.Name != email.Name || cleared.Status != "active" {
 		t.Errorf("an empty list is written, not kept: %+v", cleared)
 	}
 	if err := store.UpdateChannel(ctx, owner, email.ID, ChannelPatch{Name: ptr("ops2-" + suffix), Recipients: ptr([]string{"a@example.test"})}); err != nil {
 		t.Fatalf("rename: %v", err)
 	}
-	if renamed, _ := store.ChannelForOwnerByName(fresh, owner, "ops2-"+suffix); renamed == nil || renamed.ID != email.ID || len(renamed.Recipients) != 1 {
+	if renamed, _ := store.ChannelForOwnerByName(fresh, owner, "", "ops2-"+suffix); renamed == nil || renamed.ID != email.ID || len(renamed.Recipients) != 1 {
 		t.Errorf("a renamed channel is found by its new name: %+v", renamed)
 	}
-	if gone, _ := store.ChannelForOwnerByName(fresh, owner, email.Name); gone != nil {
+	if gone, _ := store.ChannelForOwnerByName(fresh, owner, "", email.Name); gone != nil {
 		t.Errorf("and no longer by the old one: %+v", gone)
 	}
 
@@ -661,7 +661,7 @@ func TestTheChannelsAndTheOutboxOverRealRows(t *testing.T) {
 	if err := store.UpdateChannel(ctx, stranger, email.ID, ChannelPatch{Status: ptr("archived")}); err != nil {
 		t.Errorf("the owner an update names is attribution, not a check: %v", err)
 	}
-	if moved, _ := store.ChannelForOwnerByName(fresh, owner, "ops2-"+suffix); moved == nil || moved.Status != "archived" || !sameID(moved.OwnerUserID, owner) {
+	if moved, _ := store.ChannelForOwnerByName(fresh, owner, "", "ops2-"+suffix); moved == nil || moved.Status != "archived" || !sameID(moved.OwnerUserID, owner) {
 		t.Errorf("the stranger's update landed and left the channel the owner's: %+v", moved)
 	}
 	if err := store.UpdateChannel(ctx, owner, email.ID, ChannelPatch{Status: ptr("active")}); err != nil {
@@ -678,13 +678,13 @@ func TestTheChannelsAndTheOutboxOverRealRows(t *testing.T) {
 	if _, err := eng.Execute(signedIn(owner), updateCall); err == nil || !strings.Contains(err.Error(), "server-only") {
 		t.Errorf("a client may not change a channel, its owner included: %v", err)
 	}
-	if still, _ := store.ChannelForOwnerByName(fresh, owner, "ops2-"+suffix); still == nil || still.Status != "active" {
+	if still, _ := store.ChannelForOwnerByName(fresh, owner, "", "ops2-"+suffix); still == nil || still.Status != "active" {
 		t.Errorf("and the refused update changed nothing: %+v", still)
 	}
 	if err := store.CreateChannel(ctx, Channel{ID: "pr6c-bad-" + suffix, OwnerUserID: owner, Name: "bad-" + suffix, Kind: "sms"}); err == nil {
 		t.Errorf("a kind the concept does not declare was written")
 	}
-	if bad, _ := store.ChannelForOwnerByName(fresh, owner, "bad-"+suffix); bad != nil {
+	if bad, _ := store.ChannelForOwnerByName(fresh, owner, "", "bad-"+suffix); bad != nil {
 		t.Errorf("a refused write left a row: %+v", bad)
 	}
 
@@ -787,14 +787,14 @@ func TestTheChannelsAndTheOutboxOverRealRows(t *testing.T) {
 		langparser.QuoteString(fileID), langparser.QuoteString("https://blob.example.test/"+fileID))); err != nil {
 		t.Fatalf("createLibraryFile: %v", err)
 	}
-	names, err := store.LibraryFileNames(fresh, owner, []string{fileID, "pr6c-nofile-" + suffix})
+	names, err := store.LibraryFileNames(fresh, owner, "", []string{fileID, "pr6c-nofile-" + suffix})
 	if err != nil || len(names) != 1 || names[fileID] != "tests.log" {
 		t.Errorf("the owner's file is named, and a file that is not there is absent: %v %v", names, err)
 	}
-	if names, err := store.LibraryFileNames(fresh, got.OwnerUserID, []string{fileID}); err != nil || names[fileID] != "tests.log" {
+	if names, err := store.LibraryFileNames(fresh, got.OwnerUserID, "", []string{fileID}); err != nil || names[fileID] != "tests.log" {
 		t.Errorf("the owner's stored spelling reads it too: %v %v", names, err)
 	}
-	if names, err := store.LibraryFileNames(fresh, stranger, []string{fileID}); err != nil || len(names) != 0 {
+	if names, err := store.LibraryFileNames(fresh, stranger, "", []string{fileID}); err != nil || len(names) != 0 {
 		t.Errorf("a stranger's borrowed authority reads nobody else's file: %v %v", names, err)
 	}
 

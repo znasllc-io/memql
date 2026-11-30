@@ -101,6 +101,20 @@ func (w *Worker) ApplyAzureDelivery(ctx context.Context, report email.AzureDeliv
 					owner := auth.ContextWithClaims(commit, claims)
 					owner = auth.ContextWithToken(owner, auth.BuildTokenInfo(claims))
 					owner = auth.ContextWithAccess(owner, &auth.AccessContext{UserId: ownerID, Role: auth.RoleOwner})
+					// UNATTENDED WORK FOR THE DELIVERY'S ACCOUNT (client
+					// approval, Task B4). The owner role above is a person the
+					// client boundary judges, and a decision about the account
+					// is the role the account gives them now: a Viewer of it, or
+					// a person it removed or who was deactivated, is refused
+					// the record of a message they sent when they could. Nobody
+					// is acting here; the server records what the provider said
+					// happened to one of the account's rows. report.AccountID
+					// was checked against the delivery's own account above
+					// (sameOrganization), so the mark names the row's account,
+					// the server's own word. Set on the context that already
+					// carries the borrowed owner, as every mark must be.
+					// TestAProviderBounceIsRecordedWhenTheSenderLostTheirPlace.
+					owner = auth.ContextWithUnattendedAccount(owner, report.AccountID)
 					return w.newsletterWrite(owner, "recordProviderBounce", values)
 				}); err != nil {
 					return err
