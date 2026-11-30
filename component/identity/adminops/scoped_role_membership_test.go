@@ -73,11 +73,17 @@ func installScopedCatalog(t *testing.T) {
 // members of a group. Every other query -- the writes -- is recorded and
 // refused, so a case that reaches a write is distinguishable from one refused
 // before it, exactly as roleReadingEngine does for SetUserRole.
+//
+// Its answers about client accounts pass unless a case sets them: the inviter
+// manages the client accounts whose groups an invitation names (an invitation
+// into a client's group needs its manager, client_person_guard_test.go), so a
+// case here is decided by membership.
 type membershipEngine struct {
 	groups  []map[string]any
 	members []map[string]any
 	readErr error
 	queries []string
+	clientAnswers
 }
 
 func (e *membershipEngine) Execute(_ context.Context, q string) (*memqlengine.ExecuteResult, error) {

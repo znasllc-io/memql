@@ -202,7 +202,7 @@ func (s *Service) IssueUserInvitation(ctx context.Context, in UserInvitation) Re
 	if groupErr != nil {
 		outcome := identity.AuditOutcomeBlocked
 		code := int32(CodeInvalidArgument)
-		if refusalReason == "invitee_rank_not_below_inviter" {
+		if refusalReason == "invitee_rank_not_below_inviter" || refusalReason == "client_invitation_refused" {
 			code = CodePermissionDenied
 		}
 		if refusalReason == "" {

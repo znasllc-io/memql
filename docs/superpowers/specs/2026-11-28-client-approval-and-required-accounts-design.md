@@ -524,12 +524,14 @@ first half of step 1 (what adds); the second half adds its own.
   no account count, and for a group of no account only the groups of no
   account. So when an operator manages groups, another client's group and the
   primary account's group no longer count, where `main` counted every group of
-  theirs. Starting a role test follows the rule in one direction and not the
-  other: it reads a developer's group grants itself and refuses on any deny, a
-  client group's included, while what the developer holds is resolved as a
-  decision about the cluster, so a client group's allow no longer counts toward
-  it and a test `main` allowed only because of such an allow is now refused.
-  Both fail closed, and the gate is the second half's to change.
+  theirs. Starting a role test is decided about the cluster and follows the
+  rule both ways (second half, Task B12): its deny check asks which groups bind
+  through the resolver's own function, so a client's deny on its own group no
+  longer stops a primary developer's tests while every other group's deny
+  still stops all of them, and what the developer holds is resolved the same
+  way, so a client group's allow does not count toward it and a test `main`
+  allowed only because of such an allow is refused. Inside the account the
+  deny still binds them, and the persona of the account's role carries it.
 
 Found on the way and not changed, for the owner to decide:
 

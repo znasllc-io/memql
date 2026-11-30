@@ -161,7 +161,9 @@ type GrantSource interface {
 // WHY HERE. Subjects are built in several places (SubjectFromContext, the
 // engine's own gates, a read about a named person), and every one of them
 // reaches its group grants through readGrants. Asking there gives every gate
-// that decides for the cluster one answer. Narrowing the memberships
+// that decides for the cluster one answer; the one reader of group grants
+// outside readGrants, role testing's start gate, asks through the same
+// function (BindingGroups). Narrowing the memberships
 // themselves would not do: a person's group ids also decide what is SHARED
 // with them (a machine, a Library file), and those are not grants.
 //
@@ -510,14 +512,7 @@ func readGrants(ctx context.Context, src GrantSource, subject Subject) (user, gr
 	} else {
 		NoteReadFailure(ctx, err)
 	}
-	// Which of the subject's groups bind is a question about the CLUSTER,
-	// asked once here because every gate's group grants are read here
-	// (GroupBindingSource says why). A decision about an account carries that
-	// account's groups, and every one of them binds.
-	groups := subject.GroupIds
-	if binding, ok := src.(GroupBindingSource); ok && subject.Account == "" && len(groups) > 0 {
-		groups = binding.GroupsBinding(ctx, subject)
-	}
+	groups := BindingGroups(ctx, src, subject)
 	if len(groups) > 0 {
 		if g, err := src.ActiveGrantsForGroups(ctx, groups); err == nil {
 			group = g
@@ -526,6 +521,26 @@ func readGrants(ctx context.Context, src GrantSource, subject Subject) (user, gr
 		}
 	}
 	return user, group
+}
+
+// BindingGroups is the subject's groups whose grants take part in its
+// decision, the question readGrants asks before it reads a group grant. Which
+// of the subject's groups bind is a question about the CLUSTER
+// (GroupBindingSource says why), so for a decision that names no account the
+// source answers it; a decision about an account carries that account's
+// groups, and every one of them binds. A source that does not answer binds
+// every group.
+//
+// Exported for the one reader of group grants outside the resolver, role
+// testing's start gate (component/identity/roletest), which reads them itself
+// because a read the resolver tolerates must refuse there. Asking this
+// function keeps the two from disagreeing about which groups bind.
+func BindingGroups(ctx context.Context, src GrantSource, subject Subject) []string {
+	groups := subject.GroupIds
+	if binding, ok := src.(GroupBindingSource); ok && subject.Account == "" && len(groups) > 0 {
+		groups = binding.GroupsBinding(ctx, subject)
+	}
+	return groups
 }
 
 // grantMemo is the per-request holder, keyed BY SUBJECT rather than held as

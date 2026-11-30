@@ -27,11 +27,14 @@ import (
 // themselves, and otherwise the caller must STRICTLY outrank the target.
 
 // rankGuardEngine answers the target read with a person of a chosen role, and
-// the token read with a token that person owns.
+// the token read with a token that person owns. Its answers about client
+// accounts pass unless a case sets them (client_person_guard_test.go), so a
+// case here is decided by rank and reaches the write when rank admits it.
 type rankGuardEngine struct {
 	targetRole string
 	targetID   string
 	writes     []string
+	clientAnswers
 }
 
 func (e *rankGuardEngine) Execute(_ context.Context, q string) (*memqlengine.ExecuteResult, error) {

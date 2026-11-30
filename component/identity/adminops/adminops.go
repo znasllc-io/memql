@@ -56,6 +56,7 @@ package adminops
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -438,6 +439,59 @@ func (s *Service) refuseOutrankedTarget(ctx context.Context, action string, act 
 		act, user.ID, user.PrimaryEmail, detail, identity.AuditOutcomeBlocked, "target_outranks_caller"),
 		"identity admin: that account is not one your role may act on"), true
 }
+
+// clientPersonAuthority is the engine's answer to whether the caller may act
+// on a person as that person's manager (component/memql's
+// MayManageClientPerson, the one place the client boundary decides it).
+// Asserted on Engine where it is asked, as component/packages/production.go
+// asserts OrganizationCapable.
+type clientPersonAuthority interface {
+	MayManageClientPerson(ctx context.Context, targetUserID string) (bool, error)
+}
+
+// refuseClientPerson keeps a client account's people its own managers' to let
+// in (client approval design, step 1: minting a sign-in credential for a
+// person in a client account is for that account's managers). It runs in the
+// writes that hand somebody a way to sign in as the target -- an enrolment
+// link, a recovery key, sign-in links turned back on -- after the target is
+// read and the rank tree admitted the caller, and answers the refusal to
+// return when the caller may not act on them.
+//
+// The engine decides (MayManageClientPerson): a target who is primary staff,
+// or in no client account, is anybody's the rank tree allows, and a caller the
+// boundary does not judge is answered as before. A client's person needs the
+// caller to manage every client account they are in, because a credential for
+// them opens each one.
+//
+// A READ THAT FAILED MINTS NOTHING. The engine reports the failure rather than
+// answering "in no client account", which would let the caller through, and
+// an engine that cannot answer at all is refused the same way: a missing
+// answer opens nothing. The operator is told the answer is missing, not that
+// they were refused.
+//
+// Regression tests: client_person_guard_test.go.
+func (s *Service) refuseClientPerson(ctx context.Context, action string, act actor, user *userRow, detail map[string]any) (Result, bool) {
+	authority, answers := s.Engine.(clientPersonAuthority)
+	managed, err := false, errNoClientAccountAnswer
+	if answers {
+		managed, err = authority.MayManageClientPerson(ctx, user.ID)
+	}
+	if err != nil {
+		return fail(CodeFailedPrecondition, s.emit(ctx, identity.AuditCategoryAdmin, action,
+			act, user.ID, user.PrimaryEmail, detail, identity.AuditOutcomeFailure, "client_account_unreadable"),
+			"identity admin: which client accounts that person belongs to could not be read, so nothing was changed"), true
+	}
+	if managed {
+		return Result{}, false
+	}
+	return fail(CodePermissionDenied, s.emit(ctx, identity.AuditCategoryAdmin, action,
+		act, user.ID, user.PrimaryEmail, detail, identity.AuditOutcomeBlocked, "client_account_not_managed"),
+		"identity admin: that person belongs to a client account, and only that account's managers can do this for them"), true
+}
+
+// errNoClientAccountAnswer is refuseClientPerson's failure for an engine that
+// cannot say which client accounts a person is in.
+var errNoClientAccountAnswer = errors.New("the engine cannot answer about client accounts")
 
 func (a actor) userContext() auth.UserContext {
 	return auth.UserContext{ID: a.userID, Email: a.email, Role: a.role}
@@ -1137,6 +1191,10 @@ func (s *Service) ResetSignInPolicy(ctx context.Context, userId string) Result {
 		return s.notFound(ctx, action, act, userID, detail, err)
 	}
 	if refusal, refused := s.refuseOutrankedTarget(ctx, action, act, user, detail); refused {
+		return refusal
+	}
+	// Turning sign-in links back on opens a way in through their mailbox.
+	if refusal, refused := s.refuseClientPerson(ctx, action, act, user, detail); refused {
 		return refusal
 	}
 	detail["from"] = user.SignInPolicy

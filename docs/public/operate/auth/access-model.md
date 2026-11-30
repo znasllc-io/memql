@@ -1352,14 +1352,20 @@ The question is asked in the one place every gate's group grants are read
 `TestAGroupThatDoesNotBindASubjectDecidesNothingForThem`,
 `TestADecisionAboutAnAccountBindsEveryGroupItCarries`) and answered from rows by
 the engine (`GroupsBinding`, `component/memql/rbac_grants.go`). Starting a
-[role test](role-testing.md) meets the rule in one direction and not the
-other (`testingGate`, `component/identity/roletest/service.go`). Its deny check
-reads the developer's group grants itself and refuses on any deny, a client
-group's included, so a client's deny still stops a primary developer's tests.
-What the developer holds is resolved as a decision about the cluster, so a
-client group's allow no longer counts toward it, and a test that was allowed
-before only because of such an allow is now refused. Both fail closed, and the
-gate is left as it is for the second half of client approval.
+[role test](role-testing.md) is decided about the cluster, and follows the rule
+in both directions (`testingGate`, `component/identity/roletest/service.go`).
+Its deny check reads the developer's group grants itself, so that a failed read
+refuses, and asks which groups bind through the resolver's own function
+(`auth.BindingGroups`): a deny on a client account's group no longer stops the
+tests of a primary developer in that group, while any other group's deny still
+stops all of them
+(`TestAPrimaryDeveloperInAClientGroupThatDeniesCanStartARoleTest`). Inside the
+account the deny binds as before: the client's own member, the primary
+developer and the persona of the account's role, which joins its group, are
+all refused there (`TestAClientMemberOfThatGroupIsStillBoundByItsDeny`, in
+`component/identity/roletest/boundary_db_test.go`). What the developer holds is
+resolved the same way, so a client group's allow does not count toward it, and
+a test that `main` allowed only because of such an allow is refused.
 
 Grants are read **per request** and memoised beside the account scope; there
 is no cache and no cross-node reload, so a grant written on one replica is

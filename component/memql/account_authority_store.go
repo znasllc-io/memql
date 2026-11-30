@@ -257,6 +257,60 @@ func validateAccountAuthorityAppend(ctx context.Context, db bun.IDB, node *memor
 		if err := holdMembershipApproval(node, next, before, authorized); err != nil {
 			return err
 		}
+		if !authorized && stringFromAny(next["status"]) == "active" && stringFromAny(next["origin"]) == "invitation" {
+			if err := refuseInvitationFromOutside(ctx, db, groupID, BareShortId(stringFromAny(next["addedBy"]))); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// refuseInvitationFromOutside is the redemption half of who may invite into a
+// client account (client approval, Task B12). An invitation into a client
+// account's group is issued only by a manager of that account
+// (component/identity/adminops, validateInvitationGroups), but one issued
+// before that check, or by somebody the account has removed since, is still
+// redeemable, and its acceptance (the groups integration's PlaceInvitedMember)
+// writes the membership without the account access key. So when a primary
+// person recorded as its issuer (addedBy) is not in the account at Admin or
+// above as it stands now, under this lock, it places nobody. The account is
+// the group's own, so a custom group tied to the account counts and the
+// account the row names is not trusted.
+//
+// An issuer who is not primary staff is judged as before: the rule closes a
+// way into a client account for primary staff and changes nothing for a
+// client's own people. So are a row that records no issuer and an account
+// that is not active or not there: such an account places nobody, and
+// archiving one removes its groups' memberships (archiveAccountGroup). A
+// refusal leaves whatever row is stored as it was: removing an issuer removes
+// nobody their invitations already placed, as approval lasts until somebody
+// removes the person.
+//
+// It loads the account's state, the read every account access change makes
+// under this lock, once per accepted invitation into a client's group.
+// Regression tests: client_boundary_invitation_db_test.go.
+func refuseInvitationFromOutside(ctx context.Context, db bun.IDB, groupID, issuer string) error {
+	if issuer == "" {
+		return nil
+	}
+	group, found, err := authorityRow(ctx, db, conceptIdentityGroup, groupID)
+	if err != nil || !found {
+		return err
+	}
+	account := BareShortId(stringFromAny(accountRowPayload(group)["accountId"]))
+	if account == "" || account == primaryAccountBareId() {
+		return nil
+	}
+	state, err := loadAccountAccess(ctx, db, account)
+	if errors.Is(err, errAccountUnavailable) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if state.operator(issuer) && auth.AccountRoleRank(state.inAccount(issuer)) < auth.AccountRoleRank(auth.AccountAdmin) {
+		return errors.New("account_invitation_refused: the person who sent this invitation is not a manager of this account")
 	}
 	return nil
 }

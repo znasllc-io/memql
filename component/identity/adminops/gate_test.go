@@ -51,6 +51,39 @@ type engineErr struct{}
 
 func (*engineErr) Error() string { return "test engine: no database" }
 
+// clientAnswers is what the engine answers about client accounts, held fixed
+// for a test: whether the caller manages a named person
+// (MayManageClientPerson) and a client account (MayManageClientAccount), the
+// two of component/memql's client boundary questions (client_boundary.go)
+// this package asks. The third, who is in an account, is role testing's, and
+// its tests ask the real engine. It records what it was asked.
+//
+// The zero value answers as the engine answers for a caller the client
+// boundary does not judge, or about somebody in no client account: every
+// check passes. An engine double that lacks these methods is an engine that
+// cannot tell, and the service refuses rather than guess.
+type clientAnswers struct {
+	personNotManaged   bool
+	personErr          error
+	accountsNotManaged map[string]bool
+
+	askedPerson  []string
+	askedAccount []string
+}
+
+func (a *clientAnswers) MayManageClientPerson(_ context.Context, targetUserID string) (bool, error) {
+	a.askedPerson = append(a.askedPerson, targetUserID)
+	if a.personErr != nil {
+		return false, a.personErr
+	}
+	return !a.personNotManaged, nil
+}
+
+func (a *clientAnswers) MayManageClientAccount(_ context.Context, accountID string) bool {
+	a.askedAccount = append(a.askedAccount, accountID)
+	return !a.accountsNotManaged[memqlengine.BareShortId(accountID)]
+}
+
 // capturingAudit records every event the service emits.
 type capturingAudit struct{ events []identity.AuditEvent }
 
