@@ -62,6 +62,9 @@ func TestOnlyTheServersOwnEntryPointsMarkUnattendedWork(t *testing.T) {
 		// merchantContext, the wholesale pack's one borrow of a store's merchant
 		// for the pack's own work on a row of the store (Task B9, row 27).
 		"packs/wholesalepack/entitlement.go": true,
+		// merchantContext, the reviews pack's one borrow of a store's merchant
+		// for the pack's own work on a buyer's link (Task B9, row 28).
+		"packs/reviewspack/request.go": true,
 	}
 
 	out, err := exec.Command("git", "ls-files", "--", "*.go").Output()
