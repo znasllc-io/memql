@@ -84,9 +84,18 @@ builtin identityValidateScope {
 /// meaningful second owner, and handing the deployment's own company to a
 /// person is a downgrade, not a transfer.
 ///
+/// A transfer FINISHES, and its answer names each row it found as moved (`rows`)
+/// or left where it was (`skipped`, each with a reason). `client_account`: the row
+/// is recorded under a client account that has not admitted the person running the
+/// transfer, or admitted them as a Viewer, so it is not written. `owner_kept`: the
+/// row was written and still names its owner when read back, as an organization's
+/// row recorded under an account (a site, a package, a campaign) always does: the
+/// engine keeps its owner. Any other failure stops the transfer where it stands.
+///
 /// Audited once for the whole transfer on v1:identity:auditEvent -- the
 /// DECISIONS log -- not once per row moved: the decision was taken once, by
-/// one person, about one pair of principals.
+/// one person, about one pair of principals. The rows it left are listed there
+/// beside the rows it moved.
 @description("Reassign every row one principal owns to another, except a deployable's access codes and their sessions, a person's API keys, and a person's source credentials and connections. Cluster-owner only; audited.")
 @executor("integration.identity.transferRowOwnership")
 builtin transferRowOwnership {

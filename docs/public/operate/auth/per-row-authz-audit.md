@@ -376,9 +376,31 @@ and `v1:platform:sourceConnection` (a person's sealed access to their
 repositories, and the selection they made from it). The transfer skips
 all four, and the engine refuses a change of their owner for every
 writer, internal origin included. A leaver's keys stop serving. A package
-that was handed over stops fetching a private source, with
+that does change hands stops fetching a private source, with
 `credential_not_found`, until its new owner selects a connection of their
 own on the package's Source stop.
+
+A transfer finishes, and it reports each row it found as moved or as left
+where it was, never as moved because a write was attempted. The answer's
+`skipped` list, and the audit entry beside `rowCount` (`skipped`,
+`skippedCount`, `keptCount` and the `skippedReason` sentence), give one of
+two reasons for each row left:
+
+- `client_account`: the row is recorded under a client account that has not
+  admitted the person running the transfer, or admitted them as a Viewer. The
+  client boundary refuses them a write onto it, so the transfer asks the
+  engine before it writes (`ClientBoundaryWriteRefusal`) and writes nothing.
+  The operator credential and the cluster acting are not judged by the
+  boundary and leave nothing for this reason.
+- `owner_kept`: the row was written and, read back, still does not name the
+  new owner. This is every organization's row recorded under an account, the
+  primary account's included: the engine keeps the owner of a site, a package
+  or a campaign on every write, so a transfer moves none of them, and how
+  their ownership should move is not decided.
+
+Any other failure stops the transfer where it stands, the outcome it always
+had, and an organization's row recorded under no account is one: its write is
+refused with `organization_required`.
 
 > **Fields are read through the filter's lambda parameter.** In edition
 > 2026 `row.ownerUserId` is the payload field and `row.id` the intrinsic,

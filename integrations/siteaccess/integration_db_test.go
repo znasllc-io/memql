@@ -2527,8 +2527,10 @@ func TestALogicCannotReTimeAGuestPass(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 // transfer runs the real ownership transfer, as the caller given, and answers what it
-// says it moved.
-func (w *world) transfer(caller context.Context, args map[string]any) []map[string]any {
+// says it moved and what it says it left where it was. A row it left is one the client
+// boundary refused the caller, or one the engine kept the owner of (an organization's row
+// recorded under an account): integrations/identity's ownership_transfer.go.
+func (w *world) transfer(caller context.Context, args map[string]any) (moved, left []map[string]any) {
 	w.t.Helper()
 	integration := identity.NewIdentityIntegrationWithEngine(w.eng, func() *bun.DB { return w.db }, discardLogger())
 	for _, capability := range integration.Capabilities() {
@@ -2539,20 +2541,23 @@ func (w *world) transfer(caller context.Context, args map[string]any) []map[stri
 		require.NoError(w.t, err, "the transfer failed")
 		require.Len(w.t, nodes, 1)
 		reply := payloadOf(w.t, nodes[0])
-		var moved []map[string]any
-		if rows, ok := reply["rows"].([]any); ok {
-			for _, row := range rows {
-				moved = append(moved, row.(map[string]any))
+		rowsOf := func(key string) []map[string]any {
+			var out []map[string]any
+			if rows, ok := reply[key].([]any); ok {
+				for _, row := range rows {
+					out = append(out, row.(map[string]any))
+				}
 			}
+			return out
 		}
 		w.t.Cleanup(func() {
 			_, _ = w.db.NewDelete().TableExpr(`"MemoryNodes"`).
 				Where("concept = ?", "v1:identity:auditEvent").Where("payload->>'targetId' = ?", args["toUserId"]).Exec(context.Background())
 		})
-		return moved
+		return rowsOf("rows"), rowsOf("skipped")
 	}
 	w.t.Fatal("the identity integration has no transferRowOwnership")
-	return nil
+	return nil, nil
 }
 
 func (w *world) siteOwner(site string) string {
@@ -2599,13 +2604,19 @@ func TestAWholeUserTransferLeavesCodesAndSessionsWhereTheyWereStamped(t *testing
 	require.Equal(t, w.owner, bare(w.row(codeID)["ownerUserId"]))
 	require.Equal(t, w.owner, w.sessionOwner(session))
 
-	moved := w.transfer(operator, map[string]any{"fromUserId": w.owner, "toUserId": heir})
+	moved, left := w.transfer(operator, map[string]any{"fromUserId": w.owner, "toUserId": heir})
 
-	// THE REACHABLE POSITIVE: it is a real transfer, and it found this person's rows.
-	require.NotEmpty(t, moved, "the transfer moved nothing, so nothing here was at risk")
-	for _, row := range moved {
-		require.NotEqual(t, codeConcept, row["concept"], "the transfer moved a code")
-		require.NotEqual(t, sessionConcept, row["concept"], "the transfer moved a session")
+	// THE REACHABLE POSITIVE: it is a real transfer, and it found this person's rows. It
+	// lists the site and its package as left, not moved: they are recorded under an account
+	// that has not admitted the operator, so the client boundary refuses the operator a
+	// write onto them (client_account), and an operator the account had admitted would
+	// find them kept, because the engine keeps the owner of an organization's row
+	// (owner_kept).
+	taken := append(append([]map[string]any{}, moved...), left...)
+	require.NotEmpty(t, taken, "the transfer found nothing, so nothing here was at risk")
+	for _, row := range taken {
+		require.NotEqual(t, codeConcept, row["concept"], "the transfer took up a code")
+		require.NotEqual(t, sessionConcept, row["concept"], "the transfer took up a session")
 	}
 	require.Equal(t, w.owner, bare(w.row(codeID)["ownerUserId"]), "the code moved")
 	require.Equal(t, codeVersions, w.versions(codeID, 0), "the transfer wrote a version of the code")
@@ -2653,7 +2664,7 @@ func TestASiteOnlyTransferLeavesItsCodesWorking(t *testing.T) {
 	// refuses any change to an untied site until it is attributed (organization_required),
 	// and a tied site keeps its owner whatever a transfer says. So this is how a site's
 	// owner comes to differ from the one its codes were stamped with.
-	moved := w.transfer(seedContext(), map[string]any{
+	moved, _ := w.transfer(seedContext(), map[string]any{
 		"fromUserId": w.owner, "toUserId": heir, "concept": siteConcept, "rowId": siteConcept + ":" + untied,
 	})
 	require.Len(t, moved, 1, "the transfer did not move the site")

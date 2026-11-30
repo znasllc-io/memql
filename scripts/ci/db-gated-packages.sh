@@ -318,6 +318,16 @@ readonly MODULE_PATH="github.com/znasllc-io/memql"
 # having looked: the package moves from go-checks to db-tests whole, and its
 # config, pass and media-backend suites are unit tests that now run beside a
 # database they ignore.
+# Client approval (Task B8) added `integrations/identity`. Its ownership
+# transfer hands a leaver's rows to an heir, and what it reports is a claim
+# about what the rows hold after each write: a row the client boundary refuses
+# the caller is left and listed, and a row the engine kept the owner of (an
+# organization's row recorded under an account) is read back and listed as kept.
+# A recording engine accepts every write and keeps nothing, so it would pass
+# the transfer that counted a kept row as moved, which is the defect fixed. What
+# the complement now means, having looked: the package moves from go-checks to
+# db-tests whole, and its delegation, GitHub and transfer-refusal suites are
+# unit tests that now run beside a database they ignore.
 readonly DB_GATED_TREES=(
     component/filebackups
 	"app"
@@ -350,6 +360,7 @@ readonly DB_GATED_TREES=(
 	"integrations/similarity"
 	"integrations/library"
 	"integrations/groups"
+	"integrations/identity"
 	"integrations/installation"
 	"integrations/planner"
 	"integrations/procedure"
