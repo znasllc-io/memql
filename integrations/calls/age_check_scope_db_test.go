@@ -715,3 +715,42 @@ func TestPresentationTreatsMissingCommerceStateAsEntitlementLoss(t *testing.T) {
 	require.False(t, active)
 	require.Equal(t, "presentation_insights_unavailable", reason)
 }
+
+// An unverified host may not review or admit a guest agent, but is told how
+// many requests wait for the check; the request details stay hidden.
+func TestUnverifiedHostSeesOnlyTheWaitingCount(t *testing.T) {
+	cw, host, _ := commerceFixture(t, "agecheck-agent-count")
+	if cw == nil {
+		return
+	}
+	ctx := context.Background()
+	cleanupDelegationTestRows(t, cw)
+	paid := commercePurchase(t, cw, host, "agecheck-agent-buy-0001")
+	require.NotEqual(t, "verified", paid.Lifecycle.Adult.Status)
+	owner := accountRegister(t, cw, newSoftwareAuthenticator(t))
+	commerceVerified(t, cw, owner)
+	grant := delegationTestRequest(cw)
+	grant.Scopes = []string{"read", "join"}
+	grant.Purpose = "Participate as an assistant in the approved discussion"
+	token, _ := delegationTestGrant(t, cw, owner, grant)
+	q := commerceDo(t, cw, host, callrules.AccountRequest{Action: "quote_call", ParticipantLimit: 4, DurationMinutes: 60})
+	room, err := cw.svc.Start(ctx, *host.result.Session, callrules.StartBody{QuoteID: q.Quote.QuoteID, IdempotencyKey: "agecheck-agent-room-0001", Name: "Host", Confirm: confirmed})
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, _ = cw.db.NewDelete().TableExpr(`"MemoryNodes"`).Where("concept = ?", agentAdmissionConcept).Where("payload->>'siteId' = ?", siteConcept+":"+cw.site).Exec(context.Background())
+	})
+	pending := requestGuestAgent(t, cw, token, room, "agecheck-agent-request-0001")
+	view, err := cw.svc.SessionCall(ctx, *host.result.Session)
+	require.NoError(t, err)
+	require.Empty(t, view.PendingAgents)
+	require.Equal(t, 1, view.PendingAgentsAwaitingVerification)
+	err = cw.svc.Host(ctx, *host.result.Session, callrules.HostActionRequest{Action: "agent_approve", RequestID: pending.RequestID, ReviewDigest: strings.Repeat("a", 64)})
+	require.ErrorContains(t, err, "adult_verification_required")
+	// Passing the check shows the request exactly as before.
+	begun := commerceBeginVerification(t, cw, host, "agecheck-agent-verify-0001")
+	commerceDo(t, cw, host, callrules.AccountRequest{Action: "mock_verification_complete", OperationID: begun.Lifecycle.Verification.ID, Outcome: "approved", TesterCode: testTesterCode})
+	view, err = cw.svc.SessionCall(ctx, *host.result.Session)
+	require.NoError(t, err)
+	require.Len(t, view.PendingAgents, 1)
+	require.Zero(t, view.PendingAgentsAwaitingVerification)
+}

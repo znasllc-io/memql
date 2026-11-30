@@ -428,7 +428,7 @@ func (s *Service) SessionCall(ctx context.Context, sess callrules.Session) (call
 	if seat.Host && seat.occupying() {
 		out.Host = true
 		out.Roster = rosterOf(*room, v.seats, v.entries)
-		out.PendingAgents, err = s.pendingGuestAgents(fresh, site, *room, *seat)
+		out.PendingAgents, out.PendingAgentsAwaitingVerification, err = s.pendingGuestAgents(fresh, site, *room, *seat)
 		if err != nil {
 			return none, err
 		}

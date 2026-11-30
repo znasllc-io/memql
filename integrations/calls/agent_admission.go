@@ -217,26 +217,40 @@ func (s *Service) reviewGuestAgent(ctx context.Context, sess callrules.Session, 
 	a.Status, a.ReviewerCredential, a.ReviewerKeyID = decision, holder.row.CredentialID, holder.row.KeyID
 	return s.store.saveAgentAdmissions(fresh, h.site.OwnerUserID, j, s.now())
 }
-func (s *Service) pendingGuestAgents(ctx context.Context, site callrules.SiteRef, room roomRow, seat seatRow) ([]callrules.PendingAgent, error) {
+
+// pendingGuestAgents returns the requests a verified host may review. An
+// unverified host may not review or admit a guest agent (reviewGuestAgent and
+// guestAgentAdmissionAllowed are unchanged), but is told how many current
+// requests wait for the check so a request does not sit unseen until it
+// expires; no name, purpose, portrait or digest is shown. The count comes from
+// the durable admission journal, so any replica answers the same.
+func (s *Service) pendingGuestAgents(ctx context.Context, site callrules.SiteRef, room roomRow, seat seatRow) ([]callrules.PendingAgent, int, error) {
 	if !seat.Host || !seat.occupying() || seat.Kind != string(callrules.KindPerson) || seat.CredentialID == "" {
-		return nil, nil
+		return nil, 0, nil
 	}
-	if e := s.commerceAdultAllowed(ctx, site, seat.KeyID); e != nil {
-		return nil, nil
-	}
+	verified := s.commerceAdultAllowed(ctx, site, seat.KeyID) == nil
 	j, e := s.store.agentAdmissions(ctx, site.OwnerUserID, room.ID)
 	if e != nil {
-		return nil, e
+		return nil, 0, e
 	}
 	out := []callrules.PendingAgent{}
+	waiting := 0
 	if j != nil && j.SiteID == site.SiteID {
 		for _, a := range j.Requests {
-			if a.Status == "pending" && s.now().Before(a.ExpiresAt) {
+			if a.Status != "pending" || !s.now().Before(a.ExpiresAt) {
+				continue
+			}
+			if verified {
 				out = append(out, a.public())
+			} else {
+				waiting++
 			}
 		}
 	}
-	return out, nil
+	if !verified {
+		return nil, waiting, nil
+	}
+	return out, 0, nil
 }
 
 func (s *Service) agentGuestJoin(ctx context.Context, site callrules.SiteRef, token string, d *delegationRow, sess callrules.Session, req callrules.AgentRequest, pepper []byte) (any, error) {
