@@ -268,9 +268,9 @@ func TestWorkflowResourcesDatabaseTariffAndExpiredFundingRemainRequired(t *testi
 	cfg.Insights = false
 	cfg.RateVersion = callrules.PreviewRateVersion
 	family.UsageConfig = encodeUsageConfig(cfg)
-	require.Equal(t, "workflow_family_unavailable", callrules.ReasonOf(cw.svc.workflowEntitlement(ctx, cw.ref, family)))
+	require.Equal(t, "workflow_family_unavailable", callrules.ReasonOf(cw.svc.workflowEntitlement(ctx, cw.ref, family, nil)))
 	room.FundingDeadline = cw.clock.Now()
-	require.Equal(t, "workflow_call_deadline", callrules.ReasonOf(cw.svc.workflowEntitlement(ctx, cw.ref, *room)))
+	require.Equal(t, "workflow_call_deadline", callrules.ReasonOf(cw.svc.workflowEntitlement(ctx, cw.ref, *room, nil)))
 }
 
 func TestWorkflowResourcesDatabaseMuteClaimRechecksStoppedTargetLease(t *testing.T) {

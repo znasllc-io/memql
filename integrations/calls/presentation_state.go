@@ -143,7 +143,8 @@ func (s *Service) presentationEffectiveForSeats(ctx context.Context, r roomRow, 
 	if !ok || n.Type != "presentation" {
 		return false, "presentation_visit_finished", nil
 	}
-	if e := s.workflowEntitlement(ctx, callrules.SiteRef{SiteID: r.SiteID, OwnerUserID: r.OwnerUserID}, r); e != nil {
+	// The run's pinned definition decides the account check (workflowEntitlement).
+	if e := s.workflowEntitlement(ctx, callrules.SiteRef{SiteID: r.SiteID, OwnerUserID: r.OwnerUserID}, r, &v.Run.Definition); e != nil {
 		switch callrules.ReasonOf(e) {
 		case "workflow_insights_required":
 			// The shared admission refusal also covers malformed configuration.
@@ -151,7 +152,9 @@ func (s *Service) presentationEffectiveForSeats(ctx context.Context, r roomRow, 
 			if _, decodeErr := decodeUsageConfig(r.UsageConfig); decodeErr != nil {
 				return false, "", decodeErr
 			}
-		case "workflow_family_unavailable", "workflow_call_deadline", "commerce_disabled", "adult_verification_required", "age_requirement_not_met", "payment_review_required", "provider_mode_changed":
+		// funding_required is the host check's durable answer for an account with
+		// no commerce state, which the completed-check refusal used to cover.
+		case "workflow_family_unavailable", "workflow_call_deadline", "commerce_disabled", "adult_verification_required", "age_requirement_not_met", "payment_review_required", "provider_mode_changed", "funding_required":
 		default:
 			// A transient commerce read, unknown inventory or stale operator
 			// envelope cannot widen a durable policy or start a competing source.

@@ -2,6 +2,8 @@ package calls
 
 import (
 	"context"
+	"fmt"
+	"maps"
 	"strings"
 	"testing"
 	"time"
@@ -451,4 +453,265 @@ func TestKycExpiredKeepsAPassedCheck(t *testing.T) {
 	declined, err := cw.svc.store.commerceState(ctx, cw.owner, cw.site, key)
 	require.NoError(t, err)
 	require.Equal(t, "recheck_required", declined.Adult.Status)
+}
+
+// workflowUnverifiedFixture is workflowFixture for a host who has paid and
+// declared 18+ but has not passed the age check, in a started Insights call.
+func workflowUnverifiedFixture(t *testing.T, name string) (*callWorld, accountTestKey, *CommerceConfig, callrules.StartResult) {
+	t.Helper()
+	cw, k, c := commerceFixture(t, name)
+	if cw == nil {
+		return nil, k, c, callrules.StartResult{}
+	}
+	t.Cleanup(func() {
+		for _, site := range cw.sites {
+			for _, concept := range []string{workflowConcept, resourceConcept} {
+				_, _ = cw.db.NewDelete().TableExpr(`"MemoryNodes"`).Where("concept = ?", concept).Where("payload->>'siteId' = ?", siteConcept+":"+site).Exec(context.Background())
+			}
+		}
+	})
+	paid := commercePurchase(t, cw, k, "agecheck-skills-buy-0001")
+	require.NotEqual(t, "verified", paid.Lifecycle.Adult.Status)
+	quote, err := cw.svc.Account(context.Background(), cw.ref, k.result.Session.Token, &callrules.AccountRequest{Action: "quote_call", AccountID: k.result.Account.KeyID, ParticipantLimit: 4, DurationMinutes: 60, Insights: true})
+	require.NoError(t, err)
+	require.NotNil(t, quote.Quote)
+	start, err := cw.svc.Start(context.Background(), *k.result.Session, callrules.StartBody{Name: "Host", Confirm: confirmed, QuoteID: quote.Quote.QuoteID, IdempotencyKey: "agecheck-skills-start-1"})
+	require.NoError(t, err)
+	require.Equal(t, callrules.OutcomeAdmit, start.Join.Outcome)
+	return cw, k, c, start
+}
+
+// ageCheckSkill is a valid authored skill: an instruction, a discussion and a
+// finish. With supervised, the discussion is a supervisor step (a required
+// supervisor role), so a run of it starts running at the instruction.
+func ageCheckSkill(id string, declared, supervised bool) callrules.WorkflowDefinition {
+	d := callrules.WorkflowDefinition{ID: id, Title: "Age check " + id, RequiresInsights: true, RequiresAdultVerification: declared, EntryNodeID: "open",
+		Nodes: []callrules.WorkflowNode{
+			{ID: "open", Type: "instruction", Label: "Open", Visibility: "all", DurationSeconds: 60},
+			{ID: "talk", Type: "discussion", Label: "Talk", Visibility: "all", DurationSeconds: 60},
+			{ID: "done", Type: "finish", Label: "Done", Visibility: "all"},
+		},
+		Edges: []callrules.WorkflowEdge{{ID: "open-talk", Source: "open", Target: "talk"}, {ID: "talk-done", Source: "talk", Target: "done"}}}
+	if supervised {
+		d.Roles = []callrules.WorkflowRole{{ID: "supervisor", Label: "Supervisor", Required: true}}
+		d.Nodes[1].Requirements.SupervisorRoleID = "supervisor"
+	}
+	return d
+}
+
+// A skill needs the completed age check only when it requires it: by its
+// author's requiresAdultVerification field or, whatever the field says, by a
+// supervisor step or an external source. Among the catalog skills that is
+// Supervised learning, Wildlife camera watch and Shared design critique, with no
+// catalog file edited. Every other skill runs, and is pinned to a booking, for a
+// host who has paid and only declared 18+.
+func TestSkillsNeedTheAgeCheckOnlyWhenTheyRequireIt(t *testing.T) {
+	cw, k, _, _ := workflowUnverifiedFixture(t, "agecheck-skills")
+	if cw == nil {
+		return
+	}
+	ctx := context.Background()
+	token := k.result.Session.Token
+	key := func(d callrules.WorkflowDefinition) string { return fmt.Sprintf("%s:%d", d.ID, d.Version) }
+	marked := func(defs []callrules.WorkflowDefinition) map[string]bool {
+		out := map[string]bool{}
+		for _, d := range defs {
+			if d.RequiresAdultVerification {
+				out[key(d)] = true
+			}
+		}
+		return out
+	}
+	host, _, err := cw.svc.session(ctx, cw.ref, token, cw.clock.Now())
+	require.NoError(t, err)
+	supervisor := map[string]string{"supervisor": host.SeatID}
+
+	// The catalog reports the effective requirement, computed on read.
+	catalog := workflowDo(t, cw, k, callrules.WorkflowRequest{Action: "catalog"}).Catalog
+	require.NotEmpty(t, catalog)
+	require.Equal(t, map[string]bool{"supervised-learning:1": true, "wildlife-watch:1": true, "design-critique:1": true}, marked(catalog))
+
+	// One authored skill declares the requirement; another leaves the field false
+	// but has a supervisor step, so it is saved, published, listed and stored with
+	// the field true. A third has neither and stays unmarked.
+	declared := ageCheckSkill("agecheck-declared", true, false)
+	supervised := ageCheckSkill("agecheck-supervised", false, true)
+	plain := ageCheckSkill("agecheck-plain", false, false)
+	for _, d := range []callrules.WorkflowDefinition{declared, supervised, plain} {
+		require.Empty(t, callrules.ValidateWorkflow(d), d.ID)
+	}
+	draft := workflowDo(t, cw, k, callrules.WorkflowRequest{Action: "save", Definition: &supervised, IdempotencyKey: "agecheck-save-supervised"})
+	require.NotNil(t, draft.Definition)
+	require.True(t, draft.Definition.RequiresAdultVerification, "a saved draft carries the effective value")
+	published := workflowDo(t, cw, k, callrules.WorkflowRequest{Action: "publish", Definition: &supervised, ExpectedRevision: draft.Definition.Revision, IdempotencyKey: "agecheck-publish-supervised"})
+	require.True(t, published.Definition.RequiresAdultVerification, "the structural rule holds whatever the author sent")
+	require.True(t, workflowDo(t, cw, k, callrules.WorkflowRequest{Action: "publish", Definition: &declared, IdempotencyKey: "agecheck-publish-declared"}).Definition.RequiresAdultVerification)
+	require.False(t, workflowDo(t, cw, k, callrules.WorkflowRequest{Action: "publish", Definition: &plain, IdempotencyKey: "agecheck-publish-plain"}).Definition.RequiresAdultVerification)
+	library := workflowDo(t, cw, k, callrules.WorkflowRequest{Action: "list"}).Definitions
+	require.Len(t, library, 3)
+	require.Equal(t, map[string]bool{"agecheck-declared:1": true, "agecheck-supervised:1": true}, marked(library))
+	stored, err := cw.svc.store.workflowState(memql.ContextWithFreshRead(ctx), cw.ref.OwnerUserID, workflowStateID(cw.ref.SiteID, "library", k.result.Account.KeyID))
+	require.NoError(t, err)
+	require.NotNil(t, stored)
+	require.Equal(t, map[string]bool{"agecheck-declared:1": true, "agecheck-supervised:1": true}, marked(stored.Definitions), "save and publish store the effective value")
+
+	// The facilitator's options are summaries without steps; each carries the
+	// value computed from its full definition.
+	needing := map[string]bool{"supervised-learning:1": true, "wildlife-watch:1": true, "design-critique:1": true, "agecheck-declared:1": true, "agecheck-supervised:1": true}
+	options := workflowDo(t, cw, k, callrules.WorkflowRequest{Action: "facilitator_options"}).Catalog
+	require.Len(t, options, len(catalog)+3)
+	for _, d := range options {
+		require.Empty(t, d.Nodes)
+	}
+	require.Equal(t, needing, marked(options))
+
+	// Starting a skill that needs the check is refused before any run exists.
+	start := func(skill string, bindings map[string]string, refs map[string]callrules.WorkflowResourceRef, nonce string) (*callrules.WorkflowRun, error) {
+		// Each request gets its own map: the service fills the facilitator role
+		// into the one it is given.
+		req := callrules.WorkflowRequest{Action: "start", SkillID: skill, Version: 1, Bindings: maps.Clone(bindings), ResourceBindings: refs, IdempotencyKey: nonce}
+		if current := workflowDo(t, cw, k, callrules.WorkflowRequest{Action: "snapshot"}).Run; current != nil {
+			if !workflowTerminal(current) {
+				current = workflowDo(t, cw, k, workflowCommand(current, "cancel", nonce+"-cancel")).Run
+			}
+			req.RunID, req.ExpectedRevision, req.ExpectedEpoch = current.ID, current.Revision, current.ControlEpoch
+		}
+		out, err := cw.svc.Workflow(ctx, cw.ref, token, req)
+		return out.Run, err
+	}
+	for skill, bindings := range map[string]map[string]string{"supervised-learning": supervisor, "wildlife-watch": nil, "design-critique": nil, declared.ID: nil, supervised.ID: supervisor} {
+		_, err = start(skill, bindings, nil, "agecheck-refused-"+skill)
+		requireAdultRefused(t, err)
+	}
+	require.Nil(t, workflowDo(t, cw, k, callrules.WorkflowRequest{Action: "snapshot"}).Run, "a refused start writes no run")
+
+	// An ordinary skill runs on the 18+ declaration, and every step re-asks only
+	// the host check.
+	ordinary, err := start("working-session", nil, nil, "agecheck-ordinary")
+	require.NoError(t, err)
+	require.Equal(t, "running", ordinary.Status)
+	require.False(t, ordinary.Definition.RequiresAdultVerification)
+	observed := workflowDo(t, cw, k, callrules.WorkflowRequest{Action: "snapshot"}).Run
+	require.Equal(t, "running", observed.Status)
+	require.Empty(t, observed.Blockers)
+	moved := workflowDo(t, cw, k, workflowCommand(observed, "next", "agecheck-ordinary-next")).Run
+	require.Equal(t, "step-2", moved.NodeID)
+	// A change is judged by the skill changed to: refused, leaving the running
+	// guidance paused as any failed change does.
+	change := workflowCommand(moved, "change", "agecheck-refused-change")
+	change.SkillID, change.Version = declared.ID, 1
+	paused, err := cw.svc.Workflow(ctx, cw.ref, token, change)
+	requireAdultRefused(t, err)
+	require.Equal(t, "working-session", paused.Run.DefinitionID)
+	require.Equal(t, "paused", paused.Run.Status)
+
+	// Pinning to a booking follows the same rule.
+	bookingQuote := commerceDo(t, cw, k, callrules.AccountRequest{Action: "quote_call", ParticipantLimit: 4, DurationMinutes: 10, Insights: true})
+	booking, err := cw.svc.Schedule(ctx, *k.result.Session, callrules.ScheduleRequest{Start: cw.clock.Now().Add(10 * time.Minute), Minutes: 10, QuoteID: bookingQuote.Quote.QuoteID, IdempotencyKey: "agecheck-skills-book-1"})
+	require.NoError(t, err)
+	bind := func(bookingID, skill string, revision int64, refs map[string]callrules.WorkflowResourceRef, nonce string) (*callrules.WorkflowBinding, error) {
+		out, err := cw.svc.Workflow(ctx, cw.ref, token, callrules.WorkflowRequest{Action: "bind_booking", BookingID: bookingID, SkillID: skill, Version: 1, ExpectedRevision: revision, ResourceBindings: refs, IdempotencyKey: nonce})
+		return out.Binding, err
+	}
+	for _, skill := range []string{"supervised-learning", "wildlife-watch", "design-critique", declared.ID, supervised.ID} {
+		_, err = bind(booking.ID, skill, 0, nil, "agecheck-refused-bind-"+skill)
+		requireAdultRefused(t, err)
+	}
+	pinned, err := bind(booking.ID, "working-session", 0, nil, "agecheck-bind-ordinary")
+	require.NoError(t, err)
+	require.EqualValues(t, 1, pinned.Revision)
+
+	// After the check, every case succeeds.
+	commerceVerified(t, cw, k)
+	for i, c := range []struct {
+		skill    string
+		bindings map[string]string
+	}{{"supervised-learning", supervisor}, {declared.ID, nil}, {supervised.ID, supervisor}} {
+		run, err := start(c.skill, c.bindings, nil, "agecheck-verified-"+c.skill)
+		require.NoError(t, err, c.skill)
+		require.Equal(t, c.skill, run.DefinitionID)
+		require.True(t, run.Definition.RequiresAdultVerification, "a run reports its pinned definition's effective value")
+		pinned, err = bind(booking.ID, c.skill, int64(i+1), nil, "agecheck-verified-bind-"+c.skill)
+		require.NoError(t, err, c.skill)
+		require.Equal(t, c.skill, pinned.SkillID)
+	}
+	// Sources need a call and a booking that share resources, which the check
+	// now allows.
+	require.NoError(t, cw.svc.Host(ctx, *k.result.Session, callrules.HostActionRequest{Action: callrules.HostEnd}))
+	shared := commerceDo(t, cw, k, callrules.AccountRequest{Action: "quote_call", ParticipantLimit: 4, DurationMinutes: 30, Insights: true, Resources: true})
+	_, err = cw.svc.Start(ctx, *k.result.Session, callrules.StartBody{Name: "Host", Confirm: confirmed, QuoteID: shared.Quote.QuoteID, IdempotencyKey: "agecheck-skills-start-2"})
+	require.NoError(t, err)
+	source := func(slot, kind, label string) map[string]callrules.WorkflowResourceRef {
+		spec := resourceTestSpec()
+		spec.Kind, spec.Label = kind, label
+		out, err := cw.svc.Resource(ctx, cw.ref, token, callrules.ResourceRequest{Action: "register", RequestID: "agecheck-register-" + slot, Resource: &spec})
+		require.NoError(t, err)
+		for _, r := range out.Resources {
+			if r.Label == label {
+				return map[string]callrules.WorkflowResourceRef{slot: {ResourceID: r.ID, Revision: r.Revision}}
+			}
+		}
+		t.Fatalf("registered %s missing", label)
+		return nil
+	}
+	sharedBooking := commerceDo(t, cw, k, callrules.AccountRequest{Action: "quote_call", ParticipantLimit: 4, DurationMinutes: 10, Insights: true, Resources: true})
+	booked, err := cw.svc.Schedule(ctx, *k.result.Session, callrules.ScheduleRequest{Start: cw.clock.Now().Add(20 * time.Minute), Minutes: 10, QuoteID: sharedBooking.Quote.QuoteID, IdempotencyKey: "agecheck-skills-book-2"})
+	require.NoError(t, err)
+	for i, c := range []struct {
+		skill string
+		refs  map[string]callrules.WorkflowResourceRef
+	}{{"wildlife-watch", source("camera", "camera", "Nest camera")}, {"design-critique", source("design", "window", "Design window")}} {
+		run, err := start(c.skill, nil, c.refs, "agecheck-verified-"+c.skill)
+		require.NoError(t, err, c.skill)
+		require.Equal(t, c.skill, run.DefinitionID)
+		require.True(t, run.Definition.RequiresAdultVerification)
+		pinned, err = bind(booked.ID, c.skill, int64(i), c.refs, "agecheck-verified-bind-"+c.skill)
+		require.NoError(t, err, c.skill)
+		require.Equal(t, c.skill, pinned.SkillID)
+	}
+
+	// The requirement is asked again at every step: once the proof is withdrawn,
+	// a skill that needs it is blocked and its next step refused. A change to an
+	// ordinary skill is judged by that skill, so it goes through.
+	running, err := start(declared.ID, nil, nil, "agecheck-withdrawn")
+	require.NoError(t, err)
+	require.Equal(t, "running", running.Status)
+	commerceRecheck(t, cw, k)
+	blocked := workflowDo(t, cw, k, callrules.WorkflowRequest{Action: "snapshot"}).Run
+	require.Equal(t, "blocked", blocked.Status)
+	require.Contains(t, blocked.Blockers, "insights_or_account_unavailable")
+	_, err = cw.svc.Workflow(ctx, cw.ref, token, workflowCommand(blocked, "next", "agecheck-withdrawn-next"))
+	requireAdultRefused(t, err)
+	change = workflowCommand(blocked, "change", "agecheck-withdrawn-change")
+	change.SkillID, change.Version = "working-session", 1
+	changed, err := cw.svc.Workflow(ctx, cw.ref, token, change)
+	require.NoError(t, err)
+	require.Equal(t, "working-session", changed.Run.DefinitionID)
+	require.Equal(t, "running", changed.Run.Status)
+}
+
+// An ordinary skill's presentation in a room whose paying account has no
+// commerce state (commerce switched on after the room opened, say): the host
+// check answers funding_required, a durable account answer as the completed
+// check's refusal was, so the presentation reports the entitlement loss rather
+// than failing the read.
+func TestPresentationTreatsMissingCommerceStateAsEntitlementLoss(t *testing.T) {
+	f := newPresentationFixture(t, "agecheck-presentation-unfunded")
+	if f.cw == nil {
+		return
+	}
+	ctx := context.Background()
+	workflowDo(t, f.cw, f.key, f.request(t, "presentation_set", "present-funded", f.hostSeat(t)))
+	r, err := f.cw.svc.store.roomByID(ctx, f.cw.owner, f.start.Call.ID)
+	require.NoError(t, err)
+	v, err := f.cw.svc.store.workflowState(ctx, f.cw.owner, workflowStateID(f.cw.site, "run", r.ID))
+	require.NoError(t, err)
+	unfunded := accountRegister(t, f.cw, newSoftwareAuthenticator(t))
+	room := *r
+	room.KeyID = unfunded.result.Account.KeyID
+	require.Equal(t, "funding_required", callrules.ReasonOf(f.cw.svc.workflowEntitlement(ctx, f.cw.ref, room, &v.Run.Definition)))
+	active, reason, err := f.cw.svc.presentationEffective(ctx, room, v)
+	require.NoError(t, err)
+	require.False(t, active)
+	require.Equal(t, "presentation_insights_unavailable", reason)
 }

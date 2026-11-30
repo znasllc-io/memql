@@ -110,7 +110,24 @@ func (s *Service) workflowBooking(ctx context.Context, site callrules.SiteRef, t
 	if err = s.commerceConfig().admission(s.now()); err != nil {
 		return out, err
 	}
-	if err = s.commerceAdultAllowed(fresh, site, h.row.KeyID); err != nil {
+	// Pinning a skill to a booking takes the same account check as running it
+	// (workflowEntitlement; memql-callkey design record 2026-11-29-age-check-scope,
+	// decisions 4 and 5), so the definition is resolved first, a read with no
+	// effect. A skill whose effective requirement is set, by its field or by a
+	// supervisor step or an external source, needs the account's completed age
+	// check; any other skill is pinned on the host check. Both read the commerce
+	// state fresh under the account, key and booking gates held above, and both
+	// still come before the replay answer and before anything is written.
+	d, err := s.workflowDefinition(fresh, site, h.row.KeyID, req)
+	if err != nil {
+		return out, err
+	}
+	if callrules.WorkflowNeedsAdultVerification(d) {
+		err = s.commerceAdultAllowed(fresh, site, h.row.KeyID)
+	} else {
+		err = s.commerceHostAllowed(fresh, site, h.row.KeyID)
+	}
+	if err != nil {
 		return out, err
 	}
 	seen, err := workflowOperationSeen(v, req, h.row.ID)
@@ -126,10 +143,6 @@ func (s *Service) workflowBooking(ctx context.Context, site callrules.SiteRef, t
 	}
 	if req.ExpectedRevision != revision {
 		return out, accountRefusal("workflow_revision_conflict")
-	}
-	d, err := s.workflowDefinition(fresh, site, h.row.KeyID, req)
-	if err != nil {
-		return out, err
 	}
 	if err = s.workflowResourceAuthority(fresh, site, b.KeyID, h.row.KeyID, "", b.ID, req.ResourceBindings, approvedResources); err != nil {
 		return out, err

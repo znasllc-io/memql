@@ -224,7 +224,8 @@ func (s *Service) workflowQuestions(ctx context.Context, site callrules.SiteRef,
 	return none, nil
 }
 func (s *Service) questionAvailability(ctx context.Context, site callrules.SiteRef, a questionActor) string {
-	if e := s.workflowEntitlement(ctx, site, a.room); e != nil {
+	// The run's pinned definition decides the account check (workflowEntitlement).
+	if e := s.workflowEntitlement(ctx, site, a.room, &a.run.Definition); e != nil {
 		return "questions_insights_required"
 	}
 	if a.run.Status != "running" && a.run.Status != "paused" {

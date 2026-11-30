@@ -30,6 +30,13 @@ type WorkflowDefinition struct {
 	Materials          []WorkflowMaterial     `json:"materials,omitempty"`
 	Inputs             []WorkflowField        `json:"inputs,omitempty"`
 	Outputs            []WorkflowField        `json:"outputs,omitempty"`
+
+	// RequiresAdultVerification is declared the way RequiresInsights is: the
+	// author's half of the skill's age-check requirement. The structural half,
+	// and the effective answer every response reports in this field, is
+	// WorkflowNeedsAdultVerification. Omitted when false, so a definition
+	// without it serializes exactly as it did before the field existed.
+	RequiresAdultVerification bool `json:"requiresAdultVerification,omitempty"`
 }
 type WorkflowRole struct {
 	ID       string `json:"id"`
@@ -378,6 +385,40 @@ func ValidateWorkflow(d WorkflowDefinition) []WorkflowIssue {
 		}
 	}
 	return issues
+}
+
+// WorkflowNeedsAdultVerification is a skill's effective age-check requirement:
+// running it, or pinning it to a booking, needs the responsible account's
+// completed adult verification rather than the 18+ declaration ordinary hosting
+// takes. It is the owner's rule for skills (memql-callkey design record
+// 2026-11-29-age-check-scope, decisions 4 and 5): the author's
+// RequiresAdultVerification field, or a structure that needs a verified host
+// whatever the field says. A step with a supervisor role needs a verified adult
+// in that role, and the account running the skill answers for that
+// supervision; a declared source slot, or a step naming source slots, brings an
+// external source into the call, and external sources keep the check. The
+// structural half cannot be switched off, so clearing the field never drops the
+// check. The answer is computed from the definition every time it is asked: a
+// stored definition written before the field existed answers the same.
+func WorkflowNeedsAdultVerification(d WorkflowDefinition) bool {
+	if d.RequiresAdultVerification || len(d.Resources) > 0 {
+		return true
+	}
+	for _, n := range d.Nodes {
+		if n.Requirements.SupervisorRoleID != "" || len(n.Requirements.ResourceIDs) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// WithEffectiveAdultVerification returns d with RequiresAdultVerification set
+// to its effective value and nothing else changed. Every response that returns
+// a definition reports this copy, and a save or publish stores it. Catalog
+// definitions and already stored ones are copied on read, never rewritten.
+func WithEffectiveAdultVerification(d WorkflowDefinition) WorkflowDefinition {
+	d.RequiresAdultVerification = WorkflowNeedsAdultVerification(d)
+	return d
 }
 func WorkflowNodeByID(d WorkflowDefinition, id string) (WorkflowNode, bool) {
 	for _, n := range d.Nodes {
