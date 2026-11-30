@@ -924,7 +924,7 @@ func TestAccountReapplyDoesNotUndoAPersonsReTag(t *testing.T) {
 	goal := f.mustInsert(f.trusted(""), conceptGoal, f.id("goal"), p)
 	require.Equal(t, f.acme, f.accountOf(conceptGoal, goal))
 
-	res, err := f.engine.MoveAccountRows(ctx, f.db, MoveRequest{Rows: []AccountRowRef{{Concept: conceptGoal, ID: goal}}, To: f.beta, By: "a-person"})
+	res, err := f.engine.MoveAccountRows(moveAsTheCluster(), f.db, MoveRequest{Rows: []AccountRowRef{{Concept: conceptGoal, ID: goal}}, To: f.beta, By: "a-person"})
 	require.NoError(t, err)
 	require.Len(t, res.Moved, 1)
 	before := progressXmins(t, f.db)

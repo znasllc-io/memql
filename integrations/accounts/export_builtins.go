@@ -10,13 +10,22 @@ package accounts
 // Every call declares @requiresCapability("execute", "app:accounts/export")
 // (dsl/accounts/builtins.memql), seeded on owner and developer only, and the
 // engine refuses every other caller before a handler here runs
-// (component/memql/export_capability_gate_test.go). The reads
-// (accountExportReadiness, accountExports, accountExportStatus) need nothing
-// more. Every act -- prepare, start, cancel, remove -- is a person's decision,
-// so it also asks auth.RequirePersonSession FIRST, before it reads anything:
-// a personal access token, a machine credential, delegated access, borrowed
-// authority and a call made inside a run are all refused
-// (person_session_required).
+// (component/memql/export_capability_gate_test.go). Every act -- prepare,
+// start, cancel, remove -- is a person's decision, so it also asks
+// auth.RequirePersonSession FIRST, before it reads anything: a personal access
+// token, a machine credential, delegated access, borrowed authority and a call
+// made inside a run are all refused (person_session_required).
+//
+// The capability names no account, so every call also asks whether the caller
+// may handle the account's rows in bulk (boundary.go): a call handed an account
+// asks right after parsing it, and a call handed an export resolves it through
+// visibleExport, so an export of an account the caller may not open answers
+// exactly what an unknown id answers. ResolveExportForDownload and OpenExport
+// ask on every request, and the download route's adapter resolves the export
+// through the first before it records a download or opens the file
+// (app/transport_account_export.go). The run (export_run.go, export_runner.go)
+// calls none of these handlers: it exports the account it was given, whoever
+// asked.
 //
 // # Why a second type beside Integration
 //
@@ -173,7 +182,8 @@ type Exports struct {
 	notices sync.WaitGroup
 	// markRemovedHook stands in for markRemoved in a test of its failure.
 	markRemovedHook func(ctx context.Context, id, by string) (Export, bool, error)
-	// getHook stands in for get in notStartable, in a test of a failed lookup.
+	// getHook stands in for get in visibleExport, which every call by export
+	// id reads through, in a test of a failed lookup.
 	getHook func(ctx context.Context, id string) (Export, bool, error)
 	// names resolves people's display names for the answer rows; nil leaves
 	// them empty. Defaults to displayNames below.
@@ -322,6 +332,13 @@ func exportNode(x Export, withReport bool, extra map[string]any) ([]memorynodes.
 
 func notFound(id string) error { return fmt.Errorf("there is no export %q", id) }
 
+// nothingToCancel is the cancel's refusal for an export that cannot be
+// cancelled, an unknown id among them, and so also for one the caller may not
+// see (visibleExport).
+func nothingToCancel(id string) error {
+	return fmt.Errorf("export %q is not prepared, queued or running, so there is nothing to cancel", id)
+}
+
 // ---------------------------------------------------------------------------
 // The calls
 
@@ -329,6 +346,9 @@ func (s *Exports) handleReadiness(ctx context.Context, args map[string]any, _ in
 	account, err := accountArg(args, "accountExportReadiness")
 	if err != nil {
 		return nil, err
+	}
+	if !s.inv.allowed(ctx, account) {
+		return nil, errAccountAccess
 	}
 	r, err := s.Readiness(ctx, account)
 	if err != nil {
@@ -374,6 +394,9 @@ func (s *Exports) handlePrepare(ctx context.Context, args map[string]any, _ int)
 	account, err := accountArg(args, "accountExportPrepare")
 	if err != nil {
 		return nil, err
+	}
+	if !s.inv.allowed(ctx, account) {
+		return nil, errAccountAccess
 	}
 	name, err := s.accountName(ctx, account)
 	if err != nil {
@@ -432,6 +455,13 @@ func (s *Exports) handleStart(ctx context.Context, args map[string]any, _ int) (
 	if err != nil {
 		return nil, err
 	}
+	// Resolved before queue, which writes: a draft of an account the caller
+	// may not open is not started, and is answered as an unknown id is.
+	if _, ok, err := s.visibleExport(ctx, id); err != nil {
+		return nil, startLookupFailed(id, err)
+	} else if !ok {
+		return nil, draftExpired()
+	}
 	x, ok, err := s.queue(ctx, id)
 	if err != nil {
 		return nil, fmt.Errorf("accountExportStart: %w", err)
@@ -460,6 +490,9 @@ func (s *Exports) handleList(ctx context.Context, args map[string]any, _ int) ([
 	account, err := accountArg(args, "accountExports")
 	if err != nil {
 		return nil, err
+	}
+	if !s.inv.allowed(ctx, account) {
+		return nil, errAccountAccess
 	}
 	limit, err := intArg(args, "limit", exportListDefault)
 	if err != nil {
@@ -495,7 +528,7 @@ func (s *Exports) handleStatus(ctx context.Context, args map[string]any, _ int) 
 	if err != nil {
 		return nil, err
 	}
-	x, ok, err := s.get(ctx, id)
+	x, ok, err := s.visibleExport(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -513,12 +546,19 @@ func (s *Exports) handleCancel(ctx context.Context, args map[string]any, _ int) 
 	if err != nil {
 		return nil, err
 	}
+	// Resolved before cancel, which writes: an export of an account the caller
+	// may not open is not cancelled, and is answered as an unknown id is.
+	if _, ok, err := s.visibleExport(ctx, id); err != nil {
+		return nil, fmt.Errorf("accountExportCancel: %w", err)
+	} else if !ok {
+		return nil, nothingToCancel(id)
+	}
 	x, ok, err := s.cancel(ctx, id)
 	if err != nil {
 		return nil, fmt.Errorf("accountExportCancel: %w", err)
 	}
 	if !ok {
-		return nil, fmt.Errorf("export %q is not prepared, queued or running, so there is nothing to cancel", id)
+		return nil, nothingToCancel(id)
 	}
 	// A running export is audited and counted when its runner writes the
 	// final state; one that ended here is ended now.
@@ -538,7 +578,7 @@ func (s *Exports) handleRemove(ctx context.Context, args map[string]any, _ int) 
 	if err != nil {
 		return nil, err
 	}
-	x, ok, err := s.get(ctx, id)
+	x, ok, err := s.visibleExport(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -594,11 +634,13 @@ func (s *Exports) blobStore() (ExportBlobs, error) {
 // The download route's three methods (component/server/account_export_handler.go).
 
 // ResolveExportForDownload answers ok only for a complete export whose file was
-// not removed. A running, failed or cancelled row may carry the key its attempt
-// recorded once the file was committed; that key is the take-over's to delete,
-// and it is never served.
+// not removed, of an account the caller may handle in bulk (visibleExport): an
+// export of another account answers exactly as an unknown id, which the route
+// turns into its one 404. A running, failed or cancelled row may carry the key
+// its attempt recorded once the file was committed; that key is the
+// take-over's to delete, and it is never served.
 func (s *Exports) ResolveExportForDownload(ctx context.Context, exportID string) (Export, bool, error) {
-	x, ok, err := s.get(ctx, strings.TrimSpace(exportID))
+	x, ok, err := s.visibleExport(ctx, strings.TrimSpace(exportID))
 	if err != nil || !ok {
 		return Export{}, false, err
 	}
@@ -608,8 +650,14 @@ func (s *Exports) ResolveExportForDownload(ctx context.Context, exportID string)
 	return x, true, nil
 }
 
-// OpenExport streams the file from offset; length < 0 means to the end.
+// OpenExport streams the file from offset; length < 0 means to the end. It asks
+// for the export's account itself: its caller hands it a record, and no byte of
+// an account the caller may not handle in bulk leaves through it, whoever
+// resolved that record.
 func (s *Exports) OpenExport(ctx context.Context, x Export, offset, length int64) (io.ReadCloser, error) {
+	if !s.inv.allowed(ctx, x.AccountID) {
+		return nil, errAccountAccess
+	}
 	blobs, err := s.blobStore()
 	if err != nil {
 		return nil, err
@@ -871,22 +919,31 @@ const codeDraftExpired = "export_draft_expired"
 
 // notStartable says why an export could not be queued: one that is no longer
 // a draft says what it is; a draft known to be gone, or older than its
-// lifetime and waiting for the sweep, is export_draft_expired; a lookup that
-// failed is its own error.
+// lifetime and waiting for the sweep, is export_draft_expired, and so is one
+// the caller may not see (visibleExport), as an unknown id is: the caller may
+// have lost the account since handleStart resolved it; a lookup that failed is
+// its own error.
 func (s *Exports) notStartable(ctx context.Context, id string) error {
-	get := s.get
-	if s.getHook != nil {
-		get = s.getHook
-	}
-	x, ok, err := get(ctx, id)
+	x, ok, err := s.visibleExport(ctx, id)
 	if err != nil {
-		// A failed read says nothing about the draft, so it is not answered as
-		// expired: the person tries again rather than preparing a second one.
-		return fmt.Errorf("export %q could not be read, so it was not started; try again: %w", id, err)
+		return startLookupFailed(id, err)
 	}
 	if ok && x.State != exportDraft {
 		return fmt.Errorf("export %q is already %s, so it cannot be started again", id, x.State)
 	}
+	return draftExpired()
+}
+
+// startLookupFailed is a start whose read of the export failed. A failed read
+// says nothing about the draft, so it is not answered as expired: the person
+// tries again rather than preparing a second one.
+func startLookupFailed(id string, err error) error {
+	return fmt.Errorf("export %q could not be read, so it was not started; try again: %w", id, err)
+}
+
+// draftExpired is the start's refusal for a draft that is no longer waiting,
+// and so for an unknown id and an export the caller may not see.
+func draftExpired() error {
 	return fmt.Errorf("%s: This prepared export is no longer waiting to be started; prepare it again.", codeDraftExpired)
 }
 

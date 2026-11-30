@@ -44,6 +44,13 @@ func init() {
 			return nil, err
 		}
 		inv := New(pctx.BunDB, memorynodes.List, activate != nil && !*activate, pctx.Logger)
+		// Whose account a bulk tool may open is the engine's rule
+		// (boundary.go). All three halves share inv, so they ask the one hook;
+		// with no concrete engine there is no hook, and every account is
+		// refused.
+		if e, ok := pctx.Engine.(*memql.MemQLEngine); ok && e != nil {
+			inv.accountAccess = e.AccountBulkAccess
+		}
 		return &Provider{Integration: inv, Exports: wireExports(inv, pctx), Moves: wireMoves(inv, pctx), Approval: wireApproval(pctx)}, nil
 	})
 }

@@ -7,9 +7,11 @@ package memql
 // MoveAccountRows takes at most moveMaxRoots rows and a destination account.
 // It MOVES a row of an engine-managed kind from the account it is in to
 // another, and PLACES a row of any account-scoped kind that has no account. It
-// refuses outright, with an error, while this node does not record accounts
-// (AccountStampingEnabled): the field is not written before the switch, by
-// anyone. Otherwise it refuses per row, with a reason from a closed set:
+// refuses outright with ErrOrganizationRowForbidden when the caller may not
+// handle the destination's rows in bulk (Who may, below), and with an error
+// while this node does not record accounts (AccountStampingEnabled): the field
+// is not written before the switch, by anyone. Otherwise it refuses per row,
+// with a reason from a closed set:
 //
 //	cluster_wide        a kind declared @belongsTo(cluster): its rows are in no account
 //	undeclared          a kind that declares nothing, or one the registry does not know
@@ -21,7 +23,8 @@ package memql
 //	                    its own app, under the organization rules
 //	same_account        the row is in the destination already
 //	unknown_account     the destination is not one of this cluster's active accounts
-//	not_found           no row has that id
+//	not_found           no row has that id, or the row is in an account the
+//	                    caller may not handle in bulk: the two read the same
 //
 // The follows_parent rule is exported for the lists that mark such rows
 // (RowsFollowingTheirParent), and judgeMoveRoot asks the same function.
@@ -63,11 +66,21 @@ package memql
 // Everything is one transaction. A preview runs every read and judgment, and
 // writes and asks for nothing.
 //
-// Who may call is not decided here: the builtin that calls this holds
-// `execute app:accounts/move` and a person's own session (design record,
-// section H).
+// # Who may
 //
-// Tests: account_move_db_test.go.
+// The builtin that calls this holds `execute app:accounts/move` and, for a move
+// that is not a preview, a person's own session (design record, section H).
+// WHICH ACCOUNTS is decided here (client approval design, step 1): the caller
+// must be allowed to handle both ends in bulk (AccountBulkAccess: the primary
+// account, an account they are in as its Owner or a Developer, or anything for
+// the cluster acting for itself). The destination is asked before anything is
+// read, and asked again under accountAuthorityLock on a request memo of its own
+// (moveAccountRows says why); each row's own account is asked in judgeMoveRoot
+// under the same lock. A row in no account has no account to ask and is judged
+// as before.
+//
+// Tests: account_move_db_test.go, and account_move_boundary_db_test.go for who
+// may.
 
 import (
 	"context"
@@ -161,7 +174,40 @@ type moveRoot struct {
 }
 
 // MoveAccountRows moves or places rows; see the file header.
+//
+// The destination is asked first (AccountBulkAccess), before anything is read:
+// a caller who may not handle it learns nothing about it, not even whether it
+// is an active account, and the refusal is ErrOrganizationRowForbidden whatever
+// the rows are. moveAccountRows asks again under the authority lock.
 func (e *MemQLEngine) MoveAccountRows(ctx context.Context, db *bun.DB, req MoveRequest) (MoveResult, error) {
+	if !e.AccountBulkAccess(ctx, req.To) {
+		return MoveResult{}, ErrOrganizationRowForbidden
+	}
+	return e.moveAccountRows(ctx, db, req)
+}
+
+// moveAccountRows is the act once the destination has been allowed outside its
+// transaction (MoveAccountRows). Inside it, before anything is judged, it takes
+// accountAuthorityLock, installs a request memo of its own and asks
+// AccountBulkAccess about the destination again; judgeMoveRoot then asks it
+// about each row's own account.
+//
+// WHY THE LOCK AND THE FRESH MEMO. Who is in an account is written only under
+// accountAuthorityLock (changeAccountAccess, insertAuthorityNode), and the first
+// ask may have been answered before a removal committed, or memoised on the
+// request's memo before one began. Holding the lock from the second ask to the
+// commit means no change of a place commits in between, and the fresh memo means
+// the second ask reads the places as they stand once the lock is held, not as the
+// request first saw them. So a person removed from an account while their move
+// waited is refused the whole act when it was the destination, and the rows of
+// it when it was their source (TestAMoveSeesARemovalMadeWhileItWaited). The cost:
+// a move holds the lock every user, account, group and membership write takes,
+// for its own length (at most moveMaxRoots rows), so those writes wait for it;
+// the places are read twice per move; and the second ask reads them on another
+// connection of the engine's pool while the transaction holds its own, so a
+// pool whose other connections all wait on the same lock stalls the move until
+// their statements time out.
+func (e *MemQLEngine) moveAccountRows(ctx context.Context, db *bun.DB, req MoveRequest) (MoveResult, error) {
 	var result MoveResult
 	if db == nil {
 		return result, errors.New("account move: no database")
@@ -189,6 +235,17 @@ func (e *MemQLEngine) MoveAccountRows(ctx context.Context, db *bun.DB, req MoveR
 
 	changed := map[string]bool{}
 	err = db.RunInTx(ctx, &sql.TxOptions{}, func(ctx context.Context, tx bun.Tx) error {
+		// The second ask, under the lock and on a memo of its own (see above).
+		// The memo replaces the request's for everything this transaction
+		// asks; the places are still read from rows on the engine's pool, which
+		// sees every change that committed before the lock was granted.
+		if _, err := tx.ExecContext(ctx, accountAuthorityLock); err != nil {
+			return err
+		}
+		ctx = context.WithValue(ctx, accountScopeMemoKey{}, &accountScopeMemo{engine: e})
+		if !e.AccountBulkAccess(ctx, to) {
+			return ErrOrganizationRowForbidden
+		}
 		result = MoveResult{}
 		clear(changed)
 		var roots []moveRoot
@@ -274,6 +331,13 @@ func (e *MemQLEngine) judgeMoveRoot(ctx context.Context, q AccountQuerier, ref A
 	from, err := newestAccountOf(ctx, q, meta.Name, row.ID)
 	if err != nil {
 		return moveRoot{}, "", err
+	}
+	// A row of an account the caller may not handle in bulk is, to them, a row
+	// that does not exist: refused not_found, before any reason that would say
+	// something about it. A row in no account is judged as before; the primary
+	// account always passes (AccountBulkAccess).
+	if from != "" && !e.AccountBulkAccess(ctx, from) {
+		return moveRoot{}, moveRefusedNotFound, nil
 	}
 	if from == to {
 		return moveRoot{}, moveRefusedSameAccount, nil
@@ -548,7 +612,7 @@ func tiedUnplacedRows(ctx context.Context, q AccountQuerier, meta *memorynodes.C
 // of its id (a row's id column holds whatever its writer stored) and keeping
 // the newer when both exist.
 //
-// staged-data: MUST-NOT-GATE -- the act moves a staged row like any other; the caller's capability is the wall.
+// staged-data: MUST-NOT-GATE -- the act moves a staged row like any other; the caller's capability and their bulk access to the row's account (AccountBulkAccess, judgeMoveRoot) are the wall.
 func newestRowOf(ctx context.Context, q AccountQuerier, concept, id string) (assignmentRow, bool, error) {
 	id = strings.TrimSpace(id)
 	if id == "" {

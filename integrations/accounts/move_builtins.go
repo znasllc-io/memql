@@ -11,11 +11,22 @@ package accounts
 // Every call declares @requiresCapability("execute", "app:accounts/move")
 // (dsl/accounts/builtins.memql), seeded on owner and developer only; the
 // engine refuses every other caller before a handler here runs, and that is
-// the wall (move_db_test.go holds it through the engine). The two acts that
-// write -- a move that is not a preview, and leaving a conflict out -- are a
-// person's decision, so they also ask auth.RequirePersonSession FIRST, before
-// they read anything. The three reads and a preview change nothing and need
-// only the part.
+// the wall around the tools (move_db_test.go holds it through the engine). The
+// two acts that write -- a move that is not a preview, and leaving a conflict
+// out -- are a person's decision, so they also ask auth.RequirePersonSession
+// FIRST, before they read anything. The three reads and a preview change
+// nothing and need only the part.
+//
+// The part names no account. A call handed one (accountRows, accountRowsMove's
+// destination, accountMoves) asks whether the caller may handle its rows in
+// bulk right after parsing it, before it reads anything (boundary.go), and
+// refuses an account they may not open exactly as one that does not exist.
+// The move asks the destination again and each row's own account under the
+// authority lock (memql.MemQLEngine.MoveAccountRows). accountMoves lists a move
+// only when both of its accounts are ones the caller may open, or it placed a
+// row that had none. Rows in no account have no account to ask: accountRows
+// with an empty account, accountUnplaced and accountConflictLeaveOut are as
+// they were.
 //
 // # Rows are read directly
 //
@@ -23,12 +34,12 @@ package accounts
 // memql.UnplacedRowIDs, each row's newest version and first createdAt through
 // memql.AccountRowHeads, and whether it follows its parent through
 // memql.RowsFollowingTheirParent (the rule the move refuses follows_parent by),
-// with no per-row admission: the capability is the wall, and a staged kind's
-// rows are the account's all the same. What leaves is narrow on purpose --
-// the id, the values of the kind's @displayCard fields, the owner field the
-// kind's @rowAuthz names, two dates and whether the row follows its parent --
-// never a payload, and never a field the kind declares @secret, which is
-// blanked even when @displayCard names it.
+// with no per-row admission: the part and the account (above) are the wall,
+// and a staged kind's rows are the account's all the same. What leaves is
+// narrow on purpose -- the id, the values of the kind's @displayCard fields,
+// the owner field the kind's @rowAuthz names, two dates and whether the row
+// follows its parent -- never a payload, and never a field the kind declares
+// @secret, which is blanked even when @displayCard names it.
 //
 // # The move
 //
@@ -43,7 +54,7 @@ package accounts
 // background pass, so the answer names the kinds that follow and counts none of
 // their rows.
 //
-// Tests: move_db_test.go.
+// Tests: move_db_test.go, and boundary_db_test.go for whose accounts.
 
 import (
 	"context"
@@ -190,15 +201,22 @@ func (m *Moves) handleRows(ctx context.Context, args map[string]any, _ int) ([]m
 	if err != nil {
 		return nil, err
 	}
-	db, err := m.rowsInv.database()
-	if err != nil {
-		return nil, err
-	}
 	account := ""
 	if raw := stringArg(args, "accountId"); raw != "" {
 		if account, err = memql.BareAccountID(raw); err != nil {
 			return nil, err
 		}
+		// Before the database is taken: an account the caller may not open
+		// reads as one that does not exist, and nothing of it is read.
+		if !m.rowsInv.allowed(ctx, account) {
+			return nil, errAccountAccess
+		}
+	}
+	db, err := m.rowsInv.database()
+	if err != nil {
+		return nil, err
+	}
+	if account != "" {
 		if err := requireAccount(ctx, db, account); err != nil {
 			return nil, err
 		}
@@ -562,6 +580,10 @@ func (m *Moves) handleRowsMove(ctx context.Context, args map[string]any, _ int) 
 	if err != nil {
 		return nil, fmt.Errorf("%q is not an account.", raw)
 	}
+	// A preview is refused the same: it would show what an account holds.
+	if !m.rowsInv.allowed(ctx, to) {
+		return nil, errAccountAccess
+	}
 	if m.mover == nil {
 		return nil, errors.New("This node cannot move rows. Try again.")
 	}
@@ -580,6 +602,12 @@ func (m *Moves) handleRowsMove(ctx context.Context, args map[string]any, _ int) 
 		// by nothing. The engine's error names itself; the screen gets a
 		// sentence.
 		return nil, errors.New("Rows cannot be moved yet: this cluster does not record which account a row belongs to. Try again once recording is on.")
+	}
+	if errors.Is(err, memql.ErrOrganizationRowForbidden) {
+		// The engine asks the destination again under the authority lock: the
+		// caller was removed from it after the ask above, and is refused as
+		// anybody outside it is.
+		return nil, errAccountAccess
 	}
 	if err != nil {
 		return nil, err
@@ -780,9 +808,17 @@ func (m *Moves) whyNotOpen(ctx context.Context, db *bun.DB, concept, rowID, code
 // number it holds is not the rows that followed. $1 empty is every move; otherwise
 // the account as source or destination, which each of the table's two indexes
 // serves. The cursor is (moved_at, id) of the last row of the previous page.
+//
+// $5 is the accounts the caller may handle in bulk (boundary.go): a line is
+// listed only when both of its accounts are among them, the source being empty
+// for a placement. A line that crossed into or out of an account the caller may
+// not open would say what moved there, so it is left out in the statement and a
+// page is never cut short after it was read. Ledger ids are bare, as the move
+// writes them and listAccounts answers them.
 const movesSQL = `SELECT id, concept, row_id, from_account, to_account, moved_by, moved_at, note
   FROM account_row_moves
  WHERE ($1 = '' OR to_account = $1 OR from_account = $1)
+   AND to_account = ANY($5::text[]) AND (from_account = '' OR from_account = ANY($5::text[]))
    AND ($2::timestamptz IS NULL OR (moved_at, id) < ($2::timestamptz, $3::bigint))
  ORDER BY moved_at DESC, id DESC
  LIMIT $4`
@@ -796,6 +832,9 @@ func (m *Moves) handleMoves(ctx context.Context, args map[string]any, _ int) ([]
 	if raw := stringArg(args, "accountId"); raw != "" {
 		if account, err = memql.BareAccountID(raw); err != nil {
 			return nil, err
+		}
+		if !m.rowsInv.allowed(ctx, account) {
+			return nil, errAccountAccess
 		}
 	}
 	var cursorAt sql.NullTime
@@ -813,7 +852,11 @@ func (m *Moves) handleMoves(ctx context.Context, args map[string]any, _ int) ([]
 	if err != nil {
 		return nil, err
 	}
-	rows, err := db.DB.QueryContext(ctx, movesSQL, account, cursorAt, cursorID, limit+1)
+	open, err := m.rowsInv.movableAccounts(ctx, db.DB)
+	if err != nil {
+		return nil, fmt.Errorf("accountMoves: %w", err)
+	}
+	rows, err := db.DB.QueryContext(ctx, movesSQL, account, cursorAt, cursorID, limit+1, pq.Array(open))
 	if err != nil {
 		return nil, fmt.Errorf("accountMoves: %w", err)
 	}

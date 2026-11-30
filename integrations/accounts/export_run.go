@@ -77,8 +77,12 @@ package accounts
 // # Who may read these rows
 //
 // Every statement here reads rows directly, behind the export's capability
-// (execute on app:accounts/export), which is the wall (design section H and
-// integrations/CLAUDE.md). Each one says why it applies no per-row gate.
+// (execute on app:accounts/export) and the account's word that the person who
+// prepared and started the export may handle its rows in bulk (boundary.go,
+// asked by those calls), which are the wall (design section H and
+// integrations/CLAUDE.md). The run asks neither again: it exports the account
+// it was given, and whoever may download the file is asked on every request.
+// Each statement says why it applies no per-row gate.
 //
 // Tests: export_run_db_test.go (the fixture file, member by member),
 // export_sweep_db_test.go (every account-scoped kind of the registry) and

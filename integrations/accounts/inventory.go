@@ -7,9 +7,12 @@ package accounts
 // Both builtins declare @requiresCapability("execute", "app:accounts/inventory")
 // (dsl/accounts/builtins.memql), seeded on owner and developer only. The engine
 // refuses every other caller before a handler here runs
-// (refuseBuiltinBelowRequiredCapability), so the capability IS the wall: the
-// handlers read rows directly and return COUNTS, never a row, so there is no
-// per-row admission to apply and no payload that could leave.
+// (refuseBuiltinBelowRequiredCapability). The handlers read rows directly and
+// return COUNTS, never a row, so there is no per-row admission to apply and no
+// payload that could leave. The capability opens the tool and names no
+// account, so the account is the engine's question too (boundary.go): the
+// inventory refuses one the caller may not handle in bulk before it reads
+// anything, and the status's per-account totals leave such accounts out.
 //
 // # Why raw SQL
 //
@@ -104,6 +107,11 @@ const inventoryTooLarge = "This account holds too many rows to count here. An ex
 type Integration struct {
 	db       func() *bun.DB
 	concepts func() []*memorynodes.Concept
+	// accountAccess is the engine's answer to whether the caller may handle an
+	// account's rows in bulk (memql.MemQLEngine.AccountBulkAccess), wired by the
+	// plug-in where the engine is the concrete one. nil refuses every account
+	// (boundary.go, allowed).
+	accountAccess func(ctx context.Context, account string) bool
 	// held is this node's MEMQL_ACCOUNT_STAMPING_ACTIVATE=false. Reported
 	// beside the cluster's switch because a held node neither stamps nor
 	// assigns even where the switch is on, and the operator reading the panel
@@ -230,6 +238,11 @@ func (i *Integration) handleInventory(ctx context.Context, args map[string]any, 
 	bare, err := normalizeAccountId(raw)
 	if err != nil {
 		return nil, err
+	}
+	// Before the existence check, so an account the caller may not open and
+	// one that does not exist answer the same (boundary.go).
+	if !i.allowed(ctx, bare) {
+		return nil, errAccountAccess
 	}
 	db, err := i.database()
 	if err != nil {
@@ -445,9 +458,11 @@ func readConflicts(ctx context.Context, db *bun.DB) ([]memorynodes.MemoryNode, e
 // any failure here.
 //
 // The totals list the accounts that have an account row, plus the primary
-// account. A row naming an id that is no account's (no v1:accounts:account row
-// carries it) is in no total; the rows of each listed account are counted
-// exactly as its inventory counts them.
+// account, and of those only the ones the caller may handle in bulk
+// (boundary.go): a client account they are not in as its Owner or a Developer
+// is not counted at all. A row naming an id that is no account's (no
+// v1:accounts:account row carries it) is in no total; the rows of each listed
+// account are counted exactly as its inventory counts them.
 //
 // Each account costs five round trips (the plan settings read and set, the
 // probe that chooses the statement's shape, the count, the settings put back).
@@ -470,6 +485,11 @@ func (i *Integration) accountTotals(ctx context.Context, db *bun.DB) ([]memoryno
 	}
 	out := make([]memorynodes.MemoryNode, 0, len(accounts))
 	for _, a := range accounts {
+		// An account the caller may not open is left out, uncounted: its
+		// total is a fact about its rows (boundary.go).
+		if !i.allowed(ctx, a) {
+			continue
+		}
 		counts, err := memql.AccountRowCounts(ctx, tx, a, kinds)
 		if err != nil {
 			return nil, fmt.Errorf("count rows of account %q: %w", a, err)

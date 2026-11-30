@@ -9,11 +9,20 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/uptrace/bun"
 
+	"github.com/znasllc-io/memql/component/auth"
 	memorynodes "github.com/znasllc-io/memql/component/database/memory-nodes"
 )
 
 // THE GOVERNED MOVE, AGAINST REAL TABLES (account_move.go). Postgres-gated like
 // their neighbours.
+
+// moveAsTheCluster is the cluster acting for itself, which may handle every
+// account in bulk (AccountBulkAccess). These tests are about what the move does
+// once it may; whose accounts a person may move is
+// account_move_boundary_db_test.go's.
+func moveAsTheCluster() context.Context {
+	return auth.ContextWithSystemActor(context.Background(), "account-move-test")
+}
 
 type moveFixture struct {
 	s       string
@@ -91,7 +100,7 @@ func conceptWith(t *testing.T, pred func(*memorynodes.Concept) bool) string {
 
 func TestAccountMoveRefusesWhatItMayNotMove(t *testing.T) {
 	engine, db := recordingEngine(t)
-	ctx := context.Background()
+	ctx := moveAsTheCluster()
 	f := newMoveFixture(t, db, t.Name())
 
 	clusterWide := conceptWith(t, func(c *memorynodes.Concept) bool { return c.ClusterWide() })
@@ -153,7 +162,7 @@ func requireFollowersNamed(t *testing.T, res MoveResult, kinds ...string) {
 
 func TestAccountMovePreviewWritesNothing(t *testing.T) {
 	engine, db := recordingEngine(t)
-	ctx := context.Background()
+	ctx := moveAsTheCluster()
 	f := newMoveFixture(t, db, t.Name())
 	g := f.goal(t, db, "goal", f.a)
 	r1 := f.run(t, db, "run1", g, f.a)
@@ -176,7 +185,7 @@ func TestAccountMovePreviewWritesNothing(t *testing.T) {
 
 func TestAccountMoveMovesRoots(t *testing.T) {
 	engine, db := recordingEngine(t)
-	ctx := context.Background()
+	ctx := moveAsTheCluster()
 	f := newMoveFixture(t, db, t.Name())
 	g1, g2 := f.goal(t, db, "goal1", f.a), f.goal(t, db, "goal2", f.a)
 	f.run(t, db, "run1", g1, f.a)
@@ -200,7 +209,7 @@ func TestAccountMoveMovesRoots(t *testing.T) {
 
 func TestAccountMovePlacesRowsWithNoAccount(t *testing.T) {
 	engine, db := recordingEngine(t)
-	ctx := context.Background()
+	ctx := moveAsTheCluster()
 	f := newMoveFixture(t, db, t.Name())
 	todo1 := f.row(t, db, "v1:todos:todo", "todo1", map[string]any{"ownerUserId": f.owner, "title": "t"})
 	todo2 := f.row(t, db, "v1:todos:todo", "todo2", map[string]any{"ownerUserId": f.owner, "title": "t"})
@@ -247,7 +256,7 @@ func TestAccountMovePlacesRowsWithNoAccount(t *testing.T) {
 // preview resolves nothing.
 func TestAccountMovePlacingAConflictResolvesIt(t *testing.T) {
 	engine, db := recordingEngine(t)
-	ctx := context.Background()
+	ctx := moveAsTheCluster()
 	f := newMoveFixture(t, db, t.Name())
 	todo := f.row(t, db, "v1:todos:todo", "todo", map[string]any{"ownerUserId": f.owner, "title": "t"})
 	_, err := db.ExecContext(ctx, `INSERT INTO account_assignment_conflict (concept, row_id, kind, detail, candidates)
@@ -273,7 +282,7 @@ func TestAccountMovePlacingAConflictResolvesIt(t *testing.T) {
 // as the other writer left it, and nothing records a move of it.
 func TestAccountMoveGuardSkipsARowChangedMeanwhile(t *testing.T) {
 	engine, db := recordingEngine(t)
-	ctx := context.Background()
+	ctx := moveAsTheCluster()
 	f := newMoveFixture(t, db, t.Name())
 	g := f.goal(t, db, "goal", f.a)
 	accountMoveBeforeWrite = func() {
@@ -295,7 +304,7 @@ func TestAccountMoveGuardSkipsARowChangedMeanwhile(t *testing.T) {
 // too, and the row ends in the destination.
 func TestAccountMoveRewritesAVersionAppendedMeanwhile(t *testing.T) {
 	engine, db := recordingEngine(t)
-	ctx := context.Background()
+	ctx := moveAsTheCluster()
 	f := newMoveFixture(t, db, t.Name())
 	g := f.goal(t, db, "goal", f.a)
 	accountMoveBeforeWrite = func() {
@@ -316,7 +325,7 @@ func TestAccountMoveRewritesAVersionAppendedMeanwhile(t *testing.T) {
 // writes nothing.
 func TestAccountMoveIsRefusedWhileRecordingIsOff(t *testing.T) {
 	engine, db := recordingEngine(t)
-	ctx := context.Background()
+	ctx := moveAsTheCluster()
 	f := newMoveFixture(t, db, t.Name())
 	g := f.goal(t, db, "goal", f.a)
 	engine.SetAccountStampingEnabled(false)
@@ -331,7 +340,7 @@ func TestAccountMoveIsRefusedWhileRecordingIsOff(t *testing.T) {
 // The rule the lists mark rows by is the rule the move refuses them by.
 func TestAccountRowsFollowingTheirParentAgreesWithTheMove(t *testing.T) {
 	engine, db := recordingEngine(t)
-	ctx := context.Background()
+	ctx := moveAsTheCluster()
 	f := newMoveFixture(t, db, t.Name())
 	g := f.goal(t, db, "goal", f.a)
 	unplaced := f.goal(t, db, "unplaced", "")
@@ -366,7 +375,7 @@ func TestAccountRowsFollowingTheirParentAgreesWithTheMove(t *testing.T) {
 // requests, and the job folds them in itself.
 func TestAccountMoveWritesNoProgressRow(t *testing.T) {
 	engine, db := recordingEngine(t)
-	ctx := context.Background()
+	ctx := moveAsTheCluster()
 	f := newMoveFixture(t, db, t.Name())
 	g := f.goal(t, db, "goal", f.a)
 	before := progressXmins(t, db)
@@ -379,7 +388,7 @@ func TestAccountMoveWritesNoProgressRow(t *testing.T) {
 // reports the row not moved, and writes no ledger line for it.
 func TestAccountMoveChasesAtMostThreeVersions(t *testing.T) {
 	engine, db := recordingEngine(t)
-	ctx := context.Background()
+	ctx := moveAsTheCluster()
 	f := newMoveFixture(t, db, t.Name())
 	g := f.goal(t, db, "goal", f.a)
 	writes := 0

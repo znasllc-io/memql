@@ -80,6 +80,9 @@ func moveEngine(t *testing.T) (*memql.MemQLEngine, *bun.DB) {
 		}
 		lister := func() []*memorynodes.Concept { return append(memorynodes.List(), mvSecretKind) }
 		inv := New(func() *bun.DB { return mvDB }, lister, false, nil)
+		// As the plug-in wires it (plugin.go): whose account a tool may open
+		// is the engine's rule.
+		inv.accountAccess = mvEngine.AccountBulkAccess
 		mvErr = mvEngine.RegisterIntegration(&Provider{Integration: inv, Exports: NewExports(inv, mvEngine, nil), Moves: NewMoves(inv, mvEngine, mvEngine, nil)})
 	})
 	require.NoError(t, mvErr)
@@ -90,7 +93,11 @@ func moveEngine(t *testing.T) (*memql.MemQLEngine, *bun.DB) {
 	return mvEngine, mvDB
 }
 
-// mvFixture is one test's accounts and rows.
+// mvFixture is one test's accounts and rows. Both accounts are client accounts
+// the mover owns: who may move an account's rows is the engine's rule
+// (AccountBulkAccess, boundary_db_test.go), and its Owner may. The mover is a
+// primary developer with an active user row, because who is in an account is
+// read from rows.
 type mvFixture struct {
 	s, a, b string
 	owner   string
@@ -100,9 +107,10 @@ type mvFixture struct {
 func newMvFixture(t *testing.T, db *bun.DB) mvFixture {
 	t.Helper()
 	s := strings.ToLower(fmt.Sprintf("%x", time.Now().UnixNano()))
-	f := mvFixture{s: s, a: "mva-" + s, b: "mvb-" + s, owner: "v1:identity:user:mover-" + s, clock: time.Now().Add(-2 * time.Hour)}
+	f := mvFixture{s: s, a: "mva-" + s, b: "mvb-" + s, owner: "v1:identity:user:mvt" + s + "-owner", clock: time.Now().Add(-2 * time.Hour)}
+	f.raw(t, db, "v1:identity:user", f.owner, 0, map[string]any{"primaryEmail": "mover-" + s + "@example.test", "role": "developer", "active": true})
 	for _, acct := range []string{f.a, f.b} {
-		f.raw(t, db, accountConcept, canonicalPrefix+acct, 0, map[string]any{"name": acct, "status": "active"})
+		dbtest.SeedClientAccount(t, db.DB, acct, acct, strings.TrimPrefix(f.owner, "v1:identity:user:"))
 	}
 	// The row table is shared with the package's other tests, some of which
 	// count rows of the shipped kinds, so the test's rows leave with it.
@@ -154,10 +162,10 @@ func (f mvFixture) run(t *testing.T, db *bun.DB, name, goal, account string) str
 	return id
 }
 
-// mvPerson is a person's own signed-in session, an owner.
+// mvPerson is the mover's own signed-in session, a developer.
 func mvPerson(id string) context.Context {
-	ctx := auth.ContextWithClaims(context.Background(), map[string]any{"sub": id, "role": "owner"})
-	return auth.ContextWithAccess(ctx, &auth.AccessContext{UserId: id, Role: auth.RoleOwner, PrimaryEmail: "mover@example.test"})
+	ctx := auth.ContextWithClaims(context.Background(), map[string]any{"sub": id, "role": "developer"})
+	return auth.ContextWithAccess(ctx, &auth.AccessContext{UserId: id, Role: auth.RoleDeveloper, PrimaryEmail: "mover@example.test"})
 }
 
 // mvRole is a signed-in person of the given role.
@@ -166,10 +174,10 @@ func mvRole(id, role string) context.Context {
 	return auth.ContextWithAccess(ctx, &auth.AccessContext{UserId: id, Role: auth.Role(role)})
 }
 
-// mvPAT is an owner's personal access token.
+// mvPAT is the mover's personal access token.
 func mvPAT(id string) context.Context {
-	ctx := auth.ContextWithClaims(context.Background(), map[string]any{"sub": id, "role": "owner", "pat_id": "pat-1"})
-	return auth.ContextWithAccess(ctx, &auth.AccessContext{UserId: id, Role: auth.RoleOwner})
+	ctx := auth.ContextWithClaims(context.Background(), map[string]any{"sub": id, "role": "developer", "pat_id": "pat-1"})
+	return auth.ContextWithAccess(ctx, &auth.AccessContext{UserId: id, Role: auth.RoleDeveloper})
 }
 
 // mvCall runs one builtin as the screen does and answers its rows' payloads.
@@ -369,8 +377,9 @@ func TestAccountRowsPageAndSearch(t *testing.T) {
 	page = mvMust(t, ctx, eng, "accountRows", map[string]any{"accountId": "", "concept": "v1:work:goal", "limit": 1, "after": "v1:work:goal:mvt" + f.s + "-"})
 	require.Equal(t, []string{loose}, mvIDs(page))
 
+	// An account that does not exist reads as one the mover may not open.
 	_, err := mvCall(ctx, eng, "accountRows", map[string]any{"accountId": "nobody-" + f.s, "concept": "v1:work:goal"})
-	require.ErrorContains(t, err, "there is no account")
+	require.EqualError(t, err, errAccountAccess.Error())
 	_, err = mvCall(ctx, eng, "accountRows", map[string]any{"accountId": f.a, "concept": "v1:nothing:undeclared"})
 	require.ErrorContains(t, err, "is not a kind whose rows belong to accounts")
 }
@@ -530,9 +539,10 @@ func TestMoveRefusesInWords(t *testing.T) {
 	_, err = mvCall(ctx, eng, "accountRowsMove", map[string]any{"rows": []any{"v1:work:goal:loose"}, "toAccountId": f.b, "preview": true})
 	require.ErrorContains(t, err, "Row 1 is not a row: each row is {concept, id}.")
 
+	// A destination that does not exist reads as one the mover may not open.
 	g := f.goal(t, db, "g", f.a, "x")
 	_, err = mvCall(ctx, eng, "accountRowsMove", map[string]any{"rows": []any{map[string]any{"concept": "v1:work:goal", "id": g}}, "toAccountId": "nobody-" + f.s})
-	require.ErrorContains(t, err, "There is no active account")
+	require.EqualError(t, err, errAccountAccess.Error())
 	require.Equal(t, f.a, mvNewestAccount(t, db, g))
 	require.Empty(t, mvLedger(t, db, g))
 }

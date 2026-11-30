@@ -189,6 +189,7 @@ func TestMoveStampsOnlyItsAuditEvents(t *testing.T) {
 	f := newMvFixture(t, db)
 	rec := &originRecorder{}
 	inv := New(func() *bun.DB { return db }, memorynodes.List, false, nil)
+	inv.accountAccess = eng.AccountBulkAccess // as the plug-in wires it
 	m := NewMoves(inv, rec, eng, nil)
 	g := f.goal(t, db, "g", f.a, "stamp")
 	rows := []any{map[string]any{"concept": "v1:work:goal", "id": g}}
@@ -206,13 +207,13 @@ func TestMoveStampsOnlyItsAuditEvents(t *testing.T) {
 	require.Equal(t, f.a, mvNewestAccount(t, db, g))
 
 	// A preview is no act and writes no event.
-	_, err = m.handleRowsMove(mvRole(f.owner, "owner"), map[string]any{"rows": rows, "toAccountId": f.b, "preview": true}, 0)
+	_, err = m.handleRowsMove(mvPerson(f.owner), map[string]any{"rows": rows, "toAccountId": f.b, "preview": true}, 0)
 	require.NoError(t, err)
 	stamped, _ = rec.sent()
 	require.Empty(t, stamped, "a preview wrote an audit event")
 
 	// A person's move writes one, and it is the only statement under the stamp.
-	_, err = m.handleRowsMove(mvRole(f.owner, "owner"), map[string]any{"rows": rows, "toAccountId": f.b, "note": "why"}, 0)
+	_, err = m.handleRowsMove(mvPerson(f.owner), map[string]any{"rows": rows, "toAccountId": f.b, "note": "why"}, 0)
 	require.NoError(t, err)
 	require.Equal(t, f.b, mvNewestAccount(t, db, g))
 	stamped, _ = rec.sent()
@@ -231,7 +232,7 @@ func TestMoveRefusesANoteLongerThanItsLimit(t *testing.T) {
 	// before anything is read. Counted in characters, not bytes.
 	atLimit := strings.Repeat("é", moveNoteMax)
 	for _, preview := range []bool{true, false} {
-		_, err := mvCall(mvRole(f.owner, "owner"), eng, "accountRowsMove",
+		_, err := mvCall(mvPerson(f.owner), eng, "accountRowsMove",
 			map[string]any{"rows": rows, "toAccountId": f.b, "note": atLimit + "x", "preview": preview})
 		require.Error(t, err, "preview=%v", preview)
 		require.Contains(t, err.Error(), "A note is at most")
@@ -239,6 +240,6 @@ func TestMoveRefusesANoteLongerThanItsLimit(t *testing.T) {
 	require.Equal(t, f.a, mvNewestAccount(t, db, g))
 	require.Empty(t, mvLedger(t, db, g))
 
-	mvMust(t, mvRole(f.owner, "owner"), eng, "accountRowsMove", map[string]any{"rows": rows, "toAccountId": f.b, "note": atLimit})
+	mvMust(t, mvPerson(f.owner), eng, "accountRowsMove", map[string]any{"rows": rows, "toAccountId": f.b, "note": atLimit})
 	require.Equal(t, f.b, mvNewestAccount(t, db, g))
 }
