@@ -5302,6 +5302,33 @@ reject what a walk finds. The same sweep's `workAutomationStepsForOwner` and
 `workGoalsForOwner` read concepts with no owner index at all, so bounding the
 run read alone would not let the sweep finish.
 
+## A run's trace is read only by whoever may read the run (2026-11-29)
+
+`workTrace` (`integrations/worktrace`) reads every version of a run, its steps
+and its observations by run id in raw SQL, without gating any of them: a
+trace with holes reads as "this never happened" (the staged-data ruling in
+`reader.go`). Until the client approval work (step 1, Task B2) it asked
+nothing else, so anybody holding a run's id read its whole trace, whoever's
+run it was and whichever account it was done in.
+
+- **Path.** Every call reads the run's newest row first and asks the
+  per-row gate (`PluginContext.AdmitSourceRow`: the run's composite owner
+  tier and the client boundary). It asks about the newest row because every
+  engine read of the run is decided by that row. Gating every version would
+  let an older, admitted version answer for a run the caller may no longer see.
+- **Refusal.** A run the caller may not see gets exactly the answer an
+  unknown id gets, an empty trace. A "forbidden" reply would confirm that
+  the id exists.
+- **Kept.** Once the run is admitted, its history is still read whole and
+  the per-version events are not gated. The steps and observations belong to
+  the run (`@belongsTo(account, via="runId")`).
+- **Fallback and stop.** The plug-in refuses to construct without
+  `AdmitSourceRow`, and the handler refuses a call when it has none. Nothing
+  is retained between calls.
+- **Regression.** `TestATraceIsReadOnlyByWhoeverMayReadTheRun`
+  (`integrations/worktrace/trace_db_test.go`). Unverified: the SDK callers
+  (`sdk/go`, `sdk/ts`) have not been run against a live cluster.
+
 ## The migration lock is the migration session (2026-11-25)
 
 **Trigger.** Production's migrations stopped a third time during the 0.31.40 roll,

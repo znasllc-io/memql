@@ -115,6 +115,12 @@ func (r *TraceReader) Trace(ctx context.Context, runID string) (Trace, error) {
 // older version the caller was once admitted to answer for a run they may no
 // longer see (AdmitSourceRow's ordering rule). Once the run is admitted, its
 // whole history is the caller's to read, by the ruling on runEvents below.
+//
+// staged-data: MUST-NOT-GATE -- see runEvents. This read decides whether the
+// trace is shown at all: gated, a staged run's id would answer as unknown and
+// its whole history would be withheld, the "this never happened" outcome that
+// ruling refuses. Whether the caller may see the run is the per-row gate's
+// question, asked of the row as fetched.
 func (r *TraceReader) runVisible(ctx context.Context, db *bun.DB, runID string) (bool, error) {
 	var nodes []memorynodes.MemoryNode
 	err := db.NewSelect().
