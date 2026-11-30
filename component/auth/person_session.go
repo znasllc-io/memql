@@ -245,19 +245,111 @@ func personSession(ctx context.Context) (*AccessContext, string) {
 // bound from a forwarded assertion (built from the origin node's actor). Both
 // still pass RequirePersonSession.
 //
-// The subscription fan-out (component/memql subscriptionReadContext) does not
-// carry the sign-in today, so this is false there too. Every live event a
-// stream admits is then judged as for any context that is not the person's
-// own session: by the stored role, or by the role on the context when that is
-// an operator's and no stand-in. Task B6 of
-// docs/superpowers/plans/2026-11-28-client-approval-step-1.md owns that.
+// The subscription fan-out (component/memql subscriptionReadContext) decides
+// each live event on a context of its own, which carries the stream's actor
+// and no sign-in. A stream that a person's own sign-in opened carries that
+// session there (CarryOwnSession, component/grpc rankScopeContext), so its
+// events are answered as the person's own requests on it are. On that path
+// the claims-based checks were made on the stream's request context and are
+// not made again (carriedOwnSession).
 //
 // For the client boundary's judged test (component/memql client_boundary.go):
 // is this person primary staff? It reads only the context, so the common
 // case, a person's own stream, costs no read. It grants nothing.
 func RoleIsOwnSession(ctx context.Context) bool {
 	ac, why := personSession(ctx)
-	return why == "" && ac.signIn.role != "" && ac.signIn.role == ac.Role && bareUserId(ac.signIn.subject) == bareUserId(ac.UserId)
+	if why != "" {
+		ac, why = carriedOwnSession(ctx)
+	}
+	return why == "" && ac.RoleIsFromSignIn()
+}
+
+// RoleIsFromSignIn reports whether the actor's Role is the one a sign-in read
+// off the person's user row: the actor is the one IdentityResolver.
+// LoadFromClaims built (or a copy of it), and its mark (AccessContext.signIn)
+// still names its UserId, compared bare, and still holds its Role. A copy
+// whose UserId or Role was changed, a badge's Role clamped below the person's
+// own, and every actor built any other way answer false.
+//
+// It reads the actor alone and says nothing about the call the actor is on: a
+// run, a delegation, a personal access token or a machine class are
+// RoleIsOwnSession's to weigh. It exists for a caller that holds an actor and
+// no context to ask (component/memql boundaryMayJudge, which decides from the
+// stream's actor whether its live events need the client boundary's stored
+// role at all). It can make nothing true that the sign-in did not record, and
+// grants nothing.
+func (ac *AccessContext) RoleIsFromSignIn() bool {
+	return ac != nil && ac.signIn.role != "" && ac.signIn.role == ac.Role && bareUserId(ac.signIn.subject) == bareUserId(ac.UserId)
+}
+
+// carriedSessionKey holds the actor whose own session CarryOwnSession carried.
+type carriedSessionKey struct{}
+
+// CarryOwnSession returns dst carrying the fact that src is the person's own
+// signed-in session (RoleIsOwnSession), for a context the server builds later
+// for the same actor and that has no sign-in of its own. The one caller is
+// the subscription fan-out: a stream's live events are decided on a context
+// built from scratch (component/memql subscriptionReadContext), and without
+// this a person's own stream would be judged as a context that is not their
+// session, by a stored role read again and again.
+//
+// IT NEVER MINTS A SESSION. When RoleIsOwnSession(src) is false, dst comes
+// back unchanged, so a context becomes a person's own session only by copying
+// one that already was. What it records is src's actor itself, the pointer,
+// and the fact holds on a context built from dst only while that context's
+// actor is that very AccessContext with its sign-in mark intact, the context
+// carries no sign-in or assertion of its own, and nothing it gained since
+// makes it something other than the person's session: a run, a delegation,
+// restored work (carriedOwnSession). A rotation installs a new actor, and a
+// borrow or a mesh hop puts another, so none of them inherits it.
+//
+// It answers RoleIsOwnSession only. RequirePersonSession never reads it: a
+// context carried this way may have its role taken as the person's own, but
+// nothing may act on it as the person deciding.
+func CarryOwnSession(dst, src context.Context) context.Context {
+	if dst == nil {
+		dst = context.Background()
+	}
+	if !RoleIsOwnSession(src) {
+		return dst
+	}
+	ac, _ := AccessFromContext(src)
+	return context.WithValue(dst, carriedSessionKey{}, ac)
+}
+
+// carriedOwnSession is the other way a context is a person's own session:
+// CarryOwnSession carried one to it. It answers the actor and "", or the
+// reason it is not one. The claims-based checks (the subject, the class, a
+// personal access token, the forwarded assertion) were made on the source,
+// so a context with a sign-in or an assertion of its own is decided by
+// personSession alone; everything a context can gain after the carry is asked
+// again here.
+func carriedOwnSession(ctx context.Context) (*AccessContext, string) {
+	if ctx == nil {
+		return nil, "this call carries no signed-in person"
+	}
+	carried, _ := ctx.Value(carriedSessionKey{}).(*AccessContext)
+	ac, ok := AccessFromContext(ctx)
+	if carried == nil || !ok || ac != carried {
+		return nil, "this call carries no sign-in"
+	}
+	if _, hasClaims := ClaimsFromContext(ctx); hasClaims {
+		return nil, "this call carries a sign-in of its own"
+	}
+	if _, forwarded := ForwardedAuthorityFromContext(ctx); forwarded {
+		return nil, "this call carries an assertion of its own"
+	}
+	switch {
+	case ac.Synthetic || ac.Unranked || ac.RoleStandIn || restoredWork(ctx):
+		return nil, "work continued on a person's behalf is not that person's session"
+	}
+	if _, delegated := DelegationFromContext(ctx); delegated {
+		return nil, "delegated access is not the person themselves"
+	}
+	if _, inRun := common.RunFromContext(ctx); inRun {
+		return nil, "a call made inside a run is not a person deciding"
+	}
+	return ac, ""
 }
 
 // bareUserId is a user id with the canonical prefix stripped, so that the two

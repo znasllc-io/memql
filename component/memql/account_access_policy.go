@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/uptrace/bun"
 
@@ -102,14 +103,31 @@ type accountDirectoryEntry struct {
 
 // directory is the request's one accountDirectory, loaded on first use and
 // held by the memo for as long as the per-account states are: a request, or
-// the life of a stream's memo. A failed load is the request's answer too, as
-// a failed state load is.
+// one window of a stream (directoryHolder). A failed load is the request's
+// answer too, as a failed state load is.
 func (m *accountScopeMemo) directory(ctx context.Context, db bun.IDB) (*accountDirectory, error) {
 	entry := &accountDirectoryEntry{}
 	cached, _ := m.access.LoadOrStore(accountDirectoryKey{}, entry)
 	entry = cached.(*accountDirectoryEntry)
 	entry.once.Do(func() { entry.dir, entry.err = loadAccountDirectory(ctx, db) })
 	return entry.dir, entry.err
+}
+
+// directoryHolder is the memo that keeps the directory and the per-account
+// states built over it for a context whose memo is m: m itself, except a
+// stream's own memo (stream), which keeps them only in its timed child
+// (recentAccountScopeMemo). On a stream the boundary may judge, every event
+// already answers from that child (AdmitSubscriptionRow), and this changes
+// nothing; it is what keeps the directory off the memo of a stream the
+// boundary never judges, which a client's Developer member reaches through
+// the developer-peer rule (developerPeerOwners). Asked again after a window,
+// the directory is read again, so a membership changed on another replica is
+// seen within one. Regression: TestAStreamsAccountDirectoryIsReadAgainWithinTheWindow.
+func (m *accountScopeMemo) directoryHolder() *accountScopeMemo {
+	if m == nil || !m.stream {
+		return m
+	}
+	return recentAccountScopeMemo(m, time.Now())
 }
 
 // accountAccessFor is one account's access state for this request.
@@ -123,6 +141,7 @@ func (e *MemQLEngine) accountAccessFor(ctx context.Context, account string) (*ac
 	account = BareShortId(account)
 	entry := &accountAccessEntry{}
 	memo, _ := ctx.Value(accountScopeMemoKey{}).(*accountScopeMemo)
+	memo = memo.directoryHolder()
 	if memo != nil {
 		cached, _ := memo.access.LoadOrStore(accountAccessStateKey(account), entry)
 		entry = cached.(*accountAccessEntry)

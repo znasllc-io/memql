@@ -22,8 +22,11 @@ package memql
 //     own people are judged in two cases. One is when their context carries an
 //     operator's role that is no stand-in (a token minted before a demotion, a
 //     pinned MCP role). The other is when their stored role could not be read
-//     in a context that is not their own session. Both fail closed. Otherwise
-//     they get exactly the answers they got before the boundary.
+//     in a context whose role is not provably theirs (a borrow, an actor the
+//     server built, a token's claims). Both fail closed. One who carries the
+//     non-operator role their own sign-in resolved is never judged and costs
+//     no read, in any context (boundaryMayJudge). Otherwise they get exactly
+//     the answers they got before the boundary.
 //   - WHAT THEY MAY REACH (approvedOperatorAccounts). The primary account, the
 //     client accounts they are in (clientAccountRoles, read from rows on every
 //     request), and the account the server's own work is marked for.
@@ -55,14 +58,20 @@ package memql
 // replica is the answer on every other at its next request, with nothing to
 // invalidate, because no node keeps an answer beyond the request it was read
 // for. The one memo that outlives a request is the subscription gate's:
-// SubscriptionRankContext installs one per stream, and only an organization
-// boundary kind gets a fresh one per event (AdmitSubscriptionRow). So a live
-// event of any other boundary kind is judged from what the stream resolved at
-// its first ask, until the stream reopens. Task B6 of the plan owns that.
+// SubscriptionRankContext installs one per stream. A stream the boundary may
+// judge (boundaryMayJudge) answers every event, other than an organization
+// boundary kind's, from that memo's child, at most two seconds old
+// (recentAccountScopeMemo), so a place given or taken reaches its open streams
+// on every replica within seconds, and a read that failed binds one window
+// only; an organization boundary kind gets a fresh memo per event, as before.
+// A stream the boundary never judges keeps its memo for the stream's life, as
+// before but for the account directory (directoryHolder), and the boundary
+// reads nothing for it.
 //
 // Regression tests: client_boundary_test.go (no database),
 // client_boundary_db_test.go (two engines over one database where an answer
-// crosses replicas) and client_boundary_reads_db_test.go (what a read returns).
+// crosses replicas), client_boundary_reads_db_test.go (what a read returns)
+// and client_boundary_stream_db_test.go (what an open stream receives).
 
 import (
 	"context"
@@ -70,6 +79,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/znasllc-io/memql/component/auth"
 	memorynodes "github.com/znasllc-io/memql/component/database/memory-nodes"
@@ -105,6 +115,110 @@ func accountContentConcept(concept string) bool {
 	}
 	decl := rowAuthzDeclFor(concept)
 	return decl == nil || decl.Tier != langparser.RowAuthzPublic
+}
+
+// subscriptionBoundaryMaxAge is how old the answers a stream's live events are
+// judged by may be: who the stream's person is, where they are placed, their
+// account scope and the predicate lowered from it (recentAccountScopeMemo).
+//
+// WHY A WINDOW, AND WHY THIS ONE (Task B6). A stream lives for minutes or
+// hours, and its memo would keep those answers for that long, so a primary
+// person removed from a client account would keep receiving its rows until
+// they reconnected. Reading them for every event instead costs three small
+// reads on every graph event of some 150 kinds, the steps and observations of
+// running work among them. An epoch bumped from events was rejected too: it is
+// memory one node holds, and a removal made on another replica would not reach
+// it. So the answers are read from rows, as every request reads them, and kept
+// for two seconds while events arrive: a removal reaches every open stream on
+// every replica within that, and a busy stream pays one read of each per
+// window.
+const subscriptionBoundaryMaxAge = 2 * time.Second
+
+// boundaryMayJudge answers, from the access context alone and with no read,
+// whether the client boundary could judge this actor (humanContentOperator).
+// False is exact: humanContentOperator then answers false too, reading
+// nothing, in every context the actor is carried in. True only means the full
+// test must be asked.
+//
+// False for everybody the boundary never judges, by steps 1 and 2 of
+// humanContentOperator: no person, the cluster acting, the operator
+// credential, the server's own actors and the local development shim
+// (recognised here by their ids alone; a context's claims, which the full test
+// also reads, can only turn a true here into not judged).
+//
+// Otherwise true for a person whose role is an operator's, and for a person
+// whose role is not provably their own: a stand-in (borrowed authority, work
+// restored without a grant), an unranked actor, a badge's ceiling, a role
+// test's persona, or an actor that does not carry the role its own sign-in
+// read off their user row (auth.AccessContext.RoleIsFromSignIn: a literal the
+// server built, an actor built from a token's claims or from a forwarded
+// assertion, a copy whose role was changed). The full test reads their stored
+// role.
+//
+// FALSE THEREFORE MEANS: a person holding the non-operator role their own
+// sign-in resolved. Such an actor reaches only what that role and their own
+// account scope reach, so the boundary, which only ever takes away from
+// primary staff, has nothing to take from it, and humanContentOperator answers
+// false for it without the stored-role read it would make off the person's own
+// session (inside a run, under a delegation, on a personal access token's
+// stream). Before Task B6 that read was memoised on a stream for the stream's
+// life, and one failure judged a client's own member with no account at all
+// until they reconnected (Task B2 review, I3). Against reading the stored
+// role, the one person answered differently is one promoted to primary staff
+// whose sign-in still holds their old role: they keep reading what that role
+// read before the promotion, and no more, until RotateAuth or a new sign-in
+// resolves them again. The tiers give that role less than the new one.
+//
+// Why the sign-in's mark counts and not only the flags: the server builds
+// writers and role-less actors for a person with no flag at all (the durable
+// authoring writes, an @mcp automation run, a procedure replay, an MCP app
+// session). Those must stay judged by the person's stored role (Task B1b), or
+// a primary person's own automation would read a client's records they no
+// longer may.
+//
+// The subscription gate asks it per event to decide whether a stream needs a
+// timed memo at all (AdmitSubscriptionRow): a stream this answers false for
+// keeps one memo for its life, holding no answer the boundary read.
+// Regression: TestBoundaryMayJudgeIsTheJudgedTestWithNoRead.
+func boundaryMayJudge(ac *auth.AccessContext) bool {
+	if !actorIsAPerson(ac) {
+		return false
+	}
+	ctx := auth.ContextWithAccess(context.Background(), ac)
+	if auth.ActsForNoPerson(ctx, ac.UserId) || auth.ServerMadeClusterOwner(ctx, ac.UserId) {
+		return false
+	}
+	if auth.IsClusterOperator(ac.Role) {
+		return true
+	}
+	return ac.Unranked || ac.RoleStandIn || auth.BadgeCredential(ctx) || ac.RoleTestSessionID != "" || !ac.RoleIsFromSignIn()
+}
+
+// recentAccountScopeMemo is memo's CHILD: a memo of its own, handed to every
+// caller within one window and replaced once it is older than
+// subscriptionBoundaryMaxAge. A holder that outlives a request (a stream's
+// memo) puts the child, never itself, on the context of each event it decides,
+// so every answer read through the child is at most one window old, a failed
+// read included.
+//
+// The child is made at the first ask of a window and filled lazily, so a
+// stream that receives nothing reads nothing. A time before the child's own
+// is no age the child can vouch for, and it is replaced too. The child carries
+// memo's engine and is never a stream's own memo, so it keeps everything it
+// reads, the account directory included (directoryHolder). Safe for
+// concurrent callers, who share one child per window. Nil for a nil memo.
+// Regression: TestTheStreamMemosChildLastsOneWindow.
+func recentAccountScopeMemo(memo *accountScopeMemo, now time.Time) *accountScopeMemo {
+	if memo == nil {
+		return nil
+	}
+	memo.recentMu.Lock()
+	defer memo.recentMu.Unlock()
+	if memo.recent == nil || now.Before(memo.recentAt) || now.Sub(memo.recentAt) > subscriptionBoundaryMaxAge {
+		memo.recent = &accountScopeMemo{engine: memo.engine}
+		memo.recentAt = now
+	}
+	return memo.recent
 }
 
 // ownRowField answers the owner field of an OWN-ROW KIND, and whether concept
@@ -177,11 +291,13 @@ func serverRecordOfAnOrganizationRow(concept string) bool {
 // request's account scope memo, or nil when no entry point installed one.
 // Every method below is safe on a nil engine, and what a judged person is
 // given then depends on the role on the context. In the person's own
-// signed-in session it is the primary account and nothing else. Anybody whose
-// role is not their own (a borrow, a run, a delegation, a bare actor) is
-// judged by a stored role that cannot be read: judged, and given no account
-// at all. The organization arm then refuses such an operator every
-// organization row tied to an account, the primary account's included.
+// signed-in session it is the primary account and nothing else. Anybody else
+// the boundary may judge (a borrow, a bare actor, an operator's sign-in inside
+// a run or a delegation) is judged by a stored role that cannot be read:
+// judged, and given no account at all. The organization arm then refuses such
+// an operator every organization row tied to an account, the primary
+// account's included. A person holding the non-operator role their own
+// sign-in resolved is not judged, here as anywhere (boundaryMayJudge).
 func contentEngine(ctx context.Context) *MemQLEngine {
 	if memo, ok := ctx.Value(accountScopeMemoKey{}).(*accountScopeMemo); ok {
 		return memo.engine
@@ -226,10 +342,12 @@ type (
 	// resolved is answered from its role. That role is their user row as of
 	// stream open or the last RotateAuth. Asked first anywhere else (inside a
 	// run, under a delegation, beside somebody else's claims), it is answered
-	// from the row read now, or from that same role if it is an operator's.
-	// The two answers differ only when the person's role changed since the
-	// stream resolved them, and one request still gives one answer. Any other
-	// actor is answered the same way in every context.
+	// the same way when that role is not an operator's (boundaryMayJudge:
+	// not judged, nothing read), and from the row read now, or from that same
+	// role, when it is. Both say judged, so the contexts can differ only in
+	// the allowed set, when the read made off the session failed, and one
+	// request still gives one answer. Any other actor is answered the same way
+	// in every context.
 	//
 	// A READ THAT FAILED binds every context that carries the actor for the
 	// rest of the request. contentIdentityRole memoises the failure with the
@@ -363,33 +481,44 @@ func roleIsNotTheActorsOwn(ctx context.Context, ac *auth.AccessContext) bool {
 //     boundary on purpose: it is how the cluster is operated.
 //  3. A role the context cannot show to be the person's own
 //     (roleIsNotTheActorsOwn): every context except the person's own signed-in
-//     session on the actor their sign-in resolved. The STORED role is read,
-//     once per person per request. The person is judged when it is an
-//     operator's, OR when the role on the context is an operator's and no
-//     stand-in (neither Unranked nor RoleStandIn). The second arm is for a
-//     role that outlived the row: the engine's other gates read the role on
-//     the context, so a demoted person whose live token still says operator
-//     must not escape the boundary. A read that FAILED answers judged.
+//     session on the actor their sign-in resolved. Never asked for a person
+//     holding the non-operator role their own sign-in resolved: they are not
+//     judged and nothing is read, whatever context carries them, because that
+//     role reaches only its own account scope (boundaryMayJudge says why, and
+//     what a promoted person's old sign-in reads meanwhile). For everybody else
+//     here the STORED role is read, once per person per request. The person is
+//     judged when it is an operator's, OR when the role on the context is an
+//     operator's and no stand-in (neither Unranked nor RoleStandIn). The second
+//     arm is for a role that outlived the row: the engine's other gates read
+//     the role on the context, so a demoted person whose live token still says
+//     operator must not escape the boundary. A read that FAILED answers judged.
 //     Nobody knows whether this person is primary staff, and answering "not
 //     judged" would hand a primary person every client's rows for as long as
-//     the database blinked; judged with nothing read, they are given no
-//     account at all (approvedOperatorAccounts). No such person, an inactive
-//     person and an unknown role are judged only by that second arm: with
-//     neither, there is no primary person to hold back.
+//     the database blinked; judged with nothing read, they are given no account
+//     at all (approvedOperatorAccounts). No such person, an inactive person and
+//     an unknown role are judged only by that second arm: with neither, there
+//     is no primary person to hold back.
 //  4. Otherwise the role on the context. The person's sign-in read it off
 //     their user row when the stream opened or at the last RotateAuth
 //     (auth.RoleIsOwnSession). This is the common case, and it reads nothing.
-//     The subscription fan-out does not carry the sign-in today
-//     (subscriptionReadContext), so a live event's admission is decided at
-//     step 3: by the stored role, or by the role on the context when that is
-//     an operator's and no stand-in. Task B6 of
-//     docs/superpowers/plans/2026-11-28-client-approval-step-1.md owns that.
+//     A stream's live events are decided on a context of its own
+//     (subscriptionReadContext), and a stream a person's own sign-in opened
+//     carries that session there (auth.CarryOwnSession, component/grpc
+//     rankScopeContext), so its events are judged here too, as the person's
+//     requests on it are. The role is the stream's until RotateAuth or the
+//     stream's end, as everything else the stream resolved is: a person
+//     demoted meanwhile is still judged by the operator's role their stream
+//     holds, and one promoted is not judged until a sign-in resolves them
+//     again (boundaryMayJudge).
 //
 // The answer is memoised for the request per actor (judgedActorKey) and
 // computed each time without a memo. Safe on a nil engine.
 func (e *MemQLEngine) humanContentOperator(ctx context.Context) bool {
 	ac, _ := auth.AccessFromContext(ctx)
-	if !actorIsAPerson(ac) {
+	// Steps 1 and 2, and the person step 3 is never asked for, from the actor
+	// alone and before the memo: an actor the boundary never judges must not
+	// cost a read, nor leave an answer on a memo a stream keeps for its life.
+	if !boundaryMayJudge(ac) {
 		return false
 	}
 	entry := judgedActorEntryFor(ctx, ac)

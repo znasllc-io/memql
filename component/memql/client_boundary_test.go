@@ -845,9 +845,6 @@ func TestWhoTheBoundaryJudgesWhenTheContextIsNotTheirSession(t *testing.T) {
 			claims := map[string]any{"sub": id, "class": auth.ForwardedClassAppSession}
 			return auth.ContextWithAccess(auth.ContextWithClaims(base, claims), &auth.AccessContext{UserId: id, Role: auth.Role("system")})
 		},
-		"a personal access token": func(base context.Context) context.Context {
-			return signedIn(base, auth.RoleWriter, map[string]any{"pat_id": "v1:identity:identity:pat"})
-		},
 		"a role test": func(base context.Context) context.Context {
 			return signedIn(base, auth.RoleReader, map[string]any{"class": auth.RoleTestClass, "role_test_session": "session"})
 		},
@@ -900,7 +897,25 @@ func TestWhoTheBoundaryJudgesWhenTheContextIsNotTheirSession(t *testing.T) {
 			require.False(t, auth.RoleIsOwnSession(ctx), "%s is not the person's own session", name)
 			require.Equal(t, person.judged, contentEngine(ctx).humanContentOperator(ctx), "%s, for a person stored as %s", name, person.stored)
 		}
+		// A personal access token's sign-in read the person's row too
+		// (LoadFromClaims), so its actor holds the person's own role as of the
+		// sign-in, on a call that is not their session. Here it read the row
+		// the request reads.
+		base := boundaryTestRequest(nil)
+		withStoredRole(t, base, "u", person.stored)
+		pat := signedIn(base, person.stored, map[string]any{"pat_id": "v1:identity:identity:pat"})
+		require.False(t, auth.RoleIsOwnSession(pat), "a personal access token is not the person's own session")
+		require.Equal(t, person.judged, contentEngine(pat).humanContentOperator(pat), "a personal access token, for a person stored as %s", person.stored)
 	}
+	// The same token, whose sign-in read a writer's role before the person was
+	// promoted. The role is still the one their own sign-in resolved and is not
+	// an operator's, so it is answered from that role and costs no read
+	// (boundaryMayJudge): until a sign-in resolves them again they read what
+	// that role read before the promotion, and no more.
+	promoted := boundaryTestRequest(nil)
+	withStoredRole(t, promoted, "u", auth.RoleDeveloper)
+	stale := signedIn(promoted, auth.RoleWriter, map[string]any{"pat_id": "v1:identity:identity:pat"})
+	require.False(t, contentEngine(stale).humanContentOperator(stale), "a sign-in that read a writer's role")
 
 	// A person's own session is judged by the role its sign-in resolved.
 	// Nothing asks for the stored role, judged or not, for the judged test or
@@ -1007,31 +1022,45 @@ func TestAStaleOperatorRoleOnTheContextIsStillJudged(t *testing.T) {
 	require.False(t, storedRoleAsked(own, "u"))
 }
 
-// One request, one answer, in every context. A client's member is asked first
-// in a context that is not their own session (here a run bound on their
+// One request, one answer, in every context. A primary developer is asked
+// first in a context that is not their own session (here a run bound on their
 // request), and the read of their stored role fails: they are judged, with
 // nothing known about them. Their own session in the same request carries the
 // same actor and inherits that judged answer, so its allowed set must come
 // from the same failed read. That is the marked account alone, never the
 // primary account or the client accounts their rows place them in.
+//
+// A client's own member in the same place is never asked for a stored role:
+// their sign-in resolved a role that is not an operator's, which reaches only
+// their own account scope, so they are not judged in any context and there is
+// no read to fail (boundaryMayJudge; until Task B6 they were, and one failure
+// judged them with no account at all).
 func TestAFailedRoleReadHoldsForTheOwnSessionOfTheSameRequest(t *testing.T) {
 	if _, err := LoadUnifiedConcepts(nil); err != nil {
 		t.Fatalf("LoadUnifiedConcepts: %v", err)
 	}
-	in := map[string]map[string]auth.AccountRole{"m": {"acme": auth.AccountViewer}}
-	own := boundaryTestSession(t, "m", auth.Role("viewer"), in)
+	in := map[string]map[string]auth.AccountRole{"d": {"acme": auth.AccountDeveloper}, "m": {"acme": auth.AccountViewer}}
+
+	member := boundaryTestSession(t, "m", auth.Role("viewer"), in)
+	memberInRun := common.ContextWithRun(member, common.RunContext{RunId: "v1:work:run:r"})
+	require.False(t, contentEngine(member).humanContentOperator(memberInRun), "a client's member inside a run on their own request")
+	require.False(t, storedRoleAsked(memberInRun, "m"), "the client's member's stored role was read")
+	require.False(t, contentEngine(member).humanContentOperator(member))
+	require.Empty(t, contentEngine(member).approvedOperatorAccounts(member))
+
+	own := boundaryTestSession(t, "d", auth.RoleDeveloper, in)
 	e := contentEngine(own)
 	inRun := common.ContextWithRun(own, common.RunContext{RunId: "v1:work:run:r"})
 	require.False(t, auth.RoleIsOwnSession(inRun), "a call inside a run is not the person's own session")
 
 	// The run asks first. The memo's engine has no database, so the read
-	// fails and the member is judged, with no account at all.
+	// fails and the developer is judged, with no account at all.
 	require.True(t, e.humanContentOperator(inRun))
 	require.Empty(t, e.approvedOperatorAccounts(inRun))
 
-	// The member's own session, in the same request.
+	// The developer's own session, in the same request.
 	require.True(t, e.humanContentOperator(own), "the judged answer is the request's, memoised for the actor")
-	require.Empty(t, e.approvedOperatorAccounts(own), "the member's own session was given an allowed set on a failed read")
+	require.Empty(t, e.approvedOperatorAccounts(own), "the developer's own session was given an allowed set on a failed read")
 	require.False(t, e.MayAccessAccountContent(own, "self"))
 	require.False(t, e.MayAccessAccountContent(own, "acme"))
 	primary, err := json.Marshal(map[string]any{"accountId": "self"})

@@ -1014,6 +1014,12 @@ type streamSession struct {
 	// caches who the caller is, this caches what they outrank -- and both go
 	// stale together when a role changes, which clients pick up by
 	// reconnecting exactly as the comment above says.
+	//
+	// It also carries the stream's account memo, whose client boundary
+	// answers a judged stream re-reads every two seconds rather than keeping
+	// (memqlengine.AdmitSubscriptionRow), and the stream's own session when a
+	// person's own sign-in opened it (rankScopeContext). Built for the `access`
+	// it was resolved with, and cleared with it by RotateAuth.
 	rankCtx context.Context
 
 	// Badge expiry gate (memql#2513). For class="badge" shared-
@@ -1315,13 +1321,32 @@ func (s *streamSession) currentAccess() *auth.AccessContext {
 // Falls back to a bare Background context when no engine is wired -- the rank
 // branch then declines to widen, which is the pre-rank behaviour and drops no
 // row any other tier admits.
+//
+// THE STREAM'S OWN SESSION GOES WITH IT (client approval, Task B6). The row
+// gate decides an event on a context of its own, with the stream's actor and
+// no sign-in, and without more the client boundary would take a person's own
+// stream for a context that is not their session: it would read their stored
+// role for every window of events, judge them by it, and on a read that
+// failed give them no account at all. So the context is built over
+// auth.CarryOwnSession of the context a request on this stream gets
+// (callerContext: the stream's claims, the resolved actor and the session's
+// assertion), and the person's own session holds for their events exactly
+// when it holds for their requests. It carries nothing for anything else: a
+// badge, a personal access token, a machine class, a forwarded stream, or an
+// actor that a rotation replaced while this was built.
+//
+// The role it vouches for is the one the stream resolved, at its first
+// message or its last RotateAuth, and it goes stale exactly as `access` does:
+// a person demoted meanwhile is judged by the operator's role their stream
+// still holds, and RotateAuth (which clears rankCtx) or a new stream ends it.
 func (s *streamSession) rankScopeContext() context.Context {
 	if s.service == nil || s.service.engine == nil {
 		return context.Background()
 	}
 	s.accessMu.Lock()
-	defer s.accessMu.Unlock()
-	if s.access == nil {
+	access, loaded, cached := s.access, s.accessLoaded, s.rankCtx
+	s.accessMu.Unlock()
+	if access == nil {
 		// NOT CACHED YET. The scope resolves under a sync.Once against
 		// whatever actor is current at the FIRST graph event, and an event can
 		// reach the fan-out before ensureAccess has run. Caching there would
@@ -1334,8 +1359,29 @@ func (s *streamSession) rankScopeContext() context.Context {
 		// the first message that needs an identity.
 		return s.service.engine.SubscriptionRankContext(context.Background())
 	}
+	if cached != nil {
+		return cached
+	}
+	// Built outside accessMu: callerContext takes it (ensureAccess,
+	// bindQueryAuthority). It runs once per actor, not per event.
+	base := context.Background()
+	if loaded {
+		if session, actor := s.callerContext(); actor == access {
+			base = auth.CarryOwnSession(base, session)
+		}
+	}
+	built := s.service.engine.SubscriptionRankContext(base)
+	s.accessMu.Lock()
+	defer s.accessMu.Unlock()
+	if s.access != access {
+		// A rotation swapped the actor while this was built. The carried
+		// session names the old actor, which the next event's admission no
+		// longer passes, so it holds for nothing; answer this one event from
+		// it and let the next call build for the new actor.
+		return built
+	}
 	if s.rankCtx == nil {
-		s.rankCtx = s.service.engine.SubscriptionRankContext(context.Background())
+		s.rankCtx = built
 	}
 	return s.rankCtx
 }
@@ -1791,6 +1837,12 @@ func (s *streamSession) handleRotateAuth(envelope *memqlv1.MemqlClientMessage, m
 	// Cleared here rather than refreshed: the next event resolves it against
 	// the access this same critical section just installed, which is the only
 	// ordering that cannot serve a mixed answer.
+	//
+	// The stream's own session goes the same way (client approval, Task B6):
+	// rankScopeContext rebuilds the context over the NEW actor's request
+	// context, so the new actor's sign-in, and only it, is carried to the
+	// fan-out, and a badge or another class rotated in carries none. The
+	// cleared context's session named the old actor and holds for no other.
 	s.rankCtx = nil
 
 	prevSubject := s.identity.Subject
