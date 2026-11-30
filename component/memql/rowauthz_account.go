@@ -53,6 +53,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/uptrace/bun"
 
@@ -234,6 +235,25 @@ type accountScopeMemo struct {
 	// one per person per request; a subject whose role is its own never
 	// creates an entry.
 	primaryStaff map[string]*primaryStaffEntry
+
+	// recent is this memo's CHILD, made at recentAt for a holder that outlives
+	// a request and replaced once it is older than subscriptionBoundaryMaxAge
+	// (recentAccountScopeMemo, client approval Task B6). A stream's memo lives
+	// as long as the stream, and every answer above would live as long on it:
+	// a stream the client boundary may judge therefore answers each event from
+	// the child instead (AdmitSubscriptionRow). Guarded by recentMu, apart
+	// from mu, because the child is replaced while the entries of the memo
+	// that holds it are still read.
+	recentMu sync.Mutex
+	recent   *accountScopeMemo
+	recentAt time.Time
+	// stream marks the memo SubscriptionRankContext installs, held for a
+	// stream's life. The account directory and the per-account states built
+	// over it are never kept on such a memo, only in its child (directoryHolder):
+	// they are every user, group, membership, invitation and grant, the
+	// largest and stalest thing a stream could hold (Task B1 review, finding
+	// (a)).
+	stream bool
 }
 
 type clientRolesEntry struct {

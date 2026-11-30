@@ -62,7 +62,10 @@ type AccessContext struct {
 	// RoleIsOwnSession also requires it to name the actor's own UserId and
 	// Role: a copy whose UserId or Role was changed stops matching.
 	//
-	// It grants nothing, and RoleIsOwnSession is its only reader.
+	// It grants nothing. RoleIsFromSignIn is its only reader, for
+	// RoleIsOwnSession and for a caller that holds the actor alone; nothing
+	// outside this package can set it, and CarryOwnSession carries the actor,
+	// never a mark of its own making.
 	signIn            signInMark
 	RoleTestSessionID string
 

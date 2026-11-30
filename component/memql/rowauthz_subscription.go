@@ -30,6 +30,7 @@ package memql
 
 import (
 	"context"
+	"time"
 
 	"github.com/znasllc-io/memql/component/auth"
 )
@@ -134,10 +135,20 @@ func subscriptionReadContext(ctx context.Context, access *auth.AccessContext) co
 // (streamSession.currentAccess); caching what they outrank alongside it is the
 // same granularity and the same staleness, which is the honest place to put
 // it: a role change reaches both facts together, on the next stream.
-// The account memo also retains the receiving engine. Organization-bound
-// events replace its membership snapshot per admission, so revocation on
-// another replica takes effect without reconnecting the stream. Other account
-// labels retain their original sharing contract (epic memql#5165).
+//
+// THE ACCOUNT MEMO IS NOT KEPT THE SAME WAY, and AdmitSubscriptionRow says how
+// each event uses it. It retains the receiving engine, so that an event can
+// read through a memo of its own: organization-bound events replace it per
+// admission, and a stream the client boundary may judge answers its other
+// events from the memo's child, at most two seconds old (recentAccountScopeMemo),
+// so a removal on another replica takes effect without reconnecting the
+// stream. A stream the boundary never judges keeps it for the stream's life,
+// for the original sharing contract (epic memql#5165), except the account
+// directory, which it never holds (accountScopeMemo.stream, directoryHolder).
+//
+// ctx is the stream's base context. component/grpc puts the stream's own
+// session on it when a person's own sign-in opened the stream
+// (auth.CarryOwnSession), and every event's admission inherits it.
 //
 // The name still says Rank because it is the CALLER's cached per-stream
 // context and renaming it would touch every call site for no behaviour; what
@@ -147,7 +158,11 @@ func (e *MemQLEngine) SubscriptionRankContext(ctx context.Context) context.Conte
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	return contextWithAccountScopeMemo(contextWithRankScopeMemo(ctx, e), e)
+	ctx = contextWithRankScopeMemo(ctx, e)
+	if _, ok := ctx.Value(accountScopeMemoKey{}).(*accountScopeMemo); ok || e == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, accountScopeMemoKey{}, &accountScopeMemo{engine: e, stream: true})
 }
 
 func AdmitSubscriptionRow(ctx context.Context, access *auth.AccessContext, conceptName, id string, payload []byte) SubscriptionAdmission {
@@ -159,6 +174,34 @@ func AdmitSubscriptionRow(ctx context.Context, access *auth.AccessContext, conce
 		if memo, _ := ctx.Value(accountScopeMemoKey{}).(*accountScopeMemo); memo != nil && memo.engine != nil {
 			ctx = context.WithValue(ctx, accountScopeMemoKey{}, &accountScopeMemo{engine: memo.engine})
 			ctx = auth.ContextWithGrantMemo(ctx)
+		}
+	} else if ctx != nil && boundaryMayJudge(access) {
+		// A STREAM THE CLIENT BOUNDARY MAY JUDGE (client approval, Task B6)
+		// answers from the stream memo's child, at most two seconds old. Every
+		// memoised answer the boundary uses lives there: whether the person is
+		// judged, the stored role and a read of it that failed, where they are
+		// placed (clientAccountRoles), the account scope, the lowered
+		// predicate and the directory. So a place given or taken on any
+		// replica reaches the stream within a window, and a failed read binds
+		// one window, never the stream's life (Task B2 review, I3). Per event
+		// instead would read three times on every graph event of some 150
+		// kinds; subscriptionBoundaryMaxAge says why two seconds.
+		//
+		// Asked for every kind but the organization boundary ones, not for the
+		// boundary kinds alone: a kind outside the boundary that declares an
+		// account grant resolves the same account scope, and with it the
+		// judged answer and the allowed set, which on the stream memo would be
+		// kept for the stream's life. None ships today; a bundle may declare
+		// one. A kind that asks the memo nothing costs one small allocation per
+		// window and reads nothing.
+		//
+		// The rank memo is not replaced: what the caller outranks keeps its
+		// per-stream contract (SubscriptionRankContext). A stream this answers
+		// false for keeps its one memo for its life, as before but for the
+		// account directory (directoryHolder), and the boundary reads nothing
+		// for it (boundaryMayJudge).
+		if memo, _ := ctx.Value(accountScopeMemoKey{}).(*accountScopeMemo); memo != nil && memo.engine != nil {
+			ctx = context.WithValue(ctx, accountScopeMemoKey{}, recentAccountScopeMemo(memo, time.Now()))
 		}
 	}
 	switch rowAuthzAdmits(subscriptionReadContext(ctx, access), conceptName, id, payload) {
