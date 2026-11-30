@@ -330,6 +330,15 @@ var appPartGrants = map[string][]Role{
 	// two builtins also require the caller's own session and a stored role of
 	// owner (integrations/accounts/approval.go).
 	"app:accounts/approval": {RoleOwner},
+	// Placing the people who are in no account (client approval design
+	// 2026-11-28, step 4, D13): a place opens an account's shared rows, and a
+	// client account's is given from outside it. The owner role alone; the
+	// engine also requires the caller's own session and that the primary
+	// account names them as its owner (component/memql/account_placement.go).
+	// No read floor yet: a seeded `read` no MemQL OS section requires fails
+	// TestOsRegistryRequiresMatchTheAppSeeds, so the `read` row, and its
+	// appReadFloors entry, arrive with the section that requires them.
+	"app:accounts/placement": {RoleOwner},
 	// The reviews part: see a store's reviews and act on them in the
 	// Deployables app. Held by the cluster's operators so they can host and
 	// set a store up; the reviews pack still refuses an operator's moderation
