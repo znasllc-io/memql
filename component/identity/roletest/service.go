@@ -32,6 +32,20 @@ const TokenPrefix = "mql_test_"
 // been placed in that organization.
 const originRoleTest = "role-test"
 
+// primaryAccount is the primary account's id. It is not a client account: a
+// role scoped to it is tested on the cluster's terms, and the engine answers
+// nobody "in" it (InClientAccount).
+const primaryAccount = "self"
+
+// clientAccountPlaces is the engine's answer to whether a person is in a
+// client account, with the role it gave them, "" for not in it
+// (component/memql's InClientAccount, the one place the rule is decided).
+// Asserted on the store's engine where it is asked, as
+// component/packages/production.go asserts OrganizationCapable.
+type clientAccountPlaces interface {
+	InClientAccount(ctx context.Context, userID, accountID string) auth.AccountRole
+}
+
 var ErrDenied = errors.New("role testing is unavailable for this identity or role")
 var ErrInvalid = errors.New("invalid or expired role-test session")
 
@@ -125,19 +139,26 @@ func (s *Service) mayTest(ctx context.Context, operator *identity.UserRow, role 
 
 // testingGate is what deciding an operator's tests needs to know about the
 // operator, read once however many roles are asked: whether a restriction on
-// them, or a read about them that failed, refuses every test, and what they
-// hold. Developer sessions cannot restore capabilities denied to the operator,
-// so the grant source is read explicitly and a failed read refuses instead of
-// falling back to a role default.
+// them, or a read about them that failed, refuses every test, what they
+// hold, and which client accounts admitted them. Developer sessions cannot
+// restore capabilities denied to the operator, so the grant source is read
+// explicitly and a failed read refuses instead of falling back to a role
+// default.
 type testingGate struct {
 	operator *identity.UserRow
 	owner    bool
 	refused  bool
 	holds    map[auth.VerbResource]bool
+	// places answers who is in a client account; nil when the engine cannot,
+	// which places nobody. inAccount keeps its answers for the gate's life,
+	// one request, so a list of many roles of one account asks once.
+	places    clientAccountPlaces
+	inAccount map[string]bool
 }
 
 func (s *Service) testingGate(ctx context.Context, operator *identity.UserRow) *testingGate {
 	g := &testingGate{operator: operator, owner: operator.Role == string(auth.RoleOwner)}
+	g.places, _ = s.Store.Engine.(clientAccountPlaces)
 	if g.owner {
 		return g
 	}
@@ -167,6 +188,22 @@ func (s *Service) testingGate(ctx context.Context, operator *identity.UserRow) *
 		if err != nil {
 			return g
 		}
+		// A CLIENT ACCOUNT'S GROUP RESTRICTS A PRIMARY PERSON ONLY INSIDE THAT
+		// ACCOUNT (client approval; auth.GroupBindingSource). Whether an
+		// operator may start a test is decided about the cluster, so the
+		// groups whose denies count are the resolver's answer for a decision
+		// about the cluster, the one auth.BindingGroups gives every gate: a
+		// deny on a client account's group that a primary developer is in is
+		// left out here as it is everywhere outside that account. That mints
+		// nobody freer than the operator inside the account: a persona of its
+		// role joins the same group and carries the deny, and any other
+		// persona is somebody the account did not admit, whom the client
+		// boundary keeps out of it. Every other group binds as before, and one
+		// deny refuses every test. A group the engine's own resolution does
+		// not list (an archived one, which the checked read includes) stays
+		// in, so its deny still refuses: over-refusing is the checked read's
+		// rule.
+		groups = auth.BindingGroups(fresh(ctx), src, auth.Subject{Role: auth.Role(operator.Role), UserId: operator.ID, GroupIds: groups})
 		groupGrants, err := src.ActiveGrantsForGroups(fresh(ctx), groups)
 		if err != nil {
 			return g
@@ -203,6 +240,17 @@ func (g *testingGate) allows(ctx context.Context, role string) bool {
 	if !auth.MayTestRole(auth.Role(g.operator.Role), auth.Role(role)) {
 		return false
 	}
+	// A CLIENT ACCOUNT'S ROLE IS TESTED ONLY BY SOMEBODY THAT ACCOUNT ADMITTED
+	// (client approval design, step 1). Its persona joins the account's group
+	// and sees what its people see, so a test is a way into the account, and
+	// the cluster owner needs the account's admission like anybody else: the
+	// question is asked before the owner's shortcut. mayTest asks this on
+	// every verification of a running test (validateRow), so a tester the
+	// account removes loses the test at its next request on any replica,
+	// and the list of testable roles goes through here and stops offering it.
+	if _, account := organizationGroupID(role); account != "" && account != primaryAccount && !g.inClientAccount(ctx, account) {
+		return false
+	}
 	if g.owner {
 		return true
 	}
@@ -231,6 +279,23 @@ func (g *testingGate) allows(ctx context.Context, role string) bool {
 		}
 	}
 	return failures.Err() == nil
+}
+
+// inClientAccount is whether the operator is in a client account, asked of
+// the engine once per account for the gate's life. The engine reads it from
+// rows on every ask (no cache), and a read that fails answers "not in it", so
+// a failure refuses the role. An engine that cannot answer places nobody: a
+// missing answer opens nothing.
+func (g *testingGate) inClientAccount(ctx context.Context, account string) bool {
+	if in, asked := g.inAccount[account]; asked {
+		return in
+	}
+	in := g.places != nil && g.places.InClientAccount(fresh(ctx), g.operator.ID, account) != ""
+	if g.inAccount == nil {
+		g.inAccount = map[string]bool{}
+	}
+	g.inAccount[account] = in
+	return in
 }
 
 // testableRoles is every role this operator may test now, decided by the

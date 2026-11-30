@@ -86,8 +86,12 @@ func (s *Service) RotateRecoveryKey(ctx context.Context, userId string) Result {
 		return s.notFound(ctx, "recovery_key_rotated", act, target, detail, err)
 	}
 	// The new key comes back in plain text, so who it may be rotated FOR is the
-	// rank tree's question: an owner's key is an owner's to rotate.
+	// rank tree's question: an owner's key is an owner's to rotate. And a
+	// client account's person is that account's managers' (refuseClientPerson).
 	if refusal, refused := s.refuseOutrankedTarget(ctx, "recovery_key_rotated", act, user, detail); refused {
+		return refusal
+	}
+	if refusal, refused := s.refuseClientPerson(ctx, "recovery_key_rotated", act, user, detail); refused {
 		return refusal
 	}
 

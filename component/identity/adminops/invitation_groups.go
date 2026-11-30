@@ -22,9 +22,22 @@ package adminops
 // second policy: an invitation carrying a group is a deferred groupMemberAdd,
 // and letting it skip the rule would make "invite them into the group" the way
 // round a guard that refuses "add them to the group".
+//
+// # A client account's groups need its manager, at issue and once more
+//
+// Accepting an invitation into a client account's group puts the recipient
+// in that account, so only a manager of the account may send one (client
+// approval; the engine decides, MayManageClientAccount). An invitation sent
+// before that rule, or by a primary person the account has removed since, is
+// still redeemable, so the store asks one question again when the acceptance
+// writes the membership: is the recorded issuer, when they are primary staff,
+// still in the account at Admin or above (validateAccountAuthorityAppend,
+// component/memql/account_authority_store.go). Like the rank rule, it is a
+// question about the issuer, never the invitee.
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -90,6 +103,16 @@ func (s *Service) validateInvitationGroups(
 			return out, "group_not_found", fmt.Errorf(
 				"identity admin: %s names no group", id)
 		}
+		// A CLIENT ACCOUNT'S GROUP IS ITS MANAGERS' TO INVITE INTO (client
+		// approval): accepting puts the recipient in that account, its own
+		// group or a custom group tied to it alike. Asked before the group's
+		// state is reported, so somebody who does not manage the account learns
+		// nothing more about its groups. A group of no account and the primary
+		// account's group are judged as before.
+		if account := memql.BareShortId(rowString(group, "accountId")); account != "" && account != "self" && !s.managesClientAccount(ctx, account) {
+			return out, "client_invitation_refused", errors.New(
+				"identity admin: only a manager of that client account can invite into its groups")
+		}
 		if strings.TrimSpace(rowString(group, "status")) != "active" {
 			return out, "group_not_active", fmt.Errorf(
 				"identity admin: %s is archived, and an archived group grants nothing", id)
@@ -138,6 +161,22 @@ func (s *Service) invitationJoinsAccount(ctx context.Context, groupIDs []string,
 		}
 	}
 	return joins
+}
+
+// clientAccountAuthority is the engine's answer to whether the caller manages
+// a client account's people and groups (component/memql's
+// MayManageClientAccount). It answers true for a caller the client boundary
+// does not judge, so a client's own manager is judged by the rules above it.
+type clientAccountAuthority interface {
+	MayManageClientAccount(ctx context.Context, accountID string) bool
+}
+
+// managesClientAccount asks the engine whether the caller manages a client
+// account. An engine that cannot answer manages it for nobody: a missing
+// answer opens nothing.
+func (s *Service) managesClientAccount(ctx context.Context, accountID string) bool {
+	authority, answers := s.Engine.(clientAccountAuthority)
+	return answers && authority.MayManageClientAccount(ctx, accountID)
 }
 
 // groupByID reads one group under internal origin.

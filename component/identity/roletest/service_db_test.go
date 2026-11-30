@@ -324,7 +324,11 @@ func TestDeveloperRestrictionAndPersonaGrantInvalidateTests(t *testing.T) {
 // materializer, so the role rows are not there to lean on (the choice
 // integrations/rbac's access cases make). Every group, membership and grant is
 // a row written through the real mutations, and every read the service makes
-// goes through its real sources.
+// goes through its real sources. The one exception is the client account an
+// organization role belongs to, whose tester must be in it: its row and its
+// owner (clientAccount) and an admitted tester's place (placeIn) are inserted
+// directly, because only account access management records an approval
+// (boundary_db_test.go).
 
 const (
 	supportLead    = "support-lead"    // custom, rank 150: below a developer, holds what one holds
@@ -579,10 +583,21 @@ func captureWarnings(s *Service) *warnings {
 
 // refusingEngine runs every statement on the engine it wraps, save the
 // mutations it was last told to refuse, which fail as a refused write does.
+// It passes on the wrapped engine's answer about client accounts, which a
+// statement-only wrapper would hide: the gate refuses a client account's role
+// when its engine cannot answer.
 type refusingEngine struct {
 	identity.EngineExecutor
 	mu      sync.Mutex
 	refused []string
+}
+
+func (e *refusingEngine) InClientAccount(ctx context.Context, userID, accountID string) auth.AccountRole {
+	places, ok := e.EngineExecutor.(clientAccountPlaces)
+	if !ok {
+		return ""
+	}
+	return places.InClientAccount(ctx, userID, accountID)
 }
 
 func (e *refusingEngine) refuse(mutations ...string) {
@@ -660,6 +675,7 @@ func TestAnOrganizationRoleTestIsAMemberOfThatOrganizationOnly(t *testing.T) {
 	groupGrant(t, engine, acmeGroup, "read", "app:deployables")
 	groupGrant(t, engine, acmeGroup, "execute", "app:deployables/reviews")
 	developer := seedOperator(t, service, "developer")
+	clientAccount(t, service, acme, "Acme", userOf(t, developer))
 
 	session, err := service.Start(developer, siteModerator)
 	require.NoError(t, err, "a developer holds everything the role and its organization's group give")
@@ -720,6 +736,8 @@ func TestAPersonaIsCalledWhatItTests(t *testing.T) {
 	organization(t, engine, acme, "Acme")
 	organization(t, engine, beta, "Beta")
 	developer := seedOperator(t, service, "developer")
+	clientAccount(t, service, acme, "Acme", userOf(t, developer))
+	clientAccount(t, service, beta, "Beta", userOf(t, developer))
 	refusing := refuseWrites(service)
 	warned := captureWarnings(service)
 
@@ -781,6 +799,7 @@ func TestAPersonaWhoseNameIsCurrentIsNotRenamed(t *testing.T) {
 	installCatalog(t, acme)
 	organization(t, engine, acme, "Acme")
 	developer := seedOperator(t, service, "developer")
+	clientAccount(t, service, acme, "Acme", userOf(t, developer))
 	refusing := refuseWrites(service)
 	warned := captureWarnings(service)
 
@@ -808,6 +827,8 @@ func TestEndingAnOrganizationRoleTestRemovesItsMembership(t *testing.T) {
 	installCatalog(t, acme)
 	acmeGroup, betaGroup := organization(t, engine, acme, "Acme"), organization(t, engine, beta, "Beta")
 	owner := seedOperator(t, service, "owner")
+	clientAccount(t, service, acme, "Acme", userOf(t, owner))
+	clientAccount(t, service, beta, "Beta", userOf(t, owner))
 
 	first, err := service.Start(owner, siteModerator)
 	require.NoError(t, err)
@@ -854,6 +875,8 @@ func TestEndAuditsTheOrganizationTheTestRanIn(t *testing.T) {
 	organization(t, engine, acme, "Acme")
 	organization(t, engine, beta, "Beta")
 	owner := seedOperator(t, service, "owner")
+	clientAccount(t, service, acme, "Acme", userOf(t, owner))
+	clientAccount(t, service, beta, "Beta", userOf(t, owner))
 
 	ran, err := service.Start(owner, siteModerator)
 	require.NoError(t, err)
@@ -897,6 +920,9 @@ func TestADeveloperCannotTestAnOrganizationRoleWhoseGroupGivesWhatTheyLack(t *te
 	acmeGroup := organization(t, engine, acme, "Acme")
 	groupGrant(t, engine, acmeGroup, "read", "app:deployables")
 	developer := seedOperator(t, service, "developer")
+	clientAccount(t, service, acme, "Acme", userOf(t, developer))
+	owner := seedOperator(t, service, "owner")
+	placeIn(t, service, acme, userOf(t, owner), userOf(t, developer))
 	running, err := service.Start(developer, siteModerator)
 	require.NoError(t, err)
 
@@ -905,7 +931,7 @@ func TestADeveloperCannotTestAnOrganizationRoleWhoseGroupGivesWhatTheyLack(t *te
 	require.ErrorIs(t, err, ErrDenied, "the group gives the persona update on group, which the developer does not hold")
 	_, err = service.VerifyRoleTest(context.Background(), running.Token)
 	require.ErrorIs(t, err, ErrInvalid, "a running test stops once its group gives what its operator lacks")
-	_, err = service.Start(seedOperator(t, service, "owner"), siteModerator)
+	_, err = service.Start(owner, siteModerator)
 	require.NoError(t, err, "an owner holds everything the group gives")
 }
 
@@ -918,6 +944,7 @@ func TestARefusedStartAuditsTheOrganizationItWasFor(t *testing.T) {
 	installCatalog(t, acme)
 	groupGrant(t, engine, organization(t, engine, acme, "Acme"), "update", "group")
 	developer := seedOperator(t, service, "developer")
+	clientAccount(t, service, acme, "Acme", userOf(t, developer))
 	ac, _ := auth.AccessFromContext(developer)
 
 	_, err := service.Start(developer, siteModerator)
@@ -949,6 +976,7 @@ func TestAnExpiredOrganizationRoleTestKeepsItsMembershipOnlyUntilTheNextStartOrE
 	installCatalog(t, acme)
 	acmeGroup := organization(t, engine, acme, "Acme")
 	owner := seedOperator(t, service, "owner")
+	clientAccount(t, service, acme, "Acme", userOf(t, owner))
 
 	expired, err := service.Start(owner, siteModerator)
 	require.NoError(t, err)
@@ -985,6 +1013,7 @@ func TestAnEndWhoseMembershipStaysHasStillEndedTheTest(t *testing.T) {
 	installCatalog(t, acme)
 	acmeGroup := organization(t, engine, acme, "Acme")
 	owner := seedOperator(t, service, "owner")
+	clientAccount(t, service, acme, "Acme", userOf(t, owner))
 	refusing := refuseWrites(service)
 	warned := captureWarnings(service)
 
@@ -1076,6 +1105,7 @@ func TestTheOfferedRolesAreExactlyTheOnesStartAccepts(t *testing.T) {
 	groupGrant(t, engine, acmeGroup, "read", "app:deployables")
 
 	owner := seedOperator(t, service, "owner")
+	clientAccount(t, service, acme, "Acme", userOf(t, owner))
 	require.Equal(t, []string{"reader", "writer", "developer", "admin", releaseCaptain, peopleSteward, supportLead, siteModerator},
 		offeredSlugs(t, service, owner), "an owner is offered every role below them")
 	require.ElementsMatch(t, offeredSlugs(t, service, owner), acceptedSlugs(t, service, owner))
@@ -1090,6 +1120,7 @@ func TestTheOfferedRolesAreExactlyTheOnesStartAccepts(t *testing.T) {
 	require.Equal(t, Role{Slug: siteModerator, Name: "Site moderator", AccountID: acme, Organization: "Acme"}, labels[siteModerator])
 
 	developer := seedOperator(t, service, "developer")
+	placeIn(t, service, acme, userOf(t, developer), userOf(t, owner))
 	require.Equal(t, []string{"reader", "writer", "developer", supportLead, siteModerator}, offeredSlugs(t, service, developer),
 		"no admin, no role above a developer, none holding what a developer lacks")
 	require.ElementsMatch(t, offeredSlugs(t, service, developer), acceptedSlugs(t, service, developer))
@@ -1113,10 +1144,19 @@ func TestTheOfferedRolesAreExactlyTheOnesStartAccepts(t *testing.T) {
 }
 
 // blinkingGrants fails the grant reads for the subjects it names and answers
-// every other read from the real source.
+// every other read from the real source, including which groups bind a
+// subject, which the embedded interface alone would hide (a source that does
+// not answer binds every group).
 type blinkingGrants struct {
 	auth.GrantSource
 	users, groups map[string]bool
+}
+
+func (b blinkingGrants) GroupsBinding(ctx context.Context, subject auth.Subject) []string {
+	if binding, ok := b.GrantSource.(auth.GroupBindingSource); ok {
+		return binding.GroupsBinding(ctx, subject)
+	}
+	return subject.GroupIds
 }
 
 func (b blinkingGrants) ActiveGrantsForUser(ctx context.Context, id string) ([]auth.Grant, error) {
@@ -1145,6 +1185,7 @@ func TestAFailedReadLeavesTheRoleOut(t *testing.T) {
 	installCatalog(t, acme)
 	acmeGroup := organization(t, engine, acme, "Acme")
 	developer := seedOperator(t, service, "developer")
+	clientAccount(t, service, acme, "Acme", userOf(t, developer))
 	require.Equal(t, []string{"reader", "writer", "developer", supportLead, siteModerator}, offeredSlugs(t, service, developer))
 
 	source := auth.InstalledGrantSource()

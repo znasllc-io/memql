@@ -122,6 +122,11 @@ func (s *Service) IssueEnrolmentLink(ctx context.Context, in EnrolmentLink) Resu
 			"identity admin: you cannot issue an enrolment link for "+user.PrimaryEmail+
 				" -- that account is not one your role may act on")
 	}
+	// Rank is the cluster's question. A client account's person is also that
+	// account's: the link opens every client account they are in.
+	if refusal, refused := s.refuseClientPerson(ctx, "enrolment_link_issued", act, user, detail); refused {
+		return refusal
+	}
 
 	ttl := enrolment.ClampTTL(time.Duration(in.TTLSeconds) * time.Second)
 	now := s.Now()

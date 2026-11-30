@@ -69,7 +69,11 @@ type groupPlacer struct {
 // THE GROUPS ARE NOT RE-JUDGED. Each was validated at ISSUE against an active
 // group and against the rank rule, and the inviter -- whose authority the rank
 // rule is about -- is gone by now. Re-checking here would check the invitee's
-// rank instead, which is a different question with a different answer.
+// rank instead, which is a different question with a different answer. The
+// store asks one thing again, about the inviter: an invitation that a primary
+// person sent into a client account they no longer manage places nobody
+// (validateAccountAuthorityAppend, component/memql/account_authority_store.go),
+// and that refusal is warned about below like any other.
 func (p *groupPlacer) placeInvitedUser(ctx context.Context, userId, email string, groupIds []string, issuedBy string) {
 	if p == nil || p.groups == nil {
 		return

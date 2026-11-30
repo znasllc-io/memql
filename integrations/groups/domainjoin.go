@@ -125,7 +125,9 @@ func emailDomain(email string) string {
 //
 // `issuedBy` is the INVITER, recorded as who put them there. That is the
 // honest answer: an admin decided this, at issue, and the arrival merely
-// executed it.
+// executed it. It is also what the store judges when the row is written: a
+// primary person's invitation into a client account they no longer manage
+// places nobody (validateAccountAuthorityAppend in component/memql).
 func (i *Integration) PlaceInvitedMember(ctx context.Context, groupID, userID, issuedBy string) error {
 	if i == nil || i.store == nil {
 		return nil

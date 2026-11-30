@@ -26,10 +26,12 @@ import (
 // rather than inherited.
 
 // roledEngine answers the target read with one row carrying a chosen role.
+// Its answers about client accounts pass, so a case is decided by rank.
 type roledEngine struct {
 	targetRole string
 	targetID   string
 	calls      int
+	clientAnswers
 }
 
 func (e *roledEngine) Execute(_ context.Context, q string) (*memqlengine.ExecuteResult, error) {

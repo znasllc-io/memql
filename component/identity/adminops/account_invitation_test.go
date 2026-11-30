@@ -10,11 +10,16 @@ import (
 	memqlengine "github.com/znasllc-io/memql/component/memql"
 )
 
+// accountInvitationEngine answers the inviter's standing in the account as a
+// case sets it. The inviter is a client's own person, whom the client boundary
+// does not judge, so the engine's answer about managing the client account
+// passes (clientAnswers' zero value) and the account's own state decides.
 type accountInvitationEngine struct {
 	issuingEngine
 	role             string
 	account          string
 	authorityContext *auth.AccessContext
+	clientAnswers
 }
 
 func (e *accountInvitationEngine) Execute(ctx context.Context, query string) (*memqlengine.ExecuteResult, error) {
