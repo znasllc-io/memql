@@ -190,9 +190,10 @@ func (c *Connector) AuthorizeShopifyConnect(ctx context.Context, state *componen
 // personMayConnect is step 8: the person's row is read now and must be active,
 // and under THEIR REAL ROLE -- never auth.ContextWithUserActor, whose synthetic
 // Unranked writer holds no store part and ranks below the store's read floor --
-// the store reads back, the site reads back, they hold the store part (theirs
-// and at the site's organization), and the site is writable. Any read that
-// fails is a no: this gate stands before a store's credentials change.
+// on a first Connect the storefront's client account has added them, the store
+// reads back, the site reads back, they hold the store part (theirs and at the
+// site's organization), and the site is writable. Any read that fails is a no:
+// this gate stands before a store's credentials change.
 //
 // It judges, BEFORE any write, what step 14's attach will judge after them. A
 // store with no row yet (a first Connect) has nothing to read back, so the
@@ -215,6 +216,24 @@ func (c *Connector) personMayConnect(ctx context.Context, userID string, target 
 	}
 	subject := personContext(ctx, userID, user.Role)
 	if requireClusterOwner(subject, "Connect Shopify's per-storefront flow") != nil {
+		return "", false
+	}
+	// A FIRST CONNECT ASKS THE CLIENT BOUNDARY BY NAME (client approval
+	// design, step 1), before it reads anything as the person. With no store
+	// row yet, the store's read tier is asked without a row (mayReadStores),
+	// and that answer cannot say which account the work is for: a primary
+	// person the storefront's client account has not added would pass it, have
+	// the Admin token sealed and the store created at steps 11 and 12, and be
+	// refused only by the attach at step 14. The account is the one step 7 read
+	// off the site as the deployment (target.AccountID), never the request's.
+	// Being a cluster owner, which this flow requires, does not lift it: the
+	// account has not added the person, whatever their cluster role. A site
+	// that records no account, or the primary account, is no client's and
+	// asks nothing here. The person's own read of the site below is cut by
+	// the boundary as well, and the write admission refuses a Viewer; this does
+	// not rest on either (TestAFirstConnectAsksTheBoundaryAboutTheStorefrontsAccount,
+	// and against a real engine TestAFirstConnectAsksTheClientBoundaryBeforeAnyWrite).
+	if !target.StoreFound && !c.mayUseClientAccount(subject, target.AccountID) {
 		return "", false
 	}
 	if target.StoreFound {
@@ -256,6 +275,29 @@ func (c *Connector) mayReadStores(subject context.Context) bool {
 	}
 	readable, err := a.MayReadConcept(subject, conceptShopifyStore)
 	return err == nil && readable
+}
+
+// accountContentAsker is the engine's client boundary for one account
+// (memql.MemQLEngine's MayAccessAccountContent), asked as an optional interface
+// for rowWriteAdmitter's reason.
+type accountContentAsker interface {
+	MayAccessAccountContent(ctx context.Context, account string) bool
+}
+
+// primaryAccountID is the cluster's own account (v1:accounts:account:self),
+// which is no client's.
+const primaryAccountID = "self"
+
+// mayUseClientAccount is whether the subject may put data in accountID by the
+// client boundary. No account and the primary account are no client's: true. A
+// client account is the engine's answer, and an engine that cannot say is a no.
+func (c *Connector) mayUseClientAccount(subject context.Context, accountID string) bool {
+	bare := memql.BareShortId(strings.TrimSpace(accountID))
+	if bare == "" || bare == primaryAccountID {
+		return true
+	}
+	a, ok := c.engine.(accountContentAsker)
+	return ok && a.MayAccessAccountContent(subject, bare)
 }
 
 // storeBindingAsker is the engine's own store-part pre-check

@@ -49,6 +49,11 @@ func TestASiteWithLiveAccessCodesCannotChangeOrganization(t *testing.T) {
 		require.NoError(t, seedOrganizationAccount(t, eng, account,
 			map[string]any{"name": account, "status": "active", "domainStatus": "unverified"}))
 		seedGroup(t, eng, "g-"+account, account, "account", account)
+		// The operator who moves deployables between the two organizations is
+		// in both: the client boundary (client approval, step 1) refuses a
+		// primary person every write in a client account that has not added
+		// them, before the transfer check these cases measure is reached.
+		admitToAccount(t, eng, account, operator, auth.AccountDeveloper)
 	}
 	addSite := func(name, account string) string {
 		t.Helper()

@@ -128,6 +128,10 @@ func ConnectScopes() []string {
 type ConnectTarget struct {
 	// SiteID is the site row's id as the engine answered it.
 	SiteID string
+	// AccountID is the account the site row records, as the engine answered
+	// it, "" for none. A first Connect asks the client boundary about it before
+	// anything is sealed (personMayConnect, step 8).
+	AccountID string
 	// ShopDomain is the normalized <shop>.myshopify.com the publishing run named.
 	ShopDomain string
 	// StoreID is the v1:shopify:store id that shop derives.
@@ -163,7 +167,7 @@ func (c *Connector) ResolveConnectSite(ctx context.Context, siteID string) (Conn
 		return ConnectTarget{}, connectReasonSiteNotWritable, nil
 	}
 	site := rows[0]
-	target := ConnectTarget{SiteID: mapString(site, "id")}
+	target := ConnectTarget{SiteID: mapString(site, "id"), AccountID: mapString(site, "accountId")}
 	if target.SiteID == "" {
 		target.SiteID = siteID
 	}

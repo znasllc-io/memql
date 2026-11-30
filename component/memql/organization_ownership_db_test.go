@@ -215,7 +215,11 @@ func TestOrganizationPersistedAttributionAndCrossReplicaMembership(t *testing.T)
 	}
 	// The receiving replica has no originating request state. Its verified
 	// operator identity resolves the same cluster default, while an explicit
-	// client selection still wins. Exercise the public create mutation too.
+	// client selection still wins. Exercise the public create mutation too. The
+	// client account has admitted the operator: the client boundary (client
+	// approval, step 1) refuses a primary person a row in one that has not,
+	// on every replica.
+	admitToAccount(t, engine, beta, operator, auth.AccountDeveloper)
 	ownerAccess, _ := auth.AccessFromContext(rankActorCtx(operator, auth.RoleOwner))
 	ownerWire, err := auth.ForwardedAuthorityForUser(ownerAccess, auth.ForwardedClassUser, "", time.Time{}, time.Now())
 	if err != nil {
