@@ -32,16 +32,27 @@ package memql
 // slug. A sharer whose role does not resolve ranks 0 (the ladder's floor),
 // i.e. below everyone.
 //
-// NOT YET BY ACCOUNT: José put it "in their own account". The ranks here are
-// the cluster's, so on a cluster serving several accounts an owner sees every
-// account's shares. Scoping this to an account waits on the primary-account
-// model he described on the same call, which is not built.
+// BY ACCOUNT, THROUGH THE CLIENT BOUNDARY (client approval design, step 1).
+// José put it "in their own account". The ranks here are the cluster's, so the
+// rank rule alone shows an owner every account's shares. The client boundary
+// is what keeps a client's shares the client's: a person it judges is listed
+// a share only when the boundary admits that stored row to them
+// (contentRowAllowed): a share recorded under no account, under the primary
+// account or a client account that admitted them, or their own share wherever
+// it is recorded. Only the boundary is asked, never the share's own tier,
+// because seeing other people's shares is what the list is for. The same
+// check decides whether an untitled share is named from its file. Nobody the
+// boundary does not judge (a person below admin rank or in an account-scoped
+// role, the operator credential) gains or loses a share by it.
+// Regression: TestFileSharingBetweenRanksDB, OversightStopsAtTheClientBoundary
+// (integrations/library/share_db_test.go).
 //
 // SEE ONLY WHAT YOU CAN STOP (Jesús, Nov 20): everybody is listed exactly the
 // shares this rule lets them stop, nothing more, so the list is the rule.
 // libraryShareStop asks this same builtin before it stops somebody else's
 // share (integrations/library/share.go), so the list and the act cannot
-// disagree.
+// disagree, the boundary included: a client's share the list leaves out is
+// refused there with the sentence an unknown share gets.
 //
 // A BORROWED, SYNTHETIC OR CLIENT-ACCOUNT CALLER oversees nobody: the rank is
 // a person's, and authority lent to server-side work or narrowed to one
@@ -107,6 +118,11 @@ func (e *MemQLEngine) evaluateLibrarySharesOverseenExpression(ctx context.Contex
 	if !ok || ac == nil || caller == "" || ac.IsAnonymousActor() || ac.IsConnector() {
 		return nil, fmt.Errorf("librarySharesOverseen: sign in to see the files being shared")
 	}
+	// The request's memo, which Execute has already installed: the boundary
+	// below must judge the caller from the reads every other read of this
+	// request answers from. Installed here too only so that a call reaching
+	// this without it is still judged with an engine to read through.
+	ctx = contextWithAccountScopeMemo(ctx, e)
 	ladder := e.rankLadder(ctx)
 	o := shareOversight{
 		caller:    caller,
@@ -153,6 +169,13 @@ func (e *MemQLEngine) evaluateLibrarySharesOverseenExpression(ctx context.Contex
 		if p == nil {
 			continue
 		}
+		// The client boundary on the stored row, under its real concept and
+		// id (file header). The rank rule below still decides whose shares
+		// the caller oversees; this decides which of them are any of the
+		// caller's business at all.
+		if !contentRowAllowed(ctx, shares[i].Concept, shares[i].ID, shares[i].Payload) {
+			continue
+		}
 		sharer := BareShortId(strings.TrimSpace(stringFromAny(p["ownerUserId"])))
 		expires, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(stringFromAny(p["expiresAt"])))
 		if err != nil || !expires.After(now) || strings.TrimSpace(stringFromAny(p["revokedAt"])) != "" || !o.oversees(sharer) {
@@ -192,6 +215,13 @@ func (e *MemQLEngine) evaluateLibrarySharesOverseenExpression(ctx context.Contex
 		}
 		titles := map[string]string{}
 		for i := range artifacts {
+			// A share the boundary admits can name a file it does not (a
+			// share recorded under no account, of a file recorded under a
+			// client account): the file's name is the client's, so the share
+			// reads as "Untitled file".
+			if !contentRowAllowed(ctx, artifacts[i].Concept, artifacts[i].ID, artifacts[i].Payload) {
+				continue
+			}
 			if p := accountRowPayload(artifacts[i]); p != nil {
 				titles[BareShortId(artifacts[i].ID)] = strings.TrimSpace(stringFromAny(p["title"]))
 			}

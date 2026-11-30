@@ -536,11 +536,16 @@ another copy, by design.
   `owner` counts as an owner. A sharer whose role does not resolve ranks at
   the ladder's floor, below everyone. A borrowed, synthetic or client-account
   caller oversees nobody. The sharer's rank is read off their user row
-  (`role`), as the row-authz rank tier reads it. **Not yet by account:** the
-  ranks are the cluster's, so on a cluster serving several accounts an owner
-  sees every account's shares; scoping to an account waits on the
-  primary-account model, which is not built. Tested in
-  `TestFileSharingBetweenRanksDB` (`OversightFollowsRank`).
+  (`role`), as the row-authz rank tier reads it. **By account, through the
+  client boundary:** the ranks are the cluster's, so the rank rule alone would
+  show an owner every account's shares. A person on the primary side is
+  listed, and may stop, a share recorded under a client account only once
+  that account admitted them; their own shares stay theirs wherever they are
+  recorded, and an untitled share of a client's file reads as "Untitled file"
+  to them. Anyone else (a person below admin rank or in an account's own
+  role, the operator credential) is listed what the rank rule lists them.
+  Tested in `TestFileSharingBetweenRanksDB`
+  (`OversightFollowsRank`, `OversightStopsAtTheClientBoundary`).
 - **Expiry** writes nothing: every access compares `expiresAt`, and both lists
   filter it out.
 - **Archive**: every access refuses an archived artifact as soon as it is

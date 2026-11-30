@@ -327,6 +327,7 @@ func TestFileSharingBetweenRanksDB(t *testing.T) {
 	t.Run("GroupsOffered", func(t *testing.T) { x.t = t; testGroupsOffered(t, x) })
 	t.Run("PickedEndDate", func(t *testing.T) { x.t = t; testPickedEndDate(t, x) })
 	t.Run("OversightFollowsRank", func(t *testing.T) { x.t = t; testShareOversight(t, x) })
+	t.Run("OversightStopsAtTheClientBoundary", func(t *testing.T) { x.t = t; testShareOversightAtTheClientBoundary(t, x) })
 }
 
 // burst fires n calls at once, alternating the two replicas, and answers how
@@ -1204,4 +1205,159 @@ func testShareOversight(t *testing.T, x *shareFixture) {
 	if old := x.rows(f.other, x.as("mike", auth.RoleWriter), "libraryShareById", map[string]any{"shareId": shareOf["mike"]}); len(old) != 1 || asString(old[0]["revokedAt"]) == "" {
 		t.Fatalf("mike's share, stopped by a developer, is not kept as stopped: %v", old)
 	}
+}
+
+// testShareOversightAtTheClientBoundary is the client boundary on the
+// oversight list and on the stop it gates (client approval design, step 1;
+// component/memql/library_share_oversight.go). Mike, a member, shares a file
+// with Vera, and the share is recorded under a client account Dev is not in.
+// Dev, a developer, outranks Mike, so the rank rule alone lists the share to
+// Dev and lets Dev stop it: that was the hole.
+//
+// A second share of Mike's is recorded under no account and has lost its
+// title, and the file it names is recorded under the client account. It is
+// listed to Dev, whom it is no business of the boundary's to hide it from,
+// and named "Untitled file", because the file's name is the client's.
+func testShareOversightAtTheClientBoundary(t *testing.T, x *shareFixture) {
+	f := x.f
+	client := x.prefix + "-client"
+	clientRef := "v1:accounts:account:" + client
+	// The client account, owned by Bob, and its own group (acct-<account>):
+	// an approved membership of that group is what places a person in it.
+	x.insert("v1:accounts:account", clientRef, map[string]any{
+		"ownerUserId": x.ids["bob"], "name": "Client " + x.prefix, "status": "active",
+		"domainStatus": "unverified", "allowedApps": []string{"app:users", "app:accounts"},
+	})
+	x.insert("v1:identity:group", "v1:identity:group:acct-"+client, map[string]any{
+		"ownerUserId": "", "name": "Client " + x.prefix, "kind": "account", "status": "active", "accountId": clientRef,
+	})
+
+	mike := x.mike()
+	brief := x.file(mike, "mike", "client-brief.txt", "the client's brief")
+	clientShare := asString(x.mustShare(f.first, mike, brief, "vera", 7)["shareId"])
+	x.recordUnder("v1:library:share", clientShare, map[string]any{"accountId": clientRef})
+	notes := x.file(mike, "mike", "client-notes.txt", "the client's notes")
+	untitledShare := asString(x.mustShare(f.first, mike, notes, "vera", 7)["shareId"])
+	x.recordUnder("v1:library:share", untitledShare, map[string]any{"title": ""})
+	x.recordUnder("v1:library:artifact", notes, map[string]any{"accountId": clientRef})
+
+	// listed is the title each of these two shares is listed under, by id.
+	listed := func(ctx context.Context) map[string]string {
+		t.Helper()
+		raw, err := f.other.Execute(ctx, "builtin librarySharesOverseen()")
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]string{}
+		for _, row := range extractRows(raw) {
+			if id := memql.BareShortId(asString(row["id"])); id == memql.BareShortId(clientShare) || id == memql.BareShortId(untitledShare) {
+				out[id] = asString(row["title"])
+			}
+		}
+		return out
+	}
+	stop := func(ctx context.Context) error {
+		_, err := f.second.handleStopShare(ctx, map[string]any{"shareId": clientShare}, 0)
+		return err
+	}
+	clientID, untitledID := memql.BareShortId(clientShare), memql.BareShortId(untitledShare)
+
+	// Dev's own signed-in session, and Dev as the stream's other actors build
+	// them (judged by the role on Dev's row): neither lists the client's share
+	// or stops it, and the stop answers what an unknown share gets.
+	for name, ctx := range map[string]func() context.Context{
+		"own session": func() context.Context { return x.ownSessionOf("dev") },
+		"stored role": func() context.Context { return x.as("dev", auth.RoleDeveloper) },
+	} {
+		if err := stop(ctx()); err == nil || !strings.Contains(err.Error(), "not one you can stop") {
+			t.Fatalf("dev (%s) stopped a share recorded under a client account dev is not in: %v", name, err)
+		}
+		if got := listed(ctx()); fmt.Sprint(got) != fmt.Sprint(map[string]string{untitledID: "Untitled file"}) {
+			t.Fatalf("dev (%s), outside the client account, is listed %v: want only the share recorded under no account, untitled", name, got)
+		}
+	}
+	// The server acting in Dev's name oversees nobody but Dev, by the list's
+	// own rule, and may stop nothing in Dev's name.
+	borrowed := auth.ContextWithUserActor(context.Background(), x.ids["dev"])
+	if got := listed(borrowed); len(got) != 0 {
+		t.Fatalf("dev's borrowed authority is listed %v", got)
+	}
+	if err := stop(borrowed); err == nil {
+		t.Fatal("dev's borrowed authority stopped a client's share")
+	}
+
+	// The cluster acting for itself, which the boundary never judges: the
+	// operator credential, and a server actor holding the owner role. Both
+	// oversee every share by rank, and both are listed the client's share and
+	// the file's own name. (auth.ContextWithSystemActor is synthetic and is
+	// listed nobody's shares by the rank rule, on main as here.)
+	operatorClaims := map[string]any{"sub": auth.OperatorSubject, "role": string(auth.RoleOwner), auth.OperatorClaimKey: map[string]any{"source": "operator_key"}}
+	for name, ctx := range map[string]context.Context{
+		"the operator credential":        auth.ContextWithAccess(auth.ContextWithClaims(context.Background(), operatorClaims), auth.FallbackFromClaims(operatorClaims)),
+		"a server actor with owner role": auth.ContextWithAccess(context.Background(), &auth.AccessContext{UserId: "system:share-oversight", Role: auth.RoleOwner}),
+	} {
+		if got := listed(ctx); fmt.Sprint(got) != fmt.Sprint(map[string]string{clientID: "client-brief.txt", untitledID: "client-notes.txt"}) {
+			t.Fatalf("%s is listed %v: want both shares, by the file's own name", name, got)
+		}
+	}
+
+	// Placed in the client account, Dev is listed the share, sees the file's
+	// name, and may stop it.
+	x.insert("v1:identity:groupMembership", "v1:identity:groupMembership:acct-"+client+"-"+x.ids["dev"], map[string]any{
+		"groupId": "v1:identity:group:acct-" + client, "userId": "v1:identity:user:" + x.ids["dev"], "accountId": clientRef,
+		"ownerUserId": "", "origin": "added", "status": "active", "organizationRole": "viewer",
+		"addedBy": x.ids["bob"], "clientApprovedBy": x.ids["bob"],
+	})
+	if got := listed(x.ownSessionOf("dev")); fmt.Sprint(got) != fmt.Sprint(map[string]string{clientID: "client-brief.txt", untitledID: "client-notes.txt"}) {
+		t.Fatalf("dev, placed in the client account, is listed %v", got)
+	}
+	if err := stop(x.ownSessionOf("dev")); err != nil {
+		t.Fatalf("dev, placed in the client account, could not stop the client's share: %v", err)
+	}
+	if got := listed(x.ownSessionOf("dev")); fmt.Sprint(got) != fmt.Sprint(map[string]string{untitledID: "client-notes.txt"}) {
+		t.Fatalf("after dev stopped it the client's share is still listed: %v", got)
+	}
+}
+
+// ownSessionOf is a person's own signed-in session the way the stream builds
+// one (component/grpc's ensureAccess): the actor auth.IdentityResolver
+// resolves from their sign-in, here from a stub row holding their fixture
+// role. The client boundary takes the role on that actor as the person's own
+// (auth.RoleIsOwnSession). x.as builds a bare actor instead, which the
+// boundary judges by the role on the person's stored row.
+func (x *shareFixture) ownSessionOf(person string) context.Context {
+	x.t.Helper()
+	claims := map[string]any{"sub": "v1:identity:user:" + x.ids[person]}
+	resolver := auth.NewIdentityResolver(auth.QueryRunnerFunc(func(context.Context, string) (any, error) {
+		return map[string]any{"role": string(shareRoles[person])}, nil
+	}), nil)
+	ac, err := resolver.LoadFromClaims(context.Background(), claims)
+	if err != nil {
+		x.t.Fatal(err)
+	}
+	ctx := auth.ContextWithClaims(context.Background(), claims)
+	ctx = auth.ContextWithToken(ctx, auth.BuildTokenInfo(claims))
+	return auth.ContextWithAccess(ctx, ac)
+}
+
+// recordUnder writes a new version of a stored row with fields merged over
+// its newest payload: how a test records a row under an account the way the
+// engine's stamp would, or clears a field, without any write rule running.
+// The subject is what a read does with the row, not how it came to be so.
+func (x *shareFixture) recordUnder(concept, id string, fields map[string]any) {
+	x.t.Helper()
+	var row memorynodes.MemoryNode
+	if err := x.db.NewSelect().Model(&row).Where("concept = ?", concept).
+		Where("id IN (?)", bun.In([]string{memql.BareShortId(id), concept + ":" + memql.BareShortId(id)})).
+		OrderExpr(`"createdAt" DESC`).Limit(1).Scan(context.Background()); err != nil {
+		x.t.Fatalf("read %s %s: %v", concept, id, err)
+	}
+	payload := map[string]any{}
+	if err := json.Unmarshal(row.Payload, &payload); err != nil {
+		x.t.Fatal(err)
+	}
+	for key, value := range fields {
+		payload[key] = value
+	}
+	x.insert(concept, row.ID, payload)
 }
