@@ -271,3 +271,46 @@ func TestResourceSharingNeedsTheAgeCheck(t *testing.T) {
 	require.Empty(t, cw.rowsOf(roomConcept))
 	require.Empty(t, cw.rowsOf(scheduledCallConcept))
 }
+
+// Rescheduling an existing booking to a configuration with resource sharing
+// keeps the completed age check (configuredSchedule serves both Schedule and
+// Reschedule), and a refusal leaves the booking as it was.
+func TestResourceSharingRescheduleNeedsTheAgeCheck(t *testing.T) {
+	cw, k, _ := commerceFixture(t, "agecheck-resources-resched")
+	if cw == nil {
+		return
+	}
+	ctx := context.Background()
+	commerceVerified(t, cw, k)
+	token := k.result.Session.Token
+	quote := func(resources bool) *callrules.CallQuote {
+		out, err := cw.svc.Account(ctx, cw.ref, token, &callrules.AccountRequest{Action: "quote_call", AccountID: k.result.Account.KeyID, ParticipantLimit: 2, DurationMinutes: 30, Resources: resources})
+		require.NoError(t, err)
+		return out.Quote
+	}
+	plain, withResources := quote(false), quote(true)
+	when := cw.clock.Now().Add(time.Hour).Truncate(time.Second)
+	booked, err := cw.svc.Schedule(ctx, *k.result.Session, callrules.ScheduleRequest{Title: "Plain", Start: when, Minutes: 30, QuoteID: plain.QuoteID, IdempotencyKey: "agecheck-resched-0001"})
+	require.NoError(t, err)
+	before, err := cw.svc.store.bookingByID(ctx, cw.owner, booked.ID)
+	require.NoError(t, err)
+	commerceRecheck(t, cw, k)
+	move := callrules.ScheduleRequest{Title: "Plain", Start: when.Add(time.Hour), Minutes: 30, QuoteID: withResources.QuoteID, IdempotencyKey: "agecheck-resched-0002"}
+	_, err = cw.svc.Reschedule(ctx, *k.result.Session, booked.ID, move)
+	requireAdultRefused(t, err)
+	fresh := memql.ContextWithFreshRead(ctx)
+	after, err := cw.svc.store.bookingByID(fresh, cw.owner, booked.ID)
+	require.NoError(t, err)
+	require.Equal(t, before.UsageConfig, after.UsageConfig)
+	require.True(t, before.Start.Equal(after.Start))
+	// The proof is made good again: the same reschedule goes through.
+	v, err := cw.svc.store.commerceState(fresh, cw.owner, cw.site, k.result.Account.AccountID)
+	require.NoError(t, err)
+	v.Adult.Status = "verified"
+	require.NoError(t, cw.svc.store.saveCommerce(fresh, cw.owner, v, cw.clock.Now()))
+	_, err = cw.svc.Reschedule(ctx, *k.result.Session, booked.ID, move)
+	require.NoError(t, err)
+	moved, err := cw.svc.store.bookingByID(fresh, cw.owner, booked.ID)
+	require.NoError(t, err)
+	require.NotEqual(t, before.UsageConfig, moved.UsageConfig)
+}
