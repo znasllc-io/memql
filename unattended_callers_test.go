@@ -62,6 +62,7 @@ func TestOnlyTheServersOwnEntryPointsMarkUnattendedWork(t *testing.T) {
 		"component/server/shopper_handler.go":   true, // a shopper's form on a deployable
 		"component/server/access_handler.go":    true, // an access-code call on a deployable
 		"component/campaigns/azure_feedback.go": true, // the record of a provider bounce
+		"integrations/library/share.go":         true, // a recipient's notice of a share they may read
 		// Task B9 (part B9a), decided for the owner and reported to him: a
 		// pipeline's and a package's own work in its owner's name, each
 		// through its component's one borrow (ownerContext), which lists every
