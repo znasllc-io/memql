@@ -725,12 +725,18 @@ func TestUnverifiedHostSeesOnlyTheWaitingCount(t *testing.T) {
 	}
 	ctx := context.Background()
 	cleanupDelegationTestRows(t, cw)
+	portraitCleanup(t, cw)
+	cw.svc = cw.svc.WithPortraitStorage(&portraitTestStorage{})
 	paid := commercePurchase(t, cw, host, "agecheck-agent-buy-0001")
 	require.NotEqual(t, "verified", paid.Lifecycle.Adult.Status)
 	owner := accountRegister(t, cw, newSoftwareAuthenticator(t))
 	commerceVerified(t, cw, owner)
+	uploaded, err := cw.svc.Delegation(ctx, cw.ref, owner.result.Session.Token, &callrules.DelegationRequest{Action: "portrait_upload", PortraitData: portraitSource(t, 11)})
+	require.NoError(t, err)
+	require.NotNil(t, uploaded.Portrait)
 	grant := delegationTestRequest(cw)
-	grant.Scopes = []string{"read", "join"}
+	grant.Scopes = []string{"read", "join", "portraits_write"}
+	grant.PortraitID, grant.PortraitDigest = uploaded.Portrait.ID, uploaded.Portrait.Digest
 	grant.Purpose = "Participate as an assistant in the approved discussion"
 	token, _ := delegationTestGrant(t, cw, owner, grant)
 	q := commerceDo(t, cw, host, callrules.AccountRequest{Action: "quote_call", ParticipantLimit: 4, DurationMinutes: 60})
@@ -746,6 +752,10 @@ func TestUnverifiedHostSeesOnlyTheWaitingCount(t *testing.T) {
 	require.Equal(t, 1, view.PendingAgentsAwaitingVerification)
 	err = cw.svc.Host(ctx, *host.result.Session, callrules.HostActionRequest{Action: "agent_approve", RequestID: pending.RequestID, ReviewDigest: strings.Repeat("a", 64)})
 	require.ErrorContains(t, err, "adult_verification_required")
+	// The portrait path keeps refusing the unverified host: no request is listed
+	// for it, so nothing authorizes fetching the waiting agent's asset.
+	_, err = cw.svc.Portrait(ctx, *host.result.Session, uploaded.Portrait.ID)
+	require.Error(t, err)
 	// Passing the check shows the request exactly as before.
 	begun := commerceBeginVerification(t, cw, host, "agecheck-agent-verify-0001")
 	commerceDo(t, cw, host, callrules.AccountRequest{Action: "mock_verification_complete", OperationID: begun.Lifecycle.Verification.ID, Outcome: "approved", TesterCode: testTesterCode})
@@ -753,4 +763,6 @@ func TestUnverifiedHostSeesOnlyTheWaitingCount(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, view.PendingAgents, 1)
 	require.Zero(t, view.PendingAgentsAwaitingVerification)
+	_, err = cw.svc.Portrait(ctx, *host.result.Session, uploaded.Portrait.ID)
+	require.NoError(t, err)
 }
