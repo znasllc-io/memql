@@ -23,10 +23,13 @@ type ProcessingConsent struct {
 	Insights bool   `json:"insights"`
 }
 
-// A speaker is an admitted seat whose media is processed now. Transcription says this
-// call transcribes the seat's speech (every seat of a transcribed call whose agreement,
-// reader record and sign-in stand, ConsentRevision "0" included when it never saved a
-// choice); Insights says its text tone is analysed, which needs Transcription.
+// A speaker is a seat whose media the call's live processing lease holds now, or whose
+// speech departed that lease less than ProcessingSpeechGrace ago (a departure is not a
+// withdrawal, so a departed speaker's last captions still show), as the lease's last renewal
+// recorded it: one speaker per seat and per media identity. Transcription says the lease
+// transcribes the seat's speech (ConsentRevision "0" when the seat never saved a processing
+// choice); Insights says its text tone is analysed, which needs Transcription. A seat is
+// listed from the renewal that leases its track, at most one renewal after it is admitted.
 type ProcessingSpeaker struct {
 	Seat            string `json:"seat"`
 	Identity        string `json:"identity"`

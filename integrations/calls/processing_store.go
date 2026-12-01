@@ -63,6 +63,16 @@ type processingJournal struct {
 	// Task E5); one running into the call's end is noted by the transcript's close
 	// (transcript_delivery.go closeTranscript), from here to the call's end.
 	CoveredUntil time.Time
+	// EndWrittenAt is the moment endRows wrote the call's end, recorded when a lease was held
+	// then (stampProcessingEnd). The room's endedAt can be earlier than that moment: a firm
+	// wrap-up deadline or a spent allowance is recorded as the settlement cutoff, which the
+	// reconcile pass reaches only at its first run after it, or later after a failed media
+	// deletion. The final speech grace counts from the later of the two (processingCallEnd),
+	// because it keeps speech already heard when the media room is deleted, and every end path
+	// deletes the media room just before it writes the end (final engine review M1). Zero for a
+	// call that has not ended, one whose end found no lease, and one whose record failed: the
+	// grace then counts from endedAt, as it did before.
+	EndWrittenAt time.Time `json:",omitzero"`
 }
 
 // processingDeparted is one speech track a renewal dropped as a departure, and when.
