@@ -491,7 +491,10 @@ func emailsWouldSend(s Settings, sender senderLine) map[string]any {
 // MARKED FOR THE SITE'S ACCOUNT (merchantContext). The site's owner can be a
 // primary person outside the account the site belongs to, and the sends and
 // the sender line are the store's own work, not that person's: the lane must
-// read and send for the account's rows in their name.
+// read and send for the account's rows in their name. It hands the marked
+// context back, so a new caller is a new marked borrow and changes its count on
+// the unattended gate's list (unattended_callers_test.go at the repository
+// root, which asks the owner's decision for every caller).
 func (p *Provider) asStoreMerchant(ctx context.Context, s Settings, storeID string, app map[string]any) (merchant context.Context, nobody string, err error) {
 	// A FRESH READ, as the deployment: who owns the site is asked of the rows as
 	// they stand at this moment, not as a node last heard of them.

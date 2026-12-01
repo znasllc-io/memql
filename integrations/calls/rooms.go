@@ -84,7 +84,9 @@ func queueClassOf(stored string) callrules.QueueClass {
 // rowsAs is the context a site's call rows are read and written under: the site's owner,
 // with internal origin (see the file note for why it is stamped here too), marked as
 // unattended work for siteAccount by asOwner (store.go, ownerContext). A blank owner
-// answers false with the context unchanged, as asOwner's does.
+// answers false with the context unchanged, as asOwner's does. A new call of it, or of
+// readAs or writeAs below, is a new marked borrow and changes that function's count on
+// the unattended gate's list (ownerContext says why).
 func rowsAs(ctx context.Context, owner, siteAccount string) (context.Context, bool) {
 	owned, ok := asOwner(ctx, owner, siteAccount)
 	if !ok {

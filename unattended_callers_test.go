@@ -34,9 +34,26 @@ type unattendedCaller struct {
 	// helper it is the number of calls of the mark in file itself: one for a
 	// direct caller, none for the definition, which must declare the mark.
 	calls int
+	// wrappers are the functions of file's directory that new code would call
+	// to get helper's marked borrow without calling helper itself: each takes
+	// the owner and the account, or the row they come from, and hands the
+	// marked context back or reads and writes with it. A new call of one of
+	// them is a new marked borrow exactly as a new call of helper is, so each
+	// is counted the same way (Review R3, finding F1: the count was helper's
+	// alone, and about a hundred borrows in integrations/calls went through
+	// functions it did not count).
+	wrappers []unattendedWrapper
 	// why is the reason the work is the server's own for the row's account,
 	// with nobody reading, and not a person's wish. It is what the owner is told.
 	why string
+}
+
+// unattendedWrapper is one function a component's callers go through to get
+// its marked borrow, with the number of its call sites in the helper's
+// directory, outside tests, counted by name as the helper's are.
+type unattendedWrapper struct {
+	name  string
+	calls int
 }
 
 // unattendedCallers is every file that calls the mark, one entry per file.
@@ -54,15 +71,8 @@ var unattendedCallers = []unattendedCaller{
 	},
 
 	// Each of these calls the mark once, and the gate counts that call in the
-	// file itself.
-	{
-		file:  "component/server/shopper_handler.go",
-		calls: 1,
-		why: "A shopper's form or declared read on a deployable, for the account of the site the request arrived on, read from " +
-			"the site row (the call sits in shopperContext, which the form and the read both use): a member of the public is on the " +
-			"other end, and a storefront an operator owns for a client must not refuse every shopper because the client never " +
-			"admitted that operator.",
-	},
+	// file itself. The call sits in a function that uses the marked context
+	// and hands none back, so nobody else can borrow through it.
 	{
 		file:  "component/server/access_handler.go",
 		calls: 1,
@@ -78,17 +88,31 @@ var unattendedCallers = []unattendedCaller{
 			"Viewer the account gave no right to file rows there does not leave the share half written.",
 	},
 
-	// One borrow per component. Its doc comment names every caller, the row
-	// each acts for and where its account comes from.
+	// One borrow per component, and the wrappers its callers go through. Its
+	// doc comment names every caller, the row each acts for and where its
+	// account comes from.
+	{
+		file:   "component/server/shopper_handler.go",
+		helper: "shopperContext",
+		calls:  2,
+		why: "A shopper's form (serveForm) or declared read (serveRead) on a deployable, for the account of the site the request " +
+			"arrived on, read from the site row: a member of the public is on the other end, and a storefront an operator owns for a " +
+			"client must not refuse every shopper because the client never admitted that operator.",
+	},
 	{
 		file:   "component/pipelinerun/store_dsl.go",
 		helper: "ownerContext",
 		calls:  14,
+		wrappers: []unattendedWrapper{
+			{name: "ownerWrite", calls: 6},
+			{name: "ownerRead", calls: 4},
+		},
 		why: "A pipeline's own work in its owner's name, for the pipeline's or the run's account: opening, concluding, recovering " +
 			"and cancelling a run, the poll's heads, the driver's secrets, channel, reports, repository changes and maintenance goal, " +
 			"a qualification's source fence, and retention, whose account the engine reads off the run. Unmarked, a run whose owner " +
 			"is outside its account could never be concluded and would stay open for good. Connecting a pipeline and making or " +
-			"saving a channel pass \"\": a person's wish, judged as that person.",
+			"saving a channel pass \"\": a person's wish, judged as that person. The Store's writes and reads in an owner's name go " +
+			"through ownerWrite and ownerRead, which take the owner and the account from their callers.",
 	},
 	{
 		file:   "component/packages/store.go",
@@ -110,12 +134,14 @@ var unattendedCallers = []unattendedCaller{
 			"call of the method.",
 	},
 	{
-		file:   "component/emailrules/fire.go",
-		helper: "ruleContext",
-		calls:  2,
+		file:     "component/emailrules/fire.go",
+		helper:   "ruleContext",
+		calls:    2,
+		wrappers: []unattendedWrapper{{name: "authorsFiring", calls: 1}},
 		why: "An email rule's own firing (authorsFiring, only when the call is not a person's own session and its actor is the " +
 			"rule's owner) and the record of its breaker's pause (recordBreakerPause), for the account the engine reads off the " +
-			"rule's row. Unmarked, a rule whose author is outside its account would answer on every firing that it is gone.",
+			"rule's row. Unmarked, a rule whose author is outside its account would answer on every firing that it is gone. " +
+			"authorsFiring hands the marked context to its one caller, Fire.",
 	},
 	{
 		file:   "app/transport_site_owner.go",
@@ -137,18 +163,33 @@ var unattendedCallers = []unattendedCaller{
 		file:   "integrations/calls/store.go",
 		helper: "ownerContext",
 		calls:  1,
+		wrappers: []unattendedWrapper{
+			{name: "asOwner", calls: 9},
+			{name: "rowsAs", calls: 8},
+			{name: "readAs", calls: 45},
+			{name: "writeAs", calls: 42},
+			{name: "bookingsAs", calls: 3},
+			{name: "policyContext", calls: 2},
+		},
 		why: "Every calls row of a deployable, for the site's account: somebody holding a key, a call's link or a media token is on " +
-			"the other end, and is nobody to MemQL. Its one caller is asOwner, through which every read and write of a site's calls " +
-			"rows as its owner goes; asOwner's own call sites are not counted here, and ownerContext's comment says how each reaches it.",
+			"the other end, and is nobody to MemQL. ownerContext's one caller is asOwner, and every read and write of a site's calls " +
+			"rows as its owner goes through asOwner, directly or through the wrappers over it (rowsAs, readAs, writeAs, bookingsAs, " +
+			"policyContext), each of which takes the owner and the account from its caller; ownerContext's comment says where " +
+			"every account comes from.",
 	},
 	{
 		file:   "packs/wholesalepack/entitlement.go",
 		helper: "merchantContext",
 		calls:  4,
+		wrappers: []unattendedWrapper{
+			{name: "asMerchant", calls: 4},
+			{name: "asStoreMerchant", calls: 2},
+		},
 		why: "The wholesale pack's own work for a store's row in its merchant's name, for the account of the application or the " +
 			"site: an application's entitlement, links, email record and acceptance (asMerchant), the store's sends " +
 			"(asStoreMerchant), a document version and an added buyer. A buyer or the store's own people are on the other end. The " +
-			"backfill borrows without it: a tool one person runs, and a stated limit.",
+			"backfill borrows without it: a tool one person runs, and a stated limit. asMerchant and asStoreMerchant hand the marked " +
+			"context back to their callers.",
 	},
 	{
 		file:   "packs/reviewspack/request.go",
@@ -162,8 +203,9 @@ var unattendedCallers = []unattendedCaller{
 
 // TestOnlyTheServersOwnEntryPointsMarkUnattendedWork: every file that calls the
 // unattended mark (component/auth/unattended.go) is on the list above, with the
-// one function it marks in and the number of that function's call sites, and a
-// new caller is a decision for the owner, not a refactor.
+// one function it marks in, the functions its callers go through to get that
+// function's marked borrow, and the number of each one's call sites, and a new
+// caller is a decision for the owner, not a refactor.
 //
 // The mark says "the server is doing this for one account's row and nobody is
 // reading". The client boundary gives the person whose authority the work
@@ -171,22 +213,47 @@ var unattendedCallers = []unattendedCaller{
 // every caller a way for primary staff's borrowed authority to reach a client
 // account's rows without that account having admitted anyone, which is the one
 // thing the boundary exists to stop. So the list is flat and it counts: a
-// component marks in ONE function (three files make one direct call each), and
-// a new call of that function changes its count, so whoever adds one decides
-// whether it is the row's own work or a person's wish (which passes "" and
-// marks nothing), says which in the function's doc comment and changes the
-// count in the same commit. Each entry is reported to the owner.
+// component marks in ONE function (two files make one direct call each), and
+// the gate counts the call sites of that function and of every function new
+// code would call instead of it to get the same marked borrow, its wrappers. A
+// new call of any of them changes a count, so whoever adds one decides whether
+// it is the row's own work or a person's wish (which passes "" and marks
+// nothing), says which in the doc comment of the function they call and
+// changes the count in the same commit. Each entry is reported to the owner.
+//
+// WHAT A WRAPPER IS. A function of the helper's directory that takes the owner
+// and the account, or the row they come from, from its own caller and hands
+// the marked borrow on: it returns the marked context (integrations/calls'
+// asOwner and rowsAs, the wholesale pack's asMerchant), or reads and writes as
+// the owner with it (calls' readAs and writeAs, pipelines' ownerWrite and
+// ownerRead). Counting the helper alone counted the one place the mark sits,
+// and a new borrow through a wrapper changed no count (Review R3, finding F1).
+// The gate finds one kind of wrapper by itself: a function that returns a
+// context.Context and calls a counted function that returns one. Such a
+// function hands the marked context to its callers, so it must be counted, and
+// so must a direct caller's call of the mark that sits in one (it must become
+// the entry's helper). A wrapper that hands nothing back is listed by whoever
+// writes it, because the syntax alone cannot tell it from the many functions
+// that take an owner and an account and use them for one thing (below).
 //
 // It fails when:
 //   - a file not on the list calls the mark;
-//   - a helper's call sites in its file's directory, outside tests, are not its
-//     entry's count;
+//   - a helper's or a wrapper's call sites in its file's directory, outside
+//     tests, are not its entry's count;
 //   - a listed file calls the mark outside the helper its entry names, or a
 //     direct caller's calls of the mark are not its count;
+//   - a function of a helper's directory returns a context and calls a counted
+//     function that returns one, and is not counted itself; or a direct
+//     caller's call of the mark sits in a function that returns a context;
+//   - a listed wrapper no longer reaches its helper through the functions its
+//     entry counts, a helper or wrapper is exported (its callers in other
+//     directories would count nowhere), or an entry lists wrappers with no
+//     helper;
 //   - a listed file no longer marks (or, for the definition, no longer declares
 //     the mark): a stale entry would admit the next caller placed there without
 //     anybody deciding it;
-//   - a file is listed twice, or an entry gives no reason.
+//   - a file is listed twice, a function is counted twice in one entry, or an
+//     entry gives no reason.
 //
 // IT READS THE SYNTAX TREE (go/parser), not lines of text. The line filter it
 // replaces skipped any line with a "//" before the call, so a call that came
@@ -196,14 +263,28 @@ var unattendedCallers = []unattendedCaller{
 // not hide it.
 //
 // WHAT IT DOES NOT SEE: a function taken as a value and not called where it is
-// named. The mark or a helper assigned to a variable, passed as an argument or
-// taken as a method value is called later under another name, and the call
-// counts nowhere. A count is by name, so a call of a different function of the
-// same name in the directory adds to it. Nor does it see a file git does not
-// track: the walk is `git ls-files`, this repository's convention for a gate,
-// so a new file must be `git add`ed before the gate can see it. Test files are
-// skipped, because a test of the mark calls it by necessity and runs nowhere a
-// client's rows live.
+// named. The mark, a helper or a wrapper assigned to a variable, passed as an
+// argument or taken as a method value is called later under another name, and
+// the call counts nowhere. A count is by name, so a call of a different
+// function of the same name in the directory adds to it. A result spelled
+// other than context.Context (an import alias, a named type) does not read as
+// handing a context back. Nor does it see a file
+// git does not track: the walk is `git ls-files`, this repository's convention
+// for a gate, so a new file must be `git add`ed before the gate can see it.
+// Test files are skipped, because a test of the mark calls it by necessity and
+// runs nowhere a client's rows live.
+//
+// NOR THE FUNCTIONS ONE LEVEL UP. A function that takes an owner and an account
+// from its caller, passes them to a counted function and hands nothing back is
+// counted as one call of that function; its own callers are counted only when
+// an entry lists it as a wrapper. integrations/calls threads its site's owner
+// and account through about 140 such functions (roomByID, createSeat,
+// savePolicy and their like), on purpose, so that no borrow is made without its
+// account being decided (ownerContext's comment says where every account comes
+// from). The gate counts the six functions that make the borrow, asOwner and
+// the wrappers over it, and a new caller of roomByID changes no count. Whether
+// such a caller's account is the server's own word is review's to check, as it
+// was for the 140.
 //
 // It lives in the root package for the reason dsl_call_quoting_test.go gives: a
 // `git ls-files` sweep reads files the Go test cache cannot know it depends on,
@@ -243,10 +324,12 @@ func TestOnlyTheServersOwnEntryPointsMarkUnattendedWork(t *testing.T) {
 	b.WriteString("The mark tells the client boundary that nobody is reading, so the boundary gives the person whose authority " +
 		"the work borrows the marked account. A new caller is therefore a new way around the client boundary: primary staff's " +
 		"borrowed authority would reach a client account's rows without that account admitting them. That needs the owner's " +
-		"decision, not a code review. If the owner agrees, a new call of a component's one function says in that function's doc " +
-		"comment whether it is the row's own work or a person's wish (a wish passes \"\" and marks nothing), and changes the " +
-		"entry's count in the same commit; a file that marks for the first time gets an entry {file, helper, calls, why} and a " +
-		"line in ContextWithUnattendedAccount's doc comment. Otherwise remove the call.\n\n")
+		"decision, not a code review. If the owner agrees, a new call of a component's one function, or of one of the wrappers " +
+		"its callers go through, says in the doc comment of the function it calls whether it is the row's own work or a person's " +
+		"wish (a wish passes \"\" and marks nothing), and changes that function's count in the same commit; a new function that " +
+		"hands the marked borrow to its own callers is added to the entry's wrappers with its count; a file that marks for the " +
+		"first time gets an entry {file, helper, calls, wrappers, why} and a line in ContextWithUnattendedAccount's doc comment. " +
+		"Otherwise remove the call.\n\n")
 	for _, p := range problems {
 		b.WriteString("  " + p + "\n")
 	}
@@ -409,12 +492,149 @@ func ContextWithUnattendedAccount(ctx context.Context, accountId string) context
 		},
 		want: "p/borrow.go is on the list twice",
 	},
+
+	// The wrappers (Review R3, finding F1). The first is the one the fix wave
+	// names: a new marked borrow made through a wrapper, with the list as it
+	// was, trips the gate exactly as a new call of the helper does.
+	{
+		name: "a new borrow through a listed wrapper",
+		files: unattendedWithFile(unattendedWrapped, "p/probe.go", `package p
+
+func (s *store) probe(ctx context.Context, owner, accountFromRequest string) error {
+	return s.writeAs(ctx, owner, accountFromRequest, "mutation z()")
+}
+`),
+		list: unattendedWrappedList(2, 2),
+		want: "writeAs (a wrapper of borrow, p/borrow.go) has 3 call sites in p outside tests; its entry on the list says 2",
+	},
+	{
+		name:  "the wrappers counted right, a wrapper of a wrapper among them",
+		files: unattendedWrapped,
+		list:  unattendedWrappedList(2, 2),
+	},
+	{
+		name:  "a function that hands the marked context back and is not counted",
+		files: unattendedWrapped,
+		list: []unattendedCaller{{file: "p/borrow.go", helper: "borrow", calls: 1, why: "a control",
+			wrappers: []unattendedWrapper{{name: "writeAs", calls: 2}}}},
+		want: "p/wrap.go:3: borrowAs returns a context and gets it from borrow",
+	},
+	{
+		name: "a listed wrapper that no longer reaches its helper",
+		files: map[string]string{
+			"p/borrow.go": unattendedBorrow,
+			"p/wrap.go": `package p
+
+func (s *store) writeAs(ctx context.Context, owner, account, call string) error {
+	return s.write(auth.ContextWithUserActor(ctx, owner), call)
+}
+`,
+		},
+		list: []unattendedCaller{{file: "p/borrow.go", helper: "borrow", calls: 0, why: "a control",
+			wrappers: []unattendedWrapper{{name: "writeAs", calls: 0}}}},
+		want: "writeAs is listed as a wrapper of borrow (p/borrow.go), but no function of that name in p reaches borrow",
+	},
+	{
+		name: "an exported wrapper, whose callers elsewhere count nowhere",
+		files: map[string]string{
+			"p/borrow.go": unattendedBorrow,
+			"p/wrap.go": `package p
+
+func BorrowAs(ctx context.Context, owner, account string) context.Context { return borrow(ctx, owner, account) }
+`,
+		},
+		list: []unattendedCaller{{file: "p/borrow.go", helper: "borrow", calls: 1, why: "a control",
+			wrappers: []unattendedWrapper{{name: "BorrowAs", calls: 0}}}},
+		want: "BorrowAs (p/borrow.go) is exported",
+	},
+	{
+		name: "a direct caller whose call sits in a function that hands the marked context back",
+		files: map[string]string{
+			"d/give.go": `package d
+
+func give(ctx context.Context) context.Context { return auth.ContextWithUnattendedAccount(ctx, "a") }
+`,
+			"d/use.go": `package d
+
+func use(ctx context.Context) { _ = give(ctx); _ = give(ctx) }
+`,
+		},
+		list: []unattendedCaller{{file: "d/give.go", calls: 1, why: "a control"}},
+		want: "d/give.go:3 calls auth.ContextWithUnattendedAccount in give, which returns a context",
+	},
+	{
+		name:  "a function counted twice in one entry",
+		files: unattendedBorrowCallers,
+		list: []unattendedCaller{{file: "p/borrow.go", helper: "borrow", calls: 2, why: "a control",
+			wrappers: []unattendedWrapper{{name: "borrow", calls: 2}}}},
+		want: "p/borrow.go: borrow is counted twice in its entry",
+	},
+	{
+		name: "wrappers listed with no helper",
+		files: map[string]string{
+			"d/direct.go": `package d
+
+func one(ctx context.Context) { _ = auth.ContextWithUnattendedAccount(ctx, "a") }
+`,
+		},
+		list: []unattendedCaller{{file: "d/direct.go", calls: 1, why: "a control",
+			wrappers: []unattendedWrapper{{name: "one", calls: 0}}}},
+		want: "d/direct.go: its entry lists wrappers but names no helper",
+	},
+}
+
+// unattendedWrapped is a component's one borrow with two wrappers over it, as
+// integrations/calls has them: borrowAs hands the marked context back (asOwner,
+// rowsAs) and writeAs writes with it and hands nothing back (writeAs, readAs).
+// borrow has one call site, borrowAs two (writeAs and work) and writeAs two
+// (work and more).
+var unattendedWrapped = map[string]string{
+	"p/borrow.go": unattendedBorrow,
+	"p/wrap.go": `package p
+
+func borrowAs(ctx context.Context, owner, account string) (context.Context, bool) {
+	return borrow(ctx, owner, account), true
+}
+
+func (s *store) writeAs(ctx context.Context, owner, account, call string) error {
+	owned, _ := borrowAs(ctx, owner, account)
+	return s.write(owned, call)
+}
+`,
+	"p/work.go": `package p
+
+func (s *store) work(ctx context.Context, site siteRef) (string, error) {
+	owned, _ := borrowAs(ctx, site.owner, site.account)
+	return owner(owned), s.writeAs(ctx, site.owner, site.account, "mutation x()")
+}
+
+func (s *store) more(ctx context.Context, site siteRef) error {
+	return s.writeAs(ctx, site.owner, site.account, "mutation y()")
+}
+`,
+}
+
+// unattendedWrappedList is unattendedWrapped's entry, with the two wrappers'
+// counts given.
+func unattendedWrappedList(borrowAs, writeAs int) []unattendedCaller {
+	return []unattendedCaller{{file: "p/borrow.go", helper: "borrow", calls: 1, why: "a control",
+		wrappers: []unattendedWrapper{{name: "borrowAs", calls: borrowAs}, {name: "writeAs", calls: writeAs}}}}
+}
+
+// unattendedWithFile is files with one more.
+func unattendedWithFile(files map[string]string, path, src string) map[string]string {
+	out := map[string]string{path: src}
+	for p, s := range files {
+		out[p] = s
+	}
+	return out
 }
 
 // unattendedGateInputs reads what the check needs from the tree: every tracked
 // non-test Go file that names the mark, and every one in a helper's directory
-// that names that helper. A file that names neither cannot call either, so the
-// check is the same as over every file, without parsing three thousand.
+// that names that helper or one of its wrappers. A file that names none of them
+// cannot call one, so the check is the same as over every file, without parsing
+// three thousand.
 func unattendedGateInputs(t *testing.T, list []unattendedCaller) map[string][]byte {
 	t.Helper()
 	helpersIn := map[string][]string{}
@@ -422,6 +642,9 @@ func unattendedGateInputs(t *testing.T, list []unattendedCaller) map[string][]by
 		if c.helper != "" {
 			dir := path.Dir(c.file)
 			helpersIn[dir] = append(helpersIn[dir], c.helper)
+			for _, w := range c.wrappers {
+				helpersIn[dir] = append(helpersIn[dir], w.name)
+			}
 		}
 	}
 	files := map[string][]byte{}
@@ -453,6 +676,19 @@ type unattendedSite struct {
 	// in is the name of the function or method the call sits in; "" at package
 	// level.
 	in string
+	// inGivesContext is true when that function returns a context.Context.
+	inGivesContext bool
+}
+
+// unattendedFunc is one function or method a file declares with a body.
+type unattendedFunc struct {
+	name string
+	line int
+	// givesContext is true when one of its results is a context.Context, the
+	// only way a function hands a marked borrow back to its caller.
+	givesContext bool
+	// calls holds the name of every function its body calls.
+	calls map[string]bool
 }
 
 // unattendedFacts is what the check reads from one file.
@@ -462,6 +698,8 @@ type unattendedFacts struct {
 	definesMark bool
 	// calls counts the file's call sites by the name of the function called.
 	calls map[string]int
+	// funcs is every function and method the file declares with a body.
+	funcs []unattendedFunc
 }
 
 // unattendedProblems is the check: every way files break list, one sentence
@@ -499,6 +737,9 @@ func unattendedProblems(files map[string][]byte, list []unattendedCaller) []stri
 		if strings.TrimSpace(c.why) == "" {
 			problems = append(problems, fmt.Sprintf("%s: its entry on the list gives no reason, and the reason is what the owner is told", c.file))
 		}
+		if c.helper == "" && len(c.wrappers) != 0 {
+			problems = append(problems, fmt.Sprintf("%s: its entry lists wrappers but names no helper for them to wrap", c.file))
+		}
 	}
 
 	for _, p := range paths {
@@ -530,6 +771,17 @@ func unattendedProblems(files map[string][]byte, list []unattendedCaller) []stri
 				problems = append(problems, fmt.Sprintf("%s calls auth.%s %d times; its entry on the list says %d",
 					c.file, unattendedMark, len(got.marks), c.calls))
 			}
+			// A direct call is counted in its file alone, which is right only
+			// while the function it sits in keeps the marked context to
+			// itself. One that returns it lends the borrow to every caller,
+			// and none of their calls would count.
+			for _, m := range got.marks {
+				if m.inGivesContext {
+					problems = append(problems, fmt.Sprintf("%s:%d calls auth.%s in %s, which returns a context, so it hands the marked "+
+						"borrow to its callers and none of their calls would count: name %s as the entry's helper",
+						c.file, m.line, unattendedMark, m.in, m.in))
+				}
+			}
 		default:
 			if len(got.marks) == 0 {
 				problems = append(problems, fmt.Sprintf("%s does not call auth.%s: remove its entry from the list",
@@ -545,27 +797,158 @@ func unattendedProblems(files map[string][]byte, list []unattendedCaller) []stri
 						c.file, m.line, unattendedMark, in, c.helper))
 				}
 			}
-			dir, n := path.Dir(c.file), 0
-			for _, p := range paths {
-				if path.Dir(p) == dir && facts[p] != nil {
-					n += facts[p].calls[c.helper]
-				}
-			}
-			if n != c.calls {
+			dir := path.Dir(c.file)
+			if n := unattendedCallSites(paths, facts, dir, c.helper); n != c.calls {
 				problems = append(problems, fmt.Sprintf("%s (%s) has %d call sites in %s outside tests; its entry on the list says %d",
 					c.helper, c.file, n, dir, c.calls))
+			}
+			problems = append(problems, unattendedWrapperProblems(paths, facts, c)...)
+		}
+	}
+	return problems
+}
+
+// unattendedCallSites is the number of call sites of name in dir's files,
+// outside tests, by name.
+func unattendedCallSites(paths []string, facts map[string]*unattendedFacts, dir, name string) int {
+	n := 0
+	for _, p := range paths {
+		if path.Dir(p) == dir && facts[p] != nil {
+			n += facts[p].calls[name]
+		}
+	}
+	return n
+}
+
+// unattendedWrapperProblems checks what an entry with a helper counts beside
+// it: each wrapper's call sites, that every wrapper reaches the helper through
+// the functions the entry counts (so a function that does not hand the borrow
+// on cannot be listed in place of one that does), that none of them is
+// exported, and that every function of the directory handing the marked
+// context back to its callers is counted.
+func unattendedWrapperProblems(paths []string, facts map[string]*unattendedFacts, c unattendedCaller) []string {
+	var problems []string
+	dir := path.Dir(c.file)
+	type located struct {
+		unattendedFunc
+		file string
+	}
+	var funcs []located
+	for _, p := range paths {
+		if path.Dir(p) != dir || facts[p] == nil {
+			continue
+		}
+		for _, f := range facts[p].funcs {
+			funcs = append(funcs, located{f, p})
+		}
+	}
+
+	counted := map[string]bool{c.helper: true}
+	for _, w := range c.wrappers {
+		if counted[w.name] {
+			problems = append(problems, fmt.Sprintf("%s: %s is counted twice in its entry", c.file, w.name))
+		}
+		counted[w.name] = true
+		if n := unattendedCallSites(paths, facts, dir, w.name); n != w.calls {
+			problems = append(problems, fmt.Sprintf("%s (a wrapper of %s, %s) has %d call sites in %s outside tests; its entry on the list says %d",
+				w.name, c.helper, c.file, n, dir, w.calls))
+		}
+	}
+	for _, name := range append([]string{c.helper}, unattendedWrapperNames(c)...) {
+		if ast.IsExported(name) {
+			problems = append(problems, fmt.Sprintf("%s (%s) is exported, so its callers in other directories count nowhere: "+
+				"unexport it, or count it where it is called", name, c.file))
+		}
+	}
+
+	// Reach: a wrapper hands the helper's borrow on only if some function of
+	// its name calls the helper, or a wrapper that does.
+	reached := map[string]bool{c.helper: true}
+	for grew := true; grew; {
+		grew = false
+		for _, w := range c.wrappers {
+			if reached[w.name] {
+				continue
+			}
+			for _, f := range funcs {
+				if f.name == w.name && unattendedCallsAny(f.calls, reached) {
+					reached[w.name], grew = true, true
+					break
+				}
+			}
+		}
+	}
+	for _, w := range c.wrappers {
+		if !reached[w.name] {
+			problems = append(problems, fmt.Sprintf("%s is listed as a wrapper of %s (%s), but no function of that name in %s reaches %s "+
+				"through the functions its entry counts: remove it from the entry, or list what it goes through",
+				w.name, c.helper, c.file, dir, c.helper))
+		}
+	}
+
+	// A function that returns a context and calls a counted function that
+	// returns one hands the marked context back to its own callers. Unless it
+	// is counted itself, a new borrow through it changes no count.
+	gives := map[string]bool{}
+	for _, f := range funcs {
+		if f.givesContext && counted[f.name] {
+			gives[f.name] = true
+		}
+	}
+	for _, f := range funcs {
+		if !f.givesContext || counted[f.name] {
+			continue
+		}
+		for _, via := range unattendedSortedNames(f.calls) {
+			if gives[via] {
+				problems = append(problems, fmt.Sprintf("%s:%d: %s returns a context and gets it from %s, so it hands the marked borrow to its "+
+					"callers, whose calls this gate would not count: list it among the wrappers of %s (%s) with its call sites",
+					f.file, f.line, f.name, via, c.helper, c.file))
+				break
 			}
 		}
 	}
 	return problems
 }
 
+// unattendedWrapperNames is an entry's wrappers by name.
+func unattendedWrapperNames(c unattendedCaller) []string {
+	names := make([]string, 0, len(c.wrappers))
+	for _, w := range c.wrappers {
+		names = append(names, w.name)
+	}
+	return names
+}
+
+// unattendedCallsAny reports whether calls names any function in set.
+func unattendedCallsAny(calls, set map[string]bool) bool {
+	for name := range calls {
+		if set[name] {
+			return true
+		}
+	}
+	return false
+}
+
+// unattendedSortedNames is a set's names in order, so a report is the same on
+// every run.
+func unattendedSortedNames(set map[string]bool) []string {
+	names := make([]string, 0, len(set))
+	for name := range set {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
 // readUnattendedFacts walks one parsed file: its calls of the mark, with the
-// function each sits in, whether it declares the mark, and its call sites by
-// name.
+// function each sits in, whether it declares the mark, its call sites by name,
+// and each function it declares with what that function calls and whether it
+// returns a context.
 func readUnattendedFacts(fset *token.FileSet, f *ast.File) *unattendedFacts {
 	facts := &unattendedFacts{calls: map[string]int{}}
-	visit := func(in string, root ast.Node) {
+	visit := func(in string, givesContext bool, root ast.Node) map[string]bool {
+		called := map[string]bool{}
 		ast.Inspect(root, func(n ast.Node) bool {
 			call, ok := n.(*ast.CallExpr)
 			if !ok {
@@ -576,26 +959,53 @@ func readUnattendedFacts(fset *token.FileSet, f *ast.File) *unattendedFacts {
 				return true
 			}
 			facts.calls[name]++
+			called[name] = true
 			if name == unattendedMark {
-				facts.marks = append(facts.marks, unattendedSite{line: fset.Position(call.Pos()).Line, in: in})
+				facts.marks = append(facts.marks, unattendedSite{line: fset.Position(call.Pos()).Line, in: in, inGivesContext: givesContext})
 			}
 			return true
 		})
+		return called
 	}
 	for _, decl := range f.Decls {
 		fn, ok := decl.(*ast.FuncDecl)
 		if !ok {
-			visit("", decl)
+			visit("", false, decl)
 			continue
 		}
 		if fn.Recv == nil && fn.Name.Name == unattendedMark {
 			facts.definesMark = true
 		}
 		if fn.Body != nil {
-			visit(fn.Name.Name, fn.Body)
+			gives := resultsCarryContext(fn.Type)
+			facts.funcs = append(facts.funcs, unattendedFunc{
+				name:         fn.Name.Name,
+				line:         fset.Position(fn.Pos()).Line,
+				givesContext: gives,
+				calls:        visit(fn.Name.Name, gives, fn.Body),
+			})
 		}
 	}
 	return facts
+}
+
+// resultsCarryContext reports whether one of a function's results is a
+// context.Context, written as the package spells it everywhere here. A
+// context under an import alias, or behind a named type, reads as none.
+func resultsCarryContext(ft *ast.FuncType) bool {
+	if ft == nil || ft.Results == nil {
+		return false
+	}
+	for _, field := range ft.Results.List {
+		sel, ok := field.Type.(*ast.SelectorExpr)
+		if !ok || sel.Sel.Name != "Context" {
+			continue
+		}
+		if pkg, ok := sel.X.(*ast.Ident); ok && pkg.Name == "context" {
+			return true
+		}
+	}
+	return false
 }
 
 // calledFunctionName is the name of the function a call calls: f in f(x),

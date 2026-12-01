@@ -3907,45 +3907,6 @@ QueryClient.prototype.enablePackageDeployables = function (this: QueryClient, ar
   return this.executeNamed("enablePackageDeployables", buildEnablePackageDeployables(args), opts);
 };
 
-/** ENGINE: enqueue a send run. One row per campaign, id = the campaign's bare short id, so a restart lands on the same timeline rather than accumulating runs.
-campaignOwnerUserId is the field that decides whose authority the worker borrows, so it is worth being explicit about where it comes from: the `campaignStartSend` builtin reads the campaign row UNDER THE CALLER'S OWN ACTOR and copies the owner off that row. A caller can therefore only ever enqueue a job only after a readable campaign and organization update permission have been verified. Nothing in this mutation's arguments is trusted to say who owns anything.
-`status` exists so ONE mutation covers both ways a job is created (memql#3459): 'queued' for a send starting now, 'scheduled' for one committed to a time. It defaults to 'queued' via ?? rather than being required, so every existing caller is unchanged and the shortest spelling is still the one that sends now. A 'scheduled' job is inert until the worker promotes it.
-clusterOwner tier, so no actor and no owner stamp: these rows have no owner, and reaching them at all requires the engine's own operator identity. */
-// Bound concept: v1:campaigns:sendJob (machine-readable: BoundConcepts["enqueueCampaignSend"] in generated_concepts.ts).
-export interface EnqueueCampaignSendArgs {
-  templateSnapshot?: Record<string, unknown>;
-  campaignId: string;
-  campaignOwnerUserId: string;
-  campaignAccountId?: string;
-  audienceId: string;
-  templateId: string;
-  status?: string;
-  scheduledAt?: string;
-}
-
-export function buildEnqueueCampaignSend(args: EnqueueCampaignSendArgs): string {
-  const parts: string[] = [];
-  if (args.templateSnapshot !== undefined) parts.push("templateSnapshot: " + renderMemQLValue(args.templateSnapshot));
-  parts.push("campaignId: " + renderMemQLValue(args.campaignId));
-  parts.push("campaignOwnerUserId: " + renderMemQLValue(args.campaignOwnerUserId));
-  if (args.campaignAccountId !== undefined) parts.push("campaignAccountId: " + renderMemQLValue(args.campaignAccountId));
-  parts.push("audienceId: " + renderMemQLValue(args.audienceId));
-  parts.push("templateId: " + renderMemQLValue(args.templateId));
-  if (args.status !== undefined) parts.push("status: " + renderMemQLValue(args.status));
-  if (args.scheduledAt !== undefined) parts.push("scheduledAt: " + renderMemQLValue(args.scheduledAt));
-  return "mutation enqueueCampaignSend(" + parts.join(", ") + ")";
-}
-
-declare module "./query.js" {
-  interface QueryClient {
-    enqueueCampaignSend(args: EnqueueCampaignSendArgs, opts?: QueryCallOptions): Promise<Result>;
-  }
-}
-
-QueryClient.prototype.enqueueCampaignSend = function (this: QueryClient, args: EnqueueCampaignSendArgs = {} as EnqueueCampaignSendArgs, opts?: QueryCallOptions): Promise<Result> {
-  return this.executeNamed("enqueueCampaignSend", buildEnqueueCampaignSend(args), opts);
-};
-
 /** Expire a pending access request (status=expired). */
 // Bound concept: v1:identity:accessRequest (machine-readable: BoundConcepts["expireAccessRequest"] in generated_concepts.ts).
 export interface ExpireAccessRequestArgs {
@@ -8377,52 +8338,6 @@ declare module "./query.js" {
 
 QueryClient.prototype.updateRoutingPolicy = function (this: QueryClient, args: UpdateRoutingPolicyArgs = {} as UpdateRoutingPolicyArgs, opts?: QueryCallOptions): Promise<Result> {
   return this.executeNamed("updateRoutingPolicy", buildUpdateRoutingPolicy(args), opts);
-};
-
-/** ENGINE: stamp a send job's progress or lifecycle transition. Called by the drain worker after each batch and on every terminal outcome. clusterOwner tier. */
-// Bound concept: v1:campaigns:sendJob (machine-readable: BoundConcepts["updateSendJob"] in generated_concepts.ts).
-export interface UpdateSendJobArgs {
-  versionTime?: string;
-  sendJobId: string;
-  status?: string;
-  recipientCount?: number;
-  sentCount?: number;
-  skippedCount?: number;
-  failedCount?: number;
-  lastError?: string;
-  startedAt?: string;
-  completedAt?: string;
-  throttledUntil?: string;
-  rosterCursor?: string;
-  rosterOutstanding?: boolean;
-}
-
-export function buildUpdateSendJob(args: UpdateSendJobArgs): string {
-  const parts: string[] = [];
-  if (args.versionTime !== undefined) parts.push("versionTime: " + renderMemQLValue(args.versionTime));
-  parts.push("sendJobId: " + renderMemQLValue(args.sendJobId));
-  if (args.status !== undefined) parts.push("status: " + renderMemQLValue(args.status));
-  if (args.recipientCount !== undefined) parts.push("recipientCount: " + renderMemQLValue(args.recipientCount));
-  if (args.sentCount !== undefined) parts.push("sentCount: " + renderMemQLValue(args.sentCount));
-  if (args.skippedCount !== undefined) parts.push("skippedCount: " + renderMemQLValue(args.skippedCount));
-  if (args.failedCount !== undefined) parts.push("failedCount: " + renderMemQLValue(args.failedCount));
-  if (args.lastError !== undefined) parts.push("lastError: " + renderMemQLValue(args.lastError));
-  if (args.startedAt !== undefined) parts.push("startedAt: " + renderMemQLValue(args.startedAt));
-  if (args.completedAt !== undefined) parts.push("completedAt: " + renderMemQLValue(args.completedAt));
-  if (args.throttledUntil !== undefined) parts.push("throttledUntil: " + renderMemQLValue(args.throttledUntil));
-  if (args.rosterCursor !== undefined) parts.push("rosterCursor: " + renderMemQLValue(args.rosterCursor));
-  if (args.rosterOutstanding !== undefined) parts.push("rosterOutstanding: " + renderMemQLValue(args.rosterOutstanding));
-  return "mutation updateSendJob(" + parts.join(", ") + ")";
-}
-
-declare module "./query.js" {
-  interface QueryClient {
-    updateSendJob(args: UpdateSendJobArgs, opts?: QueryCallOptions): Promise<Result>;
-  }
-}
-
-QueryClient.prototype.updateSendJob = function (this: QueryClient, args: UpdateSendJobArgs = {} as UpdateSendJobArgs, opts?: QueryCallOptions): Promise<Result> {
-  return this.executeNamed("updateSendJob", buildUpdateSendJob(args), opts);
 };
 
 /** Edit a sending identity's presentation and tie. Deliberately does not accept `status`: enabling and disabling an identity is a deliverability decision with a send-time consequence, and `setSenderIdentityStatus` is the call that makes it, so the two never overlap in what they accept. */

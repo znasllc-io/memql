@@ -55,6 +55,10 @@ type siteAccountReader interface {
 // yet a row this person owns, and the mark must not make a member look like the owner. The
 // access and calls handlers compare again; the shopper surface had no comparison of its
 // own until this one.
+//
+// A NEW CALLER is a new surface reading a site marked, and changes this function's count
+// on the gate's list (unattended_callers_test.go at the repository root, which asks the
+// owner's decision for every caller).
 func readSiteAsOwner(ctx context.Context, engine server.MemQLExecutor, siteID, owner string, read func(context.Context) context.Context) (map[string]any, context.Context, error) {
 	siteID, owner = memql.BareShortId(strings.TrimSpace(siteID)), memql.BareShortId(strings.TrimSpace(owner))
 	if siteID == "" || owner == "" || engine == nil {

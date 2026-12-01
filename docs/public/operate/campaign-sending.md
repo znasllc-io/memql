@@ -1120,8 +1120,13 @@ owner is outside its organization keeps running in their name and nobody in the
 organization can do either; a Developer the organization placed does not even read
 another developer's rule (`TestSomebodyElseInTheAccountCannotArmARuleWhoseOwnerIsOutside`).
 The owner can still fire their own rule through a borrow that is not their own
-signed-in session, such as their agent. A send made by hand that names a rule is
-retried as the rule's mail. How ownership of a rule should move is not decided.
+signed-in session, such as their agent. Nothing gates the fire builtin to the
+generated automation, so anybody who can read a rule can call it directly, with
+an event of their own, and send the rule's mail in their own name, unmarked, as
+before client approval
+(`TestAnybodyWhoReadsARuleFiresItAsThemselvesByACallOfTheBuiltin`). A send made
+by hand that names a rule is retried as the rule's mail. How ownership of a rule
+should move is not decided.
 
 An email rule fires once, on the replica where its triggering write happened, and
 the limits its runs draw on (10 concurrent runs and the automation execution
@@ -1301,7 +1306,11 @@ non-goal. This is oversight, not sharing.
 
 The four engine concepts (`sendJob`, `suppression`, `reputationWindow`,
 `warmupState`) stay `clusterOwner`-tier and are not readable by an ordinary
-operator at all.
+operator at all. The send job is also written only by the engine: its two
+writes (`enqueueCampaignSend`, `updateSendJob`) are `@serverOnly`, because the
+tier admits the cluster owner's own session and the operator credential, and
+the drain carries a job out under the owner and organization it names
+(`TestNoCallerWritesTheSendQueue`).
 
 ### Client opt-outs belong to the organization
 
