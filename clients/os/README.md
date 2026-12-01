@@ -1874,7 +1874,8 @@ rules rather than repetitions of the five before it.
   issue's answer carries no invitation id, so an invitation just sent can be
   withdrawn only once that re-read has listed it.
   `test/accounts/ownerChange.test.tsx`; the QA scene is `qa/accounts-owner-change.html`
-  (`who=primary|owner`, `pending=true`, `mode`, `width=narrow`).
+  (`who=primary|owner|self`, `self` being the cluster's owner on the primary
+  account; `pending=true`, `mode`, `width=narrow`).
 
 - **A REFUSAL IS NOT A ZERO.** `invitationsForAccount` carries
   `@requiresRank("developer")`, so below that floor the engine refuses the read.

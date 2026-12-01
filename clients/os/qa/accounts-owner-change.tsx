@@ -15,10 +15,11 @@ import "../src/styles/index.css";
 
 // Local fixtures only: every answer is in memory, nothing is sent anywhere.
 // Replacing a client account's owner on the People tab (client approval, step 2,
-// Task C5). Parameters: who=primary|owner (the primary owner outside the
-// account, or the account's own owner), pending=true (an owner invitation is
-// waiting), mode=light|dark, width=narrow. The tab opens itself; press
-// "Transfer ownership" to see the panel.
+// Task C5). Parameters: who=primary|owner|self (the primary owner outside the
+// account, the account's own owner, or the cluster's owner on the PRIMARY
+// account, which is handed on with no preview), pending=true (an owner
+// invitation is waiting), mode=light|dark, width=narrow. The tab opens itself;
+// press "Transfer ownership" to see the panel.
 const params = new URLSearchParams(location.search);
 document.documentElement.dataset.theme = params.get("mode") === "light" ? "light" : "dark";
 document.documentElement.dataset.osTheme = "graphite";
@@ -26,8 +27,11 @@ applyPackStyles([]);
 setEffectiveCapabilities(seededAccessFor("owner"));
 globalThis.fetch = async () => Response.json({ error: "This local fixture does not contact services." }, { status: 403 });
 
-const primary = params.get("who") !== "owner";
-const owner = { id: "owner", name: "Dana Reyes", email: "dana@acme.example", role: "owner", apps: [] };
+const self = params.get("who") === "self";
+const primary = !self && params.get("who") !== "owner";
+// On the primary account the reader is its owner, signed in as "me" (withSession).
+const owner = { id: self ? "me" : "owner", name: "Dana Reyes", email: "dana@acme.example", role: "owner", apps: [] };
+const accountName = self ? "Our Studio" : "Acme Consulting";
 const people = [
   owner,
   { id: "ada", name: "Ada Park", email: "ada@acme.example", role: "admin", apps: [] },
@@ -36,15 +40,16 @@ const people = [
 ];
 const pending = params.get("pending") === "true";
 const access = accountAccessFixture({
-  accountId: "a1", people, ownerUserId: "owner",
+  accountId: self ? "self" : "a1", primary: self, people, ownerUserId: owner.id,
   ...(primary ? { actorRole: "", inAccount: false, canManageMembers: false, seesPeople: true, canTransfer: true, canReplaceOwner: true } : { canReplaceOwner: false }),
   ownerInvitationPending: pending,
   invitations: pending ? [{ id: "inv-owner", email: "newcomer@acme.example", expiresAt: "2030-01-01T00:00:00Z", groupIds: ["acct-a1"], accountRole: "owner" }] : [],
 });
 const conn = fakeConnection({
-  clientAccountsAll: [accountRow({ id: "a1", ownerUserId: "owner" })],
+  clientAccountsAll: [accountRow({ id: self ? "self" : "a1", name: accountName, ownerUserId: owner.id })],
   accountAccess: access as never,
-  ownerChangePreview: (call: string) => call.includes('"sam"')
+  // The primary account is left to the harness, which refuses its preview as the engine does.
+  ownerChangePreview: self ? undefined : (call: string) => call.includes('"sam"')
     ? { allowed: false, refusal: "account_transfer_refused: a client account's owner cannot be on the cluster's own staff", rendered: true, notices: [] }
     : { allowed: true, refusal: "", rendered: true, notices: [
       ...(primary ? [{ to: { name: "Dana Reyes", email: "dana@acme.example" }, kind: "owner-replaced-previous", subject: "You are no longer the owner of Acme Consulting", text: "The cluster's owner has handed Acme Consulting to someone else.\nYour place in it is now Developer, so you keep your work." }] : []),
@@ -60,7 +65,7 @@ function Fixture() {
   const content = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const open = setInterval(() => {
-      const row = [...document.querySelectorAll("button")].find(b => b.textContent?.includes("Acme Consulting"));
+      const row = [...document.querySelectorAll("button")].find(b => b.textContent?.includes(accountName));
       if (row) { clearInterval(open); row.click(); setTimeout(() => [...document.querySelectorAll("nav button")].find(b => b.textContent === "People")?.click(), 150); }
     }, 100);
     return () => clearInterval(open);
