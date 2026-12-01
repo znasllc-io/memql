@@ -1040,9 +1040,15 @@ mutation processingRate saveCallsProcessingRate {
  roomId string!
  rateSecond int!
  rateCount int!
+ /// The transcript's receive sequence; every write carries it as read, since a version is a whole row.
+ transcriptSequence int
+ /// The transcript's saved text bytes so far.
+ transcriptBytes int
+ /// When the transcript reached its segment or text bound, set once.
+ transcriptLimitAt datetime
  }
  insert {
- accept { siteId, roomId, rateSecond, rateCount }
+ accept { siteId, roomId, rateSecond, rateCount, transcriptSequence, transcriptBytes, transcriptLimitAt }
  stamp { id: args.stateId, ownerUserId: actor.userId, createdAt: args.versionTime }
  }
 }

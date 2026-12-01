@@ -60,6 +60,11 @@ import (
 //     in line at its own arrival (serverLoad.queue). A seat already in is no failure; one
 //     that left or was removed is ErrConflict (not_waiting).
 //   - end deletes the media room, then ends the call (endRows).
+//   - stop_transcription stops a transcribed call's transcription for everyone and the rest
+//     of the call, under the room gate: the transcript state becomes stopped, and a lease
+//     holding speech is revoked and its sampler disconnected, so the worker loses the media at
+//     once (transcript_capture.go). A host can stop it, never start it; a second stop is no
+//     failure, and a call that is not transcribed refuses it transcription_not_on.
 //
 // # The roster
 //
@@ -223,6 +228,8 @@ func (s *Service) Host(ctx context.Context, sess callrules.Session, req callrule
 		return s.setLock(ctx, h, action == callrules.HostLock)
 	case callrules.HostAdmit:
 		return s.admit(ctx, h, target)
+	case callrules.HostStopTranscription:
+		return s.stopTranscription(ctx, h)
 	}
 	return s.end(ctx, h)
 }
@@ -424,6 +431,13 @@ func (s *Service) SessionCall(ctx context.Context, sess callrules.Session) (call
 		// provider effects or infers disconnection from a committed revocation.
 		cleanup := s.mediaCleanupStatus(fresh, *room)
 		out.MediaCleanup = &cleanup
+		// A transcribed call tells each seat its transcript's status and the history entry
+		// of the seat's own Callkey for the call (transcriptCallStatus), so a page that
+		// leaves the call can still ask for the transcript.
+		out.Transcript, err = s.transcriptCallStatus(fresh, *room, *seat, pepper)
+		if err != nil {
+			return none, err
+		}
 	}
 	if seat.Host && seat.occupying() {
 		out.Host = true

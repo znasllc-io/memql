@@ -37,7 +37,8 @@ type processingBundle struct {
 // across providers until their receive path is independently qualified.
 const processingVisualPublicationLimit = 10
 
-// Results are ephemeral. Refuse run contexts before parsing anything because a
+// Results are ephemeral to a run: only a transcribed call's segments are saved, natively, as
+// its transcript (transcript_capture.go). Refuse run contexts before parsing anything because a
 // run journal persists its statements and results, including tokens or captions.
 func (i *Integration) processingOperator(ctx context.Context, args map[string]any, allowed ...string) (*siteView, string, error) {
 	if e := refuseInARun(ctx, "Processing is available only to the trusted worker outside runs."); e != nil {
@@ -183,6 +184,11 @@ func processingInteger(v any) (int64, bool) {
 // it changes in place. A departure needs no forced disconnect because the departed
 // publisher's media is gone; a withdrawal still disconnects, because that is the guarantee a
 // worker loses media it lost authority for.
+//
+// COVERAGE AND PAUSES. Every grant and no-track answer advances the journal's CoveredUntil
+// (never a capacity refusal); one that comes more than TranscriptPauseThreshold after it first
+// notes the uncovered time somebody could have been transcribed in as a transcript pause
+// (noteUncoveredSpeech, Task E5).
 func (s *Service) processingLease(ctx context.Context, site callrules.SiteRef, roomID, actor, leaseID string, reset bool, maxTracks int) (processingBundle, error) {
 	none := processingBundle{}
 	fresh := memql.ContextWithFreshRead(ctx)
@@ -317,6 +323,12 @@ func (s *Service) processingLease(ctx context.Context, site callrules.SiteRef, r
 		if j.Reason != reason {
 			j.Reason, changed = reason, true
 		}
+		// A worker back after an outage may find nothing to lease (the speakers left or
+		// unpublished meanwhile); the time it was away while somebody could have been
+		// transcribed is noted all the same, before this answer covers the room again.
+		if e = s.noteUncoveredSpeech(fresh, *room, seats, authority, transcript, j.CoveredUntil, now); e != nil {
+			return none, e
+		}
 		// The worker asked and nothing was there: the room is covered. Written at most
 		// about every fifteen seconds, since a worker retries an empty room each second.
 		if j.CoveredUntil.Before(now.Add(processingTTL / 2)) {
@@ -372,6 +384,15 @@ func (s *Service) processingLease(ctx context.Context, site callrules.SiteRef, r
 	}
 	j.Reason = reason
 	j.Lease.Tracks = tracks
+	// PAUSE ON GRANT (design section 3, "Gaps"; transcript_capture.go). The grant ends any
+	// time nothing covered the room: before it advances CoveredUntil, the uncovered stretch in
+	// which somebody could have been transcribed is noted on the transcript as a pause, when
+	// longer than TranscriptPauseThreshold. The note is written before the journal, so a
+	// journal write that fails leaves the next attempt to extend the same pause rather than
+	// lose it (addTranscriptGap merges a retried note).
+	if e = s.noteUncoveredSpeech(fresh, *room, seats, authority, transcript, j.CoveredUntil, now); e != nil {
+		return none, e
+	}
 	if j.Lease.ExpiresAt.After(j.CoveredUntil) {
 		j.CoveredUntil = j.Lease.ExpiresAt
 	}

@@ -659,7 +659,7 @@ concept processingReceipt {
  @relationship(type="references", as="processingReceiptRoom", field="roomId", target=room, direction="outgoing")
 }
 
-/// Compact room-wide publication rate counter, serialized by the native room gate.
+/// Compact room-wide publication rate counter and, for a transcribed call, its transcript's receive sequence, saved bytes and bound time, serialized by the native room gate. No message text or observations.
 // @no-displayCard: private replay hashes and rate counters have no client-visible content or meaningful human-facing primary slot.
 @serverWritten
 @rowAuthz(owner="ownerUserId", clusterOwner)

@@ -545,6 +545,11 @@ func TestLeaseAndPublishAcrossReplicas(t *testing.T) {
 	requirePublished(t, out, err, "A accepts the guest B admitted")
 	require.Len(t, media.packets, 2)
 	require.False(t, samplerRemoved(cw, room, onA.MediaIdentity))
+	// Task E5: each segment is saved once, under the room's receive sequence, whichever
+	// replica took it; the duplicate on A saved nothing new.
+	require.Equal(t, 2, savedSegmentVersions(t, cw, room))
+	require.Equal(t, hostMic.TrackID, segmentAt(t, cw, room, 1).TrackID)
+	require.Equal(t, "TR_guest_mic", segmentAt(t, cw, room, 2).TrackID)
 }
 
 // TestReturningTrackTakesANewEpoch: a track that leaves the lease and comes back carries a

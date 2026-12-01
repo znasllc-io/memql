@@ -29,8 +29,10 @@ const (
 	TranscriptReaderLimit = 1_000
 	// TranscriptReadPage is the segments one read returns.
 	TranscriptReadPage = 200
-	// TranscriptPauseThreshold is the silence from a leased track that is recorded as a
-	// "paused" gap rather than as ordinary speech spacing.
+	// TranscriptPauseThreshold is how long the media worker may leave a room uncovered, while
+	// somebody in the call could be transcribed, before the transcript notes the time as a
+	// "paused" gap; a shorter lapse is renewal jitter, not an outage (Task E5's pause rule,
+	// integrations/calls transcript_capture.go).
 	TranscriptPauseThreshold = 20 * time.Second
 	// ProcessingSpeechGrace is how long after a speech track leaves the lease (its
 	// speaker left, its publication vanished, or the call ended) the engine still
@@ -62,7 +64,8 @@ func ValidTranscriptNotice(v string) bool {
 }
 
 // TranscriptGap marks time a reader should not take as silence. Kind is "paused",
-// "stopped" or "limit"; From and To are RFC3339 times.
+// "stopped" or "limit"; From and To are RFC3339 times. A "stopped" or "limit" gap has no To:
+// it runs to the end of the call (a stop is final, and past a bound nothing more is saved).
 type TranscriptGap struct {
 	Kind string `json:"kind"`
 	From string `json:"from"`
@@ -101,4 +104,16 @@ func TranscriptSegmentID(roomID string, sequence int64) string {
 // TranscriptDeliveryID is the row id of one reader's email delivery for one call.
 func TranscriptDeliveryID(roomID, keyID string) string {
 	return transcriptDigestID("tdel", roomID, keyID)
+}
+
+// TranscriptCallStatus is a transcribed call's transcript as a seat in it is told, the
+// session's `transcript` field (design sections 1 and 2): Status is "on" while the transcript
+// is open and "stopped" once a host stopped it, StoppedAt (RFC 3339) saying when; a stop
+// cannot be undone in the call. HistoryID is the seat's own Callkey's history entry for the
+// call, which the history transcript actions take, so a page that leaves the call can still
+// ask for the transcript by email.
+type TranscriptCallStatus struct {
+	Status    string `json:"status"`
+	StoppedAt string `json:"stoppedAt,omitempty"`
+	HistoryID string `json:"historyId"`
 }

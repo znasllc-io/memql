@@ -31,6 +31,16 @@ func historyOrder(t time.Time, id string) string {
 	return t.UTC().Format("2006-01-02T15:04:05.000000000Z") + "|" + id
 }
 
+// historySource is the source a call's history entries are keyed by: its booking when it was
+// booked, else its room. roomHistory and a seat's transcript status (transcriptCallStatus)
+// both derive an entry's id from it, so the session names the very entry History lists.
+func historySource(room roomRow) (kind, source string) {
+	if room.ScheduledCallID != "" {
+		return "booking", room.ScheduledCallID
+	}
+	return "room", room.ID
+}
+
 // A projection is per authenticated key, including an anonymous join's unclaimed
 // guest key. Legacy seats without a key have no personal history. Source rows remain operational authority; no
 // participant name, message, note, credential or media pass is copied here.
@@ -38,10 +48,7 @@ func (s *Service) roomHistory(ctx context.Context, site callrules.SiteRef, key s
 	if room.SiteID != site.SiteID || room.OwnerUserID != site.OwnerUserID {
 		return historyRow{}, callrules.ErrNotFound
 	}
-	kind, source := "room", room.ID
-	if room.ScheduledCallID != "" {
-		kind, source = "booking", room.ScheduledCallID
-	}
+	kind, source := historySource(room)
 	role := "guest"
 	if room.KeyID == key {
 		role = "host"

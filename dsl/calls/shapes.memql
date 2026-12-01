@@ -466,6 +466,9 @@ shape processingRate callsProcessingRateFull {
  roomId
  rateSecond
  rateCount
+ transcriptSequence
+ transcriptBytes
+ transcriptLimitAt
 }
 
 @row

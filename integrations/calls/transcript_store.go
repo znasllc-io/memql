@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"slices"
 	"time"
+	"unicode/utf8"
 
 	"github.com/znasllc-io/memql/component/auth"
 	callrules "github.com/znasllc-io/memql/component/calls"
@@ -220,8 +221,13 @@ func transcriptSegmentFromRow(r map[string]any) (transcriptSegment, error) {
 // publish, a replica that lost the reply) and is success; a different segment under the
 // id is refused, because a sequence names one thing for the life of the call. The
 // caller holds the room gate and has already checked the call's segment and byte limits.
+//
+// THE TEXT BOUND COUNTS CHARACTERS, as the concept's @maxLength(4096) does and as a
+// transcript event's text is bounded when it arrives (decodeProcessingEvent), so every text
+// a publish accepts can be saved: the publish saves after its receipt is written, and a save
+// refused for the text alone would fail the duplicate that repairs it on every retry.
 func (s *Store) saveTranscriptSegment(ctx context.Context, owner string, g transcriptSegment) error {
-	if g.RoomID == "" || g.Sequence < 1 || g.ID != callrules.TranscriptSegmentID(g.RoomID, g.Sequence) || g.Text == "" || len(g.Text) > 4096 {
+	if g.RoomID == "" || g.Sequence < 1 || g.ID != callrules.TranscriptSegmentID(g.RoomID, g.Sequence) || g.Text == "" || utf8.RuneCountInString(g.Text) > 4096 {
 		return accountRefusal("processing_unavailable")
 	}
 	existing, e := s.transcriptSegments(ctx, owner, []string{g.ID})

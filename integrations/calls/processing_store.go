@@ -56,8 +56,11 @@ type processingJournal struct {
 	Departed []processingDeparted `json:",omitempty"`
 	// CoveredUntil is how far a worker's answer covers the room: it advances to the lease's
 	// expiry on every grant and on every no-track answer (the worker asked and nothing was
-	// there to process), never on a capacity refusal. The transcript's pause gaps read it
-	// (Tasks E5 and E8): time past it with nothing covering the room is a pause.
+	// there to process), never on a capacity refusal. The transcript's pause gaps read it: a
+	// grant or no-track answer more than TranscriptPauseThreshold past it first notes, as a
+	// pause, the uncovered time somebody could have been transcribed in (noteUncoveredSpeech,
+	// Task E5); one running into the call's end is the close's to note (Task E8, not built
+	// yet).
 	CoveredUntil time.Time
 }
 

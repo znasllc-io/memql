@@ -817,6 +817,11 @@ func (h *callsHandler) serveHost(w http.ResponseWriter, r *http.Request, c calls
 		if !invalid {
 			invalid = !calls.InvitationIdentityWellFormed(*body.Identity)
 		}
+	case body.Action == calls.HostStopTranscription:
+		// The stop acts on the whole call for the rest of it (design 2026-11-29-transcripts
+		// section 1) and names nothing else: a body that names a seat, as if a host could
+		// stop one person's transcription, is a client bug refused before the service.
+		invalid = body.Seat != nil || body.Title != nil || body.Email != nil || body.Token != nil || body.Identity != nil
 	default:
 		invalid = body.Title != nil || body.Email != nil || body.Token != nil || body.Identity != nil
 	}
@@ -1115,6 +1120,11 @@ type callsSessionReply struct {
 	// unverified host's age check; the Callkey client reads it. No details.
 	PendingAgentsAwaitingVerification int                      `json:"pendingAgentsAwaitingVerification,omitempty"`
 	Agents                            []calls.AgentParticipant `json:"agents,omitempty"`
+	// Transcript is there for an occupying seat of a transcribed call and absent
+	// otherwise: `{status: "on"|"stopped", stoppedAt?, historyId}` (calls.TranscriptCallStatus,
+	// design 2026-11-29-transcripts sections 1 and 2). The Callkey client shows the
+	// indicator and the host's stop from it, and keeps historyId for the end screens.
+	Transcript *calls.TranscriptCallStatus `json:"transcript,omitempty"`
 }
 
 // callsRosterReply is a host's roster on the wire: whether the call is locked, the seat ids
@@ -1167,6 +1177,7 @@ func (h *callsHandler) sessionReply(sess calls.Session, call calls.SeatCall) cal
 		Reports:                           call.Reports,
 		Processing:                        call.Processing,
 		MediaCleanup:                      call.MediaCleanup,
+		Transcript:                        call.Transcript,
 	}
 	if !call.CountdownEndsAt.IsZero() {
 		reply.CountdownEndsAt = call.CountdownEndsAt.UTC().Format(time.RFC3339Nano)
