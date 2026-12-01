@@ -344,9 +344,12 @@ concept policy {
   @relationship(type="references", as="siteOwner", field="ownerUserId", target=user, direction="outgoing")
 }
 
-/// One invitation effect, identified by a keyed digest of site, room and canonical recipient.
-/// No address or guest token is stored. The newest receipt lasts as long as its room so retries
-/// after any replica restart cannot send it twice; superseded versions expire after one day.
+/// One email effect of a call: an invitation or booking confirmation, identified by a keyed digest
+/// of site, room and canonical recipient, or one part of a transcript email, identified by the
+/// call, the Callkey and the part. No address, guest token or word of a transcript is stored: a
+/// transcript part's fingerprint names the part, never its text. The newest receipt lasts as long
+/// as its room so retries after any replica restart cannot send it twice, and a transcript part's
+/// is deleted with the transcript 30 days after the call; superseded versions expire after one day.
 // @no-displayCard: Private effect receipt; its public send outcome is returned by the checked host action.
 @serverWritten
 @rowAuthz(owner="ownerUserId", clusterOwner)
