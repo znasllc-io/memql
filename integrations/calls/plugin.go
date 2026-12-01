@@ -126,6 +126,15 @@ type integrationsByName interface {
 	IntegrationByName(name string) memql.IntegrationProvider
 }
 
+// THE PRODUCTION ENGINE IS PINNED TO THE LOOKUP (M2 of the E8 review). mailSenderFor takes the
+// engine as `any` and asserts the lookup at run time, because PluginContext hands the engine
+// over as memql.IntegrationEngineAccess, which does not carry it. app/plugins.go hands over the
+// app's *memql.MemQLEngine, so a rename or a new signature of its IntegrationByName would make
+// that assertion fail silently in production: no sender, every transcript email waiting out its
+// retry window to end not_sent, with every test green (they build the plug-in on a fake engine).
+// This line fails the build instead.
+var _ integrationsByName = (*memql.MemQLEngine)(nil)
+
 // mailSenderFor is the installation's email sender for the integration's own service,
 // resolved from the engine's registry at SEND time, as the campaigns worker (app
 // campaignEmailSender), outbound and the accounts plug-in resolve theirs: on a booting node

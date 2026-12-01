@@ -92,7 +92,10 @@ func rowsAs(ctx context.Context, owner string) (context.Context, bool) {
 	return auth.ContextWithInternalOrigin(owned), true
 }
 
-// clusterRowsAs is the context a media server's load is read under: the cluster acting,
+// clusterRowsAs is the context the calls integration's cluster-wide reads are made under -- a
+// media server's load and its open rooms (loadOn, openRoomsOn), the call a media webhook names
+// (roomForMediaRoom), the server-wide message rate (takeMessageRateOnce) and every deployable's
+// due transcripts (transcriptsDue) -- each a read that names no deployable: the cluster acting,
 // with internal origin, roots only and fresh, as readAsCluster's reads are.
 func clusterRowsAs(ctx context.Context) (context.Context, error) {
 	cluster, err := asCluster(ctx)
