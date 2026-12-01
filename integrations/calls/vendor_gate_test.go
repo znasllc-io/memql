@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	langparser "github.com/znasllc-io/memql/component/language/parser"
+	"github.com/znasllc-io/memql/core/repowalk"
 )
 
 // Owner ruling, 30 November 2026 (Callkey transcripts design, decision 6):
@@ -76,7 +77,10 @@ func goSourceFiles(t *testing.T, root string) []string {
 			return err
 		}
 		if d.IsDir() {
-			if d.Name() == "testdata" {
+			// repowalk.SkipDir is the one repository skip list (memql#3678);
+			// testdata is this gate's own addition, and SkipDir deliberately
+			// leaves it walkable for other walkers.
+			if repowalk.SkipDir(d.Name()) || d.Name() == "testdata" {
 				return filepath.SkipDir
 			}
 			return nil
