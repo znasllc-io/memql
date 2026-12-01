@@ -8,18 +8,30 @@ import { instantToLocal } from "../../src/apps/email/when";
 import { disposeSessionCollections } from "../../src/live/sessionCollections";
 import { CONFIRM_SETTLE_MS } from "../../src/kit/pressHold";
 import { installSeededAccess } from "../seededAccess";
+import { chooseOption } from "../selectControl";
 import { scrollNextPage } from "../scrollNextPage";
 import { rowsResult, withSession } from "../email/harness";
 
 const session = vi.hoisted(() => ({ connection: null as unknown as Connection, linkRead: vi.fn() }));
 vi.mock("../../src/apps/calendar/linkAPI", () => ({ useCallkeyLinkAPI: () => ({ active: true, call: session.linkRead }) }));
 vi.mock("../../src/live/connection", () => ({ useOsConnection: () => session.connection }));
-afterEach(() => { disposeSessionCollections(session.connection); });
+// Set by a test to make the shared calendars' read fail.
+let choicesRefusal: Error | undefined;
+afterEach(() => { disposeSessionCollections(session.connection); choicesRefusal = undefined; });
 
 const day = { year: 2026, month: 10, day: 28 };
-function fixture(events: Row[] = [], role = "writer", occurrences?: Row[], nextOccurrences?: Row[]) {
+function fixture(events: Row[] = [], role = "writer", occurrences?: Row[], nextOccurrences?: Row[], shared?: { accountId: string; events: Row[]; writable: boolean }) {
   const query = {
-    calendarOccurrencesInWindow: vi.fn(async ({ cursor }: { windowStart: string; windowEnd: string; cursor?: string }) => {
+    calendarAccountChoices: vi.fn(async () => {
+      if (choicesRefusal) throw choicesRefusal;
+      return rowsResult(shared ? [{ id: shared.accountId, accountId: shared.accountId, name: "CNAS", canWrite: shared.writable, canUpdate: shared.writable, canDelete: shared.writable }] : [{}]);
+    }),
+    accountCalendarEventById: vi.fn(async ({ accountId, eventId }: { accountId: string; eventId: string }) => rowsResult(shared?.accountId === accountId ? shared.events.filter(event => event.id === eventId) : [])),
+    createAccountCalendarEvent: vi.fn(async ({ eventId, ...fields }: { eventId: string } & Row) => shared!.events.push({ id: eventId, ...fields })),
+    updateAccountCalendarEvent: vi.fn(async ({ eventId, payload }: { accountId: string; eventId: string; payload: Row }) => Object.assign(shared!.events.find(event => event.id === eventId)!, payload)),
+    deleteAccountCalendarEvent: vi.fn(async ({ eventId }: { accountId: string; eventId: string }) => shared!.events.splice(shared!.events.findIndex(event => event.id === eventId), 1)),
+    calendarOccurrencesInWindow: vi.fn(async ({ cursor, accountId }: { windowStart: string; windowEnd: string; cursor?: string; accountId?: string }) => {
+      if (accountId) return rowsResult([{ occurrences: shared?.accountId === accountId ? shared.events.map(row => ({ ...row, occurrenceId: row.id, recurrenceStatus: row.recurrence ? "expanded" : "single" })) : [], nextCursor: "" }]);
       if (cursor) return rowsResult([{ occurrences: nextOccurrences, nextCursor: "" }]);
       return rowsResult([{ occurrences: occurrences ?? events.map(event => ({ ...event, occurrenceId: event.id, recurrenceStatus: "single" })), nextCursor: nextOccurrences ? "more-occurrences" : "" }]);
     }),
@@ -176,4 +188,81 @@ it("uses exclusive local midnights for multi-day events, preserves point reminde
   const legacyEdit = eventValues({ ...eventDraft(day, legacy), title: "Rename only" }, legacy);
   expect(legacyEdit.value?.startsAt).toBe(legacy.startsAt);
   expect(legacyEdit.value?.endsAt).toBeUndefined();
+});
+
+it("reads and edits the selected shared calendar, leaving matching personal ids alone", async () => {
+  const id = "same-id", accountId = "v1:accounts:account:cnas";
+  const startsAt = new Date().toISOString();
+  const shared = { accountId, writable: true, events: [{ id, title: "CNAS weekly", startsAt, recurrence: "FREQ=WEEKLY" }] };
+  const query = fixture([{ id, startsAt, title: "Personal event" }], "writer", undefined, undefined, shared);
+  await screen.findByRole("button", { name: /Personal event/ });
+  chooseOption(await screen.findByRole("combobox", { name: "Calendar" }), "CNAS");
+  fireEvent.click(await screen.findByRole("button", { name: /CNAS weekly/ }));
+  expect(screen.queryByText("Personal event")).toBeNull();
+  fireEvent.click(await screen.findByRole("button", { name: "Edit series" }));
+  fireEvent.change(screen.getByLabelText("Title"), { target: { value: "Updated CNAS series" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+  await waitFor(() => expect(query.updateAccountCalendarEvent).toHaveBeenCalledWith({ accountId, eventId: id, payload: { title: "Updated CNAS series" } }));
+  fireEvent.click(await screen.findByRole("button", { name: /Updated CNAS series/ }));
+  fireEvent.click(await screen.findByRole("button", { name: "Delete series" }));
+  await waitFor(() => {
+    fireEvent.click(screen.getByRole("button", { name: "Confirm deletion" }));
+    expect(query.deleteAccountCalendarEvent).toHaveBeenCalledWith({ accountId, eventId: id });
+  });
+  await screen.findByText("No events");
+  fireEvent.click(screen.getByRole("button", { name: "Add event" }));
+  fireEvent.change(screen.getByLabelText("Title"), { target: { value: "Team meeting" } });
+  await new Promise(resolve => setTimeout(resolve, CONFIRM_SETTLE_MS + 10));
+  fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+  await new Promise(resolve => setTimeout(resolve, CONFIRM_SETTLE_MS + 10));
+  fireEvent.click(screen.getByRole("button", { name: "Add event" }));
+  await waitFor(() => expect(query.createAccountCalendarEvent).toHaveBeenCalledWith(expect.objectContaining({ accountId, title: "Team meeting" })));
+  await screen.findByRole("button", { name: /Team meeting/ });
+  chooseOption(screen.getByRole("combobox", { name: "Calendar" }), "Personal calendar");
+  await screen.findByRole("button", { name: /Personal event/ });
+  expect(query.accountCalendarEventById).toHaveBeenCalledWith({ accountId, eventId: id }, expect.anything());
+  expect(query.updateCalendarEvent).not.toHaveBeenCalled();
+  expect(query.deleteCalendarEvent).not.toHaveBeenCalled();
+  expect(query.createCalendarEvent).not.toHaveBeenCalled();
+});
+
+it("opens a read-only shared calendar and offers only the permitted actions", async () => {
+  const accountId = "cnas";
+  const query = fixture([], "reader", undefined, undefined, { accountId, writable: false, events: [{ id: "shared", title: "Office hours", startsAt: new Date().toISOString() }] });
+  chooseOption(await screen.findByRole("combobox", { name: "Calendar" }), "CNAS");
+  fireEvent.click(await screen.findByRole("button", { name: /Office hours/ }));
+  await screen.findByRole("heading", { name: "Office hours" });
+  expect(query.accountCalendarEventById).toHaveBeenCalledWith({ accountId, eventId: "shared" }, expect.anything());
+  expect(screen.queryByRole("button", { name: /Edit event|Delete event|Add event/ })).toBeNull();
+});
+
+it("leaves an unassigned primary operator on the personal calendar", async () => {
+  const query = fixture([], "owner");
+  await screen.findByText("No events");
+  expect(query.calendarAccountChoices).toHaveBeenCalled();
+  expect(screen.queryByRole("combobox", { name: "Calendar" })).toBeNull();
+  expect(query.calendarOccurrencesInWindow.mock.calls.every(([args]) => !args.accountId)).toBe(true);
+});
+
+it("opens a personal event quietly when the choices builtin returns an empty node map", async () => {
+  const event = { id: "personal", title: "Studio time", startsAt: new Date().toISOString() };
+  const query = fixture([event]);
+  fireEvent.click(await screen.findByRole("button", { name: /Studio time/ }));
+  await screen.findByRole("heading", { name: "Studio time" });
+  expect(query.calendarEventById).toHaveBeenCalledWith({ eventId: "personal" }, expect.anything());
+  expect(screen.queryByText("Could not read shared calendars.")).toBeNull();
+  expect(screen.queryByRole("combobox", { name: "Calendar" })).toBeNull();
+});
+
+it("says a refused read of the shared calendars beneath the Head and keeps the personal agenda", async () => {
+  choicesRefusal = new Error("The calendars could not be read.");
+  const event = { id: "personal", title: "Studio time", startsAt: new Date().toISOString() };
+  const query = fixture([event]);
+  const notice = await screen.findByText("Could not read shared calendars.");
+  // The section opens with its Head; the notice follows the agenda's controls.
+  expect(screen.getByRole("button", { name: "Today" }).compareDocumentPosition(notice) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(screen.queryByRole("combobox", { name: "Calendar" })).toBeNull();
+  fireEvent.click(await screen.findByRole("button", { name: /Studio time/ }));
+  await screen.findByRole("heading", { name: "Studio time" });
+  expect(query.calendarOccurrencesInWindow.mock.calls.every(([args]) => !args.accountId)).toBe(true);
 });
