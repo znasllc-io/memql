@@ -97,8 +97,10 @@ export interface UsersActions {
   /**
    * `account` names the account the person joins and the role it gives them
    * there, Owner included (client approval, Task C3): the People tab's owner
-   * change and the invite page pass it. Without it the request is the one
-   * this always sent. The engine decides whether the inviter may.
+   * change and the invite page pass it. Every invitation names its account
+   * (Task E1): without `account` the engine reads it from the account's own
+   * group in `groupIds`, as the People tab's invite carries it, and refuses an
+   * invitation that has neither. The engine decides whether the inviter may.
    */
   issueInvitation: (
     email: string,
@@ -109,7 +111,9 @@ export interface UsersActions {
   revokeInvitation: (invitationId: string) => Promise<boolean>;
   /**
    * Re-send: issue a FRESH invitation for the same address, then revoke the
-   * stale row, so exactly one stays pending.
+   * stale row, so exactly one stays pending. `account` is the account and role
+   * the stale invitation names (client approval, Task E1), so the fresh one
+   * places the person where the stale one would have.
    *
    * There is no dedicated resend op on the IdentityAdminMsg oneof -- verified
    * against component/grpc/memql.proto -- and this order is the one that is
@@ -117,6 +121,13 @@ export interface UsersActions {
    * the person with nothing and no record of why; issuing first and then
    * failing to revoke leaves two live invitations, which is untidy and still
    * works, and the stale one expires on its own.
+   *
+   * AN OWNER INVITATION IS THE EXCEPTION, AND REVOKES FIRST: an account has at
+   * most one pending owner invitation (account_owner_invitation_pending), so a
+   * fresh one is refused while the stale one stands. Its failure to issue
+   * leaves the account with no pending owner invitation, which the primary
+   * owner -- the one person who can send it -- sees on the People tab and
+   * sends again.
    */
   resendInvitation: (
     invitationId: string,
@@ -304,10 +315,13 @@ export function useUsersActions(): UsersActions {
     (invitationId: string, email: string, role: string, groupIds: readonly string[] = [], account?: InvitationAccount) =>
       run(invitationId, async (c) => {
         // The fresh invitation names the account the stale one named. An
-        // OWNER invitation is refused here while the stale one is pending
-        // (one at a time per account, account_owner_invitation_pending), and
-        // since the issue comes first the stale one is left as it was: the
-        // primary owner withdraws it, then invites again.
+        // OWNER invitation withdraws the stale one first (see the interface),
+        // and a refused withdrawal stops the re-send there: the fresh one
+        // would be refused while the stale one is pending anyway.
+        if (account?.accountRole === "owner") {
+          await c.revokeUserInvitation(invitationId);
+          return c.issueUserInvitation(email, role, 0, groupIds, {}, account);
+        }
         const issued = await c.issueUserInvitation(email, role, 0, groupIds, {}, account);
         // The revoke is deliberately NOT awaited into the failure path: the
         // fresh invitation is the thing the operator asked for and it already

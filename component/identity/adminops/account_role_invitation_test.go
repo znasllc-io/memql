@@ -282,23 +282,29 @@ func requireMinted(t *testing.T, res Result, eng *rosterEngine, args ...string) 
 	return q
 }
 
-// THE ORDINARY INVITATION IS UNCHANGED. With no account and no account role
-// named, the mutation is the one IssueUserInvitation built before the fields
-// existed, byte for byte, and the email names no account: an older shell, and
-// every caller that names neither, issues exactly what it issued before.
-func TestAnInvitationWithoutAnAccountIsIssuedAsBefore(t *testing.T) {
+// AN INVITATION IS WRITTEN WHOLE, AND NAMES ITS ACCOUNT (Task E1). The mutation
+// is pinned byte for byte, so an argument added, dropped or reordered shows
+// here: a cluster role given on the primary account, and the People tab's
+// invitation, which names its account by carrying the account's own group. The
+// email names the account and the role, in the roster's own words for the
+// account. Nothing about anybody's address is asked: that is an owner
+// invitation's question alone.
+func TestAnInvitationIsWrittenWithItsAccount(t *testing.T) {
 	random := regexp.MustCompile(`invitationId: ("[^"]*"), email: "[^"]*", tokenHash: ("[^"]*"), expiresAt: ("[^"]*")`)
 	for _, tc := range []struct {
-		name string
-		in   UserInvitation
-		tail string
+		name                     string
+		roster                   map[string]any
+		in                       UserInvitation
+		tail                     string
+		accountName, accountRole string
 	}{
-		{"a cluster role and no groups", UserInvitation{Email: "Kit@Example.test", Role: "admin"}, `role: "admin")`},
-		{"a client's group", UserInvitation{Email: "kit@example.test", GroupIds: []string{"acct-acme"}},
-			`role: "", groupIds: ["acct-acme"], accountId: "acme")`},
+		{"a cluster role on the primary account", selfRoster("owner"), UserInvitation{Email: "Kit@Example.test", Role: "admin", AccountId: "self"},
+			`role: "admin", accountId: "self", accountRole: "admin")`, "Primary", "admin"},
+		{"a client's own group", acmeRoster("admin", false, false), UserInvitation{Email: "kit@example.test", GroupIds: []string{"acct-acme"}},
+			`role: "viewer", groupIds: ["acct-acme"], accountId: "acme", accountRole: "viewer")`, "Acme", "viewer"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			eng := &rosterEngine{roster: acmeRoster("", true, false), groups: accountRoleGroups()}
+			eng := &rosterEngine{roster: tc.roster, groups: accountRoleGroups()}
 			svc, _, sent := newAccountRoleService(t, eng)
 
 			res := svc.IssueUserInvitation(ctxAs(auth.RoleOwner), tc.in)
@@ -309,30 +315,9 @@ func TestAnInvitationWithoutAnAccountIsIssuedAsBefore(t *testing.T) {
 			want := fmt.Sprintf(`mutation createUserInvitation(invitationId: %s, email: "kit@example.test", tokenHash: %s, expiresAt: %s, inviterId: "v1:identity:user:caller", inviterName: "caller@example.test", %s`,
 				m[1], m[2], m[3], tc.tail)
 			require.Equal(t, want, q)
-			require.False(t, eng.ran("query userByEmail("), "an ordinary invitation asks nobody's address")
-			require.Empty(t, sent.in.AccountName)
-			require.Empty(t, sent.in.AccountRole)
-		})
-	}
-}
-
-// AN ACCOUNT AND A ROLE IN IT, OR NEITHER. An invitation that names one without
-// the other says nothing a person can accept: which role in which account.
-func TestAnAccountWithoutARoleIsRefused(t *testing.T) {
-	for _, in := range []UserInvitation{
-		{Email: "kit@example.test", AccountId: "acme"},
-		{Email: "kit@example.test", AccountId: "acme", AccountRole: "  "},
-		{Email: "kit@example.test", AccountRole: "member"},
-	} {
-		t.Run(in.AccountId+"/"+in.AccountRole, func(t *testing.T) {
-			eng := &rosterEngine{roster: acmeRoster("owner", true, false), groups: accountRoleGroups()}
-			svc, audit, _ := newAccountRoleService(t, eng)
-
-			res := svc.IssueUserInvitation(ctxAs(auth.RoleOwner), in)
-
-			requireRefused(t, res, eng, audit, CodeInvalidArgument, "account_role_required",
-				"identity admin: an invitation that names an account names a role in it too")
-			require.Empty(t, eng.asked, "a malformed request asks nothing about the account")
+			require.False(t, eng.ran("query userByEmail("), "only an owner invitation asks about the address")
+			require.Equal(t, tc.accountName, sent.in.AccountName)
+			require.Equal(t, tc.accountRole, sent.in.AccountRole)
 		})
 	}
 }
@@ -822,7 +807,7 @@ func TestOnlyAnOwnerInvitationsOwnGroupSkipsTheManagersCheck(t *testing.T) {
 			eng := &rosterEngine{groups: tc.groups, clientAnswers: refuses}
 			svc, _, _ := newAccountRoleService(t, eng)
 
-			_, reason, err := svc.validateInvitationGroups(ctxAs(auth.RoleOwner), tc.carries, auth.RoleRank(auth.RoleOwner), "viewer", "acme")
+			_, reason, err := svc.validateInvitationGroups(ctxAs(auth.RoleOwner), tc.carries, auth.RoleRank(auth.RoleOwner), "viewer", "acme", "acme")
 
 			if tc.refused {
 				require.Error(t, err)

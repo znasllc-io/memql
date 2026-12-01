@@ -26,23 +26,56 @@ import (
 // reaches the engine for a caller below the floor, the refusal test fails on
 // the engine's own counter rather than on a message string, so a future
 // operation that forgets to gate cannot pass by returning a plausible error.
+//
+// ONE READ IS ANSWERED: the roster of the account an invitation names
+// (builtin accountAccess), as the engine answers it for the caller's own
+// cluster role (callerRoster). Every invitation names an account and reads its
+// roster before it writes anything (client approval, Task E1), so a refused
+// roster would stop every admitted caller at the account rule and the tests
+// here would no longer reach the gate's other side. The answer still counts as
+// an engine call, so a caller below the floor that reached it is still caught.
 
-// recordingEngine fails every Execute and counts the attempts.
+// recordingEngine fails every Execute but the roster read and counts the
+// attempts.
 type recordingEngine struct {
 	calls   int
 	queries []string
-	// reply, when set, is returned for a query whose prefix matches. Used by
-	// the positive-control test to let an admitted caller get past the read.
+	// err, when set, is returned in place of the test engine's own refusal.
 	err error
 }
 
-func (e *recordingEngine) Execute(_ context.Context, q string) (*memqlengine.ExecuteResult, error) {
+func (e *recordingEngine) Execute(ctx context.Context, q string) (*memqlengine.ExecuteResult, error) {
 	e.calls++
 	e.queries = append(e.queries, q)
+	if strings.HasPrefix(q, "builtin accountAccess(") {
+		return callerRoster(ctx, q), nil
+	}
 	if e.err != nil {
 		return nil, e.err
 	}
 	return nil, errTestEngine
+}
+
+// callerRoster is the roster the engine answers about the account a query
+// names for a caller whose standing there is their cluster role: on the
+// primary account an operator's cluster role IS their role in it
+// (component/memql account_access.go, rowRole), and owner, developer and admin
+// are the cluster roles that are one. Nobody else stands anywhere. The tests
+// that use it decide by the cluster's rules, not by an account's rows; the
+// account rule's own cases are account_role_invitation_test.go's.
+func callerRoster(ctx context.Context, q string) *memqlengine.ExecuteResult {
+	standing := ""
+	if ac, ok := auth.AccessFromContext(ctx); ok && ac != nil {
+		switch ac.Role {
+		case auth.RoleOwner, auth.RoleDeveloper, auth.RoleAdmin:
+			standing = string(ac.Role)
+		}
+	}
+	account := memqlengine.BareShortId(callArg(q, "accountId"))
+	return shapedRows(map[string]any{
+		"accountId": account, "accountName": account, "actorRole": standing,
+		"groups": []any{map[string]any{"id": "acct-" + account}},
+	})
 }
 
 var errTestEngine = &engineErr{}
@@ -199,8 +232,11 @@ var ownerAdminOperations = []gatedOp{
 // handing developers role changes, suspensions, token revocation, cluster
 // settings and recovery-key rotation as well.
 var admissionOperations = []gatedOp{
+	// Into the primary account, which every invitation of a cluster role
+	// names (client approval, Task E1), and which asks the admission gate
+	// before anything else.
 	{"issue_user_invitation", func(s *Service, ctx context.Context) Result {
-		return s.IssueUserInvitation(ctx, UserInvitation{Email: "invitee@example.test"})
+		return s.IssueUserInvitation(ctx, UserInvitation{Email: "invitee@example.test", Role: "reader", AccountId: "self"})
 	}},
 	{"revoke_user_invitation", func(s *Service, ctx context.Context) Result {
 		return s.RevokeUserInvitation(ctx, "v1:identity:invitation:inv")

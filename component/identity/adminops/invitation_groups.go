@@ -23,6 +23,18 @@ package adminops
 // and letting it skip the rule would make "invite them into the group" the way
 // round a guard that refuses "add them to the group".
 //
+// # A group belongs to the invitation's account, or to none
+//
+// Every invitation names the account its recipient joins (Task E1,
+// account_role_invitation.go), and accepting it places them in every group it
+// carries. So a group tied to another account than the invitation's is
+// refused (invitation_group_other_account): it would put the person in that
+// account too, on an invitation that named this one, and an invitation into
+// two accounts is two invitations. A group of no account is joined as before.
+// It is asked before the manager's check below, because no manager of the
+// other account could send it either, and the sentence that names the fix is
+// this one.
+//
 // # A client account's groups need its manager, at issue and once more
 //
 // Accepting an invitation into a client account's group puts the recipient
@@ -46,27 +58,28 @@ import (
 	"github.com/znasllc-io/memql/component/memql"
 )
 
-// invitationGroups is the validated result: the ids to store, and the account
-// tie derived from them.
+// invitationGroups is the validated result: the ids to store.
 type invitationGroups struct {
-	ids       []string
-	accountID string
+	ids []string
 }
 
-// validateInvitationGroups checks every named group and derives the tie.
+// validateInvitationGroups checks every named group.
 //
 // Refuses on the FIRST problem rather than collecting them, because the
 // caller is a picker in a UI: it offered these groups, so a refusal means its
 // list is stale, and naming one stale entry is as actionable as naming five.
 //
-// ownerOf names the client account an Owner invitation is for, "" otherwise:
-// that account's own group is the one group the manager's check below is not
-// asked of (account_role_invitation.go says why).
+// accountID is the account the invitation names (bare), which every group must
+// belong to unless it belongs to none. ownerOf names the client account an
+// Owner invitation is for, "" otherwise: that account's own group is the one
+// group the manager's check below is not asked of
+// (account_role_invitation.go says why).
 func (s *Service) validateInvitationGroups(
 	ctx context.Context,
 	groupIDs []string,
 	inviterRank int,
 	inviteeRole string,
+	accountID string,
 	ownerOf string,
 ) (invitationGroups, string, error) {
 	var out invitationGroups
@@ -119,6 +132,17 @@ func (s *Service) validateInvitationGroups(
 			return out, "group_not_found", fmt.Errorf(
 				"identity admin: %s names no group", id)
 		}
+		// A GROUP OF ANOTHER ACCOUNT IS NOT THIS INVITATION'S (Task E1; the
+		// file header says why). Asked before the manager's check, since no
+		// manager of that account could carry it on an invitation into this
+		// one either. It reports only that the group is not this account's:
+		// neither which account it is, nor its state, which the manager's
+		// check below keeps from somebody who does not manage the account.
+		account := memql.BareShortId(rowString(group, "accountId"))
+		if account != "" && account != accountID {
+			return out, "invitation_group_other_account", fmt.Errorf(
+				"identity admin: %s belongs to another account", id)
+		}
 		// A CLIENT ACCOUNT'S GROUP IS ITS MANAGERS' TO INVITE INTO (client
 		// approval): accepting puts the recipient in that account, its own
 		// group or a custom group tied to it alike. Asked before the group's
@@ -133,7 +157,6 @@ func (s *Service) validateInvitationGroups(
 		// that group, by its id, its account and its kind: a custom group of
 		// the account still needs a manager's say, and an Owner invitation
 		// carries no other group (decideAccountInvitation).
-		account := memql.BareShortId(rowString(group, "accountId"))
 		ownersGroup := ownerOf != "" && id == "acct-"+ownerOf && account == ownerOf && rowString(group, "kind") == "account"
 		if account != "" && account != "self" && !ownersGroup && !s.managesClientAccount(ctx, account) {
 			return out, "client_invitation_refused", errors.New(
@@ -144,15 +167,6 @@ func (s *Service) validateInvitationGroups(
 				"identity admin: %s is archived, and an archived group grants nothing", id)
 		}
 		out.ids = append(out.ids, id)
-
-		// The account tie comes from the FIRST account-kind group named, and
-		// from nothing else. A custom group tied to an account does not set
-		// it: the tie on an invitation answers "which client is this person
-		// being invited on behalf of", and a custom group is an arrangement
-		// somebody made rather than the client relationship itself.
-		if out.accountID == "" && strings.TrimSpace(rowString(group, "kind")) == "account" {
-			out.accountID = memql.BareShortId(strings.TrimSpace(rowString(group, "accountId")))
-		}
 	}
 	return out, "", nil
 }

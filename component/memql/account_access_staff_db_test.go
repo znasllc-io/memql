@@ -321,7 +321,8 @@ func TestAPrimaryDeveloperOnboardsTheClientTheyCreated(t *testing.T) {
 	//    (reviews, sales and the store are its parts).
 	staff(map[string]any{"operation": "apps", "apps": []string{"app:deployables", "app:email", "app:files"}})
 
-	// 2. The invitation authority's two inputs (accountInvitationAuthority).
+	// 2. The two answers an invitation into the account reads from its roster
+	//    (component/identity/adminops, account_role_invitation.go).
 	state := staff(nil)
 	require.Equal(t, "developer", state["actorRole"])
 	groups := map[any]bool{}

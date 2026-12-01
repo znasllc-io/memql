@@ -1,45 +1,25 @@
 package adminops
 
+// account_invitation.go -- what an invitation asks the engine about the
+// account it names. A client's manager inviting a Viewer through the account's
+// own group was decided here by a reading of its own until Task E1 folded it
+// into the account-role rule (account_role_invitation.go): every invitation
+// names its account now, and the roster's actorRole is the one answer about
+// the inviter, as that rule asks it. Such an invitation still needs no cluster
+// capability: the role the account gave the inviter authorizes it, reaching the
+// account's own groups only (confines). Roles above Viewer are assigned after
+// arrival through the account's transactional membership API, or named on the
+// invitation within the account's rank rule.
+
 import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/znasllc-io/memql/component/auth"
 	langparser "github.com/znasllc-io/memql/component/language/parser"
 	"github.com/znasllc-io/memql/component/memql"
 )
-
-// A client manager may invite a Viewer into their account. The ordinary
-// credential issue/delivery/redeem lifecycle stays in charge; this narrower
-// admission does not grant cluster principal administration. Roles are assigned
-// after arrival through the account's transactional membership API.
-func (s *Service) accountInvitationAuthority(ctx context.Context, role string, groupIDs []string) (actor, auth.AccountRole, bool) {
-	act, ok := resolveActor(ctx)
-	if !ok || act.userID == "" || (role != "" && role != "viewer" && role != "reader") || len(groupIDs) == 0 || len(groupIDs) > 100 {
-		return actor{}, "", false
-	}
-	account := ""
-	for _, raw := range groupIDs {
-		gid := memql.BareShortId(raw)
-		if strings.HasPrefix(gid, "acct-") {
-			next := strings.TrimPrefix(gid, "acct-")
-			if next == "self" || next == "" || (account != "" && account != next) {
-				return actor{}, "", false
-			}
-			account = next
-		}
-	}
-	if account == "" {
-		return actor{}, "", false
-	}
-	roster, err := s.accountRoster(ctx, account)
-	if err != nil || auth.AccountRoleRank(roster.actorRole) < auth.AccountRoleRank(auth.AccountAdmin) || !roster.confines(groupIDs) {
-		return actor{}, "", false
-	}
-	return act, roster.actorRole, true
-}
 
 // accountRoster is the engine's answer about one account, read as the caller
 // (builtin accountAccess): the roster an account's People tab reads, reduced

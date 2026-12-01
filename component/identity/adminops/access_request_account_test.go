@@ -44,15 +44,25 @@ func TestAnApprovalIssuesAnInvitationIntoTheChosenAccount(t *testing.T) {
 	require.True(t, eng.ran("mutation approveAccessRequest("), "the request was marked approved")
 }
 
-func TestAnApprovalNamingNoAccountIsIssuedAsBefore(t *testing.T) {
+// An approval names the account the person joins, as every invitation does
+// (Task E1): one that names none is refused, and the request stays pending for
+// a review that names one.
+func TestAnApprovalNamingNoAccountIsRefused(t *testing.T) {
 	eng := &rosterEngine{roster: acmeRoster("owner", false, false), groups: accountRoleGroups()}
-	svc, _ := reviewService(t, eng)
+	svc, audit := reviewService(t, eng)
 
 	res := svc.ReviewAccessRequest(ctxAs(auth.RoleOwner), AccessRequestReview{RequestID: "req-1", Decision: "approve", Role: "admin"})
 
-	q := requireMinted(t, res, eng, `role: "admin"`)
-	require.NotContains(t, q, "accountRole")
-	require.False(t, eng.ran("builtin accountAccess("))
+	require.False(t, res.OK)
+	require.Equal(t, int32(CodeInvalidArgument), res.Code, res.ErrorMessage)
+	require.Equal(t, "identity admin: choose the account this person joins", res.ErrorMessage)
+	require.Empty(t, eng.minted())
+	require.False(t, eng.ran("builtin accountAccess("), "nothing is asked about an account nobody named")
+	require.False(t, eng.ran("mutation approveAccessRequest("), "the request stays pending")
+	require.Equal(t, "account_required", lastInvitationEvent(t, audit).FailureReason)
+	for _, ev := range audit.events {
+		require.NotEqual(t, "access_request_approved", ev.Action)
+	}
 }
 
 func TestAnApprovalAboveTheReviewersRoleThereIsRefused(t *testing.T) {

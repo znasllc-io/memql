@@ -33,8 +33,9 @@ only once both are chosen, and offers the roles the reviewer may give in the
 chosen account (below their own there; Owner only to the primary owner, into a
 client account). `ReviewAccessRequestRequest` carries `account_id` and
 `account_role`, which reach the same invitation an invite names them on, so every
-rule of that invitation applies and a refusal leaves the request pending. A
-request approved with neither is issued as before until a later task refuses it.
+rule of that invitation applies and a refusal leaves the request pending. Every
+invitation names its account, so an approval that names none is refused
+(`account_required`) and the request stays pending.
 
 Mode is read by the identity web app (registration form) and by
 the magic-link issuer (rejects new emails when the mode forbids
