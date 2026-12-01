@@ -106,8 +106,8 @@ A client account's shared calendar (`v1:calendar:accountCalendarEvent`) has a
 rule of its own beside the tier, which binds every person, a client's own people
 included: an event is read only in an account whose calendar the reader may open
 (`component/memql/account_calendar.go`).
-Rows with no account have a rule of their own (step 3 of the client approval
-design record), which this section does not describe.
+Rows with no account have a rule of their own
+([below](#rows-with-no-account-client-approval-step-3)).
 
 - **One expression, four places.** `enforceRowAuthzOnPlan` ANDs the boundary node
   onto every bound read of such a kind, the undeclared ones included, which is why
@@ -143,6 +143,130 @@ design record), which this section does not describe.
 Who is judged and what the boundary leaves running are the access model's
 ([the client boundary](access-model.md#the-client-boundary)); the rule is
 `component/memql/client_boundary.go`.
+
+### Rows with no account (client approval, step 3)
+
+A row of an account kind that no account holds is a system row (design D5), and
+the operator screens for the cluster's own records keep their role rules (D16).
+So, AND-ed onto every tier like the client boundary and, like it, only ever
+taking away, a **leftover** (a row the account assignment job has judged and
+left with no account) is admitted only for the person the row names as its
+owner, for the primary owner and for the cluster acting for itself
+([Rows with no account](access-model.md#rows-with-no-account)). The read half is
+`component/memql/unplaced_rows.go` and the write half `unplaced_rows_write.go`;
+their file headers are the reference.
+
+- **The kinds it covers** (`unplacedRuleConcept`): engine-managed kinds
+  (`@belongsTo(account)`, neither `stated` nor `shared`) that are not on the
+  public tier, walked up their `via` chain. A root is covered, and so is a kind
+  that follows covered parents or a stated parent that is not shared: notes,
+  Library folders and files, goals with their runs and steps, a campaign's send
+  jobs, attachments, a data record and its log, a Shopify store
+  (`TestTheRuleCoversEngineManagedKindsTheClusterDoesNotProvide`).
+- **The kinds it does not cover.** A `stated` kind, whose absent account keeps
+  the meaning its own rules give it (a site, a campaign, a role, an invitation,
+  the shared account calendar); a `shared` kind and everything that follows one,
+  which the cluster provides for everybody (seeded agents and skills, a knowledge
+  domain's chunks, a site's health, traffic and call rooms); a cluster-wide kind,
+  which has no account at all (nodes, sessions, audit events, logs); a public
+  kind; and a kind whose parent the row's id decides row by row, where the rule
+  cannot tell a parent the cluster provides from any other (Library artifacts,
+  shares and share notices, outbox entries). A walk that reaches an unregistered,
+  undeclared or cluster-wide parent, or a cycle, stops uncovered
+  (`TestTheRuleLeavesAKindWhoseChainReachesNoAccountKind`,
+  `TestSharedStatedAndClusterKindsReadAsBefore`).
+- **The predicate, in one sentence:** for a reader the rule binds, a row of a
+  covered kind is admitted when it records an account, or its newest version is
+  no older than the kind's `verified_through` less the job's one-minute
+  late-commit slack, or the field its tier names as owner names the reader
+  (`TestTheLoweredRuleHasTheStatedShape`, `TestTheRowHalfAnswersTheStatedVerdicts`).
+  An account of whitespace is no account, in SQL as in Go
+  (`TestAnAccountOfWhitespaceIsNoAccountInSqlAsInGo`).
+- **Who it does not bind** (`unplacedReaderExempt`): no actor, the cluster's own
+  synthetic actors, a connector, every id under `system:` and `cluster:` (the
+  operator credential's among them), the local development shim, and the primary
+  owner in any context. Everybody else is bound in every session, another person
+  holding the owner role and primary staff included, and so is the anonymous
+  actor (`TestWhoTheRuleBinds`,
+  `TestALeftoverRowIsReadOnlyByItsOwnerThePrimaryOwnerAndTheCluster`).
+- **When it applies.** Only on a node that records accounts, and for a kind only
+  once the job has finished a pass of it (`account_assignment_progress.verified_through`
+  is set). Even then a row is cut only when its newest version is older than the
+  job's last look: a row written since may still be assigned, and reads as before
+  (`TestARowTheJobHasNotJudgedReadsAsBefore`, `TestTheRuleWaitsForTheKindsFirstPass`).
+  Each node keeps its own copy of every kind's `verified_through` and of the
+  primary owner, read again every five seconds by the account ownership runner and
+  once before the node reports ready, and a request decides on one snapshot of it
+  (`TestTheStateFollowsTheJobsProgress`, `TestARequestDecidesOnOneState`,
+  `TestATickRefreshesTheUnplacedRowState`). A copy that is older cuts fewer rows,
+  never more, so a replica that has not refreshed yet answers as before the pass
+  (`TestTheStateIsReadOnAnotherReplicaAtItsNextRefresh`,
+  `TestAnotherReplicaCutsAfterItsRefresh`).
+- **The four places.**
+  - *The SQL scan.* `enforceRowAuthzOnPlan` ANDs the rule's node
+    (`AccountScopeExpression.UnplacedConcept`) onto every bound read of a covered
+    kind, beside the client boundary's node and onto the root of a kind that
+    declares no tier, so a page is cut before its window and comes back full
+    (`TestTheRuleNodeIsAndedOntoEveryBoundReadOfARuledKind`,
+    `TestAPageOfAKindWithLeftoverRowsComesBackFull`,
+    `TestAPageOfAnUndeclaredKindWithLeftoversComesBackFull`). A read that already
+    requires the owner field to be the caller folds the rule away
+    (`TestTheRuleFoldsForAReadPinnedToTheCaller`).
+  - *The row gate.* `unplacedRowAllowed` evaluates the same lowered expression in
+    the gate's three wrappers: every read's post-filter and the gate of a raw
+    read, graph expansion, and a builtin's rows with `AdmitSourceRow`
+    (`TestTheSqlAndTheRowGateAgreeOnUnplacedRows`, `TestAnExpansionReachesNoLeftover`,
+    `TestAOneRowReadOfALeftoverIsCutByItsOwnScan`,
+    `TestALookupReadOfLeftoversIsCutInTheLookup`).
+  - *The write.* `executeWrite` asks the same row half of the stored row
+    (`unplacedWriteAllowed`, refusing with `unplaced_row_refused`) right after the
+    tier's guard and before the read-merge, so nobody takes a leftover by naming
+    themselves its owner or places it by naming an account. Internal origin and
+    the cluster-owner escape lift nothing, and a create is not judged
+    (`TestALeftoverIsChangedOnlyByItsOwnerThePrimaryOwnerOrTheCluster`,
+    `TestACreateIsNotJudged`, `TestTheWriteAndTheReadAgree`,
+    `TestAnotherReplicaRefusesALeftoverWriteAfterItsRefresh`).
+  - *Subscriptions*, deliberately not. A live event carries a version written
+    now, after every finished pass began, so the rule would admit it, and so
+    would the next read of that row until the job's next pass judges it
+    (`TestALiveEventOfAnUnplacedRowIsAFreshVersion`).
+- **The result cache.** While the rule is in force for any kind, a bound reader's
+  key carries the cut of each covered kind of the plan, and a node evicts a kind
+  from its own cache when that kind's cut moves, about once a minute per kind
+  (`TestTheCacheTermNamesWhatTheRuleCutsBy`, `TestTheBoundReadsKeyNamesItsKindsCut`,
+  `TestTheCacheKeyMovesWithTheJobsProgress`, `TestAReadDecidedOnAnOlderStateIsNotCached`).
+- **A held node applies none of it.** A node held by
+  `MEMQL_ACCOUNT_STAMPING_ACTIVATE=false` records no accounts, and it reads and
+  changes a leftover as the previous release did. A hold is meant for every
+  replica or none: a cluster holding some and not others answers one leftover two
+  ways until the hold is released ([environment variables](../env-vars.md)).
+
+Limits:
+
+- A covered kind whose tier names no owner field, or that declares no tier, has
+  no owner arm, so its leftovers are read only by the primary owner and the
+  cluster, their author included: `v1:common:attachment`, `v1:data:*`,
+  `v1:forge:*`, `v1:planner:responsibility`, `v1:safety:*`,
+  `v1:agents:operatorMemory`, `v1:campaigns:sendJob` and every `v1:shopify:*` and
+  `v1:commerce:*` kind (`TestAnUndeclaredKindsLeftoverIsThePrimaryOwnersOnly`).
+  The job assigns a root row of these kinds unless it is in conflict or left out,
+  so most such leftovers follow a parent nothing placed, and the server's readers
+  of these kinds act as the cluster.
+- A version is judged by itself. The job writes an account into a row's newest
+  version only, so a bound reader who is not the owner is refused an older
+  version of a row the job placed: a read as of an earlier time, a run's step
+  versions (no test).
+- A direct reader that asks `AdmitSourceRow` on a context with no request memo,
+  outside `Execute`, is answered "no state": admitted (no test).
+- An edit by the owner, the primary owner or the cluster gives a leftover a
+  version newer than the job's last look, so it reads and writes as a row not yet
+  judged until the job's next pass, about a minute later.
+- `MayWriteRow` answers the tier alone and does not ask this rule; its one caller
+  asks about sites, a stated kind the rule does not cover.
+- A transfer of a leaver's rows asks the rule before each write and leaves a row
+  it refuses where it is, listed as `unplaced_row`
+  ([Ownership transfer](#ownership-transfer);
+  `TestALeftoverTheRuleRefusesIsLeftAndListed`).
 
 ### The two group concepts
 

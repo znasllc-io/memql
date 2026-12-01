@@ -1470,18 +1470,18 @@ seams call. [access-model.md](docs/public/operate/auth/access-model.md).
 
 **Account hierarchy (2026-11-26):** each primary or client account has one
 owner, named by `accounts:account.ownerUserId`. `accountAccessUpdate` transfers
-ownership atomically; ordinary role assignment and invitations cannot add an
-owner. The canonical account membership carries Developer, Admin, Member or
-Viewer. Account managers manage only lower roles, and client managers distribute
-only apps within the primary owner's account ceiling. `accountAccess` supplies
-the reduced management roster, with flags saying where the reader stands
-(`inAccount`, `canManageMembers`, `seesPeople`, `canTransfer`), and the OS
-offers exactly what they allow. Nobody manages a client account's people from
-outside it; primary staff outside keep only D14's powers (create it, edit and
-archive it, set its app list; the primary owner also sees its people). See the
-[design record](docs/superpowers/specs/2026-11-26-account-hierarchy-design.md).
-Steps 2 to 4 of client approval (owner replacement, rows with no account,
-required accounts) extend this paragraph.
+ownership atomically; ordinary role assignment cannot add an owner, and only the
+primary owner's Owner invitation can (step 2, below). The canonical account
+membership carries Developer, Admin, Member or Viewer. Account managers manage
+only lower roles, and client managers distribute only apps within the primary
+owner's account ceiling. `accountAccess` supplies the reduced management roster,
+with flags saying where the reader stands (`inAccount`, `canManageMembers`,
+`seesPeople`, `canTransfer`, `canReplaceOwner`), and the OS offers exactly what
+they allow. Nobody manages a client account's people from outside it; primary
+staff outside keep only D14's powers (create it, edit and archive it, set its
+app list; the primary owner also sees its people and replaces its owner). See
+the [design record](docs/superpowers/specs/2026-11-26-account-hierarchy-design.md).
+Client approval extends this paragraph in the paragraphs below.
 
 **Client approval, step 1 (2026-11-29 and 2026-11-30; [design record](docs/superpowers/specs/2026-11-28-client-approval-and-required-accounts-design.md),
 [access model](docs/public/operate/auth/access-model.md#the-client-boundary)).**
@@ -1539,6 +1539,67 @@ places primary people already have count, places a builder with no row as a Deve
 gives the primary owner a client account owned by primary staff below him or by nobody,
 and leaves out somebody an account removed. Until it runs, a primary person nobody
 admitted reaches only `self` and the client accounts they own.
+
+**Client approval, step 2: a client account's owner changes in one announced
+transaction** ([access model](docs/public/operate/auth/access-model.md#replacing-the-owner-of-a-client-account)).
+Every change of a client account's owner goes through `applyOwnerChange`
+(`account_owner_change.go`), which asks the ONE rule, `ownerChangeRefusal`, itself:
+made by the account's owner or THE PRIMARY OWNER (`primaryOwnerOf`,
+`unplaced_rows.go`: the person `self` names, held to an active user whose stored role
+is owner, or when it names nobody the one such user if exactly one exists), to a person in the account
+by its own say who is not primary staff and whose role is not scoped to another
+account. So nobody from the primary side becomes a client account's owner by any hand
+(`TestNobodyFromThePrimarySideBecomesAClientAccountsOwner`,
+`TestAnOwnerChangeIsCheckedWhereItIsWritten`). One transaction under
+`accountAuthorityLock` keeps the previous owner as a Developer when active, moves the
+owner reference and the revision, and writes one audit row (`account_owner_replaced`
+or `account_owner_transferred`) and the notices (`TestTheReplacementIsOneTransaction`).
+A notice is an `account_notice` row written in the change's own transaction and sent,
+with no link, by the engine's `accountNotices` automation; the claim, not the
+automation's lease, keeps two replicas from sending one notice
+(`TestTwoReplicasClaimDisjointNotices`). An invitation may name an account and a role
+in it, strictly below the inviter's role there (D8). Owner is the primary owner's
+alone, for somebody new; accepting it completes the change through `applyOwnerChange`,
+and it lapses with nothing written once its inviter is no longer the primary owner
+(`account_invitation_accept.go`;
+`TestAnOwnerInvitationLapsesWhenItsInviterIsNoLongerThePrimaryOwner`).
+
+**Client approval, step 3: a row the assignment job left with no account is its
+owner's, the primary owner's and the cluster's** ([audit](docs/public/operate/auth/per-row-authz-audit.md#rows-with-no-account-client-approval-step-3)).
+On a kind `unplacedRuleConcept` covers (engine-managed, not shared or public, and
+following no shared parent and no parent the row's id decides), a row with no account whose NEWEST
+VERSION is older than the kind's `verified_through` less the job's one-minute slack
+is admitted only when its tier's owner field names the reader, or the reader is the
+primary owner or the cluster acting for itself (`unplacedReaderExempt`); internal
+origin and the cluster-owner escape lift nothing, and a kind with no owner field is
+the primary owner's and the cluster's alone. In force only where this node records
+accounts and the job has finished a pass of the kind; each node re-reads the progress
+every 5 s and a request decides on one snapshot. ONE expression in the SQL node
+(`AccountScopeExpression.UnplacedConcept`), the row gate (`unplacedRowAllowed`) and
+the write before the merge (`unplacedWriteAllowed`); subscriptions skip it on purpose,
+a live event being a fresh version (`TestALeftoverRowIsReadOnlyByItsOwnerThePrimaryOwnerAndTheCluster`,
+`TestARowTheJobHasNotJudgedReadsAsBefore`, `TestAPageOfAKindWithLeftoverRowsComesBackFull`,
+`TestTheWriteAndTheReadAgree`). A node held by `MEMQL_ACCOUNT_STAMPING_ACTIVATE=false`
+applies none of it.
+
+**Client approval, step 4: every person belongs to an account** ([access model](docs/public/operate/auth/access-model.md#people-in-no-account),
+[user provisioning](docs/public/operate/auth/user-provisioning.md#registration-modes)).
+EVERY INVITATION NAMES ITS ACCOUNT, named or read from the `acct-<id>` group it carries
+(`account_required`; `TestAnInvitationMustNameItsAccount`), and an access request's
+approval names it too. An arrival with no invitation is placed only by a primary-staff
+role, a role scoped to a standing client account, or a domain join (`arrivalPlaced`,
+`app/groups_placement.go`); anybody else files an access request (`awaiting_placement`,
+one pending per address) and gets no user row and no session
+(`TestAnOpenModeArrivalWithNoAccountWaits`, `TestADirectorySignInWithNoAccountWaits`).
+The day-one pass (`RunAccountRequiredPass`, `account_required.go`, every node until done
+once, no switch) places holders of a role scoped to a client account and records who
+is in no account (`accountlessFrom`) in `account_required_list`. `CallAccount`'s silent
+`self` default answers ONLY for the people on that list, and before it is recorded;
+anybody else in no account acts in none and their rows stay without one
+(`TestNobodyNewIsFiledUnderThePrimaryAccount`). The default is narrowed, not deleted,
+until production's list is read empty. The primary owner places each person from
+Accounts > People to place (`accountlessPlace`, part `app:accounts/placement` on the
+owner role, his own session; `account_placement.go`, `TestOnlyThePrimaryOwnerPlaces`).
 
 **A GRANT is what a person or a group holds over and above their role** (epic
 memql#5287): `v1:rbac:grant`, one `allow` / `deny` per `(verb, resource)`,

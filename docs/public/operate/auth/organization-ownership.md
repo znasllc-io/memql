@@ -51,6 +51,18 @@ included, while the server's own work for those rows (a shopper's form, a deploy
 send) keeps running in their name because it is marked for the organization
 ([the client boundary](access-model.md#the-client-boundary)).
 
+An account's own owner is the one owner that moves. A client account's owner hands
+it to one of its people, or the primary owner replaces that owner, in one
+transaction that keeps the previous owner as a Developer, records the change and
+emails the people it concerns
+([Replacing the owner of a client account](access-model.md#replacing-the-owner-of-a-client-account);
+`TestThePrimaryOwnerReplacesAClientAccountsOwnerWithAMember`). That change writes
+the account's own row, its memberships, an audit event and its notices, and no row
+recorded under the account: the organization's sites, packages and campaigns keep
+the owners they have (`applyOwnerChange`, `component/memql/account_owner_change.go`,
+by construction; `TestNobodyChangesTheOwnerOfAnOrganizationRow` holds the engine's
+rule for every write).
+
 ## Resource scope
 
 | Resources | Organization contract |
@@ -94,8 +106,13 @@ that gives one:
 2. **The account the call is acting in.** For a person this is `self` for a
    cluster operator, and the account of an account-scoped role for somebody who
    holds one. Anybody else acts in the account they belong to: the oldest
-   membership of a person who belongs to several, and `self` for a person who
-   belongs to none. An automation acts in the account of the row that triggered
+   membership of a person who belongs to several. A person who belongs to none
+   acts in `self` only before the day-one list is recorded, or while the list
+   names them; anybody else in no account acts in none, and their row is written
+   with no account ([People in no account](access-model.md#people-in-no-account);
+   `TestNobodyNewIsFiledUnderThePrimaryAccount`,
+   `TestAListedPersonsCallStillActsInThePrimaryAccount`,
+   `TestBeforeTheListIsRecordedNothingChanges`). An automation acts in the account of the row that triggered
    it, when the engine recorded that row's account or the rules on this page
    checked it, and a shopper form or an access-code visit acts in the account
    of its site.
@@ -114,7 +131,9 @@ under their own account instead: a tag in a list of accounts, and the parent
 named by a write made outside a mutation.
 
 Recording an account does not change who can read a row. Access is still
-decided by row ownership, the sharing a concept declares, and capabilities.
+decided by row ownership, the sharing a concept declares, and capabilities. The
+one exception is a row the job below has judged and left with no account
+([A row the job leaves with no account](#a-row-the-job-leaves-with-no-account)).
 
 ### Turning it on
 
@@ -148,7 +167,15 @@ batches, and resumes where it stopped after a restart. In order, a row takes:
    lands), the owner's own when it is listed, otherwise the first;
 2. its parent's account;
 3. for a connected store, the account of the site bound to it;
-4. its owner's account, by the rule for a person above;
+4. its owner's account, by the rule for a person above. An owner in no account
+   whom the day-one list does not name gives the row none, and it stays with no
+   account rather than falling to the next rule; placing the person moves
+   nothing at once, and the job files the row under their account the next time
+   it reads the row for its own reasons (a full pass of the kind, a new version
+   of the row, or a pass within the minute after the row was written)
+   (`TestTheAssignmentKeepsTheRowsOfAPersonPlacedLaterWhereTheyAre`). An owner
+   with no user row, or no longer active, is not "in no account": the next rule
+   decides for their rows (`TestAListedPersonsOldRowsStillGoToThePrimaryAccount`);
 5. `self`, or no account on a `shared` concept.
 
 Two cases are never guessed. A store bound by sites of two different accounts,
@@ -157,6 +184,24 @@ operator to decide and stay without an account until then.
 
 The job rewrites one version of every row it assigns. Check the database has
 room for that before releasing a hold on a large installation.
+
+### A row the job leaves with no account
+
+Once the job has finished a pass of a kind, a row of that kind it judged and left
+with no account stops being an ordinary row (client approval, step 3). On top of
+the kind's own rule, only the person the row names as its owner, the primary owner
+and the cluster acting for itself read or change it, until somebody places it in
+an account ([Rows with no account](access-model.md#rows-with-no-account);
+`TestALeftoverRowIsReadOnlyByItsOwnerThePrimaryOwnerAndTheCluster`). The rows the
+job keeps without an account because their owner is a person in no account (rule 4
+above) are such rows once it has judged them: their owner keeps them, and nobody
+else but the primary owner and the cluster reads them until they are placed, or the
+job files them under the account their owner joins. A row written
+after the job's last look reads as before, because it may still be assigned
+(`TestARowTheJobHasNotJudgedReadsAsBefore`). The resources in the table above
+that require an organization state their account and are not touched, nor are
+the concepts the cluster provides for everybody and the cluster's own records
+(`TestSharedStatedAndClusterKindsReadAsBefore`).
 
 ### What an account holds
 
