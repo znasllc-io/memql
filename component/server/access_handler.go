@@ -882,7 +882,9 @@ func (h *AccessHandler) serveCall(w http.ResponseWriter, r *http.Request, stamp 
 	// (auth.ContextWithUnattendedAccount). The visitor is nobody to MemQL and the
 	// owner is not reading, so the client boundary must not judge this call as
 	// the owner: an operator owning a client's deployable would otherwise have
-	// every code holder refused. A site with no account marks nothing.
+	// every code holder refused. A site with no account marks nothing. The gate's
+	// list counts this file's one call of the mark (unattended_callers_test.go);
+	// another is the owner's decision.
 	ctx := auth.ContextWithUnattendedAccount(auth.ContextWithVisitorBorrow(
 		auth.ContextWithCallAccount(auth.ContextWithUserActor(r.Context(), site.OwnerUserID), site.AccountID)), site.AccountID)
 	result, err := h.engine.Execute(ctx, call)

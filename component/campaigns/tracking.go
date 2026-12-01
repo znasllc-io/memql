@@ -313,7 +313,11 @@ func tokenFromPath(path, mount string) string {
 // under their own actor. The chain of custody is the same one the drain worker
 // relies on, and it is why no caller can aim this at a user they could not act
 // as, nor mark a borrow for an account the campaign is not in (the account
-// marks the borrow, ownerActorContext).
+// marks the borrow, ownerActorContext). It holds because only the engine
+// writes the job: both of its writes are @serverOnly (enqueueCampaignSend,
+// updateSendJob). Before they were, the cluster owner's own session, which the
+// clusterOwner tier admits, could write a job naming any owner and account
+// (Review R3, finding F2).
 //
 // ONE READ, not two. The tracking path is per pixel fetch and per followed
 // link, and it already reads this row to learn the owner -- so taking the

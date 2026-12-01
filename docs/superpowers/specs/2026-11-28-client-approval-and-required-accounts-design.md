@@ -792,8 +792,14 @@ Each with what was done meanwhile.
   [`TestAClientSendsACampaignWhoseOwnerIsNotInTheAccount`,
   `TestASingleSendMadeByHandIsNotRetriedOnceItsSenderIsOutside`]
 - A rule is fired with its account's reach only when the call is its own owner's and
-  not their signed-in session; anybody else who knows a rule's id fires nothing.
-  [`TestOnlyTheRulesOwnFiringIsMarked`]
+  not their signed-in session. Anybody else fires it only as themselves, unmarked:
+  somebody who cannot read the rule fires nothing, and anybody who can (a client's own
+  member, a primary person in the account) can call the fire builtin directly, with an
+  event of their own, and send the rule's mail in their own name, as before this step
+  (for a row-address rule the recipient is read off that event). The builtin is not
+  gated to the generated automation.
+  [`TestOnlyTheRulesOwnFiringIsMarked`,
+  `TestAnybodyWhoReadsARuleFiresItAsThemselvesByACallOfTheBuiltin`]
 - A pack's held-back row message is sent like a rule's.
   [`TestAPacksDeferredRowMessageIsStillSentWhenItsOwnerIsNotInTheAccount`]
 - A bounce is recorded with the operator's reach the receiving server gave it, so a
@@ -1039,7 +1045,8 @@ the mechanism and what it costs.
   and the mark wraps it (`TestTheMarkHoldsOnlyForThePersonItWasSetFor`). A request
   resolves one account scope per mark (`TestAMarkAddedInsideARequestIsSeenByItsScope`).
   Each component borrows and marks in one unexported function, and the build check
-  lists each function, its file, the number of its call sites and why it marks
+  lists each function, its file, the functions its callers go through to get the same
+  marked borrow, the number of call sites of each and why it marks
   (`unattended_callers_test.go`; `component/auth/unattended.go` says what the mark is).
   Work one person asked for for themselves is not marked, on purpose.
 - **The account a mark names is the server's own word**: read off a row in the same

@@ -391,11 +391,14 @@ above -- by name only (Nov 22 2026), so that a client's person who receives file
 from the primary account can send one back. Staff no longer stand in every
 account (client approval), so a file recorded under a client account still goes
 only to staff that account has added ([below](#a-clients-file-stops-at-the-client-boundary)).
-A group share still reaches only that group's real members. Whoever the caller
-is, a group tied to a client account is that client's data: it is offered,
-counted and named only to somebody who may reach that account's rows, which for
-primary staff means an account they are in, and the people offered do not
-change (`TestTheShareDirectoryNamesNoGroupOfAClientTheCallerIsNotIn`).
+A group share still reaches only that group's real members. For primary staff,
+the people the client boundary judges, a group tied to a client account is that
+client's data: it is offered, counted and named only when they are in that
+account, and the people offered do not change
+(`TestTheShareDirectoryNamesNoGroupOfAClientTheCallerIsNotIn`). Anybody else (a
+client's own people, a role scoped to one organization, the operator credential)
+is offered every group they were offered before client approval
+(`TestTheShareDirectoryIsAsBeforeForPeopleTheBoundaryDoesNotJudge`).
 `libraryShareDirectory(groupId)` answers the people a share with
 that group would reach: its active members other than the caller, and nobody
 for a group not offered. It is Fleet's directory (`fleetShareDirectory`)

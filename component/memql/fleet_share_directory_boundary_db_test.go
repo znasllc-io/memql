@@ -187,3 +187,74 @@ func groupCount(dir shareDirectory, group string) int {
 	}
 	return -1
 }
+
+// TestTheShareDirectoryIsAsBeforeForPeopleTheBoundaryDoesNotJudge: the
+// client-group filter is for primary staff alone (the controller's ruling on
+// Review R3, finding F4). Everybody the client boundary does not judge is
+// offered every group they were offered before client approval: a client's own
+// person who reads every principal is offered, and told the name of, another
+// client's group; a person whose role is scoped to one account keeps their own
+// group of another account; the operator credential keeps every group. The
+// first two lost them to the filter, so each fails without the rule. The
+// judged people keep the filter (the tests above).
+func TestTheShareDirectoryIsAsBeforeForPeopleTheBoundaryDoesNotJudge(t *testing.T) {
+	e, _, _ := hierarchyFixture(t)
+	seedAccountOwnedBy(t, e, "client-owner", auth.Role("viewer"), "third", "Third")
+	seedGroup(t, e, "acct-third", "Third", "account", "third")
+	seedGroup(t, e, "third-team", "Third team", "custom", "third")
+	seedMembership(t, e, "acct-third", "client-owner", "active")
+	installScopedRole(t, "client-lead", "client")
+	seedPrincipal(t, e, "scoped", auth.Role("client-lead"))
+	seedMembership(t, e, "acct-client", "scoped", "active")
+	seedMembership(t, e, "third-team", "scoped", "active")
+	// member, the client's own viewer, may read every principal: a grant gives
+	// it, as an administrator would.
+	seedAuthorityFixture(t, e, conceptRbacGrant, auth.GrantRowID(auth.SubjectKindUser, "member", auth.VerbRead, auth.ResourcePrincipal), map[string]any{
+		"subjectKind": auth.SubjectKindUser, "subjectId": "member", "verb": auth.VerbRead, "resourceType": auth.ResourcePrincipal,
+		"effect": auth.GrantAllow, "active": true, "grantedBy": "share-directory-test",
+	})
+	previousGrants, previousMembers := auth.InstalledGrantSource(), auth.InstalledMembershipSource()
+	t.Cleanup(func() { auth.SetGrantSource(previousGrants); auth.SetMembershipSource(previousMembers) })
+	e.InstallGrantResolution()
+
+	directory := func(t *testing.T, ctx context.Context) shareDirectory {
+		t.Helper()
+		dir, err := e.shareDirectoryFor(ctx, false)
+		require.NoError(t, err)
+		return dir
+	}
+	offered := func(t *testing.T, who string, dir shareDirectory, groups ...string) {
+		t.Helper()
+		for _, g := range groups {
+			require.True(t, dir.offersGroup(g), "%s is not offered %s", who, g)
+			require.Contains(t, knownGroupIds(dir), g, "%s cannot be told the name of %s", who, g)
+		}
+	}
+
+	t.Run("a client's own person who reads every principal", func(t *testing.T) {
+		// Every group, the other clients' among them, as before client approval.
+		asMember := ownSession(t, e, "member", auth.Role("viewer"))
+		require.False(t, e.humanContentOperator(asMember), "precondition: the boundary does not judge a client's own person")
+		dir := directory(t, asMember)
+		require.True(t, dir.everyone, "precondition: the grant lets member read every principal")
+		offered(t, "the client's own member", dir, "acct-client", "acct-other", "acct-third", "third-team")
+		require.Equal(t, 1, groupCount(dir, "acct-third"), "the client's own member is not told acct-third's count, its one active person, as before")
+	})
+
+	t.Run("a person whose role is scoped to client, in a group of third", func(t *testing.T) {
+		// Their own group, as before client approval, although third is outside
+		// their role's account.
+		asScoped := ownSession(t, e, "scoped", auth.Role("client-lead"))
+		require.False(t, e.humanContentOperator(asScoped), "precondition: the boundary does not judge a scoped role")
+		dir := directory(t, asScoped)
+		require.False(t, dir.everyone, "precondition: the scoped role does not read every principal")
+		offered(t, "a person scoped to client", dir, "acct-client", "third-team")
+	})
+
+	t.Run("the operator credential", func(t *testing.T) {
+		// Every group, as before: it was never narrowed, and stays so.
+		operatorClaims := map[string]any{"sub": auth.OperatorSubject, "role": string(auth.RoleOwner), auth.OperatorClaimKey: map[string]any{"source": "operator_key"}}
+		asOperator := contextWithAccountScopeMemo(auth.ContextWithAccess(auth.ContextWithClaims(context.Background(), operatorClaims), auth.FallbackFromClaims(operatorClaims)), e)
+		offered(t, "the operator credential", directory(t, asOperator), "acct-client", "acct-other", "acct-third", "third-team")
+	})
+}

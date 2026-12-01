@@ -64,15 +64,17 @@ const unattendedAccountKey contextKey = "unattendedAccount"
 // WHO MARKS. A component whose own work borrows a row's owner marks in ONE
 // unexported function that makes the borrow and the mark in one call, the
 // borrow first (the email rules' function only marks: a firing's context
-// already carries the rule's author); the server's two public handlers and the
+// already carries the rule's author); the access-code handler and the
 // Library's share make one direct call each. Such a function's doc comment is
 // the component's record: every caller, the row it acts for, where its account
 // comes from, and which callers pass "" because their borrow is a person's
 // wish. The gate
 // TestOnlyTheServersOwnEntryPointsMarkUnattendedWork (unattended_callers_test.go
 // at the repository root) lists every file that calls the mark, with its
-// function, the number of that function's call sites and the reason, so a new
-// caller fails the build until somebody decides it. A new caller is a new way
+// function, the wrappers new code would call instead of it to get the same
+// marked borrow (integrations/calls' asOwner, readAs and writeAs among them),
+// the number of each one's call sites and the reason, so a new caller of any of
+// them fails the build until somebody decides it. A new caller is a new way
 // around the client boundary: each one is a decision made for the owner and
 // reported to him. The account is always the server's own word, read off a row
 // in the same call or carried inside a link this server signed, never taken
@@ -80,8 +82,9 @@ const unattendedAccountKey contextKey = "unattendedAccount"
 //
 //   - A deployable's public side, where somebody who is nobody to MemQL is on
 //     the other end: a shopper's form and an access-code call
-//     (component/server/shopper_handler.go and access_handler.go, one call
-//     each), for the account of the site the request arrived on; the read of
+//     (component/server/shopper_handler.go, shopperContext, and
+//     access_handler.go, one call), for the account of the site the request
+//     arrived on; the read of
 //     the site itself by the shopper, access and calls surfaces, marked only
 //     when the plain read as its stamped owner came back empty
 //     (app/transport_site_owner.go, readSiteAsOwner); an access code and the

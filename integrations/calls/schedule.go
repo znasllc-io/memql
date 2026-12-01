@@ -955,7 +955,9 @@ func (s *Service) openGated(ctx context.Context, site callrules.SiteRef, b booki
 // (store.go, ownerContext). asOwner stamps the origin too; it is stamped again here
 // because every booking construct is @serverOnly, and the server-only caller gate
 // (test/dslconformance/server_only_callers_stamp_test.go) asks the file that renders one
-// to stamp it itself. A blank owner answers false with the context unchanged.
+// to stamp it itself. A blank owner answers false with the context unchanged. A new call
+// of it is a new marked borrow and changes its count on the unattended gate's list
+// (ownerContext says why).
 func bookingsAs(ctx context.Context, owner, siteAccount string) (context.Context, bool) {
 	owned, ok := asOwner(ctx, owner, siteAccount)
 	if !ok {
