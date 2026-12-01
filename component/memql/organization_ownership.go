@@ -111,17 +111,27 @@ func (e *MemQLEngine) validateOrganizationOwnership(ctx context.Context, concept
 		if existed {
 			return fmt.Errorf("organization_required: attribute this existing record before changing it")
 		}
-		// A JUDGED PERSON WHOSE CONTEXT IS NOT AN OPERATOR'S (their borrowed
-		// authority, a writer actor the server built for them) is offered no
-		// default, as on main. There their scope was every account and named
-		// none to choose from, so such a write met organization_required. The
-		// boundary narrowed that scope to their allowed set, which would file
+		// A JUDGED PERSON WHOSE CONTEXT IS NOT AN OPERATOR'S is offered no
+		// default. Two shapes reach here, and main answered them apart:
+		//   - their borrowed authority (Unranked, a writer stand-in): main read
+		//     their stored operator role and scoped it to every account, which
+		//     names none to choose from, so the write met organization_required
+		//     there too;
+		//   - a writer actor the server built for them (no Unranked flag and no
+		//     sign-in mark): main scoped it to their memberships, so with
+		//     exactly one the row was filed there. Here it is refused
+		//     organization_required. No caller builds such an actor and
+		//     creates an organization row without naming its account, so the
+		//     refusal stays (final fix wave FW-B item 6, the controller's ruling
+		//     on review R3 F5): a future caller must name the account.
+		// Offering a default from the boundary's allowed set instead would file
 		// the row under the primary account whenever the set held nothing else
 		// and refuse it whenever it held a client account too: one person's
 		// writes decided by where they happen to be placed. Work run in a
 		// person's name says which account it is for. An operator's own session
 		// keeps defaulting to the primary account, as on main
-		// (TestABorrowedPrimaryPersonsOrganizationRowWithNoAccountIsRefusedAsOnMain).
+		// (TestABorrowedPrimaryPersonsOrganizationRowWithNoAccountIsRefusedAsOnMain,
+		// TestAServerBuiltWriterOfAPrimaryPersonInOneAccountIsOfferedNoDefault).
 		if judged && !organizationOperator(ctx) {
 			scope = nil
 		}
