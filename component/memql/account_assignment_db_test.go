@@ -208,10 +208,24 @@ func resetAssignmentProgress(t *testing.T, db *bun.DB) {
 	require.NoError(t, err)
 }
 
+// assignmentRolesLoaded installs the seeded role catalog for the rest of the
+// test, unless the test installed one of its own: the job judges nothing on a
+// node without the catalog (runAccountAssignmentBatch), and every node has it
+// once its role rows are read. Installed only where a test calls the job, so
+// the writes that seed a fixture are judged as they were.
+func assignmentRolesLoaded(t *testing.T) {
+	t.Helper()
+	if auth.InstalledCapabilityCatalog() != nil {
+		return
+	}
+	installSeededCatalog(t)
+}
+
 // runAssignmentUntilSettled calls the job as the runner does until every
 // engine-managed concept has finished a pass that began after since.
 func runAssignmentUntilSettled(t *testing.T, engine *MemQLEngine, db *bun.DB, since time.Time) {
 	t.Helper()
+	assignmentRolesLoaded(t)
 	_, order, err := assignmentConcepts()
 	require.NoError(t, err)
 	for i := 0; i < 2000; i++ {
@@ -919,6 +933,7 @@ func TestAccountAssignmentRequestedPassRunsBackToBack(t *testing.T) {
 	_, err = db.ExecContext(ctx, `UPDATE account_assignment_progress SET batch_size = 100 WHERE concept = ?`, todo)
 	require.NoError(t, err)
 
+	assignmentRolesLoaded(t)
 	callCtx, cancel := context.WithTimeout(ctx, accountOwnershipDeadline)
 	defer cancel()
 	require.NoError(t, engine.runAccountAssignmentBatch(callCtx))
@@ -971,6 +986,7 @@ func TestAccountAssignmentRequestedPassLeavesHalfTheCallToOthers(t *testing.T) {
 	}
 	t.Cleanup(func() { assignmentWriteFault = nil })
 
+	assignmentRolesLoaded(t)
 	callCtx, cancel := context.WithTimeout(ctx, accountOwnershipDeadline)
 	defer cancel()
 	require.NoError(t, engine.runAccountAssignmentBatch(callCtx))
@@ -1095,6 +1111,7 @@ func TestAccountAssignmentRequestedPassesTakeTurnsAndLeaveHalfTheCall(t *testing
 
 	onlyDue(t, db, todo, goal, third)
 	counts := slowRequestedPasses(t, db, todo, goal)
+	assignmentRolesLoaded(t)
 	callCtx, cancel := context.WithTimeout(ctx, accountOwnershipDeadline)
 	defer cancel()
 	require.NoError(t, engine.runAccountAssignmentBatch(callCtx))
@@ -1123,6 +1140,7 @@ func TestAccountAssignmentALoneRequestedPassUsesTheWholeCall(t *testing.T) {
 	seedRowsInBulk(t, db, todo, "alone-"+s, 2000)
 	onlyDue(t, db, todo)
 	counts := slowRequestedPasses(t, db, todo)
+	assignmentRolesLoaded(t)
 	callCtx, cancel := context.WithTimeout(ctx, accountOwnershipDeadline)
 	defer cancel()
 	require.NoError(t, engine.runAccountAssignmentBatch(callCtx))
