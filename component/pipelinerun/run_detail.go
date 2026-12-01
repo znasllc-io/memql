@@ -45,7 +45,7 @@ func (i *Integration) handleRunDetail(ctx context.Context, args map[string]any, 
 	if r == nil {
 		return nil, fmt.Errorf("pipelines: you cannot read run %q", runID)
 	}
-	rows, artifacts, err := d.Store.RunDetailRows(ctx, r.OwnerUserID, r.WorkRunID)
+	rows, artifacts, err := d.Store.RunDetailRows(ctx, r.OwnerUserID, r.AccountID, r.WorkRunID)
 	if err != nil {
 		return nil, err
 	}

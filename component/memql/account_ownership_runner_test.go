@@ -1,11 +1,13 @@
 package memql
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
 	"log/slog"
 	"os"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -272,5 +274,92 @@ func TestAccountOwnershipRunnerReadsTheSwitchBeforeItReportsReady(t *testing.T) 
 		startTestAccountOwnershipRunner(t, f.ctx, r)
 		require.False(t, e.AccountStampingEnabled())
 		require.True(t, r.IsRunning())
+	})
+}
+
+// The rule for rows with no account decides on this node's copy of how far the
+// assignment job has judged each kind (unplaced_rows.go), and the runner is
+// what keeps the copy. It reads it on every tick whatever the switch answered,
+// a held node included, so every replica holds the same snapshot within a tick
+// of the others; before it reports ready, for the reason it reads the switch
+// then; and a read that fails keeps the snapshot, is logged, and stops neither
+// the tick nor the batch.
+func TestATickRefreshesTheUnplacedRowState(t *testing.T) {
+	const note = "v1:notes:note"
+	vt := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	progress := func(t *testing.T, f *accountStampingFleet) {
+		t.Helper()
+		_, err := f.db.ExecContext(f.ctx, `INSERT INTO account_assignment_progress (concept, verified_through) VALUES (?, ?)`, note, vt)
+		require.NoError(t, err)
+	}
+	verified := func(e *MemQLEngine) (time.Time, bool) {
+		state := e.unplacedRows.Load()
+		if state == nil {
+			return time.Time{}, false
+		}
+		at, ok := state.verifiedThrough[note]
+		return at, ok
+	}
+
+	t.Run("on every tick, a held node's included", func(t *testing.T) {
+		f := newAccountStampingFleet(t)
+		f.node("held", "healthy")
+		progress(t, f)
+		held := &MemQLEngine{}
+		r := newTestAccountOwnershipRunner(t, held, f.db, "held", "false")
+		batches := 0
+		r.assign = func(context.Context) error { batches++; return nil }
+
+		require.NoError(t, r.tick(f.ctx))
+		require.False(t, held.AccountStampingEnabled())
+		require.Zero(t, batches)
+		at, ok := verified(held)
+		require.True(t, ok, "a tick that went no further than the switch did not read the state")
+		require.True(t, at.Equal(vt))
+	})
+
+	t.Run("a read that fails stops nothing", func(t *testing.T) {
+		f := newAccountStampingFleet(t)
+		_, err := f.db.ExecContext(f.ctx, `UPDATE account_stamping_storage SET enabled=true`)
+		require.NoError(t, err)
+		progress(t, f)
+		e := &MemQLEngine{}
+		t.Setenv(accountStampingActivateEnv, "true")
+		var logs bytes.Buffer
+		r, err := NewAccountOwnershipRunner(e, func() *bun.DB { return f.db }, func() string { return "a" }, slog.New(slog.NewTextHandler(&logs, nil)))
+		require.NoError(t, err)
+		batches := 0
+		r.assign = func(context.Context) error { batches++; return nil }
+
+		require.NoError(t, r.tick(f.ctx))
+		require.Equal(t, 1, batches)
+		before := e.unplacedRows.Load()
+		require.NotNil(t, before)
+
+		_, err = f.db.ExecContext(f.ctx, `ALTER TABLE account_assignment_progress RENAME COLUMN verified_through TO verified_through_moved`)
+		require.NoError(t, err)
+		require.NoError(t, r.tick(f.ctx), "a failed read for the rule failed the tick")
+		require.Equal(t, 2, batches, "a failed read for the rule stopped the assignment")
+		require.Same(t, before, e.unplacedRows.Load(), "a failed read replaced the snapshot")
+		require.True(t, strings.Contains(logs.String(), "level=WARN") && strings.Contains(logs.String(), "rows with no account"),
+			"the failure was not logged as a warning: %s", logs.String())
+
+		// The next failure inside the backoff is not logged again.
+		lines := strings.Count(logs.String(), "level=WARN")
+		require.NoError(t, r.tick(f.ctx))
+		require.Equal(t, lines, strings.Count(logs.String(), "level=WARN"), "the same failure was logged on every tick")
+	})
+
+	t.Run("before the runner reports ready", func(t *testing.T) {
+		f := newAccountStampingFleet(t)
+		progress(t, f)
+		e := &MemQLEngine{}
+		r := newTestAccountOwnershipRunner(t, e, f.db, "restarted", "true")
+		r.interval = time.Hour // nothing here waits for a tick
+
+		startTestAccountOwnershipRunner(t, f.ctx, r)
+		at, ok := verified(e)
+		require.True(t, ok, "the node reported ready without the state the rule decides on")
+		require.True(t, at.Equal(vt))
 	})
 }

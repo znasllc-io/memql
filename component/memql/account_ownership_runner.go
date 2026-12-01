@@ -46,7 +46,25 @@ package memql
 // switch on, and it runs no assignment. A hold keeps the way back to the
 // previous release open only while it is set on every replica: one replica
 // without it turns the switch on and stamps rows the previous release cannot
-// update.
+// update. A held node does not apply the rule for rows with no account either
+// (below), because that rule asks this node's own flag: set on some replicas
+// and not others, a hold makes one leftover row readable on some and not on
+// others until it is released.
+//
+// # The state of the rule for rows with no account
+//
+// The same tick reads again what that rule decides on (unplaced_rows.go): how
+// far the assignment job has judged each kind, and who the primary owner is.
+// The rule cannot ask the database on every request, so each node keeps a
+// copy, as it keeps the flag. It is read on every tick whatever the switch
+// answered, a held node's included, so that every replica holds the same
+// snapshot within one tick of the others; and before the node reports ready,
+// for the reason the switch is read then, or a node restarting into a cluster
+// where the rule is in force would serve its first seconds without it. A
+// reading that fails keeps the previous snapshot, which cuts fewer rows than a
+// newer one and never more, and is logged at most once per backoff. It does
+// not fail the tick: the assignment must not stop because a read for that
+// rule failed.
 //
 // Tests: account_ownership_runner_test.go, and account_stamping_db_test.go for
 // the handshake against a real fleet table.
@@ -124,6 +142,10 @@ type AccountOwnershipRunner struct {
 	// to be counted.
 	interval time.Duration
 	assign   func(context.Context) error
+	// lastUnplacedWarn spaces the warnings of a failing read of the rows with
+	// no account rule's state (refreshUnplacedRows): that failure fails no
+	// tick, so nothing else backs it off. Only run's goroutine touches it.
+	lastUnplacedWarn time.Time
 }
 
 // NewAccountOwnershipRunner builds the runner for one node. provider and nodeID
@@ -180,14 +202,15 @@ func NewAccountOwnershipRunner(e *MemQLEngine, provider func() *bun.DB, nodeID f
 // first five seconds, on every restart, and the job that later assigns those
 // rows does not know the call that wrote them.
 //
-// The first reading is the switch only, never a batch: maintenance does not
-// stand between a node and serving. It is bounded like any tick, and a reading
-// that fails does not keep the node down. The node comes up with the flag off
-// and asks again, which is what a node started before the migration that
-// creates the switch has to do.
+// The first reading is the switch and the state of the rule for rows with no
+// account, never a batch: maintenance does not stand between a node and
+// serving. It is bounded like any tick, and a reading that fails does not keep
+// the node down. The node comes up with the flag off and asks again, which is
+// what a node started before the migration that creates the switch has to do.
 func (r *AccountOwnershipRunner) run(ctx context.Context, markStarted func()) error {
 	retryAfter := r.pass(ctx, time.Now(), func(ctx context.Context) error {
 		_, err := r.readSwitch(ctx)
+		r.refreshUnplacedRows(ctx)
 		return err
 	})
 	markStarted()
@@ -220,19 +243,53 @@ func (r *AccountOwnershipRunner) pass(ctx context.Context, now time.Time, step f
 	return time.Time{}
 }
 
-// tick is one pass: the handshake, the flag, then one batch. The batch also
-// carries followers of rows whose account changed (account_follow.go): that is
-// two rules of the job, not a second runner.
+// tick is one pass: the handshake, the flag, the state of the rule for rows
+// with no account, then one batch. The batch also carries followers of rows
+// whose account changed (account_follow.go): that is two rules of the job, not
+// a second runner.
 //
 // The flag is set before the batch runs, never after: a node that assigned
 // existing rows while its own writes still went out unstamped would be making
 // the rows of its next pass.
+//
+// The state is read before the switch's answer can end the tick, so a held
+// node, and a node whose switch is still off, keep the snapshot their siblings
+// keep (file header). It is read before the batch, so a batch that finishes a
+// pass is seen at the next tick: the snapshot is at most one tick behind.
 func (r *AccountOwnershipRunner) tick(ctx context.Context) error {
 	acts, err := r.readSwitch(ctx)
+	r.refreshUnplacedRows(ctx)
 	if err != nil || !acts {
 		return err
 	}
 	return r.assign(ctx)
+}
+
+// refreshUnplacedRows reads the state of the rule for rows with no account into
+// the engine (refreshUnplacedRowState). A node with no database yet keeps its
+// snapshot, as it keeps its flag. A failure keeps it too and is logged, at
+// most once per accountOwnershipBackoff while it goes on: it fails no tick, so
+// the tick's own backoff never spaces it, and a warning every five seconds
+// says nothing the first did not. A read cut short because the runner is
+// stopping is not a failure.
+func (r *AccountOwnershipRunner) refreshUnplacedRows(ctx context.Context) {
+	db := r.provider()
+	if db == nil {
+		return
+	}
+	err := r.engine.refreshUnplacedRowState(ctx, db)
+	if err == nil {
+		r.lastUnplacedWarn = time.Time{}
+		return
+	}
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return
+	}
+	if now := time.Now(); r.lastUnplacedWarn.IsZero() || now.Sub(r.lastUnplacedWarn) >= accountOwnershipBackoff {
+		r.lastUnplacedWarn = now
+		r.logger.Warn("rows with no account: reading the state of their rule failed; this node keeps the snapshot it has",
+			"error", err, "nextWarningIn", accountOwnershipBackoff.String())
+	}
 }
 
 // readSwitch runs the handshake and sets this node's flag once the switch is

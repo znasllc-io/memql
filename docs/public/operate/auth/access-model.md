@@ -1185,8 +1185,8 @@ account authority lock, reading the accounts, people and memberships again:
    to be told. The previous owner step 2 kept is not listed, and an account
    owned by primary staff gets no notice
    (`TestThePassCountsAnActiveMembershipAsItStands`,
-   `TestThePassTellsNobodyWhenTheOwnerIsPrimaryStaff`). Nothing sends the
-   notice yet: nothing reads the table (no test pins this).
+   `TestThePassTellsNobodyWhenTheOwnerIsPrimaryStaff`). The account notices
+   pass sends it (see [Account notices](#account-notices)).
 
 A person the first step found who has a membership row by the time the locks
 are held is judged by that row, never placed over it
@@ -1238,6 +1238,46 @@ node that has not been upgraded yet, and after a rollback those rows stay
 unwritable for the older release. Roll forward. (By construction, from how a
 concept's schema treats a key or an enum value it does not declare; no test
 runs two releases.)
+
+### Account notices
+
+A change to a client account that its people must hear about is announced
+by email, with no link: the account's owner replaced or handed on, somebody
+placed in it, and the primary staff the one-time pass placed there. The
+messages say where to go in words (Accounts, the account, then People) and
+replace anything shaped like an address in a name somebody typed
+(`component/identity/emailsender/account_notice.go`).
+
+- **Written with the change.** The change writes its notice into
+  `account_notice` in its own transaction (`writeAccountNotice`,
+  `component/memql/account_notices.go`), so a notice exists exactly when the
+  change it announces committed
+  (`TestANoticeIsWrittenOnlyWithTheTransactionThatAnnouncesIt`). Writing sends
+  nothing.
+- **Claimed once.** The engine's `accountNotices` automation, every minute at
+  second 15 on one bff replica behind the `account-notices` lease, claims up
+  to 50 owed notices and sends each through `component/identity/emailsender`
+  (`integrations/accounts/notices.go`). The claim takes a notice in the
+  statement that stamps it, so two replicas never take one
+  (`TestTwoReplicasClaimDisjointNotices`); the lease is only a placement. A
+  notice whose send failed is tried again half an hour later
+  (`TestAFailedNoticeIsTriedAgainHalfAnHourLater`). A notice is told twice
+  only when it went and the record of that could not be written.
+- **Who is told** is read when the notice is claimed: the person it names,
+  when they are active and have an address. The one-time pass's notice goes
+  to the account's owner as the account row names them then, when that person
+  is active, has an address and is not primary staff
+  (`TestABoundaryNoticeGoesToTheAccountsCurrentOwner`). A notice nobody can be
+  told is settled unsent
+  (`TestANoticeNobodyCanReadIsSettledWithoutSending`).
+- **Only the engine sends.** The builtin behind the pass,
+  `accountNoticesSend`, refuses every caller but the engine's own
+  automation, a cluster owner included, before it claims anything
+  (`TestOnlyTheEnginesAccountNoticesAutomationSendsNotices`). A node with no
+  mail sender claims nothing (`TestWithNoSenderInstalledThePassClaimsNoNotice`).
+- **During a roll** an engine claims only the kinds it has words for, so a
+  notice of a kind a newer release added waits for an engine of that release
+  (`TestANoticeOfAKindThisEngineDoesNotKnowIsLeftForOneThatDoes`).
 
 ### Two ways a person lands in a group
 

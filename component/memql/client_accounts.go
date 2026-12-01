@@ -288,6 +288,19 @@ func accountOwnGroup(group map[string]any, accountID string) bool {
 // rows is keyed by bare row id (accountAccessState.members,
 // authorityRowsByBareID); groupID and userID are bare.
 func membershipPlace(rows map[string]memorynodes.MemoryNode, groupID, userID string, operator bool) auth.AccountRole {
+	place := newestMembership(rows, groupID, userID)
+	if place == nil || stringFromAny(place["status"]) != "active" || !membershipPlaces(place, userID, operator) {
+		return ""
+	}
+	return membershipAccountRole(place)
+}
+
+// newestMembership is the payload of the row that speaks for a person in a
+// group, membershipPlace's choice (the newest of the rows naming them in it,
+// in either spelling, ties by id), or nil when no row names them. It is its
+// own function so the account access roster says how a person came in from
+// the very row that places them (accountAccessState.placedBy).
+func newestMembership(rows map[string]memorynodes.MemoryNode, groupID, userID string) map[string]any {
 	var newest memorynodes.MemoryNode
 	var place map[string]any
 	for _, row := range rows {
@@ -299,8 +312,5 @@ func membershipPlace(rows map[string]memorynodes.MemoryNode, groupID, userID str
 			newest, place = row, p
 		}
 	}
-	if place == nil || stringFromAny(place["status"]) != "active" || !membershipPlaces(place, userID, operator) {
-		return ""
-	}
-	return membershipAccountRole(place)
+	return place
 }

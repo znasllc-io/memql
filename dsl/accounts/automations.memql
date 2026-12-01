@@ -148,6 +148,35 @@ automation reconcileAccountDomains {
   walk := builtin accountDomainReconcile()
 }
 
+// accountNotices
+// ==============
+//
+// Send the account notices that are owed (client approval design, step 2):
+// the previous and the new owner of a client account whose owner was replaced
+// or handed on, the owner of one somebody was placed in, and the owner of one
+// the client boundary pass placed primary staff in. The change wrote its
+// notice in its own transaction and sent nothing; this tells.
+//
+// EVERY MINUTE, at second 15, so nobody waits long to hear about a change
+// to an account they own or were in, and away from the other passes that
+// start on the minute.
+//
+// ON ONE BFF REPLICA, behind its own lease: the bff is the node that already
+// sends invitations, so it is known to reach the mail sender. The lease is a
+// placement and not the guarantee. What keeps two replicas from each telling
+// a person is the claim, which takes each notice in the statement that stamps
+// it (component/memql/account_notices.go).
+//
+// The builtin answers to this automation and to nothing else, by the mark the
+// engine puts on its own automations. An automation of the same name in a
+// mounted bundle does not carry it.
+
+/// Every minute: mail each account notice that is owed, once. Sends no prompt and spends nothing.
+@trigger(schedule="15 * * * * *", node="bff", lease="account-notices")
+automation accountNotices {
+  told := builtin accountNoticesSend()
+}
+
 /// Display text for an account's derived group. Membership and authority remain native invariants.
 @template
 automation accountGroupPresentation {

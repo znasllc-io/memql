@@ -307,7 +307,7 @@ func (i *Integration) writeHeads(ctx context.Context, d Deps, read Pipeline, hea
 				"component", "pipelinerun", logger.Subject(PipelineConcept, read.ID), "repository", read.Repository)
 			return nil
 		}
-		if err := d.Store.UpdatePipeline(gctx, current.OwnerUserID, current.ID, PipelinePatch{Heads: ptr(heads), DefaultBranch: branch}); err != nil {
+		if err := d.Store.UpdatePipeline(gctx, current.OwnerUserID, current.AccountID, current.ID, PipelinePatch{Heads: ptr(heads), DefaultBranch: branch}); err != nil {
 			return err
 		}
 		written = true
