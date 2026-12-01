@@ -101,6 +101,13 @@ var policyFields = []policyField{
 		func(p callrules.Policy) int { return seconds(p.PassTTL) }, func(p *callrules.Policy, v int) { p.PassTTL = duration(v) }},
 	{"scheduleHorizon", true, 0, 366 * 86400,
 		func(p callrules.Policy) int { return seconds(p.ScheduleHorizon) }, func(p *callrules.Policy, v int) { p.ScheduleHorizon = duration(v) }},
+	// capacityNearTermDays is stored in whole DAYS (not seconds) and bounded at 60: past
+	// the near term a booking is accepted without checking capacity (capacity.go), so
+	// the window is how far ahead an operator promises to have the room. 0 checks no
+	// booking at booking time.
+	{"capacityNearTermDays", false, 0, 60,
+		func(p callrules.Policy) int { return int(p.CapacityNearTerm / (24 * time.Hour)) },
+		func(p *callrules.Policy, v int) { p.CapacityNearTerm = time.Duration(v) * 24 * time.Hour }},
 	{"queueEntryTtl", true, 10, 86400,
 		func(p callrules.Policy) int { return seconds(p.QueueEntryTTL) }, func(p *callrules.Policy, v int) { p.QueueEntryTTL = duration(v) }},
 	{"queuePoll", true, 1, 60,

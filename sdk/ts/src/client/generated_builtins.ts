@@ -809,6 +809,8 @@ export interface CallsPolicySetArgs {
   passTtl?: number;
   /** How far ahead a call may be booked, in seconds, 0 to 31622400. */
   scheduleHorizon?: number;
+  /** How far ahead a booking must fit the installation's capacity, in days, 0 to 60; default 14. */
+  capacityNearTermDays?: number;
   /** How long a queue entry may go unpolled, in seconds, 10 to 86400, and longer than queuePoll. */
   queueEntryTtl?: number;
   /** How often a waiter polls, in seconds, 1 to 60. */
@@ -834,6 +836,7 @@ export function buildCallsPolicySet(args: CallsPolicySetArgs): string {
   if (args.hostLeftGrace !== undefined) parts.push("hostLeftGrace: " + renderMemQLValue(args.hostLeftGrace));
   if (args.passTtl !== undefined) parts.push("passTtl: " + renderMemQLValue(args.passTtl));
   if (args.scheduleHorizon !== undefined) parts.push("scheduleHorizon: " + renderMemQLValue(args.scheduleHorizon));
+  if (args.capacityNearTermDays !== undefined) parts.push("capacityNearTermDays: " + renderMemQLValue(args.capacityNearTermDays));
   if (args.queueEntryTtl !== undefined) parts.push("queueEntryTtl: " + renderMemQLValue(args.queueEntryTtl));
   if (args.queuePoll !== undefined) parts.push("queuePoll: " + renderMemQLValue(args.queuePoll));
   return "builtin callsPolicySet(" + parts.join(", ") + ")";

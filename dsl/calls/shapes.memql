@@ -238,6 +238,7 @@ shape policy callsPolicyFull {
   hostLeftGrace
   passTtl
   scheduleHorizon
+  capacityNearTermDays
   queueEntryTtl
   queuePoll
   accountId

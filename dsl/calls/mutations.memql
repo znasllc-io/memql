@@ -457,11 +457,12 @@ mutation policy createCallsPolicy {
     hostLeftGrace  int
     passTtl  int
     scheduleHorizon  int
+    capacityNearTermDays  int
     queueEntryTtl  int
     queuePoll  int
   }
   insert {
-    accept { siteId, reportsEnabled, reportMetadataDays, processingEnabled, callConfiguration, usagePreview, simulatedFunding, requirePasskeys, maxPeople, maxAgents, roomJoinsPerMinute, maxUpcomingScheduled, guestInactiveDays, maxScheduledMinutes, hostLeftGrace, passTtl, scheduleHorizon, queueEntryTtl, queuePoll }
+    accept { siteId, reportsEnabled, reportMetadataDays, processingEnabled, callConfiguration, usagePreview, simulatedFunding, requirePasskeys, maxPeople, maxAgents, roomJoinsPerMinute, maxUpcomingScheduled, guestInactiveDays, maxScheduledMinutes, hostLeftGrace, passTtl, scheduleHorizon, capacityNearTermDays, queueEntryTtl, queuePoll }
     stamp {
       id: args.policyId
       ownerUserId: actor.userId
@@ -492,11 +493,12 @@ mutation policy updateCallsPolicy {
     hostLeftGrace  int
     passTtl  int
     scheduleHorizon  int
+    capacityNearTermDays  int
     queueEntryTtl  int
     queuePoll  int
   }
   update {
-    accept { reportsEnabled, reportMetadataDays, processingEnabled, callConfiguration, usagePreview, simulatedFunding, requirePasskeys, maxPeople, maxAgents, roomJoinsPerMinute, maxUpcomingScheduled, guestInactiveDays, maxScheduledMinutes, hostLeftGrace, passTtl, scheduleHorizon, queueEntryTtl, queuePoll }
+    accept { reportsEnabled, reportMetadataDays, processingEnabled, callConfiguration, usagePreview, simulatedFunding, requirePasskeys, maxPeople, maxAgents, roomJoinsPerMinute, maxUpcomingScheduled, guestInactiveDays, maxScheduledMinutes, hostLeftGrace, passTtl, scheduleHorizon, capacityNearTermDays, queueEntryTtl, queuePoll }
     stamp {
       id: args.policyId
       createdAt: args.versionTime ?? now

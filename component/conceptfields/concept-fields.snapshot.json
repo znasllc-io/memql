@@ -1215,6 +1215,7 @@
       "fields": [
         "accountId",
         "callConfiguration",
+        "capacityNearTermDays",
         "guestInactiveDays",
         "hostLeftGrace",
         "maxAgents",

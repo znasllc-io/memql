@@ -336,6 +336,7 @@ concept policy {
   hostLeftGrace  int  @description("calls.Policy.HostLeftGrace, in SECONDS: how long a room outlives its host.")
   passTtl  int  @description("calls.Policy.PassTTL, in SECONDS: how long a pass lives.")
   scheduleHorizon  int  @description("calls.Policy.ScheduleHorizon, in SECONDS: how far ahead a call may be booked.")
+  capacityNearTermDays  int  @description("calls.Policy.CapacityNearTerm, in DAYS, 0 to 60: how far ahead a booking must fit the installation's capacity.")
   queueEntryTtl  int  @description("calls.Policy.QueueEntryTTL, in SECONDS: how long a queue entry may go unpolled.")
   queuePoll  int  @description("calls.Policy.QueuePoll, in SECONDS: how often a waiter polls.")
   accountId  string  @description("The account this row belongs to (see @belongsTo). The engine fills it in at insert and carries it forward on every update.")

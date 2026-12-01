@@ -964,6 +964,9 @@ type CallsPolicySetArgs struct {
 	// How far ahead a call may be booked, in seconds, 0 to 31622400.
 	ScheduleHorizon    int
 	ScheduleHorizonSet bool // set true to send an explicit zero; nonzero values are always sent
+	// How far ahead a booking must fit the installation's capacity, in days, 0 to 60; default 14.
+	CapacityNearTermDays    int
+	CapacityNearTermDaysSet bool // set true to send an explicit zero; nonzero values are always sent
 	// How long a queue entry may go unpolled, in seconds, 10 to 86400, and longer than queuePoll.
 	QueueEntryTtl    int
 	QueueEntryTtlSet bool // set true to send an explicit zero; nonzero values are always sent
@@ -1094,6 +1097,13 @@ func CallsPolicySetBuild(args CallsPolicySetArgs) string {
 		}
 		b.WriteString("scheduleHorizon: ")
 		b.WriteString(fmt.Sprintf("%v", args.ScheduleHorizon))
+	}
+	if args.CapacityNearTermDaysSet || args.CapacityNearTermDays != 0 {
+		if b.Len() > 23 {
+			b.WriteString(", ")
+		}
+		b.WriteString("capacityNearTermDays: ")
+		b.WriteString(fmt.Sprintf("%v", args.CapacityNearTermDays))
 	}
 	if args.QueueEntryTtlSet || args.QueueEntryTtl != 0 {
 		if b.Len() > 23 {

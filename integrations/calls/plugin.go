@@ -65,13 +65,18 @@ func init() {
 		if err != nil {
 			return nil, err
 		}
+		talkers, err := TranscriptionTalkersFromEnv(os.Getenv)
+		if err != nil {
+			return nil, err
+		}
 		integration := New(Deps{
-			Engine:              engineAdapter{pctx.Engine},
-			GateDB:              pctx.GateDB,
-			BunDB:               pctx.BunDB,
-			ResolveSystemSecret: pctx.ResolveSystemSecret,
-			Logger:              pctx.Logger,
-			MailSender:          mailSenderFor(pctx.Engine),
+			TranscriptionTalkers: talkers,
+			Engine:               engineAdapter{pctx.Engine},
+			GateDB:               pctx.GateDB,
+			BunDB:                pctx.BunDB,
+			ResolveSystemSecret:  pctx.ResolveSystemSecret,
+			Logger:               pctx.Logger,
+			MailSender:           mailSenderFor(pctx.Engine),
 		})
 		if !present {
 			return integration, nil
@@ -132,6 +137,9 @@ type Deps struct {
 	Now                 func() time.Time
 	NewMediaBackend     func(server MediaServer, credential MediaCredential) (MediaBackend, error)
 	MailSender          func() email.Sender
+	// TranscriptionTalkers is the speech worker's capacity in hundredths of a talker
+	// (TranscriptionTalkersFromEnv); 0 is none.
+	TranscriptionTalkers int
 }
 
 // integrationsByName is the engine's lookup of another integration by name, nil-safe on the
@@ -217,7 +225,7 @@ func New(d Deps) *Integration {
 		lifecycle: &lifecycleScans{},
 		store:     i.store, gateDB: i.gateDB, pepper: i.pepper, random: i.random, testerCodes: siteaccess.NewGraphStore(d.Engine),
 		now: i.now, media: media, logger: i.logger, guestRetirement: &guestRetirementScan{}, portraitMaintenance: &portraitMaintenanceState{},
-		invitationSender: d.MailSender,
+		invitationSender: d.MailSender, talkLoad: d.TranscriptionTalkers,
 	}
 	return i
 }

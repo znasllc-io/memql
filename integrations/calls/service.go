@@ -169,6 +169,9 @@ type Service struct {
 	media            func(MediaServer, MediaCredential) (MediaBackend, error)
 	logger           *slog.Logger
 	invitationSender func() email.Sender
+	// talkLoad is the speech worker's capacity in hundredths of a talker, read once at
+	// start (capacity.go).
+	talkLoad int
 }
 
 // ---------------------------------------------------------------------------
