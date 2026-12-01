@@ -1945,9 +1945,12 @@ host's own at the opening). A call takes at most
 `transcript_reader_limit` before anything is written. So is a waiter's own poll when its
 turn has come (a waiter is admitted by its poll, a host's admission past the lock
 included): the bound is asked before the admission is written, the seat stays waiting, and
-every later poll asks again. If the reader record fails after an admission was written, the
-join fails; the seat stays admitted without being a reader until a later admission of it
-records the reader (the client's retry, or a poll that hands it a fresh pass). Regression
+every later poll asks again. A refused poll does not refresh the waiter's place in line, so
+it keeps that place, ahead of later waiters, until the queue entry lapses (`queueEntryTtl`,
+10 minutes by default, after its last recorded poll). If the reader record fails after an
+admission was written, the join fails; the seat stays admitted without being a reader until
+a later admission of it records the reader (the client's retry, or a poll that hands it a
+fresh pass). Regression
 tests (`integrations/calls/transcript_consent_db_test.go`):
 `TestTranscribedJoinRequiresAgreement`, `TestTranscribedRejoinAsksAgain`,
 `TestUntranscribedCallAsksNothing`, `TestStoppedTranscriptionAsksNothing`,
@@ -2367,8 +2370,9 @@ of a delivery the sealed address.
   purged; other speakers' lines, the deliveries and the state stay. The per-minute pass asks
   for it through the builtin `callTranscriptPurge(siteId, roomId)`, which answers
   `{purged, stateVersion}`: how many removals it purged and the version of the state it read
-  them from under the room's gate, never a Callkey (`0` and `""` when there was nothing to
-  purge, and at the deadline, where the state is deleted). When it purged one, the automation calls
+  them from under the room's gate, never a Callkey (`0` and the version it read when it purged
+  nothing; `""` only when no state is left: never transcribed, already purged, or deleted at
+  its deadline). When it purged one, the automation calls
   `callsTranscriptPurged(siteId, roomId, stateVersion)`, which marks purged, under the room's
   gate, every removal the state held at that version, and that takes the transcript out of the
   pass's work. While the state still stands at that version, every unpurged removal is marked.
@@ -3110,7 +3114,12 @@ its media identity, consent revision (`"0"` for a seat that never saved a choice
 track that departed the lease less than 30 seconds ago, so a speaker who just left
 keeps their last captions. A seat is listed once a lease holds its track, at most
 one renewal (10 seconds) after it is admitted, and a status lists at most 100
-speakers (the Callkey app's bound), departed ones giving way first. A session poll
+speakers (the Callkey app's bound), departed ones giving way first. A speaker whose
+authority is withdrawn stays listed until the next renewal, and one whose seat left the call
+stays listed for the rest of the 30-second departed grace even when its authority is withdrawn
+then or afterwards (the host removed its last seat, which counts as a departure, or it used
+Remove my words after leaving); nothing of theirs is broadcast meanwhile, because the publish
+recheck refuses it. A session poll
 works out only its own seat's authority, and only to say that no worker holds a
 lease (`reason: "processing_worker_unavailable"`), so a poll costs the same in a
 room of three or of a hundred; what is processed is still decided by the lease and
