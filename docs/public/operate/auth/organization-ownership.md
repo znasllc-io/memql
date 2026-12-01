@@ -171,8 +171,8 @@ batches, and resumes where it stopped after a restart. In order, a row takes:
    whom the day-one list does not name gives the row none, and it stays with no
    account rather than falling to the next rule; placing the person moves
    nothing at once, and the job files the row under their account the next time
-   it reads the row for its own reasons (a full pass of the kind, or a new
-   version of the row)
+   it reads the row for its own reasons (a full pass of the kind, a new version
+   of the row, or a pass within the minute after the row was written)
    (`TestTheAssignmentKeepsTheRowsOfAPersonPlacedLaterWhereTheyAre`). An owner
    with no user row, or no longer active, is not "in no account": the next rule
    decides for their rows (`TestAListedPersonsOldRowsStillGoToThePrimaryAccount`);

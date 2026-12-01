@@ -1911,8 +1911,9 @@ the node's log and the audit trail. Invitations whose cluster role is admin or
 owner finish through a magic-link step-up that asks neither question; the only
 invitation naming an account role that takes it is a primary-account Admin
 invitation, whose invitee is in the primary account by their cluster role. Every
-acceptance makes two more authority reads on the identity node, and only an
-invitation that names an account role takes the authority lock (not measured).
+acceptance makes two more authority reads on the identity node, and an invitation
+that names an account role, which since step 4 is every new one, takes the
+authority lock to place its invitee (not measured).
 
 ### People in no account
 

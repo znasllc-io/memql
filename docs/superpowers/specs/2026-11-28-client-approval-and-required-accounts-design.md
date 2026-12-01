@@ -464,6 +464,17 @@ Added for step 1's second half, which is on from the deploy (2026-11-30):
   no client account has admitted reaches only the primary account and the client
   accounts they own.
 
+Added for steps 2 to 4 (2026-11-30):
+
+- the people in no account, read before the release: step 4's pass records them as
+  they are when a node of the release first runs it, with no switch, and from then on
+  a person in no account who is not on that list acts in no account;
+- for the kinds step 3 covers, the rows with no account per kind and the result
+  cache's hit rate before and after, since each pass of such a kind evicts it from
+  every node's cache;
+- the account authority lock's hold during the day-one pass, on data the size of
+  production's.
+
 ## Left to the builder
 
 - How approval is recorded on a membership row. The held branch added
@@ -1392,7 +1403,8 @@ and user provisioning's [Registration modes](../../public/operate/auth/user-prov
 - **Approving an access request (Task E3)** names the account and the role; MemQL OS
   offers "Approve and invite" only once both are chosen, and lists the accounts of the
   account directory, telling the reviewer only after a choice that they can invite
-  nobody into it. [`TestAnApprovalNamingNoAccountIsRefused`]
+  nobody into it. [`TestAnApprovalNamingNoAccountIsRefused`,
+  `clients/os/test/users/accessRequests.test.tsx`]
 - **The day-one list (Task E4).** A role names an account while that account's own group
   stands. [`TestAPersonWhoseRoleNamesAnAccountThatIsGoneIsListed`] The pass places nobody
   over a membership row in any status, in an account that is not active, or in the
