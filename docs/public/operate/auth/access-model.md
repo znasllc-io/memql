@@ -1311,9 +1311,12 @@ Each route that did not pass through the row rules asks the same question.
   nothing is minted when that cannot be read
   (`TestMintingForAClientsPersonNeedsTheirAccountsManager`,
   `TestAnUnreadableAccountMintsNothing`).
-- **An invitation** into a client account's group: a primary person issues one only as
-  a manager of that account (`client_invitation_refused`), and one primary staff issued
-  from outside before this rule places nobody when it is accepted
+- **An invitation** into a client account: a primary person issues one only with a
+  role in that account above the one it gives, so one outside it is refused
+  (`account_invitation_role_refused`; `TestAnInvitationCannotGiveARoleAtOrAboveTheInvitersOwn`,
+  `TestTheEnginesRefusalRefusesAnAccountInvitation`); every group of the account is
+  still asked its manager's check (`client_invitation_refused`); and one primary
+  staff issued from outside before these rules places nobody when it is accepted
   (`account_invitation_refused`;
   `TestAnInvitationIntoAClientsGroupNeedsItsManager`,
   `TestAnOldInvitationFromOutsideTheAccountPlacesNobody`,
@@ -1368,8 +1371,10 @@ nothing.
   than the job's last look, less a minute: a row written since may still be
   assigned, and reads and writes as before (`TestARowTheJobHasNotJudgedReadsAsBefore`,
   `TestARowTheJobHasNotJudgedIsWrittenAsBefore`). A leftover is a row waiting on a
-  parent, one whose parent is a stated row with no account or is in conflict, or
-  one in conflict itself or left out by somebody deciding its conflict.
+  parent, one whose parent is a stated row with no account or is in conflict, one
+  in conflict itself or left out by somebody deciding its conflict, or one whose
+  owner is a person in no account whom the day-one list does not name
+  ([People in no account](#people-in-no-account)).
 - **One answer.** The SQL scan, the row gate and the write ask one expression, so a
   page comes back full and a read and a write agree about a row
   (`TestAPageOfAKindWithLeftoverRowsComesBackFull`, `TestTheWriteAndTheReadAgree`).
@@ -1645,6 +1650,24 @@ reads and changes a leftover as before, and the cluster answers one leftover two
 ways until every node is upgraded ([Rows with no account](#rows-with-no-account);
 by construction).
 
+Step 4 (required accounts) adds the migration `20261129070000_account_required`
+(`account_required_state`, `account_required_list`). A node serving before it ran
+reads the day-one list as not recorded and answers as before
+(`TestTheDayOneListIsReadPerPersonOnEveryReplicaAndHeldForTheRequest`). The pass
+records the list by itself, once, as soon as a node of the release has the role
+catalog and the primary account's row, so the people it lists are the people in no
+account at that moment; read them on the installation before the release if they
+matter ([People in no account](#people-in-no-account)). From the release on, a new
+address that nothing places in an account waits as an access request
+([User provisioning](user-provisioning.md#registration-modes)). It changes two wire
+contracts the shell depends on: `IssueUserInvitationRequest` needs `account_id` or
+an `acct-<id>` group, and an approval in `ReviewAccessRequestRequest` needs
+`account_id` (it gains `account_id` and `account_role`); a caller that sends neither
+is refused `account_required`. An invitation issued before the release that names no
+account role is still accepted as it was issued, its groups placed as before (by
+construction). It adds the builtins `accountlessPeople` and `accountlessPlace`, and
+the part `app:accounts/placement` on the owner role.
+
 ### Replacing the owner of a client account
 
 A client account's owner changes in two ways, both the `transfer` operation
@@ -1716,7 +1739,8 @@ and writes no account notice.
 
 A change to a client account that its people must hear about is announced
 by email, with no link: the account's owner replaced or handed on, somebody
-placed in it, and the primary staff the one-time pass placed there. The
+the cluster's owner placed in it ([People in no account](#people-in-no-account)),
+and the primary staff the one-time pass placed there. The
 messages say where to go in words (Accounts, the account, then People) and
 replace anything shaped like an address in a name somebody typed
 (`component/identity/emailsender/account_notice.go`).
@@ -1754,11 +1778,27 @@ replace anything shaped like an address in a name somebody typed
 
 ### An invitation into an account
 
-An invitation may name the account its recipient joins and the role they take
+Every invitation names the account its recipient joins and the role they take
 there (`IssueUserInvitationRequest.account_id` and `account_role`; client
-approval, step 2). Identity admin decides it from the account's roster, read as
-the inviter through `accountAccess`, so the identity node keeps no account state
-of its own (`component/identity/adminops/account_role_invitation.go`):
+approval, steps 2 and 4), because accepting one places its recipient in an
+account and nobody is in none (design D2, D3). It names the account, or carries
+the account's own group (`acct-<id>`), from which the account is read; one that
+does neither is refused, `account_required`, before anything about an account is
+asked (`TestAnInvitationMustNameItsAccount`,
+`TestAClientsOwnerInvitesThroughTheAccountsOwnGroup`). With no role named it
+takes the least the account gives: Viewer on a client account, and on the primary
+account the role its cluster role means, where a role the cluster authored and
+scoped to no account means Viewer
+(`TestAPrimaryAccountInvitationOfTheClustersOwnRoleIsAViewerThere`). Every group
+it carries must be of no account or of that account
+(`invitation_group_other_account`; `TestAnInvitationsGroupsBelongToItsAccount`).
+Identity admin decides it from the account's roster, read as the inviter through
+`accountAccess`, so the identity node keeps no account state of its own
+(`component/identity/adminops/account_role_invitation.go`). Whoever the roster
+refuses is refused the invitation in the roster's words
+(`TestTheEnginesRefusalRefusesAnAccountInvitation`), and the roster answers only a
+signed-in person, so the operator credential and the local development shim issue
+no invitation (by construction; no test):
 
 - **Below the inviter's own role there (design D8).** The role must be strictly
   below the one the account gave the inviter (`auth.MayManageAccountMember`), so
@@ -1772,8 +1812,12 @@ of its own (`component/identity/adminops/account_role_invitation.go`):
   `TestAClientAccountInvitationJoinsItsOwnGroupAndKeepsTheManagersCheck`). On
   the primary account the role is the one the cluster role means: developer,
   admin, member for the user role, viewer for the viewer role
-  (`TestAPrimaryAccountInvitationNamesTheRoleItsClusterRoleMeans`). A role that
-  is none of the five is refused by name (`account_role_invalid`;
+  (`TestAPrimaryAccountInvitationNamesTheRoleItsClusterRoleMeans`), and the
+  cluster's own rules (who may admit anybody, a role the cluster has, one this
+  inviter may name) are asked before the account's, because the cluster role is
+  what such an invitation gives
+  (`TestAPrimaryAccountInvitationAsksTheClustersRulesFirst`). A role that is none
+  of the five is refused by name (`account_role_invalid`;
   `TestAnUnknownAccountRoleIsRefusedByName`).
 - **Owner, on a client account, from the primary owner alone** (the roster's
   `canReplaceOwner`), at any time and from outside the account (design D10), so
@@ -1800,6 +1844,12 @@ of its own (`component/identity/adminops/account_role_invitation.go`):
 - **The email says which account and as what**: an invitation to be the owner of
   the account, or to join it at the role
   (`TestAnInvitationNamingAnAccountSaysWhichAndAsWhat`).
+- **A re-send keeps the account.** MemQL OS re-sends an invitation by issuing a
+  new one and withdrawing the old, with the row's account and role
+  (`TestAResendKeepsTheInvitationsAccount`). For an owner invitation it withdraws
+  the pending one first, because one is allowed at a time, and sends nothing when
+  that withdrawal is refused (`clients/os/test/users/inviteAccount.test.tsx`); a
+  new issue that then fails leaves the account with no pending owner invitation.
 
 **Accepting it places the person** (`component/memql/account_invitation_accept.go`).
 The identity node asks the engine twice, and the engine reads the invitation row
@@ -1863,6 +1913,131 @@ invitation naming an account role that takes it is a primary-account Admin
 invitation, whose invitee is in the primary account by their cluster role. Every
 acceptance makes two more authority reads on the identity node, and only an
 invitation that names an account role takes the authority lock (not measured).
+
+### People in no account
+
+Every person belongs to an account (design D2): an active membership of an
+account's group, or a primary-staff role, which is membership of the primary
+account by rule. Step 4 of client approval gives the people who are in none to
+the cluster's owner, who places each one (D13), and lands nobody new in the
+primary account by default: membership there opens its shared rows. How people
+arrive is in [User provisioning](user-provisioning.md#registration-modes).
+
+**Who is in no account** (`accountlessFrom`, `component/memql/account_required.go`):
+an active person who is not a role test's persona, is not primary staff by their
+stored role, holds no role scoped to an account whose own group stands, and has no
+active membership of an active group tied to an account, which is the answer a
+call's membership read gives (`TestTheListAgreesWithWhatACallReads`). An account's
+owner with no membership row there is in no account by this rule, because the
+owner reference reaches none of the account's rows.
+
+**The day-one list.** Every node runs the required accounts pass
+(`RunAccountRequiredPass`, asked every 30 seconds by `AccountRequiredRunner` until
+it has answered done once), with no switch and nobody's go-ahead, because it takes
+nobody's access away. In one transaction, under its own lock and the account
+authority lock, it:
+
+- places every holder of a role scoped to an active client account who has no
+  membership row of that account's own group, as a Viewer written by the engine,
+  and advances that account's access revision, so an Accounts screen opened before
+  must read again before it saves. A person the account removed, an account that is
+  not active and a role scoped to the primary account are left alone
+  (`TestAPersonWhoseRoleNamesTheirAccountIsPlacedInIt`,
+  `TestThePassPutsNobodyBackAndNobodyIntoThePrimaryAccount`,
+  `TestAPlaceByRoleAdvancesTheAccountsRevision`). An account with no active owner
+  gets the place and keeps its row as it was, so its owner is not changed on the
+  side (`TestAPlaceByRoleInAnAccountWithNoActiveOwnerLeavesItsRowAlone`);
+- records every person then in no account in `account_required_list`, and the
+  day in `account_required_state`
+  (`TestThePassListsThePeopleInNoAccountAndPlacesNobodyElse`).
+
+It runs once per installation: two nodes record one list, a node that finds the
+pass's own lock taken answers not done at once, and a pass that fails half way
+leaves nothing (`TestTheAccountRequiredPassRunsOnce`, `TestTwoNodesRecordOneList`,
+`TestAPassThatFindsItsLockTakenAnswersNotDone`, `TestAPassThatFailsHalfWayRecordsNothing`).
+It waits for the role catalog and for the primary account's row
+(`TestThePassWaitsForTheRoleCatalog`, `TestThePassWaitsForThePrimaryAccount`), and
+logs one line of counts, never names (`TestThePassSaysWhatItDidInCounts`). A
+membership row at a person's place that names somebody else, which only a write
+around the engine leaves, stops it every time until that row is repaired
+(`TestARowAtAPersonsPlaceThatNamesSomebodyElseStopsThePass`). A person who arrives
+later with a role scoped to a client account is placed by the same rule at their
+first sign-in.
+
+**Nothing about a listed person changes until they are placed.** The account a
+person's call acts in (`CallAccount`, which their new rows record) used to be the
+primary account for a person in no account. It still is before the list is
+recorded and for the people the list names. Anybody else in no account (who
+arrived in no account after the list, whom an account removed since, or a role
+test's persona, which the list never names) acts in no account, and their rows
+record none: nobody new is filed under the primary account
+(`TestNobodyNewIsFiledUnderThePrimaryAccount`,
+`TestAListedPersonsCallStillActsInThePrimaryAccount`,
+`TestBeforeTheListIsRecordedNothingChanges`,
+`TestTheListedAreThePeopleInNoAccountOnTheDay`). The assignment of existing rows
+leaves such a person's rows with no account as well, and a row that follows one of
+them, counting both with the rows kept without an account
+(`TestTheAssignmentLeavesAloneTheFollowersOfAnUnplacedOwnersRow`); once judged, they
+are [rows with no account](#rows-with-no-account), still their owner's. The list
+keeps everybody it named, so a listed person placed and later removed acts in the
+primary account again. A read of the list that fails is a failed read, never a
+guess (`TestAFailedListReadStatesNoAccount`). The default is narrowed, not deleted:
+once everybody on the list is placed it answers for nobody, and its code goes in a
+later release, after production's list is read empty.
+
+**The cluster's owner places each person**, from Accounts > People to place. The
+builtins `accountlessPeople` and `accountlessPlace` require
+`execute app:accounts/placement`, seeded on the owner role alone, and the engine
+also requires the primary owner, in his own signed-in session
+(`component/memql/account_placement.go`; `TestThePlacementBuiltinsRequireThePlacementPart`,
+`TestOnlyThePrimaryOwnerPlaces`, `TestThePlacementBuiltinsNeedTheOwnersOwnSession`).
+Each placement is one transaction under the account authority lock, in which the
+person must still be in no account (`TestAPersonAlreadyPlacedIsNotPlacedAgain`):
+
+- **the primary account**, at Developer, Admin, Member or Viewer: the person's
+  cluster role becomes developer, admin, user or viewer, replacing whatever it was,
+  as account access management's members operation does, and they get an
+  `acct-self` membership at the role (`TestTheOwnerPlacesAPersonInThePrimaryAccount`);
+- **an active client account**, at Admin, Member or Viewer, and at Developer only
+  in an account the primary owner owns (D8). The account's owner is told by email,
+  unless they are primary staff or the person placed
+  (`TestTheOwnerPlacesAPersonInAClientAccountAndItsOwnerIsTold`,
+  `TestTheOwnerMakesADeveloperOfAnAccountHeOwns`,
+  `TestAnOwnerPlacedInTheirOwnAccountIsNotToldAboutThemselves`). The primary owner
+  may place a person in a client account he does not own, below Developer; the audit
+  row and the email are what protect the client, and whether he should is the
+  owner's to decide;
+- **never Owner** (`account_role_invalid`;
+  `TestThePlacementGivesNoOwnerAndNoRoleItDoesNotKnow`). Deactivating a person is
+  the Users app's suspend, which takes them off the list.
+
+The transaction also writes the audit row `account_person_placed` (category
+`admin`, target the account) and a new access revision on the account
+(`TestTheOwnerPlacesAPersonInThePrimaryAccount`, `TestAPlacementIsOneTransaction`).
+It refuses an account that names no owner (`account_owner_required`), so the store
+never makes the primary owner that account's owner on the side; a client account
+for a person whose role is scoped to another account; and a place that would not
+count, such as one in an account whose own group is not written yet
+(`TestAPlacementInAnAccountThatNamesNoOwnerIsRefused`,
+`TestAPersonWhoseRoleBelongsToAnotherAccountIsPlacedOnlyInThePrimaryAccount`,
+`TestAPlacementThatWouldPlaceNobodyWritesNothing`). The primary owner is read under
+the lock, so a change of who the primary account names cannot slip between the
+check and the writes (`TestAPlacementReadsThePrimaryOwnerUnderTheLock`), and the
+place is read from rows on every replica (`TestAPlacementIsSeenOnAnotherReplica`).
+
+**Rows written meanwhile stay where they are** when the person is placed: theirs,
+among the rows in no account. The job files them under the account the person
+joined the next time it reads them for its own reasons, a full pass of their kind,
+a new version of the row or a pass within the minute it reads back; until then the
+account does not see them, unless somebody moves them
+(`TestTheAssignmentKeepsTheRowsOfAPersonPlacedLaterWhereTheyAre`).
+
+**Limits.** A person who arrives after the list, writes rows in no account and is
+then deactivated is no longer in no account, so the job files those rows under the
+primary account, as it does for every owner it cannot resolve (by construction; no
+test). The pass and each placement hold the account authority lock, which every
+identity write waits on, for one identity load and their writes, bounded at 15
+seconds; not measured at production's size.
 
 ### Two ways a person lands in a group
 

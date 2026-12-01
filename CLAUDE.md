@@ -1582,6 +1582,25 @@ a live event being a fresh version (`TestALeftoverRowIsReadOnlyByItsOwnerThePrim
 `TestTheWriteAndTheReadAgree`). A node held by `MEMQL_ACCOUNT_STAMPING_ACTIVATE=false`
 applies none of it.
 
+**Client approval, step 4: every person belongs to an account** ([access model](docs/public/operate/auth/access-model.md#people-in-no-account),
+[user provisioning](docs/public/operate/auth/user-provisioning.md#registration-modes)).
+EVERY INVITATION NAMES ITS ACCOUNT, named or read from the `acct-<id>` group it carries
+(`account_required`; `TestAnInvitationMustNameItsAccount`), and an access request's
+approval names it too. An arrival with no invitation is placed only by a primary-staff
+role, a role scoped to a standing client account, or a domain join (`arrivalPlaced`,
+`app/groups_placement.go`); anybody else files an access request (`awaiting_placement`,
+one pending per address) and gets no user row and no session
+(`TestAnOpenModeArrivalWithNoAccountWaits`, `TestADirectorySignInWithNoAccountWaits`).
+The day-one pass (`RunAccountRequiredPass`, `account_required.go`, every node until done
+once, no switch) places holders of a role scoped to a client account and records who
+is in no account (`accountlessFrom`) in `account_required_list`. `CallAccount`'s silent
+`self` default answers ONLY for the people on that list, and before it is recorded;
+anybody else in no account acts in none and their rows stay without one
+(`TestNobodyNewIsFiledUnderThePrimaryAccount`). The default is narrowed, not deleted,
+until production's list is read empty. The primary owner places each person from
+Accounts > People to place (`accountlessPlace`, part `app:accounts/placement` on the
+owner role, his own session; `account_placement.go`, `TestOnlyThePrimaryOwnerPlaces`).
+
 **A GRANT is what a person or a group holds over and above their role** (epic
 memql#5287): `v1:rbac:grant`, one `allow` / `deny` per `(verb, resource)`,
 resolved by `auth.CapableFor(ctx, subject, verb, resource)` at every gate --

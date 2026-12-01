@@ -57,13 +57,20 @@ but must be added before they can be invited); Admin approval queues requests;
 Open registration admits anyone after email verification. These are admission
 rules, independent from the optional internal-domain list: after admission,
 matching people receive the internal default role, other people start as
-Readers, and an invitation's explicit role wins. Changes apply to subsequent
+Readers, and an invitation's explicit role wins. Since client approval's step 4
+admission also needs an account: a new person with no invitation gets in only
+when a primary-staff role, a role scoped to a client account or a domain join
+places them, and anybody else lands in Access requests with no account and no
+session ([User provisioning](../../docs/public/operate/auth/user-provisioning.md#registration-modes)). Changes apply to subsequent
 admission decisions and provisioning across replicas; existing accounts keep
 their roles. Outstanding credentials retain their existing lifetime. Local
 passkey-only installations retain that sign-in restriction in every mode.
 
-**Users → Access requests** reviews pending requests. Approval issues an
-invitation through the existing admission authority; rejection requires a note.
+**Users → Access requests** reviews pending requests. Approval names the account
+the person joins and their role in it, and offers "Approve and invite" only once
+both are chosen; it issues an invitation through the existing admission
+authority, whose rules for an account apply. An address keeps one pending request,
+however often it tries. Rejection requires a note.
 A shared database lock serializes competing reviews. Creation and review events
 broadcast across nodes. Notification recipients are optional; an empty list
 uses cluster owners and admins. Notice throttling is shared across replicas,
@@ -1789,11 +1796,16 @@ rules rather than repetitions of the five before it.
   while one asks its question under the row: **Place in the primary account**
   (a role; the question says it opens the primary account's shared work and,
   when it does, what their cluster role becomes), **Place in a client account**
-  (an active client account, then a role; the question says its owner is told
-  by email unless they are a primary person, or that nobody is when the reader
-  owns it) and **Deactivate** (the Users suspend, with a reason it waits for).
-  Developer is offered only for an account the reader owns, and while Developer
-  is chosen only those accounts can be (DESIGN rule 5). The act stands once the
+  (an active client account, then a role; the question says nobody is told when
+  the reader or the person placed owns the account, and otherwise that its owner
+  is told by email unless they are a primary person, which the shell cannot tell)
+  and **Deactivate** (the Users suspend, with a reason it waits for). The role
+  starts at the one their cluster role already gives: Member for a member,
+  Viewer for anybody else. Developer is offered only for an account the reader
+  owns, and while Developer is chosen only those accounts can be (DESIGN rule 5).
+  A person whose role belongs to another account is still offered the client
+  act, because the shell's ladder carries no account scope; the engine refuses
+  it in words. The act stands once the
   question can be answered and is held a moment after the question changes
   (`InPlaceAsk`). A placed person reads "Placed" until the list read after the
   act takes them away; a refusal is said in words from the account refusal

@@ -25,7 +25,73 @@ wizard if the env var is unset.
 | `domain_restricted`  | Email must match `MEMQL_IDENTITY_REGISTRATION_DOMAINS`.                       |
 | `invite_only`        | No self-registration. Users only enter via admin invitations.           |
 | `waitlist`           | Users submit access requests; admins approve into invitations.          |
-| `directory`          | **Directory membership is the invitation** (memql#4611). Nobody self-registers by email; a person who authenticates through the configured upstream provider is admitted. See [oidc-federation.md](oidc-federation.md). |
+| `directory`          | **Directory membership is the invitation** (memql#4611). Nobody self-registers by email; a person who authenticates through the configured upstream provider is admitted when something places them in an account (below). See [oidc-federation.md](oidc-federation.md). |
+
+**A new person gets in only when something places them in an account**
+(client approval, step 4). A mode that admits a new address with no
+invitation (`open`, `domain_restricted` for an allowed domain, `directory`)
+creates their user row only when arriving places them in an account
+(`arrivalPlaced`, `app/groups_placement.go`). There are three ways, and only
+three (`TestAnArrivalIsPlacedByAPrimaryStaffRoleItsRolesAccountOrADomainJoin`):
+
+- **their role is primary staff by rule** (unscoped, admin rank or above),
+  which is membership of the primary account: a directory group mapped to such
+  a role, or an internal default role set to one
+  (`TestAnArrivalWhoseRoleIsPrimaryStaffSignsIn`);
+- **their role is scoped to a client account** that is active and whose own
+  group stands; their first sign-in places them there as a Viewer, as the
+  day-one pass places such people already here
+  (`TestAnArrivalWhoseRoleNamesAClientAccountIsPlacedInIt`,
+  `TestAFirstSignInIsPlacedInTheAccountItsRoleNames`);
+- **a domain join names an account** for their verified address; their first
+  sign-in joins it (`TestAnArrivalOnAJoiningDomainSignsIn`).
+
+**Anybody else waits.** The magic-link issuer files an access request, tells
+the reviewers as the waitlist does, and mints no link and writes no user row;
+the directory sign-in files the same request and writes no user row, no
+upstream link and no session (`TestAnOpenModeArrivalWithNoAccountWaits`,
+`TestADomainRestrictedArrivalWaitsToo`, `TestADirectorySignInWithNoAccountWaits`).
+The request's `access_request_created` audit event carries the reason
+`awaiting_placement`, which tells it from a waitlist request; the queue and its
+review treat the two alike. The sign-in page shows the request's receipt
+(`TestALoginThatFilesAnAccessRequestShowsTheReceipt`), `POST /auth/magic-link`
+answers `{action: "access_request_created"}`, and a directory sign-in lands on
+the same receipt, not signed in
+(`TestTheCallbackShowsAWaitingArrivalTheRequestReceivedPage`). Approving the
+request names the account and the role (below). Nobody lands in the primary
+account by default: the cluster's own internal domains wait like any other
+address unless their default role is primary staff, and directory sign-ins
+that nothing places wait too; whether either should be self-service is the
+owner's to decide. An invitation, the bootstrap owner and a returning person
+are not asked (`TestAnExistingUserAndAnInvitationAreUnchanged`). A check that
+cannot be made refuses and mints nothing, and so does a user row that cannot
+be read (`TestAFailedArrivalCheckIssuesNothing`,
+`TestAFailedDirectoryArrivalCheckCreatesNobody`). Its reads skip the identity
+node's result cache, so a domain join switched on or off on another replica is
+read as it now stands (`TestJoinsOnArrivalSeesAnotherReplicasChange`).
+
+**An address keeps one pending access request.** An attempt while the address
+already waits reuses its request: no new row, no audit event and no reviewer
+notice, and the same receipt. The address is matched trimmed and in any letter
+case, under an advisory lock that holds across replicas. A request that was
+approved, rejected or expired is never reused: the next attempt files a new
+one (`TestAnAddressKeepsOnePendingAccessRequest`,
+`TestAnAttemptOnAnotherReplicaWaitsAndReusesTheRequestFiledMeanwhile`). The
+pending request keeps the name and context of the attempt that filed it.
+
+**Limits**, read from the code and not pinned by a test unless named. The
+check is made when the link is issued and the place written at the first
+sign-in, so a domain join switched off within the link's lifetime (ten
+minutes by default), or an account archived in between, leaves that one
+person in no account, for the cluster's owner to place. In `open` mode a new
+address gets the receipt where an existing one gets the link page, so the two
+can be told apart, as they already could under `waitlist` and `invite_only`.
+A role scoped to the primary account names no account to place its holder in,
+so such an arrival waits (`TestAnArrivalsRoleNamesTheClientAccountItPlacesThemIn`,
+`TestAnArrivalWhoseRoleNamesNoClientAccountIsLeftAlone`). Without the direct
+database connection, or when the address lock cannot be taken, two attempts at
+the same moment may still file two requests. In `waitlist` mode a directory
+sign-in is refused, not queued, as before.
 
 **Approving an access request names an account and a role in it** (client
 approval, Task E3). The review screen in MemQL OS offers "Approve and invite"
@@ -96,6 +162,10 @@ sign-in itself.
    per-partition grant of any kind -- partitioning was retired in #56, and
    what bounds every user is the per-row check on each concept they read
    (see [access-model.md](access-model.md#what-the-role-actually-decides)).
+   With no invitation, only an address that something places in an account
+   was issued a link ([Registration modes](#registration-modes)), and the
+   first sign-in writes that place: the client account their role names,
+   then a domain join (`placeFirstSignIn`, `app/groups_placement.go`).
 
 ### The cases that need spelling out
 
@@ -145,10 +215,24 @@ flow:
   itself is recorded on the token's `invitationId` (memql#4880). There is no
   separate partition grant to stamp -- the role is the whole of it.
 
-  **An invitation can name an account and a role in it** (client approval,
-  step 2; `IssueUserInvitationRequest.account_id` and `account_role`). Identity
-  admin asks the account's roster, as the inviter, who they are in that account:
+  **Every invitation names an account and a role in it** (client approval,
+  steps 2 and 4; `IssueUserInvitationRequest.account_id` and `account_role`),
+  because accepting one places its recipient in an account. Identity admin asks
+  the account's roster, as the inviter, who they are in that account:
 
+  - **The account.** Named, or read from the account's own group (`acct-<id>`)
+    among the groups the invitation carries; an invitation that does neither is
+    refused, `account_required`, before anything about an account is asked
+    (`TestAnInvitationMustNameItsAccount`,
+    `TestAClientsOwnerInvitesThroughTheAccountsOwnGroup`). Every group it carries
+    must be of no account or of that account
+    (`invitation_group_other_account`; `TestAnInvitationsGroupsBelongToItsAccount`).
+  - **The role when none is named.** Viewer on a client account; on the primary
+    account, the role the cluster role means, and Viewer for a role the cluster
+    authored that is scoped to no account
+    (`TestAPrimaryAccountInvitationOfTheClustersOwnRoleIsAViewerThere`). On the
+    primary account the cluster's own rules about the role are asked before the
+    account's (`TestAPrimaryAccountInvitationAsksTheClustersRulesFirst`).
   - **The rank rule.** The role is strictly below the inviter's own role in
     that account, so only an account's Owner invites a Developer
     (`TestAnInvitationCannotGiveARoleAtOrAboveTheInvitersOwn`). On a client
@@ -170,7 +254,12 @@ flow:
     invitation then makes them the owner, which is recorded and announced as
     any change of owner is (`TestAnAcceptedOwnerInvitationMakesThePersonTheOwner`).
 
-  The rules, the lapses and the limits are in
+  The invite page in MemQL OS asks for the account before the role, and offers
+  a client account's roles below the inviter's own there
+  (`clients/os/test/users/invite.test.tsx`). An invitation is issued by a
+  signed-in person only: the roster answers nobody else, so the operator
+  credential and the local development shim cannot issue one (by
+  construction; no test). The rules, the lapses and the limits are in
   [access-model.md](access-model.md#an-invitation-into-an-account).
 
   **Opening the link changes nothing; Continue binds it to one browser.** The
@@ -287,6 +376,16 @@ bounds an external user today is the per-row check on each concept
 they read -- see
 [access-model.md](access-model.md#what-the-role-actually-decides).
 
+An external user with no invitation gets in only when something places
+them in an account ([Registration modes](#registration-modes)); `reader`
+is not primary staff, so a domain join or a role scoped to a client
+account is what places them. A person who is in no account all the same
+is the cluster owner's to place. One the day-one list names (in no
+account when step 4 first ran) keeps acting in the primary account until
+then; anybody else in no account acts in none, so nothing they write is
+filed under the primary account
+([People in no account](access-model.md#people-in-no-account)).
+
 ## Internal users
 
 When `MEMQL_IDENTITY_INTERNAL_DOMAINS` matches the registering email's
@@ -295,16 +394,29 @@ cluster-wide `MEMQL_IDENTITY_INTERNAL_DEFAULT_ROLE` (default `writer`).
 This is captured at registration so policy decisions stay stable
 even if the configuration drifts later.
 
+Being internal places nobody in an account. With no invitation, an
+internal address gets in only when something places it
+([Registration modes](#registration-modes)): the default role, `writer`,
+is not primary staff, so an internal address waits like any other unless
+its role is primary staff (the default role set to one, or a directory
+group mapped to one) or names a client account, or a domain join places it
+(`TestAnArrivalIsPlacedByAPrimaryStaffRoleItsRolesAccountOrADomainJoin`).
+Whether colleagues on the cluster's own domains should wait is the owner's
+to decide.
+
 ## User-row creation
 
-Users are created in exactly one place: the magic-link
-verification path inside the identity service
-(`Store.CreateUserOnFirstLogin`). When a fresh email completes a
-magic-link flow, the verifier inserts the `v1:identity:user` row and
-the matching `v1:identity:identity` row (variant=magic_link)
-together. Those two rows are the whole of it -- there is no third
-grant row, and no automation runs afterwards to materialise a
-workspace.
+Users are created through one function inside the identity service,
+`Store.CreateUserOnFirstLogin`: the magic-link verification path, the
+directory sign-in, invitation acceptance, the bootstrap owner's
+enrolment and a role test's persona all call it. When a fresh email
+completes a magic-link flow, the verifier inserts the
+`v1:identity:user` row and the matching `v1:identity:identity` row
+(variant=magic_link) together. Those two rows are the whole of it --
+there is no third grant row, and no automation runs afterwards to
+materialise a workspace. A new address that nothing places in an
+account gets no user row at all: it waits as an access request
+([Registration modes](#registration-modes)).
 
 There is **no** `session.opened` auto-provision automation. An
 earlier `bootstrapIdentity` automation existed as a backstop for

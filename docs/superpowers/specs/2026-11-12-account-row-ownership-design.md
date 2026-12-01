@@ -222,7 +222,7 @@ call and would drop it. It is never an authorization input.
 |---|---|
 | A cluster operator (an unscoped role at admin rank or above) | The primary account |
 | A person with an account-scoped role | That role's account |
-| Any other person | The account they belong to; the oldest membership of a person in several, dated by the first version of the membership row; the primary account for a person in none. A person the principal table cannot resolve, and a read that failed, give none |
+| Any other person | The account they belong to; the oldest membership of a person in several, dated by the first version of the membership row; the primary account for a person in none. A person the principal table cannot resolve, and a read that failed, give none. **Narrowed by the client approval design (2026-11-28), step 4: a person in none acts in the primary account only before the day-one list is recorded or while it names them, and anybody else in none acts in none (`TestNobodyNewIsFiledUnderThePrimaryAccount`; `component/memql/call_account.go`, "In no account").** |
 | An automation | The account of the row that triggered it, when the row has one and something stands behind the value: the concept is engine-managed, or it is one of the organization-owned concepts whose account is held to its writer's on every write (`memql.TriggerAccountTrusted`). A row of any other `stated` concept places nothing, because its own mutations wrote the value unchecked. The account is kept in the run's recorded trigger, so a resumed or adopted run acts in the same one. A scheduled automation has none; a sub-automation keeps its caller's |
 | A shopper form or access-code visit | The site's account, from the site row the bff already re-reads under the owner |
 | A forwarded request | Whatever the originating node stated, carried on `ForwardedAuthority.account_id` |
@@ -364,7 +364,11 @@ one. A row is its newest version, and it has no account when that version's
    `previewBinding` names it. Mirror rows and pack rows follow their store by
    rule 2.
 4. **Has an owner:** the owner's account, by the person rows of the table in
-   section C, through the same function the write path uses.
+   section C, through the same function the write path uses. **Since client
+   approval's step 4 (2026-11-30), an owner in no account whom the day-one list
+   does not name gives the row no account, and it is kept without one rather than
+   falling to rule 5 (`TestNobodyNewIsFiledUnderThePrimaryAccount`;
+   `component/memql/account_assignment_rules.go`, rule 5 there).**
 5. **Nothing to go on:** the primary account. For a `shared` concept the row
    stays cluster-provided instead.
 
