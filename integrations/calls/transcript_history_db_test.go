@@ -29,8 +29,10 @@ import (
 // entry's and the room's gates with fresh reads, so a second Service holding none of the
 // first one's state (processingReplica) decides the same.
 //
-// The close itself is Task E8's (not built yet): these tests close a transcript the way it
-// will, by writing the state closed with the room's last receive sequence (closeTranscript).
+// The close is the per-minute pass's (transcript_delivery.go, held by
+// transcript_delivery_db_test.go); these tests close a transcript the way it does, by writing
+// the state closed with the room's last receive sequence (closeTranscript), so each can close at
+// the moment its case needs.
 //
 // Postgres-gated like the rest of the package: MEMQL_REQUIRE_DB=1 turns a skip into a
 // failure.
@@ -62,8 +64,9 @@ func transcriptAct(t *testing.T, svc *Service, sess callrules.Session, req callr
 	return out.Transcript, nil
 }
 
-// closeTranscript closes a call's transcript as the per-minute pass will (Task E8): closed
-// now, deleted 30 days after the call ended, with the room's last receive sequence.
+// closeTranscript closes a call's transcript as the per-minute pass does (closeTranscript in
+// transcript_delivery.go): closed now, deleted 30 days after the call ended, with the room's
+// last receive sequence.
 func closeTranscript(t *testing.T, cw *callWorld, room string, last int64) {
 	t.Helper()
 	r := mustProcessingRoom(t, cw, room)

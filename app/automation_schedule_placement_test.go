@@ -86,6 +86,21 @@ func TestReleaseKnowledgeReconciliationRunsOnlyOnElectedBFF(t *testing.T) {
 	assertPlacedOnlyOn(t, releaseKnowledgeAutomation, "bff")
 }
 
+// The call transcripts' close-and-send pass (integrations/calls transcript_delivery.go) is the
+// cluster's work on one bff replica at a time, behind its own lease, which no native holder
+// shares; every transcript and email part is still decided under its own locks and receipts.
+func TestCallTranscriptDeliveryRunsOnlyOnElectedBFF(t *testing.T) {
+	assertPlacedOnlyOn(t, "deliverCallTranscripts", "bff")
+	for _, p := range placementsForTest(t) {
+		if p.automation == "deliverCallTranscripts" && p.scope != "calls-transcripts" {
+			t.Fatalf("deliverCallTranscripts holds lease %q, want calls-transcripts", p.scope)
+		}
+	}
+	if _, native := nativeLeaseScopes["calls-transcripts"]; native {
+		t.Fatal("the transcripts' lease must not be a native lease scope")
+	}
+}
+
 // TestALeaseRunsOnlyItsOwnAutomation: the leases are independent, so holding
 // one never fires the other placed automation, even where general leadership
 // would admit everything.

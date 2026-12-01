@@ -2,10 +2,11 @@
 //
 // The calls capability's operator acts, backed by integrations/calls (operator.go). Every
 // client-callable act on the calls rows is one of these four: the concepts are @serverWritten and
-// client-unreadable, and every query and mutation beneath them is @serverOnly. Three builtins,
-// callsReconcile, callsApplyMediaEvent and callTranscriptPurge, are the cluster's own: each handler
-// refuses every caller but its own engine automation, reconcileCalls, applyMediaEvent and
-// deliverCallTranscripts (integrations/calls reconcile.go and events.go, component/retention
+// client-unreadable, and every query and mutation beneath them is @serverOnly. Five builtins,
+// callsReconcile, callsApplyMediaEvent, callsTranscriptsDeliver, callTranscriptPurge and
+// callsTranscriptPurged, are the cluster's own: each handler refuses every caller but its own engine
+// automation, reconcileCalls, applyMediaEvent and (the last three) deliverCallTranscripts
+// (integrations/calls reconcile.go, events.go and transcript_delivery.go, component/retention
 // plugin.go), so no person reaches any of them.
 //
 // WHO MAY CALL. Each declares execute on app:deployables/calls, seeded on owner and developer
@@ -164,12 +165,58 @@ builtin callsApplyMediaEvent {
 /// a live call's publishes never wait behind the whole scan. A row it cannot account for is kept and
 /// reported, naming the room, with the state, so the next attempt finds it. The hourly retention sweep
 /// makes the deletion at the deadline on its own. Returns {removalsPurged}: the Callkeys whose words it
-/// removed, for the automation to mark purged, an empty list when there were none.
+/// removed, an empty list when there were none (and at the deadline, where the state itself is deleted).
+///
+/// The automation asks for it for each transcript callsTranscriptsDeliver hands it, and then marks the
+/// removals of exactly the Callkeys it answered through callsTranscriptPurged, which is what takes the
+/// transcript out of the per-minute pass's work (integrations/calls transcript_delivery_db_test.go
+/// TestPurgeRequestsAreMarkedAfterThePurge; component/retention calls_transcripts_db_test.go).
 @executor("integration.retention.transcripts")
 @description("Purge one call's transcript under its room's gate: past its deletion date every version of its segments, emailed copies and state; before it, every version of the segments of each Callkey whose removal of its words is not yet marked purged. Refused to every caller but the engine's own deliverCallTranscripts automation. Returns {removalsPurged}.")
 builtin callTranscriptPurge {
   siteId  string!  @description("The call's deployable.")
   roomId  string!  @description("The call's room, which is the transcript's id.")
+}
+
+/// Close every call transcript that is due and send the copies people asked for by email: the
+/// deliverCallTranscripts automation's act, every minute.
+///
+/// THE CLUSTER'S OWN, NOT @sdk, for callsReconcile's reason: its handler refuses every caller but the
+/// engine's own deliverCallTranscripts automation at internal origin before it reads anything
+/// (integrations/calls transcript_delivery.go), and it declares no capability. It reaches no vendor:
+/// the transcript was already made by the media worker, and an email is the installation's own mail
+/// transport.
+///
+/// For each transcript with work left, under its room's write gate with every row read again: it closes
+/// the transcript ten minutes after the call ended (a call whose room cannot be found, or that never
+/// ended, 25 hours after it opened), recording the end, the deletion date 30 days after it, the last
+/// receive sequence and, when the media worker stopped covering the call before its end, the missing
+/// time; then it sends each pending email request whose Callkey is still a reader, one receipt per
+/// part, so a repeated pass, a second replica or a lease hand-over never sends a part twice. A request
+/// with nothing to send ends not_sent; a provider outcome nobody can know ends uncertain; budget limits
+/// and provider refusals retry for 24 hours. Every ended request's address is cleared. Returns
+/// {purges: [{siteId, roomId}]}: the transcripts with a removal of words not yet purged, or past their
+/// deletion date, for the automation to hand to callTranscriptPurge.
+@executor("integration.calls.transcriptsDeliver")
+@description("Close each call transcript ten minutes after its call ends and send the email copies its readers asked for, one receipt per part, never twice. Refused to every caller but the engine's own deliverCallTranscripts automation. Returns {purges: [{siteId, roomId}]}.")
+builtin callsTranscriptsDeliver { }
+
+/// Mark purged the removals of words callTranscriptPurge answered for one transcript: the
+/// deliverCallTranscripts automation's last act for that transcript.
+///
+/// THE CLUSTER'S OWN, NOT @sdk, for callsReconcile's reason: its handler refuses every caller but the
+/// engine's own deliverCallTranscripts automation at internal origin before it reads anything
+/// (integrations/calls transcript_delivery.go), and it declares no capability.
+///
+/// Under the room's write gate with the state read again, it marks purged every removal recorded for
+/// one of the named Callkeys and no other, then works out again whether the transcript has work left. A
+/// transcript already deleted, or a Callkey with no unpurged removal, writes nothing. Returns {marked}.
+@executor("integration.calls.transcriptPurged")
+@description("Mark purged the removals of words of the named Callkeys on one call's transcript, after callTranscriptPurge deleted their lines. Refused to every caller but the engine's own deliverCallTranscripts automation. Returns {marked}.")
+builtin callsTranscriptPurged {
+  siteId  string!    @description("The call's deployable.")
+  roomId  string!    @description("The call's room, which is the transcript's id.")
+  keys    []string!  @description("The Callkeys callTranscriptPurge answered in removalsPurged. May be empty.")
 }
 
 /// Trusted operator only, refused inside runs. Returns an ephemeral 30-second

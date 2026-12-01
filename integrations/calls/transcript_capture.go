@@ -66,8 +66,10 @@ import (
 // answer more than TranscriptPauseThreshold past it notes the uncovered time, restricted to
 // when a seat with speech authority was in the call (speechSpans). A room nobody in it can be
 // transcribed in is not discovered by the worker, so its coverage lapses without an outage,
-// and that time is not noted. An outage running into the call's end is the close's to note
-// (Task E8, not built yet): no worker answer comes after the end to note it here.
+// and that time is not noted. An outage running into the call's end is the close's to note:
+// no worker answer comes after the end to note it here, so the per-minute pass
+// (transcript_delivery.go, closeTranscript) applies the same rule (uncoveredSpeech) from
+// CoveredUntil to the call's end, in the write that closes the transcript.
 
 // transcriptGapLimit bounds the pauses one transcript notes: past it a new pause merges into
 // the last one (addTranscriptGap). A stop and a reached bound are each noted once, beside it.
@@ -242,6 +244,21 @@ func addTranscriptGap(t *transcriptState, g callrules.TranscriptGap) bool {
 // the call, so a worker that is merely not needed notes nothing, and a speaker who left during
 // a real outage counts until they left.
 func (s *Service) noteUncoveredSpeech(ctx context.Context, room roomRow, seats []seatRow, authority map[string]seatAuthority, t *transcriptState, coveredUntil, now time.Time) error {
+	for _, span := range uncoveredSpeech(room, seats, authority, t, coveredUntil, now) {
+		if err := s.noteTranscriptPause(ctx, room.OwnerUserID, room, span.from, span.to, "paused"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// uncoveredSpeech is the pause rule's answer (noteUncoveredSpeech's note): the stretches of
+// [coveredUntil, now] -- from the room's opening for a room no worker answered -- in which
+// somebody could have been transcribed (speechSpans), each longer than TranscriptPauseThreshold,
+// when the whole lapse is. Nothing for a transcript that is not open. Pure: the worker's answer
+// notes these at once, and the transcript's close (transcript_delivery.go) notes the ones that
+// ran into the call's end, with now as the end, inside the same write that closes it.
+func uncoveredSpeech(room roomRow, seats []seatRow, authority map[string]seatAuthority, t *transcriptState, coveredUntil, now time.Time) []transcriptSpan {
 	if t == nil || t.Status != "open" {
 		return nil
 	}
@@ -252,15 +269,13 @@ func (s *Service) noteUncoveredSpeech(ctx context.Context, room roomRow, seats [
 	if from.IsZero() || now.Sub(from) <= callrules.TranscriptPauseThreshold {
 		return nil
 	}
+	var out []transcriptSpan
 	for _, span := range speechSpans(seats, authority, t, from, now) {
-		if span.to.Sub(span.from) <= callrules.TranscriptPauseThreshold {
-			continue
-		}
-		if err := s.noteTranscriptPause(ctx, room.OwnerUserID, room, span.from, span.to, "paused"); err != nil {
-			return err
+		if span.to.Sub(span.from) > callrules.TranscriptPauseThreshold {
+			out = append(out, span)
 		}
 	}
-	return nil
+	return out
 }
 
 // transcriptSpan is a stretch of time, from..to.

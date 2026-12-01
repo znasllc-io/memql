@@ -558,12 +558,14 @@ shape workflowQuestion callsQuestionFull {
  stateData
  body
 }
-/// Private transcript authority.
+/// Private transcript authority. ownerUserId names whose rows the room's are: the per-minute pass reads
+/// the due transcripts of every deployable at once and acts on each as its own site's owner.
 @row
 shape transcriptState callsTranscriptFull {
  row.id
  row.createdAt
  siteId
+ ownerUserId
  roomId
  status
  due

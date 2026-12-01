@@ -40,7 +40,10 @@ func TestInvitationStoreScopesEveryOperationToItsOwner(t *testing.T) {
 			_, err := store.invitationsForRoom(incoming, owner, receipt.RoomID)
 			return err
 		}},
-		{"callsInvitationBudget", "", "", func(owner string) error { _, err := store.invitationBudget(incoming, owner, budget.SiteID); return err }},
+		{"callsInvitationBudget", "", "", func(owner string) error {
+			_, err := store.invitationBudget(incoming, owner, invitationMailPolicy.Scope, budget.SiteID)
+			return err
+		}},
 		{"createCallsInvitation", invitationConcept, receipt.ID, func(owner string) error { return store.writeInvitation(incoming, owner, receipt, true, now) }},
 		{"updateCallsInvitation", invitationConcept, receipt.ID, func(owner string) error { return store.writeInvitation(incoming, owner, receipt, false, now) }},
 		{"createCallsInvitationBudget", invitationBudgetConcept, budget.SiteID, func(owner string) error {

@@ -334,38 +334,65 @@ func (s *Store) saveTranscriptDelivery(ctx context.Context, owner string, d *tra
 	return e
 }
 
-// transcriptsDue reads one page of the transcripts with work left (query
-// callsTranscriptsDue). The set is small by construction: a state leaves it when it
-// is closed with nothing pending, and a purged transcript's state is deleted. owner
-// is the SITE owner; the per-minute pass iterates sites as Reconcile does.
-func (s *Store) transcriptsDue(ctx context.Context, owner, cursor string) ([]*transcriptState, string, error) {
+// transcriptsDue reads one page of the transcripts with work left, of every deployable
+// (query callsTranscriptsDue), with the cursor to the next page ("" after the last). The set
+// is small by construction: a state leaves it when it is closed with nothing pending, and a
+// purged transcript's state is deleted.
+//
+// AS THE CLUSTER ACTING, as reconciliation reads the open rooms and guest retirement its
+// candidates: the per-minute pass is handed no deployable, and the states are found by their
+// due flag rather than by site, so one paged read covers the cluster and each state names the
+// site owner its room's rows are read and written as (its ownerUserId). A row that does not
+// decode, or names no owner, cannot be acted on: it is answered in skipped, by id, and the
+// rest of the page still is, so one bad row cannot stop every other transcript's close.
+func (s *Store) transcriptsDue(ctx context.Context, cursor string) (states []*transcriptState, skipped []string, next string, err error) {
 	call, e := langparser.RenderCall("callsTranscriptsDue", map[string]any{})
 	if e != nil {
-		return nil, "", accountRefusal("processing_unavailable")
+		return nil, nil, "", accountRefusal("processing_unavailable")
 	}
-	owned, ok := asOwner(auth.ContextWithInternalOrigin(memql.ContextWithFreshRead(ctx)), owner)
-	if !ok {
-		return nil, "", errNoOwner
-	}
-	result, e := s.engine.Execute(memql.ContextWithCursor(memql.ContextWithRootsOnlyRead(owned), cursor), "query "+call)
+	cluster, e := clusterRowsAs(ctx)
 	if e != nil {
-		return nil, "", accountRefusal("processing_unavailable")
+		return nil, nil, "", e
+	}
+	result, e := s.engine.Execute(memql.ContextWithCursor(cluster, cursor), "query "+call)
+	if e != nil {
+		return nil, nil, "", accountRefusal("processing_unavailable")
 	}
 	out, rows, e := accountingInventoryPage(result)
 	if e != nil {
-		return nil, "", accountRefusal("processing_unavailable")
+		return nil, nil, "", accountRefusal("processing_unavailable")
 	}
-	next, e := memql.ResultPageCursor(out)
+	next, e = memql.ResultPageCursor(out)
 	if e != nil {
-		return nil, "", accountRefusal("processing_unavailable")
+		return nil, nil, "", accountRefusal("processing_unavailable")
 	}
-	states := make([]*transcriptState, 0, len(rows))
+	states = make([]*transcriptState, 0, len(rows))
 	for _, r := range rows {
 		t, e := transcriptStateFromRow(r)
-		if e != nil {
-			return nil, "", e
+		if e != nil || t.OwnerUserID == "" {
+			skipped = append(skipped, memql.BareShortId(rowString(r, "id")))
+			continue
 		}
 		states = append(states, t)
 	}
-	return states, next, nil
+	return states, skipped, next, nil
+}
+
+// transcriptStateAsCluster reads a room's transcript state by id as the cluster acting, fresh:
+// for a caller handed only the site and the room (callsTranscriptPurged), which learns from the
+// row whose rows they are before it reads and writes as that owner. Nil when there is none.
+func (s *Store) transcriptStateAsCluster(ctx context.Context, room string) (*transcriptState, error) {
+	call, e := langparser.RenderCall("callsTranscriptById", map[string]any{"id": room})
+	rows, e := s.readAsCluster(ctx, "transcript authority", call, e)
+	if e != nil || len(rows) == 0 {
+		return nil, e
+	}
+	t, e := transcriptStateFromRow(rows[0])
+	if e != nil {
+		return nil, e
+	}
+	if t.ID != room || t.OwnerUserID == "" {
+		return nil, accountRefusal("processing_unavailable")
+	}
+	return t, nil
 }

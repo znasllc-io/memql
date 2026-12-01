@@ -60,8 +60,8 @@ type processingJournal struct {
 	// now (never forward). The transcript's pause gaps read it: a
 	// grant or no-track answer more than TranscriptPauseThreshold past it first notes, as a
 	// pause, the uncovered time somebody could have been transcribed in (noteUncoveredSpeech,
-	// Task E5); one running into the call's end is the close's to note (Task E8, not built
-	// yet).
+	// Task E5); one running into the call's end is noted by the transcript's close
+	// (transcript_delivery.go closeTranscript), from here to the call's end.
 	CoveredUntil time.Time
 }
 

@@ -122,10 +122,11 @@ func TestTranscriptsDueListsOnlyDueStates(t *testing.T) {
 	var seen []string
 	cursor := ""
 	for range 20 {
-		page, next, e := cw.svc.store.transcriptsDue(ctx, cw.owner, cursor)
+		page, _, next, e := cw.svc.store.transcriptsDue(ctx, cursor)
 		require.NoError(t, e)
 		for _, p := range page {
 			require.True(t, p.Due)
+			require.NotEmpty(t, p.OwnerUserID, "a due state names the owner its room's rows are read as")
 			seen = append(seen, p.ID)
 		}
 		if next == "" {

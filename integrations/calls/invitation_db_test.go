@@ -284,7 +284,7 @@ func TestInvitationBudgetsAreDurableAndRoomLimitIsPermanent(t *testing.T) {
 	require.True(t, r.Duplicate)
 	// Seed an exhausted daily counter, then use another room on the same deployable.
 	ctx := memql.ContextWithFreshRead(context.Background())
-	budget, err := svc.store.invitationBudget(ctx, cw.owner, cw.site)
+	budget, err := svc.store.invitationBudget(ctx, cw.owner, invitationMailPolicy.Scope, cw.site)
 	require.NoError(t, err)
 	budget.DayCount = 100
 	require.NoError(t, svc.store.writeInvitationBudget(ctx, cw.owner, *budget, cw.clock.Now()))

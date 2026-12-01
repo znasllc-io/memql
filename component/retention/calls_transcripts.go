@@ -45,19 +45,23 @@ import (
 // sequence 1..lastSequence; a delivery's from (room, Callkey) (callrules.TranscriptDeliveryID)
 // for each Callkey on the state's emailKeys. So THE STATE IS THE INDEX, AND IT GOES LAST: a
 // purge stopped part way -- an error, the pass's deadline, a crash -- leaves the state, and the
-// next attempt derives the same ids and finds what is left. That holds only while the calls
-// integration keeps four requirements, three of them on the per-minute close (not built yet):
-//   - the close must write deleteAt in the same version that sets the status closed. A
-//     deleteAt on a state that is not closed is refused here, and the transcript kept;
-//   - the close must copy the room's receive sequence from its processing rate row into
-//     lastSequence, so that every saved segment is at or below it (nothing is published after
-//     the call ends). The purge looks at the one place a later segment would be,
-//     lastSequence+1, and keeps the transcript if one is there;
-//   - no writer may remove a Callkey from emailKeys. The email request adds the Callkey before
-//     it writes the delivery, so as long as none is removed, no delivery is left without a key
+// next attempt derives the same ids and finds what is left. That holds because the calls
+// integration keeps four rules, three of them in its per-minute close
+// (integrations/calls transcript_delivery.go, closeTranscript):
+//   - the close writes deleteAt, canonical UTC, in the same version that sets the status
+//     closed (TestTranscriptClosesTenMinutesAfterTheCall). A deleteAt on a state that is not
+//     closed is refused here, and the transcript kept;
+//   - the close copies the room's receive sequence from its processing rate row into
+//     lastSequence -- or, when that row has expired, the highest sequence it finds by reading
+//     every derived id -- so that every saved segment is at or below it, and a closed
+//     transcript takes no new segment (TestTranscriptClosesTenMinutesAfterTheCall, the
+//     stranded case included). The purge still looks at the one place a later segment would
+//     be, lastSequence+1, and keeps the transcript if one is there;
+//   - no writer removes a Callkey from emailKeys. The email request adds the Callkey before it
+//     writes the delivery, and nothing takes one off, so no delivery is left without a key
 //     naming it, and so without the purge finding it;
-//   - stateData and the rows must spell what is read here as transcriptStoredState and the
-//     checks below read it (integrations/calls TestTranscriptStateNamesThePurgeReads and
+//   - stateData and the rows spell what is read here as transcriptStoredState and the checks
+//     below read it (integrations/calls TestTranscriptStateNamesThePurgeReads and
 //     TestTranscriptRowsCarryThePayloadKeysThePurgeReads), since this package cannot import
 //     that integration's types and a renamed field would read here as empty.
 //
@@ -74,8 +78,10 @@ import (
 // removal was recorded, and from that write no segment of the Callkey is saved again
 // (integrations/calls seatSpeechStands), so the range holds every one of them; an agent's
 // seat carries the Callkey that delegated it, so its lines go with its person's. The purge
-// answers the Callkeys it purged; the per-minute pass must then mark those removals purged,
-// under the room's gate, which is what takes the state out of the due set.
+// answers the Callkeys it purged; the per-minute automation then marks exactly those removals
+// purged through callsTranscriptPurged, under the room's gate, which is what takes the state
+// out of the due set (integrations/calls TestPurgeRequestsAreMarkedAfterThePurge;
+// component/automations/steps TestDeliverCallTranscriptsHandsEachPurgeOver).
 //
 // # The gate and the fences
 //
@@ -107,8 +113,11 @@ import (
 //
 // The hourly retireDeclaredConceptVersions sweep (sweepCallTranscripts, through Run, within at
 // most a quarter of that pass), and the callTranscriptPurge builtin of the per-minute
-// deliverCallTranscripts automation, whose handler (Integration.transcripts) refuses every
-// other caller. Both run as the retention maintenance principal.
+// deliverCallTranscripts automation (dsl/calls/automations.memql), which hands it every
+// transcript its pass answers -- a removal not yet purged, or a deletion date passed -- and
+// whose handler (Integration.transcripts) refuses every other caller. The automation runs as
+// its own ordinary engine actor, which that handler admits, and is deliberately not on the
+// maintenance list; both purges then run as the retention maintenance principal.
 const (
 	callsTranscriptStateConcept    = "v1:calls:transcriptState"
 	callsTranscriptSegmentConcept  = "v1:calls:transcriptSegment"

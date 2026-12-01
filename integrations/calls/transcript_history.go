@@ -35,9 +35,9 @@ import (
 // waited in the lobby, or another Callkey naming somebody else's entry -- finds nothing
 // (ErrNotFound), and one with an entry that is no reader is refused transcript_not_reader.
 //
-// The transcript is read only once it closed (Task E8's per-minute pass closes it ten minutes
-// after the call): before that an answer is "pending" with when it will be available and no
-// line; once the state is gone (deleted 30 days after the call by the native purge, Task E7)
+// The transcript is read only once it closed (the per-minute pass closes it ten minutes after
+// the call, transcript_delivery.go): before that an answer is "pending" with when it will be
+// available and no line; once the state is gone (deleted 30 days after the call by the native purge, Task E7)
 // it is "unavailable". THE 30-DAY PROMISE HOLDS AT READ TIME: a state past its deleteAt reads
 // exactly as a deleted one (transcriptExpired), lines, History summary and all, however late
 // the purge runs. A participant who removed their words still reads everyone else's.
@@ -58,7 +58,8 @@ import (
 // # The email request (requestTranscriptEmail)
 //
 // A reader asks for its own copy until the transcript closes (transcript_closed after; the
-// pass sends at the close, Task E8): the address, checked as an invitation's recipient and
+// per-minute pass sends it from the close on, transcript_delivery.go): the address, checked as
+// an invitation's recipient and
 // lowercased, is sealed (sealBookingEmail) on the reader's delivery row
 // (TranscriptDeliveryID(room, key)) and the Callkey joins the state's EmailKeys, which is how
 // the pass finds it. One address per Callkey per call: a second request replaces the address
@@ -98,8 +99,9 @@ import (
 // host removes it again and the retry finishes what is left; once the seat is written, the
 // identity is disconnected whatever fails after it (remove). The state goes first so that a
 // failure between the two never leaves a reader whose request was cancelled: a removed
-// reader's still-pending delivery is never sent (the pass asks the reader rules again before
-// a send, Task E8), and the retry cancels it. KNOWN LIMITATION: a Callkey taken off stays off
+// reader's still-pending delivery is never sent (the per-minute pass asks the reader rules
+// again under the room gate and cancels it, and asks them again before every part it sends:
+// transcript_delivery.go, TestCancelledRequestIsNotSent), and the retry cancels it too. KNOWN LIMITATION: a Callkey taken off stays off
 // for the rest of the call, even if a host later admits another seat of it.
 //
 // # Across nodes
@@ -110,8 +112,8 @@ import (
 // the seats, the rate row and the delivery again, fresh, and write the state and the delivery
 // at a version after the one they read (memql#5431: a lock, a fresh read and a fence). The
 // room gate is what every publish, admission, stop and host removal holds, so a removal's
-// Through and a publish's sequence are ordered, and the pass's close (Task E8, under the same
-// room gate) cannot interleave with a request. Reads take no gate; they read fresh and check
+// Through and a publish's sequence are ordered, and the pass's close (transcript_delivery.go,
+// under the same room gate) cannot interleave with a request. Reads take no gate; they read fresh and check
 // the session again before answering, as History does.
 
 // transcriptReadPageBytes bounds the encoded lines of one transcript_read page (the file note).

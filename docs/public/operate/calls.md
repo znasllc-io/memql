@@ -242,6 +242,11 @@ HTML/plain-text template uses the trusted site title (deployable name as fallbac
 its canonical public host and a bundled `/favicon.png` logo. Ship that PNG in the
 site bundle. The sender mailbox and From identity remain the installation's
 configured email identity; a site title does not override a verified provider sender.
+An invitation to a transcribed call, started or booked, carries one more line, in
+both bodies, and so does the confirmation of a booking for a transcribed meeting type
+(a cancellation does not): "This call is transcribed. Everyone in the call, and the
+people whose agents are in it, get the transcript." Regression test:
+`TestTranscribedInvitationSaysSo` (`integrations/calls/transcript_delivery_db_test.go`).
 
 The response is `{status,duplicate}`. `sent` means the provider accepted the mail;
 `captured` means the explicitly configured capture transport stored it in the
@@ -259,6 +264,9 @@ Only a provider refusal that proves it did not accept the message is retryable,
 after at least 30 seconds. Rate budgets count retries as well: 10 attempts per site
 per minute, 100 per 24-hour window, and at most 20 distinct recipients per room.
 The minute and day windows start with their first reserved attempt after expiry.
+Transcript emails go through the same receipt path on a budget of their own, so
+neither kind of mail spends the other's (see
+[Closing the transcript and sending copies](#closing-the-transcript-and-sending-copies)).
 Duplicates consume no new attempt. Timed limits return 429 with the actual wait;
 `409 conflict` / `invitation_full` is the permanent room cap, for which sharing the
 existing guest link remains available.
@@ -514,8 +522,8 @@ deployable's rows belong to the deployable's owner.
 | `v1:calls:scheduledCall` | booked call: its links' digests and its status |
 | `v1:calls:mediaServer` | media server: the cluster's, and no deployable's |
 | `v1:calls:policy` | deployable's limits, where they differ from the defaults |
-| `v1:calls:invitationReceipt` | call and normalized recipient, identified by keyed digest: send state and message fingerprint; no raw address or link |
-| `v1:calls:invitationBudget` | site: shared minute/day invitation attempt counters |
+| `v1:calls:invitationReceipt` | call and normalized recipient, identified by keyed digest, or one part of a transcript email (call, Callkey and part): send state and message fingerprint; no raw address, link or words |
+| `v1:calls:invitationBudget` | site and kind of mail: minute/day attempt counters, one row for invitations and booking confirmations, one for transcript emails |
 | `v1:calls:invitationLink` | room that has recovered invitations: guest alias digest and immutable site/owner/room binding; no raw token |
 
 The key pepper and the media server's two key pairs are sealed global secrets
@@ -1991,9 +1999,10 @@ write), and past 100 gaps a new pause merges into the last one. Regression tests
 keeps only its latest stint, so an earlier stint of a seat that rejoined during an
 outage is not counted in a pause; a seat still in the call that lost its speech
 authority before the grant (a revoked sign-in or grant) contributes no time to the
-pause, though it could have been transcribed for part of the outage; and an outage
-that lasts until the call ends is noted only by the transcript's close, which is not
-built yet.
+pause, though it could have been transcribed for part of the outage. An outage that
+lasts until the call ends is noted by the transcript's close, by the same rule, from
+where the coverage ended to the call's end (see
+[Closing the transcript and sending copies](#closing-the-transcript-and-sending-copies)).
 
 ### After the call: reading, email and removal
 
@@ -2051,7 +2060,10 @@ sealed on this Callkey's delivery row for the call (`v1:calls:transcriptDelivery
 Callkey joins the transcript's email list, under the history entry's and the room's gates
 with fresh reads. One address per Callkey per call: another request replaces it, and the same
 address again writes nothing. After the close the request is refused `409 conflict`
-`transcript_closed`. Sending is the per-minute close-and-send pass's.
+`transcript_closed`. Sending is the per-minute close-and-send pass's (see
+[Closing the transcript and sending copies](#closing-the-transcript-and-sending-copies)).
+Archiving the call's History entry ends reading in History but does not cancel a copy
+already asked for: the person asked for it, and the send reads no History entry.
 
 **Remove my words.** After leaving the call, and until the transcript closes, a participant
 removes everything their Callkey's seats said in it, the seats of agents it delegated
@@ -2097,9 +2109,106 @@ Regression tests (`integrations/calls/transcript_history_db_test.go`):
 `TestTranscriptSummaryFailureDegrades` and `TestAgentReadsWithTheTranscriptsScope`; the wire in
 `component/server/calls_transcript_handler_test.go`
 (`TestTranscriptHistoryActionsKeepTheirFields`,
-`TestAgentTranscriptActionCarriesItsEntryAndCursor`). The transcript's close and the sending
-of email are the per-minute pass's, which is not built yet, so these tests close a transcript
-by writing its state; its deletion is the native purge's, below.
+`TestAgentTranscriptActionCarriesItsEntryAndCursor`). These tests close a transcript by
+writing its state, as the per-minute pass does, so each can close at the moment its case
+needs; the pass itself is held by the tests in the next section, and the deletion is the
+native purge's, below.
+
+### Closing the transcript and sending copies
+
+**A pass every minute.** The engine's own `deliverCallTranscripts` automation runs every
+minute on one bff replica at a time, behind the cluster lease `calls-transcripts`. Its builtin
+`callsTranscriptsDeliver` reads the transcripts with work left (not closed, an email request
+pending, or a removal of words not yet purged), every deployable's, as the cluster acting, and
+acts on each as the site owner its state names. The automation then hands each transcript the
+pass answers (a removal not yet purged, or a deletion date passed) to the
+[native purge](#deletion-the-native-purge) through `callTranscriptPurge`, and marks purged
+exactly the Callkeys the purge answers through `callsTranscriptPurged`; a purge or a mark that
+fails for one call leaves it due and does not stop the others. The three builtins refuse every
+caller but that automation at internal origin, declare no capability and reach no vendor. A
+transcript the pass cannot close or send is logged by its room and left for the next pass.
+
+**The close.** Ten minutes after the call ends, under the room's gate with every row read
+fresh, one write of the transcript state records `closed`, the call's end, when it closed,
+the deletion date 30 days after the end (canonical UTC, which the purge compares), and the
+room's last receive sequence from its processing rate row, which every saved segment is at or
+below (when that row has expired, the highest sequence found by reading every derived segment
+id). When the media worker stopped covering the call before it ended while somebody could be
+transcribed, the same write notes that time as a `paused` gap, by the rule a pause during the
+call is noted by. A call whose room cannot be found, or that never ended, closes 25 hours after
+it opened and is taken to have ended 24 hours after it opened, the longest a call can run. A
+call in progress costs the pass one read of its room and never its room's gate. From the close
+the transcript takes no new segment, email request or removal, so what a copy holds is fixed.
+
+**Each requested copy**, from the close on:
+
+1. goes only to a Callkey that still reads the transcript. A host removal records the reader's
+   removal and then cancels the request; when that cancel failed, the pass cancels it, the
+   address cleared, and the reader rules are asked again before every part is sent. Archiving
+   the call's History entry does not cancel a copy.
+2. with nothing in it (no line saved, or every line a Callkey's that removed its words) ends
+   `not_sent`, the address cleared.
+3. is sent when its retry time has come: the transcript budget is reserved for all of its
+   parts at once, then the parts are sent in order.
+
+**The message** is plain text with no link, image, HTML or tracking: the call's title, its date
+and UTC time range, the speakers of its lines, "Automatic transcript; some words may be missing
+or wrong; times are approximate.", the gaps ("Transcription paused from 14:05:10 to 14:06:00
+UTC.", "Transcription was stopped by the host at 14:30:00 UTC.", "Transcription reached its
+limit at 14:40:00 UTC."), how many participants removed their words ("One participant removed
+their words.") and then `[HH:MM:SS] Name: text` lines in receive order, every time UTC. A
+Callkey that removed its words has no line and is not among the speakers; every reader is sent
+the same lines. The subject is `Transcript: <title>`. A copy longer than 192 KiB is split into
+numbered parts of whole lines, each with the same head and `Part i of n.`, subject
+`Transcript: <title> (part i of n)`.
+
+**One receipt per part, never twice.** Each part goes through the invitation receipt path,
+its receipt keyed by the room, the Callkey and the part and written `attempting`, under its own
+gate and the room's, before the provider is asked. A repeated pass, a second replica or a lease
+hand-over that finds the receipt answers from it: in flight for 30 seconds, then sent if the
+provider's own record says it took the message, and otherwise unknown. A part accepted or
+captured is never sent again. A part whose outcome nobody can know (an answer that says
+nothing, a crash after the send with no provider record) ends the copy `uncertain`, the address
+cleared, and no later part is sent. When only the write of a part's final status was lost, the
+request stays pending and a later pass decides it from the receipt.
+
+**Budget and retries.** Transcript email has its own budget, separate from invitations: 30
+attempts per site per minute and 1,000 per 24 hours, in its own counter row under its own lock.
+It is reserved for all of a copy's parts together, so a long transcript is never split across
+budget windows; an attempt reserved and then not made stays spent. A refused reservation, a part
+the provider did not accept, a sender that is not available or a busy provider makes the
+request wait: it is tried again after 1, 2, 4 and 8 minutes and then every 15, until 24 hours
+after the close, when it ends `not_sent`, the address cleared. The pass sends through the
+installation's configured email transport, which it looks up when it sends, as the campaign
+sender does; with the capture transport a copy ends `captured` in the restricted Email inbox.
+
+**How a copy ends.** `sent` when the provider accepted every part (`captured` when the local
+capture transport stored every one); `not_sent` when there was nothing to send or the retry
+window passed; `uncertain` when a part's outcome is unknown; `cancelled` when the host removed
+the reader. A copy some of whose parts were accepted before a later part was never accepted
+within the window ends `not_sent`, since it did not arrive whole (the reader can download the
+transcript from History), and the delivery row's `parts` records how many parts the provider
+took. The address is cleared at every one of these.
+
+**Across nodes.** Nothing lives in process memory: each decision reads its rows fresh under the
+gate it holds (the room's gate for the state and the requests, the transcript budget's own lock,
+each part's receipt gate), every write is fenced on the version it read, and no gate is held
+across a provider call. Two passes at once close a transcript once and send each part at most
+once; a budget reservation both made for the same parts is counted twice.
+
+Regression tests (`integrations/calls/transcript_delivery_db_test.go`):
+`TestTranscriptClosesTenMinutesAfterTheCall`, `TestOneEmailPerRequest`,
+`TestUnknownSendIsNeverRepeated`, `TestEmptyTranscriptSendsNothing`,
+`TestCancelledRequestIsNotSent`, `TestTranscriptMailHasItsOwnBudget`,
+`TestLongTranscriptSplitsIntoNumberedParts`, `TestTranscriptMailBody`,
+`TestPurgeRequestsAreMarkedAfterThePurge`, `TestTranscribedInvitationSaysSo` and
+`TestThePassSendsThroughTheInstallationsEmail`; the automation's recipe in `component/automations/steps/automation_calls_transcripts_corpus_test.go`
+(`TestDeliverCallTranscriptsHandsEachPurgeOver`) and its placement in
+`app/automation_schedule_placement_test.go` (`TestCallTranscriptDeliveryRunsOnlyOnElectedBFF`).
+Known limitations: a copy whose parts are composed by two engine versions (a release deployed
+between them) would mix the two compositions; a call left open past a day is measured for its
+final pause from a processing journal that keeps one day, so it may be noted as paused from its
+opening; and a budget reservation made twice by overlapping passes is counted twice.
 
 ### Deletion: the native purge
 
@@ -2110,24 +2219,30 @@ lives until 30 days after its call ended, which only the close knows. Every phys
 of a removed row goes, because every version of a segment holds its words and every version
 of a delivery the sealed address.
 
-- **At the deadline.** The close (the per-minute pass, not built yet) must record `deleteAt`
-  (the call's end plus 30 days) on the state in the same write that closes it, and copy the
-  room's last receive sequence into the state. The hourly retention pass
+- **At the deadline.** The close records `deleteAt` (the call's end plus 30 days) on the
+  state in the same write that closes it, with the room's last receive sequence (see
+  [Closing the transcript and sending copies](#closing-the-transcript-and-sending-copies)).
+  The hourly retention pass
   (`retireDeclaredConceptVersions`) reads the states whose `deleteAt` has passed, up to 100 a
   pass and within at most a quarter of that pass, from a durable cursor in
   `concept_retention_progress` (`MemoryNodes/v1:calls:transcriptState/expired-v1`), and
   deletes each transcript whole: every version of every segment, of every delivery, then of
   the state. History then answers `unavailable`. A transcript the quarter runs out on keeps
   what was not yet deleted and is the first the next pass examines; the rest of the pass goes
-  to the declared retention policies.
+  to the declared retention policies. The per-minute pass also hands over a transcript past
+  its deadline that still has work left, and whichever purge comes first finds the other's
+  work done.
 - **Remove my words.** Before the deadline the purge deletes every version of each segment,
   up to the sequence its removal recorded, spoken by a Callkey whose removal is not yet marked
   purged; other speakers' lines, the deliveries and the state stay. The per-minute pass asks
   for it through the builtin `callTranscriptPurge(siteId, roomId)`, which answers
-  `{removalsPurged}`, the Callkeys whose words it deleted, and must then mark those removals
-  purged. The builtin refuses every caller but the engine's own `deliverCallTranscripts`
-  automation at internal origin and declares no capability: no person, operator or other
-  automation runs it.
+  `{removalsPurged}`, the Callkeys whose words it deleted (an empty list, never null), and
+  then marks exactly those removals purged through `callsTranscriptPurged`, under the room's
+  gate, which takes the transcript out of the pass's work; until it is marked, the removal is
+  handed over again every minute. The builtin refuses every caller but the engine's own
+  `deliverCallTranscripts` automation at internal origin and declares no capability: no
+  person, operator or other automation runs it. That automation runs as its own ordinary
+  engine actor, which the builtin admits, and is not on the maintenance list.
 
 **How it finds and deletes rows.** No index or lookup key is added to `"MemoryNodes"`. The
 state's id is the room's, a segment's id is derived from the room and its receive sequence (1
@@ -2163,8 +2278,9 @@ backup copies expire within 30 days after deletion. Regression tests
 `TestCallTranscriptPurgeRefusesAVersionChangedUnderIt` and
 `TestCallTranscriptPurgeTakesALongStateInTurns`; the state fields, payload keys and row ids
 the purge reads are pinned against what the calls store writes by
-`integrations/calls/transcript_purge_names_db_test.go`. Known limitations: the per-minute pass
-that asks for the removal purge and marks it is not built yet; a deadline purge costs one
+`integrations/calls/transcript_purge_names_db_test.go`; the hand-over and the mark by
+`TestPurgeRequestsAreMarkedAfterThePurge` (`integrations/calls/transcript_delivery_db_test.go`)
+and `TestDeliverCallTranscriptsHandsEachPurgeOver`. Known limitations: a deadline purge costs one
 fenced delete per version (a call saves at most 10,000 segments), and a backlog takes several
 hourly passes; a pass that outlasts its 30-second cursor claim can overlap another replica's,
 which the room gate makes harmless, and the slower pass's cursor save then changes nothing,

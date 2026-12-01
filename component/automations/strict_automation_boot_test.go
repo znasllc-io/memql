@@ -319,7 +319,11 @@ func TestStrictAutomationBoot_EmbeddedTreeIsClean(t *testing.T) {
 // 214 -> 215: memoryIndexRetentionSweep, the daily drop of the retired
 // models' indexes past their 30 days (memory-search switch, 2026-11-24). One
 // added, none removed; measured by the strict loader.
-const shippedAutomationCount = 215
+// 215 -> 216: deliverCallTranscripts, the one-minute pass that closes call
+// transcripts, sends the copies their readers asked for and hands removed
+// words to the native purge (call transcripts, 2026-12-01). One added, none
+// removed; measured by the strict loader.
+const shippedAutomationCount = 216
 
 //
 // 56 -> 57 in epic memql#5168 (the per-account front door):
