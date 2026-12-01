@@ -406,3 +406,31 @@ func TestBookingMovingAndCancellingTakeTheAdmissionGate(t *testing.T) {
 		}
 	}
 }
+
+// TestADrainingServerStillCountsForBookings: the ledger's seats are those of every media
+// server that is not removed. While the only server drains (for a resize), a near-term
+// booking is accepted; once it is removed the installation has no media capacity and the
+// same booking is refused, naming seats, with no alternative (none would fit).
+func TestADrainingServerStillCountsForBookings(t *testing.T) {
+	cw := newCallWorld(t, "capdrain", worldSeats)
+	if cw == nil {
+		return
+	}
+	cluster, err := asCluster(context.Background())
+	require.NoError(t, err)
+	setState := func(state string, plus time.Duration) {
+		cw.mutate(cluster, "updateCallsMediaServer", map[string]any{
+			"mediaServerId": BootstrapMediaServerID, "state": state, "versionTime": versionStamp(time.Now().Add(plus)),
+		})
+	}
+	sess := cw.host()
+	base := cw.nearTermBase()
+	setState("draining", time.Minute)
+	_, err = cw.bookAt(sess, base, 60)
+	require.NoError(t, err, "a draining server made the near term unbookable")
+
+	setState("removed", 2*time.Minute)
+	_, err = cw.bookAt(sess, base.Add(3*time.Hour), 60)
+	refusal := requireCapacityRefusal(t, err, "seats")
+	require.Empty(t, refusal.Alternatives)
+}

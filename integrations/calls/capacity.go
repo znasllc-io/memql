@@ -21,8 +21,13 @@ import (
 // operator stands behind, not a reading that moves under a booking already promised.
 // Three values make it, each from the place that already owns it:
 //
-//   - seats: the sum of the ACTIVE media servers' seats (MEMQL_CALLS_MEDIA_SEATS names
-//     the bootstrap server's). A drained or retired server carries nothing new.
+//   - seats: the sum of the seats of every media server that is not removed, active or
+//     DRAINING (MEMQL_CALLS_MEDIA_SEATS names the bootstrap server's). A drain for a
+//     resize is temporary, and refusing every near-term booking while it lasts would
+//     refuse what can be avoided; a removed server carries nothing, and an installation
+//     with no server left has no media capacity, so near-term bookings stay refused
+//     there (no call could be hosted). Only the ledger counts a draining server: placing
+//     a live room still goes to active servers alone (service.go), unchanged.
 //   - calls and a lower seat ceiling: only when commerce is on, the admission envelope's
 //     MaxOpenCalls and MaxParticipants (commerce_admission.go enforces the same two
 //     numbers on a paid call), so a booking is never accepted that admission would
@@ -101,7 +106,7 @@ func capacityFrom(seats, talkLoad int, commerce CommerceConfig) callrules.Capaci
 // answered as zero capacity: a ledger decision that cannot read its limit must refuse
 // to decide, not refuse everything.
 func (s *Service) capacityOn(ctx context.Context) (callrules.Capacity, error) {
-	servers, err := s.store.ActiveMediaServers(ctx)
+	servers, err := s.store.MediaServersNotRemoved(ctx)
 	if err != nil {
 		return callrules.Capacity{}, err
 	}

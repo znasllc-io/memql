@@ -414,6 +414,11 @@ old hold against itself, and removes the old generation after the row; a cancel 
 hold after the row says cancelled, and a retried cancel removes one left behind. A hold that
 outlives its booking over-counts until the reconcile pass removes it and never under-counts.
 
+The seats a booking is held to are those of every media server that is not removed, active
+or draining: a drain for a resize is temporary and does not make the next 14 days
+unbookable. An installation with no such server has no media capacity, and near-term bookings
+are refused there. Placing a live room still uses active servers only.
+
 A booking that does not fit answers `409 conflict` with reason `capacity_full` and three
 more fields: `resource` (`seats`, `calls` or `talk_load`), `alternatives` (up to three
 `{startsAt, minutes, transcription}`, the next 15-minute steps that fit for up to 14 days,
