@@ -138,6 +138,13 @@ func (a *App) integrationsIdentity() {
 		}),
 		logger: a.Logger,
 	}
+	// The engine places an arrival whose role names a client account, and
+	// answers the arrival check about it (component/memql/account_arrival_role.go).
+	// Guarded on a.engine for the reason the door resolver below is: a typed
+	// nil in the interface would answer every arrival with an error.
+	if a.engine != nil {
+		placer.roles = a.engine
+	}
 	emailSender := emailsender.New(a.engine, a.Logger, cfg)
 
 	// Bootstrap-state callback shared by the magic-link issuer + the

@@ -57,7 +57,10 @@ package memql
 // role, and the account raises the place when it wants to. The account's
 // access revision advances with it, as for every change of an account's
 // people, except where the account has no active owner
-// (advancePlacedAccountRevision says why). It places nobody:
+// (advancePlacedAccountRevision says why). The pass places the people of its
+// day; a person who arrives later holding such a role is placed by the same
+// rule and writes at their first sign-in (PlaceArrivalByRole,
+// account_arrival_role.go). It places nobody:
 //   - in the primary account. A role scoped to it is that person's account by
 //     rule, as primary staff are in it by rule, and D13 puts nobody there by
 //     itself;
@@ -289,7 +292,7 @@ func (e *MemQLEngine) recordAccountRequiredList(ctx context.Context, db *bun.DB)
 		if err != nil {
 			return err
 		}
-		out, people, err := e.placeByRole(ctx, tx, self)
+		out, people, err := e.placeByRole(ctx, tx, self, "")
 		if err != nil {
 			return err
 		}
@@ -331,7 +334,9 @@ func (e *MemQLEngine) recordAccountRequiredList(ctx context.Context, db *bun.DB)
 // a Viewer place there (the file header, "A role that names an account"), and
 // advances the access revision of every account it placed somebody in
 // (advancePlacedAccountRevision). It answers the rows written and how many
-// people were placed.
+// people were placed. only, a bare user id, narrows it to that one person: a
+// person who has just arrived is placed by the same rule and the same writes
+// (PlaceArrivalByRole, account_arrival_role.go); "" is everybody, the pass.
 //
 // The writes go through the account access writer, in this transaction and
 // with no acting person (w.actor ""): the store accepts a membership change
@@ -340,7 +345,7 @@ func (e *MemQLEngine) recordAccountRequiredList(ctx context.Context, db *bun.DB)
 // the writer keeps those maps current as it appends, so accountlessFrom(self)
 // afterwards sees every place written here. Loading each account afresh would
 // read the whole directory once per account under the authority lock.
-func (e *MemQLEngine) placeByRole(ctx context.Context, tx bun.Tx, self *accountAccessState) ([]memorynodes.Node, int, error) {
+func (e *MemQLEngine) placeByRole(ctx context.Context, tx bun.Tx, self *accountAccessState, only string) ([]memorynodes.Node, int, error) {
 	accountRows, err := authorityRows(ctx, tx, conceptAccount)
 	if err != nil {
 		return nil, 0, err
@@ -355,6 +360,9 @@ func (e *MemQLEngine) placeByRole(ctx context.Context, tx bun.Tx, self *accountA
 	}
 	byAccount := map[string][]string{}
 	for uid, row := range self.users {
+		if only != "" && uid != only {
+			continue
+		}
 		p := accountRowPayload(row)
 		if !activeAuthorityUser(p) || auth.IsRoleTestUser(uid) {
 			continue
