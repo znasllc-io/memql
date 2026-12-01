@@ -184,6 +184,26 @@ describe("the domain rail", () => {
     ).toBeTruthy();
   });
 
+  it("names the account_domain_join_refused refusal at the Joining stop", async () => {
+    // A primary person whom a client account has not made one of its managers
+    // may not turn joining on (client approval, step 1): the store refuses it,
+    // and the stop says so in words with the server's own sentence under it.
+    const conn = fakeConnection({
+      clientAccountsAll: [
+        accountRow({ id: "a1", domain: "acme.com", domainStatus: "verified" }),
+      ],
+    });
+    const message = "account_domain_join_refused: a manager of this client account must turn on joining by domain";
+    conn.query.updateClientAccount.mockRejectedValue(new Error(message));
+    const rail = await openDetail(conn);
+    const joining = await openStop(rail, "Joining");
+    await act(async () => {
+      fireEvent.click(within(joining).getByRole("checkbox"));
+    });
+    expect(await screen.findByText("Only a manager of this account can turn on joining by domain.")).toBeTruthy();
+    expect(screen.getByText(message)).toBeTruthy();
+  });
+
   it("reads the self account's stops as the cluster's own", async () => {
     const rail = await openDetail(
       fakeConnection({
