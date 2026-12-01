@@ -1383,7 +1383,9 @@ still theirs after the one-time pass).
 
 Nothing in client approval changes an owner, and for most of what people
 build the engine would not let it. On a row of an organization-owned kind
-(the site, the package and the campaign kinds; `organizationOwnedConcept`,
+(the site, the package and the campaign kinds, and an event of a client
+account's shared calendar, whose author never changes;
+`organizationOwnedConcept`,
 `component/memql/organization_ownership.go`) recorded under an account, the
 engine puts the stored owner back on every write, whoever writes, the cluster
 itself included (`TestNobodyChangesTheOwnerOfAnOrganizationRow`, in
@@ -1521,6 +1523,14 @@ carry. The pass then fails naming the account and stays not done until that
 row is repaired. The preview cannot see this coming: it shows such a place as
 one that starts to count. A row written through the engine carries a role the concept
 declares, or none.
+
+A run that completes the pass records it in the audit trail in the same
+transaction: one `client_approval_run` event (category `admin`, target the
+primary account) naming the cluster owner who ran it, with what it changed in
+counts and no other person's name. The preview, a run that found the pass done,
+a run another node was making and a run that did not commit record nothing
+(`TestARunRecordsWhoRanItAndWhatItChanged`,
+`TestARunOfClientApprovalIsAuditedOnce`).
 
 On a cluster with nobody to give a client account to (the primary account
 names nobody and there is no single active owner, or it names somebody who is

@@ -103,9 +103,10 @@ package memql
 // preview takes no lock: it walks and reads in one read-only transaction at
 // one snapshot, so what it shows is one instant of the installation.
 //
-// ONE TRANSACTION WRITES. Every write and the completion record commit
-// together, so a run that was stopped half way left nothing and runs again
-// from the start, deciding afresh from rows
+// ONE TRANSACTION WRITES. Every write, the run's audit event (who ran it, and
+// what it changed in counts: writeClientBoundaryAudit) and the completion
+// record commit together, so a run that was stopped half way left nothing and
+// runs again from the start, deciding afresh from rows
 // (TestAPassThatFailsHalfWayLeavesNothing). One thing stops it every time: a
 // membership row the concept's own schema refuses, such as one a direct insert
 // left with a role the concept does not declare. Appending it "as it stands"
@@ -155,6 +156,10 @@ import (
 // lock's class (1297173610) with its own key, so it can never be the same
 // lock as accountAuthorityLock (key 0).
 const clientBoundaryPassLock = `SELECT pg_try_advisory_xact_lock(1297173610, 1)`
+
+// clientApprovalAuditAction is the audit event a run of the pass writes
+// (v1:identity:auditEvent.action; writeClientBoundaryAudit).
+const clientApprovalAuditAction = "client_approval_run"
 
 // clientBoundaryNoOwnerSentence is a Blocked plan's sentence: the one thing
 // that stops a run, said so the cluster owner reading the panel knows what is
@@ -360,6 +365,11 @@ func (e *MemQLEngine) runClientBoundaryPass(ctx context.Context) (ClientBoundary
 		if written, tally, err = e.writeClientBoundaryDecision(ctx, tx, &decision); err != nil {
 			return err
 		}
+		audit, err := e.writeClientBoundaryAudit(ctx, tx, read.self, tally)
+		if err != nil {
+			return err
+		}
+		written = append(written, audit...)
 		plan, outcome = decision.plan, clientBoundaryDone
 		_, err = tx.ExecContext(ctx, `INSERT INTO client_boundary_state (id, pass_completed_at) VALUES (true, clock_timestamp())
 			ON CONFLICT (id) DO UPDATE SET pass_completed_at = EXCLUDED.pass_completed_at`)
@@ -872,6 +882,65 @@ func (e *MemQLEngine) writeClientBoundaryAccount(ctx context.Context, tx bun.Tx,
 		tally.notices++
 	}
 	return w.written, n > 0, nil
+}
+
+// writeClientBoundaryAudit records the run in the security log, inside the
+// transaction that holds both locks, after every step was written: one
+// v1:identity:auditEvent of the decision kind (category admin, target the
+// primary account), naming who ran it and carrying in counts what it changed,
+// the counts of the run's log line (clientBoundaryTally). It is written for
+// every run that completes the pass, one that changed nothing included, because
+// running it is the cluster owner's decision either way: the pass is done
+// afterwards on this installation, for good. A preview, a run another node
+// made, a run that found the pass done and a blocked run decide nothing and
+// write none. In this transaction, through accountAccessWriter as the change of
+// a client account's owner records itself (account_owner_change.go), so the
+// run and its record commit together or not at all; written after the commit,
+// a run could stand unrecorded (TestARunRecordsWhoRanItAndWhatItChanged).
+//
+// The target is the primary account because the pass is the primary side's act
+// over every client account at once, and which accounts changed is in their
+// rows and in the run's answer. No person is named but the one who ran it: who
+// was placed in which client's account does not belong in a log read across
+// the installation, as it does not belong in the log line.
+//
+// The person is the one on the context, read off their user row in this
+// transaction: the cluster owner in their own session, which the builtin
+// requires (integrations/accounts/approval.go). A context that names no known
+// person, as a test's does, records no actor rather than a guess.
+func (e *MemQLEngine) writeClientBoundaryAudit(ctx context.Context, tx bun.Tx, self *accountAccessState, tally clientBoundaryTally) ([]memorynodes.Node, error) {
+	payload := map[string]any{
+		"occurredAt": time.Now().UTC().Format(time.RFC3339Nano),
+		"category":   "admin",
+		"action":     clientApprovalAuditAction,
+		"targetType": "account",
+		"targetId":   primaryAccountBareId(),
+		"outcome":    "success",
+		"detail": map[string]any{
+			"primaryOwnerNamed":              tally.ownerNamed,
+			"accountsMovedToThePrimaryOwner": tally.moved,
+			"membershipsMadeToCount":         tally.counted,
+			"peoplePlaced":                   tally.placed,
+			"noticesWritten":                 tally.notices,
+		},
+	}
+	if ac, ok := auth.AccessFromContext(ctx); ok && ac != nil {
+		actor := BareShortId(ac.UserId)
+		if row, known := self.users[actor]; actor != "" && known {
+			p := accountRowPayload(row)
+			// Canonical, as createAuditEvent stores it: the field is a
+			// relationship to the user, and readers compare it in that
+			// spelling.
+			payload["actorUserId"] = conceptIdentityUser + ":" + actor
+			payload["actorEmail"] = strings.TrimSpace(stringFromAny(p["primaryEmail"]))
+			payload["actorRole"] = stringFromAny(p["role"])
+		}
+	}
+	ctx, w := e.newAccountAccessWriter(ctx, tx, self, "", accountAuthorityMutation{}, "clientBoundaryPass")
+	if err := w.appendRow(ctx, conceptIdentityAuditEvent, id.NewShortId(), payload); err != nil {
+		return nil, fmt.Errorf("client_boundary: recording the run in the audit log: %w", err)
+	}
+	return w.written, nil
 }
 
 // StoredRoleIsOwner reports whether userID names an active person whose STORED

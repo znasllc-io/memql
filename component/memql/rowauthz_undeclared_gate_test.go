@@ -421,6 +421,18 @@ const undeclared4734SessionsForSubjectAdminReason = "memql#4734 -- owner/admin o
 
 const undeclared4301MagicLinkByIdReason = "memql#4301 -- device-bound flow's by-id read; pre-actor by construction AND the row names an email rather than a user, so no owner field exists to compare; @serverOnly, authorized by the binding cookie in Go"
 
+// undeclaredFX1PendingAccessRequestReason covers the identity store's read of
+// an address's pending access request, added so a person who tries again while
+// waiting reuses their request instead of filing another (client approval
+// design 2026-11-28, step 4; Task FX1, E2's concern 3). No issue was filed for
+// it: the design record and the task are its record. It is a new read over a
+// concept that declares no tier, for the same two reasons as the device-bound
+// flow's read above: it runs before any actor exists, because the person
+// waiting has no account, and the row names an email rather than a user, so no
+// owner field exists to compare. @serverOnly; the store asks it under internal
+// origin and matches the address exactly in Go.
+const undeclaredFX1PendingAccessRequestReason = "client approval design 2026-11-28 step 4, Task FX1 (no issue filed) -- the store's pending-request read before it files a waiting person; pre-actor by construction AND the row names an email rather than a user, so no owner field exists to compare; @serverOnly"
+
 // undeclared4270InvitationReason covers the console read memql#4270 added when
 // user invitations gained an issuing side.
 //
@@ -800,9 +812,10 @@ var undeclaredRowAuthzConstructs = map[string]struct {
 	"requestEvents": {"v1:forge:requestEvent", undeclaredGrandfatherReason},
 
 	// v1:identity:accessRequest
-	"accessRequestById":            {"v1:identity:accessRequest", undeclaredGrandfatherReason},
-	"expiredPendingAccessRequests": {"v1:identity:accessRequest", undeclaredGrandfatherReason},
-	"pendingAccessRequests":        {"v1:identity:accessRequest", undeclaredGrandfatherReason},
+	"accessRequestById":             {"v1:identity:accessRequest", undeclaredGrandfatherReason},
+	"expiredPendingAccessRequests":  {"v1:identity:accessRequest", undeclaredGrandfatherReason},
+	"pendingAccessRequests":         {"v1:identity:accessRequest", undeclaredGrandfatherReason},
+	"pendingAccessRequestsForEmail": {"v1:identity:accessRequest", undeclaredFX1PendingAccessRequestReason},
 
 	// v1:identity:accountEntitlement
 	"accountEntitlement": {"v1:identity:accountEntitlement", undeclaredGrandfatherReason},

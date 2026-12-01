@@ -15877,9 +15877,11 @@ func (x *RoleTestRole) GetOrganization() string {
 type ReviewAccessRequestRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	RequestId     string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
-	Decision      string                 `protobuf:"bytes,2,opt,name=decision,proto3" json:"decision,omitempty"` // approve | reject
-	Role          string                 `protobuf:"bytes,3,opt,name=role,proto3" json:"role,omitempty"`         // empty uses the internal-domain default
-	Note          string                 `protobuf:"bytes,4,opt,name=note,proto3" json:"note,omitempty"`         // required when rejecting
+	Decision      string                 `protobuf:"bytes,2,opt,name=decision,proto3" json:"decision,omitempty"`                          // approve | reject
+	Role          string                 `protobuf:"bytes,3,opt,name=role,proto3" json:"role,omitempty"`                                  // empty uses the internal-domain default
+	Note          string                 `protobuf:"bytes,4,opt,name=note,proto3" json:"note,omitempty"`                                  // required when rejecting
+	AccountId     string                 `protobuf:"bytes,5,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`       // approve: the account the person joins (with account_role, both or neither)
+	AccountRole   string                 `protobuf:"bytes,6,opt,name=account_role,json=accountRole,proto3" json:"account_role,omitempty"` // approve: the role it gives them there
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -15938,6 +15940,20 @@ func (x *ReviewAccessRequestRequest) GetRole() string {
 func (x *ReviewAccessRequestRequest) GetNote() string {
 	if x != nil {
 		return x.Note
+	}
+	return ""
+}
+
+func (x *ReviewAccessRequestRequest) GetAccountId() string {
+	if x != nil {
+		return x.AccountId
+	}
+	return ""
+}
+
+func (x *ReviewAccessRequestRequest) GetAccountRole() string {
+	if x != nil {
+		return x.AccountRole
 	}
 	return ""
 }
@@ -19395,13 +19411,16 @@ const file_memql_proto_rawDesc = "" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x1d\n" +
 	"\n" +
 	"account_id\x18\x03 \x01(\tR\taccountId\x12\"\n" +
-	"\forganization\x18\x04 \x01(\tR\forganization\"\x7f\n" +
+	"\forganization\x18\x04 \x01(\tR\forganization\"\xc1\x01\n" +
 	"\x1aReviewAccessRequestRequest\x12\x1d\n" +
 	"\n" +
 	"request_id\x18\x01 \x01(\tR\trequestId\x12\x1a\n" +
 	"\bdecision\x18\x02 \x01(\tR\bdecision\x12\x12\n" +
 	"\x04role\x18\x03 \x01(\tR\x04role\x12\x12\n" +
-	"\x04note\x18\x04 \x01(\tR\x04note\"\x8f\x05\n" +
+	"\x04note\x18\x04 \x01(\tR\x04note\x12\x1d\n" +
+	"\n" +
+	"account_id\x18\x05 \x01(\tR\taccountId\x12!\n" +
+	"\faccount_role\x18\x06 \x01(\tR\vaccountRole\"\x8f\x05\n" +
 	"\x13IdentityAdminResult\x12\x1d\n" +
 	"\n" +
 	"request_id\x18\x01 \x01(\tR\trequestId\x12\x0e\n" +

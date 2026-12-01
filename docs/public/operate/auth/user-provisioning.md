@@ -27,6 +27,15 @@ wizard if the env var is unset.
 | `waitlist`           | Users submit access requests; admins approve into invitations.          |
 | `directory`          | **Directory membership is the invitation** (memql#4611). Nobody self-registers by email; a person who authenticates through the configured upstream provider is admitted. See [oidc-federation.md](oidc-federation.md). |
 
+**Approving an access request names an account and a role in it** (client
+approval, Task E3). The review screen in MemQL OS offers "Approve and invite"
+only once both are chosen, and offers the roles the reviewer may give in the
+chosen account (below their own there; Owner only to the primary owner, into a
+client account). `ReviewAccessRequestRequest` carries `account_id` and
+`account_role`, which reach the same invitation an invite names them on, so every
+rule of that invitation applies and a refusal leaves the request pending. A
+request approved with neither is issued as before until a later task refuses it.
+
 Mode is read by the identity web app (registration form) and by
 the magic-link issuer (rejects new emails when the mode forbids
 them).

@@ -14,9 +14,17 @@ import (
 	memorynodes "github.com/znasllc-io/memql/component/database/memory-nodes"
 )
 
+// organizationOwnedConcept lists the kinds whose rows are an organization's:
+// their account is held to an active one the writer works in on every write
+// (validateOrganizationOwnership), their stored owner is put back on every
+// edit (organizationRestore), and reads and live events judge the row's
+// account (the organization node, rowAuthzAdmitsMode's member arm,
+// AdmitSubscriptionRow). The shared account calendar is one: an event belongs
+// to the account it was published to, and its author never changes
+// (account_calendar.go).
 func organizationOwnedConcept(concept string) bool {
 	switch concept {
-	case "v1:campaigns:journey", "v1:campaigns:journeyEnrollment", "v1:campaigns:testSettings", "v1:campaigns:newsletterBinding", "v1:campaigns:newsletterSignup", "v1:campaigns:campaignSeries", "v1:campaigns:audience", "v1:campaigns:recipient", "v1:campaigns:template", "v1:campaigns:emailLayout", "v1:campaigns:brandKit", "v1:campaigns:senderIdentity", "v1:campaigns:campaign", "v1:campaigns:delivery", "v1:campaigns:engagementEvent", "v1:campaigns:consentEvent", "v1:campaigns:emailRule", "v1:platform:site", "v1:platform:package", "v1:platform:packageDeployment", "v1:identity:group", "v1:identity:groupMembership":
+	case accountCalendarConcept, "v1:campaigns:journey", "v1:campaigns:journeyEnrollment", "v1:campaigns:testSettings", "v1:campaigns:newsletterBinding", "v1:campaigns:newsletterSignup", "v1:campaigns:campaignSeries", "v1:campaigns:audience", "v1:campaigns:recipient", "v1:campaigns:template", "v1:campaigns:emailLayout", "v1:campaigns:brandKit", "v1:campaigns:senderIdentity", "v1:campaigns:campaign", "v1:campaigns:delivery", "v1:campaigns:engagementEvent", "v1:campaigns:consentEvent", "v1:campaigns:emailRule", "v1:platform:site", "v1:platform:package", "v1:platform:packageDeployment", "v1:identity:group", "v1:identity:groupMembership":
 
 		return true
 	}
@@ -144,7 +152,23 @@ func (e *MemQLEngine) validateOrganizationOwnership(ctx context.Context, concept
 	if existed {
 		verb = auth.VerbUpdate
 	}
-	if !e.OrganizationCapable(ctx, account, auth.VerbRead, auth.ResourceData) || !e.OrganizationCapable(ctx, account, verb, auth.ResourceData) {
+	readable := e.OrganizationCapable(ctx, account, auth.VerbRead, auth.ResourceData)
+	if !readable || !e.OrganizationCapable(ctx, account, verb, auth.ResourceData) {
+		// A VIEWER IS TOLD SO. Since Task B4 a judged person's data verbs in a
+		// client account are the role the account gave them, and a Viewer's is
+		// read alone, so this verb refuses a Viewer's NEW row before the
+		// placement rule (validateContentPlacement, after the stamp) is
+		// reached, while the same Viewer's edit of a stored row is refused by
+		// the write guard with ErrClientAccountViewer. One person, one reason,
+		// one sentence. Only the wording changes, and only when the account
+		// lets the person read and their place there does not change its data
+		// (contentRoleWrites, the write rules' own test): a refusal a denied
+		// read makes, the primary account, and everybody the boundary does not
+		// judge keep this sentence
+		// (TestAViewerOfAClientAccountCannotChangeAnyOfItsRows).
+		if readable && judged && !e.contentRoleWrites(ctx, account) {
+			return ErrClientAccountViewer
+		}
 		return fmt.Errorf("organization_forbidden: this organization does not permit the requested data change")
 	}
 	// An authorized spelling must still name an active account. A dangling
@@ -254,6 +278,9 @@ func organizationAccountsAgree(account, parent string) bool {
 }
 
 func organizationApp(concept string) string {
+	if concept == accountCalendarConcept {
+		return calendarApp
+	}
 	if strings.HasPrefix(concept, "v1:campaigns:") {
 		return "app:email"
 	}
@@ -578,9 +605,14 @@ func (e *MemQLEngine) organizationAuthorizationFingerprint(ctx context.Context) 
 	if judged {
 		decisions["access/"+e.accountAccessFingerprint(ctx)] = struct{}{}
 	}
+	// The apps of the organization-owned kinds, whose reads ask the app per
+	// account (organizationReadAllows). Calendar is one: an unbound read of
+	// the shared calendar keys on this fingerprint alone, so Calendar given
+	// or taken away in an account must move it (account_calendar.go).
+	resources := []string{auth.ResourceData, "app:email", "app:deployables", calendarApp}
 	if scope != nil {
 		if scope.everyAccount {
-			for _, resource := range []string{auth.ResourceData, "app:email", "app:deployables"} {
+			for _, resource := range resources {
 				decisions[fmt.Sprintf("every/%s/%t", resource, e.organizationAppAllows(ctx, "", resource))] = struct{}{}
 			}
 		}
@@ -591,7 +623,7 @@ func (e *MemQLEngine) organizationAuthorizationFingerprint(ctx context.Context) 
 			bareAccounts[BareShortId(account)] = struct{}{}
 		}
 		for bare := range bareAccounts {
-			for _, resource := range []string{auth.ResourceData, "app:email", "app:deployables"} {
+			for _, resource := range resources {
 				decisions[fmt.Sprintf("%s/%s/%t", bare, resource, e.organizationAppAllows(ctx, bare, resource))] = struct{}{}
 			}
 		}

@@ -1026,6 +1026,44 @@ QueryClient.prototype.createAccount = function (this: QueryClient, args: CreateA
   return this.executeNamed("createAccount", buildCreateAccount(args), opts);
 };
 
+/** Add a native event to the selected client account calendar. */
+// Bound concept: v1:calendar:accountCalendarEvent (machine-readable: BoundConcepts["createAccountCalendarEvent"] in generated_concepts.ts).
+export interface CreateAccountCalendarEventArgs {
+  accountId: string;
+  eventId?: string;
+  title: string;
+  startsAt: string;
+  endsAt?: string;
+  allDay?: boolean;
+  location?: string;
+  notes?: string;
+  recurrence?: string;
+}
+
+export function buildCreateAccountCalendarEvent(args: CreateAccountCalendarEventArgs): string {
+  const parts: string[] = [];
+  parts.push("accountId: " + renderMemQLValue(args.accountId));
+  if (args.eventId !== undefined) parts.push("eventId: " + renderMemQLValue(args.eventId));
+  parts.push("title: " + renderMemQLValue(args.title));
+  parts.push("startsAt: " + renderMemQLValue(args.startsAt));
+  if (args.endsAt !== undefined) parts.push("endsAt: " + renderMemQLValue(args.endsAt));
+  if (args.allDay !== undefined) parts.push("allDay: " + renderMemQLValue(args.allDay));
+  if (args.location !== undefined) parts.push("location: " + renderMemQLValue(args.location));
+  if (args.notes !== undefined) parts.push("notes: " + renderMemQLValue(args.notes));
+  if (args.recurrence !== undefined) parts.push("recurrence: " + renderMemQLValue(args.recurrence));
+  return "mutation createAccountCalendarEvent(" + parts.join(", ") + ")";
+}
+
+declare module "./query.js" {
+  interface QueryClient {
+    createAccountCalendarEvent(args: CreateAccountCalendarEventArgs, opts?: QueryCallOptions): Promise<Result>;
+  }
+}
+
+QueryClient.prototype.createAccountCalendarEvent = function (this: QueryClient, args: CreateAccountCalendarEventArgs = {} as CreateAccountCalendarEventArgs, opts?: QueryCallOptions): Promise<Result> {
+  return this.executeNamed("createAccountCalendarEvent", buildCreateAccountCalendarEvent(args), opts);
+};
+
 /** Create an account_token identity: a credential issued to the CALLING user on behalf of args.accountId. The subject is the user; the account is a binding, never a second kind of subject. userId and mintedBy are stamped from actor.userId and are deliberately not args, so the mutation cannot mint a credential attributed to anyone but its caller. Stores only the SHA-256 hex digest -- plaintext lives at the caller for one-time display. */
 // Bound concept: v1:identity:identity (machine-readable: BoundConcepts["createAccountTokenIdentity"] in generated_concepts.ts).
 export interface CreateAccountTokenIdentityArgs {
@@ -3613,6 +3651,30 @@ declare module "./query.js" {
 
 QueryClient.prototype.decayMemoryBelief = function (this: QueryClient, args: DecayMemoryBeliefArgs = {} as DecayMemoryBeliefArgs, opts?: QueryCallOptions): Promise<Result> {
   return this.executeNamed("decayMemoryBelief", buildDecayMemoryBelief(args), opts);
+};
+
+/** Remove the event from its client calendar. */
+// Bound concept: v1:calendar:accountCalendarEvent (machine-readable: BoundConcepts["deleteAccountCalendarEvent"] in generated_concepts.ts).
+export interface DeleteAccountCalendarEventArgs {
+  accountId: string;
+  eventId: string;
+}
+
+export function buildDeleteAccountCalendarEvent(args: DeleteAccountCalendarEventArgs): string {
+  const parts: string[] = [];
+  parts.push("accountId: " + renderMemQLValue(args.accountId));
+  parts.push("eventId: " + renderMemQLValue(args.eventId));
+  return "mutation deleteAccountCalendarEvent(" + parts.join(", ") + ")";
+}
+
+declare module "./query.js" {
+  interface QueryClient {
+    deleteAccountCalendarEvent(args: DeleteAccountCalendarEventArgs, opts?: QueryCallOptions): Promise<Result>;
+  }
+}
+
+QueryClient.prototype.deleteAccountCalendarEvent = function (this: QueryClient, args: DeleteAccountCalendarEventArgs = {} as DeleteAccountCalendarEventArgs, opts?: QueryCallOptions): Promise<Result> {
+  return this.executeNamed("deleteAccountCalendarEvent", buildDeleteAccountCalendarEvent(args), opts);
 };
 
 /** Soft-delete an agent (active:false, deleted:true). Read-merges the existing row so the caller only passes the agent id; every other required field (kind, name, ...) inherits from the persisted row instead of being re-supplied (memql#1628). */
@@ -7412,6 +7474,32 @@ declare module "./query.js" {
 
 QueryClient.prototype.updateAccount = function (this: QueryClient, args: UpdateAccountArgs = {} as UpdateAccountArgs, opts?: QueryCallOptions): Promise<Result> {
   return this.executeNamed("updateAccount", buildUpdateAccount(args), opts);
+};
+
+/** Change the event in place. Its account and original author are immutable. */
+// Bound concept: v1:calendar:accountCalendarEvent (machine-readable: BoundConcepts["updateAccountCalendarEvent"] in generated_concepts.ts).
+export interface UpdateAccountCalendarEventArgs {
+  accountId: string;
+  eventId: string;
+  payload: Record<string, unknown>;
+}
+
+export function buildUpdateAccountCalendarEvent(args: UpdateAccountCalendarEventArgs): string {
+  const parts: string[] = [];
+  parts.push("accountId: " + renderMemQLValue(args.accountId));
+  parts.push("eventId: " + renderMemQLValue(args.eventId));
+  parts.push("payload: " + renderMemQLValue(args.payload));
+  return "mutation updateAccountCalendarEvent(" + parts.join(", ") + ")";
+}
+
+declare module "./query.js" {
+  interface QueryClient {
+    updateAccountCalendarEvent(args: UpdateAccountCalendarEventArgs, opts?: QueryCallOptions): Promise<Result>;
+  }
+}
+
+QueryClient.prototype.updateAccountCalendarEvent = function (this: QueryClient, args: UpdateAccountCalendarEventArgs = {} as UpdateAccountCalendarEventArgs, opts?: QueryCallOptions): Promise<Result> {
+  return this.executeNamed("updateAccountCalendarEvent", buildUpdateAccountCalendarEvent(args), opts);
 };
 
 /** Partial update of a v1:agents:agent row. Only the fields you pass are changed; other fields inherit from the prior row. */

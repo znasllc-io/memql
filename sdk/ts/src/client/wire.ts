@@ -327,7 +327,7 @@ export type IdentityAdminRequestPayload =
   | { rotateRecoveryKey: IdentityAdminRotateRecoveryKeyPayload }
   | { issueUserInvitation: IdentityAdminIssueUserInvitationPayload }
   | { revokeUserInvitation: IdentityAdminRevokeUserInvitationPayload }
-  | { reviewAccessRequest: { requestId: string; decision: "approve" | "reject"; role: string; note: string } }
+  | { reviewAccessRequest: { requestId: string; decision: "approve" | "reject"; role: string; note: string; accountId?: string; accountRole?: string } }
   | { resetSignInPolicy: IdentityAdminResetSignInPolicyPayload };
 
 /**

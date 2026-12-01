@@ -20,6 +20,7 @@ func (e *MemQLEngine) initBuiltinExecutorHandlers() error {
 	handlers := map[string]builtinExecutorHandler{
 		"accountAccess":                 e.accountAccessBuiltin,
 		"accountAccessUpdate":           e.accountAccessUpdateBuiltin,
+		"calendarAccountChoices":        e.calendarAccountChoices,
 		"calendarOccurrencesInWindow":   e.calendarOccurrencesBuiltin,
 		"conceptRowsSearch":             e.conceptRowsSearchBuiltin,
 		"recallWorkHistory":             e.recallWorkHistoryBuiltin,

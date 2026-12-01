@@ -239,12 +239,41 @@ func TestAViewerOfAClientAccountCannotChangeAnyOfItsRows(t *testing.T) {
 
 	// A NEW site is refused before the placement rule is reached: since Task
 	// B4 the organization's own data verb bars a Viewer of a client account
-	// (validateOrganizationOwnership), so the refusal is that decision's. The
-	// placement rule's ErrClientAccountViewer is what refuses a Viewer's new
-	// row of every kind that is not organization-owned.
+	// (validateOrganizationOwnership). It says so in the Viewer's words, as
+	// the write guard does for a stored row and the placement rule for a new
+	// row of every kind that is not organization-owned (Task FX1).
 	err = writeOn(e, owner(), site)
-	require.ErrorContains(t, err, "organization_forbidden", "a Viewer filed a new site in the account")
+	require.ErrorIs(t, err, ErrClientAccountViewer, "a Viewer filed a new site in the account, or was refused in other words")
 	require.Nil(t, storedVersionOf(t, e, conceptPlatformSite, "site-viewer-client"))
+
+	// The same verb refusing a client's own Viewer, whom the boundary does not
+	// judge, keeps its sentence: the wording changed for the people the
+	// boundary judges and for nobody else.
+	_, err = accessChange(t, e, "client-owner", clientOwnerRole, "client", map[string]any{"operation": "members", "userIds": []string{"member"}, "role": "viewer", "apps": []string{"app:deployables"}})
+	require.NoError(t, err)
+	require.Equal(t, auth.AccountViewer, inAccountOf(t, e, "client", "member"), "fixture: member is a Viewer of client")
+	err = writeOn(e, ownSession(t, e, "member", clientOwnerRole), rawInsertOf(t, conceptPlatformSite, "site-member-client", map[string]any{
+		"ownerUserId": "member", "title": "A client Viewer's site", "hostname": "site-member-client.memql.localhost", "kind": "spa", "status": "draft",
+		"bundleRef": "blob://sites/site-member-client/v1/", "accountId": "client",
+	}))
+	require.ErrorContains(t, err, "organization_forbidden: this organization does not permit the requested data change")
+	require.NotErrorIs(t, err, ErrClientAccountViewer)
+	require.Nil(t, storedVersionOf(t, e, conceptPlatformSite, "site-member-client"))
+
+	// The Viewer's sentence is for a person the account lets read. A judged
+	// Viewer whose read of its data is denied is refused for that, in the
+	// verb's own words.
+	previousGrants, previousMembers := auth.InstalledGrantSource(), auth.InstalledMembershipSource()
+	e.InstallGrantResolution()
+	t.Cleanup(func() { auth.SetGrantSource(previousGrants); auth.SetMembershipSource(previousMembers) })
+	writeGrant(t, e, auth.SubjectKindUser, "primary-owner", auth.VerbRead, auth.ResourceData, auth.GrantDeny)
+	err = writeOn(e, owner(), rawInsertOf(t, conceptPlatformSite, "site-viewer-denied", map[string]any{
+		"ownerUserId": "primary-owner", "title": "A denied Viewer's site", "hostname": "site-viewer-denied.memql.localhost", "kind": "spa", "status": "draft",
+		"bundleRef": "blob://sites/site-viewer-denied/v1/", "accountId": "client",
+	}))
+	require.ErrorContains(t, err, "organization_forbidden: this organization does not permit the requested data change")
+	require.NotErrorIs(t, err, ErrClientAccountViewer)
+	require.Nil(t, storedVersionOf(t, e, conceptPlatformSite, "site-viewer-denied"))
 }
 
 func TestAPersonEditsTheirOwnRowWhereverItIsRecorded(t *testing.T) {

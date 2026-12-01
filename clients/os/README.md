@@ -1778,6 +1778,30 @@ rules rather than repetitions of the five before it.
   somebody who reaches it without the part is told who runs it and nothing is
   read. `test/accounts/clientApproval.test.tsx`.
 
+- **PEOPLE TO PLACE IS THE CLUSTER OWNER'S, ONE PERSON AT A TIME** (client
+  approval design 2026-11-28, step 4, D13). A section of its own, `requires:
+  "app:accounts/placement"`, seeded on the owner role alone; the engine also
+  requires the primary account's owner in his own session
+  (`component/memql/account_placement.go`). It lists `accountlessPeople`, the
+  people in no account, by name, address and cluster role, read when it opens,
+  after every act, and quietly every minute while in view (`AutoRefresh`), never
+  live: no event carries the list. Each row keeps three acts where they stand
+  while one asks its question under the row: **Place in the primary account**
+  (a role; the question says it opens the primary account's shared work and,
+  when it does, what their cluster role becomes), **Place in a client account**
+  (an active client account, then a role; the question says its owner is told
+  by email unless they are a primary person, or that nobody is when the reader
+  owns it) and **Deactivate** (the Users suspend, with a reason it waits for).
+  Developer is offered only for an account the reader owns, and while Developer
+  is chosen only those accounts can be (DESIGN rule 5). The act stands once the
+  question can be answered and is held a moment after the question changes
+  (`InPlaceAsk`). A placed person reads "Placed" until the list read after the
+  act takes them away; a refusal is said in words from the account refusal
+  table with the cluster's own text under it, and the list is read again. An
+  empty list says "Everybody has an account." It is no start page, and
+  somebody who reaches it without the part is told who places people and
+  nothing is read. `test/accounts/placement.test.tsx`.
+
 - **THE PEOPLE TAB OFFERS WHAT THE ENGINE ACCEPTS FROM ITS READER** (client
   approval design 2026-11-28, step 1). `AccountAccessEditor`'s roster says where
   the reader stands and what they may do -- `inAccount`, `canManageMembers`
@@ -1794,9 +1818,10 @@ rules rather than repetitions of the five before it.
   over", "Created this account" or "Counted or placed when client approval was
   run"; the owner's role already says Owner. A refusal is said in words from ONE
   table, `apps/accounts/refusals.ts` (`account_access_refused`,
-  `account_member_refused`, `account_domain_join_refused`), with the server's own
-  sentence under it; a code the table does not know keeps the surface's neutral
-  sentence. A node of the previous release sends none of the roster's flags while
+  `account_member_refused`, `account_domain_join_refused`,
+  `account_owner_required`), read through the frame the server puts round an
+  engine error, with the server's own sentence under it; a code the table does
+  not know keeps the surface's neutral sentence. A node of the previous release sends none of the roster's flags while
   a deploy rolls, and the editor then reads the role as that release did.
   `test/accounts/people.test.tsx`, `test/accounts/domain.test.tsx`.
 
@@ -1955,6 +1980,22 @@ Add event creates a native event. Editing writes the changed fields and deletion
 uses the calendar's soft-delete mutation after confirmation. Callkey bookings appear
 as synced events and keep their scheduling controls in Callkey. Calendar's door is
 `read app:calendar`; its log viewer has the same admin floor as other app logs.
+
+Each client account also has a **shared calendar**. The Calendar selector in the
+agenda's head offers Personal calendar and every active client account whose
+calendar the person may open (`calendarAccountChoices`); with none to offer it is
+not shown. An event published to an account's calendar is seen by everybody who
+currently has Calendar in that account, and by no other person: somebody in the
+account (primary staff only where the account placed them) to whom Calendar is
+open there. For the account's own people Calendar must be among the account's
+apps and the apps it gave them; primary staff hold it by their own role, as they
+hold every app there, so the account's app list does not limit them. A Viewer reads
+and changes nothing; Add event, Edit and Delete appear only where the role allows
+them (`canWrite`, `canUpdate`, `canDelete`). Authorship gives no access: a person
+who loses Calendar or their place in the account no longer sees the events they
+published there. An event keeps the account and author it was published with. The
+primary account has no shared calendar, and personal events and Callkey bookings
+stay on the personal agenda. The engine's rule is `component/memql/account_calendar.go`.
 
 ## Email
 

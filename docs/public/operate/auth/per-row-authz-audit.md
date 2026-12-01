@@ -102,6 +102,10 @@ account, or is a client account that admitted them (or the account their work is
 marked for), or when the row is their own on a kind whose rows are a person's own.
 Nobody else is judged: a client's own people, the cluster acting for itself, the
 operator credential and the server's own actors read as the tiers alone decide.
+A client account's shared calendar (`v1:calendar:accountCalendarEvent`) has a
+rule of its own beside the tier, which binds every person, a client's own people
+included: an event is read only in an account whose calendar the reader may open
+(`component/memql/account_calendar.go`).
 Rows with no account have a rule of their own (step 3 of the client approval
 design record), which this section does not describe.
 

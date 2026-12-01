@@ -219,6 +219,66 @@ func TestAPersonWhoseRoleNamesTheirAccountIsPlacedInIt(t *testing.T) {
 	require.Equal(t, []string{"stranger"}, dayOneList(t, e), "the person placed is not listed")
 }
 
+// A place is a change of the account's people, so the pass advances the
+// account's access revision, as step 1's pass and the owner's placement do
+// (Task FX1): an Accounts screen opened before the pass must read the account
+// again before it saves, or it would write over the new place. An account the
+// pass placed nobody in keeps its revision, and nothing else about the account
+// row changes.
+func TestAPlaceByRoleAdvancesTheAccountsRevision(t *testing.T) {
+	e, _ := accountRequiredFixture(t)
+	seedPrincipal(t, e, "scoped", auth.Role("client-lead"))
+	installAccountRequiredCatalog(t, map[string]string{"client-lead": "client"})
+	clientBefore, otherBefore := accessRevisionOf(t, e, "client"), accessRevisionOf(t, e, "other")
+	accountBefore := storedVersionOf(t, e, conceptAccount, "client")
+
+	require.True(t, runAccountRequiredPass(t, e))
+
+	require.NotEqual(t, clientBefore, accessRevisionOf(t, e, "client"), "the account the pass placed somebody in")
+	require.Equal(t, otherBefore, accessRevisionOf(t, e, "other"), "an account the pass placed nobody in")
+	accountAfter := storedVersionOf(t, e, conceptAccount, "client")
+	delete(accountBefore, "accessRevision")
+	delete(accountAfter, "accessRevision")
+	require.Equal(t, accountBefore, accountAfter, "the revision is all that changed on the account's row")
+	_, err := hierarchyCall(t, e, "client-owner", clientOwnerRole, "client", map[string]any{
+		"revision": clientBefore, "operation": "members", "userIds": []string{"scoped"}, "remove": true,
+	})
+	require.ErrorContains(t, err, "account_access_changed", "a screen opened before the pass saved over the place it wrote")
+	require.Equal(t, auth.AccountViewer, boundaryState(t, e, "client").inAccount("scoped"))
+}
+
+// Two accounts the pass places people in without advancing their revision,
+// because appending their row would do more than advance it, and no screen
+// can save over either: an account whose row names no owner (the store would
+// make the one active owner-role person its owner, an owner change a place
+// never makes), and one whose owner is no longer an active person (the store
+// refuses the row, which would stop the pass every time). Account access
+// management refuses every change of both accounts' people, whatever revision
+// it is handed. The people are placed all the same, and the pass finishes.
+func TestAPlaceByRoleInAnAccountWithNoActiveOwnerLeavesItsRowAlone(t *testing.T) {
+	e, _ := accountRequiredFixture(t)
+	seedAuthorityFixture(t, e, conceptAccount, "orphan", map[string]any{"name": "Orphan", "status": "active", "domainStatus": "unverified"})
+	seedGroup(t, e, "acct-orphan", "Orphan", "account", "orphan")
+	seedInactivePerson(t, e, "gone-owner", auth.Role("viewer"))
+	seedAuthorityFixture(t, e, conceptAccount, "stuck", map[string]any{"name": "Stuck", "status": "active", "domainStatus": "unverified", "ownerUserId": conceptIdentityUser + ":gone-owner"})
+	seedGroup(t, e, "acct-stuck", "Stuck", "account", "stuck")
+	seedPrincipal(t, e, "orphaned", auth.Role("orphan-lead"))
+	seedPrincipal(t, e, "stuck-person", auth.Role("stuck-lead"))
+	installAccountRequiredCatalog(t, map[string]string{"orphan-lead": "orphan", "stuck-lead": "stuck"})
+	orphan, stuck := storedVersionOf(t, e, conceptAccount, "orphan"), storedVersionOf(t, e, conceptAccount, "stuck")
+
+	require.True(t, runAccountRequiredPass(t, e))
+
+	require.Equal(t, orphan, storedVersionOf(t, e, conceptAccount, "orphan"), "the ownerless account's row was written")
+	require.Equal(t, stuck, storedVersionOf(t, e, conceptAccount, "stuck"), "the account of an inactive owner was written")
+	for account, person := range map[string]string{"orphan": "orphaned", "stuck": "stuck-person"} {
+		p, found := membershipPayload(t, e, "acct-"+account, person)
+		require.True(t, found, "%s was not placed in %s", person, account)
+		require.Equal(t, "active", p["status"])
+	}
+	require.Equal(t, []string{"stranger"}, dayOneList(t, e))
+}
+
 // A role names an account only while that account's own group stands: the
 // group is made with the account and archived with it. A role scoped to an
 // archived account, to one that does not exist, or to an account whose group
