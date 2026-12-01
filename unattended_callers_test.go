@@ -62,6 +62,26 @@ func TestOnlyTheServersOwnEntryPointsMarkUnattendedWork(t *testing.T) {
 		"component/server/shopper_handler.go":   true, // a shopper's form on a deployable
 		"component/server/access_handler.go":    true, // an access-code call on a deployable
 		"component/campaigns/azure_feedback.go": true, // the record of a provider bounce
+		"integrations/library/share.go":         true, // a recipient's notice of a share they may read
+		// Task B9 (part B9a), decided for the owner and reported to him: a
+		// pipeline's and a package's own work in its owner's name, each
+		// through its component's one borrow (ownerContext), which lists every
+		// caller and where its account comes from.
+		"component/pipelinerun/store_dsl.go": true,
+		"component/packages/store.go":        true,
+		// merchantContext, the wholesale pack's one borrow of a store's merchant
+		// for the pack's own work on a row of the store (Task B9, row 27).
+		"packs/wholesalepack/entitlement.go": true,
+		// merchantContext, the reviews pack's one borrow of a store's merchant
+		// for the pack's own work on a buyer's link (Task B9, row 28).
+		"packs/reviewspack/request.go": true,
+		// Task B9c, decided by the controller for the owner and reported to him: the
+		// read of a deployable's own row by its three public surfaces, and the store
+		// borrows behind access codes and calls, each the row's own work for the site's
+		// account. Task B9e rewrites this list with counts.
+		"app/transport_site_owner.go":      true, // readSiteAsOwner
+		"integrations/siteaccess/store.go": true, // asOwner: a code's and a session's creates
+		"integrations/calls/store.go":      true, // ownerContext: every calls row of a site
 	}
 
 	out, err := exec.Command("git", "ls-files", "--", "*.go").Output()

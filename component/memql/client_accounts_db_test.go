@@ -346,10 +346,10 @@ func TestAnOutsideEditKeepsThePreviousOwnersPlace(t *testing.T) {
 	require.ErrorContains(t, err, "account_access_refused")
 	require.Equal(t, transferred, membershipRow(t, e, "acct-client", "primary-owner"), "a refused outside edit changed the previous owner's place")
 	// The writer itself keeps its rule for a write that reaches it without
-	// approving (the cluster owner's transfer from outside is the one the
-	// action still makes): a write that does not raise the role carries the
-	// counted origin forward. Driven directly and rolled back, because no
-	// members change from outside reaches the writer any more.
+	// approving (the primary owner's replacement of the owner from outside is
+	// the one the action still makes): a write that does not raise the role
+	// carries the counted origin forward. Driven directly and rolled back,
+	// because no members change from outside reaches the writer any more.
 	rollback := errors.New("rollback")
 	err = e.database().RunInTx(context.Background(), nil, func(ctx context.Context, tx bun.Tx) error {
 		if _, err := tx.ExecContext(ctx, accountAuthorityLock); err != nil {

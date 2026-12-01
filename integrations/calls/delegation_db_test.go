@@ -155,7 +155,7 @@ func TestDelegationConcurrentReservationsShareDurableBudgetAndReplay(t *testing.
 	changed.Title = "A different effect"
 	_, err = replica.reserveDelegated(context.Background(), cw.ref, credential, changed, "usage", 700)
 	require.ErrorContains(t, err, "idempotency_conflict")
-	stored, err := cw.svc.store.delegation(memql.ContextWithFreshRead(context.Background()), cw.owner, grant)
+	stored, err := cw.svc.store.delegation(memql.ContextWithFreshRead(context.Background()), cw.owner, "", grant)
 	require.NoError(t, err)
 	require.Len(t, stored.State.Operations, 1)
 	period, total := delegationUsage(stored, "usage", cw.clock.Now())
@@ -276,7 +276,7 @@ func TestDelegationAutomaticTopupsRespectSeparateCapsAndConcurrentThreshold(t *t
 	snapshot, err := cw.svc.Account(context.Background(), cw.ref, k.result.Session.Token, nil)
 	require.NoError(t, err)
 	require.EqualValues(t, 2000, *snapshot.Account.BalanceCents)
-	stored, err := cw.svc.store.delegation(memql.ContextWithFreshRead(context.Background()), cw.owner, grant)
+	stored, err := cw.svc.store.delegation(memql.ContextWithFreshRead(context.Background()), cw.owner, "", grant)
 	require.NoError(t, err)
 	_, topups := delegationUsage(stored, "topup", cw.clock.Now())
 	_, usage := delegationUsage(stored, "usage", cw.clock.Now())
@@ -383,7 +383,7 @@ func TestDelegationSavedCardReplacementRequiresFreshMandate(t *testing.T) {
 	req.Topup = callrules.AutoTopupLimit{Enabled: true, AmountCents: 1000, ThresholdCents: 1000, PerChargeLimitCents: 1000, PeriodLimitCents: 1000, LifetimeLimitCents: 1000}
 	credential, _ := delegationTestGrant(t, cw, k, req)
 	ctx := memql.ContextWithFreshRead(context.Background())
-	state, err := cw.svc.store.commerceState(ctx, cw.owner, cw.site, k.result.Account.AccountID)
+	state, err := cw.svc.store.commerceState(ctx, cw.owner, "", cw.site, k.result.Account.AccountID)
 	require.NoError(t, err)
 	checkout := *state.latest("checkout")
 	if checkout.ProviderID == "" {
@@ -393,15 +393,15 @@ func TestDelegationSavedCardReplacementRequiresFreshMandate(t *testing.T) {
 	}
 	originalMethod := state.PaymentMethodID
 	state.PaymentMethodID = "pm_replacement_for_test"
-	require.NoError(t, cw.svc.store.saveCommerce(ctx, cw.owner, state, cw.clock.Now()))
+	require.NoError(t, cw.svc.store.saveCommerce(ctx, cw.owner, "", state, cw.clock.Now()))
 	err = cw.svc.applyCommerceCheckout(ctx, cw.ref, k.result.Account.AccountID, checkout.ID, providers.Checkout{ID: checkout.ProviderID, PaymentID: checkout.PaymentID, AccountID: k.result.Account.AccountID, OperationID: checkout.ID, AmountCents: checkout.AmountCents, Currency: "usd", Paid: true, CustomerID: state.CustomerID, PaymentMethodID: originalMethod})
 	require.NoError(t, err)
-	state, err = cw.svc.store.commerceState(ctx, cw.owner, cw.site, k.result.Account.AccountID)
+	state, err = cw.svc.store.commerceState(ctx, cw.owner, "", cw.site, k.result.Account.AccountID)
 	require.NoError(t, err)
 	require.Equal(t, "pm_replacement_for_test", state.PaymentMethodID, "old payment events must not restore an old card")
 	_, err = delegationTestAgent(t, cw, cw.svc, ctx, cw.ref, credential, callrules.AgentRequest{Action: "topup", IdempotencyKey: "old-card-mandate-001"})
 	require.ErrorContains(t, err, "payment_method_changed")
-	state, err = cw.svc.store.commerceState(ctx, cw.owner, cw.site, k.result.Account.AccountID)
+	state, err = cw.svc.store.commerceState(ctx, cw.owner, "", cw.site, k.result.Account.AccountID)
 	require.NoError(t, err)
 	for _, op := range state.Operations {
 		require.NotEqual(t, "auto_topup", op.Kind, "changed card cannot dispatch a provider charge")

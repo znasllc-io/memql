@@ -114,6 +114,26 @@ func MintLinkForTest(ctx context.Context, eng memql.IntegrationEngineAccess, app
 	return token, err
 }
 
+// MerchantContextForTest is merchantContext: ctx acting as owner, marked as the
+// server's own work for account. A blank account is the mark removed by hand.
+func MerchantContextForTest(ctx context.Context, owner, account string) context.Context {
+	return merchantContext(ctx, owner, account)
+}
+
+// AsMerchantForTest is asMerchant over an application row: the context every
+// write of the application's own rows runs under.
+func AsMerchantForTest(ctx context.Context, app map[string]any) (context.Context, error) {
+	return (&Provider{}).asMerchant(ctx, app)
+}
+
+// AsStoreMerchantForTest is asStoreMerchant over eng for a store and no
+// application: the person the store's sends and its sender line run as, or the
+// pack's sentence when there is nobody.
+func AsStoreMerchantForTest(ctx context.Context, eng memql.IntegrationEngineAccess, storeID string) (context.Context, string, error) {
+	p := &Provider{engine: eng, reader: &engineRowReader{engine: eng}, writer: &engineWriter{engine: eng}}
+	return p.asStoreMerchant(ctx, Settings{}, storeID, nil)
+}
+
 // hookedReader runs atCurrent once, the first time the store's current
 // documents are read: in the accept path, after the acceptance read.
 type hookedReader struct {

@@ -34,17 +34,17 @@ func TestWorkflowTurnTimerSurvivesDroppedFacilitatorAndReplicaRace(t *testing.T)
 	require.ErrorIs(t, err, callrules.ErrForbidden)
 	_, req := armTestTurn(t, f)
 	initial := f.state(t)
-	room, err := f.cw.svc.store.roomByID(ctx, f.cw.owner, f.start.Call.ID)
+	room, err := f.cw.svc.store.roomByID(ctx, f.cw.owner, "", f.start.Call.ID)
 	require.NoError(t, err)
-	host, err := f.cw.svc.store.seatByID(ctx, f.cw.owner, room.HostSeatID)
+	host, err := f.cw.svc.store.seatByID(ctx, f.cw.owner, "", room.HostSeatID)
 	require.NoError(t, err)
 	now := f.cw.clock.Now()
-	require.NoError(t, f.cw.svc.store.updateSeat(ctx, f.cw.owner, *host, map[string]any{"status": seatLeft, "leftAt": now, "absentSince": now}, memql.VersionTimeAfter(host.Version, now)))
+	require.NoError(t, f.cw.svc.store.updateSeat(ctx, f.cw.owner, "", *host, map[string]any{"status": seatLeft, "leftAt": now, "absentSince": now}, memql.VersionTimeAfter(host.Version, now)))
 	peer := allowanceReplica(t, f.cw)
 	peer.commerce = func() CommerceConfig { return *f.config }
 	peer.media = f.cw.svc.media
 	f.cw.clock.Advance(59 * time.Second)
-	require.NoError(t, peer.workflowReconcileMute(ctx, f.cw.owner, initial.ID))
+	require.NoError(t, peer.workflowReconcileMute(ctx, f.cw.owner, "", initial.ID))
 	defer peer.store.turnTimers.cancel(initial.ID)
 	require.Empty(t, f.cw.media.mutes())
 	f.cw.clock.Advance(time.Second)
@@ -52,7 +52,7 @@ func TestWorkflowTurnTimerSurvivesDroppedFacilitatorAndReplicaRace(t *testing.T)
 	errors := make(chan error, 2)
 	for _, s := range []*Service{peer, f.cw.svc} {
 		wg.Add(1)
-		go func(s *Service) { defer wg.Done(); errors <- s.workflowReconcileMute(ctx, f.cw.owner, initial.ID) }(s)
+		go func(s *Service) { defer wg.Done(); errors <- s.workflowReconcileMute(ctx, f.cw.owner, "", initial.ID) }(s)
 	}
 	wg.Wait()
 	close(errors)
@@ -67,7 +67,7 @@ func TestWorkflowTurnTimerSurvivesDroppedFacilitatorAndReplicaRace(t *testing.T)
 	require.Len(t, f.cw.media.mutes(), 1)
 	require.Equal(t, initial.Mute.TargetIdentity, f.cw.media.mutes()[0].Identity)
 	require.Equal(t, "mic-1", f.cw.media.mutes()[0].Track)
-	require.NoError(t, peer.workflowReconcileMute(ctx, f.cw.owner, initial.ID))
+	require.NoError(t, peer.workflowReconcileMute(ctx, f.cw.owner, "", initial.ID))
 	require.Len(t, f.cw.media.mutes(), 1)
 }
 
@@ -93,7 +93,7 @@ func TestWorkflowTurnTimerCancelsChangedAuthorityOrMedia(t *testing.T) {
 				f.cw.clock.Advance(65 * time.Second)
 			}
 			f.cw.clock.Advance(60 * time.Second)
-			require.NoError(t, f.cw.svc.workflowReconcileMute(context.Background(), f.cw.owner, v.ID))
+			require.NoError(t, f.cw.svc.workflowReconcileMute(context.Background(), f.cw.owner, "", v.ID))
 			require.Empty(t, f.cw.media.mutes())
 			v = f.state(t)
 			require.Nil(t, v.Mute)
@@ -166,17 +166,17 @@ func TestWorkflowTurnTimerRevokesGuestAgentOnHostReclaimOrReviewerRevocation(t *
 				_, err = f.cw.svc.Agent(ctx, f.cw.ref, token, callrules.AgentRequest{Action: "workflow", Workflow: &req})
 				require.Error(t, err)
 			case "reviewer-revoked":
-				cred, err := f.cw.svc.store.credentialByID(ctx, f.cw.owner, f.key.result.Credentials[0].ID)
+				cred, err := f.cw.svc.store.credentialByID(ctx, f.cw.owner, "", f.key.result.Credentials[0].ID)
 				require.NoError(t, err)
-				require.NoError(t, f.cw.svc.store.updateCredential(ctx, f.cw.owner, *cred, map[string]any{"revokedAt": versionStamp(f.cw.clock.Now())}, f.cw.clock.Now()))
+				require.NoError(t, f.cw.svc.store.updateCredential(ctx, f.cw.owner, "", *cred, map[string]any{"revokedAt": versionStamp(f.cw.clock.Now())}, f.cw.clock.Now()))
 			case "admission-revoked":
-				j, err := f.cw.svc.store.agentAdmissions(ctx, f.cw.owner, f.start.Call.ID)
+				j, err := f.cw.svc.store.agentAdmissions(ctx, f.cw.owner, "", f.start.Call.ID)
 				require.NoError(t, err)
 				j.find(pending.RequestID).Status = "denied"
-				require.NoError(t, f.cw.svc.store.saveAgentAdmissions(ctx, f.cw.owner, j, f.cw.clock.Now()))
+				require.NoError(t, f.cw.svc.store.saveAgentAdmissions(ctx, f.cw.owner, "", j, f.cw.clock.Now()))
 			}
 			f.cw.clock.Advance(60 * time.Second)
-			require.NoError(t, f.cw.svc.workflowReconcileMute(ctx, f.cw.owner, initial.ID))
+			require.NoError(t, f.cw.svc.workflowReconcileMute(ctx, f.cw.owner, "", initial.ID))
 			v := f.state(t)
 			require.Nil(t, v.Mute)
 			if change == "no-change" {

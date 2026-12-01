@@ -155,7 +155,7 @@ func decodeProcessingEvent(raw []byte) (processingEvent, error) {
 }
 func (s *Service) processingPublish(ctx context.Context, site callrules.SiteRef, roomID, actor, leaseID string, revision int64, ev processingEvent) (map[string]any, error) {
 	fresh := memql.ContextWithFreshRead(ctx)
-	hint, e := s.store.roomByID(fresh, site.OwnerUserID, roomID)
+	hint, e := s.store.roomByID(fresh, site.OwnerUserID, site.AccountID, roomID)
 	if e != nil {
 		return nil, e
 	}
@@ -179,21 +179,21 @@ func (s *Service) processingPublish(ctx context.Context, site callrules.SiteRef,
 		return nil, e
 	}
 	defer release()
-	room, e := s.store.roomByID(fresh, site.OwnerUserID, roomID)
+	room, e := s.store.roomByID(fresh, site.OwnerUserID, site.AccountID, roomID)
 	if e != nil {
 		return nil, e
 	}
 	if room == nil || room.SiteID != site.SiteID || room.MediaServerID != hint.MediaServerID {
 		return nil, callrules.ErrNotFound
 	}
-	p, e := s.store.PolicyFor(fresh, site.OwnerUserID, site.SiteID)
+	p, e := s.store.PolicyFor(fresh, site.OwnerUserID, site.AccountID, site.SiteID)
 	if e != nil {
 		return nil, e
 	}
 	if !processingRoomEligible(*room, p, s.now()) {
 		return nil, accountRefusal("processing_not_available")
 	}
-	j, e := s.store.processing(fresh, site.OwnerUserID, roomID)
+	j, e := s.store.processing(fresh, site.OwnerUserID, site.AccountID, roomID)
 	if e != nil {
 		return nil, e
 	}
@@ -213,7 +213,7 @@ func (s *Service) processingPublish(ctx context.Context, site callrules.SiteRef,
 	}
 	// Recheck only this speaker's current native admission, credential, consent
 	// and publication. A result does not need to reread every other account.
-	seat, e := s.store.seatByID(fresh, room.OwnerUserID, track.ParticipantID)
+	seat, e := s.store.seatByID(fresh, room.OwnerUserID, room.AccountID, track.ParticipantID)
 	if e != nil {
 		return nil, e
 	}
@@ -244,7 +244,7 @@ func (s *Service) processingPublish(ctx context.Context, site callrules.SiteRef,
 	// or automatic enforcement. Retrying one cannot repeat a downstream effect,
 	// so only the compact shared rate counter is written, never a result receipt.
 	if ev.Kind == "visual_observation" {
-		if e = s.store.takeProcessingPublication(fresh, site.OwnerUserID, j, s.now()); e != nil {
+		if e = s.store.takeProcessingPublication(fresh, site.OwnerUserID, site.AccountID, j, s.now()); e != nil {
 			if callrules.ReasonOf(e) == "processing_rate_limited" {
 				return map[string]any{"status": "rate_limited"}, nil
 			}
@@ -258,7 +258,7 @@ func (s *Service) processingPublish(ctx context.Context, site callrules.SiteRef,
 		return nil, callrules.ErrInvalid
 	}
 	digest := string(id.NewUntracked().FromBytes(raw))
-	receipts, e := s.store.processingReceipts(fresh, site.OwnerUserID, j, ev.TrackID)
+	receipts, e := s.store.processingReceipts(fresh, site.OwnerUserID, site.AccountID, j, ev.TrackID)
 	if e != nil {
 		return nil, e
 	}
@@ -278,7 +278,7 @@ func (s *Service) processingPublish(ctx context.Context, site callrules.SiteRef,
 	if ev.Kind == "incomplete" && had && s.now().Sub(prior.At) < time.Second {
 		return map[string]any{"status": "rate_limited"}, nil
 	}
-	if e = s.store.takeProcessingPublication(fresh, site.OwnerUserID, j, s.now()); e != nil {
+	if e = s.store.takeProcessingPublication(fresh, site.OwnerUserID, site.AccountID, j, s.now()); e != nil {
 		if callrules.ReasonOf(e) == "processing_rate_limited" {
 			return map[string]any{"status": "rate_limited"}, nil
 		}
@@ -291,7 +291,7 @@ func (s *Service) processingPublish(ctx context.Context, site callrules.SiteRef,
 	receipts.Receipts[ev.Kind] = receipt
 	// Persist only the digest/sequence before sending. An uncertain send may lose one
 	// ephemeral caption, but retry cannot duplicate it or persist its text in a run.
-	if e = s.store.saveProcessingReceipts(fresh, site.OwnerUserID, receipts, s.now()); e != nil {
+	if e = s.store.saveProcessingReceipts(fresh, site.OwnerUserID, site.AccountID, receipts, s.now()); e != nil {
 		return nil, e
 	}
 	var packet map[string]any
@@ -306,7 +306,7 @@ func (s *Service) processingPublish(ctx context.Context, site callrules.SiteRef,
 	if ev.Kind == "text_tone" {
 		packet["score"] = ev.Score
 	}
-	seats, e := s.store.seatsForRoom(fresh, site.OwnerUserID, room.ID)
+	seats, e := s.store.seatsForRoom(fresh, site.OwnerUserID, site.AccountID, room.ID)
 	if e != nil {
 		return nil, e
 	}

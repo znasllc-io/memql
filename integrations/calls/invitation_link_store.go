@@ -17,9 +17,9 @@ const invitationLinkConcept = "v1:calls:invitationLink"
 // additional payload index or unbounded room scan.
 type invitationLinkRow struct{ ID, SiteID, OwnerUserID, RoomID string }
 
-func (s *Store) invitationLinkByID(ctx context.Context, owner, site, digest string) (*invitationLinkRow, error) {
+func (s *Store) invitationLinkByID(ctx context.Context, owner, siteAccount, site, digest string) (*invitationLinkRow, error) {
 	call, err := langparser.RenderCall("callsInvitationLinkById", map[string]any{"id": digest, "siteId": memql.BareShortId(site)})
-	rows, err := s.readAs(auth.ContextWithInternalOrigin(ctx), owner, "the guest invitation link", call, err)
+	rows, err := s.readAs(auth.ContextWithInternalOrigin(ctx), owner, siteAccount, "the guest invitation link", call, err)
 	if err != nil || len(rows) == 0 {
 		return nil, err
 	}
@@ -28,23 +28,23 @@ func (s *Store) invitationLinkByID(ctx context.Context, owner, site, digest stri
 		OwnerUserID: memql.BareShortId(rowString(r, "ownerUserId")), RoomID: memql.BareShortId(rowString(r, "roomId"))}, nil
 }
 
-func (s *Store) createInvitationLink(ctx context.Context, owner string, row invitationLinkRow, now time.Time) error {
+func (s *Store) createInvitationLink(ctx context.Context, owner, siteAccount string, row invitationLinkRow, now time.Time) error {
 	call, err := langparser.RenderCall("createCallsInvitationLink", map[string]any{
 		"linkId": row.ID, "siteId": row.SiteID, "roomId": row.RoomID, "versionTime": versionStamp(now),
 	})
-	return s.writeAs(auth.ContextWithInternalOrigin(ctx), owner, absent(invitationLinkConcept, row.ID), "the guest invitation link", call, err)
+	return s.writeAs(auth.ContextWithInternalOrigin(ctx), owner, siteAccount, absent(invitationLinkConcept, row.ID), "the guest invitation link", call, err)
 }
 
-func (s *Store) roomByInvitationLink(ctx context.Context, owner, site, digest string) (*roomRow, error) {
+func (s *Store) roomByInvitationLink(ctx context.Context, owner, siteAccount, site, digest string) (*roomRow, error) {
 	owner, site = memql.BareShortId(owner), memql.BareShortId(site)
-	link, err := s.invitationLinkByID(ctx, owner, site, digest)
+	link, err := s.invitationLinkByID(ctx, owner, siteAccount, site, digest)
 	if err != nil || link == nil {
 		return nil, err
 	}
 	if link.ID != digest || link.SiteID != site || link.OwnerUserID != owner || link.RoomID == "" {
 		return nil, nil
 	}
-	room, err := s.roomByID(ctx, owner, link.RoomID)
+	room, err := s.roomByID(ctx, owner, siteAccount, link.RoomID)
 	if err != nil || room == nil {
 		return nil, err
 	}

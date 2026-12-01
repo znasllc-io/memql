@@ -54,9 +54,9 @@ type processingTrack struct {
 	InsightsAllowed      bool   `json:"insights_allowed"`
 }
 
-func (s *Store) processing(ctx context.Context, owner, room string) (*processingJournal, error) {
+func (s *Store) processing(ctx context.Context, owner, siteAccount, room string) (*processingJournal, error) {
 	call, e := langparser.RenderCall("callsProcessingById", map[string]any{"id": room})
-	rows, e := s.readAs(auth.ContextWithInternalOrigin(memql.ContextWithFreshRead(ctx)), owner, "processing authority", call, e)
+	rows, e := s.readAs(auth.ContextWithInternalOrigin(memql.ContextWithFreshRead(ctx)), owner, siteAccount, "processing authority", call, e)
 	if e != nil || len(rows) == 0 {
 		return nil, e
 	}
@@ -72,7 +72,7 @@ func (s *Store) processing(ctx context.Context, owner, room string) (*processing
 	}
 	return &j, nil
 }
-func (s *Store) saveProcessing(ctx context.Context, owner string, j *processingJournal, now time.Time) error {
+func (s *Store) saveProcessing(ctx context.Context, owner, siteAccount string, j *processingJournal, now time.Time) error {
 	raw, e := json.Marshal(j)
 	if e != nil || len(raw) > 524288 || len(j.Consents) > 128 || len(j.Lease.Tracks) > 300 {
 		return accountRefusal("processing_limit")
@@ -83,7 +83,7 @@ func (s *Store) saveProcessing(ctx context.Context, owner string, j *processingJ
 	if !j.Version.IsZero() {
 		fence = at(processingConcept, j.ID, j.Version)
 	}
-	e = s.writeAs(auth.ContextWithInternalOrigin(ctx), owner, fence, "processing authority", call, e)
+	e = s.writeAs(auth.ContextWithInternalOrigin(ctx), owner, siteAccount, fence, "processing authority", call, e)
 	if e == nil {
 		j.Version = v
 	}

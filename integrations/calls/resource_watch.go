@@ -74,7 +74,7 @@ func (s *Service) WatchResources(ctx context.Context, sess callrules.Session, af
 	changed, unsubscribe := s.store.resourceChanges.subscribe(id)
 	defer unsubscribe()
 	read := func() (callrules.ResourceWatchResult, error) {
-		d, err := s.store.resourceState(memql.ContextWithFreshRead(ctx), h.site.OwnerUserID, h.site.SiteID, h.row.KeyID)
+		d, err := s.store.resourceState(memql.ContextWithFreshRead(ctx), h.site.OwnerUserID, h.site.AccountID, h.site.SiteID, h.row.KeyID)
 		if err != nil {
 			return empty, err
 		}

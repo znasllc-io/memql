@@ -1275,7 +1275,7 @@ func TestListMarksTheGuestPass(t *testing.T) {
 	codeID, _ := w.mint(operator, nil)
 	pass := w.allowGuests(operator, nil)
 	opened := time.Now().UTC().Truncate(time.Second).Add(-time.Minute)
-	require.NoError(t, store.CreateSession(context.Background(), w.owner, Session{
+	require.NoError(t, store.CreateSession(context.Background(), w.owner, "", Session{
 		SiteID: w.site, CodeID: pass, Generation: 1, IssuedAt: opened,
 	}, memql.AccessSessionTokenDigest("guest-list-"+w.suffix)))
 
@@ -1783,7 +1783,7 @@ func TestListCarriesLastOpenedForTheCurrentGeneration(t *testing.T) {
 	open := func(generation int, at time.Time, digestSeed string) string {
 		t.Helper()
 		session := "ac-session-" + digestSeed + "-" + w.suffix
-		require.NoError(t, store.CreateSession(context.Background(), w.owner, Session{
+		require.NoError(t, store.CreateSession(context.Background(), w.owner, "", Session{
 			ID: session, SiteID: w.site, CodeID: codeID, Generation: generation, IssuedAt: at,
 		}, memql.AccessSessionTokenDigest(digestSeed+w.suffix)))
 		return session
@@ -1830,7 +1830,7 @@ func TestAMemberSeesLastOpened(t *testing.T) {
 	store := NewGraphStore(liveEngine{w.eng})
 	codeID, _ := w.mint(actorContext(w.operator, auth.RoleOwner), nil)
 	at := time.Now().UTC().Truncate(time.Second).Add(-time.Minute)
-	require.NoError(t, store.CreateSession(context.Background(), w.owner, Session{
+	require.NoError(t, store.CreateSession(context.Background(), w.owner, "", Session{
 		SiteID: w.site, CodeID: codeID, Generation: 1, IssuedAt: at,
 	}, memql.AccessSessionTokenDigest("member-sees-"+w.suffix)))
 
@@ -2592,7 +2592,7 @@ func TestAWholeUserTransferLeavesCodesAndSessionsWhereTheyWereStamped(t *testing
 	codeID, code := w.mint(operator, nil)
 	session := "ac-session-" + w.suffix
 	token := memql.AccessSessionTokenDigest("whole-user-" + w.suffix)
-	require.NoError(t, store.CreateSession(background, w.owner, Session{
+	require.NoError(t, store.CreateSession(background, w.owner, "", Session{
 		ID: session, SiteID: w.site, CodeID: codeID, Generation: 1, IssuedAt: time.Now(),
 	}, token))
 	codeVersions := w.versions(codeID, 0)
@@ -2622,7 +2622,7 @@ func TestAWholeUserTransferLeavesCodesAndSessionsWhereTheyWereStamped(t *testing
 	open, err := store.SessionByTokenHash(background, token)
 	require.NoError(t, err)
 	require.NotNil(t, open, "an open session stopped resolving after an offboarding")
-	require.NoError(t, store.CreateSession(background, w.siteOwner(w.site), Session{
+	require.NoError(t, store.CreateSession(background, w.siteOwner(w.site), "", Session{
 		SiteID: w.site, CodeID: codeID, Generation: 1, IssuedAt: time.Now(),
 	}, memql.AccessSessionTokenDigest("after-"+w.suffix)))
 }
@@ -2645,7 +2645,7 @@ func TestASiteOnlyTransferLeavesItsCodesWorking(t *testing.T) {
 	opened := time.Now().UTC().Truncate(time.Second).Add(-time.Minute)
 	session := "ac-session-" + w.suffix
 	token := memql.AccessSessionTokenDigest("site-only-" + w.suffix)
-	require.NoError(t, store.CreateSession(background, w.owner, Session{
+	require.NoError(t, store.CreateSession(background, w.owner, "", Session{
 		ID: session, SiteID: untied, CodeID: codeID, Generation: 1, IssuedAt: opened,
 	}, token))
 
@@ -2674,7 +2674,7 @@ func TestASiteOnlyTransferLeavesItsCodesWorking(t *testing.T) {
 	// THE NEW OWNER'S VISITORS OPEN SESSIONS STAMPED WITH THE NEW OWNER, and "last opened"
 	// reads across both, because it reads as the cluster and not as either of them.
 	later := opened.Add(30 * time.Second)
-	require.NoError(t, store.CreateSession(background, heir, Session{
+	require.NoError(t, store.CreateSession(background, heir, "", Session{
 		SiteID: untied, CodeID: codeID, Generation: 1, IssuedAt: later,
 	}, memql.AccessSessionTokenDigest("site-only-later-"+w.suffix)))
 	listed, err := w.in.handleList(operator, map[string]any{"siteId": untied}, 0)
@@ -2997,7 +2997,7 @@ func TestEachReadAndWriteRunsAsTheActorItMust(t *testing.T) {
 		_, err = store.SessionByTokenHash(background, memql.AccessSessionTokenDigest("nothing"))
 		require.NoError(t, err)
 		session := "ac-actors-session-" + w.suffix
-		require.NoError(t, store.CreateSession(background, w.owner, Session{
+		require.NoError(t, store.CreateSession(background, w.owner, "", Session{
 			ID: session, SiteID: w.site, CodeID: codeID, Generation: 1, IssuedAt: time.Now(),
 		}, memql.AccessSessionTokenDigest("actors"+w.suffix)))
 		require.NoError(t, store.EndSession(background, session, time.Now()))
@@ -3629,7 +3629,7 @@ func TestTheStoreFindsCodesAndSessions(t *testing.T) {
 		given := time.Date(2026, 10, 30, 12, 34, 56, 987654321, zone)
 		token := memql.AccessSessionTokenDigest("written-" + w.suffix)
 		session := "ac-session-form-" + w.suffix
-		require.NoError(t, store.CreateSession(background, w.owner, Session{
+		require.NoError(t, store.CreateSession(background, w.owner, "", Session{
 			ID: session, SiteID: w.site, CodeID: codeID, Generation: 1, IssuedAt: given,
 		}, token))
 
@@ -3664,7 +3664,7 @@ func TestTheStoreFindsCodesAndSessions(t *testing.T) {
 
 	t.Run("a session with no id is given one", func(t *testing.T) {
 		token := memql.AccessSessionTokenDigest("unnamed-" + w.suffix)
-		require.NoError(t, store.CreateSession(background, w.owner, Session{
+		require.NoError(t, store.CreateSession(background, w.owner, "", Session{
 			SiteID: w.site, CodeID: codeID, Generation: 1, IssuedAt: time.Now(),
 		}, token))
 		found, err := store.SessionByTokenHash(background, token)
@@ -3674,10 +3674,10 @@ func TestTheStoreFindsCodesAndSessions(t *testing.T) {
 	})
 
 	t.Run("a session with nobody to belong to is refused", func(t *testing.T) {
-		require.Error(t, store.CreateSession(background, "", Session{
+		require.Error(t, store.CreateSession(background, "", "", Session{
 			SiteID: w.site, CodeID: codeID, Generation: 1, IssuedAt: time.Now(),
 		}, memql.AccessSessionTokenDigest("ownerless-"+w.suffix)))
-		require.Error(t, store.CreateSession(background, w.owner, Session{
+		require.Error(t, store.CreateSession(background, w.owner, "", Session{
 			SiteID: w.site, CodeID: codeID, Generation: 1,
 		}, memql.AccessSessionTokenDigest("timeless-"+w.suffix)), "a session with no issuedAt was written")
 	})
@@ -3795,7 +3795,7 @@ func TestNoFailureCarriesASecret(t *testing.T) {
 		require.Error(t, err)
 		require.NotContains(t, err.Error(), memql.AccessGuestPassDigest(w.site))
 		clean(t, err.Error())
-		err = store.CreateSession(context.Background(), w.owner, Session{SiteID: w.site, CodeID: codeID, Generation: 1, IssuedAt: time.Now()}, token)
+		err = store.CreateSession(context.Background(), w.owner, "", Session{SiteID: w.site, CodeID: codeID, Generation: 1, IssuedAt: time.Now()}, token)
 		require.Error(t, err)
 		require.NotContains(t, err.Error(), token)
 		clean(t, err.Error())

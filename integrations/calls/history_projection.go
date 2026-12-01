@@ -13,7 +13,7 @@ import (
 // durable reason for every replica to withhold incomplete account totals.
 // Acknowledge only the exact source version that was projected. A lost fence or
 // unavailable database leaves the bit set; the bounded repair retries it.
-func (s *Service) acknowledgeHistorySource(ctx context.Context, owner, projectedKey string, source any) {
+func (s *Service) acknowledgeHistorySource(ctx context.Context, owner, siteAccount, projectedKey string, source any) {
 	var gate string
 	switch row := source.(type) {
 	case roomRow:
@@ -53,15 +53,15 @@ func (s *Service) acknowledgeHistorySource(ctx context.Context, owner, projected
 	switch row := source.(type) {
 	case roomRow:
 		if row.HistoryPending {
-			_ = s.store.updateRoom(ctx, owner, row, fields, memql.VersionTimeAfter(row.Version, s.now()))
+			_ = s.store.updateRoom(ctx, owner, siteAccount, row, fields, memql.VersionTimeAfter(row.Version, s.now()))
 		}
 	case bookingRow:
 		if row.HistoryPending {
-			_ = s.store.updateBooking(ctx, owner, row, fields, memql.VersionTimeAfter(row.Version, s.now()))
+			_ = s.store.updateBooking(ctx, owner, siteAccount, row, fields, memql.VersionTimeAfter(row.Version, s.now()))
 		}
 	case seatRow:
 		if row.HistoryPending {
-			_ = s.store.updateSeat(ctx, owner, row, fields, memql.VersionTimeAfter(row.Version, s.now()))
+			_ = s.store.updateSeat(ctx, owner, siteAccount, row, fields, memql.VersionTimeAfter(row.Version, s.now()))
 		}
 	}
 }

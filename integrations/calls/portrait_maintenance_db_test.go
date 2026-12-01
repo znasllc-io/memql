@@ -96,13 +96,13 @@ func portraitLifecycleFixture(t *testing.T, name string) (*callWorld, accountTes
 	commerceVerified(t, cw, k)
 	out, e := cw.svc.Delegation(context.Background(), cw.ref, k.result.Session.Token, &callrules.DelegationRequest{Action: "portrait_upload", PortraitData: portraitSource(t, 11)})
 	require.NoError(t, e)
-	p, e := cw.svc.store.portrait(context.Background(), cw.owner, out.Portrait.ID)
+	p, e := cw.svc.store.portrait(context.Background(), cw.owner, "", out.Portrait.ID)
 	require.NoError(t, e)
 	return cw, k, b, p
 }
 func portraitReload(t *testing.T, cw *callWorld, id string) *portraitRow {
 	t.Helper()
-	p, e := cw.svc.store.portrait(memql.ContextWithFreshRead(context.Background()), cw.owner, id)
+	p, e := cw.svc.store.portrait(memql.ContextWithFreshRead(context.Background()), cw.owner, "", id)
 	require.NoError(t, e)
 	require.NotNil(t, p)
 	return p
@@ -212,10 +212,10 @@ func TestPortraitLifecycleLiveGrantAndPendingProposalProtectReferences(t *testin
 			require.NoError(t, cw.svc.ReconcilePortraits(ctx))
 			require.Zero(t, b.retireCalls)
 			require.True(t, portraitReload(t, cw, p.ID).UnusedSince.IsZero())
-			d, e := cw.svc.store.delegation(ctx, cw.owner, grantID)
+			d, e := cw.svc.store.delegation(ctx, cw.owner, "", grantID)
 			require.NoError(t, e)
 			d.State.RevokedAt = cw.clock.Now()
-			require.NoError(t, cw.svc.store.saveDelegation(ctx, cw.owner, d, cw.clock.Now()))
+			require.NoError(t, cw.svc.store.saveDelegation(ctx, cw.owner, "", d, cw.clock.Now()))
 			require.NoError(t, cw.svc.ReconcilePortraits(ctx))
 			unused := cw.clock.Now()
 			require.Equal(t, unused, portraitReload(t, cw, p.ID).UnusedSince)
@@ -264,7 +264,7 @@ func TestPortraitLifecycleWrongBytesRemainFencedAndPendingUploadRetires(t *testi
 			if missing {
 				delete(b.data, p.BlobRef)
 				p.BlobRef = ""
-				require.NoError(t, cw.svc.store.savePortrait(ctx, cw.owner, p, cw.clock.Now()))
+				require.NoError(t, cw.svc.store.savePortrait(ctx, cw.owner, "", p, cw.clock.Now()))
 			} else {
 				b.data[p.BlobRef] = []byte("unrelated newer bytes")
 			}
@@ -292,14 +292,14 @@ func TestPortraitLifecycleOccupiedOldAgentPortraitSurvivesChangedGrant(t *testin
 	// A current occupying seat may retain the old approved appearance after a grant
 	// has changed or been revoked, until ordinary admission reconciliation ends it.
 	agentCtx := context.WithValue(ctx, agentPresentationContext{}, callrules.AgentParticipant{Purpose: "Explain the approved agenda", PortraitID: p.ID, PortraitDigest: p.Digest})
-	require.NoError(t, cw.svc.store.createSeat(agentCtx, cw.owner, newSeat{ID: "portrait-occupied-seat", SiteID: cw.site, RoomID: "portrait-fixture-room", Identity: "portrait-agent-identity", Kind: string(callrules.KindAgent), KeyID: k.result.Account.KeyID, Status: seatAdmitted, Confirm: confirmed, JoinedAt: cw.clock.Now()}, cw.clock.Now()))
+	require.NoError(t, cw.svc.store.createSeat(agentCtx, cw.owner, "", newSeat{ID: "portrait-occupied-seat", SiteID: cw.site, RoomID: "portrait-fixture-room", Identity: "portrait-agent-identity", Kind: string(callrules.KindAgent), KeyID: k.result.Account.KeyID, Status: seatAdmitted, Confirm: confirmed, JoinedAt: cw.clock.Now()}, cw.clock.Now()))
 	cw.clock.Advance(25 * time.Hour)
 	require.NoError(t, cw.svc.ReconcilePortraits(ctx))
 	require.Zero(t, b.retireCalls)
 	require.True(t, portraitReload(t, cw, p.ID).UnusedSince.IsZero())
-	seat, e := cw.svc.store.seatByID(ctx, cw.owner, "portrait-occupied-seat")
+	seat, e := cw.svc.store.seatByID(ctx, cw.owner, "", "portrait-occupied-seat")
 	require.NoError(t, e)
-	require.NoError(t, cw.svc.store.updateSeat(ctx, cw.owner, *seat, map[string]any{"status": seatLeft}, cw.clock.Now()))
+	require.NoError(t, cw.svc.store.updateSeat(ctx, cw.owner, "", *seat, map[string]any{"status": seatLeft}, cw.clock.Now()))
 	require.NoError(t, cw.svc.ReconcilePortraits(ctx))
 	cw.clock.Advance(24 * time.Hour)
 	require.NoError(t, cw.svc.ReconcilePortraits(ctx))
@@ -318,7 +318,7 @@ func TestPortraitLifecycleFreshGrantWinsAgainstStaleCleanupInventory(t *testing.
 	req.PortraitID = p.ID
 	req.PortraitDigest = p.Digest
 	_, _ = delegationTestGrant(t, cw, k, req)
-	selected, e := cw.svc.preparePortraitRetirement(ctx, cw.owner, p)
+	selected, e := cw.svc.preparePortraitRetirement(ctx, cw.owner, "", p)
 	require.NoError(t, e)
 	require.Nil(t, selected)
 	require.Zero(t, b.retireCalls)
@@ -344,7 +344,7 @@ func TestPortraitLifecycleBoundedScanProgressesPastUnavailableObjects(t *testing
 	}
 	require.Equal(t, 5, b.retireCalls)
 	require.Equal(t, "retiring", portraitReload(t, cw, p.ID).Status)
-	remaining, e := cw.svc.store.portraits(ctx, cw.owner, cw.site, k.result.Account.KeyID)
+	remaining, e := cw.svc.store.portraits(ctx, cw.owner, "", cw.site, k.result.Account.KeyID)
 	require.NoError(t, e)
 	require.Len(t, remaining, 1)
 }

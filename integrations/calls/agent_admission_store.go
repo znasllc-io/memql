@@ -31,9 +31,9 @@ type agentAdmission struct {
 	JoinedAt                                                 time.Time
 }
 
-func (s *Store) agentAdmissions(ctx context.Context, owner, room string) (*agentAdmissionJournal, error) {
+func (s *Store) agentAdmissions(ctx context.Context, owner, siteAccount, room string) (*agentAdmissionJournal, error) {
 	call, e := langparser.RenderCall("callsAgentAdmissionById", map[string]any{"id": room})
-	rows, e := s.readAs(auth.ContextWithInternalOrigin(memql.ContextWithFreshRead(ctx)), owner, "agent admission state", call, e)
+	rows, e := s.readAs(auth.ContextWithInternalOrigin(memql.ContextWithFreshRead(ctx)), owner, siteAccount, "agent admission state", call, e)
 	if e != nil || len(rows) == 0 {
 		return nil, e
 	}
@@ -45,7 +45,7 @@ func (s *Store) agentAdmissions(ctx context.Context, owner, room string) (*agent
 	}
 	return j, nil
 }
-func (s *Store) saveAgentAdmissions(ctx context.Context, owner string, j *agentAdmissionJournal, now time.Time) error {
+func (s *Store) saveAgentAdmissions(ctx context.Context, owner, siteAccount string, j *agentAdmissionJournal, now time.Time) error {
 	raw, e := json.Marshal(j.Requests)
 	if e != nil || len(raw) > 262144 || len(j.Requests) > 128 {
 		return accountRefusal("agent_admission_limit")
@@ -56,7 +56,7 @@ func (s *Store) saveAgentAdmissions(ctx context.Context, owner string, j *agentA
 	if !j.Version.IsZero() {
 		fence = at(agentAdmissionConcept, j.ID, j.Version)
 	}
-	e = s.writeAs(auth.ContextWithInternalOrigin(ctx), owner, fence, "agent admission state", call, e)
+	e = s.writeAs(auth.ContextWithInternalOrigin(ctx), owner, siteAccount, fence, "agent admission state", call, e)
 	if e == nil {
 		j.Version = version
 	}

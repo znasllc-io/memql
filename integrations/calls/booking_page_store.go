@@ -21,7 +21,7 @@ type bookingPageRow struct {
 
 func (s *Store) readBookingPage(ctx context.Context, site callrules.SiteRef, id string) (*bookingPageRow, error) {
 	call, err := langparser.RenderCall("callsBookingPageById", map[string]any{"id": id})
-	rows, err := s.readAs(auth.ContextWithInternalOrigin(ctx), site.OwnerUserID, "the booking page", call, err)
+	rows, err := s.readAs(auth.ContextWithInternalOrigin(ctx), site.OwnerUserID, site.AccountID, "the booking page", call, err)
 	if err != nil || len(rows) == 0 {
 		return nil, err
 	}
@@ -47,5 +47,5 @@ func (s *Store) writeBookingPage(ctx context.Context, site callrules.SiteRef, p 
 	if !p.Version.IsZero() {
 		fence = at(bookingPageConcept, id, p.Version)
 	}
-	return s.writeAs(auth.ContextWithInternalOrigin(ctx), site.OwnerUserID, fence, "the booking page", call, err)
+	return s.writeAs(auth.ContextWithInternalOrigin(ctx), site.OwnerUserID, site.AccountID, fence, "the booking page", call, err)
 }

@@ -89,6 +89,16 @@ func (a engineAdapter) Execute(ctx context.Context, query string) (any, error) {
 	return a.engine.Execute(ctx, query)
 }
 
+// RecordedAccountOfRow is the engine's own read of the account a row records, which the
+// store asks for a room's site on the first save of the room's media journal. An engine
+// that cannot answer it says the row records none, which marks nothing.
+func (a engineAdapter) RecordedAccountOfRow(ctx context.Context, concept, id string) (string, bool, error) {
+	if reader, ok := a.engine.(siteAccountReader); ok {
+		return reader.RecordedAccountOfRow(ctx, concept, id)
+	}
+	return "", false, nil
+}
+
 // engineReady is the engine's own readiness signal, which it closes once it has
 // started and can take writes; the seed materializer waits on the same channel. An
 // engine that offers none (a test's) is ready now.
@@ -139,6 +149,7 @@ func New(d Deps) *Integration {
 	if i.logger == nil {
 		i.logger = slog.Default()
 	}
+	i.store.logger = i.logger
 	if i.random == nil {
 		i.random = rand.Reader
 	}

@@ -283,6 +283,11 @@ type LibraryArtifactRow struct {
 	// row to (PipelineRunFile): a pipeline file of the run's own work run.
 	Source          string
 	ProducedByRunId string
+	// AccountIds is the accounts the artifact is labelled with, which the
+	// client boundary reads for an artifact that records no account of its
+	// own: SharedFile asks it about the person opening a shared file
+	// (SharedFileRows).
+	AccountIds []string
 }
 
 // LibraryFileRow is the v1:library:file projection the download path needs --
@@ -402,9 +407,10 @@ type LibraryStore interface {
 	File(ctx context.Context, fileRef string) (*LibraryFileRow, error)
 	// SharedFile resolves a file somebody SHARED WITH the caller (file
 	// sharing, 2026-11-18): the artifact and its file, read under the
-	// SHARER, only while an active share names the caller. Nil, nil for
-	// anything else -- the content route cannot tell "not shared" from "not
-	// there", and must not.
+	// SHARER, only while an active share names the caller and the client
+	// boundary would let the caller read both. Nil, nil for anything else --
+	// the content route cannot tell "not shared" from "not there", and must
+	// not.
 	SharedFile(ctx context.Context, artifactId string) (*LibraryArtifactRow, *LibraryFileRow, error)
 	// PipelineRunFile resolves a pipeline log for a developer reading a run
 	// they do not own (design record 2026-11-24): the caller must read the
@@ -2132,6 +2138,7 @@ func (s *EngineLibraryStore) Artifact(ctx context.Context, artifactId string) (*
 		Archived:         rowBool(r, "archived"),
 		Source:           rowString(r, "source"),
 		ProducedByRunId:  rowString(r, "producedByRunId"),
+		AccountIds:       rowStrings(r, "accountIds"),
 	}, nil
 }
 
@@ -2156,6 +2163,17 @@ func (s *EngineLibraryStore) Artifact(ctx context.Context, artifactId string) (*
 // sharer's, a file and not archived, and its backing file the same. The
 // blob-key check stays with the caller of this function, against the file's
 // owner, exactly as for an owner's own read.
+//
+// LAST, THE CLIENT BOUNDARY, ABOUT THE CALLER (client approval design, step
+// 1; Task B10). A file recorded under a client account was shared only with
+// somebody that account would let read it (integrations/library/share.go),
+// and is opened only by one it still would: the boundary is asked about the
+// caller over the two rows read above, with the account the engine has each
+// recorded under (SharedFileRows). So a recipient the account removes after
+// the share stops opening the file, on every replica at their next open,
+// though their notice is their own row and stays listed until the share
+// ends. A refusal is answered as a share that does not reach the caller; a
+// read that failed, or an engine that cannot be asked, is an error.
 func (s *EngineLibraryStore) SharedFile(ctx context.Context, artifactId string) (*LibraryArtifactRow, *LibraryFileRow, error) {
 	artifactId = strings.TrimSpace(artifactId)
 	access, _ := auth.AccessFromContext(ctx)
@@ -2205,6 +2223,21 @@ func (s *EngineLibraryStore) SharedFile(ctx context.Context, artifactId string) 
 			return nil, nil, err
 		}
 		if file == nil || file.Archived || memql.BareShortId(file.OwnerUserId) != sharer {
+			continue
+		}
+		// The fields of each row the boundary reads besides the account,
+		// which the engine reads itself: the owner, and the artifact's labels.
+		rows, err := ReadSharedFileRows(ctx, s.engine,
+			artifact.ID, map[string]any{"ownerUserId": artifact.OwnerUserId, "accountIds": artifact.AccountIds},
+			file.ID, map[string]any{"ownerUserId": file.OwnerUserId})
+		if err != nil {
+			return nil, nil, err
+		}
+		reached, err := rows.Reach(ctx, caller)
+		if err != nil {
+			return nil, nil, err
+		}
+		if !reached {
 			continue
 		}
 		return artifact, file, nil
@@ -2293,6 +2326,109 @@ func shareReaches(ctx context.Context, share map[string]any, caller string) bool
 		}
 	}
 	return false
+}
+
+// libraryArtifactConcept is the Library index row's concept, beside
+// libraryFileConcept.
+const libraryArtifactConcept = "v1:library:artifact"
+
+// LibraryShareBoundary is the engine's client boundary as a shared Library
+// file needs it (memql.MemQLEngine answers both): the account a row records,
+// read by the engine itself, and whether the boundary would let a person read
+// the row. The first is asked because the Library's shapes do not project
+// accountId, so a row read through them says nothing about its account until
+// the engine's own read completes it.
+type LibraryShareBoundary interface {
+	RecordedAccountOfRow(ctx context.Context, concept, id string) (account string, found bool, err error)
+	PersonMayReadRow(ctx context.Context, userID, concept, id string, payload map[string]any) (bool, error)
+}
+
+// ErrNoShareBoundary refuses a share, and the opening of a shared file,
+// through an engine that cannot be asked the client boundary's questions. The
+// boundary is never taken to be absent: without the engine's answer nobody
+// knows whether the file records a client account at all.
+var ErrNoShareBoundary = errors.New("the client boundary cannot be asked on this node, so no file is shared or opened through a share here")
+
+// SharedFileRows is one shared Library file as the client boundary judges it
+// (client approval design, step 1; Task B10): its index row and its file row,
+// each as the sharer read it, with the account the engine has it recorded
+// under. libraryShareFile asks it about each person a share would reach,
+// before anything is written (integrations/library/share.go), and SharedFile
+// about the person opening the file, so a share does not cross the boundary
+// and stops reaching a person the file's account removes.
+type SharedFileRows struct {
+	boundary LibraryShareBoundary
+	rows     []sharedFileRow
+	account  string
+}
+
+type sharedFileRow struct {
+	concept, id string
+	payload     map[string]any
+}
+
+// ReadSharedFileRows reads the account each of the two rows records and keeps
+// the rows to ask about. engine must answer LibraryShareBoundary, or the
+// answer is ErrNoShareBoundary. artifact and file are the rows as the caller
+// holds them; their own accountId, if one is there, is replaced by the
+// engine's read, which is the server's own word on where a row is filed.
+//
+// A ROW THE ENGINE DOES NOT FIND IS AN ERROR, not a row of no account. The
+// caller read both rows a moment ago, so the engine's own read finding
+// neither spelling of an id is a row it cannot vouch for, and taking it to
+// record no account would skip the boundary for it.
+func ReadSharedFileRows(ctx context.Context, engine any, artifactID string, artifact map[string]any, fileID string, file map[string]any) (*SharedFileRows, error) {
+	boundary, ok := engine.(LibraryShareBoundary)
+	if !ok {
+		return nil, ErrNoShareBoundary
+	}
+	out := &SharedFileRows{boundary: boundary}
+	for _, held := range []sharedFileRow{
+		{concept: libraryArtifactConcept, id: memql.BareShortId(artifactID), payload: artifact},
+		{concept: libraryFileConcept, id: memql.BareShortId(fileID), payload: file},
+	} {
+		account, found, err := boundary.RecordedAccountOfRow(ctx, held.concept, held.id)
+		if err != nil {
+			return nil, err
+		}
+		if !found {
+			return nil, fmt.Errorf("the client boundary could not find the %s row %s to read the account it records, so the file is neither shared nor opened through a share", held.concept, held.id)
+		}
+		payload := make(map[string]any, len(held.payload)+1)
+		for key, value := range held.payload {
+			payload[key] = value
+		}
+		delete(payload, "accountId")
+		if account != "" {
+			payload["accountId"] = account
+		}
+		out.rows = append(out.rows, sharedFileRow{concept: held.concept, id: held.id, payload: payload})
+		if held.concept == libraryArtifactConcept {
+			out.account = account
+		}
+	}
+	return out, nil
+}
+
+// Account is the bare account the index row records, "" for none: the account
+// a share of the file is filed under, and so each notice of that share,
+// because a share follows its artifact and a notice follows its share (their
+// @belongsTo via=).
+func (r *SharedFileRows) Account() string {
+	return r.account
+}
+
+// Reach reports whether the client boundary lets person read both rows. A
+// read that failed answers false with the error, so a caller refuses rather
+// than guess.
+func (r *SharedFileRows) Reach(ctx context.Context, person string) (bool, error) {
+	for _, row := range r.rows {
+		ok, err := r.boundary.PersonMayReadRow(ctx, person, row.concept, row.id, row.payload)
+		if err != nil || !ok {
+			return false, err
+		}
+	}
+	return true, nil
 }
 
 // File reads one v1:library:file row through libraryFileById.
@@ -2590,6 +2726,23 @@ func rowString(row map[string]any, key string) string {
 		return strings.TrimSpace(v)
 	}
 	return ""
+}
+
+// rowStrings reads a list of strings off a materialized row: the []any a
+// decoded payload holds, or a []string. Absent, or not a list, is none.
+func rowStrings(row map[string]any, key string) []string {
+	var out []string
+	switch list := row[key].(type) {
+	case []any:
+		for _, item := range list {
+			if s, ok := item.(string); ok {
+				out = append(out, s)
+			}
+		}
+	case []string:
+		out = append(out, list...)
+	}
+	return out
 }
 
 // rowInt reads an int field off a materialized row, tolerating the float64 a

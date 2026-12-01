@@ -34,12 +34,12 @@ func renderInvitation(brand, host, recipient, token string) (email.Message, erro
 }
 
 func (s *Store) invitationMessage(ctx context.Context, site callrules.SiteRef, recipient, token string) (email.Message, error) {
-	host, err := s.publicHost(ctx, site.OwnerUserID, site.SiteID)
+	host, err := s.publicHost(ctx, site.OwnerUserID, site.AccountID, site.SiteID)
 	if err != nil {
 		return email.Message{}, err
 	}
 	call, err := langparser.RenderCall("siteById", map[string]any{"siteId": site.SiteID})
-	rows, err := s.readAs(ctx, site.OwnerUserID, "the invitation's deployable", call, err)
+	rows, err := s.readAs(ctx, site.OwnerUserID, site.AccountID, "the invitation's deployable", call, err)
 	if err != nil || len(rows) == 0 {
 		return email.Message{}, callrules.ErrInvitationUnavailable
 	}

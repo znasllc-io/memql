@@ -97,7 +97,7 @@ func (f muteFixture) backend(mute func(context.Context, string, string, string) 
 }
 func (f muteFixture) state(t *testing.T) *workflowState {
 	t.Helper()
-	v, err := f.cw.svc.store.workflowState(memql.ContextWithFreshRead(context.Background()), f.cw.owner, workflowStateID(f.cw.site, "run", f.start.Call.ID))
+	v, err := f.cw.svc.store.workflowState(memql.ContextWithFreshRead(context.Background()), f.cw.owner, "", workflowStateID(f.cw.site, "run", f.start.Call.ID))
 	require.NoError(t, err)
 	return v
 }
@@ -120,7 +120,7 @@ func TestWorkflowCombinedMuteValidatesBeforeEffects(t *testing.T) {
 	require.ErrorIs(t, err, callrules.ErrForbidden)
 	v := f.state(t)
 	v.Run.Definition.Nodes[0].Requirements.Acknowledgment = true
-	require.NoError(t, f.cw.svc.store.saveWorkflow(ctx, f.cw.owner, v, f.cw.clock.Now()))
+	require.NoError(t, f.cw.svc.store.saveWorkflow(ctx, f.cw.owner, "", v, f.cw.clock.Now()))
 	_, err = f.cw.svc.Workflow(ctx, f.cw.ref, f.key.result.Session.Token, workflowCommand(f.run, "end_turn_mute", "missing-ack"))
 	require.ErrorContains(t, err, "workflow_acknowledgment_required")
 	require.Empty(t, f.cw.media.mutes())
@@ -239,9 +239,9 @@ func TestWorkflowCombinedMutePauseCancelAndRevocationDuringDispatch(t *testing.T
 				_, err := peer.Workflow(ctx, f.cw.ref, f.key.result.Session.Token, workflowCommand(state.Run, change, "human-override"))
 				require.NoError(t, err)
 			case "credential_revoked":
-				cred, err := peer.store.credentialByID(memql.ContextWithFreshRead(ctx), f.cw.owner, f.key.result.Credentials[0].ID)
+				cred, err := peer.store.credentialByID(memql.ContextWithFreshRead(ctx), f.cw.owner, "", f.key.result.Credentials[0].ID)
 				require.NoError(t, err)
-				require.NoError(t, peer.store.updateCredential(ctx, f.cw.owner, *cred, map[string]any{"revokedAt": versionStamp(f.cw.clock.Now())}, f.cw.clock.Now()))
+				require.NoError(t, peer.store.updateCredential(ctx, f.cw.owner, "", *cred, map[string]any{"revokedAt": versionStamp(f.cw.clock.Now())}, f.cw.clock.Now()))
 			case "rejoin":
 				require.NoError(t, peer.Leave(ctx, *f.guest))
 				_, _, err := peer.Join(ctx, f.cw.ref, f.guest, callrules.JoinBody{Token: f.start.Call.GuestToken, Name: "Speaker returns", Confirm: confirmed})
@@ -404,7 +404,7 @@ func TestWorkflowCombinedMuteReconcilesOriginalActorNotReaderAuthority(t *testin
 				observer = context.WithValue(observer, guestAgentContext{}, guestAgentContext{GrantID: otherID, RoomID: f.start.Call.ID, RequestID: "reader-only"})
 				// Reconciliation runs before snapshot's own authority/projection, just as it
 				// does when an unrelated reader refreshes. None of its flags may leak in.
-				require.NoError(t, f.cw.svc.workflowReconcileMute(observer, f.cw.owner, f.state(t).ID))
+				require.NoError(t, f.cw.svc.workflowReconcileMute(observer, f.cw.owner, "", f.state(t).ID))
 			} else {
 				require.NoError(t, f.cw.svc.ReconcileWorkflows(ctx))
 			}
@@ -448,10 +448,10 @@ func TestWorkflowCombinedMuteRevokedGrantCannotAdvance(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("no dispatch")
 	}
-	d, err := f.cw.svc.store.delegation(memql.ContextWithFreshRead(ctx), f.cw.owner, id)
+	d, err := f.cw.svc.store.delegation(memql.ContextWithFreshRead(ctx), f.cw.owner, "", id)
 	require.NoError(t, err)
 	d.State.RevokedAt = f.cw.clock.Now()
-	require.NoError(t, f.cw.svc.store.saveDelegation(ctx, f.cw.owner, d, f.cw.clock.Now()))
+	require.NoError(t, f.cw.svc.store.saveDelegation(ctx, f.cw.owner, "", d, f.cw.clock.Now()))
 	resume()
 	require.Error(t, <-result)
 	state := f.state(t)
@@ -527,9 +527,9 @@ func TestWorkflowCombinedMuteClaimSerializesWithRevocation(t *testing.T) {
 	}
 	release, err = peer.gates(ctx, accountGate(f.key.result.Account.KeyID))
 	require.NoError(t, err)
-	cred, err := peer.store.credentialByID(memql.ContextWithFreshRead(ctx), f.cw.owner, f.key.result.Credentials[0].ID)
+	cred, err := peer.store.credentialByID(memql.ContextWithFreshRead(ctx), f.cw.owner, "", f.key.result.Credentials[0].ID)
 	require.NoError(t, err)
-	require.NoError(t, peer.store.updateCredential(ctx, f.cw.owner, *cred, map[string]any{"revokedAt": versionStamp(f.cw.clock.Now())}, f.cw.clock.Now()))
+	require.NoError(t, peer.store.updateCredential(ctx, f.cw.owner, "", *cred, map[string]any{"revokedAt": versionStamp(f.cw.clock.Now())}, f.cw.clock.Now()))
 	release()
 	muteResume()
 	require.Error(t, <-result)
@@ -565,9 +565,9 @@ func TestWorkflowCombinedMuteRevocationBeforeReservationPreventsDispatch(t *test
 	peer := allowanceReplica(t, f.cw)
 	release, err := peer.gates(ctx, accountGate(f.key.result.Account.KeyID))
 	require.NoError(t, err)
-	cred, err := peer.store.credentialByID(memql.ContextWithFreshRead(ctx), f.cw.owner, f.key.result.Credentials[0].ID)
+	cred, err := peer.store.credentialByID(memql.ContextWithFreshRead(ctx), f.cw.owner, "", f.key.result.Credentials[0].ID)
 	require.NoError(t, err)
-	require.NoError(t, peer.store.updateCredential(ctx, f.cw.owner, *cred, map[string]any{"revokedAt": versionStamp(f.cw.clock.Now())}, f.cw.clock.Now()))
+	require.NoError(t, peer.store.updateCredential(ctx, f.cw.owner, "", *cred, map[string]any{"revokedAt": versionStamp(f.cw.clock.Now())}, f.cw.clock.Now()))
 	release()
 	resume()
 	require.Error(t, <-result)
@@ -594,7 +594,7 @@ func TestWorkflowCombinedMuteNextReadinessRecheckedAfterInventory(t *testing.T) 
 			v.Run.Definition.Nodes[1].RoleID = "next"
 			v.Run.Definition.Nodes[1].Requirements.Video = true
 			require.Empty(t, callrules.ValidateWorkflow(v.Run.Definition))
-			require.NoError(t, f.cw.svc.store.saveWorkflow(ctx, f.cw.owner, v, f.cw.clock.Now()))
+			require.NoError(t, f.cw.svc.store.saveWorkflow(ctx, f.cw.owner, "", v, f.cw.clock.Now()))
 			f.cw.media.mu.Lock()
 			p := person(joined.Identity, MediaTrack{SID: "next-camera", Source: "camera"})
 			p.SID = "PA-next"
@@ -661,12 +661,12 @@ func TestWorkflowCombinedMuteMissingProviderAndRoomFailClosed(t *testing.T) {
 				_, err = f.cw.db.NewDelete().TableExpr(`"MemoryNodes"`).Where("concept = ?", roomConcept).Where("id = ?", roomConcept+":"+f.start.Call.ID).Exec(ctx)
 				require.NoError(t, err)
 			}
-			require.NoError(t, f.cw.svc.workflowReconcileMute(ctx, f.cw.owner, f.state(t).ID))
+			require.NoError(t, f.cw.svc.workflowReconcileMute(ctx, f.cw.owner, "", f.state(t).ID))
 			state := f.state(t)
 			if missing == "provider" {
 				require.Equal(t, "uncertain", state.Run.Effect.Status)
 				f.cw.clock.Advance(time.Minute)
-				require.NoError(t, f.cw.svc.workflowReconcileMute(ctx, f.cw.owner, state.ID))
+				require.NoError(t, f.cw.svc.workflowReconcileMute(ctx, f.cw.owner, "", state.ID))
 				state = f.state(t)
 				require.Equal(t, "workflow_mute_unconfirmed", state.Run.Effect.Reason)
 			} else {

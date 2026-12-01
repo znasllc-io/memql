@@ -142,10 +142,12 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 			s.oidcRedirectToLogin(w, r, "federation_not_wired")
 			return
 		}
+		// A hook that started no session either failed, or filed an access
+		// request for a person nothing places in an account (client
+		// approval design, step 4) -- who is owed a receipt, not a failure.
+		// oidcSignInDidNotFinish tells the two apart.
 		if err := s.OIDCSignIn(w, r, claims, decision); err != nil {
-			s.auditOIDC(r, "oidc_sign_in_failed", decision.UserId,
-				map[string]any{"reason": "provision", "error": err.Error()})
-			s.oidcRedirectToLogin(w, r, "provision_failed")
+			s.oidcSignInDidNotFinish(w, r, claims, decision, err)
 		}
 	}
 }

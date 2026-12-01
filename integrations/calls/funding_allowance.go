@@ -46,14 +46,14 @@ func (s *Service) usagePreviewEligible(ctx context.Context, site callrules.SiteR
 	if !policy.SimulatedFunding || (!policy.UsagePreview && !policy.CallConfiguration) || wallet == nil || wallet.BalanceCents <= 0 {
 		return false, nil
 	}
-	key, err := s.store.keyByID(ctx, site.OwnerUserID, keyID)
+	key, err := s.store.keyByID(ctx, site.OwnerUserID, site.AccountID, keyID)
 	if err != nil {
 		return false, err
 	}
 	if key == nil || key.SiteID != site.SiteID || !keyActive(key.Status) || key.UserHandle == "" {
 		return false, nil
 	}
-	credentials, err := s.store.credentialsForKey(ctx, site.OwnerUserID, keyID)
+	credentials, err := s.store.credentialsForKey(ctx, site.OwnerUserID, site.AccountID, keyID)
 	if err != nil {
 		return false, err
 	}
@@ -72,12 +72,12 @@ func allowanceUnavailable() error {
 // passAllowance reads one bounded, owner/site/key/pass-scoped page, including
 // continuation metadata. A full scan is required: truncation never grants time.
 // There is no raw SQL, client cursor or query interpolation at this seam.
-func (s *Service) passAllowance(ctx context.Context, owner, siteID, keyID string, pass callrules.AccountPass, atTime time.Time) (callrules.KeyAllowance, error) {
+func (s *Service) passAllowance(ctx context.Context, owner, siteAccount, siteID, keyID string, pass callrules.AccountPass, atTime time.Time) (callrules.KeyAllowance, error) {
 	call, err := langparser.RenderCall("callsRoomsForFundingPass", map[string]any{"siteId": siteID, "keyId": keyID, "passId": pass.ID})
 	if err != nil {
 		return callrules.KeyAllowance{}, allowanceUnavailable()
 	}
-	owned, ok := rowsAs(auth.ContextWithInternalOrigin(ctx), owner)
+	owned, ok := rowsAs(auth.ContextWithInternalOrigin(ctx), owner, siteAccount)
 	if !ok {
 		return callrules.KeyAllowance{}, allowanceUnavailable()
 	}
@@ -112,18 +112,18 @@ func (s *Service) passAllowance(ctx context.Context, owner, siteID, keyID string
 // permanent provenance: disabling the operator switch or exhausting a pass
 // must never turn that key into a legacy unlimited operator key.
 func (s *Service) fundingForOpening(ctx context.Context, site callrules.SiteRef, keyID string, now time.Time) (roomFunding, callrules.KeyAllowance, error) {
-	wallet, err := s.simulatedWallet(ctx, site.OwnerUserID, site.SiteID, keyID)
+	wallet, err := s.simulatedWallet(ctx, site.OwnerUserID, site.AccountID, site.SiteID, keyID)
 	if err != nil || wallet == nil {
 		return roomFunding{}, callrules.KeyAllowance{}, err
 	}
-	policy, err := s.store.PolicyFor(ctx, site.OwnerUserID, site.SiteID)
+	policy, err := s.store.PolicyFor(ctx, site.OwnerUserID, site.AccountID, site.SiteID)
 	if err != nil {
 		return roomFunding{}, callrules.KeyAllowance{}, err
 	}
 	if !policy.SimulatedFunding {
 		return roomFunding{}, callrules.KeyAllowance{}, callrules.Refuse(callrules.ErrForbidden, "simulation_disabled", "simulated funding is disabled for this site")
 	}
-	rooms, err := s.store.openRoomsForKey(ctx, site.OwnerUserID, keyID)
+	rooms, err := s.store.openRoomsForKey(ctx, site.OwnerUserID, site.AccountID, keyID)
 	if err != nil {
 		return roomFunding{}, callrules.KeyAllowance{}, err
 	}
@@ -141,7 +141,7 @@ func (s *Service) fundingForOpening(ctx context.Context, site callrules.SiteRef,
 	if wallet.Pass == nil || now.Before(wallet.Pass.ActivatedAt) || !now.Before(wallet.Pass.ExpiresAt) {
 		return roomFunding{}, callrules.KeyAllowance{}, callrules.Refuse(callrules.ErrConflict, "pass_required", "an active simulated pass or funded usage preview is required")
 	}
-	allowance, err := s.passAllowance(ctx, site.OwnerUserID, site.SiteID, keyID, *wallet.Pass, now)
+	allowance, err := s.passAllowance(ctx, site.OwnerUserID, site.AccountID, site.SiteID, keyID, *wallet.Pass, now)
 	if err != nil {
 		return roomFunding{}, callrules.KeyAllowance{}, err
 	}
@@ -156,11 +156,11 @@ func (s *Service) fundingForOpening(ctx context.Context, site callrules.SiteRef,
 // Opening rechecks eligibility because it may change after booking.
 // Cancellation deliberately does not call this: expiry cannot prevent cleanup.
 func (s *Service) checkFundingBooking(ctx context.Context, h keyHolder, start, end time.Time) error {
-	wallet, err := s.simulatedWallet(ctx, h.site.OwnerUserID, h.site.SiteID, h.row.KeyID)
+	wallet, err := s.simulatedWallet(ctx, h.site.OwnerUserID, h.site.AccountID, h.site.SiteID, h.row.KeyID)
 	if err != nil || wallet == nil {
 		return err
 	}
-	policy, err := s.store.PolicyFor(ctx, h.site.OwnerUserID, h.site.SiteID)
+	policy, err := s.store.PolicyFor(ctx, h.site.OwnerUserID, h.site.AccountID, h.site.SiteID)
 	if err != nil {
 		return err
 	}
@@ -180,7 +180,7 @@ func (s *Service) checkFundingBooking(ctx context.Context, h keyHolder, start, e
 	if wallet.Pass == nil || !s.now().Before(wallet.Pass.ExpiresAt) || start.Before(wallet.Pass.ActivatedAt) || end.After(wallet.Pass.ExpiresAt) {
 		return callrules.Refuse(callrules.ErrConflict, "pass_required", "the scheduled call must fit within the current simulated pass")
 	}
-	allowance, err := s.passAllowance(ctx, h.site.OwnerUserID, h.site.SiteID, h.row.KeyID, *wallet.Pass, start)
+	allowance, err := s.passAllowance(ctx, h.site.OwnerUserID, h.site.AccountID, h.site.SiteID, h.row.KeyID, *wallet.Pass, start)
 	if err != nil {
 		return err
 	}
@@ -193,11 +193,11 @@ func (s *Service) checkFundingBooking(ctx context.Context, h keyHolder, start, e
 // Explain a valid account's unavailable entitlement without changing the
 // stronger frozen/banned-key refusal or revealing another site's key.
 func (s *Service) fundingKeyRefusal(ctx context.Context, site callrules.SiteRef, keyID string) error {
-	key, err := s.store.keyByID(ctx, site.OwnerUserID, keyID)
+	key, err := s.store.keyByID(ctx, site.OwnerUserID, site.AccountID, keyID)
 	if err != nil || key == nil || key.SiteID != site.SiteID || !keyActive(key.Status) {
 		return err
 	}
-	policy, err := s.store.PolicyFor(ctx, site.OwnerUserID, site.SiteID)
+	policy, err := s.store.PolicyFor(ctx, site.OwnerUserID, site.AccountID, site.SiteID)
 	if err != nil {
 		return err
 	}
@@ -207,7 +207,7 @@ func (s *Service) fundingKeyRefusal(ctx context.Context, site callrules.SiteRef,
 	if policy.CallConfiguration {
 		return fundingConflict("insufficient_balance")
 	}
-	wallet, err := s.simulatedWallet(ctx, site.OwnerUserID, site.SiteID, keyID)
+	wallet, err := s.simulatedWallet(ctx, site.OwnerUserID, site.AccountID, site.SiteID, keyID)
 	if err != nil || wallet == nil {
 		return err
 	}
@@ -217,14 +217,14 @@ func (s *Service) fundingKeyRefusal(ctx context.Context, site callrules.SiteRef,
 // Spending entitlement and cancellation authority are separate. A pass that
 // expired, or a simulation the operator disabled, still owns its bookings.
 func (s *Service) heldKeyForCancellation(ctx context.Context, h keyHolder, now time.Time) error {
-	current, err := s.store.sessionByID(ctx, h.site.OwnerUserID, h.row.ID)
+	current, err := s.store.sessionByID(ctx, h.site.OwnerUserID, h.site.AccountID, h.row.ID)
 	if err != nil {
 		return err
 	}
 	if !current.usable(now) || current.KeyID != h.row.KeyID {
 		return callrules.ErrNoSession
 	}
-	key, err := s.store.keyByID(ctx, h.site.OwnerUserID, current.KeyID)
+	key, err := s.store.keyByID(ctx, h.site.OwnerUserID, h.site.AccountID, current.KeyID)
 	if err != nil {
 		return err
 	}
@@ -287,7 +287,7 @@ func (s *Service) beginRoomFunding(ctx context.Context, room roomRow, now time.T
 	if !room.bounded() || !room.FundingStartedAt.IsZero() {
 		return room, fundingRoomAllowed(room, now)
 	}
-	seats, err := s.store.seatsForRoom(ctx, room.OwnerUserID, room.ID)
+	seats, err := s.store.seatsForRoom(ctx, room.OwnerUserID, room.AccountID, room.ID)
 	if err != nil {
 		return room, err
 	}
@@ -308,17 +308,17 @@ func (s *Service) beginRoomFunding(ctx context.Context, room roomRow, now time.T
 			return room, err
 		}
 		version := memql.VersionTimeAfter(room.Version, now)
-		if err := s.store.updateRoom(ctx, room.OwnerUserID, room, map[string]any{"fundingStartedAt": began}, version); err != nil {
+		if err := s.store.updateRoom(ctx, room.OwnerUserID, room.AccountID, room, map[string]any{"fundingStartedAt": began}, version); err != nil {
 			return room, err
 		}
 		room.FundingStartedAt, room.Version = began, version
 		return room, nil
 	}
-	wallet, err := s.simulatedWallet(ctx, room.OwnerUserID, room.SiteID, room.KeyID)
+	wallet, err := s.simulatedWallet(ctx, room.OwnerUserID, room.AccountID, room.SiteID, room.KeyID)
 	if err != nil || wallet == nil || wallet.Pass == nil || wallet.Pass.ID != room.FundingPassID {
 		return room, allowanceUnavailable()
 	}
-	allowance, err := s.passAllowance(ctx, room.OwnerUserID, room.SiteID, room.KeyID, *wallet.Pass, began)
+	allowance, err := s.passAllowance(ctx, room.OwnerUserID, room.AccountID, room.SiteID, room.KeyID, *wallet.Pass, began)
 	if err != nil {
 		return room, err
 	}
@@ -326,7 +326,7 @@ func (s *Service) beginRoomFunding(ctx context.Context, room roomRow, now time.T
 		return room, callrules.Refuse(callrules.ErrEnded, endReasonAllowance, "the pass has no room time available")
 	}
 	version := memql.VersionTimeAfter(room.Version, now)
-	if err := s.store.updateRoom(ctx, room.OwnerUserID, room, map[string]any{"fundingStartedAt": began, "fundingDeadline": allowance.AvailableUntil}, version); err != nil {
+	if err := s.store.updateRoom(ctx, room.OwnerUserID, room.AccountID, room, map[string]any{"fundingStartedAt": began, "fundingDeadline": allowance.AvailableUntil}, version); err != nil {
 		return room, err
 	}
 	room.FundingStartedAt, room.FundingDeadline, room.Version = began, allowance.AvailableUntil, version
@@ -373,7 +373,7 @@ func (s *Service) reconcileFunding(ctx context.Context, hint roomRow, backend Me
 	}
 	defer release()
 	fresh := memql.ContextWithFreshRead(ctx)
-	current, err := s.store.roomByID(fresh, room.OwnerUserID, room.ID)
+	current, err := s.store.roomByID(fresh, room.OwnerUserID, room.AccountID, room.ID)
 	if err != nil || current == nil || !current.open() {
 		return true, err
 	}
@@ -402,7 +402,7 @@ func (s *Service) fundingEndState(ctx context.Context, hint roomRow) (bool, room
 	}
 	defer release()
 	fresh := memql.ContextWithFreshRead(ctx)
-	room, err := s.store.roomByID(fresh, hint.OwnerUserID, hint.ID)
+	room, err := s.store.roomByID(fresh, hint.OwnerUserID, hint.AccountID, hint.ID)
 	if err != nil || room == nil || !room.open() || !room.bounded() {
 		return false, hint, err
 	}
@@ -422,13 +422,13 @@ func (s *Service) fundingEndState(ctx context.Context, hint roomRow) (bool, room
 // Clamp newly minted tokens to the room's immutable ceiling. JWT expiry alone
 // does not disconnect existing LiveKit participants; reconciliation separately
 // deletes the room, but an old token cannot reopen it beyond this deadline.
-func (s *Service) admittedWithFunding(ctx context.Context, owner string, server MediaServer, credential MediaCredential, roomID string, seat seatRow, policy callrules.Policy) (callrules.JoinResult, error) {
+func (s *Service) admittedWithFunding(ctx context.Context, owner, siteAccount string, server MediaServer, credential MediaCredential, roomID string, seat seatRow, policy callrules.Policy) (callrules.JoinResult, error) {
 	release, e := s.gates(ctx, roomGate(roomID))
 	if e != nil {
 		return callrules.JoinResult{}, e
 	}
 	defer release()
-	room, err := s.store.roomByID(memql.ContextWithFreshRead(ctx), owner, roomID)
+	room, err := s.store.roomByID(memql.ContextWithFreshRead(ctx), owner, siteAccount, roomID)
 	if err != nil {
 		return callrules.JoinResult{}, err
 	}
@@ -437,7 +437,7 @@ func (s *Service) admittedWithFunding(ctx context.Context, owner string, server 
 	}
 	// Media-room creation can be delayed while another replica processes Leave,
 	// Remove or a new admission. Never return a pass for the earlier generation.
-	current, err := s.store.seatByID(memql.ContextWithFreshRead(ctx), owner, seat.ID)
+	current, err := s.store.seatByID(memql.ContextWithFreshRead(ctx), owner, siteAccount, seat.ID)
 	if err != nil {
 		return callrules.JoinResult{}, err
 	}
@@ -478,7 +478,7 @@ func (s *Service) admittedWithFunding(ctx context.Context, owner string, server 
 	}
 	join, err := admitted(server, credential, room.MediaRoom, seat, policy, room.MessageProtocol == callrules.MessageProtocol, proof)
 	if err == nil && !seat.Host && seat.Kind == string(callrules.KindPerson) {
-		join.JoinMuted = s.workflowGuestJoinsMuted(memql.ContextWithFreshRead(ctx), owner, *room)
+		join.JoinMuted = s.workflowGuestJoinsMuted(memql.ContextWithFreshRead(ctx), owner, siteAccount, *room)
 	}
 	return join, err
 }

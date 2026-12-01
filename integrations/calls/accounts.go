@@ -65,7 +65,7 @@ func (s *Service) Account(ctx context.Context, site callrules.SiteRef, token str
 			return callrules.AccountResult{}, e
 		}
 		if row != nil {
-			child, e := s.store.familyForSession(ctx, site.OwnerUserID, site.SiteID, row.ID)
+			child, e := s.store.familyForSession(ctx, site.OwnerUserID, site.AccountID, site.SiteID, row.ID)
 			if e != nil {
 				return callrules.AccountResult{}, e
 			}
@@ -180,7 +180,7 @@ func validAccountRequest(r callrules.AccountRequest) bool {
 }
 
 func (s *Service) accountBase(ctx context.Context, site callrules.SiteRef) (callrules.AccountResult, error) {
-	policy, err := s.store.PolicyFor(ctx, site.OwnerUserID, site.SiteID)
+	policy, err := s.store.PolicyFor(ctx, site.OwnerUserID, site.AccountID, site.SiteID)
 	return callrules.AccountResult{Capabilities: callrules.AccountCapabilities{Reports: reportCapabilities(policy), FamilyMode: s.familyCapability(), Insights: policy.SimulatedFunding && policy.CallConfiguration && s.commerceConfig().admission(s.now()) == nil,
 		Resources: policy.SimulatedFunding && policy.CallConfiguration && s.commerceConfig().admission(s.now()) == nil, Passkeys: true, RequirePasskeys: policy.RequirePasskeys, Payments: false, SimulatedFunding: policy.SimulatedFunding, CallConfiguration: policy.SimulatedFunding && policy.CallConfiguration, UsagePreview: policy.SimulatedFunding && policy.UsagePreview}, Credentials: []callrules.AccountCredential{}}, err
 }
@@ -209,11 +209,11 @@ func (s *Service) accountSnapshot(ctx context.Context, site callrules.SiteRef, t
 	if err != nil {
 		return out, err
 	}
-	key, err := s.store.keyByID(ctx, site.OwnerUserID, h.row.KeyID)
+	key, err := s.store.keyByID(ctx, site.OwnerUserID, site.AccountID, h.row.KeyID)
 	if err != nil {
 		return out, err
 	}
-	rows, err := s.store.credentialsForKey(ctx, site.OwnerUserID, key.ID)
+	rows, err := s.store.credentialsForKey(ctx, site.OwnerUserID, site.AccountID, key.ID)
 	if err != nil {
 		return out, err
 	}
@@ -273,7 +273,7 @@ func (s *Service) accountSnapshot(ctx context.Context, site callrules.SiteRef, t
 }
 
 func (s *Service) accountCeremony(ctx context.Context, site callrules.SiteRef) (*passkeys.Ceremony, error) {
-	host, err := s.store.publicHost(ctx, site.OwnerUserID, site.SiteID)
+	host, err := s.store.publicHost(ctx, site.OwnerUserID, site.AccountID, site.SiteID)
 	if err != nil {
 		return nil, err
 	}
@@ -302,25 +302,25 @@ func (s *Service) recentlyVerified(ctx context.Context, site callrules.SiteRef, 
 	if h.row.CredentialID == "" || strings.HasPrefix(h.row.CredentialID, platformBindingPrefix) || h.row.VerifiedAt.IsZero() || now.Before(h.row.VerifiedAt) || now.Sub(h.row.VerifiedAt) > accountVerificationAge {
 		return h, nil, nil, accountRefusal("verification_required")
 	}
-	k, err := s.store.keyByID(ctx, site.OwnerUserID, h.row.KeyID)
+	k, err := s.store.keyByID(ctx, site.OwnerUserID, site.AccountID, h.row.KeyID)
 	if err != nil {
 		return h, nil, nil, err
 	}
-	rows, err := s.store.credentialsForKey(ctx, site.OwnerUserID, k.ID)
+	rows, err := s.store.credentialsForKey(ctx, site.OwnerUserID, site.AccountID, k.ID)
 	return h, k, rows, err
 }
 func (s *Service) accountHasActiveSeat(ctx context.Context, site callrules.SiteRef, row *sessionRow) (bool, error) {
 	if row == nil || row.SeatID == "" || row.RoomID == "" {
 		return false, nil
 	}
-	room, err := s.store.roomByID(ctx, site.OwnerUserID, row.RoomID)
+	room, err := s.store.roomByID(ctx, site.OwnerUserID, site.AccountID, row.RoomID)
 	if err != nil {
 		return false, err
 	}
 	if room == nil || !room.open() {
 		return false, nil
 	}
-	seat, err := s.store.seatByID(ctx, site.OwnerUserID, row.SeatID)
+	seat, err := s.store.seatByID(ctx, site.OwnerUserID, site.AccountID, row.SeatID)
 	return seat != nil && seat.placed(), err
 }
 func (s *Service) rejectAccountSwitchInCall(ctx context.Context, site callrules.SiteRef, token string) error {
@@ -484,7 +484,7 @@ func (s *Service) accountRegisterFinish(ctx context.Context, site callrules.Site
 			return out, e
 		}
 		keyText = text
-		if err := s.store.createKey(fresh, site.OwnerUserID, newKey{ID: keyID, SiteID: site.SiteID, Digest: callrules.Digest(pepper, raw[:]), Kind: "guest", UserHandle: user.Id, KeySuffix: text[len(text)-4:], IssuedAt: s.now()}, s.now()); err != nil {
+		if err := s.store.createKey(fresh, site.OwnerUserID, site.AccountID, newKey{ID: keyID, SiteID: site.SiteID, Digest: callrules.Digest(pepper, raw[:]), Kind: "guest", UserHandle: user.Id, KeySuffix: text[len(text)-4:], IssuedAt: s.now()}, s.now()); err != nil {
 			return out, err
 		}
 	}
@@ -493,7 +493,7 @@ func (s *Service) accountRegisterFinish(ctx context.Context, site callrules.Site
 		label = "Passkey"
 	}
 	row := credentialRow{ID: id.NewShortId(), SiteID: site.SiteID, KeyID: keyID, Label: label, Credential: *cred, AddedAt: s.now()}
-	if err := s.store.createCredential(fresh, site.OwnerUserID, row, s.now()); err != nil {
+	if err := s.store.createCredential(fresh, site.OwnerUserID, site.AccountID, row, s.now()); err != nil {
 		return out, err
 	}
 	if tag == "add" {
@@ -528,7 +528,7 @@ func (s *Service) accountLoginBegin(ctx context.Context, site callrules.SiteRef,
 		if req.Action == "platform_link_begin" && req.AccountID != h.row.KeyID {
 			return out, fundingConflict("account_changed")
 		}
-		k, err = s.store.keyByID(ctx, site.OwnerUserID, h.row.KeyID)
+		k, err = s.store.keyByID(ctx, site.OwnerUserID, site.AccountID, h.row.KeyID)
 		if err != nil {
 			return out, err
 		}
@@ -550,7 +550,7 @@ func (s *Service) accountLoginBegin(ctx context.Context, site callrules.SiteRef,
 			if e != nil {
 				return out, e
 			}
-			k, err = s.store.KeyByDigest(ctx, site.OwnerUserID, site.SiteID, callrules.Digest(pepper, raw[:]))
+			k, err = s.store.KeyByDigest(ctx, site.OwnerUserID, site.AccountID, site.SiteID, callrules.Digest(pepper, raw[:]))
 			if err != nil {
 				return out, err
 			}
@@ -569,7 +569,7 @@ func (s *Service) accountLoginBegin(ctx context.Context, site callrules.SiteRef,
 			}
 			return out, accountRefusal("legacy_key")
 		}
-		rows, e := s.store.credentialsForKey(ctx, site.OwnerUserID, k.ID)
+		rows, e := s.store.credentialsForKey(ctx, site.OwnerUserID, site.AccountID, k.ID)
 		if e != nil {
 			return out, e
 		}
@@ -630,7 +630,7 @@ func (s *Service) accountLoginFinish(ctx context.Context, site callrules.SiteRef
 	if row == nil || row.SiteID != site.SiteID || !row.RevokedAt.IsZero() {
 		return out, accountRefusal("invalid_passkey")
 	}
-	k, err := s.store.keyByID(fresh, site.OwnerUserID, row.KeyID)
+	k, err := s.store.keyByID(fresh, site.OwnerUserID, site.AccountID, row.KeyID)
 	if err != nil {
 		return out, err
 	}
@@ -668,7 +668,7 @@ func (s *Service) accountLoginFinish(ctx context.Context, site callrules.SiteRef
 	if err != nil {
 		return out, fmt.Errorf("calls: cannot encode verified public credential")
 	}
-	if err := s.store.updateCredential(fresh, site.OwnerUserID, *row, map[string]any{"credentialData": string(data), "lastUsedAt": versionStamp(s.now())}, s.now()); err != nil {
+	if err := s.store.updateCredential(fresh, site.OwnerUserID, site.AccountID, *row, map[string]any{"credentialData": string(data), "lastUsedAt": versionStamp(s.now())}, s.now()); err != nil {
 		return out, err
 	}
 	if tag == "platform_link" {
@@ -678,7 +678,7 @@ func (s *Service) accountLoginFinish(ctx context.Context, site callrules.SiteRef
 		return s.platformRequest(c, site, token, k, current.row.ID, row.ID)
 	}
 	if tag == "verify" {
-		if err := s.store.updateAccountSession(fresh, site.OwnerUserID, current.row, map[string]any{"verifiedAt": versionStamp(s.now())}, s.now()); err != nil {
+		if err := s.store.updateAccountSession(fresh, site.OwnerUserID, site.AccountID, current.row, map[string]any{"verifiedAt": versionStamp(s.now())}, s.now()); err != nil {
 			return out, err
 		}
 		return s.accountSnapshot(fresh, site, token)
@@ -707,7 +707,7 @@ func (s *Service) newAccountSession(ctx context.Context, site callrules.SiteRef,
 	if err != nil {
 		return callrules.Session{}, err
 	}
-	k, err := s.store.keyByID(ctx, site.OwnerUserID, keyID)
+	k, err := s.store.keyByID(ctx, site.OwnerUserID, site.AccountID, keyID)
 	if err != nil {
 		return callrules.Session{}, err
 	}
@@ -720,7 +720,7 @@ func (s *Service) newAccountSession(ctx context.Context, site callrules.SiteRef,
 	}
 	now := s.now()
 	row := newSession{ID: id.NewShortId(), SiteID: site.SiteID, TokenDigest: callrules.Digest(pepper, []byte(token)), Kind: kind, KeyID: keyID, CredentialID: credentialID, VerifiedAt: now, ExpiresAt: now.Add(callrules.SessionLifetime)}
-	if err := s.store.createSession(ctx, site.OwnerUserID, row, now); err != nil {
+	if err := s.store.createSession(ctx, site.OwnerUserID, site.AccountID, row, now); err != nil {
 		return callrules.Session{}, err
 	}
 	return callrules.Session{Token: token, Kind: kind, KeyID: keyID, ExpiresAt: row.ExpiresAt, Site: site}, nil
@@ -762,7 +762,7 @@ func (s *Service) accountLogout(ctx context.Context, site callrules.SiteRef, tok
 	if err := s.rejectAccountSwitchInCall(fresh, site, token); err != nil {
 		return out, err
 	}
-	if err := s.store.updateAccountSession(fresh, site.OwnerUserID, row, map[string]any{"endedAt": versionStamp(s.now())}, s.now()); err != nil {
+	if err := s.store.updateAccountSession(fresh, site.OwnerUserID, site.AccountID, row, map[string]any{"endedAt": versionStamp(s.now())}, s.now()); err != nil {
 		return out, err
 	}
 	out.ClearSession = true
@@ -808,7 +808,7 @@ func (s *Service) accountRevoke(ctx context.Context, site callrules.SiteRef, tok
 	if target.ID == h.row.CredentialID {
 		return out, accountRefusal("credential_in_use")
 	}
-	if err := s.store.updateCredential(fresh, site.OwnerUserID, *target, map[string]any{"revokedAt": versionStamp(s.now())}, s.now()); err != nil {
+	if err := s.store.updateCredential(fresh, site.OwnerUserID, site.AccountID, *target, map[string]any{"revokedAt": versionStamp(s.now())}, s.now()); err != nil {
 		return out, err
 	}
 	release()
@@ -839,7 +839,7 @@ func (s *Service) endReplacedAccountSession(ctx context.Context, site callrules.
 	if active {
 		return callrules.Refuse(callrules.ErrConflict, "in_another_call", "leave the call before switching accounts")
 	}
-	return s.store.updateAccountSession(ctx, site.OwnerUserID, row, map[string]any{"endedAt": versionStamp(s.now())}, s.now())
+	return s.store.updateAccountSession(ctx, site.OwnerUserID, site.AccountID, row, map[string]any{"endedAt": versionStamp(s.now())}, s.now())
 }
 
 // UnlockReplacing keeps the legacy operator-key route without allowing it to

@@ -43,7 +43,7 @@ func (s *Service) Delegation(ctx context.Context, site callrules.SiteRef, token 
 		return out, err
 	}
 	if req == nil {
-		rows, e := s.store.delegations(memql.ContextWithFreshRead(ctx), site.OwnerUserID, site.SiteID, h.row.KeyID)
+		rows, e := s.store.delegations(memql.ContextWithFreshRead(ctx), site.OwnerUserID, site.AccountID, site.SiteID, h.row.KeyID)
 		if e != nil {
 			return out, e
 		}
@@ -103,7 +103,7 @@ func (s *Service) Delegation(ctx context.Context, site callrules.SiteRef, token 
 			return out, err
 		}
 		if req.Topup.Enabled {
-			funds, e := s.store.commerceState(fresh, site.OwnerUserID, site.SiteID, k.ID)
+			funds, e := s.store.commerceState(fresh, site.OwnerUserID, site.AccountID, site.SiteID, k.ID)
 			if e != nil {
 				release()
 				return out, e
@@ -114,7 +114,7 @@ func (s *Service) Delegation(ctx context.Context, site callrules.SiteRef, token 
 			}
 			customerID, paymentMethodID = funds.CustomerID, funds.PaymentMethodID
 		}
-		rows, e := s.store.delegations(fresh, site.OwnerUserID, site.SiteID, k.ID)
+		rows, e := s.store.delegations(fresh, site.OwnerUserID, site.AccountID, site.SiteID, k.ID)
 		if e != nil {
 			release()
 			return out, e
@@ -132,7 +132,7 @@ func (s *Service) Delegation(ctx context.Context, site callrules.SiteRef, token 
 		credential := grantID + "." + secret
 		d := &delegationRow{ID: grantID, SiteID: site.SiteID, KeyID: k.ID, TokenDigest: callrules.Digest(h.pepper, []byte(credential)), State: delegationState{Request: *req, ApprovalRevision: 1, ApprovalPolicyDigest: callrules.AgentConductDigest, CreatedAt: s.now(), CredentialID: h.row.CredentialID, Operations: []delegatedOperation{}}}
 		d.State.CustomerID, d.State.PaymentMethodID = customerID, paymentMethodID
-		err = s.store.saveDelegation(fresh, site.OwnerUserID, d, s.now())
+		err = s.store.saveDelegation(fresh, site.OwnerUserID, site.AccountID, d, s.now())
 		release()
 		if err != nil {
 			return out, err
@@ -141,7 +141,7 @@ func (s *Service) Delegation(ctx context.Context, site callrules.SiteRef, token 
 		out.Credential = credential
 		return out, err
 	}
-	d, err := s.store.delegation(fresh, site.OwnerUserID, req.GrantID)
+	d, err := s.store.delegation(fresh, site.OwnerUserID, site.AccountID, req.GrantID)
 	if err != nil {
 		release()
 		return out, err
@@ -152,7 +152,7 @@ func (s *Service) Delegation(ctx context.Context, site callrules.SiteRef, token 
 	}
 	if d.State.RevokedAt.IsZero() {
 		d.State.RevokedAt = s.now()
-		err = s.store.saveDelegation(fresh, site.OwnerUserID, d, s.now())
+		err = s.store.saveDelegation(fresh, site.OwnerUserID, site.AccountID, d, s.now())
 	}
 	release()
 	if err != nil {
@@ -190,31 +190,31 @@ func (s *Service) delegationSessionReady(ctx context.Context, site callrules.Sit
 	}
 	defer release()
 	fresh := memql.ContextWithFreshRead(ctx)
-	current, err := s.store.delegation(fresh, site.OwnerUserID, d.ID)
+	current, err := s.store.delegation(fresh, site.OwnerUserID, site.AccountID, d.ID)
 	if err != nil {
 		return sess, err
 	}
 	if current == nil || !current.State.RevokedAt.IsZero() || !s.now().Before(current.State.Request.ExpiresAt) {
 		return sess, accountRefusal("delegation_inactive")
 	}
-	cred, err := s.store.authenticationBinding(fresh, site.OwnerUserID, d.State.CredentialID)
+	cred, err := s.store.authenticationBinding(fresh, site.OwnerUserID, site.AccountID, d.State.CredentialID)
 	if err != nil {
 		return sess, err
 	}
 	if cred == nil || !cred.RevokedAt.IsZero() || cred.KeyID != d.KeyID {
 		return sess, accountRefusal("delegation_credential_revoked")
 	}
-	row, err := s.store.sessionByID(fresh, site.OwnerUserID, sid)
+	row, err := s.store.sessionByID(fresh, site.OwnerUserID, site.AccountID, sid)
 	if err != nil {
 		return sess, err
 	}
 	expiry := minTime(s.now().Add(callrules.SessionLifetime), d.State.Request.ExpiresAt)
 	if row == nil {
-		err = s.store.createSession(fresh, site.OwnerUserID, newSession{ID: sid, SiteID: site.SiteID, KeyID: d.KeyID, Kind: callrules.SessionGuest, CredentialID: d.State.CredentialID, TokenDigest: callrules.Digest(pepper, []byte(sess.Token)), ExpiresAt: expiry}, s.now())
+		err = s.store.createSession(fresh, site.OwnerUserID, site.AccountID, newSession{ID: sid, SiteID: site.SiteID, KeyID: d.KeyID, Kind: callrules.SessionGuest, CredentialID: d.State.CredentialID, TokenDigest: callrules.Digest(pepper, []byte(sess.Token)), ExpiresAt: expiry}, s.now())
 	} else if !row.EndedAt.IsZero() {
 		return sess, callrules.ErrNoSession
 	} else if row.ExpiresAt.Before(expiry.Add(-time.Hour)) {
-		err = s.store.updateAccountSession(fresh, site.OwnerUserID, row, map[string]any{"expiresAt": versionStamp(expiry)}, s.now())
+		err = s.store.updateAccountSession(fresh, site.OwnerUserID, site.AccountID, row, map[string]any{"expiresAt": versionStamp(expiry)}, s.now())
 	}
 	return sess, err
 }
@@ -260,7 +260,7 @@ func (s *Service) agentAuthority(ctx context.Context, site callrules.SiteRef, to
 	if err != nil {
 		return nil, nil, err
 	}
-	d, err := s.store.delegation(memql.ContextWithFreshRead(ctx), site.OwnerUserID, parts[0])
+	d, err := s.store.delegation(memql.ContextWithFreshRead(ctx), site.OwnerUserID, site.AccountID, parts[0])
 	if err != nil {
 		return nil, nil, err
 	}
@@ -410,7 +410,7 @@ func (s *Service) Agent(ctx context.Context, site callrules.SiteRef, token strin
 		}
 		return s.InvitationLink(ctx, sess, callrules.InvitationLinkRequest{Identity: current.Identity})
 	case "rename", "archive_preview", "archive", "restore":
-		row, e := s.store.historyByID(memql.ContextWithFreshRead(ctx), site.OwnerUserID, req.CallID)
+		row, e := s.store.historyByID(memql.ContextWithFreshRead(ctx), site.OwnerUserID, site.AccountID, req.CallID)
 		if e != nil {
 			return nil, e
 		}
@@ -570,7 +570,7 @@ func (s *Service) reserveDelegated(ctx context.Context, site callrules.SiteRef, 
 	for i := range d.State.Operations {
 		o := &d.State.Operations[i]
 		if o.Kind == "usage" && o.BookingID != "" && o.RoomID == "" {
-			booked, e := s.store.bookingByID(fresh, site.OwnerUserID, o.BookingID)
+			booked, e := s.store.bookingByID(fresh, site.OwnerUserID, site.AccountID, o.BookingID)
 			if e != nil {
 				return delegatedOperation{}, e
 			}
@@ -583,12 +583,12 @@ func (s *Service) reserveDelegated(ctx context.Context, site callrules.SiteRef, 
 			}
 		}
 		if o.Kind == "usage" && o.RoomID != "" {
-			room, e := s.store.roomByID(fresh, site.OwnerUserID, o.RoomID)
+			room, e := s.store.roomByID(fresh, site.OwnerUserID, site.AccountID, o.RoomID)
 			if e != nil {
 				return delegatedOperation{}, e
 			}
 			if room != nil {
-				receipt, e := s.store.simulatedWalletEntryByID(fresh, site.OwnerUserID, usageSettlementID(*room))
+				receipt, e := s.store.simulatedWalletEntryByID(fresh, site.OwnerUserID, site.AccountID, usageSettlementID(*room))
 				if e != nil {
 					return delegatedOperation{}, e
 				}
@@ -634,7 +634,7 @@ func (s *Service) reserveDelegated(ctx context.Context, site callrules.SiteRef, 
 	}
 	op := delegatedOperation{ID: operation, Digest: digest, Kind: kind, Period: callrules.DelegationPeriod(s.now()), At: s.now(), Amount: amount, Status: "pending"}
 	d.State.Operations = append(d.State.Operations, op)
-	err = s.store.saveDelegation(fresh, site.OwnerUserID, d, s.now())
+	err = s.store.saveDelegation(fresh, site.OwnerUserID, site.AccountID, d, s.now())
 	return op, err
 }
 func (s *Service) finishDelegated(ctx context.Context, site callrules.SiteRef, grant, operation, room, booking string) error {
@@ -644,7 +644,7 @@ func (s *Service) finishDelegated(ctx context.Context, site callrules.SiteRef, g
 	}
 	defer release()
 	fresh := memql.ContextWithFreshRead(ctx)
-	d, err := s.store.delegation(fresh, site.OwnerUserID, grant)
+	d, err := s.store.delegation(fresh, site.OwnerUserID, site.AccountID, grant)
 	if err != nil {
 		return err
 	}
@@ -663,7 +663,7 @@ func (s *Service) finishDelegated(ctx context.Context, site callrules.SiteRef, g
 			}
 			d.State.Operations[i].RoomID = room
 			d.State.Operations[i].BookingID = booking
-			return s.store.saveDelegation(fresh, site.OwnerUserID, d, s.now())
+			return s.store.saveDelegation(fresh, site.OwnerUserID, site.AccountID, d, s.now())
 		}
 	}
 	return callrules.ErrNotFound
@@ -699,7 +699,7 @@ func (s *Service) delegatedEffectAllowed(ctx context.Context, site callrules.Sit
 	if !ok {
 		return nil
 	}
-	d, err := s.store.delegation(memql.ContextWithFreshRead(ctx), site.OwnerUserID, grant)
+	d, err := s.store.delegation(memql.ContextWithFreshRead(ctx), site.OwnerUserID, site.AccountID, grant)
 	if err != nil {
 		return err
 	}
@@ -731,7 +731,7 @@ func (s *Service) delegatedConfigurationAllowed(ctx context.Context, site callru
 	if err := s.delegatedEffectAllowed(ctx, site, key); err != nil {
 		return err
 	}
-	d, err := s.store.delegation(memql.ContextWithFreshRead(ctx), site.OwnerUserID, grant)
+	d, err := s.store.delegation(memql.ContextWithFreshRead(ctx), site.OwnerUserID, site.AccountID, grant)
 	if err != nil {
 		return err
 	}
@@ -762,14 +762,14 @@ func (s *Service) delegatedTopupAllowed(ctx context.Context, site callrules.Site
 	if err := s.delegatedEffectAllowed(ctx, site, key); err != nil {
 		return err
 	}
-	d, err := s.store.delegation(memql.ContextWithFreshRead(ctx), site.OwnerUserID, grant)
+	d, err := s.store.delegation(memql.ContextWithFreshRead(ctx), site.OwnerUserID, site.AccountID, grant)
 	if err != nil {
 		return err
 	}
 	if d == nil || !d.State.Request.Topup.Enabled || d.State.Request.Topup.AmountCents != amount || available > d.State.Request.Topup.ThresholdCents {
 		return accountRefusal("topup_threshold_not_reached")
 	}
-	funds, err := s.store.commerceState(memql.ContextWithFreshRead(ctx), site.OwnerUserID, site.SiteID, key)
+	funds, err := s.store.commerceState(memql.ContextWithFreshRead(ctx), site.OwnerUserID, site.AccountID, site.SiteID, key)
 	if err != nil {
 		return err
 	}
@@ -792,7 +792,7 @@ func (s *Service) agentJoin(ctx context.Context, site callrules.SiteRef, d *dele
 	if reservation == nil {
 		return nil, accountRefusal("delegation_booking_scope")
 	}
-	booked, err := s.store.bookingByID(memql.ContextWithFreshRead(ctx), site.OwnerUserID, req.CallID)
+	booked, err := s.store.bookingByID(memql.ContextWithFreshRead(ctx), site.OwnerUserID, site.AccountID, req.CallID)
 	if err != nil {
 		return nil, err
 	}

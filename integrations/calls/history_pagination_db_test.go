@@ -52,7 +52,7 @@ func TestHistoryPaginationHonorsLowerNativeResultCap(t *testing.T) {
 		if i >= 17 {
 			row.ArchivedAt, row.PurgeAt = cw.clock.Now(), cw.clock.Now().Add(historyArchiveWindow)
 		}
-		require.NoError(t, cw.svc.store.createHistory(ctx, cw.owner, row, cw.clock.Now()))
+		require.NoError(t, cw.svc.store.createHistory(ctx, cw.owner, "", row, cw.clock.Now()))
 	}
 	// Construct after the shared world exists: its engine keeps the default cap.
 	t.Setenv("MEMQL_MEMORY_ENGINE_MAX_RESULTS", "7")

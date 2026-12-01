@@ -77,7 +77,7 @@ func (s *Service) report(ctx context.Context, site callrules.SiteRef, token, act
 		if e = s.delegatedEffectAllowed(ctx, site, h.row.KeyID); e != nil {
 			return none, e
 		}
-		cases, next, e := s.store.reportPage(ctx, site.OwnerUserID, site.SiteID, h.row.KeyID, reportActor(ctx), q.Cursor, s.now())
+		cases, next, e := s.store.reportPage(ctx, site.OwnerUserID, site.AccountID, site.SiteID, h.row.KeyID, reportActor(ctx), q.Cursor, s.now())
 		if e != nil {
 			return none, e
 		}
@@ -113,7 +113,7 @@ func (s *Service) report(ctx context.Context, site callrules.SiteRef, token, act
 	if e = s.delegatedEffectAllowed(fresh, site, h.row.KeyID); e != nil {
 		return none, e
 	}
-	r, e := s.store.report(fresh, site.OwnerUserID, caseID)
+	r, e := s.store.report(fresh, site.OwnerUserID, site.AccountID, caseID)
 	if e != nil {
 		return none, e
 	}
@@ -128,14 +128,14 @@ func (s *Service) report(ctx context.Context, site callrules.SiteRef, token, act
 			receipt := r.receipt()
 			return callrules.ReportResult{Receipt: &receipt}, nil
 		}
-		p, e := s.store.PolicyFor(fresh, site.OwnerUserID, site.SiteID)
+		p, e := s.store.PolicyFor(fresh, site.OwnerUserID, site.AccountID, site.SiteID)
 		if e != nil {
 			return none, e
 		}
 		if !reportCapabilities(p).Available {
 			return none, accountRefusal("reports_unavailable")
 		}
-		seat, room, e := s.seatAndRoom(fresh, site.OwnerUserID, current.row)
+		seat, room, e := s.seatAndRoom(fresh, site.OwnerUserID, site.AccountID, current.row)
 		if e != nil {
 			return none, e
 		}
@@ -149,7 +149,7 @@ func (s *Service) report(ctx context.Context, site callrules.SiteRef, token, act
 		}
 		var target *seatRow
 		if q.TargetIdentity != "" {
-			seats, e := s.store.seatsForRoom(fresh, site.OwnerUserID, room.ID)
+			seats, e := s.store.seatsForRoom(fresh, site.OwnerUserID, site.AccountID, room.ID)
 			if e != nil {
 				return none, e
 			}
@@ -163,7 +163,7 @@ func (s *Service) report(ctx context.Context, site callrules.SiteRef, token, act
 				return none, accountRefusal("report_target_unavailable")
 			}
 		}
-		if e = s.store.reportBudget(fresh, site.OwnerUserID, site.SiteID, h.row.KeyID, room.ID, s.now()); e != nil {
+		if e = s.store.reportBudget(fresh, site.OwnerUserID, site.AccountID, site.SiteID, h.row.KeyID, room.ID, s.now()); e != nil {
 			return none, e
 		}
 		now := persistedCallTime(s.now())
@@ -173,7 +173,7 @@ func (s *Service) report(ctx context.Context, site callrules.SiteRef, token, act
 			r.State.SubjectSeat = target.ID
 			r.State.SubjectIdentity = target.Identity
 		}
-		if e = s.store.saveReport(fresh, site.OwnerUserID, r, s.now()); e != nil {
+		if e = s.store.saveReport(fresh, site.OwnerUserID, site.AccountID, r, s.now()); e != nil {
 			return none, e
 		}
 	} else {
@@ -197,7 +197,7 @@ func (s *Service) report(ctx context.Context, site callrules.SiteRef, token, act
 				r.State.AppealHash = reportHash(q)
 				r.State.Status = "appealed"
 				r.Revision++
-				if e = s.store.saveReport(fresh, site.OwnerUserID, r, s.now()); e != nil {
+				if e = s.store.saveReport(fresh, site.OwnerUserID, site.AccountID, r, s.now()); e != nil {
 					return none, e
 				}
 			}

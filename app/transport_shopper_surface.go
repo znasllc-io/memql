@@ -4,11 +4,8 @@ package app
 
 import (
 	"context"
-	"fmt"
 	"strings"
 
-	"github.com/znasllc-io/memql/component/auth"
-	langparser "github.com/znasllc-io/memql/component/language/parser"
 	"github.com/znasllc-io/memql/component/memql"
 	"github.com/znasllc-io/memql/component/server"
 )
@@ -56,31 +53,28 @@ func (a *App) mountShopperSurface() {
 }
 
 // shopperSiteReader resolves a site row under the OWNER'S OWN ACTOR, which
-// is what makes the edge's owner stamp self-checking: v1:platform:site is
-// composite-owner tier, so a user who does not own the named site reads
-// ZERO ROWS and the request refuses itself.
+// is what makes the edge's owner stamp self-checking: readSiteAsOwner reads
+// the site as the stamped person and answers no site unless the row's own
+// owner is that person, so a stamp naming anybody else, a member of the
+// site's account included, gets what an unauthenticated request gets. A site
+// whose owner its account does not count is read under a borrow marked for
+// the site's account (readSiteAsOwner says why).
 type shopperSiteReader struct {
 	engine *memql.MemQLEngine
 }
 
 func (s *shopperSiteReader) ShopperSite(ctx context.Context, siteID, ownerUserID string) (*server.ShopperSite, error) {
 	siteID = strings.TrimSpace(siteID)
-	ownerUserID = strings.TrimSpace(ownerUserID)
-	if siteID == "" || ownerUserID == "" || s.engine == nil {
+	if s.engine == nil {
 		return nil, nil
 	}
-	q := fmt.Sprintf("query siteById(siteId: %s)", langparser.QuoteString(siteID))
-	result, err := s.engine.Execute(auth.ContextWithUserActor(ctx, ownerUserID), q)
-	if err != nil {
+	row, _, err := readSiteAsOwner(ctx, engineSiteReads{engine: s.engine}, siteID, ownerUserID, nil)
+	if err != nil || row == nil {
+		// NOT AN ERROR when there is no row. A site this user cannot read is a request
+		// that gets exactly what an unauthenticated one gets.
 		return nil, err
 	}
-	rows := memql.MaterializeRows(result)
-	if len(rows) == 0 {
-		// NOT AN ERROR. A site this user cannot read is a request that gets
-		// exactly what an unauthenticated one gets.
-		return nil, nil
-	}
-	return shopperSiteFromRow(siteID, rows[0]), nil
+	return shopperSiteFromRow(siteID, row), nil
 }
 
 // shopperSiteFromRow projects a site row onto the five fields the handler

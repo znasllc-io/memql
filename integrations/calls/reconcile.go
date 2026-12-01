@@ -301,7 +301,8 @@ func (s *Service) reconcileGatedObserved(ctx context.Context, server MediaServer
 	fresh := memql.ContextWithFreshRead(ctx)
 	now := s.now()
 	owner := hint.OwnerUserID
-	room, err := s.store.roomByID(fresh, owner, hint.ID)
+	siteAccount := hint.AccountID
+	room, err := s.store.roomByID(fresh, owner, siteAccount, hint.ID)
 	if err != nil || room == nil || !room.open() || room.MediaServerID != server.ID {
 		return reconcilePlan{}, err
 	}
@@ -328,16 +329,16 @@ func (s *Service) reconcileGatedObserved(ctx context.Context, server MediaServer
 		// revoked credential's seats even when its participant never disconnects.
 		// The disconnect plan below retries failed provider removals on every pass.
 		if seat.CredentialID != "" && seat.placed() {
-			cred, err := s.store.authenticationBinding(fresh, owner, seat.CredentialID)
+			cred, err := s.store.authenticationBinding(fresh, owner, siteAccount, seat.CredentialID)
 			if err != nil {
 				return reconcilePlan{}, err
 			}
 			if cred == nil || cred.SiteID != room.SiteID || cred.KeyID != seat.KeyID || !cred.RevokedAt.IsZero() {
-				if err := s.store.updateSeat(fresh, owner, seat, map[string]any{"status": seatLeft, "leftAt": now}, memql.VersionTimeAfter(seat.Version, now)); err != nil {
+				if err := s.store.updateSeat(fresh, owner, siteAccount, seat, map[string]any{"status": seatLeft, "leftAt": now}, memql.VersionTimeAfter(seat.Version, now)); err != nil {
 					return reconcilePlan{}, err
 				}
 				if seat.Status == seatWaiting {
-					if err := s.giveUpPlace(fresh, owner, room.ID, seat.ID, now); err != nil {
+					if err := s.giveUpPlace(fresh, owner, siteAccount, room.ID, seat.ID, now); err != nil {
 						return reconcilePlan{}, err
 					}
 				}
@@ -368,7 +369,7 @@ func (s *Service) reconcileGatedObserved(ctx context.Context, server MediaServer
 			if len(fields) == 0 {
 				continue
 			}
-			if err := s.store.updateSeat(fresh, owner, seat, fields, memql.VersionTimeAfter(seat.Version, now)); err != nil {
+			if err := s.store.updateSeat(fresh, owner, siteAccount, seat, fields, memql.VersionTimeAfter(seat.Version, now)); err != nil {
 				return reconcilePlan{}, err
 			}
 			wrote = true
@@ -378,7 +379,7 @@ func (s *Service) reconcileGatedObserved(ctx context.Context, server MediaServer
 		absence := callrules.SeatAbsent(seat.LastSeenAt, seat.JoinedAt, seat.AbsentSince, now, v.policy.PassTTL)
 		switch {
 		case absence.Mark:
-			if err := s.store.updateSeat(fresh, owner, seat, map[string]any{"absentSince": now}, memql.VersionTimeAfter(seat.Version, now)); err != nil {
+			if err := s.store.updateSeat(fresh, owner, siteAccount, seat, map[string]any{"absentSince": now}, memql.VersionTimeAfter(seat.Version, now)); err != nil {
 				return reconcilePlan{}, err
 			}
 			wrote = true
@@ -387,7 +388,7 @@ func (s *Service) reconcileGatedObserved(ctx context.Context, server MediaServer
 		case !absence.Gone:
 			continue
 		}
-		if err := s.store.updateSeat(fresh, owner, seat, map[string]any{"status": seatLeft, "leftAt": absence.At}, memql.VersionTimeAfter(seat.Version, now)); err != nil {
+		if err := s.store.updateSeat(fresh, owner, siteAccount, seat, map[string]any{"status": seatLeft, "leftAt": absence.At}, memql.VersionTimeAfter(seat.Version, now)); err != nil {
 			return reconcilePlan{}, err
 		}
 		wrote = true
@@ -437,7 +438,7 @@ func (s *Service) reconcileGatedObserved(ctx context.Context, server MediaServer
 	expired := callrules.ExpiredEntries(waiting, now, v.policy.QueueEntryTTL)
 	for _, entryID := range expired {
 		entry := rows[entryID]
-		if err := s.store.updateQueueEntry(fresh, owner, entry, entryExpired, time.Time{}, memql.VersionTimeAfter(entry.Version, now)); err != nil {
+		if err := s.store.updateQueueEntry(fresh, owner, siteAccount, entry, entryExpired, time.Time{}, memql.VersionTimeAfter(entry.Version, now)); err != nil {
 			return reconcilePlan{}, err
 		}
 		tally.expired++
@@ -454,14 +455,14 @@ func (s *Service) reconcileGatedObserved(ctx context.Context, server MediaServer
 	case v.hostPresent() && !v.room.HostLeftAt.IsZero():
 		// A host is in the call, so nothing counts down (a host let back in whose write
 		// clearing the record failed, or a hand-over cut short).
-		if err := s.store.updateRoom(fresh, owner, v.room, map[string]any{"hostLeftAt": ""}, memql.VersionTimeAfter(v.room.Version, now)); err != nil {
+		if err := s.store.updateRoom(fresh, owner, siteAccount, v.room, map[string]any{"hostLeftAt": ""}, memql.VersionTimeAfter(v.room.Version, now)); err != nil {
 			return reconcilePlan{}, err
 		}
 		wrote = true
 	case !v.hostPresent() && !hostGoneAt.IsZero() && v.room.HostLeftAt.IsZero():
 		// The last host seat vanished: the countdown runs from when it went (a booked
 		// call's from its booked start when that is later: host.go hostLeft).
-		if err := s.store.updateRoom(fresh, owner, v.room, map[string]any{"hostLeftAt": hostGoneAt}, memql.VersionTimeAfter(v.room.Version, now)); err != nil {
+		if err := s.store.updateRoom(fresh, owner, siteAccount, v.room, map[string]any{"hostLeftAt": hostGoneAt}, memql.VersionTimeAfter(v.room.Version, now)); err != nil {
 			return reconcilePlan{}, err
 		}
 		wrote = true
@@ -510,18 +511,19 @@ func (s *Service) reconcileGatedObserved(ctx context.Context, server MediaServer
 // does not move them, and the next decision is fenced on the rows as they stand.
 func (s *Service) viewAgain(ctx context.Context, v roomView) (roomView, error) {
 	owner := v.room.OwnerUserID
-	room, err := s.store.roomByID(ctx, owner, v.room.ID)
+	siteAccount := v.room.AccountID
+	room, err := s.store.roomByID(ctx, owner, siteAccount, v.room.ID)
 	if err != nil {
 		return roomView{}, err
 	}
 	if room == nil {
 		return roomView{}, fmt.Errorf("calls: the call %s is gone", v.room.ID)
 	}
-	seats, err := s.store.seatsForRoom(ctx, owner, room.ID)
+	seats, err := s.store.seatsForRoom(ctx, owner, siteAccount, room.ID)
 	if err != nil {
 		return roomView{}, err
 	}
-	entries, err := s.store.queueEntriesForRoom(ctx, owner, room.ID)
+	entries, err := s.store.queueEntriesForRoom(ctx, owner, siteAccount, room.ID)
 	if err != nil {
 		return roomView{}, err
 	}
@@ -542,7 +544,7 @@ func (s *Service) endIfDue(ctx context.Context, hint roomRow) (bool, error) {
 	defer release()
 	fresh := memql.ContextWithFreshRead(ctx)
 	now := s.now()
-	room, err := s.store.roomByID(fresh, hint.OwnerUserID, hint.ID)
+	room, err := s.store.roomByID(fresh, hint.OwnerUserID, hint.AccountID, hint.ID)
 	if err != nil || room == nil || !room.open() {
 		return false, err
 	}

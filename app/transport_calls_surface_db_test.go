@@ -6,6 +6,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/znasllc-io/memql/component/auth"
+	langparser "github.com/znasllc-io/memql/component/language/parser"
+	"github.com/znasllc-io/memql/component/memql"
 	"github.com/znasllc-io/memql/component/server"
 )
 
@@ -32,18 +35,23 @@ func TestCallsSiteReadAnswersWhatTheTierAdmits(t *testing.T) {
 	t.Run("the owner reads the site and its switch", func(t *testing.T) {
 		site, err := surface.SiteAsOwner(ctx, on, world.owner)
 		require.NoError(t, err)
-		require.Equal(t, &server.CallsSite{ID: on, OwnerUserID: world.owner, DeployableName: "meetings", Calls: true}, site,
-			"ids bare and the switch projected: siteById's shape has to carry calls, or every site reads as off")
+		require.Equal(t, &server.CallsSite{ID: on, OwnerUserID: world.owner, AccountID: world.account, DeployableName: "meetings", Calls: true}, site,
+			"ids bare and the switch and the account projected: siteById's shape has to carry calls, or every site reads as off")
 	})
 
 	// THE ACCOUNT ARM ADMITS A MEMBER OF THE SITE'S ORGANIZATION, so the row coming back
-	// proves nothing about the stamp: it comes back naming its real owner, and the handler's
-	// comparison of the two is what refuses a forged owner who is a member.
-	t.Run("a member of the site's organization reads the row, naming its real owner", func(t *testing.T) {
+	// proves nothing about the stamp. The read the surfaces share compares the row's owner
+	// with the stamp (readSiteAsOwner), so a forged owner who is a member reads as no site
+	// there, and the handler's own comparison stays behind it.
+	t.Run("a member of the site's organization is no owner of it", func(t *testing.T) {
+		call, err := langparser.RenderCall("siteById", map[string]any{"siteId": on})
+		require.NoError(t, err)
+		result, err := eng.Execute(memql.ContextWithFreshRead(auth.ContextWithUserActor(ctx, world.member)), "query "+call)
+		require.NoError(t, err)
+		require.Len(t, memql.MaterializeRows(result), 1, "the account arm no longer admits a member; the comparison is then belt and braces")
 		site, err := surface.SiteAsOwner(ctx, on, world.member)
 		require.NoError(t, err)
-		require.NotNil(t, site, "the account arm no longer admits a member; the comparison is then belt and braces")
-		require.Equal(t, world.owner, site.OwnerUserID)
+		require.Nil(t, site, "a stamp naming a member of the site's account was taken for its owner")
 	})
 
 	t.Run("a stranger reads nothing", func(t *testing.T) {

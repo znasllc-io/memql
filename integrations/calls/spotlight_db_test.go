@@ -202,10 +202,10 @@ func TestSpotlightAgentHostUsesSameProjectionAndControlScope(t *testing.T) {
 	raw, err = cw.svc.Agent(ctx, cw.ref, token, callrules.AgentRequest{Action: "session"})
 	require.NoError(t, err)
 	require.Equal(t, human.Spotlight, raw.(callrules.SeatCall).Spotlight)
-	d, err := cw.svc.store.delegation(ctx, cw.owner, grantID)
+	d, err := cw.svc.store.delegation(ctx, cw.owner, "", grantID)
 	require.NoError(t, err)
 	d.State.Request.Scopes = []string{"read", "host"}
-	require.NoError(t, cw.svc.store.saveDelegation(ctx, cw.owner, d, cw.clock.Now()))
+	require.NoError(t, cw.svc.store.saveDelegation(ctx, cw.owner, "", d, cw.clock.Now()))
 	_, err = cw.svc.Agent(ctx, cw.ref, token, req)
 	require.ErrorContains(t, err, "delegation_scope")
 }

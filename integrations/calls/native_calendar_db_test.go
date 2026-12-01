@@ -27,7 +27,7 @@ func TestNativeCalendarLinkedProjectionAndConflicts(t *testing.T) {
 		t.Helper()
 		holder := cw.host()
 		key := holder.KeyID
-		host, err := cw.calls.store.publicHost(ctx, cw.owner, cw.site)
+		host, err := cw.calls.store.publicHost(ctx, cw.owner, "", cw.site)
 		require.NoError(t, err)
 		link, err := cw.calls.store.platformLinks().Create(ctx, callkeylinks.PlatformLink{UserID: platformUser, Origin: "https://" + host, SiteID: cw.site, SiteOwnerID: cw.owner, KeyID: key, KeyLabel: "test"})
 		require.NoError(t, err)
@@ -74,7 +74,7 @@ func TestNativeCalendarLinkedProjectionAndConflicts(t *testing.T) {
 	require.Equal(t, 3, cw.versions(nativeEventConcept, copyID))
 	cw.mutate(auth.ContextWithUserActor(ctx, platformUser), "createCalendarEvent", map[string]any{"title": "Private fixture", "startsAt": start.Format(time.RFC3339), "endsAt": start.Add(time.Hour).Format(time.RFC3339)})
 	booked := newBooking{ID: id.NewShortId(), SiteID: cw.site, KeyID: secondKey, Title: "Personal reservation", Start: event.Start, End: event.End, GuestDigest: strings.Repeat("1", 64), HostDigest: strings.Repeat("2", 64), CalendarUID: id.NewShortId()}
-	require.NoError(t, cw.calls.store.createBooking(ctx, cw.owner, booked, cw.clock.Now()))
+	require.NoError(t, cw.calls.store.createBooking(ctx, cw.owner, "", booked, cw.clock.Now()))
 	busy, err = cw.svc.nativeCalendarBusy(ctx, cw.ref, key, start, event.End, nil)
 	require.NoError(t, err)
 	require.Equal(t, []callrules.Interval{{Start: start, End: event.End}}, busy, "private event and the other key's unprojected booking must both hold time")
@@ -94,7 +94,7 @@ func TestNativeCalendarLinkedProjectionAndConflicts(t *testing.T) {
 	require.ErrorIs(t, err, errCalendarDisconnected)
 	_, err = cw.eng.Execute(actor, `mutation deleteCalendarEvent(eventId:"`+copyID+`")`)
 	require.NoError(t, err)
-	host, err := cw.calls.store.publicHost(ctx, cw.owner, cw.site)
+	host, err := cw.calls.store.publicHost(ctx, cw.owner, "", cw.site)
 	require.NoError(t, err)
 	relinked, err := links.Create(ctx, callkeylinks.PlatformLink{UserID: platformUser, Origin: "https://" + host, SiteID: cw.site, SiteOwnerID: cw.owner, KeyID: key, KeyLabel: "test"})
 	require.NoError(t, err)

@@ -220,7 +220,7 @@ func nativeSignalAwaitClosed(t *testing.T, connection *websocket.Conn) {
 func nativeSignalValidationPreservesActive(t *testing.T, cw *callWorld, base, token, roomID string, control *lksdk.RoomServiceClient) {
 	t.Helper()
 	ctx := context.Background()
-	room, e := cw.svc.store.roomByID(ctx, cw.owner, roomID)
+	room, e := cw.svc.store.roomByID(ctx, cw.owner, "", roomID)
 	require.NoError(t, e)
 	require.NotNil(t, room)
 	before, e := cw.svc.store.mediaSignals(ctx, *room)
@@ -282,7 +282,7 @@ func nativeSignalAssertDeniedAndClear(t *testing.T, cw *callWorld, base, roomID 
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
-	room, e := cw.svc.store.roomByID(ctx, cw.owner, roomID)
+	room, e := cw.svc.store.roomByID(ctx, cw.owner, "", roomID)
 	require.NoError(t, e)
 	people, e := control.ListParticipants(ctx, &livekit.ListParticipantsRequest{Room: room.MediaRoom})
 	if (e != nil && !isNotFound(e)) || len(people.GetParticipants()) != 0 {
@@ -299,7 +299,7 @@ func TestMediaSignalLiveNativeCredentialRevocationAndConnectedValidation(t *test
 	nativeLocalSignalConfigure(t, cw, credential)
 	ctx := context.Background()
 	_, started := cw.started("Native fixture host")
-	room, e := cw.svc.store.roomByID(ctx, cw.owner, started.Call.ID)
+	room, e := cw.svc.store.roomByID(ctx, cw.owner, "", started.Call.ID)
 	require.NoError(t, e)
 	nativeLocalSignalRoomCleanup(t, control, room.MediaRoom)
 	first := accountRegister(t, cw, newSoftwareAuthenticator(t))
@@ -346,7 +346,7 @@ func TestMediaSignalLiveNativeDelegationRevocation(t *testing.T) {
 	result, e := delegationTestAgent(t, cw, cw.svc, ctx, cw.ref, agent, callrules.AgentRequest{Action: "start", IdempotencyKey: "live-native-agent-start", QuoteID: quoted.(*callrules.CallQuote).QuoteID, Name: "Native fixture agent", Terms: callrules.AgentTermsVersion, Participation: "adults_only"})
 	require.NoError(t, e)
 	started := result.(callrules.StartResult)
-	room, e := cw.svc.store.roomByID(ctx, cw.owner, started.Call.ID)
+	room, e := cw.svc.store.roomByID(ctx, cw.owner, "", started.Call.ID)
 	require.NoError(t, e)
 	nativeLocalSignalRoomCleanup(t, control, room.MediaRoom)
 	h := httptest.NewServer(server.NewMediaSignalHandler(cw.svc))

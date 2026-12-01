@@ -38,12 +38,12 @@ func questionFromRow(row map[string]any, body bool) (*questionRow, error) {
 	}
 	return q, nil
 }
-func (s *Store) questionQuery(ctx context.Context, owner, name string, args map[string]any, cursor string) ([]map[string]any, string, error) {
+func (s *Store) questionQuery(ctx context.Context, owner, siteAccount, name string, args map[string]any, cursor string) ([]map[string]any, string, error) {
 	call, e := langparser.RenderCall(name, args)
 	if e != nil {
 		return nil, "", accountRefusal("questions_unavailable")
 	}
-	owned, ok := asOwner(auth.ContextWithInternalOrigin(memql.ContextWithFreshRead(ctx)), owner)
+	owned, ok := asOwner(auth.ContextWithInternalOrigin(memql.ContextWithFreshRead(ctx)), owner, siteAccount)
 	if !ok {
 		return nil, "", errNoOwner
 	}
@@ -61,13 +61,13 @@ func (s *Store) questionQuery(ctx context.Context, owner, name string, args map[
 	}
 	return rows, next, nil
 }
-func (s *Store) questionInventory(ctx context.Context, owner, site, room string) ([]*questionRow, error) {
+func (s *Store) questionInventory(ctx context.Context, owner, siteAccount, site, room string) ([]*questionRow, error) {
 	rows := []*questionRow{}
 	cursor := ""
 	seen := map[string]bool{}
 	cursors := map[string]bool{}
 	for range 101 {
-		page, next, e := s.questionQuery(ctx, owner, "callsQuestionInventory", map[string]any{"siteId": site, "roomId": room}, cursor)
+		page, next, e := s.questionQuery(ctx, owner, siteAccount, "callsQuestionInventory", map[string]any{"siteId": site, "roomId": room}, cursor)
 		if e != nil {
 			return nil, e
 		}
@@ -93,15 +93,15 @@ func (s *Store) questionInventory(ctx context.Context, owner, site, room string)
 	}
 	return nil, accountRefusal("questions_unavailable")
 }
-func (s *Store) question(ctx context.Context, owner, id string) (*questionRow, error) {
-	rows, next, e := s.questionQuery(ctx, owner, "callsQuestionById", map[string]any{"id": id}, "")
+func (s *Store) question(ctx context.Context, owner, siteAccount, id string) (*questionRow, error) {
+	rows, next, e := s.questionQuery(ctx, owner, siteAccount, "callsQuestionById", map[string]any{"id": id}, "")
 	if e != nil {
 		return nil, e
 	}
 	// A full native page can carry a continuation even for an exact-ID query.
 	// Consume its terminal empty page instead of treating a cursor as another row.
 	if next != "" {
-		extra, tail, e := s.questionQuery(ctx, owner, "callsQuestionById", map[string]any{"id": id}, next)
+		extra, tail, e := s.questionQuery(ctx, owner, siteAccount, "callsQuestionById", map[string]any{"id": id}, next)
 		if e != nil {
 			return nil, e
 		}
@@ -124,11 +124,11 @@ func (s *Store) question(ctx context.Context, owner, id string) (*questionRow, e
 	}
 	return q, nil
 }
-func (s *Store) questionPage(ctx context.Context, owner string, ids []string, cursor string) ([]*questionRow, string, error) {
+func (s *Store) questionPage(ctx context.Context, owner, siteAccount string, ids []string, cursor string) ([]*questionRow, string, error) {
 	if len(ids) == 0 && cursor == "" {
 		return []*questionRow{}, "", nil
 	}
-	page, next, e := s.questionQuery(ctx, owner, "callsQuestionPage", map[string]any{"ids": ids}, cursor)
+	page, next, e := s.questionQuery(ctx, owner, siteAccount, "callsQuestionPage", map[string]any{"ids": ids}, cursor)
 	if e != nil {
 		return nil, "", e
 	}
@@ -150,7 +150,7 @@ func (s *Store) questionPage(ctx context.Context, owner string, ids []string, cu
 	}
 	return out, next, nil
 }
-func (s *Store) saveQuestion(ctx context.Context, owner string, q *questionRow, now time.Time) error {
+func (s *Store) saveQuestion(ctx context.Context, owner, siteAccount string, q *questionRow, now time.Time) error {
 	data, e := json.Marshal(q.State)
 	if e != nil || len(data) > 8192 || q.Revision < 1 || q.Revision > 3 || !now.Before(q.ExpiresAt) {
 		return accountRefusal("questions_unavailable")
@@ -164,7 +164,7 @@ func (s *Store) saveQuestion(ctx context.Context, owner string, q *questionRow, 
 	if !q.Version.IsZero() {
 		fence = at(questionConcept, q.ID, q.Version)
 	}
-	e = s.writeAs(auth.ContextWithInternalOrigin(ctx), owner, fence, "temporary moderated question", call, e)
+	e = s.writeAs(auth.ContextWithInternalOrigin(ctx), owner, siteAccount, fence, "temporary moderated question", call, e)
 	if e == nil {
 		q.Version = version
 	}

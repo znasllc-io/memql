@@ -95,7 +95,7 @@ func (s *Service) Resource(ctx context.Context, site callrules.SiteRef, token st
 			return empty, err
 		}
 	}
-	d, err := s.store.resourceState(fresh, site.OwnerUserID, site.SiteID, h.row.KeyID)
+	d, err := s.store.resourceState(fresh, site.OwnerUserID, site.AccountID, site.SiteID, h.row.KeyID)
 	if err != nil {
 		return empty, err
 	}
@@ -328,7 +328,7 @@ func (s *Service) startResource(ctx context.Context, h keyHolder, d *resourceRow
 	if server == nil || server.State != "active" {
 		return empty, resourceRefusal("resource_capacity")
 	}
-	policy, err := s.store.PolicyFor(ctx, h.site.OwnerUserID, h.site.SiteID)
+	policy, err := s.store.PolicyFor(ctx, h.site.OwnerUserID, h.site.AccountID, h.site.SiteID)
 	if err != nil {
 		return empty, err
 	}
@@ -384,7 +384,7 @@ func (s *Service) startResource(ctx context.Context, h keyHolder, d *resourceRow
 	if err = s.store.saveResourceState(ctx, d, now); err != nil {
 		return empty, err
 	}
-	if err = s.store.createSeat(ctx, h.site.OwnerUserID, newSeat{ID: l.SeatID, SiteID: h.site.SiteID, RoomID: room.ID, Identity: identity, Kind: string(callrules.KindAgent), DisplayName: source.Label, Status: seatAdmitted, KeyID: h.row.KeyID, CredentialID: h.row.CredentialID, JoinedAt: now}, now); err != nil {
+	if err = s.store.createSeat(ctx, h.site.OwnerUserID, h.site.AccountID, newSeat{ID: l.SeatID, SiteID: h.site.SiteID, RoomID: room.ID, Identity: identity, Kind: string(callrules.KindAgent), DisplayName: source.Label, Status: seatAdmitted, KeyID: h.row.KeyID, CredentialID: h.row.CredentialID, JoinedAt: now}, now); err != nil {
 		return empty, err
 	}
 	return s.finishResourceStart(ctx, d, len(d.State.Leases)-1, room, *source)
@@ -393,7 +393,7 @@ func (s *Service) startResource(ctx context.Context, h keyHolder, d *resourceRow
 func (s *Service) finishResourceStart(ctx context.Context, d *resourceRow, index int, room roomRow, source callrules.ResourceInfo) (callrules.ResourceResult, error) {
 	var empty callrules.ResourceResult
 	l := &d.State.Leases[index]
-	seat, err := s.store.seatByID(ctx, d.State.OwnerUserID, l.SeatID)
+	seat, err := s.store.seatByID(ctx, d.State.OwnerUserID, d.AccountID, l.SeatID)
 	if err != nil {
 		return empty, err
 	}
@@ -446,7 +446,7 @@ func (s *Service) StopRoomResources(ctx context.Context, room roomRow) error {
 	}
 	defer release()
 	fresh := memql.ContextWithFreshRead(ctx)
-	current, err := s.store.roomByID(fresh, room.OwnerUserID, room.ID)
+	current, err := s.store.roomByID(fresh, room.OwnerUserID, room.AccountID, room.ID)
 	if err != nil {
 		return err
 	}
@@ -454,7 +454,7 @@ func (s *Service) StopRoomResources(ctx context.Context, room roomRow) error {
 		return resourceRefusal("resource_state_changed")
 	}
 	room = *current
-	d, err := s.store.resourceState(fresh, room.OwnerUserID, room.SiteID, room.KeyID)
+	d, err := s.store.resourceState(fresh, room.OwnerUserID, room.AccountID, room.SiteID, room.KeyID)
 	if err != nil {
 		return err
 	}
@@ -525,7 +525,7 @@ func (s *Service) reconcileResourceLeases(ctx context.Context, snapshot *resourc
 	closing := map[string]bool{}
 	for _, intent := range snapshot.State.ClosingRooms {
 		closing[intent.RoomID] = true
-		room, err := s.store.roomByID(ctx, snapshot.State.OwnerUserID, intent.RoomID)
+		room, err := s.store.roomByID(ctx, snapshot.State.OwnerUserID, snapshot.AccountID, intent.RoomID)
 		if err == nil {
 			if room == nil || !intent.matches(*room) {
 				err = resourceRefusal("resource_state_changed")
@@ -557,7 +557,7 @@ func (s *Service) projectLegacyResources(ctx context.Context, snapshot *resource
 	}
 	defer release()
 	fresh := memql.ContextWithFreshRead(ctx)
-	current, err := s.store.resourceState(fresh, snapshot.State.OwnerUserID, snapshot.SiteID, snapshot.KeyID)
+	current, err := s.store.resourceState(fresh, snapshot.State.OwnerUserID, snapshot.AccountID, snapshot.SiteID, snapshot.KeyID)
 	if err != nil {
 		return err
 	}
@@ -567,7 +567,7 @@ func (s *Service) projectLegacyResources(ctx context.Context, snapshot *resource
 	return s.store.saveResourceState(fresh, current, s.now())
 }
 func (s *Service) reconcileResource(ctx context.Context, snapshot *resourceRow, prior resourceLease) error {
-	room, err := s.store.roomByID(ctx, snapshot.State.OwnerUserID, prior.RoomID)
+	room, err := s.store.roomByID(ctx, snapshot.State.OwnerUserID, snapshot.AccountID, prior.RoomID)
 	if err != nil {
 		return err
 	}
@@ -582,11 +582,11 @@ func (s *Service) reconcileResource(ctx context.Context, snapshot *resourceRow, 
 		}
 		defer release()
 		fresh := memql.ContextWithFreshRead(ctx)
-		d, err := s.store.resourceState(fresh, snapshot.State.OwnerUserID, snapshot.SiteID, snapshot.KeyID)
+		d, err := s.store.resourceState(fresh, snapshot.State.OwnerUserID, snapshot.AccountID, snapshot.SiteID, snapshot.KeyID)
 		if err != nil {
 			return err
 		}
-		room, err = s.store.roomByID(fresh, snapshot.State.OwnerUserID, prior.RoomID)
+		room, err = s.store.roomByID(fresh, snapshot.State.OwnerUserID, snapshot.AccountID, prior.RoomID)
 		if err != nil {
 			return err
 		}
@@ -603,7 +603,7 @@ func (s *Service) reconcileResource(ctx context.Context, snapshot *resourceRow, 
 				stop = true
 				d.State.Leases[i].StoppedReason = "unsupported_track_isolation"
 			}
-			seat, e := s.store.seatByID(fresh, d.State.OwnerUserID, l.SeatID)
+			seat, e := s.store.seatByID(fresh, d.State.OwnerUserID, d.AccountID, l.SeatID)
 			if e != nil {
 				return e
 			}
@@ -611,7 +611,7 @@ func (s *Service) reconcileResource(ctx context.Context, snapshot *resourceRow, 
 				stop = true
 			}
 			if seat != nil && seat.CredentialID != "" {
-				credential, e := s.store.authenticationBinding(fresh, d.State.OwnerUserID, seat.CredentialID)
+				credential, e := s.store.authenticationBinding(fresh, d.State.OwnerUserID, d.AccountID, seat.CredentialID)
 				if e != nil {
 					return e
 				}
@@ -620,7 +620,7 @@ func (s *Service) reconcileResource(ctx context.Context, snapshot *resourceRow, 
 				}
 			}
 			if l.GrantID != "" {
-				grant, e := s.store.delegation(fresh, d.State.OwnerUserID, l.GrantID)
+				grant, e := s.store.delegation(fresh, d.State.OwnerUserID, d.AccountID, l.GrantID)
 				if e != nil {
 					return e
 				}
@@ -666,7 +666,7 @@ func (s *Service) reconcileResource(ctx context.Context, snapshot *resourceRow, 
 				// A human's later screen-share ownership is a durable override of an
 				// automated source, not only a mute that its next start may undo.
 				if room.ShareSeatID != "" && room.ShareSeatID != l.SeatID {
-					presenter, e := s.store.seatByID(fresh, d.State.OwnerUserID, room.ShareSeatID)
+					presenter, e := s.store.seatByID(fresh, d.State.OwnerUserID, d.AccountID, room.ShareSeatID)
 					if e != nil {
 						return e
 					}
@@ -764,7 +764,7 @@ func (s *Service) stopHostedResource(ctx context.Context, sess callrules.Session
 	if err = s.delegatedEffectAllowed(fresh, current.site, current.seat.KeyID); err != nil {
 		return false, err
 	}
-	d, err := s.store.resourceState(fresh, room.OwnerUserID, room.SiteID, room.KeyID)
+	d, err := s.store.resourceState(fresh, room.OwnerUserID, room.AccountID, room.SiteID, room.KeyID)
 	if err != nil {
 		return false, err
 	}
@@ -795,7 +795,7 @@ func (s *Service) resourceDelegationAllowed(ctx context.Context, h keyHolder, re
 	if !ok {
 		return nil
 	}
-	d, err := s.store.delegation(ctx, h.site.OwnerUserID, grant)
+	d, err := s.store.delegation(ctx, h.site.OwnerUserID, h.site.AccountID, grant)
 	if err != nil {
 		return err
 	}

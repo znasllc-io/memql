@@ -47,10 +47,12 @@ var shopperExtensionWriteFailures = promauto.NewCounterVec(prometheus.CounterOpt
 //
 // So this handler re-derives everything from the graph:
 //
-//  1. THE OWNER IS SELF-CHECKING. The site row is read UNDER the named
-//     user's own actor, and v1:platform:site is composite-owner tier, so a
-//     user who does not own that site reads ZERO ROWS. A forged owner
-//     refuses itself, with no comparison written down to get wrong.
+//  1. THE OWNER IS CHECKED, NOT BELIEVED. The site row is read UNDER the
+//     named user's own actor and is no site unless the row's own owner is
+//     that user (app, readSiteAsOwner), because v1:platform:site also admits
+//     a member of the site's account. A forged owner refuses itself. An owner
+//     the site's client account does not count is read under a borrow marked
+//     for that account (readSiteAsOwner says why).
 //  2. THE SURFACE MUST BE ON, on the row, not in the header.
 //  3. THE STORE MUST BE ONE THE SITE IS BOUND TO -- binding.storeId or
 //     previewBinding.storeId -- so a stamp cannot aim a row at somebody

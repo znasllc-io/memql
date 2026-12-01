@@ -69,9 +69,11 @@ import (
 // THE OWNER'S AUTHORITY IS READ ONCE, RIGHT BEFORE IT IS LENT. A call reads the site and
 // its package under the owner just ahead of running the construct, which already pays for
 // that authority, and answers 404 if the owner cannot read them. That is what closes a
-// tied site whose owner left its organization. The other four requests never lend it, so
-// such a site still unlocks, still lets guests in and still says who is in, and nothing
-// gated runs.
+// tied site whose owner, one of its client's own people, left its organization; an owner
+// from the primary side whom the account does not count is read under a borrow marked
+// for the site's account instead (app, readSiteAsOwner). The other four requests never
+// lend it, so such a site still unlocks, still lets guests in and still says who is in,
+// and nothing gated runs.
 //
 // # What a session is and is not
 //
@@ -296,8 +298,9 @@ type AccessStore interface {
 	// ended session still answers.
 	SessionByTokenHash(ctx context.Context, tokenHash string) (*AccessSession, error)
 	// CreateSession writes a session under the site's owner, minting an id when in has
-	// none.
-	CreateSession(ctx context.Context, owner string, in AccessSession, tokenHash string) error
+	// none. account is the account the site records: the session is a record of the site
+	// and is filed in it, so the owner's borrow is marked as unattended work for it.
+	CreateSession(ctx context.Context, owner, account string, in AccessSession, tokenHash string) error
 	// EndSession marks a session as left.
 	EndSession(ctx context.Context, sessionID string, at time.Time) error
 }
@@ -550,7 +553,7 @@ func (h *AccessHandler) openSession(w http.ResponseWriter, r *http.Request, site
 		return accessResultRefused
 	}
 	session := AccessSession{SiteID: site.ID, CodeID: code.ID, Generation: code.Generation, IssuedAt: issuedAt}
-	if err := h.store.CreateSession(r.Context(), site.OwnerUserID, session, digest); err != nil {
+	if err := h.store.CreateSession(r.Context(), site.OwnerUserID, site.AccountID, session, digest); err != nil {
 		h.logger.Warn("access surface: writing a session failed",
 			"component", "server", "site", site.ID, "err", err)
 		writeAccessJSON(w, http.StatusBadGateway, accessBodyRefused)
@@ -834,9 +837,13 @@ func (h *AccessHandler) serveCall(w http.ResponseWriter, r *http.Request, stamp 
 	// THE OWNER HAS TO BE ABLE TO SEE WHAT THEY ARE ABOUT TO LEND, asked last, because it
 	// costs what resolving that person costs and everything above can say no for less. It
 	// is what closes a tied site whose owner left its organization: the site reads as zero
-	// rows under them, and a construct would run under somebody with no standing here. The
-	// row is held to the one the cluster read, and the construct's domain to the list they
-	// can see, so this cannot lend authority over anything but what was just decided on.
+	// rows under them, and a construct would run under somebody with no standing here. An
+	// owner from the primary side whom the site's account does not count is the exception:
+	// nothing changes a row's owner, so the read is made again under a borrow marked for
+	// the site's account (app, readSiteAsOwner), and the site's own work goes on in their
+	// name while they read none of it in their own session. The row is held to the one the
+	// cluster read, and the construct's domain to the list they can see, so this cannot lend
+	// authority over anything but what was just decided on.
 	owned, err := h.store.SiteAsOwner(r.Context(), site.ID, site.OwnerUserID)
 	if err != nil {
 		h.logger.Warn("access surface: reading the site under its owner failed",

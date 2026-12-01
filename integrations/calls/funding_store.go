@@ -69,9 +69,9 @@ func simulationWalletFrom(row map[string]any) (*simulationWalletEntry, error) {
 	return e, nil
 }
 
-func (s *Service) simulatedWallet(ctx context.Context, owner, siteID, keyID string) (*simulationWalletEntry, error) {
+func (s *Service) simulatedWallet(ctx context.Context, owner, siteAccount, siteID, keyID string) (*simulationWalletEntry, error) {
 	call, err := langparser.RenderCall("callsSimulatedWalletLatest", map[string]any{"siteId": siteID, "keyId": keyID})
-	rows, err := s.store.readAs(auth.ContextWithInternalOrigin(ctx), owner, "the simulated wallet", call, err)
+	rows, err := s.store.readAs(auth.ContextWithInternalOrigin(ctx), owner, siteAccount, "the simulated wallet", call, err)
 	if err != nil || len(rows) == 0 {
 		return nil, err
 	}
@@ -85,16 +85,16 @@ func (s *Service) simulatedWallet(ctx context.Context, owner, siteID, keyID stri
 	return entry, nil
 }
 
-func (s *Store) simulatedWalletEntryByID(ctx context.Context, owner, id string) (*simulationWalletEntry, error) {
+func (s *Store) simulatedWalletEntryByID(ctx context.Context, owner, siteAccount, id string) (*simulationWalletEntry, error) {
 	call, err := langparser.RenderCall("callsSimulatedWalletEntryById", map[string]any{"id": id})
-	rows, err := s.readAs(auth.ContextWithInternalOrigin(ctx), owner, "the simulated funding receipt", call, err)
+	rows, err := s.readAs(auth.ContextWithInternalOrigin(ctx), owner, siteAccount, "the simulated funding receipt", call, err)
 	if err != nil || len(rows) == 0 {
 		return nil, err
 	}
 	return simulationWalletFrom(rows[0])
 }
 
-func (s *Store) createSimulatedWalletEntry(ctx context.Context, owner string, e simulationWalletEntry) error {
+func (s *Store) createSimulatedWalletEntry(ctx context.Context, owner, siteAccount string, e simulationWalletEntry) error {
 	args := map[string]any{"entryId": e.ID, "siteId": e.SiteID, "keyId": e.KeyID, "kind": e.Kind, "requestDigest": e.RequestDigest, "balanceCents": e.BalanceCents, "creditedCents": e.CreditedCents, "debitedCents": e.DebitedCents, "usageRemainderUnits": e.UsageRemainderUnits, "versionTime": versionStamp(e.Version)}
 	if e.Plan != "" {
 		args["plan"] = e.Plan
@@ -105,5 +105,5 @@ func (s *Store) createSimulatedWalletEntry(ctx context.Context, owner string, e 
 		args["passTotalSeconds"], args["passDailySeconds"], args["passMaxPeople"] = p.TotalSeconds, p.DailySeconds, p.MaxPeople
 	}
 	call, err := langparser.RenderCall("createCallsSimulatedWalletEntry", args)
-	return s.writeAs(auth.ContextWithInternalOrigin(ctx), owner, absent(simulationWalletConcept, e.ID), "the simulated funding receipt", call, err)
+	return s.writeAs(auth.ContextWithInternalOrigin(ctx), owner, siteAccount, absent(simulationWalletConcept, e.ID), "the simulated funding receipt", call, err)
 }

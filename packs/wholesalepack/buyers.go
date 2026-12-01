@@ -126,8 +126,11 @@ func (p *Provider) addBuyer(ctx context.Context, args map[string]any, _ int) ([]
 	applicationID := staffApplicationPrefix + id.NewShortId()
 	// A NEW ID, AND STILL FENCED ON "ROW ABSENT": the write runs at internal
 	// origin, which the row gate does not owner-check, so it must never land on
-	// a row that exists.
-	fenced := memql.ContextWithRowVersionFence(auth.ContextWithUserActor(ctx, owner), applicationConcept, applicationID, time.Time{})
+	// a row that exists. Written as the site's owner, marked for the site's
+	// account (merchantContext): the person adding the buyer was judged by
+	// their own read of the site, and the site's owner can be outside its
+	// account.
+	fenced := memql.ContextWithRowVersionFence(merchantContext(ctx, owner, trimmed(site["accountId"])), applicationConcept, applicationID, time.Time{})
 	if err := p.write(fenced, "createApplicationRow", map[string]any{
 		"applicationId":  applicationID,
 		"ownerUserId":    owner,

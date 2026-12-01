@@ -74,7 +74,7 @@ func (s *Service) RenameCall(ctx context.Context, sess callrules.Session, raw, i
 	if room.Title == title {
 		return title, nil
 	}
-	if err := s.store.updateRoom(fresh, h.site.OwnerUserID, room, map[string]any{"title": title}, memql.VersionTimeAfter(room.Version, s.now())); err != nil {
+	if err := s.store.updateRoom(fresh, h.site.OwnerUserID, h.site.AccountID, room, map[string]any{"title": title}, memql.VersionTimeAfter(room.Version, s.now())); err != nil {
 		return "", err
 	}
 	return title, nil

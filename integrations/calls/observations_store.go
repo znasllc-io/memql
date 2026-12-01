@@ -78,9 +78,9 @@ func validObservationJournal(j *observationJournal) bool {
 	}
 	return true
 }
-func (s *Store) observationState(ctx context.Context, owner, site, room string) (*observationJournal, error) {
+func (s *Store) observationState(ctx context.Context, owner, siteAccount, site, room string) (*observationJournal, error) {
 	call, e := langparser.RenderCall("callsObservationById", map[string]any{"id": room})
-	rows, e := s.readAs(auth.ContextWithInternalOrigin(memql.ContextWithFreshRead(ctx)), owner, "observation consent metadata", call, e)
+	rows, e := s.readAs(auth.ContextWithInternalOrigin(memql.ContextWithFreshRead(ctx)), owner, siteAccount, "observation consent metadata", call, e)
 	if e != nil {
 		return nil, e
 	}
@@ -98,7 +98,7 @@ func (s *Store) observationState(ctx context.Context, owner, site, room string) 
 	j.Version = rowTime(rows[0], "createdAt")
 	return &j, nil
 }
-func (s *Store) saveObservation(ctx context.Context, owner string, j *observationJournal, now time.Time) error {
+func (s *Store) saveObservation(ctx context.Context, owner, siteAccount string, j *observationJournal, now time.Time) error {
 	raw, e := json.Marshal(j)
 	if e != nil || len(raw) > 524288 || !validObservationJournal(j) {
 		return accountRefusal("observations_limit")
@@ -109,7 +109,7 @@ func (s *Store) saveObservation(ctx context.Context, owner string, j *observatio
 	if !j.Version.IsZero() {
 		fence = at(observationConcept, j.ID, j.Version)
 	}
-	e = s.writeAs(auth.ContextWithInternalOrigin(ctx), owner, fence, "observation consent metadata", call, e)
+	e = s.writeAs(auth.ContextWithInternalOrigin(ctx), owner, siteAccount, fence, "observation consent metadata", call, e)
 	if e == nil {
 		j.Version = v
 	}

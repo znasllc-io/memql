@@ -29,7 +29,7 @@ func (s *Service) callkeyCalendarWindow(ctx context.Context, site callrules.Site
 	if holder.row.KeyID != req.AccountID {
 		return out, fundingConflict("account_changed")
 	}
-	key, err := s.store.keyByID(fresh, site.OwnerUserID, holder.row.KeyID)
+	key, err := s.store.keyByID(fresh, site.OwnerUserID, site.AccountID, holder.row.KeyID)
 	if err != nil {
 		return out, err
 	}
@@ -39,7 +39,7 @@ func (s *Service) callkeyCalendarWindow(ctx context.Context, site callrules.Site
 	if _, agent := ctx.Value(agentCallContext{}).(string); agent {
 		return out, callrules.ErrForbidden
 	}
-	child, err := s.store.familyForSession(fresh, site.OwnerUserID, site.SiteID, holder.row.ID)
+	child, err := s.store.familyForSession(fresh, site.OwnerUserID, site.AccountID, site.SiteID, holder.row.ID)
 	if err != nil {
 		return out, err
 	}
@@ -53,7 +53,7 @@ func (s *Service) callkeyCalendarWindow(ctx context.Context, site callrules.Site
 		state := historySync{SiteID: site.SiteID, KeyID: key.ID, Phase: source}
 		seen := map[string]bool{}
 		for {
-			page, next, err := s.store.scopedHistorySources(fresh, site.OwnerUserID, state, args)
+			page, next, err := s.store.scopedHistorySources(fresh, site.OwnerUserID, site.AccountID, state, args)
 			if err != nil {
 				return out, err
 			}
@@ -130,7 +130,7 @@ func (s *Service) callkeyCalendarWindow(ctx context.Context, site callrules.Site
 // earlier purge receipt; after physical deletion only the opaque receipt
 // remains to suppress reconstruction from operational bookings and rooms.
 func (s *Service) calendarHistoryHidden(ctx context.Context, h keyHolder, id string) (bool, error) {
-	row, err := s.store.historyByID(ctx, h.site.OwnerUserID, id)
+	row, err := s.store.historyByID(ctx, h.site.OwnerUserID, h.site.AccountID, id)
 	if err != nil {
 		return false, err
 	}
@@ -140,7 +140,7 @@ func (s *Service) calendarHistoryHidden(ctx context.Context, h keyHolder, id str
 		}
 		return !row.ArchivedAt.IsZero(), nil
 	}
-	receipt, err := s.store.historyReceiptByID(ctx, h.site.OwnerUserID, id)
+	receipt, err := s.store.historyReceiptByID(ctx, h.site.OwnerUserID, h.site.AccountID, id)
 	if err != nil || receipt == nil {
 		return false, err
 	}
@@ -167,7 +167,7 @@ func (s *Service) callkeyCalendarSource(ctx context.Context, h keyHolder, phase 
 			return &callrules.CalendarCall{ID: historyID(h.pepper, h.site.SiteID, h.row.KeyID, "booking", b.ID), Kind: "booking", Role: "host", Status: status, Title: callTitle(b.Title, b.Start), Start: b.Start, End: &b.End}, nil
 		}
 		var err error
-		room, err = s.store.roomByID(ctx, h.site.OwnerUserID, b.RoomID)
+		room, err = s.store.roomByID(ctx, h.site.OwnerUserID, h.site.AccountID, b.RoomID)
 		if err != nil || room == nil {
 			return nil, err
 		}
@@ -184,7 +184,7 @@ func (s *Service) callkeyCalendarSource(ctx context.Context, h keyHolder, phase 
 			return nil, nil
 		}
 		var err error
-		room, err = s.store.roomByID(ctx, h.site.OwnerUserID, seat.RoomID)
+		room, err = s.store.roomByID(ctx, h.site.OwnerUserID, h.site.AccountID, seat.RoomID)
 		if err != nil || room == nil {
 			return nil, err
 		}

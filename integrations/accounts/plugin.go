@@ -3,8 +3,9 @@ package accounts
 // The accounts plug-in: the two reads behind the Accounts app's inventory part
 // (account row ownership, design record 2026-11-12, section H), the account
 // export's calls (account export, design record 2026-11-12, sections F and H),
-// the move calls, and client approval, the cluster owner's one-time action
-// (client approval design 2026-11-28, step 1; approval.go).
+// the move calls, client approval, the cluster owner's one-time action
+// (client approval design 2026-11-28, step 1; approval.go), and the people in
+// no account, whom the cluster's owner places (step 4; placement.go).
 //
 // Registered on EVERY node type, for the reason groups is: the builtins are
 // reached from whichever node serves the OS shell's stream, and gating the
@@ -51,7 +52,7 @@ func init() {
 		if e, ok := pctx.Engine.(*memql.MemQLEngine); ok && e != nil {
 			inv.accountAccess = e.AccountBulkAccess
 		}
-		return &Provider{Integration: inv, Exports: wireExports(inv, pctx), Moves: wireMoves(inv, pctx), Approval: wireApproval(pctx), Notices: wireNotices(pctx)}, nil
+		return &Provider{Integration: inv, Exports: wireExports(inv, pctx), Moves: wireMoves(inv, pctx), Approval: wireApproval(pctx), Notices: wireNotices(pctx), Placement: wirePlacement(pctx)}, nil
 	})
 }
 
@@ -78,13 +79,15 @@ type Provider struct {
 	*Exports
 	*Moves    // the move calls (move_builtins.go)
 	*Approval // client approval, the cluster owner's one-time action (approval.go)
-	// The pass that sends the account notices (notices.go).
+	// The pass that sends the account notices (notices.go), and the preview
+	// of an owner change, which words them (owner_change_preview.go).
 	*Notices
+	*Placement // the people in no account, placed by the cluster's owner (placement.go)
 }
 
 // Capabilities implements memql.IntegrationProvider: every half's.
 func (p *Provider) Capabilities() []memql.IntegrationCapability {
-	return append(append(append(append(p.Integration.Capabilities(), p.Exports.exportCapabilities()...), p.Moves.moveCapabilities()...), p.Approval.approvalCapabilities()...), p.Notices.noticeCapabilities()...)
+	return append(append(append(append(append(append(p.Integration.Capabilities(), p.Exports.exportCapabilities()...), p.Moves.moveCapabilities()...), p.Approval.approvalCapabilities()...), p.Notices.noticeCapabilities()...), p.Notices.ownerChangeCapabilities()...), p.Placement.placementCapabilities()...)
 }
 
 // engineWithIntegrations is the concrete engine's registry accessor, which the

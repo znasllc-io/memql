@@ -423,6 +423,56 @@ func AccountUnplacedBuild(args AccountUnplacedArgs) string {
 	return "builtin accountUnplaced()"
 }
 
+// AccountlessPeople -- The people who are in no account, for the cluster's owner to place one by one: {id, name, email, role, listed} per person, by name and then id, and no row when everybody has an account. role is the person's cluster role; listed is whether they were in no account on the day the list was recorded. Writes nothing.
+type AccountlessPeopleArgs struct {
+}
+
+// AccountlessPeople calls the engine builtin accountlessPeople.
+func (qc *QueryClient) AccountlessPeople(ctx context.Context, args AccountlessPeopleArgs) (*Result, error) {
+	call := AccountlessPeopleBuild(args)
+	return qc.executeNamed(ctx, "accountlessPeople", call)
+}
+
+func AccountlessPeopleBuild(args AccountlessPeopleArgs) string {
+	_ = args
+	return "builtin accountlessPeople()"
+}
+
+// AccountlessPlace -- Place one person who is in no account. In the primary account at developer, admin, member or viewer, which also makes their cluster role developer, admin, user or viewer; or in an active client account at admin, member or viewer, and developer only in an account the cluster's owner owns. A client account's owner who is not on the cluster's own staff is told by email. One transaction, audited as account_person_placed. Answers {placed: true}, or a refusal in words: account_placement_refused (the person is no longer waiting, among others), account_role_invalid (owner, or no role of the four), account_owner_required (an account that names no owner) or account_unavailable (an account that is not active).
+type AccountlessPlaceArgs struct {
+	// The person, as accountlessPeople answered them.
+	UserId string
+	// self for the primary account, or a client account as its bare id or v1:accounts:account:<bare>.
+	AccountId string
+	// developer, admin, member or viewer.
+	Role string
+}
+
+// AccountlessPlace calls the engine builtin accountlessPlace.
+func (qc *QueryClient) AccountlessPlace(ctx context.Context, args AccountlessPlaceArgs) (*Result, error) {
+	call := AccountlessPlaceBuild(args)
+	return qc.executeNamed(ctx, "accountlessPlace", call)
+}
+
+func AccountlessPlaceBuild(args AccountlessPlaceArgs) string {
+	var b strings.Builder
+	b.WriteString("builtin accountlessPlace(")
+	b.WriteString("userId: ")
+	b.WriteString(quoteMemQL(args.UserId))
+	if b.Len() > 25 {
+		b.WriteString(", ")
+	}
+	b.WriteString("accountId: ")
+	b.WriteString(quoteMemQL(args.AccountId))
+	if b.Len() > 25 {
+		b.WriteString(", ")
+	}
+	b.WriteString("role: ")
+	b.WriteString(quoteMemQL(args.Role))
+	b.WriteString(")")
+	return b.String()
+}
+
 // ArtifactProbe -- Ask what kind of tree a zip in the caller's Library is (epic memql#4885, D11). Opens it through the same fetch a deploy uses -- the caller's own bytes, expanded by OpenZip under the packages limits, so a zip the deploy would refuse is refused here by the same code -- and answers {isPackage, isBuiltSite, fileCount, totalBytes}. isPackage: memql-package.yaml sits at the root, and the package path takes it from here. isBuiltSite: index.html sits at the root and there is no manifest, and the hand-made path takes it and asks for the kind. Neither: the zip is something else, commonly a folder wrapping the site one level down. fileCount and totalBytes are counted over the opened tree. Writes nothing; the artifact stays exactly the Library row it was.
 type ArtifactProbeArgs struct {
 	// The v1:library:artifact index row of the zip to probe.

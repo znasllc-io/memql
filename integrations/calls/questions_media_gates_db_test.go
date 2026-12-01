@@ -54,7 +54,7 @@ func TestQuestionsMediaSignalGateOrdering(t *testing.T) {
 			cw.media.setPresent(start.Call.ID, person(lease.Identity))
 			require.NoError(t, lease.Confirm(ctx))
 			t.Cleanup(func() { _ = lease.Close(context.Background(), true) })
-			room, err := cw.svc.store.roomByID(ctx, cw.ref.OwnerUserID, start.Call.ID)
+			room, err := cw.svc.store.roomByID(ctx, cw.ref.OwnerUserID, cw.ref.AccountID, start.Call.ID)
 			require.NoError(t, err)
 			all, err := replica.mediaSignalGateKeys(ctx, *room, mediaSignalBinding{})
 			require.NoError(t, err)
