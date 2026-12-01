@@ -517,9 +517,9 @@ func buildClientCallback(redirectURI, code, state string) (string, error) {
 // Rendering + audit helpers
 // -----------------------------------------------------------------------
 
-// renderInspectError maps the verifier's sentinels onto the four messages a
-// person can act on. Each says what to do next; none of them says "invalid"
-// for a state that is merely finished.
+// renderInspectError maps the verifier's sentinels onto the messages a person
+// can act on. Each says what to do next; none of them says "invalid" for a
+// state that is merely finished.
 func (s *Server) renderInspectError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, magiclink.ErrInvalidToken):
@@ -530,6 +530,13 @@ func (s *Server) renderInspectError(w http.ResponseWriter, r *http.Request, err 
 		s.renderLandingProblem(w, r, "Already used", "This sign-in link has already been used. Please request a new one.")
 	case errors.Is(err, magiclink.ErrOAuthCtxCorrupted):
 		s.renderLandingProblem(w, r, "Sign-in error", "We could not complete sign-in. Please request a new link.")
+	case errors.Is(err, magiclink.ErrInvitationNotAcceptable):
+		// The link was issued under an invitation that was withdrawn, spent
+		// or expired since, or lapsed by its account (review R4, finding 3).
+		// Nothing was written; a new link would be refused the same way, so
+		// the page sends the reader to whoever invited them.
+		s.renderLandingProblem(w, r, "Invitation no longer valid",
+			"The invitation this sign-in was for can no longer be accepted. Ask whoever invited you to send a new one.")
 	case isRoleFloorError(err):
 		// Only reachable when the refusal carried no redirect URI to send
 		// the OAuth error envelope to (finishSignIn takes the redirect path

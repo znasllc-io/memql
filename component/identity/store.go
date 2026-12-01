@@ -2278,6 +2278,16 @@ var (
 	ErrInvitationBoundElsewhere = errors.New("identity.store: invitation is bound to another browser")
 )
 
+// ErrInvitationLapsed is the engine's answer for an invitation that names a
+// role in an account and can no longer be accepted: the account is no longer
+// active, or an owner invitation's inviter is no longer the primary owner
+// (component/memql, account_invitation_accept.go, ErrAccountInvitationLapsed).
+// It is permanent: pressing again repeats it. Re-exported here, the one error
+// value and not a copy, so the pages that spend an invitation (web's
+// invitation page, the magic-link verifier) can tell it apart from a read that
+// failed without importing the engine themselves (review R4, finding 6).
+var ErrInvitationLapsed = memqlengine.ErrAccountInvitationLapsed
+
 // BindUserInvitation stamps the browser binding on a user invitation when its
 // invitee presses Continue, and refuses to move one that is already set
 // (memql#4601).

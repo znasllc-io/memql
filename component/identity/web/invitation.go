@@ -173,6 +173,15 @@ const (
 	// the five above are verdicts about the row.
 	InvitationBoundElsewhere InvitationState = "bound-elsewhere"
 	InvitationNotContinued   InvitationState = "not-continued"
+
+	// InvitationLapsed is the accept's own refusal of an invitation the
+	// engine says can no longer be accepted (identity.ErrInvitationLapsed: its
+	// account is no longer active, or an owner invitation's inviter is no
+	// longer the primary owner). Nothing was written and the row is still
+	// pending, but pressing again repeats it, so it has a page of its own
+	// rather than the "try again in a moment" a passing fault gets (review R4,
+	// finding 6).
+	InvitationLapsed InvitationState = "lapsed"
 )
 
 // InvitationResolution is what the wiring layer reports back about a presented
@@ -198,6 +207,14 @@ type InvitationResolution struct {
 	// cluster's default, and the copy says so rather than naming a role the
 	// server never promised.
 	Role string
+	// AccountRole and AccountName say what an invitation that names a role in
+	// an account is for: that role ("owner", "developer", "admin", "member",
+	// "viewer") and the account's name, as the invitation's email names them
+	// (client approval design, steps 2 and 4). AccountRole is "" for an
+	// invitation that names none, and AccountName "" when the name could not
+	// be read; the page then says "an account" rather than inventing one.
+	AccountRole string
+	AccountName string
 	// ExpiresAt bounds the live invitation. Zero unless State is valid.
 	ExpiresAt time.Time
 	// StepUp is true when this invitation grants a privileged role and must
@@ -372,14 +389,15 @@ func (s *Server) handleInvitationGet(w http.ResponseWriter, r *http.Request) {
 	s.auditInvitation(r, "invitation_page_served", res.InvitationId, identity.AuditOutcomeSuccess, "")
 
 	data := webtempl.InvitationData{
-		Layout:       s.LayoutData(r, "You have been invited", false, nil, nil),
-		Code:         code,
-		InviteeEmail: res.InviteeEmail,
-		InviterName:  res.InviterName,
-		Role:         res.Role,
-		ExpiresIn:    humanizeUntil(res.ExpiresAt, time.Now().UTC()),
-		StepUp:       res.StepUp,
-		Step:         step,
+		Layout:          s.LayoutData(r, "You have been invited", false, nil, nil),
+		Code:            code,
+		InviteeEmail:    res.InviteeEmail,
+		InviterName:     res.InviterName,
+		Role:            res.Role,
+		AccountSentence: invitationAccountSentence(res),
+		ExpiresIn:       humanizeUntil(res.ExpiresAt, time.Now().UTC()),
+		StepUp:          res.StepUp,
+		Step:            step,
 	}
 	s.render(w, r, "invitation", webtempl.Invitation(data), data)
 }
@@ -503,6 +521,18 @@ func (s *Server) handleInvitationAccept(w http.ResponseWriter, r *http.Request) 
 	}
 
 	out, err := s.acceptInvitation(r.Context(), code, sourceIP)
+	if errors.Is(err, identity.ErrInvitationLapsed) {
+		// A REFUSAL, NOT A FAULT (review R4, finding 6). The engine said the
+		// invitation can no longer be accepted, before anything was written:
+		// its account is no longer active, or an owner invitation's inviter is
+		// no longer the primary owner. The row is still pending, but pressing
+		// again repeats the answer, so the page says so and names who can
+		// send a new one, under the refusal's own audit reason.
+		s.auditInvitation(r, "invitation_accept_denied", res.InvitationId,
+			identity.AuditOutcomeBlocked, "invitation_lapsed")
+		s.refuseInvitation(w, r, InvitationLapsed)
+		return
+	}
 	if err != nil {
 		s.Logger.Warn("identity-web: invitation accept failed",
 			"error", err.Error(), "invitationId", res.InvitationId)
@@ -653,6 +683,42 @@ func (s *Server) acceptViaStepUp(w http.ResponseWriter, r *http.Request, res Inv
 	s.auditInvitation(r, "invitation_step_up_issued", res.InvitationId, identity.AuditOutcomeSuccess, "")
 	s.setMagicLinkCookie(w, out.BindingNonce, s.bindingLifetime(out))
 	http.Redirect(w, r, checkEmailURL(res.InviteeEmail, out.RequestId), http.StatusSeeOther)
+}
+
+// invitationAccountSentence says what an invitation that names a role in an
+// account is for, in one sentence, and "" for one that names none (review R4,
+// finding 4). It REPLACES the inviter's and the role's sentences on the page,
+// for the reason the invitation's email replaces them (component/identity/
+// emailsender, accountSentence): such an invitation's cluster role is not what
+// the person is invited to -- a new owner and every client's invitee land as a
+// viewer of the cluster -- and "You will join with the viewer role" beside an
+// invitation to own an account says the opposite of what it is.
+//
+// One copy, here: the page renders it, and MemQL OS, which renders the page
+// from its data, shows the same field rather than wording its own.
+func invitationAccountSentence(res InvitationResolution) string {
+	role := strings.ToLower(strings.TrimSpace(res.AccountRole))
+	if role == "" {
+		return ""
+	}
+	account := strings.Join(strings.Fields(res.AccountName), " ")
+	if account == "" {
+		account = "an account"
+	}
+	invited := "You have been invited"
+	if inviter := strings.TrimSpace(res.InviterName); inviter != "" {
+		invited = inviter + " has invited you"
+	}
+	if role == "owner" {
+		return invited + " to be the owner of " + account + "."
+	}
+	word := map[string]string{"developer": "Developer", "admin": "Admin", "member": "Member", "viewer": "Viewer"}[role]
+	if word == "" {
+		// A role this build does not name is said as it is stored rather than
+		// dropped: the sentence must still say what the invitation is for.
+		word = role
+	}
+	return invited + " to join " + account + " as " + word + "."
 }
 
 // invitationCodeFrom reads the presented token from the request.
@@ -825,6 +891,10 @@ func invitationCopy(state InvitationState) (heading, message, nextStep string) {
 		return "This invitation was cancelled",
 			"Whoever invited you cancelled this invitation before it was used.",
 			"Ask them for a new one if you still need access."
+	case InvitationLapsed:
+		return "This invitation can no longer be accepted",
+			"The account it invites you into has changed since it was sent, so it cannot take you this way any more.",
+			"Ask whoever invited you to send a new invitation."
 	case InvitationWrongKind:
 		return "This link is for something else",
 			"This is a guest link, which lets you join a shared space rather than create an account on the cluster.",
@@ -841,7 +911,7 @@ func invitationCopy(state InvitationState) (heading, message, nextStep string) {
 // response rather than looking at it.
 func invitationRejectionStatus(state InvitationState) int {
 	switch state {
-	case InvitationExpired:
+	case InvitationExpired, InvitationLapsed:
 		return http.StatusGone
 	case InvitationAlreadyUsed:
 		return http.StatusConflict

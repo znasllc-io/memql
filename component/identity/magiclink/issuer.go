@@ -162,8 +162,13 @@ type IssueInput struct {
 	CodeChallengeMethod           string
 	SourceIP                      string
 	UserAgent                     string
-	InvitationId                  string
-	CorrelationId                 string
+	// InvitationId is the invitation TOKEN a person presents: the
+	// invitation page's step-up, the sign-in page's invitation form, or the
+	// API's invitationId. resolveInvitation checks it, and only the row id it
+	// resolves to is written on the link's row (see the persist below), never
+	// the token itself.
+	InvitationId  string
+	CorrelationId string
 
 	// Bootstrap=true marks the call as the /setup wizard's owner-mint
 	// path. Skips the bootstrap-state gate (chicken-and-egg: the
@@ -519,6 +524,18 @@ func (i *Issuer) Issue(ctx context.Context, in IssueInput) (IssueResult, error) 
 		}
 	}
 
+	// THE INVITATION'S ROW ID, NEVER THE TOKEN PRESENTED (review R4, finding
+	// 3). The verifier spends the invitation a link carries when the link
+	// completes (Verifier.Finish), so the row records which invitation this
+	// issue admitted: the one resolveInvitation found for this address, and
+	// none when no usable invitation was presented. Writing in.InvitationId
+	// instead put the presented token in the row, a live credential at rest in
+	// the clear, in a field the concept declares a reference to the invitation
+	// row.
+	invitationRowId := ""
+	if invite != nil {
+		invitationRowId = invite.Id
+	}
 	if err := i.Store.CreateMagicLinkRequest(
 		ctx,
 		requestId,
@@ -528,7 +545,7 @@ func (i *Issuer) Issue(ctx context.Context, in IssueInput) (IssueResult, error) 
 		in.SourceIP,
 		in.UserAgent,
 		string(oauthCtxJSON),
-		in.InvitationId,
+		invitationRowId,
 		bindingHash,
 	); err != nil {
 		return out, fmt.Errorf("magiclink: persist request: %w", err)

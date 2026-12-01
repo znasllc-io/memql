@@ -13,8 +13,8 @@ import (
 
 // THE ROLE INSIDE A CLIENT ACCOUNT, AND ADMINISTERING ONE FROM OUTSIDE (client
 // approval design, step 1, "How much and how long" and "Administering a client
-// account from outside it"; Task B4 of
-// docs/superpowers/plans/2026-11-28-client-approval-step-1.md).
+// account from outside it",
+// docs/superpowers/specs/2026-11-28-client-approval-and-required-accounts-design.md).
 //
 // Inside a client account a primary person has exactly the role the account
 // gave them, and their primary rank adds nothing: one added as a Viewer views.

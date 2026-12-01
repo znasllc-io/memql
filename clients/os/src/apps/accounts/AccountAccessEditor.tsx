@@ -2,7 +2,7 @@ import { IconButton } from "../../kit/IconButton";
 import { useEffect, useState } from "react";
 import { Trash2 } from "lucide-react";
 import { Button, Caption, ContentSkeleton, Input, MultiPicker, Notice, RoleSelect, RoleTag, accountRoleChoices } from "../../kit";
-import { useAccountAccess, type AccountAccess, type AccountPerson } from "./useAccountAccess";
+import { useAccountAccess, type AccountPerson } from "./useAccountAccess";
 import { accountRefusalSentence } from "./refusals";
 import { AccountOwnerChange } from "./AccountOwnerChange";
 import { useUsersActions } from "../users/actions";
@@ -12,10 +12,6 @@ import type { UserInvitationResult } from "@znasllc-io/memql-sdk-core/identityad
 
 const rank: Record<string, number> = { owner: 400, developer: 300, admin: 200, member: 100, viewer: 50 };
 const nameOf = (person: AccountPerson) => person.name || person.email || "Unnamed person";
-
-/** Whether the reader manages this account's people: the roster's own answer,
- * or, from a node of the previous release that sends none, the role it gave. */
-const managesPeople = (data: AccountAccess) => data.canManageMembers ?? (rank[data.actorRole] ?? 0) >= rank.admin!;
 
 /** How a primary person came to be in a client account, in words (the roster's
  * `placedBy`, client approval step 1). The owner's row already says Owner in its
@@ -50,14 +46,10 @@ export function AccountAccessEditor({ accountId, groupId, memberIds, onChanged, 
   const [invited, setInvited] = useState<UserInvitationResult | null>(null), [groupName, setGroupName] = useState("");
   const custom = !!groupId && groupId !== `acct-${accountId}`;
   const data = access.value;
-  useEffect(() => { onAuthority?.(!!data && managesPeople(data)); }, [data, onAuthority]);
+  useEffect(() => { onAuthority?.(!!data && data.canManageMembers); }, [data, onAuthority]);
   if (!data) return access.error ? <Notice tone="warn" sentence={accountRefusalSentence(access.error) || "Account access could not be loaded."} detail={access.error}><Button onClick={access.reload}>Try again</Button></Notice> : <ContentSkeleton kind="detail" label="Loading account access" />;
   const actorRank = rank[data.actorRole] ?? 0;
-  const manages = managesPeople(data);
-  // From a node of the previous release, the role decides, as it did there.
-  const seesPeople = data.seesPeople ?? true;
-  const canTransfer = data.canTransfer ?? data.actorRole === "owner";
-  const inAccount = data.inAccount ?? data.actorRole !== "";
+  const { canManageMembers: manages, seesPeople, canTransfer, inAccount } = data;
   const options = manages ? accountRoleChoices.filter(option => (rank[option.value] ?? 0) < actorRank) : [];
   const group = data.groups?.find(item => item.id === groupId);
   const currentMembers = group?.userIds ?? memberIds;

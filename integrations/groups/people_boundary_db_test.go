@@ -20,7 +20,7 @@ import (
 // A CLIENT ACCOUNT'S GROUPS ARE MANAGED BY THE ACCOUNT'S OWN RULE, AND ITS
 // PEOPLE ARE LISTED ONLY TO ITS MANAGERS AND THE CLUSTER OWNER (client approval
 // design, step 1, "Administering a client account from outside it", D14; Task
-// B13 of docs/superpowers/plans/2026-11-28-client-approval-step-1.md).
+// B13 of docs/superpowers/specs/2026-11-28-client-approval-and-required-accounts-design.md).
 //
 // Against a real engine over a connection-local graph, with the PRODUCTION
 // adapter (engineAdapter, plugin.go), because the answers are the engine's

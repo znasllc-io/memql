@@ -87,7 +87,7 @@ func (i *Integration) handleGroupPeople(ctx context.Context, args map[string]any
 
 // requireClientPeopleSeen refuses to list a CLIENT account's people to primary
 // staff its own roster does not show them to (client approval design, step 1,
-// D14; Task B13 of docs/superpowers/plans/2026-11-28-client-approval-step-1.md).
+// D14, docs/superpowers/specs/2026-11-28-client-approval-and-required-accounts-design.md).
 //
 // WHY IT EXISTS. requireOrganizationCapability answers whether the caller may
 // manage groups, and a cluster operator passes it by role for every account;

@@ -13,7 +13,7 @@ import (
 )
 
 // What MyAccess says, against a real database (client approval design, step
-// 1; Task B14 of docs/superpowers/plans/2026-11-28-client-approval-step-1.md):
+// 1, docs/superpowers/specs/2026-11-28-client-approval-and-required-accounts-design.md):
 // the groups a primary person is told they are in, the groups everybody else
 // is told as before, and one answer for the whole reply. The wire mapping and
 // the stream seam are component/grpc's my_access_grant_test.go.

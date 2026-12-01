@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 import { SERVER_SENTENCE_ONLY, copyFor, knownCodes, refusalFrom } from "../../src/apps/users/refusals";
+import { describeRefusal } from "../../src/apps/users/actions";
 
 // Every refusal code the groups plug-in and the role builtins can raise has a
 // home in this build: copy in the table, or an explicit listing as "the
@@ -149,6 +150,27 @@ describe("reading a thrown refusal", () => {
     expect(refusal.code).toBe("group_member_rank_not_below_caller");
     expect(refusal.detail).toBe("Ada ranks at or above you");
     expect(refusal.title).toBe("That person does not rank below you");
+  });
+
+  // REVIEW R4, FINDING 10 (as E7 fixed the account table). A builtin's refusal
+  // is an engine error, which the server frames as "MemQL engine failed to
+  // execute query. Details: <code>: <sentence>" before the SDK puts the call's
+  // name in front. Read without taking that frame off, no group write ever
+  // showed its headline and a missing capability never read as a denial.
+  it("reads a refusal inside the server's engine frame, as every builtin refusal arrives", () => {
+    const refusal = describeRefusal(new Error(
+      "groupMemberAdd: MemQL engine failed to execute query. Details: group_capability_missing: adding a member needs update on group",
+    ));
+    expect(refusal.code).toBe("group_capability_missing");
+    expect(refusal.detail).toBe("adding a member needs update on group");
+    expect(refusal.title).toBe("Your role does not carry that");
+    expect(refusal.denied).toBe(true);
+    // An ordinary failure in the same frame keeps the cluster's words, with the
+    // frames taken off, and claims no code.
+    const failure = describeRefusal(new Error("groupMemberAdd: MemQL engine failed to execute query. Details: connection reset"));
+    expect(failure.code).toBe("");
+    expect(failure.detail).toBe("connection reset");
+    expect(failure.denied).toBe(false);
   });
 
   it("does not read an ordinary error's colon as a refusal code", () => {

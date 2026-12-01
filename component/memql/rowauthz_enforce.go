@@ -306,6 +306,19 @@ func enforceRowAuthzOnPlan(plan *QueryPlan) error {
 		// kind: its rows are everybody's by declaration.
 		return nil
 	}
+	if clusterOwnerArmConcept(conceptName) {
+		// THE CLUSTER-OWNER ARM INSIDE A CLIENT ACCOUNT
+		// (client_boundary_cluster_owner.go). Every cluster-owner leaf of the
+		// tier is ANDed with a symbolic node that lowers, per request, to the
+		// constant true for anybody the boundary does not judge and to "the
+		// row records no client account" for a judged cluster owner: inside a
+		// client account they read what the tier's other arms give them, which
+		// is what a client's own member at the role the account gave reads.
+		// Symbolic for the boundary node's reason, and inside the tier rather
+		// than beside it because it narrows one arm, not the whole read. The
+		// row gate's twin is clusterOwnerArmAdmitsRow, in rowAuthzAdmitsMode.
+		predicate = holdClusterOwnerArm(predicate, conceptName)
+	}
 	if content {
 		// ANDed onto the tier and before the organization node below, so the
 		// boundary takes away from whatever the tier and the organization
@@ -642,7 +655,11 @@ func rowAuthzAdmitsMode(ctx context.Context, conceptName string, id string, payl
 		return rowAuthzAdmit
 
 	case langparser.RowAuthzClusterOwner:
-		if rowAuthzIsClusterOwner(ctx) {
+		// The tier is the cluster-owner arm alone, and inside a client account
+		// it does not admit a judged person (clusterOwnerArmAdmitsRow, the
+		// expression the read's SQL carries): a client's own member at any
+		// role reads none of these rows either.
+		if rowAuthzIsClusterOwner(ctx) && contentEngine(ctx).clusterOwnerArmAdmitsRow(ctx, conceptName, id, payload) {
 			return rowAuthzAdmit
 		}
 		// The READ FLOOR (memql#5216), OR-ed on exactly as the injected
@@ -694,8 +711,18 @@ func rowAuthzAdmitsMode(ctx context.Context, conceptName string, id string, payl
 		//
 		// READS are unaffected. A cluster owner reading across users is what
 		// the composite exists for; only the WRITE defers to the rank rule.
+		//
+		// NOR INSIDE A CLIENT ACCOUNT, for a person the client boundary judges
+		// (clusterOwnerArmAdmitsRow, client_boundary_cluster_owner.go): on a row
+		// recorded under a client account the arm does not admit them, reads
+		// and writes alike, and the owner, rank and account branches below
+		// decide, as they decide for a client's own member at the role the
+		// account gave. It is the expression the read's SQL carries in place
+		// of the arm, so the two halves cannot disagree about a row; the write
+		// guard holds its cluster-owner escape for the same rows.
 		if decl.ClusterOwnerBypass && rowAuthzIsClusterOwner(ctx) &&
-			!(write && decl.RankStrict && !rowAuthzActorIsUnranked(ctx)) {
+			!(write && decl.RankStrict && !rowAuthzActorIsUnranked(ctx)) &&
+			contentEngine(ctx).clusterOwnerArmAdmitsRow(ctx, conceptName, id, payload) {
 			return rowAuthzAdmit
 		}
 		if strings.TrimSpace(decl.Owner) == langparser.RowAuthzSelfOwnedField {

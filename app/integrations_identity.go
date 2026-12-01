@@ -206,10 +206,28 @@ func (a *App) integrationsIdentity() {
 		// directory sign-in below asks the same check.
 		ArrivalPlaced: placer.arrivalPlaced,
 	}
+	// THE SEAMS THAT SPEND AN INVITATION, built once and given to both doors
+	// that spend one (review R4, finding 3): the invitation page's accept
+	// below, and the magic-link verifier, which spends the invitation a link
+	// was issued under when it completes (the step-up of an owner or admin
+	// invitation, the sign-in page's invitation form). One literal, so the two
+	// doors cannot ask or place differently; each adds the store and the
+	// internal-domain policy per call (TestTheAccountPlacementSeamsAreInstalled,
+	// TestTheVerifierSpendsInvitationsThroughTheAcceptSeams).
+	invitationSeams := invitation.AcceptDeps{
+		PlaceInGroups:     placer.placeInvitedUser,
+		JoinsOrganization: placer.invitationJoinsOrganization,
+		// The account an invitation names, asked about before the user row
+		// and placed after the accepted stamp, ahead of the groups
+		// (component/memql, account_invitation_accept.go).
+		AccountAcceptable: placer.accountInvitationAcceptable,
+		PlaceInAccount:    placer.placeInAccount,
+	}
 	mlVerifier := &magiclink.Verifier{
 		// A magic-link first sign-in is VERIFIED by the flow: the link was
 		// mailed to the address and the person holding it just followed it.
 		OnUserProvisioned: placer.placeFirstSignIn,
+		Invitation:        invitationSeams,
 		Cfg:               cfg,
 		Store:             store,
 		Audit:             auditLogger,
@@ -700,6 +718,9 @@ func (a *App) integrationsIdentity() {
 			out.InviteeEmail = row.Email
 			out.InviterName = row.InviterName
 			out.Role = row.Role
+			// What an invitation that names a role in an account is for, said
+			// on the page as its email says it (review R4, finding 4).
+			out.AccountName, out.AccountRole = placer.invitationAccountLabel(ctx, row)
 			out.ExpiresAt = row.ExpiresAt
 			out.BindingHash = row.BindingHash
 			out.StepUp = invitation.RequiresStepUp(row.Role)
@@ -719,19 +740,10 @@ func (a *App) integrationsIdentity() {
 			if err != nil {
 				return identityweb.InvitationAcceptResult{}, err
 			}
-			out, err := invitation.Accept(auth.ContextWithInternalOrigin(ctx), invitation.AcceptDeps{
-				Store:               store,
-				Enrolments:          enrolStore,
-				InternalEmail:       policy.IsInternalEmail,
-				InternalDefaultRole: policy.InternalDefaultRole,
-				PlaceInGroups:       placer.placeInvitedUser,
-				JoinsOrganization:   placer.invitationJoinsOrganization,
-				// The account an invitation names, asked about before the
-				// user row and placed after the accepted stamp, ahead of the
-				// groups (component/memql, account_invitation_accept.go).
-				AccountAcceptable: placer.accountInvitationAcceptable,
-				PlaceInAccount:    placer.placeInAccount,
-			}, plainToken, sourceIP)
+			deps := invitationSeams
+			deps.Store, deps.Enrolments = store, enrolStore
+			deps.InternalEmail, deps.InternalDefaultRole = policy.IsInternalEmail, policy.InternalDefaultRole
+			out, err := invitation.Accept(auth.ContextWithInternalOrigin(ctx), deps, plainToken, sourceIP)
 			if err != nil {
 				return identityweb.InvitationAcceptResult{}, err
 			}

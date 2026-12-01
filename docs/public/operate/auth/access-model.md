@@ -239,7 +239,10 @@ role matters only where something reads it. Three places do:
   (`rowAuthzWriteEscape`, `component/memql/rowauthz_write_guard.go`),
   alongside internal server origin. `admin` is deliberately **not** an
   escape there, and is not inferred from the read side or from the
-  fact that admin sounds privileged.
+  fact that admin sounds privileged. Inside a client account it is no
+  escape for a person the client boundary judges, and the tier's
+  cluster-owner read arm does not apply to them there either
+  ([Which rows](#which-rows)).
 - **`@requiresRank("<slug>")` on a construct** -- an actor-rank FLOOR,
   validated at load and enforced at execution.
 - **`@requiresCapability("<verb>", "<resource>")` on a construct** -- the
@@ -1115,6 +1118,20 @@ fetched, and both halves read one lowered expression (`TestTheBoundarySqlMatches
   (`TestAPrimaryPersonCannotEditAClientsRowThroughTheClusterOwnerEscape`,
   `TestAPrimaryPersonCannotCreateARowInAClientAccountTheyAreNotIn`,
   `TestAPrimaryPersonCannotMoveARowIntoOne`, `TestAViewerOfAClientAccountCannotChangeAnyOfItsRows`).
+- **Inside a client account the cluster-owner tier opens nothing more.** For a judged
+  person, on a row recorded under a client account, the tier's cluster-owner read arm
+  and the write guard's cluster-owner escape do not apply, so the primary owner a
+  client placed reads and changes what the account's own member at that role reads and
+  changes: not another member's private folders, files, notes, beliefs or work, and not
+  the rows of a kind the tier gives to the cluster owner alone, such as the account's
+  quotes and its store's mirrored data. On the primary account and on rows with no
+  account both apply as before, and the cluster acting for itself, the operator
+  credential and server code stamping internal origin are unchanged. The rule covers a
+  person's own agenda, booking hours and bookings too, which are outside the boundary's
+  kinds: an owner-role person no longer rewrites a client member's agenda by its id
+  (`TestAPlacedPrimaryPersonReadsWhatAClientsOwnMemberAtTheSameRoleReads`,
+  `TestAPlacedPrimaryPersonChangesWhatAClientsOwnMemberAtTheSameRoleChanges`,
+  `TestTheClusterOwnerArmsKeyMovesWithTheJudgedAnswer`).
 - **Nothing changes owner.** On an organization's row recorded under an account, the
   engine puts the stored owner back on every write, whoever writes, the cluster itself
   included, and a deployable's paid call keys, a package's source credential, a
@@ -1284,6 +1301,19 @@ A primary person outside the account is barred from every decision about it
 (`TestAPrimaryPersonOutsideIsBarredFromEveryDecisionOfThatAccount`). Whether a client's
 app list should also limit primary staff is the owner's to decide.
 
+On the account's rows the tier's cluster-owner arm and escape do not apply to them
+([Which rows](#which-rows)), and three reaches that name a rank or a create rather
+than the cluster owner remain, stated and not decided. The read floor: primary staff
+at developer rank and above, the primary owner among them, read the account's store
+rows and its pipeline runs from the developer floor, a peer Developer's runs included
+(`TestAReadFloorStillReachesInsideAClientAccount` for the store; the runs have no
+test). The developer-peer privacy of the account arm does not bind the owner role, so
+the primary owner the account made a Developer reads a peer Developer's rows the arm
+shares (no test). And a create: a judged owner the account made a Member or more can
+still file there, through the raw insert, a row naming another person as its owner or
+a row of a kind the tier gives to the cluster owner alone, which they then neither
+read nor change (no test).
+
 #### The other ways in
 
 Each route that did not pass through the row rules asks the same question.
@@ -1313,13 +1343,17 @@ Each route that did not pass through the row rules asks the same question.
   (`TestMintingForAClientsPersonNeedsTheirAccountsManager`,
   `TestAnUnreadableAccountMintsNothing`).
 - **An invitation** into a client account: a primary person issues one only with a
-  role in that account above the one it gives, so one outside it is refused
-  (`account_invitation_role_refused`; `TestAnInvitationCannotGiveARoleAtOrAboveTheInvitersOwn`,
-  `TestTheEnginesRefusalRefusesAnAccountInvitation`); every group of the account is
-  still asked its manager's check (`client_invitation_refused`); and one primary
-  staff issued from outside before these rules places nobody when it is accepted
+  role in that account above the one it gives, so one outside it is refused by
+  that rule before any group is read (`account_invitation_role_refused`;
+  `TestAnInvitationCannotGiveARoleAtOrAboveTheInvitersOwn`,
+  `TestTheEnginesRefusalRefusesAnAccountInvitation`). Every group of the account
+  it carries is asked the manager's question once more, from the account's rows
+  (`client_invitation_refused`); after the role rule it refuses only when those
+  rows answer differently from the roster just read, which a read that fails
+  between the two produces, or an engine that cannot answer
+  (`TestAnInvitationIntoAClientsGroupNeedsItsManager`). One that primary staff
+  issued from outside before these rules places nobody when it is accepted
   (`account_invitation_refused`;
-  `TestAnInvitationIntoAClientsGroupNeedsItsManager`,
   `TestAnOldInvitationFromOutsideTheAccountPlacesNobody`,
   `TestTheOwnerRemovingAnIssuerEndsTheirPendingInvitations`). The one exception
   is an Owner invitation, which the primary owner sends from outside
@@ -1811,8 +1845,9 @@ no invitation (by construction; no test):
   (`TestAnInvitationCannotGiveARoleAtOrAboveTheInvitersOwn`). On a client
   account the invitee's cluster role is viewer, or a role scoped to that
   account, and the account's own group (`acct-<id>`) is added to the groups the
-  invitation carries; every group of the account still takes the manager's check
-  (`client_invitation_refused`, [The other ways in](#the-other-ways-in);
+  invitation carries; every group of the account is asked the manager's question
+  once more, which after this rule refuses only on a read that disagrees with the
+  roster ([The other ways in](#the-other-ways-in);
   `TestAClientAccountInvitationGivesViewerOrARoleOfThatAccount`,
   `TestAClientAccountInvitationJoinsItsOwnGroupAndKeepsTheManagersCheck`). On
   the primary account the role is the one the cluster role means: developer,
@@ -1909,16 +1944,34 @@ itself:
 - **Read from rows**, so a change of the primary owner made on one replica lapses
   a pending owner invitation accepted on another
   (`TestAnAcceptedOwnerInvitationIsSeenOnAnotherReplica`).
+- **A lapsed invitation says so.** Its page says it can no longer be accepted
+  and to ask whoever invited them, under the audit reason `invitation_lapsed`,
+  rather than the "try again" a passing fault gets; the invitation stays pending
+  (`TestALapsedInvitationSaysItCanNoLongerBeAccepted`).
+- **The step-up asks the same questions.** An invitation whose cluster role is
+  admin or owner, which includes every Admin invitation into the primary account,
+  is not accepted on its page: Accept emails a magic link to the invited address,
+  and the invitation is spent when that link completes, through the same two
+  questions, writes and placement as the page's accept
+  (`TestAStepUpLinkCompletesTheInvitationItWasIssuedUnder`,
+  `TestTheVerifierSpendsInvitationsThroughTheAcceptSeams`). The sign-in page's
+  invitation form completes an invitation the same way. The invitation is read
+  again when the link completes, and one withdrawn, spent, expired or lapsed since
+  is refused with nothing written (`TestALinkWhoseInvitationWasWithdrawnWritesNothing`,
+  `TestALinkWhoseInvitationLapsedWritesNothing`). Rolling it out: a link issued
+  before this release, or by a node of the previous release during the roll, names
+  the invitation by its token, so its finish refuses the invitation as one that can
+  no longer be accepted, and pressing Accept again issues a new link (by
+  construction; no test).
 
 **Limits.** "One pending owner invitation" is read without a lock, so two issues
 for one account at the same moment can both pass; each is then accepted as a
 replacement, and the second replaces the owner the first made
-(`TestASecondOwnerInvitationReplacesTheOwnerTheFirstMade`). An invitee whose
-invitation lapsed sees the identity node's generic failure page; the lapse is in
-the node's log and the audit trail. Invitations whose cluster role is admin or
-owner finish through a magic-link step-up that asks neither question; the only
-invitation naming an account role that takes it is a primary-account Admin
-invitation, whose invitee is in the primary account by their cluster role. Every
+(`TestASecondOwnerInvitationReplacesTheOwnerTheFirstMade`). A magic link issued
+under an invitation for an address that already has a user signs that person in
+as they are: an invitation creates a person and never changes one, so it stays
+pending for its inviter to withdraw
+(`TestAnInvitationLinkForAnExistingPersonSignsThemInAsTheyAre`). Every
 acceptance makes two more authority reads on the identity node, and an invitation
 that names an account role, which since step 4 is every new one, takes the
 authority lock to place its invitee (not measured).

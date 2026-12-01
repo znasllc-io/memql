@@ -12,7 +12,7 @@ import {
 import { InPlaceAsk } from "../../kit/pressHold";
 import type { Reading } from "../../cluster/reading";
 import { areaLabel, rowsPhrase } from "./inventory";
-import { kindName, type OpenConflict, type Unplaced } from "./moves";
+import { conflictSentence, kindName, type OpenConflict, type Unplaced } from "./moves";
 import { AccountKindPicker, type AccountKindChoice } from "./AccountKindPicker";
 import { useMoveCalls } from "./useAccounts";
 
@@ -30,19 +30,6 @@ import { useMoveCalls } from "./useAccounts";
 // wizard, its candidates offered first), which carries what follows it; or left
 // out for good, which records the decision and leaves the row in no account.
 // Leaving out cannot be taken back here, so it asks in place, naming the row.
-
-/** A conflict's code in words. A code this client does not know gets a plain sentence, never itself. */
-function conflictSentence(conflict: OpenConflict): string {
-  if (conflict.detail !== "") return conflict.detail;
-  switch (conflict.conflict) {
-    case "store_bound_twice":
-      return "Its store is bound to more than one account.";
-    case "library_fence_refused":
-      return "Its folder and its own account disagree.";
-    default:
-      return "It needs a decision.";
-  }
-}
 
 export function UnplacedSection({
   reading,

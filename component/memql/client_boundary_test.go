@@ -379,7 +379,7 @@ func TestTheLoweredBoundaryHasTheStatedShape(t *testing.T) {
 	require.NotNil(t, e)
 
 	const (
-		allowed  = "acme self v1:accounts:account:acme v1:accounts:account:self"
+		allowed  = "acme self v1:accounts:account:acme v1:accounts:account:self v1:identity:account:acme v1:identity:account:self"
 		recorded = "accountId in [" + allowed + "] orNone"
 		mine     = "ownerUserId in [u v1:identity:user:u]"
 		shared   = "OR(accountId in [" + allowed + "], AND(accountId in [] orNone, accountIds in [" + allowed + "] orNone))"
@@ -512,9 +512,10 @@ func TestTheBoundarySqlAndThePostFilterAgree(t *testing.T) {
 	require.True(t, contentRowAllowed(bare, "v1:commerce:quote", "row-1", []byte(`{}`)))
 }
 
-// The empty list is no account: a lowered account node that admits untied
-// rows admits it, in the row gate and in the SQL it compiles to. A node that
-// does not admit untied rows still matches nothing for it.
+// The empty list is no account, and so is a blank string: a lowered account
+// node that admits untied rows admits both, in the row gate and in the SQL it
+// compiles to. A node that does not admit untied rows still matches nothing
+// for them.
 func TestAnAccountScopeMatchTakesAnEmptyListForNoAccount(t *testing.T) {
 	row := func(payload string) memorynodes.MemoryNode {
 		return memorynodes.MemoryNode{ID: "row-1", Payload: json.RawMessage(payload)}
@@ -524,6 +525,7 @@ func TestAnAccountScopeMatchTakesAnEmptyListForNoAccount(t *testing.T) {
 		`{}`:                              true,
 		`{"accountIds":null}`:             true,
 		`{"accountIds":""}`:               true,
+		`{"accountIds":" \t\n"}`:          true,
 		`{"accountIds":[]}`:               true,
 		`{"accountIds":["acme"]}`:         true,
 		`{"accountIds":["other"]}`:        false,
@@ -545,12 +547,14 @@ func TestAnAccountScopeMatchTakesAnEmptyListForNoAccount(t *testing.T) {
 	strict := &accountScopeMatch{field: "accountIds", accounts: []string{"acme"}}
 	require.False(t, accountScopeMatchesNode(row(`{"accountIds":[]}`), strict, map[string]map[string]any{}))
 
-	// The SQL arm states the same four untied forms.
+	// The SQL arm states the same four untied forms, the blank string trimmed
+	// of the runes strings.TrimSpace removes (review R1, finding F3).
 	compiled, ok := (&MemQLEngine{}).tryCompileCombinedFilter(context.Background(), orNone, "v1:work:goal")
 	require.True(t, ok)
-	for _, form := range []string{"IS NULL", "'null'::jsonb", `'""'::jsonb`, "'[]'::jsonb", "jsonb_exists_any"} {
+	for _, form := range []string{"IS NULL", "'null'::jsonb", "btrim(", "'[]'::jsonb", "jsonb_exists_any"} {
 		require.Contains(t, compiled.sql, form)
 	}
+	require.Contains(t, compiled.args, accountBlankRunes, "the blank form trims exactly the runes strings.TrimSpace removes")
 }
 
 func TestTheBoundaryNodeIsNotAnAccountNode(t *testing.T) {

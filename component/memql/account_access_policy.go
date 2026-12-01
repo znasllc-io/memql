@@ -175,8 +175,8 @@ func (e *MemQLEngine) accountAccessFor(ctx context.Context, account string) (*ac
 // it gave them, its app list (the ceiling) and their app assignment.
 //
 // PRIMARY STAFF (a subject whose role is an operator's) ARE BOUND BY THE ROLE
-// ALONE (client approval design, step 1, "How much and how long"; Task B4 of
-// docs/superpowers/plans/2026-11-28-client-approval-step-1.md). Before client
+// ALONE (client approval design, step 1, "How much and how long",
+// docs/superpowers/specs/2026-11-28-client-approval-and-required-accounts-design.md). Before client
 // approval this returned their cluster role's answer for every client account
 // without reading it. Now, for a person the client boundary judges:
 //   - not in the account (inAccount ""): barred from every decision about it,

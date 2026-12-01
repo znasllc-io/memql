@@ -145,6 +145,17 @@ func TestAnUnreadableAccountMintsNothing(t *testing.T) {
 // invitation carrying the account's own group names it by that group, and the
 // others name it, the client for its custom group and the primary account for
 // a group of none.
+//
+// WHAT THE REFUSED CASES PIN (review R4, finding 9). Since every invitation is
+// decided by the roster first (decideAccountInvitation), a primary person the
+// account does not hold at Admin or above is refused by the role rule before
+// any group is read (account_invitation_role_refused;
+// TestAnInvitationCannotGiveARoleAtOrAboveTheInvitersOwn). The roster here
+// answers the caller's cluster role, an owner's, so these cases reach the group
+// check with the engine's account answer saying the opposite: the state a read
+// that fails between the roster and this check produces, or an engine that
+// cannot answer. They pin that the second question still refuses then, rather
+// than a refusal a person outside the account meets first.
 func TestAnInvitationIntoAClientsGroupNeedsItsManager(t *testing.T) {
 	groups := []map[string]any{
 		group("acct-client", "client", "account", "active"),

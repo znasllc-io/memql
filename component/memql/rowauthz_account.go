@@ -75,6 +75,10 @@ import (
 const (
 	conceptIdentityGroup           = "v1:identity:group"
 	conceptIdentityGroupMembership = "v1:identity:groupMembership"
+	// conceptIdentityAccount is the concept an invitation's accountId
+	// relationship binds, so its prefix is a third spelling of an account id
+	// (addAccountSpellings).
+	conceptIdentityAccount = "v1:identity:account"
 )
 
 // AccountScopeExpression is the symbolic account-grant node.
@@ -116,6 +120,17 @@ type AccountScopeExpression struct {
 	// the boundary's node: that one lowers to true for anybody the boundary
 	// does not judge.
 	CalendarConcept string
+	// ClusterOwnerConcept makes the node the CLUSTER-OWNER ARM'S CONDITION
+	// for one kind (client_boundary_cluster_owner.go): enforceRowAuthzOnPlan
+	// ANDs it onto every cluster-owner leaf of the tier it injects, and it
+	// lowers to clusterOwnerArmPredicate for the caller, the constant true for
+	// anybody the boundary does not judge and "the row records no client
+	// account" for a judged cluster owner. Every other field is ignored. It is
+	// its own kind of node to the plan key, as the three above are:
+	// treeHasAccountScope answers false for it and treeHasClusterOwnerArm
+	// true, and it needs no cache term of its own (the boundary's term and the
+	// actor's role already say how it lowers).
+	ClusterOwnerConcept string
 	// Field is the payload property naming the row's account, as declared
 	// in `@rowAuthz(..., account="<field>")`.
 	OwnerField   string
@@ -753,9 +768,25 @@ func accountRowPayload(node memorynodes.MemoryNode) map[string]any {
 	return payload
 }
 
-// addAccountSpellings records both spellings of one account id, the
-// addOwnerSpellings discipline: an account field may be an outgoing
-// @relationship and is then stored canonical, while every client speaks bare.
+// addAccountSpellings records every spelling of one account id the engine
+// stores, the addOwnerSpellings discipline: an account field may be an
+// outgoing @relationship and is then stored canonical, while every client
+// speaks bare.
+//
+// THREE SPELLINGS, NOT TWO. Canonical is canonical to the relationship's
+// target, and one target is not v1:accounts:account: an invitation's accountId
+// names `account`, which in the identity concepts' file binds
+// v1:identity:account (the note on group.accountId there says why the DSL
+// cannot qualify it), so every invitation recorded under an account stores
+// v1:identity:account:<id>. The SQL arms compare the strings this set holds,
+// while the row gate also compares bare ids (accountScope.admits), so with two
+// spellings an invitation was cut in SQL and admitted by the gate: a judged
+// reader's pending invitations lost every one recorded under an account
+// (Task C3's finding; TestAnInvitationRecordedUnderAnAccountIsReadThroughBothHalves).
+// No other account field is stored in that spelling (the invitation's is the
+// one relationship on an account field that binds v1:identity:account), so for
+// every other kind the third spelling is one more array element that matches
+// nothing.
 func addAccountSpellings(set map[string]struct{}, id string) {
 	id = strings.TrimSpace(id)
 	if id == "" {
@@ -765,6 +796,7 @@ func addAccountSpellings(set map[string]struct{}, id string) {
 	if bare := BareShortId(id); bare != "" {
 		set[bare] = struct{}{}
 		set[conceptAccountsAccount+":"+bare] = struct{}{}
+		set[conceptIdentityAccount+":"+bare] = struct{}{}
 	}
 }
 
@@ -901,11 +933,14 @@ func (e *MemQLEngine) lowerAccountScopeWith(ctx context.Context, expr Expression
 // (UnplacedConcept, treeHasUnplacedRule), for the same reason: it rides on
 // every kind the rule covers and keys reads by its own term
 // (unplacedFingerprint). Nor is the shared calendar's node (CalendarConcept,
-// treeHasCalendarRule), which keys its reads by calendarFingerprint.
+// treeHasCalendarRule), which keys its reads by calendarFingerprint, nor the
+// cluster-owner arm's condition (ClusterOwnerConcept, treeHasClusterOwnerArm),
+// which rides on every kind with the arm and lowers to a constant for anybody
+// the boundary does not judge.
 func treeHasAccountScope(expr ExpressionNode) bool {
 	switch n := expr.(type) {
 	case *AccountScopeExpression:
-		return n.ContentConcept == "" && n.UnplacedConcept == "" && n.CalendarConcept == ""
+		return n.ContentConcept == "" && n.UnplacedConcept == "" && n.CalendarConcept == "" && n.ClusterOwnerConcept == ""
 	case *LogicalExpression:
 		return treeHasAccountScope(n.Left) || treeHasAccountScope(n.Right)
 	case *NotExpression:
@@ -916,11 +951,12 @@ func treeHasAccountScope(expr ExpressionNode) bool {
 }
 
 // treeHasClientBoundary reports whether a tree carries a client boundary node
-// (AccountScopeExpression.ContentConcept): one of the three kinds of node
+// (AccountScopeExpression.ContentConcept): one of the four kinds of node
 // treeHasAccountScope leaves out, found by the same walk; the rule's node for
-// rows with no account (treeHasUnplacedRule) and the shared calendar's node
-// (treeHasCalendarRule) are the others. So every symbolic account node is
-// counted by exactly one of the four. A tree that carries one must be lowered
+// rows with no account (treeHasUnplacedRule), the shared calendar's node
+// (treeHasCalendarRule) and the cluster-owner arm's condition
+// (treeHasClusterOwnerArm) are the others. So every symbolic account node is
+// counted by exactly one of the five. A tree that carries one must be lowered
 // before it reaches the SQL compiler, as a tree with an account node must.
 func treeHasClientBoundary(expr ExpressionNode) bool {
 	switch n := expr.(type) {
@@ -987,7 +1023,9 @@ func treeHasAccountInRow(expr ExpressionNode) bool {
 // expression the row gate's wrappers evaluate (unplacedRowAllowed). Nor is the
 // shared calendar's node (CalendarConcept): it lowers to the calendar's read
 // rule for this caller, the expression the row gate evaluates
-// (calendarRowAllowed).
+// (calendarRowAllowed). Nor is the cluster-owner arm's condition
+// (ClusterOwnerConcept): it lowers to clusterOwnerArmPredicate, the expression
+// the row gate asks before the arm admits a row (clusterOwnerArmAdmitsRow).
 func (e *MemQLEngine) accountScopeComparison(ctx context.Context, n *AccountScopeExpression) ExpressionNode {
 	if n.ContentConcept != "" {
 		return e.scopedContentPredicate(ctx, n.ContentConcept)
@@ -997,6 +1035,9 @@ func (e *MemQLEngine) accountScopeComparison(ctx context.Context, n *AccountScop
 	}
 	if n.CalendarConcept != "" {
 		return e.calendarReadPredicate(ctx)
+	}
+	if n.ClusterOwnerConcept != "" {
+		return e.clusterOwnerArmPredicate(ctx, n.ClusterOwnerConcept)
 	}
 	return e.privateAccountPredicate(ctx, n.OwnerField, n.Field, e.accountScopeComparisonBase(ctx, n))
 }
@@ -1084,13 +1125,15 @@ func accountScopeMatchesNode(node memorynodes.MemoryNode, n *accountScopeMatch, 
 	}
 	value, present := payload[strings.TrimSpace(n.field)]
 	// The untied forms, stated as the SQL arm states them: an absent key,
-	// JSON null, the empty string and the empty list. The list is here for a
+	// JSON null, a blank string and the empty list. The list is here for a
 	// kind whose account field holds several (account="accountIds"): a row
 	// shared with nobody records no account, and without this case it would
 	// be hidden from a reader the client boundary judges by a list that names
-	// nothing. The organization node passes allowUntied over `accountId`, a
-	// string, so this case never changes its answer.
-	if n.allowUntied && (!present || value == nil || value == "" || emptyAccountList(value)) {
+	// nothing. A blank string is whitespace of the runes strings.TrimSpace
+	// removes, which the SQL arm trims (accountBlankRunes): it is no account
+	// here as it is to recordedAccounts, the trigger gate, PersonMayReadRow
+	// and the placement (review R1, finding F3).
+	if n.allowUntied && (!present || value == nil || blankAccountString(value) || emptyAccountList(value)) {
 		return true
 	}
 	if !present {
@@ -1105,6 +1148,15 @@ func accountScopeMatchesNode(node memorynodes.MemoryNode, n *accountScopeMatch, 
 	}
 	scope := &accountScope{accounts: set}
 	return scope.admitsAny(value)
+}
+
+// blankAccountString reports whether a row's account value is a string that
+// names nothing once trimmed: the in-process twin of the allowUntied SQL arm,
+// which trims a jsonb string of accountBlankRunes and finds nothing left. Only
+// a string; a list is untied only when it is empty (emptyAccountList).
+func blankAccountString(value any) bool {
+	s, ok := value.(string)
+	return ok && strings.TrimSpace(s) == ""
 }
 
 // emptyAccountList reports whether a row's account value is a list that names
@@ -1133,6 +1185,10 @@ func emptyAccountList(value any) bool {
 // TestTheBlankRunesAreTheOnesTrimSpaceRemoves holds this to TrimSpace,
 // TestAnAccountOfWhitespaceIsNoAccountInSqlAsInGo holds the SQL to Go, and
 // TestAPageOfAnUndeclaredKindWithLeftoversComesBackFull holds a page to it.
+// The untied arm (allowUntied, the client boundary's predicate and the
+// organization node) trims the same runes, in SQL and in
+// accountScopeMatchesNode (blankAccountString), for the same reason
+// (TestABlankAccountIsNoAccountToEveryPartOfTheBoundary).
 var accountBlankRunes = func() string {
 	var b strings.Builder
 	for _, r := range unicode.White_Space.R16 {

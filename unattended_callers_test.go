@@ -62,7 +62,7 @@ type unattendedWrapper struct {
 // (docs/superpowers/specs/2026-11-28-client-approval-and-required-accounts-design.md,
 // "Unattended work is marked, not inferred"); the controller of the client
 // approval build made the others for him (Tasks B4, B9 and B10 of
-// docs/superpowers/plans/2026-11-28-client-approval-step-1.md) and reports them
+// docs/superpowers/specs/2026-11-28-client-approval-and-required-accounts-design.md) and reports them
 // to him. A new one is his to make.
 var unattendedCallers = []unattendedCaller{
 	{

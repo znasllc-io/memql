@@ -16,7 +16,7 @@ import (
 
 // The client boundary on the WRITE path (client approval design, step 1:
 // "They cannot create a row in, or move a row into, a client account they are
-// not in"; Task B3 of docs/superpowers/plans/2026-11-28-client-approval-step-1.md).
+// not in", docs/superpowers/specs/2026-11-28-client-approval-and-required-accounts-design.md).
 // client_boundary_reads_db_test.go holds what a read returns; this file holds
 // what a write may change and where it may put a row.
 //
@@ -204,10 +204,14 @@ func TestAPrimaryPersonCannotEditAClientsRowThroughTheClusterOwnerEscape(t *test
 	require.ErrorIs(t, writeOn(e, auth.ContextWithInternalOrigin(own2()), renameFolderCall("folder-client", "Renamed by own2's server")), ErrOrganizationRowForbidden)
 	require.Equal(t, "Client folder", storedVersionOf(t, e, "v1:library:folder", "folder-client")["name"])
 
-	// primary-owner is a Developer of "client".
+	// primary-owner is a Developer of "client", and inside it he holds that
+	// role and nothing more: the cluster-owner escape does not apply to a row
+	// recorded under a client account (client_boundary_cluster_owner.go), and
+	// the folder is member's private row, which a client's own Developer does
+	// not rename either.
 	owner := func() context.Context { return ownSession(t, e, "primary-owner", auth.RoleOwner) }
-	require.NoError(t, writeOn(e, owner(), renameFolderCall("folder-client", "Renamed by a Developer")))
-	require.Equal(t, "Renamed by a Developer", storedVersionOf(t, e, "v1:library:folder", "folder-client")["name"])
+	require.ErrorIs(t, writeOn(e, owner(), renameFolderCall("folder-client", "Renamed by a Developer")), ErrClientAccountRoleBinds)
+	require.Equal(t, "Client folder", storedVersionOf(t, e, "v1:library:folder", "folder-client")["name"])
 }
 
 func TestAViewerOfAClientAccountCannotChangeAnyOfItsRows(t *testing.T) {
@@ -220,17 +224,21 @@ func TestAViewerOfAClientAccountCannotChangeAnyOfItsRows(t *testing.T) {
 		"bundleRef": "blob://sites/site-viewer-client/v1/", "accountId": "client",
 	})
 
-	// As a Developer of "client" he changes both rows.
-	require.NoError(t, writeOn(e, owner(), renameFolderCall("folder-client", "As a Developer")))
+	// As a Developer of "client" he changes the account's site, as its own
+	// Developer does. A member's private folder is no row of a Developer's,
+	// and the cluster-owner escape does not apply inside the account
+	// (client_boundary_cluster_owner.go).
+	require.ErrorIs(t, writeOn(e, owner(), renameFolderCall("folder-client", "As a Developer")), ErrClientAccountRoleBinds)
 	require.NoError(t, writeOn(e, owner(), siteSettingsCall("site-client", "developer")))
 
 	demoteToViewer(t, e)
-	require.True(t, gateAdmitsStored(t, e, owner(), "v1:library:folder", "folder-client"), "a Viewer reads the folder")
+	require.False(t, gateAdmitsStored(t, e, owner(), "v1:library:folder", "folder-client"),
+		"a Viewer does not read a member's private folder, as the account's own Viewer does not: the cluster-owner arm does not apply inside it")
 	require.True(t, rootsVisibleTo(t, e, owner(), `query sitesAll()`)["site-client"], "a Viewer reads the site")
 
 	require.ErrorIs(t, writeOn(e, owner(), renameFolderCall("folder-client", "As a Viewer")), ErrClientAccountViewer)
 	require.ErrorIs(t, writeOn(e, auth.ContextWithInternalOrigin(owner()), renameFolderCall("folder-client", "As a Viewer's server")), ErrClientAccountViewer)
-	require.Equal(t, "As a Developer", storedVersionOf(t, e, "v1:library:folder", "folder-client")["name"])
+	require.Equal(t, "Client folder", storedVersionOf(t, e, "v1:library:folder", "folder-client")["name"])
 
 	err := writeOn(e, owner(), siteSettingsCall("site-client", "viewer"))
 	require.ErrorContains(t, err, "organization_forbidden")
@@ -496,6 +504,7 @@ func TestABorrowedPrimaryPersonsOrganizationRowWithNoAccountIsRefusedAsOnMain(t 
 func TestClientBoundaryWriteRefusalIsWhatTheWriteReturns(t *testing.T) {
 	e := boundaryCast(t)
 	seedRowIn(t, e, "v1:library:folder", "folder-client", "ownerUserId", userRef("member"), "client", map[string]any{"name": "Client folder"})
+	seedSiteFor(t, e, "site-client", "member", "client")
 	seedRowIn(t, e, "v1:pipelines:run", "run-third-dev", "ownerUserId", userRef("dev"), "third", pipelineRunFixture())
 	owner := func() context.Context { return ownSession(t, e, "primary-owner", auth.RoleOwner) }
 
@@ -515,9 +524,15 @@ func TestClientBoundaryWriteRefusalIsWhatTheWriteReturns(t *testing.T) {
 	}
 
 	// The reachable positive: a Developer of the account is not refused, and
-	// the write lands.
+	// the write lands on the account's site.
+	require.NoError(t, ask(owner(), conceptPlatformSite, "site-client"))
+	require.NoError(t, writeOn(e, owner(), siteSettingsCall("site-client", "developer")))
+	// nil says only that the boundary does not refuse the write. The tier
+	// still decides it: a member's private folder is no row of a Developer's,
+	// and inside the account the cluster-owner escape does not apply
+	// (client_boundary_cluster_owner.go).
 	require.NoError(t, ask(owner(), "v1:library:folder", "folder-client"))
-	require.NoError(t, writeOn(e, owner(), renameFolderCall("folder-client", "By a Developer")))
+	require.ErrorIs(t, writeOn(e, owner(), renameFolderCall("folder-client", "By a Developer")), ErrClientAccountRoleBinds)
 
 	refusedAlike("an account that has not added the caller", func() context.Context { return ownSession(t, e, "own2", auth.RoleOwner) },
 		"v1:library:folder", "folder-client", renameFolderCall("folder-client", "By own2"), ErrOrganizationRowForbidden)

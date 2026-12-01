@@ -367,10 +367,12 @@ func (e *MemQLEngine) evaluateExpressionSetWithContext(ctx context.Context, expr
 	// must be: treeHasAccountScope leaves it out so the account grant's cache
 	// terms are not paid for it, and a symbolic node that reached the SQL
 	// compiler would refuse the read. So is the rule's node for rows with no
-	// account (AccountScopeExpression.UnplacedConcept, unplaced_rows.go), and
-	// the shared calendar's (AccountScopeExpression.CalendarConcept,
-	// account_calendar.go), for the same two reasons.
-	if treeHasAccountScope(expr) || treeHasClientBoundary(expr) || treeHasUnplacedRule(expr) || treeHasCalendarRule(expr) {
+	// account (AccountScopeExpression.UnplacedConcept, unplaced_rows.go), the
+	// shared calendar's (AccountScopeExpression.CalendarConcept,
+	// account_calendar.go) and the cluster-owner arm's condition
+	// (AccountScopeExpression.ClusterOwnerConcept,
+	// client_boundary_cluster_owner.go), for the same two reasons.
+	if treeHasAccountScope(expr) || treeHasClientBoundary(expr) || treeHasUnplacedRule(expr) || treeHasCalendarRule(expr) || treeHasClusterOwnerArm(expr) {
 		ctx = contextWithAccountScopeMemo(ctx, e)
 		expr = e.lowerAccountScope(ctx, expr)
 	}

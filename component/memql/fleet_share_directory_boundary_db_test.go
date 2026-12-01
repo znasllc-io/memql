@@ -11,8 +11,8 @@ import (
 )
 
 // THE SHARE DIRECTORY NAMES NO GROUP OF A CLIENT ACCOUNT THE CALLER IS NOT IN
-// (client approval design, step 1; Task B13 of
-// docs/superpowers/plans/2026-11-28-client-approval-step-1.md). A client's
+// (client approval design, step 1,
+// docs/superpowers/specs/2026-11-28-client-approval-and-required-accounts-design.md). A client's
 // group is that account's data: its name, how many people it holds and who
 // they are. The directory (Fleet's machine lending, a person's API key, the
 // Library's file share) lists it, counts it and names it only for a caller who

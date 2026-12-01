@@ -89,6 +89,21 @@ describe("native identity screens", () => {
     ]);
     expect(posts[0]?.[1]?.headers).toMatchObject({ "X-CSRF-Token": "pair" });
   });
+  // REVIEW R4, FINDING 4. An invitation that names a role in an account says
+  // which account and as what -- identity words the sentence (AccountSentence)
+  // and this screen shows it -- instead of the cluster role, which for a new
+  // owner or a client's invitee is viewer and says the opposite.
+  it("says which account an invitation is for and as what, never the viewer role it carries", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => json({ page: "invitation", csrf: "pair", data: {
+      Code: "mql_inv_x", InviterName: "Ada", InviteeEmail: "bo@example.test", Role: "viewer", ExpiresIn: "2 days", Step: "continue",
+      AccountSentence: "Ada has invited you to be the owner of Acme.",
+    } })));
+    render(<IdentityScreen initialPath="/invitation?code=mql_inv_x" />);
+    expect(await screen.findByText("Ada has invited you to be the owner of Acme.")).toBeTruthy();
+    expect(screen.getByText(/bo@example\.test/)).toBeTruthy();
+    expect(screen.queryByText(/Role: viewer/)).toBeNull();
+    expect(screen.queryByText(/invited bo@example\.test to join\./)).toBeNull();
+  });
   it("offers neither step on an invitation refused in this browser", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => json({ page: "invitation", data: {
       Rejection: "bound-elsewhere", Heading: "Finish in the browser you continued with", Message: "For safety.", NextStep: "Open it there.",

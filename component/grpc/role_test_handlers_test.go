@@ -38,3 +38,22 @@ func TestRoleTestKeepsEndAndPersonalWorkButCannotMintCredentials(t *testing.T) {
 	expired, _ := newBadgeGateSession(t, badgeStreamClaims(auth.RoleTestClass, time.Now().Add(-time.Second)))
 	require.Equal(t, badgeGateExpired, expired.badgeGate(query))
 }
+
+// REVIEW R4, FINDING 11. Approving an access request issues an invitation
+// (adminops.ReviewAccessRequest calls IssueUserInvitation), so a persona that
+// may not issue one directly must not issue one by approving either: the gate
+// restricts the approval as it restricts IssueUserInvitation. A rejection mints
+// nothing and stays the persona's to try.
+func TestRoleTestCannotApproveAnAccessRequestIntoAnInvitation(t *testing.T) {
+	session, _ := newBadgeGateSession(t, badgeStreamClaims(auth.RoleTestClass, time.Now().Add(time.Minute)))
+	review := func(decision string) *memqlv1.MemqlClientMessage {
+		return &memqlv1.MemqlClientMessage{Payload: &memqlv1.MemqlClientMessage_IdentityAdmin{IdentityAdmin: &memqlv1.IdentityAdminMsg{
+			Request: &memqlv1.IdentityAdminMsg_ReviewAccessRequest{ReviewAccessRequest: &memqlv1.ReviewAccessRequestRequest{RequestId: "request-1", Decision: decision, AccountId: "self", Role: "admin"}},
+		}}}
+	}
+	require.Equal(t, badgeGateRestricted, session.badgeGate(review("approve")))
+	require.Equal(t, badgeGateRestricted, session.badgeGate(review("")), "a decision the handler does not name is refused, not read as a rejection")
+	require.Equal(t, badgeGateAllow, session.badgeGate(review("reject")))
+	issue := &memqlv1.MemqlClientMessage{Payload: &memqlv1.MemqlClientMessage_IdentityAdmin{IdentityAdmin: &memqlv1.IdentityAdminMsg{Request: &memqlv1.IdentityAdminMsg_IssueUserInvitation{IssueUserInvitation: &memqlv1.IssueUserInvitationRequest{Email: "x@example.test"}}}}}
+	require.Equal(t, badgeGateRestricted, session.badgeGate(issue))
+}

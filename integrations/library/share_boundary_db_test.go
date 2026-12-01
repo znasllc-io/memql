@@ -1,7 +1,7 @@
 package library
 
 // The client boundary on a Library share (client approval design, step 1;
-// Task B10 of docs/superpowers/plans/2026-11-28-client-approval-step-1.md),
+// client approval step 1, docs/superpowers/specs/2026-11-28-client-approval-and-required-accounts-design.md),
 // on the share fixture of share_db_test.go: a real database, and two engines
 // standing in for two replicas. Every share is made on one and opened on the
 // other.

@@ -219,6 +219,14 @@ export interface Refusal {
  * is stripped only when it is a lowerCamelCase call name -- so an ordinary
  * error whose message happens to contain a colon ("Read timeout: 30s") is not
  * mistaken for a typed refusal and given somebody else's headline.
+ *
+ * THE SERVER'S ENGINE FRAME IS NOT READ HERE. A builtin refusal is an engine
+ * error, and the server sends it as "MemQL engine failed to execute query.
+ * Details: <code>: <sentence>" (component/grpc/server.go,
+ * buildEngineErrorMessage), with the call's name in front. Callers take those
+ * frames off first with the SDK's `refusalSentence` (users/actions.ts
+ * describeRefusal, accounts/refusals.ts, settings/access/useAccess.ts); this
+ * function then reads what is left.
  */
 export function refusalFrom(err: unknown): Refusal {
   const message = (err instanceof Error ? err.message : String(err ?? "")).trim();
