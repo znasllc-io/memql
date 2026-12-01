@@ -744,14 +744,18 @@ func (s *Service) joinBooking(ctx context.Context, site callrules.SiteRef, sess 
 				return callrules.JoinResult{}, held.state(sess, site), accountRefusal("family_guardian_required")
 			}
 		}
-		// The configuration's own refusals, then the transcript agreement (design
-		// 2026-11-29-transcripts section 2), asked before a media room is placed so a
-		// refusal takes no lock and places no room; openRoom asks both again under the
-		// gates. The configuration's come first: a booked call that cannot open
-		// (transcription_unavailable once the site turned processing off) is not one to
-		// agree to. Every first join asks, the booking guest's included: nobody has
-		// agreed to a room that does not exist yet.
+		// The configuration's own refusals, then the declaration of the agent that booked it,
+		// then the transcript agreement (design 2026-11-29-transcripts section 2), asked
+		// before a media room is placed so a refusal takes no lock and places no room;
+		// openGated and openRoom ask them again under the gates. The configuration's and the
+		// agent's come first: a booked call that cannot open (transcription_unavailable once
+		// the site turned processing off, or an agent's grant that lost the declaration) is
+		// not one to agree to. Every first join asks, the booking guest's included: nobody
+		// has agreed to a room that does not exist yet.
 		if e = configuredPolicyAllows(policy, c); e != nil {
+			return refuseJoin(callrules.ReasonOf(e)), held.state(sess, site), e
+		}
+		if e = s.bookingDeclarationAllowed(ctx, site, *b, c); e != nil {
 			return refuseJoin(callrules.ReasonOf(e)), held.state(sess, site), e
 		}
 		if e = transcriptConsentAllowed(c, nil, ask.confirm); e != nil {
@@ -782,6 +786,44 @@ func (s *Service) joinBooking(ctx context.Context, site callrules.SiteRef, sess 
 		return callrules.JoinResult{}, opened.out, err
 	}
 	return result, opened.out, nil
+}
+
+// bookingDeclarationAllowed is the transcript half of opening a transcribed call an agent
+// booked (b.DelegationID), asked by joinBooking before a media room is placed: the booking's
+// grant, read fresh and ungated, must still carry the transcript declaration the approving
+// person agreed to (design section 2, "Agents"; the final engine review's E3 row). An approval
+// since can remove it -- a proposal approved without the agreement -- and then the booking does
+// not open, whoever opens it (bookingDeclarationRefusal words the refusal). openGated asks it
+// again under the gates, against the grant as it then stands (delegatedConfigurationAllowed).
+// A grant that is gone answers nothing here; the gated ask refuses it, delegation_inactive.
+func (s *Service) bookingDeclarationAllowed(ctx context.Context, site callrules.SiteRef, b bookingRow, c callrules.CallConfiguration) error {
+	if b.DelegationID == "" || !transcriptAgreementApplies(c, nil) {
+		return nil
+	}
+	d, err := s.store.delegation(memql.ContextWithFreshRead(ctx), site.OwnerUserID, b.DelegationID)
+	if err != nil || d == nil {
+		return err
+	}
+	return bookingDeclarationRefusal(ctx, b, transcriptConsentAllowed(c, nil, callrules.Confirmation{Transcript: d.State.Request.TranscriptNotice}))
+}
+
+// bookingDeclarationRefusal words the refusal of an opening whose booking's grant lacks the
+// transcript declaration (err is transcriptConsentAllowed's answer for that grant). The
+// booking's own agent keeps transcription_consent_required: the declaration is its agreement,
+// and its person must approve it again with the notice. Anybody else -- a guest, the host,
+// another agent -- has agreed already, or is asked to on its own join: the grant lacks the
+// agreement, not the person, so it is refused agent_transcript_declaration_missing, which a
+// page does not answer by showing the notice again. Answered transcription_consent_required, a
+// guest who agreed was sent back to the notice, agreed again and was refused again, each
+// attempt placing a media room. Any other refusal passes through unchanged.
+func bookingDeclarationRefusal(ctx context.Context, b bookingRow, err error) error {
+	if callrules.ReasonOf(err) != "transcription_consent_required" {
+		return err
+	}
+	if grant, _ := ctx.Value(agentCallContext{}).(string); grant == b.DelegationID {
+		return err
+	}
+	return callrules.Refuse(callrules.ErrConflict, "agent_transcript_declaration_missing", "the agent that booked this call no longer carries its person's agreement to the transcript")
 }
 
 // bookingNeedsAdultVerification says whether opening this booking keeps the
@@ -883,8 +925,10 @@ func (s *Service) openGated(ctx context.Context, site callrules.SiteRef, b booki
 			if err != nil {
 				return opening{}, err
 			}
+			// The grant's declaration is worded for the opener as joinBooking words it
+			// (bookingDeclarationRefusal): ctx carries the opener, delegated the booking's grant.
 			if err = s.delegatedConfigurationAllowed(delegated, site, current.KeyID, config, current.Start); err != nil {
-				return opening{}, err
+				return opening{}, bookingDeclarationRefusal(ctx, *current, err)
 			}
 		}
 	}

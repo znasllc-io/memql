@@ -78,6 +78,15 @@ func (s *Service) agentRequestJoin(ctx context.Context, site callrules.SiteRef, 
 	if e = agentGuestRoomAllowed(d, room, s.now()); e != nil {
 		return nil, e
 	}
+	// THE GRANT'S TRANSCRIPT DECLARATION, asked under the room gate before a review request is
+	// recorded (design 2026-11-29-transcripts section 2, "Agents"; the final engine review's
+	// E3 row): the join (agentGuestJoin, then joinGated) would refuse a grant without it, so
+	// asking here saves the host a review it could only spend for nothing. It is the same
+	// check, against the same fresh grant and transcript state, the reader bound included;
+	// the join asks it again, since the declaration can change after the review.
+	if _, e = s.transcriptJoinAllowed(fresh, *room, d.KeyID, callrules.Confirmation{Transcript: d.State.Request.TranscriptNotice}); e != nil {
+		return nil, e
+	}
 	j, e := s.store.agentAdmissions(fresh, site.OwnerUserID, room.ID)
 	if e != nil {
 		return nil, e
