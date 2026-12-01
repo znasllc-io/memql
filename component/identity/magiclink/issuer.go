@@ -134,8 +134,9 @@ type Issuer struct {
 	// step 4, "Arrivals with no invitation": nobody lands in the primary
 	// account by default). `role` is the cluster role their first sign-in
 	// will write. The identity node installs the groups placer's check
-	// (app/groups_placement.go: a role that is primary staff by rule, or a
-	// domain join), pinned by app's TestTheArrivalCheckIsInstalled.
+	// (app/groups_placement.go: a role that is primary staff by rule, a role
+	// scoped to a client account that places its holders, or a domain join),
+	// pinned by app's TestTheArrivalCheckIsInstalled.
 	//
 	// ASKED ONLY ABOUT A NEW REGISTRANT the mode admits: not the bootstrap
 	// owner, not an address with a user row, not one a valid invitation
@@ -383,9 +384,9 @@ func (i *Issuer) Issue(ctx context.Context, in IssueInput) (IssueResult, error) 
 	// row in no account: readable by nobody's roster, filed under the
 	// primary account by CallAccount's silent default. Now they are admitted
 	// only when ArrivalPlaced says something places them -- a role that is
-	// primary staff by rule, or a domain join -- and otherwise they wait in
-	// the access-request queue as a waitlist applicant does, with nothing
-	// minted.
+	// primary staff by rule, a role scoped to a client account that places
+	// its holders, or a domain join -- and otherwise they wait in the
+	// access-request queue as a waitlist applicant does, with nothing minted.
 	//
 	// Not asked about the bootstrap owner, an address the sign-in page
 	// already found a user for, or one a valid invitation admits (invite is
@@ -661,19 +662,27 @@ func (i *Issuer) AwaitPlacement(ctx context.Context, in IssueInput) error {
 	return i.fileAccessRequest(ctx, cfg, in, ReasonAwaitingPlacement)
 }
 
-// fileAccessRequest writes one access request, audits it and tells the
+// fileAccessRequest files one access request, audits it and tells the
 // reviewers cfg names, then answers ErrAccessRequestPath. It is the ONE place a
 // person comes to wait, whatever brought them: the waitlist form and a domain a
 // mode refused (RequestAccess, no reason), and an arrival nothing places
 // (Issue and AwaitPlacement, ReasonAwaitingPlacement). The reason goes on the
 // audit row only when there is one, so a waitlist row's audit reads as before.
+//
+// AN ADDRESS KEEPS ONE PENDING REQUEST (identity.Store.FileAccessRequest; Task
+// FX1). An attempt while the address already waits files nothing, writes no
+// audit row and tells nobody: nothing new arrived for a reviewer, and a row, an
+// audit event and a notice per attempt are what the rule removes. It answers
+// ErrAccessRequestPath all the same, so the person sees the receipt they saw
+// the first time. A request that was decided or expired is not reused: the
+// next attempt files a new one, audited and announced as any.
 func (i *Issuer) fileAccessRequest(ctx context.Context, cfg identity.Config, in IssueInput, reason string) error {
 	email := strings.TrimSpace(in.Email)
 	requestId, err := identity.NewRandomId("")
 	if err != nil {
 		return fmt.Errorf("magiclink: generate access-request id: %w", err)
 	}
-	if err := i.Store.CreateAccessRequest(
+	requestId, filed, err := i.Store.FileAccessRequest(
 		ctx,
 		requestId,
 		email,
@@ -683,8 +692,12 @@ func (i *Issuer) fileAccessRequest(ctx context.Context, cfg identity.Config, in 
 		"", // riskSignals
 		in.SourceIP,
 		in.UserAgent,
-	); err != nil {
+	)
+	if err != nil {
 		return fmt.Errorf("magiclink: persist access request: %w", err)
+	}
+	if !filed {
+		return ErrAccessRequestPath
 	}
 	created := identity.AuditEvent{
 		Category:      identity.AuditCategoryAuth,

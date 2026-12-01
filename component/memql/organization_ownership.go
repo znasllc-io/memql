@@ -152,7 +152,23 @@ func (e *MemQLEngine) validateOrganizationOwnership(ctx context.Context, concept
 	if existed {
 		verb = auth.VerbUpdate
 	}
-	if !e.OrganizationCapable(ctx, account, auth.VerbRead, auth.ResourceData) || !e.OrganizationCapable(ctx, account, verb, auth.ResourceData) {
+	readable := e.OrganizationCapable(ctx, account, auth.VerbRead, auth.ResourceData)
+	if !readable || !e.OrganizationCapable(ctx, account, verb, auth.ResourceData) {
+		// A VIEWER IS TOLD SO. Since Task B4 a judged person's data verbs in a
+		// client account are the role the account gave them, and a Viewer's is
+		// read alone, so this verb refuses a Viewer's NEW row before the
+		// placement rule (validateContentPlacement, after the stamp) is
+		// reached, while the same Viewer's edit of a stored row is refused by
+		// the write guard with ErrClientAccountViewer. One person, one reason,
+		// one sentence. Only the wording changes, and only when the account
+		// lets the person read and their place there does not change its data
+		// (contentRoleWrites, the write rules' own test): a refusal a denied
+		// read makes, the primary account, and everybody the boundary does not
+		// judge keep this sentence
+		// (TestAViewerOfAClientAccountCannotChangeAnyOfItsRows).
+		if readable && judged && !e.contentRoleWrites(ctx, account) {
+			return ErrClientAccountViewer
+		}
 		return fmt.Errorf("organization_forbidden: this organization does not permit the requested data change")
 	}
 	// An authorized spelling must still name an active account. A dangling

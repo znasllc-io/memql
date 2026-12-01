@@ -829,6 +829,14 @@ func TestServerOnlyParsedSetMatchesTheTree(t *testing.T) {
 		// compared against the row's bindingHash in Go before either runs.
 		{Path: "identity/queries.memql", Name: "magicLinkRequestById"}:      true,
 		{Path: "identity/mutations.memql", Name: "approveMagicLinkRequest"}: true,
+		// Client approval design, step 4 (Task FX1). The identity store's read
+		// of an address's pending access request, made before it files a
+		// person who waits, so an address keeps one pending request. It runs
+		// BEFORE anybody is authenticated for the same reason as the two
+		// above -- the person waiting has no account here -- and the row names
+		// an email address, not a user, so there is nothing to scope by. The
+		// store asks it under internal origin and matches the address in Go.
+		{Path: "identity/queries.memql", Name: "pendingAccessRequestsForEmail"}: true,
 		// memql#4304. The two magic-link hardening fields on v1:identity:user.
 		// Both have an ADMIN caller acting on somebody else's row -- the
 		// sign-in-policy RESET is the rescue path for a person who turned

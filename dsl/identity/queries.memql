@@ -1515,6 +1515,29 @@ query accessRequest pendingAccessRequests {
   shape   accessRequestFull
 }
 
+// ---- queries/v1/identity/pendingAccessRequestsForEmail.memql ----
+
+/// The pending access requests whose address contains email, in any letter case: the read
+/// the identity store makes before it files a person who waits, so an address keeps one
+/// pending request and a person trying again reuses it (client approval design, step 4;
+/// Task FX1). includes() narrows the page in the database; the caller compares the
+/// address exactly, in any letter case (identity.Store.FileAccessRequest).
+///
+/// @serverOnly, and caller-scoping is not the alternative: it runs before anybody is signed
+/// in (the person waiting has no account here), so actor.userId is empty for every
+/// legitimate caller and a filter scoped to it would match nothing; and the row names an
+/// email rather than a user, so no owner field exists to compare.
+@serverOnly
+query accessRequest pendingAccessRequestsForEmail {
+  args {
+    email  string!
+  }
+  filter   row => statusIsPending(row) && row.email.includes(args.email, true)
+  sort     "row.createdAt", "desc"
+  paginate 50
+  shape    accessRequestFull
+}
+
 /// Recent audit events, optionally filtered by category. Powers the admin audit-log view.
 /// Owner/admin only: the audit trail names who did what to whom across the whole cluster, so an
 /// ungated read hands every authenticated caller the cluster's security history. The gate was

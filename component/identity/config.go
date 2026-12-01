@@ -185,8 +185,9 @@ const (
 // A mode is the FIRST question about a stranger, not the whole gate: under
 // open, domain_restricted and directory, a new arrival the mode admits signs
 // in only when arriving places them in an account (a role that is primary
-// staff by rule, or a domain join), and otherwise waits in the access-request
-// queue (client approval design, step 4; magiclink.Issuer.ArrivalPlaced).
+// staff by rule, a role scoped to a client account that places its holders,
+// or a domain join), and otherwise waits in the access-request queue (client
+// approval design, step 4; magiclink.Issuer.ArrivalPlaced).
 type RegistrationMode string
 
 const (

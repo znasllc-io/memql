@@ -54,7 +54,13 @@ package memql
 // is a Viewer's, written by the engine (writeMember with no role and no
 // acting person): the place an invitation into a client's group gives, and
 // the least an account gives anybody. Their capabilities still come from their
-// role, and the account raises the place when it wants to. It places nobody:
+// role, and the account raises the place when it wants to. The account's
+// access revision advances with it, as for every change of an account's
+// people, except where the account has no active owner
+// (advancePlacedAccountRevision says why). The pass places the people of its
+// day; a person who arrives later holding such a role is placed by the same
+// rule and writes at their first sign-in (PlaceArrivalByRole,
+// account_arrival_role.go). It places nobody:
 //   - in the primary account. A role scoped to it is that person's account by
 //     rule, as primary staff are in it by rule, and D13 puts nobody there by
 //     itself;
@@ -127,6 +133,7 @@ import (
 
 	"github.com/znasllc-io/memql/component/auth"
 	memorynodes "github.com/znasllc-io/memql/component/database/memory-nodes"
+	"github.com/znasllc-io/memql/core/id"
 )
 
 // accountRequiredPassLock is the pass's own lock: the account authority lock's
@@ -285,7 +292,7 @@ func (e *MemQLEngine) recordAccountRequiredList(ctx context.Context, db *bun.DB)
 		if err != nil {
 			return err
 		}
-		out, people, err := e.placeByRole(ctx, tx, self)
+		out, people, err := e.placeByRole(ctx, tx, self, "")
 		if err != nil {
 			return err
 		}
@@ -324,8 +331,12 @@ func (e *MemQLEngine) recordAccountRequiredList(ctx context.Context, db *bun.DB)
 
 // placeByRole gives each person whose stored role is scoped to an active
 // client account, and who has no membership row of that account's own group,
-// a Viewer place there (the file header, "A role that names an account"). It
-// answers the rows written and how many people were placed.
+// a Viewer place there (the file header, "A role that names an account"), and
+// advances the access revision of every account it placed somebody in
+// (advancePlacedAccountRevision). It answers the rows written and how many
+// people were placed. only, a bare user id, narrows it to that one person: a
+// person who has just arrived is placed by the same rule and the same writes
+// (PlaceArrivalByRole, account_arrival_role.go); "" is everybody, the pass.
 //
 // The writes go through the account access writer, in this transaction and
 // with no acting person (w.actor ""): the store accepts a membership change
@@ -334,7 +345,7 @@ func (e *MemQLEngine) recordAccountRequiredList(ctx context.Context, db *bun.DB)
 // the writer keeps those maps current as it appends, so accountlessFrom(self)
 // afterwards sees every place written here. Loading each account afresh would
 // read the whole directory once per account under the authority lock.
-func (e *MemQLEngine) placeByRole(ctx context.Context, tx bun.Tx, self *accountAccessState) ([]memorynodes.Node, int, error) {
+func (e *MemQLEngine) placeByRole(ctx context.Context, tx bun.Tx, self *accountAccessState, only string) ([]memorynodes.Node, int, error) {
 	accountRows, err := authorityRows(ctx, tx, conceptAccount)
 	if err != nil {
 		return nil, 0, err
@@ -349,6 +360,9 @@ func (e *MemQLEngine) placeByRole(ctx context.Context, tx bun.Tx, self *accountA
 	}
 	byAccount := map[string][]string{}
 	for uid, row := range self.users {
+		if only != "" && uid != only {
+			continue
+		}
 		p := accountRowPayload(row)
 		if !activeAuthorityUser(p) || auth.IsRoleTestUser(uid) {
 			continue
@@ -380,9 +394,45 @@ func (e *MemQLEngine) placeByRole(ctx context.Context, tx bun.Tx, self *accountA
 			}
 			placed++
 		}
+		if err := advancePlacedAccountRevision(wctx, w, s); err != nil {
+			return nil, 0, fmt.Errorf("required_accounts: advancing the access revision of account %s: %w", account, err)
+		}
 		written = append(written, w.written...)
 	}
 	return written, placed, nil
+}
+
+// advancePlacedAccountRevision appends the account's row with a new
+// accessRevision once a place has been written in it, through the writer that
+// wrote the place and in its transaction: the account's people changed, so an
+// Accounts screen opened before must read it again before it saves, or its
+// save would write over the place (Task FX1, E4's concern 6). It is what the
+// client boundary pass (client_boundary_pass.go) and the owner's placement
+// (account_placement.go) write for an account whose people they change, and
+// only the revision moves.
+//
+// AN ACCOUNT WITH NO ACTIVE OWNER KEEPS ITS ROW. The store judges an account
+// row as a whole when it is appended (validateAccountAuthorityAppend): one
+// that names no owner is given the one active owner-role person as its owner,
+// or refused when there is not exactly one, and one whose owner is not an
+// active person is refused. So appending the row there would either change the
+// account's owner on the side, unannounced and unaudited, which no place does
+// (the owner's placement refuses such an account for that reason), or stop
+// this pass every time until somebody repaired the account. Nothing is lost by
+// leaving it: account access management refuses every change of such an
+// account's people whatever revision a screen sends (changeAccountAccess,
+// account_owner_required for no owner; the store's refusal of its own account
+// row for an inactive one), so no save can land over the place. The place is
+// written all the same, so the person is in their account
+// (TestAPlaceByRoleInAnAccountWithNoActiveOwnerLeavesItsRowAlone).
+func advancePlacedAccountRevision(ctx context.Context, w *accountAccessWriter, s *accountAccessState) error {
+	owner := s.owner()
+	if owner == "" || !activeAuthorityUser(accountRowPayload(s.users[owner])) {
+		return nil
+	}
+	p := accountRowPayload(s.account)
+	p["accessRevision"] = id.NewShortId()
+	return w.appendRow(ctx, conceptAccount, BareShortId(s.account.ID), p)
 }
 
 // accountRequiredListRecorded reports whether the day-one list is recorded on

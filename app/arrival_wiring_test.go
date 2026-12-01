@@ -77,3 +77,41 @@ func TestTheArrivalCheckIsInstalled(t *testing.T) {
 		}
 	}
 }
+
+// The engine's half of an arrival whose role names a client account (Task FX1)
+// is wired onto the placer both seams use. Without it the arrival check's role
+// arm and the first sign-in's placement by role do nothing, so such an arrival
+// waits in the access-request queue as before and nothing ever places it: a
+// silent loss no behaviour test on a hand-built placer would see.
+func TestTheArrivalRolePlacementIsWired(t *testing.T) {
+	file, err := parser.ParseFile(token.NewFileSet(), "integrations_identity.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wired := 0
+	ast.Inspect(file, func(node ast.Node) bool {
+		assign, ok := node.(*ast.AssignStmt)
+		if !ok || len(assign.Lhs) != 1 || len(assign.Rhs) != 1 {
+			return true
+		}
+		target, ok := assign.Lhs[0].(*ast.SelectorExpr)
+		if !ok || target.Sel.Name != "roles" {
+			return true
+		}
+		if receiver, ok := target.X.(*ast.Ident); !ok || receiver.Name != "placer" {
+			return true
+		}
+		value, ok := assign.Rhs[0].(*ast.SelectorExpr)
+		if !ok || value.Sel.Name != "engine" {
+			return true
+		}
+		if app, ok := value.X.(*ast.Ident); ok && app.Name == "a" {
+			wired++
+		}
+		return true
+	})
+	if wired != 1 {
+		t.Errorf("integrations_identity.go assigns placer.roles = a.engine %d time(s), want exactly 1: without it an arrival "+
+			"whose role names a client account is never placed there", wired)
+	}
+}
