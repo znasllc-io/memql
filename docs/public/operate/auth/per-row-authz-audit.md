@@ -102,6 +102,8 @@ account, or is a client account that admitted them (or the account their work is
 marked for), or when the row is their own on a kind whose rows are a person's own.
 Nobody else is judged: a client's own people, the cluster acting for itself, the
 operator credential and the server's own actors read as the tiers alone decide.
+Rows with no account have a rule of their own (step 3 of the client approval
+design record), which this section does not describe.
 
 - **One expression, four places.** `enforceRowAuthzOnPlan` ANDs the boundary node
   onto every bound read of such a kind, the undeclared ones included, which is why

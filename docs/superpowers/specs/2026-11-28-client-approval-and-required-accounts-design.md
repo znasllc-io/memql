@@ -637,7 +637,8 @@ Other limits:
 - A recipient the account removes keeps their share notice listed until the share
   ends; opening the file is refused. [`TestASharedFileStopsOpeningWhenItsRecipientLeavesTheAccount`]
 - Nobody is in an archived client account, so export it before you archive it: after
-  that only the cluster itself exports, lists or moves its rows.
+  that no person passes the export and row tools' account check, only the cluster
+  acting for itself and the operator credential.
   [`TestAnArchivedClientAccountsRowsAreReadByNobodyFromThePrimarySide`]
 - A read of a row as it was at an earlier time is judged by the version it returns, so
   a row's history from before it moved into a client account stays readable.

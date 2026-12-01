@@ -302,9 +302,9 @@ the beginning.
   The export itself does not depend on them.
 - Rows that follow a moved row are carried by a background pass, so a large move
   takes time to settle before an export can start.
-- Nobody is in an archived client account, so once one is archived only the
-  cluster acting for itself exports, lists or moves its rows. Export a client
-  account before archiving it
+- Nobody is in an archived client account, so once one is archived no person
+  passes the account check above, only the cluster acting for itself and the
+  operator credential. Export a client account before archiving it
   (`TestAnArchivedClientAccountsRowsAreReadByNobodyFromThePrimarySide`).
 - A move holds the account authority lock for its whole length, up to 500 rows,
   and every identity write waits on it meanwhile; not measured on a large

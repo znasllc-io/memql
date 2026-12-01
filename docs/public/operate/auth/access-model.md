@@ -1085,8 +1085,10 @@ read in SQL and asked of every row on its way out, so a page is never cut after 
 fetched, and both halves read one lowered expression (`TestTheBoundarySqlMatchesTheRowGate`,
 `TestAPageOfAKindWithAClientsRowsComesBackFull`, `TestTheLoweredBoundaryHasTheStatedShape`).
 
-- **A row with no account is untouched**, and so is the primary account's
-  (`TestRowsWithNoRecordedAccountReadAsBefore`, `TestPrimaryAccountRowsReadAsBefore`).
+- **A row with no account is untouched by the boundary**, and so is the primary
+  account's (`TestRowsWithNoRecordedAccountReadAsBefore`,
+  `TestPrimaryAccountRowsReadAsBefore`). Rows with no account have a rule of their
+  own, step 3 of the design record, which this section does not describe.
 - **A person's own row is never hidden from them.** On a kind whose owner is a named
   field and that is not an organization's (notes, Library files, shares they made,
   their goals and work, a preview they opened), the row that names them
@@ -1127,8 +1129,7 @@ The server acts for a client's row in its owner's name: a shopper's form, a pipe
 run, a campaign's send. Judged as that owner, the work would stop whenever the owner is
 not in the account. So **every place the server acts for a client's row in its owner's
 name marks the work as unattended for the row's account**, and a judged person's
-allowed set gains that account for that work, never that account alone
-(`TestUnattendedWorkReachesItsOwnAccount`).
+allowed set gains that account for that work (`TestUnattendedWorkReachesItsOwnAccount`).
 
 - **The mark belongs to one borrow.** It records who the actor is when it is set, and
   holds only while that person is still the actor: the borrow comes first and the mark
@@ -1253,8 +1254,8 @@ in the account.
   read them; a site preview stays its maker's own.
 - A recipient the account removes keeps their share notice listed until the share ends.
 - Nobody is in an archived client account, so export it before archiving it: after
-  that only the cluster itself exports, lists or moves its rows
-  ([Account export](../account-export.md)).
+  that no person passes the export and row tools' account check, only the cluster
+  acting for itself and the operator credential ([Account export](../account-export.md)).
 - A read of a row as it was at an earlier time is judged by the version it returns, so
   a row's history from before it moved into a client account stays readable.
 - A mesh hop does not carry the mark: work forwarded to another node is judged there as
@@ -1296,8 +1297,8 @@ Each route that did not pass through the row rules asks the same question.
   `TestAPrimaryDeveloperOutsideAnAccountCannotAddItsPeople`).
 - **Joining by domain**: a primary person turns it on only as a manager of the account
   (`account_domain_join_refused`; `TestJoiningByDomainNeedsAManagerOfTheAccount`).
-- **Export and row moves** need the person to be the account's Owner or one of its
-  Developers ([Account export](../account-export.md#who-may)).
+- **Export, the inventory, its rows and row moves** need the person to be the
+  account's Owner or one of its Developers ([Account export](../account-export.md#who-may)).
 - **A role test** of a client account's role needs the tester in that account
   ([Role testing](role-testing.md)).
 - **A sign-in credential** for a person in a client account (an enrolment link, a new
