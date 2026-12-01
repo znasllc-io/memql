@@ -1019,7 +1019,9 @@ change with this half:
   primary account's group (`acct-self`) no longer count there; before, every
   group an operator was in counted (`requireOrganizationCapability`,
   `integrations/groups/guards.go`;
-  `TestManagingAClientsGroupsIsDecidedAboutThatClient` pins the client case).
+  `TestManagingAClientsGroupsIsDecidedAboutThatClient` pins the client case,
+  `TestManagingAGroupOfNoAccountIsDecidedByTheGroupsOfNoAccount` the group of
+  no account).
 
 ### Creating a client account
 
@@ -1448,7 +1450,7 @@ must not stop the worker's own write on that person's behalf.
 
 Two `@sdk` builtins, `grantSet` and `grantRevoke`
 (`integration.rbac.*`, beside the role builtins), write under internal origin
-after four checks, in this order. Each refusal is a typed code the OS prints
+after five checks, in this order. Each refusal is a typed code the OS prints
 beside the control.
 
 1. The caller holds `update` on `principal` (`grant_caller_not_permitted`).
@@ -1462,10 +1464,26 @@ beside the control.
    rank -- the caller's or the subject's -- denies.
 4. Nobody grants to themselves (`grant_self`), mirroring the membership rule
    that nobody adds themselves to a group.
+5. A subject that belongs to a client account is that account's managers' to
+   grant to (`grant_client_not_managed`): a group tied to a client account
+   needs the caller to hold Admin or above in it, and a person in client
+   accounts needs the caller to manage them in every one of them, above the
+   role each gave them. A group of no account, a group of the primary account
+   and primary staff are subjects as before, and a caller the client boundary
+   does not judge (a client's own people, the operator credential, the
+   server's own actors) is decided by the four rules alone. The check is asked
+   after the four above and never in place of one, so a client account's own
+   manager cannot grant on their group while it holds a primary person who
+   outranks them
+   (`TestAClientsManagerCannotGrantOverAPrimaryPersonWhoOutranksThem`, in
+   `integrations/rbac/client_grants_db_test.go`). Who manages an account is
+   read from rows on every request, so a place given or taken on one replica
+   decides the next grant on another
+   (`TestAPlaceGivenOrTakenOnOneReplicaDecidesGrantsOnAnother`).
 
 A subject that is not an active user or group is `grant_unknown_subject`; a
 malformed call is `grant_invalid`; a revoke naming no active grant is
-`grant_not_found`. A revoke applies the same four rules as a set, because
+`grant_not_found`. A revoke applies the same five rules as a set, because
 lifting a deny is handing somebody the app and lifting an allow is barring
 them from it. Only the owner can therefore write a grant that names an owner,
 or a group an owner is in when the grant is written. The rule is asked at the
@@ -1507,7 +1525,12 @@ subject, verb, resource and effect in `detail`.
   no organization. For a group, the rows are its own active grants. It keeps
   the grant reads' floor -- a cluster role at admin or above, applied by the
   handler because a builtin carries no `@requiresRank` -- and nobody reads a
-  person who outranks them (`access_subject_outranks_caller`).
+  person who outranks them (`access_subject_outranks_caller`). A client
+  account's person or group is read only by a manager of that account, for a
+  person a manager in every client account they are in, or by the cluster
+  owner, who sees a client account's people whether or not he is in it;
+  anybody else is refused `access_caller_not_permitted`
+  (`TestReadingAClientsAccessNeedsAManagerOrTheClusterOwner`).
 
 The engine itself never reads through the admin-floored queries. Resolution
 reads the rows through the engine's own graph-backed source under its own

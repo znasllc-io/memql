@@ -119,8 +119,9 @@ func (i *Integration) Capabilities() []memql.IntegrationCapability {
 		{
 			Name: "grantSet",
 			Description: "Write one v1:rbac:grant -- a person's or a group's allow or deny over one " +
-				"(verb, resourceType) -- under the four governance rules: update on principal, the " +
-				"capability held by the caller, the subject ranking no higher, never yourself. " +
+				"(verb, resourceType) -- under the five governance rules: update on principal, the " +
+				"capability held by the caller, the subject ranking no higher, never yourself, and a " +
+				"subject of a client account written only by its managers. " +
 				"Returns {ok, grantId, code, message}.",
 			Handler: i.handleGrantSet,
 			ArgsSchema: map[string]string{
@@ -134,7 +135,7 @@ func (i *Integration) Capabilities() []memql.IntegrationCapability {
 		{
 			Name: "grantRevoke",
 			Description: "Revoke one v1:rbac:grant by id, writing active:false as a new version under the " +
-				"same four rules a set applies. Returns {ok, grantId, code, message}.",
+				"same five rules a set applies. Returns {ok, grantId, code, message}.",
 			Handler: i.handleGrantRevoke,
 			ArgsSchema: map[string]string{
 				"grantId": "string (required) - the grant's derived row id",
@@ -152,7 +153,8 @@ func (i *Integration) Capabilities() []memql.IntegrationCapability {
 			Name: "effectiveAccessForSubject",
 			Description: "What a named PERSON can open, and why, resolved by the engine's own resolver for them " +
 				"(role, group grants, person grants, an organization role's limits, per-organization decisions); " +
-				"or a GROUP's own active grants. Admin floor, and nobody reads a person who outranks them. " +
+				"or a GROUP's own active grants. Admin floor, and nobody reads a person who outranks them; " +
+				"a client account's person or group is read by its managers and the cluster owner only. " +
 				"Returns rows {verb, resourceType, held, source, sourceId, accountId}.",
 			Handler: i.handleEffectiveAccessForSubject,
 			ArgsSchema: map[string]string{
