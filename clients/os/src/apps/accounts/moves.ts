@@ -78,6 +78,29 @@ export interface Unplaced {
   conflicts: OpenConflict[];
 }
 
+/**
+ * A conflict in words: the engine's detail when it sent one, else its code
+ * said as a sentence. A code this client does not know gets a plain sentence,
+ * never itself.
+ *
+ * The detail can be empty on purpose: for a person the client boundary judges,
+ * the engine leaves out a detail that names an account they are not in
+ * (integrations/accounts conflictView, final fix wave FW-B). ONE copy, for the
+ * two places a conflict is shown: "Awaiting a decision" (UnplacedSection) and
+ * the existing-data panel (AccountInventory).
+ */
+export function conflictSentence(conflict: { conflict: string; detail: string }): string {
+  if (conflict.detail !== "") return conflict.detail;
+  switch (conflict.conflict) {
+    case "store_bound_twice":
+      return "Its store is bound to more than one account.";
+    case "library_fence_refused":
+      return "Its folder and its own account disagree.";
+    default:
+      return "It needs a decision.";
+  }
+}
+
 /** What one move names: a row of a kind. */
 export interface RowRef {
   concept: string;
