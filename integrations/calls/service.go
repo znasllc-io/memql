@@ -1655,6 +1655,17 @@ func (s *Service) answerWaiting(ctx context.Context, site callrules.SiteRef, roo
 
 	switch decision.Outcome {
 	case callrules.OutcomeAdmit:
+		// THE READER BOUND IS ASKED BEFORE THE ADMISSION IS WRITTEN (final engine review M2),
+		// as joinGated asks it before a join writes anything (transcriptJoinAllowed): a waiter
+		// whose Callkey, or agent grant, would be one reader too many is refused
+		// transcript_reader_limit and its seat stays waiting, with nothing of its admission
+		// written; its place in line, if it holds one, is not refreshed and lapses as any
+		// unpolled place does, and every later poll asks again. Admitted first, the seat was
+		// stored admitted with no pass, recordTranscriptReader refused it after the write,
+		// and every later poll refused it again from the branch for an admitted seat.
+		if err := s.transcriptReaderAllowed(ctx, room, seat); err != nil {
+			return refuseJoin(callrules.ReasonOf(err)), seatRow{}, err
+		}
 		admittedSeat := seat
 		admittedSeat.Status, admittedSeat.JoinedAt = seatAdmitted, persistedCallTime(now)
 		if err := s.store.updateSeat(ctx, owner, siteAccount, seat, map[string]any{"status": seatAdmitted, "joinedAt": now}, memql.VersionTimeAfter(seat.Version, now)); err != nil {

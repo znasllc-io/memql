@@ -254,7 +254,8 @@ func TestACallSetsUpMediaWhenTheSitesOwnerIsNotInTheAccount(t *testing.T) {
 // owner, under the same marked borrow the room is created under; and the per-minute pass,
 // which starts from no request, finds the state with the account it records and reads it
 // under that mark. With the account taken off the listing, which is the mark removed by hand,
-// the pass reads nothing of it.
+// the pass reads nothing of it. The purge's mark, handed only the site, the room and a state
+// version, marks a removal under the account the state records.
 //
 // The cast is the commerce world's, with its site's owner made primary staff the site's
 // account never placed: a developer by stored role, without the membership of the account's
@@ -322,4 +323,23 @@ func TestATranscriptIsKeptOnASiteWhoseOwnerIsNotInTheAccount(t *testing.T) {
 	plan, err = cw.svc.closeAndPlan(ctx, &unmarked)
 	require.NoError(t, err)
 	require.Nil(t, plan, "an unmarked borrow read a transcript recorded in a client account its owner is not in")
+
+	// The purge's mark, which is handed only the site, the room and a state version, finds the
+	// state as the cluster and marks the removals it holds under the account the state records.
+	// The removal is recorded straight on the state under the marked borrow, as the History
+	// action records one; the purge itself is retention's, and has nothing to delete here.
+	now := cw.clock.Now()
+	st, err := cw.svc.store.transcriptState(memql.ContextWithFreshRead(ctx), cw.owner, cw.account, start.Call.ID)
+	require.NoError(t, err)
+	require.NotNil(t, st)
+	st.Removals = append(st.Removals, transcriptRemoval{KeyID: "boundary-remover", At: now})
+	st.recomputeDue(nil)
+	require.NoError(t, cw.svc.store.saveTranscriptState(ctx, cw.owner, cw.account, st, now))
+	marked, err := cw.svc.markTranscriptPurged(ctx, cw.site, start.Call.ID, st.Version)
+	require.NoError(t, err)
+	require.Equal(t, 1, marked, "the purge's mark could not read and write the transcript under the account its state records")
+	after, err := cw.svc.store.transcriptState(memql.ContextWithFreshRead(ctx), cw.owner, cw.account, start.Call.ID)
+	require.NoError(t, err)
+	require.Len(t, after.Removals, 1)
+	require.True(t, after.Removals[0].Purged, "the removal is not marked purged")
 }

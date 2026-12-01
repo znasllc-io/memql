@@ -100,7 +100,7 @@ func UTCPManual(endpoint string) map[string]any {
 			description = "Join a scheduled call owned by this grant as its host. Fresh admission requires exact current acceptance and a new idempotency key. A join into a transcribed call whose transcription has not been stopped also needs the grant's transcriptNotice (transcription_consent_required without it). Reconnect may reuse the same occupying admission; a left admission cannot be replayed. Use request_join for another host's guest invitation."
 			output = agentJoinOutputSchema()
 		case "request_join":
-			description = "Request guest admission to an open adults-only configured call. Requires join scope and a current human-approved purpose. This creates no media or spend; an eligible human host must review even if unlocked. Review expires in 10 minutes, earlier if the call ends. Declared purpose is untrusted text, not a verified intent verdict."
+			description = "Request guest admission to an open adults-only configured call. Requires join scope and a current human-approved purpose. This creates no media or spend; an eligible human host must review even if unlocked. A request into a transcribed call whose transcription has not been stopped also needs the grant's transcriptNotice (transcription_consent_required without it). Review expires in 10 minutes, earlier if the call ends. Declared purpose is untrusted text, not a verified intent verdict."
 			output = dtoSchema(reflect.TypeOf(AgentJoinStatus{}))
 		case "join_status":
 			description = "Read only this grant's room-bound guest admission request. Poll moderately. pending requires an eligible verified human host to approve; rejected/expired needs a new request, never an automatic bypass."

@@ -2,8 +2,6 @@ package calls
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,6 +17,7 @@ import (
 	memorynodes "github.com/znasllc-io/memql/component/database/memory-nodes"
 	"github.com/znasllc-io/memql/component/memql"
 	"github.com/znasllc-io/memql/component/secret"
+	"github.com/znasllc-io/memql/core/id"
 	"github.com/znasllc-io/memql/integrations/email"
 )
 
@@ -27,10 +26,12 @@ import (
 // deliverCallTranscripts automation (dsl/calls/automations.memql) runs it every minute on one
 // bff replica behind the cluster lease calls-transcripts, through callsTranscriptsDeliver
 // (DeliverTranscripts), then hands each transcript it answers to retention's native purge
-// (callTranscriptPurge, component/retention calls_transcripts.go) and marks purged exactly the
-// Callkeys the purge answers (callsTranscriptPurged, markTranscriptPurged). Regression tests:
+// (callTranscriptPurge, component/retention calls_transcripts.go), which answers a count and the
+// state version it read, and marks purged every removal the state held at that version
+// (callsTranscriptPurged, markTranscriptPurged). No statement result names a Callkey (M3 of the
+// final engine review): the automation's run journal keeps them. Regression tests:
 // transcript_delivery_db_test.go (database, with a second Service holding none of the first
-// one's state); the automation's recipe in component/automations/steps
+// one's state, and the real native purge); the automation's recipe in component/automations/steps
 // automation_calls_transcripts_corpus_test.go (TestDeliverCallTranscriptsHandsEachPurgeOver);
 // the placement in app/automation_schedule_placement_test.go
 // (TestCallTranscriptDeliveryRunsOnlyOnElectedBFF).
@@ -55,14 +56,22 @@ import (
 // # A bounded pass (DeliverTranscripts; M1 and M5 of the E8 review)
 //
 // The pass works in two halves. The first reads every page of the due set and closes and plans
-// each transcript (closeAndPlan), sending nothing; the second sends the planned copies. No copy
-// starts once transcriptSendWindow, half a minute, of the pass has gone: the copies left wait,
-// pending and unchanged, for the next pass, a minute later. A copy already started finishes its
-// parts, which were reserved together, each provider call bounded by invitationSendLimit. So a
-// slow or hanging provider delays no close, and the purges are answered within the pass (ruling
-// 45: a removal of words is purged within about a minute). A stopped pass (its context) is asked
-// at every transcript in either half, and a transcript the first half did not reach still has
-// its purge answered, decided from the listing. Held by TestASlowSenderHoldsBackNoCloseOrPurge.
+// each transcript (closeAndPlan), sending nothing; the second sends the planned copies, oldest
+// first (transcriptSendOrder: the copy waiting longest, so the copies the window leaves waiting
+// are among the first the next pass sends; N-b of the E8 fix-round re-review). No copy starts once
+// transcriptSendWindow, half a minute, of the pass has gone: the copies left wait, pending and
+// unchanged, for the next pass, a minute later. So a slow or hanging provider delays no close of
+// the pass's own, and its purges are answered within it (ruling 45: a removal of words is purged
+// within about a minute). A stopped pass (its context) is asked at every transcript in either
+// half, and a transcript the first half did not reach still has its purge answered, decided from
+// the listing. Held by TestASlowSenderHoldsBackNoCloseOrPurge.
+//
+// THE BOUND IS ON STARTING A COPY, NOT ON THE PASS (Minor 5 of the E8 fix-round re-review). A copy
+// already started finishes its parts, which were reserved together, each send bounded by
+// invitationSendLimit (30 s) and each finalization by 10 s, so a copy started just before the
+// window closes can carry the pass past its minute. The automation is @mode(single), which skips
+// the next minute's trigger while a pass is still running, so a close or purge that comes due then
+// waits a minute more, longer for a copy of several parts on a slow provider.
 //
 // Every time the pass stamps (a request's NextAttemptAt) is reckoned from the pass's START, read
 // once, and a stamp is due in a later pass when it lies less than transcriptPassSlack, half a
@@ -127,14 +136,21 @@ import (
 //     sent again; a part whose outcome nobody can know ends the request uncertain, its address
 //     cleared, and no later part is sent; a part in flight on another replica, or whose final
 //     status was lost after the send, leaves the request for a later pass, which asks the
-//     provider's own record (lostPartOutcome).
+//     provider's own record (transcriptPartReplay, lostPartOutcome). A record that cannot be
+//     asked -- no sender resolves, its record cannot be read, or what it said cannot be written
+//     down -- leaves the request pending for the next pass, and ends it uncertain only once the
+//     retry window is over (Minor 2 of the E8 fix-round re-review); a record that says the
+//     provider never took the part has it sent again on the schedule.
 //  4. A request still unsent TranscriptMailRetryWindow after the close ends not_sent, its
 //     address cleared.
 //  5. Otherwise, when its retry time has come, it waits further for a part the provider asked to
 //     wait for (a throttle's Retry-After, the receipt's RetryAt), reserving nothing; and when
 //     that wait is over too, the transcript budget is reserved for every part still to send at
-//     once (reserveMail), and the parts are sent in order. A part the provider refuses for good
-//     (errMailRefused) ends the request not_sent at once, its address cleared.
+//     once (reserveMail), and the parts are sent in order. A part the provider refuses for good,
+//     a refusal about the message or its recipient (errMailRefused, mailRefusedForGood), ends the
+//     request not_sent at once, its address cleared; a refusal about the installation -- a
+//     credential, a permission, a sender's configuration -- waits on the schedule like any part
+//     the provider did not take (Minor 3 of the E8 fix-round re-review).
 //
 // With the site's transcript budget used up, a request nothing of which was tried waits on its
 // schedule without the transcript's lines being read and composed for it
@@ -148,7 +164,9 @@ import (
 // same lines, the reader who removed their own words included. A transcript longer than
 // callrules.TranscriptMailPartBytes is split into numbered parts of whole lines, each carrying
 // the same head, subject "Transcript: <title> (part i of n)". The composition depends only on
-// rows that are fixed from the close on, so every pass composes the same parts.
+// what is fixed from the close on -- the lines, the gaps, the removals, the end, the room's
+// opening, and the title, which the close records on the state because a host may rename an ended
+// call (Minor 4 of the E8 fix-round re-review) -- so every pass composes the same parts.
 //
 // # One receipt per part, never twice (deliverMail, invitation.go)
 //
@@ -156,17 +174,20 @@ import (
 // keyed transcriptPartKey(room, key, part) and its provider intent "calls-transcript-" plus that
 // key: the receipt is written "attempting" under its own gate and the room gate before the
 // provider is asked, so a repeated pass, a second replica or a lease hand-over that finds it
-// answers from it (invitationReplay) instead of sending: "pending" while the attempt may still
-// be in flight, then "sent" if the provider's own record says it took the message, and
-// otherwise unknown. A part's final status is written after the provider answers; when that
-// write is lost -- the finalization's gate, read or write failed -- the receipt stays
-// "attempting", and the request stays pending whatever the attempt's age, and so it does when
-// the receipt cannot be read again after the send: a later pass decides it from the receipt
-// through the replay, which asks the provider's own record (email.DeliveryOutcomes) once the
-// attempt can no longer be in flight. So an answer lost after the send is never resent, and is
-// "sent" when the provider can say so and uncertain when it cannot. Only a receipt that itself
-// says unknown -- the provider's answer said nothing -- ends the request uncertain at once, after
-// the provider's record is asked once more (lostPartOutcome; M3 of the E8 review). A part's
+// answers from it (transcriptPartReplay, invitation.go) instead of sending: "pending" while the
+// attempt may still be in flight, then "sent" if the provider's own record says it took the
+// message, retryable if the record says it never took it, and unknown if the record cannot say.
+// A part's final status is written after the provider answers; when that write is lost -- the
+// finalization's gate, read or write failed -- the receipt stays "attempting", and the request
+// stays pending whatever the attempt's age, and so it does when the receipt cannot be read again
+// after the send: a later pass decides it from the receipt through the replay, which asks the
+// provider's own record (email.DeliveryOutcomes) once the attempt can no longer be in flight. So
+// an answer lost after the send is never resent, and is "sent" when the provider can say so and
+// uncertain when its record answers unknown; a record that cannot be asked at all leaves the
+// request pending until the retry window is over (errMailRecordUnreadable). A receipt that itself
+// says unknown -- the provider's answer said nothing -- ends the request uncertain once the
+// provider's record, asked once more, cannot say either (lostPartOutcome; M3 of the E8 review). A
+// part's
 // receipt names the call's room, as an invitation's does, and the invitations' per-call cap
 // counts receipts by room; the two never meet, because a part is sent only after the call ended,
 // when nobody can invite to it any more.
@@ -191,9 +212,12 @@ import (
 // the E8 review): a part whose provider named a wait (a throttle's Retry-After, the receipt's
 // RetryAt) is not due before it, and the copy waits for the later of its schedule and that wait
 // without reserving (transcriptProviderWait; the transcript policy's own receipt wait is zero,
-// invitation.go, so only the provider's wait holds a part); and a part the provider refused for
-// good (email.SendError Permanent: these bytes would be refused again) ends the copy not_sent
-// at once. Held by TestAProvidersWaitOrRefusalSpendsNoBudget; invitations are unchanged
+// invitation.go, so only the provider's wait holds a part; a throttle that named no wait holds it
+// for the minute Azure holds it, transcriptThrottleWait, N-c of the E8 fix-round re-review); and
+// a part the provider refused for good (email.SendError Permanent: these bytes would be refused
+// again), when the refusal is about the message or its recipient (mailRefusedForGood), ends the
+// copy not_sent at once. Held by TestAProvidersWaitOrRefusalSpendsNoBudget and
+// TestAnInstallationRefusalRetriesOnTheSchedule; invitations are unchanged
 // (TestInvitationPermanentRefusalIsUnchanged).
 //
 // A MIXED OUTCOME ENDS AS ITS WORST PART. A request is "sent" (or "captured", when every part
@@ -226,7 +250,10 @@ import (
 // words were transcribed by the media worker, and the email is the installation's own transport.
 //
 // KNOWN LIMITATIONS: a copy composed differently by a newer engine mid-delivery (a change to
-// this file deployed between two parts) would mix the two compositions; a reservation repeated
+// this file deployed between two parts) would mix the two compositions; a transcript closed before
+// the close recorded its title is composed from the room's title as it stands; a refusal about the
+// installation that the email integration names only in a sentence (not by status or
+// SenderRefusal) still ends a copy at once (mailRefusedForGood); a reservation repeated
 // by two overlapping passes overcounts the budget; a stranded call's pause is measured from a
 // processing journal that keeps one day, so a room left open past it is noted as paused from its
 // opening; a pass whose first half alone outlasts the send window starts no copy (the due set is
@@ -324,17 +351,19 @@ func transcriptPartKey(room, key string, part int) string {
 	return callrules.TranscriptPartReceiptID(room, key, part)
 }
 
-// transcriptPartFingerprint is the fingerprint a part's receipt keeps (mailPart): a SHA-256 over
+// transcriptPartFingerprint is the fingerprint a part's receipt keeps (mailPart): a core/id
+// content fingerprint (the repository's rule for a plain fingerprint, TestNoSHA256InIntegrations) over
 // the part's receipt key, its number, the number of parts in its copy and the composition
 // version, never over its subject or body, which hold the call's words, names and times (owner
 // decision 2: nothing derived from a transcript's words outlives its 30-day deadline; M6 of the
 // E8 review). A closed transcript's lines are fixed, so a part composed again from them has the
 // same bytes unless the composition changed, which transcriptPartComposition names; telling
-// that apart is all the fingerprint is for (deliverMail sets Revised when it differs). Every
-// field is letters and digits, so the NUL separators cannot be forged.
+// that apart is all the fingerprint is for (deliverMail sets Revised when it differs). No field
+// can hold a NUL -- the key is "tdel", hex and "p" with the part's digits, the numbers are
+// decimal, and the composition is a fixed name of letters, digits, dots and hyphens -- so the NUL
+// separators cannot be forged.
 func transcriptPartFingerprint(key string, part, count int) string {
-	digest := sha256.Sum256([]byte("memql.calls.transcript-part.v1\x00" + transcriptPartComposition + "\x00" + key + "\x00" + strconv.Itoa(part) + "\x00" + strconv.Itoa(count)))
-	return hex.EncodeToString(digest[:])
+	return string(id.New().FromString("memql.calls.transcript-part.v1\x00" + transcriptPartComposition + "\x00" + key + "\x00" + strconv.Itoa(part) + "\x00" + strconv.Itoa(count)))
 }
 
 // transcriptEnd is the end a transcript's close records and the moment it closes (the file
@@ -378,11 +407,12 @@ func transcriptStillReads(t *transcriptState, key string) bool {
 //
 // TWO HALVES, CLOSES FIRST (M5 of the E8 review, the file note's "A bounded pass"): the first
 // half reads every page of the due set and closes and plans each transcript, sending nothing;
-// the second sends the planned copies, starting none once transcriptSendWindow of the pass has
-// gone. A slow or hanging provider therefore delays no close, and the purges are answered
-// within the pass. A stopped pass (ctx) is asked at every transcript, in either half; a
-// transcript the first half did not reach still has its purge answered, decided from the
-// listing.
+// the second sends the planned copies, oldest first (transcriptSendOrder), starting none once
+// transcriptSendWindow of the pass has gone. A slow or hanging provider therefore delays no close
+// of this pass, and its purges are answered within it; a copy already started finishes its parts,
+// which can carry the pass past its minute (the file note says what that costs the next one). A
+// stopped pass (ctx) is asked at every transcript, in either half; a transcript the first half did
+// not reach still has its purge answered, decided from the listing.
 func (s *Service) DeliverTranscripts(ctx context.Context) (map[string]any, error) {
 	start := s.now()
 	purges := []map[string]any{}
@@ -435,6 +465,7 @@ func (s *Service) DeliverTranscripts(ctx context.Context) (map[string]any, error
 		}
 		cursor = next
 	}
+	transcriptSendOrder(plans)
 	for _, plan := range plans {
 		if err := ctx.Err(); err != nil {
 			stopped = err
@@ -456,6 +487,34 @@ func (s *Service) DeliverTranscripts(ctx context.Context) (map[string]any, error
 		failures = append(failures, stopped)
 	}
 	return map[string]any{"purges": purges}, errors.Join(failures...)
+}
+
+// transcriptWaitingSince is the moment a pending copy has been waiting since: its next attempt's
+// time when it has one, otherwise when it was asked for.
+func transcriptWaitingSince(d *transcriptDelivery) time.Time {
+	if !d.NextAttemptAt.IsZero() {
+		return d.NextAttemptAt
+	}
+	return d.RequestedAt
+}
+
+// transcriptSendOrder orders the second half of a pass oldest first: each plan's copies, and the
+// plans by their oldest copy (transcriptWaitingSince), ties in the order listed.
+//
+// WHY (N-b of the E8 fix-round re-review). The send half starts no copy once the send window has
+// gone, so under sustained load -- more copies due across the cluster than half a minute of sends
+// -- the copies it never reaches wait, unchanged, for the next pass. In the order the due set is
+// listed (room id order) the same transcripts would be reached last on every pass, up to the end of
+// their retry window. Oldest first, a copy left waiting is among the first the next pass sends.
+func transcriptSendOrder(plans []*transcriptPlan) {
+	for _, plan := range plans {
+		sort.SliceStable(plan.copies, func(a, b int) bool {
+			return transcriptWaitingSince(plan.copies[a]).Before(transcriptWaitingSince(plan.copies[b]))
+		})
+	}
+	sort.SliceStable(plans, func(a, b int) bool {
+		return transcriptWaitingSince(plans[a].copies[0]).Before(transcriptWaitingSince(plans[b].copies[0]))
+	})
 }
 
 // planTranscript is one transcript's turn in the first half of the pass: closed when due, its
@@ -587,8 +646,24 @@ func (s *Service) closeTranscript(ctx context.Context, t *transcriptState, room 
 		}
 	}
 	t.Status, t.EndedAt, t.ClosedAt, t.DeleteAt, t.LastSequence = "closed", end, now, end.Add(callrules.TranscriptRetention), last
+	t.Title, _ = transcriptMailHeading(t, room)
 	t.recomputeDue(transcriptDeliveryStatuses(deliveries))
 	return s.store.saveTranscriptState(ctx, owner, siteAccount, t, now)
+}
+
+// transcriptMailHeading is the title and the opening a copy names: the room's title, or for a
+// call with none "Call · <date>" (callTitle), and the room's opening, the state's when the room
+// cannot be found. The close records the title on the state (closeTranscript), and every copy is
+// composed from what it recorded (sendTranscriptCopies); the opening never changes.
+func transcriptMailHeading(t *transcriptState, room *roomRow) (string, time.Time) {
+	title, opened := "", t.OpenedAt
+	if room != nil {
+		title = room.Title
+		if !room.OpenedAt.IsZero() {
+			opened = room.OpenedAt
+		}
+	}
+	return callTitle(title, opened), opened
 }
 
 // transcriptLastSequence is the room's last receive sequence: its processing rate row's, which
@@ -752,14 +827,18 @@ func (s *Service) sendTranscriptCopies(ctx context.Context, plan *transcriptPlan
 		}
 		return true, errors.Join(failures...)
 	}
-	opened, title := t.OpenedAt, ""
-	if plan.room != nil {
-		title = plan.room.Title
-		if !plan.room.OpenedAt.IsZero() {
-			opened = plan.room.OpenedAt
-		}
+	// THE COMPOSITION IS FIXED AT THE CLOSE (Minor 4 of the E8 fix-round re-review; controller
+	// ruling for the final fix wave). A part's length budget depends on its head, which holds the
+	// title, and the host may rename a call after it ended (history_actions.go renameHistory). So
+	// the close records the title it saw (closeTranscript), and every part of every copy is
+	// composed from that: a part retried after a rename is the part composed before, and no line
+	// at a boundary is repeated or dropped. A state closed before the title was recorded has none,
+	// and is composed from the room's title as it stands.
+	title, opened := transcriptMailHeading(t, plan.room)
+	if t.Title != "" {
+		title = t.Title
 	}
-	parts := composeTranscriptMail(callTitle(title, opened), opened, t.EndedAt, t.Gaps, len(t.Removals), lines)
+	parts := composeTranscriptMail(title, opened, t.EndedAt, t.Gaps, len(t.Removals), lines)
 	for _, d := range due {
 		if err := ctx.Err(); err != nil {
 			failures = append(failures, err)
@@ -923,12 +1002,24 @@ func (s *Service) sendTranscriptCopy(ctx context.Context, t *transcriptState, d 
 		case r.Status == "sent" || r.Status == "captured":
 		default:
 			got, err := send(i)
+			if errors.Is(err, errMailRecordUnreadable) && !start.Before(windowEnd) {
+				// The provider's record could not be asked and the retry window is over: nobody
+				// will learn more about this part in time, so the copy ends uncertain (Minor 2 of
+				// the E8 fix-round re-review). Before the window's end the error leaves the copy
+				// pending for the next pass to ask again.
+				return finish("uncertain", accepted)
+			}
 			if err != nil {
 				return err
 			}
 			switch {
 			case got.Status == "pending":
 				return nil
+			case got.Status == "retryable":
+				// The provider's record says it never took the part (transcriptPartReplay wrote
+				// its receipt retryable): a part still to send, never an uncertain outcome.
+				todo = append(todo, i)
+				continue
 			case got.Status != "sent" && got.Status != "captured":
 				return finish("uncertain", accepted)
 			}
@@ -991,8 +1082,16 @@ func (s *Service) sendTranscriptCopy(ctx context.Context, t *transcriptState, d 
 			}
 			// Not taken this time -- the provider refused the part (its receipt says retryable),
 			// the provider was busy, or the request changed under the send -- so the request
-			// waits for its next attempt; a request no longer pending is left as it stands.
-			return errors.Join(s.retryTranscriptDelivery(ctx, owner, siteAccount, roomID, d.ID, accepted, start, time.Time{}), transcriptSendError(err))
+			// waits for its next attempt; a request no longer pending is left as it stands. A
+			// wait the provider named on the way (a reservation it refused for a throttle,
+			// InvitationLimit) is waited for as a receipt's RetryAt is (transcriptProviderWait;
+			// N-c of the E8 fix-round re-review), so the next attempt reserves no budget the
+			// provider would refuse again.
+			var notBefore time.Time
+			if limited := (*callrules.InvitationLimit)(nil); errors.As(err, &limited) && limited.RetryAfter > 0 {
+				notBefore = s.now().Add(limited.RetryAfter).Add(transcriptPassSlack)
+			}
+			return errors.Join(s.retryTranscriptDelivery(ctx, owner, siteAccount, roomID, d.ID, accepted, start, notBefore), transcriptSendError(err))
 		}
 		switch got.Status {
 		case "sent":
@@ -1007,6 +1106,8 @@ func (s *Service) sendTranscriptCopy(ctx context.Context, t *transcriptState, d 
 				return err
 			case outcome == "pending":
 				return nil
+			case outcome == "retry":
+				return s.retryTranscriptDelivery(ctx, owner, siteAccount, roomID, d.ID, accepted, start, time.Time{})
 			case outcome == "captured":
 				captured++
 			case outcome != "sent":
@@ -1020,25 +1121,27 @@ func (s *Service) sendTranscriptCopy(ctx context.Context, t *transcriptState, d 
 
 // lostPartOutcome decides a part whose send answered "unknown", from its receipt read again
 // (M3 of the E8 review): "sent" or "captured" when the part is to be counted as taken, "pending"
-// when the request is to stay as it is for a later pass, "uncertain" when the copy ends so.
-// deliverMail answers "unknown" when the provider's answer said nothing, and also when the
-// provider answered but the finalization's gate, its read or its write failed, which leaves the
-// receipt "attempting"; the receipt tells the two apart.
+// when the request is to stay as it is for a later pass, "retry" when it is to wait for its next
+// attempt, "uncertain" when the copy ends so. deliverMail answers "unknown" when the provider's
+// answer said nothing, and also when the provider answered but the finalization's gate, its read
+// or its write failed, which leaves the receipt "attempting"; the receipt tells the two apart.
 //
 //   - Still attempting, whatever the attempt's age: only the final status was lost. The
 //     request stays pending, and the next pass answers the part from its receipt
-//     (invitationReplay), which asks the provider's own record (email.DeliveryOutcomes) once the
-//     attempt can no longer be in flight: sent if the provider took it, unknown -- the copy then
-//     uncertain -- if it cannot say.
+//     (transcriptPartReplay), which asks the provider's own record (email.DeliveryOutcomes) once
+//     the attempt can no longer be in flight.
 //   - A re-read that fails: the same, the error going to the pass's log.
 //   - Sent or captured: the final status landed after all.
-//   - Unknown: the provider's answer itself said nothing. Its record is asked once more before
-//     the copy ends uncertain (replay: the receipt is not retryable, so deliverMail sends nothing
-//     and answers from the record), and a part the record says the provider took counts as sent.
+//   - Unknown: the provider's answer itself said nothing. Its record is asked once more (replay:
+//     the receipt is not retryable, so deliverMail sends nothing and answers from the record): a
+//     part the record says the provider took counts as sent; one it says the provider never took
+//     waits for the copy's next attempt, its receipt now retryable; a record that could not be
+//     asked leaves the request pending, the error going to the pass's log (Minor 2 of the E8
+//     fix-round re-review); and a record that answers unknown ends the copy uncertain.
 //   - No receipt, or another status, which no writer leaves after an attempt: uncertain, never a
 //     resend.
 //
-// No path sends the part again: the copy is never sent twice.
+// No path sends a part the provider may have taken again: the copy is never sent twice.
 func (s *Service) lostPartOutcome(ctx context.Context, owner, siteAccount, partKey string, replay func() (callrules.InviteResult, error)) (string, error) {
 	r, err := s.store.invitationByID(memql.ContextWithFreshRead(ctx), owner, siteAccount, partKey)
 	switch {
@@ -1051,8 +1154,14 @@ func (s *Service) lostPartOutcome(ctx context.Context, owner, siteAccount, partK
 	case r.Status == "sent" || r.Status == "captured":
 		return r.Status, nil
 	case r.Status == "unknown":
-		if got, err := replay(); err == nil && (got.Status == "sent" || got.Status == "captured") {
+		got, err := replay()
+		switch {
+		case err != nil:
+			return "pending", err
+		case got.Status == "sent" || got.Status == "captured":
 			return got.Status, nil
+		case got.Status == "retryable":
+			return "retry", nil
 		}
 	}
 	return "uncertain", nil
@@ -1111,19 +1220,33 @@ func (s *Service) updatePendingDelivery(ctx context.Context, owner, siteAccount,
 	return s.store.saveTranscriptDelivery(fresh, owner, siteAccount, d, now)
 }
 
-// markTranscriptPurged marks purged every removal of words the native purge answered for one
-// transcript (callsTranscriptPurged), and works out again whether the transcript has work left,
-// under the room gate with the state read fresh. It marks exactly the named Callkeys: a Callkey
-// records one removal, recorded before the purge read the state, so the purge deleted every one
-// of its lines (no segment of it is saved after its removal). Nothing named, a transcript
-// already deleted (the purge at the deadline deletes the state and names nobody) or a Callkey
-// with no unpurged removal writes nothing. The state is found as the cluster acting, since the
-// builtin is handed only the site and the room, and is then read and written as its owner.
-func (s *Service) markTranscriptPurged(ctx context.Context, site, roomID string, keys []string) (int, error) {
+// markTranscriptPurged marks purged the removals of words the native purge purged for one
+// transcript (callsTranscriptPurged): every unpurged removal recorded at or before stateVersion,
+// the version of the state the purge read them from under the room gate. It then works out
+// again whether the transcript has work left. The state is found as the cluster acting, since
+// the builtin is handed only the site and the room, and is then read and written as its owner.
+//
+// A VERSION, NEVER A CALLKEY (M3 of the final engine review; design sections 4 and 5: removals
+// are counted, never named). The automation binds the purge's answer and this one as statement
+// results, which its run journal keeps, archived, in rows a cluster owner reads, so neither
+// names a Callkey.
+//
+// WHICH REMOVALS THE PURGE READ. A removal is only ever added to the state, under the room gate,
+// and a Callkey records one; so the purge purged every removal the state held at stateVersion,
+// deleting each one's lines up to its Through (no segment of a Callkey is saved after its removal
+// is recorded, seatSpeechStands). When the state still stands at that version, those are every
+// unpurged removal it holds, and they are marked. When a later write moved it on, the newest
+// version alone cannot say which removals came after the purge's read: a removal's At is its
+// recorder's clock, which can lie before a version written earlier (a replica whose clock runs
+// behind, or two writes within one microsecond, VersionTimeAfter). So the removals that may have
+// been read -- every unpurged one whose At is at or before stateVersion, which includes all that
+// were -- are marked only once their words are checked gone (transcriptWordsGone), outside the
+// gate, since a removed Callkey's words never come back: a removal recorded after the purge, with
+// words left, stays unmarked, the transcript stays due, and the next pass purges it. A removal
+// recorded after the purge with no words at all may be marked with the others, which is true of
+// it. A state older than stateVersion, or none (deleted at its deadline), marks nothing.
+func (s *Service) markTranscriptPurged(ctx context.Context, site, roomID string, stateVersion time.Time) (int, error) {
 	site, roomID = memql.BareShortId(site), memql.BareShortId(roomID)
-	if len(keys) == 0 {
-		return 0, nil
-	}
 	listed, err := s.store.transcriptStateAsCluster(ctx, roomID)
 	if err != nil || listed == nil {
 		return 0, err
@@ -1132,49 +1255,103 @@ func (s *Service) markTranscriptPurged(ctx context.Context, site, roomID string,
 		return 0, accountRefusal("processing_unavailable")
 	}
 	// The owner and the account the cluster's read of the state found on it (never the
-	// builtin's arguments, which name only the site and the room): the borrow below is
-	// marked for the transcript's own account.
+	// builtin's arguments, which name only the site, the room and a state version): every
+	// borrow below is marked for the transcript's own account.
 	owner, siteAccount := listed.OwnerUserID, listed.AccountID
-	release, err := s.gates(ctx, roomGate(roomID))
-	if err != nil {
-		return 0, err
-	}
-	defer release()
-	fresh := memql.ContextWithFreshRead(ctx)
-	t, err := s.store.transcriptState(fresh, owner, siteAccount, roomID)
-	if err != nil || t == nil {
-		return 0, err
-	}
-	if t.SiteID != site {
-		return 0, accountRefusal("processing_unavailable")
-	}
-	named := map[string]bool{}
-	for _, key := range keys {
-		named[memql.BareShortId(key)] = true
-	}
-	marked := 0
-	for i := range t.Removals {
-		if !t.Removals[i].Purged && named[t.Removals[i].KeyID] {
-			t.Removals[i].Purged = true
-			marked++
-		}
-	}
-	if marked == 0 {
-		return 0, nil
-	}
-	var statuses map[string]string
-	if t.Status == "closed" {
-		deliveries, err := s.transcriptDeliveries(fresh, owner, siteAccount, t)
+	// mark marks, under the room gate with the state read fresh, the unpurged removals at or
+	// before stateVersion: all of them while the state stands at it, otherwise those whose words
+	// were checked gone. It answers how many it marked and which it could not decide.
+	mark := func(gone map[string]bool) (int, []transcriptRemoval, error) {
+		release, err := s.gates(ctx, roomGate(roomID))
 		if err != nil {
-			return 0, err
+			return 0, nil, err
 		}
-		statuses = transcriptDeliveryStatuses(deliveries)
+		defer release()
+		fresh := memql.ContextWithFreshRead(ctx)
+		t, err := s.store.transcriptState(fresh, owner, siteAccount, roomID)
+		if err != nil || t == nil || t.Version.Before(stateVersion) {
+			return 0, nil, err
+		}
+		if t.SiteID != site {
+			return 0, nil, accountRefusal("processing_unavailable")
+		}
+		unchanged := t.Version.Equal(stateVersion)
+		marked := 0
+		var undecided []transcriptRemoval
+		for i, r := range t.Removals {
+			switch {
+			case r.Purged || !transcriptRemovalAtOrBefore(r, stateVersion):
+			case unchanged || gone[r.KeyID]:
+				t.Removals[i].Purged = true
+				marked++
+			default:
+				undecided = append(undecided, r)
+			}
+		}
+		if marked == 0 {
+			return 0, undecided, nil
+		}
+		var statuses map[string]string
+		if t.Status == "closed" {
+			deliveries, err := s.transcriptDeliveries(fresh, owner, siteAccount, t)
+			if err != nil {
+				return 0, nil, err
+			}
+			statuses = transcriptDeliveryStatuses(deliveries)
+		}
+		t.recomputeDue(statuses)
+		if err := s.store.saveTranscriptState(fresh, owner, siteAccount, t, s.now()); err != nil {
+			return 0, nil, err
+		}
+		return marked, undecided, nil
 	}
-	t.recomputeDue(statuses)
-	if err := s.store.saveTranscriptState(fresh, owner, siteAccount, t, s.now()); err != nil {
-		return 0, err
+	marked, undecided, err := mark(nil)
+	if err != nil || len(undecided) == 0 {
+		return marked, err
 	}
-	return marked, nil
+	gone := map[string]bool{}
+	for _, r := range undecided {
+		if gone[r.KeyID], err = s.transcriptWordsGone(ctx, owner, siteAccount, roomID, r.KeyID, r.Through); err != nil {
+			return marked, err
+		}
+	}
+	more, _, err := mark(gone)
+	return marked + more, err
+}
+
+// transcriptRemovalAtOrBefore is whether a removal's recorded time is at or before a state version,
+// compared to the microsecond. A version is a microsecond (memql.VersionTimeAfter truncates, and
+// the database keeps microseconds), while At keeps the recorder's nanoseconds: a removal recorded
+// in version V itself can read a few hundred nanoseconds after V, and compared exactly it would
+// never be marked, keeping its transcript due for good. Truncated, every removal a version holds
+// is at or before it, since its own version is at or after its time truncated.
+func transcriptRemovalAtOrBefore(r transcriptRemoval, version time.Time) bool {
+	return !r.At.UTC().Truncate(time.Microsecond).After(version)
+}
+
+// transcriptWordsGone is whether no saved segment of the Callkey key with a sequence up to
+// through is left in the room's transcript: the segments are read fresh by their derived ids, a
+// hundred at a time (at most callrules.TranscriptSegmentLimit, so a hundred reads). Outside the
+// room gate, which every publish holds: a removed Callkey's segments are never saved again, so
+// what it finds gone stays gone.
+func (s *Service) transcriptWordsGone(ctx context.Context, owner, siteAccount, roomID, key string, through int64) (bool, error) {
+	key, through = memql.BareShortId(key), min(through, callrules.TranscriptSegmentLimit)
+	for from := int64(1); from <= through; from += 100 {
+		ids := make([]string, 0, 100)
+		for n := from; n < from+100 && n <= through; n++ {
+			ids = append(ids, callrules.TranscriptSegmentID(roomID, n))
+		}
+		rows, err := s.store.transcriptSegments(memql.ContextWithFreshRead(ctx), owner, siteAccount, ids)
+		if err != nil {
+			return false, err
+		}
+		for _, g := range rows {
+			if g.SpeakerKeyID == key {
+				return false, nil
+			}
+		}
+	}
+	return true, nil
 }
 
 // composeTranscriptMail renders a transcript as plain-text email parts, To left for the caller
@@ -1391,51 +1568,22 @@ func (i *Integration) handleTranscriptsDeliver(ctx context.Context, _ map[string
 }
 
 // handleTranscriptPurged is the callsTranscriptPurged builtin, for the same one caller as
-// handleTranscriptsDeliver and for its reason: it marks removals purged after the native purge
-// answered them (markTranscriptPurged). Returns {marked}.
+// handleTranscriptsDeliver and for its reason: it marks purged the removals the native purge
+// purged, given the state version the purge answered (markTranscriptPurged). Returns {marked}.
 func (i *Integration) handleTranscriptPurged(ctx context.Context, args map[string]any, _ int) ([]memorynodes.MemoryNode, error) {
 	if !transcriptsAutomationCalling(ctx) {
 		return nil, refuse("A transcript's removals are marked purged by the cluster's own deliverCallTranscripts automation, after the purge. Nothing else marks them.")
 	}
 	site, _ := args["siteId"].(string)
 	room, _ := args["roomId"].(string)
-	keys, ok := transcriptKeysArg(args["keys"])
-	if !ok || strings.TrimSpace(site) == "" || strings.TrimSpace(room) == "" {
-		return nil, refuse("Name the call's deployable, its room and the Callkeys the purge answered.")
+	raw, _ := args["stateVersion"].(string)
+	version, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(raw))
+	if err != nil || strings.TrimSpace(site) == "" || strings.TrimSpace(room) == "" {
+		return nil, refuse("Name the call's deployable, its room and the state version the purge answered.")
 	}
-	marked, err := i.service.markTranscriptPurged(ctx, site, room, keys)
+	marked, err := i.service.markTranscriptPurged(ctx, site, room, version.UTC())
 	if err != nil {
 		return nil, err
 	}
 	return transcriptBuiltinResult("transcriptPurged", map[string]any{"marked": marked})
-}
-
-// transcriptKeysArg is the keys argument as Callkey ids: a list of non-empty strings, at most
-// one per possible reader.
-func transcriptKeysArg(v any) ([]string, bool) {
-	var raw []any
-	switch list := v.(type) {
-	case nil:
-		return nil, true
-	case []string:
-		for _, s := range list {
-			raw = append(raw, s)
-		}
-	case []any:
-		raw = list
-	default:
-		return nil, false
-	}
-	if len(raw) > callrules.TranscriptReaderLimit {
-		return nil, false
-	}
-	out := make([]string, 0, len(raw))
-	for _, item := range raw {
-		key, ok := item.(string)
-		if key = strings.TrimSpace(key); !ok || key == "" || len(key) > 256 {
-			return nil, false
-		}
-		out = append(out, key)
-	}
-	return out, true
 }

@@ -93,6 +93,9 @@ import (
 // read nothing and asked for nothing, so nothing is recorded for it and it spends no state
 // bytes. Readers keeps the record of who was one. From then on the Callkey reads nothing, asks
 // for nothing, and its in-flight segments are refused (seatSpeechStands reads RemovedReaders).
+// An agent seat the host removes takes its grant off AgentGrants in any case, its person's
+// seat in the call or not: the agent is the participant removed, and its grant is what it
+// reads through (final engine review, E6 M9).
 //
 // THIS RECORD IS WRITTEN BEFORE THE SEAT, the state first and then the delivery, each part
 // skipped once done. A failure leaves the seat in the call and in the host's roster, so the
@@ -538,35 +541,55 @@ func (s *Service) removeTranscriptWords(ctx context.Context, h keyHolder, t *tra
 // the seats read fresh: the state first, then the delivery, each skipped once done, so a retry
 // after a failure finishes what is left and a removal fully recorded writes nothing. The seat
 // being removed still occupies the room here, so only the Callkey's other seats are asked.
+//
+// AN AGENT SEAT'S GRANT LEAVES AgentGrants WHATEVER ITS CALLKEY'S OTHER SEATS (design section 7;
+// the final engine review's E6 M9 row). The agent is the participant the host removed, and its
+// grant is what lets it read through the agent route (readTranscript); a Callkey still in the
+// call through its person's seat keeps reading, as a person, but its removed agent no longer
+// does. A host who admits the same agent again records its grant again (recordTranscriptReader):
+// that admission is the host's own decision.
 func (s *Service) transcriptReaderRemoved(ctx context.Context, room roomRow, seat seatRow, now time.Time) error {
 	if _, transcribed := roomTranscription(room); !transcribed || seat.KeyID == "" {
 		return nil
 	}
 	owner, siteAccount, key := room.OwnerUserID, room.AccountID, seat.KeyID
+	grant := ""
+	if seat.Kind == string(callrules.KindAgent) {
+		grant = seatGrantID(seat.AgentData)
+	}
 	seats, err := s.store.seatsForRoom(ctx, owner, siteAccount, room.ID)
 	if err != nil {
 		return err
 	}
-	for _, other := range seats {
-		if other.ID != seat.ID && other.KeyID == key && other.occupying() {
-			return nil
-		}
+	stays := slices.ContainsFunc(seats, func(other seatRow) bool { return other.ID != seat.ID && other.KeyID == key && other.occupying() })
+	if stays && grant == "" {
+		return nil
 	}
 	t, err := s.store.transcriptState(ctx, owner, siteAccount, room.ID)
-	// A Callkey that is no reader never read or asked for anything: there is nothing to take
-	// back, and recording it would only spend the state's bounded bytes.
-	if err != nil || t == nil || t.Status == "closed" || !slices.Contains(t.Readers, key) {
+	if err != nil || t == nil || t.Status == "closed" {
 		return err
 	}
-	if !slices.Contains(t.RemovedReaders, key) {
+	changed := false
+	if grant != "" && slices.Contains(t.AgentGrants, grant) {
+		t.AgentGrants = slices.DeleteFunc(slices.Clone(t.AgentGrants), func(g string) bool { return g == grant })
+		changed = true
+	}
+	// A Callkey that is no reader never read or asked for anything: there is nothing to take
+	// back, and recording it would only spend the state's bounded bytes. A Callkey still in the
+	// call keeps reading.
+	reader := !stays && slices.Contains(t.Readers, key)
+	if reader && !slices.Contains(t.RemovedReaders, key) {
 		t.RemovedReaders = append(t.RemovedReaders, key)
+		changed = true
+	}
+	if changed {
 		// Open or stopped, the state is due whatever its deliveries say (recomputeDue).
 		t.recomputeDue(nil)
 		if err := s.store.saveTranscriptState(ctx, owner, siteAccount, t, now); err != nil {
 			return err
 		}
 	}
-	if !slices.Contains(t.EmailKeys, key) {
+	if !reader || !slices.Contains(t.EmailKeys, key) {
 		return nil
 	}
 	d, err := s.store.transcriptDelivery(ctx, owner, siteAccount, callrules.TranscriptDeliveryID(room.ID, key))

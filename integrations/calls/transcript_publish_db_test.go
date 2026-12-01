@@ -268,7 +268,7 @@ func TestNothingIsSavedOutsideTheRules(t *testing.T) {
 		st.recomputeDue(nil)
 		require.NoError(t, cw.svc.store.saveTranscriptState(ctx, cw.owner, "", st, cw.clock.Now()))
 		_, err := publishUnder(cw.svc, cw, b, spoken(b, leasedTrack(t, b, "TR_removed_mic"), 0, 16000))
-		require.Error(t, err, "a Callkey the host removed is not saved")
+		require.ErrorContains(t, err, "processing_tracks_changed", "a Callkey the host removed is not saved")
 
 		// A seat whose row records no agreement (a seat admitted before the agreement was
 		// asked, say) is not transcribed, even under a lease that listed it.
@@ -277,12 +277,12 @@ func TestNothingIsSavedOutsideTheRules(t *testing.T) {
 		require.NoError(t, cw.svc.store.updateSeat(ctx, cw.owner, "", *seat, map[string]any{"transcriptNotice": ""}, memql.VersionTimeAfter(seat.Version, cw.clock.Now())))
 		require.Empty(t, seatNotice(cw, guest.SeatID))
 		_, err = publishUnder(cw.svc, cw, b, spoken(b, leasedTrack(t, b, "TR_guest_mic"), 0, 16000))
-		require.Error(t, err, "a seat with no recorded agreement is not saved")
+		require.ErrorContains(t, err, "processing_tracks_changed", "a seat with no recorded agreement is not saved")
 
 		require.NoError(t, cw.svc.Leave(ctx, other))
 		removeWords(t, cw, room, other.KeyID)
 		_, err = publishUnder(cw.svc, cw, b, spoken(b, leasedTrack(t, b, "TR_other_mic"), 0, 16000))
-		require.Error(t, err, "a Callkey that removed its words is not saved")
+		require.ErrorContains(t, err, "processing_tracks_changed", "a Callkey that removed its words is not saved")
 
 		require.Zero(t, savedSegmentVersions(t, cw, room))
 		require.Empty(t, media.packets)
@@ -374,7 +374,9 @@ func TestNothingIsSavedOutsideTheRules(t *testing.T) {
 // at once, disconnecting the old sampler, so a segment in flight is refused and not saved; it
 // is idempotent; it is refused transcription_not_on in a call that is not transcribed and
 // not_host for a guest; after it a guest joins with no agreement, a host's rejoin leaves it
-// stopped, and a delegated agent with the control scope can make it.
+// stopped, and a delegated agent with the control scope can make it. A lease holding no
+// speech lost nothing and is left alone, and a stop whose state write landed and whose revoke
+// did not is finished by the host's retry (the stop's comment, transcript_capture.go).
 func TestHostStopsTranscription(t *testing.T) {
 	t.Run("the host", func(t *testing.T) {
 		cw, _, host, start, media := transcribedProcessingFixture(t, 30)
@@ -461,6 +463,54 @@ func TestHostStopsTranscription(t *testing.T) {
 		_, err = delegationTestAgent(t, cw, cw.svc, ctx, cw.ref, agent, callrules.AgentRequest{Action: "host", Control: callrules.HostStopTranscription})
 		require.NoError(t, err, "the control scope reaches the stop")
 		require.Equal(t, "stopped", mustTranscriptState(t, cw, call.Call.ID).Status)
+	})
+
+	t.Run("a lease holding no speech is left alone", func(t *testing.T) {
+		cw, _, host, start, _ := transcribedProcessingFixture(t, 30)
+		if cw == nil {
+			return
+		}
+		room := start.Call.ID
+		hostID := admissionOf(t, cw, host)
+		consentProcessing(t, cw, host, true, false)
+		cw.media.setPresent(room, person(hostID, camera("TR_host_cam")))
+		b := captureLease(t, cw.svc, cw, room, "")
+		require.Equal(t, []string{"TR_host_cam"}, leasedIDs(b), "a camera for the host's safety choice, and no microphone")
+		require.NoError(t, cw.act(host, callrules.HostStopTranscription, ""))
+		require.Equal(t, "stopped", mustTranscriptState(t, cw, room).Status)
+		require.Equal(t, b.LeaseID, journalOf(t, cw, room).Lease.ID, "a lease holding no speech lost nothing at the stop")
+		require.False(t, samplerRemoved(cw, room, b.MediaIdentity), "and its sampler stays connected")
+		renewed := captureLease(t, cw.svc, cw, room, b.LeaseID)
+		require.Equal(t, b.LeaseID, renewed.LeaseID, "the camera's lease renews in place")
+		require.Equal(t, []string{"TR_host_cam"}, leasedIDs(renewed))
+	})
+
+	t.Run("a retried stop finishes its revoke", func(t *testing.T) {
+		cw, _, host, start, _ := transcribedProcessingFixture(t, 30)
+		if cw == nil {
+			return
+		}
+		ctx := context.Background()
+		room := start.Call.ID
+		hostID := admissionOf(t, cw, host)
+		cw.media.setPresent(room, person(hostID, microphone("TR_host_mic")))
+		b := captureLease(t, cw.svc, cw, room, "")
+
+		// The stop's state write lands and its journal write does not.
+		failing, broken := failingService(cw, "saveCallsProcessing")
+		require.Error(t, failing.Host(ctx, host, callrules.HostActionRequest{Action: callrules.HostStopTranscription}))
+		require.Equal(t, 1, broken.failures)
+		stopped := mustTranscriptState(t, cw, room)
+		require.Equal(t, "stopped", stopped.Status, "the state write landed")
+		require.Equal(t, b.LeaseID, journalOf(t, cw, room).Lease.ID, "the revoke did not")
+		require.True(t, samplerRemoved(cw, room, b.MediaIdentity), "the sampler is disconnected all the same")
+
+		// The host's retry writes the state no second time and finishes the revoke.
+		require.NoError(t, cw.svc.Host(ctx, host, callrules.HostActionRequest{Action: callrules.HostStopTranscription}))
+		require.True(t, stopped.Version.Equal(mustTranscriptState(t, cw, room).Version), "the retry writes the state no second time")
+		j := journalOf(t, cw, room)
+		require.Empty(t, j.Lease.ID, "the retry finishes the revoke")
+		require.Empty(t, j.Lease.Tracks)
 	})
 }
 
