@@ -601,9 +601,10 @@ func TestTheConnectScopeListIsPinned(t *testing.T) {
 		"unauthenticated_read_checkouts",
 		"unauthenticated_write_checkouts",
 		"unauthenticated_read_customers",
+		"unauthenticated_read_selling_plans",
 	}
 	if !reflect.DeepEqual(StorefrontScopes, want) {
-		t.Fatalf("StorefrontScopes = %v, want %v -- the runbook prints this list and Connect refuses without it", StorefrontScopes, want)
+		t.Fatalf("StorefrontScopes = %v, want %v -- the runbook prints this list and Connect refuses without all but the selling plans", StorefrontScopes, want)
 	}
 	all := ConnectScopes()
 	admin := append([]string(nil), generated.Scopes...)

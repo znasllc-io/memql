@@ -219,8 +219,14 @@ func (c *Connector) writeConnect(ctx context.Context, state *componentIdentity.G
 	// the sealed value cannot be read, or the reference names a secret the edge
 	// will not publish. A check that merely failed keeps it, because each mint
 	// counts toward the shop's limit of 100 and only Shopify can delete one.
+	// It is also replaced, without asking Shopify, when this grant holds a
+	// Storefront scope the store's last recorded grant lacked
+	// (storefrontScopesWidened): the kept token would serve without it.
 	storefrontRef := prior.StorefrontTokenRef
-	if storefrontRef != "" && !c.storefrontTokenUsable(opCtx, storeID, state.ShopDomain, prior, storefrontRef) {
+	if storefrontRef != "" && storefrontScopesWidened(prior.ScopesGranted, scopes) {
+		c.logger.Info("shopify: Connect was granted a Storefront scope the store's token predates and mints another", "store", storeID)
+		storefrontRef = ""
+	} else if storefrontRef != "" && !c.storefrontTokenUsable(opCtx, storeID, state.ShopDomain, prior, storefrontRef) {
 		c.logger.Info("shopify: Connect found the store's Storefront token unusable and mints another", "store", storeID)
 		storefrontRef = ""
 	}
@@ -567,6 +573,34 @@ func (c *Connector) storefrontTokenUsable(ctx context.Context, storeID, shop str
 	}
 	var refused storefrontRefusal
 	return !errors.As(storefrontCall(ctx, url, token, `{ shop { name } }`, nil, &out), &refused)
+}
+
+// storefrontScopesWidened is whether a grant holds a Storefront scope the
+// store's last recorded grant lacked -- sellingPlansScope, for a store that
+// connected before it was asked for and whose staff have now approved it.
+// Shopify documents that a Storefront token "inherits all of the unauthenticated
+// access scopes from the app that creates it" (S19 in
+// shopify-connection-investigation.md) and nothing that says a token minted
+// earlier gains a scope approved later, so step 13 mints rather than relying
+// on the kept token to have changed. A grant recorded with nothing says
+// nothing about what the token lacks (a store connected before grants were
+// recorded, or one an operator seeded), and keeps its token.
+//
+// Known limit: the comparison is with the RECORDED grant, which step 12 has
+// already widened by the time a mint can fail. A mint refused here leaves the
+// old token serving (the store keeps working, without the new scope), and a
+// later Connect no longer sees a widening, so it keeps that token too.
+func storefrontScopesWidened(prior, granted []string) bool {
+	if len(prior) == 0 {
+		return false
+	}
+	before, after := grantIncludes(prior), grantIncludes(granted)
+	for _, s := range StorefrontScopes {
+		if after[s] && !before[s] {
+			return true
+		}
+	}
+	return false
 }
 
 // mintStorefrontToken is step 13: mint, seal, and point the store at it

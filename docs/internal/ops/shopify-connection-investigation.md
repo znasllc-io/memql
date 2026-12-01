@@ -523,6 +523,7 @@ storefront's actual API use is from memql-fylo `clients/storefront` at main
 | Catalog, collections, search, predictive search (storefront) | `unauthenticated_read_product_listings` | yes | required | none |
 | Cart and the checkout hand-off (`cartCreate`, `cartLines*`, `cartBuyerIdentityUpdate`) | `unauthenticated_read_checkouts`, `unauthenticated_write_checkouts` | yes | required | none |
 | Trade (B2B) buyer context with a Customer Account API token | `unauthenticated_read_customers` | yes | conditional: B2B stores only; Q9 | none stated |
+| Subscription plans on the storefront (`sellingPlanGroups`) | `unauthenticated_read_selling_plans` | yes | wanted, not required: a grant without it still connects, and the storefront reads no plans (`sellingPlansScope`, `connect.go`) | none stated |
 | Inventory counts on the storefront (`quantityAvailable`) | `unauthenticated_read_product_inventory` [S11] | no | not needed; the storefront reads `availableForSale` | none |
 | Product content delivery (MemQL writes product metafields, namespace `memql`) | `write_products` (implies `read_products` [S11]) | yes, since 0.23.7 (`53b46ece8`) | required for content delivery | none |
 | Inventory and location mirror | `read_inventory`, `read_locations` | yes | optional: no storefront call needs them | none |
@@ -563,7 +564,7 @@ scope list.
 | Subscribe only to topics the grant covers | S34 | only the topics the store's grant covers; the rest are reported as `subscriptions.notGranted` | meets (G3 fixed) |
 | Handle `app/uninstalled` | S34, S35 | app-level endpoint, bound by the signed shop domain and the store's `appClientId`; marks the store uninstalled | meets (G1 fixed) |
 | Protected customer data for orders | S10 | not requested | approval pending, or defer `read_orders` |
-| Storefront token without a manual step | S18, S19 | minted on first connect; re-checked on reconnect and re-minted when Shopify refuses it | meets (G5 fixed) |
+| Storefront token without a manual step | S18, S19 | minted on first connect; re-checked on reconnect and re-minted when Shopify refuses it, or when the grant newly holds a Storefront scope (`storefrontScopesWidened`) | meets (G5 fixed) |
 | Products available to the app | S21 to S26 | MemQL cannot publish (no publications scopes) | **open: Q3** |
 
 ---
@@ -747,7 +748,7 @@ embedded = false
 
 [access_scopes]
 # Shopify managed installation: these scopes are requested when a store installs the app.
-scopes = "unauthenticated_read_product_listings,unauthenticated_read_checkouts,unauthenticated_write_checkouts,unauthenticated_read_customers,write_products,read_inventory,read_locations,read_orders"
+scopes = "unauthenticated_read_product_listings,unauthenticated_read_checkouts,unauthenticated_write_checkouts,unauthenticated_read_customers,unauthenticated_read_selling_plans,write_products,read_inventory,read_locations,read_orders"
 use_legacy_install_flow = false
 
 [auth]

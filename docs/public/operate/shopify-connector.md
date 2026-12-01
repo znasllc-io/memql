@@ -145,6 +145,7 @@ missing, and a domain it does not reach is never an error.
 | Scope | What it is used for |
 |---|---|
 | `unauthenticated_read_product_listings`, `unauthenticated_read_checkouts`, `unauthenticated_write_checkouts`, `unauthenticated_read_customers` | The storefront: reading its catalog and holding a cart. Without them no Storefront token can be minted. |
+| `unauthenticated_read_selling_plans` | The storefront: reading products' subscription plans. Asked for and not required: a store whose grant lacks it still connects, and its storefront reads no plans until its staff approve it ([When the list grows](#when-the-list-grows)). |
 | `write_products` | Products, variants and collections, and the `memql` metafields product-content delivery writes. It includes `read_products`. |
 | `read_inventory` | Inventory items and levels, inventory transfers and inventory shipments. |
 | `read_locations` | Locations. |
@@ -193,9 +194,9 @@ pressing Backfill.
 
 ### When the list grows
 
-A release can add scopes to what a managed connection asks for -- this one
-added `read_customers`, `write_customers`, `read_discounts` and `read_returns`.
-Then:
+A release can add scopes to what a managed connection asks for -- one added
+`read_customers`, `write_customers`, `read_discounts` and `read_returns`, and a
+later one `unauthenticated_read_selling_plans`. Then:
 
 1. **Register the new scopes on the app.** Add them to the app's access scopes
    in its configuration at Shopify, beside the ones it already has.
@@ -216,7 +217,11 @@ Then:
    every ten minutes; until then its lateness is measured from the approval,
    so it is not reported as a failed check. Then the store reads
    "Recording". A kind Shopify refuses again reads refused again from that
-   check, or from that backfill.
+   check, or from that backfill. A new Storefront scope gets a new Storefront
+   token: the callback mints one, because the store's old token was minted
+   without it, and seals it under the store's own name. If that mint fails
+   the old token keeps serving, without the new scope, and connecting again
+   does not retry it.
 
 ---
 
@@ -974,7 +979,9 @@ callback has the fresh grant on the row it clears `uninstalledAt` -- and, for a
 store `shop/redact` purged, `redactedAt`, returning the store to `configured`
 with nothing mirrored -- and audits it as `shopify_store_reinstalled`, naming
 what it cleared. It also asks the store whether the Storefront token it kept
-still works, and mints another only when the store refuses it.
+still works, and mints another only when the store refuses it -- or, without
+asking, when the fresh grant holds a Storefront scope the store's last recorded
+grant lacked ([When the list grows](#when-the-list-grows)).
 
 ### Upgrading from the per-store compliance URL
 

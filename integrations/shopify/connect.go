@@ -90,16 +90,29 @@ func StorefrontTokenSecretName(storeID string) string {
 	return storeSecretName(storeID, suffixStorefrontToken)
 }
 
-// StorefrontScopes are the Storefront API scopes Connect REQUIRES (design 12.8):
-// without them the storefront cannot read its catalog or hold a cart, and
-// storefrontAccessTokenCreate refuses to mint. Derived from the Storefront calls
-// memql-fylo's storefront makes; the runbook prints them.
+// StorefrontScopes are the Storefront API scopes Connect asks for (design
+// 12.8), and all but sellingPlansScope it REQUIRES: without them the storefront
+// cannot read its catalog or hold a cart, and storefrontAccessTokenCreate
+// refuses to mint. Derived from the Storefront calls memql-fylo's storefront
+// makes; the runbook prints them.
 var StorefrontScopes = []string{
 	"unauthenticated_read_product_listings",
 	"unauthenticated_read_checkouts",
 	"unauthenticated_write_checkouts",
 	"unauthenticated_read_customers",
+	sellingPlansScope,
 }
+
+// sellingPlansScope lets the storefront read a product's subscription plans
+// (sellingPlanGroups); without it Shopify answers "Access denied" for them.
+// It is ASKED FOR AND NOT REQUIRED (missingStorefrontScopes), because it
+// joined the list after stores had connected: a store whose staff have not
+// approved it yet, or whose app's registration does not list it yet, still
+// connects and reconnects, and its storefront simply reads no plans. The
+// store's verdict names it as not approved (scopesNotApproved) until the staff
+// approve, and that Connect mints a token that carries it (step 13,
+// storefrontScopesWidened).
+const sellingPlansScope = "unauthenticated_read_selling_plans"
 
 // ConnectScopes is the one scope list Connect requests, Storefront scopes first,
 // then the Admin scopes the mirror, webhooks and product-content delivery need.

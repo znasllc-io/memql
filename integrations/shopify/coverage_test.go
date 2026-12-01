@@ -24,6 +24,7 @@ var commerceSet = []string{
 	"unauthenticated_read_checkouts",
 	"unauthenticated_write_checkouts",
 	"unauthenticated_read_customers",
+	"unauthenticated_read_selling_plans",
 	"write_products",
 	"read_inventory",
 	"read_locations",
@@ -94,9 +95,14 @@ func TestTheManagedConnectionAsksForTheCommerceSet(t *testing.T) {
 
 func TestAStoreGrantedTheOldListLacksExactlyTheNewScopes(t *testing.T) {
 	got := scopesNotApproved(managedStore(oldManagedList...))
-	want := []string{"read_customers", "read_discounts", "read_returns", "write_customers"}
+	want := []string{"read_customers", "read_discounts", "read_returns", "unauthenticated_read_selling_plans", "write_customers"}
 	if !slices.Equal(got, want) {
 		t.Errorf("scopesNotApproved = %v, want %v", got, want)
+	}
+	// A store that approved the commerce set before the selling plans joined
+	// it lacks only those: it connects, and its verdict asks for the approval.
+	if got := scopesNotApproved(managedStore(without(commerceSet, sellingPlansScope)...)); !slices.Equal(got, []string{sellingPlansScope}) {
+		t.Errorf("scopesNotApproved = %v, want only %s", got, sellingPlansScope)
 	}
 	if got := scopesNotApproved(managedStore()); got != nil {
 		t.Errorf("a store with no recorded grant reports %v missing; nothing is known", got)
@@ -138,7 +144,7 @@ func TestADomainOutsideTheConnectionIsNeverInScopesMissing(t *testing.T) {
 	if !slices.Equal(got.ScopesNeeded, commerceSet) {
 		t.Errorf("scopesNeeded = %v; it is what this store's connection asks for", got.ScopesNeeded)
 	}
-	if want := []string{"read_customers", "read_discounts", "read_returns", "write_customers"}; !slices.Equal(got.ScopesMissing, want) {
+	if want := []string{"read_customers", "read_discounts", "read_returns", "unauthenticated_read_selling_plans", "write_customers"}; !slices.Equal(got.ScopesMissing, want) {
 		t.Errorf("scopesMissing = %v, want %v", got.ScopesMissing, want)
 	}
 	if !slices.Contains(got.DomainsOutside, "v1:shopify:blog") {

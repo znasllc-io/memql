@@ -597,6 +597,42 @@ func TestAReconnectKeepsAStorefrontTokenUnlessItCannotServe(t *testing.T) {
 	}
 }
 
+// A STORE CONNECTED BEFORE THE SELLING PLANS WERE ASKED FOR. Until its staff
+// approve them, a reconnect keeps the connection and the token as before: the
+// storefront goes on serving, without plans. The Connect whose grant first
+// holds them mints a token that carries them, without asking Shopify about the
+// old one, which accepts every call it accepted before and would be kept.
+func TestAReconnectMintsATokenOnlyForAWiderStorefrontGrant(t *testing.T) {
+	before := toAny(without(ConnectScopes(), sellingPlansScope))
+	for _, tc := range []struct {
+		name      string
+		granted   []string
+		wantMint  int
+		wantAsked int
+	}{
+		{"the staff have not approved the selling plans", without(ConnectScopes(), sellingPlansScope), 0, 1},
+		{"the staff approved the selling plans", ConnectScopes(), 1, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := reconnectHarness(t, map[string]any{"scopesGranted": before})
+			grant := h.grant()
+			grant.Scopes = tc.granted
+			if got, _ := h.integ.connector.WriteShopifyConnect(context.Background(), callbackState(credentialSourceCurrent), grant); got != connectResultReconnected {
+				t.Fatalf("result = %q, want reconnected", got)
+			}
+			if n := h.admin.countOp("ShopifyStorefrontTokenCreate"); n != tc.wantMint {
+				t.Errorf("minted %d, want %d", n, tc.wantMint)
+			}
+			if n := h.storefront.requests(); n != tc.wantAsked {
+				t.Errorf("asked the store %d times, want %d", n, tc.wantAsked)
+			}
+			if tc.wantMint == 1 && h.sealedValue(t, storeSecretName(connectStoreID, suffixStorefrontToken)) != writeMintedToken {
+				t.Error("the store's Storefront token is not the minted one")
+			}
+		})
+	}
+}
+
 // A VERIFIED REINSTALL CLEARS THE DISCONNECTION (memql#5638, G1 and G4). The
 // shop's staff approved the app again and the store holds a fresh grant, so
 // what the uninstall recorded is cleared once that grant is on the row, and
