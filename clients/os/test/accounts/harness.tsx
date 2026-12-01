@@ -69,10 +69,19 @@ function fakeSubscriptions(): FakeSubscriptions {
   };
 }
 
+/** What the engine answers `accountOwnerChangePreview` for the primary account
+ * (component/memql/account_owner_change.go, errOwnerChangePreviewPrimary),
+ * framed as every builtin refusal reaches the shell. The harness answers it by
+ * default for `accountId: "self"`, so a screen that asks for that preview meets
+ * the refusal a real cluster sends (review R4, finding 2). */
+export const PRIMARY_PREVIEW_REFUSAL = "accountOwnerChangePreview: MemQL engine failed to execute query. Details: account_owner_change_preview_refused: the primary account's owner moves by the cluster's own transfer, which sends no account notice";
+
 export interface FakeSeed {
   accountAccess?: Row | Error;
   /** What `accountOwnerChangePreview` answers, given the call it received.
-   *  Allowed with no notices by default, so a test that transfers has one. */
+   *  By default allowed with no notices, so a test that transfers has one,
+   *  except for the primary account, which the engine refuses to preview
+   *  (PRIMARY_PREVIEW_REFUSAL). */
   ownerChangePreview?: Row | Error | ((call: string) => Row | Error);
   clientAccountsAll?: Row[];
   clientAccountsBrowse?: Row[];
@@ -180,6 +189,7 @@ export function fakeConnection(seed: FakeSeed = {}) {
         if (name === "accountOwnerChangePreview") {
           const answer = typeof seed.ownerChangePreview === "function" ? seed.ownerChangePreview(filter) : seed.ownerChangePreview;
           if (answer instanceof Error) throw answer;
+          if (answer === undefined && /accountId:\s*"self"/.test(filter)) throw new Error(PRIMARY_PREVIEW_REFUSAL);
           return rowsResult([answer ?? { allowed: true, refusal: "", rendered: true, notices: [] }]);
         }
 

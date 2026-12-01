@@ -1,6 +1,6 @@
 import { accountAccessFixture } from "../accountAccessFixture";
 import { readTheBar } from "../readTheBar";
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 // REPLACING A CLIENT ACCOUNT'S OWNER, ON THE PEOPLE TAB (client approval,
@@ -22,6 +22,7 @@ const { AccountsApp } = await import("../../src/apps/accounts/AccountsApp");
 const { LocalAccountsSettingsStore } = await import("../../src/apps/accounts/settings");
 const { accountRow, fakeConnection, openAccountTab, withSession } = await import("./harness");
 const { accountRefusalSentence } = await import("../../src/apps/accounts/refusals");
+const { SELF_ACCOUNT_ID } = await import("../../src/apps/accounts/rows");
 
 type Conn = ReturnType<typeof fakeConnection>;
 
@@ -236,11 +237,59 @@ describe("replacing a client account's owner", () => {
     const options = (await screen.findAllByRole("option")).map(option => option.textContent ?? "");
     expect(options.some(label => label.includes("Sam Staff"))).toBe(true);
   });
+  // REVIEW R4, FINDING 2. The engine previews no transfer of the primary
+  // account (the harness refuses it as the engine does, PRIMARY_PREVIEW_REFUSAL),
+  // because that transfer is the cluster's own and sends nothing. So the
+  // screen asks for no preview there and offers the confirm at once, with the
+  // consequence stated, as main's direct transfer did.
+  it("hands the primary account on with no preview, stating that the cluster's roles move and nobody is emailed", async () => {
+    const conn = connectionForPrimary();
+    await openDetail(conn);
+    await press("Transfer ownership");
+    await pick("New owner", "Ada");
+    expect(await screen.findByText("Ada becomes the cluster's owner and the owner of this account. Account owner becomes a developer. Nobody is emailed.")).toBeTruthy();
+    expect(previews(conn)).toHaveLength(0);
+    expect(screen.queryByText("What this would send could not be read.")).toBeNull();
+    expect(screen.queryByRole("list", { name: "Emails this will send" })).toBeNull();
+    expect(writes(conn)).toHaveLength(0);
+    await readTheBar();
+    await press("Make Ada the owner");
+    await waitFor(() => expect(writes(conn)).toHaveLength(1));
+    expect(writes(conn)[0]![1]).toContain('operation: "transfer"');
+    expect(writes(conn)[0]![1]).toContain('userId: "ada"');
+    expect(writes(conn)[0]![1]).toContain('accountId: "self"');
+    expect(writes(conn)[0]![1]).toContain('revision: "revision-one"');
+  });
+  // Every cluster owner reads Owner on the primary account (the roster's
+  // actorRole), so "You" is said by who the session is, never by that role.
+  it("says 'You become a developer' on the primary account only to its owner, not to another cluster owner", async () => {
+    await openDetail(connectionForPrimary({ ownerUserId: "me", people: [{ ...owner, id: "me" }, ada, sam] }));
+    await press("Transfer ownership");
+    await pick("New owner", "Ada");
+    expect(await screen.findByText("Ada becomes the cluster's owner and the owner of this account. You become a developer. Nobody is emailed.")).toBeTruthy();
+    cleanup();
+    await openDetail(connectionForPrimary());
+    await press("Transfer ownership");
+    await pick("New owner", "Ada");
+    expect(await screen.findByText(/Account owner becomes a developer/)).toBeTruthy();
+    expect(screen.queryByText(/You become a developer/)).toBeNull();
+  });
+  it("says a client account's preview that could not be read, with Try again and no confirm", async () => {
+    const conn = connectionFor(PRIMARY_OWNER, new Error("accountOwnerChangePreview: MemQL engine failed to execute query. Details: account_access_unavailable"));
+    await openDetail(conn);
+    await press("Transfer ownership");
+    await pick("New owner", "Ada");
+    expect(await screen.findByText("What this would send could not be read.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+    await readTheBar();
+    expect(screen.queryByRole("button", { name: /Make Ada the owner/ })).toBeNull();
+    expect(writes(conn)).toHaveLength(0);
+  });
 });
 
-function connectionForPrimary() {
+function connectionForPrimary(over: Parameters<typeof accountAccessFixture>[0] = {}) {
   return fakeConnection({
-    clientAccountsAll: [accountRow({ id: "a1" })],
-    accountAccess: accountAccessFixture({ primary: true, people: [owner, ada, sam] }) as never,
+    clientAccountsAll: [accountRow({ id: SELF_ACCOUNT_ID })],
+    accountAccess: accountAccessFixture({ accountId: SELF_ACCOUNT_ID, primary: true, people: [owner, ada, sam], ...over }) as never,
   });
 }
