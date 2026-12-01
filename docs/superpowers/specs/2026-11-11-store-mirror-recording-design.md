@@ -305,7 +305,8 @@ only if a kit piece is added.
 
 ## 13. Settled while planning
 
-The plan (`docs/superpowers/plans/2026-11-11-store-mirror-recording.md`) read the code
+The plan (deleted as executed on 2026-12-01; git history keeps it at
+`docs/superpowers/plans/2026-11-11-store-mirror-recording.md`) read the code
 this record names and settled what it left open. Where the two differ, the plan holds.
 
 - **A third standing answer.** Besides "not granted", a domain can be "not requested":

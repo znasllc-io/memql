@@ -43,8 +43,9 @@ from Shopify's refund records on their own day, and the single release are the o
 rulings on the first draft (2026-11-11). Every other decision is marked *Made here* and
 waits for the owner's review of this record.
 
-**Amended with the plan (2026-11-11).** The plan
-(`docs/superpowers/plans/2026-11-11-store-statistics.md`) was written against the store
+**Amended with the plan (2026-11-11).** The plan (deleted as executed on 2026-12-01;
+git history keeps it at `docs/superpowers/plans/2026-11-11-store-statistics.md`) was
+written against the store
 mirror's branch as it then stood and against the code. Where either said otherwise than
 this record, the record was corrected: F8, F12, F13, F22, D20, D22, sections 3, 6.1 to
 6.5, 8, 9, 10 and 14. The plan lists each amendment under "Amendments to the record".
@@ -790,7 +791,7 @@ pushes.
 Ordered so the mirror comes first and the server side is proved before the page exists.
 U1 builds on the mirror record's branch, which will have landed.
 
-The plan (`docs/superpowers/plans/2026-11-11-store-statistics.md`) splits and reorders these
+The plan (deleted as executed on 2026-12-01; it is in git history) splits and reorders these
 units, and says why where it does: U1 is three tasks, and one more task in the mirror says what
 each reason of a store's verdict stands in the way of (D16); U6's builtins, automations and
 principals are declared with the tasks that give them bodies; U7 is six tasks (the rules
