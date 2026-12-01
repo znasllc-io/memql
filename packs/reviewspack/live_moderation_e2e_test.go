@@ -60,6 +60,9 @@ func livePackEngine(t *testing.T) *memql.MemQLEngine {
 }
 
 func asPerson(userID string, role auth.Role) context.Context {
+	if auth.IsClusterOperator(role) {
+		operatorPlacement.operator(userID, role)
+	}
 	ctx := auth.ContextWithAccess(context.Background(), &auth.AccessContext{UserId: userID, Role: role})
 	return auth.ContextWithToken(ctx, &auth.TokenInfo{Subject: userID})
 }

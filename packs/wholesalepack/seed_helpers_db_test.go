@@ -82,6 +82,8 @@ func seedOrganization(t *testing.T, eng *memql.MemQLEngine, account string) stri
 	eng.InvalidateCacheForConcept("v1:accounts:account")
 	group := "acct-" + account
 	seedGroup(t, eng, group, "account", account)
+	// Every operator the tests have handed out is placed in the new account (asOperator).
+	operatorsAndAccounts.account(account)
 	return group
 }
 
