@@ -552,6 +552,18 @@ func BindingGroups(ctx context.Context, src GrantSource, subject Subject) []stri
 // cluster and one about an account can name the same person with the same
 // groups and still read different grants (readGrants asks which groups bind
 // only for the cluster), and one request asks both.
+//
+// So are the subject's role and its Unranked flag. Which groups bind a decision
+// about the cluster is asked of the whole subject (GroupBindingSource): the
+// engine leaves a client account's groups out for primary staff, judged by the
+// role the subject carries, or by the role the person's row stores when the
+// subject is a stand-in. And one request resolves one person under two roles:
+// the durable authoring writes put a writer the server built for the caller
+// over the caller's own session (component/memql, authoring_staged.go and its
+// like). Keyed without them, whichever was asked first answered for both, so a
+// client's deny on its group could bar the cluster owner for the rest of that
+// request, or miss the writer it binds (Review R3, the grant memo lead
+// deferred from Task B13; TestTheGrantMemoKeepsTheRoleAndTheStandInApart).
 type grantMemo struct {
 	mu      sync.Mutex
 	entries map[string]*grantMemoEntry
@@ -568,7 +580,11 @@ type grantMemoKey struct{}
 func (m *grantMemo) entryFor(subject Subject) *grantMemoEntry {
 	groups := append([]string(nil), subject.GroupIds...)
 	sort.Strings(groups)
-	key := subject.UserId + "\x1f" + subject.Account + "\x1f" + strings.Join(groups, "\x1e")
+	standIn := "person"
+	if subject.Unranked {
+		standIn = "stand-in"
+	}
+	key := strings.Join([]string{subject.UserId, subject.Account, normalizeSlug(string(subject.Role)), standIn, strings.Join(groups, "\x1e")}, "\x1f")
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.entries == nil {
