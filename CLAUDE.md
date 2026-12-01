@@ -1508,7 +1508,17 @@ held to accounts they are in at Member or above); internal origin lifts neither.
 On a row recorded under a client account the tier's cluster-owner read arm and the
 guard's cluster-owner escape do not apply to a judged person
 (`client_boundary_cluster_owner.go`): a placed primary owner reads and changes what the
-account's own member at that role does.
+account's own member at that role does. **EXCEPT THE OWNER ROLE'S OPERATOR RECORDS**
+(D17, the owner's "Option A", 2026-12-01; interim until a per-session account choice
+exists): a kind of the PURE cluster-owner tier (`@rowAuthz(clusterOwner)`, with or
+without `rankFloor`: the store, its mirror, commerce, send jobs) is exempt from the
+boundary's read and write halves, the Viewer rule, placement, the stamp's check and
+that hold, in every account and at any role, for a person whose STORED role is owner
+(`ownerKeepsOperatorRecord`, `primaryOwnerActs`: read once per request, in his own
+session too, and named in the `boundary:` cache term), so a demoted owner whose session
+says owner gets nothing (`TestTheOwnerRoleReadsAndChangesAClientsOperatorRecordsWithNoPlace`,
+`TestADemotedOwnerWhoseSessionStillSaysOwnerGetsNothing`). Owned-tier kinds with the
+`clusterOwner` arm, `rankFloor` readers and a client's own people are unchanged.
 Inside a client account only the ROLE it gave binds a primary person, not its app list
 (`TestAPlacedPrimaryDeveloperOpensWhatTheirClusterRoleHolds`, the stated limit); a
 client group's grants bind them only in decisions about that account (`GroupsBinding`

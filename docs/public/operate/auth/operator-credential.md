@@ -27,11 +27,16 @@ database password: a client's data is protected from it by keeping the key
 secret, not by any rule. This is stated, not solved
 ([the client boundary](access-model.md#the-client-boundary);
 `TestWhoTheBoundaryJudges`, `TestTheClusterActingKeepsEveryAccount`,
-`TestOnlyAnAccountsOwnerOrDevelopersHandleItInBulk`). The cluster-owner tier gives a
-person nothing more inside a client account, the primary owner a client placed
-included, so when an operator must reach a client member's private rows, this
-credential is the break-glass
-(`TestAPlacedPrimaryPersonReadsWhatAClientsOwnMemberAtTheSameRoleReads`).
+`TestOnlyAnAccountsOwnerOrDevelopersHandleItInBulk`). Inside a client account the
+cluster-owner arm of a client's people's own rows gives a person nothing more, the
+primary owner a client placed included, so when an operator must reach a client
+member's private rows, this credential is the break-glass
+(`TestAPlacedPrimaryPersonReadsWhatAClientsOwnMemberAtTheSameRoleReads`). The pure
+cluster-owner tier's operator records (a store and its mirrored data, the commerce
+records, a campaign's send jobs) need no break-glass: they stay with any person whose
+stored role is owner, in every account
+([the client boundary](access-model.md#which-rows);
+`TestTheOwnerRoleReadsAndChangesAClientsOperatorRecordsWithNoPlace`).
 
 **What needs a signed-in person, it does not do.** It lists and counts any
 account's rows, but starting, cancelling, downloading or removing an export, and
