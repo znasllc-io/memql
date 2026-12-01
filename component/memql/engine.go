@@ -1508,6 +1508,13 @@ func (e *MemQLEngine) planCacheSignature(ctx context.Context, plan *QueryPlan) s
 	// it gains it for all of them alike and so splits no entry
 	// (TestAnUndeclaredKindIsCutForAJudgedReaderOnly).
 	//
+	// The term also keys the CLUSTER-OWNER ARM INSIDE A CLIENT ACCOUNT
+	// (client_boundary_cluster_owner.go), which needs no term of its own: its
+	// node lowers by whether the boundary judges the caller, which this term
+	// states by being there, and by the role on the context, which the actor
+	// term carries on every read of a kind with a tier
+	// (TestTheClusterOwnerArmsKeyMovesWithTheJudgedAnswer).
+	//
 	// THE RULE FOR ROWS WITH NO ACCOUNT (client approval design, step 3;
 	// unplacedFingerprint) comes before it. The rule decides a row by the job's
 	// progress, read from this node's copy, and by whether it binds the reader,

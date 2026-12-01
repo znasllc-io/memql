@@ -275,13 +275,19 @@ func TestTheClusterOwnerEscapeDoesNotOpenAClientsRows(t *testing.T) {
 	require.True(t, accountContentConcept(quote), "a cluster-owner tier kind that records an account is a boundary kind")
 	seedRowIn(t, e, quote, "q-client", "", "", "client", map[string]any{"status": "draft"})
 	seedRowIn(t, e, quote, "q-third", "", "", "third", map[string]any{"status": "draft"})
+	seedRowIn(t, e, quote, "q-self", "", "", "self", map[string]any{"status": "draft"})
 
 	owner := func() context.Context { return ownSession(t, e, "primary-owner", auth.RoleOwner) }
 	read := rootsVisibleTo(t, e, owner(), rawRead(quote))
-	require.True(t, read["q-client"], "the cluster owner reads a quote of an account they are in")
 	require.False(t, read["q-third"], "the cluster-owner tier does not open a quote of an account the cluster owner is not in")
-	require.True(t, gateAdmitsStored(t, e, owner(), quote, "q-client"))
+	// Nor of one they are in: the account made him a Developer, and a
+	// client's own Developer reads no quote, the tier being the cluster owner's
+	// alone (client_boundary_cluster_owner.go).
+	require.False(t, read["q-client"], "the cluster-owner tier does not open a quote of an account that placed him either")
+	require.True(t, read["q-self"], "the primary account's quote is read as on main")
+	require.False(t, gateAdmitsStored(t, e, owner(), quote, "q-client"))
 	require.False(t, gateAdmitsStored(t, e, owner(), quote, "q-third"))
+	require.True(t, gateAdmitsStored(t, e, owner(), quote, "q-self"))
 
 	system := func() context.Context { return auth.ContextWithSystemActor(context.Background(), "boundary-reads") }
 	all := rootsVisibleTo(t, e, system(), rawRead(quote))
@@ -778,10 +784,13 @@ func TestAuthoredAutomationsOfAClientAreStillRearmed(t *testing.T) {
 func TestAnArchivedClientAccountsRowsAreReadByNobodyFromThePrimarySide(t *testing.T) {
 	e := boundaryCast(t)
 	placeStaff(t, e, "third", "primary-owner", auth.AccountViewer)
-	seedRowIn(t, e, "v1:library:folder", "folder-third", "ownerUserId", userRef("client-owner"), "third", map[string]any{"name": "Third's"})
+	// A site, which the account's people read through the tier's account arm:
+	// a private row of client-owner's is no row of a Viewer's, the cluster
+	// owner included (client_boundary_cluster_owner.go).
+	seedSiteFor(t, e, "site-third", "client-owner", "third")
 	owner := func() context.Context { return ownSession(t, e, "primary-owner", auth.RoleOwner) }
-	require.True(t, rootsVisibleTo(t, e, owner(), rawRead("v1:library:folder"))["folder-third"],
-		"while the account is active, the cluster owner it admitted reads its folder")
+	require.True(t, rootsVisibleTo(t, e, owner(), rawRead(conceptPlatformSite))["site-third"],
+		"while the account is active, the cluster owner it admitted reads its site")
 
 	// The account's row, stored again as archived.
 	time.Sleep(2 * time.Millisecond)
@@ -792,10 +801,10 @@ func TestAnArchivedClientAccountsRowsAreReadByNobodyFromThePrimarySide(t *testin
 		role auth.Role
 	}{{"dev", auth.RoleDeveloper}, {"primary-owner", auth.RoleOwner}, {"own2", auth.RoleOwner}} {
 		ctx := func() context.Context { return ownSession(t, e, person.user, person.role) }
-		require.False(t, rootsVisibleTo(t, e, ctx(), rawRead("v1:library:folder"))["folder-third"], "%s reads a row of an archived client account", person.user)
-		require.False(t, gateAdmitsStored(t, e, ctx(), "v1:library:folder", "folder-third"), "the gate for %s", person.user)
+		require.False(t, rootsVisibleTo(t, e, ctx(), rawRead(conceptPlatformSite))["site-third"], "%s reads a row of an archived client account", person.user)
+		require.False(t, gateAdmitsStored(t, e, ctx(), conceptPlatformSite, "site-third"), "the gate for %s", person.user)
 	}
-	require.True(t, rootsVisibleTo(t, e, auth.ContextWithSystemActor(context.Background(), "boundary-reads"), rawRead("v1:library:folder"))["folder-third"],
+	require.True(t, rootsVisibleTo(t, e, auth.ContextWithSystemActor(context.Background(), "boundary-reads"), rawRead(conceptPlatformSite))["site-third"],
 		"the cluster acting for itself still reads it")
 }
 

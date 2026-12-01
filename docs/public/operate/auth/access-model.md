@@ -239,7 +239,10 @@ role matters only where something reads it. Three places do:
   (`rowAuthzWriteEscape`, `component/memql/rowauthz_write_guard.go`),
   alongside internal server origin. `admin` is deliberately **not** an
   escape there, and is not inferred from the read side or from the
-  fact that admin sounds privileged.
+  fact that admin sounds privileged. Inside a client account it is no
+  escape for a person the client boundary judges, and the tier's
+  cluster-owner read arm does not apply to them there either
+  ([Which rows](#which-rows)).
 - **`@requiresRank("<slug>")` on a construct** -- an actor-rank FLOOR,
   validated at load and enforced at execution.
 - **`@requiresCapability("<verb>", "<resource>")` on a construct** -- the
@@ -1114,6 +1117,20 @@ fetched, and both halves read one lowered expression (`TestTheBoundarySqlMatches
   (`TestAPrimaryPersonCannotEditAClientsRowThroughTheClusterOwnerEscape`,
   `TestAPrimaryPersonCannotCreateARowInAClientAccountTheyAreNotIn`,
   `TestAPrimaryPersonCannotMoveARowIntoOne`, `TestAViewerOfAClientAccountCannotChangeAnyOfItsRows`).
+- **Inside a client account the cluster-owner tier opens nothing more.** For a judged
+  person, on a row recorded under a client account, the tier's cluster-owner read arm
+  and the write guard's cluster-owner escape do not apply, so the primary owner a
+  client placed reads and changes what the account's own member at that role reads and
+  changes: not another member's private folders, files, notes, beliefs or work, and not
+  the rows of a kind the tier gives to the cluster owner alone, such as the account's
+  quotes and its store's mirrored data. On the primary account and on rows with no
+  account both apply as before, and the cluster acting for itself, the operator
+  credential and server code stamping internal origin are unchanged. The rule covers a
+  person's own agenda, booking hours and bookings too, which are outside the boundary's
+  kinds: an owner-role person no longer rewrites a client member's agenda by its id
+  (`TestAPlacedPrimaryPersonReadsWhatAClientsOwnMemberAtTheSameRoleReads`,
+  `TestAPlacedPrimaryPersonChangesWhatAClientsOwnMemberAtTheSameRoleChanges`,
+  `TestTheClusterOwnerArmsKeyMovesWithTheJudgedAnswer`).
 - **Nothing changes owner.** On an organization's row recorded under an account, the
   engine puts the stored owner back on every write, whoever writes, the cluster itself
   included, and a deployable's paid call keys, a package's source credential, a
@@ -1281,6 +1298,19 @@ people, and nowhere else ([How a decision is resolved](#how-a-decision-is-resolv
 A primary person outside the account is barred from every decision about it
 (`TestAPrimaryPersonOutsideIsBarredFromEveryDecisionOfThatAccount`). Whether a client's
 app list should also limit primary staff is the owner's to decide.
+
+On the account's rows the tier's cluster-owner arm and escape do not apply to them
+([Which rows](#which-rows)), and three reaches that name a rank or a create rather
+than the cluster owner remain, stated and not decided. The read floor: primary staff
+at developer rank and above, the primary owner among them, read the account's store
+rows and its pipeline runs from the developer floor, a peer Developer's runs included
+(`TestAReadFloorStillReachesInsideAClientAccount` for the store; the runs have no
+test). The developer-peer privacy of the account arm does not bind the owner role, so
+the primary owner the account made a Developer reads a peer Developer's rows the arm
+shares (no test). And a create: a judged owner the account made a Member or more can
+still file there, through the raw insert, a row naming another person as its owner or
+a row of a kind the tier gives to the cluster owner alone, which they then neither
+read nor change (no test).
 
 #### The other ways in
 

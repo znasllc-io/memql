@@ -66,6 +66,13 @@ package memql
 // organization-owned kinds). Internal origin lifts none of it: it says trusted
 // Go is writing, and the actor is still the person.
 //
+// INSIDE A CLIENT ACCOUNT the role it gave is all a judged person holds: on a
+// row recorded under a client account the tier's cluster-owner read arm and
+// the write guard's cluster-owner escape do not apply to them, so a primary
+// owner a client placed reads and changes what its own member at that role
+// does (client_boundary_cluster_owner.go). The boundary admits the row; that
+// rule decides what the tier then gives.
+//
 // A row handed by the server from one person to another is asked about its
 // recipient (PersonMayReadRow, Task B10): the read's question for that person,
 // on a memo of its own. A Library file is shared only with, and opened through
@@ -133,7 +140,9 @@ import (
 //     client's own people as well as primary staff and asks this boundary's
 //     membership test among its conditions (account_calendar.go); the other
 //     calendar kinds, a person's own agenda and booking rows on the owner-only
-//     tier, are not part of this step;
+//     tier, are not part of this step. The write escape that once reached them
+//     inside a client account is held by the cluster-owner rule, which covers
+//     the calendar kinds as well as these (clusterOwnerArmConcept);
 //   - a kind that declares the public tier, whose rows are everybody's by
 //     declaration.
 //
@@ -914,27 +923,11 @@ func (e *MemQLEngine) contentPredicate(ctx context.Context, concept string) Expr
 		allowed = append(allowed, id)
 	}
 	sort.Strings(allowed)
-	inAllowed := func(field string) ExpressionNode {
-		return &accountScopeMatch{field: field, accounts: allowed}
-	}
-	noneOrAllowed := func(field string) ExpressionNode {
-		return &accountScopeMatch{field: field, accounts: allowed, allowUntied: true}
-	}
-	// An empty list rather than a nil one: the SQL arm binds the list as an
-	// array, and an empty array matches nothing where a NULL one makes the
-	// whole test NULL.
-	none := func(field string) ExpressionNode {
-		return &accountScopeMatch{field: field, accounts: []string{}, allowUntied: true}
-	}
-
-	base := noneOrAllowed(accountField)
-	if decl := rowAuthzDeclFor(concept); decl != nil {
-		if shared := strings.TrimSpace(decl.Account); shared != "" && shared != accountField {
-			base = &LogicalExpression{Op: LogicalOr, Left: inAllowed(accountField), Right: &LogicalExpression{
-				Op: LogicalAnd, Left: none(accountField), Right: noneOrAllowed(shared),
-			}}
-		}
-	}
+	// The account half is the one shape the cluster-owner arm's rule asks too,
+	// with the primary account alone (recordedAccountMatch,
+	// client_boundary_cluster_owner.go), so the two cannot come to read a row's
+	// accounts differently.
+	base := recordedAccountMatch(concept, allowed)
 	if owner, own := ownRowField(concept); own {
 		base = &LogicalExpression{Op: LogicalOr, Left: base, Right: contentOwnerMatch(owner, ac.UserId)}
 	}
@@ -1104,9 +1097,13 @@ func (e *MemQLEngine) contentRoleWrites(ctx context.Context, account string) boo
 //
 // Rule 2 holds for every boundary kind. The organization-owned kinds are
 // refused again by validateOrganizationOwnership's data verb once the role an
-// account gives decides it (Task B4); the other kinds have no second check,
-// and the cluster-owner escape would let a Viewer through them
-// (TestAViewerOfAClientAccountCannotChangeAnyOfItsRows).
+// account gives decides it (Task B4); the other kinds have no second check:
+// the tier's account arm admits a Viewer's write onto a row it shares with
+// the account as it admits their read, and it is the verb, not the row, that a
+// Viewer lacks (TestAViewerOfAClientAccountCannotChangeAnyOfItsRows). Asked
+// first, rule 2 also gives a Viewer the Viewer's sentence on a row the tier
+// would refuse them anyway, the cluster-owner escape no longer applying inside
+// a client account (client_boundary_cluster_owner.go).
 //
 // Nobody the boundary does not judge is asked anything, and a kind it does not
 // cover returns before anything is read.

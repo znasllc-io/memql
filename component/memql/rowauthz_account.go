@@ -120,6 +120,17 @@ type AccountScopeExpression struct {
 	// the boundary's node: that one lowers to true for anybody the boundary
 	// does not judge.
 	CalendarConcept string
+	// ClusterOwnerConcept makes the node the CLUSTER-OWNER ARM'S CONDITION
+	// for one kind (client_boundary_cluster_owner.go): enforceRowAuthzOnPlan
+	// ANDs it onto every cluster-owner leaf of the tier it injects, and it
+	// lowers to clusterOwnerArmPredicate for the caller, the constant true for
+	// anybody the boundary does not judge and "the row records no client
+	// account" for a judged cluster owner. Every other field is ignored. It is
+	// its own kind of node to the plan key, as the three above are:
+	// treeHasAccountScope answers false for it and treeHasClusterOwnerArm
+	// true, and it needs no cache term of its own (the boundary's term and the
+	// actor's role already say how it lowers).
+	ClusterOwnerConcept string
 	// Field is the payload property naming the row's account, as declared
 	// in `@rowAuthz(..., account="<field>")`.
 	OwnerField   string
@@ -922,11 +933,14 @@ func (e *MemQLEngine) lowerAccountScopeWith(ctx context.Context, expr Expression
 // (UnplacedConcept, treeHasUnplacedRule), for the same reason: it rides on
 // every kind the rule covers and keys reads by its own term
 // (unplacedFingerprint). Nor is the shared calendar's node (CalendarConcept,
-// treeHasCalendarRule), which keys its reads by calendarFingerprint.
+// treeHasCalendarRule), which keys its reads by calendarFingerprint, nor the
+// cluster-owner arm's condition (ClusterOwnerConcept, treeHasClusterOwnerArm),
+// which rides on every kind with the arm and lowers to a constant for anybody
+// the boundary does not judge.
 func treeHasAccountScope(expr ExpressionNode) bool {
 	switch n := expr.(type) {
 	case *AccountScopeExpression:
-		return n.ContentConcept == "" && n.UnplacedConcept == "" && n.CalendarConcept == ""
+		return n.ContentConcept == "" && n.UnplacedConcept == "" && n.CalendarConcept == "" && n.ClusterOwnerConcept == ""
 	case *LogicalExpression:
 		return treeHasAccountScope(n.Left) || treeHasAccountScope(n.Right)
 	case *NotExpression:
@@ -937,11 +951,12 @@ func treeHasAccountScope(expr ExpressionNode) bool {
 }
 
 // treeHasClientBoundary reports whether a tree carries a client boundary node
-// (AccountScopeExpression.ContentConcept): one of the three kinds of node
+// (AccountScopeExpression.ContentConcept): one of the four kinds of node
 // treeHasAccountScope leaves out, found by the same walk; the rule's node for
-// rows with no account (treeHasUnplacedRule) and the shared calendar's node
-// (treeHasCalendarRule) are the others. So every symbolic account node is
-// counted by exactly one of the four. A tree that carries one must be lowered
+// rows with no account (treeHasUnplacedRule), the shared calendar's node
+// (treeHasCalendarRule) and the cluster-owner arm's condition
+// (treeHasClusterOwnerArm) are the others. So every symbolic account node is
+// counted by exactly one of the five. A tree that carries one must be lowered
 // before it reaches the SQL compiler, as a tree with an account node must.
 func treeHasClientBoundary(expr ExpressionNode) bool {
 	switch n := expr.(type) {
@@ -1008,7 +1023,9 @@ func treeHasAccountInRow(expr ExpressionNode) bool {
 // expression the row gate's wrappers evaluate (unplacedRowAllowed). Nor is the
 // shared calendar's node (CalendarConcept): it lowers to the calendar's read
 // rule for this caller, the expression the row gate evaluates
-// (calendarRowAllowed).
+// (calendarRowAllowed). Nor is the cluster-owner arm's condition
+// (ClusterOwnerConcept): it lowers to clusterOwnerArmPredicate, the expression
+// the row gate asks before the arm admits a row (clusterOwnerArmAdmitsRow).
 func (e *MemQLEngine) accountScopeComparison(ctx context.Context, n *AccountScopeExpression) ExpressionNode {
 	if n.ContentConcept != "" {
 		return e.scopedContentPredicate(ctx, n.ContentConcept)
@@ -1018,6 +1035,9 @@ func (e *MemQLEngine) accountScopeComparison(ctx context.Context, n *AccountScop
 	}
 	if n.CalendarConcept != "" {
 		return e.calendarReadPredicate(ctx)
+	}
+	if n.ClusterOwnerConcept != "" {
+		return e.clusterOwnerArmPredicate(ctx, n.ClusterOwnerConcept)
 	}
 	return e.privateAccountPredicate(ctx, n.OwnerField, n.Field, e.accountScopeComparisonBase(ctx, n))
 }

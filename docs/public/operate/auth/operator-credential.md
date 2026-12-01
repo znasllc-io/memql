@@ -27,7 +27,11 @@ database password: a client's data is protected from it by keeping the key
 secret, not by any rule. This is stated, not solved
 ([the client boundary](access-model.md#the-client-boundary);
 `TestWhoTheBoundaryJudges`, `TestTheClusterActingKeepsEveryAccount`,
-`TestOnlyAnAccountsOwnerOrDevelopersHandleItInBulk`).
+`TestOnlyAnAccountsOwnerOrDevelopersHandleItInBulk`). The cluster-owner tier gives a
+person nothing more inside a client account, the primary owner a client placed
+included, so when an operator must reach a client member's private rows, this
+credential is the break-glass
+(`TestAPlacedPrimaryPersonReadsWhatAClientsOwnMemberAtTheSameRoleReads`).
 
 Interceptor: `component/grpc/operator_stream_interceptor.go`, wired on all
 three interceptor paths in `app/transport.go`.

@@ -666,6 +666,21 @@ Other limits:
   [`TestTheWholeUserTransfersWriteLeavesAnAccountSitesOwner` for the first]
 - No screen runs that transfer yet; one that does must show the rows it left.
   [no test]
+- Inside a client account the cluster-owner tier no longer reaches a primary person,
+  but three reaches that name a rank or a create do. The read floor: primary staff at
+  developer rank and above, the primary owner among them, read the account's store
+  rows and its pipeline runs from the developer floor, a peer Developer's runs
+  included. [`TestAReadFloorStillReachesInsideAClientAccount` for the store; the runs:
+  no test]
+- The developer-peer privacy of the account arm does not bind the owner role, so the
+  primary owner the account made a Developer reads a peer Developer's rows that the
+  account arm shares, which its own Developer does not. [no test;
+  `component/memql/account_access_policy.go`, `resolveDeveloperPeers`]
+- A create takes the cluster-owner escape still: a judged owner the account made a
+  Member or more can file there, through the raw insert, a row naming another person as
+  its owner, or a row of a kind the tier gives the cluster owner alone, which they then
+  neither read nor change. [no test; `component/memql/rowauthz_insert_stamp.go`,
+  `create_rank_floor.go`]
 
 ### 5. For you to decide
 
@@ -769,6 +784,15 @@ Each with what was done meanwhile.
   [`TestAPersonsOwnStreamIsTheirOwnSessionAtFanOut`]
 - A Viewer of a client account changes none of its rows but their own.
   [`TestAViewerOfAClientAccountCannotChangeAnyOfItsRows`]
+- Inside a client account the cluster-owner tier gives a primary person nothing more:
+  on its rows the tier's cluster-owner read arm and the write guard's cluster-owner
+  escape do not apply to them, so the primary owner a client placed reads and changes
+  what its own member at that role does, and no longer reads its members' private
+  folders, files, beliefs and work, nor rows the tier gives the cluster owner alone,
+  such as its quotes and its store's mirrored data. The operator credential still
+  reaches them; it is the break-glass.
+  [`TestAPlacedPrimaryPersonReadsWhatAClientsOwnMemberAtTheSameRoleReads`,
+  `TestAPlacedPrimaryPersonChangesWhatAClientsOwnMemberAtTheSameRoleChanges`]
 - The server's marked work writes in the marked account although the person it borrows
   holds no role there that would let them.
   [`TestAShopperFormStillWritesToAClientsSiteWhoseBuilderLeft`,
@@ -943,6 +967,23 @@ the mechanism and what it costs.
   `TestThePrimaryOwnerAddedAsAViewerCannotWriteInThatAccount`). The account's app list
   and their app assignment do not bind them, which is the limit the owner is asked
   about (`TestAPlacedPrimaryDeveloperOpensWhatTheirClusterRoleHolds`).
+- **The cluster-owner tier opens nothing more inside a client account** (the
+  controller's ruling on the whole-branch review, 2026-11-30). On a row recorded under
+  a client account the tier's cluster-owner read arm and the write guard's
+  cluster-owner escape do not apply to a judged person, so the primary owner a client
+  placed reads and changes what its own member at that role reads and changes. The
+  arm is ANDed in SQL with a node the read lowers per caller, the row gate asks the
+  same expression, and the guard holds the escape for such a stored row
+  (`component/memql/client_boundary_cluster_owner.go`). It covers every kind with the
+  arm or the escape whose rows record an account, the `v1:calendar:` kinds included,
+  which is how the escape reached a client member's agenda. The primary account's rows,
+  rows with no account, the cluster acting for itself, the operator credential and
+  internal origin are unchanged, and the result cache needs no new term: the node
+  lowers by the judged answer, which the `boundary:` term states, and by the role on
+  the context, which the actor term names
+  (`TestAPlacedPrimaryPersonReadsWhatAClientsOwnMemberAtTheSameRoleReads`,
+  `TestAPlacedPrimaryPersonChangesWhatAClientsOwnMemberAtTheSameRoleChanges`,
+  `TestTheClusterOwnerArmsKeyMovesWithTheJudgedAnswer`).
 - **The unattended mark belongs to one borrow.** It records who the actor is when it is
   set and holds only while that person is still the actor, so the borrow comes first
   and the mark wraps it (`TestTheMarkHoldsOnlyForThePersonItWasSetFor`). A request

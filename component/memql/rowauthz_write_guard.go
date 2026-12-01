@@ -69,7 +69,12 @@ import (
 // Nothing else does, and nothing else should be added without the same
 // kind of written decision the two entries below carry. Neither entry
 // bypasses the client boundary, which guardRowAuthzWrite asks before it
-// asks this (contentWriteAllowed).
+// asks this (contentWriteAllowed), and the guard does not take the second
+// for a person the boundary judges on a stored row recorded under a client
+// account, where they hold only the role the account gave them
+// (clusterOwnerEscapeHeld, client_boundary_cluster_owner.go). The exported
+// RowAuthzWriteEscape and the two create paths that ask it have no stored row
+// to judge, and answer as before.
 //
 // It returns the reason so a caller can log or explain the bypass; the
 // bool is the answer.
@@ -225,8 +230,24 @@ func guardRowAuthzWrite(ctx context.Context, conceptName, id string, prior map[s
 		return nil
 	}
 
-	if _, escaped := rowAuthzWriteEscapeFor(ctx, decl); escaped {
-		return nil
+	// THE CLUSTER-OWNER ESCAPE INSIDE A CLIENT ACCOUNT
+	// (client_boundary_cluster_owner.go). For a person the client boundary
+	// judges, on a stored row recorded under a client account, the
+	// cluster-owner escape does not apply: inside the account they hold the
+	// role it gave them, and the tier decides through rowAuthzAdmitsWrite,
+	// which withholds the composite tier's cluster-owner arm from the same
+	// rows. So they change what a client's own member at that role changes,
+	// their own rows among them. Internal origin keeps its escape: it says
+	// trusted Go that already authorized its caller is writing, which is no
+	// rank, and on the boundary's kinds the boundary above has held the person
+	// to the accounts and the role they have whatever the origin.
+	// Regressions: TestAPlacedPrimaryPersonChangesWhatAClientsOwnMemberAtTheSameRoleChanges,
+	// TestAPrimaryPersonCannotEditAClientsRowThroughTheClusterOwnerEscape.
+	held := existed && !auth.OriginFromContext(ctx).IsInternal() && contentEngine(ctx).clusterOwnerEscapeHeld(ctx, conceptName, id, prior)
+	if !held {
+		if _, escaped := rowAuthzWriteEscapeFor(ctx, decl); escaped {
+			return nil
+		}
 	}
 
 	if !existed {
@@ -288,6 +309,11 @@ func guardRowAuthzWrite(ctx context.Context, conceptName, id string, prior map[s
 			conceptName, InjectedPredicate(decl))
 
 	default:
+		if held {
+			// The tier's own refusal says a cluster owner may proceed, which
+			// is not so inside a client account.
+			return clusterOwnerHeldRefusal(conceptName, id)
+		}
 		return rowAuthzWriteRefusal(ctx, decl, conceptName, id)
 	}
 }
