@@ -38,7 +38,7 @@ func messageReceiptID(r roomRow, seat seatRow) string {
 func (s *Store) messageReceipt(ctx context.Context, r roomRow, seat seatRow) (*messageReceipt, error) {
 	key := messageReceiptID(r, seat)
 	call, e := langparser.RenderCall("callsMessageReceiptById", map[string]any{"id": key})
-	rows, e := s.readAs(auth.ContextWithInternalOrigin(memql.ContextWithFreshRead(ctx)), r.OwnerUserID, "message receipt metadata", call, e)
+	rows, e := s.readAs(auth.ContextWithInternalOrigin(memql.ContextWithFreshRead(ctx)), r.OwnerUserID, r.AccountID, "message receipt metadata", call, e)
 	if e != nil || len(rows) == 0 {
 		return nil, e
 	}
@@ -53,7 +53,7 @@ func decodeMessageReceipt(row map[string]any, r roomRow, seat seatRow) (*message
 	}
 	return out, nil
 }
-func (s *Store) saveMessageReceipt(ctx context.Context, owner string, r *messageReceipt, now time.Time) error {
+func (s *Store) saveMessageReceipt(ctx context.Context, owner, siteAccount string, r *messageReceipt, now time.Time) error {
 	raw, e := json.Marshal(r.State)
 	if e != nil || len(raw) > 1024 {
 		return accountRefusal("messages_unavailable")
@@ -64,7 +64,7 @@ func (s *Store) saveMessageReceipt(ctx context.Context, owner string, r *message
 	if !r.Version.IsZero() {
 		fence = at(messageReceiptConcept, r.ID, r.Version)
 	}
-	e = s.writeAs(auth.ContextWithInternalOrigin(ctx), owner, fence, "message receipt metadata", call, e)
+	e = s.writeAs(auth.ContextWithInternalOrigin(ctx), owner, siteAccount, fence, "message receipt metadata", call, e)
 	if e == nil {
 		r.Version = v
 	}
@@ -78,7 +78,7 @@ type messageRateState struct {
 }
 
 // Version-fenced counters span all replicas. A partial write may spend quota, never grant more quota.
-func (s *Store) takeMessageRateOnce(ctx context.Context, owner, scope, target string, bytes int64, now time.Time) (time.Duration, error) {
+func (s *Store) takeMessageRateOnce(ctx context.Context, owner, siteAccount, scope, target string, bytes int64, now time.Time) (time.Duration, error) {
 	key := string(id.NewUntracked().FromBytes([]byte("messages-rate\x00" + scope + "\x00" + target)))
 	call, e := langparser.RenderCall("callsMessageRateById", map[string]any{"id": key})
 	actor := auth.ContextWithInternalOrigin(memql.ContextWithFreshRead(ctx))
@@ -86,7 +86,7 @@ func (s *Store) takeMessageRateOnce(ctx context.Context, owner, scope, target st
 		actor, e = clusterRowsAs(actor)
 	} else {
 		var ok bool
-		actor, ok = rowsAs(actor, owner)
+		actor, ok = rowsAs(actor, owner, siteAccount)
 		if !ok {
 			return 0, errNoOwner
 		}
@@ -138,9 +138,9 @@ func (s *Store) takeMessageRateOnce(ctx context.Context, owner, scope, target st
 	return 0, s.write(actor, "message rate metadata", call, e)
 }
 
-func (s *Store) takeMessageRate(ctx context.Context, owner, scope, target string, bytes int64, now time.Time) (time.Duration, error) {
+func (s *Store) takeMessageRate(ctx context.Context, owner, siteAccount, scope, target string, bytes int64, now time.Time) (time.Duration, error) {
 	for attempt := 0; attempt < 3; attempt++ {
-		wait, e := s.takeMessageRateOnce(ctx, owner, scope, target, bytes, now)
+		wait, e := s.takeMessageRateOnce(ctx, owner, siteAccount, scope, target, bytes, now)
 		if !errors.Is(e, memql.ErrRowVersionChanged) {
 			return wait, e
 		}

@@ -39,7 +39,7 @@ func remainderSettle(s *Service, room roomRow) (*int64, error) {
 }
 func remainderWallet(t *testing.T, cw *callWorld, k accountTestKey) *simulationWalletEntry {
 	t.Helper()
-	w, err := cw.svc.simulatedWallet(memql.ContextWithFreshRead(context.Background()), cw.owner, cw.site, k.result.Account.KeyID)
+	w, err := cw.svc.simulatedWallet(memql.ContextWithFreshRead(context.Background()), cw.owner, "", cw.site, k.result.Account.KeyID)
 	require.NoError(t, err)
 	require.NotNil(t, w)
 	return w
@@ -114,7 +114,7 @@ func TestUsageRemainderFullReservationNeverOverdrawsBalance(t *testing.T) {
 	k, _ := meteredAccount(t, cw)
 	previous := remainderWallet(t, cw, k)
 	// Existing measured usage has consumed 990 whole cents and almost one more.
-	require.NoError(t, cw.svc.store.createSimulatedWalletEntry(context.Background(), cw.owner, simulationWalletEntry{ID: id.NewShortId(), SiteID: cw.site, KeyID: k.result.Account.KeyID, Kind: "settlement", RequestDigest: strings.Repeat("a", 64), BalanceCents: 10, DebitedCents: 990, UsageRemainderUnits: usageUnitsPerCent - 1, Version: memql.VersionTimeAfter(previous.Version, cw.clock.Now())}))
+	require.NoError(t, cw.svc.store.createSimulatedWalletEntry(context.Background(), cw.owner, "", simulationWalletEntry{ID: id.NewShortId(), SiteID: cw.site, KeyID: k.result.Account.KeyID, Kind: "settlement", RequestDigest: strings.Repeat("a", 64), BalanceCents: 10, DebitedCents: 990, UsageRemainderUnits: usageUnitsPerCent - 1, Version: memql.VersionTimeAfter(previous.Version, cw.clock.Now())}))
 	room := remainderRoom(t, cw, k, 4, 10*time.Minute)
 	require.EqualValues(t, 10, room.UsageReservedCents)
 	cost, err := remainderSettle(cw.svc, room)
@@ -143,7 +143,7 @@ func TestUsageRemainderOldReceiptMigratesWithoutRetroactiveCharge(t *testing.T) 
 	entryID := id.NewShortId()
 	call, err := langparser.RenderCall("createCallsSimulatedWalletEntry", map[string]any{"entryId": entryID, "siteId": cw.site, "keyId": k.result.Account.KeyID, "kind": "topup", "requestDigest": strings.Repeat("e", 64), "balanceCents": 1000, "creditedCents": 1000, "debitedCents": 0, "versionTime": versionStamp(cw.clock.Now())})
 	require.NoError(t, err)
-	require.NoError(t, cw.svc.store.writeAs(context.Background(), cw.owner, absent(simulationWalletConcept, entryID), "old wallet fixture", call, nil))
+	require.NoError(t, cw.svc.store.writeAs(context.Background(), cw.owner, "", absent(simulationWalletConcept, entryID), "old wallet fixture", call, nil))
 	wallet := remainderWallet(t, cw, k)
 	require.Zero(t, wallet.UsageRemainderUnits)
 	require.EqualValues(t, 1000, wallet.BalanceCents)

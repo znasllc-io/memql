@@ -24,20 +24,20 @@ func (s *Service) familyGuardianSeat(ctx context.Context, r roomRow) (*seatRow, 
 	if !s.familyAvailable() {
 		return nil, nil
 	}
-	if e := s.commerceAdultAllowed(ctx, callrules.SiteRef{SiteID: r.SiteID, OwnerUserID: r.OwnerUserID}, r.KeyID); e != nil {
+	if e := s.commerceAdultAllowed(ctx, callrules.SiteRef{SiteID: r.SiteID, OwnerUserID: r.OwnerUserID, AccountID: r.AccountID}, r.KeyID); e != nil {
 		return nil, e
 	}
 	state, e := s.familyRoomState(ctx, r)
 	if e != nil {
 		return nil, e
 	}
-	seats, e := s.store.seatsForRoom(ctx, r.OwnerUserID, r.ID)
+	seats, e := s.store.seatsForRoom(ctx, r.OwnerUserID, r.AccountID, r.ID)
 	if e != nil {
 		return nil, e
 	}
 	for _, v := range seats {
 		if v.ID == state.Data.GuardianSeatID && v.KeyID == r.KeyID && v.Host && v.Kind == string(callrules.KindPerson) && v.occupying() && v.CredentialID != "" {
-			cred, e := s.store.authenticationBinding(ctx, r.OwnerUserID, v.CredentialID)
+			cred, e := s.store.authenticationBinding(ctx, r.OwnerUserID, r.AccountID, v.CredentialID)
 			if e != nil {
 				return nil, e
 			}
@@ -73,7 +73,7 @@ func (s *Service) familyGuardianLive(ctx context.Context, r roomRow) (bool, erro
 	// Provider inventory is not an authority lease. Guardian credential loss
 	// can commit under its account gate while a child's room-gated call waits.
 	fresh := memql.ContextWithFreshRead(ctx)
-	latest, e := s.store.roomByID(fresh, r.OwnerUserID, r.ID)
+	latest, e := s.store.roomByID(fresh, r.OwnerUserID, r.AccountID, r.ID)
 	if e != nil || latest == nil || !latest.open() || latest.SiteID != r.SiteID || latest.KeyID != r.KeyID {
 		return false, e
 	}
@@ -98,7 +98,7 @@ func (s *Service) ensureFamilyMedia(ctx context.Context, r roomRow) error {
 	}
 	defer release()
 	fresh := memql.ContextWithFreshRead(ctx)
-	latest, e := s.store.roomByID(fresh, r.OwnerUserID, r.ID)
+	latest, e := s.store.roomByID(fresh, r.OwnerUserID, r.AccountID, r.ID)
 	if e != nil {
 		return e
 	}
@@ -130,7 +130,7 @@ func (s *Service) closeFamily(ctx context.Context, hint roomRow, reason string) 
 		return e
 	}
 	fresh := memql.ContextWithFreshRead(ctx)
-	r, e := s.store.roomByID(fresh, hint.OwnerUserID, hint.ID)
+	r, e := s.store.roomByID(fresh, hint.OwnerUserID, hint.AccountID, hint.ID)
 	if e != nil || r == nil {
 		release()
 		return e
@@ -143,7 +143,7 @@ func (s *Service) closeFamily(ctx context.Context, hint roomRow, reason string) 
 	if state.Data.ClosingAt.IsZero() {
 		state.Data.ClosingAt = minTime(s.now(), r.FundingDeadline)
 		state.Data.Reason = reason
-		e = s.store.saveFamily(fresh, r.OwnerUserID, state, s.now())
+		e = s.store.saveFamily(fresh, r.OwnerUserID, r.AccountID, state, s.now())
 		if e != nil {
 			release()
 			return e
@@ -163,7 +163,7 @@ func (s *Service) closeFamily(ctx context.Context, hint roomRow, reason string) 
 		return e
 	}
 	defer release()
-	r, e = s.store.roomByID(fresh, r.OwnerUserID, r.ID)
+	r, e = s.store.roomByID(fresh, r.OwnerUserID, r.AccountID, r.ID)
 	if e != nil || r == nil || !r.open() {
 		return e
 	}
@@ -194,19 +194,19 @@ func (s *Service) familyJoinAllowed(ctx context.Context, r roomRow, held *sessio
 		if held.SeatID != state.Data.GuardianSeatID {
 			return accountRefusal("family_guardian_required")
 		}
-		return s.commerceAdultAllowed(ctx, callrules.SiteRef{SiteID: r.SiteID, OwnerUserID: r.OwnerUserID}, r.KeyID)
+		return s.commerceAdultAllowed(ctx, callrules.SiteRef{SiteID: r.SiteID, OwnerUserID: r.OwnerUserID, AccountID: r.AccountID}, r.KeyID)
 	}
 	if asHost {
 		return accountRefusal("family_guardian_required")
 	}
-	v, e := s.store.familyForSession(ctx, r.OwnerUserID, r.SiteID, held.ID)
+	v, e := s.store.familyForSession(ctx, r.OwnerUserID, r.AccountID, r.SiteID, held.ID)
 	if e != nil {
 		return e
 	}
 	if v == nil || v.RoomID != r.ID || v.KeyID != r.KeyID || v.Data.Status != "approved" || v.Data.ConsentVersion != callrules.FamilyMockConsentVersion || v.Data.ApprovalCredential == "" || !s.now().Before(v.Data.ExpiresAt) {
 		return familyPending()
 	}
-	credential, e := s.store.authenticationBinding(ctx, r.OwnerUserID, v.Data.ApprovalCredential)
+	credential, e := s.store.authenticationBinding(ctx, r.OwnerUserID, r.AccountID, v.Data.ApprovalCredential)
 	if e != nil {
 		return e
 	}
@@ -222,7 +222,7 @@ func (s *Service) familyJoinAllowed(ctx context.Context, r roomRow, held *sessio
 	}
 	if !state.Data.GuardianSeen {
 		state.Data.GuardianSeen = true
-		if e = s.store.saveFamily(ctx, r.OwnerUserID, state, s.now()); e != nil {
+		if e = s.store.saveFamily(ctx, r.OwnerUserID, r.AccountID, state, s.now()); e != nil {
 			return e
 		}
 	}
@@ -259,13 +259,13 @@ func (s *Service) familySeatAllowedLocked(ctx context.Context, r roomRow, seat s
 	}
 	if seat.ID == state.Data.GuardianSeatID && seat.KeyID == r.KeyID && seat.Host && seat.Kind == string(callrules.KindPerson) {
 		if state.Version.IsZero() {
-			if e = s.store.saveFamily(ctx, r.OwnerUserID, state, s.now()); e != nil {
+			if e = s.store.saveFamily(ctx, r.OwnerUserID, r.AccountID, state, s.now()); e != nil {
 				return e
 			}
 		}
-		return s.commerceAdultAllowed(ctx, callrules.SiteRef{SiteID: r.SiteID, OwnerUserID: r.OwnerUserID}, r.KeyID)
+		return s.commerceAdultAllowed(ctx, callrules.SiteRef{SiteID: r.SiteID, OwnerUserID: r.OwnerUserID, AccountID: r.AccountID}, r.KeyID)
 	}
-	rows, e := s.store.familyRows(ctx, r.OwnerUserID, "callsFamilyForRoom", map[string]any{"siteId": r.SiteID, "roomId": r.ID})
+	rows, e := s.store.familyRows(ctx, r.OwnerUserID, r.AccountID, "callsFamilyForRoom", map[string]any{"siteId": r.SiteID, "roomId": r.ID})
 	if e != nil {
 		return e
 	}
@@ -273,7 +273,7 @@ func (s *Service) familySeatAllowedLocked(ctx context.Context, r roomRow, seat s
 		if v.SessionID == "" {
 			continue
 		}
-		row, e := s.store.sessionByID(ctx, r.OwnerUserID, v.SessionID)
+		row, e := s.store.sessionByID(ctx, r.OwnerUserID, r.AccountID, v.SessionID)
 		if e != nil {
 			return e
 		}
@@ -315,7 +315,7 @@ func (s *Service) familyParticipant(ctx context.Context, r roomRow, ev mediaEven
 			state.Data.Reason = "family_guardian_left"
 			closing = true
 		}
-		e = s.store.saveFamily(fresh, r.OwnerUserID, state, s.now())
+		e = s.store.saveFamily(fresh, r.OwnerUserID, r.AccountID, state, s.now())
 	}
 	release()
 	if e != nil {
@@ -337,7 +337,7 @@ func (s *Service) reconcileFamily(ctx context.Context, r roomRow) (bool, error) 
 	if !state.Data.ClosingAt.IsZero() || !s.familyAvailable() {
 		return true, s.closeFamily(ctx, r, "family_guardian_unavailable")
 	}
-	invitations, e := s.store.familyRows(ctx, r.OwnerUserID, "callsFamilyForRoom", map[string]any{"siteId": r.SiteID, "roomId": r.ID})
+	invitations, e := s.store.familyRows(ctx, r.OwnerUserID, r.AccountID, "callsFamilyForRoom", map[string]any{"siteId": r.SiteID, "roomId": r.ID})
 	if e != nil {
 		return true, e
 	}
@@ -348,7 +348,7 @@ func (s *Service) reconcileFamily(ctx context.Context, r roomRow) (bool, error) 
 		if v.Data.Status != "approved" {
 			continue
 		}
-		cred, e := s.store.authenticationBinding(ctx, r.OwnerUserID, v.Data.ApprovalCredential)
+		cred, e := s.store.authenticationBinding(ctx, r.OwnerUserID, r.AccountID, v.Data.ApprovalCredential)
 		if e != nil {
 			return true, e
 		}
@@ -374,7 +374,7 @@ func (s *Service) reconcileFamily(ctx context.Context, r roomRow) (bool, error) 
 			return true, e
 		}
 		state.Data.GuardianSeen = true
-		e = s.store.saveFamily(ctx, r.OwnerUserID, state, s.now())
+		e = s.store.saveFamily(ctx, r.OwnerUserID, r.AccountID, state, s.now())
 		return false, e
 	}
 	return false, nil

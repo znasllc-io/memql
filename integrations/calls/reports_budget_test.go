@@ -34,7 +34,7 @@ func TestReportsBudgetRefusesIncompleteInventory(t *testing.T) {
 					return inventoryResult([]map[string]any{{"id": fmt.Sprint(reads)}}, fmt.Sprint(reads%2), true), nil
 				}
 			}), nil)
-			err := store.reportBudget(ctx, "budget-owner", "budget-site", "budget-key", "budget-room", time.Now())
+			err := store.reportBudget(ctx, "budget-owner", "", "budget-site", "budget-key", "budget-room", time.Now())
 			require.Error(t, err, "a partial or malformed result must never authorize a report")
 			if scenario == "canceled" {
 				require.ErrorIs(t, err, context.Canceled)

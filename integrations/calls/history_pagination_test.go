@@ -63,7 +63,7 @@ func TestHistoryPaginationRejectsIncompleteOrUnscopedPages(t *testing.T) {
 				result = inventoryResult(rows, "", false)
 			}
 			store := NewStore(inventoryEngineFunc(func(context.Context, string) (any, error) { return result, nil }), nil)
-			rowsOut, more, err := store.historyForKey(context.Background(), "owner", "site", "key", rowString(historyPageFixture(0), "orderKey"), false)
+			rowsOut, more, err := store.historyForKey(context.Background(), "owner", "", "site", "key", rowString(historyPageFixture(0), "orderKey"), false)
 			require.Error(t, err)
 			require.Nil(t, rowsOut)
 			require.False(t, more)
@@ -77,7 +77,7 @@ func TestHistoryPaginationKeepsNativeContinuationAndCancellation(t *testing.T) {
 		require.Empty(t, memql.CursorFromContext(ctx), "history uses its authenticated orderKey, never an incoming native cursor")
 		return inventoryResult([]map[string]any{historyPageFixture(1)}, "native-continuation", true), nil
 	}), nil)
-	rows, more, err := store.historyForKey(ctx, "owner", "site", "key", "", false)
+	rows, more, err := store.historyForKey(ctx, "owner", "", "site", "key", "", false)
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
 	require.True(t, more)
@@ -87,11 +87,11 @@ func TestHistoryPaginationKeepsNativeContinuationAndCancellation(t *testing.T) {
 		cancel()
 		return inventoryResult([]map[string]any{}, "", false), nil
 	})
-	rows, _, err = store.historyForKey(ctx, "owner", "site", "key", "", false)
+	rows, _, err = store.historyForKey(ctx, "owner", "", "site", "key", "", false)
 	require.ErrorIs(t, err, context.Canceled)
 	require.Nil(t, rows)
 	store.engine = inventoryEngineFunc(func(context.Context, string) (any, error) { return nil, errors.New("private fixture content") })
-	_, _, err = store.historyForKey(context.Background(), "owner", "site", "key", "", false)
+	_, _, err = store.historyForKey(context.Background(), "owner", "", "site", "key", "", false)
 	require.Error(t, err)
 	require.NotContains(t, err.Error(), "private fixture content")
 }

@@ -34,7 +34,7 @@ func (s *Service) messageFamilyRecipients(ctx context.Context, room roomRow, sea
 		return nil, accountRefusal("family_guardian_required")
 	}
 	fresh = memql.ContextWithFreshRead(ctx)
-	invitations, err := s.store.familyRows(fresh, room.OwnerUserID, "callsFamilyForRoom", map[string]any{"siteId": room.SiteID, "roomId": room.ID})
+	invitations, err := s.store.familyRows(fresh, room.OwnerUserID, room.AccountID, "callsFamilyForRoom", map[string]any{"siteId": room.SiteID, "roomId": room.ID})
 	if err != nil {
 		return nil, err
 	}
@@ -46,11 +46,11 @@ func (s *Service) messageFamilyRecipients(ctx context.Context, room roomRow, sea
 		sessionIDs = append(sessionIDs, invitation.SessionID)
 		credentialIDs = append(credentialIDs, invitation.Data.ApprovalCredential)
 	}
-	sessions, err := s.store.messageAuthorityBatch(fresh, room.OwnerUserID, "callsMessageSessions", sessionConcept, sessionIDs)
+	sessions, err := s.store.messageAuthorityBatch(fresh, room.OwnerUserID, room.AccountID, "callsMessageSessions", sessionConcept, sessionIDs)
 	if err != nil {
 		return nil, err
 	}
-	credentials, err := s.store.messageAuthorityBatch(fresh, room.OwnerUserID, "callsMessageCredentials", credentialConcept, credentialIDs)
+	credentials, err := s.store.messageAuthorityBatch(fresh, room.OwnerUserID, room.AccountID, "callsMessageCredentials", credentialConcept, credentialIDs)
 	if err != nil {
 		return nil, err
 	}

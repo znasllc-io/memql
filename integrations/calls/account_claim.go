@@ -26,14 +26,14 @@ func (s *Service) unclaimedAccount(ctx context.Context, site callrules.SiteRef, 
 	if err != nil {
 		return h, nil, err
 	}
-	k, err := s.store.keyByID(ctx, site.OwnerUserID, h.row.KeyID)
+	k, err := s.store.keyByID(ctx, site.OwnerUserID, site.AccountID, h.row.KeyID)
 	if err != nil {
 		return h, nil, err
 	}
 	if k.Kind != "guest" || h.row.CredentialID != "" || k.Status == "banned" {
 		return h, nil, accountRefusal("already_claimed")
 	}
-	rows, err := s.store.credentialsForKey(ctx, site.OwnerUserID, k.ID)
+	rows, err := s.store.credentialsForKey(ctx, site.OwnerUserID, site.AccountID, k.ID)
 	if err != nil {
 		return h, nil, err
 	}
@@ -131,7 +131,7 @@ func (s *Service) accountClaimFinish(ctx context.Context, site callrules.SiteRef
 		return out, err
 	}
 	call, err := langparser.RenderCall("claimCallsKey", map[string]any{"keyId": k.ID, "digest": callrules.Digest(h.pepper, raw[:]), "userHandle": user.Id, "keySuffix": keyText[len(keyText)-4:], "versionTime": versionStamp(memql.VersionTimeAfter(k.Version, s.now()))})
-	if err := s.store.writeAs(auth.ContextWithInternalOrigin(fresh), site.OwnerUserID, at(keyConcept, k.ID, k.Version), "the guest key claim", call, err); err != nil {
+	if err := s.store.writeAs(auth.ContextWithInternalOrigin(fresh), site.OwnerUserID, site.AccountID, at(keyConcept, k.ID, k.Version), "the guest key claim", call, err); err != nil {
 		return out, err
 	}
 	label := strings.TrimSpace(req.Label)
@@ -139,7 +139,7 @@ func (s *Service) accountClaimFinish(ctx context.Context, site callrules.SiteRef
 		label = "Passkey"
 	}
 	row := credentialRow{ID: id.NewShortId(), SiteID: site.SiteID, KeyID: k.ID, Label: label, Credential: *cred, AddedAt: s.now()}
-	if err := s.store.createCredential(fresh, site.OwnerUserID, row, s.now()); err != nil {
+	if err := s.store.createCredential(fresh, site.OwnerUserID, site.AccountID, row, s.now()); err != nil {
 		return out, err
 	}
 	// Credential persistence is the first-claim commit. Old unclaimed cookies

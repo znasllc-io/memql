@@ -31,7 +31,7 @@ func (s *Service) quoteCall(ctx context.Context, site callrules.SiteRef, token s
 	if err != nil {
 		return callrules.AccountResult{}, err
 	}
-	policy, err := s.store.PolicyFor(ctx, site.OwnerUserID, site.SiteID)
+	policy, err := s.store.PolicyFor(ctx, site.OwnerUserID, site.AccountID, site.SiteID)
 	if err != nil {
 		return callrules.AccountResult{}, err
 	}
@@ -111,14 +111,14 @@ func (s *Service) configuredFunding(ctx context.Context, site callrules.SiteRef,
 	if err := s.familyConfigurationAllowed(ctx, site, keyID, c); err != nil {
 		return roomFunding{}, callrules.KeyAllowance{}, err
 	}
-	p, err := s.store.PolicyFor(ctx, site.OwnerUserID, site.SiteID)
+	p, err := s.store.PolicyFor(ctx, site.OwnerUserID, site.AccountID, site.SiteID)
 	if err != nil {
 		return roomFunding{}, callrules.KeyAllowance{}, err
 	}
 	if err = configuredPolicyAllows(p, c); err != nil {
 		return roomFunding{}, callrules.KeyAllowance{}, err
 	}
-	wallet, err := s.simulatedWallet(ctx, site.OwnerUserID, site.SiteID, keyID)
+	wallet, err := s.simulatedWallet(ctx, site.OwnerUserID, site.AccountID, site.SiteID, keyID)
 	if err != nil {
 		return roomFunding{}, callrules.KeyAllowance{}, err
 	}
@@ -130,7 +130,7 @@ func (s *Service) configuredFunding(ctx context.Context, site callrules.SiteRef,
 	if !eligible {
 		return roomFunding{}, callrules.KeyAllowance{}, fundingConflict("insufficient_balance")
 	}
-	rooms, err := s.store.openRoomsForKey(ctx, site.OwnerUserID, keyID)
+	rooms, err := s.store.openRoomsForKey(ctx, site.OwnerUserID, site.AccountID, keyID)
 	if err != nil {
 		return roomFunding{}, callrules.KeyAllowance{}, err
 	}

@@ -79,7 +79,7 @@ func (s *Service) recordAgentAcceptance(ctx context.Context, site callrules.Site
 			return fundingConflict("idempotency_conflict")
 		}
 		if a.SeatID != "" {
-			seat, e := s.store.seatByID(fresh, site.OwnerUserID, a.SeatID)
+			seat, e := s.store.seatByID(fresh, site.OwnerUserID, site.AccountID, a.SeatID)
 			if e != nil {
 				return e
 			}
@@ -93,7 +93,7 @@ func (s *Service) recordAgentAcceptance(ctx context.Context, site callrules.Site
 		return accountRefusal("delegation_limit")
 	}
 	d.State.Acceptances = append(d.State.Acceptances, delegationAcceptance{ID: key, Digest: digest, Acceptance: *req.Acceptance, At: s.now()})
-	return s.store.saveDelegation(fresh, site.OwnerUserID, d, s.now())
+	return s.store.saveDelegation(fresh, site.OwnerUserID, site.AccountID, d, s.now())
 }
 func (s *Service) finishAgentAdmission(ctx context.Context, site callrules.SiteRef, d *delegationRow, sess callrules.Session, req callrules.AgentRequest) error {
 	release, err := s.gates(ctx, delegationGate(d.ID))
@@ -102,7 +102,7 @@ func (s *Service) finishAgentAdmission(ctx context.Context, site callrules.SiteR
 	}
 	defer release()
 	fresh := memql.ContextWithFreshRead(ctx)
-	d, err = s.store.delegation(fresh, site.OwnerUserID, d.ID)
+	d, err = s.store.delegation(fresh, site.OwnerUserID, site.AccountID, d.ID)
 	if err != nil {
 		return err
 	}
@@ -116,7 +116,7 @@ func (s *Service) finishAgentAdmission(ctx context.Context, site callrules.SiteR
 	if err != nil {
 		return err
 	}
-	seat, err := s.store.seatByID(fresh, site.OwnerUserID, row.SeatID)
+	seat, err := s.store.seatByID(fresh, site.OwnerUserID, site.AccountID, row.SeatID)
 	if err != nil {
 		return err
 	}
@@ -136,7 +136,7 @@ func (s *Service) finishAgentAdmission(ctx context.Context, site callrules.SiteR
 			return nil
 		}
 		a.SeatID, a.RoomID, a.JoinedAt = seat.ID, seat.RoomID, seat.JoinedAt
-		return s.store.saveDelegation(fresh, site.OwnerUserID, d, s.now())
+		return s.store.saveDelegation(fresh, site.OwnerUserID, site.AccountID, d, s.now())
 	}
 	return accountRefusal("agent_acceptance_required")
 }
@@ -199,11 +199,11 @@ func (s *Service) agentSeatAllowed(ctx context.Context, room roomRow, seat seatR
 		return nil
 	}
 	fresh := memql.ContextWithFreshRead(ctx)
-	site := callrules.SiteRef{SiteID: room.SiteID, OwnerUserID: room.OwnerUserID}
+	site := callrules.SiteRef{SiteID: room.SiteID, OwnerUserID: room.OwnerUserID, AccountID: room.AccountID}
 	if err := s.delegatedEffectAllowed(fresh, site, seat.KeyID); err != nil {
 		return err
 	}
-	current, err := s.store.seatByID(fresh, room.OwnerUserID, seat.ID)
+	current, err := s.store.seatByID(fresh, room.OwnerUserID, room.AccountID, seat.ID)
 	if err != nil {
 		return err
 	}

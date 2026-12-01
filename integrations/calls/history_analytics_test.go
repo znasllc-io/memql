@@ -43,7 +43,7 @@ func TestHistoryAnalyticsMalformedInventoryNeverBecomesCompleteZero(t *testing.T
 				row := map[string]any{"id": rowID, "siteId": "site", "keyId": "key", "kind": "topup", "requestDigest": strings.Repeat("a", 64), "createdAt": first.Add(time.Hour), "balanceCents": 1000, "creditedCents": 1000, "debitedCents": 0}
 				return inventoryResult([]map[string]any{row}, fmt.Sprint(calls%2), true), nil
 			}), nil)
-			rows, limited, err := store.historyLedgerEntries(context.Background(), "owner", "site", "key", first, first.AddDate(0, 0, 1))
+			rows, limited, err := store.historyLedgerEntries(context.Background(), "owner", "", "site", "key", first, first.AddDate(0, 0, 1))
 			require.True(t, err != nil || limited, "missing/partial source must never become a completed zero")
 			require.Nil(t, rows)
 			require.LessOrEqual(t, calls, 3)
@@ -58,7 +58,7 @@ func TestHistoryAnalyticsInventoryCancellationAfterRead(t *testing.T) {
 		return inventoryResult([]map[string]any{}, "", false), nil
 	}), nil)
 	first := time.Date(2026, 11, 21, 0, 0, 0, 0, time.UTC)
-	rows, _, err := store.historyLedgerEntries(ctx, "owner", "site", "key", first, first.AddDate(0, 0, 1))
+	rows, _, err := store.historyLedgerEntries(ctx, "owner", "", "site", "key", first, first.AddDate(0, 0, 1))
 	require.ErrorIs(t, err, context.Canceled)
 	require.Nil(t, rows)
 }

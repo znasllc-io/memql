@@ -74,7 +74,7 @@ func TestMediaSignalDatabaseRefreshedWebhookIssuerKeepsNativeAuthority(t *testin
 	require.NoError(t, err)
 	release, err := cw.svc.gates(ctx, accountGate(row.KeyID))
 	require.NoError(t, err)
-	err = cw.svc.store.updateAccountSession(ctx, cw.owner, row, map[string]any{"endedAt": versionStamp(cw.clock.Now())}, cw.clock.Now())
+	err = cw.svc.store.updateAccountSession(ctx, cw.owner, "", row, map[string]any{"endedAt": versionStamp(cw.clock.Now())}, cw.clock.Now())
 	release()
 	require.NoError(t, err)
 	require.ErrorContains(t, cw.svc.CheckMediaSignal(ctx, refreshed), "media_session_closed")

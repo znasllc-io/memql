@@ -21,7 +21,7 @@ func TestBookingSyncsWithLinkedMemQLCalendar(t *testing.T) {
 	commerceVerified(t, cw, payer)
 	ctx := context.Background()
 	key := payer.result.Account.AccountID
-	origin, err := cw.svc.store.publicHost(ctx, cw.ref.OwnerUserID, cw.ref.SiteID)
+	origin, err := cw.svc.store.publicHost(ctx, cw.ref.OwnerUserID, cw.ref.AccountID, cw.ref.SiteID)
 	require.NoError(t, err)
 	person := cw.stranger
 	links := cw.svc.store.platformLinks()
@@ -54,7 +54,7 @@ func TestBookingSyncsWithLinkedMemQLCalendar(t *testing.T) {
 	require.NoError(t, replica.reconcileBookingCalendars(ctx))
 	read := func() bookingRow {
 		t.Helper()
-		b, err := cw.svc.store.bookingByID(memql.ContextWithFreshRead(ctx), cw.ref.OwnerUserID, booking.ID)
+		b, err := cw.svc.store.bookingByID(memql.ContextWithFreshRead(ctx), cw.ref.OwnerUserID, cw.ref.AccountID, booking.ID)
 		require.NoError(t, err)
 		require.NotNil(t, b)
 		return *b

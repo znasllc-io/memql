@@ -118,8 +118,16 @@ const (
 // deployable's name, which a room records. A route builds it from the site it
 // resolved and checked; the calls rows themselves are what bind a secret to
 // this pair, so a site and owner that do not belong together find nothing.
+//
+// AccountID is the MemQL account the site row records, bare, or "" for a site
+// in none. It is not a key holder's calls account. Every calls row of the site
+// is recorded in it, so the owner's borrowed authority is marked as unattended
+// work for it whenever the site's rows are read or written (integrations/calls
+// store.go, ownerContext). It travels beside OwnerUserID for that reason, and
+// like the owner it comes off the site row the route read, never from the
+// request.
 type SiteRef struct {
-	SiteID, OwnerUserID, Deployable string
+	SiteID, OwnerUserID, AccountID, Deployable string
 }
 
 // The two kinds of session. A host session is opened by a key, or by a call's

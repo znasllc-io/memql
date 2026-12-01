@@ -82,7 +82,7 @@ func (s *Service) agentProposal(ctx context.Context, site callrules.SiteRef, tok
 	proposalID := d.ID + "." + id.NewShortId()
 	p := callrules.AgentProposal{AgentProposalRequest: *req.Proposal, ID: proposalID, RequestingAgent: d.State.Request.Label, Status: "pending", ExpiresAt: s.now().Add(30 * time.Minute), ApprovalPath: "/?approval=" + proposalID, ReviewDigest: digest}
 	d.State.Proposals = append(d.State.Proposals, delegationProposal{Proposal: p, OperationID: req.IdempotencyKey, Digest: digest})
-	if err = s.store.saveDelegation(fresh, site.OwnerUserID, d, s.now()); err != nil {
+	if err = s.store.saveDelegation(fresh, site.OwnerUserID, site.AccountID, d, s.now()); err != nil {
 		return none, err
 	}
 	return p, nil
@@ -109,7 +109,7 @@ func (s *Service) reviewAgentProposal(ctx context.Context, site callrules.SiteRe
 	if err != nil {
 		return out, err
 	}
-	d, err := s.store.delegation(fresh, site.OwnerUserID, parts[0])
+	d, err := s.store.delegation(fresh, site.OwnerUserID, site.AccountID, parts[0])
 	if err != nil {
 		return out, err
 	}
@@ -165,7 +165,7 @@ func (s *Service) reviewAgentProposal(ctx context.Context, site callrules.SiteRe
 			return out, accountRefusal("proposal_below_spent")
 		}
 		if grant.Topup.Enabled {
-			funds, e := s.store.commerceState(fresh, site.OwnerUserID, site.SiteID, key.ID)
+			funds, e := s.store.commerceState(fresh, site.OwnerUserID, site.AccountID, site.SiteID, key.ID)
 			if e != nil {
 				return out, e
 			}
@@ -181,7 +181,7 @@ func (s *Service) reviewAgentProposal(ctx context.Context, site callrules.SiteRe
 		d.State.CredentialID = recent.row.CredentialID
 		entry.Proposal.Status = "approved"
 	}
-	if err = s.store.saveDelegation(fresh, site.OwnerUserID, d, s.now()); err != nil {
+	if err = s.store.saveDelegation(fresh, site.OwnerUserID, site.AccountID, d, s.now()); err != nil {
 		return out, err
 	}
 	view = entry.Proposal

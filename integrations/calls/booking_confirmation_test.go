@@ -104,7 +104,7 @@ func TestPublicBookingConfirmationEmailAcrossRevisions(t *testing.T) {
 	altered.ConfirmationEmail = "other@example.test"
 	_, err = svc.BookingPage(ctx, cw.ref, "", altered)
 	require.ErrorContains(t, err, "idempotency_conflict")
-	saved, err := svc.store.bookingByID(ctx, cw.ref.OwnerUserID, b.ID)
+	saved, err := svc.store.bookingByID(ctx, cw.ref.OwnerUserID, cw.ref.AccountID, b.ID)
 	require.NoError(t, err)
 	require.NotContains(t, strings.ToLower(saved.PublicBooking), "@example.test")
 	publicJSON, err := json.Marshal(b)

@@ -20,7 +20,7 @@ func TestReportReceiptSurvivesGuestPasskeyClaimAndFreshLogin(t *testing.T) {
 	ask := reportAsk(start, "report-before-claim-0001")
 	ask.Identity = joined.Identity
 	submitted := reportDo(t, cw, guest, "report_submit", ask)
-	before, err := cw.svc.store.report(ctx, cw.owner, submitted.Receipt.ID)
+	before, err := cw.svc.store.report(ctx, cw.owner, "", submitted.Receipt.ID)
 	require.NoError(t, err)
 	require.Equal(t, guest.KeyID, before.ReporterKeyID)
 	require.NoError(t, cw.svc.Leave(ctx, guest))
@@ -41,7 +41,7 @@ func TestReportReceiptSurvivesGuestPasskeyClaimAndFreshLogin(t *testing.T) {
 	require.Equal(t, submitted, reportDo(t, cw, *logged.Session, "report_status", callrules.ReportRequest{ID: submitted.Receipt.ID}))
 	listed := reportDo(t, cw, *logged.Session, "report_list", callrules.ReportRequest{})
 	require.Equal(t, []callrules.ReportReceipt{*submitted.Receipt}, listed.Items)
-	after, err := cw.svc.store.report(ctx, cw.owner, submitted.Receipt.ID)
+	after, err := cw.svc.store.report(ctx, cw.owner, "", submitted.Receipt.ID)
 	require.NoError(t, err)
 	require.Equal(t, before.ReporterKeyID, after.ReporterKeyID)
 	require.Equal(t, before.Version, after.Version)

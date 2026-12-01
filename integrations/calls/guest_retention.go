@@ -41,10 +41,11 @@ func (s *Service) ReconcileGuestKeys(ctx context.Context) error {
 		}
 		keyID := memql.BareShortId(rowString(row, "id"))
 		owner := memql.BareShortId(rowString(row, "ownerUserId"))
+		siteAccount := memql.BareShortId(rowString(row, "accountId"))
 		if keyID == "" || owner == "" {
 			return fmt.Errorf("calls: invalid guest retirement candidate")
 		}
-		if err := s.retireGuestKey(ctx, owner, keyID); err != nil && first == nil {
+		if err := s.retireGuestKey(ctx, owner, siteAccount, keyID); err != nil && first == nil {
 			first = err
 		}
 	}
@@ -52,14 +53,14 @@ func (s *Service) ReconcileGuestKeys(ctx context.Context) error {
 	return first
 }
 
-func (s *Service) retireGuestKey(ctx context.Context, owner, keyID string) error {
+func (s *Service) retireGuestKey(ctx context.Context, owner, siteAccount, keyID string) error {
 	release, err := s.gates(ctx, accountGate(keyID), keyGate(keyID))
 	if err != nil {
 		return err
 	}
 	defer release()
 	fresh := auth.ContextWithInternalOrigin(memql.ContextWithFreshRead(ctx))
-	key, err := s.store.keyByID(fresh, owner, keyID)
+	key, err := s.store.keyByID(fresh, owner, siteAccount, keyID)
 	if err != nil {
 		return err
 	}
@@ -68,7 +69,7 @@ func (s *Service) retireGuestKey(ctx context.Context, owner, keyID string) error
 	if key == nil || key.Kind != "guest" || !keyActive(key.Status) || key.UserHandle != "" || key.IssuedAt.IsZero() || key.IssuedAt.After(earliest) || key.Version.After(earliest) {
 		return nil
 	}
-	policy, err := s.store.PolicyFor(fresh, owner, key.SiteID)
+	policy, err := s.store.PolicyFor(fresh, owner, siteAccount, key.SiteID)
 	if err != nil {
 		return err
 	}
@@ -79,7 +80,7 @@ func (s *Service) retireGuestKey(ctx context.Context, owner, keyID string) error
 	if key.IssuedAt.After(cutoff) || key.Version.After(cutoff) {
 		return nil
 	}
-	credentials, err := s.store.credentialsForKey(fresh, owner, keyID)
+	credentials, err := s.store.credentialsForKey(fresh, owner, siteAccount, keyID)
 	if err != nil {
 		return err
 	}
@@ -88,14 +89,14 @@ func (s *Service) retireGuestKey(ctx context.Context, owner, keyID string) error
 	}
 	// Keep every account with any financial record, even a now-empty wallet or
 	// failed/pending provider operation. Retirement never adjudicates its value.
-	wallet, err := s.simulatedWallet(fresh, owner, key.SiteID, keyID)
+	wallet, err := s.simulatedWallet(fresh, owner, siteAccount, key.SiteID, keyID)
 	if err != nil {
 		return err
 	}
 	if wallet != nil {
 		return nil
 	}
-	commerce, err := s.store.commerceState(fresh, owner, key.SiteID, keyID)
+	commerce, err := s.store.commerceState(fresh, owner, siteAccount, key.SiteID, keyID)
 	if err != nil {
 		return err
 	}
@@ -111,7 +112,7 @@ func (s *Service) retireGuestKey(ctx context.Context, owner, keyID string) error
 			args["asOf"] = versionStamp(now)
 		}
 		call, err := langparser.RenderCall(name, args)
-		rows, err := s.store.readAs(fresh, owner, "guest retirement activity", call, err)
+		rows, err := s.store.readAs(fresh, owner, siteAccount, "guest retirement activity", call, err)
 		if err != nil {
 			return err
 		}
@@ -120,7 +121,7 @@ func (s *Service) retireGuestKey(ctx context.Context, owner, keyID string) error
 		}
 	}
 	call, err := langparser.RenderCall("callsGuestActiveSeats", map[string]any{"keyId": keyID})
-	seats, err := s.store.readAs(fresh, owner, "guest retirement active seats", call, err)
+	seats, err := s.store.readAs(fresh, owner, siteAccount, "guest retirement active seats", call, err)
 	if err != nil {
 		return err
 	}
@@ -128,7 +129,7 @@ func (s *Service) retireGuestKey(ctx context.Context, owner, keyID string) error
 		return nil
 	} // Incomplete inventory is never permission.
 	for _, row := range seats {
-		room, err := s.store.roomByID(fresh, owner, memql.BareShortId(rowString(row, "roomId")))
+		room, err := s.store.roomByID(fresh, owner, siteAccount, memql.BareShortId(rowString(row, "roomId")))
 		if err != nil {
 			return err
 		}
@@ -140,7 +141,7 @@ func (s *Service) retireGuestKey(ctx context.Context, owner, keyID string) error
 	// their history remains intact. Join/claim/funding recheck while holding these
 	// same account/key gates and cannot resurrect an already-retired guest.
 	call, err = langparser.RenderCall("updateCallsKey", map[string]any{"keyId": keyID, "status": "retired", "versionTime": versionStamp(memql.VersionTimeAfter(key.Version, now))})
-	return s.store.writeAs(fresh, owner, at(keyConcept, keyID, key.Version), "guest retirement", call, err)
+	return s.store.writeAs(fresh, owner, siteAccount, at(keyConcept, keyID, key.Version), "guest retirement", call, err)
 }
 
 // The engine's opaque keyset cursor handles ordering and equal-key boundaries;

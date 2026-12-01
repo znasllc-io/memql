@@ -136,15 +136,16 @@ func policyFromValues(values map[string]int) callrules.Policy {
 func policyIDFor(siteID string) string { return memql.BareShortId(siteID) }
 
 // policyContext is the context a site's policy row is read and written under: the
-// site's owner, with internal origin. asOwner already stamps the origin; it is stamped
+// site's owner, with internal origin, marked as unattended work for siteAccount by
+// asOwner (store.go, ownerContext). asOwner already stamps the origin; it is stamped
 // again here because callsPolicyForSite, createCallsPolicy and updateCallsPolicy are
 // @serverOnly, and the server-only caller gate
 // (test/dslconformance/server_only_callers_stamp_test.go) asks the file that renders a
 // @serverOnly call to stamp the origin itself, so the stamp stays visible beside the
 // calls it admits. A blank owner answers false with the context unchanged, as asOwner's
 // does.
-func policyContext(ctx context.Context, owner string) (context.Context, bool) {
-	owned, ok := asOwner(ctx, owner)
+func policyContext(ctx context.Context, owner, siteAccount string) (context.Context, bool) {
+	owned, ok := asOwner(ctx, owner, siteAccount)
 	if !ok {
 		return ctx, false
 	}
@@ -153,8 +154,8 @@ func policyContext(ctx context.Context, owner string) (context.Context, bool) {
 
 // policyRowFor reads a site's stored limits as the site's owner, within that site. None
 // is (nil, nil).
-func (s *Store) policyRowFor(ctx context.Context, owner, siteID string) (*policyRow, error) {
-	owned, ok := policyContext(ctx, owner)
+func (s *Store) policyRowFor(ctx context.Context, owner, siteAccount, siteID string) (*policyRow, error) {
+	owned, ok := policyContext(ctx, owner, siteAccount)
 	if !ok {
 		return nil, errNoOwner
 	}
@@ -182,8 +183,8 @@ func (s *Store) policyRowFor(ctx context.Context, owner, siteID string) (*policy
 // (calls.DefaultPolicy) with every value an operator set laid over them, durations
 // converted from the stored seconds, read as the site's owner. A site nobody set limits
 // for gets the defaults.
-func (s *Store) PolicyFor(ctx context.Context, owner, siteID string) (callrules.Policy, error) {
-	row, err := s.policyRowFor(ctx, owner, siteID)
+func (s *Store) PolicyFor(ctx context.Context, owner, siteAccount, siteID string) (callrules.Policy, error) {
+	row, err := s.policyRowFor(ctx, owner, siteAccount, siteID)
 	if err != nil {
 		return callrules.Policy{}, err
 	}
@@ -197,8 +198,8 @@ func (s *Store) PolicyFor(ctx context.Context, owner, siteID string) (callrules.
 // onto the site's row when it has one (prior, fenced on the version read), or a new row
 // at policyIDFor otherwise (fenced on its absence). Values p carries for fields not
 // named are not written, so they keep what they had.
-func (s *Store) savePolicy(ctx context.Context, owner string, prior *policyRow, siteID string, p callrules.Policy, named []string, versionTime time.Time) (string, error) {
-	owned, ok := policyContext(ctx, owner)
+func (s *Store) savePolicy(ctx context.Context, owner, siteAccount string, prior *policyRow, siteID string, p callrules.Policy, named []string, versionTime time.Time) (string, error) {
+	owned, ok := policyContext(ctx, owner, siteAccount)
 	if !ok {
 		return "", errNoOwner
 	}

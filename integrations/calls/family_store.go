@@ -36,9 +36,9 @@ func familyFromRow(r map[string]any) (*familyState, error) {
 	}
 	return v, nil
 }
-func (s *Store) familyRows(ctx context.Context, owner, query string, args map[string]any) ([]*familyState, error) {
+func (s *Store) familyRows(ctx context.Context, owner, siteAccount, query string, args map[string]any) ([]*familyState, error) {
 	call, err := langparser.RenderCall(query, args)
-	rows, err := s.readAs(auth.ContextWithInternalOrigin(memql.ContextWithFreshRead(ctx)), owner, "family consent state", call, err)
+	rows, err := s.readAs(auth.ContextWithInternalOrigin(memql.ContextWithFreshRead(ctx)), owner, siteAccount, "family consent state", call, err)
 	if err != nil {
 		return nil, err
 	}
@@ -52,15 +52,15 @@ func (s *Store) familyRows(ctx context.Context, owner, query string, args map[st
 	}
 	return out, nil
 }
-func (s *Store) family(ctx context.Context, owner, id string) (*familyState, error) {
-	rows, err := s.familyRows(ctx, owner, "callsFamilyById", map[string]any{"id": id})
+func (s *Store) family(ctx context.Context, owner, siteAccount, id string) (*familyState, error) {
+	rows, err := s.familyRows(ctx, owner, siteAccount, "callsFamilyById", map[string]any{"id": id})
 	if err != nil || len(rows) == 0 {
 		return nil, err
 	}
 	return rows[0], nil
 }
-func (s *Store) familyForSession(ctx context.Context, owner, site, session string) (*familyState, error) {
-	rows, err := s.familyRows(ctx, owner, "callsFamilyForSession", map[string]any{"siteId": site, "sessionId": session})
+func (s *Store) familyForSession(ctx context.Context, owner, siteAccount, site, session string) (*familyState, error) {
+	rows, err := s.familyRows(ctx, owner, siteAccount, "callsFamilyForSession", map[string]any{"siteId": site, "sessionId": session})
 	if err != nil || len(rows) == 0 {
 		return nil, err
 	}
@@ -69,7 +69,7 @@ func (s *Store) familyForSession(ctx context.Context, owner, site, session strin
 	}
 	return rows[0], nil
 }
-func (s *Store) saveFamily(ctx context.Context, owner string, v *familyState, now time.Time) error {
+func (s *Store) saveFamily(ctx context.Context, owner, siteAccount string, v *familyState, now time.Time) error {
 	data, err := json.Marshal(v.Data)
 	if err != nil || len(data) > 65536 {
 		return accountRefusal("family_state_unavailable")
@@ -80,7 +80,7 @@ func (s *Store) saveFamily(ctx context.Context, owner string, v *familyState, no
 	if !v.Version.IsZero() {
 		fence = at(familyConcept, v.ID, v.Version)
 	}
-	err = s.writeAs(auth.ContextWithInternalOrigin(ctx), owner, fence, "family consent state", call, err)
+	err = s.writeAs(auth.ContextWithInternalOrigin(ctx), owner, siteAccount, fence, "family consent state", call, err)
 	if err == nil {
 		v.Version = version
 	}

@@ -205,7 +205,7 @@ func (f *accessFakeStore) SessionByTokenHash(_ context.Context, tokenHash string
 	return &copied, nil
 }
 
-func (f *accessFakeStore) CreateSession(_ context.Context, owner string, in AccessSession, tokenHash string) error {
+func (f *accessFakeStore) CreateSession(_ context.Context, owner, _ string, in AccessSession, tokenHash string) error {
 	if err := f.note("CreateSession"); err != nil {
 		return err
 	}

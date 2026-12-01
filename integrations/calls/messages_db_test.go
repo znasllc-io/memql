@@ -91,9 +91,9 @@ func TestMessageRelayUnknownAttemptNeverRedispatchesOrStoresContent(t *testing.T
 	var count int
 	require.NoError(t, cw.db.QueryRowContext(ctx, `SELECT count(*) FROM "MemoryNodes" WHERE payload::text LIKE ?`, "%benign private relay fixture secret sentence%").Scan(&count))
 	require.Zero(t, count)
-	receipt, e := cw.svc.store.roomByID(ctx, cw.owner, q.RoomID)
+	receipt, e := cw.svc.store.roomByID(ctx, cw.owner, "", q.RoomID)
 	require.NoError(t, e)
-	seat, e := cw.svc.store.seatByID(ctx, cw.owner, packet.SeatID)
+	seat, e := cw.svc.store.seatByID(ctx, cw.owner, "", packet.SeatID)
 	require.NoError(t, e)
 	stored, e := cw.svc.store.messageReceipt(ctx, *receipt, *seat)
 	require.NoError(t, e)

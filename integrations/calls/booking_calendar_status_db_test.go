@@ -35,7 +35,7 @@ func TestNativeBookingCalendarStatusIsPrivateAndFollowsOSLink(t *testing.T) {
 		require.JSONEq(t, `{"calendar":{"status":"`+want+`","settingsUrl":"`+settingsURL+`"}}`, string(wire))
 	}
 	check("disconnected")
-	host, err := cw.svc.store.publicHost(ctx, cw.ref.OwnerUserID, cw.ref.SiteID)
+	host, err := cw.svc.store.publicHost(ctx, cw.ref.OwnerUserID, cw.ref.AccountID, cw.ref.SiteID)
 	require.NoError(t, err)
 	links := cw.svc.store.platformLinks()
 	grant, err := links.Create(ctx, callkeylinks.PlatformLink{UserID: cw.owner, SiteID: cw.ref.SiteID, SiteOwnerID: cw.ref.OwnerUserID, Origin: "https://" + host, KeyID: key, KeyLabel: "My Callkey"})

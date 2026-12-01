@@ -46,7 +46,7 @@ func (s *Service) roomHistory(ctx context.Context, site callrules.SiteRef, key s
 	if room.KeyID == key {
 		role = "host"
 	}
-	row := historyRow{SiteID: site.SiteID, OwnerUserID: site.OwnerUserID, KeyID: key, SourceKind: kind, SourceID: source, Title: callTitle(room.Title, room.OpenedAt), CanRename: room.KeyID == key, Role: role, Status: "active", StartedAt: room.OpenedAt, EndedAt: room.EndedAt}
+	row := historyRow{SiteID: site.SiteID, OwnerUserID: site.OwnerUserID, AccountID: site.AccountID, KeyID: key, SourceKind: kind, SourceID: source, Title: callTitle(room.Title, room.OpenedAt), CanRename: room.KeyID == key, Role: role, Status: "active", StartedAt: room.OpenedAt, EndedAt: room.EndedAt}
 	if room.KeyID == key {
 		if room.FundingMode == usageMeteredMode {
 			config, err := decodeUsageConfig(room.UsageConfig)
@@ -75,7 +75,7 @@ func (s *Service) bookingHistory(ctx context.Context, site callrules.SiteRef, ke
 		return historyRow{}, callrules.ErrNotFound
 	}
 	if b.RoomID != "" {
-		room, err := s.store.roomByID(ctx, site.OwnerUserID, b.RoomID)
+		room, err := s.store.roomByID(ctx, site.OwnerUserID, site.AccountID, b.RoomID)
 		if err != nil {
 			return historyRow{}, err
 		}
@@ -83,7 +83,7 @@ func (s *Service) bookingHistory(ctx context.Context, site callrules.SiteRef, ke
 			return s.roomHistory(ctx, site, key, *room, pepper)
 		}
 	}
-	row := historyRow{SiteID: site.SiteID, OwnerUserID: site.OwnerUserID, KeyID: key, SourceKind: "booking", SourceID: b.ID, Title: callTitle(b.Title, b.Start), CanRename: true, Role: "host", Status: "scheduled", StartedAt: b.Start}
+	row := historyRow{SiteID: site.SiteID, OwnerUserID: site.OwnerUserID, AccountID: site.AccountID, KeyID: key, SourceKind: "booking", SourceID: b.ID, Title: callTitle(b.Title, b.Start), CanRename: true, Role: "host", Status: "scheduled", StartedAt: b.Start}
 	if b.Status == callrules.BookingCancelled {
 		row.Status = "cancelled"
 		row.EndedAt = b.Version
@@ -107,11 +107,11 @@ func (s *Service) upsertHistory(ctx context.Context, row historyRow) (*historyRo
 	defer release()
 	fresh := memql.ContextWithFreshRead(ctx)
 	now := s.now()
-	prior, err := s.store.historyByID(fresh, row.OwnerUserID, row.ID)
+	prior, err := s.store.historyByID(fresh, row.OwnerUserID, row.AccountID, row.ID)
 	if err != nil {
 		return nil, err
 	}
-	receipt, err := s.store.historyReceiptByID(fresh, row.OwnerUserID, row.ID)
+	receipt, err := s.store.historyReceiptByID(fresh, row.OwnerUserID, row.AccountID, row.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -119,7 +119,7 @@ func (s *Service) upsertHistory(ctx context.Context, row historyRow) (*historyRo
 		return nil, nil
 	}
 	if prior == nil {
-		if err = s.store.createHistory(fresh, row.OwnerUserID, row, now); err != nil {
+		if err = s.store.createHistory(fresh, row.OwnerUserID, row.AccountID, row, now); err != nil {
 			return nil, err
 		}
 		return &row, nil
@@ -149,7 +149,7 @@ func (s *Service) upsertHistory(ctx context.Context, row historyRow) (*historyRo
 		prior.CanRename = row.CanRename
 		return prior, nil
 	}
-	if err = s.store.updateHistory(fresh, row.OwnerUserID, *prior, historyFields(row), now); err != nil {
+	if err = s.store.updateHistory(fresh, row.OwnerUserID, row.AccountID, *prior, historyFields(row), now); err != nil {
 		return nil, err
 	}
 	return &row, nil
@@ -161,7 +161,7 @@ func (s *Service) upsertHistory(ctx context.Context, row historyRow) (*historyRo
 func (s *Service) repairHistory(ctx context.Context, h keyHolder) (bool, error) {
 	syncID := callrules.HistoryDigest(h.pepper, "repair", h.site.SiteID, h.row.KeyID)
 	fresh := memql.ContextWithFreshRead(ctx)
-	state, err := s.store.historySyncByID(fresh, h.site.OwnerUserID, syncID)
+	state, err := s.store.historySyncByID(fresh, h.site.OwnerUserID, h.site.AccountID, syncID)
 	if err != nil {
 		return false, err
 	}
@@ -172,7 +172,7 @@ func (s *Service) repairHistory(ctx context.Context, h keyHolder) (bool, error) 
 		return false, callrules.ErrForbidden
 	}
 	priorVersion := state.Version
-	rows, next, err := s.store.historySources(fresh, h.site.OwnerUserID, *state)
+	rows, next, err := s.store.historySources(fresh, h.site.OwnerUserID, h.site.AccountID, *state)
 	if err != nil {
 		return false, err
 	}
@@ -192,7 +192,7 @@ func (s *Service) repairHistory(ctx context.Context, h keyHolder) (bool, error) 
 			seat := seatFromRow(raw)
 			source = seat
 			if !seat.JoinedAt.IsZero() {
-				room, e := s.store.roomByID(fresh, h.site.OwnerUserID, seat.RoomID)
+				room, e := s.store.roomByID(fresh, h.site.OwnerUserID, h.site.AccountID, seat.RoomID)
 				err = e
 				if room != nil {
 					row, err = s.roomHistory(fresh, h.site, h.row.KeyID, *room, h.pepper)
@@ -206,7 +206,7 @@ func (s *Service) repairHistory(ctx context.Context, h keyHolder) (bool, error) 
 			if _, err = s.upsertHistory(fresh, row); err != nil {
 				return false, err
 			}
-			s.acknowledgeHistorySource(fresh, h.site.OwnerUserID, h.row.KeyID, source)
+			s.acknowledgeHistorySource(fresh, h.site.OwnerUserID, h.site.AccountID, h.row.KeyID, source)
 		}
 	}
 	state.AfterID = next
@@ -230,14 +230,14 @@ func (s *Service) repairHistory(ctx context.Context, h keyHolder) (bool, error) 
 		return false, err
 	}
 	defer release()
-	current, err := s.store.historySyncByID(fresh, h.site.OwnerUserID, syncID)
+	current, err := s.store.historySyncByID(fresh, h.site.OwnerUserID, h.site.AccountID, syncID)
 	if err != nil {
 		return false, err
 	}
 	if current != nil && !current.Version.Equal(priorVersion) {
 		return !current.Complete, nil
 	}
-	if err = s.store.writeHistorySync(fresh, h.site.OwnerUserID, *state, s.now()); err != nil {
+	if err = s.store.writeHistorySync(fresh, h.site.OwnerUserID, h.site.AccountID, *state, s.now()); err != nil {
 		return false, err
 	}
 	return !state.Complete, nil
@@ -320,7 +320,7 @@ func (s *Service) History(ctx context.Context, sess callrules.Session, req callr
 	if err != nil {
 		return none, err
 	}
-	rows, more, err := s.store.historyForKey(ctx, h.site.OwnerUserID, h.site.SiteID, h.row.KeyID, after, req.Archive)
+	rows, more, err := s.store.historyForKey(ctx, h.site.OwnerUserID, h.site.AccountID, h.site.SiteID, h.row.KeyID, after, req.Archive)
 	if err != nil {
 		return none, err
 	}
@@ -351,7 +351,7 @@ func (s *Service) History(ctx context.Context, sess callrules.Session, req callr
 		data, _ := json.Marshal(historyCursor{Scope: scope, After: after, Until: s.now().Add(30 * time.Minute).Unix()})
 		out.NextCursor = callrules.SealHistoryToken(h.pepper, "cursor", data)
 	}
-	pending, err := s.store.historyPendingForKey(memql.ContextWithFreshRead(ctx), h.site.OwnerUserID, h.site.SiteID, h.row.KeyID)
+	pending, err := s.store.historyPendingForKey(memql.ContextWithFreshRead(ctx), h.site.OwnerUserID, h.site.AccountID, h.site.SiteID, h.row.KeyID)
 	if err != nil {
 		return none, err
 	}
@@ -361,7 +361,7 @@ func (s *Service) History(ctx context.Context, sess callrules.Session, req callr
 		if err != nil {
 			return none, err
 		}
-		pending, err = s.store.historyPendingForKey(memql.ContextWithFreshRead(ctx), h.site.OwnerUserID, h.site.SiteID, h.row.KeyID)
+		pending, err = s.store.historyPendingForKey(memql.ContextWithFreshRead(ctx), h.site.OwnerUserID, h.site.AccountID, h.site.SiteID, h.row.KeyID)
 		if err != nil {
 			return none, err
 		}
@@ -403,7 +403,7 @@ func (s *Service) refreshHistory(ctx context.Context, h keyHolder, row historyRo
 	var source any
 	var err error
 	if row.SourceKind == "room" {
-		room, e := s.store.roomByID(ctx, h.site.OwnerUserID, row.SourceID)
+		room, e := s.store.roomByID(ctx, h.site.OwnerUserID, h.site.AccountID, row.SourceID)
 		if e != nil {
 			return nil, e
 		}
@@ -413,7 +413,7 @@ func (s *Service) refreshHistory(ctx context.Context, h keyHolder, row historyRo
 		source = *room
 		current, err = s.roomHistory(ctx, h.site, h.row.KeyID, *room, h.pepper)
 	} else {
-		b, e := s.store.bookingByID(ctx, h.site.OwnerUserID, row.SourceID)
+		b, e := s.store.bookingByID(ctx, h.site.OwnerUserID, h.site.AccountID, row.SourceID)
 		if e != nil {
 			return nil, e
 		}
@@ -424,7 +424,7 @@ func (s *Service) refreshHistory(ctx context.Context, h keyHolder, row historyRo
 			source = *b
 			current, err = s.bookingHistory(ctx, h.site, h.row.KeyID, *b, h.pepper)
 		} else if b.RoomID != "" {
-			room, e := s.store.roomByID(ctx, h.site.OwnerUserID, b.RoomID)
+			room, e := s.store.roomByID(ctx, h.site.OwnerUserID, h.site.AccountID, b.RoomID)
 			if e != nil {
 				return nil, e
 			}
@@ -440,7 +440,7 @@ func (s *Service) refreshHistory(ctx context.Context, h keyHolder, row historyRo
 		return &row, nil
 	}
 	if current.CanRename && current.Status == "active" {
-		seat, room, err := s.seatAndRoom(ctx, h.site.OwnerUserID, h.row)
+		seat, room, err := s.seatAndRoom(ctx, h.site.OwnerUserID, h.site.AccountID, h.row)
 		if err != nil {
 			return nil, err
 		}
@@ -455,7 +455,7 @@ func (s *Service) refreshHistory(ctx context.Context, h keyHolder, row historyRo
 	}
 	projected, err := s.upsertHistory(ctx, current)
 	if err == nil {
-		s.acknowledgeHistorySource(ctx, h.site.OwnerUserID, h.row.KeyID, source)
+		s.acknowledgeHistorySource(ctx, h.site.OwnerUserID, h.site.AccountID, h.row.KeyID, source)
 	}
 	return projected, err
 }
@@ -481,7 +481,7 @@ func (s *Service) historyReply(h keyHolder, row historyRow) callrules.HistoryCal
 // as the history list; missing costs remain unknown.
 func (s *Service) currentHistoryCall(ctx context.Context, h keyHolder) (*callrules.HistoryCall, error) {
 	ctx = memql.ContextWithFreshRead(ctx)
-	rooms, err := s.store.openRoomsForKey(ctx, h.site.OwnerUserID, h.row.KeyID)
+	rooms, err := s.store.openRoomsForKey(ctx, h.site.OwnerUserID, h.site.AccountID, h.row.KeyID)
 	if err != nil {
 		return nil, err
 	}
@@ -527,7 +527,7 @@ func (s *Service) currentHistoryCall(ctx context.Context, h keyHolder) (*callrul
 			return current, err
 		}
 	}
-	bookings, err := s.store.bookingsForKey(ctx, h.site.OwnerUserID, h.row.KeyID)
+	bookings, err := s.store.bookingsForKey(ctx, h.site.OwnerUserID, h.site.AccountID, h.row.KeyID)
 	if err != nil {
 		return nil, err
 	}
@@ -577,7 +577,7 @@ func (s *Service) historyOverview(ctx context.Context, h keyHolder, period int) 
 		after := ""
 		scanned := 0
 		for page := 0; page < 20; page++ {
-			rows, more, err := s.store.historyForKey(ctx, h.site.OwnerUserID, h.site.SiteID, h.row.KeyID, after, archived)
+			rows, more, err := s.store.historyForKey(ctx, h.site.OwnerUserID, h.site.AccountID, h.site.SiteID, h.row.KeyID, after, archived)
 			if err != nil {
 				return out, err
 			}
@@ -648,7 +648,7 @@ func (s *Service) historyOverview(ctx context.Context, h keyHolder, period int) 
 // appears immediately even while the background repair cursor is on another phase.
 func (s *Service) observeCurrentHistory(ctx context.Context, h keyHolder) error {
 	ctx = memql.ContextWithFreshRead(ctx)
-	seat, room, err := s.seatAndRoom(ctx, h.site.OwnerUserID, h.row)
+	seat, room, err := s.seatAndRoom(ctx, h.site.OwnerUserID, h.site.AccountID, h.row)
 	if err != nil || room == nil || seat == nil {
 		return err
 	}
@@ -663,7 +663,7 @@ func (s *Service) observeCurrentHistory(ctx context.Context, h keyHolder) error 
 	if err != nil {
 		return err
 	}
-	s.acknowledgeHistorySource(ctx, h.site.OwnerUserID, h.row.KeyID, *seat)
+	s.acknowledgeHistorySource(ctx, h.site.OwnerUserID, h.site.AccountID, h.row.KeyID, *seat)
 	if room.KeyID != "" && room.KeyID != h.row.KeyID {
 		ownerRow, e := s.roomHistory(ctx, h.site, room.KeyID, *room, h.pepper)
 		if e != nil {
@@ -673,7 +673,7 @@ func (s *Service) observeCurrentHistory(ctx context.Context, h keyHolder) error 
 			return e
 		}
 	}
-	s.acknowledgeHistorySource(ctx, h.site.OwnerUserID, room.KeyID, *room)
+	s.acknowledgeHistorySource(ctx, h.site.OwnerUserID, h.site.AccountID, room.KeyID, *room)
 	return nil
 }
 
@@ -683,14 +683,14 @@ func (s *Service) observeCurrentHistory(ctx context.Context, h keyHolder) error 
 func (s *Service) observeBookedHistory(ctx context.Context, h keyHolder, id string) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	b, err := s.store.bookingByID(ctx, h.site.OwnerUserID, id)
+	b, err := s.store.bookingByID(ctx, h.site.OwnerUserID, h.site.AccountID, id)
 	if err == nil && b != nil {
 		var row historyRow
 		row, err = s.bookingHistory(ctx, h.site, h.row.KeyID, *b, h.pepper)
 		if err == nil {
 			_, err = s.upsertHistory(ctx, row)
 			if err == nil {
-				s.acknowledgeHistorySource(ctx, h.site.OwnerUserID, h.row.KeyID, *b)
+				s.acknowledgeHistorySource(ctx, h.site.OwnerUserID, h.site.AccountID, h.row.KeyID, *b)
 			}
 		}
 	}

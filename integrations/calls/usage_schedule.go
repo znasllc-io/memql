@@ -23,7 +23,7 @@ func (s *Service) configuredSchedule(ctx context.Context, h keyHolder, req callr
 	if isNew {
 		callID = operation
 	}
-	host, err := s.store.publicHost(ctx, h.site.OwnerUserID, h.site.SiteID)
+	host, err := s.store.publicHost(ctx, h.site.OwnerUserID, h.site.AccountID, h.site.SiteID)
 	if err != nil {
 		return none, err
 	}
@@ -38,10 +38,11 @@ func (s *Service) configuredSchedule(ctx context.Context, h keyHolder, req callr
 	}
 	now := s.now()
 	owner := h.site.OwnerUserID
+	siteAccount := h.site.AccountID
 	if err = s.heldKeyForCancellation(fresh, h, now); err != nil {
 		return none, err
 	}
-	current, err := s.store.bookingByID(fresh, owner, callID)
+	current, err := s.store.bookingByID(fresh, owner, siteAccount, callID)
 	if err != nil {
 		return none, err
 	}
@@ -105,7 +106,7 @@ func (s *Service) configuredSchedule(ctx context.Context, h keyHolder, req callr
 	if req.Minutes != c.DurationMinutes {
 		return none, callrules.ErrInvalid
 	}
-	p, err := s.store.PolicyFor(fresh, owner, h.site.SiteID)
+	p, err := s.store.PolicyFor(fresh, owner, siteAccount, h.site.SiteID)
 	if err != nil {
 		return none, err
 	}
@@ -119,7 +120,7 @@ func (s *Service) configuredSchedule(ctx context.Context, h keyHolder, req callr
 	}
 	span := want.span(p)
 	if current != nil {
-		room, e := s.bookedRoom(fresh, owner, *current)
+		room, e := s.bookedRoom(fresh, owner, siteAccount, *current)
 		if e != nil {
 			return none, e
 		}
@@ -141,15 +142,15 @@ func (s *Service) configuredSchedule(ctx context.Context, h keyHolder, req callr
 	fields := map[string]any{"delegationId": grantID, "usageConfig": encodeUsageConfig(c), "usageOperation": operation, "usageDigest": digest, "usageRequests": string(requests), "start": span.Start, "end": span.End, "title": title, "guestDigest": callrules.Digest(h.pepper, []byte(links.GuestToken)), "hostDigest": callrules.Digest(h.pepper, []byte(links.HostToken))}
 	if current == nil {
 		n := newBooking{DelegationID: grantID, ID: callID, SiteID: h.site.SiteID, KeyID: h.row.KeyID, Title: title, Start: span.Start, End: span.End, CalendarUID: callID + "@" + host, GuestDigest: fields["guestDigest"].(string), HostDigest: fields["hostDigest"].(string), UsageConfig: encodeUsageConfig(c), UsageOperation: operation, UsageDigest: digest, UsageRequests: string(requests)}
-		if err = s.store.createBooking(fresh, owner, n, now); err != nil {
+		if err = s.store.createBooking(fresh, owner, siteAccount, n, now); err != nil {
 			return none, err
 		}
 	} else {
-		if err = s.store.updateBooking(fresh, owner, *current, fields, memql.VersionTimeAfter(current.Version, now)); err != nil {
+		if err = s.store.updateBooking(fresh, owner, siteAccount, *current, fields, memql.VersionTimeAfter(current.Version, now)); err != nil {
 			return none, err
 		}
 	}
-	b, err := s.store.bookingByID(fresh, owner, callID)
+	b, err := s.store.bookingByID(fresh, owner, siteAccount, callID)
 	if err != nil || b == nil {
 		return none, err
 	}
@@ -169,7 +170,7 @@ func configuredBookingReply(b bookingRow, links callrules.CallLinks, host string
 // wallet balance. A future booking holds time. Actual funds are reserved when
 // the first join opens its room. The caller holds the account and key gates.
 func (s *Service) checkConfiguredBookingSlot(ctx context.Context, site callrules.SiteRef, key, except string, now time.Time, span callrules.Interval, p callrules.Policy, c callrules.CallConfiguration, timing callrules.BookingAvailabilityRules) error {
-	upcoming, err := s.upcoming(ctx, site.OwnerUserID, key, now, except)
+	upcoming, err := s.upcoming(ctx, site.OwnerUserID, site.AccountID, key, now, except)
 	if err != nil {
 		return err
 	}
@@ -185,11 +186,11 @@ func (s *Service) checkConfiguredBookingSlot(ctx context.Context, site callrules
 	if err := s.checkConnectedSlot(ctx, site, key, except, timing.BufferedInterval(span)); err != nil {
 		return err
 	}
-	wallet, err := s.simulatedWallet(ctx, site.OwnerUserID, site.SiteID, key)
+	wallet, err := s.simulatedWallet(ctx, site.OwnerUserID, site.AccountID, site.SiteID, key)
 	if err != nil {
 		return err
 	}
-	available, _, err := s.usageWalletAmounts(ctx, site.OwnerUserID, site.SiteID, key, wallet)
+	available, _, err := s.usageWalletAmounts(ctx, site.OwnerUserID, site.AccountID, site.SiteID, key, wallet)
 	if err != nil {
 		return err
 	}

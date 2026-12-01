@@ -75,6 +75,13 @@ func TestOnlyTheServersOwnEntryPointsMarkUnattendedWork(t *testing.T) {
 		// merchantContext, the reviews pack's one borrow of a store's merchant
 		// for the pack's own work on a buyer's link (Task B9, row 28).
 		"packs/reviewspack/request.go": true,
+		// Task B9c, decided by the controller for the owner and reported to him: the
+		// read of a deployable's own row by its three public surfaces, and the store
+		// borrows behind access codes and calls, each the row's own work for the site's
+		// account. Task B9e rewrites this list with counts.
+		"app/transport_site_owner.go":      true, // readSiteAsOwner
+		"integrations/siteaccess/store.go": true, // asOwner: a code's and a session's creates
+		"integrations/calls/store.go":      true, // ownerContext: every calls row of a site
 	}
 
 	out, err := exec.Command("git", "ls-files", "--", "*.go").Output()

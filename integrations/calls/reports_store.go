@@ -62,15 +62,15 @@ func reportFromRow(row map[string]any) (*reportCase, error) {
 	}
 	return r, nil
 }
-func (s *Store) report(ctx context.Context, owner, id string) (*reportCase, error) {
+func (s *Store) report(ctx context.Context, owner, siteAccount, id string) (*reportCase, error) {
 	call, e := langparser.RenderCall("callsReportById", map[string]any{"id": id})
-	rows, e := s.readAs(auth.ContextWithInternalOrigin(memql.ContextWithFreshRead(ctx)), owner, "private report", call, e)
+	rows, e := s.readAs(auth.ContextWithInternalOrigin(memql.ContextWithFreshRead(ctx)), owner, siteAccount, "private report", call, e)
 	if e != nil || len(rows) == 0 {
 		return nil, e
 	}
 	return reportFromRow(rows[0])
 }
-func (s *Store) saveReport(ctx context.Context, owner string, r *reportCase, now time.Time) error {
+func (s *Store) saveReport(ctx context.Context, owner, siteAccount string, r *reportCase, now time.Time) error {
 	raw, e := json.Marshal(r.State)
 	if e != nil || len(raw) > 16384 || r.Revision < 1 || r.Revision > 4 || !now.Before(r.ExpiresAt) {
 		return accountRefusal("report_unavailable")
@@ -85,14 +85,14 @@ func (s *Store) saveReport(ctx context.Context, owner string, r *reportCase, now
 	if !r.Version.IsZero() {
 		fence = at(reportConcept, r.ID, r.Version)
 	}
-	e = s.writeAs(auth.ContextWithInternalOrigin(ctx), owner, fence, "private report", call, e)
+	e = s.writeAs(auth.ContextWithInternalOrigin(ctx), owner, siteAccount, fence, "private report", call, e)
 	if e == nil {
 		r.Version = v
 	}
 	return e
 }
-func (s *Store) reportPage(ctx context.Context, owner, site, key, actor, cursor string, now time.Time) ([]*reportCase, string, error) {
-	owned, ok := asOwner(ctx, owner)
+func (s *Store) reportPage(ctx context.Context, owner, siteAccount, site, key, actor, cursor string, now time.Time) ([]*reportCase, string, error) {
+	owned, ok := asOwner(ctx, owner, siteAccount)
 	if !ok {
 		return nil, "", errNoOwner
 	}
@@ -131,8 +131,8 @@ func (s *Store) reportPage(ctx context.Context, owner, site, key, actor, cursor 
 
 // The caller holds the site's report-budget gate. Consume native continuations:
 // a DSL page larger than the engine's MaxResults is not a complete inventory.
-func (s *Store) reportBudget(ctx context.Context, owner, site, key, room string, now time.Time) error {
-	owned, ok := asOwner(auth.ContextWithInternalOrigin(memql.ContextWithFreshRead(ctx)), owner)
+func (s *Store) reportBudget(ctx context.Context, owner, siteAccount, site, key, room string, now time.Time) error {
+	owned, ok := asOwner(auth.ContextWithInternalOrigin(memql.ContextWithFreshRead(ctx)), owner, siteAccount)
 	if !ok {
 		return errNoOwner
 	}
@@ -193,18 +193,18 @@ func (s *Store) reportBudget(ctx context.Context, owner, site, key, room string,
 	// unfinished scan as permission to exceed a shared submission budget.
 	return accountRefusal("report_rate_limited")
 }
-func (s *Store) reportAudits(ctx context.Context, owner, caseID string) ([]map[string]any, error) {
+func (s *Store) reportAudits(ctx context.Context, owner, siteAccount, caseID string) ([]map[string]any, error) {
 	call, e := langparser.RenderCall("callsReportAudit", map[string]any{"caseId": caseID})
-	return s.readAs(auth.ContextWithInternalOrigin(memql.ContextWithFreshRead(ctx)), owner, "private report access audit", call, e)
+	return s.readAs(auth.ContextWithInternalOrigin(memql.ContextWithFreshRead(ctx)), owner, siteAccount, "private report access audit", call, e)
 }
 
 // The caller holds the case gate and has freshly checked its immutable expiry.
 // An audit is committed before disclosure. Failure never returns private text.
-func (s *Store) auditReport(ctx context.Context, owner string, r *reportCase, actor, action string, now time.Time) error {
+func (s *Store) auditReport(ctx context.Context, owner, siteAccount string, r *reportCase, actor, action string, now time.Time) error {
 	if !now.Before(r.ExpiresAt) {
 		return accountRefusal("report_unavailable")
 	}
-	rows, e := s.reportAudits(ctx, owner, r.ID)
+	rows, e := s.reportAudits(ctx, owner, siteAccount, r.ID)
 	if e != nil {
 		return e
 	}
@@ -213,5 +213,5 @@ func (s *Store) auditReport(ctx context.Context, owner string, r *reportCase, ac
 	}
 	auditID := string(id.NewUntracked().FromBytes([]byte(r.ID + "\x00" + actor + "\x00" + action + "\x00" + versionStamp(now) + "\x00" + strconv.Itoa(len(rows)))))
 	call, e := langparser.RenderCall("createCallsReportAudit", map[string]any{"auditId": auditID, "siteId": r.SiteID, "caseId": r.ID, "actorId": actor, "action": action, "recordedAt": versionStamp(now), "expiresAt": versionStamp(r.ExpiresAt), "revision": r.Revision})
-	return s.writeAs(auth.ContextWithInternalOrigin(ctx), owner, absent(reportAuditConcept, auditID), "private report access audit", call, e)
+	return s.writeAs(auth.ContextWithInternalOrigin(ctx), owner, siteAccount, absent(reportAuditConcept, auditID), "private report access audit", call, e)
 }

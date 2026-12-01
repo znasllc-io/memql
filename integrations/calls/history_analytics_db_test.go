@@ -123,7 +123,7 @@ func TestHistoryAnalyticsPendingCheckoutAndRefundAreNotWalletReversals(t *testin
 	before := analyticsOverview(t, cw.svc, *key.result.Session, 30)
 	require.EqualValues(t, 0, *before.Ledger.CreditedCents)
 	commerceDo(t, cw, key, callrules.AccountRequest{Action: "mock_checkout_complete", OperationID: pending.Lifecycle.Checkout.ID, Outcome: "paid", TesterCode: testTesterCode})
-	state, err := cw.svc.store.commerceState(context.Background(), cw.owner, cw.site, key.result.Account.AccountID)
+	state, err := cw.svc.store.commerceState(context.Background(), cw.owner, "", cw.site, key.result.Account.AccountID)
 	require.NoError(t, err)
 	op := state.latest("checkout")
 	refund := providers.Checkout{ID: "cs_analytics_refund", AccountID: key.result.Account.AccountID, OperationID: op.ID, AmountCents: op.AmountCents, Currency: "usd", Paid: true, PaymentID: "pi_analytics_refund", Refunded: true}
@@ -187,13 +187,13 @@ func TestHistoryAnalyticsBoundedLedgerDoesNotReturnTruncatedTotals(t *testing.T)
 	}
 	_, host := meteredAccount(t, cw)
 	ctx := context.Background()
-	wallet, err := cw.svc.simulatedWallet(ctx, cw.owner, cw.site, host.KeyID)
+	wallet, err := cw.svc.simulatedWallet(ctx, cw.owner, "", cw.site, host.KeyID)
 	require.NoError(t, err)
 	// Immutable one-cent settlement receipts model many very short calls. This
 	// exercises the actual DSL cap, not a mock that invents an oversized page.
 	for i := range historyLedgerLimit {
 		entry := simulationWalletEntry{ID: id.NewShortId(), SiteID: cw.site, KeyID: host.KeyID, Kind: "settlement", RequestDigest: strings.Repeat("a", 64), BalanceCents: int64(999 - i), DebitedCents: 1, Version: wallet.Version.Add(time.Microsecond)}
-		require.NoError(t, cw.svc.store.createSimulatedWalletEntry(ctx, cw.owner, entry))
+		require.NoError(t, cw.svc.store.createSimulatedWalletEntry(ctx, cw.owner, "", entry))
 		wallet = &entry
 		if i == 599 {
 			complete := analyticsOverview(t, cw.svc, host, 30)
@@ -222,13 +222,13 @@ func TestHistoryAnalyticsRechecksCredentialAndSessionAfterLedgerReads(t *testing
 			broken, _ := analyticsInterleave(cw, "callsWalletEntriesForPeriod(", false, func() {
 				ctx := memql.ContextWithFreshRead(context.Background())
 				if change == "credential" {
-					credential, err := cw.svc.store.credentialByID(ctx, cw.owner, key.result.Credentials[0].ID)
+					credential, err := cw.svc.store.credentialByID(ctx, cw.owner, "", key.result.Credentials[0].ID)
 					require.NoError(t, err)
-					require.NoError(t, cw.svc.store.updateCredential(ctx, cw.owner, *credential, map[string]any{"revokedAt": versionStamp(cw.clock.Now())}, cw.clock.Now()))
+					require.NoError(t, cw.svc.store.updateCredential(ctx, cw.owner, "", *credential, map[string]any{"revokedAt": versionStamp(cw.clock.Now())}, cw.clock.Now()))
 				} else {
 					row, _, err := cw.svc.session(ctx, cw.ref, host.Token, cw.clock.Now())
 					require.NoError(t, err)
-					require.NoError(t, cw.svc.store.updateAccountSession(ctx, cw.owner, row, map[string]any{"endedAt": versionStamp(cw.clock.Now())}, cw.clock.Now()))
+					require.NoError(t, cw.svc.store.updateAccountSession(ctx, cw.owner, "", row, map[string]any{"endedAt": versionStamp(cw.clock.Now())}, cw.clock.Now()))
 				}
 			})
 			out, err := broken.History(context.Background(), host, callrules.HistoryRequest{})
@@ -266,11 +266,11 @@ func TestHistoryAnalyticsAgentOpeningHostSurvivesHumanHandover(t *testing.T) {
 	joined, guest, err := cw.svc.Join(ctx, cw.ref, &guestSession, callrules.JoinBody{Token: started.Call.GuestToken, Name: "Human co-host", Confirm: confirmed})
 	require.NoError(t, err)
 	require.Equal(t, callrules.OutcomeAdmit, joined.Outcome)
-	room, err := cw.svc.store.roomByID(ctx, cw.owner, started.Call.ID)
+	room, err := cw.svc.store.roomByID(ctx, cw.owner, "", started.Call.ID)
 	require.NoError(t, err)
 	view, err := cw.svc.viewRoom(ctx, *room)
 	require.NoError(t, err)
-	seat, err := cw.svc.store.seatByID(ctx, cw.owner, guest.SeatID)
+	seat, err := cw.svc.store.seatByID(ctx, cw.owner, "", guest.SeatID)
 	require.NoError(t, err)
 	require.NoError(t, cw.svc.handOver(ctx, view, *seat, cw.clock.Now()))
 	out = completeHistory(t, cw, *key.result.Session).Overview
@@ -303,7 +303,7 @@ func TestHistoryAnalyticsRejectsRevokedAgentAfterLedgerRead(t *testing.T) {
 			credential, grantID := delegationTestGrant(t, cw, key, delegationTestRequest(cw))
 			service, _ := analyticsInterleave(cw, "callsWalletEntriesForPeriod(", false, func() {
 				ctx := memql.ContextWithFreshRead(context.Background())
-				grant, err := cw.svc.store.delegation(ctx, cw.owner, grantID)
+				grant, err := cw.svc.store.delegation(ctx, cw.owner, "", grantID)
 				require.NoError(t, err)
 				switch change {
 				case "revoked":
@@ -313,7 +313,7 @@ func TestHistoryAnalyticsRejectsRevokedAgentAfterLedgerRead(t *testing.T) {
 				case "approval":
 					grant.State.Request.Purpose = "Another approved purpose"
 				}
-				require.NoError(t, cw.svc.store.saveDelegation(ctx, cw.owner, grant, cw.clock.Now()))
+				require.NoError(t, cw.svc.store.saveDelegation(ctx, cw.owner, "", grant, cw.clock.Now()))
 			})
 			result, err := delegationTestAgent(t, cw, service, context.Background(), cw.ref, credential, callrules.AgentRequest{Action: "history"})
 			require.Error(t, err)

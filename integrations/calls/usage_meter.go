@@ -66,7 +66,7 @@ func (s *Service) writeUsageMeter(ctx context.Context, room roomRow, rows []usag
 		return room, nil
 	}
 	version := memql.VersionTimeAfter(room.Version, s.now())
-	err := s.store.updateRoom(ctx, room.OwnerUserID, room, map[string]any{"usageMeter": string(data)}, version)
+	err := s.store.updateRoom(ctx, room.OwnerUserID, room.AccountID, room, map[string]any{"usageMeter": string(data)}, version)
 	if err == nil {
 		room.UsageMeter, room.Version = string(data), version
 	}
@@ -226,7 +226,7 @@ func (s *Service) settleUsage(ctx context.Context, room roomRow, end time.Time) 
 		return nil, allowanceUnavailable()
 	}
 	operation := usageSettlementID(room)
-	prior, err := s.store.simulatedWalletEntryByID(ctx, room.OwnerUserID, operation)
+	prior, err := s.store.simulatedWalletEntryByID(ctx, room.OwnerUserID, room.AccountID, operation)
 	if err != nil {
 		return nil, err
 	}
@@ -241,7 +241,7 @@ func (s *Service) settleUsage(ctx context.Context, room roomRow, end time.Time) 
 	if err != nil {
 		return nil, err
 	}
-	wallet, err := s.simulatedWallet(ctx, room.OwnerUserID, room.SiteID, room.KeyID)
+	wallet, err := s.simulatedWallet(ctx, room.OwnerUserID, room.AccountID, room.SiteID, room.KeyID)
 	if err != nil {
 		return nil, err
 	}
@@ -254,7 +254,7 @@ func (s *Service) settleUsage(ctx context.Context, room roomRow, end time.Time) 
 		return nil, allowanceUnavailable()
 	}
 	entry := simulationWalletEntry{ID: operation, SiteID: room.SiteID, KeyID: room.KeyID, Kind: "settlement", RequestDigest: callrules.HistoryDigest(nil, "simulated-room-cost", room.ID, room.UsageConfig), Version: memql.VersionTimeAfter(wallet.Version, s.now()), BalanceCents: wallet.BalanceCents - cost, DebitedCents: cost, UsageRemainderUnits: remainder, Pass: wallet.Pass}
-	if err = s.store.createSimulatedWalletEntry(ctx, room.OwnerUserID, entry); err != nil {
+	if err = s.store.createSimulatedWalletEntry(ctx, room.OwnerUserID, room.AccountID, entry); err != nil {
 		return nil, err
 	}
 	return &cost, nil
@@ -262,11 +262,11 @@ func (s *Service) settleUsage(ctx context.Context, room roomRow, end time.Time) 
 
 // Reservations are durable room rows, not destructive wallet debits. A committed
 // settlement receipt releases its hold even if the final room-end write failed.
-func (s *Service) usageWalletAmounts(ctx context.Context, owner, site, key string, wallet *simulationWalletEntry) (available, reserved int64, err error) {
+func (s *Service) usageWalletAmounts(ctx context.Context, owner, siteAccount, site, key string, wallet *simulationWalletEntry) (available, reserved int64, err error) {
 	if wallet == nil {
 		return 0, 0, nil
 	}
-	rooms, err := s.store.openRoomsForKey(ctx, owner, key)
+	rooms, err := s.store.openRoomsForKey(ctx, owner, siteAccount, key)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -281,7 +281,7 @@ func (s *Service) usageWalletAmounts(ctx context.Context, owner, site, key strin
 		if configErr != nil || room.UsageReservedCents != callrules.PreviewReservation(c) {
 			return 0, 0, allowanceUnavailable()
 		}
-		receipt, err := s.store.simulatedWalletEntryByID(ctx, owner, usageSettlementID(room))
+		receipt, err := s.store.simulatedWalletEntryByID(ctx, owner, siteAccount, usageSettlementID(room))
 		if err != nil {
 			return 0, 0, err
 		}
@@ -328,11 +328,11 @@ func (s *Service) checkpointUsage(ctx context.Context, hint roomRow) {
 	}
 	defer release()
 	fresh := memql.ContextWithFreshRead(ctx)
-	room, err := s.store.roomByID(fresh, hint.OwnerUserID, hint.ID)
+	room, err := s.store.roomByID(fresh, hint.OwnerUserID, hint.AccountID, hint.ID)
 	if err != nil || room == nil || !room.open() {
 		return
 	}
-	seats, err := s.store.seatsForRoom(fresh, hint.OwnerUserID, hint.ID)
+	seats, err := s.store.seatsForRoom(fresh, hint.OwnerUserID, hint.AccountID, hint.ID)
 	if err != nil {
 		return
 	}
@@ -344,15 +344,15 @@ func (s *Service) checkpointUsage(ctx context.Context, hint roomRow) {
 // it changed around the room/receipt read instead of mixing old total with a
 // released hold. Reservation-only writes have a linearization point at the room
 // scan and do not require a wallet mutation.
-func (s *Service) usageWalletSnapshot(ctx context.Context, owner, site, key string) (*simulationWalletEntry, int64, int64, error) {
+func (s *Service) usageWalletSnapshot(ctx context.Context, owner, siteAccount, site, key string) (*simulationWalletEntry, int64, int64, error) {
 	fresh := memql.ContextWithFreshRead(ctx)
 	for range 3 {
-		before, err := s.simulatedWallet(fresh, owner, site, key)
+		before, err := s.simulatedWallet(fresh, owner, siteAccount, site, key)
 		if err != nil {
 			return nil, 0, 0, err
 		}
-		available, reserved, amountErr := s.usageWalletAmounts(fresh, owner, site, key, before)
-		after, err := s.simulatedWallet(fresh, owner, site, key)
+		available, reserved, amountErr := s.usageWalletAmounts(fresh, owner, siteAccount, site, key, before)
+		after, err := s.simulatedWallet(fresh, owner, siteAccount, site, key)
 		if err != nil {
 			return nil, 0, 0, err
 		}
@@ -388,7 +388,7 @@ func (s *Service) reconcileMeterCapacity(ctx context.Context, hint roomRow, back
 	}
 	defer release()
 	fresh := memql.ContextWithFreshRead(ctx)
-	room, err := s.store.roomByID(fresh, hint.OwnerUserID, hint.ID)
+	room, err := s.store.roomByID(fresh, hint.OwnerUserID, hint.AccountID, hint.ID)
 	if err != nil || room == nil || !room.open() {
 		return true, err
 	}

@@ -74,7 +74,7 @@ func TestReportsPrivateReviewAppealAndExpiry(t *testing.T) {
 	require.ErrorContains(t, e, "outside runs")
 	_, e = cw.calls.handleReportRead(operator, args, 0)
 	require.NoError(t, e)
-	audits, e := cw.svc.store.reportAudits(ctx, cw.owner, first.Receipt.ID)
+	audits, e := cw.svc.store.reportAudits(ctx, cw.owner, "", first.Receipt.ID)
 	require.NoError(t, e)
 	require.Len(t, audits, 1)
 	review := reportReviewRequest{CaseID: first.Receipt.ID, Revision: 1, Outcome: "no_action", Note: "Benign fixture reviewed; no action recommended.", IdempotencyKey: "review-operation-0001"}
@@ -118,7 +118,7 @@ func TestReportsPrivateReviewAppealAndExpiry(t *testing.T) {
 	require.ErrorContains(t, e, "report_unavailable")
 	_, e = cw.svc.reviewReport(ctx, cw.ref, "operator", review)
 	require.ErrorContains(t, e, "report_unavailable")
-	finalAudits, e := cw.svc.store.reportAudits(ctx, cw.owner, first.Receipt.ID)
+	finalAudits, e := cw.svc.store.reportAudits(ctx, cw.owner, "", first.Receipt.ID)
 	require.NoError(t, e)
 	require.Len(t, finalAudits, 3)
 }
@@ -245,10 +245,10 @@ func TestReportsAgentScopeAndOwnGrantIsolation(t *testing.T) {
 	raw, e = cw.svc.Agent(ctx, cw.ref, token, callrules.AgentRequest{Action: "report_list", Report: &callrules.ReportRequest{}})
 	require.NoError(t, e)
 	require.Len(t, raw.(callrules.ReportResult).Items, 1)
-	d, e := cw.svc.store.delegation(ctx, cw.owner, grantID)
+	d, e := cw.svc.store.delegation(ctx, cw.owner, "", grantID)
 	require.NoError(t, e)
 	d.State.RevokedAt = cw.clock.Now()
-	require.NoError(t, cw.svc.store.saveDelegation(ctx, cw.owner, d, cw.clock.Now()))
+	require.NoError(t, cw.svc.store.saveDelegation(ctx, cw.owner, "", d, cw.clock.Now()))
 	_, e = cw.svc.Agent(ctx, cw.ref, token, callrules.AgentRequest{Action: "report_status", Report: &callrules.ReportRequest{ID: submitted.Receipt.ID}})
 	require.Error(t, e)
 }
@@ -260,7 +260,7 @@ func TestReportsPaginationAndConcurrentReviewStayBoundToRecipient(t *testing.T) 
 	enableReports(t, cw)
 	ctx := context.Background()
 	original := reportDo(t, cw, host, "report_submit", reportAsk(start, "report-page-fixture-01"))
-	source, e := cw.svc.store.report(ctx, cw.owner, original.Receipt.ID)
+	source, e := cw.svc.store.report(ctx, cw.owner, "", original.Receipt.ID)
 	require.NoError(t, e)
 	// Seed benign rows directly to cover the read pagination contract independently
 	// of submission's intentionally lower rolling per-key budget.
@@ -272,7 +272,7 @@ func TestReportsPaginationAndConcurrentReviewStayBoundToRecipient(t *testing.T) 
 		if n == 27 {
 			r.State.ReporterGrant = "different-grant"
 		}
-		require.NoError(t, cw.svc.store.saveReport(ctx, cw.owner, &r, cw.clock.Now()))
+		require.NoError(t, cw.svc.store.saveReport(ctx, cw.owner, "", &r, cw.clock.Now()))
 	}
 	seen := map[string]bool{}
 	cursor := ""
@@ -322,7 +322,7 @@ func TestReportsPaginationAndConcurrentReviewStayBoundToRecipient(t *testing.T) 
 	}
 	require.Equal(t, 1, success)
 	require.Equal(t, 1, refused)
-	r, e := cw.svc.store.report(ctx, cw.owner, original.Receipt.ID)
+	r, e := cw.svc.store.report(ctx, cw.owner, "", original.Receipt.ID)
 	require.NoError(t, e)
 	require.Equal(t, 2, r.Revision)
 	require.Len(t, r.State.Reviews, 1)

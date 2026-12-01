@@ -78,12 +78,12 @@ func TestPortraitInventoriesRefuseHiddenRowsAndClearInheritedCursor(t *testing.T
 			return out, nil
 		}), nil)
 		ctx := memql.ContextWithCursor(context.Background(), "skip-first-page")
-		_, e := store.delegations(ctx, "owner", "site", "key")
+		_, e := store.delegations(ctx, "owner", "", "site", "key")
 		require.ErrorContains(t, e, "incomplete")
-		_, e = store.portraits(ctx, "owner", "site", "key")
+		_, e = store.portraits(ctx, "owner", "", "site", "key")
 		require.ErrorContains(t, e, "incomplete")
 		svc := &Service{store: store}
-		_, e = svc.portraitReferenced(ctx, "owner", &portraitRow{SiteID: "site", KeyID: "key"}, nil)
+		_, e = svc.portraitReferenced(ctx, "owner", "", &portraitRow{SiteID: "site", KeyID: "key"}, nil)
 		require.ErrorContains(t, e, "incomplete")
 	}
 }
@@ -101,7 +101,7 @@ func TestPortraitInventoriesRejectMalformedPayloadsAndDuplicateIDs(t *testing.T)
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			store := NewStore(invitationProbeEngine(func(context.Context, string) (any, error) { return memql.NewResultWithOutput(test.payload), nil }), nil)
-			rows, e := store.readCompleteOwnerPage(context.Background(), "owner", "portrait references", "safeNamedQuery()", nil)
+			rows, e := store.readCompleteOwnerPage(context.Background(), "owner", "", "portrait references", "safeNamedQuery()", nil)
 			require.ErrorContains(t, e, "incomplete")
 			require.Nil(t, rows)
 			rows, next, e := store.portraitMaintenanceCandidates(context.Background(), "")
@@ -114,7 +114,7 @@ func TestPortraitInventoriesRejectMalformedPayloadsAndDuplicateIDs(t *testing.T)
 func TestPortraitInventoriesAcceptExplicitEmptyLists(t *testing.T) {
 	for _, payload := range []any{[]any{}, []map[string]any{}} {
 		store := NewStore(invitationProbeEngine(func(context.Context, string) (any, error) { return memql.NewResultWithOutput(payload), nil }), nil)
-		rows, e := store.readCompleteOwnerPage(context.Background(), "owner", "portrait references", "safeNamedQuery()", nil)
+		rows, e := store.readCompleteOwnerPage(context.Background(), "owner", "", "portrait references", "safeNamedQuery()", nil)
 		require.NoError(t, e)
 		require.Empty(t, rows)
 		rows, next, e := store.portraitMaintenanceCandidates(context.Background(), "")

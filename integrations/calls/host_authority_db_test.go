@@ -53,9 +53,9 @@ func TestDelayedHostControlCannotReuseRevokedCredentialOrNewAdmission(t *testing
 				t.Fatal("host inventory did not block")
 			}
 			if change == "revoked" {
-				cred, e := peer.store.credentialByID(ctx, cw.owner, k.result.Credentials[0].ID)
+				cred, e := peer.store.credentialByID(ctx, cw.owner, "", k.result.Credentials[0].ID)
 				require.NoError(t, e)
-				require.NoError(t, peer.store.updateCredential(ctx, cw.owner, *cred, map[string]any{"revokedAt": cw.clock.Now()}, cw.clock.Now()))
+				require.NoError(t, peer.store.updateCredential(ctx, cw.owner, "", *cred, map[string]any{"revokedAt": cw.clock.Now()}, cw.clock.Now()))
 				// A failed provider disconnect leaves the seat occupying until
 				// reconciliation; host authority must still be gone immediately.
 				peer.media = func(server MediaServer, cred MediaCredential) (MediaBackend, error) {

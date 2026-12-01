@@ -33,12 +33,12 @@ func (s *Service) ensureMessageReceipt(ctx context.Context, room roomRow, seat s
 			return accountRefusal("messages_unavailable")
 		}
 		r = &messageReceipt{ID: messageReceiptID(room, seat), SiteID: room.SiteID, RoomID: room.ID, SeatID: seat.ID, Identity: seat.Identity, JoinedAt: seat.JoinedAt, ExpiresAt: room.OpenedAt.Add(25 * time.Hour), State: messageReceiptState{Status: "ready"}}
-		if e = s.store.saveMessageReceipt(ctx, room.OwnerUserID, r, s.now()); e != nil {
+		if e = s.store.saveMessageReceipt(ctx, room.OwnerUserID, room.AccountID, r, s.now()); e != nil {
 			return e
 		}
 	}
 	if seat.MessageIdentity != seat.Identity {
-		return s.store.updateSeat(ctx, room.OwnerUserID, seat, map[string]any{"messageIdentity": seat.Identity}, s.now())
+		return s.store.updateSeat(ctx, room.OwnerUserID, room.AccountID, seat, map[string]any{"messageIdentity": seat.Identity}, s.now())
 	}
 	return nil
 }
@@ -62,7 +62,7 @@ func (s *Service) messageStatus(ctx context.Context, r roomRow, seat seatRow, se
 			receiptIDs = append(receiptIDs, messageReceiptID(r, member))
 		}
 	}
-	rows, e := s.store.messageAuthorityBatch(ctx, r.OwnerUserID, "callsMessageReceipts", messageReceiptConcept, receiptIDs)
+	rows, e := s.store.messageAuthorityBatch(ctx, r.OwnerUserID, r.AccountID, "callsMessageReceipts", messageReceiptConcept, receiptIDs)
 	if e != nil {
 		return nil, e
 	}
@@ -88,7 +88,7 @@ func (s *Service) messageStatus(ctx context.Context, r roomRow, seat seatRow, se
 	}
 
 	if _, agent := ctx.Value(agentCallContext{}).(string); agent {
-		d, e := s.store.delegation(ctx, r.OwnerUserID, ctx.Value(agentCallContext{}).(string))
+		d, e := s.store.delegation(ctx, r.OwnerUserID, r.AccountID, ctx.Value(agentCallContext{}).(string))
 		if e != nil {
 			return nil, e
 		}
@@ -130,7 +130,7 @@ func (s *Service) Message(ctx context.Context, sess callrules.Session, q callrul
 	if current.ID != row.ID || current.KeyID != row.KeyID {
 		return none, callrules.ErrNoSession
 	}
-	seat, room, e := s.seatAndRoom(fresh, site.OwnerUserID, current)
+	seat, room, e := s.seatAndRoom(fresh, site.OwnerUserID, site.AccountID, current)
 	if e != nil {
 		return none, e
 	}
@@ -199,7 +199,7 @@ func (s *Service) Message(ctx context.Context, sess callrules.Session, q callrul
 		result.Status = "unavailable"
 		return result, nil
 	}
-	members, e := s.store.seatsForRoom(fresh, site.OwnerUserID, room.ID)
+	members, e := s.store.seatsForRoom(fresh, site.OwnerUserID, site.AccountID, room.ID)
 	if e != nil {
 		return none, e
 	}
@@ -222,9 +222,9 @@ func (s *Service) Message(ctx context.Context, sess callrules.Session, q callrul
 	}
 	// The independent budget uses version-fenced CAS, not another gate connection. The room gate
 	// still fences current-admission authority through the bounded send.
-	wait, e := s.store.takeMessageRate(fresh, site.OwnerUserID, "server", room.MediaServerID, int64(len(payload)*len(recipients)), now)
+	wait, e := s.store.takeMessageRate(fresh, site.OwnerUserID, site.AccountID, "server", room.MediaServerID, int64(len(payload)*len(recipients)), now)
 	if e == nil && wait == 0 {
-		wait, e = s.store.takeMessageRate(fresh, site.OwnerUserID, "room", room.ID, int64(len(payload)*len(recipients)), now)
+		wait, e = s.store.takeMessageRate(fresh, site.OwnerUserID, site.AccountID, "room", room.ID, int64(len(payload)*len(recipients)), now)
 	}
 	if e != nil {
 		result.Status = "unavailable"
@@ -249,7 +249,7 @@ func (s *Service) Message(ctx context.Context, sess callrules.Session, q callrul
 		r.State.HandSequence = q.Sequence
 		r.State.HandRaised = *q.Raised
 	}
-	if e = s.store.saveMessageReceipt(fresh, site.OwnerUserID, r, now); e != nil {
+	if e = s.store.saveMessageReceipt(fresh, site.OwnerUserID, site.AccountID, r, now); e != nil {
 		return none, e
 	}
 	result.EventID = eventID

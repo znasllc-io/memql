@@ -41,10 +41,10 @@ func TestMessageFamilyExcludesChildWhoseConsentEnded(t *testing.T) {
 			result, err := cw.svc.Message(ctx, *guardian.result.Session, query)
 			require.NoError(t, err)
 			require.Equal(t, "published", result.Status)
-			seat, err := cw.svc.store.seatByID(ctx, cw.owner, child.SeatID)
+			seat, err := cw.svc.store.seatByID(ctx, cw.owner, "", child.SeatID)
 			require.NoError(t, err)
 			require.Contains(t, media.recipients[0], seat.Identity)
-			receipt, err := cw.svc.store.family(ctx, cw.owner, invitation.ID)
+			receipt, err := cw.svc.store.family(ctx, cw.owner, "", invitation.ID)
 			require.NoError(t, err)
 			switch change {
 			case "expired":
@@ -57,9 +57,9 @@ func TestMessageFamilyExcludesChildWhoseConsentEnded(t *testing.T) {
 			case "session_ended":
 				row, _, err := cw.svc.session(ctx, cw.ref, child.Token, cw.clock.Now())
 				require.NoError(t, err)
-				require.NoError(t, cw.svc.store.updateAccountSession(ctx, cw.owner, row, map[string]any{"endedAt": versionStamp(cw.clock.Now())}, cw.clock.Now()))
+				require.NoError(t, cw.svc.store.updateAccountSession(ctx, cw.owner, "", row, map[string]any{"endedAt": versionStamp(cw.clock.Now())}, cw.clock.Now()))
 			}
-			require.NoError(t, cw.svc.store.saveFamily(ctx, cw.owner, receipt, cw.clock.Now()))
+			require.NoError(t, cw.svc.store.saveFamily(ctx, cw.owner, "", receipt, cw.clock.Now()))
 			cw.clock.Advance(time.Second)
 			query.Sequence++
 			_, err = cw.svc.Message(ctx, *guardian.result.Session, query)
@@ -95,9 +95,9 @@ func TestMessageFamilyRechecksGuardianAfterProviderInventory(t *testing.T) {
 	release, err := peer.gates(ctx, accountGate(guardian.result.Account.KeyID))
 	require.NoError(t, err)
 	fresh := memql.ContextWithFreshRead(ctx)
-	credential, err := peer.store.credentialByID(fresh, cw.owner, guardian.result.Credentials[0].ID)
+	credential, err := peer.store.credentialByID(fresh, cw.owner, "", guardian.result.Credentials[0].ID)
 	require.NoError(t, err)
-	require.NoError(t, peer.store.updateCredential(fresh, cw.owner, *credential, map[string]any{"revokedAt": versionStamp(cw.clock.Now())}, cw.clock.Now()))
+	require.NoError(t, peer.store.updateCredential(fresh, cw.owner, "", *credential, map[string]any{"revokedAt": versionStamp(cw.clock.Now())}, cw.clock.Now()))
 	release()
 	resume()
 	select {
@@ -119,7 +119,7 @@ func TestMessageFamilyGuardianLossAndClosingBarrierStopAllFanout(t *testing.T) {
 			ctx := context.Background()
 			query := messageAsk(t, cw, *guardian.result.Session, 1, "benign supervision fixture")
 			if change == "not_connected" {
-				seat, err := cw.svc.store.seatByID(ctx, cw.owner, child.SeatID)
+				seat, err := cw.svc.store.seatByID(ctx, cw.owner, "", child.SeatID)
 				require.NoError(t, err)
 				cw.media.setPresent(room.MediaRoom, person(seat.Identity))
 			} else {
@@ -127,7 +127,7 @@ func TestMessageFamilyGuardianLossAndClosingBarrierStopAllFanout(t *testing.T) {
 				require.NoError(t, err)
 				state.Data.ClosingAt = cw.clock.Now()
 				state.Data.Reason = "family_consent_revoked"
-				require.NoError(t, cw.svc.store.saveFamily(ctx, cw.owner, state, cw.clock.Now()))
+				require.NoError(t, cw.svc.store.saveFamily(ctx, cw.owner, "", state, cw.clock.Now()))
 			}
 			_, err := cw.svc.Message(ctx, *guardian.result.Session, query)
 			require.Error(t, err)

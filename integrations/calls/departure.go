@@ -57,7 +57,7 @@ func (s *Service) LeaveWithOptions(ctx context.Context, sess callrules.Session, 
 	if !ok || json.Unmarshal(raw, &token) != nil || token.Site != site.SiteID || token.Session != session.ID || token.Room == "" || token.Seat == "" {
 		return callrules.ErrInvalid
 	}
-	room, err := s.store.roomByID(fresh, site.OwnerUserID, token.Room)
+	room, err := s.store.roomByID(fresh, site.OwnerUserID, site.AccountID, token.Room)
 	if err != nil {
 		return err
 	}
@@ -65,7 +65,7 @@ func (s *Service) LeaveWithOptions(ctx context.Context, sess callrules.Session, 
 		return departureConflict()
 	}
 	departure := &departureWrite{sess, req, token}
-	seat, err := s.store.seatByID(fresh, site.OwnerUserID, token.Seat)
+	seat, err := s.store.seatByID(fresh, site.OwnerUserID, site.AccountID, token.Seat)
 	if err != nil {
 		return err
 	}
@@ -88,7 +88,7 @@ func (s *Service) LeaveWithOptions(ctx context.Context, sess callrules.Session, 
 	if !replay {
 		s.checkpointUsage(ctx, *room)
 	}
-	left, ended, err := s.leaveGatedOptions(ctx, site.OwnerUserID, *room, token.Seat, departure)
+	left, ended, err := s.leaveGatedOptions(ctx, site.OwnerUserID, site.AccountID, *room, token.Seat, departure)
 	if err != nil || left == nil {
 		return err
 	}
@@ -171,7 +171,7 @@ func departurePolicy(room roomRow, seats []seatRow) (keep bool, deadline time.Ti
 	return keep && room.bounded() && !room.FundingDeadline.IsZero(), deadline
 }
 func (s *Service) departureDeadline(ctx context.Context, room roomRow, now time.Time) (time.Time, error) {
-	seats, err := s.store.seatsForRoom(ctx, room.OwnerUserID, room.ID)
+	seats, err := s.store.seatsForRoom(ctx, room.OwnerUserID, room.AccountID, room.ID)
 	if err != nil {
 		return time.Time{}, err
 	}

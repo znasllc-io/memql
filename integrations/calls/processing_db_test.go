@@ -62,7 +62,7 @@ func processingDurationFixture(t *testing.T, insights bool, minutes int) (*callW
 }
 func mustProcessingRoom(t *testing.T, cw *callWorld, room string) *roomRow {
 	t.Helper()
-	r, e := cw.svc.store.roomByID(context.Background(), cw.owner, room)
+	r, e := cw.svc.store.roomByID(context.Background(), cw.owner, "", room)
 	require.NoError(t, e)
 	require.NotNil(t, r)
 	return r
@@ -124,7 +124,7 @@ func TestProcessingConsentLeasePublicationAndWithdrawal(t *testing.T) {
 	require.NoError(t, json.Unmarshal(media.packets[0], &packet))
 	require.Equal(t, "Host", packet["display_name"])
 	require.Equal(t, ev.Text, packet["text"])
-	journal, e := cw.svc.store.processing(ctx, cw.owner, room)
+	journal, e := cw.svc.store.processing(ctx, cw.owner, "", room)
 	require.NoError(t, e)
 	raw, _ := json.Marshal(journal)
 	require.NotContains(t, string(raw), ev.Text)
@@ -206,7 +206,7 @@ func TestProcessingConcurrentLeaseAndPublicationChanges(t *testing.T) {
 		}
 	}
 	require.Equal(t, 1, success)
-	journal, e := cw.svc.store.processing(ctx, cw.owner, room)
+	journal, e := cw.svc.store.processing(ctx, cw.owner, "", room)
 	require.NoError(t, e)
 	// Native track changes invalidate every old result before publication.
 	cw.media.setPresent(room, MediaParticipant{Identity: journal.Lease.Tracks[0].MediaIdentity, Tracks: []MediaTrack{{SID: "TR_replaced", Source: "microphone"}}})
@@ -244,9 +244,9 @@ func TestProcessingCredentialLossAndReentryCannotReuseConsent(t *testing.T) {
 	consentProcessing(t, cw, host, false, true, false)
 	b, e = cw.svc.processingLease(ctx, cw.ref, room, "operator", "", false, 100)
 	require.NoError(t, e)
-	cred, e := cw.svc.store.credentialByID(ctx, cw.owner, k.result.Credentials[0].ID)
+	cred, e := cw.svc.store.credentialByID(ctx, cw.owner, "", k.result.Credentials[0].ID)
 	require.NoError(t, e)
-	require.NoError(t, cw.svc.store.updateCredential(ctx, cw.owner, *cred, map[string]any{"revokedAt": versionStamp(cw.clock.Now())}, cw.clock.Now()))
+	require.NoError(t, cw.svc.store.updateCredential(ctx, cw.owner, "", *cred, map[string]any{"revokedAt": versionStamp(cw.clock.Now())}, cw.clock.Now()))
 	_, e = cw.svc.processingPublish(ctx, cw.ref, room, "operator", b.LeaseID, b.Revision, speechEvent(b))
 	require.ErrorContains(t, e, "processing_tracks_changed")
 	allowed, e := cw.svc.processingSampler(ctx, *mustProcessingRoom(t, cw, room), b.MediaIdentity)
@@ -325,11 +325,11 @@ func TestProcessingAgentScopeCannotConsentForOthersAndReductionAllowsWithdrawal(
 	require.Equal(t, "agent_video", bundle.Tracks[0].Source)
 	// Simulate a committed human-approved scope reduction; fresh admission is not
 	// implied by it. Removing processing must still allow an explicit withdrawal.
-	d, e := cw.svc.store.delegation(ctx, cw.owner, grantID)
+	d, e := cw.svc.store.delegation(ctx, cw.owner, "", grantID)
 	require.NoError(t, e)
 	d.State.Request.Scopes = []string{"read", "join"}
 	d.State.ApprovalRevision++
-	require.NoError(t, cw.svc.store.saveDelegation(ctx, cw.owner, d, cw.clock.Now()))
+	require.NoError(t, cw.svc.store.saveDelegation(ctx, cw.owner, "", d, cw.clock.Now()))
 	request.Processing.Revision = state.Consent.Revision
 	_, e = cw.svc.Agent(ctx, cw.ref, token, request)
 	require.ErrorContains(t, e, "delegation_scope")

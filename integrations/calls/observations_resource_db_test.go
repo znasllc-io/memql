@@ -41,12 +41,12 @@ func TestObservationManagedDelegatedResourceIsNotAParty(t *testing.T) {
 	require.NoError(t, err)
 	publication := raw.(callrules.ResourceResult).Publication
 	require.NotNil(t, publication)
-	room, err := cw.svc.store.roomByID(ctx, cw.owner, started.Call.ID)
+	room, err := cw.svc.store.roomByID(ctx, cw.owner, "", started.Call.ID)
 	require.NoError(t, err)
-	d, err := cw.svc.store.resourceState(ctx, cw.owner, cw.site, room.KeyID)
+	d, err := cw.svc.store.resourceState(ctx, cw.owner, "", cw.site, room.KeyID)
 	require.NoError(t, err)
 	require.Len(t, d.State.Leases, 1)
-	resourceSeat, err := cw.svc.store.seatByID(ctx, cw.owner, d.State.Leases[0].SeatID)
+	resourceSeat, err := cw.svc.store.seatByID(ctx, cw.owner, "", d.State.Leases[0].SeatID)
 	require.NoError(t, err)
 	require.NotEmpty(t, resourceSeat.AgentData, "actual delegated creation inherits reviewed context; blank-metadata filtering misses this case")
 	require.NotEmpty(t, d.State.Leases[0].GrantID)
@@ -102,12 +102,12 @@ func TestObservationManagedDelegatedResourceIsNotAParty(t *testing.T) {
 
 	// Older journals can name a delegated source as an additional recipient. The
 	// same authority projection must close delivery, not merely hide new choices.
-	j, err := cw.svc.store.observationState(ctx, cw.owner, cw.site, room.ID)
+	j, err := cw.svc.store.observationState(ctx, cw.owner, "", cw.site, room.ID)
 	require.NoError(t, err)
 	resourceParty, err := cw.svc.observationParty(ctx, *room, *resourceSeat)
 	require.NoError(t, err)
 	j.Permissions[0].Recipients = append(j.Permissions[0].Recipients, resourceParty)
-	require.NoError(t, cw.svc.store.saveObservation(ctx, cw.owner, j, cw.clock.Now()))
+	require.NoError(t, cw.svc.store.saveObservation(ctx, cw.owner, "", j, cw.clock.Now()))
 	read := observationRead(t, cw, observer)
 	require.Equal(t, "expired", read.Observations.Permissions[0].Status)
 	require.False(t, read.Observations.Permissions[0].CanPublish)
