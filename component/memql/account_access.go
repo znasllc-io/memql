@@ -513,6 +513,16 @@ func (e *MemQLEngine) accountAccessOperation(ctx context.Context, args map[strin
 // own transfer's rule (its owner, or a cluster owner) and nobody replaces its
 // owner.
 //
+// INVITATIONS NAMING A ROLE IN THE ACCOUNT (client approval design, steps 2
+// and 4; Task C3). Each invitation listed carries accountRole, "" for one that
+// names none, and ownerInvitationPending says whether a pending owner
+// invitation is among them: the identity node refuses a second one
+// (component/identity/adminops, account_role_invitation.go) and the People tab
+// offers none (Task C5). Both are false and empty for a reader who sees no
+// people, who has no use for them. accountName is the account's own name, which
+// an invitation's email repeats, read here so it comes from the rows the
+// inviter's authority was read from.
+//
 // A person listed who is primary staff carries primaryStaff and, on a client
 // account, how they came to be in it (placedBy), which the three counted
 // origins Push A added tell apart. The candidates of a client account's
@@ -534,11 +544,22 @@ func (s *accountAccessState) roster(actor, primary string) map[string]any {
 	groups := []map[string]any{}
 	people := []map[string]any{}
 	candidates := []map[string]any{}
+	ownerInvitationPending := false
 	if seesPeople {
 		for iid, row := range s.invitations {
 			if s.invitationBelongs(row) {
 				p := accountRowPayload(row)
-				invitations = append(invitations, map[string]any{"id": iid, "email": p["inviteeEmail"], "expiresAt": p["expiresAt"], "groupIds": p["groupIds"]})
+				// accountRole is the role the invitee takes here on
+				// acceptance, "" for an invitation that names none (client
+				// approval design, steps 2 and 4). An owner one is how the
+				// account's managers see who is invited to replace its owner,
+				// and what keeps the primary owner to one at a time
+				// (ownerInvitationPending below).
+				accountRole := stringFromAny(p["accountRole"])
+				if accountRole == string(auth.AccountOwner) {
+					ownerInvitationPending = true
+				}
+				invitations = append(invitations, map[string]any{"id": iid, "email": p["inviteeEmail"], "expiresAt": p["expiresAt"], "groupIds": p["groupIds"], "accountRole": accountRole})
 			}
 		}
 		for gid, row := range s.groups {
@@ -591,11 +612,12 @@ func (s *accountAccessState) roster(actor, primary string) map[string]any {
 		return fmt.Sprint(groups[i]["name"], groups[i]["id"]) < fmt.Sprint(groups[j]["name"], groups[j]["id"])
 	})
 	return map[string]any{
-		"accountId": BareShortId(s.account.ID), "ownerUserId": s.owner(), "primary": !client,
+		"accountId": BareShortId(s.account.ID), "accountName": stringFromAny(accountRowPayload(s.account)["name"]), "ownerUserId": s.owner(), "primary": !client,
 		"actorRole": role, "inAccount": role != "", "canManageMembers": manages, "seesPeople": seesPeople,
 		"canTransfer": canTransfer, "canReplaceOwner": replacesOwner, "clusterOwner": s.clusterOwner(actor), "assignsApps": s.assignsApps(actor),
 		"revision": stringFromAny(accountRowPayload(s.account)["accessRevision"]), "apps": s.ceiling(),
 		"people": people, "candidates": candidates, "groups": groups, "invitations": invitations,
+		"ownerInvitationPending": ownerInvitationPending,
 	}
 }
 
@@ -631,6 +653,13 @@ func (s *accountAccessState) displayName(userID string) string {
 
 // Only active Viewer invitations wholly confined to this account can be
 // delegated. The roster never returns token hashes or unrelated invitations.
+//
+// "Viewer" is the CLUSTER role the invitation lands its invitee with, not the
+// role in the account, so an invitation naming any account role passes as long
+// as it is a viewer of the cluster in this account's groups alone. An owner
+// invitation always is (adminops issues it as a viewer in the account's own
+// group and no other), so it is listed and counts as pending; an invitation
+// whose cluster role is scoped to the account is not, as before.
 func (s *accountAccessState) invitationBelongs(row memorynodes.MemoryNode) bool {
 	p := accountRowPayload(row)
 	if !boolFromAny(p["active"]) || p["kind"] != "user" || p["status"] != "pending" {
