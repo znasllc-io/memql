@@ -76,9 +76,10 @@ package memql
 // the cluster acting for itself and for an organization operator the boundary
 // does not judge, such as the operator credential). The destination is asked
 // before anything is read, and asked again under accountAuthorityLock on a
-// request memo of its own (moveAccountRows says why); each row's own account
-// is asked in judgeMoveRoot under the same lock. A row in no account has no
-// account to ask and is judged as before.
+// request memo of its own, reading through the move's transaction
+// (moveAccountRows says why); each row's own account is asked in judgeMoveRoot
+// under the same lock. A row in no account has no account to ask and is judged
+// as before.
 //
 // Tests: account_move_db_test.go, and account_move_boundary_db_test.go for who
 // may.
@@ -203,11 +204,18 @@ func (e *MemQLEngine) MoveAccountRows(ctx context.Context, db *bun.DB, req MoveR
 // waited is refused the whole act when it was the destination, and the rows of
 // it when it was their source (TestAMoveSeesARemovalMadeWhileItWaited). The cost:
 // a move holds the lock every user, account, group and membership write takes,
-// for its own length (at most moveMaxRoots rows), so those writes wait for it;
-// the places are read twice per move; and the second ask reads them on another
-// connection of the engine's pool while the transaction holds its own, so a
-// pool whose other connections all wait on the same lock stalls the move until
-// their statements time out.
+// for its own length (at most moveMaxRoots rows), so those writes wait for it,
+// and the places are read twice per move.
+//
+// WHY THE ASKS UNDER THE LOCK READ ON THE MOVE'S OWN TRANSACTION
+// (contextWithAuthorityTx; final fix wave FW-B item 2). Each of those writers
+// waits on the lock holding a connection of the same request pool. Read on
+// another connection of it, the second ask found none free once the other
+// connections all waited on the lock (three of the shipped four), and the move
+// waited for them while they waited for it, until their statement timeout
+// failed them. On the transaction the asks need no second connection, and they
+// see exactly what the lock protects
+// (TestAMoveUnderTheAuthorityLockAsksOnItsOwnTransaction).
 func (e *MemQLEngine) moveAccountRows(ctx context.Context, db *bun.DB, req MoveRequest) (MoveResult, error) {
 	var result MoveResult
 	if db == nil {
@@ -238,12 +246,14 @@ func (e *MemQLEngine) moveAccountRows(ctx context.Context, db *bun.DB, req MoveR
 	err = db.RunInTx(ctx, &sql.TxOptions{}, func(ctx context.Context, tx bun.Tx) error {
 		// The second ask, under the lock and on a memo of its own (see above).
 		// The memo replaces the request's for everything this transaction
-		// asks; the places are still read from rows on the engine's pool, which
-		// sees every change that committed before the lock was granted.
+		// asks, and the places are read from rows through this transaction,
+		// which sees every change that committed before the lock was granted
+		// and needs no second connection of the pool (see above).
 		if _, err := tx.ExecContext(ctx, accountAuthorityLock); err != nil {
 			return err
 		}
 		ctx = context.WithValue(ctx, accountScopeMemoKey{}, &accountScopeMemo{engine: e})
+		ctx = contextWithAuthorityTx(ctx, tx)
 		if !e.AccountBulkAccess(ctx, to) {
 			return ErrOrganizationRowForbidden
 		}
