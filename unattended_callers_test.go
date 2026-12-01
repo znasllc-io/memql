@@ -74,6 +74,11 @@ func TestOnlyTheServersOwnEntryPointsMarkUnattendedWork(t *testing.T) {
 		// comes from. The record of a provider bounce, which Task B4 marked in
 		// azure_feedback.go, now marks through it too.
 		"component/campaigns/worker.go": true,
+		// Task B9 (part B9b), decided for the owner and reported to him: an
+		// email rule's own firing and the record of its breaker's pause, for
+		// the account the rule's row records, through the package's one mark
+		// (ruleContext), which lists both callers.
+		"component/emailrules/fire.go": true,
 	}
 
 	out, err := exec.Command("git", "ls-files", "--", "*.go").Output()
