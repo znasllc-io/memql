@@ -2326,12 +2326,17 @@ nothing:
   own actors) reaches every organization, and with no `accountIds` its figures
   also count the facts older than organization attribution, which belong to no
   organization.
-- **Anyone else** reaches the organizations their grant names: for a member,
-  the organizations their groups tie them to; for primary staff (a role at
-  admin rank or above that is not scoped to one organization), the primary
-  account and the client accounts that admitted them, since client approval,
-  and not the facts that belong to no organization (by construction from the
-  grant, `ResolveAccessGrant`).
+- **Primary staff** (a role at admin rank or above that is not scoped to one
+  organization) reach the primary account and the client accounts that
+  admitted them, since client approval, and with no `accountIds` their figures
+  also count the facts older than organization attribution: client approval
+  changes nothing about a row that records no account. Another client's facts
+  are not counted, nor those of an organization whose account row is gone. A
+  person whose stored role could not be read is not known to be primary staff
+  and reaches neither the primary account nor those facts.
+- **Anyone else** reaches the organizations their grant names (for a member,
+  the organizations their groups tie them to), and never the facts that belong
+  to no organization.
 - **An organization outside the caller's reach is dropped, not refused.** A
   member who names only another client's organization gets every figure `null`
   and no `measuredSince`, the answer of somebody who reaches nothing, whether
