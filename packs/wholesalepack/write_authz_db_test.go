@@ -14,9 +14,11 @@ package wholesalepack_test
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/uptrace/bun"
 	"github.com/uptrace/bun/dialect/pgdialect"
@@ -30,7 +32,16 @@ import (
 )
 
 // asOperator is a cluster operator's own signed-in authority.
+//
+// Under push B an operator reaches a client's store only through the place its
+// account gave them, and the boundary judges them by their STORED role, so the id
+// gets a stored owner-role row and a place in every client account these tests
+// seed (operatorsAndAccounts, placed in both directions: here for the accounts
+// already seeded, and by seedOrganization for the ones seeded later). The tests
+// that follow read and write a client's store as that operator; none of them is a
+// test of an operator who was not placed.
 func asOperator(userID string) context.Context {
+	operatorsAndAccounts.operator(userID)
 	ctx := auth.ContextWithAccess(context.Background(), &auth.AccessContext{UserId: userID, Role: auth.RoleOwner})
 	return auth.ContextWithToken(ctx, &auth.TokenInfo{Subject: userID})
 }
@@ -210,4 +221,90 @@ func TestLiveE2E_ACallerWhoCannotReadAnApplicationCannotDecideIt(t *testing.T) {
 		`query decisionsForApplication(applicationId: `+wsQuote(appID)+`)`); len(rows) != 0 {
 		t.Fatalf("the refused decision left %d rows", len(rows))
 	}
+}
+
+// operatorsAndAccounts is the registry behind asOperator: every operator id handed out
+// and every client account seeded in this test binary, each pair placed once.
+var operatorsAndAccounts = &placementRegistry{placed: map[string]bool{}}
+
+// placementWindow bounds how many recent operators and accounts the registry places
+// against each other. A test uses the ones it has just made; placing every operator in
+// every account of the binary grows each person's memberships with the run, and their
+// every request reads them all (a full run of this suite stopped finishing).
+const placementWindow = 6
+
+type placementRegistry struct {
+	mu        sync.Mutex
+	operators []string
+	accounts  []string
+	placed    map[string]bool
+	db        *sql.DB
+}
+
+func (r *placementRegistry) conn() *sql.DB {
+	if r.db == nil {
+		r.db = sql.OpenDB(pgdriver.NewConnector(pgdriver.WithDSN(dbtest.DSN())))
+	}
+	return r.db
+}
+
+func (r *placementRegistry) insert(id, concept string, payload map[string]any) {
+	body, err := json.Marshal(payload)
+	if err != nil {
+		panic(err)
+	}
+	if _, err := r.conn().ExecContext(context.Background(), `INSERT INTO "MemoryNodes" (id,"createdAt","createdBy",concept,type,schema,payload,provenance) VALUES ($1,$2,'test-fixture',$3,'object','{}',$4,'{"kind":"system","name":"test-fixture"}')`,
+		id, time.Now().UTC().Truncate(time.Microsecond), concept, string(body)); err != nil {
+		panic("place an operator: " + err.Error())
+	}
+}
+
+// operator registers an operator id: its stored cluster-owner row, then a place in every
+// account seeded so far.
+func (r *placementRegistry) operator(user string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, known := range r.operators {
+		if known == user {
+			return
+		}
+	}
+	r.operators = append(r.operators, user)
+	if len(r.operators) > placementWindow {
+		r.operators = r.operators[1:]
+	}
+	r.insert("v1:identity:user:"+user, "v1:identity:user", map[string]any{
+		"displayName": user, "primaryEmail": user + "@example.test", "role": "owner", "active": true,
+	})
+	for _, account := range r.accounts {
+		r.place(account, user)
+	}
+}
+
+// account registers a seeded client account and places every operator so far in it.
+func (r *placementRegistry) account(account string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.accounts = append(r.accounts, account)
+	if len(r.accounts) > placementWindow {
+		r.accounts = r.accounts[1:]
+	}
+	for _, user := range r.operators {
+		r.place(account, user)
+	}
+}
+
+// place gives one operator an active membership of the account's own group with origin
+// "creator", which the client boundary counts without an approver.
+func (r *placementRegistry) place(account, user string) {
+	key := account + "/" + user
+	if r.placed[key] {
+		return
+	}
+	r.placed[key] = true
+	r.insert("v1:identity:groupMembership:acct-"+account+"-"+user, "v1:identity:groupMembership", map[string]any{
+		"groupId": "v1:identity:group:acct-" + account, "userId": "v1:identity:user:" + user,
+		"accountId": "v1:accounts:account:" + account, "ownerUserId": "", "origin": "creator", "status": "active",
+		"organizationRole": string(auth.AccountDeveloper),
+	})
 }

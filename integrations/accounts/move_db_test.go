@@ -80,9 +80,10 @@ func moveEngine(t *testing.T) (*memql.MemQLEngine, *bun.DB) {
 		}
 		lister := func() []*memorynodes.Concept { return append(memorynodes.List(), mvSecretKind) }
 		inv := New(func() *bun.DB { return mvDB }, lister, false, nil)
-		// As the plug-in wires it (plugin.go): whose account a tool may open
-		// is the engine's rule.
+		// As the plug-in wires it (plugin.go): whose account a tool may open,
+		// and which accounts a conflict row may name, are the engine's rules.
 		inv.accountAccess = mvEngine.AccountBulkAccess
+		inv.conflictAccounts = mvEngine.ConflictAccountsShown
 		mvErr = mvEngine.RegisterIntegration(&Provider{Integration: inv, Exports: NewExports(inv, mvEngine, nil), Moves: NewMoves(inv, mvEngine, mvEngine, nil)})
 	})
 	require.NoError(t, mvErr)

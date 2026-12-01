@@ -253,6 +253,15 @@ flow:
     (`TestAnAcceptedInvitationPlacesThePersonAtItsRole`), and an Owner
     invitation then makes them the owner, which is recorded and announced as
     any change of owner is (`TestAnAcceptedOwnerInvitationMakesThePersonTheOwner`).
+    If that placement fails (the account authority lock or the database not
+    answering in time), the invitation is spent all the same and nothing tries
+    the placement again: the person is created in no account, and Accounts >
+    People to place lists them for the cluster's owner to place at the role the
+    invitation named
+    (`TestAnInviteeWhosePlacementFailedIsListedForTheOwnerToPlace`). One whose
+    invitation also carried another group of that account is in the account by
+    that group and is not listed; a manager of the account who is the cluster's
+    owner gives them their role from its People tab.
 
   The invite page in MemQL OS asks for the account before the role, and offers
   a client account's roles below the inviter's own there

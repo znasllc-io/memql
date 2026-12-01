@@ -55,6 +55,7 @@ type versionScopeRig struct {
 	domain  string
 	account string
 	rows    []string
+	group   bool // the account's own group `acct-<account>` has been written
 }
 
 func bootVersionScopeRig(t *testing.T) *versionScopeRig {
@@ -125,7 +126,49 @@ func (r *versionScopeRig) person(name string, role auth.Role) (string, context.C
 	}))
 	require.NoError(r.t, err)
 	r.rows = append(r.rows, "v1:identity:groupMembership:"+membership)
+	if auth.IsClusterOperator(role) {
+		r.place(user, role)
+	}
 	return user, accessPersonContext(user, role)
+}
+
+// place puts primary staff in the rig's account the way the account's own creation places
+// its creator: an active membership of the account's own group `acct-<account>` with
+// origin "creator", which the client boundary counts without an approver. Push B judges
+// an admin, developer or owner by the place an account gave them and no longer counts
+// them as members of every account; the group above is the custom one the rig's
+// grants hang from, and a membership of it places nobody who is primary staff. Written
+// directly: no account access management runs in this suite.
+func (r *versionScopeRig) place(user string, role auth.Role) {
+	r.t.Helper()
+	if !r.group {
+		r.group = true
+		r.rawRow("v1:identity:group:acct-"+r.account, "v1:identity:group", map[string]any{
+			"name": r.account, "ownerUserId": "", "kind": "account", "accountId": "v1:accounts:account:" + r.account, "status": "active",
+		})
+	}
+	accountRole := auth.AccountDeveloper
+	if role == auth.RoleAdmin {
+		accountRole = auth.AccountAdmin
+	}
+	r.rawRow("v1:identity:groupMembership:acct-"+r.account+"-"+user, "v1:identity:groupMembership", map[string]any{
+		"groupId": "v1:identity:group:acct-" + r.account, "userId": "v1:identity:user:" + user,
+		"accountId": "v1:accounts:account:" + r.account, "ownerUserId": "", "origin": "creator", "status": "active",
+		"organizationRole": string(accountRole),
+	})
+	r.eng.InvalidateCacheForConcept("v1:identity:group")
+	r.eng.InvalidateCacheForConcept("v1:identity:groupMembership")
+}
+
+// rawRow inserts one version of a row directly, past the engine's writers.
+func (r *versionScopeRig) rawRow(id, concept string, payload map[string]any) {
+	r.t.Helper()
+	body, err := json.Marshal(payload)
+	require.NoError(r.t, err)
+	_, err = r.db.ExecContext(context.Background(), `INSERT INTO "MemoryNodes" (id,"createdAt","createdBy",concept,type,schema,payload,provenance) VALUES (?,?,'test-fixture',?,'object','{}',?,'{"kind":"system","name":"test-fixture"}')`,
+		id, time.Now().UTC().Truncate(time.Microsecond), concept, string(body))
+	require.NoError(r.t, err)
+	r.rows = append(r.rows, id)
 }
 
 // grant gives a person one part of the Deployables app.

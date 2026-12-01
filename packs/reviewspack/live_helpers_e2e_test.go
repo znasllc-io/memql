@@ -59,7 +59,13 @@ func seedSiteIn(t *testing.T, eng *memql.MemQLEngine, siteID, owner, storeID, ac
 // id integrations/groups derives (acct-<account>), and answers the group's id.
 func seedOrganization(t *testing.T, eng *memql.MemQLEngine, account string) string {
 	t.Helper()
-	payload, _ := json.Marshal(map[string]any{"name": account, "status": "active", "domainStatus": "unverified"})
+	// The account has an owner of its own, a client's person at the viewer rung: an account
+	// is written with one, and primary staff act in it only through a place its owner gave.
+	owner := account + "-owner"
+	if _, err := eng.Execute(seedCtx(), `insert("v1:identity:user", id=`+quote(owner)+`, payload={"displayName":"Account owner","primaryEmail":`+quote(owner+"@example.test")+`,"role":"viewer","active":true})`); err != nil {
+		t.Fatalf("seed organization owner: %v", err)
+	}
+	payload, _ := json.Marshal(map[string]any{"name": account, "status": "active", "domainStatus": "unverified", "ownerUserId": owner})
 	if _, err := eng.Execute(seedCtx(), fmt.Sprintf(`insert(%s, id=%s, payload=%s)`,
 		langparser.QuoteString("v1:accounts:account"), langparser.QuoteString(account), string(payload))); err != nil {
 		t.Fatalf("seed organization: %v", err)
@@ -71,6 +77,7 @@ func seedOrganization(t *testing.T, eng *memql.MemQLEngine, account string) stri
 	eng.InvalidateCacheForConcept("v1:accounts:account")
 	group := "acct-" + account
 	seedGroup(t, eng, group, "account", account)
+	operatorPlacement.account(account)
 	return group
 }
 

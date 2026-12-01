@@ -47,10 +47,14 @@ func fixtureLister() []*memorynodes.Concept { return fixtureConcepts }
 // They have no person, and their tables are temp copies on one connection that
 // the engine cannot see, so whose account a caller may open
 // (memql.MemQLEngine.AccountBulkAccess) is measured against the real rule in
-// boundary_db_test.go, and here a stand-in admits every account.
+// boundary_db_test.go, and here a stand-in admits every account. For the same
+// reason a conflict names every account here, as it does to anybody the client
+// boundary does not judge, which a test with no person is
+// (conflict_view_db_test.go measures the rule).
 func openInventory(db *bun.DB, held bool) *Integration {
 	i := New(func() *bun.DB { return db }, fixtureLister, held, nil)
 	i.accountAccess = func(context.Context, string) bool { return true }
+	i.conflictAccounts = func(context.Context) (map[string]bool, bool) { return nil, false }
 	return i
 }
 

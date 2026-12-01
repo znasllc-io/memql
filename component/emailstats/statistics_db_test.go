@@ -374,6 +374,46 @@ func callerCtx(userId string, role auth.Role) context.Context {
 	return auth.ContextWithToken(ctx, &auth.TokenInfo{Subject: userId})
 }
 
+// placeStaffIn makes a client account that has an owner (dbtest.SeedClientAccount, with
+// the Email app) and places one primary person in it: a stored user row holding role
+// and an active membership of the account's own group with origin "creator", the way an
+// account's creation places its creator. Push B reads primary staff through the place
+// they hold in an account and no longer treats them as members of every account, so a
+// test that has staff read an account's figures places them first. Rows removed with
+// the test.
+func placeStaffIn(t *testing.T, account, user string, role auth.Role) {
+	t.Helper()
+	_, db := statsEngine(t)
+	owner := account + "-owner"
+	ctx := context.Background()
+	rows := map[string]map[string]any{
+		"v1:identity:user:" + owner: {"displayName": "Account owner", "primaryEmail": owner + "@example.test", "role": "viewer", "active": true},
+		"v1:identity:user:" + user:  {"displayName": user, "primaryEmail": user + "@example.test", "role": string(role), "active": true},
+		"v1:identity:groupMembership:acct-" + account + "-" + user: {
+			"groupId": "v1:identity:group:acct-" + account, "userId": "v1:identity:user:" + user,
+			"accountId": "v1:accounts:account:" + account, "ownerUserId": "", "origin": "creator", "status": "active",
+			"organizationRole": string(auth.AccountDeveloper),
+		},
+	}
+	dbtest.SeedClientAccount(t, db.DB, account, "Statistics organization", owner, "app:email")
+	for id, payload := range rows {
+		concept := id[:strings.LastIndex(id, ":")]
+		if strings.HasPrefix(id, "v1:identity:groupMembership:") {
+			concept = "v1:identity:groupMembership"
+		}
+		body, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		id := id
+		if _, err := db.ExecContext(ctx, `INSERT INTO "MemoryNodes" (id,"createdAt","createdBy",concept,type,schema,payload,provenance) VALUES (?,?,'test-fixture',?,'object','{}',?,'{"kind":"system","name":"test-fixture"}')`,
+			id, time.Now().UTC().Truncate(time.Microsecond), concept, string(body)); err != nil {
+			t.Fatalf("place %s in %s: %v", user, account, err)
+		}
+		t.Cleanup(func() { _, _ = db.ExecContext(ctx, `DELETE FROM "MemoryNodes" WHERE id = ?`, id) })
+	}
+}
+
 // joinOrganization makes an organization with its own group and puts userId
 // in it, as a Member: one of the client's people, who reaches the
 // organization only through the group, which is what the engine's grant reads.
@@ -409,7 +449,12 @@ func joinOrganization(t *testing.T, eng *memql.MemQLEngine, account, userId stri
 			}
 		}
 	})
-	seed := auth.ContextWithInternalOrigin(callerCtx("email-statistics-seeder", auth.RoleOwner))
+	// The scaffolding identity: internal origin, synthetic and unranked, as every
+	// database suite's seeder is. A bare owner-role context is judged by the stored
+	// role of a person who has no row, and is refused a client account's group.
+	seed := auth.ContextWithInternalOrigin(auth.ContextWithToken(auth.ContextWithAccess(context.Background(), &auth.AccessContext{
+		UserId: "email-statistics-seeder", Role: auth.RoleOwner, Unranked: true, Synthetic: true,
+	}), &auth.TokenInfo{Subject: "email-statistics-seeder"}))
 	for _, q := range []string{
 		fmt.Sprintf(`insert("v1:identity:user", id=%s, payload={"displayName":"Account owner","primaryEmail":%s,"role":"viewer","active":true})`, langparser.QuoteString(account+"-owner"), langparser.QuoteString(account+"@example.test")),
 		fmt.Sprintf(`insert("v1:accounts:account", id=%s, payload={"name":"Statistics organization","status":"active","domainStatus":"unverified","ownerUserId":%s})`, langparser.QuoteString(account), langparser.QuoteString(account+"-owner")),
@@ -1128,6 +1173,8 @@ func TestTheReadNarrowsUnderTheEnginesOwnGrant(t *testing.T) {
 	f := newStatsFixture(t)
 	a, b := f.id("org-a"), f.id("org-b")
 	joinOrganization(t, eng, a, f.id("member"))
+	// The staff reader is placed in b: nobody is a member of every account any more.
+	placeStaffIn(t, b, f.id("developer"), auth.RoleDeveloper)
 	f.times(10, kindSent, day("2041-06-12"), statFact{account: a, campaign: f.id("camp-a")})
 	f.times(20, kindSent, day("2041-06-12"), statFact{account: b, campaign: f.id("camp-b")})
 

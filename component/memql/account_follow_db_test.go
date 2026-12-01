@@ -92,6 +92,7 @@ func recordingEngine(t *testing.T) (*MemQLEngine, *bun.DB) {
 // runJobUntil calls the job as the runner does until done reports true.
 func runJobUntil(t *testing.T, engine *MemQLEngine, db *bun.DB, what string, done func() bool) {
 	t.Helper()
+	assignmentRolesLoaded(t)
 	for i := 0; i < 3000; i++ {
 		if done() {
 			return

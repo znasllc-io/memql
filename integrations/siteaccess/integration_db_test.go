@@ -209,6 +209,8 @@ func newWorld(t *testing.T, name string) *world {
 	w.organization(w.account, w.group)
 	w.join(w.group, w.owner)
 	w.join(w.group, w.member)
+	w.ownAccount()
+	w.place(w.operator)
 	w.packageRow(w.pkg, w.account, []string{w.domain})
 	w.siteRow(w.site, nil)
 	w.declare(
@@ -281,6 +283,52 @@ func (w *world) join(group, user string) {
 		"accountId": rows[0]["accountId"],
 	})
 	w.rows = append(w.rows, "v1:identity:groupMembership:"+membership)
+}
+
+// accountOwner is the person the world's account names as its owner. It is not the
+// site's owner: a whole-user transfer of the site's owner must stay possible, and the
+// account's own owner cannot be transferred away with their rows.
+func (w *world) accountOwner() string { return "ac-acct-owner-" + w.suffix }
+
+// ownAccount gives the world's account its owner: the account, its own group and the
+// owner's membership, written directly by dbtest.SeedClientAccount because no account
+// access management runs in this suite. It keeps the one app the world assigns the
+// account. A person who is primary staff then acts in the account only when place has
+// placed them.
+func (w *world) ownAccount() {
+	w.t.Helper()
+	w.principal(w.accountOwner(), auth.Role("viewer"))
+	dbtest.SeedClientAccount(w.t, w.db.DB, w.account, w.account, w.accountOwner(), "app:deployables")
+	w.invalidateAccountRows()
+}
+
+// place puts a person in the world's account as a developer: an active membership of the
+// account's own group `acct-<account>` approved by the account's owner, the shape
+// `placeStaff` writes in component/memql. Push B judges primary staff by that
+// membership, so a test that has a developer of the cluster act on this world's
+// deployable places them first.
+func (w *world) place(user string) {
+	w.t.Helper()
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	id := "v1:identity:groupMembership:acct-" + w.account + "-" + user
+	payload, err := json.Marshal(map[string]any{
+		"groupId": "v1:identity:group:acct-" + w.account, "userId": "v1:identity:user:" + user,
+		"accountId": "v1:accounts:account:" + w.account, "ownerUserId": "", "origin": "added", "status": "active",
+		"organizationRole": string(auth.AccountDeveloper), "addedBy": w.accountOwner(), "clientApprovedBy": w.accountOwner(),
+	})
+	require.NoError(w.t, err)
+	_, err = w.db.ExecContext(context.Background(), `INSERT INTO "MemoryNodes" (id,"createdAt","createdBy",concept,type,schema,payload,provenance) VALUES (?,?,'test-fixture','v1:identity:groupMembership','object','{}',?,'{"kind":"system","name":"test-fixture"}')`, id, at, string(payload))
+	require.NoError(w.t, err)
+	w.t.Cleanup(func() {
+		_, _ = w.db.ExecContext(context.Background(), `DELETE FROM "MemoryNodes" WHERE id = ?`, id)
+	})
+	w.invalidateAccountRows()
+}
+
+func (w *world) invalidateAccountRows() {
+	for _, concept := range []string{"v1:accounts:account", "v1:identity:group", "v1:identity:groupMembership"} {
+		w.eng.InvalidateCacheForConcept(concept)
+	}
 }
 
 func (w *world) packageRow(id, account string, domains []string) {
@@ -683,6 +731,7 @@ func TestCreateCopiesOwnerAndAccountFromTheSite(t *testing.T) {
 	w := newWorld(t, "copies")
 	developer := "ac-developer-" + w.suffix
 	w.principal(developer, auth.RoleDeveloper)
+	w.place(developer)
 
 	rows, err := w.builtin(actorContext(developer, auth.RoleDeveloper), "siteAccessCodeCreate", w.createArgs(nil))
 	require.NoError(t, err, "a developer, who holds the part, was refused")
@@ -1395,6 +1444,7 @@ func TestRegenerateReplacesTheSecretAndKeepsEverythingElse(t *testing.T) {
 	operator := actorContext(w.operator, auth.RoleOwner)
 	developer := "ac-developer-" + w.suffix
 	w.principal(developer, auth.RoleDeveloper)
+	w.place(developer)
 
 	codeID, code := w.mint(operator, map[string]any{"subject": "acme", "expiresAt": after(2 * time.Hour)})
 	before := w.row(codeID)
@@ -1523,6 +1573,7 @@ func TestSetExpiryKeepsTheCode(t *testing.T) {
 	operator := actorContext(w.operator, auth.RoleOwner)
 	developer := "ac-developer-" + w.suffix
 	w.principal(developer, auth.RoleDeveloper)
+	w.place(developer)
 	codeID, code := w.mint(operator, nil)
 	before := w.row(codeID)
 
@@ -1590,6 +1641,7 @@ func TestRemoveIsSoft(t *testing.T) {
 	operator := actorContext(w.operator, auth.RoleOwner)
 	developer := "ac-developer-" + w.suffix
 	w.principal(developer, auth.RoleDeveloper)
+	w.place(developer)
 	codeID, code := w.mint(operator, nil)
 	before := w.row(codeID)
 
@@ -2174,6 +2226,7 @@ func TestATestPersonaIsJudgedWhereTheActIsAuthorized(t *testing.T) {
 	developerID := auth.RoleTestUserPrefix + "developer-" + w.suffix
 	writerID := auth.RoleTestUserPrefix + "writer-" + w.suffix
 	w.principal(developerID, auth.RoleDeveloper)
+	w.place(developerID)
 	w.principal(writerID, auth.RoleWriter)
 	developer := persona(t, developerID, auth.RoleDeveloper)
 	writer := persona(t, writerID, auth.RoleWriter)
@@ -2608,10 +2661,9 @@ func TestAWholeUserTransferLeavesCodesAndSessionsWhereTheyWereStamped(t *testing
 
 	// THE REACHABLE POSITIVE: it is a real transfer, and it found this person's rows. It
 	// lists the site and its package as left, not moved: they are recorded under an account
-	// that has not admitted the operator, so the client boundary refuses the operator a
-	// write onto them (client_account), and an operator the account had admitted would
-	// find them kept, because the engine keeps the owner of an organization's row
-	// (owner_kept).
+	// that the operator is in, so the engine keeps the owner of an organization's row
+	// (owner_kept); an operator the account had not admitted would be refused the write
+	// by the client boundary instead (client_account).
 	taken := append(append([]map[string]any{}, moved...), left...)
 	require.NotEmpty(t, taken, "the transfer found nothing, so nothing here was at risk")
 	for _, row := range taken {
