@@ -431,6 +431,14 @@ func TestServerOnlyParsedSetMatchesTheTree(t *testing.T) {
 		{Path: "campaigns/mutations.memql", Name: "enrollJourneyRecipient"}:       true,
 		{Path: "campaigns/mutations.memql", Name: "advanceJourneyEnrollment"}:     true,
 		{Path: "campaigns/mutations.memql", Name: "nudgeJourneyEnrollment"}:       true,
+		// The send queue (Review R3, finding F2). A job is an instruction the
+		// drain carries out under the owner and account it names, and its rows
+		// have no owner to scope by: the person who starts a send is not the
+		// person a job names. The clusterOwner tier admitted the cluster owner's
+		// own session and the operator credential, so only the engine's own Go
+		// writes it now (Store.EnqueueSend, Store.UpdateJob).
+		{Path: "campaigns/mutations.memql", Name: "enqueueCampaignSend"}: true,
+		{Path: "campaigns/mutations.memql", Name: "updateSendJob"}:       true,
 		// The email statistics walk (the 2026-11-08 statistics design, D10 and
 		// D18) is a sweep: its one reader is builtin emailStatisticsRollup's
 		// maintenance principal, and what it reads is every organization's

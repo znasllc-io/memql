@@ -754,3 +754,77 @@ func TestAskingWhichGroupsBindIsPartOfTheRequestsOneRead(t *testing.T) {
 		}
 	}
 }
+
+// roleBindingGrantSource answers which groups bind a subject by its role and
+// its stand-in flag, as the engine's source does for a client account's group:
+// g-client is left out for primary staff (here the developer role) and for a
+// stand-in whose stored role says primary staff (every stand-in here), and
+// binds everybody else.
+type roleBindingGrantSource struct {
+	countingGrantSource
+}
+
+func (s *roleBindingGrantSource) GroupsBinding(_ context.Context, subject Subject) []string {
+	out := []string{}
+	for _, g := range subject.GroupIds {
+		if g == "g-client" && (subject.Role == "developer" || subject.Unranked) {
+			continue
+		}
+		out = append(out, g)
+	}
+	return out
+}
+
+var _ GroupBindingSource = (*roleBindingGrantSource)(nil)
+
+// TestTheGrantMemoKeepsTheRoleAndTheStandInApart: which groups bind a subject
+// in a decision about the cluster depends on its role and on whether it is a
+// stand-in, so the request memo keys on both (Review R3, the lead deferred
+// from Task B13). The authoring case: one request decides for a primary
+// person's own session and then for the writer the durable authoring writes
+// build for the same person (component/memql, authoring_staged.go). The
+// client's deny on g-client does not bind the session and binds the writer,
+// whichever is asked first. A stand-in of the same person reads grants of its
+// own too: the resolver reads none for one (DecideFor answers from the role),
+// so it is asked through grantsFor, where the memo is filled.
+func TestTheGrantMemoKeepsTheRoleAndTheStandInApart(t *testing.T) {
+	const app = "app:deployables"
+	installFake(t, &fakeCatalog{
+		ranks: map[string]int{"developer": 300, "writer": 100},
+		grants: map[string]map[VerbResource]bool{
+			"developer": {{Verb: VerbRead, Resource: app}: true},
+			"writer":    {{Verb: VerbRead, Resource: app}: true},
+		},
+	})
+	src := &roleBindingGrantSource{countingGrantSource{
+		user:  map[string][]Grant{},
+		group: map[string][]Grant{"g-client": {{Verb: VerbRead, Resource: app, Effect: GrantDeny, SubjectId: "g-client"}}},
+	}}
+	installGrantFake(t, src)
+	session := Subject{Role: "developer", UserId: "dev", GroupIds: []string{"g-client"}}
+	writer := Subject{Role: "writer", UserId: "dev", GroupIds: []string{"g-client"}}
+
+	for _, order := range []struct {
+		name  string
+		first Subject
+		then  Subject
+	}{{"the session first", session, writer}, {"the writer first", writer, session}} {
+		ctx := ContextWithGrantMemo(context.Background())
+		for _, subject := range []Subject{order.first, order.then, order.first} {
+			if got, want := CapableFor(ctx, subject, VerbRead, app), subject.Role == "developer"; got != want {
+				t.Fatalf("%s: read %s for dev as %s = %v, want %v: the request memo answered one role with the other's grants",
+					order.name, app, subject.Role, got, want)
+			}
+		}
+	}
+
+	ctx := ContextWithGrantMemo(context.Background())
+	standIn := writer
+	standIn.Unranked = true
+	if _, group := grantsFor(ctx, src, writer); len(group) != 1 {
+		t.Fatalf("the writer read %d group grants, want the client's deny", len(group))
+	}
+	if _, group := grantsFor(ctx, src, standIn); len(group) != 0 {
+		t.Fatalf("a stand-in of the same person was answered from the writer's entry: %d group grants, want none", len(group))
+	}
+}

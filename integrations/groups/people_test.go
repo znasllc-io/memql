@@ -133,3 +133,75 @@ func TestGroupPeopleOfAClientAccountAsksTheAccountsRoster(t *testing.T) {
 		}
 	})
 }
+
+// judgedRoster is the roster double with the engine's answer to whom the
+// client boundary judges (memql.MemQLEngine.ClientBoundaryJudges) beside it;
+// judgedEngine is that answer on a node with no account roster at all.
+type judgedRoster struct {
+	rosterAnswer
+	judged bool
+}
+
+func (r judgedRoster) ClientBoundaryJudges(context.Context) bool { return r.judged }
+
+type judgedEngine struct {
+	Engine
+	judged bool
+}
+
+func (e judgedEngine) ClientBoundaryJudges(context.Context) bool { return e.judged }
+
+// THE ROSTER IS ASKED ONLY FOR A PERSON THE CLIENT BOUNDARY JUDGES (the
+// controller's ruling on Review R3, finding F3). Anybody else the organization
+// guard admits is listed a client's people as before client approval, whatever
+// the roster would have said and on a node with no roster; a judged caller
+// still needs the roster's yes; and a double that cannot say whom the boundary
+// judges is judged, as the cases above show.
+func TestGroupPeopleAsksTheRosterOnlyForAPersonTheBoundaryJudges(t *testing.T) {
+	admin := callerCtx("u-admin", auth.RoleAdmin)
+	roster := func(t *testing.T, engine Engine) error {
+		t.Helper()
+		_, err := New(engine, func(string, ...any) {}).handleGroupPeople(admin, map[string]any{"groupId": "acct-acme"}, 0)
+		return err
+	}
+
+	t.Run("not judged: listed, and the roster not asked", func(t *testing.T) {
+		_, stub := newFixture(t)
+		var asked []string
+		if err := roster(t, judgedRoster{rosterAnswer: rosterAnswer{Engine: stub, asked: &asked}}); err != nil {
+			t.Fatalf("a caller the boundary does not judge: %v", err)
+		}
+		if len(asked) != 0 {
+			t.Fatalf("the roster was asked about %v for a caller the boundary does not judge", asked)
+		}
+	})
+	t.Run("not judged, on a node with no account roster: listed", func(t *testing.T) {
+		_, stub := newFixture(t)
+		if err := roster(t, judgedEngine{Engine: stub}); err != nil {
+			t.Fatalf("a caller the boundary does not judge, with no roster to ask: %v", err)
+		}
+	})
+	t.Run("judged: the roster's no refuses", func(t *testing.T) {
+		_, stub := newFixture(t)
+		var asked []string
+		err := roster(t, judgedRoster{rosterAnswer: rosterAnswer{Engine: stub, asked: &asked}, judged: true})
+		if RefusalCode(err) != CodeCapabilityMissing || len(asked) != 1 {
+			t.Fatalf("a judged caller the roster does not show acme's people: %v, asked %v", err, asked)
+		}
+	})
+	t.Run("judged, on a node with no account roster: refused", func(t *testing.T) {
+		_, stub := newFixture(t)
+		if err := roster(t, judgedEngine{Engine: stub, judged: true}); RefusalCode(err) != CodeCapabilityMissing {
+			t.Fatalf("a judged caller with no roster to ask: %v, want %s", err, CodeCapabilityMissing)
+		}
+	})
+}
+
+// THE PRODUCTION ADAPTER JUDGES EVERYBODY WHEN ITS ENGINE CANNOT SAY WHOM THE
+// BOUNDARY JUDGES: the narrowing then applies to all, which only takes away.
+// The engine's own answer is asked through it in people_boundary_db_test.go.
+func TestTheAdapterJudgesEverybodyWhenItsEngineCannotSay(t *testing.T) {
+	if !(engineAdapter{}).ClientBoundaryJudges(callerCtx("u-member", auth.RoleWriter)) {
+		t.Fatal("an adapter whose engine cannot say whom the client boundary judges answered not judged")
+	}
+}

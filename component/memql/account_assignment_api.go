@@ -37,6 +37,32 @@ func ConflictsNaming(ctx context.Context, q AccountQuerier, account string) (int
 	return n, rows.Err()
 }
 
+// ConflictAccountsShown answers which accounts a conflict of the assignment may
+// name to the caller: the candidates and the detail of a conflict row in the
+// accounts tools (integrations/accounts: accountUnplaced, the status, the answer
+// to leaving a conflict out). narrowed is false for a caller the client
+// boundary does not judge, such as the operator credential, the cluster acting
+// for itself or a client's own person, who is told every account as before. For
+// a person the boundary judges it is true, and shown is their allowed set by
+// bare id (approvedOperatorAccounts): the primary account and the client
+// accounts they are in.
+//
+// Why (final fix wave FW-B item 3; review R2 minor 6): a conflict row told a
+// primary developer outside a client account its id and that its sites bind a
+// store, although AccountBulkAccess refuses them every bulk read of that
+// account. The rows themselves record no account and stay listed; only what
+// they say about accounts is narrowed.
+func (e *MemQLEngine) ConflictAccountsShown(ctx context.Context) (shown map[string]bool, narrowed bool) {
+	if e == nil || !e.humanContentOperator(ctx) {
+		return nil, false
+	}
+	shown = map[string]bool{}
+	for _, account := range e.approvedOperatorAccounts(ctx) {
+		shown[account] = true
+	}
+	return shown, true
+}
+
 // RequestAccountFullPass asks the job for a full pass of each concept at once.
 // The request is honored by the concept's next pass, or by the pass after the
 // one under way, which is then full whatever the age of the last full pass

@@ -779,8 +779,14 @@ Each with what was done meanwhile.
   [`TestAClientSendsACampaignWhoseOwnerIsNotInTheAccount`,
   `TestASingleSendMadeByHandIsNotRetriedOnceItsSenderIsOutside`]
 - A rule is fired with its account's reach only when the call is its own owner's and
-  not their signed-in session; anybody else who knows a rule's id fires nothing.
-  [`TestOnlyTheRulesOwnFiringIsMarked`]
+  not their signed-in session. Anybody else fires it only as themselves, unmarked:
+  somebody who cannot read the rule fires nothing, and anybody who can (a client's own
+  member, a primary person in the account) can call the fire builtin directly, with an
+  event of their own, and send the rule's mail in their own name, as before this step
+  (for a row-address rule the recipient is read off that event). The builtin is not
+  gated to the generated automation.
+  [`TestOnlyTheRulesOwnFiringIsMarked`,
+  `TestAnybodyWhoReadsARuleFiresItAsThemselvesByACallOfTheBuiltin`]
 - A pack's held-back row message is sent like a rule's.
   [`TestAPacksDeferredRowMessageIsStillSentWhenItsOwnerIsNotInTheAccount`]
 - A bounce is recorded with the operator's reach the receiving server gave it, so a
@@ -1002,7 +1008,8 @@ the mechanism and what it costs.
   and the mark wraps it (`TestTheMarkHoldsOnlyForThePersonItWasSetFor`). A request
   resolves one account scope per mark (`TestAMarkAddedInsideARequestIsSeenByItsScope`).
   Each component borrows and marks in one unexported function, and the build check
-  lists each function, its file, the number of its call sites and why it marks
+  lists each function, its file, the functions its callers go through to get the same
+  marked borrow, the number of call sites of each and why it marks
   (`unattended_callers_test.go`; `component/auth/unattended.go` says what the mark is).
   Work one person asked for for themselves is not marked, on purpose.
 - **The account a mark names is the server's own word**: read off a row in the same
@@ -1045,7 +1052,9 @@ after, on a database shaped like production's, before the release.
 - Client approval holds the account authority lock, which every identity write waits
   on, for one identity load, the account rows and its writes.
 - A row move holds the same lock for its whole length, up to 500 rows, and asks about
-  the destination again on another connection of the pool.
+  the destination again on its own transaction, so it needs no second connection of
+  the pool while writers wait on the lock.
+  [`TestAMoveUnderTheAuthorityLockAsksOnItsOwnTransaction`]
 
 **Rolling it out.** See [Rolling this out](../../public/operate/auth/access-model.md#rolling-this-out)
 in the access model.
@@ -1208,7 +1217,10 @@ questions. Each is his to overrule; each says what it costs if it is wrong.
 
 - D8 is not checked again when an invitation is accepted: an inviter lowered or
   removed since, or an owner replaced since, still places at the role named at
-  issue, and an inviter deactivated since is not judged. [no test]
+  issue, and an inviter from the client's own people deactivated since is not
+  judged. [no test] A primary-staff inviter deactivated or deleted since is judged
+  as a removed one and places nobody.
+  [`TestADeactivatedPrimaryStaffInviterPlacesNobody`]
 - Two owner invitations issued for one account at the same moment can both pass the
   one-pending check, which takes no lock; the second accepted replaces the owner
   the first made. [`TestASecondOwnerInvitationReplacesTheOwnerTheFirstMade`]
@@ -1450,7 +1462,12 @@ and user provisioning's [Registration modes](../../public/operate/auth/user-prov
   table does not resolve still goes to the primary account, as before.
   [`TestAListedPersonsOldRowsStillGoToThePrimaryAccount`] The list is read only after a
   membership read that succeeded and found nothing, and a read of it that fails is an
-  error. [`TestAFailedListReadStatesNoAccount`]
+  error. [`TestAFailedListReadStatesNoAccount`] So is a read of an owner's role that
+  fails, which used to file the owner's rows under the primary account as nobody's
+  (final fix wave FW-B): the batch fails and writes nothing, and the job judges nothing
+  on a node that has not loaded the role catalog, without which a viewer or user reads
+  as nobody. [`TestAnOwnerWhoseRoleCannotBeReadFailsTheAssignmentBatch`,
+  `TestTheAssignmentWaitsForTheRoleCatalog`]
 - **Placing (Task E6).** An account that names no owner takes nobody, so the store never
   makes the primary owner its owner on the side.
   [`TestAPlacementInAnAccountThatNamesNoOwnerIsRefused`] A person whose role is scoped to

@@ -13,7 +13,7 @@ import (
 // server_only_origin_test.go -- the gate this package cannot fail quietly
 // (memql#4820).
 //
-// Nine of the domain's mutations carry @serverOnly. The executor refuses one
+// Many of the domain's mutations carry @serverOnly. The executor refuses one
 // unless auth.OriginFromContext(ctx).IsInternal(), and the refusal is not a
 // degradation: the call fails EVERY TIME, on EVERY cluster, and the only trace
 // on the way past is a WARN. A drain worker whose recordCampaignDelivery is
@@ -123,6 +123,18 @@ func serverOnlyWrites() []struct {
 		{"addRecipient", func(s *Store, ctx context.Context) error {
 			return s.AddRecipient(ctx, "r1", "a1", "a@b.test", "", "manual", "", "subscribed", nil)
 		}},
+		// The send queue (Review R3, finding F2): the drain carries a job out
+		// under the owner and account it names, so no caller may write one,
+		// and the clusterOwner tier alone admits the cluster owner's session.
+		{"enqueueCampaignSend", func(s *Store, ctx context.Context) error {
+			return s.EnqueueSend(ctx, SendJob{
+				CampaignID: "c1", CampaignOwnerUserID: "u1", AudienceID: "a1", TemplateID: "t1",
+			})
+		}},
+		{"updateSendJob", func(s *Store, ctx context.Context) error {
+			status := "queued"
+			return s.UpdateJob(ctx, "job-1", SendJobPatch{Status: &status})
+		}},
 		// Not this domain's mutation -- platform's -- but this store issues it,
 		// and it is @serverOnly (memql#5707 follow-up). The ingester is a
 		// builtin a client may call directly (it is gated by configuration, not
@@ -160,12 +172,14 @@ func TestServerOnlyWritesStampInternalOrigin(t *testing.T) {
 // TestOrdinaryWritesAreNotStamped is the converse, and it is the half that
 // keeps execServerOnly a SPLIT rather than a blanket.
 //
-// recordSuppression and updateSendJob are clusterOwner-tier and NOT
-// @serverOnly: reaching them already requires the engine's own operator
-// identity, which is an authorization fact rather than a channel one. Stamping
-// them would mark a context that has no business being marked, and -- worse --
-// would remove the one signal in store.go that says which writes this package
-// claims are engine-initiated.
+// recordSuppression is clusterOwner-tier and NOT @serverOnly: reaching it
+// already requires the cluster owner's identity, which is an authorization
+// fact rather than a channel one. Stamping it would mark a context that has no
+// business being marked, and -- worse -- would remove the one signal in
+// store.go that says which writes this package claims are engine-initiated.
+// The send queue's two writes were in this list until Review R3 (finding F2)
+// showed the tier admits the cluster owner's own session: they are
+// @serverOnly now and pinned above.
 func TestOrdinaryWritesAreNotStamped(t *testing.T) {
 	cases := []struct {
 		name  string
@@ -173,15 +187,6 @@ func TestOrdinaryWritesAreNotStamped(t *testing.T) {
 	}{
 		{"recordSuppression", func(s *Store, ctx context.Context) error {
 			return s.RecordSuppression(ctx, strings.Repeat("a", 64), "manual", "example.test", "", "")
-		}},
-		{"updateSendJob", func(s *Store, ctx context.Context) error {
-			status := "queued"
-			return s.UpdateJob(ctx, "job-1", SendJobPatch{Status: &status})
-		}},
-		{"enqueueCampaignSend", func(s *Store, ctx context.Context) error {
-			return s.EnqueueSend(ctx, SendJob{
-				CampaignID: "c1", CampaignOwnerUserID: "u1", AudienceID: "a1", TemplateID: "t1",
-			})
 		}},
 	}
 	for _, c := range cases {

@@ -638,6 +638,10 @@ func errorCodeOf(err error) string {
 // returns ctx unchanged for a blank id, and the write would then go out as
 // whoever the context happened to carry -- for an automation, a system actor
 // whose rows nobody owns.
+//
+// It hands the marked context back, so a new caller is a new marked borrow and
+// changes its count on the unattended gate's list (unattended_callers_test.go
+// at the repository root, which asks the owner's decision for every caller).
 func (p *Provider) asMerchant(ctx context.Context, app map[string]any) (context.Context, error) {
 	owner := trimmed(app["ownerUserId"])
 	if owner == "" {

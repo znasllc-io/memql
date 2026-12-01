@@ -51,6 +51,9 @@ func init() {
 		// refused.
 		if e, ok := pctx.Engine.(*memql.MemQLEngine); ok && e != nil {
 			inv.accountAccess = e.AccountBulkAccess
+			// And which accounts a conflict row may name (boundary.go,
+			// conflictView); with no engine, none.
+			inv.conflictAccounts = e.ConflictAccountsShown
 		}
 		return &Provider{Integration: inv, Exports: wireExports(inv, pctx), Moves: wireMoves(inv, pctx), Approval: wireApproval(pctx), Notices: wireNotices(pctx), Placement: wirePlacement(pctx)}, nil
 	})

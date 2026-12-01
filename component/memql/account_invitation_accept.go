@@ -111,9 +111,10 @@ package memql
 // # Limits
 //
 //   - D8 is not re-checked at redemption (above). A client's own person who
-//     invited somebody and was lowered or removed since is not judged again,
-//     as B12 judges only primary staff; neither is an issuer deactivated since
-//     (operator holds only for an active person).
+//     invited somebody and was lowered, removed or deactivated since is not
+//     judged again, as B12 judges only primary staff. A primary-staff issuer
+//     deactivated or deleted since is judged as a removed one and places
+//     nobody (issuerMayPlace; TestADeactivatedPrimaryStaffInviterPlacesNobody).
 //   - The invitee who opens a lapsed invitation is told it can no longer be
 //     accepted (component/identity/web, identity.ErrInvitationLapsed re-exports
 //     ErrAccountInvitationLapsed so the page tells it from a failed read); the

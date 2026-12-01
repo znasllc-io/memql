@@ -558,3 +558,27 @@ func TestSomebodyElseInTheAccountCannotArmARuleWhoseOwnerIsOutside(t *testing.T)
 		t.Fatalf("acme's owner arming dev's rule answered %v, want it refused (owner or developer only)", err)
 	}
 }
+
+// TestAnybodyWhoReadsARuleFiresItAsThemselvesByACallOfTheBuiltin pins a LIMIT
+// the texts used to deny (Review R3, finding F6): the fire builtin is not
+// gated on its caller, so anybody who can read a rule can call it directly,
+// with an event of their own, and fire the rule as themselves, unmarked:
+// acme's owner, who reads acme's rules through the account, does so in their
+// own session, and the message goes out in their name, not the rule owner's.
+// This is what such a call did before client approval; only the owner's own
+// firing outside their session is lent the rule's account
+// (TestOnlyTheRulesOwnFiringIsMarked). Gating the builtin to the authored
+// runtime is not done here.
+func TestAnybodyWhoReadsARuleFiresItAsThemselvesByACallOfTheBuiltin(t *testing.T) {
+	c := newRuleCast(t)
+	if _, err := c.eng.Execute(ownSession(t, c.clientOwner, auth.Role("viewer")), c.fireCall(t, "b9b-todo-by-hand-"+c.suffix)); err != nil {
+		t.Fatalf("acme's owner calling the fire builtin in their own session: %v; want the rule fired as them", err)
+	}
+	if got := c.sender.count(); got != 1 {
+		t.Fatalf("a direct call by somebody who reads the rule sent %d messages, want 1", got)
+	}
+	deliveries := c.ruleDeliveries(t)
+	if len(deliveries) != 1 || memql.BareShortId(str(deliveries[0], "ownerUserId")) != c.clientOwner {
+		t.Fatalf("the rule's deliveries: %v; want one in the caller's own name, %s", deliveries, c.clientOwner)
+	}
+}

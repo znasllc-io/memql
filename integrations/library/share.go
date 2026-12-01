@@ -397,7 +397,9 @@ func (i *Integration) handleShareFile(ctx context.Context, args map[string]any, 
 	// their own name (validateContentPlacement), and this notice is a new row
 	// filed in that account as them. It is the server's bookkeeping in their
 	// name, for a file the boundary has just found them able to read, and the
-	// account is the engine's own read of the row in hand.
+	// account is the engine's own read of the row in hand. The gate's list
+	// counts this file's one call of the mark (unattended_callers_test.go at the
+	// repository root); another is the owner's decision.
 	// Regression: TestAViewerOfTheAccountReceivesTheShare.
 	// ponytail: one notice write per member, in this request; a group of
 	// hundreds is hundreds of writes -- batch them if groups grow that large.

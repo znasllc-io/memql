@@ -24,8 +24,10 @@
 //     took the concept off the owner-stamping gate's exemption list.
 //   - `enqueueCampaignSend` / `updateSendJob` / `recordSuppression` write the
 //     two clusterOwner-tier engine concepts. They take no actor: their rows
-//     have no owner, and reaching them at all requires the engine's own
-//     operator identity.
+//     have no owner. The two send-queue writes are also @serverOnly, because
+//     the tier admits the cluster owner's own session and the operator
+//     credential, and a job either wrote would be carried out under the
+//     owner and account it names (Review R3, finding F2).
 //
 // `scheduleCampaign` NO LONGER records an intent nothing acts on (memql#3459).
 // It is still an ordinary owned-tier write of the time and the status -- but it
@@ -641,8 +643,18 @@ mutation delivery recordCampaignDelivery {
 /// than being required, so every existing caller is unchanged and the shortest spelling is still the
 /// one that sends now. A 'scheduled' job is inert until the worker promotes it.
 ///
-/// clusterOwner tier, so no actor and no owner stamp: these rows have no owner, and reaching them at
-/// all requires the engine's own operator identity.
+/// clusterOwner tier, so no actor and no owner stamp: these rows have no owner. @serverOnly, because
+/// the tier alone does not keep a caller out: the cluster owner's own session passes it, and so does
+/// the operator credential, and either could otherwise queue a job naming any campaign, owner and
+/// account, which the drain then carries out under that owner's authority, marked for that account
+/// (Review R3, finding F2: from outside a client's account while account recording is off, when the
+/// row records no account for the client boundary to judge). The store's EnqueueSend stamps internal
+/// origin for its three callers, each of which takes the owner and account off a campaign row it
+/// holds: campaignStartSend and campaignScheduleSend read it under the caller's own actor, and a
+/// series' next occurrence reads or writes it under the series owner's borrowed authority.
+/// SCOPING TO actor.userId IS NOT THE FIX: a job has no owner to scope by, and the person who starts
+/// a send is not the person the job names, whose authority the drain borrows.
+@serverOnly
 mutation sendJob enqueueCampaignSend {
   args {
     templateSnapshot object
@@ -670,7 +682,13 @@ mutation sendJob enqueueCampaignSend {
 }
 
 /// ENGINE: stamp a send job's progress or lifecycle transition. Called by the drain worker after
-/// each batch and on every terminal outcome. clusterOwner tier.
+/// each batch and on every terminal outcome, and by campaignPauseSend, campaignResumeSend, the
+/// schedule's promotion and the provider counter repair. clusterOwner tier, and @serverOnly for
+/// enqueueCampaignSend's reason: a caller who could write it could re-queue a paused, failed or
+/// finished job, which the drain would resume under the owner and account the job names. The store's
+/// UpdateJob stamps internal origin. SCOPING TO actor.userId IS NOT THE FIX, for enqueueCampaignSend's
+/// reason: a job has no owner, and the actor pausing or resuming a send is not the person it names.
+@serverOnly
 mutation sendJob updateSendJob {
   args {
     versionTime datetime
@@ -1051,7 +1069,8 @@ mutation senderIdentity setSenderIdentityStatus {
 /// SCOPING TO actor.userId IS NOT THE FIX: there is no actor to scope by. The HTTP callers are an
 /// unauthenticated mail client fetching an image and an unauthenticated browser following a
 /// redirect, so actor.userId is empty for every legitimate call, and a self-scoped filter would
-/// match nothing while looking correct. The owner comes out of the signed token, not the request.
+/// match nothing while looking correct. The owner is read off the send job of the campaign the
+/// signed token names (CampaignOwnerAndAccountForSend), never off the request.
 @actor
 @serverOnly
 mutation engagementEvent recordEngagementEvent {
@@ -1073,10 +1092,11 @@ mutation engagementEvent recordEngagementEvent {
       )
       ownerUserId: actor.userId
       occurredAt: args.occurredAt ?? now
-      // Copied from the parent CAMPAIGN by the tracking handler (epic
-      // memql#5165, section J), out of the same signed token the owner
-      // comes from -- never from the request, which is an unauthenticated
-      // mail client.
+      // The parent CAMPAIGN's account (epic memql#5165, section J), read by
+      // the tracking handler off the same send job the owner comes from: the
+      // job of the campaign the signed token names, which only the engine
+      // writes (both of its writes are @serverOnly) -- never from the
+      // request, which is an unauthenticated mail client.
       accountId: args.accountId ?? ""
     }
   }

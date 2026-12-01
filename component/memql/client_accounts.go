@@ -125,12 +125,15 @@ func (e *MemQLEngine) resolveClientAccountRoles(ctx context.Context, userID stri
 // boundary judges. The account read stays whole, because it is one row per
 // account and every active account must be asked whether it names the person
 // as its owner.
+//
+// Under accountAuthorityLock it reads on the lock holder's transaction
+// (authorityReader, authority_tx.go says why).
 func (e *MemQLEngine) readClientAccountRoles(ctx context.Context, userID string) (map[string]auth.AccountRole, error) {
 	out := map[string]auth.AccountRole{}
 	if e == nil {
 		return out, nil
 	}
-	db := e.database()
+	db := e.authorityReader(ctx)
 	if db == nil {
 		return out, nil
 	}

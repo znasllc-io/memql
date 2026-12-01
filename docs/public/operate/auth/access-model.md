@@ -1139,7 +1139,8 @@ allowed set gains that account for that work (`TestUnattendedWorkReachesItsOwnAc
 - **Each component marks in one function**, and the account it names is read off a row
   in the same call, signed into a link the server made, or read by the engine itself
   (`RecordedAccountOfRow`). What the mark is and why is `component/auth/unattended.go`;
-  which functions mark, how many call sites each has and why is the gate's list,
+  which functions mark, which functions their callers go through to get the same marked
+  borrow, how many call sites each has and why is the gate's list,
   `TestOnlyTheServersOwnEntryPointsMarkUnattendedWork` (`unattended_callers_test.go`).
   This page keeps no second list.
 - **What one person asked for, for themselves, is not marked, on purpose**: a single
@@ -1333,7 +1334,11 @@ Each route that did not pass through the row rules asks the same question.
 - **A client account's people list** (`groupPeople`) is shown to its managers and the
   primary owner only, and Fleet's share directory names no group of a client account
   the caller is not in (`TestGroupPeopleOfAClientAccount`,
-  `TestTheShareDirectoryNamesNoGroupOfAClientTheCallerIsNotIn`).
+  `TestTheShareDirectoryNamesNoGroupOfAClientTheCallerIsNotIn`). Both rules are for
+  the people the boundary judges: a client's own people, a role scoped to one
+  organization and the operator credential are answered as before client approval
+  (`TestGroupPeopleIsAsBeforeForPeopleTheBoundaryDoesNotJudge`,
+  `TestTheShareDirectoryIsAsBeforeForPeopleTheBoundaryDoesNotJudge`).
 - **A Library share** of a client's file stops at the boundary
   ([Library](../library.md)).
 - **A run's trace** is read only by whoever may read the run, and an unreadable run
@@ -1881,7 +1886,10 @@ itself:
   the rule an invitation from outside the account already met), and
   `account_invitation_lapsed` is recorded in the audit trail
   (`TestAnIssuerRemovedFromTheAccountPlacesNobody`,
-  `TestThePrimaryAccountDoesNotJudgeTheInvitationsIssuer`). The rank rule itself
+  `TestThePrimaryAccountDoesNotJudgeTheInvitationsIssuer`). Primary staff are
+  known by their stored role whether or not they are still active, so one
+  deactivated or deleted since is judged as a removed one
+  (`TestADeactivatedPrimaryStaffInviterPlacesNobody`). The rank rule itself
   is not checked again: an inviter lowered or removed since, or an owner replaced
   since, still places at the role named at issue (by construction; no test).
 - **An owner invitation that can no longer complete** (its inviter stopped being
@@ -2005,7 +2013,13 @@ them, counting both with the rows kept without an account
 are [rows with no account](#rows-with-no-account), still their owner's. The list
 keeps everybody it named, so a listed person placed and later removed acts in the
 primary account again. A read of the list that fails is a failed read, never a
-guess (`TestAFailedListReadStatesNoAccount`). The default is narrowed, not deleted:
+guess (`TestAFailedListReadStatesNoAccount`). So is a read of a row owner's role:
+the assignment's batch fails and writes nothing, where it used to file the row
+under the primary account as an owner nobody could resolve, and the job judges
+nothing on a node that has not loaded the role catalog, without which a person
+stored as viewer or user reads as nobody
+(`TestAnOwnerWhoseRoleCannotBeReadFailsTheAssignmentBatch`,
+`TestTheAssignmentWaitsForTheRoleCatalog`). The default is narrowed, not deleted:
 once everybody on the list is placed it answers for nobody, and its code goes in a
 later release, after production's list is read empty.
 
