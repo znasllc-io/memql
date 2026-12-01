@@ -2202,7 +2202,8 @@ Regression tests (`integrations/calls/transcript_delivery_db_test.go`):
 `TestCancelledRequestIsNotSent`, `TestTranscriptMailHasItsOwnBudget`,
 `TestLongTranscriptSplitsIntoNumberedParts`, `TestTranscriptMailBody`,
 `TestPurgeRequestsAreMarkedAfterThePurge`, `TestTranscribedInvitationSaysSo` and
-`TestThePassSendsThroughTheInstallationsEmail`; the automation's recipe in `component/automations/steps/automation_calls_transcripts_corpus_test.go`
+`TestThePassSendsThroughTheInstallationsEmail`; the automation's recipe in
+`component/automations/steps/automation_calls_transcripts_corpus_test.go`
 (`TestDeliverCallTranscriptsHandsEachPurgeOver`) and its placement in
 `app/automation_schedule_placement_test.go` (`TestCallTranscriptDeliveryRunsOnlyOnElectedBFF`).
 Known limitations: a copy whose parts are composed by two engine versions (a release deployed
