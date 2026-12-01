@@ -11,6 +11,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/uptrace/bun"
 	"github.com/znasllc-io/memql/component/memql"
 	"github.com/znasllc-io/memql/component/secret"
 	"github.com/znasllc-io/memql/integrations/email"
@@ -67,6 +68,7 @@ func init() {
 		integration := New(Deps{
 			Engine:              engineAdapter{pctx.Engine},
 			GateDB:              pctx.GateDB,
+			BunDB:               pctx.BunDB,
 			ResolveSystemSecret: pctx.ResolveSystemSecret,
 			Logger:              pctx.Logger,
 			MailSender:          mailSenderFor(pctx.Engine),
@@ -120,8 +122,10 @@ func engineReady(engine memql.IntegrationEngineAccess) <-chan struct{} {
 // the installation's email sender for the integration's own service (mailSenderFor); nil
 // means that service sends no mail, which is a test's choice, never production's.
 type Deps struct {
-	Engine              Engine
-	GateDB              func() *sql.DB
+	Engine Engine
+	GateDB func() *sql.DB
+	// BunDB is the capacity ledger's database (PluginContext.BunDB); nil means none.
+	BunDB               func() *bun.DB
 	ResolveSystemSecret func(ctx context.Context, name string) (string, error)
 	Logger              *slog.Logger
 	Random              io.Reader
@@ -194,6 +198,7 @@ func New(d Deps) *Integration {
 		clock:  d.Now,
 	}
 	i.store.platformDB = d.GateDB
+	i.store.ledgerDB = d.BunDB
 	if i.logger == nil {
 		i.logger = slog.Default()
 	}

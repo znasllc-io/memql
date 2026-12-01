@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/uptrace/bun"
 	"github.com/znasllc-io/memql/component/auth"
 	langparser "github.com/znasllc-io/memql/component/language/parser"
 	"github.com/znasllc-io/memql/component/memql"
@@ -123,8 +124,10 @@ type Store struct {
 	turnTimers      *workflowTurnTimers
 	resourceChanges *resourceChanges
 	platformDB      func() *sql.DB
-	engine          Engine
-	secrets         func(ctx context.Context, name string) (string, error)
+	// ledgerDB is the capacity ledger's database (capacity_store.go); nil means none.
+	ledgerDB func() *bun.DB
+	engine   Engine
+	secrets  func(ctx context.Context, name string) (string, error)
 	// logger says when the engine's read of a site's account failed (saveMediaSignals).
 	// New sets it; nil is quiet.
 	logger *slog.Logger
