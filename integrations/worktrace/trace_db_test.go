@@ -10,7 +10,7 @@ package worktrace
 // The cast, all under one run's prefix:
 //
 //	member    viewer, owns the run, recorded under client account C
-//	cowner    owner (a cluster owner), placed in C by an approved membership
+//	cowner    owner (a cluster owner), placed in C as a Viewer by an approved membership
 //	own2      owner, in no client account
 //	stranger  viewer, in another client account, D
 //	c-owner   viewer, the owner of C and of D
@@ -198,11 +198,13 @@ func TestATraceIsReadOnlyByWhoeverMayReadTheRun(t *testing.T) {
 		require.Contains(t, got.Timeline, "found three sources", "%s reads its observation", who)
 	}
 	whole("the run's owner", x.trace(x.ownSession("member", auth.RoleReader), runID))
-	whole("a cluster owner the run's account admitted", x.trace(x.ownSession("cowner", auth.RoleOwner), runID))
 	whole("the cluster acting for itself", x.trace(auth.ContextWithSystemActor(context.Background(), "work-trace-test"), runID))
 
 	// Refused, and answered exactly as an id that names no run is.
 	notFound := unknownAnswer(t, runID)
+	require.Equal(t, notFound, x.trace(x.ownSession("cowner", auth.RoleOwner), runID),
+		"a cluster owner the run's client account placed reads no trace of a member's run either: inside the account the "+
+			"cluster-owner arm does not apply to him, and a run is its owner's to a client's own Viewer (client approval, final fix wave)")
 	require.Equal(t, notFound, x.trace(x.ownSession("own2", auth.RoleOwner), runID),
 		"a cluster owner outside the run's client account reads no trace of it, and is told nothing the unknown id is not")
 	require.Equal(t, notFound, x.trace(x.ownSession("stranger", auth.RoleReader), runID),
@@ -210,4 +212,14 @@ func TestATraceIsReadOnlyByWhoeverMayReadTheRun(t *testing.T) {
 	unknown := "v1:work:run:" + x.id("nothing")
 	require.Equal(t, unknownAnswer(t, unknown), x.trace(x.ownSession("cowner", auth.RoleOwner), unknown),
 		"the unknown id's own answer, which the refusals above match")
+
+	// A run recorded under the primary account is a cluster owner's to read, as
+	// before: the cluster-owner arm still applies there.
+	selfRun := "v1:work:run:" + x.id("self-run")
+	x.insert(memorynodes.ConceptWorkRun, selfRun, base, map[string]any{
+		"ownerUserId": owner, "accountId": "self", "status": RunStatusSucceeded, "automationName": "Primary work",
+	})
+	got := x.trace(x.ownSession("own2", auth.RoleOwner), selfRun)
+	require.Equal(t, selfRun, got.RunID, "a cluster owner reads the trace of a run of the primary account")
+	require.True(t, got.Complete, "to its end")
 }

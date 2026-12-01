@@ -232,6 +232,17 @@ func clientFolder(t *testing.T) []byte {
 	return streamRow(t, map[string]any{"ownerUserId": userRef("member"), "accountId": "client", "name": "Plans"})
 }
 
+// clientSharedFile is a file of the client's member shared with the client
+// account by the Library index row's list (account="accountIds"): a row the
+// account's people receive through the tier's account arm, so a primary person
+// receives it while the account has them and not after. A member's private
+// folder is no longer that row for the cluster owner: inside a client account
+// the tier's cluster-owner arm does not apply to him
+// (client_boundary_cluster_owner.go).
+func clientSharedFile(t *testing.T) []byte {
+	return streamRow(t, map[string]any{"ownerUserId": userRef("member"), "accountIds": []string{"client"}, "title": "Plans", "lens": "record", "kind": "note", "source": "upload"})
+}
+
 // Review Focus 5 of the plan. A primary person's stream on replica B delivers a
 // client's rows while the client has them, and stops within seconds of the
 // client's owner removing them on replica A, with no reconnect: the next window
@@ -243,7 +254,7 @@ func TestAStreamStopsDeliveringAClientsRowsWhenThePersonIsRemovedOnAnotherReplic
 	a, b := streamReplicas(t)
 	seedSiteFor(t, a, "site-client", "client-owner", "client")
 	site := storedRow(t, a, conceptPlatformSite, "site-client")
-	folder := clientFolder(t)
+	shared := clientSharedFile(t)
 
 	own, ownActor := ownStream(t, b, context.Background(), "primary-owner", auth.RoleOwner)
 	bare, bareActor := b.SubscriptionRankContext(context.Background()), &auth.AccessContext{UserId: "primary-owner", Role: auth.RoleOwner}
@@ -256,7 +267,7 @@ func TestAStreamStopsDeliveringAClientsRowsWhenThePersonIsRemovedOnAnotherReplic
 		},
 	}
 	for name, admit := range streams {
-		require.Equal(t, SubscriptionAdmit, admit("v1:library:folder", "f-client", folder), "precondition (%s): primary-owner, a Developer of client, receives its folder", name)
+		require.Equal(t, SubscriptionAdmit, admit(conceptLibraryArtifact, "a-client", shared), "precondition (%s): primary-owner, a Developer of client, receives the file shared with it", name)
 		require.Equal(t, SubscriptionAdmit, admit(conceptPlatformSite, "site-client", site), "precondition (%s): and its site", name)
 	}
 
@@ -268,15 +279,15 @@ func TestAStreamStopsDeliveringAClientsRowsWhenThePersonIsRemovedOnAnotherReplic
 	}
 	for name, admit := range streams {
 		admit := admit
-		admitsWithin(t, SubscriptionDeny, name+": the client's folder after the removal on the other replica", func() SubscriptionAdmission {
-			return admit("v1:library:folder", "f-client", folder)
+		admitsWithin(t, SubscriptionDeny, name+": the client's shared file after the removal on the other replica", func() SubscriptionAdmission {
+			return admit(conceptLibraryArtifact, "a-client", shared)
 		})
 	}
 	// And it stays refused, across the next window too.
 	for name, admit := range streams {
 		admit := admit
-		staysFor(t, subscriptionBoundaryMaxAge+500*time.Millisecond, SubscriptionDeny, name+": the folder came back", func() SubscriptionAdmission {
-			return admit("v1:library:folder", "f-client", folder)
+		staysFor(t, subscriptionBoundaryMaxAge+500*time.Millisecond, SubscriptionDeny, name+": the shared file came back", func() SubscriptionAdmission {
+			return admit(conceptLibraryArtifact, "a-client", shared)
 		})
 	}
 }
@@ -316,11 +327,11 @@ func TestAStreamReadsMembershipAtMostOncePerWindow(t *testing.T) {
 	log := &streamStatements{}
 	b.database().AddQueryHook(log)
 	stream, access := ownStream(t, b, log.on(context.Background()), "primary-owner", auth.RoleOwner)
-	folder := clientFolder(t)
+	shared := clientSharedFile(t)
 
 	start := time.Now()
 	for i := 0; i < 200; i++ {
-		require.Equal(t, SubscriptionAdmit, AdmitSubscriptionRow(stream, access, "v1:library:folder", "f-client", folder))
+		require.Equal(t, SubscriptionAdmit, AdmitSubscriptionRow(stream, access, conceptLibraryArtifact, "a-client", shared))
 	}
 	if time.Since(start) >= subscriptionBoundaryMaxAge {
 		t.Fatalf("the 200 events took %s, more than one window, so the count below would not measure one", time.Since(start))
@@ -329,7 +340,7 @@ func TestAStreamReadsMembershipAtMostOncePerWindow(t *testing.T) {
 
 	_, at := streamChild(t, stream)
 	time.Sleep(time.Until(at.Add(subscriptionBoundaryMaxAge + 100*time.Millisecond)))
-	require.Equal(t, SubscriptionAdmit, AdmitSubscriptionRow(stream, access, "v1:library:folder", "f-client", folder))
+	require.Equal(t, SubscriptionAdmit, AdmitSubscriptionRow(stream, access, conceptLibraryArtifact, "a-client", shared))
 	require.Equal(t, 2, log.naming(conceptIdentityGroupMembership), "the first event of the next window reads them again")
 }
 
@@ -392,9 +403,10 @@ func TestAPersonsOwnStreamReadsNoStoredRole(t *testing.T) {
 	log := &streamStatements{}
 	b.database().AddQueryHook(log)
 	folder := clientFolder(t)
+	shared := clientSharedFile(t)
 
 	own, actor := ownStream(t, b, log.on(context.Background()), "primary-owner", auth.RoleOwner)
-	require.Equal(t, SubscriptionAdmit, AdmitSubscriptionRow(own, actor, "v1:library:folder", "f-client", folder))
+	require.Equal(t, SubscriptionAdmit, AdmitSubscriptionRow(own, actor, conceptLibraryArtifact, "a-client", shared))
 	child, _ := streamChild(t, own)
 	require.NotNil(t, child, "a judged stream answers from its child memo")
 	require.False(t, storedRoleAsked(context.WithValue(context.Background(), accountScopeMemoKey{}, child), "primary-owner"), "a person's own stream asked for their stored role")
@@ -403,7 +415,7 @@ func TestAPersonsOwnStreamReadsNoStoredRole(t *testing.T) {
 
 	log.reset()
 	notTheirs := b.SubscriptionRankContext(log.on(context.Background()))
-	require.Equal(t, SubscriptionAdmit, AdmitSubscriptionRow(notTheirs, actor, "v1:library:folder", "f-client", folder))
+	require.Equal(t, SubscriptionAdmit, AdmitSubscriptionRow(notTheirs, actor, conceptLibraryArtifact, "a-client", shared))
 	require.Equal(t, 1, log.storedRoleReads(), "control: the same actor on a stream that does not carry their session reads the stored role")
 
 	log.reset()
@@ -445,7 +457,7 @@ func TestAFailedRoleReadOnAJudgedStreamLastsOneWindow(t *testing.T) {
 	_, b := streamReplicas(t)
 	log := &streamStatements{}
 	b.database().AddQueryHook(log)
-	folder := clientFolder(t)
+	shared := clientSharedFile(t)
 	selfFolder := streamRow(t, map[string]any{"ownerUserId": userRef("member"), "accountId": "self", "name": "Primary"})
 
 	for _, tc := range []struct {
@@ -467,7 +479,7 @@ func TestAFailedRoleReadOnAJudgedStreamLastsOneWindow(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			stream, access := tc.stream()
 			log.arm(conceptIdentityUser)
-			require.Equal(t, SubscriptionDeny, AdmitSubscriptionRow(stream, access, "v1:library:folder", "f-client", folder), "the event whose read failed")
+			require.Equal(t, SubscriptionDeny, AdmitSubscriptionRow(stream, access, conceptLibraryArtifact, "a-client", shared), "the event whose read failed")
 			require.Equal(t, 1, log.failures(), "precondition: exactly one user-row read failed")
 			child, at := streamChild(t, stream)
 			require.NotNil(t, child)
@@ -475,11 +487,11 @@ func TestAFailedRoleReadOnAJudgedStreamLastsOneWindow(t *testing.T) {
 				if time.Since(at) >= subscriptionBoundaryMaxAge {
 					t.Fatal("the window ended before the events meant to fall in it were admitted")
 				}
-				require.Equal(t, SubscriptionDeny, AdmitSubscriptionRow(stream, access, "v1:library:folder", "f-client", folder), "an event in the failed window")
+				require.Equal(t, SubscriptionDeny, AdmitSubscriptionRow(stream, access, conceptLibraryArtifact, "a-client", shared), "an event in the failed window")
 				require.Equal(t, tc.self, AdmitSubscriptionRow(stream, access, "v1:library:folder", "f-self", selfFolder), "the primary account's folder in the failed window")
 			}
 			time.Sleep(time.Until(at.Add(subscriptionBoundaryMaxAge + 100*time.Millisecond)))
-			require.Equal(t, SubscriptionAdmit, AdmitSubscriptionRow(stream, access, "v1:library:folder", "f-client", folder), "the first event after the window")
+			require.Equal(t, SubscriptionAdmit, AdmitSubscriptionRow(stream, access, conceptLibraryArtifact, "a-client", shared), "the first event after the window")
 			require.Equal(t, SubscriptionAdmit, AdmitSubscriptionRow(stream, access, "v1:library:folder", "f-self", selfFolder))
 		})
 	}

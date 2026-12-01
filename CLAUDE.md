@@ -1505,6 +1505,10 @@ outside the account does not read the site they built there
 (`TestTheBoundarySqlMatchesTheRowGate`, `TestARecordAPersonMadeInAClientAccountIsNotTheirOwnRow`).
 Writes are judged twice (the stored row ahead of the guard's escapes; the row to store
 held to accounts they are in at Member or above); internal origin lifts neither.
+On a row recorded under a client account the tier's cluster-owner read arm and the
+guard's cluster-owner escape do not apply to a judged person
+(`client_boundary_cluster_owner.go`): a placed primary owner reads and changes what the
+account's own member at that role does.
 Inside a client account only the ROLE it gave binds a primary person, not its app list
 (`TestAPlacedPrimaryDeveloperOpensWhatTheirClusterRoleHolds`, the stated limit); a
 client group's grants bind them only in decisions about that account (`GroupsBinding`

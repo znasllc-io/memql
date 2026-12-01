@@ -53,12 +53,15 @@ package memql
 // per event), so Calendar taken away on another replica stops reaching an open
 // stream at its next event.
 //
-// THE CACHE. A bound read's key carries a digest of the accounts the reader may
-// read (calendarFingerprint, planCacheSignature), from the same memoised list
-// the predicate was lowered from (calendarReadAccounts). An unbound read keys on
-// the organization fingerprint, which asks app:calendar of every account in the
-// reader's scope (organizationAuthorizationFingerprint), so Calendar granted or
-// taken away moves both keys without anything to invalidate.
+// THE CACHE. A read's key carries a digest of the accounts the reader may read
+// (calendarFingerprint, planCacheSignature), from the same memoised list the
+// predicate was lowered from (calendarReadAccounts): a bound read's because it
+// carries the node, and an unbound read's because the row gate applies the rule
+// to every event it returns. So a place or Calendar given or taken away moves
+// both keys without anything to invalidate. The organization fingerprint, which
+// asks app:calendar of every account in the reader's scope, does not stand in
+// for the term: it does not move when a person already in an account's scope
+// is given a place there (TestAnUnboundReadOfTheSharedCalendarMissesOnceAPlaceIsGiven).
 //
 // THE ACCOUNT ARM SHARES WITH THE WHOLE ACCOUNT. The tier's account arm
 // withholds a developer peer's rows (privateAccountPredicate, accountAdmitsRow).
@@ -286,9 +289,10 @@ func calendarRowAllowed(ctx context.Context, concept, id string, payload []byte)
 // calendarFingerprint identifies the read rule's answer for the result cache:
 // "" for an actor the rule does not bind, whose keys therefore stay what they
 // were, and otherwise a digest of the person and every account whose calendar
-// they may read. Being given Calendar in an account, losing it, or losing the
-// place itself changes what they may read without changing who they are or
-// writing the kind, so the next read must miss.
+// they may read. Being given Calendar in an account, losing it, or being given
+// or losing the place itself changes what they may read without changing who
+// they are or writing the kind, so the next read must miss, bound or unbound:
+// planCacheSignature puts the term on both.
 func (e *MemQLEngine) calendarFingerprint(ctx context.Context) string {
 	if !calendarRuleBinds(ctx) {
 		return ""

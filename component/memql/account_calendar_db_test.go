@@ -649,6 +649,47 @@ func TestTheCalendarKeyNamesTheCalendarsAPersonMayRead(t *testing.T) {
 	require.Equal(t, start, hits(), "and was not answered from the cache")
 }
 
+// An unbound read of the shared calendar carries no calendar node, and the
+// rule still decides its rows in the row gate, so its key carries the
+// calendar's term as a bound read's does (review R1, finding F2; final fix
+// wave FW-A, item 2). teammate is in the account's scope through a custom
+// group of it and holds no place in it: being placed changes the calendar's
+// answer and neither their scope nor any decision the organization fingerprint
+// asks, so before the term an unbound read cached without the event was served
+// after the place, still without it, until the entry expired.
+func TestAnUnboundReadOfTheSharedCalendarMissesOnceAPlaceIsGiven(t *testing.T) {
+	e := calendarCast(t)
+	require.NoError(t, publishCalendarEvent(t, e, ownSession(t, e, "client-owner", clientOwnerRole), "client", "e-unbound", "Unbound"))
+	raw := rawRead(accountCalendarConcept)
+	plan, err := e.parseWithFunctions(raw, e.functions, nil, false)
+	require.NoError(t, err)
+	require.True(t, planIsUnbound(plan), "precondition: the raw read binds no concept")
+	require.False(t, treeHasCalendarRule(plan.Root), "precondition: so it carries no calendar node")
+	key := func(ctx context.Context) string {
+		return e.planCacheSignature(contextWithAccountScopeMemo(ctx, e), plan)
+	}
+	teammate := func() context.Context { return ownSession(t, e, "teammate", auth.RoleWriter) }
+	hits := func() float64 { return metrics.ResultCacheQueryReadValue("", true) }
+
+	before := key(ownSessionContext(t, context.Background(), "teammate", auth.RoleWriter))
+	require.False(t, rootsVisibleTo(t, e, teammate(), raw)["e-unbound"], "precondition: no place, no calendar")
+	start := hits()
+	require.False(t, rootsVisibleTo(t, e, teammate(), raw)["e-unbound"])
+	require.Equal(t, start+1, hits(), "precondition: the second unbound read is answered from the cache")
+
+	placeStaff(t, e, "client", "teammate", auth.AccountMember)
+	require.True(t, calendarWindow(t, e, teammate(), "client")["e-unbound"], "placed, a bound read shows the event")
+	start = hits()
+	require.True(t, rootsVisibleTo(t, e, teammate(), raw)["e-unbound"], "placed, the unbound read shows the event, not the entry cached before the place")
+	require.Equal(t, start, hits(), "and was not answered from the cache")
+
+	// The key: the calendar's term, moving with the place, for a person the
+	// rule binds; an actor the rule does not bind keeps the key it had.
+	require.True(t, hasCalendarTerm(before), "an unbound read by a person the rule binds carries the calendar's term: %q", before)
+	require.NotEqual(t, before, key(ownSessionContext(t, context.Background(), "teammate", auth.RoleWriter)), "the unbound read's key moved with the place")
+	require.False(t, hasCalendarTerm(key(operatorCredential())), "the operator credential's unbound read gains no calendar term")
+}
+
 // A live event of the shared calendar reaches a stream only when its person
 // may read the event now.
 func TestALiveCalendarEventReachesOnlyItsCalendarUsers(t *testing.T) {

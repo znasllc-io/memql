@@ -124,6 +124,19 @@ Rows with no account have a rule of their own
   trusted Go is writing, and the actor is still the person
   (`TestTheClusterOwnerEscapeDoesNotOpenAClientsRows`, `TestRankDoesNotOpenAClientsRows`,
   `TestAPrimaryPersonCannotEditAClientsRowThroughTheClusterOwnerEscape`).
+- **Inside a client account the cluster-owner arm and escape do not apply.** For a
+  judged person, on a row recorded under a client account, `enforceRowAuthzOnPlan`
+  ANDs a node onto every cluster-owner leaf of the tier (`holdClusterOwnerArm`), the
+  row gate asks the same lowered expression before the arm admits a row, and the
+  write guard takes no cluster-owner escape for such a stored row
+  (`clusterOwnerEscapeHeld`), so they read and change what a client's own member at
+  the role the account gave does. It covers every kind with the arm or the escape
+  whose rows record an account, the boundary's kinds and the `v1:calendar:` kinds;
+  the primary account's rows and rows with no account are untouched, and so is
+  everybody the boundary does not judge, internal origin included
+  (`component/memql/client_boundary_cluster_owner.go`;
+  `TestAPlacedPrimaryPersonReadsWhatAClientsOwnMemberAtTheSameRoleReads`,
+  `TestAPlacedPrimaryPersonChangesWhatAClientsOwnMemberAtTheSameRoleChanges`).
 - **A person's own row is never hidden from them** (`ownRowField`): an owned kind
   whose owner is a named field and that is not an organization's. An organization's
   row, built or record, and the server's record of a site (a call's rows, an
@@ -800,7 +813,9 @@ one. Read the behaviour off these files, not off prose:
 Escapes from the **write** guard are enumerated in exactly one place
 (`rowAuthzWriteEscape`): internal origin stamped per-write by an
 allow-listed package, and cluster owner. Nothing else. `admin` is
-deliberately not among them.
+deliberately not among them. The guard does not take the cluster-owner one
+for a person the client boundary judges on a stored row recorded under a
+client account (`clusterOwnerEscapeHeld`; see the client boundary above).
 
 **The read path has no such escape.** `enforceRowAuthzOnPlan` takes no
 context, so filter injection cannot be waived for a trusted caller. That

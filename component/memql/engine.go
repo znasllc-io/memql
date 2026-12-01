@@ -1508,6 +1508,13 @@ func (e *MemQLEngine) planCacheSignature(ctx context.Context, plan *QueryPlan) s
 	// it gains it for all of them alike and so splits no entry
 	// (TestAnUndeclaredKindIsCutForAJudgedReaderOnly).
 	//
+	// The term also keys the CLUSTER-OWNER ARM INSIDE A CLIENT ACCOUNT
+	// (client_boundary_cluster_owner.go), which needs no term of its own: its
+	// node lowers by whether the boundary judges the caller, which this term
+	// states by being there, and by the role on the context, which the actor
+	// term carries on every read of a kind with a tier
+	// (TestTheClusterOwnerArmsKeyMovesWithTheJudgedAnswer).
+	//
 	// THE RULE FOR ROWS WITH NO ACCOUNT (client approval design, step 3;
 	// unplacedFingerprint) comes before it. The rule decides a row by the job's
 	// progress, read from this node's copy, and by whether it binds the reader,
@@ -1537,9 +1544,18 @@ func (e *MemQLEngine) planCacheSignature(ctx context.Context, plan *QueryPlan) s
 	// neither their scope nor their app decisions
 	// (TestTheCalendarKeyNamesTheCalendarsAPersonMayRead). The cluster's own
 	// actors and the operator credential, whom the rule does not bind, get no
-	// term. An unbound read carries no node; it keys on the organization
-	// fingerprint, which asks app:calendar per account.
-	if treeHasCalendarRule(plan.Root) {
+	// term.
+	//
+	// AN UNBOUND READ GETS THE TERM TOO. It carries no node, but the rule still
+	// decides its rows: the row gate asks calendarRowAllowed of every event it
+	// returns. Keyed without the term, it relied on the organization
+	// fingerprint, which does not move when a person whose scope already names
+	// an account is given a place in it, so an entry cached without the
+	// account's events was served after the place until it expired (review R1,
+	// finding F2; TestAnUnboundReadOfTheSharedCalendarMissesOnceAPlaceIsGiven).
+	// It costs one memoised calendarReadAccounts per unbound read of a person
+	// the rule binds, and nothing for anybody else.
+	if treeHasCalendarRule(plan.Root) || planIsUnbound(plan) {
 		if fp := e.calendarFingerprint(ctx); fp != "" {
 			signature = "calendar:" + fp + "\x1f" + signature
 		}

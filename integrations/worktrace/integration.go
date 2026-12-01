@@ -39,7 +39,11 @@
 // may see the run at all: its newest row goes through the per-row gate
 // (PluginContext.AdmitSourceRow), the run's composite owner tier and the
 // client boundary, so the trace is read by the run's owner, a cluster owner
-// whom the run's account admitted, and the cluster acting for itself. A run
+// when the run records the primary account or none, and the cluster acting
+// for itself. A cluster owner a client account placed does not read the trace
+// of a run recorded under it that is not theirs: inside the account the tier's
+// cluster-owner arm does not apply to them (component/memql
+// client_boundary_cluster_owner.go). A run
 // the caller may not see answers exactly what an unknown id answers, an empty
 // trace and never "forbidden", which would confirm the id exists.
 //
