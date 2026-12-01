@@ -169,7 +169,8 @@ func (s *Service) Schedule(ctx context.Context, sess callrules.Session, req call
 	}
 	owner := h.site.OwnerUserID
 	siteAccount := h.site.AccountID
-	if err := s.commerceAdultAllowed(ctx, h.site, h.row.KeyID); err != nil {
+	// Scheduling is ordinary hosting (see commerceHostAllowed).
+	if err := s.commerceHostAllowed(ctx, h.site, h.row.KeyID); err != nil {
 		return none, err
 	}
 	policy, err := s.store.PolicyFor(ctx, owner, siteAccount, h.site.SiteID)
@@ -727,6 +728,13 @@ func (s *Service) joinBooking(ctx context.Context, site callrules.SiteRef, sess 
 	if refused, err := s.openRefusal(ctx, site, b.KeyID, held, false); err != nil {
 		return refused, held.state(sess, site), err
 	}
+	// The booking's completed-age-check rule, asked before a media room is placed so a
+	// refusal takes no lock and opens no room; openGated asks it again under the gates.
+	if bookingNeedsAdultVerification(*b) {
+		if err := s.commerceAdultAllowed(ctx, site, b.KeyID); err != nil {
+			return callrules.JoinResult{}, held.state(sess, site), err
+		}
+	}
 	policy, err := s.store.PolicyFor(ctx, owner, siteAccount, site.SiteID)
 	if err != nil {
 		return callrules.JoinResult{}, held.state(sess, site), err
@@ -766,6 +774,31 @@ func (s *Service) joinBooking(ctx context.Context, site callrules.SiteRef, sess 
 		return callrules.JoinResult{}, opened.out, err
 	}
 	return result, opened.out, nil
+}
+
+// bookingNeedsAdultVerification says whether opening this booking keeps the
+// completed age check (memql-callkey docs/design/2026-11-29-age-check-scope.md,
+// "What needs the check"). A call booked through a public booking page: a standing
+// public page brings strangers to the host. A call an agent arranged: the booking is
+// the agent's act, not the host's own hosting. A call whose stored configuration
+// shares resources: resource sharing exists only to start external sources, which
+// keep the check, and the whole call is charged for it. A supervised family call:
+// the guardian's configuration keeps the check (familyConfigurationAllowed), and
+// asking it here refuses the opening before a media room is placed, where
+// commerceOpeningAllowed would refuse it only after placement. Every other booked
+// call opens on the host check. An unreadable stored configuration does not decide
+// here; the join's own decode refuses it. One helper, so the ungated and gated asks
+// cannot drift apart. Regressions: the opening tests in age_check_scope_db_test.go,
+// TestFamilyBookingOpeningRefusedBeforeMediaRoom among them.
+func bookingNeedsAdultVerification(b bookingRow) bool {
+	if b.PublicBooking != "" || b.DelegationID != "" {
+		return true
+	}
+	if b.UsageConfig == "" {
+		return false
+	}
+	c, err := decodeUsageConfig(b.UsageConfig)
+	return err == nil && (c.Resources || c.ParticipationMode == familyMode)
 }
 
 // bookingJoinRefusal is a join of a booking whose room is not open, refused by
@@ -850,6 +883,15 @@ func (s *Service) openGated(ctx context.Context, site callrules.SiteRef, b booki
 	}
 	if room, err := s.bookedRoom(fresh, owner, siteAccount, *current); err != nil || room != nil {
 		return opening{out: held.stateOf(ask.token, site), joinIn: room}, err
+	}
+	// The gated ask of bookingNeedsAdultVerification (joinBooking asks it first,
+	// ungated, so a refusal opens no media room); read fresh under the key and
+	// global gates already held. An already open room above joins without it, as it
+	// was admitted when it opened.
+	if bookingNeedsAdultVerification(*current) {
+		if err := s.commerceAdultAllowed(fresh, site, current.KeyID); err != nil {
+			return opening{}, err
+		}
 	}
 	if refused, err := bookingJoinRefusal(*current, now); err != nil {
 		return opening{result: refused, out: held.stateOf(ask.token, site)}, err

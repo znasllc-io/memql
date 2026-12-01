@@ -285,7 +285,9 @@ func (s *Service) workflowFacilitatorOptions(ctx context.Context, site callrules
 		if d.Status != "published" || grant != nil && !delegationAllowsSkill(grant, d.ID, d.Version) {
 			continue
 		}
-		result = append(result, callrules.WorkflowDefinition{ID: d.ID, Version: d.Version, Revision: d.Revision, Title: d.Title, Status: d.Status, RequiresInsights: d.RequiresInsights, Roles: d.Roles, Resources: d.Resources, Nodes: []callrules.WorkflowNode{}, Edges: []callrules.WorkflowEdge{}})
+		// A summary has no steps, so its age-check requirement is computed from the
+		// full definition here; a reader cannot recompute it from the summary.
+		result = append(result, callrules.WorkflowDefinition{ID: d.ID, Version: d.Version, Revision: d.Revision, Title: d.Title, Status: d.Status, RequiresInsights: d.RequiresInsights, RequiresAdultVerification: callrules.WorkflowNeedsAdultVerification(d), Roles: d.Roles, Resources: d.Resources, Nodes: []callrules.WorkflowNode{}, Edges: []callrules.WorkflowEdge{}})
 	}
 	return result, nil
 }

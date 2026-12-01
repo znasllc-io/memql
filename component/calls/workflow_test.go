@@ -1,6 +1,7 @@
 package calls
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -128,4 +129,74 @@ func TestWorkflowCombinedMuteDiscoveryHasOneExactBoundedOperation(t *testing.T) 
 	require.Equal(t, false, workflow["additionalProperties"])
 	require.ElementsMatch(t, []string{"action", "runId", "expectedRevision", "expectedEpoch", "idempotencyKey"}, workflow["required"])
 	require.Len(t, workflow["properties"], 6)
+}
+
+// The effective age-check requirement is the author's field or, whatever the
+// field says, a supervisor step, a declared source slot or a step naming
+// sources. WithEffectiveAdultVerification writes that answer into the field and
+// changes nothing else.
+func TestWorkflowNeedsAdultVerification(t *testing.T) {
+	cases := []struct {
+		name   string
+		change func(*WorkflowDefinition)
+		want   bool
+	}{
+		{"none", func(*WorkflowDefinition) {}, false},
+		{"field", func(d *WorkflowDefinition) { d.RequiresAdultVerification = true }, true},
+		{"supervisor step", func(d *WorkflowDefinition) {
+			d.Roles = append(d.Roles, WorkflowRole{ID: "supervisor", Label: "Supervisor"})
+			d.Nodes[0].Requirements.SupervisorRoleID = "supervisor"
+		}, true},
+		{"resource slot", func(d *WorkflowDefinition) {
+			d.Resources = []WorkflowResourceSlot{{ID: "camera", Label: "Camera", Kind: "camera", Source: "camera"}}
+		}, true},
+		{"node resource ids", func(d *WorkflowDefinition) { d.Nodes[0].Requirements.ResourceIDs = []string{"camera"} }, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			d := workflowTestDefinition()
+			c.change(&d)
+			require.Equal(t, c.want, WorkflowNeedsAdultVerification(d))
+			effective := WithEffectiveAdultVerification(d)
+			require.Equal(t, c.want, effective.RequiresAdultVerification)
+			want := d
+			want.RequiresAdultVerification = c.want
+			require.Equal(t, want, effective, "only the field changes")
+			require.Equal(t, c.want, WorkflowNeedsAdultVerification(effective), "the effective value is stable")
+		})
+	}
+}
+
+// The wire field is requiresAdultVerification, omitted when false, so a
+// definition without the requirement serializes as it did before the field.
+func TestWorkflowAdultVerificationFieldIsOmittedWhenFalse(t *testing.T) {
+	d := workflowTestDefinition()
+	raw, err := json.Marshal(d)
+	require.NoError(t, err)
+	require.NotContains(t, string(raw), "requiresAdultVerification")
+	d.RequiresAdultVerification = true
+	raw, err = json.Marshal(d)
+	require.NoError(t, err)
+	require.Contains(t, string(raw), `"requiresAdultVerification":true`)
+}
+
+// The UTCP manual reflects the definition DTO: an agent sees the field as an
+// optional boolean beside the required requiresInsights.
+func TestWorkflowManualDefinitionCarriesAdultVerification(t *testing.T) {
+	var found map[string]any
+	for _, value := range workflowUTCPTools("https://calls.example.test/agent") {
+		tool := value.(map[string]any)
+		if tool["name"] == "callkey_workflow_publish" {
+			found = tool
+		}
+	}
+	require.NotNil(t, found)
+	request := found["inputs"].(map[string]any)["properties"].(map[string]any)["request"].(map[string]any)
+	workflow := request["properties"].(map[string]any)["workflow"].(map[string]any)
+	definition := workflow["properties"].(map[string]any)["definition"].(map[string]any)
+	field, ok := definition["properties"].(map[string]any)["requiresAdultVerification"].(map[string]any)
+	require.True(t, ok, "the definition schema carries requiresAdultVerification")
+	require.Equal(t, "boolean", field["type"])
+	require.NotContains(t, definition["required"], "requiresAdultVerification")
+	require.Contains(t, definition["required"], "requiresInsights")
 }

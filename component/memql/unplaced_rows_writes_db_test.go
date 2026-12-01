@@ -270,12 +270,13 @@ func TestAnUndeclaredLeftoverIsRefusedToEverybodyButThePrimaryOwnerAndTheCluster
 // kind with an owner arm (a folder) and of one without (an attachment), a write
 // onto the row is accepted exactly when a read shows it.
 //
-// The read is asked of the row as the authority read returns it, with its own
-// createdAt, apart from the write's own read: the row gate's answer for the
-// stored row (admitRowAuthzNode) together with the rule's row half over that
-// same row (unplacedRowAllowed), which is what a read of it asks once the rule
-// is wired into reads. A write that judged the row by any other time than its
-// newest version's would disagree on one of the two ages.
+// The read is the row gate of every read (admitRowAuthzNode, through
+// gateAdmitsStored), asked of the row as the authority read returns it, with
+// its own createdAt, apart from the write's own read. Since Task D2 that gate
+// asks the rule's row half (unplacedRowAllowed) after the kind's tier, so it is
+// the whole of what a read of the row decides. A write that judged the row by
+// any other time than its newest version's would disagree on one of the two
+// ages.
 func TestTheWriteAndTheReadAgree(t *testing.T) {
 	e, vt := unplacedWritesCast(t)
 	rows := []struct {
@@ -305,9 +306,7 @@ func TestTheWriteAndTheReadAgree(t *testing.T) {
 		for r, row := range rows {
 			id := fmt.Sprintf("agree-%d-%d", a, r)
 			row.plant(t, e, id, row.at)
-			stored := unplacedWriteNewest(t, e, row.kind, id)
-			read := gateAdmitsStored(t, e, actor.ctx(), row.kind, id) &&
-				unplacedRowAllowed(contextWithAccountScopeMemo(actor.ctx(), e), stored)
+			read := gateAdmitsStored(t, e, actor.ctx(), row.kind, id)
 			err := writeOn(e, actor.ctx(), row.edit(id))
 			require.Equal(t, read, err == nil, "%s on %s written at %s: the read admits it %v, the write answered %v", actor.name, row.kind, row.at, read, err)
 			refusedSomewhere = refusedSomewhere || !read
@@ -321,10 +320,12 @@ func TestTheWriteAndTheReadAgree(t *testing.T) {
 	// answers as that read did, though the job moved on in between. A request
 	// that begins after the node read the later pass judges by it.
 	unplacedWriteFolder(t, e, "folder-one-request", vt.Add(time.Minute))
-	stored := unplacedWriteNewest(t, e, "v1:library:folder", "folder-one-request")
 	request := ownSession(t, e, "own2", auth.RoleOwner)
-	require.True(t, unplacedRowAllowed(request, stored), "own2 reads a row the job has not judged")
-	seedVerifiedThrough(t, e, "v1:library:folder", vt.Add(2*time.Minute))
+	require.True(t, gateAdmitsStored(t, e, request, "v1:library:folder", "folder-one-request"), "own2 reads a row the job has not judged")
+	// A later pass that has judged the row: the rule cuts at the pass's time
+	// less the job's late-commit slack (unplacedCut), so the pass is placed a
+	// minute past the row plus that slack.
+	seedVerifiedThrough(t, e, "v1:library:folder", vt.Add(2*time.Minute+assignmentLateCommitSlack))
 	require.NoError(t, e.refreshUnplacedRowState(context.Background(), e.database()))
 	require.ErrorIs(t, writeOn(e, ownSession(t, e, "own2", auth.RoleOwner), renameFolderCall("folder-one-request", "Renamed in the next request")),
 		ErrUnplacedRowRefused, "a request that began after the later pass was read")

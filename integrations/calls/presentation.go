@@ -81,7 +81,8 @@ func (s *Service) workflowPresentation(ctx context.Context, site callrules.SiteR
 			return accountRefusal("presentation_revision_conflict")
 		}
 		if req.Action == "presentation_set" {
-			if e = s.workflowEntitlement(ctx, site, room); e != nil {
+			// The run's pinned definition decides the account check (workflowEntitlement).
+			if e = s.workflowEntitlement(ctx, site, room, &v.Run.Definition); e != nil {
 				return e
 			}
 			n, ok := callrules.WorkflowNodeByID(v.Run.Definition, v.Run.NodeID)

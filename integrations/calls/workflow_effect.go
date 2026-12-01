@@ -162,7 +162,9 @@ func (s *Service) workflowPrepareMute(ctx context.Context, site callrules.SiteRe
 	if !slices.Contains(legal, targetNode) {
 		return accountRefusal("workflow_branch_required")
 	}
-	if err := s.workflowEntitlement(ctx, site, room); err != nil {
+	// The run's pinned definition decides the account check (workflowEntitlement),
+	// here and again after the provider read below.
+	if err := s.workflowEntitlement(ctx, site, room, &r.Definition); err != nil {
 		return err
 	}
 	if err := s.workflowPinResourceLeases(ctx, site, room, r, targetNode); err != nil {
@@ -198,7 +200,7 @@ func (s *Service) workflowPrepareMute(ctx context.Context, site callrules.SiteRe
 	if err = s.workflowAgentVersionAllowed(ctx, site, held.KeyID, room, req, r); err != nil {
 		return err
 	}
-	if err = s.workflowEntitlement(ctx, site, room); err != nil {
+	if err = s.workflowEntitlement(ctx, site, room, &r.Definition); err != nil {
 		return err
 	}
 	now := s.now()
@@ -383,7 +385,8 @@ func (s *Service) workflowMuteAuthority(ctx context.Context, site callrules.Site
 			}
 		}
 	}
-	return s.workflowEntitlement(ctx, site, room)
+	// The run's pinned definition decides the account check (workflowEntitlement).
+	return s.workflowEntitlement(ctx, site, room, &v.Run.Definition)
 }
 
 // A persisted per-track claim is the dispatch linearization point. Cancellation

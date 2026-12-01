@@ -21,8 +21,10 @@ package memql
 //  3. A CLUSTER OPERATOR acts in the primary account, `self`.
 //  4. A PERSON WHOSE ROLE IS SCOPED TO ONE ACCOUNT acts in that account.
 //  5. ANYBODY ELSE acts in the account they belong to: the one their active
-//     memberships tie them to, the oldest of those when there are several, and
-//     the primary account when there are none.
+//     memberships tie them to, and the oldest of those when there are
+//     several. A person in none acts in the primary account only while the
+//     day-one list answers for them, and otherwise in no account (In no
+//     account, below).
 //
 // # Why this is not the organization default
 //
@@ -36,6 +38,41 @@ package memql
 // break something that works today. So it always answers for a person, and the
 // rule it answers by is written down above rather than left to the row.
 //
+// # In no account (client approval design, step 4, "Required accounts")
+//
+// Every person belongs to an account: a membership of an account's group, or a
+// primary operator role, which places them in the primary account by rule. A
+// person in none used to act in the primary account here, silently, and the
+// rows they wrote were filed there, among the account whose membership opens
+// its shared rows. The people in no account on the day step 4 first runs are
+// the cluster owner's to place one by one, and until he places a person
+// nothing about them changes. So the day-one list (account_required.go)
+// decides, read from rows on every request (dayOneListed):
+//
+//   - NOT RECORDED YET on this installation, or a database its migration has
+//     not reached: nothing has changed for anybody, and a person in none acts
+//     in the primary account as before step 4
+//     (TestBeforeTheListIsRecordedNothingChanges).
+//   - ON THE LIST: the same, until they are placed. The list keeps everybody
+//     it named, so a listed person whom an account removes later acts in the
+//     primary account again until they are placed again
+//     (TestAListedPersonsCallStillActsInThePrimaryAccount,
+//     TestTheListedAreThePeopleInNoAccountOnTheDay).
+//   - NOT ON IT: they arrived in no account after the list was recorded, an
+//     account removed them since, or they are a role-test persona, which the
+//     list never names (accountlessFrom), so a persona of a role that names no
+//     account meets what a person with that role and no account meets. They
+//     act in no account: the call states none, a row it creates records none
+//     (account_stamp.go, source 5), and the assignment of existing rows leaves
+//     their rows with none as well (account_assignment_rules.go, rule 5).
+//     Nobody new is filed under the primary account
+//     (TestNobodyNewIsFiledUnderThePrimaryAccount,
+//     TestTheListedAreThePeopleInNoAccountOnTheDay).
+//
+// The default is narrowed, not deleted: once everybody on the list is placed it
+// answers for nobody, and the branch goes in a later release, after
+// production's list is read empty (client approval design, open question 12).
+//
 // # A wrong answer is kept
 //
 // The design has an update carry a row's account forward and nothing rewrite
@@ -43,7 +80,9 @@ package memql
 // GUESSES: a person the principal table cannot resolve, and a read that failed,
 // both answer "", which is no account from the call. Answering the primary
 // account in their place would be an assertion nobody made, and "in no group" is
-// only ever the result of a read that succeeded.
+// only ever the result of a read that succeeded. So is "not on the day-one
+// list": a read of the list that failed is a failed read like any other, and
+// never decides where a person's rows go.
 
 import (
 	"context"
@@ -61,16 +100,20 @@ import (
 // CallAccount is the account the call on ctx acts in, as the BARE id, or "" when
 // it acts in none or the account could not be established.
 //
-// "" IS TWO THINGS, and a caller treats them alike: the cluster acting for
-// itself, which has no account, and a person whose account could not be read
-// just now. In both the row this call writes takes no account from the call.
+// "" IS THREE THINGS, and a caller treats them alike: the cluster acting for
+// itself, which has no account; a person in no account whom the day-one list
+// does not answer for, who acts in none by rule (In no account, above); and a
+// person whose account could not be read just now. In each the row this call
+// writes takes no account from the call. Only the last is a failure, and only
+// it is noted as one.
 //
 // It costs nothing for a stated account, for nobody, for an operator and for a
 // scoped role. Anybody else costs one membership read, which their request has
 // usually made already and the request's memo then answers (membershipsFor).
-// Two callers cost a read of their own: an actor whose role is a stand-in, the
-// principal row that says who they are, and a person in several accounts, the
-// read that dates their memberships.
+// Three callers cost a read of their own: an actor whose role is a stand-in, the
+// principal row that says who they are; a person in several accounts, the read
+// that dates their memberships; and a person in none, the read of the day-one
+// list, which the request's memo answers after the first (dayOneListed).
 func (e *MemQLEngine) CallAccount(ctx context.Context) string {
 	if account, stated := auth.CallAccountFromContext(ctx); stated {
 		return account
@@ -99,7 +142,9 @@ func (e *MemQLEngine) CallAccount(ctx context.Context) string {
 		}
 		operator = auth.IsClusterOperator(role)
 	}
-	account, err := e.personAccount(ctx, ac.UserId, role, operator)
+	// A person in no account whom the list does not answer for is "" with no
+	// error: their answer, and nothing to note.
+	account, _, err := e.personAccount(ctx, ac.UserId, role, operator)
 	if err != nil {
 		// Passed on to a caller that refuses on a failed read
 		// (auth.ContextWithReadFailures), and said once here. A context that is
@@ -125,13 +170,19 @@ func (e *MemQLEngine) CallAccount(ctx context.Context) string {
 // context asserts. "" with no error is a person the table does not resolve (no
 // row, inactive, an invalid role) or an engine with no database: an answer
 // nobody can give, which a caller must not read as "in no group".
-func (e *MemQLEngine) accountOfUser(ctx context.Context, userId string) (string, error) {
+//
+// unplaced tells the one other "" apart: a person the table resolves, in no
+// account, whom the day-one list does not answer for (the file header, In no
+// account). That is an answer, not the absence of one: their calls act in no
+// account, so the assignment leaves their rows with none, where it files the row
+// of an owner nobody can resolve by its later rules.
+func (e *MemQLEngine) accountOfUser(ctx context.Context, userId string) (account string, unplaced bool, err error) {
 	if e == nil || strings.TrimSpace(userId) == "" {
-		return "", nil
+		return "", false, nil
 	}
 	role := e.personRole(ctx, userId)
 	if role == "" {
-		return "", nil
+		return "", false, nil
 	}
 	return e.personAccount(ctx, userId, role, auth.IsClusterOperator(role))
 }
@@ -187,12 +238,13 @@ func (e *MemQLEngine) placeableAccountsOfUser(ctx context.Context, userId string
 
 // personAccount is rules 3 to 5 of the file header for one person whose role is
 // already known: the primary account for a cluster operator, the account of a
-// role scoped to one, else the account their memberships tie them to. The one
-// copy of those rules, shared by CallAccount and accountOfUser so a person's
-// call and the assignment of their old rows cannot disagree.
-func (e *MemQLEngine) personAccount(ctx context.Context, userId string, role auth.Role, operator bool) (string, error) {
+// role scoped to one, else the account their memberships tie them to, and for a
+// person in none what the day-one list answers (memberAccount). The one copy of
+// those rules, shared by CallAccount and accountOfUser so a person's call and
+// the assignment of their old rows cannot disagree. unplaced is accountOfUser's.
+func (e *MemQLEngine) personAccount(ctx context.Context, userId string, role auth.Role, operator bool) (account string, unplaced bool, err error) {
 	if operator {
-		return primaryAccountBareId(), nil
+		return primaryAccountBareId(), false, nil
 	}
 
 	// A SCOPED ROLE IS ITS ACCOUNT'S, and it decides without the memberships. A
@@ -205,13 +257,13 @@ func (e *MemQLEngine) personAccount(ctx context.Context, userId string, role aut
 	// primary account is the operator's own organization, the one place a
 	// client's person certainly does not belong.
 	if scoped := BareShortId(auth.RoleAccountScope(role)); scoped != "" {
-		return scoped, nil
+		return scoped, false, nil
 	}
 
 	if e.database() == nil {
 		// "In no group" is an answer only a read can give, and this engine
 		// cannot make one.
-		return "", nil
+		return "", false, nil
 	}
 	return e.memberAccount(ctx, userId)
 }
@@ -248,23 +300,31 @@ func actorIsAPerson(ac *auth.AccessContext) bool {
 // answers in.
 func primaryAccountBareId() string { return BareShortId(selfAccountId) }
 
-// memberAccount is the account a person belongs to by their memberships: none is
-// the primary account, one is that one, and several is the oldest.
+// memberAccount is the account a person belongs to by their memberships: one is
+// that one, several is the oldest, and none is the primary account while the
+// day-one list answers for them and otherwise no account, with unplaced set (the
+// file header, In no account).
 //
 // AN ERROR MEANS THE ANSWER IS NOT KNOWN, and is never read as "in no group".
 // The membership reader itself answers no groups when its read fails, which is
 // the tolerant answer a gate wants: a row withheld for one request. Here the
-// same answer would name the primary account, which withholds nothing and
-// asserts something. So the read runs under a holder that hears a failure.
+// same answer would decide where the person's rows go, which asserts something.
+// So the read runs under a holder that hears a failure.
 //
 // What the holder cannot hear is a failure from EARLIER in the same request:
 // the memo keeps the answer and not whether its read succeeded, so a membership
 // answer memoised before this call is taken as it stands.
-func (e *MemQLEngine) memberAccount(ctx context.Context, userId string) (string, error) {
+//
+// The day-one list is held to the same rule, and its read says so itself: it
+// answers an error when it fails, never "not listed" (dayOneListed), and the
+// error is returned as it stands. "Listed" files the person's rows under the
+// primary account and "not listed" leaves them in none, and neither may come
+// from a read that failed.
+func (e *MemQLEngine) memberAccount(ctx context.Context, userId string) (account string, unplaced bool, err error) {
 	listening, failures := auth.ContextWithReadFailures(ctx)
 	held := e.membershipsFor(listening, userId)
 	if err := failures.Err(); err != nil {
-		return "", fmt.Errorf("reading the memberships: %w", err)
+		return "", false, fmt.Errorf("reading the memberships: %w", err)
 	}
 
 	// Bare, so the two spellings of one account are one account: counting
@@ -279,13 +339,24 @@ func (e *MemQLEngine) memberAccount(ctx context.Context, userId string) (string,
 	}
 	switch len(accounts) {
 	case 0:
-		return primaryAccountBareId(), nil
+		// In no account: the day-one list decides (the file header). Asked
+		// only here, after a membership read that succeeded, so a person in an
+		// account never costs the read.
+		listed, recorded, err := e.dayOneListed(ctx, userId)
+		if err != nil {
+			return "", false, err
+		}
+		if recorded && !listed {
+			return "", true, nil
+		}
+		return primaryAccountBareId(), false, nil
 	case 1:
 		for only := range accounts {
-			return only, nil
+			return only, false, nil
 		}
 	}
-	return e.oldestMembershipAccount(ctx, userId, held, accounts)
+	account, err = e.oldestMembershipAccount(ctx, userId, held, accounts)
+	return account, false, err
 }
 
 // errNoDatedMembership is the several-accounts branch finding no membership to
