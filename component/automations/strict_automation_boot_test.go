@@ -322,7 +322,13 @@ func TestStrictAutomationBoot_EmbeddedTreeIsClean(t *testing.T) {
 // 215 -> 216: accountNotices, the one-minute pass that sends the account
 // notices a change to a client account wrote (client approval, step 2,
 // 2026-11-29). One added, none removed; measured by the strict loader.
-const shippedAutomationCount = 216
+// 216 -> 217: deliverCallTranscripts, the one-minute pass that closes call
+// transcripts, sends the copies their readers asked for and hands removed
+// words to the native purge (call transcripts, 2026-12-01). One added, none
+// removed. Each branch took the count 215 -> 216 on its own; the merge of the
+// two (2026-12-01) carries both, measured by the strict loader on the merged
+// tree.
+const shippedAutomationCount = 217
 
 //
 // 56 -> 57 in epic memql#5168 (the per-account front door):

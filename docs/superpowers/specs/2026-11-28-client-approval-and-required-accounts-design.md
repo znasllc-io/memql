@@ -712,6 +712,14 @@ Other limits:
 - For a call room filed before account recording began, its media saves after the
   first go unmarked until the assignment job records the room's account.
   [no test; `integrations/calls/media_signal_store.go`]
+- On a deployable in a client account that never admitted the processing operator,
+  processing and transcription answer `processing_not_available`: the media worker's
+  lease, publish and room discovery read the site as the operator, a cluster owner, and
+  the boundary refuses that person the site. You decided on 2026-12-01 to fix this after
+  the push ("Fix after the push"): the follow-up gives the media worker access limited
+  to the deployables that turned processing on, and is built with the Callkey capacity
+  work. Deployables in the primary account are not affected.
+  [no test; `integrations/calls/processing_operator.go`]
 - A membership row with a role the concept refuses makes the client approval run fail,
   naming the account, and the preview does not show it coming.
   [no test; `component/memql/client_boundary_pass.go`]

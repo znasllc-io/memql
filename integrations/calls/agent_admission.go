@@ -284,6 +284,17 @@ func (s *Service) agentGuestJoin(ctx context.Context, site callrules.SiteRef, to
 		gate()
 		return nil, e
 	}
+	// THE GRANT'S TRANSCRIPT DECLARATION, asked under the room gate before the one-shot
+	// attempt below is persisted (design 2026-11-29-transcripts section 2, "Agents"): a
+	// grant without it is refused transcription_consent_required having spent nothing: the
+	// host's review is not used up, and still admits the agent within its window if the
+	// host stops transcription. The native join asks it again (joinGated), against the same
+	// approval: any change to the declaration changes the approval digest, which the review
+	// is bound to.
+	if _, e = s.transcriptJoinAllowed(fresh, *room, d.KeyID, callrules.Confirmation{Transcript: d.State.Request.TranscriptNotice}); e != nil {
+		gate()
+		return nil, e
+	}
 	j, e := s.store.agentAdmissions(fresh, site.OwnerUserID, site.AccountID, room.ID)
 	if e != nil {
 		gate()
@@ -323,7 +334,7 @@ func (s *Service) agentGuestJoin(ctx context.Context, site callrules.SiteRef, to
 	gate()
 	ctx = context.WithValue(ctx, guestAgentContext{}, guest)
 	grant := d.State.Request
-	result, _, e := s.Join(ctx, site, &sess, callrules.JoinBody{Token: req.GuestToken, Name: name, Confirm: callrules.Confirmation{Adult: true, NoMinors: true, Terms: grant.Terms, Participation: grant.Participation, AuthorityAccepted: grant.AuthorityAccepted}})
+	result, _, e := s.Join(ctx, site, &sess, callrules.JoinBody{Token: req.GuestToken, Name: name, Confirm: callrules.Confirmation{Adult: true, NoMinors: true, Terms: grant.Terms, Participation: grant.Participation, AuthorityAccepted: grant.AuthorityAccepted, Transcript: grant.TranscriptNotice}})
 	if e != nil {
 		return nil, e
 	}

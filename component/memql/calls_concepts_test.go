@@ -24,7 +24,7 @@ var callsConcepts = []string{
 	"v1:calls:invitationBudget", "v1:calls:invitationLink", "v1:calls:invitationReceipt",
 	"v1:calls:key", "v1:calls:mediaServer", "v1:calls:mediaSignalState", "v1:calls:messageRate", "v1:calls:messageReceipt", "v1:calls:observationState", "v1:calls:policy", "v1:calls:processingRate", "v1:calls:processingReceipt", "v1:calls:processingState", "v1:calls:queueEntry",
 	"v1:calls:reportAccessAudit", "v1:calls:reportCase", "v1:calls:resourceState", "v1:calls:room", "v1:calls:scheduledCall", "v1:calls:seat", "v1:calls:session",
-	"v1:calls:simulatedWalletEntry", "v1:calls:workflowQuestion", "v1:calls:workflowState",
+	"v1:calls:simulatedWalletEntry", "v1:calls:transcriptDelivery", "v1:calls:transcriptSegment", "v1:calls:transcriptState", "v1:calls:workflowQuestion", "v1:calls:workflowState",
 }
 
 // TestCallsConceptsAreServerWrittenAndUnreadable pins the two declarations the calls

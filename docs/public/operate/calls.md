@@ -166,6 +166,10 @@ still require the adults-only declaration. The acknowledgment is not evidence of
 parental/school authority or legally sufficient child consent. An unattended child
 account and a complete child-safety processing system are not implemented here.
 
+**A join into a transcribed call also carries the transcript agreement**: the
+version of the transcript notice the person agreed to, every join, the host's start
+and every rejoin included (see [Transcribed calls](#transcribed-calls)).
+
 **Every pass is handed out once its call's media room is open.** The media server opens no
 room a connection names (`room.auto_create` is off), and it can lose a room a call still
 holds: it closes one that has stayed empty, and forgets them all when it restarts. So
@@ -190,6 +194,7 @@ and, for one done to a seat, the `seat`:
 | `lock`, `unlock` | a locked call makes every newcomer wait for a host |
 | `admit` | lets one waiting seat in past the lock |
 | `end` | ends the call for everyone in it |
+| `stop_transcription` | stops a [transcribed call](#transcribed-calls)'s transcription for everyone, for the rest of the call; names no seat; a second stop is no failure, and a call that is not transcribed refuses it `409 conflict` `transcription_not_on` |
 | `invite` | sends one guest invitation through the configured MemQL email transport; takes `email` and `token`, never `seat` |
 | `invitation_link` | recovers a guest invitation for the current host; takes its admitted media `identity`, never `seat`, `email` or `token` |
 | `spotlight` | selects or clears shared layout guidance; takes the revision-bound nested `spotlight` object described below |
@@ -237,6 +242,11 @@ HTML/plain-text template uses the trusted site title (deployable name as fallbac
 its canonical public host and a bundled `/favicon.png` logo. Ship that PNG in the
 site bundle. The sender mailbox and From identity remain the installation's
 configured email identity; a site title does not override a verified provider sender.
+An invitation to a transcribed call, started or booked, carries one more line, in
+both bodies, and so does the confirmation of a booking for a transcribed meeting type
+(a cancellation does not): "This call is transcribed. Everyone in the call, and the
+people whose agents are in it, get the transcript." Regression test:
+`TestTranscribedInvitationSaysSo` (`integrations/calls/transcript_delivery_db_test.go`).
 
 The response is `{status,duplicate}`. `sent` means the provider accepted the mail;
 `captured` means the explicitly configured capture transport stored it in the
@@ -254,6 +264,9 @@ Only a provider refusal that proves it did not accept the message is retryable,
 after at least 30 seconds. Rate budgets count retries as well: 10 attempts per site
 per minute, 100 per 24-hour window, and at most 20 distinct recipients per room.
 The minute and day windows start with their first reserved attempt after expiry.
+Transcript emails go through the same receipt path on a budget of their own, so
+neither kind of mail spends the other's (see
+[Closing the transcript and sending copies](#closing-the-transcript-and-sending-copies)).
 Duplicates consume no new attempt. Timed limits return 429 with the actual wait;
 `409 conflict` / `invitation_full` is the permanent room cap, for which sharing the
 existing guest link remains available.
@@ -509,8 +522,8 @@ deployable's rows belong to the deployable's owner.
 | `v1:calls:scheduledCall` | booked call: its links' digests and its status |
 | `v1:calls:mediaServer` | media server: the cluster's, and no deployable's |
 | `v1:calls:policy` | deployable's limits, where they differ from the defaults |
-| `v1:calls:invitationReceipt` | call and normalized recipient, identified by keyed digest: send state and message fingerprint; no raw address or link |
-| `v1:calls:invitationBudget` | site: shared minute/day invitation attempt counters |
+| `v1:calls:invitationReceipt` | call and normalized recipient, identified by keyed digest: send state and message fingerprint; or one part of a transcript email (call, Callkey and part): send state and a fingerprint of the part's identity, never of its words, deleted with the transcript 30 days after the call; no raw address, link or words |
+| `v1:calls:invitationBudget` | site and kind of mail: minute/day attempt counters, one row for invitations and booking confirmations, one for transcript emails |
 | `v1:calls:invitationLink` | room that has recovered invitations: guest alias digest and immutable site/owner/room binding; no raw token |
 
 The key pepper and the media server's two key pairs are sealed global secrets
@@ -691,15 +704,21 @@ all, so a page must not assume a JSON body on a `5xx`.
 | `POST /host` | `{"action", "seat"}` | `204` |
 | `POST /leave` | `{}` (legacy), or `{ "leaveToken", "idempotencyKey", "mode"? }` | `204`: leave this admission; host mode optionally commits the room policy |
 | `GET /history` | bounded query parameters below | the authenticated key's private history and overview |
-| `POST /history` | a closed `rename`, `archive_preview`, `archive` or `restore` action | the updated history row or archive confirmation |
+| `POST /history` | a closed `rename`, `archive_preview`, `archive` or `restore` action, or a [transcript action](#after-the-call-reading-email-and-removal) (`transcript_status`, `transcript_read`, `transcript_email`, `transcript_remove`) | the updated history row or archive confirmation; a transcript action answers `{"transcript": {...}}` |
 
-`confirm` is `{"adult": true, "noMinors": true, "terms": "<version>"}`, and `start` an RFC
-3339 time. A session's answer is `{kind, keyId, seatId, roomId, expiresAt, expiresInMs}`,
+`confirm` is `{"adult": true, "noMinors": true, "terms": "<version>"}`, plus
+`"transcript": "<notice version>"` when the person agreed to a transcribed call's
+notice, and `start` an RFC 3339 time. A session's answer is `{kind, keyId, seatId, roomId, expiresAt, expiresInMs}`,
 its ids bare, and never its token; to a seat in an open call it adds `host: true` while
 the seat hosts the call, `countdownEndsAt` (an RFC 3339 time) while the host-left
 countdown runs, and to a host the `roster`, each absent otherwise. `expiresAt` less
 `expiresInMs` is the server's clock, which a page counts `countdownEndsAt` down from.
-An admitted or in-call seat also receives its media `identity` and opaque
+An admitted or in-call seat of a [transcribed call](#transcribed-calls) also receives
+`transcript`: `{"status": "on"|"stopped", "stoppedAt"?, "historyId"}`, where `stoppedAt`
+(RFC 3339) is there once a host stopped transcription and `historyId` is the seat's own
+Callkey's history entry for the call, which the history transcript actions take; it is
+absent in a call that is not transcribed and for a seat with no Callkey. An admitted or
+in-call seat also receives its media `identity` and opaque
 `leaveToken`. Match `identity` to the displayed admission before accepting a token;
 never decode it in the client or use it without the session cookie. These fields
 are absent while waiting, after leaving, or after the room ends. The seat also receives `openedAt`, the open room's persisted start
@@ -738,12 +757,12 @@ switch on:
 
 | Status | `error` | When |
 |---|---|---|
-| 400 | `invalid` | a body that cannot be read, a missing confirmation, an unlock whose key does not parse (refused unread, so a page can tell a mistyped key from one that opens nothing), and `in_past`, `beyond_horizon`, `too_long`, `title_too_long`, `minutes_invalid` |
+| 400 | `invalid` | a body that cannot be read, a missing confirmation, an unlock whose key does not parse (refused unread, so a page can tell a mistyped key from one that opens nothing), `transcription_consent_required` (a join into a transcribed call without the transcript agreement; show the notice and resubmit with it), and `in_past`, `beyond_horizon`, `too_long`, `title_too_long`, `minutes_invalid` |
 | 401 | `no_session` | no session, or one that ended or expired; the cookie is taken back |
 | 401 | `invalid_key` | an unlock whose key opens nothing |
-| 403 | `forbidden` | `removed`, `key_not_active`, `not_host`, a session that may not do this, and the edge's `foreign_origin` |
+| 403 | `forbidden` | `removed`, `key_not_active`, `not_host`, `transcript_not_reader` (a Callkey that may not read the call's transcript), a session that may not do this, and the edge's `foreign_origin` |
 | 404 | `not_found` | nothing here: calls off, a link or a booking that opens nothing; every miss is the same 404 |
-| 409 | `conflict` | `room_full`, `agent_seats_full`, `in_another_call`, `key_in_call`, `no_media_server`, `overlaps`, `too_many_upcoming`, `started`, `not_waiting`, and `not_yet` with when the call opens |
+| 409 | `conflict` | `room_full`, `agent_seats_full`, `in_another_call`, `key_in_call`, `no_media_server`, `overlaps`, `too_many_upcoming`, `started`, `not_waiting`, `transcript_reader_limit`, `transcription_not_on` (a host's stop, or a transcript action, in a call that is not transcribed), `transcript_closed` (an email request or a removal after the transcript closed), `transcript_remove_in_call` (a removal while one of the Callkey's seats is still in the call), and `not_yet` with when the call opens |
 | 410 | `ended` | `call_ended`, `cancelled` |
 | 413, 415 | `too_large`, `not_json` | a body over the route's cap, a POST that is not JSON |
 | 429 | `limited` | the room's join attempts for this minute, or one of the edge's budgets, with when to ask again |
@@ -789,7 +808,9 @@ unknown or duplicate parameters are refused by both edge and BFF. This route for
 only this validated query; other calls routes do not forward query strings.
 
 The response is `{accountId,calls,nextCursor?,collecting,overview}`. A row has
-`{id,title,role,status,startedAt?,endedAt?,durationSeconds,costCents,canRename,canArchive,archivedAt?,deleteAt?}`.
+`{id,title,role,status,startedAt?,endedAt?,durationSeconds,costCents,canRename,canArchive,archivedAt?,deleteAt?,transcript?}`,
+`transcript` only on a [transcribed call](#after-the-call-reading-email-and-removal)'s
+entry.
 `host` means the key created or booked the call; later receiving host controls does
 not claim earlier hosted time. A scheduled call and its opened room use one history
 entry. Titles are plain text. `durationSeconds` is a completed room's elapsed time,
@@ -1518,7 +1539,12 @@ reaches it.
   remain: a linked calendar key on such a site reads as not active, and its bookings
   do not count toward the owner's busy time (`nativeCalendarKeys` names no account);
   and for a room filed before account recording began, its media saves after the
-  first go unmarked until the account assignment job records the room's account.
+  first go unmarked until the account assignment job records the room's account. A
+  transcribed call's transcript is read and written the same way: its state, segments
+  and emailed copies, for the account of the room or the site on the call's own paths and
+  for the account the transcript state records in the per-minute pass and the purge's
+  mark. A transcript state filed before account recording began marks nothing there until
+  the assignment job records its account.
 - Behind a fronting proxy every caller arriving through one front address shares the
   edge's calls budgets ([A deployable on its own domain](#a-deployable-on-its-own-domain)),
   until the edge can learn a visitor's own address behind a front it can prove, which is
@@ -1788,6 +1814,28 @@ participant ceiling. The current, unexpired commerce envelope must enable the
 requested capability. Insights enables deterministic session guidance, not
 unconfigured transcription, sentiment analysis or model inference.
 
+`transcription` (with `insights`) makes the call's speech a transcript for
+everyone in it. It is sealed in the quote and never taken from a start or
+schedule request. A quote, start, schedule or booking refuses it without
+Insights (`transcription_requires_insights`), without the site's
+`processingEnabled` policy (`transcription_unavailable`), and in a supervised
+family call (`family_features_unavailable`). It is priced at the Insights rate.
+The account snapshot offers it as `capabilities.transcription`, true only when
+Insights is offered and processing is on. A published meeting type may carry
+`transcription`, which books Insights and transcription; publishing one with
+processing off is refused. If a site turns processing off after such a type is
+published, the page stays published, a new booking of the type is refused
+`transcription_unavailable` before anything is written, and opening an existing
+booked call is refused `transcription_unavailable` rather than opening
+untranscribed; the host can reschedule it without transcription. Regression
+tests (`integrations/calls/transcript_config_db_test.go`):
+`TestQuoteRefusesTranscriptionWithoutProcessing`,
+`TestQuoteRefusesTranscriptionWithoutInsights`,
+`TestTranscribedQuoteStartsAndSchedules`,
+`TestTranscribedMeetingTypeTurnsInsightsOn`,
+`TestAccountSnapshotOffersTranscription`, `TestFamilyCallRefusesTranscription`
+and `TestTranscriptionTurnedOffAfterPublish`.
+
 A quote is an authenticated, site/key-bound five-minute configuration snapshot,
 not a reservation. Its result includes `quoteId`, the configuration,
 `rateVersion`, integer `rateMicroDollarsPerMinute`, `maxCostCents`, `expiresAt`
@@ -1867,6 +1915,442 @@ operations; existing rooms retain their stored deadline and settlement mode.
 Regression coverage includes `usage_metered_db_test.go`, the pure configuration
 and usage-meter tests, the existing pass/preview tests and
 `history_current_db_test.go`.
+
+### Transcribed calls
+
+**Everyone agrees at every join.** A join into a transcribed call carries
+`confirm.transcript`, the version of the transcript notice the person agreed to:
+guests, the host's Start and every rejoin, a join from History, a booked call's first
+join and agents alike. Without it the join is refused `400 invalid`
+`transcription_consent_required` before any session, key, seat, queue entry, room or
+booking row is written, the room's join count included, and an opening places no media
+room; the page then shows the notice and an unticked box and resubmits. The version is
+checked like the terms version (at most 64 characters, no control characters) and is
+recorded on the seat as sent, at every join. The check runs where seats are written,
+under the room's gate, from the call's configuration and a fresh read of its transcript
+state: a call that is not transcribed asks nothing, and neither does one whose host
+stopped transcription (a later joiner agrees to nothing, and a seat's recorded version
+is then empty). A booked call whose site turned processing off is refused
+`transcription_unavailable` first, since it cannot open at all.
+
+**Agents carry the approving person's declaration.** A grant may carry
+`transcriptNotice`, the notice version the person who approved it agreed to on the
+agent's behalf. A delegated start, schedule or join into a transcribed call, and a
+guest agent's join into one, is refused `transcription_consent_required` without it:
+a start or schedule before anything is reserved, and again under the payer lock against
+the current grant, so an approval that removed it also stops a booking the agent made
+earlier from opening; a guest agent before its admission attempt is recorded, so the
+host's review is not spent. When a person approves an agent's proposal, the approval's
+own `transcriptNotice` replaces whatever the proposal named: only the approving
+person's own agreement counts, and approving without it leaves the grant without it.
+
+**Readers are recorded at admission.** When a seat is admitted to a transcribed call,
+its Callkey is recorded as a reader of the transcript, under the same room gate, on
+whichever replica admits it; an agent's seat records the Callkey that delegated it and
+the agent's grant. A seat that only waits in the lobby is not a reader until it is
+admitted. The record lives in the call's transcript state row (`v1:calls:transcriptState`,
+never in memory), which the call's first admission writes (for a started call, the
+host's own at the opening). A call takes at most
+1,000 readers: a join whose Callkey would be one more is refused `409 conflict`
+`transcript_reader_limit` before anything is written. If the reader record fails after
+an admission was written, the join fails; the seat stays admitted without being a
+reader until a later admission of it records the reader (the client's retry, or a poll
+that hands it a fresh pass). Regression tests (`integrations/calls/transcript_consent_db_test.go`):
+`TestTranscribedJoinRequiresAgreement`, `TestTranscribedRejoinAsksAgain`,
+`TestUntranscribedCallAsksNothing`, `TestStoppedTranscriptionAsksNothing`,
+`TestDelegatedAgentNeedsTheDeclaration`, `TestReadersAreRecordedAtAdmission` and
+`TestTranscriptReaderBoundRefusesBeforeWriting`.
+
+**Speech is captured from these rows.** The processing lease takes a seat's
+microphone only while the transcript is open, the seat's latest join recorded the
+agreement and its Callkey is a reader that has not removed its words; it keeps the
+microphone leased while muted and across other seats' joins and leaves. See
+[Continuous capture: the lease](#continuous-capture-the-lease).
+
+**Every accepted segment is saved, once.** A transcript the worker publishes is
+saved, inside the room gate the publish holds and before the caption is broadcast,
+as a `v1:calls:transcriptSegment` row: the seat's server-stamped name and Callkey
+(never the worker's attribution), the track and its sample positions, the words and
+the time the engine received them. Its id derives from the room and a receive
+sequence, which the room's processing rate row takes in the same write that spends
+the publication: that row is already written under the room gate on every publish,
+so a sequence costs no extra write, two replicas take sequences in the gate's order,
+and segments are found by id with no index. The track's receipt is written with the
+sequence before the segment, so the worker's retry of a result whose segment failed
+to save is a duplicate that saves it under the same sequence, at the time it was
+first received, without broadcasting it again; a sequence whose publication failed
+before its receipt is a hole readers skip. A call saves at most 10,000 segments and
+512 KiB of text: past either the caption is still broadcast, nothing more is saved
+for the rest of the call, and the transcript notes one `limit` gap saying when.
+Nothing is saved in a call that is not transcribed, after a stop, for a seat that
+recorded no agreement, or for a Callkey that removed its words or was removed. No
+transcript text goes to a vendor speech or model service, as a fallback or
+otherwise (design decision 6).
+
+**A host can stop transcription, never start it.** `stop_transcription` on the host
+route (and the agent route's `host` action with the `control` scope) acts under the
+room gate with the host asked again fresh: the transcript state becomes `stopped`
+with a `stopped` gap, then a processing lease holding speech is revoked and its
+sampler disconnected once the gate is released, so the worker loses the media at
+once and a segment in flight is refused and not saved. What was said before the
+stop stays in the transcript. A later join asks for no agreement, a rejoin does not
+restart it, and every seat's session shows `transcript.status: "stopped"` with
+`stoppedAt`.
+
+**Missing time is stated.** A grant or a no-track answer from the worker that comes
+more than 20 seconds after its last answer covered the room (the journal's
+`CoveredUntil`; the room's opening for a room no worker answered yet) notes the
+uncovered time as a `paused` gap, but only the stretches in which a seat with speech
+authority was in the call: an occupying seat from its admission, a seat that left
+from its admission to its leaving. A room nobody in it can be transcribed in (nobody
+admitted yet, everyone gone, the last seat's sign-in revoked) is not discovered by
+the worker, so its coverage lapses without an outage, and that time is not noted. A
+pause that overlaps the last one extends it (a note retried after a failed lease
+write), and past 100 gaps a new pause merges into the last one. Regression tests
+(`integrations/calls/transcript_publish_db_test.go`, `transcript_capture_test.go`):
+`TestPublishedSegmentIsSavedOnce`, `TestNothingIsSavedOutsideTheRules`,
+`TestHostStopsTranscription`, `TestPausesAreNoted`,
+`TestSessionCarriesTranscriptStatus`, `TestTranscriptTakeStopsAtEitherBound` and
+`TestTranscriptGapsAreNotedOnceAndBounded`; the routes in
+`component/server/calls_transcript_handler_test.go`. Known limitations: a seat row
+keeps only its latest stint, so an earlier stint of a seat that rejoined during an
+outage is not counted in a pause; a seat still in the call that lost its speech
+authority before the grant (a revoked sign-in or grant) contributes no time to the
+pause, though it could have been transcribed for part of the outage. An outage that
+lasts until the call ends is noted by the transcript's close, by the same rule, from
+where the coverage ended to the call's end (see
+[Closing the transcript and sending copies](#closing-the-transcript-and-sending-copies)).
+
+### After the call: reading, email and removal
+
+**Who reads.** A reader is a Callkey recorded when one of its seats was admitted (an
+agent's seat records the Callkey that delegated it), that the host has not taken off,
+asking through its own history entry for the call. The entry must not be archived:
+archiving is how a person ends their own access, and restoring it gives the access back
+while the transcript lasts. A Callkey whose seats only waited in the lobby has no entry
+for the call (`404`), and one with an entry that is no reader is refused `403 forbidden`
+`transcript_not_reader`. The entry id is the session's `transcript.historyId`; an entry
+the projection has not written yet is projected from the session's seat first. A call
+that is not transcribed refuses every transcript action `409 conflict`
+`transcription_not_on`.
+
+**The actions** are history actions on `POST /history`, each answering
+`{"transcript": {...}}`, never an empty body:
+
+| Action | Body | Effect |
+|---|---|---|
+| `transcript_status` | `{"action", "id"}` | the transcript's status, no lines |
+| `transcript_read` | `{"action", "id", "cursor"?}` | the status and, once available, one page of lines |
+| `transcript_email` | `{"action", "id", "email"}` | asks for this Callkey's copy by email, until the transcript closes |
+| `transcript_remove` | `{"action", "id", "acknowledged": true}` | removes everything this Callkey's seats said, after leaving and until the transcript closes |
+
+The answer is `{status, availableAt?, deleteAt?, title?, startedAt?, endedAt?,
+removedParticipants, wordsRemoved, email?, gaps?, lines?, cursor?}`. `status` is `pending`
+until the transcript closes (ten minutes after the call ends; `availableAt` says about when
+once the call has ended), `available` once it closed (`deleteAt` is 30 days after the call,
+and `gaps` lists the time a reader should not take as silence), and `unavailable` once it
+was deleted. A transcript past its `deleteAt` reads as deleted (`unavailable`, no lines, in
+the actions and in History alike) whether or not the purge has reached it yet, so the 30-day
+promise holds at read time. `removedParticipants` counts the participants who removed their words and never
+names them; `wordsRemoved` says this Callkey did. `email` is `{address, status}` for this
+Callkey's own copy and nobody else's, `address` empty once the send finished. A history row
+of a transcribed call carries `transcript: {status, availableAt?}`: `pending` while the call
+runs and, for a reader, until the close (with `availableAt` once the call ended), `available`
+to a reader after it, and `unavailable` to a Callkey that is no reader or that the host
+removed, on an archived entry, and once the transcript was deleted or passed its deadline.
+The summary is a read beside the entry: when it cannot be read (a transcript state that does
+not decode, a room that cannot be found) that entry's summary says `unavailable` and the
+failure is logged, and neither the list nor a rename, archive or restore already written
+reports a failure.
+
+**Reading is paged.** `lines` are `{sequence, at, speaker, text}` in receive order: one page
+covers the receive sequences from `cursor` (the first when absent) for 200 sequences, each
+read by its derived id, so a page holds at most 200 lines and costs at most two reads by id.
+A sequence with no row (a publication that failed before its receipt) is skipped, and so is
+every line of a Callkey that removed its words, at once, whether or not the purge has deleted
+its rows. A page also ends early before its lines take 256 KiB encoded, so no answer is too
+large to read. `cursor`, when present, is the next sequence in decimal and asks for the next
+page; a cursor outside the transcript is refused `400 invalid` `cursor_invalid`.
+
+**Email requests.** The address, checked as an invitation's recipient and lowercased, is
+sealed on this Callkey's delivery row for the call (`v1:calls:transcriptDelivery`) and the
+Callkey joins the transcript's email list, under the history entry's and the room's gates
+with fresh reads. One address per Callkey per call: another request replaces it, and the same
+address again writes nothing. After the close the request is refused `409 conflict`
+`transcript_closed`. Sending is the per-minute close-and-send pass's (see
+[Closing the transcript and sending copies](#closing-the-transcript-and-sending-copies)).
+Archiving the call's History entry ends reading in History but does not cancel a copy
+already asked for: the person asked for it, and the send reads no History entry.
+
+**Remove my words.** After leaving the call, and until the transcript closes, a participant
+removes everything their Callkey's seats said in it, the seats of agents it delegated
+included. While any seat of the Callkey is in the call the request is refused `409 conflict`
+`transcript_remove_in_call`: leaving is how a person stops being transcribed, so a removal
+has no later speech to exclude. It must carry `acknowledged: true` (`400 invalid` otherwise),
+cannot be undone, and after the close is refused `transcript_closed`, since copies may
+already have been emailed. Under the history entry's and the room's gates, it records on the
+transcript state the Callkey, when, and the room's current receive sequence (read from the
+processing rate row the publish writes under the same room gate), which bounds what the purge
+deletes. From that write every reader's copy leaves the Callkey's lines out, a segment of
+theirs still in flight is refused and not saved, and a return to the call is admitted with
+the agreement but its microphone is not leased: nothing of the Callkey is transcribed again
+in that call. A second removal writes nothing. Deleting the lines already saved is the
+[native purge's](#deletion-the-native-purge).
+
+**A participant the host removes** leaves the readers and their pending email request is
+cancelled, its address cleared, under the room gate the removal holds; their in-flight
+segments are refused, and they can neither read nor ask for email. Readers are Callkeys, so
+a Callkey with another seat still in the call (a host removing their own agent, a person
+whose agent was removed) keeps reading and being transcribed until its last seat is removed.
+A Callkey that is no reader (its seats only waited) has nothing recorded. This record is
+written before the seat's removal: if it fails, the removal fails, the seat stays in the call
+and in the host's roster, and the host removes it again; once the seat's removal is written,
+its media identity is disconnected even if a later write fails (the failure is still
+answered). A second removal of a removed seat writes nothing. Known limitation: a Callkey
+taken off stays off for the rest of the call, even if a host later admits another seat of it.
+
+**Agents** read a transcript only under the separately approved `transcripts` scope (see the
+agent route's scopes): `{"action": "transcript", "id": "<history id>", "cursor"?}` on the agent
+route answers the same object as `transcript_read`, without `email`, for a call one of the
+grant's own seats was admitted to (`transcript_not_reader` otherwise), and only what its
+delegating Callkey may read. Without the scope it is refused `delegation_scope`. The agent
+cannot ask for email or remove words; its person does that in History.
+
+Nothing here lives in process memory: every write takes the history entry's and the room's
+gates together and reads the session, the entry, the room, the state, the seats, the rate row
+and the delivery again, fresh, so a request on one replica and a read on another agree.
+Regression tests (`integrations/calls/transcript_history_db_test.go`):
+`TestReadersReadAfterClose`, `TestTranscriptEmailRequest`, `TestRemoveMyWords`,
+`TestHostRemovalEndsReading`, `TestHostRemovalFailureLeavesARetry`,
+`TestHistoryListShowsTranscript`, `TestTranscriptPastItsDeadlineReadsAsDeleted`,
+`TestTranscriptSummaryFailureDegrades` and `TestAgentReadsWithTheTranscriptsScope`; the wire in
+`component/server/calls_transcript_handler_test.go`
+(`TestTranscriptHistoryActionsKeepTheirFields`,
+`TestAgentTranscriptActionCarriesItsEntryAndCursor`). These tests close a transcript by
+writing its state, as the per-minute pass does, so each can close at the moment its case
+needs; the pass itself is held by the tests in the next section, and the deletion is the
+native purge's, below.
+
+### Closing the transcript and sending copies
+
+**A pass every minute.** The engine's own `deliverCallTranscripts` automation runs every
+minute on one bff replica at a time, behind the cluster lease `calls-transcripts`. Its builtin
+`callsTranscriptsDeliver` reads the transcripts with work left (not closed, an email request
+pending, or a removal of words not yet purged), every deployable's, as the cluster acting, and
+acts on each as the site owner its state names, under a mark for the account the state records
+(client approval: a transcript is a record of its site, as every calls row is). The automation
+then hands each transcript the pass answers (a removal not yet purged, or a deletion date
+passed) to the [native purge](#deletion-the-native-purge) through `callTranscriptPurge`, and
+marks purged exactly the Callkeys the purge answers through `callsTranscriptPurged`; a purge or
+a mark that fails for one call leaves it due and does not stop the others. The three builtins
+refuse every caller but that automation at internal origin, declare no capability and reach no
+vendor. A transcript the pass cannot close or send is logged by its room and left for the next
+pass.
+
+**A bounded pass.** The pass closes every due transcript before it sends anything, then sends
+the copies that are due, and starts no new copy once 30 seconds of the pass have gone: the rest
+wait, pending, for the next pass. A copy already started finishes its parts, each provider call
+bounded at 30 seconds. So a slow or hanging mail provider delays no close, and the purges are
+answered within the pass. A stopped pass still answers every purge it found.
+
+**The close.** Ten minutes after the call ends, under the room's gate with every row read
+fresh, one write of the transcript state records `closed`, the call's end, when it closed,
+the deletion date 30 days after the end (canonical UTC, which the purge compares), and the
+room's last receive sequence from its processing rate row, which every saved segment is at or
+below (when that row has expired, the highest sequence found by reading every derived segment
+id). When the media worker stopped covering the call before it ended while somebody could be
+transcribed, the same write notes that time as a `paused` gap, by the rule a pause during the
+call is noted by. A call whose room cannot be found, or that never ended, closes 25 hours after
+it opened and is taken to have ended 24 hours after it opened, the longest a call can run. A
+call in progress costs the pass one read of its room and never its room's gate. From the close
+the transcript takes no new segment, email request or removal, so what a copy holds is fixed.
+
+**Each requested copy**, from the close on:
+
+1. goes only to a Callkey that still reads the transcript. A host removal records the reader's
+   removal and then cancels the request; when that cancel failed, the pass cancels it, the
+   address cleared, and the reader rules are asked again before every part is sent. Archiving
+   the call's History entry does not cancel a copy.
+2. with nothing in it (no line saved, or every line a Callkey's that removed its words) ends
+   `not_sent`, the address cleared.
+3. is sent when its retry time has come and no part waits on a wait the provider named: the
+   transcript budget is reserved for all of its parts at once, then the parts are sent in order.
+   A part the provider refuses for good ends the copy `not_sent` at once, the address cleared.
+
+**The message** is plain text with no link, image, HTML or tracking: the call's title, its date
+and UTC time range, the speakers of its lines, "Automatic transcript; some words may be missing
+or wrong; times are approximate.", the gaps ("Transcription paused from 14:05:10 to 14:06:00
+UTC.", "Transcription was stopped by the host at 14:30:00 UTC.", "Transcription reached its
+limit at 14:40:00 UTC."), how many participants removed their words ("One participant removed
+their words.") and then `[HH:MM:SS] Name: text` lines in receive order, every time UTC. A
+Callkey that removed its words has no line and is not among the speakers; every reader is sent
+the same lines. The subject is `Transcript: <title>`. A copy longer than 192 KiB is split into
+numbered parts of whole lines, each with the same head and `Part i of n.`, subject
+`Transcript: <title> (part i of n)`.
+
+**One receipt per part, never twice.** Each part goes through the invitation receipt path,
+its receipt keyed by the room, the Callkey and the part and written `attempting`, under its own
+gate and the room's, before the provider is asked. A repeated pass, a second replica or a lease
+hand-over that finds the receipt answers from it: in flight for 30 seconds, then sent if the
+provider's own record says it took the message, and otherwise unknown. A part accepted or
+captured is never sent again. A part whose outcome nobody can know (an answer that says
+nothing, a crash after the send with no provider record) ends the copy `uncertain`, the address
+cleared, and no later part is sent; before that, the provider's record is asked once more, and a
+part it says it took counts as sent. When only the write of a part's final status was lost (its
+lock, read or write failed after the provider answered), or the receipt cannot be read again
+after the send, the request stays pending however long ago the attempt began, and a later pass
+decides the part from the receipt and the provider's record: sent, so the parts after it follow,
+or `uncertain` when the provider cannot say. A part's receipt keeps no fingerprint of the words:
+its fingerprint covers the part's key, its number, the copy's part count and a composition
+version, and the receipt is deleted with the transcript at its deadline (see
+[Deletion: the native purge](#deletion-the-native-purge)).
+
+**Budget and retries.** Transcript email has its own budget, separate from invitations: 30
+attempts per site per minute and 1,000 per 24 hours, in its own counter row under its own lock.
+It is reserved for all of a copy's parts together, so a long transcript is never split across
+budget windows; an attempt reserved and then not made stays spent. A refused reservation, a part
+the provider did not accept, a sender that is not available or a busy provider makes the
+request wait: it is tried again after 1, 2, 4 and 8 minutes and then every 15, until 24 hours
+after the close, when it ends `not_sent`, the address cleared. The schedule is counted from the
+start of each pass, so a retry comes in the pass it names however long a pass takes. A part
+the provider asked to wait for (a throttle's `Retry-After`) is not tried before that wait is
+over: the copy waits for the later of its schedule and the provider's wait, and no budget is
+reserved for it meanwhile. A part the provider refuses for good (a refusal it says it would make
+again for the same message) ends the copy `not_sent` at once rather than being retried for a
+day. With the site's transcript budget used up, a copy nothing of which was tried waits on its
+schedule without the transcript being read. The pass sends through the
+installation's configured email transport, which it looks up when it sends, as the campaign
+sender does; with the capture transport a copy ends `captured` in the restricted Email inbox.
+
+**How a copy ends.** `sent` when the provider accepted every part (`captured` when the local
+capture transport stored every one); `not_sent` when there was nothing to send, the provider
+refused a part for good, or the retry window passed; `uncertain` when a part's outcome is
+unknown; `cancelled` when the host removed the reader. A copy some of whose parts were accepted
+before a later part was never accepted within the window ends `not_sent`, since it did not
+arrive whole (the reader can download the transcript from History), and the delivery row's
+`parts` records how many parts the provider took. The address is cleared from the delivery row
+at every one of these; the row's earlier versions keep the sealed address until the transcript
+is deleted, 30 days after the call (see [Deletion: the native purge](#deletion-the-native-purge)).
+
+**Across nodes.** Nothing lives in process memory: each decision reads its rows fresh under the
+gate it holds (the room's gate for the state and the requests, the transcript budget's own lock,
+each part's receipt gate), every write is fenced on the version it read, and no gate is held
+across a provider call. Two passes at once close a transcript once and send each part at most
+once; a budget reservation both made for the same parts is counted twice.
+
+Regression tests (`integrations/calls/transcript_delivery_db_test.go`):
+`TestTranscriptClosesTenMinutesAfterTheCall`, `TestOneEmailPerRequest`,
+`TestUnknownSendIsNeverRepeated`, `TestALostFinalStatusIsDecidedFromTheProvidersRecord`,
+`TestEmptyTranscriptSendsNothing`, `TestCancelledRequestIsNotSent`,
+`TestArchivingDoesNotCancelACopy`, `TestTranscriptMailHasItsOwnBudget`,
+`TestTranscriptRetriesKeepTheirScheduleWhenThePassTakesTime`,
+`TestAProvidersWaitOrRefusalSpendsNoBudget`, `TestASlowSenderHoldsBackNoCloseOrPurge`,
+`TestAPartReceiptHoldsNoWords`, `TestAFullBudgetReadsNoLines`,
+`TestLongTranscriptSplitsIntoNumberedParts`, `TestTranscriptMailBody`,
+`TestPurgeRequestsAreMarkedAfterThePurge`, `TestTranscribedInvitationSaysSo` and
+`TestThePassSendsThroughTheInstallationsEmail`; invitations unchanged by
+`TestInvitationPermanentRefusalIsUnchanged` (`invitation_db_test.go`) and the shared counter
+row's site check by `TestInvitationBudgetReadRefusesAnotherSitesRow`
+(`invitation_store_test.go`); the automation's recipe in
+`component/automations/steps/automation_calls_transcripts_corpus_test.go`
+(`TestDeliverCallTranscriptsHandsEachPurgeOver`) and its placement in
+`app/automation_schedule_placement_test.go` (`TestCallTranscriptDeliveryRunsOnlyOnElectedBFF`).
+These tests act on their own call only: the pass is cluster-wide, so a test counts only the
+messages for its own call's copies and fails only on a pass error naming its own room.
+Known limitations: a copy whose parts are composed by two engine versions (a release deployed
+between them) would mix the two compositions; a call left open past a day is measured for its
+final pause from a processing journal that keeps one day, so it may be noted as paused from its
+opening; a budget reservation made twice by overlapping passes is counted twice; a pass whose
+closes alone take longer than 30 seconds starts no copy (it takes thousands of due transcripts);
+and a transcript state that cannot be decoded stays due: it is logged by its room on every pass,
+never closed, never given a deletion date and never purged, and a copy whose lines or receipts
+can never be read keeps its sealed address until its transcript is deleted. That needs a corrupt
+row, which no writer produces, and there is no backstop.
+
+### Deletion: the native purge
+
+A transcript's rows (its segments, its delivery records and its state) are deleted by
+retention's native purge (`component/retention/calls_transcripts.go`): never by the calls
+integration, which has no delete path, and never by a `@retention` age, because a transcript
+lives until 30 days after its call ended, which only the close knows. Every physical version
+of a removed row goes, because every version of a segment holds its words and every version
+of a delivery the sealed address.
+
+- **At the deadline.** The close records `deleteAt` (the call's end plus 30 days) on the
+  state in the same write that closes it, with the room's last receive sequence (see
+  [Closing the transcript and sending copies](#closing-the-transcript-and-sending-copies)).
+  The hourly retention pass
+  (`retireDeclaredConceptVersions`) reads the states whose `deleteAt` has passed, up to 100 a
+  pass and within at most a quarter of that pass, from a durable cursor in
+  `concept_retention_progress` (`MemoryNodes/v1:calls:transcriptState/expired-v1`), and
+  deletes each transcript whole: every version of every segment, of every emailed copy's part
+  receipts, of every delivery, then of the state. Nothing derived from the words outlives the
+  deadline: a part's receipt names the call and when a copy went, and keeps no fingerprint of the
+  words, and it is deleted too; receipts of invitations to the call stay. History then answers
+  `unavailable`. A transcript the quarter runs out on keeps
+  what was not yet deleted and is the first the next pass examines; the rest of the pass goes
+  to the declared retention policies. The per-minute pass also hands over a transcript past
+  its deadline that still has work left, and whichever purge comes first finds the other's
+  work done.
+- **Remove my words.** Before the deadline the purge deletes every version of each segment,
+  up to the sequence its removal recorded, spoken by a Callkey whose removal is not yet marked
+  purged; other speakers' lines, the deliveries and the state stay. The per-minute pass asks
+  for it through the builtin `callTranscriptPurge(siteId, roomId)`, which answers
+  `{removalsPurged}`, the Callkeys whose words it deleted (an empty list, never null), and
+  then marks exactly those removals purged through `callsTranscriptPurged`, under the room's
+  gate, which takes the transcript out of the pass's work; until it is marked, the removal is
+  handed over again every minute. The builtin refuses every caller but the engine's own
+  `deliverCallTranscripts` automation at internal origin and declares no capability: no
+  person, operator or other automation runs it. That automation runs as its own ordinary
+  engine actor, which the builtin admits, and is not on the maintenance list.
+
+**How it finds and deletes rows.** No index or lookup key is added to `"MemoryNodes"`. The
+state's id is the room's, a segment's id is derived from the room and its receive sequence (1
+to the recorded last sequence), a delivery's from the room and a Callkey on the state's
+email list, from which no Callkey may ever be removed, and a part receipt's from the room, such
+a Callkey and the part number, from 1 to 30: a copy's parts are reserved together in one
+minute's window of the site's transcript mail budget (30), so the send refuses a copy with more
+parts before it writes any receipt, and a receipt past part 30 keeps the transcript and is
+reported. So the state goes last: a purge stopped
+part way leaves it, and the next one derives the same ids and finds what is left. Both purges
+read the state under the room's write gate, the one every publish, admission, stop, removal
+and close holds. The deadline purge keeps the gate to the end. A removal's purge, which can
+run while the call is live, takes it again for each batch of 100 sequences instead, because a
+publish waits only a few seconds for that gate: what it deletes was all saved before the
+removal, and nothing of that Callkey can be saved after it. Each version is admitted, checked
+to belong to the transcript (its site, owner and room, a segment's sequence, a delivery's
+Callkey) and deleted by a statement fenced on the exact version read, at most 100 segments or
+versions a transaction; a batch then requires that no version of its rows is left. What the
+purge cannot account for (a version changed under it, a row of another call under a derived
+id, a copy in `"SecretMemoryNodes"`, a segment past the recorded sequence, a refused
+admission) keeps that batch and the state, and the pass reports it in an error that names the
+room and no content. Both paths run as the retention maintenance principal. Nothing is kept
+in process memory, so any replica runs any purge, and two replicas meeting at one room take
+turns at its gate.
+
+Database backups keep deleted rows until the backups expire, which is why the notice says
+backup copies expire within 30 days after deletion. Regression tests
+(`component/retention/calls_transcripts_db_test.go`):
+`TestCallTranscriptPurgeDeletesEveryVersionAtTheDeadline`,
+`TestCallTranscriptPurgeDeletesThePartReceiptsAtTheDeadline`,
+`TestCallTranscriptPurgeRemovesOnlyRemovedWords`, `TestCallTranscriptSweepAdvancesItsCursor`,
+`TestCallTranscriptPurgeIsRefusedToOtherCallers`,
+`TestCallTranscriptScheduledSweepPurgesUnderTheRealAdmission`,
+`TestCallTranscriptPurgePreservesWhatItCannotAccountFor`,
+`TestCallTranscriptPurgeHoldsTheRoomGate`, `TestCallTranscriptRemovalTakesTheGateBatchByBatch`,
+`TestCallTranscriptSweepLeavesTheRestOfThePassToDeclaredRetention`,
+`TestCallTranscriptPurgeOnTwoReplicasDeletesOnce`,
+`TestCallTranscriptPurgeRefusesAVersionChangedUnderIt` and
+`TestCallTranscriptPurgeTakesALongStateInTurns`; the state fields, payload keys and row ids
+the purge reads are pinned against what the calls store writes by
+`integrations/calls/transcript_purge_names_db_test.go`; the hand-over and the mark by
+`TestPurgeRequestsAreMarkedAfterThePurge` (`integrations/calls/transcript_delivery_db_test.go`)
+and `TestDeliverCallTranscriptsHandsEachPurgeOver`. Known limitations: a deadline purge costs one
+fenced delete per version (a call saves at most 10,000 segments), and a backlog takes several
+hourly passes; a pass that outlasts its 30-second cursor claim can overlap another replica's,
+which the room gate makes harmless, and the slower pass's cursor save then changes nothing,
+because its claim's generation no longer matches: the cursor stays where the other pass left
+it, and nothing reports the lost save.
 
 ## Purchase-first adult verification and provider test modes
 
@@ -2214,8 +2698,10 @@ session cookie. Changing passkeys, identity evidence, payment methods or grants
 requires human account authentication; an agent cannot approve its own authority.
 
 Each grant fixes its terms version, adults-only or supervised-child participation
-declaration, scopes, participant/duration ceilings, per-call ceiling, UTC calendar
-month ceiling, lifetime ceiling and expiry (at most 90 days). Prices and limits
+declaration, optional transcript declaration (`transcriptNotice`, required for a
+[transcribed call](#transcribed-calls)), scopes, participant/duration ceilings,
+per-call ceiling, UTC calendar month ceiling, lifetime ceiling and expiry (at most
+90 days). Prices and limits
 use integer USD cents. Unknown outcomes retain the full reserved maximum, even
 across a month boundary. Retry effectful operations with the same
 `idempotencyKey`; changing the request under that key is refused. Settled usage
@@ -2223,7 +2709,25 @@ releases only the unused reservation proven by the existing immutable meter.
 There are bounded journals of 100 grants per account and 1000 operations per
 grant; reaching a guard refuses further work rather than dropping receipts.
 
-`read` can inspect account balance/history and quote calls. `host` starts a call
+**Call transcripts in the manual (version 2.11.0).** `quote` alone accepts `transcription` beside `insights` (`start` and `schedule` take
+the setting from the quote they name), refused
+`transcription_requires_insights`, `transcription_unavailable` (site processing off) or
+`family_features_unavailable` as for a person. A grant's `transcriptNotice` (at most 64
+characters) is the notice version its approving person agreed to; a delegated `start`,
+`schedule` or `join` into a [transcribed call](#transcribed-calls) is refused
+`transcription_consent_required` without it, spending nothing. The `host` tool names the
+`stop_transcription` control (`control` scope; it cannot be undone in the call), and
+`callkey_transcript` reads a page (`id` = the session's `transcript.historyId`, optional
+`cursor`) under the `transcripts` scope. `processing_consent` has no `transcription`
+choice: a transcribed call's speech is covered by the agreement given at join. Transcription
+runs only on Callkey's own worker and never through a vendor speech or model service, as a
+fallback or otherwise (design decision 6). Regression test (`component/calls`):
+`TestManualDescribesTranscripts`.
+
+`read` can inspect account balance/history and quote calls. `transcripts`, approved on
+its own, reads the transcript of a call one of the grant's seats was admitted to, after the
+transcript closes (the `transcript` action; see
+[After the call](#after-the-call-reading-email-and-removal)). `host` starts a call
 or joins a booking assigned to that grant. `schedule` creates, reschedules and
 cancels its own bookings. `control` manages its current host seat and edits the
 history of calls created by that grant. History archiving keeps the human
@@ -2505,22 +3009,139 @@ or remote device command runner is installed by these features.
 ### Consented processing contracts
 
 Processing is disabled unless the site operator enables `processingEnabled` and
-an authorized worker is available. Current sessions expose capabilities and
-consent revision. `processing_consent` on the host route, or
-`callkey_processing_consent` with separately approved agent `processing` scope,
-acts only on that current admission's own media. A host cannot consent for peers;
-family calls are excluded. Transcription and text-tone also require Insights.
+an authorized worker is available. Current sessions expose capabilities, the
+seat's consent revision and the speakers. `processing_consent` on the host route,
+or `callkey_processing_consent` with separately approved agent `processing`
+scope, acts only on that current admission's own two choices: camera and screen
+safety checks, and text tone. A host cannot consent for peers; family calls are
+excluded.
+
+**Speech is not a consent.** A call's speech is transcribed exactly when the call
+is transcribed, under the agreement each seat gave at its join (see
+[Transcribed calls](#transcribed-calls)); a call that is not transcribed has no
+speech processing at all. A consent body naming `transcription` is refused
+`400 invalid`. Text tone reads the transcript, so it can be chosen only in a
+transcribed Insights call whose transcript is open (`processing_not_available`
+otherwise). In the session, `capabilities.transcription` says the call's speech
+is transcribed now (false after a host stop), and each speaker's `transcription`
+says that seat's speech is, revision `"0"` included for a seat that never saved
+a choice. A seat's speech is transcribed while it is admitted with an agreement
+recorded at its latest join, its Callkey is a recorded reader that has neither
+removed its words nor been removed by the host, its sign-in stands, and, for an
+agent, its grant stands and carries the transcript declaration (no `processing`
+scope is needed for speech).
 
 The cluster-owner-only `callsProcessingRooms`, `callsProcessingLease` and
-`callsProcessingPublish` builtins refuse persisted runs. A lease binds the exact
-consented identities, publication SIDs, sources and generations. Its sampler
-token can receive the whole room, so exact subscription filtering remains the
-trusted worker's duty. The qualified lease ceiling is ten visual publications
-(camera, shared-screen or agent video), independent of the total track budget;
-over-capacity refuses the whole lease before issuing a token.
+`callsProcessingPublish` builtins refuse persisted runs. A lease binds exact
+identities, publication SIDs, sources and generations. Its sampler token can
+receive the whole room, so exact subscription filtering remains the trusted
+worker's duty. A room is discovered when one admission in it has something to
+process, by the same rules the lease uses.
 
-Results are ephemeral and server-attributed. Compact receipts retain publication
-position/digests, not transcript or observation bodies. Captions and text-wording
+**A known limit, on a deployable in a client account.** The worker's lease, publish
+and room discovery read the site as the operator, a cluster owner, and the client
+boundary refuses a cluster owner the site of a client account that never admitted
+them. On such a deployable, processing and transcription answer
+`processing_not_available`. Deployables in the primary account are not affected. The
+follow-up gives the media worker access limited to the deployables that turned
+processing on.
+
+#### Continuous capture: the lease
+
+These rules come from the transcripts design (section 3, "Continuous capture")
+and are what the media worker (`tools/media-worker` in the Callkey repository)
+relies on.
+
+- **What a lease holds.** Every microphone of an admission with speech
+  authority, **muted or not**: keeping a muted microphone leased is what lets a
+  speaker who mutes mid-sentence finish, and be heard from the first frame after
+  unmuting. A camera or screen of an admission that chose safety checks, while
+  it is unmuted.
+- **Per-track epochs.** Each track carries its own `epoch`. The lease's
+  `revision` is the room's counter and is at least every track's epoch (the
+  worker refuses a lease otherwise). An unchanged track keeps its epoch across
+  renewals; a new or changed track (another consent revision, a renamed seat, a
+  text-tone change) takes the counter's next value; a track that leaves the
+  lease and returns always takes a new epoch, never its old one.
+- **The rotation rule.** A join, a leave, a mute, the visual limit and a
+  text-tone change update the lease in place: the same `lease_id` and sampler
+  `media_identity`, unchanged tracks untouched. The lease rotates (a new id and
+  sampler, the old sampler disconnected, every track a new epoch) only when it
+  expired, the worker asks for a reset, an older server's receipts remain, or an
+  admission still in the room lost speech or safety authority one of its tracks
+  had: a withdrawn safety choice, a host stop, removed words, a revoked sign-in or
+  grant. A departure needs no forced disconnect because the departed publisher's
+  media is gone; a withdrawal still disconnects, because that is the guarantee a
+  worker loses media it lost authority for. A safety withdrawal on the consent
+  route ends the lease at once when that admission holds a leased camera or
+  screen; with none leased (muted, unpublished, or dropped for the visual limit)
+  the choice is saved and the lease left alone. A text-tone change waits for the
+  next renewal, and meanwhile the publish recheck refuses a text-tone result it
+  no longer covers.
+- **Departed speech.** A speech track a renewal drops because its seat left or
+  its publication ended stays publishable, for transcripts only, until
+  `ProcessingSpeechGrace` (30 seconds) after that renewal, even if the lease has
+  expired since; so does the prior generation of a microphone that changed in
+  place under a new epoch (the person saved a processing choice, or the seat was
+  renamed). An in-place change never cuts words in flight, while a rotation does:
+  the old sampler is disconnected, so words still in flight at that moment are lost. A track
+  still in the current lease whose seat has just left or whose publication
+  vanished is accepted too, while the lease lives (a lease lives 30 seconds, no
+  longer than the grace). The end of a call is a departure for every
+  speech track: a transcript for a track of the final lease is accepted for 30
+  seconds after the room ends, under the same lease id and owner, lease expiry not
+  required. Cameras, screens and text tone have no grace, and a withdrawal refuses
+  departed speech too. When every speaker of a lease departs, the worker's renewal
+  is refused `processing_no_consent` while the lease keeps its id and sampler for
+  the drain (the sampler stays exempt from reconciliation until the lease expires,
+  at most the grace), so a speaker who joins while the lease lives is leased
+  under it.
+- **The visual limit drops visual tracks only.** The qualified ceiling is ten
+  visual publications (camera, shared-screen or agent video), independent of the
+  total track budget. Past it every visual track is dropped, never a partial set,
+  the session's processing `reason` says `processing_visual_capacity`, and speech
+  carries on. The worker's own track budget (`maxTracks`) still refuses the whole
+  lease, `processing_capacity`.
+- **Publish checks.** A result names the lease id and owner and a `revision` in
+  `[1, room counter]`; its `epoch` must be its own track's epoch and at most that
+  revision, so a revision older than the counter is accepted for an unchanged
+  track. Receipts and the stale check are keyed by the track's own epoch, because
+  the worker restarts sample positions at 0 for each new track epoch.
+- **Coverage.** The processing journal's `CoveredUntil` advances to the lease's
+  expiry on every grant and on every no-track answer (on a no-track answer it is
+  rewritten only once it is within 15 seconds of running out, since a worker
+  retries an empty room every second); a capacity refusal, which ends the lease,
+  brings it back to the moment of the refusal (never forward), so the time a room
+  is over capacity counts in full. A grant or no-track answer more than 20 seconds
+  past it first notes the transcript's pause (see
+  [Transcribed calls](#transcribed-calls), "Missing time is stated").
+- **Across nodes.** All of this lives in the processing journal and the
+  transcript state rows, read fresh under the room gate by whichever replica
+  answers; nothing is kept in memory, so a renewal on one replica and a join and
+  a publish on another agree.
+
+Regression tests (`integrations/calls/processing_capture_db_test.go`):
+`TestTranscribedLeaseKeepsMutedMicrophones`,
+`TestMuteJoinAndLeaveChangeOnlyThatTrack`,
+`TestDepartedSpeechIsAcceptedWithinGrace`,
+`TestEveryoneLeavingDrainsUnderTheSameLease`,
+`TestDrainingSamplerLosesItsExemptionWhenTheLeaseExpires`,
+`TestOwnChoiceChangeKeepsSpeechInFlight`, `TestWithdrawalStillRotates`,
+`TestLeaseRotatesOnWithdrawalWithOtherTracksRemaining`,
+`TestSafetyWithdrawalRotatesOnlyWithALeasedCamera`,
+`TestVisualLimitDropsOnlyVisualTracks`, `TestPublishChecksTheTracksOwnEpoch`,
+`TestLeaseAndPublishAcrossReplicas`, `TestReturningTrackTakesANewEpoch`,
+`TestLeftSpeakerStillLeasedIsAccepted`, `TestSpeechJustBeforeTheEndIsKept`,
+`TestInsightsConsentNeedsTranscription` and
+`TestProcessingStatusListsTranscribedSpeakers`; the rotation predicate alone in
+`processing_test.go` (`TestProcessingWithdrawnOnlyForAnAdmissionStillInTheRoom`).
+Not verified here: the worker against this engine and a live media server (local
+acceptance, design decision 5).
+
+Results are server-attributed. Compact receipts retain publication
+position/digests and a saved segment's sequence, not transcript or observation
+bodies; a transcribed call's words are saved only as its transcript segments (see
+[Transcribed calls](#transcribed-calls)), and every other result is ephemeral. Captions and text-wording
 observations may reach current participants; visual scores are neither broadcast
 nor automatically enforced. Consent withdrawal stops new processing but cannot
 recall downloaded text. Neither contract availability nor a model score proves

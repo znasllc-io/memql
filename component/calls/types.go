@@ -163,11 +163,20 @@ type CallLinks struct {
 // Confirmation is what every person confirms at every join: that they are 18
 // or older, that no one under 18 will appear on their camera or screen, and
 // the version of the terms they accept. Each seat records all three.
+//
+// Transcript is the version of the transcript notice the person agreed to at
+// this join (design 2026-11-29-transcripts section 2), or empty. A join into a
+// transcribed call whose transcript is not stopped is refused without it
+// (transcription_consent_required) before anything is written, and the seat
+// records it as it records the terms version. Its JSON name is fixed and it is
+// omitted when empty, so a configured start's request digest
+// (configuredRequestDigest) is unchanged for every start that carries none.
 type Confirmation struct {
 	Adult, NoMinors   bool
 	Participation     string
 	AuthorityAccepted bool
 	Terms             string
+	Transcript        string `json:"transcript,omitempty"`
 }
 
 // JoinBody names a call by one invitation, an account-owned history entry, or

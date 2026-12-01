@@ -225,6 +225,44 @@ func TestInvitationKnownFailureCanRetryButAmbiguousCannot(t *testing.T) {
 	}
 }
 
+// TestInvitationPermanentRefusalIsUnchanged: the E8 fix round ends a transcript copy at once when
+// the provider refuses one of its parts for good (M4 of the E8 review), and nothing about
+// invitations changes with it. An invitation the provider refused for good answers unavailable,
+// the very error any refusal the provider did not accept answers; its receipt waits its 30
+// seconds; the host may send it again; and the receipt fingerprints the message itself, as it
+// always has (a transcript part's fingerprints the part, never its words).
+func TestInvitationPermanentRefusalIsUnchanged(t *testing.T) {
+	cw, svc, sender := invitationWorld(t, "invite-permanent")
+	if cw == nil {
+		return
+	}
+	ctx := context.Background()
+	host, start := cw.started("Host")
+	req := callrules.InviteRequest{Email: "person@example.test", Token: start.Call.GuestToken}
+	sender.err = &email.SendError{StatusCode: 400, Permanent: true, NotAccepted: true, Detail: "the mailbox does not exist"}
+	_, err := svc.Invite(ctx, host, req)
+	require.Equal(t, callrules.ErrInvitationUnavailable, err, "the same answer as any refusal the provider did not accept")
+	receipts := cw.rowsOf(invitationConcept)
+	require.Len(t, receipts, 1)
+	var latest map[string]any
+	for _, payload := range receipts {
+		latest = payload
+	}
+	require.Equal(t, "retryable", latest["status"])
+	sent := sender.messages[0]
+	require.Equal(t, callrules.InvitationFingerprint(sent.Subject, sent.TextBody, sent.HTMLBody), latest["fingerprint"], "an invitation's receipt fingerprints its message")
+	_, err = svc.Invite(ctx, host, req)
+	var limit *callrules.InvitationLimit
+	require.ErrorAs(t, err, &limit)
+	require.Equal(t, 30*time.Second, limit.RetryAfter, "the receipt waits its 30 seconds")
+	cw.clock.Advance(time.Minute)
+	sender.err = nil
+	r, err := svc.Invite(ctx, host, req)
+	require.NoError(t, err)
+	require.Equal(t, "sent", r.Status, "the host may send it again")
+	require.Equal(t, 2, sender.count())
+}
+
 func TestInvitationProviderBusyDoesNotStrandReceiptAndReconcilesAcceptance(t *testing.T) {
 	cw, svc, sender := invitationWorld(t, "invite-reserve")
 	if cw == nil {
@@ -284,7 +322,7 @@ func TestInvitationBudgetsAreDurableAndRoomLimitIsPermanent(t *testing.T) {
 	require.True(t, r.Duplicate)
 	// Seed an exhausted daily counter, then use another room on the same deployable.
 	ctx := memql.ContextWithFreshRead(context.Background())
-	budget, err := svc.store.invitationBudget(ctx, cw.owner, "", cw.site)
+	budget, err := svc.store.invitationBudget(ctx, cw.owner, "", invitationMailPolicy.Scope, cw.site)
 	require.NoError(t, err)
 	budget.DayCount = 100
 	require.NoError(t, svc.store.writeInvitationBudget(ctx, cw.owner, "", *budget, cw.clock.Now()))

@@ -1113,7 +1113,7 @@ func CallsPolicySetBuild(args CallsPolicySetArgs) string {
 	return b.String()
 }
 
-// CallsProcessingLease -- Trusted operator only, refused inside runs. Returns an ephemeral 30-second room-wide subscribe-only sampler token and an exact consented track allowlist. Worker must filter publication SID AND participant identity. Renew with leaseId; reset with the owned live leaseId after reconnect to advance every track epoch.
+// CallsProcessingLease -- Trusted operator only, refused inside runs. Returns an ephemeral 30-second room-wide subscribe-only sampler token and an exact allowlist of the tracks with processing authority. Worker must filter publication SID AND participant identity. Renew with leaseId; reset with the owned live leaseId after reconnect to advance every track epoch.
 type CallsProcessingLeaseArgs struct {
 	SiteId    string
 	RoomId    string
@@ -1162,7 +1162,7 @@ func CallsProcessingLeaseBuild(args CallsProcessingLeaseArgs) string {
 	return b.String()
 }
 
-// CallsProcessingPublish -- Trusted operator only, refused inside runs. Exact lease/epoch/consent/source authority is rechecked before ephemeral server-origin data publication.
+// CallsProcessingPublish -- Trusted operator only, refused inside runs. Exact lease/epoch/consent/source authority is rechecked before server-origin data publication. A transcribed call's accepted transcript segments are saved; every other result stays ephemeral.
 type CallsProcessingPublishArgs struct {
 	SiteId   string
 	RoomId   string

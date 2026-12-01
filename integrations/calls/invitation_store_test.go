@@ -11,6 +11,33 @@ import (
 	"github.com/znasllc-io/memql/component/memql"
 )
 
+// TestInvitationBudgetReadRefusesAnotherSitesRow: N3 of the E8 review. A site's mail counters for
+// one kind of mail are read by an id derived from the scope and the site (invitationBudgetID),
+// and two sites can derive the same id: the invitations of a site whose id is "transcript-x"
+// and the transcript mail of site "x". A row that names another site is not this site's budget,
+// so the read refuses it rather than counting one site's mail against the other's.
+func TestInvitationBudgetReadRefusesAnotherSitesRow(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	var answer []map[string]any
+	row := func(site string) []map[string]any {
+		return []map[string]any{{"id": invitationBudgetConcept + ":transcript-x", "siteId": siteConcept + ":" + site, "minuteStartedAt": now.Format(time.RFC3339Nano), "dayStartedAt": now.Format(time.RFC3339Nano), "minuteCount": 3, "dayCount": 7, "createdAt": now.Format(time.RFC3339Nano)}}
+	}
+	store := NewStore(invitationProbeEngine(func(context.Context, string) (any, error) { return answer, nil }), nil)
+	require.Equal(t, "transcript-x", invitationBudgetID(transcriptMailPolicy.Scope, "x"))
+	require.Equal(t, "transcript-x", invitationBudgetID(invitationMailPolicy.Scope, "transcript-x"), "the collision the check is for")
+
+	answer = row("transcript-x")
+	_, err := store.invitationBudget(context.Background(), "owner", "", transcriptMailPolicy.Scope, "x")
+	require.Error(t, err, "the invitations' counters of site transcript-x are not site x's transcript budget")
+
+	answer = row("x")
+	b, err := store.invitationBudget(context.Background(), "owner", "", transcriptMailPolicy.Scope, "x")
+	require.NoError(t, err)
+	require.NotNil(t, b)
+	require.Equal(t, 7, b.DayCount)
+	require.Equal(t, 3, b.MinuteCount)
+}
+
 type invitationProbeEngine func(context.Context, string) (any, error)
 
 func (e invitationProbeEngine) Execute(ctx context.Context, query string) (any, error) {
@@ -41,7 +68,7 @@ func TestInvitationStoreScopesEveryOperationToItsOwner(t *testing.T) {
 			return err
 		}},
 		{"callsInvitationBudget", "", "", func(owner string) error {
-			_, err := store.invitationBudget(incoming, owner, "", budget.SiteID)
+			_, err := store.invitationBudget(incoming, owner, "", invitationMailPolicy.Scope, budget.SiteID)
 			return err
 		}},
 		{"createCallsInvitation", invitationConcept, receipt.ID, func(owner string) error { return store.writeInvitation(incoming, owner, "", receipt, true, now) }},

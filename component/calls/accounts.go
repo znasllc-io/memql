@@ -25,6 +25,7 @@ type AccountRequest struct {
 	ParticipantLimit int                   `json:"participantLimit,omitempty"`
 	DurationMinutes  int                   `json:"durationMinutes,omitempty"`
 	Insights         bool                  `json:"insights,omitempty"`
+	Transcription    bool                  `json:"transcription,omitempty"`
 	Resources        bool                  `json:"resources,omitempty"`
 	Action           string                `json:"action"`
 	Key              string                `json:"key,omitempty"`
@@ -47,16 +48,18 @@ type AccountSettingsPatch struct {
 }
 
 type AccountCapabilities struct {
-	Reports           ReportCapabilities `json:"reports"`
-	FamilyMode        string             `json:"familyMode,omitempty"`
-	Resources         bool               `json:"resources"`
-	Insights          bool               `json:"insights"`
-	CallConfiguration bool               `json:"callConfiguration"`
-	Passkeys          bool               `json:"passkeys"`
-	RequirePasskeys   bool               `json:"requirePasskeys"`
-	Payments          bool               `json:"payments"`
-	SimulatedFunding  bool               `json:"simulatedFunding"`
-	UsagePreview      bool               `json:"usagePreview"`
+	Reports    ReportCapabilities `json:"reports"`
+	FamilyMode string             `json:"familyMode,omitempty"`
+	Resources  bool               `json:"resources"`
+	Insights   bool               `json:"insights"`
+	// Transcription: Insights is offered and the site's processing switch is on.
+	Transcription     bool `json:"transcription"`
+	CallConfiguration bool `json:"callConfiguration"`
+	Passkeys          bool `json:"passkeys"`
+	RequirePasskeys   bool `json:"requirePasskeys"`
+	Payments          bool `json:"payments"`
+	SimulatedFunding  bool `json:"simulatedFunding"`
+	UsagePreview      bool `json:"usagePreview"`
 }
 
 // AccountID is the durable calls key id, not a MemQL operator identity or the

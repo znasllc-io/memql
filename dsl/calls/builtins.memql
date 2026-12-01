@@ -2,10 +2,12 @@
 //
 // The calls capability's operator acts, backed by integrations/calls (operator.go). Every
 // client-callable act on the calls rows is one of these four: the concepts are @serverWritten and
-// client-unreadable, and every query and mutation beneath them is @serverOnly. The last two builtins,
-// callsReconcile and callsApplyMediaEvent, are the cluster's own: each handler refuses every caller but
-// its own engine automation, reconcileCalls and applyMediaEvent (integrations/calls reconcile.go and
-// events.go), so no person reaches either.
+// client-unreadable, and every query and mutation beneath them is @serverOnly. Five builtins,
+// callsReconcile, callsApplyMediaEvent, callsTranscriptsDeliver, callTranscriptPurge and
+// callsTranscriptPurged, are the cluster's own: each handler refuses every caller but its own engine
+// automation, reconcileCalls, applyMediaEvent and (the last three) deliverCallTranscripts
+// (integrations/calls reconcile.go, events.go and transcript_delivery.go, component/retention
+// plugin.go), so no person reaches any of them.
 //
 // WHO MAY CALL. Each declares execute on app:deployables/calls, seeded on owner and developer
 // (dsl/rbac/seeds.memql), and the engine refuses every other caller before the executor runs. The part
@@ -148,14 +150,88 @@ builtin callsApplyMediaEvent {
   requestId  string!  @description("The staged delivery's row id, as the automation's trigger hands it.")
 }
 
+/// Purge one call's transcript: the deliverCallTranscripts automation's act.
+///
+/// THE CLUSTER'S OWN, NOT @sdk, for callsReconcile's reason: its handler refuses every caller but the
+/// engine's own deliverCallTranscripts automation at internal origin before it reads anything
+/// (component/retention plugin.go), and it declares no capability. It is retention's native purge, not
+/// the calls integration's, which has no delete path; it reaches no vendor.
+///
+/// Under the room's write gate, with every row read again: once the transcript has closed and its
+/// deletion date, 30 days after the call, has passed, it deletes every version of every segment, every
+/// emailed copy's record and the receipts of its parts (nothing derived from the words outlives the
+/// deadline), and finally the transcript's state; before that, every version of each segment
+/// spoken by a Callkey whose removal of its words is not yet marked purged, up to where the removal was
+/// recorded, leaving everyone else's lines, and it takes the gate again for each batch of segments so
+/// a live call's publishes never wait behind the whole scan. A row it cannot account for is kept and
+/// reported, naming the room, with the state, so the next attempt finds it. The hourly retention sweep
+/// makes the deletion at the deadline on its own. Returns {removalsPurged}: the Callkeys whose words it
+/// removed, an empty list when there were none (and at the deadline, where the state itself is deleted).
+///
+/// The automation asks for it for each transcript callsTranscriptsDeliver hands it, and then marks the
+/// removals of exactly the Callkeys it answered through callsTranscriptPurged, which is what takes the
+/// transcript out of the per-minute pass's work (integrations/calls transcript_delivery_db_test.go
+/// TestPurgeRequestsAreMarkedAfterThePurge; component/retention calls_transcripts_db_test.go).
+@executor("integration.retention.transcripts")
+@description("Purge one call's transcript under its room's gate: past its deletion date every version of its segments, emailed copies (their part receipts included) and state; before it, every version of the segments of each Callkey whose removal of its words is not yet marked purged. Refused to every caller but the engine's own deliverCallTranscripts automation. Returns {removalsPurged}.")
+builtin callTranscriptPurge {
+  siteId  string!  @description("The call's deployable.")
+  roomId  string!  @description("The call's room, which is the transcript's id.")
+}
+
+/// Close every call transcript that is due and send the copies people asked for by email: the
+/// deliverCallTranscripts automation's act, every minute.
+///
+/// THE CLUSTER'S OWN, NOT @sdk, for callsReconcile's reason: its handler refuses every caller but the
+/// engine's own deliverCallTranscripts automation at internal origin before it reads anything
+/// (integrations/calls transcript_delivery.go), and it declares no capability. It reaches no vendor:
+/// the transcript was already made by the media worker, and an email is the installation's own mail
+/// transport.
+///
+/// For each transcript with work left, under its room's write gate with every row read again: it closes
+/// the transcript ten minutes after the call ended (a call whose room cannot be found, or that never
+/// ended, 25 hours after it opened), recording the end, the deletion date 30 days after it, the last
+/// receive sequence and, when the media worker stopped covering the call before its end, the missing
+/// time; then it sends each pending email request whose Callkey is still a reader, one receipt per
+/// part, so a repeated pass, a second replica or a lease hand-over never sends a part twice. It closes
+/// every due transcript before it sends anything, and starts no copy once half a minute of the pass has
+/// gone. A request with nothing to send, or one the provider refuses for good, ends not_sent; a
+/// provider outcome nobody can know ends uncertain; budget limits and other provider refusals retry
+/// for 24 hours, on a schedule counted from each pass's start, and a wait the provider names spends no
+/// budget. Every ended request's address is cleared. Returns
+/// {purges: [{siteId, roomId}]}: the transcripts with a removal of words not yet purged, or past their
+/// deletion date, for the automation to hand to callTranscriptPurge.
+@executor("integration.calls.transcriptsDeliver")
+@description("Close each call transcript ten minutes after its call ends and send the email copies its readers asked for, one receipt per part, never twice. Refused to every caller but the engine's own deliverCallTranscripts automation. Returns {purges: [{siteId, roomId}]}.")
+builtin callsTranscriptsDeliver { }
+
+/// Mark purged the removals of words callTranscriptPurge answered for one transcript: the
+/// deliverCallTranscripts automation's last act for that transcript.
+///
+/// THE CLUSTER'S OWN, NOT @sdk, for callsReconcile's reason: its handler refuses every caller but the
+/// engine's own deliverCallTranscripts automation at internal origin before it reads anything
+/// (integrations/calls transcript_delivery.go), and it declares no capability.
+///
+/// Under the room's write gate with the state read again, it marks purged every removal recorded for
+/// one of the named Callkeys and no other, then works out again whether the transcript has work left. A
+/// transcript already deleted, or a Callkey with no unpurged removal, writes nothing. Returns {marked}.
+@executor("integration.calls.transcriptPurged")
+@description("Mark purged the removals of words of the named Callkeys on one call's transcript, after callTranscriptPurge deleted their lines. Refused to every caller but the engine's own deliverCallTranscripts automation. Returns {marked}.")
+builtin callsTranscriptPurged {
+  siteId  string!    @description("The call's deployable.")
+  roomId  string!    @description("The call's room, which is the transcript's id.")
+  keys    []string!  @description("The Callkeys callTranscriptPurge answered in removalsPurged. May be empty.")
+}
+
 /// Trusted operator only, refused inside runs. Returns an ephemeral 30-second
-/// room-wide subscribe-only sampler token and an exact consented track allowlist.
-/// Worker must filter publication SID AND participant identity. Renew with leaseId;
-/// reset with the owned live leaseId after reconnect to advance every track epoch.
+/// room-wide subscribe-only sampler token and an exact allowlist of the tracks with
+/// processing authority. Worker must filter publication SID AND participant identity.
+/// Renew with leaseId; reset with the owned live leaseId after reconnect to advance
+/// every track epoch.
 @sdk
 @executor("integration.calls.processingLease")
 @requiresCapability("execute", "app:deployables/calls")
-@description("Acquire or renew a trusted processing lease for a configured Insights call. Cluster owner only, outside runs; consent required, family calls excluded. Token grants room-wide subscription, exact track filtering remains the trusted worker's obligation. No media or tokens are journalled.")
+@description("Acquire or renew a trusted processing lease for a configured Insights call. Cluster owner only, outside runs; a microphone needs the call's transcription and its seat's join agreement, a camera or screen its seat's safety consent; family calls excluded. Token grants room-wide subscription, exact track filtering remains the trusted worker's obligation. No media or tokens are journalled.")
 builtin callsProcessingLease {
  siteId string!
  roomId string!
@@ -165,11 +241,12 @@ builtin callsProcessingLease {
 }
 
 /// Trusted operator only, refused inside runs. Exact lease/epoch/consent/source
-/// authority is rechecked before ephemeral server-origin data publication.
+/// authority is rechecked before server-origin data publication. A transcribed call's
+/// accepted transcript segments are saved; every other result stays ephemeral.
 @sdk
 @executor("integration.calls.processingPublish")
 @requiresCapability("execute", "app:deployables/calls")
-@description("Publish one bounded attributed ephemeral processing result under a current trusted lease. Reject stale consent, track or admission generations. No transcript or model observation storage; observations are not age or legal findings.")
+@description("Publish one bounded attributed processing result under a current trusted lease. Reject stale consent, track or admission generations. A transcribed call's accepted transcript segments are saved until the transcript is deleted; every other result stays ephemeral, and no model observation is stored; observations are not age or legal findings.")
 builtin callsProcessingPublish {
  siteId string!
  roomId string!
@@ -182,7 +259,7 @@ builtin callsProcessingPublish {
 @sdk
 @executor("integration.calls.processingRooms")
 @requiresCapability("execute", "app:deployables/calls")
-@description("List at most 100 eligible open rooms with current participant processing consent for one configured site. Trusted operator only, outside runs. No media credentials or participant data.")
+@description("List at most 100 eligible open rooms for one configured site in which an admitted participant has something to process: speech in a transcribed call, or a camera or screen with safety consent. Trusted operator only, outside runs. No media credentials or participant data.")
 builtin callsProcessingRooms {
  siteId string!
 }

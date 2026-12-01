@@ -194,6 +194,12 @@ func asOwner(ctx context.Context, owner, siteAccount string) (context.Context, b
 //     historyRow, resourceRow and resourceRevocation carry it), which is its site's,
 //     because the engine copies the site's account onto every calls row it files;
 //   - an operator's act: the site the act read under the caller (siteView.AccountID);
+//   - a call's transcript (transcript_store.go: its state, segments and emailed copies, three
+//     reads through readAs and three writes through writeAs): the room's recorded account on
+//     the publish, join and host paths, the site the surface held to the stamp on History's
+//     transcript actions, and, for the per-minute pass and the purge's mark, which start from
+//     no request, the account the transcript state records, read off the row by the
+//     cluster's own listing (transcriptsDue, transcriptStateAsCluster);
 //   - the first save of a room's media journal, when the room records no account: the
 //     engine's own read of the site's (saveMediaSignals, one row per room);
 //   - a platform calendar link that holds only the link: "", which marks nothing

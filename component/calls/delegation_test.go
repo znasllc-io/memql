@@ -65,3 +65,23 @@ func TestDelegationInvitationApprovalIsExplicitAndOldGrantIsReadable(t *testing.
 		t.Fatal("bounded scheduled grant refused")
 	}
 }
+
+// Design 2026-11-29-transcripts section 2 ("Agents"): a grant's transcript declaration is
+// optional, and when present has the shape of an accepted notice version.
+func TestDelegationTranscriptNoticeIsOptionalAndShaped(t *testing.T) {
+	now := time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC)
+	r := DelegationRequest{Action: "create", Terms: AgentTermsVersion, Purpose: "Help with the approved conversation", ConductVersion: AgentConductVersion, Participation: "adults_only", Label: "Assistant", Scopes: []string{"read", "join"}, MaxCallCents: 1000, PeriodLimitCents: 5000, LifetimeLimitCents: 10000, MaxParticipants: 4, MaxDurationMinutes: 60, ExpiresAt: now.Add(24 * time.Hour)}
+	if !ValidDelegationApproval(r, now) {
+		t.Fatal("a grant without a transcript declaration refused")
+	}
+	r.TranscriptNotice = "2026-11-30"
+	if !ValidDelegationApproval(r, now) {
+		t.Fatal("a grant with a transcript declaration refused")
+	}
+	for _, bad := range []string{" 2026-11-30", "2026\n11-30", string(make([]byte, 65))} {
+		r.TranscriptNotice = bad
+		if ValidDelegation(r, now) {
+			t.Fatalf("transcript declaration %q accepted", bad)
+		}
+	}
+}

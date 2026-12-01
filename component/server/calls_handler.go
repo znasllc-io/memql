@@ -584,17 +584,21 @@ func (h *callsHandler) serveSession(w http.ResponseWriter, r *http.Request, c ca
 	h.write(w, http.StatusOK, reply)
 }
 
-// callsConfirmBody is the three confirmations every seat records.
+// callsConfirmBody is the three confirmations every seat records, and the transcript
+// notice version the person agreed to when the call is transcribed (design
+// 2026-11-29-transcripts section 2). Whether a join needs that agreement is the service's
+// to decide, under the room's gate; the route only carries what the page sent.
 type callsConfirmBody struct {
 	Participation     string `json:"participation,omitempty"`
 	AuthorityAccepted bool   `json:"authorityAccepted,omitempty"`
 	Adult             bool   `json:"adult"`
 	NoMinors          bool   `json:"noMinors"`
 	Terms             string `json:"terms"`
+	Transcript        string `json:"transcript,omitempty"`
 }
 
 func (b callsConfirmBody) confirmation() calls.Confirmation {
-	return calls.Confirmation{Adult: b.Adult, NoMinors: b.NoMinors, Terms: b.Terms, Participation: b.Participation, AuthorityAccepted: b.AuthorityAccepted}
+	return calls.Confirmation{Adult: b.Adult, NoMinors: b.NoMinors, Terms: b.Terms, Participation: b.Participation, AuthorityAccepted: b.AuthorityAccepted, Transcript: b.Transcript}
 }
 
 func (h *callsHandler) serveStart(w http.ResponseWriter, r *http.Request, c callsCall) {
@@ -779,7 +783,10 @@ func (h *callsHandler) serveQueue(w http.ResponseWriter, r *http.Request, c call
 // and that capability, and the service chooses the fixed template and transport.
 func (h *callsHandler) serveHost(w http.ResponseWriter, r *http.Request, c callsCall) {
 	var body struct {
-		Spotlight    *calls.SpotlightRequest         `json:"spotlight"`
+		Spotlight *calls.SpotlightRequest `json:"spotlight"`
+		// Processing is this admission's two choices: safety checks and text tone. A call's
+		// transcription is its setting, agreed to at join, never a consent, so the strict
+		// decoder refuses a body that still names `transcription` (400 invalid).
 		Processing   *calls.ProcessingConsentRequest `json:"processing"`
 		Action       string                          `json:"action"`
 		RequestID    *string                         `json:"requestId"`
@@ -820,6 +827,11 @@ func (h *callsHandler) serveHost(w http.ResponseWriter, r *http.Request, c calls
 		if !invalid {
 			invalid = !calls.InvitationIdentityWellFormed(*body.Identity)
 		}
+	case body.Action == calls.HostStopTranscription:
+		// The stop acts on the whole call for the rest of it (design 2026-11-29-transcripts
+		// section 1) and names nothing else: a body that names a seat, as if a host could
+		// stop one person's transcription, is a client bug refused before the service.
+		invalid = body.Seat != nil || body.Title != nil || body.Email != nil || body.Token != nil || body.Identity != nil
 	default:
 		invalid = body.Title != nil || body.Email != nil || body.Token != nil || body.Identity != nil
 	}
@@ -1118,6 +1130,11 @@ type callsSessionReply struct {
 	// unverified host's age check; the Callkey client reads it. No details.
 	PendingAgentsAwaitingVerification int                      `json:"pendingAgentsAwaitingVerification,omitempty"`
 	Agents                            []calls.AgentParticipant `json:"agents,omitempty"`
+	// Transcript is there for an occupying seat of a transcribed call and absent
+	// otherwise: `{status: "on"|"stopped", stoppedAt?, historyId}` (calls.TranscriptCallStatus,
+	// design 2026-11-29-transcripts sections 1 and 2). The Callkey client shows the
+	// indicator and the host's stop from it, and keeps historyId for the end screens.
+	Transcript *calls.TranscriptCallStatus `json:"transcript,omitempty"`
 }
 
 // callsRosterReply is a host's roster on the wire: whether the call is locked, the seat ids
@@ -1170,6 +1187,7 @@ func (h *callsHandler) sessionReply(sess calls.Session, call calls.SeatCall) cal
 		Reports:                           call.Reports,
 		Processing:                        call.Processing,
 		MediaCleanup:                      call.MediaCleanup,
+		Transcript:                        call.Transcript,
 	}
 	if !call.CountdownEndsAt.IsZero() {
 		reply.CountdownEndsAt = call.CountdownEndsAt.UTC().Format(time.RFC3339Nano)

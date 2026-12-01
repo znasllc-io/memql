@@ -39,6 +39,7 @@ func (s *Service) quoteCall(ctx context.Context, site callrules.SiteRef, token s
 	if req.Insights || req.Resources {
 		c.Insights, c.Resources, c.RateVersion = req.Insights, req.Resources, callrules.GuidanceRateVersion
 	}
+	c.Transcription = req.Transcription
 	if err := s.familyConfigurationAllowed(ctx, site, h.row.KeyID, c); err != nil {
 		return callrules.AccountResult{}, err
 	}
@@ -70,6 +71,16 @@ func (s *Service) quoteCall(ctx context.Context, site callrules.SiteRef, token s
 func configuredPolicyAllows(p callrules.Policy, c callrules.CallConfiguration) error {
 	if !p.SimulatedFunding || !p.CallConfiguration {
 		return accountRefusal("call_configuration_disabled")
+	}
+	// Design 2026-11-29-transcripts section 1: a transcript is an Insights call
+	// whose speech is processed, so it needs Insights and the site's processing
+	// switch. Every path that applies a configuration (quote, start, schedule,
+	// funding, booking pages) asks this one function, so none can add it alone.
+	if c.Transcription && !c.Insights {
+		return accountRefusal("transcription_requires_insights")
+	}
+	if c.Transcription && !p.ProcessingEnabled {
+		return accountRefusal("transcription_unavailable")
 	}
 	if !callrules.ValidCallConfiguration(c) {
 		return callrules.ErrInvalid

@@ -247,14 +247,23 @@ func TestServerOnlyParsedSetMatchesTheTree(t *testing.T) {
 		{Path: "calls/queries.memql", Name: "callsReportById"}:          true,
 		{Path: "calls/queries.memql", Name: "callsReportsForRecipient"}: true,
 		// Private moderated questions: native admission/visibility gates, no generic work-tool exposure.
-		{Path: "calls/queries.memql", Name: "callsQuestionInventory"}:   true,
-		{Path: "calls/queries.memql", Name: "callsQuestionById"}:        true,
-		{Path: "calls/queries.memql", Name: "callsQuestionPage"}:        true,
-		{Path: "calls/queries.memql", Name: "callsReportBudget"}:        true,
-		{Path: "calls/queries.memql", Name: "callsReportAudit"}:         true,
-		{Path: "calls/mutations.memql", Name: "saveCallsQuestion"}:      true,
-		{Path: "calls/mutations.memql", Name: "saveCallsReport"}:        true,
-		{Path: "calls/mutations.memql", Name: "createCallsReportAudit"}: true,
+		{Path: "calls/queries.memql", Name: "callsQuestionInventory"}: true,
+		{Path: "calls/queries.memql", Name: "callsQuestionById"}:      true,
+		{Path: "calls/queries.memql", Name: "callsQuestionPage"}:      true,
+		{Path: "calls/queries.memql", Name: "callsReportBudget"}:      true,
+		{Path: "calls/queries.memql", Name: "callsReportAudit"}:       true,
+		{Path: "calls/mutations.memql", Name: "saveCallsQuestion"}:    true,
+		// Call transcripts: native reader, host, room and delivery gates own every read and write of
+		// the transcript rows; a caller-scoped read would hand every call's words to the site's owner.
+		{Path: "calls/queries.memql", Name: "callsTranscriptById"}:           true,
+		{Path: "calls/queries.memql", Name: "callsTranscriptsDue"}:           true,
+		{Path: "calls/queries.memql", Name: "callsTranscriptSegmentsByIds"}:  true,
+		{Path: "calls/queries.memql", Name: "callsTranscriptDeliveryById"}:   true,
+		{Path: "calls/mutations.memql", Name: "saveCallsTranscript"}:         true,
+		{Path: "calls/mutations.memql", Name: "saveCallsTranscriptSegment"}:  true,
+		{Path: "calls/mutations.memql", Name: "saveCallsTranscriptDelivery"}: true,
+		{Path: "calls/mutations.memql", Name: "saveCallsReport"}:             true,
+		{Path: "calls/mutations.memql", Name: "createCallsReportAudit"}:      true,
 		// The native calls session authorizes publication on this key. The site owner
 		// is shared by its host accounts and cannot distinguish their booking pages.
 		{Path: "calls/queries.memql", Name: "callsBookingPageById"}:   true,

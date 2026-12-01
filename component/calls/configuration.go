@@ -10,7 +10,12 @@ type CallConfiguration struct {
 	DurationMinutes   int    `json:"durationMinutes"`
 	Insights          bool   `json:"insights"`
 	Resources         bool   `json:"resources"`
-	RateVersion       string `json:"rateVersion"`
+	// Transcription makes this call's speech a transcript for everyone in it
+	// (design 2026-11-29-transcripts section 1). It is a mode of an Insights call,
+	// quoted and sealed with the rest of the configuration so start and schedule
+	// can never add it.
+	Transcription bool   `json:"transcription,omitempty"`
+	RateVersion   string `json:"rateVersion"`
 }
 type CallQuote struct {
 	CallConfiguration
@@ -31,7 +36,12 @@ func ValidCallConfiguration(c CallConfiguration) bool {
 	if c.ParticipationMode != "" && c.ParticipationMode != "adults_only" && c.ParticipationMode != "supervised_family" {
 		return false
 	}
-	if c.ParticipationMode == "supervised_family" && (c.Insights || c.Resources || c.ParticipantLimit < 2) {
+	if c.ParticipationMode == "supervised_family" && (c.Insights || c.Resources || c.Transcription || c.ParticipantLimit < 2) {
+		return false
+	}
+	// Transcription is an Insights call with its speech kept (design section 1):
+	// it is priced and entitled as Insights and never stands alone.
+	if c.Transcription && !c.Insights {
 		return false
 	}
 	rateValid := (!c.Insights && !c.Resources && c.RateVersion == PreviewRateVersion) || ((c.Insights || c.Resources) && c.RateVersion == GuidanceRateVersion)
