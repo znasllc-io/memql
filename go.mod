@@ -216,6 +216,7 @@ require (
 	github.com/znasllc-io/memql/component/outbound v0.0.0
 	github.com/znasllc-io/memql/component/planner v0.0.0
 	github.com/znasllc-io/memql/component/provenance v0.0.0 // indirect
+	github.com/znasllc-io/memql/component/retention v0.0.0
 	github.com/znasllc-io/memql/component/router v0.0.0
 	github.com/znasllc-io/memql/component/safety v0.0.0
 	github.com/znasllc-io/memql/component/secret v0.0.0
@@ -354,3 +355,5 @@ replace github.com/znasllc-io/memql/component/inbound => ./component/inbound
 replace github.com/znasllc-io/memql/component/grpc => ./component/grpc
 
 replace github.com/znasllc-io/memql/component/frontdoor => ./component/frontdoor
+
+replace github.com/znasllc-io/memql/component/retention => ./component/retention

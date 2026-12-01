@@ -623,6 +623,7 @@ readonly KNOWN_GO_MOD_DIRS=(
 	"component/planner"
 	"component/procedure"
 	"component/provenance"
+	"component/retention"
 	"component/router"
 	"component/safety"
 	"component/secret"
