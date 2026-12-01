@@ -950,11 +950,11 @@
     "@znasllc-io/memql-view-kit": "file:../../sdk/ts-viewkit",
     "undici": "^6.29.1",
     "vscode-languageclient": "^10.1.0",
-    "ws": "^8.21.3",
+    "ws": "^8.23.0",
     "yaml": "^2.9.0"
   },
   "overrides": {
-    "minimatch": "11.0.3"
+    "minimatch": "11.0.10"
   },
   "devDependencies": {
     "@types/node": "^20.11.0",
