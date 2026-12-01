@@ -897,12 +897,6 @@ each, in [What stops, what keeps running, and what was decided for you](#what-st
   way, so a client group's allow does not count toward it and a test `main`
   allowed only because of such an allow is refused. Inside the account the
   deny still binds them, and the persona of the account's role carries it.
-- **The shared account calendar** from the held branch was ported, adapted to
-  the boundary as built: an event is seen by everybody who currently has
-  Calendar in its account and by nobody else, primary staff only where the
-  account placed them, authorship gives no access, and its account and author
-  never change (`component/memql/account_calendar.go`). Calendar is asked of the
-  app for read and the verb of the data, so a role above Viewer writes.
 
 ### Second half (what takes away), 2026-11-30
 
@@ -1012,6 +1006,16 @@ Found on the way, for the owner to decide:
   still stops part way on an organization's row that has no account
   (`organization_required`), and before anything moves when the leaver owns an
   account (`account_owner_transfer_required`), both as before.
+
+### The shared account calendar, after the four
+
+- **Ported from the held branch, adapted to the boundary as built.** An event is
+  seen by everybody who currently has Calendar in its account and by nobody else,
+  primary staff only where the account placed them; authorship gives no access,
+  and its account and author never change (`component/memql/account_calendar.go`).
+  Calendar is asked of the app for read and the verb of the data, so a role above
+  Viewer writes; the cluster acting and the operator credential read every
+  account's calendar, as they read every account's rows, and write none of it.
 
 ## The five questions put to the owner
 
