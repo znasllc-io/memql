@@ -170,3 +170,17 @@ func AccountReservedNameFromAppHost(host string) (string, bool) {
 	}
 	return name, true
 }
+
+// DoorAccountHeader carries the BARE id of the account whose live front door
+// (app.<reservedName>) a request came through, from the edge to the bff.
+//
+// THE EDGE ALONE SETS IT. It deletes any copy a client wrote on every path it
+// proxies and writes its own only when the host it resolved is an account's
+// door (component/edge newBFFProxy). The account each sign-in session acts in
+// starts in the door's account (account switching design, section 2), and the
+// edge is the one place that knows the door, from its own host resolution.
+//
+// THE BFF MUST STILL CHECK IT against a live door row before believing it: a
+// client can reach the bff's own API host directly and write any header there,
+// so the header is a pointer to verify, never a credential.
+const DoorAccountHeader = "X-Memql-Door-Account"
