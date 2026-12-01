@@ -73,6 +73,19 @@ package memql
 // does (client_boundary_cluster_owner.go). The boundary admits the row; that
 // rule decides what the tier then gives.
 //
+// THE OWNER ROLE'S OPERATOR RECORDS are the one exception to both (the owner's
+// decision "Option A", 2026-12-01; ownerKeepsOperatorRecord). A kind of the
+// pure cluster-owner tier (a Shopify store and its mirrored data, the commerce
+// records, a campaign's send job) is not cut, held or placed for a person who
+// acts in the owner role by their STORED role, in any account, with a place or
+// without one, at any role: the read half, the write half, the Viewer's rule,
+// placement, the stamp's own check and the cluster-owner rule all answer for
+// it as for a row of the primary account, and the tier decides. Read as the
+// boundary reads a stored role, once per request (primaryOwnerActs), so a
+// demoted owner whose session still says owner gets nothing, and named in the
+// cache key (clientBoundaryFingerprint). Interim, until a person chooses the
+// account a session acts in (client_boundary_cluster_owner.go says what then).
+//
 // A row handed by the server from one person to another is asked about its
 // recipient (PersonMayReadRow, Task B10): the read's question for that person,
 // on a memo of its own. A Library file is shared only with, and opened through
@@ -101,9 +114,10 @@ package memql
 // client_boundary_db_test.go (two engines over one database where an answer
 // crosses replicas), client_boundary_reads_db_test.go (what a read returns),
 // client_boundary_writes_db_test.go (what a write may do),
-// client_boundary_stream_db_test.go (what an open stream receives) and
+// client_boundary_stream_db_test.go (what an open stream receives),
 // client_boundary_trigger_db_test.go (which rows fire an authored
-// automation).
+// automation) and client_boundary_operator_records_db_test.go (the owner
+// role's operator records).
 
 import (
 	"context"
@@ -446,6 +460,15 @@ type judgedActorEntry struct {
 
 	setOnce sync.Once
 	set     allowedSet
+
+	// ownerOnce and owner are a third answer of the same kind: whether the
+	// actor acts in the owner role by their stored role, to which the pure
+	// cluster-owner tier's kinds stay open inside client accounts
+	// (primaryOwnerActs, client_boundary_cluster_owner.go). Fixed at its
+	// first ask, so the predicates, the row gate and the cache key built from
+	// it in one request agree.
+	ownerOnce sync.Once
+	owner     bool
 }
 
 // allowedSet is a judged actor's allowed set WITHOUT the unattended mark. The
@@ -557,6 +580,9 @@ func roleIsNotTheActorsOwn(ctx context.Context, ac *auth.AccessContext) bool {
 //  4. Otherwise the role on the context. The person's sign-in read it off
 //     their user row when the stream opened or at the last RotateAuth
 //     (auth.RoleIsOwnSession). This is the common case, and it reads nothing.
+//     (What the owner role's operator records need is another question,
+//     asked after this one: primaryOwnerActs reads the owner's stored role
+//     once per request in his own session too, because that answer widens.)
 //     A stream's live events are decided on a context of its own
 //     (subscriptionReadContext), and a stream a person's own sign-in opened
 //     carries that session there (auth.CarryOwnSession, component/grpc
@@ -907,8 +933,15 @@ func (e *MemQLEngine) boundaryImpliedByTheRead(ctx context.Context, concept stri
 // NOTHING ELSE IS IN IT. No rule about a row with no account, none about the
 // primary account, none about apps or verbs: those are other gates', and a
 // term here that restated one would take away what this step leaves alone.
+//
+// AN OPERATOR RECORD OF THE OWNER ROLE is the constant true as well
+// (ownerKeepsOperatorRecord): a kind of the pure cluster-owner tier, read by a
+// person who acts in the owner role by their stored role, is not cut by the
+// account it records (the owner's decision "Option A",
+// client_boundary_cluster_owner.go). The tier then decides, as it decides for
+// the primary account's rows.
 func (e *MemQLEngine) contentPredicate(ctx context.Context, concept string) ExpressionNode {
-	if !accountContentConcept(concept) || !e.humanContentOperator(ctx) {
+	if !accountContentConcept(concept) || !e.humanContentOperator(ctx) || e.ownerKeepsOperatorRecord(ctx, concept) {
 		return &constantBoolExpression{value: true}
 	}
 	ac, _ := auth.AccessFromContext(ctx)
@@ -1107,6 +1140,13 @@ func (e *MemQLEngine) contentRoleWrites(ctx context.Context, account string) boo
 //
 // Nobody the boundary does not judge is asked anything, and a kind it does not
 // cover returns before anything is read.
+//
+// NEITHER RULE BINDS THE OWNER ROLE ON AN OPERATOR RECORD
+// (ownerKeepsOperatorRecord, the owner's decision "Option A"): a kind of the
+// pure cluster-owner tier stays with a person who acts in the owner role by
+// their stored role, whichever client account its row records and whatever
+// role, Viewer included, the account gave them. The tier then decides, through
+// the guard's escape (TestTheOwnerRolePlacedAsAViewerStillReadsAndChangesThem).
 func (e *MemQLEngine) contentWriteAllowed(ctx context.Context, concept, id string, prior map[string]any) error {
 	if !accountContentConcept(concept) {
 		return nil
@@ -1115,7 +1155,7 @@ func (e *MemQLEngine) contentWriteAllowed(ctx context.Context, concept, id strin
 	// the predicate reaches the engine through it (contentEngine), and the
 	// judged answer and the allowed set are memoised on it.
 	ctx = contextWithAccountScopeMemo(ctx, e)
-	if !e.humanContentOperator(ctx) {
+	if !e.humanContentOperator(ctx) || e.ownerKeepsOperatorRecord(ctx, concept) {
 		return nil
 	}
 	payload, err := json.Marshal(prior)
@@ -1174,12 +1214,16 @@ func (e *MemQLEngine) ClientBoundaryWriteRefusal(ctx context.Context, concept, i
 // (TestAPrimaryPersonCannotMoveARowIntoOne).
 //
 // Internal origin lifts nothing here either, for contentWriteAllowed's reason.
+// The owner role's operator records are not placed by it, for the same
+// function's reason (ownerKeepsOperatorRecord): the owner files a store's or a
+// campaign's record in a client account that has not added him, or made him a
+// Viewer (TestTheOwnerRoleFilesANewOperatorRecordInAClientAccountWithNoPlace).
 func (e *MemQLEngine) validateContentPlacement(ctx context.Context, concept string, row, prior map[string]any) error {
 	if !accountContentConcept(concept) {
 		return nil
 	}
 	ctx = contextWithAccountScopeMemo(ctx, e)
-	if !e.humanContentOperator(ctx) {
+	if !e.humanContentOperator(ctx) || e.ownerKeepsOperatorRecord(ctx, concept) {
 		return nil
 	}
 	next := recordedAccounts(concept, row)
@@ -1752,6 +1796,19 @@ func recordsClientAccount(concept string, row map[string]any) bool {
 //
 // The person is entered bare: both spellings of an id are one person with one
 // allowed set.
+//
+// WHETHER THEY ACT IN THE OWNER ROLE BY THEIR STORED ROLE is entered too
+// (primaryOwnerActs), because it decides every read of an operator record of a
+// client account (client_boundary_cluster_owner.go) and neither the person,
+// the accounts nor the role on the context says it: an owner demoted while
+// his session still says owner keeps the same id, the same places and the
+// same `actor:` term, and without this entry he would be served, until it
+// expired, a client's store read while he was the owner
+// (TestADemotedOwnerWhoseSessionStillSaysOwnerGetsNothing). It is entered on
+// every plan of such a person, as the rest of this term is: an expansion or an
+// unbound read reaches an operator record whatever kind the plan names. No
+// account role is the word "stored", so the entry cannot collide with an
+// account's "<account>=<role>".
 func (e *MemQLEngine) clientBoundaryFingerprint(ctx context.Context) string {
 	// The actor's one answer for the request, the one its predicates were
 	// lowered from (judgedActorKey): a key built from an answer worked out
@@ -1773,6 +1830,9 @@ func (e *MemQLEngine) clientBoundaryFingerprint(ctx context.Context) string {
 	// entry is what names it.
 	if account, marked := auth.UnattendedAccountFromContext(ctx); marked {
 		entries["unattended="+account] = struct{}{}
+	}
+	if e.primaryOwnerActs(ctx) {
+		entries["ownerRole=stored"] = struct{}{}
 	}
 	return fingerprintAccountSet(BareShortId(ac.UserId), entries)
 }

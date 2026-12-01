@@ -429,8 +429,12 @@ func TestTheBoundaryLeavesAnAccountsOwnPeopleTheirAccessToItsContent(t *testing.
 	require.True(t, e.MayAccessAccountContent(member, "v1:accounts:account:client"))
 	require.False(t, e.MayAccessAccountContent(member, "other"))
 	require.False(t, e.MayAccessAccountContent(member, "self"))
-	require.Equal(t, e.callerMayWriteAccount(member, "client"), e.MayAccessAccountContent(member, "client"))
-	require.Equal(t, e.callerMayWriteAccount(member, "other"), e.MayAccessAccountContent(member, "other"))
+	// On an operator record as on any other kind: the owner role's answer
+	// there (ownerKeepsOperatorRecord) is for nobody the boundary does not judge.
+	for _, concept := range []string{conceptNote, "v1:commerce:quote"} {
+		require.Equal(t, e.callerMayWriteAccount(member, concept, "client"), e.MayAccessAccountContent(member, "client"), "%s", concept)
+		require.Equal(t, e.callerMayWriteAccount(member, concept, "other"), e.MayAccessAccountContent(member, "other"), "%s", concept)
+	}
 
 	stranger := ownSession(t, e, "stranger", clientOwnerRole)
 	require.False(t, e.MayAccessAccountContent(stranger, "client"))
@@ -439,7 +443,7 @@ func TestTheBoundaryLeavesAnAccountsOwnPeopleTheirAccessToItsContent(t *testing.
 	// judge, and may name any account, as before.
 	system := contextWithAccountScopeMemo(auth.ContextWithSystemActor(context.Background(), "sweep"), e)
 	require.True(t, e.MayAccessAccountContent(system, "client"))
-	require.Equal(t, e.callerMayWriteAccount(system, "client"), e.MayAccessAccountContent(system, "client"))
+	require.Equal(t, e.callerMayWriteAccount(system, conceptNote, "client"), e.MayAccessAccountContent(system, "client"))
 }
 
 func TestManagingAClientsPerson(t *testing.T) {

@@ -253,7 +253,7 @@ func (e *MemQLEngine) stampAccountField(ctx context.Context, conceptMeta *memory
 	// 2. A value already on the row is kept.
 	if current := bareAccount(payload[accountField]); current != "" {
 		if held && delta.namedAccount && current != stored {
-			if !e.callerMayWriteAccount(ctx, current) {
+			if !e.callerMayWriteAccount(ctx, conceptMeta.Name, current) {
 				return fmt.Errorf("organization_forbidden: you are not a member of the account this %s row names",
 					conceptMeta.Name)
 			}
@@ -301,7 +301,7 @@ func (e *MemQLEngine) stampAccountField(ctx context.Context, conceptMeta *memory
 			// under their own account, where an id they guessed files nothing
 			// under somebody else's. A connector or the cluster writing a raw
 			// row is server code and follows the parent as before.
-			if raw && e.callerIsAPerson(ctx) && !e.callerMayWriteAccount(ctx, parent) {
+			if raw && e.callerIsAPerson(ctx) && !e.callerMayWriteAccount(ctx, conceptMeta.Name, parent) {
 				break
 			}
 			payload[accountField] = parent
@@ -414,8 +414,16 @@ func (e *MemQLEngine) callerIsAPerson(ctx context.Context) bool {
 // That is not a way round the boundary, because validateContentPlacement runs
 // after the stamp on every write and holds a judged person's row to their
 // allowed set whatever the origin.
-func (e *MemQLEngine) callerMayWriteAccount(ctx context.Context, account string) bool {
-	return e.MayAccessAccountContent(ctx, account)
+//
+// ON AN OPERATOR RECORD THE OWNER ROLE NAMES ANY ACCOUNT (the owner's decision
+// "Option A", ownerKeepsOperatorRecord in client_boundary_cluster_owner.go): a
+// kind of the pure cluster-owner tier stays with a person who acts in the
+// owner role by their stored role, and placement does not hold such a row of
+// his, so the stamp's own check, asked first, gives the answer placement
+// gives. Every other kind, and everybody else, is asked the membership
+// boundary as before (TestTheStampLetsTheOwnerRoleNameAClientAccountOnAnOperatorRecord).
+func (e *MemQLEngine) callerMayWriteAccount(ctx context.Context, concept, account string) bool {
+	return e.ownerKeepsOperatorRecord(ctx, concept) || e.MayAccessAccountContent(ctx, account)
 }
 
 // bareAccount reads an account id off a payload value as its bare short id. An
@@ -518,7 +526,7 @@ func (e *MemQLEngine) stampAccountList(ctx context.Context, conceptMeta *memoryn
 	// they are refused; not naming it, the list decides nothing and the
 	// sources below apply.
 	ac, _ := auth.AccessFromContext(ctx)
-	if !auth.OriginFromContext(ctx).IsInternal() && actorIsAPerson(ac) && !e.callerMayWriteAccount(ctx, named) {
+	if !auth.OriginFromContext(ctx).IsInternal() && actorIsAPerson(ac) && !e.callerMayWriteAccount(ctx, conceptMeta.Name, named) {
 		if !delta.namedList {
 			return false, nil
 		}

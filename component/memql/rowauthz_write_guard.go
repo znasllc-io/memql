@@ -72,9 +72,11 @@ import (
 // asks this (contentWriteAllowed), and the guard does not take the second
 // for a person the boundary judges on a stored row recorded under a client
 // account, where they hold only the role the account gave them
-// (clusterOwnerEscapeHeld, client_boundary_cluster_owner.go). The exported
-// RowAuthzWriteEscape and the two create paths that ask it have no stored row
-// to judge, and answer as before.
+// (clusterOwnerEscapeHeld, client_boundary_cluster_owner.go), unless the row
+// is an operator record and they act in the owner role by their stored role
+// (the owner's decision "Option A"; the boundary does not hold them there
+// either). The exported RowAuthzWriteEscape and the two create paths that ask
+// it have no stored row to judge, and answer as before.
 //
 // It returns the reason so a caller can log or explain the bypass; the
 // bool is the answer.
@@ -202,8 +204,10 @@ func guardRowAuthzWrite(ctx context.Context, conceptName, id string, prior map[s
 	// THE CLIENT BOUNDARY, FIRST (client approval design, step 1; Task B3). A
 	// person the boundary judges changes a stored row recorded under a client
 	// account only when that account added them, at Member or above, when the
-	// row is their own, or when the work is marked as the server's own for that
-	// account (contentWriteAllowed). It is asked before the return
+	// row is their own, when the work is marked as the server's own for that
+	// account, or when the row is an operator record and they act in the owner
+	// role by their stored role (contentWriteAllowed; the owner's decision
+	// "Option A"). It is asked before the return
 	// for an undeclared kind, because nineteen boundary kinds declare no tier,
 	// and before rowAuthzWriteEscapeFor, because neither escape lifts it: the
 	// cluster owner's is about the tier, and internal origin says trusted Go is
@@ -240,9 +244,14 @@ func guardRowAuthzWrite(ctx context.Context, conceptName, id string, prior map[s
 	// their own rows among them. Internal origin keeps its escape: it says
 	// trusted Go that already authorized its caller is writing, which is no
 	// rank, and on the boundary's kinds the boundary above has held the person
-	// to the accounts and the role they have whatever the origin.
+	// to the accounts and the role they have whatever the origin. An operator
+	// record is not held for a person who acts in the owner role by their
+	// stored role (clusterOwnerArmPredicate answers for it as for a row of the
+	// primary account): the escape applies to it in every account, at every
+	// role the account gave him (the owner's decision "Option A").
 	// Regressions: TestAPlacedPrimaryPersonChangesWhatAClientsOwnMemberAtTheSameRoleChanges,
-	// TestAPrimaryPersonCannotEditAClientsRowThroughTheClusterOwnerEscape.
+	// TestAPrimaryPersonCannotEditAClientsRowThroughTheClusterOwnerEscape,
+	// TestTheOwnerRolePlacedAsAViewerStillReadsAndChangesThem.
 	held := existed && !auth.OriginFromContext(ctx).IsInternal() && contentEngine(ctx).clusterOwnerEscapeHeld(ctx, conceptName, id, prior)
 	if !held {
 		if _, escaped := rowAuthzWriteEscapeFor(ctx, decl); escaped {
