@@ -43,8 +43,10 @@ import (
 // predicate, so a denial attached to one organization excludes its figures.
 //
 // The facts older than organization attribution carry an empty account_id and
-// belong to no organization anybody could name, so staff reading every
-// organization is the one answer they are counted in (section 5).
+// belong to no organization anybody could name, so a read of every
+// organization its caller reaches is the one answer they are counted in
+// (section 5): the every-account read, and a primary person's read that names
+// nothing (allowedAccounts says why client approval leaves them that).
 //
 // # Absent is never zero
 //
@@ -256,23 +258,58 @@ type EmailStatistics struct {
 	Accounts []CampaignFigures
 }
 
+// unattributedAccount is the account_id of the facts older than organization
+// attribution (rollup.go): they belong to no organization, so nobody can name
+// them, and a read counts them only when it covers every organization its
+// caller reaches.
+const unattributedAccount = ""
+
+// primaryAccount is the primary account's bare id, as a grant spells it. The
+// engine puts it in the grant of every primary person it can identify
+// (memql.AccessGrant.PrimaryStaff).
+const primaryAccount = "self"
+
 // allowedAccounts is the scope a read covers: the organizations, as bare ids,
-// and whether it is every organization, the unattributed facts included.
+// and whether it is every organization, the unattributed facts included. The
+// unattributed facts are the id unattributedAccount when a read that is not
+// every organization counts them.
 //
 //   - Whoever the account scope gives every account (EveryAccount: since
 //     client approval the cluster acting for itself, never a person) and names
 //     nothing reaches everything: every organization, and the facts older than
 //     organization attribution, which belong to none.
 //   - The same caller naming organizations gets those.
+//   - A primary person (PrimaryStaff: the person the client boundary judges)
+//     who names nothing gets their grant, the primary account and the client
+//     accounts that admitted them, and the facts older than organization
+//     attribution. Client approval leaves the rows that record no account as
+//     they were (client approval design, step 1), and before it every primary
+//     person read these facts with every organization's. So the boundary
+//     takes away the clients that did not admit them, an orphaned account's
+//     facts among them, and nothing else. Naming organizations, they get the
+//     ones they name that are in their grant, as anybody does: those facts
+//     belong to no organization, and no list names them.
 //   - Anyone else gets the organizations they name that are in their grant,
 //     or their whole grant when they name none. One outside it is dropped,
-//     not refused (D11).
+//     not refused (D11). A client's member never reads the facts of no
+//     organization; their grant names their clients and nothing older.
+//
+// A PRIMARY PERSON WHOSE GRANT DOES NOT NAME THE PRIMARY ACCOUNT gets no
+// unattributed facts. That grant belongs to a person judged because the read
+// of their stored role failed: nobody knows that they are primary staff, so
+// the engine gives them neither the primary account nor any client
+// (approvedOperatorAccounts in component/memql). The facts of no organization
+// are not theirs either, which is what main answered a caller whose role could
+// not be read.
 //
 // WHETHER ORGANIZATIONS WERE NAMED is the length of the list the caller sent,
 // blanks included (namedIDsArg), the website read's rule: a named list with
 // no usable id names no organization and reaches nothing, where reading it as
 // "none named" would hand an every-account caller every organization -- under
 // the label of the one they asked about -- and a member their whole grant.
+//
+// Regressions: TestAPrimaryPersonReadsTheUnattributedFactsAndTheAccountsTheyAreIn,
+// TestAPrimaryPersonsUnattributedFactsFollowTheirGrant.
 func allowedAccounts(grant memql.AccessGrant, requested []string) (ids []string, everything bool) {
 	named := len(requested) > 0
 	if grant.EveryAccount && !named {
@@ -301,6 +338,9 @@ func allowedAccounts(grant memql.AccessGrant, requested []string) (ids []string,
 		seen[bare] = true
 		ids = append(ids, bare)
 	}
+	if !named && grant.PrimaryStaff && reach[primaryAccount] {
+		ids = append(ids, unattributedAccount)
+	}
 	sort.Strings(ids)
 	return ids, false
 }
@@ -317,8 +357,23 @@ func (s orgScope) empty() bool { return len(s.ids) == 0 }
 
 // several reports whether more than one organization is in scope, which is
 // when a read lists each one (Accounts): every organization, or more than one
-// by name.
-func (s orgScope) several() bool { return s.allAccounts || len(s.ids) > 1 }
+// by name or by grant. The facts of no organization are no organization: they
+// are in scope beside a primary person's grant (allowedAccounts), and a person
+// whose grant is the primary account alone reads one organization, whose
+// figures the totals already are, so they do not count here. readAccounts
+// gives them no row either.
+func (s orgScope) several() bool {
+	if s.allAccounts {
+		return true
+	}
+	organizations := 0
+	for _, id := range s.ids {
+		if id != unattributedAccount {
+			organizations++
+		}
+	}
+	return organizations > 1
+}
 
 // filter is the scope as a predicate on the account column named, and its
 // arguments. Even an operator's all-organizations read has an explicit set;
@@ -351,8 +406,9 @@ func readStatistics(ctx context.Context, db *bun.DB, grant memql.AccessGrant, re
 		return nil
 	}
 	if everything {
-		// Unattributed legacy facts belong only to an operator's global read.
-		// A global denial closes that door before any fact IDs are discovered.
+		// The every-account read counts the unattributed legacy facts with
+		// every organization's. A global denial closes that door before any
+		// fact IDs are discovered.
 		readable := statisticsAccountReadable(ctx, resolver, "")
 		if err := checkAuthorization(); err != nil {
 			return EmailStatistics{}, err
@@ -361,6 +417,11 @@ func readStatistics(ctx context.Context, db *bun.DB, grant memql.AccessGrant, re
 			return out, nil
 		}
 	} else {
+		// A primary person's unattributed facts (the id unattributedAccount)
+		// are asked about as no organization, the question the every-account
+		// read asks before it reads anything, and the engine answers it with
+		// the global data and email decisions: a global denial takes them away
+		// from a primary person as it does from the cluster acting.
 		for _, id := range ids {
 			if statisticsAccountReadable(ctx, resolver, id) {
 				scope.ids = append(scope.ids, id)

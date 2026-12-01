@@ -164,20 +164,64 @@ func TestScopedEmailStatisticsThroughWireHonorsOrganizationDenials(t *testing.T)
 	// Same user's full memberships and foreign ownership cannot lift a role
 	// fence. Changing to an actual operator below is explicit test setup.
 	put("v1:identity:user", user, map[string]any{"role": "developer"})
+	// A primary person reaches a client account only once it admitted them
+	// (client approval), so both accounts admit the developer: an active
+	// membership of each account's own group, approved by its owner. Written
+	// directly, as no account access management runs here; the custom groups
+	// above place nobody from the primary side. Placed in both, b is theirs
+	// and only the group's denials below take it away.
+	raw := func(id, concept string, payload map[string]any) {
+		t.Helper()
+		encoded, err := json.Marshal(payload)
+		require.NoError(t, err)
+		_, err = db.ExecContext(context.Background(), `INSERT INTO "MemoryNodes" (id,"createdAt","createdBy",concept,type,schema,payload,provenance) VALUES (?,?,'test-fixture',?,'object','{}',?,'{"kind":"system","name":"test-fixture"}')`,
+			id, time.Now().UTC().Truncate(time.Microsecond), concept, string(encoded))
+		require.NoError(t, err)
+		ids = append(ids, id)
+		eng.InvalidateCacheForConcept(concept)
+	}
+	membership := func(account, status string) {
+		t.Helper()
+		raw("v1:identity:groupMembership:acct-"+account+"-"+user, "v1:identity:groupMembership", map[string]any{
+			"groupId": "v1:identity:group:acct-" + account, "userId": "v1:identity:user:" + user, "accountId": "v1:accounts:account:" + account,
+			"ownerUserId": "", "origin": "added", "status": status, "organizationRole": string(auth.AccountDeveloper),
+			"addedBy": "v1:identity:user:" + peer, "clientApprovedBy": "v1:identity:user:" + peer,
+		})
+	}
+	for _, account := range []string{a, b} {
+		raw("v1:identity:group:acct-"+account, "v1:identity:group", map[string]any{
+			"name": account, "ownerUserId": "", "kind": "account", "accountId": "v1:accounts:account:" + account, "status": "active",
+		})
+		membership(account, "active")
+	}
 	wire.Close()
 	wire = newScopedReadWire(t, eng, user, auth.RoleDeveloper)
-	call("operator-with-account-deny", "", float64(15), true)
-	call("operator-orphan", `,accountIds:[`+quote(orphan)+`]`, float64(5), true)
+	// A PRIMARY PERSON'S EMAIL STATISTICS (component/emailstats, allowedAccounts):
+	// the facts of no organization, which client approval leaves as they were
+	// (7), the primary account's (none here) and the client accounts that
+	// admitted them that their decisions allow: a's 3, and not b's 17, which
+	// the group's email denial takes away. The orphan's 5 are an account
+	// nobody is in, and a primary person no longer reads it.
+	call("operator-with-account-deny", "", float64(10), true)
+	call("operator-orphan", `,accountIds:[`+quote(orphan)+`]`, nil, true)
 	call("operator-denied-account", `,accountIds:[`+quote(b)+`]`, nil, true)
 	grant(auth.SubjectKindGroup, "g-"+b, "app:email", auth.GrantAllow)
+	// The control: with the email denial lifted, b is the developer's to read,
+	// so what took it away above is the group's denial, not the boundary.
+	call("operator-placed-account", `,accountIds:[`+quote(b)+`]`, float64(17), false)
 	grant(auth.SubjectKindGroup, "g-"+b, auth.ResourceData, auth.GrantDeny)
-	call("operator-account-data-deny", "", float64(15), true)
+	call("operator-account-data-deny", "", float64(10), true)
 	for n, resource := range []string{auth.ResourceData, "app:email"} {
 		grant(auth.SubjectKindUser, user, resource, auth.GrantDeny)
 		call(fmt.Sprintf("operator-global-denied-%d", n), "", nil, true)
 		id := auth.GrantRowID(auth.SubjectKindUser, user, auth.VerbRead, resource)
 		execute(fmt.Sprintf(`mutation deactivateGrant(grantId:%s)`, quote(id)))
 	}
+	// Both accounts remove the developer before they go back to the scoped
+	// role, so the membership revocation below is decided by the fixture's own
+	// groups alone.
+	membership(a, "removed")
+	membership(b, "removed")
 	put("v1:identity:user", user, map[string]any{"role": role})
 	wire.Close()
 	wire = newScopedReadWire(t, eng, user, auth.Role(role))

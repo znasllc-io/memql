@@ -198,6 +198,7 @@ type writtenWorld struct {
 	n                          string
 	merchant, store, site      string
 	owner                      string // the site's stored owner, which the edge stamps
+	settingsOwner              string // the operator who first saved the store's settings, who owns the row
 	account                    string
 	moderator, outsider        string // canonical ids, as a signed-in actor carries them
 	bystander                  string // canonical: of the organization, not admitted to moderate
@@ -237,11 +238,17 @@ func newWrittenWorld(t *testing.T, label string) *writtenWorld {
 	seedPersonIn(t, eng, outsider, "Oli Outsider", string(auth.RoleWriter), true, otherGroup, other, "added")
 	w.moderator, w.outsider = "v1:identity:user:"+moderator, "v1:identity:user:"+outsider
 
-	// The store's settings, set up by an operator who owns the site (the
-	// production shape), with the display on.
-	if _, err := eng.Execute(operatorFor(w.owner),
+	// The store's settings, set up by one of the cluster's operators, whom the
+	// client's account placed (the production shape), with the display on.
+	// The first save creates the row, and settings.go makes whoever creates it
+	// its owner, as on main; the merchant who owns the site is somebody else.
+	setup := operatorFor(w.owner)
+	if _, err := eng.Execute(setup,
 		`builtin reviewsUpdateSettings(storeId: `+quote(w.store)+`, siteId: `+quote(w.site)+`, publicDisplay: true)`); err != nil {
 		t.Fatalf("settings: %v", err)
+	}
+	if ac, ok := auth.AccessFromContext(setup); ok && ac != nil {
+		w.settingsOwner = ac.UserId
 	}
 	// The buyer's link, written as the pack writes one (its own @serverOnly
 	// mutation at internal origin, as the site owner): the fixture the
@@ -567,7 +574,10 @@ func TestTheFormRouteRefusesByNameAndWritesNothing(t *testing.T) {
 	}
 }
 
-// A SETTINGS SAVE THROUGH THE PACK'S BUILTIN still writes the store's one row.
+// A SETTINGS SAVE THROUGH THE PACK'S BUILTIN still writes the store's one row,
+// and a moderator's save leaves it with the owner it has: settings.go stamps
+// an owner only on a row that has none, so the operator who first saved the
+// store's settings keeps the row (the rule main has always had).
 func TestASettingsSaveThroughTheBuiltinStillWrites(t *testing.T) {
 	w := newWrittenWorld(t, "srvw-settings")
 	before := versionsOf(t, "v1:reviews:reviewSettings", reviewspack.SettingsRowID(w.store))
@@ -579,8 +589,8 @@ func TestASettingsSaveThroughTheBuiltinStillWrites(t *testing.T) {
 		t.Fatalf("the save wrote %d versions, want one", after-before)
 	}
 	got := latestOf(t, "v1:reviews:reviewSettings", reviewspack.SettingsRowID(w.store))
-	if got["notifyEmail"] != "moderator@example.com" || got["publicDisplay"] != true || got["ownerUserId"] != w.owner {
-		t.Fatalf("the saved settings are %v", got)
+	if w.settingsOwner == "" || got["notifyEmail"] != "moderator@example.com" || got["publicDisplay"] != true || got["ownerUserId"] != w.settingsOwner {
+		t.Fatalf("the saved settings are %v, want them still owned by %q, who first saved them", got, w.settingsOwner)
 	}
 }
 
