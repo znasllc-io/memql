@@ -2,6 +2,7 @@ package calls
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/znasllc-io/memql/component/auth"
@@ -77,7 +78,9 @@ type invitationBudget struct {
 
 // invitationBudgetID is the row id of a site's counters for a scope: the site's own id for
 // invitations (and an unnamed scope), "<scope>-<site>" for any other. A scope is a fixed word
-// of this package, never input, and a site's id has no such prefix, so no two rows collide.
+// of this package, never input. Nothing stops a site's own id from carrying such a prefix,
+// though: the invitations of a site whose id is "transcript-x" and the transcript mail of site
+// "x" derive the same id, so the read checks the row's site (invitationBudget).
 func invitationBudgetID(scope, site string) string {
 	if scope == "" || scope == invitationMailPolicy.Scope {
 		return site
@@ -85,13 +88,22 @@ func invitationBudgetID(scope, site string) string {
 	return scope + "-" + site
 }
 
+// invitationBudget is policy scope's counters for the site, nil when the site has none yet.
+//
+// A ROW THAT NAMES ANOTHER SITE IS REFUSED (N3 of the E8 review): an id two sites can derive
+// (invitationBudgetID) would otherwise let one site's mail spend, and be refused by, the other's
+// ceiling. A refusal spends nothing and sends nothing; the row stays as it is.
 func (s *Store) invitationBudget(ctx context.Context, owner, scope, site string) (*invitationBudget, error) {
-	call, err := langparser.RenderCall("callsInvitationBudget", map[string]any{"id": invitationBudgetID(scope, site)})
+	id := invitationBudgetID(scope, site)
+	call, err := langparser.RenderCall("callsInvitationBudget", map[string]any{"id": id})
 	rows, err := s.readAs(auth.ContextWithInternalOrigin(ctx), owner, "the invitation budget", call, err)
 	if err != nil || len(rows) == 0 {
 		return nil, err
 	}
 	row := rows[0]
+	if memql.BareShortId(rowString(row, "siteId")) != memql.BareShortId(site) {
+		return nil, fmt.Errorf("calls: the %s mail budget row %q belongs to another deployable; nothing was spent", scope, id)
+	}
 	return &invitationBudget{Scope: scope, SiteID: site, MinuteStart: rowTime(row, "minuteStartedAt"), DayStart: rowTime(row, "dayStartedAt"), MinuteCount: rowInt(row, "minuteCount"), DayCount: rowInt(row, "dayCount"), Version: rowTime(row, "createdAt")}, nil
 }
 
