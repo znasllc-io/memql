@@ -101,10 +101,13 @@ import (
 // removal was recorded, and from that write no segment of the Callkey is saved again
 // (integrations/calls seatSpeechStands), so the range holds every one of them; an agent's
 // seat carries the Callkey that delegated it, so its lines go with its person's. The purge
-// answers the Callkeys it purged; the per-minute automation then marks exactly those removals
-// purged through callsTranscriptPurged, under the room's gate, which is what takes the state
-// out of the due set (integrations/calls TestPurgeRequestsAreMarkedAfterThePurge;
-// component/automations/steps TestDeliverCallTranscriptsHandsEachPurgeOver).
+// answers how many removals it purged and the state version it read them from, never a Callkey
+// (M3 of the final engine review: the per-minute automation's run journal keeps every
+// statement's result); the automation then marks purged, through callsTranscriptPurged and
+// under the room's gate, every removal the state held at that version, which is what takes the
+// state out of the due set (integrations/calls TestPurgeRequestsAreMarkedAfterThePurge and
+// TestAPurgeMarksOnlyTheRemovalsItRead; component/automations/steps
+// TestDeliverCallTranscriptsHandsEachPurgeOver).
 //
 // # The gate and the fences
 //
@@ -420,7 +423,7 @@ func (s *Sweeper) sweepCallTranscripts(ctx context.Context, now time.Time, dry b
 		if st.deleteAt.IsZero() || now.Before(st.deleteAt) {
 			continue
 		}
-		if _, err := s.purgeCallTranscript(ctx, st.site, st.room, now, dry, report); err != nil {
+		if _, _, err := s.purgeCallTranscript(ctx, st.site, st.room, now, dry, report); err != nil {
 			if ctx.Err() != nil {
 				nextID = previous
 				return errors.Join(append(failures, err)...)
@@ -436,44 +439,55 @@ func (s *Sweeper) sweepCallTranscripts(ctx context.Context, now time.Time, dry b
 
 // purgeCallTranscript purges the transcript of room on site, under the room's write gate
 // (the file note). Past the state's deletion date it deletes every version of every segment,
-// every delivery and finally the state, and answers no Callkey: no removal is left to mark.
-// Before it, it deletes every version of each segment of a Callkey with an unpurged removal,
-// up to the removal's through, and answers those Callkeys (none in a dry run, which deletes
-// nothing). A room with no transcript state -- never transcribed, or already purged -- is
+// every delivery and finally the state, and answers no removal and no state version: no state
+// is left to mark. Before it, it deletes every version of each segment of a Callkey with an
+// unpurged removal, up to the removal's through, and answers how many such removals it purged
+// (none in a dry run, which deletes nothing) and the version of the state it read them from
+// under the gate. A room with no transcript state -- never transcribed, or already purged -- is
 // nothing to do. The deleted versions are counted in report: the transcript as Eligible when
 // any was (or, in a dry run, would be) deleted, the versions as Deleted. Every error names the
 // room.
 //
+// A COUNT AND A VERSION, NEVER A CALLKEY (M3 of the final engine review; design sections 4 and
+// 5: removals are counted, never named). The per-minute automation binds every builtin's answer
+// as a statement result, and its run journal keeps those results, archived, in rows a cluster
+// owner reads; a list of the Callkeys that removed their words would name them there, call by
+// call, past the transcript's deadline. So the purge answers the version it read, and the mark
+// (integrations/calls callsTranscriptPurged) marks every removal the state held at that version.
+//
 // The gate is held for the whole deadline purge, and only for the read of the state and then
 // batch by batch for a removal (the file note's "The gate and the fences").
-func (s *Sweeper) purgeCallTranscript(ctx context.Context, siteID, roomID string, now time.Time, dry bool, report *Report) (keys []string, err error) {
+func (s *Sweeper) purgeCallTranscript(ctx context.Context, siteID, roomID string, now time.Time, dry bool, report *Report) (removals int, stateVersion time.Time, err error) {
 	site, room := memql.BareShortId(siteID), memql.BareShortId(roomID)
 	defer func() { err = transcriptInRoom(room, err) }()
 	if !transcriptIDShape(site) || !transcriptIDShape(room) {
-		return nil, transcriptRefusal("needs a site and a room")
+		return 0, time.Time{}, transcriptRefusal("needs a site and a room")
 	}
 	pool, err := memql.ResolveWriteGatePool(s.GateDB, "call transcript retention", "the retention plug-in takes it from PluginContext.GateDB")
 	if err != nil {
-		return nil, err
+		return 0, time.Time{}, err
 	}
 	gate := func() (func(), error) { return memql.AcquireWriteGate(ctx, pool, "calls.room."+room) }
 	release, err := gate()
 	if err != nil {
-		return nil, err
+		return 0, time.Time{}, err
 	}
 	latest, st, err := s.transcriptStateUnderGate(ctx, site, room)
 	if err != nil || latest == nil {
 		release()
-		return nil, err
+		return 0, time.Time{}, err
 	}
 	counts := map[string]int{}
 	defer s.tallyTranscriptPurge(report, counts, dry)
 	if !st.deleteAt.IsZero() && !now.Before(st.deleteAt) {
 		defer release()
-		return nil, s.purgeExpiredTranscript(ctx, *latest, st, counts, dry)
+		return 0, time.Time{}, s.purgeExpiredTranscript(ctx, *latest, st, counts, dry)
 	}
 	release()
-	return s.purgeRemovedWords(ctx, st, gate, counts, dry)
+	if removals, err = s.purgeRemovedWords(ctx, st, gate, counts, dry); err != nil {
+		return 0, time.Time{}, err
+	}
+	return removals, latest.CreatedAt, nil
 }
 
 // transcriptStateUnderGate reads, admits and checks the newest version of room's state, which
@@ -609,10 +623,10 @@ func (s *Sweeper) purgeTranscriptReceipts(ctx context.Context, st transcriptPurg
 }
 
 // purgeRemovedWords deletes the words of every Callkey with an unpurged removal (the file
-// note) and answers those Callkeys, in the order the state recorded them; in a dry run it
-// deletes nothing and answers none. The caller has released the room's gate; gate takes it
-// again for each batch, so a live call's publishes are never held behind the whole scan.
-func (s *Sweeper) purgeRemovedWords(ctx context.Context, st transcriptPurgeState, gate func() (func(), error), counts map[string]int, dry bool) ([]string, error) {
+// note) and answers how many Callkeys those are; in a dry run it deletes nothing and answers
+// none. The caller has released the room's gate; gate takes it again for each batch, so a live
+// call's publishes are never held behind the whole scan.
+func (s *Sweeper) purgeRemovedWords(ctx context.Context, st transcriptPurgeState, gate func() (func(), error), counts map[string]int, dry bool) (int, error) {
 	through := map[string]int64{}
 	var keys []string
 	var upTo int64
@@ -627,7 +641,7 @@ func (s *Sweeper) purgeRemovedWords(ctx context.Context, st transcriptPurgeState
 		upTo = max(upTo, r.through)
 	}
 	if len(keys) == 0 {
-		return nil, nil
+		return 0, nil
 	}
 	n, err := s.purgeTranscriptSegments(ctx, st, upTo, func(sequence int64, speaker string) bool {
 		last, removed := through[speaker]
@@ -635,9 +649,9 @@ func (s *Sweeper) purgeRemovedWords(ctx context.Context, st transcriptPurgeState
 	}, gate, dry)
 	counts[callsTranscriptSegmentConcept] += n
 	if err != nil || dry {
-		return nil, err
+		return 0, err
 	}
-	return keys, nil
+	return len(keys), nil
 }
 
 // tallyTranscriptPurge adds one purge to the report and drops the cached reads of every

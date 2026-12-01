@@ -1,6 +1,7 @@
 package calls
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"slices"
@@ -21,9 +22,12 @@ import (
 // reader that has neither removed its words nor been removed by the host; in a call that is
 // not transcribed no speech is processed at all. Camera and screen safety checks stay a
 // per-admission opt-in, and so does text tone, which reads the transcript and so needs the
-// call's transcription. seatAuthorities is the one place that answers all three, for the
-// lease, the publish recheck, the sampler exemption, room discovery and the session status
-// alike, so they cannot disagree. Regression tests: processing_capture_db_test.go.
+// call's transcription. seatAuthorities is the one place that answers all three, for every
+// decision that asks (its callers are listed at it), so they cannot disagree. A session poll
+// asks it for the asking seat alone, and only to say that no worker holds a lease; the speakers
+// a seat is told about come from the lease's own record of what it processes
+// (processingSpeakers), so a poll's cost does not grow with the room. Regression tests:
+// processing_capture_db_test.go.
 
 // seatAuthority is what one admission may have processed now. Occupying says the seat
 // holds its place in the room; Speech, Safety and Insights are explained at seatAuthorities.
@@ -31,13 +35,22 @@ type seatAuthority struct{ Occupying, Speech, Safety, Insights bool }
 
 // seatAuthorities answers, for each admission of the given seats, what a lease may carry
 // for it. Its reads use the caller's context, and t is the caller's read of the transcript
-// state (nil when the call is not transcribed or has no state yet). Its callers are the lease
-// (processingLease), the publish recheck (processing_publish.go), the sampler exemption
-// (processingSampler), the session status (processingStatus) and room discovery
-// (handleProcessingRooms); consent does not call it and asks processingSeatAuthorized. The
-// lease and publish decisions pass a fresh read (memql.ContextWithFreshRead) taken under the
-// room gate, which is what makes them safe across replicas; room discovery passes its own
-// context and only nominates rooms, which the lease then decides.
+// state (nil when the call is not transcribed or has no state yet). Its callers:
+//   - the lease (processingLease), for every seat of the room;
+//   - the publish recheck of a camera, screen, text-tone or incomplete result
+//     (processing_publish.go), for the publishing seat alone;
+//   - the sampler exemption (processingSampler), for the leased seats;
+//   - room discovery (handleProcessingRooms), one seat at a time until one has something to
+//     process;
+//   - the session status (processingStatus), for the asking seat alone, and only when no
+//     worker holds a lease (final engine review M4);
+//   - the transcript's close (transcript_delivery.go finalTranscriptPause), for the seats of a
+//     room whose outage ran into the call's end, to note that last pause.
+//
+// Consent does not call it and asks processingSeatAuthorized. The lease, the publish and the
+// close pass a fresh read (memql.ContextWithFreshRead) taken under the room gate, which is
+// what makes them safe across replicas; room discovery passes its own context and only
+// nominates rooms, which the lease then decides, and the session status only words a reason.
 //
 // THE MAP IS KEYED BY MEDIA IDENTITY, ONE ADMISSION, not by seat. A seat that leaves and
 // comes back is a new identity, so a track of its earlier admission finds no entry here and
@@ -218,25 +231,86 @@ func processingRoomEligible(r roomRow, p callrules.Policy, now time.Time) bool {
 }
 
 // processingEndGrace reports whether a room that ended is still within ProcessingSpeechGrace
-// of its end and was otherwise eligible: the end of a call is a departure for every speech
-// track, so words already heard when the host pressed End are kept (the worker drains its
-// final lease instead of stopping). Only transcripts are accepted then (processingPublish).
-// Funding is not asked again: it was valid when the final lease was granted, the room's
-// media is gone, and an allowance that ran out is often exactly why the room ended.
-func processingEndGrace(r roomRow, p callrules.Policy, now time.Time) bool {
-	if !p.ProcessingEnabled || r.open() || r.EndedAt.IsZero() || !now.Before(r.EndedAt.Add(callrules.ProcessingSpeechGrace)) || familyRoom(r) || !r.bounded() {
+// of its end (processingCallEnd, from its journal j, which may be nil) and was otherwise
+// eligible: the end of a call is a departure for every speech track, so words already heard
+// when the media room was deleted are kept (the worker drains its final lease instead of
+// stopping). Only transcripts are accepted then (processingPublish). Funding is not asked
+// again: it was valid when the final lease was granted, the room's media is gone, and an
+// allowance that ran out is often exactly why the room ended.
+func processingEndGrace(r roomRow, p callrules.Policy, j *processingJournal, now time.Time) bool {
+	if !p.ProcessingEnabled || r.open() || r.EndedAt.IsZero() || !now.Before(processingCallEnd(r, j).Add(callrules.ProcessingSpeechGrace)) || familyRoom(r) || !r.bounded() {
 		return false
 	}
 	c, e := decodeUsageConfig(r.UsageConfig)
 	return e == nil && c.ParticipationMode != familyMode
 }
 
-// processingStatus is one seat's view of its call's processing. capabilities.transcription
-// says the call's speech is transcribed now (a transcribed call whose transcript is open)
-// and capabilities.insights that text tone may be chosen; speakers lists every admission
-// whose media is processed, each with transcription true when its speech is (every seat
-// with speech authority, one that never saved a choice included, revision "0").
-func (s *Service) processingStatus(ctx context.Context, r roomRow, seat seatRow, seats []seatRow) (*callrules.ProcessingStatus, error) {
+// processingCallEnd is the moment the final speech grace counts from: the later of the room's
+// recorded end and the moment that end was written (processingJournal.EndWrittenAt), never
+// later than the moment the end was written. After End call the two agree. After a firm
+// wrap-up, a spent allowance, or a host's End or the last leave after a firm deadline, the
+// room records the settlement cutoff, which can be a whole reconcile interval (30 seconds),
+// or more after a failed media deletion, before the media room was deleted; counting from it
+// would spend the grace before the media went (final engine review M1).
+func processingCallEnd(r roomRow, j *processingJournal) time.Time {
+	if j != nil && j.EndWrittenAt.After(r.EndedAt) {
+		return j.EndWrittenAt
+	}
+	return r.EndedAt
+}
+
+// stampProcessingEnd records on a transcribed room's processing journal the moment its end is
+// written, for the final speech grace (processingCallEnd). endRows calls it under the gates it
+// holds, the room's among them, just before it writes the room, so every end path records it.
+//
+// WHY THE MOMENT IS RECORDED rather than derived in the publish from the final lease, as
+// max(endedAt, the lease's last renewal) -- the review's other option, which needs no write:
+//   - a renewal can be up to ten seconds before the media room is deleted, so that rule
+//     leaves a worker's drain as little as twenty of its thirty seconds;
+//   - a spent allowance refuses every renewal from its deadline on, so the last renewal is
+//     before the recorded end and that rule changes nothing for it;
+//   - the moment endRows runs is right after every path deletes the media room, which is
+//     what the grace is measured from.
+//
+// It costs one journal read for a transcribed room's end, and one write only when a lease is
+// held: a room with no lease accepts no publish, so there is nothing to grace. BEST EFFORT:
+// the end of a call never fails or waits on processing metadata, so a read or write that fails
+// (a journal that does not decode, a version another writer moved) is logged and the grace
+// counts from the recorded end, as it did before. The journal is written fenced on the
+// version read, and every writer of it holds the room gate, as endRows does.
+func (s *Service) stampProcessingEnd(ctx context.Context, r roomRow, written time.Time) {
+	if _, transcribed := roomTranscription(r); !transcribed {
+		return
+	}
+	j, err := s.store.processing(ctx, r.OwnerUserID, r.AccountID, r.ID)
+	if err == nil && (j == nil || j.Lease.ID == "") {
+		return
+	}
+	if err == nil {
+		j.EndWrittenAt = written
+		err = s.store.saveProcessing(ctx, r.OwnerUserID, r.AccountID, j, written)
+	}
+	if err != nil && s.logger != nil {
+		s.logger.Warn("calls: the moment a call's end was written could not be recorded; its final speech grace counts from the recorded end", "component", pluginName, "room", r.ID, "reason", failureReason(err))
+	}
+}
+
+// processingStatus is one seat's view of its call's processing, which every occupying seat's
+// session poll asks (SessionCall). capabilities.transcription says the call's speech is
+// transcribed now (a transcribed call whose transcript is open) and capabilities.insights that
+// text tone may be chosen; consent is the asking seat's own processing choices; speakers is
+// what the lease processes now (processingSpeakers).
+//
+// ONLY THE ASKING SEAT'S AUTHORITY IS WORKED OUT, and only when its answer is needed: to tell a
+// seat whose media should be processed that no worker holds a lease (final engine review M4
+// and its ruling). Working out every seat's authority on every poll read one sign-in per
+// signed-in seat, and every seat polls (each one every 10 seconds, a host every 3), so a call's
+// reads grew with the square of its size: about 1,000 a second for a 100-person call. The
+// speakers come from the journal the poll reads anyway, so a poll costs the same whatever the
+// room's size. What a seat is told about others is the lease's own record of the authority
+// the last renewal found, at most one renewal (10 seconds) old; the gate that decides what is
+// processed is still the lease and the publish recheck, which read every authority fresh.
+func (s *Service) processingStatus(ctx context.Context, r roomRow, seat seatRow) (*callrules.ProcessingStatus, error) {
 	p, e := s.store.PolicyFor(ctx, r.OwnerUserID, r.AccountID, r.SiteID)
 	if e != nil {
 		return nil, e
@@ -261,16 +335,6 @@ func (s *Service) processingStatus(ctx context.Context, r roomRow, seat seatRow,
 	if out.Eligible {
 		out.Capabilities = callrules.ProcessingCapabilities{Safety: true, Transcription: speech, Insights: speech && config.Insights}
 	}
-	// A transcribed call needs no consent, so it may have no journal before a worker's
-	// first lease; its speakers are listed all the same, from an empty journal's consents.
-	journal := j
-	if journal == nil {
-		journal = newProcessing(r)
-	}
-	authority, e := s.seatAuthorities(ctx, r, seats, journal, t)
-	if e != nil {
-		return nil, e
-	}
 	if j != nil {
 		out.Epoch = j.Epoch
 		out.Reason = j.Reason
@@ -279,28 +343,93 @@ func (s *Service) processingStatus(ctx context.Context, r roomRow, seat seatRow,
 	}
 	// A seat whose media should be processed is told when no worker has held a lease for
 	// longer than a lease lives: since the journal last changed, or since the room opened
-	// when no worker ever leased it (a transcribed call writes no journal for a consent).
-	mine := authority[seat.Identity]
-	if out.Eligible && !out.Active && out.Reason == "" && (mine.Speech || mine.Safety) {
-		since := r.OpenedAt
+	// when no worker ever leased it (a transcribed call needs no consent, so it may have no
+	// journal before a worker's first lease). Only here is the asking seat's own authority
+	// needed, so only here is it worked out.
+	if out.Eligible && !out.Active && out.Reason == "" {
+		since, journal := r.OpenedAt, j
 		if j != nil {
 			since = j.Version
+		} else {
+			journal = newProcessing(r)
 		}
 		if now.Sub(since) > processingTTL {
-			out.Reason = "processing_worker_unavailable"
+			authority, e := s.seatAuthorities(ctx, r, []seatRow{seat}, journal, t)
+			if e != nil {
+				return nil, e
+			}
+			if mine := authority[seat.Identity]; mine.Speech || mine.Safety {
+				out.Reason = "processing_worker_unavailable"
+			}
 		}
 	}
-	for _, member := range seats {
-		if !member.occupying() {
-			continue
-		}
-		a := authority[member.Identity]
-		if !a.Speech && !a.Safety {
-			continue
-		}
-		out.Speakers = append(out.Speakers, callrules.ProcessingSpeaker{Seat: member.ID, Identity: member.Identity, ConsentRevision: journal.consent(member).Revision, Transcription: a.Speech, Insights: a.Insights})
-	}
+	out.Speakers = processingSpeakers(j, now)
 	return out, nil
+}
+
+// processingSpeakersLimit bounds the speakers a status lists. The Callkey app refuses a whole
+// status that lists more (clients/callkey processing-contract.ts readProcessing). A call holds
+// at most 100 participants (callrules.ValidCallConfiguration), so only speakers that departed
+// within the grace can pass it, and they give way first: a live speaker is never left out.
+const processingSpeakersLimit = 100
+
+// processingSpeakers is the status's speakers: the seats whose media the room's lease processes
+// now, read from the journal alone (final engine review M4 and its ruling). A seat is listed
+// from the tracks of the live lease, with its media identity, the consent revision and the
+// transcription and text-tone flags the lease gave its tracks, and then from every speech track
+// that departed the lease less than ProcessingSpeechGrace ago, because a departure is not a
+// withdrawal: the worker may still publish a departed speaker's last words, and a page listing
+// the speaker shows them. Those are the tracks a publish can name now (processingPublish, which
+// also asks each speaker's own authority again before it saves or broadcasts anything), so the
+// list holds every speaker whose captions the engine may broadcast; a speaker whose authority
+// was withdrawn since the last renewal stays listed until the next one, and the engine sends
+// nothing of theirs meanwhile.
+//
+//   - One speaker per seat, and per media identity, which the app requires. The tracks of one
+//     admission (a microphone, a camera, a screen, and a microphone that departed while its
+//     camera stays) share its identity and consent revision and are merged: transcription and
+//     text tone are true when one of them carries it.
+//   - A seat with a live track takes its identity and revision from the live lease, and a
+//     seat with only departed speech from its newest departed generation. A generation under
+//     another identity or revision -- a microphone that departed under an older consent
+//     revision, an earlier admission that left before a rejoin -- is not listed beside it, so
+//     the app drops that generation's last captions (the saved transcript keeps them).
+//   - Nobody is listed while no lease holds their track, before a worker's first lease
+//     included: a seat appears at most one renewal (10 seconds) after it is admitted, its
+//     speech starting under that lease.
+func processingSpeakers(j *processingJournal, now time.Time) []callrules.ProcessingSpeaker {
+	out := []callrules.ProcessingSpeaker{}
+	if j == nil {
+		return out
+	}
+	bySeat, identities := map[string]int{}, map[string]bool{}
+	add := func(track processingTrack) {
+		if n, ok := bySeat[track.ParticipantID]; ok {
+			if out[n].Identity == track.MediaIdentity && out[n].ConsentRevision == track.ConsentRevision {
+				out[n].Transcription = out[n].Transcription || track.TranscriptionAllowed
+				out[n].Insights = out[n].Insights || track.InsightsAllowed
+			}
+			return
+		}
+		if len(out) >= processingSpeakersLimit || identities[track.MediaIdentity] {
+			return
+		}
+		bySeat[track.ParticipantID], identities[track.MediaIdentity] = len(out), true
+		out = append(out, callrules.ProcessingSpeaker{Seat: track.ParticipantID, Identity: track.MediaIdentity, ConsentRevision: track.ConsentRevision, Transcription: track.TranscriptionAllowed, Insights: track.InsightsAllowed})
+	}
+	if j.Lease.ID != "" && now.Before(j.Lease.ExpiresAt) {
+		for _, track := range j.Lease.Tracks {
+			add(track)
+		}
+	}
+	departed := slices.Clone(j.Departed)
+	slices.SortStableFunc(departed, func(a, b processingDeparted) int { return cmp.Compare(b.Track.Epoch, a.Track.Epoch) })
+	for _, d := range departed {
+		if now.Before(d.At.Add(callrules.ProcessingSpeechGrace)) {
+			add(d.Track)
+		}
+	}
+	return out
 }
 
 // processingSeatAuthorized is today's consent rule for one seat: it occupies the room, the

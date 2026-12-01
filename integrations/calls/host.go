@@ -430,7 +430,7 @@ func (s *Service) SessionCall(ctx context.Context, sess callrules.Session) (call
 		if err != nil {
 			return none, err
 		}
-		out.Processing, err = s.processingStatus(fresh, *room, *seat, v.seats)
+		out.Processing, err = s.processingStatus(fresh, *room, *seat)
 		if err != nil {
 			return none, err
 		}
@@ -973,6 +973,10 @@ func endGates(room roomRow) []string {
 // the file note gives: every seat in the call or waiting leaves now, every waiting queue
 // entry expires, the booking is marked ended, and the room is written last.
 func (s *Service) endRows(ctx context.Context, v roomView, reason string, now time.Time) error {
+	// THE MOMENT THE END IS WRITTEN, taken before now can become a settlement cutoff (below,
+	// or a caller's own cutoff: a wrap-up deadline, a spent allowance). The final speech grace
+	// counts from it, since every path has just deleted the media room (stampProcessingEnd).
+	written := s.now()
 	// A delayed pass, empty leave, or later host End cannot charge time after a
 	// committed firm wrap-up. The same cutoff applies to every settlement path.
 	if _, deadline := departurePolicy(v.room, v.seats); !deadline.IsZero() && !now.Before(deadline) {
@@ -1008,6 +1012,10 @@ func (s *Service) endRows(ctx context.Context, v roomView, reason string, now ti
 	if cost != nil {
 		fields["usageCostCents"] = *cost
 	}
+	// Best effort, before the room: a transcribed call's processing journal records when its
+	// end was written, so a publish that finds the room ended counts the final speech grace
+	// from that moment rather than from a cutoff recorded as endedAt (final engine review M1).
+	s.stampProcessingEnd(ctx, v.room, written)
 	return s.store.updateRoom(ctx, owner, siteAccount, v.room, fields, memql.VersionTimeAfter(v.room.Version, now))
 }
 

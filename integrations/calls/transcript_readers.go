@@ -32,8 +32,14 @@ import (
 //     (DelegationRequest.TranscriptNotice), and its join of its own booking takes the
 //     paths above with it. A delegated start or schedule is refused before usage is
 //     reserved (Agent) and again under the native gates against the fresh grant
-//     (delegatedConfigurationAllowed); a guest agent before its one-shot admission
-//     attempt is persisted (agentGuestJoin), so a refusal spends no host review.
+//     (delegatedConfigurationAllowed); a guest agent's review request before it is recorded
+//     (agentRequestJoin), so the host is never asked to review a join that would be refused,
+//     and its join before its one-shot admission attempt is persisted (agentGuestJoin), so a
+//     declaration lost after the review spends no host review;
+//   - a booking an agent made opens only while its grant still carries the declaration
+//     (joinBooking, bookingDeclarationAllowed, before a media room is placed): the agent
+//     itself is refused transcription_consent_required, and a person opening it
+//     agent_transcript_declaration_missing, since the grant lacks the agreement, not them.
 //
 // A stopped or closed transcript asks nothing: nobody is transcribed any more, and the host
 // can stop transcription but never start it (design section 1), so a state that left
@@ -127,9 +133,10 @@ func (s *Service) transcriptJoinAllowed(ctx context.Context, room roomRow, key s
 	}
 	// THE READER BOUND REFUSES A JOIN BEFORE IT WRITES ANYTHING. A joiner whose Callkey
 	// would be one reader too many is refused here, rather than admitted and then refused
-	// by recordTranscriptReader with its seat already written and no pass handed out; that
-	// check stays the backstop for a waiter admitted on its own poll. A closed transcript
-	// takes no reader, so it has no bound to reach.
+	// by recordTranscriptReader with its seat already written and no pass handed out. A
+	// waiter's own poll asks the same bound before its admission is written
+	// (transcriptReaderAllowed, from answerWaiting), and recordTranscriptReader's refusal stays
+	// the backstop. A closed transcript takes no reader, so it has no bound to reach.
 	if t != nil && t.Status != "closed" && len(t.Readers) >= callrules.TranscriptReaderLimit && !slices.Contains(t.Readers, key) {
 		return confirm, transcriptReaderLimit()
 	}
@@ -150,21 +157,7 @@ func (s *Service) recordTranscriptReader(ctx context.Context, room roomRow, seat
 	if _, transcribed := roomTranscription(room); !transcribed || seat.KeyID == "" {
 		return nil
 	}
-	fresh := memql.ContextWithFreshRead(ctx)
-	grant := ""
-	if seat.Kind == string(callrules.KindAgent) {
-		// THE GRANT IS READ FROM THE STORED SEAT. The admission wrote the agent's grant
-		// into the seat's agentData in this decision (createSeat, or recordJoin on a
-		// re-entry), and the caller's copy of the seat may predate that write.
-		stored, err := s.store.seatByID(fresh, room.OwnerUserID, room.AccountID, seat.ID)
-		if err != nil {
-			return err
-		}
-		if stored != nil {
-			grant = seatGrantID(stored.AgentData)
-		}
-	}
-	t, err := s.store.transcriptState(fresh, room.OwnerUserID, room.AccountID, room.ID)
+	t, grant, err := s.transcriptReaderOf(memql.ContextWithFreshRead(ctx), room, seat)
 	if err != nil {
 		return err
 	}
@@ -174,13 +167,9 @@ func (s *Service) recordTranscriptReader(ctx context.Context, room roomRow, seat
 	if t.Status == "closed" {
 		return nil
 	}
-	newKey := !slices.Contains(t.Readers, seat.KeyID)
-	newGrant := grant != "" && !slices.Contains(t.AgentGrants, grant)
-	if !newKey && !newGrant {
-		return nil
-	}
-	if (newKey && len(t.Readers) >= callrules.TranscriptReaderLimit) || (newGrant && len(t.AgentGrants) >= callrules.TranscriptReaderLimit) {
-		return transcriptReaderLimit()
+	newKey, newGrant, err := transcriptReaderChange(t, seat.KeyID, grant)
+	if err != nil || !newKey && !newGrant {
+		return err
 	}
 	if newKey {
 		t.Readers = append(t.Readers, seat.KeyID)
@@ -192,6 +181,59 @@ func (s *Service) recordTranscriptReader(ctx context.Context, room roomRow, seat
 	// the deliveries need not be read here.
 	t.recomputeDue(nil)
 	return s.store.saveTranscriptState(ctx, room.OwnerUserID, room.AccountID, t, now)
+}
+
+// transcriptReaderAllowed asks, BEFORE an admission is written, the bound recordTranscriptReader
+// would refuse after it: transcript_reader_limit when the seat's Callkey, or an agent seat's
+// grant, would be one reader too many (transcriptReaderChange). answerWaiting asks it, under
+// the room's gate, before a waiter's poll writes its admission (final engine review M2), as
+// transcriptJoinAllowed asks the bound before a join writes anything; recordTranscriptReader's
+// own refusal stays the backstop. A call that is not transcribed, a seat with no Callkey, a call
+// with no transcript state yet and a closed transcript have no bound to reach.
+func (s *Service) transcriptReaderAllowed(ctx context.Context, room roomRow, seat seatRow) error {
+	if _, transcribed := roomTranscription(room); !transcribed || seat.KeyID == "" {
+		return nil
+	}
+	t, grant, err := s.transcriptReaderOf(memql.ContextWithFreshRead(ctx), room, seat)
+	if err != nil || t == nil || t.Status == "closed" {
+		return err
+	}
+	_, _, err = transcriptReaderChange(t, seat.KeyID, grant)
+	return err
+}
+
+// transcriptReaderOf reads what recording seat as a reader of its transcribed call decides
+// from, fresh: the transcript state (nil when no admission has written it yet) and the grant
+// of an agent seat.
+//
+// THE GRANT IS READ FROM THE STORED SEAT. An admission writes the agent's grant into the
+// seat's agentData in the same decision (createSeat, or recordJoin on a re-entry), and the
+// caller's copy of the seat may predate that write.
+func (s *Service) transcriptReaderOf(fresh context.Context, room roomRow, seat seatRow) (*transcriptState, string, error) {
+	grant := ""
+	if seat.Kind == string(callrules.KindAgent) {
+		stored, err := s.store.seatByID(fresh, room.OwnerUserID, room.AccountID, seat.ID)
+		if err != nil {
+			return nil, "", err
+		}
+		if stored != nil {
+			grant = seatGrantID(stored.AgentData)
+		}
+	}
+	t, err := s.store.transcriptState(fresh, room.OwnerUserID, room.AccountID, room.ID)
+	return t, grant, err
+}
+
+// transcriptReaderChange is what recording a Callkey (key) and an agent seat's grant as
+// readers of t adds -- each only when not recorded yet -- or transcript_reader_limit when
+// either would pass the bound (callrules.TranscriptReaderLimit, for keys and grants alike).
+func transcriptReaderChange(t *transcriptState, key, grant string) (newKey, newGrant bool, err error) {
+	newKey = !slices.Contains(t.Readers, key)
+	newGrant = grant != "" && !slices.Contains(t.AgentGrants, grant)
+	if (newKey && len(t.Readers) >= callrules.TranscriptReaderLimit) || (newGrant && len(t.AgentGrants) >= callrules.TranscriptReaderLimit) {
+		return false, false, transcriptReaderLimit()
+	}
+	return newKey, newGrant, nil
 }
 
 // seatGrantID is the grant an agent seat was admitted under, from the agentData its
