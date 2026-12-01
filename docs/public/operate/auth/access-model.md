@@ -1330,7 +1330,11 @@ Each route that did not pass through the row rules asks the same question.
 - **A client account's people list** (`groupPeople`) is shown to its managers and the
   primary owner only, and Fleet's share directory names no group of a client account
   the caller is not in (`TestGroupPeopleOfAClientAccount`,
-  `TestTheShareDirectoryNamesNoGroupOfAClientTheCallerIsNotIn`).
+  `TestTheShareDirectoryNamesNoGroupOfAClientTheCallerIsNotIn`). Both rules are for
+  the people the boundary judges: a client's own people, a role scoped to one
+  organization and the operator credential are answered as before client approval
+  (`TestGroupPeopleIsAsBeforeForPeopleTheBoundaryDoesNotJudge`,
+  `TestTheShareDirectoryIsAsBeforeForPeopleTheBoundaryDoesNotJudge`).
 - **A Library share** of a client's file stops at the boundary
   ([Library](../library.md)).
 - **A run's trace** is read only by whoever may read the run, and an unreadable run

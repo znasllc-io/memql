@@ -116,10 +116,11 @@ The inline sharing picker offers what you can already account for, and no more:
 If you may already read every person on the cluster — `read` on `principal`,
 which owners and developers hold by default and a grant can give or
 take away — it offers every active person, with their email, and every active
-group. Nobody else is ever handed an email address. A group tied to a client
-account is offered, and named on a list it is already on, only to somebody who
-may reach that account's rows, which for primary staff means an account they
-are in. Its name, its members and their number belong to the client.
+group. Nobody else is ever handed an email address. For primary staff, the
+people the client boundary judges, a group tied to a client account is offered,
+and named on a list it is already on, only when they are in that account: its
+name, its members and their number belong to the client. Everybody else is
+offered every group they were offered before client approval.
 
 That is `fleetShareDirectory(registrationId)`, and it answers only a machine's
 owner, about one of their own machines: a person with no machine cannot list
