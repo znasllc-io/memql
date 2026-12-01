@@ -3038,6 +3038,14 @@ receive the whole room, so exact subscription filtering remains the trusted
 worker's duty. A room is discovered when one admission in it has something to
 process, by the same rules the lease uses.
 
+**A known limit, on a deployable in a client account.** The worker's lease, publish
+and room discovery read the site as the operator, a cluster owner, and the client
+boundary refuses a cluster owner the site of a client account that never admitted
+them. On such a deployable, processing and transcription answer
+`processing_not_available`. Deployables in the primary account are not affected. The
+follow-up gives the media worker access limited to the deployables that turned
+processing on.
+
 #### Continuous capture: the lease
 
 These rules come from the transcripts design (section 3, "Continuous capture")
