@@ -907,7 +907,7 @@ history role nor a browser-supplied account id is authorization.
 | `MEMQL_CALLS_MEDIA_SEATS` | bff | how many participants the server carries at once |
 | `MEMQL_CALLS_MEDIA_API_KEY`, `MEMQL_CALLS_MEDIA_API_SECRET` | bff | the key pair rooms and passes are signed with; the secret 32 characters or more |
 | `MEMQL_CALLS_MEDIA_WEBHOOK_KEY`, `MEMQL_CALLS_MEDIA_WEBHOOK_SECRET` | bff | the key pair the server signs its webhooks with, the secret 32 characters or more. Use a key other than the API key: LiveKit holds one secret per key, so a server given the same key twice cannot keep both secrets, and `memql-media configure` refuses it (the bff does not check) |
-| `MEMQL_CALLS_TRANSCRIPTION_TALKERS` | bff | how many talkers the speech worker can transcribe at once, a decimal with at most two places (`16.5`; unset is 0). With the media seats and, when commerce is on, the admission envelope's open calls and participants, it is the capacity a booking is held to; a bad value refuses the bff's boot |
+| `MEMQL_CALLS_TRANSCRIPTION_TALKERS` | every node (the plug-in is on every node type) | how many talkers the speech worker can transcribe at once, a decimal with at most two places (`16.5`; unset is 0). With the media seats and, when commerce is on, the admission envelope's open calls and participants, it is the capacity a booking is held to; a bad value refuses the boot of any node that reads it |
 | `MEMQL_CALLS_MEDIA_HOST_SUFFIX` | edge | the DNS name every media server's host is at or under, which a calls page's policy admits |
 
 **All eight or none.** With none set the bff records no media server, and on a cluster

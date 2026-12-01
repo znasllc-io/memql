@@ -850,6 +850,8 @@ func TestPolicySetStoresSecondsAndReadsBackDurations(t *testing.T) {
 		{"a pass too short to connect with", map[string]any{"passTtl": 5}, "passTtl"},
 		{"a pass longer than the ceiling", map[string]any{"passTtl": 901}, "passTtl"},
 		{"a waiter that expires before it can poll", map[string]any{"queueEntryTtl": 10, "queuePoll": 10}, "queueEntryTtl"},
+		{"a near-term window past the bound", map[string]any{"capacityNearTermDays": 61}, "capacityNearTermDays"},
+		{"a negative near-term window", map[string]any{"capacityNearTermDays": -1}, "capacityNearTermDays"},
 		{"a value that is not a whole number", map[string]any{"maxPeople": 2.5}, "maxPeople"},
 		{"no change at all", map[string]any{}, "Name at least one limit"},
 	} {
@@ -1081,3 +1083,21 @@ func TestSiteEnableWritesTheSwitchAsThePerson(t *testing.T) {
 
 // mustFail is the error of a call that returned rows and an error, for requireSentence.
 func mustFail(_ []map[string]any, err error) error { return err }
+
+// TestPolicySetAcceptsTheNearTermBoundAndReportsIt: 60 days is the most capacityNearTermDays
+// takes; it is stored in whole days and reaches Policy.CapacityNearTerm as a duration. The
+// refusals of 61 and -1 are cases of TestPolicySetStoresSecondsAndReadsBackDurations.
+func TestPolicySetAcceptsTheNearTermBoundAndReportsIt(t *testing.T) {
+	w := newWorld(t, "policynear")
+	if w == nil {
+		return
+	}
+	developer := actorContext(w.developer, auth.RoleDeveloper)
+	rows, err := w.builtin(developer, "callsPolicySet", map[string]any{"siteId": w.site, "capacityNearTermDays": 60})
+	require.NoError(t, err)
+	reply, _ := rows[0]["payload"].(map[string]any)
+	require.EqualValues(t, 60, reply["capacityNearTermDays"])
+	effective, err := w.in.store.PolicyFor(context.Background(), w.owner, "", w.site)
+	require.NoError(t, err)
+	require.Equal(t, 60*24*time.Hour, effective.CapacityNearTerm)
+}

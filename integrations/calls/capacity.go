@@ -32,7 +32,7 @@ import (
 // Invariant: capacityOn reads the media servers fresh from the graph on every call and
 // holds no copy, so a server added, drained or retired changes the answer at once on
 // every replica. The talkers value is the one process-start value: it is read once by
-// the plug-in factory (plugin.go), and a bad value refuses the node's boot rather than
+// the plug-in factory (plugin.go), which runs on every node type, and a bad value refuses that node's boot rather than
 // meaning "unlimited".
 //
 // Tests: capacity_test.go (parsing, the lower-of rule). capacityOn itself is the thin
