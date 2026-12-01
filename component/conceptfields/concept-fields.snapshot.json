@@ -1500,7 +1500,8 @@
         "usageConfig",
         "usageDigest",
         "usageOperation",
-        "usageRequests"
+        "usageRequests",
+        "usageReservedCents"
       ],
       "required": [
         "ownerUserId",

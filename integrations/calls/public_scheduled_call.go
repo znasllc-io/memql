@@ -207,13 +207,13 @@ func (s *Service) publicScheduledWrite(ctx context.Context, site callrules.SiteR
 			return nil, e
 		}
 		n := newBooking{ID: id, SiteID: site.SiteID, KeyID: key, Start: span.Start, End: span.End, Title: callTitle(want.title, span.Start), CalendarUID: id + "@" + host,
-			GuestDigest: guestDigest, HostDigest: hostDigest, UsageConfig: encodeUsageConfig(config), UsageOperation: linkOp, PublicBooking: string(raw), CapacityGeneration: generation}
+			GuestDigest: guestDigest, HostDigest: hostDigest, UsageConfig: encodeUsageConfig(config), UsageOperation: linkOp, PublicBooking: string(raw), CapacityGeneration: generation, UsageReservedCents: bookingReserve(config)}
 		if timing.BufferBeforeMinutes != 0 || timing.BufferAfterMinutes != 0 {
 			n.BufferedStart, n.BufferedEnd = buffered.Start, buffered.End
 		}
 		err = s.store.createBooking(ctx, owner, siteAccount, n, now)
 	} else {
-		err = s.store.updateBooking(ctx, owner, siteAccount, *b, map[string]any{"capacityGeneration": generation, "start": span.Start, "end": span.End, "bufferedStart": buffered.Start, "bufferedEnd": buffered.End, "guestDigest": guestDigest, "hostDigest": hostDigest, "usageOperation": linkOp, "publicBooking": string(raw)}, memql.VersionTimeAfter(b.Version, now))
+		err = s.store.updateBooking(ctx, owner, siteAccount, *b, map[string]any{"capacityGeneration": generation, "usageReservedCents": bookingReserve(config), "start": span.Start, "end": span.End, "bufferedStart": buffered.Start, "bufferedEnd": buffered.End, "guestDigest": guestDigest, "hostDigest": hostDigest, "usageOperation": linkOp, "publicBooking": string(raw)}, memql.VersionTimeAfter(b.Version, now))
 	}
 	if err != nil {
 		return nil, err

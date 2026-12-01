@@ -106,7 +106,7 @@ func TestMeteredQuoteBoundsExpiryAndBookingReplay(t *testing.T) {
 	require.Equal(t, "quote_expired", callrules.ReasonOf(err))
 	account, err := cw.svc.Account(ctx, cw.ref, host.Token, nil)
 	require.NoError(t, err)
-	require.Zero(t, *account.Account.ReservedCents)
+	require.EqualValues(t, 96, *account.Account.ReservedCents, "the booking sets aside its maximum cost")
 	q2 := meteredQuote(t, cw, k, 3, 30)
 	move := callrules.ScheduleRequest{Start: req.Start.Add(time.Hour), Minutes: 30, Title: "Moved", QuoteID: q2.QuoteID, IdempotencyKey: "metered-reschedule-01"}
 	moved, err := cw.svc.Reschedule(ctx, host, booked.ID, move)

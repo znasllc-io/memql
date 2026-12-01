@@ -189,6 +189,20 @@ func (s *Service) hostBookingPage(ctx context.Context, site callrules.SiteRef, t
 	return out, nil
 }
 
+// pageCallConfiguration is the call a booking-page meeting type books for a duration: an
+// adults-only call of the type's seats, an Insights call when it names a Skill or
+// transcribes (design 2026-11-29-transcripts section 1; the page's terms were fixed at
+// publish). Slots, bookings and moves all price the same configuration.
+func pageCallConfiguration(offer callrules.BookingType, minutes int) callrules.CallConfiguration {
+	cfg := callrules.CallConfiguration{ParticipantLimit: offer.Seats(), DurationMinutes: minutes, ParticipationMode: "adults_only", RateVersion: callrules.PreviewRateVersion}
+	if offer.SkillID != "" || offer.Transcription {
+		cfg.Insights = true
+		cfg.RateVersion = callrules.GuidanceRateVersion
+	}
+	cfg.Transcription = offer.Transcription
+	return cfg
+}
+
 func pageTime(t time.Time) string { return t.UTC().Format(time.RFC3339) }
 func pageManageToken(pepper []byte, site, id string) string {
 	return id + "." + callrules.HistoryDigest(pepper, "booking-page-manage", site, id)
@@ -397,6 +411,23 @@ func (s *Service) guestBookingPage(ctx context.Context, site callrules.SiteRef, 
 		return out, err
 	}
 	if req.Action == "slots" {
+		// The host pays for what is booked on their page (booking_reserve.go), so a type
+		// whose maximum cost the host's available balance does not cover lists no slots.
+		// The visitor is told only that the host is not taking bookings now, never why
+		// and never a balance. A booking and a move are decided again, at the write,
+		// under the same gates.
+		for _, offer := range settings.Types {
+			if offer.ID != req.TypeID {
+				continue
+			}
+			available, err := s.availableExcept(ctx, site, key, id)
+			if err != nil {
+				return out, err
+			}
+			if available < bookingReserve(pageCallConfiguration(offer, req.DurationMinutes)) {
+				return out, fundingConflict("host_not_taking_bookings")
+			}
+		}
 		out.Slots = make([]string, 0, len(slots))
 		for _, instant := range slots {
 			out.Slots = append(out.Slots, pageTime(instant))
@@ -429,14 +460,7 @@ func (s *Service) guestBookingPage(ctx context.Context, site callrules.SiteRef, 
 	}
 	meta.TimeZone = req.TimeZone
 	meta.ReceiptStamp = s.now().UTC()
-	cfg := callrules.CallConfiguration{ParticipantLimit: meta.Offer.Seats(), DurationMinutes: req.DurationMinutes, ParticipationMode: "adults_only", RateVersion: callrules.PreviewRateVersion}
-	if meta.Offer.SkillID != "" || meta.Offer.Transcription {
-		cfg.Insights = true
-		cfg.RateVersion = callrules.GuidanceRateVersion
-	}
-	// A transcribed meeting type (design 2026-11-29-transcripts section 1) books
-	// an Insights call with transcription; the page's terms were fixed at publish.
-	cfg.Transcription = meta.Offer.Transcription
+	cfg := pageCallConfiguration(meta.Offer, req.DurationMinutes)
 	raw, err := json.Marshal(meta)
 	if err != nil {
 		return out, err

@@ -644,6 +644,11 @@ builtin callsMediaServers()
 - **`callsMediaServers`** lists the active media servers,
   `{id, provider, publicUrl, region, seats, state, createdAt}`: never a credential and
   never the control address.
+- **`callsReservationBackfill`** is the one-time rollout of paid reservations (see the
+  reserve rules under the wallet). A cluster owner's act, refused inside a run: it sets
+  aside the maximum cost of each upcoming configured booking that has none, where the
+  payer's available balance covers it, and returns `{reserved, left: [{bookingId, siteId,
+  keyId, startsAt, reserveCents, availableCents}]}`.
 
 | Limit | Default | Bounds |
 |---|---|---|
@@ -1948,12 +1953,30 @@ initial write therefore creates no monetary hold. The room itself is the durable
 reservation; no separate wallet-debit/reservation-write gap exists. An immutable
 configured room stores its participant ceiling, rate version, maximum reserve
 and creation-time deadline. Waiting, queueing, rejoin, host transfer, top-up and
-retry never extend that deadline. A booking checks available funds when saved,
-creates no hold, and checks again when opened. Its stored quote version remains
-authoritative after the short confirmation token expires.
+retry never extend that deadline. A configured booking **sets aside its maximum cost** from
+the payer's available balance when it is saved or moved (`usageReservedCents` on the
+booking, the configuration's maximum reserve; no wallet entry is written and no money
+moves), and is refused `insufficient_balance` when the available balance does not cover
+it. A move releases the old amount and holds the new quote's in the same decision. The
+amount counts only while the booking is scheduled and its booked end is ahead: opening
+marks the booking started, which hands the amount to the room's own reserve (it is
+never counted twice), a cancellation returns it, and an unopened booking returns it the
+moment its end passes, with no sweep and no second write. Every booking, move and open
+decides under the payer's account gate and the cluster-wide admission gate, so a
+booking on one replica and a settlement on another never interleave. A booking page's
+host pays, and a type the host's available balance does not cover lists no slots and
+answers `host_not_taking_bookings` (never a balance). A delegated booking draws on the
+delegating account and counts against its grant's limits. The room checks the balance
+again when it opens. Its stored quote version remains authoritative after the short
+confirmation token expires. Bookings made before reservations existed hold nothing until
+a cluster owner runs `callsReservationBackfill()`, which reserves each upcoming
+configured booking the available balance covers, soonest first, and answers
+`{reserved, left}`: the bookings it could not cover are left as they were (checked when
+they open) and are written nowhere, so the answer is their only record.
 
-`balanceCents` is total unspent simulated credit; `availableCents + reservedCents`
-always equals that total. A hold does not debit balance. Settlement writes one
+`balanceCents` is total unspent simulated credit; `reservedCents` covers open rooms and
+upcoming bookings, and `availableCents + reservedCents` equals that total (availability
+reads zero if a balance has fallen below what bookings hold). A hold does not debit balance. Settlement writes one
 deterministic immutable wallet entry carrying the final debit and complete new
 wallet state, then ends the room. A committed settlement receipt releases its
 hold even if the final room write fails; reconciliation completes the end without

@@ -1008,6 +1008,26 @@ QueryClient.prototype.callsReportReview = function (this: QueryClient, args: Cal
   return this.executeNamed("callsReportReview", buildCallsReportReview(args), opts);
 };
 
+/** Give every upcoming configured booking a reserve where its payer's available balance covers it (rollout of paid reservations, design 2026-11-30-calls-capacity.md "Paid reservations").
+THE CLUSTER OWNER'S, ONE-TIME ACT. Refused for anyone but a cluster owner and for any call inside a run. A booking made before reservations existed holds nothing; this sets its maximum cost aside (usageReservedCents) when the payer's balance, less open rooms and the other bookings already reserved, covers it, soonest booking first. A booking the balance does not cover is left exactly as it is (it is checked when it opens, as before) and is WRITTEN NOWHERE, so the answer is its only record: {reserved, left: [{bookingId, siteId, keyId, startsAt, reserveCents, availableCents}]}. Running it again reserves what has since become affordable and changes nothing else. */
+export interface CallsReservationBackfillArgs {
+}
+
+export function buildCallsReservationBackfill(args: CallsReservationBackfillArgs): string {
+  void args;
+  return "builtin callsReservationBackfill()";
+}
+
+declare module "./query.js" {
+  interface QueryClient {
+    callsReservationBackfill(args?: CallsReservationBackfillArgs, opts?: QueryCallOptions): Promise<Result>;
+  }
+}
+
+QueryClient.prototype.callsReservationBackfill = function (this: QueryClient, args: CallsReservationBackfillArgs = {} as CallsReservationBackfillArgs, opts?: QueryCallOptions): Promise<Result> {
+  return this.executeNamed("callsReservationBackfill", buildCallsReservationBackfill(args), opts);
+};
+
 /** Turn the calls capability on or off for a deployable.
 A WRITE OF THE SITE'S `calls` FIELD AS THE PERSON ASKING, through updateSiteCalls, so the engine judges it as any write of theirs: the part, the deployable's organization (whose calls part the change asks, validateOrganizationSensitiveChanges) and the site's own row tier. Turning calls on needs a deployable with an owner, because every call's rows belong to the owner; turning them off does not. Returns {siteId, calls}. */
 export interface CallsSiteEnableArgs {

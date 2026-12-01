@@ -1245,3 +1245,16 @@ query scheduledCall callsPendingCalendarDeliveries {
   paginate 20
   shape callsScheduledCallFull
 }
+
+/// Upcoming configured bookings with nothing set aside, for the one-time rollout backfill (callsReservationBackfill). Only the cluster owner's own act scans across owners; the backfill rereads each booking under its gates as its site owner and writes only what its payer's available balance covers.
+/// actor.userId scoping is not the fix: the walk crosses owners by design, and what @serverOnly withholds is the WIRE.
+@serverOnly
+@actor
+@cache(0)
+query scheduledCall callsBookingsWithoutReserve {
+  filter row => actor.isClusterOwner == true && row.usageConfig != nil && (row.usageReservedCents == nil || row.usageReservedCents == 0)
+             && row.status != "cancelled" && row.status != "ended" && row.status != "started" && row.end > now
+  sort "row.id", "asc"
+  paginate 50
+  shape callsScheduledCallFull
+}

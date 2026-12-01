@@ -26,6 +26,7 @@ import (
 //	integration.calls.siteEnable     switch a deployable's calls (dsl builtin callsSiteEnable)
 //	integration.calls.policySet      set a deployable's limits  (dsl builtin callsPolicySet)
 //	integration.calls.mediaServers   list the media servers     (dsl builtin callsMediaServers)
+//	integration.calls.reservationBackfill  reserve upcoming bookings (dsl builtin callsReservationBackfill)
 //
 // # Who may call
 //
@@ -444,6 +445,25 @@ func (i *Integration) handleMediaServers(ctx context.Context, _ map[string]any, 
 		nodes = append(nodes, node...)
 	}
 	return nodes, nil
+}
+
+// handleReservationBackfill is the rollout of paid reservations (booking_reserve.go): a
+// cluster owner's act, because it touches every deployable's bookings, and refused inside a
+// run, because a run is DSL acting and this is one person's decision to make once. The
+// capability is the surface and these two checks are the gate. It writes only a booking's
+// own reserve, as the site's owner, and answers the bookings it left.
+func (i *Integration) handleReservationBackfill(ctx context.Context, _ map[string]any, _ int) ([]memorynodes.MemoryNode, error) {
+	if err := refuseInARun(ctx, "The reservation backfill is a cluster owner's act, so a run cannot make it."); err != nil {
+		return nil, err
+	}
+	if ac, ok := auth.AccessFromContext(ctx); !ok || ac == nil || !ac.IsClusterOwner() {
+		return nil, refuse("Reserving the upcoming bookings touches every deployable, so only a cluster owner can do it.")
+	}
+	reserved, left, err := i.service.reservationBackfill(ctx)
+	if err != nil {
+		return nil, i.failed("reservationBackfill", "", err)
+	}
+	return i.node("reservationBackfill", map[string]any{"reserved": reserved, "left": left})
 }
 
 // ---------------------------------------------------------------------------

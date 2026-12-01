@@ -308,6 +308,11 @@ func (i *Integration) Capabilities() []memql.IntegrationCapability {
 			Handler:     i.handleMediaServers,
 		},
 		{
+			Name:        "reservationBackfill",
+			Description: "Reserve the maximum cost of every upcoming configured booking that has none, where the payer's available balance covers it, soonest first. A cluster owner's act, refused inside a run. Returns {reserved, left}: the bookings the balance did not cover, left as they were.",
+			Handler:     i.handleReservationBackfill,
+		},
+		{
 			Name:        "reconcile",
 			Description: "One reconciliation pass over every open call: seats repaired to what the media server shows, the host-left countdown applied, expired queue entries marked. Only the engine's own reconcileCalls automation runs it.",
 			Handler:     i.handleReconcile,

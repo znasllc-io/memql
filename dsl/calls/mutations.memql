@@ -340,9 +340,10 @@ mutation scheduledCall createCallsScheduledCall {
     hostDigest  string @maxLength(64) @pattern("^[0-9a-f]{64}$")
     calendarUid  string @maxLength(320)
     capacityGeneration int
+    usageReservedCents int
   }
   insert {
-    accept { calendarPending, calendarRetryAt, calendarReceipt, bufferedStart, bufferedEnd, publicBooking, delegationId, usageRequests, usageConfig, usageOperation, usageDigest, historyPending, siteId, keyId, start, end, title, guestDigest, hostDigest, calendarUid, capacityGeneration }
+    accept { calendarPending, calendarRetryAt, calendarReceipt, bufferedStart, bufferedEnd, publicBooking, delegationId, usageRequests, usageConfig, usageOperation, usageDigest, historyPending, siteId, keyId, start, end, title, guestDigest, hostDigest, calendarUid, capacityGeneration, usageReservedCents }
     stamp {
       id: args.scheduledCallId
       ownerUserId: actor.userId
@@ -378,9 +379,10 @@ mutation scheduledCall updateCallsScheduledCall {
     guestDigest  string @maxLength(64) @pattern("^[0-9a-f]{64}$")
     hostDigest  string @maxLength(64) @pattern("^[0-9a-f]{64}$")
     capacityGeneration int
+    usageReservedCents int
   }
   update {
-    accept { calendarPending, calendarRetryAt, calendarReceipt, bufferedStart, bufferedEnd, publicBooking, delegationId, usageRequests, usageConfig, usageOperation, usageDigest, historyPending, start, end, title, status, roomId, guestDigest, hostDigest, capacityGeneration }
+    accept { calendarPending, calendarRetryAt, calendarReceipt, bufferedStart, bufferedEnd, publicBooking, delegationId, usageRequests, usageConfig, usageOperation, usageDigest, historyPending, start, end, title, status, roomId, guestDigest, hostDigest, capacityGeneration, usageReservedCents }
     stamp {
       id: args.scheduledCallId
       createdAt: args.versionTime ?? now

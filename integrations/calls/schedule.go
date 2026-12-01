@@ -938,8 +938,12 @@ type opening struct {
 // host link, carrying the booking's id and digests, and the booking marked started just
 // before the room is written.
 func (s *Service) openGated(ctx context.Context, site callrules.SiteRef, b bookingRow, server MediaServer, policy callrules.Policy, held *sessionRow, ask joinAsk, roomID, identity string) (opening, error) {
-	gateKeys := []string{keyGate(b.KeyID), commerceGlobalGate, bookingGate(b.ID), roomGate(roomID), serverGate(server.ID)}
-	if held != nil && held.KeyID != "" {
+	// The payer's account gate is always held: marking the booking started releases its
+	// reserve and the room written next records the room's, and every decision that
+	// reads availability holds this gate, so none sees the amount twice or not at all
+	// (booking_reserve.go). A session on another key also takes its own account gate.
+	gateKeys := []string{accountGate(b.KeyID), keyGate(b.KeyID), commerceGlobalGate, bookingGate(b.ID), roomGate(roomID), serverGate(server.ID)}
+	if held != nil && held.KeyID != "" && memql.BareShortId(held.KeyID) != memql.BareShortId(b.KeyID) {
 		gateKeys = append([]string{accountGate(held.KeyID)}, gateKeys...)
 	}
 	release, err := s.gates(ctx, gateKeys...)
@@ -1080,6 +1084,9 @@ type bookingRow struct {
 	// CapacityGeneration names the capacity hold that covers the booking
 	// (bookingHoldID); a move writes the next one (capacity.go).
 	CapacityGeneration int
+	// UsageReservedCents is the amount set aside from the payer's available balance
+	// while the booking is scheduled and not ended (booking_reserve.go); 0 is nothing.
+	UsageReservedCents int64
 }
 
 // status is the concept's rule: an absent status reads as scheduled.
@@ -1099,6 +1106,7 @@ func bookingFromRow(r map[string]any) bookingRow {
 		UsageConfig:   rowString(r, "usageConfig"), UsageOperation: rowString(r, "usageOperation"), UsageDigest: rowString(r, "usageDigest"), UsageRequests: rowString(r, "usageRequests"),
 		HistoryPending:     rowBool(r, "historyPending"),
 		CapacityGeneration: rowInt(r, "capacityGeneration"),
+		UsageReservedCents: int64(rowInt(r, "usageReservedCents")),
 		ID:                 memql.BareShortId(rowString(r, "id")),
 		SiteID:             memql.BareShortId(rowString(r, "siteId")),
 		KeyID:              memql.BareShortId(rowString(r, "keyId")),
@@ -1190,6 +1198,9 @@ type newBooking struct {
 	// CapacityGeneration is the generation of the hold written before the row
 	// (zero for a first booking, which writes no field).
 	CapacityGeneration int
+	// UsageReservedCents is the booking's maximum cost, set aside from the first
+	// write (bookingReserve); 0 writes no field.
+	UsageReservedCents int64
 }
 
 func (s *Store) createBooking(ctx context.Context, owner, siteAccount string, n newBooking, versionTime time.Time) error {
@@ -1220,6 +1231,9 @@ func (s *Store) createBooking(ctx context.Context, owner, siteAccount string, n 
 	}
 	if n.CapacityGeneration > 0 {
 		args["capacityGeneration"] = n.CapacityGeneration
+	}
+	if n.UsageReservedCents > 0 {
+		args["usageReservedCents"] = n.UsageReservedCents
 	}
 	if n.UsageConfig != "" {
 		args["usageConfig"], args["usageOperation"], args["usageDigest"], args["usageRequests"] = n.UsageConfig, n.UsageOperation, n.UsageDigest, n.UsageRequests

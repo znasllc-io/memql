@@ -260,9 +260,14 @@ func (s *Service) settleUsage(ctx context.Context, room roomRow, end time.Time) 
 	return &cost, nil
 }
 
-// Reservations are durable room rows, not destructive wallet debits. A committed
-// settlement receipt releases its hold even if the final room-end write failed.
-func (s *Service) usageWalletAmounts(ctx context.Context, owner, siteAccount, site, key string, wallet *simulationWalletEntry) (available, reserved int64, err error) {
+// Reservations are durable room and booking rows, not destructive wallet debits. A
+// committed settlement receipt releases an open room's hold even if the final room-end
+// write failed. The reserve of the key's upcoming bookings counts too (booking_reserve.go,
+// design 2026-11-30-calls-capacity.md "Paid reservations"); except names one booking whose
+// own reserve is left out, which is how a move is judged without counting the reserve it
+// replaces. reserved is what is set aside (rooms plus bookings), and available is what
+// remains of the balance, never below zero.
+func (s *Service) usageWalletAmounts(ctx context.Context, owner, siteAccount, site, key, except string, wallet *simulationWalletEntry) (available, reserved int64, err error) {
 	if wallet == nil {
 		return 0, 0, nil
 	}
@@ -292,7 +297,16 @@ func (s *Service) usageWalletAmounts(ctx context.Context, owner, siteAccount, si
 	if reserved < 0 || reserved > wallet.BalanceCents {
 		return 0, 0, allowanceUnavailable()
 	}
-	return wallet.BalanceCents - reserved, reserved, nil
+	// Bookings are checked against the balance when they are made, so a total above it
+	// means the balance fell since (or the rollout left an uncovered booking unreserved,
+	// which holds nothing). It is shown as it stands and never makes the account
+	// unreadable: availability just reads zero until bookings end or are cancelled.
+	booked, err := s.bookingReserveFor(ctx, owner, siteAccount, site, key, except)
+	if err != nil {
+		return 0, 0, err
+	}
+	reserved += booked
+	return max(0, wallet.BalanceCents-reserved), reserved, nil
 }
 
 func equalOptionalCents(a, b *int64) bool {
@@ -351,7 +365,7 @@ func (s *Service) usageWalletSnapshot(ctx context.Context, owner, siteAccount, s
 		if err != nil {
 			return nil, 0, 0, err
 		}
-		available, reserved, amountErr := s.usageWalletAmounts(fresh, owner, siteAccount, site, key, before)
+		available, reserved, amountErr := s.usageWalletAmounts(fresh, owner, siteAccount, site, key, "", before)
 		after, err := s.simulatedWallet(fresh, owner, siteAccount, site, key)
 		if err != nil {
 			return nil, 0, 0, err
