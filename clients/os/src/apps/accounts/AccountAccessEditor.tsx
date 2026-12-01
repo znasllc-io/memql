@@ -4,6 +4,7 @@ import { Trash2 } from "lucide-react";
 import { Button, Caption, ContentSkeleton, Input, MultiPicker, Notice, RoleSelect, RoleTag, accountRoleChoices } from "../../kit";
 import { useAccountAccess, type AccountAccess, type AccountPerson } from "./useAccountAccess";
 import { accountRefusalSentence } from "./refusals";
+import { AccountOwnerChange } from "./AccountOwnerChange";
 import { useUsersActions } from "../users/actions";
 import { OS_REGISTRY } from "../registry";
 import { InvitationDelivery } from "../users/InvitationDelivery";
@@ -45,7 +46,7 @@ export function AccountAccessEditor({ accountId, groupId, memberIds, onChanged, 
 }) {
   const access = useAccountAccess(accountId), invites = useUsersActions();
   const [selected, setSelected] = useState<string[]>([]), [role, setRole] = useState("viewer"), [email, setEmail] = useState("");
-  const [transfer, setTransfer] = useState<string[]>([]), [transferring, setTransferring] = useState(false), [editingApps, setEditingApps] = useState<string | null>(null), [apps, setApps] = useState<string[]>([]);
+  const [ownerInvited, setOwnerInvited] = useState<UserInvitationResult | null>(null), [editingApps, setEditingApps] = useState<string | null>(null), [apps, setApps] = useState<string[]>([]);
   const [invited, setInvited] = useState<UserInvitationResult | null>(null), [groupName, setGroupName] = useState("");
   const custom = !!groupId && groupId !== `acct-${accountId}`;
   const data = access.value;
@@ -66,6 +67,10 @@ export function AccountAccessEditor({ accountId, groupId, memberIds, onChanged, 
   // Retain grants to installed/product apps the shell does not ship a tile for.
   for (const app of data.apps) if (!availableApps.some(choice => choice.id === app)) availableApps.push({ id: app, label: app.replace(/^app:/, "") });
   const appChoices = editingApps === "account" ? availableApps : availableApps.filter(choice => data.apps.includes(choice.id));
+  // An owner invitation is said once: in Ownership, with its Withdraw, where that
+  // section is drawn; elsewhere it is listed with no act (only the cluster's
+  // owner withdraws it, through identity admin, which the roster refuses).
+  const invitedPeople = (data.invitations ?? []).filter(invite => (!custom || invite.groupIds.includes(groupId!)) && !(invite.accountRole === "owner" && !custom && canTransfer));
   const commit = async (args: Record<string, unknown>) => { const saved = await access.change(args); if (saved) onChanged?.(); return saved; };
   return <div className="os-account-access">
     <div className="os-account-access-actions"><Caption>{data.primary ? "Primary account" : "Account roles"}</Caption><Button disabled={access.busy} onClick={access.reload}>Refresh</Button></div>
@@ -97,21 +102,15 @@ export function AccountAccessEditor({ accountId, groupId, memberIds, onChanged, 
       <div className="os-account-access-actions"><Button busy={!!invites.busyKey} disabled={!email.trim()} onClick={() => void invites.issueInvitation(email.trim(), "viewer", [`acct-${accountId}`]).then(result => { if (result) { setEmail(""); setInvited(result); } })}>Invite</Button><Caption>New people join as viewers. Choose their role after they join.</Caption></div>
       {invited ? <InvitationDelivery result={invited} /> : null}{invites.refusal ? <Notice tone="error" sentence="The invitation could not be created." detail={invites.refusal.detail} /> : null}
     </section> : null}
-    {seesPeople && (data.invitations ?? []).some(invite => !custom || invite.groupIds.includes(groupId!)) ? <section aria-label="Invited people"><strong>Invited</strong>
-      {(data.invitations ?? []).filter(invite => !custom || invite.groupIds.includes(groupId!)).map(invite => <div className="os-account-access-actions" key={invite.id}><span>{invite.email}</span><Caption>Expires {new Date(invite.expiresAt).toLocaleDateString()}</Caption>{manages ? <Button disabled={access.busy} onClick={() => void commit({ operation: "revokeInvitation", invitationId: invite.id })}>Revoke invitation</Button> : null}</div>)}
+    {seesPeople && invitedPeople.length ? <section aria-label="Invited people"><strong>Invited</strong>
+      {invitedPeople.map(invite => <div className="os-account-access-actions" key={invite.id}><span>{invite.email}</span><Caption>Expires {new Date(invite.expiresAt).toLocaleDateString()}</Caption>{manages && invite.accountRole !== "owner" ? <Button disabled={access.busy} onClick={() => void commit({ operation: "revokeInvitation", invitationId: invite.id })}>Revoke invitation</Button> : null}</div>)}
     </section> : null}
     {!custom && seesPeople ? <section aria-label="Groups"><strong>Groups</strong>
       {(data.groups ?? []).filter(item => item.kind === "custom").map(item => <div key={item.id} className="os-account-access-actions"><Button onClick={() => onOpenGroup?.(item.id)} disabled={!onOpenGroup}>{item.name}</Button></div>)}
       {manages ? <><Input id={`group-${accountId}`} label="New group" value={groupName} onChange={setGroupName} placeholder="Group name" />
         <Button disabled={!groupName.trim()} busy={access.busy} onClick={() => void commit({ operation: "createGroup", name: groupName.trim() }).then(saved => { if (saved) setGroupName(""); })}>Create group</Button></> : null}
     </section> : null}
-    {!custom && canTransfer ? <section aria-label="Ownership">
-      {!transferring ? <Button disabled={access.busy} onClick={() => setTransferring(true)}>Transfer ownership</Button> : <>
-        <Caption>Choose the new owner. The current owner will become a developer.</Caption>
-        <MultiPicker label="New owner" single choices={data.people.filter(person => person.id !== data.ownerUserId).map(person => ({ id: person.id, label: nameOf(person), description: person.email }))} selected={transfer} onChange={setTransfer} disabled={access.busy} />
-        <div className="os-account-access-actions"><Button disabled={access.busy} onClick={() => { setTransferring(false); setTransfer([]); }}>Cancel</Button><Button disabled={transfer.length !== 1} busy={access.busy} onClick={() => void commit({ operation: "transfer", userId: transfer[0] }).then(saved => { if (saved) { setTransferring(false); setTransfer([]); } })}>Transfer ownership</Button></div>
-      </>}
-    </section> : null}
+    {!custom && canTransfer ? <AccountOwnerChange accountId={accountId} data={data} previewOwnerChange={access.previewOwnerChange} change={commit} refresh={access.refresh} reload={access.reload} busy={access.busy} invited={ownerInvited} onInvited={setOwnerInvited} /> : null}
     {access.readAt ? <Caption>Read at {new Date(access.readAt).toLocaleTimeString()}. Refresh to see changes from other managers.</Caption> : null}
   </div>;
 }

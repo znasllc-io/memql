@@ -47,6 +47,18 @@ const SENTENCES: Record<string, string> = {
   // person in no account, account_placement.go). Its own sentence says "no
   // unambiguous owner", which is the rule and not what to look for.
   account_owner_required: "This account has no single owner yet.",
+  // Changing a client account's owner (step 2): who may, and to whom. The
+  // sentence under it names the rule that applied (primary staff, a role of
+  // another account, not a member).
+  account_transfer_refused: "The owner could not be changed that way.",
+  // An owner invitation (issue, withdraw, accept). Identity admin refuses with
+  // these reasons in its audit rows and a plain sentence on the wire, so they
+  // reach this table only where the engine words them as a code.
+  account_owner_invitation_refused: "Only the cluster's owner can invite a new owner.",
+  account_owner_invitation_pending: "This account already has an owner invitation waiting.",
+  account_owner_invitation_existing_person: "That address already belongs to a person here. Add them to the account, then make them its owner.",
+  account_invitation_refused: "You cannot do that to this invitation.",
+  account_invitation_lapsed: "This invitation can no longer be accepted.",
 };
 
 /** The headline for an account refusal, or "" when this build does not know its code. */
