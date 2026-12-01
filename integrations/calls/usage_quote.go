@@ -39,6 +39,8 @@ func (s *Service) quoteCall(ctx context.Context, site callrules.SiteRef, token s
 	if req.Insights || req.Resources {
 		c.Insights, c.Resources, c.RateVersion = req.Insights, req.Resources, callrules.GuidanceRateVersion
 	}
+	// Copied whatever Insights says: configuredPolicyAllows below refuses transcription
+	// without Insights (transcription_requires_insights).
 	c.Transcription = req.Transcription
 	if err := s.familyConfigurationAllowed(ctx, site, h.row.KeyID, c); err != nil {
 		return callrules.AccountResult{}, err

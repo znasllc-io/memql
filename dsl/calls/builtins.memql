@@ -165,15 +165,22 @@ builtin callsApplyMediaEvent {
 /// recorded, leaving everyone else's lines, and it takes the gate again for each batch of segments so
 /// a live call's publishes never wait behind the whole scan. A row it cannot account for is kept and
 /// reported, naming the room, with the state, so the next attempt finds it. The hourly retention sweep
-/// makes the deletion at the deadline on its own. Returns {removalsPurged}: the Callkeys whose words it
-/// removed, an empty list when there were none (and at the deadline, where the state itself is deleted).
+/// makes the deletion at the deadline on its own. Returns {purged, stateVersion}: how many removals of
+/// words it purged and the version of the transcript's state it read them from under the room's gate
+/// (0 and the version it read when it purged nothing; "" only when no state is left: never
+/// transcribed, already purged, or deleted at its deadline).
 ///
-/// The automation asks for it for each transcript callsTranscriptsDeliver hands it, and then marks the
-/// removals of exactly the Callkeys it answered through callsTranscriptPurged, which is what takes the
-/// transcript out of the per-minute pass's work (integrations/calls transcript_delivery_db_test.go
-/// TestPurgeRequestsAreMarkedAfterThePurge; component/retention calls_transcripts_db_test.go).
+/// NEVER A CALLKEY (M3 of the final engine review; design sections 4 and 5: removals are counted, never
+/// named): the automation binds this answer as a statement result, and its run journal keeps every
+/// statement's result, archived, in rows a cluster owner reads.
+///
+/// The automation asks for it for each transcript callsTranscriptsDeliver hands it and, when it purged
+/// a removal, marks purged through callsTranscriptPurged every removal the state held at that version,
+/// which is what takes the transcript out of the per-minute pass's work (integrations/calls
+/// transcript_delivery_db_test.go TestPurgeRequestsAreMarkedAfterThePurge and
+/// TestAPurgeMarksOnlyTheRemovalsItRead; component/retention calls_transcripts_db_test.go).
 @executor("integration.retention.transcripts")
-@description("Purge one call's transcript under its room's gate: past its deletion date every version of its segments, emailed copies (their part receipts included) and state; before it, every version of the segments of each Callkey whose removal of its words is not yet marked purged. Refused to every caller but the engine's own deliverCallTranscripts automation. Returns {removalsPurged}.")
+@description("Purge one call's transcript under its room's gate: past its deletion date every version of its segments, emailed copies (their part receipts included) and state; before it, every version of the segments of each Callkey whose removal of its words is not yet marked purged. Refused to every caller but the engine's own deliverCallTranscripts automation. Returns {purged, stateVersion}, never a Callkey.")
 builtin callTranscriptPurge {
   siteId  string!  @description("The call's deployable.")
   roomId  string!  @description("The call's room, which is the transcript's id.")
@@ -205,22 +212,26 @@ builtin callTranscriptPurge {
 @description("Close each call transcript ten minutes after its call ends and send the email copies its readers asked for, one receipt per part, never twice. Refused to every caller but the engine's own deliverCallTranscripts automation. Returns {purges: [{siteId, roomId}]}.")
 builtin callsTranscriptsDeliver { }
 
-/// Mark purged the removals of words callTranscriptPurge answered for one transcript: the
+/// Mark purged the removals of words callTranscriptPurge purged for one transcript: the
 /// deliverCallTranscripts automation's last act for that transcript.
 ///
 /// THE CLUSTER'S OWN, NOT @sdk, for callsReconcile's reason: its handler refuses every caller but the
 /// engine's own deliverCallTranscripts automation at internal origin before it reads anything
 /// (integrations/calls transcript_delivery.go), and it declares no capability.
 ///
-/// Under the room's write gate with the state read again, it marks purged every removal recorded for
-/// one of the named Callkeys and no other, then works out again whether the transcript has work left. A
-/// transcript already deleted, or a Callkey with no unpurged removal, writes nothing. Returns {marked}.
+/// Handed the state version the purge read under the room's gate, never a Callkey (M3 of the final
+/// engine review). Under the room's write gate with the state read again, it marks purged every
+/// unpurged removal recorded at or before that version: all of them while the state still stands at
+/// it; once a later write moved it on, each that may have been read only after its words are checked
+/// gone, so a removal recorded after the purge stays for the next pass. Then it works out again whether
+/// the transcript has work left. A transcript already deleted, or nothing to mark, writes nothing.
+/// Returns {marked}.
 @executor("integration.calls.transcriptPurged")
-@description("Mark purged the removals of words of the named Callkeys on one call's transcript, after callTranscriptPurge deleted their lines. Refused to every caller but the engine's own deliverCallTranscripts automation. Returns {marked}.")
+@description("Mark purged the removals of words on one call's transcript that callTranscriptPurge read at the state version it answered, after it deleted their lines. Refused to every caller but the engine's own deliverCallTranscripts automation. Returns {marked}.")
 builtin callsTranscriptPurged {
-  siteId  string!    @description("The call's deployable.")
-  roomId  string!    @description("The call's room, which is the transcript's id.")
-  keys    []string!  @description("The Callkeys callTranscriptPurge answered in removalsPurged. May be empty.")
+  siteId        string!  @description("The call's deployable.")
+  roomId        string!  @description("The call's room, which is the transcript's id.")
+  stateVersion  string!  @description("The state version callTranscriptPurge answered: every removal of words recorded at or before it is marked purged.")
 }
 
 /// Trusted operator only, refused inside runs. Returns an ephemeral 30-second

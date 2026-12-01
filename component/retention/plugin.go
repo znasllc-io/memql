@@ -108,7 +108,7 @@ func (i *Integration) Capabilities() []memql.IntegrationCapability {
 			"minReclaimPercent": "int -- the least share of the chunk's size it must give back (default 30; 5 to 100)",
 			"measureChunks":     "int -- how many changed or unmeasured chunks a pass may scan (default 4; 1 to 16)",
 		}, Handler: i.compact},
-		{Name: "transcripts", Description: "Purge one call's transcript under its room's gate: past its deletion date every version of its segments, its emailed copies' part receipts, its deliveries and its state; before it, every version of the segments of each Callkey with an unpurged removal. The engine's deliverCallTranscripts automation only. Returns {removalsPurged}.", ArgsSchema: map[string]string{
+		{Name: "transcripts", Description: "Purge one call's transcript under its room's gate: past its deletion date every version of its segments, its emailed copies' part receipts, its deliveries and its state; before it, every version of the segments of each Callkey with an unpurged removal. The engine's deliverCallTranscripts automation only. Returns {purged, stateVersion}: how many removals it purged and the state version it read them from, never a Callkey.", ArgsSchema: map[string]string{
 			"siteId": "string -- the call's deployable",
 			"roomId": "string -- the call's room, which is the transcript's id",
 		}, Handler: i.transcripts},
@@ -171,8 +171,15 @@ func (i *Integration) sweep(ctx context.Context, args map[string]any, _ int) ([]
 // cluster owner, never an automation's ordinary reader actor, so the automation's own actor
 // would have every purge refused. The one caller admitted above is what makes the elevation
 // safe: it runs the purge the hourly sweep runs, under the room's gate, for the site and room
-// its own pass read, and answers nothing but the Callkeys whose removals it purged -- an
-// empty list, never null, when there was nothing to purge.
+// its own pass read.
+//
+// IT ANSWERS {purged, stateVersion} AND NEVER A CALLKEY (M3 of the final engine review):
+// purged is how many removals of words it purged, and stateVersion the version of the
+// transcript's state it read them from under the room's gate, canonical UTC ("" when no state
+// is left: never transcribed, already purged, or deleted whole at its deadline). The automation
+// binds the answer as a statement result, which its run journal keeps, archived, where a
+// cluster owner reads it; design sections 4 and 5 count removals and never name who made them.
+// callsTranscriptPurged marks every removal the state held at that version.
 func (i *Integration) transcripts(ctx context.Context, args map[string]any, _ int) ([]memorynodes.MemoryNode, error) {
 	actor, ok := auth.AccessFromContext(ctx)
 	if !ok || actor == nil || !auth.IsEngineAutomationActor(actor, transcriptPurgeAutomation) || !auth.OriginFromContext(ctx).IsInternal() {
@@ -192,14 +199,15 @@ func (i *Integration) transcripts(ctx context.Context, args map[string]any, _ in
 		return nil, fmt.Errorf("call transcript retention has no maintenance principal")
 	}
 	s := Sweeper{DB: db, GateDB: i.context.GateDB, Concepts: i.context.Concepts, Admit: i.context.AdmitSourceRow, Invalidate: i.context.InvalidateConcept}
-	purged, err := s.purgeCallTranscript(auth.ContextWithAccess(ctx, maintenance), site, room, time.Now().UTC(), false, &Report{})
+	purged, version, err := s.purgeCallTranscript(auth.ContextWithAccess(ctx, maintenance), site, room, time.Now().UTC(), false, &Report{})
 	if err != nil {
 		return nil, err
 	}
-	if purged == nil {
-		purged = []string{}
+	stateVersion := ""
+	if !version.IsZero() {
+		stateVersion = version.UTC().Format(time.RFC3339Nano)
 	}
-	payload, err := json.Marshal(map[string]any{"removalsPurged": purged})
+	payload, err := json.Marshal(map[string]any{"purged": purged, "stateVersion": stateVersion})
 	if err != nil {
 		return nil, err
 	}

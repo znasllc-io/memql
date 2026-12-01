@@ -175,26 +175,30 @@ func TestCallTranscriptPurgeDeletesEveryVersionAtTheDeadline(t *testing.T) {
 	before := f.count(t, "MemoryNodes")
 
 	var report Report
-	keys, err := f.sweep.purgeCallTranscript(ctx, transcriptTestSite, room, f.now, false, &report)
+	removals, version, err := f.sweep.purgeCallTranscript(ctx, transcriptTestSite, room, f.now, false, &report)
 	require.NoError(t, err)
-	require.Empty(t, keys)
+	require.Zero(t, removals)
+	stateVersions := f.versionsOf(t, purged[0])
+	require.True(t, version.Equal(stateVersions[len(stateVersions)-1]), "before its deadline the purge answers the state version it read: %s", version)
 	require.Zero(t, report.Deleted)
 	require.Zero(t, report.Eligible)
 	require.Equal(t, before, f.count(t, "MemoryNodes"), "a transcript before its deadline lost a row")
 
 	report = Report{}
-	keys, err = f.sweep.purgeCallTranscript(ctx, transcriptTestSite, room, deadline, true, &report)
+	removals, version, err = f.sweep.purgeCallTranscript(ctx, transcriptTestSite, room, deadline, true, &report)
 	require.NoError(t, err)
-	require.Empty(t, keys)
+	require.Zero(t, removals)
+	require.True(t, version.IsZero(), "at its deadline the state goes whole, so no version is answered")
 	require.Equal(t, 1, report.Eligible)
 	require.Zero(t, report.Deleted)
 	require.Equal(t, before, f.count(t, "MemoryNodes"), "a dry run deleted a row")
 	require.Empty(t, f.invalidated)
 
 	report = Report{}
-	keys, err = f.sweep.purgeCallTranscript(ctx, "v1:platform:site:"+transcriptTestSite, "v1:calls:room:"+room, deadline, false, &report)
+	removals, version, err = f.sweep.purgeCallTranscript(ctx, "v1:platform:site:"+transcriptTestSite, "v1:calls:room:"+room, deadline, false, &report)
 	require.NoError(t, err)
-	require.Empty(t, keys, "the state is gone, so no removal is left to mark")
+	require.Zero(t, removals, "the state is gone, so no removal is left to mark")
+	require.True(t, version.IsZero(), "the state is gone, so no version is answered")
 	require.Equal(t, 1, report.Eligible)
 	require.Equal(t, 2+4+3, report.Deleted, "two state versions, four segment versions, three delivery versions")
 	for _, id := range purged {
@@ -210,9 +214,10 @@ func TestCallTranscriptPurgeDeletesEveryVersionAtTheDeadline(t *testing.T) {
 	require.Equal(t, []string{"words 1 of key-a", "words 2 of key-b"}, transcriptTexts(t, f, other))
 
 	report = Report{}
-	keys, err = f.sweep.purgeCallTranscript(ctx, transcriptTestSite, room, deadline, false, &report)
+	removals, version, err = f.sweep.purgeCallTranscript(ctx, transcriptTestSite, room, deadline, false, &report)
 	require.NoError(t, err, "a purged transcript asked again is nothing to do")
-	require.Empty(t, keys)
+	require.Zero(t, removals)
+	require.True(t, version.IsZero())
 	require.Zero(t, report.Deleted)
 }
 
@@ -245,7 +250,7 @@ func TestCallTranscriptPurgeDeletesThePartReceiptsAtTheDeadline(t *testing.T) {
 	}
 
 	var report Report
-	_, err := f.sweep.purgeCallTranscript(ctx, transcriptTestSite, room, f.now, false, &report)
+	_, _, err := f.sweep.purgeCallTranscript(ctx, transcriptTestSite, room, f.now, false, &report)
 	require.NoError(t, err)
 	require.Zero(t, report.Deleted, "before the deadline nothing goes")
 	for _, id := range receipts {
@@ -253,7 +258,7 @@ func TestCallTranscriptPurgeDeletesThePartReceiptsAtTheDeadline(t *testing.T) {
 	}
 
 	report = Report{}
-	_, err = f.sweep.purgeCallTranscript(ctx, transcriptTestSite, room, deadline, true, &report)
+	_, _, err = f.sweep.purgeCallTranscript(ctx, transcriptTestSite, room, deadline, true, &report)
 	require.NoError(t, err)
 	require.Zero(t, report.Deleted)
 	for _, id := range receipts {
@@ -261,9 +266,10 @@ func TestCallTranscriptPurgeDeletesThePartReceiptsAtTheDeadline(t *testing.T) {
 	}
 
 	report = Report{}
-	keys, err := f.sweep.purgeCallTranscript(ctx, transcriptTestSite, room, deadline, false, &report)
+	removals, version, err := f.sweep.purgeCallTranscript(ctx, transcriptTestSite, room, deadline, false, &report)
 	require.NoError(t, err)
-	require.Empty(t, keys)
+	require.Zero(t, removals)
+	require.True(t, version.IsZero())
 	require.Equal(t, 1+1+2+5, report.Deleted, "the state, one segment, two deliveries and five receipt versions")
 	for _, id := range receipts {
 		require.Empty(t, f.versionsOf(t, id), "%s outlived its transcript", id)
@@ -279,8 +285,9 @@ func TestCallTranscriptPurgeDeletesThePartReceiptsAtTheDeadline(t *testing.T) {
 
 // "Remove my words" deletes every version of the removed Callkey's segments up to the
 // removal's sequence, and nothing else: other speakers' lines, the state and the deliveries
-// stay, and the removal it purged is answered so the per-minute pass can mark it. A removal
-// already marked purged is not answered again.
+// stay, and the purge answers how many removals it purged and the state version it read them
+// from, so the per-minute pass can mark them; never a Callkey (M3 of the final engine review).
+// A removal already marked purged is not counted again.
 func TestCallTranscriptPurgeRemovesOnlyRemovedWords(t *testing.T) {
 	f := transcriptRetentionFixture(t)
 	ctx := context.Background()
@@ -303,9 +310,11 @@ func TestCallTranscriptPurgeRemovesOnlyRemovedWords(t *testing.T) {
 	}
 
 	var report Report
-	keys, err := f.sweep.purgeCallTranscript(ctx, transcriptTestSite, room, f.now, false, &report)
+	count, version, err := f.sweep.purgeCallTranscript(ctx, transcriptTestSite, room, f.now, false, &report)
 	require.NoError(t, err)
-	require.Equal(t, []string{"key-a"}, keys)
+	require.Equal(t, 1, count, "key-a's removal; key-c's was purged before")
+	stateVersions := f.versionsOf(t, state)
+	require.True(t, version.Equal(stateVersions[len(stateVersions)-1]), "the version the removals were read from: %s", version)
 	require.Equal(t, 1, report.Eligible)
 	require.Equal(t, 3, report.Deleted, "segment 1 and both versions of segment 3")
 	for _, id := range gone {
@@ -318,19 +327,20 @@ func TestCallTranscriptPurgeRemovesOnlyRemovedWords(t *testing.T) {
 	require.Equal(t, []string{"words 2 of key-b", "words 4 of key-a", "words 5 of key-b"}, transcriptTexts(t, f, room))
 	require.Contains(t, f.invalidated, callsTranscriptSegmentConcept)
 
-	// Until the removal is marked, asking again deletes nothing more and answers the same key.
+	// Until the removal is marked, asking again deletes nothing more and answers the same.
 	report = Report{}
-	keys, err = f.sweep.purgeCallTranscript(ctx, transcriptTestSite, room, f.now, false, &report)
+	count, again, err := f.sweep.purgeCallTranscript(ctx, transcriptTestSite, room, f.now, false, &report)
 	require.NoError(t, err)
-	require.Equal(t, []string{"key-a"}, keys)
+	require.Equal(t, 1, count)
+	require.True(t, again.Equal(version))
 	require.Zero(t, report.Deleted)
 
 	// A dry run purges nothing, so it answers no removal as purged.
 	f.putTranscriptState(t, room, 30*time.Minute, transcriptStateFields(room, "stopped", time.Time{}, 0, []string{"key-a"}, append(removals, transcriptTestRemoval{KeyID: "key-b", At: "2026-10-30T11:02:00Z", Through: 5})))
 	report = Report{}
-	keys, err = f.sweep.purgeCallTranscript(ctx, transcriptTestSite, room, f.now, true, &report)
+	count, _, err = f.sweep.purgeCallTranscript(ctx, transcriptTestSite, room, f.now, true, &report)
 	require.NoError(t, err)
-	require.Empty(t, keys)
+	require.Zero(t, count)
 	require.Equal(t, 1, report.Eligible)
 	require.Zero(t, report.Deleted)
 	require.Equal(t, []string{"words 2 of key-b", "words 4 of key-a", "words 5 of key-b"}, transcriptTexts(t, f, room))
@@ -457,19 +467,23 @@ func TestCallTranscriptPurgeIsRefusedToOtherCallers(t *testing.T) {
 	nodes, err := integration.transcripts(automation, args, 0)
 	require.NoError(t, err)
 	require.Len(t, nodes, 1)
-	var out struct {
-		RemovalsPurged []string `json:"removalsPurged"`
+	// M3 of the final engine review: a count and the state version the removals were read from,
+	// never a Callkey -- the automation's run journal keeps every statement's result.
+	versions := f.versionsOf(t, transcriptStateRowID(room))
+	require.JSONEq(t, `{"purged":1,"stateVersion":"`+versions[len(versions)-1].UTC().Format(time.RFC3339Nano)+`"}`, string(nodes[0].Payload))
+	for _, key := range []string{"key-a", "key-b"} {
+		require.NotContains(t, string(nodes[0].Payload), key, "the purge's answer names a Callkey")
 	}
-	require.NoError(t, json.Unmarshal(nodes[0].Payload, &out))
-	require.Equal(t, []string{"key-a"}, out.RemovalsPurged)
 	require.Empty(t, f.versionsOf(t, removed))
 	require.Len(t, f.versionsOf(t, kept), 1)
 
-	// A transcript with nothing to purge answers an empty list, never null.
+	// A room with no transcript state (never transcribed) answers nothing purged and no version;
+	// a state with nothing to purge answers the version it read
+	// (TestCallTranscriptPurgeDeletesEveryVersionAtTheDeadline, before the deadline).
 	nodes, err = integration.transcripts(automation, map[string]any{"siteId": transcriptTestSite, "roomId": "room-never-transcribed"}, 0)
 	require.NoError(t, err)
 	require.Len(t, nodes, 1)
-	require.JSONEq(t, `{"removalsPurged":[]}`, string(nodes[0].Payload))
+	require.JSONEq(t, `{"purged":0,"stateVersion":""}`, string(nodes[0].Payload))
 }
 
 // The hourly retention automation's own handler, under the maintenance principal it runs as
@@ -599,13 +613,14 @@ func TestCallTranscriptPurgePreservesWhatItCannotAccountFor(t *testing.T) {
 				site = tc.site
 			}
 			var report Report
-			keys, err := w.f.sweep.purgeCallTranscript(context.Background(), site, room, w.f.now, false, &report)
+			removals, version, err := w.f.sweep.purgeCallTranscript(context.Background(), site, room, w.f.now, false, &report)
 			require.Error(t, err)
 			require.Contains(t, err.Error(), "records preserved")
 			require.Contains(t, err.Error(), `"`+room+`"`, "the refusal names the room an operator traces it to")
 			require.NotContains(t, err.Error(), "private-fixture-do-not-echo")
 			require.NotContains(t, err.Error(), "words")
-			require.Empty(t, keys)
+			require.Zero(t, removals)
+			require.True(t, version.IsZero(), "a refused purge answers no version to mark from")
 			for part, ids := range map[string][]string{"state": w.state, "segments": w.seg, "receipts": w.receipt, "deliveries": w.delivery} {
 				for _, id := range ids {
 					if slices.Contains(tc.gone, part) {
@@ -631,7 +646,7 @@ func TestCallTranscriptPurgeHoldsTheRoomGate(t *testing.T) {
 	require.NoError(t, err)
 	done := make(chan error, 1)
 	go func() {
-		_, err := f.sweep.purgeCallTranscript(ctx, transcriptTestSite, room, f.now, false, &Report{})
+		_, _, err := f.sweep.purgeCallTranscript(ctx, transcriptTestSite, room, f.now, false, &Report{})
 		done <- err
 	}()
 	select {
@@ -689,9 +704,9 @@ func TestCallTranscriptRemovalTakesTheGateBatchByBatch(t *testing.T) {
 		}
 		return true
 	}
-	keys, err := f.sweep.purgeCallTranscript(ctx, transcriptTestSite, room, f.now, false, &Report{})
+	removals, _, err := f.sweep.purgeCallTranscript(ctx, transcriptTestSite, room, f.now, false, &Report{})
 	require.NoError(t, err)
-	require.Equal(t, []string{"key-a"}, keys)
+	require.Equal(t, 1, removals)
 	require.NoError(t, <-publish)
 	require.True(t, publishedBetween, "the publish waited for the whole scan instead of getting the gate between two batches")
 	require.Empty(t, f.versionsOf(t, first))
@@ -766,7 +781,7 @@ func TestCallTranscriptPurgeOnTwoReplicasDeletesOnce(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_, errs[i] = s.purgeCallTranscript(ctx, transcriptTestSite, room, f.now, false, &reports[i])
+			_, _, errs[i] = s.purgeCallTranscript(ctx, transcriptTestSite, room, f.now, false, &reports[i])
 		}()
 	}
 	wg.Wait()
@@ -798,16 +813,16 @@ func TestCallTranscriptPurgeRefusesAVersionChangedUnderIt(t *testing.T) {
 		return true
 	}
 	var report Report
-	keys, err := f.sweep.purgeCallTranscript(ctx, transcriptTestSite, room, f.now, false, &report)
+	removals, _, err := f.sweep.purgeCallTranscript(ctx, transcriptTestSite, room, f.now, false, &report)
 	require.ErrorContains(t, err, "snapshot changed")
-	require.Empty(t, keys)
+	require.Zero(t, removals)
 	require.Zero(t, report.Deleted)
 	require.Len(t, f.versionsOf(t, first), 1, "an earlier delete of the batch was not rolled back")
 	require.Len(t, f.versionsOf(t, second), 1)
 
-	keys, err = f.sweep.purgeCallTranscript(ctx, transcriptTestSite, room, f.now, false, &report)
+	removals, _, err = f.sweep.purgeCallTranscript(ctx, transcriptTestSite, room, f.now, false, &report)
 	require.NoError(t, err)
-	require.Equal(t, []string{"key-a"}, keys)
+	require.Equal(t, 1, removals)
 	require.Empty(t, f.versionsOf(t, first))
 	require.Empty(t, f.versionsOf(t, second))
 }
@@ -830,13 +845,13 @@ func TestCallTranscriptPurgeTakesALongStateInTurns(t *testing.T) {
 	require.Len(t, f.versionsOf(t, state), versions)
 
 	var report Report
-	_, err := f.sweep.purgeCallTranscript(ctx, transcriptTestSite, room, f.now, true, &report)
+	_, _, err := f.sweep.purgeCallTranscript(ctx, transcriptTestSite, room, f.now, true, &report)
 	require.NoError(t, err)
 	require.Equal(t, 1, report.Eligible)
 	require.Len(t, f.versionsOf(t, state), versions, "a dry run deleted a version")
 
 	report = Report{}
-	_, err = f.sweep.purgeCallTranscript(ctx, transcriptTestSite, room, f.now, false, &report)
+	_, _, err = f.sweep.purgeCallTranscript(ctx, transcriptTestSite, room, f.now, false, &report)
 	require.NoError(t, err)
 	require.Equal(t, versions, report.Deleted)
 	require.Empty(t, f.versionsOf(t, state))

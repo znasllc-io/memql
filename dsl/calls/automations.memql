@@ -36,8 +36,14 @@ automation reconcileCalls {
 /// every email asked for must still go out if the replica that took the request is gone. So the pass reads
 /// the small set of transcripts with work left, closes the ones that are due and sends their emails
 /// (callsTranscriptsDeliver), then hands each transcript with a removal of words not yet purged, or past its
-/// deletion date, to retention's native purge (callTranscriptPurge) and marks purged exactly the Callkeys
-/// the purge answers (callsTranscriptPurged).
+/// deletion date, to retention's native purge (callTranscriptPurge) and, when the purge purged a removal,
+/// marks purged every removal the transcript's state held at the version the purge read
+/// (callsTranscriptPurged).
+///
+/// NO STATEMENT RESULT NAMES A CALLKEY (M3 of the final engine review; design sections 4 and 5: removals
+/// are counted, never named). This run's journal keeps every statement's result, archived, in rows a
+/// cluster owner reads, so the pass answers sites and rooms, the purge a count and a state version, and the
+/// mark a count.
 ///
 /// PLACED on one bff replica at a time, behind the cluster lease `calls-transcripts`, for reconcileCalls'
 /// reason: the pass is the cluster's work, not a replica's. Every transcript is still decided under its
@@ -46,7 +52,9 @@ automation reconcileCalls {
 /// overlapped by the next one in this process.
 ///
 /// A PURGE OR A MARK THAT FAILS FOR ONE CALL does not stop the others: the transcript stays due, and the next
-/// pass hands it over again; a purge that failed marks nothing, since nothing it answered was deleted.
+/// pass hands it over again; a purge that failed marks nothing, since nothing it answered was deleted, and
+/// a purge that purged no removal (none left, or the transcript deleted whole at its deadline) has nothing
+/// to mark.
 @trigger(schedule="0 * * * * *", node="bff", lease="calls-transcripts")
 @mode(single)
 automation deliverCallTranscripts {
@@ -54,7 +62,9 @@ automation deliverCallTranscripts {
   for purge in pass.purges {
     purged := builtin callTranscriptPurge(siteId: purge.siteId, roomId: purge.roomId) on error continue
     if purged != nil {
-      builtin callsTranscriptPurged(siteId: purge.siteId, roomId: purge.roomId, keys: purged.removalsPurged) on error continue
+      if purged.purged > 0 {
+        builtin callsTranscriptPurged(siteId: purge.siteId, roomId: purge.roomId, stateVersion: purged.stateVersion) on error continue
+      }
     }
   }
 }

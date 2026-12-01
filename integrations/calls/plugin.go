@@ -142,8 +142,23 @@ type integrationsByName interface {
 // app's *memql.MemQLEngine, so a rename or a new signature of its IntegrationByName would make
 // that assertion fail silently in production: no sender, every transcript email waiting out its
 // retry window to end not_sent, with every test green (they build the plug-in on a fake engine).
-// This line fails the build instead.
+// This line fails the build instead. It is the one place this package may name the engine's own
+// type: the vendor gate (vendor_gate_test.go, rule 7) refuses every other naming of
+// memql.MemQLEngine, and every assertion to an interface declaring a method outside its reviewed
+// lists, because a value of either would reach every engine entry point.
 var _ integrationsByName = (*memql.MemQLEngine)(nil)
+
+// mailIntegration is the one integration this package looks up by name: the installation's
+// email transport, which the transcripts' per-minute pass sends the copies people asked for
+// through (mailSenderFor).
+//
+// A NAMED LOOKUP IS HELD TO AN ALLOWLIST (decision 6 of the transcripts design; I1 of the final
+// engine review). IntegrationByName hands back any integration, and its capabilities run it:
+// speech-to-text's transcribe, an agent's invoke, with no import to show for it. So the vendor
+// gate (vendor_gate_test.go, rule 2) refuses an IntegrationByName in this package whose argument
+// is not a literal or a constant naming an integration on vendorAllowedIntegrations, and refuses
+// any call of an integration's Capabilities() or read of a capability's Handler.
+const mailIntegration = "email"
 
 // mailSenderFor is the installation's email sender for the integration's own service,
 // resolved from the engine's registry at SEND time, as the campaigns worker (app
@@ -165,7 +180,7 @@ func mailSenderFor(engine any) func() email.Sender {
 		if byName == nil {
 			return nil
 		}
-		mail, _ := byName.IntegrationByName("email").(*email.Integration)
+		mail, _ := byName.IntegrationByName(mailIntegration).(*email.Integration)
 		if mail == nil {
 			return nil
 		}
@@ -299,12 +314,12 @@ func (i *Integration) Capabilities() []memql.IntegrationCapability {
 		},
 		{
 			Name:        "transcriptPurged",
-			Description: "Mark purged the removals of words of the named Callkeys on one call's transcript, after the native purge deleted their lines. Only the engine's own deliverCallTranscripts automation runs it. Returns {marked}.",
+			Description: "Mark purged the removals of words on one call's transcript that the native purge read at the state version it answered, after it deleted their lines. Only the engine's own deliverCallTranscripts automation runs it. Returns {marked}.",
 			Handler:     i.handleTranscriptPurged,
 			ArgsSchema: map[string]string{
-				"siteId": "string (required) -- the call's deployable.",
-				"roomId": "string (required) -- the call's room, which is the transcript's id.",
-				"keys":   "[]string (required, may be empty) -- the Callkeys callTranscriptPurge answered.",
+				"siteId":       "string (required) -- the call's deployable.",
+				"roomId":       "string (required) -- the call's room, which is the transcript's id.",
+				"stateVersion": "string (required) -- the state version callTranscriptPurge answered (RFC 3339, UTC).",
 			},
 		},
 	}

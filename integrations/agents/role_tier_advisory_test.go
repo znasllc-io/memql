@@ -89,6 +89,17 @@ func TestAgentRoleTierIsPromptAdvisoryOnly(t *testing.T) {
 		// owner whose own row passes it (ownRowField).
 		"client_boundary.go | return decl == nil || decl.Tier != langparser.RowAuthzPublic": "RowAuthzDecl concept visibility tier excluding public kinds from the client boundary (accountContentConcept); never agentRole.tier",
 		"client_boundary.go | if decl == nil || decl.Tier != langparser.RowAuthzOwned {":    "RowAuthzDecl concept visibility tier selecting the kinds whose owner's own row passes the client boundary (ownRowField); never agentRole.tier",
+		// The client boundary's cluster-owner rule (review R2's hold and the
+		// owner's Option A) asks which tier the CONCEPT declares, twice: a kind
+		// with a declared tier that is not public carries the write escape and
+		// possibly the read arm (clusterOwnerArmConcept), and a kind of the pure
+		// cluster-owner tier is an operator record the owner role keeps
+		// (operatorRecordConcept).
+		"client_boundary_cluster_owner.go | return decl != nil && decl.Tier != langparser.RowAuthzPublic":                                          "RowAuthzDecl concept visibility tier selecting the kinds the cluster-owner arm and escape reach inside a client account (clusterOwnerArmConcept); never agentRole.tier",
+		"client_boundary_cluster_owner.go | return decl != nil && decl.Tier == langparser.RowAuthzClusterOwner && clusterOwnerArmConcept(concept)": "RowAuthzDecl concept visibility tier selecting the pure cluster-owner kinds the owner role keeps inside client accounts (operatorRecordConcept, Option A); never agentRole.tier",
+		// Step 3's rule for rows with no account leaves out a kind that declares
+		// the public tier, whose rows are everybody's (unplacedRuleConcept).
+		"unplaced_rows.go | if tier := rowAuthzDeclFor(c.Name); tier != nil && tier.Tier == langparser.RowAuthzPublic {": "RowAuthzDecl concept visibility tier leaving public kinds out of the rule for rows with no account (unplacedRuleConcept); never agentRole.tier",
 
 		// The alignment changed when epic memql#5127 removed the longer
 		// RecommendedPolicySlug field from this literal and gofmt re-aligned

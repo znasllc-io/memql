@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -694,6 +695,56 @@ func TestSpeechJustBeforeTheEndIsKept(t *testing.T) {
 	require.Len(t, media.packets, 1, "after the end nobody is in the call to receive a caption")
 }
 
+// TestSpeechGraceCountsFromWhenTheEndWasWritten: the final speech grace counts from when a
+// call's end was written, not from the settlement cutoff the room records (final engine
+// review M1). A host who leaves with a firm wrap-up has the call ended by the reconcile pass at
+// its first run after the deadline, which deletes the media room and records the DEADLINE as
+// the room's endedAt, up to a pass interval earlier. A transcript the worker drains from the
+// final lease six seconds after that end was written is still accepted and saved, under a
+// lease that had already expired; thirty-one seconds after the end was written it is refused.
+func TestSpeechGraceCountsFromWhenTheEndWasWritten(t *testing.T) {
+	cw, _, host, start, _ := transcribedProcessingFixture(t, 30)
+	if cw == nil {
+		return
+	}
+	ctx := context.Background()
+	room := start.Call.ID
+	hostID := admissionOf(t, cw, host)
+	_, guestID := captureGuest(t, cw.svc, cw, start, "Guest")
+	cw.media.setPresent(room, person(hostID, microphone("TR_host_mic")), person(guestID, microphone("TR_guest_mic")))
+	b := captureLease(t, cw.svc, cw, room, "")
+	ask := departureAsk(t, cw.svc, host, callrules.LeaveWrapUp, "wrap-up-grace-0001")
+	require.NoError(t, cw.svc.LeaveWithOptions(ctx, host, ask))
+	deadline := cw.clock.Now().Add(5 * time.Minute)
+	cw.media.setPresent(room, person(guestID, microphone("TR_guest_mic")))
+	for cw.clock.Now().Before(deadline.Add(-10 * time.Second)) {
+		cw.clock.Advance(10 * time.Second)
+		b = captureLease(t, cw.svc, cw, room, b.LeaseID)
+	}
+	guestMic := leasedTrack(t, b, "TR_guest_mic")
+
+	// The pass runs 25 seconds after the deadline: it deletes the media room and ends the call,
+	// recording the deadline as its end.
+	cw.clock.Advance(35 * time.Second)
+	written := cw.clock.Now()
+	require.NoError(t, cw.svc.Reconcile(ctx))
+	ended := mustProcessingRoom(t, cw, room)
+	require.False(t, ended.open())
+	require.Equal(t, callrules.EndReasonWrapUp, ended.EndReason)
+	require.True(t, ended.EndedAt.Before(written.Add(-20*time.Second)), "the room records the wrap-up deadline as its end: %s, written at %s", ended.EndedAt, written)
+	require.False(t, written.Before(time.Unix(b.ExpiresAt, 0)), "the final lease expired before the end was written")
+
+	cw.clock.Advance(6 * time.Second)
+	out, err := publishUnder(cw.svc, cw, b, spoken(b, guestMic, 0, 16000))
+	requirePublished(t, out, err, "the guest's last words, drained six seconds after the end was written")
+	require.NotNil(t, segmentAt(t, cw, room, 1), "and saved")
+
+	cw.clock.Advance(25 * time.Second)
+	_, err = publishUnder(cw.svc, cw, b, spoken(b, guestMic, 16000, 32000))
+	require.ErrorContains(t, err, "processing_not_available", "31 seconds after the end was written, the grace is over")
+	require.Nil(t, segmentAt(t, cw, room, 2))
+}
+
 // TestInsightsConsentNeedsTranscription: text tone reads the transcript's words, so it needs
 // a transcribed Insights call whose transcript is open; and transcription is no longer a
 // consent: a consent body naming it is refused as invalid by the strict decoders of the host
@@ -749,9 +800,12 @@ func TestInsightsConsentNeedsTranscription(t *testing.T) {
 }
 
 // TestProcessingStatusListsTranscribedSpeakers: in a transcribed call capabilities.transcription
-// is true, and every admitted seat with speech authority is a speaker with transcription: true,
-// one that never saved a processing choice (revision "0") included, before any lease exists;
-// after a stop both are false, and only a seat with a safety choice is still listed.
+// is true, and the speakers are the seats whose tracks the lease holds (final engine review M4
+// and its ruling): every leased microphone's seat with transcription: true, one that never
+// saved a processing choice (revision "0") included, and nobody before a lease holds their
+// track. A processing choice shows from the renewal that leases it. After a host stop both
+// capabilities are false, the stop ends the speech lease, and the next lease lists only the
+// seat whose camera it holds for a safety choice.
 func TestProcessingStatusListsTranscribedSpeakers(t *testing.T) {
 	cw, _, host, start, _ := transcribedProcessingFixture(t, 30)
 	if cw == nil {
@@ -771,26 +825,171 @@ func TestProcessingStatusListsTranscribedSpeakers(t *testing.T) {
 	require.True(t, status.Capabilities.Transcription)
 	require.True(t, status.Capabilities.Insights)
 	require.Equal(t, "0", status.Consent.Revision)
+	require.Empty(t, status.Speakers, "no lease yet: nobody is listed until a lease holds their track")
+
+	cw.media.setPresent(room, person(hostID, microphone("TR_host_mic"), camera("TR_host_cam")), person(guestID, microphone("TR_guest_mic")))
+	b := captureLease(t, cw.svc, cw, room, "")
+	require.Equal(t, []string{"TR_guest_mic", "TR_host_mic"}, leasedIDs(b))
+	c, err = cw.svc.SessionCall(ctx, guest)
+	require.NoError(t, err)
 	require.ElementsMatch(t, []callrules.ProcessingSpeaker{
 		{Seat: host.SeatID, Identity: hostID, ConsentRevision: "0", Transcription: true},
 		{Seat: guest.SeatID, Identity: guestID, ConsentRevision: "0", Transcription: true},
-	}, status.Speakers, "no journal yet: every admitted seat's speech is transcribed")
+	}, c.Processing.Speakers, "every leased microphone's seat is transcribed")
 
 	chose := consentProcessing(t, cw, host, true, true)
 	revision := chose.Processing.Consent.Revision
+	b = captureLease(t, cw.svc, cw, room, b.LeaseID)
+	require.Equal(t, []string{"TR_guest_mic", "TR_host_cam", "TR_host_mic"}, leasedIDs(b))
 	c, err = cw.svc.SessionCall(ctx, guest)
 	require.NoError(t, err)
 	require.ElementsMatch(t, []callrules.ProcessingSpeaker{
 		{Seat: host.SeatID, Identity: hostID, ConsentRevision: revision, Transcription: true, Insights: true},
 		{Seat: guest.SeatID, Identity: guestID, ConsentRevision: "0", Transcription: true},
-	}, c.Processing.Speakers)
+	}, c.Processing.Speakers, "the renewal lists the host's new choice, its microphone's earlier generation not beside it")
 
-	stopTranscript(t, cw, room)
+	require.NoError(t, cw.act(host, callrules.HostStopTranscription, ""))
 	c, err = cw.svc.SessionCall(ctx, guest)
 	require.NoError(t, err)
 	require.False(t, c.Processing.Capabilities.Transcription)
 	require.False(t, c.Processing.Capabilities.Insights)
+	require.Empty(t, c.Processing.Speakers, "the stop ended the speech lease")
+	b = captureLease(t, cw.svc, cw, room, "")
+	require.Equal(t, []string{"TR_host_cam"}, leasedIDs(b))
+	c, err = cw.svc.SessionCall(ctx, guest)
+	require.NoError(t, err)
 	require.Equal(t, []callrules.ProcessingSpeaker{{Seat: host.SeatID, Identity: hostID, ConsentRevision: revision}}, c.Processing.Speakers, "after a stop nobody's speech is transcribed; the host's safety choice still lists it")
+}
+
+// credentialReads counts the reads of each named calls credential (callsCredentialById) that
+// pass through it, and passes every statement on: how a test sees whose sign-in a decision
+// asked about.
+type credentialReads struct {
+	Engine
+	mu    sync.Mutex
+	reads map[string]int
+}
+
+func (e *credentialReads) Execute(ctx context.Context, query string) (any, error) {
+	if strings.Contains(query, "callsCredentialById(") {
+		e.mu.Lock()
+		for id := range e.reads {
+			if strings.Contains(query, id) {
+				e.reads[id]++
+			}
+		}
+		e.mu.Unlock()
+	}
+	return e.Engine.Execute(ctx, query)
+}
+
+// counted is the test's Service over a store whose engine counts the reads of the given
+// credentials (credentialReads); the same media, gates and clock, nothing else changed.
+func counted(cw *callWorld, credentials ...string) (*Service, *credentialReads) {
+	store := *cw.svc.store
+	reads := &credentialReads{Engine: store.engine, reads: map[string]int{}}
+	for _, id := range credentials {
+		reads.reads[id] = 0
+	}
+	store.engine = reads
+	service := *cw.svc
+	service.store = &store
+	return &service, reads
+}
+
+// TestProcessingStatusListsTheLeasesSpeakers: final engine review M4 and its ruling. A session
+// poll works out only the asking seat's own authority: in a call of three signed-in seats it
+// reads no other seat's sign-in, however many are in the call, so a poll costs the same in a
+// room of three or of a hundred. Its speakers are the live lease's tracks, one speaker per seat
+// with its media identity, consent revision, transcription and text tone, and every speech
+// track that departed the lease within the grace, so a speaker who just left keeps their last
+// captions. A seat is listed once a lease holds its track, and a departed speaker leaves the
+// list when its grace ends.
+func TestProcessingStatusListsTheLeasesSpeakers(t *testing.T) {
+	cw, _, host, start, _ := transcribedProcessingFixture(t, 30)
+	if cw == nil {
+		return
+	}
+	ctx := context.Background()
+	room := start.Call.ID
+	host, err := cw.svc.Session(ctx, cw.ref, host.Token)
+	require.NoError(t, err)
+	hostID := admissionOf(t, cw, host)
+	signedIn := func(name string) callrules.Session {
+		t.Helper()
+		k := accountRegister(t, cw, newSoftwareAuthenticator(t))
+		res, sess, err := cw.svc.Join(ctx, cw.ref, k.result.Session, callrules.JoinBody{Token: start.Call.GuestToken, Name: name, Confirm: agreed})
+		require.NoError(t, err)
+		require.Equal(t, callrules.OutcomeAdmit, res.Outcome)
+		return sess
+	}
+	guest, other := signedIn("Guest"), signedIn("Other guest")
+	guestID, otherID := admissionOf(t, cw, guest), admissionOf(t, cw, other)
+	credentialOf := func(seat string) string {
+		t.Helper()
+		id := memql.BareShortId(rowString(cw.row(seatConcept, seat), "credentialId"))
+		require.NotEmpty(t, id, "seat %s is signed in", seat)
+		return id
+	}
+	hostCredential, guestCredential, otherCredential := credentialOf(host.SeatID), credentialOf(guest.SeatID), credentialOf(other.SeatID)
+	svc, reads := counted(cw, hostCredential, guestCredential, otherCredential)
+	// poll is the guest's session poll, and how many times it read the guest's own sign-in.
+	poll := func(why string) (*callrules.ProcessingStatus, int) {
+		t.Helper()
+		reads.mu.Lock()
+		for id := range reads.reads {
+			reads.reads[id] = 0
+		}
+		reads.mu.Unlock()
+		c, err := svc.SessionCall(ctx, guest)
+		require.NoError(t, err, why)
+		require.NotNil(t, c.Processing, why)
+		reads.mu.Lock()
+		defer reads.mu.Unlock()
+		require.Zero(t, reads.reads[hostCredential], "%s: a poll reads no other seat's sign-in", why)
+		require.Zero(t, reads.reads[otherCredential], "%s: a poll reads no other seat's sign-in", why)
+		return c.Processing, reads.reads[guestCredential]
+	}
+
+	// No worker has leased the room for longer than a lease lives: the asking seat, whose
+	// speech is transcribed, is told so, from its own authority alone.
+	cw.clock.Advance(processingTTL + time.Second)
+	status, ownWithoutLease := poll("no lease yet")
+	require.Equal(t, "processing_worker_unavailable", status.Reason)
+	require.Empty(t, status.Speakers, "nobody is listed before a lease holds their track")
+
+	tone := consentProcessing(t, cw, guest, false, true).Processing.Consent.Revision
+	cw.media.setPresent(room, person(hostID, microphone("TR_host_mic")), person(guestID, microphone("TR_guest_mic")), person(otherID, mutedMicrophone("TR_other_mic")))
+	b := captureLease(t, cw.svc, cw, room, "")
+	require.Equal(t, []string{"TR_guest_mic", "TR_host_mic", "TR_other_mic"}, leasedIDs(b))
+	status, ownWithLease := poll("a lease")
+	require.True(t, status.Active)
+	require.Empty(t, status.Reason)
+	require.Equal(t, ownWithLease+1, ownWithoutLease, "the asking seat's authority is worked out once, and only to tell it no worker holds a lease")
+	speakers := []callrules.ProcessingSpeaker{
+		{Seat: guest.SeatID, Identity: guestID, ConsentRevision: tone, Transcription: true, Insights: true},
+		{Seat: host.SeatID, Identity: hostID, ConsentRevision: "0", Transcription: true},
+		{Seat: other.SeatID, Identity: otherID, ConsentRevision: "0", Transcription: true},
+	}
+	require.ElementsMatch(t, speakers, status.Speakers, "the lease's tracks, a muted microphone and one that never saved a choice included")
+
+	// The other guest leaves: the renewal moves their microphone to Departed, and they stay
+	// listed for the grace, so their last captions still show.
+	require.NoError(t, cw.svc.Leave(ctx, other))
+	cw.media.setPresent(room, person(hostID, microphone("TR_host_mic")), person(guestID, microphone("TR_guest_mic")))
+	cw.clock.Advance(10 * time.Second)
+	b = captureLease(t, cw.svc, cw, room, b.LeaseID)
+	require.Equal(t, []string{"TR_guest_mic", "TR_host_mic"}, leasedIDs(b))
+	status, _ = poll("a departure within the grace")
+	require.ElementsMatch(t, speakers, status.Speakers)
+
+	// Past the grace the departed speaker is gone from the list.
+	for range 3 {
+		cw.clock.Advance(11 * time.Second)
+		b = captureLease(t, cw.svc, cw, room, b.LeaseID)
+	}
+	status, _ = poll("past the grace")
+	require.ElementsMatch(t, speakers[:2], status.Speakers)
 }
 
 // TestLeaseRotatesOnWithdrawalWithOtherTracksRemaining: the guarantee rotation exists for.
@@ -954,6 +1153,48 @@ func TestOwnChoiceChangeKeepsSpeechInFlight(t *testing.T) {
 	cw.clock.Advance(21 * time.Second)
 	_, err = publishUnder(cw.svc, cw, renewed, spoken(first, before, 16000, 32000))
 	require.ErrorContains(t, err, "processing_tracks_changed", "past the grace the prior generation is refused")
+}
+
+// TestProcessingRefusesDepartedTextTone: the departed guard alone (the final engine review's
+// E4 row). Only transcripts have a grace: a text-tone result for a speech generation that
+// departed the lease is refused processing_tracks_changed, even when that generation carried
+// text tone, so the consent check (processing_not_consented) cannot be what refuses it. The
+// guard refuses before the speaker's seat is read: a service whose seat reads fail refuses the
+// result for the guard's reason and never reaches the read. The same generation's transcript
+// is still accepted within its grace.
+func TestProcessingRefusesDepartedTextTone(t *testing.T) {
+	cw, _, host, start, _ := transcribedProcessingFixture(t, 30)
+	if cw == nil {
+		return
+	}
+	ctx := context.Background()
+	room := start.Call.ID
+	hostID := admissionOf(t, cw, host)
+	guest, guestID := captureGuest(t, cw.svc, cw, start, "Guest")
+	consentProcessing(t, cw, guest, false, true)
+	cw.media.setPresent(room, person(hostID, microphone("TR_host_mic")), person(guestID, microphone("TR_guest_mic")))
+	b := captureLease(t, cw.svc, cw, room, "")
+	guestMic := leasedTrack(t, b, "TR_guest_mic")
+	require.True(t, guestMic.InsightsAllowed, "the guest's microphone carries text tone")
+	said := spoken(b, guestMic, 0, 16000)
+	out, err := publishUnder(cw.svc, cw, b, said)
+	requirePublished(t, out, err, "the guest speaks while in the call")
+
+	require.NoError(t, cw.svc.Leave(ctx, guest))
+	cw.media.setPresent(room, person(hostID, microphone("TR_host_mic")))
+	renewed := captureLease(t, cw.svc, cw, room, b.LeaseID)
+	require.Equal(t, []string{"TR_host_mic"}, leasedIDs(renewed))
+	j := journalOf(t, cw, room)
+	require.Len(t, j.Departed, 1)
+	require.True(t, j.Departed[0].Track.InsightsAllowed, "the departed generation carried text tone")
+
+	failing, broken := failingService(cw, "callsSeatById")
+	_, err = publishUnder(failing, cw, renewed, toneOf(said))
+	require.ErrorContains(t, err, "processing_tracks_changed", "text tone has no grace")
+	require.Zero(t, broken.failures, "the departed guard refused it before the seat was read")
+
+	out, err = publishUnder(cw.svc, cw, renewed, spoken(renewed, guestMic, 16000, 32000))
+	requirePublished(t, out, err, "the departed generation's transcript is still accepted within the grace")
 }
 
 // TestSafetyWithdrawalRotatesOnlyWithALeasedCamera: the consent route rotates the lease on a
