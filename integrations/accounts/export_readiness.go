@@ -149,12 +149,13 @@ func (r Readiness) nodes() ([]memorynodes.MemoryNode, error) {
 
 // unplacedSQL reads the assignment job's own counters. `shared` is the rows
 // the current (or last) pass left without an account on purpose -- left alone,
-// and conflicts an owner left out for good (account_assignment_write.go counts
-// outcomeShared, outcomeLeftAlone and outcomeLeftOut there) -- and `waiting` the
-// rows held up behind a parent. They are exclusive outcomes of one judgment, so
-// their sum counts no row twice. OPEN conflicts are left out: a row awaiting a
-// decision is shown under `decided`, and counting it here too would count it
-// twice on the same tab.
+// conflicts an owner left out for good, and the rows of an owner in no account
+// whom the day-one list does not answer for (account_assignment_write.go counts
+// outcomeShared, outcomeLeftAlone, outcomeLeftOut and outcomeOwnerUnplaced
+// there) -- and `waiting` the rows held up behind a parent. They are exclusive
+// outcomes of one judgment, so their sum counts no row twice. OPEN conflicts
+// are left out: a row awaiting a decision is shown under `decided`, and
+// counting it here too would count it twice on the same tab.
 const unplacedSQL = `SELECT concept, shared, waiting FROM account_assignment_progress`
 
 // Readiness reads the five conditions for the bare account.
@@ -220,8 +221,9 @@ func (s *Exports) Readiness(ctx context.Context, account string) (Readiness, err
 
 // unplaced counts the rows in no account: for every account-scoped kind not
 // declared `shared` (where a row with no account is a statement, not a gap),
-// the rows the job left without one (left alone, or left out for good) plus
-// those still waiting. Open conflicts are counted under `decided` instead. It is AS OF THE
+// the rows the job left without one (left alone, left out for good, or owned by
+// a person in no account) plus those still waiting. Open conflicts are counted
+// under `decided` instead. It is AS OF THE
 // JOB'S LAST PASS of each kind, from its counters, and walks no row at request
 // time; a kind the job has not reached yet counts nothing until it does, which
 // the `assigned` condition already reports.

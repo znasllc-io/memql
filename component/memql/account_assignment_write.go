@@ -96,8 +96,9 @@ func applyAssignmentPlan(ctx context.Context, tx bun.Tx, meta *memorynodes.Conce
 		case outcomeKept:
 			counts.kept++
 			placed = append(placed, d.row.ID)
-		case outcomeShared, outcomeLeftAlone, outcomeLeftOut:
-			// The rows the job keeps without an account on purpose.
+		case outcomeShared, outcomeLeftAlone, outcomeLeftOut, outcomeOwnerUnplaced:
+			// The rows the job keeps without an account on purpose. None of
+			// them counts as waiting, so none brings a full pass by itself.
 			counts.shared++
 		case outcomeWaiting:
 			counts.waiting++
@@ -227,8 +228,9 @@ type listTrim struct {
 // listTrimsFor is the rows of a batch whose lists the job holds to their
 // account: those that have one (kept, or assigned now) and tombstones, which
 // are decided by their newest version like any row. A row with no account yet
-// (waiting, left alone, shared, in conflict) is left as it is until it gets
-// one: trimming it now would empty a list that may still be what files it.
+// (waiting, left alone, shared, in conflict, an owner in no account) is left as
+// it is until it gets one: trimming it now would empty a list that may still be
+// what files it.
 func listTrimsFor(plan []assignmentDecision, applied []assignmentWrite, refused map[string]bool) []listTrim {
 	assigned := map[string]string{}
 	for _, w := range applied {

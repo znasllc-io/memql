@@ -32,9 +32,10 @@ package memql
 //     job's next pass. A row the job has judged and left with no account is
 //     the "leftover" of D16: one waiting on a parent, one whose parent is a
 //     stated row with no account or is in conflict, one in conflict itself or
-//     left out by an owner. The job assigns every other row of these kinds,
-//     to the primary account when nothing else decides
-//     (account_assignment_rules.go, rules 3 and 6).
+//     left out by an owner, one whose owner is a person in no account whom
+//     the day-one list does not answer for. The job assigns every other row
+//     of these kinds, to the primary account when nothing else decides
+//     (account_assignment_rules.go, rules 3, 5 and 6).
 //   - WHO IT DOES NOT BIND (unplacedReaderExempt). The cluster acting for
 //     itself, and the primary owner in any context.
 //   - THE ONE PREDICATE (unplacedPredicate). One expression per kind and
