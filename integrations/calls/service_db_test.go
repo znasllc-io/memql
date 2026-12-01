@@ -247,12 +247,15 @@ func newCallWorld(t *testing.T, name string, seats int) *callWorld {
 	clock := &testClock{now: time.Now().UTC().Truncate(time.Microsecond)}
 	media := &fakeMedia{}
 	in := New(Deps{
-		Engine:              liveEngine{w.eng},
-		GateDB:              func() *sql.DB { return sharedBoot.gates },
-		ResolveSystemSecret: w.eng.ResolveSystemSecret,
-		Logger:              slog.New(slog.NewTextHandler(io.Discard, nil)),
-		Now:                 clock.Now,
-		NewMediaBackend:     media.backend,
+		Engine: liveEngine{w.eng},
+		GateDB: func() *sql.DB { return sharedBoot.gates },
+		BunDB:  func() *bun.DB { return w.db },
+		// Plenty of speech capacity: a test that wants it short sets svc.talkLoad.
+		TranscriptionTalkers: 100000,
+		ResolveSystemSecret:  w.eng.ResolveSystemSecret,
+		Logger:               slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Now:                  clock.Now,
+		NewMediaBackend:      media.backend,
 	})
 	cw := &callWorld{
 		world: w, clock: clock, media: media, calls: in, svc: in.Service(),
@@ -274,6 +277,10 @@ func (cw *callWorld) sweepCalls() {
 	for _, site := range cw.sites {
 		_, _ = cw.db.NewDelete().TableExpr(`"MemoryNodes"`).
 			Where("concept IN (?)", bun.In(concepts)).Where("payload->>'siteId' = ?", siteConcept+":"+site).Exec(ctx)
+	}
+	// The capacity holds the test's bookings wrote: every hold names its site.
+	for _, site := range cw.sites {
+		_, _ = cw.db.ExecContext(ctx, `DELETE FROM calls_capacity_holds WHERE site_id = ?`, site)
 	}
 	for _, server := range cw.servers {
 		_, _ = cw.db.NewDelete().TableExpr(`"MemoryNodes"`).Where("concept = ?", mediaServerConcept).

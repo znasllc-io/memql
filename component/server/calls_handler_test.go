@@ -1993,3 +1993,32 @@ func TestCallsSurfaceDeclarations(t *testing.T) {
 		}
 	})
 }
+
+// TestACapacityRefusalCarriesWhatIsShortAndWhatWouldFit: a capacity_full refusal is a 409
+// conflict whose body names the short resource and the other times the same ask would
+// fit, lower-camel, with the transcription flag always present; a retry wait travels as
+// retryAfterMs and the Retry-After header; a refusal that carries none of it adds none.
+func TestACapacityRefusalCarriesWhatIsShortAndWhatWouldFit(t *testing.T) {
+	at := time.Date(2031, 3, 1, 16, 15, 0, 0, time.UTC)
+	err := &calls.Refusal{
+		Class: calls.ErrConflict, Reason: calls.ReasonCapacityFull, Resource: "talk_load",
+		Alternatives: []calls.Alternative{{StartsAt: at, Minutes: 60}, {StartsAt: at.Add(15 * time.Minute), Minutes: 60, Transcription: true}},
+		RetryAfter:   90 * time.Second,
+	}
+	answer := callsAnswerFor(callsOpSchedule, err, calls.JoinResult{})
+	if answer.status != http.StatusConflict || answer.body.Reason != calls.ReasonCapacityFull {
+		t.Fatalf("answer = %+v", answer)
+	}
+	raw, _ := json.Marshal(answer.body)
+	want := `{"error":"conflict","reason":"capacity_full","retryAfterMs":90000,` +
+		`"resource":"talk_load","alternatives":[` +
+		`{"startsAt":"2031-03-01T16:15:00Z","minutes":60,"transcription":false},` +
+		`{"startsAt":"2031-03-01T16:30:00Z","minutes":60,"transcription":true}]}`
+	if string(raw) != want {
+		t.Fatalf("body = %s\nwant   %s", raw, want)
+	}
+	plain, _ := json.Marshal(callsAnswerFor(callsOpSchedule, calls.Refuse(calls.ErrConflict, calls.ReasonOverlaps, "x"), calls.JoinResult{}).body)
+	if string(plain) != `{"error":"conflict","reason":"overlaps"}` {
+		t.Fatalf("a refusal with no capacity data changed: %s", plain)
+	}
+}

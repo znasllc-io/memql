@@ -188,6 +188,7 @@ shape scheduledCall callsScheduledCallFull {
   roomId
   calendarUid
   accountId
+  capacityGeneration
 }
 
 /// A scheduledCall's two link digests and nothing else: THE ONE SHAPE THAT PROJECTS A DIGEST. The first join

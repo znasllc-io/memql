@@ -946,6 +946,41 @@ type callsErrorReply struct {
 	RetryAfterMs int64  `json:"retryAfterMs,omitempty"`
 	// AttemptsLeft is how many tester codes remain before an account's pause.
 	AttemptsLeft int `json:"attemptsLeft,omitempty"`
+	// Capacity refusals (capacity_full, capacity_reserved) say which resource was short
+	// (seats, calls or talk_load), up to three other times the same ask would fit, and
+	// how many minutes a call could run if it opened now. Absent on every other refusal.
+	Resource       string                 `json:"resource,omitempty"`
+	Alternatives   []callsAlternativeBody `json:"alternatives,omitempty"`
+	FitsNowMinutes int                    `json:"fitsNowMinutes,omitempty"`
+}
+
+// callsAlternativeBody is one other time a capacity refusal offers: a start, the minutes
+// the call lasts, and whether it is transcribed (the first alternative of a
+// transcription-short refusal is the same time without it).
+type callsAlternativeBody struct {
+	StartsAt      string `json:"startsAt"`
+	Minutes       int    `json:"minutes"`
+	Transcription bool   `json:"transcription"`
+}
+
+// capacityFields copies a capacity refusal's data onto a reply and its retry wait, which
+// travels as retryAfterMs and the Retry-After header like every other limited answer.
+// A refusal that carries none leaves the reply as it was.
+func (r *callsErrorReply) capacityFields(err error) {
+	var refusal *calls.Refusal
+	if !errors.As(err, &refusal) {
+		return
+	}
+	r.Resource = refusal.Resource
+	r.FitsNowMinutes = refusal.FitsNowMinutes
+	for _, a := range refusal.Alternatives {
+		r.Alternatives = append(r.Alternatives, callsAlternativeBody{
+			StartsAt: a.StartsAt.UTC().Format(time.RFC3339), Minutes: a.Minutes, Transcription: a.Transcription,
+		})
+	}
+	if ms := callsMs(refusal.RetryAfter); ms > 0 && r.RetryAfterMs == 0 {
+		r.RetryAfterMs = ms
+	}
 }
 
 // callsAnswer is how one refusal reads on the wire. known is false for a failure the service
@@ -1025,7 +1060,9 @@ func callsAnswerFor(op string, err error, result calls.JoinResult) callsAnswer {
 	case errors.Is(err, calls.ErrConflict) && reason == calls.ReasonRate:
 		return callsAnswer{http.StatusTooManyRequests, callsErrorReply{Error: "limited", Reason: reason, RetryAfterMs: retryAfter}, true}
 	case errors.Is(err, calls.ErrConflict):
-		return callsAnswer{http.StatusConflict, callsErrorReply{Error: "conflict", Reason: reason, RetryAfterMs: retryAfter}, true}
+		body := callsErrorReply{Error: "conflict", Reason: reason, RetryAfterMs: retryAfter}
+		body.capacityFields(err)
+		return callsAnswer{http.StatusConflict, body, true}
 	}
 	return callsAnswer{http.StatusBadGateway, callsErrorReply{Error: "failed"}, false}
 }

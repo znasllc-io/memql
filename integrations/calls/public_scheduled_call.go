@@ -181,6 +181,18 @@ func (s *Service) publicScheduledWrite(ctx context.Context, site callrules.SiteR
 	if err = s.checkConfiguredBookingSlot(ctx, site, key, id, now, span, p, config, timing); err != nil {
 		return nil, err
 	}
+	// The hold of the booking's next generation precedes the row that names it, under
+	// the cluster-wide admission gate the page's caller holds (capacity.go
+	// reserveBooking); a move's old generation goes after the row.
+	var previous bookingRow
+	generation := 0
+	if b != nil {
+		previous = *b
+		generation = b.CapacityGeneration + 1
+	}
+	if _, err = s.reserveBooking(ctx, bookingRow{ID: id, SiteID: site.SiteID, Start: span.Start, End: span.End, CapacityGeneration: generation}, callrules.ConfiguredLoad(config), now, p); err != nil {
+		return nil, err
+	}
 	pepper, err := s.pepperOr(ctx, callrules.ErrNotFound)
 	if err != nil {
 		return nil, err
@@ -195,16 +207,19 @@ func (s *Service) publicScheduledWrite(ctx context.Context, site callrules.SiteR
 			return nil, e
 		}
 		n := newBooking{ID: id, SiteID: site.SiteID, KeyID: key, Start: span.Start, End: span.End, Title: callTitle(want.title, span.Start), CalendarUID: id + "@" + host,
-			GuestDigest: guestDigest, HostDigest: hostDigest, UsageConfig: encodeUsageConfig(config), UsageOperation: linkOp, PublicBooking: string(raw)}
+			GuestDigest: guestDigest, HostDigest: hostDigest, UsageConfig: encodeUsageConfig(config), UsageOperation: linkOp, PublicBooking: string(raw), CapacityGeneration: generation}
 		if timing.BufferBeforeMinutes != 0 || timing.BufferAfterMinutes != 0 {
 			n.BufferedStart, n.BufferedEnd = buffered.Start, buffered.End
 		}
 		err = s.store.createBooking(ctx, owner, siteAccount, n, now)
 	} else {
-		err = s.store.updateBooking(ctx, owner, siteAccount, *b, map[string]any{"start": span.Start, "end": span.End, "bufferedStart": buffered.Start, "bufferedEnd": buffered.End, "guestDigest": guestDigest, "hostDigest": hostDigest, "usageOperation": linkOp, "publicBooking": string(raw)}, memql.VersionTimeAfter(b.Version, now))
+		err = s.store.updateBooking(ctx, owner, siteAccount, *b, map[string]any{"capacityGeneration": generation, "start": span.Start, "end": span.End, "bufferedStart": buffered.Start, "bufferedEnd": buffered.End, "guestDigest": guestDigest, "hostDigest": hostDigest, "usageOperation": linkOp, "publicBooking": string(raw)}, memql.VersionTimeAfter(b.Version, now))
 	}
 	if err != nil {
 		return nil, err
+	}
+	if !create {
+		s.releaseBookingQuietly(ctx, previous)
 	}
 	written, err := s.store.bookingByID(ctx, owner, siteAccount, id)
 	if err == nil && written == nil {
@@ -234,6 +249,8 @@ func (s *Service) publicScheduledCancel(ctx context.Context, site callrules.Site
 		return callrules.ErrNotFound
 	}
 	if b.status() == callrules.BookingCancelled {
+		// A retried cancel heals a hold an earlier one failed to remove.
+		s.releaseBookingQuietly(ctx, *b)
 		return nil
 	}
 	if err := s.publicBookingEditable(ctx, site, *b); err != nil {
@@ -245,7 +262,13 @@ func (s *Service) publicScheduledCancel(ctx context.Context, site callrules.Site
 	}
 	terms.Metadata = metadata
 	raw, _ := json.Marshal(terms)
-	return s.store.updateBooking(ctx, site.OwnerUserID, site.AccountID, *b, map[string]any{"status": callrules.BookingCancelled, "publicBooking": string(raw)}, memql.VersionTimeAfter(b.Version, s.now()))
+	if err := s.store.updateBooking(ctx, site.OwnerUserID, site.AccountID, *b, map[string]any{"status": callrules.BookingCancelled, "publicBooking": string(raw)}, memql.VersionTimeAfter(b.Version, s.now())); err != nil {
+		return err
+	}
+	// The hold goes after the row that says the call is cancelled. The caller holds
+	// commerceGlobalGate, as every booking-page and host cancel does.
+	s.releaseBookingQuietly(ctx, *b)
+	return nil
 }
 
 // Separate projections keep host authority out of the guest response type.

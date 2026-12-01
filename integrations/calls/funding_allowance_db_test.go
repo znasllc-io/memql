@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"github.com/uptrace/bun"
 	"io"
 	"log/slog"
 	"strings"
@@ -38,7 +39,7 @@ func allowanceReplica(t *testing.T, cw *callWorld) *Service {
 	pool, err := database.NewGatePool(sharedBoot.dsn, database.DefaultGatePoolSize)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = pool.Close() })
-	return New(Deps{Engine: liveEngine{cw.eng}, GateDB: func() *sql.DB { return pool }, ResolveSystemSecret: cw.eng.ResolveSystemSecret, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), Now: cw.clock.Now, NewMediaBackend: cw.media.backend}).Service()
+	return New(Deps{Engine: liveEngine{cw.eng}, GateDB: func() *sql.DB { return pool }, BunDB: func() *bun.DB { return cw.db }, TranscriptionTalkers: cw.svc.talkLoad, ResolveSystemSecret: cw.eng.ResolveSystemSecret, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), Now: cw.clock.Now, NewMediaBackend: cw.media.backend}).Service()
 }
 
 func TestSimulatedAllowanceDeadlinePersistsAcrossTopupsHandoverAndReplicas(t *testing.T) {
@@ -97,7 +98,13 @@ func TestSimulatedAllowanceDeadlinePersistsAcrossTopupsHandoverAndReplicas(t *te
 func TestSimulatedAllowanceDoesNotChargeQueueOrWaitingRoom(t *testing.T) {
 	for _, mode := range []string{"queue", "waiting_room"} {
 		t.Run(mode, func(t *testing.T) {
-			cw := newCallWorld(t, "allowance-wait", 1)
+			// The queue needs a server a call already fills; the waiting room books a call, which
+			// the capacity ledger holds to the server's seats, so it needs room for one.
+			seats := 1
+			if mode == "waiting_room" {
+				seats = 50
+			}
+			cw := newCallWorld(t, "allowance-wait", seats)
 			if cw == nil {
 				return
 			}
@@ -142,7 +149,7 @@ func TestSimulatedAllowanceDoesNotChargeQueueOrWaitingRoom(t *testing.T) {
 }
 
 func TestSimulatedPassScheduledGuestAndInstantStartShareOneRoomAcrossReplicas(t *testing.T) {
-	cw := newCallWorld(t, "allowance-concurrent", 20)
+	cw := newCallWorld(t, "allowance-concurrent", 50)
 	if cw == nil {
 		return
 	}
@@ -300,7 +307,7 @@ func TestSimulatedAllowanceMonthlyTotalSurvivesDailyResetsAndNewSessions(t *test
 }
 
 func TestSimulatedAllowanceExpiryBookingAndFailedMediaCleanupCannotRenew(t *testing.T) {
-	cw := newCallWorld(t, "allowance-expiry", 10)
+	cw := newCallWorld(t, "allowance-expiry", 50)
 	if cw == nil {
 		return
 	}

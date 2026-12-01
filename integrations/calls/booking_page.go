@@ -244,6 +244,11 @@ func (s *Service) guestBookingPage(ctx context.Context, site callrules.SiteRef, 
 	if id != "" {
 		locks = append(locks, bookingGate(id))
 	}
+	if req.Action == "book" || req.Action == "move" || req.Action == "cancel" {
+		// A booking, a move and a cancel read or change the capacity ledger, whose
+		// decisions all run under the cluster-wide admission gate (capacity.go).
+		locks = append(locks, commerceGlobalGate)
+	}
 	var release func()
 	if req.Action == "book" || req.Action == "move" {
 		release, err = s.calendarBookingGates(ctx, site, key, locks...)

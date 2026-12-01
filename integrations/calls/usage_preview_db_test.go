@@ -136,7 +136,7 @@ func TestUsagePreviewRequiresOptInFundsAndClaimedKey(t *testing.T) {
 }
 
 func TestUsagePreviewScheduleAndStartSerializeAcrossReplicas(t *testing.T) {
-	cw := newCallWorld(t, "preview-race", 20)
+	cw := newCallWorld(t, "preview-race", 50)
 	if cw == nil {
 		return
 	}

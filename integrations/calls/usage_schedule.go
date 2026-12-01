@@ -27,7 +27,7 @@ func (s *Service) configuredSchedule(ctx context.Context, h keyHolder, req callr
 	if err != nil {
 		return none, err
 	}
-	release, err := s.calendarBookingGates(ctx, h.site, h.row.KeyID, accountGate(h.row.KeyID), keyGate(h.row.KeyID), bookingGate(callID))
+	release, err := s.calendarBookingGates(ctx, h.site, h.row.KeyID, accountGate(h.row.KeyID), keyGate(h.row.KeyID), bookingGate(callID), commerceGlobalGate)
 	if err != nil {
 		return none, err
 	}
@@ -142,13 +142,25 @@ func (s *Service) configuredSchedule(ctx context.Context, h keyHolder, req callr
 	if current != nil && want.title == "" {
 		title = current.Title
 	}
+	// The capacity hold of this booking's next generation is written before the row
+	// that names it, under the cluster-wide admission gate this decision holds
+	// (capacity.go reserveBooking). A move's old generation goes after the row.
+	var previous bookingRow
+	generation := 0
+	if current != nil {
+		previous = *current
+		generation = current.CapacityGeneration + 1
+	}
+	if _, err = s.reserveBooking(fresh, bookingRow{ID: callID, SiteID: h.site.SiteID, Start: span.Start, End: span.End, CapacityGeneration: generation}, callrules.ConfiguredLoad(c), now, p); err != nil {
+		return none, err
+	}
 	links := configuredLinks(h.pepper, operation)
 	prior[operation] = digest
 	requests, _ := json.Marshal(prior)
 	grantID, _ := ctx.Value(agentCallContext{}).(string)
-	fields := map[string]any{"delegationId": grantID, "usageConfig": encodeUsageConfig(c), "usageOperation": operation, "usageDigest": digest, "usageRequests": string(requests), "start": span.Start, "end": span.End, "title": title, "guestDigest": callrules.Digest(h.pepper, []byte(links.GuestToken)), "hostDigest": callrules.Digest(h.pepper, []byte(links.HostToken))}
+	fields := map[string]any{"capacityGeneration": generation, "delegationId": grantID, "usageConfig": encodeUsageConfig(c), "usageOperation": operation, "usageDigest": digest, "usageRequests": string(requests), "start": span.Start, "end": span.End, "title": title, "guestDigest": callrules.Digest(h.pepper, []byte(links.GuestToken)), "hostDigest": callrules.Digest(h.pepper, []byte(links.HostToken))}
 	if current == nil {
-		n := newBooking{DelegationID: grantID, ID: callID, SiteID: h.site.SiteID, KeyID: h.row.KeyID, Title: title, Start: span.Start, End: span.End, CalendarUID: callID + "@" + host, GuestDigest: fields["guestDigest"].(string), HostDigest: fields["hostDigest"].(string), UsageConfig: encodeUsageConfig(c), UsageOperation: operation, UsageDigest: digest, UsageRequests: string(requests)}
+		n := newBooking{DelegationID: grantID, ID: callID, SiteID: h.site.SiteID, KeyID: h.row.KeyID, Title: title, Start: span.Start, End: span.End, CalendarUID: callID + "@" + host, GuestDigest: fields["guestDigest"].(string), HostDigest: fields["hostDigest"].(string), UsageConfig: encodeUsageConfig(c), UsageOperation: operation, UsageDigest: digest, UsageRequests: string(requests), CapacityGeneration: generation}
 		if err = s.store.createBooking(fresh, owner, siteAccount, n, now); err != nil {
 			return none, err
 		}
@@ -156,6 +168,7 @@ func (s *Service) configuredSchedule(ctx context.Context, h keyHolder, req callr
 		if err = s.store.updateBooking(fresh, owner, siteAccount, *current, fields, memql.VersionTimeAfter(current.Version, now)); err != nil {
 			return none, err
 		}
+		s.releaseBookingQuietly(fresh, previous)
 	}
 	b, err := s.store.bookingByID(fresh, owner, siteAccount, callID)
 	if err != nil || b == nil {

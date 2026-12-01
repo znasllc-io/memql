@@ -1483,6 +1483,7 @@
         "calendarReceipt",
         "calendarRetryAt",
         "calendarUid",
+        "capacityGeneration",
         "delegationId",
         "end",
         "guestDigest",

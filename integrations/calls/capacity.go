@@ -6,8 +6,10 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	callrules "github.com/znasllc-io/memql/component/calls"
+	"github.com/znasllc-io/memql/component/memql"
 )
 
 // capacity.go -- what the installation can carry at once, read from configuration.
@@ -108,4 +110,141 @@ func (s *Service) capacityOn(ctx context.Context) (callrules.Capacity, error) {
 		seats += server.Seats
 	}
 	return capacityFrom(seats, s.talkLoad, s.commerceConfig()), nil
+}
+
+// ---------------------------------------------------------------------------
+// reservations in booking and moving (design 2026-11-30-calls-capacity.md,
+// "The reservation ledger", E4)
+// ---------------------------------------------------------------------------
+
+// alternativeStep, alternativeSpan and alternativeLimit are how a refused booking is
+// offered other times: tried every 15 minutes, for up to 14 days after the time asked
+// for, at most three of them (design, "Answers instead of bare refusals").
+const (
+	alternativeStep  = 15 * time.Minute
+	alternativeSpan  = 14 * 24 * time.Hour
+	alternativeLimit = 3
+)
+
+// reserveBooking is a booking's capacity decision and its hold, for the generation of
+// the hold the caller names in b.CapacityGeneration (a first booking's is 0; a move's
+// is the booking's current one plus one). The caller holds the decision's gate set,
+// which includes commerceGlobalGate, and calls this AFTER every other check passed and
+// BEFORE it writes the booking row: the hold before the row it covers, so a crash
+// leaves a hold that the reconcile pass expires, never a row that holds nothing.
+//
+// WHY ONLY THE NEAR TERM IS CHECKED. The owner decided to reserve freely: a start
+// before now + the site's near-term window (callrules.InNearTerm, strictly before)
+// must fit under every capacity dimension, and any later start is always accepted. Its
+// hold is written either way, so a later reservation inside the window sees it and the
+// reconcile and warning passes can count what is promised. A live call is never cut:
+// nothing here touches a room.
+//
+// A MOVE NEVER COLLIDES WITH ITSELF. The holds read for the check leave out every hold
+// of this booking (any generation), so a move into a window that overlaps its old one
+// does not count the old hold against it; a move from beyond the near term into a full
+// near-term time is refused like a new booking. The previous generation's hold is
+// removed by the caller after the row is written (releaseBooking).
+//
+// WHAT A REFUSAL OFFERS. A booking's hold opens ScheduledCallOpensEarly before its
+// start (BookingHoldWindow), so alternatives are searched over HOLD windows and the
+// early minutes are added back to each result: a candidate that would run its early
+// minutes into a neighbour's hold is never offered. When talk load alone is short and
+// the call is transcribed, the first alternative is the same time without
+// transcription, if that fits. The search reads only holds; it does not look at the
+// key's own bookings or its calendar, which the caller's other checks already passed
+// for the requested time.
+//
+// The hold is written with a deterministic id, so a retried booking is the same row.
+func (s *Service) reserveBooking(ctx context.Context, b bookingRow, demand callrules.Load, now time.Time, policy callrules.Policy) (holdRow, error) {
+	window := callrules.BookingHoldWindow(b.Start, b.End)
+	hold := holdRow{
+		HoldID: bookingHoldID(b.ID, b.CapacityGeneration), Pool: mediaPool, SiteID: b.SiteID, Kind: "booking",
+		SourceID: b.ID, Generation: b.CapacityGeneration, Window: window, Load: demand,
+	}
+	if callrules.InNearTerm(now, b.Start, policy.CapacityNearTerm) {
+		fresh := memql.ContextWithFreshRead(ctx)
+		capacity, err := s.capacityOn(fresh)
+		if err != nil {
+			return holdRow{}, err
+		}
+		rows, err := s.store.holdsOverlapping(ctx, mediaPool, window)
+		if err != nil {
+			return holdRow{}, err
+		}
+		holds := make([]callrules.Hold, 0, len(rows))
+		for _, r := range rows {
+			if r.Kind == "booking" && r.SourceID == b.ID {
+				continue
+			}
+			holds = append(holds, callrules.Hold{ID: r.HoldID, Window: r.Window, Load: r.Load, Overrun: r.Overrun})
+		}
+		if dim, fits := callrules.Shortfall(holds, window, demand, capacity); !fits {
+			s.noteCapacityEvent(ctx, "booking_refused", string(dim), b.SiteID, now)
+			return holdRow{}, bookingCapacityRefusal(dim, holds, b, window, demand, capacity, now, policy)
+		}
+	}
+	if err := s.store.putHold(ctx, hold); err != nil {
+		return holdRow{}, err
+	}
+	return hold, nil
+}
+
+// bookingCapacityRefusal is the capacity_full answer for a booking: the short
+// dimension and up to three other times the same call would fit (reserveBooking).
+func bookingCapacityRefusal(dim callrules.Dimension, holds []callrules.Hold, b bookingRow, window callrules.Interval, demand callrules.Load, capacity callrules.Capacity, now time.Time, policy callrules.Policy) error {
+	minutes := int(b.End.Sub(b.Start) / time.Minute)
+	transcribed := demand.TalkLoad > 0
+	refusal := &callrules.Refusal{
+		Class: callrules.ErrConflict, Reason: callrules.ReasonCapacityFull, Resource: string(dim),
+		Detail: "the time asked for is full: " + string(dim) + " would run out",
+	}
+	if dim == callrules.DimTalkLoad && transcribed {
+		plain := demand
+		plain.TalkLoad = 0
+		if _, fits := callrules.Shortfall(holds, window, plain, capacity); fits {
+			refusal.Alternatives = append(refusal.Alternatives, callrules.Alternative{StartsAt: b.Start, Minutes: minutes})
+		}
+	}
+	// Never offer a time the horizon would refuse: the search stops where it ends.
+	span := alternativeSpan
+	if policy.ScheduleHorizon > 0 {
+		span = min(span, now.Add(policy.ScheduleHorizon).Sub(b.Start))
+	}
+	if room := alternativeLimit - len(refusal.Alternatives); room > 0 && span > 0 {
+		holdMinutes := int(window.End.Sub(window.Start) / time.Minute)
+		for _, t := range callrules.NextFits(holds, window.Start, holdMinutes, demand, capacity, alternativeStep, span, room) {
+			refusal.Alternatives = append(refusal.Alternatives, callrules.Alternative{
+				StartsAt: t.Add(callrules.ScheduledCallOpensEarly), Minutes: minutes, Transcription: transcribed,
+			})
+		}
+	}
+	return refusal
+}
+
+// releaseBooking removes the hold of the booking's current generation, AFTER the
+// booking row says it is cancelled, ended or moved on. A hold already gone is not an
+// error. The caller decides whether a failure matters: a hold left behind over-counts
+// until the reconcile pass deletes it (a source that is cancelled, ended or of another
+// generation, once it is two minutes old), and never under-counts.
+func (s *Service) releaseBooking(ctx context.Context, b bookingRow) error {
+	return s.store.deleteHold(ctx, bookingHoldID(b.ID, b.CapacityGeneration))
+}
+
+// releaseBookingQuietly is releaseBooking for a caller whose own work already
+// succeeded: a failure is logged, and the reconcile pass is the backstop. Returning it
+// would tell a person their cancel failed when it had not.
+func (s *Service) releaseBookingQuietly(ctx context.Context, b bookingRow) {
+	if err := s.releaseBooking(ctx, b); err != nil {
+		s.logger.Warn("calls: a booking's capacity hold was not removed; the reconcile pass will",
+			"booking", b.ID, "generation", b.CapacityGeneration, "err", err)
+	}
+}
+
+// noteCapacityEvent counts a refusal or warning for reports. It never fails the
+// decision it describes.
+func (s *Service) noteCapacityEvent(ctx context.Context, kind, dimension, siteID string, at time.Time) {
+	if err := s.store.recordCapacityEvent(ctx, kind, dimension, siteID, at); err != nil {
+		s.logger.Warn("calls: a capacity event was not recorded", "kind", kind, "err", err)
+	}
 }

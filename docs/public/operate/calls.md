@@ -399,6 +399,32 @@ UID. A booking can be cancelled (`POST /cancel`) only before its
 room opens; its links then answer `cancelled`, and those of a booking whose end passed
 unopened answer `call_ended`.
 
+#### Booking holds capacity
+
+Every booking, move and cancel (the host routes, booking pages, public scheduled calls and
+delegated schedules alike) runs under the cluster-wide admission gate and writes to the
+capacity ledger (`calls_capacity_holds`). A booking holds `[start - 10 minutes, end)`, the
+span its link is open, with its configuration's seats, one call and, when transcribed, its
+talk load; a call booked without a configuration holds the policy's room (`maxPeople` plus
+`maxAgents` seats). **A start less than `capacityNearTermDays` (14) away must fit under every
+capacity dimension; a later one is always accepted** and still writes its hold, so it counts
+against later near-term bookings. Live calls are never cut. A move writes the next
+generation's hold (`scheduledCall.capacityGeneration`) before the row, never counts its own
+old hold against itself, and removes the old generation after the row; a cancel removes the
+hold after the row says cancelled, and a retried cancel removes one left behind. A hold that
+outlives its booking over-counts until the reconcile pass removes it and never under-counts.
+
+A booking that does not fit answers `409 conflict` with reason `capacity_full` and three
+more fields: `resource` (`seats`, `calls` or `talk_load`), `alternatives` (up to three
+`{startsAt, minutes, transcription}`, the next 15-minute steps that fit for up to 14 days,
+within the schedule horizon), and, on instant starts only, `fitsNowMinutes`. When talk load
+is the only short resource and the call is transcribed, the first alternative is the same
+time with `transcription: false`. A refusal that carries a retry wait sends it as
+`retryAfterMs` and `Retry-After`; a booking refusal normally carries none. Each refusal is
+counted as a `booking_refused` capacity event. Not verified here: the agent (UTCP) route's
+copy of these fields, and the booking page's slot list, which still offers times that a
+near-term booking would refuse.
+
 #### Host booking pages
 
 The browser uses the existing `POST /_memql/calls/schedule` route with
@@ -763,7 +789,7 @@ switch on:
 | 401 | `invalid_key` | an unlock whose key opens nothing |
 | 403 | `forbidden` | `removed`, `key_not_active`, `not_host`, `transcript_not_reader` (a Callkey that may not read the call's transcript), a session that may not do this, and the edge's `foreign_origin` |
 | 404 | `not_found` | nothing here: calls off, a link or a booking that opens nothing; every miss is the same 404 |
-| 409 | `conflict` | `room_full`, `agent_seats_full`, `in_another_call`, `key_in_call`, `no_media_server`, `overlaps`, `too_many_upcoming`, `started`, `not_waiting`, `transcript_reader_limit`, `transcription_not_on` (a host's stop, or a transcript action, in a call that is not transcribed), `transcript_closed` (an email request or a removal after the transcript closed), `transcript_remove_in_call` (a removal while one of the Callkey's seats is still in the call), and `not_yet` with when the call opens |
+| 409 | `conflict` | `capacity_full` (with `resource` and `alternatives`), `room_full`, `agent_seats_full`, `in_another_call`, `key_in_call`, `no_media_server`, `overlaps`, `too_many_upcoming`, `started`, `not_waiting`, `transcript_reader_limit`, `transcription_not_on` (a host's stop, or a transcript action, in a call that is not transcribed), `transcript_closed` (an email request or a removal after the transcript closed), `transcript_remove_in_call` (a removal while one of the Callkey's seats is still in the call), and `not_yet` with when the call opens |
 | 410 | `ended` | `call_ended`, `cancelled` |
 | 413, 415 | `too_large`, `not_json` | a body over the route's cap, a POST that is not JSON |
 | 429 | `limited` | the room's join attempts for this minute, or one of the edge's budgets, with when to ask again |

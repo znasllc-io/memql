@@ -283,6 +283,7 @@ concept scheduledCall {
   hostDigest  string @maxLength(64) @pattern("^[0-9a-f]{64}$")  @description("SHA-256, lowercase hex, of the host link secret.")
   calendarUid  string @maxLength(320)  @description("The UID of the call's calendar file, `<id>@<host>` with the deployable's public host at booking. FIXED WHEN THE CALL IS BOOKED and never written again, so the file a reschedule hands out updates the calendar entry the first one made even if the deployable's public host changed in between (a custom domain went live).")
   accountId  string  @description("The account this row belongs to (see @belongsTo). The engine fills it in at insert and carries it forward on every update.")
+  capacityGeneration int @description("Which capacity hold covers this booking: the hold `booking:<id>:<generation>`. 0 or absent is the first. A move writes the next generation's hold before the row and removes the previous one after it, so the reconcile pass can tell the current hold from a superseded one.")
 
   @relationship(type="references", as="forSite", field="siteId", target=site, direction="outgoing")
   @relationship(type="references", as="siteOwner", field="ownerUserId", target=user, direction="outgoing")
