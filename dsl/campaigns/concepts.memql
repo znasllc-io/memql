@@ -413,7 +413,9 @@ concept engagementEvent {
 /// a caller-writable one is an escalation with extra steps. Both writers of this concept
 /// (campaignStartSend and the worker) are Go that derived campaignOwnerUserId from a campaign row it
 /// had ALREADY READ under the caller's own actor -- the caller proves ownership by being able to
-/// read their own campaign, and nothing they typed is trusted.
+/// read their own campaign, and nothing they typed is trusted. The clusterOwner tier does not keep a
+/// caller out by itself (the cluster owner's own session passes it), so both mutations that write
+/// this concept are @serverOnly (Review R3, finding F2).
 ///
 /// One row per campaign, id = the campaign's bare short id, so pause / resume / restart all land on
 /// the same timeline rather than accumulating runs. Per-recipient idempotency does not live here --

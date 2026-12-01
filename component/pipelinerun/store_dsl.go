@@ -263,6 +263,10 @@ func ownerContext(ctx context.Context, owner, account string) context.Context {
 // -- and an empty owner is refused here, before anything is written: auth's
 // helper leaves ctx untouched for a blank id, which would write the row under
 // whichever actor the caller happened to carry.
+//
+// A NEW CALLER makes a new marked borrow, as a new caller of ownerContext
+// does: it decides the same question, says which in ownerContext's list, and
+// changes ownerWrite's own count on the gate's list.
 func (s *dslStore) ownerWrite(ctx context.Context, owner, account, name string, args map[string]any) error {
 	if strings.TrimSpace(owner) == "" {
 		return fmt.Errorf("pipelines: %s: the row's owner is unknown, and a pipelines row is written only under its owner's authority", name)
@@ -283,7 +287,8 @@ func (s *dslStore) ownerWrite(ctx context.Context, owner, account, name string, 
 // could, with the marked account added, and a stamp would buy nothing but
 // reach. An empty owner is refused for ownerWrite's reason: auth's helper
 // leaves ctx untouched for a blank id, and the read would run as whichever
-// actor the caller happened to carry.
+// actor the caller happened to carry. A new caller changes ownerRead's count
+// on the gate's list, for ownerWrite's reason.
 func (s *dslStore) ownerRead(ctx context.Context, owner, account, name string, args map[string]any) ([]map[string]any, error) {
 	owner, err := requireOwner(owner, name)
 	if err != nil {

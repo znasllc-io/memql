@@ -208,6 +208,11 @@ func asClusterAgainst(ctx context.Context, codeID string, version time.Time) (co
 //     the site the mint read under the person minting (newCode.AccountID).
 //
 // A blank account marks nothing: a site in no account is outside every account's boundary.
+//
+// A NEW CALLER decides whether its write is the row's own work or a person's wish, says
+// which here, and changes this function's count on the gate's list
+// (unattended_callers_test.go at the repository root, which asks the owner's decision for
+// every caller).
 func asOwner(ctx context.Context, owner, account string) (context.Context, bool) {
 	owner = memql.BareShortId(owner)
 	if owner == "" {

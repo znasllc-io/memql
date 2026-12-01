@@ -171,31 +171,38 @@ func (e *MemQLEngine) shareDirectoryFor(ctx context.Context, accountGroupsOnly b
 
 	// A CLIENT ACCOUNT'S GROUP IS THAT ACCOUNT'S DATA (client approval design,
 	// step 1; Task B13): its name, how many people it holds and who they are.
-	// So a group tied to a client account the caller may not reach
-	// (MayAccessAccountContent: for primary staff, an account they are in) is
-	// not offered, not counted and not named, here or on a list it is already
-	// on, where it reads as a subject no row names. It still counts as one of
-	// the caller's own groups when the directory looks for their co-members:
-	// the person list is not changed, because it is the cluster's directory of
-	// people, which the caller already reads or shares a group with. A group of
-	// no account and one of the primary account are as before. For everybody
-	// the boundary does not judge, MayAccessAccountContent is the answer their
-	// account scope gives: the cluster acting and the operator credential reach
-	// every account, and a client's own person the accounts their groups tie
-	// them to (within their organization role's account, when the role names
-	// one). So a client's own person keeps their own accounts' groups and is no
-	// longer offered, or told the name of, another client's group. Asked once
-	// per account per directory, from rows on every request, so a place given
-	// or taken on one replica is the answer on the next request to another.
+	// So for primary staff, the people the client boundary judges, a group tied
+	// to a client account they may not reach (MayAccessAccountContent: an
+	// account they are in) is not offered, not counted and not named, here or
+	// on a list it is already on, where it reads as a subject no row names. It
+	// still counts as one of the caller's own groups when the directory looks
+	// for their co-members: the person list is not changed, because it is the
+	// cluster's directory of people, which the caller already reads or shares a
+	// group with. A group of no account and one of the primary account are as
+	// before.
+	//
+	// NOBODY THE BOUNDARY DOES NOT JUDGE IS CHANGED (the controller's ruling on
+	// Review R3, finding F4): a client's own person, a person whose role is
+	// scoped to one organization, the operator credential and the cluster
+	// acting are offered every group they were offered before client approval.
+	// Asked of them, the account scope took a scoped person's own group of
+	// another account from them, and hid another client's group from a client's
+	// person who reads every principal; whether such a person should be told
+	// another client's group names is reported to the owner, not decided here.
+	// Asked once per account per directory, from rows on every request, so a
+	// place given or taken on one replica is the answer on the next request to
+	// another.
 	// Regressions (fleet_share_directory_boundary_db_test.go):
 	// TestTheShareDirectoryNamesNoGroupOfAClientTheCallerIsNotIn,
 	// TestTheShareDirectoryKeepsTheCoMembersOfAClientsGroupItHides,
-	// TestTheShareDirectoryFollowsAPlaceGivenOnAnotherReplica.
+	// TestTheShareDirectoryFollowsAPlaceGivenOnAnotherReplica,
+	// TestTheShareDirectoryIsAsBeforeForPeopleTheBoundaryDoesNotJudge.
+	judged := e.humanContentOperator(ctx)
 	reachable := map[string]bool{}
 	hidden := map[string]struct{}{}
 	clientGroupHidden := func(payload map[string]any) bool {
 		account := BareShortId(strings.TrimSpace(stringFromAny(payload["accountId"])))
-		if account == "" || account == primaryAccountBareId() {
+		if !judged || account == "" || account == primaryAccountBareId() {
 			return false
 		}
 		allowed, asked := reachable[account]

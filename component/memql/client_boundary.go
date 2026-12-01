@@ -1815,6 +1815,18 @@ func (e *MemQLEngine) ClientAccountsOf(ctx context.Context, userID string) map[s
 	return out
 }
 
+// ClientBoundaryJudges reports whether the client boundary judges the actor on
+// ctx: a person whose role is unscoped at admin rank or above
+// (humanContentOperator, the one test of it). For integrations, which must ask
+// the engine and never re-derive the rule: a rule of theirs that only narrows
+// what primary staff reach asks this first and answers everybody else as
+// before client approval (integrations/groups' groupPeople; the controller's
+// ruling on Review R3, findings F3 and F4). Memoised for the request like
+// every other ask of the test.
+func (e *MemQLEngine) ClientBoundaryJudges(ctx context.Context) bool {
+	return e.humanContentOperator(ctx)
+}
+
 // MayManageClientAccount reports whether the caller may decide about a client
 // account's people and groups: an invitation into its groups, a grant to its
 // group.

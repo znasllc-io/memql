@@ -183,6 +183,11 @@ func (f *Firer) ruleAccountOf(ctx context.Context, ruleID string) string {
 // boundary keeps a person outside the account out of it in their own session.
 // The automation's firing runs on a borrow of the author
 // (automations.AuthorContext), which is never a person's own session.
+//
+// It hands the marked context back to Fire, so a new caller is a new marked
+// borrow and changes its count on the unattended gate's list
+// (unattended_callers_test.go at the repository root, which asks the owner's
+// decision for every caller).
 func (f *Firer) authorsFiring(ctx context.Context, ruleID string) (context.Context, Rule, bool, error) {
 	if !auth.RoleIsOwnSession(ctx) {
 		if account := f.ruleAccountOf(ctx, ruleID); account != "" {

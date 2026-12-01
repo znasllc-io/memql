@@ -245,6 +245,11 @@ func (h *ShopperHandler) resolveSite(ctx context.Context, stamp shopperStamp) *S
 // must not judge a shopper's post as the merchant, or a storefront an operator
 // owns for a client would refuse every shopper because the client never
 // admitted that operator. A site with no account marks nothing.
+//
+// It is the surface's one borrow, and the gate counts its call sites (the form
+// and the declared read): a new caller changes that count on the gate's list
+// (unattended_callers_test.go at the repository root, which asks the owner's
+// decision for every caller).
 func shopperContext(ctx context.Context, owner string, site *ShopperSite) context.Context {
 	return auth.ContextWithUnattendedAccount(auth.ContextWithVisitorBorrow(
 		auth.ContextWithCallAccount(auth.ContextWithUserActor(ctx, owner), site.AccountID)), site.AccountID)

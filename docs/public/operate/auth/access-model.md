@@ -1139,7 +1139,8 @@ allowed set gains that account for that work (`TestUnattendedWorkReachesItsOwnAc
 - **Each component marks in one function**, and the account it names is read off a row
   in the same call, signed into a link the server made, or read by the engine itself
   (`RecordedAccountOfRow`). What the mark is and why is `component/auth/unattended.go`;
-  which functions mark, how many call sites each has and why is the gate's list,
+  which functions mark, which functions their callers go through to get the same marked
+  borrow, how many call sites each has and why is the gate's list,
   `TestOnlyTheServersOwnEntryPointsMarkUnattendedWork` (`unattended_callers_test.go`).
   This page keeps no second list.
 - **What one person asked for, for themselves, is not marked, on purpose**: a single
@@ -1329,7 +1330,11 @@ Each route that did not pass through the row rules asks the same question.
 - **A client account's people list** (`groupPeople`) is shown to its managers and the
   primary owner only, and Fleet's share directory names no group of a client account
   the caller is not in (`TestGroupPeopleOfAClientAccount`,
-  `TestTheShareDirectoryNamesNoGroupOfAClientTheCallerIsNotIn`).
+  `TestTheShareDirectoryNamesNoGroupOfAClientTheCallerIsNotIn`). Both rules are for
+  the people the boundary judges: a client's own people, a role scoped to one
+  organization and the operator credential are answered as before client approval
+  (`TestGroupPeopleIsAsBeforeForPeopleTheBoundaryDoesNotJudge`,
+  `TestTheShareDirectoryIsAsBeforeForPeopleTheBoundaryDoesNotJudge`).
 - **A Library share** of a client's file stops at the boundary
   ([Library](../library.md)).
 - **A run's trace** is read only by whoever may read the run, and an unreadable run

@@ -211,3 +211,90 @@ func TestGroupDoorsFollowTheAccountsOwnRule(t *testing.T) {
 		require.NoError(t, door.call(as("lead", auth.RoleDeveloper)), "the client's Developer, %s", door.name)
 	}
 }
+
+// TestGroupPeopleIsAsBeforeForPeopleTheBoundaryDoesNotJudge: the roster
+// narrowing is for primary staff alone (requireClientPeopleSeen; the
+// controller's ruling on Review R3, finding F3). Everybody the client boundary
+// does not judge is answered by the organization guard, as before client
+// approval, and lists a client's group's people whenever that guard admits
+// them: a client's own person below Admin who manages groups through an
+// organization grant, the operator credential, and a person whose role is
+// scoped to the client's account. Each was refused by the roster before this
+// rule, so each case fails without it. The judged people keep the narrowing
+// (TestGroupPeopleOfAClientAccount above).
+func TestGroupPeopleIsAsBeforeForPeopleTheBoundaryDoesNotJudge(t *testing.T) {
+	w := newBoundaryWorld(t)
+	people := []string{"client-owner", "lead", "member"}
+	seed := SystemActorContext(context.Background())
+
+	t.Run("a client's own person below Admin who manages groups by an organization grant", func(t *testing.T) {
+		// member (a writer, the client's Member) is given `update` on `group`
+		// by an allow on board, a group of no account, which takes part in
+		// every decision about one account.
+		require.NoError(t, w.i.store.WriteGroup(seed, Group{ID: "board", Name: "Board", Kind: KindCustom, Status: StatusActive}))
+		require.NoError(t, w.i.store.WriteMembership(seed, Membership{ID: MembershipID("board", "member"), GroupID: "board", UserID: "member", Origin: OriginAdded, Status: StatusActive}, "owner", ""))
+		grant := auth.GrantRowID(auth.SubjectKindGroup, "board", auth.VerbUpdate, auth.ResourceGroup)
+		w.exec(t, fmt.Sprintf(`mutation writeGrant(grantId: %s, subjectKind: "group", subjectId: "board", verb: "update", resourceType: "group", effect: "allow", grantedBy: "people-boundary-fixture")`,
+			langparser.QuoteString(grant)))
+		require.False(t, w.eng.ClientBoundaryJudges(as("member", auth.RoleWriter)), "precondition: the boundary does not judge a client's own person")
+		got, err := rosterIds(t, w, as("member", auth.RoleWriter), "acct-client")
+		require.NoError(t, err)
+		require.Equal(t, people, got)
+	})
+
+	t.Run("the operator credential", func(t *testing.T) {
+		// Kept outside the boundary on purpose: it is how the cluster is operated.
+		claims := map[string]any{"sub": auth.OperatorSubject, "role": string(auth.RoleOwner), auth.OperatorClaimKey: map[string]any{"source": "operator_key"}}
+		operator := auth.ContextWithAccess(auth.ContextWithClaims(context.Background(), claims), auth.FallbackFromClaims(claims))
+		require.False(t, w.eng.ClientBoundaryJudges(operator), "precondition: the boundary does not judge the operator credential")
+		got, err := rosterIds(t, w, operator, "acct-client")
+		require.NoError(t, err)
+		require.Equal(t, people, got)
+	})
+
+	t.Run("a person whose role is scoped to the client's account", func(t *testing.T) {
+		// At a rank above admin, which makes nobody primary staff. They manage
+		// groups by that role, in that account, as its own member.
+		auth.SetCapabilityCatalog(scopedGroupCatalog{role: "client-lead", account: "v1:accounts:account:client"})
+		t.Cleanup(func() { auth.SetCapabilityCatalog(nil) })
+		w.exec(t, `insert("v1:identity:user", id="scoped", payload={"displayName":"scoped", "primaryEmail":"scoped@example.test", "role":"client-lead", "active":true})`)
+		w.member(t, "acct-client", "scoped", nil)
+		require.False(t, auth.IsClusterOperator("client-lead"), "precondition: a scoped role is not primary staff, whatever its rank")
+		require.False(t, w.eng.ClientBoundaryJudges(as("scoped", "client-lead")), "precondition: the boundary does not judge a scoped role")
+		got, err := rosterIds(t, w, as("scoped", "client-lead"), "acct-client")
+		require.NoError(t, err)
+		require.Equal(t, []string{"client-owner", "lead", "member", "scoped"}, got)
+	})
+}
+
+// scopedGroupCatalog is the role level of the scoped case: the seeded ranks,
+// one role more, scoped to one account and holding group management there
+// (an administrator authors such a role for one organization, groups and
+// grants design, D10), and the owner role holding everything, which the
+// store's own reads run as (SystemActorContext).
+type scopedGroupCatalog struct{ role, account string }
+
+func (c scopedGroupCatalog) Rank(slug string) (int, bool) {
+	if slug == c.role {
+		return 250, true
+	}
+	rank, ok := map[string]int{"owner": 400, "developer": 300, "admin": 200, "user": 100, "writer": 100, "viewer": 50, "reader": 50}[slug]
+	return rank, ok
+}
+func (c scopedGroupCatalog) Name(slug string) string { return slug }
+func (c scopedGroupCatalog) Scope(slug string) string {
+	if slug == c.role {
+		return c.account
+	}
+	return ""
+}
+func (c scopedGroupCatalog) Active(slug string) bool { _, ok := c.Rank(slug); return ok }
+func (c scopedGroupCatalog) Holds(slug, verb, resource string) bool {
+	return slug == "owner" || (slug == c.role && resource == auth.ResourceGroup && (verb == auth.VerbRead || verb == auth.VerbUpdate))
+}
+func (c scopedGroupCatalog) Grants(slug string) []auth.VerbResource {
+	if slug == c.role {
+		return []auth.VerbResource{{Verb: auth.VerbRead, Resource: auth.ResourceGroup}, {Verb: auth.VerbUpdate, Resource: auth.ResourceGroup}}
+	}
+	return nil
+}
