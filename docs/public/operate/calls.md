@@ -2331,7 +2331,7 @@ of a delivery the sealed address.
   for it through the builtin `callTranscriptPurge(siteId, roomId)`, which answers
   `{purged, stateVersion}`: how many removals it purged and the version of the state it read
   them from under the room's gate, never a Callkey (`0` and `""` when there was nothing to
-  purge, and at the deadline, where the state is deleted). When it purged one, the pass calls
+  purge, and at the deadline, where the state is deleted). When it purged one, the automation calls
   `callsTranscriptPurged(siteId, roomId, stateVersion)`, which marks purged, under the room's
   gate, every removal the state held at that version, and that takes the transcript out of the
   pass's work. While the state still stands at that version, every unpurged removal is marked.
@@ -2386,7 +2386,8 @@ backup copies expire within 30 days after deletion. Regression tests
 the purge reads are pinned against what the calls store writes by
 `integrations/calls/transcript_purge_names_db_test.go`; the hand-over and the mark by
 `TestPurgeRequestsAreMarkedAfterThePurge` and `TestAPurgeMarksOnlyTheRemovalsItRead`
-(`integrations/calls/transcript_delivery_db_test.go`, which run the real native purge) and
+(`integrations/calls/transcript_delivery_db_test.go`, which run the real native purge),
+`TestARemovalIsAtOrBeforeTheVersionThatRecordedIt` and
 `TestDeliverCallTranscriptsHandsEachPurgeOver`. Known limitations: a deadline purge costs one
 fenced delete per version (a call saves at most 10,000 segments), and a backlog takes several
 hourly passes; a pass that outlasts its 30-second cursor claim can overlap another replica's,
