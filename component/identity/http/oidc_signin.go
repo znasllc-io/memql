@@ -152,7 +152,9 @@ func (s *Server) DefaultOIDCSignIn(
 // A person the mode admits -- `directory` admits everybody the provider
 // authenticated -- gets a user row only when ArrivalPlaced says something
 // places them in an account: a role that is primary staff by rule (a
-// directory group mapped to one, or the internal default), or a domain join.
+// directory group mapped to one, or the internal default), a role scoped to a
+// client account that places its holders (its first sign-in places them there,
+// app/groups_placement.go), or a domain join.
 // Anybody else waits in the access-request queue, as a stranger on the
 // magic-link path does, and this answers ErrAwaitingPlacement having written
 // nothing but the request. So directory mode is no longer self-service for
@@ -193,7 +195,8 @@ func (s *Server) provisionOidcUser(ctx context.Context, c oidc.Claims, from arri
 
 	// THE ARRIVAL CHECK, asked about the role the row will carry
 	// (CreateUserOnFirstLogin writes reader for none), because a role that is
-	// primary staff by rule is membership of the primary account by rule.
+	// primary staff by rule is membership of the primary account by rule, and
+	// a role scoped to a client account is a place in that account.
 	if s.ArrivalPlaced != nil {
 		asked := role
 		if asked == "" {

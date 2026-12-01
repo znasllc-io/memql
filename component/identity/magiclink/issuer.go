@@ -134,8 +134,9 @@ type Issuer struct {
 	// step 4, "Arrivals with no invitation": nobody lands in the primary
 	// account by default). `role` is the cluster role their first sign-in
 	// will write. The identity node installs the groups placer's check
-	// (app/groups_placement.go: a role that is primary staff by rule, or a
-	// domain join), pinned by app's TestTheArrivalCheckIsInstalled.
+	// (app/groups_placement.go: a role that is primary staff by rule, a role
+	// scoped to a client account that places its holders, or a domain join),
+	// pinned by app's TestTheArrivalCheckIsInstalled.
 	//
 	// ASKED ONLY ABOUT A NEW REGISTRANT the mode admits: not the bootstrap
 	// owner, not an address with a user row, not one a valid invitation
@@ -383,9 +384,9 @@ func (i *Issuer) Issue(ctx context.Context, in IssueInput) (IssueResult, error) 
 	// row in no account: readable by nobody's roster, filed under the
 	// primary account by CallAccount's silent default. Now they are admitted
 	// only when ArrivalPlaced says something places them -- a role that is
-	// primary staff by rule, or a domain join -- and otherwise they wait in
-	// the access-request queue as a waitlist applicant does, with nothing
-	// minted.
+	// primary staff by rule, a role scoped to a client account that places
+	// its holders, or a domain join -- and otherwise they wait in the
+	// access-request queue as a waitlist applicant does, with nothing minted.
 	//
 	// Not asked about the bootstrap owner, an address the sign-in page
 	// already found a user for, or one a valid invitation admits (invite is
