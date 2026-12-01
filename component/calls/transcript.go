@@ -29,8 +29,10 @@ const (
 	// TranscriptPauseThreshold is the silence from a leased track that is recorded as a
 	// "paused" gap rather than as ordinary speech spacing.
 	TranscriptPauseThreshold = 20 * time.Second
-	// ProcessingSpeechGrace is how long a lease keeps a muted microphone's track
-	// authorised, so the last words of a person who muted mid-sentence still arrive.
+	// ProcessingSpeechGrace is how long after a speech track leaves the lease (its
+	// speaker left, its publication vanished, or the call ended) the engine still
+	// accepts that track's transcript publishes, so words already in flight are kept.
+	// Muted microphones are not affected: in a transcribed call they stay in the lease.
 	ProcessingSpeechGrace = 30 * time.Second
 	// Email sending is bounded per site per minute and per day; a message is split into
 	// parts of at most TranscriptMailPartBytes; an unsent copy is retried for
