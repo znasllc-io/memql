@@ -75,6 +75,16 @@ caller then decides what a copy it cannot place means. It is the ordering a
 `LiveCollection` applies by default, now exported so a client that keeps the
 newer of two copies of a row by hand does not write a second.
 
+**An invitation can name an account and a role in it, Owner included**
+(`@znasllc-io/memql-sdk-core/identityadmin`, client approval). `issueUserInvitation`
+takes a sixth argument, `account?: InvitationAccount` (`{ accountId, accountRole }`),
+and sends `accountId` and `accountRole` only when it is given, so every existing
+call sends exactly what it sent before. `accountRole` is owner, developer, admin,
+member or viewer; the server refuses one without the other, a role at or above the
+inviter's own in that account, and an owner invitation from anybody but the
+cluster's primary owner. `IdentityAdminIssueUserInvitationPayload` gains the two
+fields, and `groupIds`, which the call already sent.
+
 ### Changed
 
 **`AccessSummary.primaryStaff`, and what `everyAccount` means now**

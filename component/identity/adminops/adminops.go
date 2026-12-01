@@ -278,6 +278,13 @@ type InvitationEmail struct {
 	// RegistrationMode is the policy in force, so a sender can word the message
 	// honestly under `open` if it ever wants to.
 	RegistrationMode string
+	// AccountName and AccountRole are the account the invitation names and the
+	// role it gives there, both empty on an invitation that names none (client
+	// approval design, steps 2 and 4). With them the message says which
+	// account and as what; the name is the engine's, from the roster the
+	// inviter's authority was read from, never the caller's.
+	AccountName string
+	AccountRole string
 }
 
 // New validates dependencies and returns a ready Service.

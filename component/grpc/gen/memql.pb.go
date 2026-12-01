@@ -16229,7 +16229,23 @@ type IssueUserInvitationRequest struct {
 	// somebody where the inviter could not have placed them by hand, and
 	// checking that at acceptance would mean telling the invitee about a
 	// refusal that is the inviter's to see.
-	GroupIds      []string `protobuf:"bytes,4,rep,name=group_ids,json=groupIds,proto3" json:"group_ids,omitempty"`
+	GroupIds []string `protobuf:"bytes,4,rep,name=group_ids,json=groupIds,proto3" json:"group_ids,omitempty"`
+	// account_id is the v1:accounts:account the recipient joins: `self` for the
+	// primary account, or a client account's id, bare or canonical (client
+	// approval design, steps 2 and 4). Optional TOGETHER with account_role:
+	// with both empty the invitation is issued exactly as before they existed,
+	// and one without the other is refused (`account_role_required`). The
+	// account's own group is added to group_ids for a client account.
+	AccountId string `protobuf:"bytes,5,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
+	// account_role is the role the recipient takes in account_id on acceptance:
+	// owner, developer, admin, member or viewer. Every role but owner must rank
+	// strictly below the inviter's own role in that account, so only its Owner
+	// invites a Developer. "owner" invites a new owner for a CLIENT account,
+	// which only the cluster's primary owner may send, for somebody who is not
+	// a person here yet, at most one pending per account; the change takes
+	// effect when they accept. The inviter's role in the account is the
+	// engine's answer, read as the caller, never this request's.
+	AccountRole   string `protobuf:"bytes,6,opt,name=account_role,json=accountRole,proto3" json:"account_role,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -16290,6 +16306,20 @@ func (x *IssueUserInvitationRequest) GetGroupIds() []string {
 		return x.GroupIds
 	}
 	return nil
+}
+
+func (x *IssueUserInvitationRequest) GetAccountId() string {
+	if x != nil {
+		return x.AccountId
+	}
+	return ""
+}
+
+func (x *IssueUserInvitationRequest) GetAccountRole() string {
+	if x != nil {
+		return x.AccountRole
+	}
+	return ""
 }
 
 // RevokeUserInvitationRequest kills an unaccepted invitation before its TTL
@@ -19390,13 +19420,16 @@ const file_memql_proto_rawDesc = "" +
 	"\x16invitation_email_error\x18\f \x01(\tR\x14invitationEmailError\x12&\n" +
 	"\x0frole_test_token\x18\r \x01(\tR\rroleTestToken\x12O\n" +
 	"\x12role_test_sessions\x18\x0e \x03(\v2!.znasllc.memql.v1.RoleTestSessionR\x10roleTestSessions\x12F\n" +
-	"\x0frole_test_roles\x18\x0f \x03(\v2\x1e.znasllc.memql.v1.RoleTestRoleR\rroleTestRoles\"\x84\x01\n" +
+	"\x0frole_test_roles\x18\x0f \x03(\v2\x1e.znasllc.memql.v1.RoleTestRoleR\rroleTestRoles\"\xc6\x01\n" +
 	"\x1aIssueUserInvitationRequest\x12\x14\n" +
 	"\x05email\x18\x01 \x01(\tR\x05email\x12\x12\n" +
 	"\x04role\x18\x02 \x01(\tR\x04role\x12\x1f\n" +
 	"\vttl_seconds\x18\x03 \x01(\x05R\n" +
 	"ttlSeconds\x12\x1b\n" +
-	"\tgroup_ids\x18\x04 \x03(\tR\bgroupIds\"B\n" +
+	"\tgroup_ids\x18\x04 \x03(\tR\bgroupIds\x12\x1d\n" +
+	"\n" +
+	"account_id\x18\x05 \x01(\tR\taccountId\x12!\n" +
+	"\faccount_role\x18\x06 \x01(\tR\vaccountRole\"B\n" +
 	"\x1bRevokeUserInvitationRequest\x12#\n" +
 	"\rinvitation_id\x18\x01 \x01(\tR\finvitationId\"\x81\x02\n" +
 	"\x18UpdateUserProfileRequest\x12\x17\n" +

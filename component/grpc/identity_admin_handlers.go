@@ -141,6 +141,12 @@ func (s *streamSession) handleIdentityAdmin(envelope *memqlv1.MemqlClientMessage
 			// inviter is making, and every id is validated against an active
 			// group and against the rank rule before anything is written.
 			GroupIds: p.GetGroupIds(),
+			// The account the recipient joins and the role it gives them
+			// there (client approval, steps 2 and 4): the inviter's CHOICE,
+			// like the groups. Whether they may make it is the engine's answer
+			// about them in that account, asked by adminops as this caller.
+			AccountId:   p.GetAccountId(),
+			AccountRole: p.GetAccountRole(),
 			// The stream's peer address, not a caller-supplied value, for the
 			// reason IssueEnrolmentLink states: an audit field a caller can
 			// set is an audit field a caller can forge.

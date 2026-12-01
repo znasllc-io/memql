@@ -3141,6 +3141,7 @@ mutation invitation createUserInvitation {
     // so every invitation that named a group was refused unwritten.
     groupIds      array
     accountId     string
+    accountRole   string
   }
   insert {
     accept { tokenHash, expiresAt, inviterId }
@@ -3156,6 +3157,14 @@ mutation invitation createUserInvitation {
       // Accounts ledger's invitationsForAccount keeps reading.
       groupIds: args.groupIds ?? []
       accountId: args.accountId ?? ""
+      // The role the invitee takes in accountId (client approval design,
+      // steps 2 and 4), validated at issue by the handler. NO `??`: an
+      // absent argument leaves the key out of the row, and that is the
+      // point. An engine of the previous release still serving during a
+      // roll rewrites invitation rows (the accepted stamp) and refuses a key
+      // its concept does not declare, so an invitation that names no
+      // account role must store none.
+      accountRole: args.accountRole
       status: "pending"
       active: true
       // not_attempted until recordUserInvitationDelivery says otherwise. The

@@ -257,11 +257,23 @@ export interface IdentityAdminRevokeTokenPayload {
  *
  * `ttlSeconds` of 0 takes the server's 7-day default; a larger value is clamped
  * down to the ceiling rather than refused.
+ *
+ * `groupIds` are the groups the recipient joins on acceptance (epic memql#5165).
+ *
+ * `accountId` and `accountRole` name the account the recipient joins and the
+ * role it gives them there (client approval, steps 2 and 4): both or neither,
+ * and absent on every invitation that names none. `accountRole` is owner,
+ * developer, admin, member or viewer; every role but owner must rank below
+ * the inviter's own role in that account, and an owner invitation is the
+ * cluster's primary owner's alone, for a client account. The server decides.
  */
 export interface IdentityAdminIssueUserInvitationPayload {
   email: string;
   role?: string;
   ttlSeconds?: number;
+  groupIds?: string[];
+  accountId?: string;
+  accountRole?: string;
 }
 
 /** Revoke an unaccepted invitation (memql#4270). A SOFT cancel: the row stays. */

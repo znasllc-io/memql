@@ -471,7 +471,14 @@ func (a *App) sendInvitationEmail(ctx context.Context, in adminops.InvitationEma
 		cfg.BrandLogoDataURI = row.BrandLogoDataURI
 	}
 
-	return emailsender.New(a.engine, a.Logger, cfg).SendUserInvitation(ctx, emailsender.UserInvitationInput{
+	return emailsender.New(a.engine, a.Logger, cfg).SendUserInvitation(ctx, invitationEmailInput(in, cfg))
+}
+
+// invitationEmailInput is what the mail shim is handed for one invitation: the
+// issue path's facts and the cluster's brand. Its own function so the mapping
+// is tested without an engine (TestTheInvitationEmailCarriesTheAccountAndItsRole).
+func invitationEmailInput(in adminops.InvitationEmail, cfg identity.Config) emailsender.UserInvitationInput {
+	return emailsender.UserInvitationInput{
 		Email:             in.To,
 		InviterName:       in.InviterName,
 		Role:              in.Role,
@@ -480,7 +487,12 @@ func (a *App) sendInvitationEmail(ctx context.Context, in adminops.InvitationEma
 		BrandName:         cfg.BrandName,
 		BrandPrimaryColor: cfg.BrandPrimaryColor,
 		BrandLogoDataURI:  cfg.BrandLogoDataURI,
-	})
+		// The account and the role an invitation names (client approval,
+		// steps 2 and 4): without them the message would invite an account's
+		// new owner as a viewer of the cluster.
+		AccountName: in.AccountName,
+		AccountRole: in.AccountRole,
+	}
 }
 
 // registrationPolicy resolves the cluster's registration mode and its domain
