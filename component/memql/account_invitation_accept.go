@@ -90,6 +90,15 @@ package memql
 // (applyOwnerChange advances it itself); a lapse that placed nobody does not.
 // The writes are announced after the commit (announceAccountAccessWrites).
 //
+// A place also makes the account the person's last account (account
+// switching, design record
+// docs/superpowers/specs/2026-12-01-account-switching-design.md, section 2),
+// so their first sign-in afterwards preselects the account they were just
+// invited into. It is written in the same transaction under a savepoint, and a
+// failure to write it is logged and never fails or undoes the acceptance
+// (rememberInvitedAccount, session_account.go). A lapse that placed nobody
+// writes none.
+//
 // An account that is no longer active (archived after the identity node
 // asked) places nobody and records nothing: the error says so, the seam logs
 // it, and the person is in no account. An account that names no owner is
@@ -120,9 +129,10 @@ package memql
 //     ErrAccountInvitationLapsed so the page tells it from a failed read); the
 //     invitation stays pending on the inviter's screen.
 //
-// Regression tests: account_invitation_accept_db_test.go; the seam's order in
-// component/identity/invitation (accept_account_db_test.go); the wiring in
-// app/groups_placement_test.go.
+// Regression tests: account_invitation_accept_db_test.go; the last account in
+// session_account_db_test.go (TestAcceptingAnInvitationMakesItsAccountTheLastAccount);
+// the seam's order in component/identity/invitation
+// (accept_account_db_test.go); the wiring in app/groups_placement_test.go.
 
 import (
 	"context"
@@ -315,7 +325,7 @@ func (e *MemQLEngine) placeAcceptedInvitation(ctx context.Context, invitationID,
 			// applyOwnerChange appended the account's row, with the owner
 			// moved and the revision advanced, so it is not appended again.
 			written = w.written
-			return nil
+			return e.rememberInvitedAccount(ctx, tx, userID, accountID)
 		case role == auth.AccountOwner:
 			reason := "inviter_not_primary_owner"
 			switch {
@@ -355,7 +365,9 @@ func (e *MemQLEngine) placeAcceptedInvitation(ctx context.Context, invitationID,
 			return err
 		}
 		written = w.written
-		return nil
+		// Every branch that placed nobody returned above, so the person is in
+		// the account now.
+		return e.rememberInvitedAccount(ctx, tx, userID, accountID)
 	})
 	if err != nil {
 		return err

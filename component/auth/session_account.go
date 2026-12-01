@@ -57,8 +57,10 @@ const (
 	SessionAccountDefault = "default"
 	// SessionAccountChosen: the person chose it, at sign-in or by switching.
 	SessionAccountChosen = "chosen"
-	// SessionAccountDoor: a door the person came through named it (a link or
-	// invitation into one account).
+	// SessionAccountDoor: the account's own front door the person came through
+	// named it (its reserved hosts, docs/public/operate/front-door.md,
+	// "Per-account front doors"); an invitation is not a door and only sets
+	// the person's last account.
 	SessionAccountDoor = "door"
 	// SessionAccountWork: work done in the person's name for something that
 	// records an account, so a later switch moves none of it.
