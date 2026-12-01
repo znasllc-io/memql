@@ -70,6 +70,15 @@ func TestSingleSendReceiptAcrossReplicas(t *testing.T) {
 	execute(owner, call("mutation", "createAudience", arg{"audienceId", audience}, arg{"accountId", org}, arg{"name", "Newsletter"}))
 	execute(owner, call("mutation", "addRecipient", arg{"recipientId", recipient}, arg{"audienceId", audience}, arg{"accountId", org}, arg{"email", "subscriber@example.test"}))
 	execute(owner, call("mutation", "createSenderIdentity", arg{"senderIdentityId", identity}, arg{"accountId", org}, arg{"address", "hello@client.test"}, arg{"fromName", "Client"}))
+	// A reader of the organization: a real person whose stored role is the viewer rung and
+	// who is in the organization's own group, so the receipt is refused for what they
+	// are. This used to be the organization's owner on a context carrying the reader
+	// role; a context is judged by the person's stored role, which was owner.
+	reader := suffix + "-reader"
+	cleanupCampaignUser(t, reader)
+	execute(system, fmt.Sprintf(`insert("v1:identity:user", id=%s, payload={"primaryEmail":%s,"displayName":"Reader","role":"viewer","active":true})`, langparser.QuoteString(reader), langparser.QuoteString(reader+"@example.test")))
+	execute(system, call("mutation", "writeGroup", arg{"groupId", "acct-" + org}, arg{"name", "Receipt client"}, arg{"kind", "account"}, arg{"accountId", org}, arg{"status", "active"}))
+	execute(system, call("mutation", "writeGroupMembership", arg{"membershipId", "acct-" + org + "-" + reader}, arg{"groupId", "acct-" + org}, arg{"userId", reader}, arg{"accountId", org}, arg{"origin", "added"}, arg{"status", "active"}))
 	templateArgs := map[string]any{"templateId": template, "accountId": org, "name": "Welcome", "content": map[string]any{"subject": "Welcome", "textBody": "Thanks for subscribing", "htmlBody": "<p>Welcome</p>"}}
 	nodes, err := workers[0].handleSaveTemplate(owner, templateArgs, 0)
 	if err != nil {
@@ -119,7 +128,7 @@ func TestSingleSendReceiptAcrossReplicas(t *testing.T) {
 	if _, err := workers[1].handleSendToRecipient(owner, conflicting, 0); err == nil {
 		t.Fatal("request identifier reused for another message")
 	}
-	for _, denied := range []context.Context{actor(user, auth.RoleReader), actor(suffix+"-other", auth.RoleWriter)} {
+	for _, denied := range []context.Context{actor(reader, auth.RoleReader), actor(suffix+"-other", auth.RoleWriter)} {
 		if _, err := workers[1].handleSendToRecipient(denied, args, 0); err == nil {
 			t.Fatal("unauthorized receipt access")
 		}
