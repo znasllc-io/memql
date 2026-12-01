@@ -1819,11 +1819,37 @@ rules rather than repetitions of the five before it.
   run"; the owner's role already says Owner. A refusal is said in words from ONE
   table, `apps/accounts/refusals.ts` (`account_access_refused`,
   `account_member_refused`, `account_domain_join_refused`,
-  `account_owner_required`), read through the frame the server puts round an
+  `account_owner_required`, and since step 2 `account_transfer_refused` and the
+  owner-invitation codes), read through the frame the server puts round an
   engine error, with the server's own sentence under it; a code the table does
   not know keeps the surface's neutral sentence. A node of the previous release sends none of the roster's flags while
   a deploy rolls, and the editor then reads the role as that release did.
   `test/accounts/people.test.tsx`, `test/accounts/domain.test.tsx`.
+
+- **REPLACING A CLIENT ACCOUNT'S OWNER** (client approval, step 2, Task C5;
+  `AccountOwnerChange.tsx`). Shown on `canTransfer`. The account's own owner is
+  offered "A member"; the primary owner (`canReplaceOwner`) also "Invite a new
+  owner", by email, unless an owner invitation is pending (the engine allows one
+  at a time, so the pending one is shown with its email and expiry and, to the
+  primary owner only, Withdraw). "A member" lists the account's people who are
+  not primary staff (`primaryStaff`) and not the owner, because the engine
+  refuses a client account's owner who is on the cluster's staff; the primary
+  account keeps its own rule and lists everybody but the owner. Choosing a
+  member asks `accountOwnerChangePreview`, which runs the change's own rule
+  read-only and words each email as the mail will read; a refused preview shows
+  its sentence and no confirm, and a node with no renderer says so instead of
+  showing blanks. An invitation previews nothing: the emails go when the person
+  accepts, and the panel says so. The confirmation restates who becomes owner,
+  that the current owner becomes a developer and who is told, and is answered in
+  place (`InPlaceAsk`). Withdraw calls identity admin's `RevokeUserInvitation`
+  (the roster refuses the primary owner's withdrawal from outside the account),
+  and an owner invitation is said once, in Ownership, never with a roster
+  "Revoke invitation". The invitation's link is held by the editor so a quiet
+  roster re-read (`refresh`) does not lose it. Limit: identity admin's refusals
+  carry no code on the wire (the reason is in its audit row only), so an
+  invitation refusal shows the server's sentence under a neutral one.
+  `test/accounts/ownerChange.test.tsx`; the QA scene is `qa/accounts-owner-change.html`
+  (`who=primary|owner`, `pending=true`, `mode`, `width=narrow`).
 
 - **A REFUSAL IS NOT A ZERO.** `invitationsForAccount` carries
   `@requiresRank("developer")`, so below that floor the engine refuses the read.

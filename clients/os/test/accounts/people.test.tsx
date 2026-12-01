@@ -1,5 +1,6 @@
 import { accountAccessFixture } from "../accountAccessFixture";
 import { rowsResult } from "./harness";
+import { readTheBar } from "../readTheBar";
 import { chooseOption } from "../selectControl";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
@@ -112,9 +113,13 @@ describe("account people management", () => {
     const conn = connectionFor({ people: [...state.people, ada] });
     await openDetail(conn); await screen.findByText("Account owner");
     fireEvent.click(screen.getByRole("button", { name: "Transfer ownership" }));
-    expect(screen.getByRole("button", { name: "Transfer ownership" }).hasAttribute("disabled")).toBe(true);
+    // Nothing is offered to confirm until a successor is chosen and the engine's preview allows it.
+    expect(screen.queryByRole("button", { name: /Make .* the owner/ })).toBeNull();
     await pick("New owner", "Ada");
-    fireEvent.click(screen.getByRole("button", { name: "Transfer ownership" }));
+    // The confirmation is answered in place, so it takes no press for a moment (DESIGN rule 12).
+    const confirm = await screen.findByRole("button", { name: "Make Ada the owner" });
+    await readTheBar();
+    fireEvent.click(confirm);
     await waitFor(() => expect(conn.query.executeNamed.mock.calls.some(([name, call]) => name === "accountAccessUpdate" && call.includes('operation: "transfer"') && call.includes('userId: "ada"'))).toBe(true));
   });
   it("offers Edit apps to a staff developer the engine lets assign them", async () => {
