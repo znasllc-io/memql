@@ -52,13 +52,15 @@ func (w *accountAccessWriter) appendRow(ctx context.Context, concept, id string,
 	// on another connection without losing atomic ownership transfer and
 	// batch rollback. Operations compose these payloads after current
 	// account authority checks; no caller can choose a concept or raw payload.
-	// The audit concept is on the list for one row only, the record of a
-	// change of a client account's owner (applyOwnerChange), whose payload
-	// the engine composes: the change and its record commit together or not
-	// at all, which a write through createAuditEvent on another connection
-	// could not promise.
 	switch concept {
-	case conceptAccount, conceptIdentityUser, conceptIdentityGroup, conceptIdentityGroupMembership, "v1:identity:invitation", conceptIdentityAuditEvent:
+	case conceptAccount, conceptIdentityUser, conceptIdentityGroup, conceptIdentityGroupMembership, "v1:identity:invitation":
+	case conceptIdentityAuditEvent:
+		// The audit row of an operation that records itself in its own
+		// transaction (the change of a client account's owner,
+		// account_owner_change.go; the placement of a person in no account,
+		// account_placement.go), so the act and its record commit together
+		// or not at all, which a write through createAuditEvent on another
+		// connection could not promise. The engine composes that payload too.
 	default:
 		return errors.New("account_access_concept_refused")
 	}
