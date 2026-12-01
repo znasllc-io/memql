@@ -63,6 +63,13 @@ func (e *MemQLEngine) OrganizationDataPlaneEnforced(ctx context.Context, query s
 		switch fn.Name {
 		case "effectiveCapabilitiesForActor":
 			return true
+		// myAccounts and accountSwitch are about the caller's own sign-in
+		// session only: the list is the person's own accounts and the switch
+		// moves their own session, both behind auth.RequirePersonSession, so a
+		// scoped role or a client Viewer may call them without targetless data
+		// authority (account switching, Task 1.4).
+		case "myAccounts", "accountSwitch":
+			return fn.Executor == fn.Name
 		// These management doors authorize the persisted target organization
 		// using create/update on group in integrations/groups before writing
 		// with synthetic store authority. Self-removal is intentionally free.

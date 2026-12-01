@@ -2,7 +2,10 @@ package dslconformance
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"sort"
+	"strings"
 	"testing"
 
 	languageAst "github.com/znasllc-io/memql/component/language/ast"
@@ -25,6 +28,16 @@ import (
 //   - the mutation accepts nothing the concept refuses,
 //   - the concept stores nothing the mutation cannot write,
 //   - and no Go writer emits a value outside either.
+
+// actionsWrittenOutsideIdentity are the activity actions whose writer is the
+// engine and not the identity service: the account switch (account switching,
+// Task 1.4) is recorded by the accountSwitch builtin, which runs
+// createAuthActivity under the session's person with internal origin. The
+// value is the file that must carry the literal.
+var actionsWrittenOutsideIdentity = map[string]string{
+	"account_chosen":   "component/memql/account_switch_builtin.go",
+	"account_switched": "component/memql/account_switch_builtin.go",
+}
 
 // activityEnumFields are the enum-typed fields createAuthActivity accepts,
 // keyed by DSL arg name, with the Go AuditEvent field carrying each.
@@ -214,6 +227,15 @@ func TestIdentityActivityWritersMatchAuthActivityEnums(t *testing.T) {
 	// promise in the shape of an enum -- which is exactly what
 	// refresh_succeeded and refresh_token_theft_detected were on auditEvent.
 	for _, action := range concept["action"].sorted() {
+		if file, outside := actionsWrittenOutsideIdentity[action]; outside && !seen["action"][action] {
+			// Still a promise a writer must keep: the named file has to carry
+			// the literal, or the exemption is a way to declare a value nobody writes.
+			raw, err := os.ReadFile(filepath.Join(repoRoot(t), filepath.FromSlash(file)))
+			if err != nil || !strings.Contains(string(raw), `"`+action+`"`) {
+				t.Errorf("concept authActivity.action declares %q, exempt as written by %s, but that file does not carry it", action, file)
+			}
+			continue
+		}
 		if !seen["action"][action] {
 			t.Errorf("concept authActivity.action declares %q but no writer under "+
 				"component/identity emits it. The enum is closed precisely so it names what is "+

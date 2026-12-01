@@ -306,3 +306,40 @@ func TestApplyAccessGrantOnAnEmptyGrant(t *testing.T) {
 	// And a nil result is not a panic.
 	applyAccessGrant(nil, memqlengine.AccessGrant{EveryAccount: true, PrimaryStaff: true})
 }
+
+// MyAccess names the account this connection's session acts in and how it was
+// set (account switching, Task 1.4). The stream binds the account on the
+// context (a later task); the handler reads it back, bare, only for the person
+// it was bound for. A connection with nothing bound answers empty for both.
+func TestMyAccessNamesTheSessionsAccountAndHowItWasSet(t *testing.T) {
+	eng := gateTestEngine(t)
+	ask := func(bind func(context.Context) context.Context) *memqlv1.MyAccessResult {
+		s, stream := gateTestSession(t, eng, auth.RoleReader)
+		s.access, s.accessLoaded = nil, false
+		stream.ctx = bind(auth.ContextWithClaims(context.Background(), map[string]any{"sub": myAccessSessionUser, "sid": "v1:identity:session:session-my-access"}))
+		s.service.identityResolver = auth.NewIdentityResolver(myAccessUserLookup(func(context.Context, string) (any, error) {
+			return []map[string]any{{"role": string(auth.RoleReader), "displayName": "Resolved caller"}}, nil
+		}), s.logger)
+		return askMyAccess(t, s, stream, "session-account")
+	}
+
+	for _, setBy := range []string{auth.SessionAccountDefault, auth.SessionAccountChosen, auth.SessionAccountDoor} {
+		got := ask(func(ctx context.Context) context.Context {
+			return auth.ContextWithSessionAccount(ctx, myAccessSessionUser, auth.SessionAccount{Account: "v1:accounts:account:client", SetBy: setBy})
+		})
+		if got.GetSessionAccountId() != "client" || got.GetSessionAccountSetBy() != setBy {
+			t.Fatalf("set by %q: %+v", setBy, got)
+		}
+	}
+
+	if got := ask(func(ctx context.Context) context.Context { return ctx }); got.GetSessionAccountId() != "" || got.GetSessionAccountSetBy() != "" {
+		t.Fatalf("an unbound connection named an account: %+v", got)
+	}
+	// A binding made for somebody else is not this person's.
+	got := ask(func(ctx context.Context) context.Context {
+		return auth.ContextWithSessionAccount(ctx, "v1:identity:user:somebody-else", auth.SessionAccount{Account: "client", SetBy: auth.SessionAccountChosen})
+	})
+	if got.GetSessionAccountId() != "" || got.GetSessionAccountSetBy() != "" {
+		t.Fatalf("another person's binding was read: %+v", got)
+	}
+}

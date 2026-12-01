@@ -72,6 +72,14 @@ func (s *streamSession) handleMyAccess(envelope *memqlv1.MemqlClientMessage, msg
 	ctx = auth.ContextWithAccess(ctx, ac)
 	applyAccessGrant(result, s.service.engine.ResolveAccessGrant(ctx))
 
+	// The account this connection's session acts in and how it was set
+	// (account switching, Task 1.4). Read off the context, where the stream
+	// binds it; a connection with none bound answers empty for both.
+	if session, ok := auth.SessionAccountFromContext(ctx); ok {
+		result.SessionAccountId = memql.BareShortId(session.Account)
+		result.SessionAccountSetBy = session.SetBy
+	}
+
 	return s.sendServerMessage(envelope.GetMessageId(), &memqlv1.MemqlServerMessage{
 		Payload: &memqlv1.MemqlServerMessage_MyAccessResult{
 			MyAccessResult: result,

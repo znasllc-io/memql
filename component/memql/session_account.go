@@ -209,6 +209,12 @@ func (e *MemQLEngine) personAccounts(ctx context.Context, userID string) ([]Pers
 	// own group. The memberships are read only when nothing else has answered
 	// and the person's role could act there at all.
 	inPrimary := operator || BareShortId(stringFromAny(accountRowPayload(accounts[primary])["ownerUserId"])) == userID
+	// A role scoped to the primary account places its holder there by rule, as
+	// client approval's accountlessFrom counts them (they are never "in no
+	// account"), so no acct-self membership is asked of them (Task 1.4).
+	if scoped != "" && scoped == primary {
+		inPrimary = true
+	}
 	if !inPrimary && (scoped == "" || scoped == primary) {
 		held, err := e.freshMemberships(ctx, userID)
 		if err != nil {
