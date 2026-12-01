@@ -254,15 +254,19 @@ leaves out what the caller cannot open
 (`TestTheAccountListLeavesOutWhatTheCallerCannotOpen`). A move asks about its
 destination again under the account authority lock, so a removal made while it
 waited stops it (`TestAMoveSeesARemovalMadeWhileItWaited`). The cluster acting
-for itself and the operator credential handle every account
-(`TestOnlyAnAccountsOwnerOrDevelopersHandleItInBulk`). Whether somebody is a
+for itself and the operator credential pass this check for every account
+(`TestOnlyAnAccountsOwnerOrDevelopersHandleItInBulk`), so they list and count any
+account's rows; neither exports nor moves them, because those acts need a
+person's own session (below). Whether somebody is a
 client account's Owner or Developer is read from rows on every request, so a
 removal on one replica holds on the next request to another
 (`TestARemovalOnOneReplicaEndsBulkAccessOnTheOther`).
 
 Starting, cancelling, downloading or deleting an export, and moving or placing
 rows, need a person's own signed-in browser session. An access token, a service
-account, an app session and anything running inside an automation are refused.
+account, an app session, anything running inside an automation, the operator
+credential and the cluster acting for itself are refused
+(`TestRequirePersonSessionRefusesEverythingElse`).
 
 Every one of those acts is written to the audit trail, and every owner is sent
 an email when an export starts.
@@ -303,9 +307,12 @@ the beginning.
 - Rows that follow a moved row are carried by a background pass, so a large move
   takes time to settle before an export can start.
 - Nobody is in an archived client account, so once one is archived no person
-  passes the account check above, only the cluster acting for itself and the
-  operator credential. Export a client account before archiving it
-  (`TestAnArchivedClientAccountsRowsAreReadByNobodyFromThePrimarySide`).
+  passes the account check above. The cluster acting for itself and the operator
+  credential still pass it, but they cannot export or move rows (a person's own
+  session is required), so an archived client account cannot be exported at
+  all. Export a client account before archiving it
+  (`TestAnArchivedClientAccountsRowsAreReadByNobodyFromThePrimarySide`,
+  `TestRequirePersonSessionRefusesEverythingElse`).
 - A move holds the account authority lock for its whole length, up to 500 rows,
   and every identity write waits on it meanwhile; not measured on a large
   installation.

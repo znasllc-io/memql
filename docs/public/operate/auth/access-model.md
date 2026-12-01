@@ -1312,13 +1312,17 @@ Each route that did not pass through the row rules asks the same question.
   (`TestMintingForAClientsPersonNeedsTheirAccountsManager`,
   `TestAnUnreadableAccountMintsNothing`).
 - **An invitation** into a client account: a primary person issues one only with a
-  role in that account above the one it gives, so one outside it is refused
-  (`account_invitation_role_refused`; `TestAnInvitationCannotGiveARoleAtOrAboveTheInvitersOwn`,
-  `TestTheEnginesRefusalRefusesAnAccountInvitation`); every group of the account is
-  still asked its manager's check (`client_invitation_refused`); and one primary
-  staff issued from outside before these rules places nobody when it is accepted
+  role in that account above the one it gives, so one outside it is refused by
+  that rule before any group is read (`account_invitation_role_refused`;
+  `TestAnInvitationCannotGiveARoleAtOrAboveTheInvitersOwn`,
+  `TestTheEnginesRefusalRefusesAnAccountInvitation`). Every group of the account
+  it carries is asked the manager's question once more, from the account's rows
+  (`client_invitation_refused`); after the role rule it refuses only when those
+  rows answer differently from the roster just read, which a read that fails
+  between the two produces, or an engine that cannot answer
+  (`TestAnInvitationIntoAClientsGroupNeedsItsManager`). One that primary staff
+  issued from outside before these rules places nobody when it is accepted
   (`account_invitation_refused`;
-  `TestAnInvitationIntoAClientsGroupNeedsItsManager`,
   `TestAnOldInvitationFromOutsideTheAccountPlacesNobody`,
   `TestTheOwnerRemovingAnIssuerEndsTheirPendingInvitations`). The one exception
   is an Owner invitation, which the primary owner sends from outside
@@ -1806,8 +1810,9 @@ no invitation (by construction; no test):
   (`TestAnInvitationCannotGiveARoleAtOrAboveTheInvitersOwn`). On a client
   account the invitee's cluster role is viewer, or a role scoped to that
   account, and the account's own group (`acct-<id>`) is added to the groups the
-  invitation carries; every group of the account still takes the manager's check
-  (`client_invitation_refused`, [The other ways in](#the-other-ways-in);
+  invitation carries; every group of the account is asked the manager's question
+  once more, which after this rule refuses only on a read that disagrees with the
+  roster ([The other ways in](#the-other-ways-in);
   `TestAClientAccountInvitationGivesViewerOrARoleOfThatAccount`,
   `TestAClientAccountInvitationJoinsItsOwnGroupAndKeepsTheManagersCheck`). On
   the primary account the role is the one the cluster role means: developer,
@@ -1901,16 +1906,34 @@ itself:
 - **Read from rows**, so a change of the primary owner made on one replica lapses
   a pending owner invitation accepted on another
   (`TestAnAcceptedOwnerInvitationIsSeenOnAnotherReplica`).
+- **A lapsed invitation says so.** Its page says it can no longer be accepted
+  and to ask whoever invited them, under the audit reason `invitation_lapsed`,
+  rather than the "try again" a passing fault gets; the invitation stays pending
+  (`TestALapsedInvitationSaysItCanNoLongerBeAccepted`).
+- **The step-up asks the same questions.** An invitation whose cluster role is
+  admin or owner, which includes every Admin invitation into the primary account,
+  is not accepted on its page: Accept emails a magic link to the invited address,
+  and the invitation is spent when that link completes, through the same two
+  questions, writes and placement as the page's accept
+  (`TestAStepUpLinkCompletesTheInvitationItWasIssuedUnder`,
+  `TestTheVerifierSpendsInvitationsThroughTheAcceptSeams`). The sign-in page's
+  invitation form completes an invitation the same way. The invitation is read
+  again when the link completes, and one withdrawn, spent, expired or lapsed since
+  is refused with nothing written (`TestALinkWhoseInvitationWasWithdrawnWritesNothing`,
+  `TestALinkWhoseInvitationLapsedWritesNothing`). Rolling it out: a link issued
+  before this release, or by a node of the previous release during the roll, names
+  the invitation by its token, so its finish refuses the invitation as one that can
+  no longer be accepted, and pressing Accept again issues a new link (by
+  construction; no test).
 
 **Limits.** "One pending owner invitation" is read without a lock, so two issues
 for one account at the same moment can both pass; each is then accepted as a
 replacement, and the second replaces the owner the first made
-(`TestASecondOwnerInvitationReplacesTheOwnerTheFirstMade`). An invitee whose
-invitation lapsed sees the identity node's generic failure page; the lapse is in
-the node's log and the audit trail. Invitations whose cluster role is admin or
-owner finish through a magic-link step-up that asks neither question; the only
-invitation naming an account role that takes it is a primary-account Admin
-invitation, whose invitee is in the primary account by their cluster role. Every
+(`TestASecondOwnerInvitationReplacesTheOwnerTheFirstMade`). A magic link issued
+under an invitation for an address that already has a user signs that person in
+as they are: an invitation creates a person and never changes one, so it stays
+pending for its inviter to withdraw
+(`TestAnInvitationLinkForAnExistingPersonSignsThemInAsTheyAre`). Every
 acceptance makes two more authority reads on the identity node, and an invitation
 that names an account role, which since step 4 is every new one, takes the
 authority lock to place its invitee (not measured).
