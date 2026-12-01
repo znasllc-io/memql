@@ -51,6 +51,18 @@ included, while the server's own work for those rows (a shopper's form, a deploy
 send) keeps running in their name because it is marked for the organization
 ([the client boundary](access-model.md#the-client-boundary)).
 
+An account's own owner is the one owner that moves. A client account's owner hands
+it to one of its people, or the primary owner replaces that owner, in one
+transaction that keeps the previous owner as a Developer, records the change and
+emails the people it concerns
+([Replacing the owner of a client account](access-model.md#replacing-the-owner-of-a-client-account);
+`TestThePrimaryOwnerReplacesAClientAccountsOwnerWithAMember`). That change writes
+the account's own row, its memberships, an audit event and its notices, and no row
+recorded under the account: the organization's sites, packages and campaigns keep
+the owners they have (`applyOwnerChange`, `component/memql/account_owner_change.go`,
+by construction; `TestNobodyChangesTheOwnerOfAnOrganizationRow` holds the engine's
+rule for every write).
+
 ## Resource scope
 
 | Resources | Organization contract |

@@ -145,6 +145,34 @@ flow:
   itself is recorded on the token's `invitationId` (memql#4880). There is no
   separate partition grant to stamp -- the role is the whole of it.
 
+  **An invitation can name an account and a role in it** (client approval,
+  step 2; `IssueUserInvitationRequest.account_id` and `account_role`). Identity
+  admin asks the account's roster, as the inviter, who they are in that account:
+
+  - **The rank rule.** The role is strictly below the inviter's own role in
+    that account, so only an account's Owner invites a Developer
+    (`TestAnInvitationCannotGiveARoleAtOrAboveTheInvitersOwn`). On a client
+    account the invitee's cluster role is viewer, or a role scoped to that
+    account; on the primary account the account role is the one the cluster
+    role means.
+  - **Owner, by the primary owner only**, for a client account, from inside it
+    or out, and for somebody new: an address that belongs to nobody, the cluster
+    role viewer, the account's own group and no other, one pending at a time.
+    Only he withdraws it (`TestOnlyThePrimaryOwnerInvitesANewOwner`,
+    `TestOnlyThePrimaryOwnerWithdrawsAnOwnerInvitation`).
+  - **Acceptance places the person.** Before anything is written, the engine
+    checks the account is still active and an Owner invitation's inviter is
+    still the primary owner; if not, the accept is refused with nothing written
+    and the invitation stays pending
+    (`TestALapsedOwnerInvitationIsRefusedWithNothingWritten`). After the user
+    row, it places the person in the account at the role
+    (`TestAnAcceptedInvitationPlacesThePersonAtItsRole`), and an Owner
+    invitation then makes them the owner, which is recorded and announced as
+    any change of owner is (`TestAnAcceptedOwnerInvitationMakesThePersonTheOwner`).
+
+  The rules, the lapses and the limits are in
+  [access-model.md](access-model.md#an-invitation-into-an-account).
+
   **Opening the link changes nothing; Continue binds it to one browser.** The
   page takes two presses, **Continue** and then **Accept**, and the order is
   the control. Opening `/invitation?code=<token>` renders the invitation and

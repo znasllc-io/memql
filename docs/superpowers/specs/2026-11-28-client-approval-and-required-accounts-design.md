@@ -1,7 +1,7 @@
 ---
 title: Client approval for primary staff, owner replacement and required accounts
 audience: internal
-status: approved by the owner on 2026-11-28; step 1 (client approval) is built, its first half (what adds) on main since 2026-11-29 and its second half (what takes away) on 2026-11-30, not yet on main; steps 2 to 4 are being built
+status: approved by the owner on 2026-11-28; step 1 (client approval) is built, its first half (what adds) on main since 2026-11-29 and its second half (what takes away) on 2026-11-30, not yet on main; step 2 (replacing a client account's owner) is built on the integration branch on 2026-11-30, not yet on main; steps 3 and 4 are being built
 area: design
 owner: znas
 ---
@@ -15,6 +15,8 @@ somebody who would have to build from it; what that changed is listed at the end
 
 **For the owner, step 1 as built:** [What stops, what keeps running, and what was
 decided for you](#what-stops-what-keeps-running-and-what-was-decided-for-you).
+**Step 2 as built**, each default chosen in his absence and each builder's call with
+its test: [Step 2, replacing a client account's owner](#step-2-replacing-a-client-accounts-owner-2026-11-30).
 
 ## Why
 
@@ -96,7 +98,9 @@ Postgres, on two engines where a decision crosses replicas.
 - An account switcher, or sign-in bound to one account.
 - Any change to how rows are shared inside the primary account.
 - The shared account calendar. It rides in the held branch and returns as its own
-  step after these four.
+  step after these four. **Ported on 2026-11-30, beside steps 2 to 4 rather than
+  after them, and adapted to the boundary as built ([The shared account calendar,
+  after the four](#the-shared-account-calendar-after-the-four)).**
 - A release or a deploy. Each step is a push to `main`; releasing is a separate
   decision of the owner's.
 
@@ -320,6 +324,8 @@ it safe:
 - **The new owner** is a person who is not primary staff: an active member of that
   account, or somebody newly invited as its owner, in which case the change takes
   effect when they accept. Never the primary owner themselves. **(My call, unchallenged.)**
+  **Built: the rule binds the account's own owner's handover too (open question 1),
+  and a person whose role is scoped to another account is refused as well.**
 - **One transaction** under the account authority lock: the owner reference moves,
   the previous owner becomes a Developer of the account when still active and is left
   out when not, and the account's access revision advances, as a transfer does today.
@@ -329,10 +335,14 @@ it safe:
   previous owner and to the new owner through `component/identity/emailsender`, with
   no action link, for the reason the new-sign-in notice has none. The new owner's
   email lists every primary person in the account and says they can remove any of
-  them (D12).
+  them (D12). **Built: the change writes its emails as rows in an outbox
+  (`account_notice`) inside its own transaction, and the engine's `accountNotices`
+  automation sends them; a client's own handover is announced to its new owner too
+  (open question 5).**
 - **Afterwards** a departed previous owner can be deactivated.
 - **In MemQL OS** the action lives on the account's People tab and shows the
-  announcement it will send before it is confirmed.
+  announcement it will send before it is confirmed. **Built; an invitation shows
+  no announcement, because its emails go when the person accepts.**
 
 This makes access deliberate and visible, not impossible. Whoever runs the cluster
 could still appoint a person they control. The record and the emails protect the
@@ -383,7 +393,9 @@ before.
 ### After the four
 
 The shared account calendar comes back as its own step. Then
-`hold/client-approval-boundary` is deleted.
+`hold/client-approval-boundary` is deleted. **The calendar is ported (2026-11-30;
+`component/memql/account_calendar.go`). The held branch is still there; it is
+deleted when this build is cleaned up, after the four steps land.**
 
 ## What every step proves before it is pushed
 
@@ -758,6 +770,9 @@ Each with what was done meanwhile.
   that held another role is not tested]
 - A run pressed while another node runs it is refused in words.
   [`TestARunWhileAnotherNodeRunsItIsRefusedInWords`]
+- A run is recorded in the audit trail, in the run's transaction, as `client_approval_run`
+  naming who ran it and what it changed in counts, also when it changed nothing.
+  [`TestARunRecordsWhoRanItAndWhatItChanged`, `TestThePassJudgesAPersonByTheirNewestRow`]
 - Turning on joining by domain needs a manager of the account; on an archived account a
   primary person may not. [`TestJoiningByDomainNeedsAManagerOfTheAccount`; the archived
   account: no test, `component/memql/account_authority_store.go`]
@@ -1006,6 +1021,159 @@ Found on the way, for the owner to decide:
   still stops part way on an organization's row that has no account
   (`organization_required`), and before anything moves when the leaver owns an
   account (`account_owner_transfer_required`), both as before.
+
+### Step 2, replacing a client account's owner, 2026-11-30
+
+Built on the integration branch by Tasks C1 to C5, on Task D1's definition of the
+primary owner, and not yet on main. The reference is the access model's
+[Replacing the owner of a client account](../../public/operate/auth/access-model.md#replacing-the-owner-of-a-client-account),
+[Account notices](../../public/operate/auth/access-model.md#account-notices) and
+[An invitation into an account](../../public/operate/auth/access-model.md#an-invitation-into-an-account).
+
+**Defaults built while the owner could not be asked**, numbered as the plan's open
+questions. Each is his to overrule; each says what it costs if it is wrong.
+
+- **1. A client's own owner cannot hand the account to primary staff, or to the
+  primary owner.** Every change of a client account's owner needs a new owner who
+  is not primary staff, whoever makes it, for the stand-in rule's reason and D10's
+  "never the primary owner themselves". Cost: a client cannot hand its account
+  back; it can name another of its people, or ask for the account to be archived.
+  [`TestNobodyFromThePrimarySideBecomesAClientAccountsOwner`]
+- **5. Every change of a client account's owner is announced, a client's own
+  handover included.** A handover tells the new owner who from the primary side is
+  in the account, because D12's notice is about the moment an account gets a new
+  owner. Cost: one more email per handover.
+  [`TestOnlyThePrimaryOwnerReplacesFromOutside`]
+- **6. Only the primary owner withdraws a pending owner invitation**, so the
+  client's managers cannot block a replacement D10 allows at any time. Cost: none
+  found. [`TestOnlyThePrimaryOwnerWithdrawsAnOwnerInvitation`,
+  `TestOnlyThePrimaryOwnerWithdrawsAnOwnerInvitationFromTheRoster`]
+- **7. An owner invitation whose inviter is no longer the primary owner is
+  refused at acceptance, with nothing written, and stays pending until it is
+  withdrawn or expires**, because the change must be the primary owner's when it
+  takes effect. Cost: the person must be invited again.
+  [`TestALapsedOwnerInvitationIsRefusedWithNothingWritten`,
+  `TestAnOwnerInvitationLapsesWhenItsInviterIsNoLongerThePrimaryOwner`]
+
+**Decided by the builders**, each his to overrule.
+
+- **Who the primary owner is, for steps 2 to 4** (`primaryOwnerOf`,
+  `component/memql/unplaced_rows.go`): the one-time pass's rule. The person the
+  primary account names, held to an active user whose stored role is owner and to
+  an active primary account; when it names nobody, the one such user if exactly
+  one exists. A primary account naming somebody who does not qualify names nobody,
+  with no fallback. The stand-in of step 1 (`namedPrimaryOwner`) is unchanged and
+  never falls back to the single owner-role user.
+  [`TestBothWaysOfNamingThePrimaryOwnerAgree`,
+  `TestThePrimaryOwnerIsWhomThePrimaryAccountNames`,
+  `TestOnlyThePrimaryAccountNamesThePrimaryOwner`]
+- **The rule is asked where the change is written.** `applyOwnerChange` asks
+  `ownerChangeRefusal` itself, and refuses a change that does not describe the
+  account as its transaction holds it (`account_owner_change_invalid`), because the
+  store takes the account access writer at its word for an account's next owner.
+  [`TestAnOwnerChangeIsCheckedWhereItIsWritten`]
+- **A new owner whose role is scoped to another account is refused**: that role
+  would keep them out of this account's rows.
+  [`TestAMemberWhoseRoleBelongsToAnotherAccountCannotOwnThisOne`]
+- **The new owner also gets a Developer membership** (origin `added`, added by
+  whoever made the change), a place to fall back to when ownership moves on, and
+  the account's row is appended once per change, with the owner moved and the
+  revision advanced. [`TestThePrimaryOwnerReplacesAClientAccountsOwnerWithAMember`,
+  `TestTheReplacementIsOneTransaction`]
+- **The audit row is written by the account access writer**, inside the change's
+  transaction (its closed list of concepts gained `v1:identity:auditEvent`), so the
+  change and its record commit together. `createAuditEvent`'s guards do not run on
+  that write, and the row carries only the fields the change composes.
+  [`TestTheReplacementIsOneTransaction`]
+- **The roster's flags follow the primary owner** on a client account: `canTransfer`
+  is the account's owner or the primary owner, `canReplaceOwner` the primary owner,
+  who is also the one person outside who `seesPeople`. A second person holding the
+  owner role no longer gets them. A transfer to a primary person whose membership
+  nobody in the account approved, which step 1 still allowed, is refused.
+  [`TestTheRosterSaysWhoMayChangeTheOwner`,
+  `TestAnOperatorWhoseMembershipDoesNotCountIsNotListedAsAMember`]
+- **The preview refuses, rather than answers, somebody who may not change the
+  owner**, so nobody the change refuses reads the names its emails carry.
+  [`TestThePreviewRefusesWhatTheChangeRefuses`]
+- **Notices.** Only the engine's own `accountNotices` automation sends them (the
+  plan named `auth.MaintenanceActor`, which answers nothing for a name that is not
+  on the maintenance list).
+  [`TestOnlyTheEnginesAccountNoticesAutomationSendsNotices`] The one-time pass's
+  notice stays in its own table, no other writer may write that kind, and it goes to
+  the account's owner as the account names them when it is sent.
+  [`TestANoticeIsWrittenOnlyWithTheTransactionThatAnnouncesIt`,
+  `TestABoundaryNoticeGoesToTheAccountsCurrentOwner`] An engine claims only the kinds
+  it has words for, so an older node during a roll does not hold a newer kind for
+  half an hour. [`TestANoticeOfAKindThisEngineDoesNotKnowIsLeftForOneThatDoes`] A
+  notice nobody can be told is settled unsent; one whose recipient could not be read
+  is tried again half an hour later.
+  [`TestANoticeNobodyCanReadIsSettledWithoutSending`] The words remove anything
+  shaped like an address from names people typed and keep each to one line of at
+  most 200 characters; email addresses are shown as they are.
+  [`TestAnAccountNoticeEscapesWhatPeopleTyped`, `TestNoAccountNoticeCarriesALink`]
+  The one-time pass's notice names its people with no role, because the pass records
+  none. [no test]
+- **Invitations.** The deployment files, stamps and withdraws an owner invitation's
+  row for the primary owner, once the admission gate and `canReplaceOwner` were
+  asked as him, because the client boundary would refuse him those rows under an
+  account that removed him.
+  [`TestOnlyTheDeploymentFilesAnOwnerInvitationUnderAnAccountThatRemovedItsInviter`,
+  `TestAnOwnerInvitationIsFiledAndWithdrawnByTheDeployment`] Where the account rule
+  sets the cluster role at viewer itself, the cluster's `MayAssignRole` is not asked
+  again, as the client manager's Viewer invitation never asked it.
+  [`TestThePrimaryOwnerInvitesANewOwnerFromOutsideTheAccount`] An account role that
+  is none of the five is refused by name, an owner invitation joins the account's
+  own group and no other, and withdrawing one reads the row first, refusing when the
+  read fails. [`TestAnUnknownAccountRoleIsRefusedByName`,
+  `TestAnOwnerInvitationIsAViewerInTheAccountsOwnGroup`,
+  `TestOnlyThePrimaryOwnerWithdrawsAnOwnerInvitation`] The refusal codes the plan
+  left open: a role, the groups or a mismatch are invalid arguments, a pending owner
+  invitation and an existing person failed preconditions, a failed lookup or read
+  internal.
+- **Acceptance.** A lapsed owner invitation gives its invitee a Viewer place only when
+  its inviter may still place people in the account (`issuerMayPlace`), and nothing
+  otherwise: D10's authority was to replace the owner, not to add people.
+  [`TestAnOwnerInvitationLapsesWhenItsInviterIsNoLongerThePrimaryOwner`] A refusal by
+  the owner-change rule there rolls the transaction back, and the lapse is recorded
+  in a fresh one, so no version records a place that never stood.
+  [`TestAnOwnerInvitationNeverMakesPrimaryStaffTheOwner`] "Settled once" is read from
+  rows: a membership version at or after the accepted stamp, or the lapse's audit row
+  at an id derived from the invitation. [`TestAcceptingTwiceWritesNothing`] An
+  unknown or unaccepted invitation, an account no longer active when the person is
+  placed and an account that names no owner each answer an error and write nothing,
+  so the node's log says why. [`TestAnInvitationNotAcceptedPlacesNobody`,
+  `TestAnInvitationIntoAnAccountNoLongerActiveLapses`,
+  `TestAnInvitationGivesAnAccountThatNamesNoOwnerNone`] A lapse's audit row carries
+  outcome `success`, with the reason in its detail. The groups seam
+  (`AcceptDeps.PlaceInGroups`) now takes the invitation's row, so the node's placer
+  can leave the account's own group to the engine.
+  [`TestTheGroupsPlacerLeavesTheAccountsOwnGroupToTheEngine`]
+- **MemQL OS.** "A member" offers nobody who is primary staff on a client account;
+  an invitation previews nothing; the pending owner invitation is shown once, in
+  Ownership, with Withdraw for the primary owner only.
+  [`clients/os/test/accounts/ownerChange.test.tsx`]
+
+**Limits.**
+
+- D8 is not checked again when an invitation is accepted: an inviter lowered or
+  removed since, or an owner replaced since, still places at the role named at
+  issue, and an inviter deactivated since is not judged. [no test]
+- Two owner invitations issued for one account at the same moment can both pass the
+  one-pending check, which takes no lock; the second accepted replaces the owner
+  the first made. [`TestASecondOwnerInvitationReplacesTheOwnerTheFirstMade`]
+- An invitee whose invitation lapsed sees the identity node's generic failure page.
+  [no test]
+- An owner invitation for an archived account cannot be withdrawn, and expires.
+  [no test]
+- During a roll, a node of the previous release refuses to rewrite an invitation
+  that carries `accountRole`. [by construction; no test runs two releases]
+- Identity admin's refusals carry no code on the wire, so MemQL OS shows their
+  sentence under a neutral one. [no test]
+
+**What it costs, not measured at production's size.** Every acceptance makes two
+more authority reads on the identity node, and only an invitation naming an account
+role takes the account authority lock. The notice pass runs every minute on one bff
+replica and claims up to 50 notices, each send bounded at 20 seconds.
 
 ### The shared account calendar, after the four
 

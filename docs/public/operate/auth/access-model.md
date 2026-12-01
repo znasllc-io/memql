@@ -833,7 +833,8 @@ A client's own owner and lower managers can invite people, organize custom group
 and distribute only the apps assigned to that account, and can place primary
 staff in it directly ([Who may place whom](#who-may-place-whom)). Managers may
 change only people below their own account role; ownership has a separate
-transfer action.
+transfer action, which the account's owner takes or the primary owner takes in
+their place ([Replacing the owner of a client account](#replacing-the-owner-of-a-client-account)).
 Client roles grant no cluster role.
 
 Account managers receive the account's app access. Members and Viewers receive
@@ -1316,7 +1317,10 @@ Each route that did not pass through the row rules asks the same question.
   (`account_invitation_refused`;
   `TestAnInvitationIntoAClientsGroupNeedsItsManager`,
   `TestAnOldInvitationFromOutsideTheAccountPlacesNobody`,
-  `TestTheOwnerRemovingAnIssuerEndsTheirPendingInvitations`).
+  `TestTheOwnerRemovingAnIssuerEndsTheirPendingInvitations`). The one exception
+  is an Owner invitation, which the primary owner sends from outside
+  ([An invitation into an account](#an-invitation-into-an-account);
+  `TestOnlyAnOwnerInvitationsOwnGroupSkipsTheManagersCheck`).
 - **Grants** to a client account's group or person, and reading that person's access,
   are its managers' ([Who may write one](#who-may-write-one), [The reads](#the-reads)).
 - **A client account's people list** (`groupPeople`) is shown to its managers and the
@@ -1527,8 +1531,11 @@ declares, or none.
 A run that completes the pass records it in the audit trail in the same
 transaction: one `client_approval_run` event (category `admin`, target the
 primary account) naming the cluster owner who ran it, with what it changed in
-counts and no other person's name. The preview, a run that found the pass done,
-a run another node was making and a run that did not commit record nothing
+counts and no other person's name. A run that changed nothing is recorded too,
+because running it is the cluster owner's decision either way and the pass is
+done for good afterwards (`TestThePassJudgesAPersonByTheirNewestRow`). The
+preview, a run that found the pass done, a run another node was making and a
+run that did not commit record nothing
 (`TestARunRecordsWhoRanItAndWhatItChanged`,
 `TestARunOfClientApprovalIsAuditedOnce`).
 
@@ -1569,6 +1576,22 @@ no client until it is reloaded. A new shell talking to a node of the previous
 release gets no roster flags, and the People tab then reads the role as that
 release did.
 
+Step 2 (replacing a client account's owner) adds one field to invitation rows,
+`accountRole`. An engine of the previous release does not declare it and
+refuses to rewrite a row that carries it, so during a roll an invitation naming
+an account role that is accepted or withdrawn on a node not yet upgraded fails
+there; an invitation that names none stores no key
+(`TestAnOrdinaryInvitationStoresNoAccountRole`; the rest by construction, as
+above). It adds `account_id` and `account_role` to `IssueUserInvitationRequest`,
+and `canReplaceOwner`, `ownerInvitationPending`, `accountName` and each
+invitation's `accountRole` to the `accountAccess` roster; on a client account
+the roster's `canTransfer` and `seesPeople` now follow the primary owner rather
+than every person holding the owner role. Its migration,
+`20261129060000_account_notice`, adds the `account_notice` table and two
+columns of `client_boundary_notice` (`tried_at`, `settled`), and notices are
+claimed only by an engine that has words for their kind
+([Account notices](#account-notices)).
+
 ### Replacing the owner of a client account
 
 A client account's owner changes in two ways, both the `transfer` operation
@@ -1580,18 +1603,29 @@ the rule itself before it writes anything, so no path that changes a client
 account's owner goes around it (`TestAnOwnerChangeIsCheckedWhereItIsWritten`).
 
 - **Who.** The account's owner, or the primary owner: the person the primary
-  account names, an active user whose stored role is owner, read from the rows
-  in the transaction that decides. A second person holding the owner role is
-  not the primary owner, and while the primary account names nobody and
-  several people hold the role, nobody is
+  account names, held to an active user whose stored role is owner, and when
+  it names nobody the one such user if exactly one exists (`primaryOwnerOf`,
+  the one-time pass's rule). A second person holding the owner role is not
+  the primary owner, and while the primary account names nobody and several
+  people hold the role, nobody is
   (`TestOnlyThePrimaryOwnerReplacesFromOutside`,
-  `TestThePrimaryOwnerIsWhomThePrimaryAccountNames`).
+  `TestThePrimaryOwnerIsWhomThePrimaryAccountNames`,
+  `TestBothWaysOfNamingThePrimaryOwnerAgree`).
 - **To whom.** A person in the account by the account's own say who is not
   primary staff and whose role is not scoped to another account. So nobody
   from the primary side becomes a client account's owner by any hand, the
   primary owner naming himself and the account's own owner included
   (`TestNobodyFromThePrimarySideBecomesAClientAccountsOwner`,
-  `TestAMemberWhoseRoleBelongsToAnotherAccountCannotOwnThisOne`).
+  `TestAMemberWhoseRoleBelongsToAnotherAccountCannotOwnThisOne`). A client
+  therefore cannot hand its account back to primary staff; it can name
+  another of its people or ask for the account to be archived, and whether it
+  should be able to is the owner's to decide. The primary owner can also
+  invite somebody new as the owner; the change is then made when they accept
+  ([An invitation into an account](#an-invitation-into-an-account)).
+- **Read from rows.** Who the primary owner is, and who owns the account, are
+  read in the transaction that decides (`primaryOwnerInTx`), never from a
+  node's memory, and the new owner is the owner on another replica at their
+  next request (`TestTheNewOwnerIsTheOwnerOnAnotherReplica`).
 - **One transaction.** The previous owner stays as a Developer when still
   active and is left out when not (`TestAPreviousOwnerWhoIsInactiveIsLeftOut`),
   the owner reference moves, the access revision advances, one audit event
@@ -1604,10 +1638,15 @@ account's owner goes around it (`TestAnOwnerChangeIsCheckedWhereItIsWritten`).
   owns no other active account can be deactivated afterwards
   (`TestADepartedPreviousOwnerCanBeDeactivated`).
 - **Announced, every time.** The primary owner's change tells the previous
-  owner and the new one; the owner's own handover tells the new owner. The new
-  owner's notice lists every primary person in the account and says they can
-  remove any of them (design D12;
-  `TestThePrimaryOwnerReplacesAClientAccountsOwnerWithAMember`).
+  owner (unless he made it himself, on an account he stood in for:
+  `TestThePrimaryOwnerHandsOverAnAccountHeStandsIn`) and the new one; the
+  owner's own handover tells the new owner, since the previous
+  owner made it. The new owner's notice lists every primary person in the
+  account after the change and says they can remove any of them (design D12;
+  `TestThePrimaryOwnerReplacesAClientAccountsOwnerWithAMember`,
+  `TestOnlyThePrimaryOwnerReplacesFromOutside`). That a
+  client's own handover is announced too costs one email per handover, and
+  is the owner's to change.
 - **Previewed.** `accountOwnerChangePreview` answers whether the change would
   be made and each notice it would send, in its words, and writes nothing. It
   answers only the two people who may make the change
@@ -1660,12 +1699,127 @@ replace anything shaped like an address in a name somebody typed
   notice of a kind a newer release added waits for an engine of that release
   (`TestANoticeOfAKindThisEngineDoesNotKnowIsLeftForOneThatDoes`).
 
+### An invitation into an account
+
+An invitation may name the account its recipient joins and the role they take
+there (`IssueUserInvitationRequest.account_id` and `account_role`; client
+approval, step 2). Identity admin decides it from the account's roster, read as
+the inviter through `accountAccess`, so the identity node keeps no account state
+of its own (`component/identity/adminops/account_role_invitation.go`):
+
+- **Below the inviter's own role there (design D8).** The role must be strictly
+  below the one the account gave the inviter (`auth.MayManageAccountMember`), so
+  only an account's Owner invites a Developer
+  (`TestAnInvitationCannotGiveARoleAtOrAboveTheInvitersOwn`). On a client
+  account the invitee's cluster role is viewer, or a role scoped to that
+  account, and the account's own group (`acct-<id>`) is added to the groups the
+  invitation carries; every group of the account still takes the manager's check
+  (`client_invitation_refused`, [The other ways in](#the-other-ways-in);
+  `TestAClientAccountInvitationGivesViewerOrARoleOfThatAccount`,
+  `TestAClientAccountInvitationJoinsItsOwnGroupAndKeepsTheManagersCheck`). On
+  the primary account the role is the one the cluster role means: developer,
+  admin, member for the user role, viewer for the viewer role
+  (`TestAPrimaryAccountInvitationNamesTheRoleItsClusterRoleMeans`). A role that
+  is none of the five is refused by name (`account_role_invalid`;
+  `TestAnUnknownAccountRoleIsRefusedByName`).
+- **Owner, on a client account, from the primary owner alone** (the roster's
+  `canReplaceOwner`), at any time and from outside the account (design D10), so
+  the account's own managers can neither send one nor stop one
+  (`TestOnlyThePrimaryOwnerInvitesANewOwner`). His session must also be allowed
+  to admit people, so a badge cannot send one. It is for somebody new, whose
+  address belongs to nobody: a person already here is added to the account and
+  then made its owner by the change above (`TestAnOwnerInvitationIsForSomebodyNew`).
+  The invitee lands as a viewer of the cluster, in the account's own group and
+  no other (`TestAnOwnerInvitationIsAViewerInTheAccountsOwnGroup`), and an
+  account has one pending owner invitation at a time
+  (`TestOneOwnerInvitationAtATime`). An account that removed the primary owner
+  would refuse him its rows at the client boundary, so once his own checks have
+  passed, the deployment files, stamps and withdraws the invitation's row for
+  him (`TestAnOwnerInvitationIsFiledAndWithdrawnByTheDeployment`,
+  `TestThePrimaryOwnerInvitesANewOwnerFromOutsideTheAccount`).
+- **Only the primary owner withdraws an owner invitation**, through identity
+  admin's `RevokeUserInvitation` from anywhere, and from the account's roster
+  when he is one of its managers (`TestOnlyThePrimaryOwnerWithdrawsAnOwnerInvitation`,
+  `TestOnlyThePrimaryOwnerWithdrawsAnOwnerInvitationFromTheRoster`). The roster
+  refuses an archived account, so an owner invitation for one cannot be
+  withdrawn (by construction; no test); its acceptance is refused, so it waits
+  until it expires (`TestAnInvitationIntoAnAccountNoLongerActiveLapses`).
+- **The email says which account and as what**: an invitation to be the owner of
+  the account, or to join it at the role
+  (`TestAnInvitationNamingAnAccountSaysWhichAndAsWhat`).
+
+**Accepting it places the person** (`component/memql/account_invitation_accept.go`).
+The identity node asks the engine twice, and the engine reads the invitation row
+itself:
+
+1. **Before anything is written**, whether it can still be accepted: the account
+   must be active, and an Owner invitation's inviter must still be the primary
+   owner of a client account. Otherwise the accept is refused
+   (`account_invitation_lapsed`), no user row is written, and the invitation
+   stays pending until it is withdrawn or expires
+   (`TestALapsedOwnerInvitationIsRefusedWithNothingWritten`).
+2. **After the user row and the accepted stamp**, in one transaction under the
+   account authority lock, a place in the account's own group at the role, of
+   origin `invitation` and added by the inviter
+   (`TestAnAcceptedInvitationPlacesThePersonAtItsRole`). For Owner the invitee's
+   Developer place comes first, then the owner change above, which keeps the
+   previous owner as a Developer, records the invitation's id in its audit row
+   and sends its notices (`TestAnAcceptedOwnerInvitationMakesThePersonTheOwner`).
+   The order is the seam's: acceptable, the user row, the account, then the
+   other groups (`TestAcceptCallsThePlacementAfterTheUserRow`).
+
+- **The issuer's place is asked again.** A primary-staff inviter whom a client
+  account no longer holds at Admin or above places nobody there (`issuerMayPlace`,
+  the rule an invitation from outside the account already met), and
+  `account_invitation_lapsed` is recorded in the audit trail
+  (`TestAnIssuerRemovedFromTheAccountPlacesNobody`,
+  `TestThePrimaryAccountDoesNotJudgeTheInvitationsIssuer`). The rank rule itself
+  is not checked again: an inviter lowered or removed since, or an owner replaced
+  since, still places at the role named at issue (by construction; no test).
+- **An owner invitation that can no longer complete** (its inviter stopped being
+  the primary owner after the first question) changes no owner. The invitee gets
+  a Viewer place when the inviter may still place people in the account and none
+  otherwise, and `account_owner_invitation_lapsed` is recorded either way
+  (`TestAnOwnerInvitationLapsesWhenItsInviterIsNoLongerThePrimaryOwner`). Nobody
+  from the primary side is made the owner this way either
+  (`TestAnOwnerInvitationNeverMakesPrimaryStaffTheOwner`).
+- **Settled once.** A second call writes nothing, whatever the account has done
+  with the person since (`TestAcceptingTwiceWritesNothing`). Nothing is placed
+  for an invitation that is not accepted or not this person's, or in an account
+  that is no longer active or names no owner
+  (`TestAnInvitationNotAcceptedPlacesNobody`,
+  `TestAnInvitationIntoAnAccountNoLongerActiveLapses`,
+  `TestAnInvitationGivesAnAccountThatNamesNoOwnerNone`).
+- **The account's own group is the engine's.** The node's groups placer places
+  every other group the invitation carries and leaves that one to the engine
+  (`TestTheGroupsPlacerLeavesTheAccountsOwnGroupToTheEngine`); a node with no
+  engine to ask refuses such an invitation at acceptance
+  (`account_invitation_unavailable`; `TestTheAccountSeamsAskTheEngine`).
+- **Read from rows**, so a change of the primary owner made on one replica lapses
+  a pending owner invitation accepted on another
+  (`TestAnAcceptedOwnerInvitationIsSeenOnAnotherReplica`).
+
+**Limits.** "One pending owner invitation" is read without a lock, so two issues
+for one account at the same moment can both pass; each is then accepted as a
+replacement, and the second replaces the owner the first made
+(`TestASecondOwnerInvitationReplacesTheOwnerTheFirstMade`). An invitee whose
+invitation lapsed sees the identity node's generic failure page; the lapse is in
+the node's log and the audit trail. Invitations whose cluster role is admin or
+owner finish through a magic-link step-up that asks neither question; the only
+invitation naming an account role that takes it is a primary-account Admin
+invitation, whose invitee is in the primary account by their cluster role. Every
+acceptance makes two more authority reads on the identity node, and only an
+invitation that names an account role takes the authority lock (not measured).
+
 ### Two ways a person lands in a group
 
 **An invitation carries them.** `IssueUserInvitationRequest.group_ids` names
 the groups the recipient joins on acceptance. Validated at ISSUE, against an
 active group and against the same rank rule `groupMemberAdd` applies -- because
 the rank rule is about the INVITER, and the inviter is only present at issue.
+The account's own group of an invitation that names a role in the account is
+the engine's to place, at that role
+([An invitation into an account](#an-invitation-into-an-account)).
 
 **Their email domain matches.** Once an account has proven it owns its domain
 (a TXT token at `_memql-verify.<domain>`, checked on the custom-domain

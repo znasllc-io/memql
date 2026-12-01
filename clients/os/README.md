@@ -1828,8 +1828,9 @@ rules rather than repetitions of the five before it.
 
 - **REPLACING A CLIENT ACCOUNT'S OWNER** (client approval, step 2, Task C5;
   `AccountOwnerChange.tsx`). Shown on `canTransfer`. The account's own owner is
-  offered "A member"; the primary owner (`canReplaceOwner`) also "Invite a new
-  owner", by email, unless an owner invitation is pending (the engine allows one
+  offered "A member"; on a client account the primary owner (`canReplaceOwner`)
+  is also offered "Invite a new owner", by email, unless an owner invitation is
+  pending (the engine allows one
   at a time, so the pending one is shown with its email and expiry and, to the
   primary owner only, Withdraw). "A member" lists the account's people who are
   not primary staff (`primaryStaff`) and not the owner, because the engine
@@ -1845,9 +1846,11 @@ rules rather than repetitions of the five before it.
   (the roster refuses the primary owner's withdrawal from outside the account),
   and an owner invitation is said once, in Ownership, never with a roster
   "Revoke invitation". The invitation's link is held by the editor so a quiet
-  roster re-read (`refresh`) does not lose it. Limit: identity admin's refusals
+  roster re-read (`refresh`) does not lose it. Limits: identity admin's refusals
   carry no code on the wire (the reason is in its audit row only), so an
-  invitation refusal shows the server's sentence under a neutral one.
+  invitation refusal shows the server's sentence under a neutral one; and the
+  issue's answer carries no invitation id, so an invitation just sent can be
+  withdrawn only once that re-read has listed it.
   `test/accounts/ownerChange.test.tsx`; the QA scene is `qa/accounts-owner-change.html`
   (`who=primary|owner`, `pending=true`, `mode`, `width=narrow`).
 
