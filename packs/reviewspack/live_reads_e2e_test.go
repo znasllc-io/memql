@@ -43,7 +43,7 @@ func TestLiveE2E_TheAdminPanelReadsOneReviewTheLogAndTheSettings(t *testing.T) {
 
 	reviewThroughLink(t, eng, site, store, merchant, "request-reads-"+n, handle, "Warm all winter")
 	// Set up by an operator, naming the merchant as the owner who approves removals.
-	if _, err := eng.Execute(asPerson(merchant, auth.RoleOwner),
+	if _, err := eng.Execute(operatorFor(merchant),
 		`builtin reviewsUpdateSettings(storeId: `+quote(store)+`, siteId: `+quote(site)+`, linkLifetimeDays: 21, removalApproverUserId: `+quote(merchant)+`)`); err != nil {
 		t.Fatalf("reviewsUpdateSettings: %v", err)
 	}
@@ -69,7 +69,7 @@ func TestLiveE2E_TheAdminPanelReadsOneReviewTheLogAndTheSettings(t *testing.T) {
 		t.Fatalf("the owner's acts on a published review = %q, want escalate,remove,erase", acts)
 	}
 	// The cluster's operators read it and may take no act on it.
-	staff := payloadOf(t, eng, asPerson(merchant, auth.RoleOwner), `builtin reviewsGet(reviewId: `+quote(reviewID)+`)`)
+	staff := payloadOf(t, eng, operatorFor(merchant), `builtin reviewsGet(reviewId: `+quote(reviewID)+`)`)
 	if joined(staff["acts"]) != "" || staff["moderates"] != false {
 		t.Fatalf("an operator's reviewsGet = %v, want no acts", staff)
 	}

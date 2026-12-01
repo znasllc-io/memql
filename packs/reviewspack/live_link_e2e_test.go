@@ -119,7 +119,7 @@ func TestLiveE2E_ABuyersLinkWritesAVerifiedReviewAndClosesOnPublish(t *testing.T
 	}
 
 	// Published, the link closes: the next submit is link_used.
-	if _, err := eng.Execute(asPerson(merchant, auth.RoleOwner),
+	if _, err := eng.Execute(operatorFor(merchant),
 		`builtin reviewsUpdateSettings(storeId: `+quote(store)+`, siteId: `+quote(site)+`, publicDisplay: true)`); err != nil {
 		t.Fatalf("settings: %v", err)
 	}
@@ -148,7 +148,7 @@ func TestLiveE2E_ABuyersLinkWritesAVerifiedReviewAndClosesOnPublish(t *testing.T
 	}
 
 	// ---- erasure on request ---------------------------------------------------
-	if _, err := eng.Execute(asPerson(merchant, auth.RoleOwner),
+	if _, err := eng.Execute(operatorFor(merchant),
 		`builtin reviewsUpdateSettings(storeId: `+quote(store)+`, siteId: `+quote(site)+`, removalApproverUserId: `+quote(merchant)+`)`); err != nil {
 		t.Fatalf("naming the removal approver: %v", err)
 	}
@@ -268,6 +268,8 @@ func TestLiveE2E_TheDailyAskIssuesTheLinkADueOrderEarned(t *testing.T) {
 	site := "site-reviews-ask-" + n
 	account := "acct-reviews-ask-" + n
 	seedSiteIn(t, eng, site, merchant, store, account)
+	// The site's organization exists and places the operator who sets the store up.
+	seedOrganization(t, eng, account)
 	if _, err := eng.Execute(asPerson(merchant, auth.RoleOwner),
 		`builtin reviewsUpdateSettings(storeId: `+quote(store)+`, siteId: `+quote(site)+`, requestsEnabled: true, requestTemplateId: "tmpl-ask", requestSenderIdentityId: "si-house")`); err != nil {
 		t.Fatalf("settings: %v", err)
