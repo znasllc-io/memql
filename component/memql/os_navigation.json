@@ -52,6 +52,11 @@
         "name": "Accounts"
       },
       {
+        "id": "placement",
+        "name": "People to place",
+        "requires": "app:accounts/placement"
+      },
+      {
         "id": "approval",
         "name": "Client approval",
         "requires": "app:accounts/approval"
