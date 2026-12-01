@@ -108,7 +108,7 @@ func (i *Integration) Capabilities() []memql.IntegrationCapability {
 			"minReclaimPercent": "int -- the least share of the chunk's size it must give back (default 30; 5 to 100)",
 			"measureChunks":     "int -- how many changed or unmeasured chunks a pass may scan (default 4; 1 to 16)",
 		}, Handler: i.compact},
-		{Name: "transcripts", Description: "Purge one call's transcript under its room's gate: past its deletion date every version of its segments, deliveries and state; before it, every version of the segments of each Callkey with an unpurged removal. The engine's deliverCallTranscripts automation only. Returns {removalsPurged}.", ArgsSchema: map[string]string{
+		{Name: "transcripts", Description: "Purge one call's transcript under its room's gate: past its deletion date every version of its segments, its emailed copies' part receipts, its deliveries and its state; before it, every version of the segments of each Callkey with an unpurged removal. The engine's deliverCallTranscripts automation only. Returns {removalsPurged}.", ArgsSchema: map[string]string{
 			"siteId": "string -- the call's deployable",
 			"roomId": "string -- the call's room, which is the transcript's id",
 		}, Handler: i.transcripts},

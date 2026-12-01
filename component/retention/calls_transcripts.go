@@ -38,15 +38,32 @@ import (
 // versions holding the same words. Every physical version of a removed row goes, and the
 // purge then checks that none is left.
 //
+// # The emailed copies' part receipts (E8 fix round, M6 of its review)
+//
+// NOTHING DERIVED FROM A TRANSCRIPT'S WORDS OUTLIVES ITS DEADLINE (owner decision 2). Each part of
+// a reader's emailed copy has a receipt, a v1:calls:invitationReceipt row that names the call and
+// when a copy went, and whose newest version generic retention keeps for as long as the receipt
+// lives (its @retention keeps the latest). The send keeps no hash of the words in it (its
+// fingerprint names the part, integrations/calls transcriptPartFingerprint), and the deadline
+// purge deletes every version of every part's receipt, so none of them outlives the transcript.
+// Receipts of invitations to the call stay: no word of the transcript went into them, and their
+// ids derive from nothing the purge holds.
+//
 // # Finding the rows without an index
 //
 // Nothing here adds an index or a lookup key to "MemoryNodes". The state's id is the room's
 // id; a segment's id derives from (room, sequence) (callrules.TranscriptSegmentID) for each
 // sequence 1..lastSequence; a delivery's from (room, Callkey) (callrules.TranscriptDeliveryID)
-// for each Callkey on the state's emailKeys. So THE STATE IS THE INDEX, AND IT GOES LAST: a
-// purge stopped part way -- an error, the pass's deadline, a crash -- leaves the state, and the
-// next attempt derives the same ids and finds what is left. That holds because the calls
-// integration keeps four rules, three of them in its per-minute close
+// for each Callkey on the state's emailKeys; and a part receipt's from (room, Callkey, part)
+// (callrules.TranscriptPartReceiptID) for each such Callkey and each part from 1 to
+// callrules.TranscriptMailPartLimit. That bound is the part bound: a copy's parts are reserved
+// together in one minute's window of the site's transcript mail budget, so the send refuses a
+// copy with more before it writes any receipt (integrations/calls sendTranscriptCopy), and a
+// copy's parts are numbered from 1 with no gap. The receipts that exist are found a batch of
+// derived ids at a time, so a copy of one part costs its share of one read. So THE STATE IS THE
+// INDEX, AND IT GOES LAST: a purge stopped part way -- an error, the pass's deadline, a crash --
+// leaves the state, and the next attempt derives the same ids and finds what is left. That
+// holds because the calls integration keeps five rules, three of them in its per-minute close
 // (integrations/calls transcript_delivery.go, closeTranscript):
 //   - the close writes deleteAt, canonical UTC, in the same version that sets the status
 //     closed (TestTranscriptClosesTenMinutesAfterTheCall). A deleteAt on a state that is not
@@ -59,16 +76,22 @@ import (
 //     be, lastSequence+1, and keeps the transcript if one is there;
 //   - no writer removes a Callkey from emailKeys. The email request adds the Callkey before it
 //     writes the delivery, and nothing takes one off, so no delivery is left without a key
-//     naming it, and so without the purge finding it;
+//     naming it, and so without the purge finding it, nor any part receipt;
+//   - no part receipt is written past the part bound (sendTranscriptCopy refuses the copy
+//     first). The purge still looks at the one place a later receipt of each Callkey would be,
+//     part TranscriptMailPartLimit+1, and keeps the transcript if one is there;
 //   - stateData and the rows spell what is read here as transcriptStoredState and the checks
 //     below read it (integrations/calls TestTranscriptStateNamesThePurgeReads and
-//     TestTranscriptRowsCarryThePayloadKeysThePurgeReads), since this package cannot import
-//     that integration's types and a renamed field would read here as empty.
+//     TestTranscriptRowsCarryThePayloadKeysThePurgeReads, a part receipt's binding and id
+//     included), since this package cannot import that integration's types and a renamed field
+//     would read here as empty.
 //
 // # The two purges
 //
 // At the deadline (the state is closed and its deleteAt has passed): every version of every
-// segment, of every delivery and finally of the state. The hourly sweep finds these: its
+// segment, of every part receipt of every emailed copy, of every delivery and finally of the
+// state (TestCallTranscriptPurgeDeletesEveryVersionAtTheDeadline,
+// TestCallTranscriptPurgeDeletesThePartReceiptsAtTheDeadline). The hourly sweep finds these: its
 // candidates are the states whose deleteAt is due, read with a durable cursor as the
 // questions sweep reads its own.
 //
@@ -97,8 +120,8 @@ import (
 // a publish's duplicate repairing a missing segment included (speech authority is asked
 // before the repair); a removal recorded meanwhile is purged on the next call, the state
 // being due until it is. Each version is admitted (Admit, as every row retention deletes) and
-// checked to belong to the transcript -- its site, owner and room; a segment's sequence and
-// a delivery's Callkey -- before it is deleted by a statement fenced on the exact version
+// checked to belong to the transcript -- its site, owner and room; a segment's sequence, a
+// delivery's Callkey and a part receipt's id -- before it is deleted by a statement fenced on the exact version
 // read. A batch then requires that none of its rows has a version left, or, for a long row
 // taken oldest first, that nothing newer than its newest appeared. Anything unexpected -- a
 // version that changed, a row of another transcript under a derived id, a copy in
@@ -122,6 +145,7 @@ const (
 	callsTranscriptStateConcept    = "v1:calls:transcriptState"
 	callsTranscriptSegmentConcept  = "v1:calls:transcriptSegment"
 	callsTranscriptDeliveryConcept = "v1:calls:transcriptDelivery"
+	callsInvitationReceiptConcept  = "v1:calls:invitationReceipt"
 	// transcriptRetentionProgress is the hourly sweep's durable cursor in
 	// concept_retention_progress.
 	transcriptRetentionProgress = "MemoryNodes/v1:calls:transcriptState/expired-v1"
@@ -182,6 +206,10 @@ func transcriptSegmentRowID(room string, sequence int64) string {
 
 func transcriptDeliveryRowID(room, key string) string {
 	return callsTranscriptDeliveryConcept + ":" + callrules.TranscriptDeliveryID(room, key)
+}
+
+func transcriptReceiptRowID(room, key string, part int) string {
+	return callsInvitationReceiptConcept + ":" + callrules.TranscriptPartReceiptID(room, key, part)
 }
 
 // transcriptStoredState is the part of a state's stateData the purge reads, by the names
@@ -292,6 +320,19 @@ func transcriptDeliveryCheck(b transcriptBinding, key string) func(memorynodes.M
 		}
 		if row.Concept != callsTranscriptDeliveryConcept || row.ID != id || row.Type != memorynodes.NodeTypeObject || json.Unmarshal(row.Payload, &p) != nil || p.binding() != b || memql.BareShortId(p.KeyID) != key {
 			return transcriptRefusal("delivery binding mismatch")
+		}
+		return nil
+	}
+}
+
+// transcriptReceiptCheck checks that a version of a receipt is the one under id, a part of one of
+// the transcript b's emailed copies: its site, owner and room. Only its binding is read; it holds
+// no address, link or words.
+func transcriptReceiptCheck(b transcriptBinding, id string) func(memorynodes.MemoryNode) error {
+	return func(row memorynodes.MemoryNode) error {
+		var p transcriptRowFields
+		if row.Concept != callsInvitationReceiptConcept || row.ID != id || row.Type != memorynodes.NodeTypeObject || json.Unmarshal(row.Payload, &p) != nil || p.binding() != b {
+			return transcriptRefusal("receipt binding mismatch")
 		}
 		return nil
 	}
@@ -464,12 +505,13 @@ func (s *Sweeper) transcriptStateUnderGate(ctx context.Context, site, room strin
 	return &latest, st, nil
 }
 
-// purgeExpiredTranscript deletes a transcript past its deadline: its segments, its deliveries,
-// then its state, the index to both, last. The caller holds the room's gate for all of it and
-// decided on latest, the state's newest version.
+// purgeExpiredTranscript deletes a transcript past its deadline: its segments, its emailed
+// copies' part receipts, its deliveries, then its state, the index to all three, last. The
+// caller holds the room's gate for all of it and decided on latest, the state's newest version.
 func (s *Sweeper) purgeExpiredTranscript(ctx context.Context, latest memorynodes.MemoryNode, st transcriptPurgeState, counts map[string]int, dry bool) error {
-	// A segment past the recorded sequence is one the purge would never find again once the
-	// state is gone (the file note), so the transcript is kept rather than half deleted.
+	// A segment past the recorded sequence, or a part receipt past the part bound, is one the
+	// purge would never find again once the state is gone (the file note), so the transcript is
+	// kept rather than half deleted.
 	beyond, err := s.DB.NewSelect().TableExpr(`"MemoryNodes"`).Where("concept=? AND id=?", callsTranscriptSegmentConcept, transcriptSegmentRowID(st.room, st.lastSequence+1)).Count(ctx)
 	if err != nil {
 		return transcriptRefusal("segments unavailable")
@@ -477,8 +519,16 @@ func (s *Sweeper) purgeExpiredTranscript(ctx context.Context, latest memorynodes
 	if beyond != 0 {
 		return transcriptRefusal("found a segment past the recorded sequence")
 	}
+	if err := s.transcriptNoReceiptPastTheBound(ctx, st); err != nil {
+		return err
+	}
 	n, err := s.purgeTranscriptSegments(ctx, st, st.lastSequence, func(int64, string) bool { return true }, nil, dry)
 	counts[callsTranscriptSegmentConcept] += n
+	if err != nil {
+		return err
+	}
+	n, err = s.purgeTranscriptReceipts(ctx, st, dry)
+	counts[callsInvitationReceiptConcept] += n
 	if err != nil {
 		return err
 	}
@@ -492,6 +542,70 @@ func (s *Sweeper) purgeExpiredTranscript(ctx context.Context, latest memorynodes
 	n, err = s.purgeTranscriptRow(ctx, callsTranscriptStateConcept, latest.ID, &latest, transcriptStateVersionCheck(st.transcriptBinding), dry)
 	counts[callsTranscriptStateConcept] += n
 	return err
+}
+
+// transcriptReceiptIDs are the receipt row ids of every part an emailed copy of the transcript can
+// have: for each Callkey on its email list, the parts 1..callrules.TranscriptMailPartLimit (the
+// file note's bound).
+func transcriptReceiptIDs(st transcriptPurgeState) []string {
+	ids := make([]string, 0, len(st.emailKeys)*callrules.TranscriptMailPartLimit)
+	for _, key := range st.emailKeys {
+		for part := 1; part <= callrules.TranscriptMailPartLimit; part++ {
+			ids = append(ids, transcriptReceiptRowID(st.room, key, part))
+		}
+	}
+	return ids
+}
+
+// transcriptNoReceiptPastTheBound refuses a transcript with a part receipt past the part bound for
+// one of its Callkeys: the send never writes one (integrations/calls refuses a copy of more parts
+// than one budget window holds before any receipt), so one there is unexpected storage, and it
+// would outlive the deadline once the state, the index to it, is gone.
+func (s *Sweeper) transcriptNoReceiptPastTheBound(ctx context.Context, st transcriptPurgeState) error {
+	for from := 0; from < len(st.emailKeys); from += transcriptPurgeBatch {
+		var ids []string
+		for _, key := range st.emailKeys[from:min(from+transcriptPurgeBatch, len(st.emailKeys))] {
+			ids = append(ids, transcriptReceiptRowID(st.room, key, callrules.TranscriptMailPartLimit+1))
+		}
+		past, err := s.DB.NewSelect().TableExpr(`"MemoryNodes"`).Where("concept=? AND id IN (?)", callsInvitationReceiptConcept, bun.In(ids)).Count(ctx)
+		if err != nil {
+			return transcriptRefusal("receipts unavailable")
+		}
+		if past != 0 {
+			return transcriptRefusal("found a part receipt past the part bound")
+		}
+	}
+	return nil
+}
+
+// purgeTranscriptReceipts deletes every version of every part receipt of the transcript's
+// emailed copies (transcriptReceiptIDs; the file note), and answers how many versions it deleted
+// (in a dry run, would delete), those of receipts finished before an error included. The ids that
+// have a row are found transcriptPurgeBatch at a time, so a copy's absent parts cost no more than
+// their share of one read; each receipt found is deleted whole by purgeTranscriptRow -- every
+// version admitted and checked to be this transcript's, fenced on the version read, a long one in
+// turns -- because a receipt gains a version at every attempt of its part, and generic retention
+// trims its superseded versions only a day after they are written.
+func (s *Sweeper) purgeTranscriptReceipts(ctx context.Context, st transcriptPurgeState, dry bool) (int, error) {
+	ids := transcriptReceiptIDs(st)
+	removed := 0
+	for from := 0; from < len(ids); from += transcriptPurgeBatch {
+		if err := ctx.Err(); err != nil {
+			return removed, err
+		}
+		var found []string
+		if err := s.DB.NewSelect().TableExpr(`"MemoryNodes"`).ColumnExpr("DISTINCT id").Where("concept=? AND id IN (?)", callsInvitationReceiptConcept, bun.In(ids[from:min(from+transcriptPurgeBatch, len(ids))])).OrderExpr("id").Scan(ctx, &found); err != nil {
+			return removed, transcriptRefusal("receipts unavailable")
+		}
+		for _, id := range found {
+			n, err := s.purgeTranscriptRow(ctx, callsInvitationReceiptConcept, id, nil, transcriptReceiptCheck(st.transcriptBinding, id), dry)
+			removed += n
+			if err != nil {
+				return removed, err
+			}
+		}
+	}
+	return removed, nil
 }
 
 // purgeRemovedWords deletes the words of every Callkey with an unpurged removal (the file

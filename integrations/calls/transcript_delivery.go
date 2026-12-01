@@ -2,11 +2,14 @@ package calls
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -43,6 +46,25 @@ import (
 // its fence, a gate that stays busy -- is logged by its room and a fixed reason and left due
 // for the next pass, which is a minute away: the pass still answers the purges of every other
 // transcript, because an error would stop the automation before it purged anything.
+//
+// # A bounded pass (DeliverTranscripts; M1 and M5 of the E8 review)
+//
+// The pass works in two halves. The first reads every page of the due set and closes and plans
+// each transcript (closeAndPlan), sending nothing; the second sends the planned copies. No copy
+// starts once transcriptSendWindow, half a minute, of the pass has gone: the copies left wait,
+// pending and unchanged, for the next pass, a minute later. A copy already started finishes its
+// parts, which were reserved together, each provider call bounded by invitationSendLimit. So a
+// slow or hanging provider delays no close, and the purges are answered within the pass (ruling
+// 45: a removal of words is purged within about a minute). A stopped pass (its context) is asked
+// at every transcript in either half, and a transcript the first half did not reach still has
+// its purge answered, decided from the listing. Held by TestASlowSenderHoldsBackNoCloseOrPurge.
+//
+// Every time the pass stamps (a request's NextAttemptAt) is reckoned from the pass's START, read
+// once, and a stamp is due in a later pass when it lies less than transcriptPassSlack, half a
+// pass, after that pass's start (transcriptAttemptDue): a retry "a minute from now" is taken in
+// the pass a minute on, however long either pass worked before it reached the request, and
+// whichever moment of its minute each started. Held by
+// TestTranscriptRetriesKeepTheirScheduleWhenThePassTakesTime, whose clock moves at every read.
 //
 // # The close (closeTranscript)
 //
@@ -98,12 +120,20 @@ import (
 //     close, so this cannot change on a later pass.
 //  3. Each part's receipt (below) says what became of it: a part accepted or captured is never
 //     sent again; a part whose outcome nobody can know ends the request uncertain, its address
-//     cleared, and no later part is sent; a part in flight on another replica leaves the request
-//     for a later pass.
+//     cleared, and no later part is sent; a part in flight on another replica, or whose final
+//     status was lost after the send, leaves the request for a later pass, which asks the
+//     provider's own record (lostPartOutcome).
 //  4. A request still unsent TranscriptMailRetryWindow after the close ends not_sent, its
 //     address cleared.
-//  5. Otherwise, when its retry time has come, the transcript budget is reserved for every part
-//     still to send at once (reserveMail), and the parts are sent in order.
+//  5. Otherwise, when its retry time has come, it waits further for a part the provider asked to
+//     wait for (a throttle's Retry-After, the receipt's RetryAt), reserving nothing; and when
+//     that wait is over too, the transcript budget is reserved for every part still to send at
+//     once (reserveMail), and the parts are sent in order. A part the provider refuses for good
+//     (errMailRefused) ends the request not_sent at once, its address cleared.
+//
+// With the site's transcript budget used up, a request nothing of which was tried waits on its
+// schedule without the transcript's lines being read and composed for it
+// (waitForTranscriptBudget; N4 of the E8 review): every part it has needs the budget.
 //
 // The message is plain text: the call's title, its date and UTC time range, the speakers of the
 // lines it holds, the transcript header, the gaps, how many participants removed their words
@@ -124,12 +154,24 @@ import (
 // answers from it (invitationReplay) instead of sending: "pending" while the attempt may still
 // be in flight, then "sent" if the provider's own record says it took the message, and
 // otherwise unknown. A part's final status is written after the provider answers; when that
-// write is lost the receipt stays "attempting", the request stays pending, and a later pass
-// decides it from the receipt -- so an answer lost after the send is never resent, and is
-// "sent" when the provider can say so and uncertain when it cannot. A part's receipt names the
-// call's room, as an invitation's does, and the invitations' per-call cap counts receipts by
-// room; the two never meet, because a part is sent only after the call ended, when nobody can
-// invite to it any more.
+// write is lost -- the finalization's gate, read or write failed -- the receipt stays
+// "attempting", and the request stays pending whatever the attempt's age, and so it does when
+// the receipt cannot be read again after the send: a later pass decides it from the receipt
+// through the replay, which asks the provider's own record (email.DeliveryOutcomes) once the
+// attempt can no longer be in flight. So an answer lost after the send is never resent, and is
+// "sent" when the provider can say so and uncertain when it cannot. Only a receipt that itself
+// says unknown -- the provider's answer said nothing -- ends the request uncertain at once, after
+// the provider's record is asked once more (lostPartOutcome; M3 of the E8 review). A part's
+// receipt names the call's room, as an invitation's does, and the invitations' per-call cap
+// counts receipts by room; the two never meet, because a part is sent only after the call ended,
+// when nobody can invite to it any more.
+//
+// A PART'S RECEIPT HOLDS NOTHING DERIVED FROM THE WORDS (owner decision 2; M6 of the E8 review).
+// Its fingerprint is transcriptPartFingerprint, over the part's key, its number, the copy's part
+// count and the composition version, never the subject or body, which hold the call's words,
+// names and times; and the deadline purge deletes every version of every part's receipt, found by
+// the ids callrules.TranscriptPartReceiptID derives (component/retention calls_transcripts.go).
+// Held by TestAPartReceiptHoldsNoWords and, there, TestCallTranscriptPurgeDeletesThePartReceiptsAtTheDeadline.
 //
 // THE BUDGET IS RESERVED FOR ALL OF A COPY'S PARTS TOGETHER (controller ruling at E8), before
 // the first is sent, so a long transcript is never split across budget windows. A reservation
@@ -139,8 +181,15 @@ import (
 // transcripts never spend each other's (design section 8). A refused reservation, a provider
 // that did not accept a part (the receipt says so, "retryable"), a sender that is not
 // available and a refused provider reservation all make the request wait: Attempts counts
-// those passes and NextAttemptAt is 1, 2, 4 and 8 minutes later, then every 15
-// (transcriptRetryDelay), until the retry window ends.
+// those passes and NextAttemptAt is 1, 2, 4 and 8 minutes after the pass's start, then every
+// 15 (transcriptRetryDelay), until the retry window ends. Two cases spend nothing more (M4 of
+// the E8 review): a part whose provider named a wait (a throttle's Retry-After, the receipt's
+// RetryAt) is not due before it, and the copy waits for the later of its schedule and that wait
+// without reserving (transcriptProviderWait; the transcript policy's own receipt wait is zero,
+// invitation.go, so only the provider's wait holds a part); and a part the provider refused for
+// good (email.SendError Permanent: these bytes would be refused again) ends the copy not_sent
+// at once. Held by TestAProvidersWaitOrRefusalSpendsNoBudget; invitations are unchanged
+// (TestInvitationPermanentRefusalIsUnchanged).
 //
 // A MIXED OUTCOME ENDS AS ITS WORST PART. A request is "sent" (or "captured", when every part
 // was captured) only when every part was accepted. When some parts were accepted and a later one
@@ -173,9 +222,14 @@ import (
 //
 // KNOWN LIMITATIONS: a copy composed differently by a newer engine mid-delivery (a change to
 // this file deployed between two parts) would mix the two compositions; a reservation repeated
-// by two overlapping passes overcounts the budget; and a stranded call's pause is measured from a
+// by two overlapping passes overcounts the budget; a stranded call's pause is measured from a
 // processing journal that keeps one day, so a room left open past it is noted as paused from its
-// opening.
+// opening; a pass whose first half alone outlasts the send window starts no copy (the due set is
+// small by construction, so that takes thousands of due transcripts); and A STATE ROW THAT CANNOT
+// BE DECODED STAYS DUE (M9 of the E8 review): it is skipped and logged by its room on every pass,
+// never closed, never given a deletion date and never purged, and a request whose lines or
+// receipts can never be read keeps its sealed address until its transcript's purge. Only a corrupt
+// row does that, and no writer produces one; there is no backstop.
 
 const (
 	// transcriptsAutomation is the automation the transcript builtins act for
@@ -192,7 +246,54 @@ const (
 	// transcriptMailSpeakerBytes bounds the speakers line, so the head of a part always leaves
 	// room for its lines: past it the line ends ", and N more".
 	transcriptMailSpeakerBytes = 16_384
+	// transcriptPassSlack is how far ahead a time the pass stamped may lie and still have come for
+	// a pass (transcriptAttemptDue): half of the minute between passes, which the automation's
+	// trigger sets (dsl/calls/automations.memql).
+	transcriptPassSlack = 30 * time.Second
+	// transcriptSendWindow is how much of a pass may have gone before it starts no new copy
+	// (the file note, "A bounded pass").
+	transcriptSendWindow = 30 * time.Second
+	// transcriptPartComposition names the composition of a part (composeTranscriptMail) in its
+	// receipt's fingerprint (transcriptPartFingerprint). Change it with any change to that
+	// composition that changes the bytes of a part composed from the same lines.
+	transcriptPartComposition = "calls.transcript.mail.2026-12-01"
 )
+
+// transcriptAttemptDue is whether a request's next attempt (NextAttemptAt; zero for a request
+// never tried) has come for the pass that started at start.
+//
+// WHY THE PASS'S START, AND A SLACK (M1 of the E8 review). The pass runs once a minute, and every
+// time it stamps is reckoned from its own start (retryTranscriptDelivery), so a retry "a minute
+// from now" names the pass a minute on, however long this pass worked before it got there.
+// Passes do not all start at the same moment of their minute -- the scheduler, the lease and the
+// automation take a varying time to reach the builtin -- so a retry is due when it lies less than
+// transcriptPassSlack, half a pass, after this pass's start: it is then taken in the pass it
+// names whichever moment of its minute that pass started, and never one pass early. An exact
+// comparison against the moment a request's turn came, as the pass first had it, took every retry
+// a pass late in production (2, 3, 5 and 9 minutes, then every 16). Held by
+// TestTranscriptRetriesKeepTheirScheduleWhenThePassTakesTime.
+func transcriptAttemptDue(next, start time.Time) bool {
+	return next.IsZero() || next.Sub(start) < transcriptPassSlack
+}
+
+// transcriptSendWindowOpen is whether the pass that started at start may still start a copy
+// (the file note, "A bounded pass").
+func transcriptSendWindowOpen(now, start time.Time) bool {
+	return now.Sub(start) < transcriptSendWindow
+}
+
+// transcriptProviderWait is the time before which a copy whose part r the provider did not
+// accept may not be tried, for the pass that started at start (M4 of the E8 review): zero when
+// the provider named no wait that is still running (the receipt's RetryAt; the transcript
+// policy's own receipt wait is zero, invitation.go); otherwise transcriptPassSlack after its
+// RetryAt, so that the copy comes due (transcriptAttemptDue) in the first pass that starts after
+// the wait is over, whose sends deliverMail does not refuse for it.
+func transcriptProviderWait(r *invitationReceipt, start time.Time) time.Time {
+	if r == nil || r.Status != "retryable" || !start.Before(r.RetryAt) {
+		return time.Time{}
+	}
+	return r.RetryAt.Add(transcriptPassSlack)
+}
 
 // transcriptRetryDelay is how long a request waits after its nth unsuccessful attempt: 1, 2, 4
 // and 8 minutes, then every 15 (plan constant: retried for TranscriptMailRetryWindow).
@@ -210,14 +311,25 @@ func transcriptRetryDelay(attempts int) time.Duration {
 	return 15 * time.Minute
 }
 
-// transcriptPartKey is the receipt key of one part (from 1) of a reader's emailed copy. The
-// plan wrote it TranscriptDeliveryID(room, key)+":"+part; it is joined with "p" instead,
-// because a colon in a bare row id is read as a concept separator: the engine composes
-// "<concept>:<id>" only for an id without one (memql resolveFullId), so a receipt keyed with a
-// colon would be written and looked up under different ids. Letters and digits only, like the
-// delivery id it extends.
+// transcriptPartKey is the receipt key of one part (from 1) of a reader's emailed copy:
+// callrules.TranscriptPartReceiptID, which says why it is joined with "p" and not the plan's
+// ":", and which component/retention derives too, to delete every part's receipt at the
+// transcript's deadline.
 func transcriptPartKey(room, key string, part int) string {
-	return fmt.Sprintf("%sp%d", callrules.TranscriptDeliveryID(room, key), part)
+	return callrules.TranscriptPartReceiptID(room, key, part)
+}
+
+// transcriptPartFingerprint is the fingerprint a part's receipt keeps (mailPart): a SHA-256 over
+// the part's receipt key, its number, the number of parts in its copy and the composition
+// version, never over its subject or body, which hold the call's words, names and times (owner
+// decision 2: nothing derived from a transcript's words outlives its 30-day deadline; M6 of the
+// E8 review). A closed transcript's lines are fixed, so a part composed again from them has the
+// same bytes unless the composition changed, which transcriptPartComposition names; telling
+// that apart is all the fingerprint is for (deliverMail sets Revised when it differs). Every
+// field is letters and digits, so the NUL separators cannot be forged.
+func transcriptPartFingerprint(key string, part, count int) string {
+	digest := sha256.Sum256([]byte("memql.calls.transcript-part.v1\x00" + transcriptPartComposition + "\x00" + key + "\x00" + strconv.Itoa(part) + "\x00" + strconv.Itoa(count)))
+	return hex.EncodeToString(digest[:])
 }
 
 // transcriptEnd is the end a transcript's close records and the moment it closes (the file
@@ -253,18 +365,33 @@ func transcriptStillReads(t *transcriptState, key string) bool {
 }
 
 // DeliverTranscripts is one pass (the file note): every transcript with work left, closed when
-// due and its requested copies sent, and the transcripts the native purge has work on, as
-// {purges: [{siteId, roomId}]} -- an empty list, never null. It answers an error only beside
-// that answer: when the due set cannot be read at all the answer is nil; otherwise the error
-// joins what failed for single transcripts, each already logged, and the answer still holds
-// every purge, so the automation purges the rest.
+// due, then its requested copies sent while the send window lasts, and the transcripts the
+// native purge has work on, as {purges: [{siteId, roomId}]} -- an empty list, never null. It
+// answers an error only beside that answer: when the due set cannot be read at all the answer
+// is nil; otherwise the error joins what failed for single transcripts, each already logged,
+// and the answer still holds every purge, so the automation purges the rest.
+//
+// TWO HALVES, CLOSES FIRST (M5 of the E8 review, the file note's "A bounded pass"): the first
+// half reads every page of the due set and closes and plans each transcript, sending nothing;
+// the second sends the planned copies, starting none once transcriptSendWindow of the pass has
+// gone. A slow or hanging provider therefore delays no close, and the purges are answered
+// within the pass. A stopped pass (ctx) is asked at every transcript, in either half; a
+// transcript the first half did not reach still has its purge answered, decided from the
+// listing.
 func (s *Service) DeliverTranscripts(ctx context.Context) (map[string]any, error) {
+	start := s.now()
 	purges := []map[string]any{}
 	var failures []error
+	var stopped error
+	failed := func(room string, err error) {
+		s.logger.Warn("calls: a transcript could not be closed or sent; the next pass tries again", "component", pluginName, "room", room, "reason", failureReason(err))
+		failures = append(failures, fmt.Errorf("calls: transcript of room %q: %w", room, err))
+	}
+	var plans []*transcriptPlan
 	cursor := ""
 	for page := 0; ; page++ {
 		if err := ctx.Err(); err != nil {
-			failures = append(failures, err)
+			stopped = err
 			break
 		}
 		states, skipped, next, err := s.store.transcriptsDue(ctx, cursor)
@@ -280,13 +407,22 @@ func (s *Service) DeliverTranscripts(ctx context.Context) (map[string]any, error
 			failures = append(failures, fmt.Errorf("calls: the transcript state of room %q could not be read", room))
 		}
 		for _, listed := range states {
-			purge, err := s.deliverTranscript(ctx, listed)
+			if err := ctx.Err(); err != nil {
+				stopped = err
+				if transcriptPurgeDue(listed, start) {
+					purges = append(purges, map[string]any{"siteId": listed.SiteID, "roomId": listed.RoomID})
+				}
+				continue
+			}
+			plan, purge, err := s.planTranscript(ctx, listed, start)
 			if purge {
 				purges = append(purges, map[string]any{"siteId": listed.SiteID, "roomId": listed.RoomID})
 			}
 			if err != nil {
-				s.logger.Warn("calls: a transcript could not be closed or sent; the next pass tries again", "component", pluginName, "room", listed.RoomID, "reason", failureReason(err))
-				failures = append(failures, fmt.Errorf("calls: transcript of room %q: %w", listed.RoomID, err))
+				failed(listed.RoomID, err)
+			}
+			if plan != nil && len(plan.copies) > 0 {
+				plans = append(plans, plan)
 			}
 		}
 		if next == "" {
@@ -294,32 +430,49 @@ func (s *Service) DeliverTranscripts(ctx context.Context) (map[string]any, error
 		}
 		cursor = next
 	}
+	for _, plan := range plans {
+		if err := ctx.Err(); err != nil {
+			stopped = err
+			break
+		}
+		if !transcriptSendWindowOpen(s.now(), start) {
+			break // the rest wait, pending and unchanged, for the next pass
+		}
+		owner, room := plan.state.OwnerUserID, plan.state.RoomID
+		sent, err := s.sendTranscriptCopies(ctx, plan, start)
+		if sent {
+			err = errors.Join(err, s.settleTranscriptDue(ctx, owner, room))
+		}
+		if err != nil {
+			failed(room, err)
+		}
+	}
+	if stopped != nil {
+		failures = append(failures, stopped)
+	}
 	return map[string]any{"purges": purges}, errors.Join(failures...)
 }
 
-// deliverTranscript is one transcript's turn of the pass (the file note): whether the purge has
-// work on it, decided from the newest state read, and what failed. A transcript whose close is
-// not due yet is decided from the listed state and a fresh read of its room, without its gate.
-func (s *Service) deliverTranscript(ctx context.Context, listed *transcriptState) (bool, error) {
-	purge := transcriptPurgeDue(listed, s.now())
+// planTranscript is one transcript's turn in the first half of the pass: closed when due, its
+// requests' reader rule decided (closeAndPlan), and whether the purge has work on it, decided
+// from the newest state read. A transcript whose close is not due yet is decided from the listed
+// state and a fresh read of its room, without its gate, and has nothing to send.
+func (s *Service) planTranscript(ctx context.Context, listed *transcriptState, start time.Time) (*transcriptPlan, bool, error) {
+	purge := transcriptPurgeDue(listed, start)
 	if listed.Status != "closed" {
 		room, err := s.store.roomByID(memql.ContextWithFreshRead(ctx), listed.OwnerUserID, listed.RoomID)
 		if err != nil {
-			return purge, err
+			return nil, purge, err
 		}
 		if _, closeAt := transcriptEnd(listed, room); s.now().Before(closeAt) {
-			return purge, nil
+			return nil, purge, nil
 		}
 	}
 	plan, err := s.closeAndPlan(ctx, listed)
 	if err != nil || plan == nil {
-		return purge, err
+		return nil, purge, err
 	}
-	sent, sendErr := s.sendTranscriptCopies(ctx, plan)
-	if !sent {
-		return plan.purge, sendErr
-	}
-	return plan.purge, errors.Join(sendErr, s.settleTranscriptDue(ctx, listed.OwnerUserID, listed.RoomID))
+	return plan, plan.purge, nil
 }
 
 // transcriptPlan is what one transcript's turn decided under its room gate: the state as
@@ -542,12 +695,14 @@ func (s *Service) settleTranscriptDue(ctx context.Context, owner, roomID string)
 }
 
 // sendTranscriptCopies sends the plan's requests whose time has come (the file note, "The
-// email"), and says whether any was tried, so a pass that only found requests waiting for
-// their next attempt does not take the room's gate again: the lines are read once, outside
-// every gate (they are fixed from the close on), and composed once; each request then gets
-// its own address on the same parts.
-func (s *Service) sendTranscriptCopies(ctx context.Context, plan *transcriptPlan) (bool, error) {
-	t, now := plan.state, s.now()
+// email"), for the pass that started at start, and says whether any was tried, so a pass that
+// only found requests waiting for their next attempt does not take the room's gate again: the
+// lines are read once, outside every gate (they are fixed from the close on), and composed once;
+// each request then gets its own address on the same parts. No copy starts once the pass's send
+// window has gone (the file note, "A bounded pass"); one that has started finishes its parts,
+// which were reserved together.
+func (s *Service) sendTranscriptCopies(ctx context.Context, plan *transcriptPlan, start time.Time) (bool, error) {
+	t := plan.state
 	// The retry window runs from the close. A closed state always records when it closed; one
 	// that does not is measured from its newest write, never from the zero time, which would
 	// end every request at once.
@@ -558,18 +713,27 @@ func (s *Service) sendTranscriptCopies(ctx context.Context, plan *transcriptPlan
 	windowEnd := closedAt.Add(callrules.TranscriptMailRetryWindow)
 	var due []*transcriptDelivery
 	for _, d := range plan.copies {
-		if d.NextAttemptAt.IsZero() || !now.Before(d.NextAttemptAt) || !now.Before(windowEnd) {
+		if transcriptAttemptDue(d.NextAttemptAt, start) || !start.Before(windowEnd) {
 			due = append(due, d)
 		}
 	}
 	if len(due) == 0 {
 		return false, nil
 	}
+	var failures []error
+	if t.LastSequence > 0 {
+		// Reading the lines costs a read per hundred sequences; with no sequence there is
+		// nothing to read, and the copies end not_sent below.
+		rest, err := s.waitForTranscriptBudget(ctx, t, due, start, windowEnd)
+		if len(rest) == 0 {
+			return true, err
+		}
+		due, failures = rest, append(failures, err)
+	}
 	lines, err := s.transcriptMailLines(ctx, t.OwnerUserID, t)
 	if err != nil {
-		return true, err
+		return true, errors.Join(append(failures, err)...)
 	}
-	var failures []error
 	if len(lines) == 0 {
 		// Step 2: nothing to send, ever.
 		for _, d := range due {
@@ -586,9 +750,55 @@ func (s *Service) sendTranscriptCopies(ctx context.Context, plan *transcriptPlan
 	}
 	parts := composeTranscriptMail(callTitle(title, opened), opened, t.EndedAt, t.Gaps, len(t.Removals), lines)
 	for _, d := range due {
-		failures = append(failures, s.sendTranscriptCopy(ctx, t, d, parts, windowEnd))
+		if err := ctx.Err(); err != nil {
+			failures = append(failures, err)
+			break
+		}
+		if !transcriptSendWindowOpen(s.now(), start) {
+			break // the rest wait, pending and unchanged, for the next pass
+		}
+		failures = append(failures, s.sendTranscriptCopy(ctx, t, d, parts, windowEnd, start))
 	}
 	return true, errors.Join(failures...)
+}
+
+// waitForTranscriptBudget is N4 of the E8 review: when the site's transcript budget has no
+// attempt left, a copy nothing of which has been tried -- its first part has no receipt, or one
+// the provider did not accept -- can only wait, since every one of its parts needs the budget; it
+// is scheduled now (retryTranscriptDelivery, honouring a wait the provider named, M4), as the
+// refused reservation would schedule it, without the transcript's lines being read and composed
+// for it. Parts are sent in order, so a first part not taken means no later part was tried. The
+// copies it does not schedule are answered: every one when the budget has room or the retry
+// window is over (the window's end needs each part's receipt), and otherwise those a part of
+// which was tried, whose receipts may still settle the copy without the budget.
+func (s *Service) waitForTranscriptBudget(ctx context.Context, t *transcriptState, due []*transcriptDelivery, start, windowEnd time.Time) ([]*transcriptDelivery, error) {
+	if !start.Before(windowEnd) {
+		return due, nil
+	}
+	owner := t.OwnerUserID
+	fresh := memql.ContextWithFreshRead(ctx)
+	now := s.now()
+	budget, err := s.mailBudget(fresh, transcriptMailPolicy, callrules.SiteRef{SiteID: t.SiteID, OwnerUserID: owner}, now)
+	if err != nil {
+		return due, err
+	}
+	if budget.admits(transcriptMailPolicy, 1, now) == nil {
+		return due, nil
+	}
+	var rest []*transcriptDelivery
+	var failures []error
+	for _, d := range due {
+		first, err := s.store.invitationByID(fresh, owner, transcriptPartKey(t.RoomID, d.KeyID, 1))
+		switch {
+		case err != nil:
+			failures = append(failures, err)
+		case first == nil || first.Status == "retryable":
+			failures = append(failures, s.retryTranscriptDelivery(ctx, owner, t.RoomID, d.ID, d.Parts, start, transcriptProviderWait(first, start)))
+		default:
+			rest = append(rest, d)
+		}
+	}
+	return rest, errors.Join(failures...)
 }
 
 // transcriptMailLines is every line a copy holds: the saved segments 1..LastSequence, read by
@@ -623,10 +833,11 @@ func (s *Service) transcriptMailLines(ctx context.Context, owner string, t *tran
 	return lines, nil
 }
 
-// sendTranscriptCopy is steps 3 to 5 of the file note for one request: what its parts'
-// receipts say, the retry window, the request's retry time, one reservation for the parts still
-// to send, and the sends, in order, each through the receipt path.
-func (s *Service) sendTranscriptCopy(ctx context.Context, t *transcriptState, d *transcriptDelivery, parts []email.Message, windowEnd time.Time) error {
+// sendTranscriptCopy is steps 3 to 5 of the file note for one request, in the pass that started
+// at start: what its parts' receipts say, the retry window, the request's retry time, a wait the
+// provider named, one reservation for the parts still to send, and the sends, in order, each
+// through the receipt path.
+func (s *Service) sendTranscriptCopy(ctx context.Context, t *transcriptState, d *transcriptDelivery, parts []email.Message, windowEnd, start time.Time) error {
 	owner, roomID, key := t.OwnerUserID, t.RoomID, d.KeyID
 	site := callrules.SiteRef{SiteID: t.SiteID, OwnerUserID: owner}
 	finish := func(status string, accepted int) error {
@@ -638,10 +849,12 @@ func (s *Service) sendTranscriptCopy(ctx context.Context, t *transcriptState, d 
 		s.logger.Warn("calls: a transcript email address no longer opens; the request ends not sent", "component", pluginName, "room", roomID)
 		return finish("not_sent", 0)
 	}
-	if len(parts) > transcriptMailPolicy.SiteMinute || len(parts) > transcriptMailPolicy.SiteDay {
-		// The parts are reserved together; more than one window holds can never be. The bounds
-		// (segments, text, name lengths) keep a copy far below this, so this guards a change to
-		// them rather than any transcript a call can save.
+	if len(parts) > callrules.TranscriptMailPartLimit || len(parts) > transcriptMailPolicy.SiteMinute || len(parts) > transcriptMailPolicy.SiteDay {
+		// The parts are reserved together, so more than one window holds can never be sent; and
+		// the deadline purge derives a copy's part receipts up to TranscriptMailPartLimit, so a
+		// receipt past it would outlive the transcript. Refused before any receipt is written.
+		// The bounds (segments, text, name lengths) keep a copy far below this, so this guards a
+		// change to them rather than any transcript a call can save.
 		return finish("not_sent", 0)
 	}
 	// authorize is asked before and after each part's receipt is written, under the room gate
@@ -670,14 +883,17 @@ func (s *Service) sendTranscriptCopy(ctx context.Context, t *transcriptState, d 
 	send := func(i int) (callrules.InviteResult, error) {
 		message := parts[i]
 		message.To = address
-		return s.deliverMail(ctx, transcriptMailPolicy, site, roomID, roomGate(roomID), transcriptPartKey(roomID, key, i+1), true, authorize, func(context.Context) (email.Message, error) { return message, nil })
+		partKey := transcriptPartKey(roomID, key, i+1)
+		return s.deliverMail(ctx, transcriptMailPolicy, site, roomID, roomGate(roomID), partKey, &mailPart{Fingerprint: transcriptPartFingerprint(partKey, i+1, len(parts))}, authorize, func(context.Context) (email.Message, error) { return message, nil })
 	}
 	// Step 3: what each part's receipt says. A receipt that is attempting or unknown is
 	// answered from (deliverMail replays it, sending nothing); no receipt, or a retryable one,
-	// is a part still to send.
+	// is a part still to send, and a retryable one whose provider named a wait still running
+	// holds the copy until then (notBefore).
 	fresh := memql.ContextWithFreshRead(ctx)
 	accepted, captured := 0, 0
 	var todo []int
+	var notBefore time.Time
 	for i := range parts {
 		r, err := s.store.invitationByID(fresh, owner, transcriptPartKey(roomID, key, i+1))
 		if err != nil {
@@ -686,6 +902,9 @@ func (s *Service) sendTranscriptCopy(ctx context.Context, t *transcriptState, d 
 		switch {
 		case r == nil || r.Status == "retryable":
 			todo = append(todo, i)
+			if wait := transcriptProviderWait(r, start); wait.After(notBefore) {
+				notBefore = wait
+			}
 			continue
 		case r.Status == "sent" || r.Status == "captured":
 		default:
@@ -715,35 +934,51 @@ func (s *Service) sendTranscriptCopy(ctx context.Context, t *transcriptState, d 
 	if len(todo) == 0 {
 		return whole()
 	}
-	now := s.now()
-	// Step 4: the retry window.
-	if !now.Before(windowEnd) {
+	// Step 4: the retry window, and the request's own retry time (the caller passes only due
+	// requests and those whose window is over; this keeps the rule beside the send).
+	if !start.Before(windowEnd) {
 		return finish("not_sent", accepted)
 	}
-	if !d.NextAttemptAt.IsZero() && now.Before(d.NextAttemptAt) {
+	if !transcriptAttemptDue(d.NextAttemptAt, start) {
 		return nil
+	}
+	// A WAIT THE PROVIDER NAMED IS NOT SPENT (M4 of the E8 review): a part whose receipt holds a
+	// RetryAt still running (a throttle's Retry-After) cannot be sent before it -- deliverMail
+	// would refuse it locally -- so the copy waits for the later of its schedule and that wait,
+	// and nothing is reserved for it now. Invitations ask RetryAt before their budget the same way.
+	if !notBefore.IsZero() {
+		return s.retryTranscriptDelivery(ctx, owner, roomID, d.ID, accepted, start, notBefore)
 	}
 	// Step 5: one reservation for every part still to send, then the parts in order.
 	if s.invitationSender == nil {
-		return s.retryTranscriptDelivery(ctx, owner, roomID, d.ID, accepted)
+		return s.retryTranscriptDelivery(ctx, owner, roomID, d.ID, accepted, start, time.Time{})
 	}
 	if _, err := email.ResolveDeliverySender(fresh, s.invitationSender(), email.SendAs{}); err != nil {
-		return s.retryTranscriptDelivery(ctx, owner, roomID, d.ID, accepted)
+		return s.retryTranscriptDelivery(ctx, owner, roomID, d.ID, accepted, start, time.Time{})
 	}
 	if err := s.reserveMail(ctx, transcriptMailPolicy, site, len(todo)); err != nil {
 		var limited *callrules.InvitationLimit
 		if !errors.As(err, &limited) {
 			return err
 		}
-		return s.retryTranscriptDelivery(ctx, owner, roomID, d.ID, accepted)
+		return s.retryTranscriptDelivery(ctx, owner, roomID, d.ID, accepted, start, time.Time{})
 	}
 	for _, i := range todo {
 		got, err := send(i)
 		if err != nil {
+			if errors.Is(err, errMailRefused) {
+				// REFUSED FOR GOOD (M4 of the E8 review): the provider did not take the part and
+				// says these bytes would be refused again, so a day of retries would only spend
+				// the site's budget and the provider's patience. The copy ends not_sent now, its
+				// address cleared; parts already taken stay counted. The reader can download the
+				// transcript from History.
+				s.logger.Warn("calls: the mail provider refused a transcript email for good; the request ends not sent", "component", pluginName, "room", roomID)
+				return finish("not_sent", accepted)
+			}
 			// Not taken this time -- the provider refused the part (its receipt says retryable),
 			// the provider was busy, or the request changed under the send -- so the request
 			// waits for its next attempt; a request no longer pending is left as it stands.
-			return errors.Join(s.retryTranscriptDelivery(ctx, owner, roomID, d.ID, accepted), transcriptSendError(err))
+			return errors.Join(s.retryTranscriptDelivery(ctx, owner, roomID, d.ID, accepted, start, time.Time{}), transcriptSendError(err))
 		}
 		switch got.Status {
 		case "sent":
@@ -752,18 +987,61 @@ func (s *Service) sendTranscriptCopy(ctx context.Context, t *transcriptState, d 
 		case "pending":
 			return nil
 		default:
-			// Unknown: unless the part's final status was merely not written (the receipt is
-			// still a fresh attempt, which a later pass decides from the provider's record), the
-			// outcome cannot be known, and no later part is sent.
-			r, err := s.store.invitationByID(memql.ContextWithFreshRead(ctx), owner, transcriptPartKey(roomID, key, i+1))
-			if err == nil && r != nil && r.Status == "attempting" && s.now().Sub(r.AttemptedAt) < invitationSendLimit {
+			outcome, err := s.lostPartOutcome(ctx, owner, transcriptPartKey(roomID, key, i+1), func() (callrules.InviteResult, error) { return send(i) })
+			switch {
+			case err != nil:
+				return err
+			case outcome == "pending":
 				return nil
+			case outcome == "captured":
+				captured++
+			case outcome != "sent":
+				return finish("uncertain", accepted)
 			}
-			return finish("uncertain", accepted)
 		}
 		accepted++
 	}
 	return whole()
+}
+
+// lostPartOutcome decides a part whose send answered "unknown", from its receipt read again
+// (M3 of the E8 review): "sent" or "captured" when the part is to be counted as taken, "pending"
+// when the request is to stay as it is for a later pass, "uncertain" when the copy ends so.
+// deliverMail answers "unknown" when the provider's answer said nothing, and also when the
+// provider answered but the finalization's gate, its read or its write failed, which leaves the
+// receipt "attempting"; the receipt tells the two apart.
+//
+//   - Still attempting, whatever the attempt's age: only the final status was lost. The
+//     request stays pending, and the next pass answers the part from its receipt
+//     (invitationReplay), which asks the provider's own record (email.DeliveryOutcomes) once the
+//     attempt can no longer be in flight: sent if the provider took it, unknown -- the copy then
+//     uncertain -- if it cannot say.
+//   - A re-read that fails: the same, the error going to the pass's log.
+//   - Sent or captured: the final status landed after all.
+//   - Unknown: the provider's answer itself said nothing. Its record is asked once more before
+//     the copy ends uncertain (replay: the receipt is not retryable, so deliverMail sends nothing
+//     and answers from the record), and a part the record says the provider took counts as sent.
+//   - No receipt, or another status, which no writer leaves after an attempt: uncertain, never a
+//     resend.
+//
+// No path sends the part again: the copy is never sent twice.
+func (s *Service) lostPartOutcome(ctx context.Context, owner, partKey string, replay func() (callrules.InviteResult, error)) (string, error) {
+	r, err := s.store.invitationByID(memql.ContextWithFreshRead(ctx), owner, partKey)
+	switch {
+	case err != nil:
+		return "pending", err
+	case r == nil:
+		return "uncertain", nil
+	case r.Status == "attempting":
+		return "pending", nil
+	case r.Status == "sent" || r.Status == "captured":
+		return r.Status, nil
+	case r.Status == "unknown":
+		if got, err := replay(); err == nil && (got.Status == "sent" || got.Status == "captured") {
+			return got.Status, nil
+		}
+	}
+	return "uncertain", nil
 }
 
 // transcriptSendError is what a part's refused send reports to the pass's log: a provider
@@ -786,12 +1064,18 @@ func (s *Service) finishTranscriptDelivery(ctx context.Context, owner, roomID, i
 	})
 }
 
-// retryTranscriptDelivery makes a pending request wait for its next attempt
-// (transcriptRetryDelay), recording the parts the provider has taken so far.
-func (s *Service) retryTranscriptDelivery(ctx context.Context, owner, roomID, id string, accepted int) error {
-	return s.updatePendingDelivery(ctx, owner, roomID, id, func(d *transcriptDelivery, now time.Time) {
+// retryTranscriptDelivery makes a pending request wait for its next attempt, recording the parts
+// the provider has taken so far: transcriptRetryDelay after the start of the pass that tried it
+// (every stamp of a pass is reckoned from its start, so the retry names the pass it is due in,
+// transcriptAttemptDue; M1 of the E8 review), or notBefore when that is later (a wait the
+// provider named, transcriptProviderWait; M4).
+func (s *Service) retryTranscriptDelivery(ctx context.Context, owner, roomID, id string, accepted int, start, notBefore time.Time) error {
+	return s.updatePendingDelivery(ctx, owner, roomID, id, func(d *transcriptDelivery, _ time.Time) {
 		d.Attempts++
-		d.NextAttemptAt, d.Parts = now.Add(transcriptRetryDelay(d.Attempts)), accepted
+		d.NextAttemptAt, d.Parts = start.Add(transcriptRetryDelay(d.Attempts)), accepted
+		if notBefore.After(d.NextAttemptAt) {
+			d.NextAttemptAt = notBefore
+		}
 	})
 }
 
@@ -880,11 +1164,12 @@ func (s *Service) markTranscriptPurged(ctx context.Context, site, roomID string,
 // (the file note, "The email"): one part when it fits callrules.TranscriptMailPartBytes, else
 // numbered parts of whole lines, each with the same head and "Part i of n.". Every text is made
 // one line (control characters become spaces), so a word, a name or a title can never start a
-// line of its own or reach a header; times are UTC. A single line longer than a part, which the
+// line of its own or reach a header; a title and a name also lose their Unicode format
+// characters (transcriptMailLabel); times are UTC. A single line longer than a part, which the
 // bounds on a segment's text and a name's length make impossible, would be sent in a part of
 // its own.
 func composeTranscriptMail(title string, start, end time.Time, gaps []callrules.TranscriptGap, removed int, lines []callrules.TranscriptLine) []email.Message {
-	if title = transcriptMailText(title); title == "" {
+	if title = transcriptMailLabel(title); title == "" {
 		title = "Call"
 	}
 	subject := "Transcript: " + title
@@ -892,7 +1177,7 @@ func composeTranscriptMail(title string, start, end time.Time, gaps []callrules.
 	var speakers []string
 	seen := map[string]bool{}
 	for _, line := range lines {
-		speaker := transcriptMailText(line.Speaker)
+		speaker := transcriptMailLabel(line.Speaker)
 		if speaker == "" {
 			speaker = "Participant"
 		}
@@ -957,6 +1242,22 @@ func transcriptMailText(v string) string {
 		return r
 	}, strings.ToValidUTF8(v, ""))
 	return strings.Join(strings.Fields(v), " ")
+}
+
+// transcriptMailLabel is a title or a speaker's name made one line of plain text
+// (transcriptMailText) with every Unicode format character dropped as well (unicode.Cf; N2 of
+// the E8 review): a bidi override or isolate (U+202A to U+202E, U+2066 to U+2069) or a
+// zero-width character in a name would reorder or hide the text of its line in a mail client,
+// the words after the name included. The words keep theirs: a zero-width non-joiner is part of
+// how some languages are written, and a line's words come last on it, after the time and the
+// name.
+func transcriptMailLabel(v string) string {
+	return transcriptMailText(strings.Map(func(r rune) rune {
+		if unicode.Is(unicode.Cf, r) {
+			return -1
+		}
+		return r
+	}, strings.ToValidUTF8(v, "")))
 }
 
 // transcriptMailClock is an RFC 3339 time as a UTC time of day, HH:MM:SS.

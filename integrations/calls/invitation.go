@@ -21,7 +21,9 @@ import (
 //
 // A transcript email (transcript_delivery.go) is sent through the same receipt path, one
 // receipt per part, under its own mail policy (mailPolicy): its own budget row and gate,
-// its own intent prefix and retry delay, no per-room cap.
+// its own intent prefix and retry delay, no per-room cap. A part's receipt fingerprints the
+// part and never its words, and a permanent provider refusal of a part is said so (mailPart,
+// errMailRefused); an invitation's receipt and answers are unchanged.
 const (
 	invitationConcept    = "v1:calls:invitationReceipt"
 	invitationSendLimit  = 30 * time.Second
@@ -57,10 +59,19 @@ type mailPolicy struct {
 // the transcript mail beside it: the budget row is still the one whose id is the site's.
 var invitationMailPolicy = mailPolicy{Scope: "invitation", IntentPrefix: "calls-invitation-", SiteMinute: invitationSiteMinute, SiteDay: invitationSiteDay, RoomLimit: invitationRoomLimit, RetryDelay: invitationRetryDelay}
 
-// transcriptMailPolicy is the transcript emails' (transcript_delivery.go). Its retry delay is
-// the shortest wait of the delivery's own retry schedule, so a part the provider did not
-// accept is never held past the delivery's next attempt.
-var transcriptMailPolicy = mailPolicy{Scope: "transcript", IntentPrefix: "calls-transcript-", SiteMinute: callrules.TranscriptMailSiteMinute, SiteDay: callrules.TranscriptMailSiteDay, RoomLimit: 0, RetryDelay: time.Minute}
+// transcriptMailPolicy is the transcript emails' (transcript_delivery.go).
+//
+// ITS RECEIPT WAIT IS ZERO (E8 fix round; the brief first gave it a minute). The delivery's own
+// schedule paces a part the provider did not accept (transcriptRetryDelay: 1, 2, 4 and 8
+// minutes, then every 15), and the pass reckons that schedule from the start of each pass
+// (M1 of the E8 review); a receipt is written mid-pass, so a minute's wait from that moment
+// would still be running when the pass a minute on reached the part, which would then either
+// be refused locally after its budget was reserved or wait a step of the schedule more (M4).
+// So a refused part's receipt waits only when the provider itself named a wait (a throttle's
+// Retry-After, which deliverMail writes as RetryAt), and the pass reserves no budget for a part
+// until that wait is over. Invitations keep their 30 seconds: there a person, not a schedule,
+// decides when to try again.
+var transcriptMailPolicy = mailPolicy{Scope: "transcript", IntentPrefix: "calls-transcript-", SiteMinute: callrules.TranscriptMailSiteMinute, SiteDay: callrules.TranscriptMailSiteDay, RoomLimit: 0, RetryDelay: 0}
 
 // siteGate is the gate a policy's budget row is read and written under: the invitations'
 // gate keeps its name; another scope gets its own, so the two kinds of mail never wait on
@@ -144,20 +155,51 @@ func withTranscribedCallLine(message email.Message) email.Message {
 // under policy, spending one attempt of its budget. Callers supply the authority check for
 // their particular link and revision.
 func (s *Service) deliverInvitation(ctx context.Context, policy mailPolicy, site callrules.SiteRef, target, targetGate, key string, authorize func(context.Context) error, build func(context.Context) (email.Message, error)) (callrules.InviteResult, error) {
-	return s.deliverMail(ctx, policy, site, target, targetGate, key, false, authorize, build)
+	return s.deliverMail(ctx, policy, site, target, targetGate, key, nil, authorize, build)
 }
+
+// mailPart is what a transcript part's send tells deliverMail (transcript_delivery.go); nil for
+// an invitation or a booking confirmation, whose budget each send spends and whose receipt
+// fingerprints the message itself.
+//
+// A part is PREPAID: its policy's budget was reserved for every part of its email together
+// (reserveMail) before the first part. And its receipt's fingerprint is Fingerprint, taken over
+// the part's identity (transcriptPartFingerprint), never over its subject or body: a receipt
+// outlives its send, and nothing derived from a transcript's words may outlive the
+// transcript's 30-day deadline (owner decision 2; the deadline purge deletes the receipts too,
+// component/retention calls_transcripts.go). A closed transcript's lines are fixed, so a part's
+// words cannot change between its attempts; the fingerprint changes only with what decides the
+// bytes, the composition (transcriptPartComposition).
+type mailPart struct {
+	Fingerprint string
+}
+
+// errMailRefused is a provider's refusal of a transcript part for good: it did not accept the
+// message and says these bytes would be refused again (email.SendError Permanent and
+// NotAccepted, a 4xx other than a throttle or a timeout). The transcript pass ends that copy
+// not_sent at once rather than spend its budget on a day of retries that cannot succeed (M4 of
+// the E8 review). It is callrules.ErrInvitationUnavailable to anyone who asks (errors.Is), and
+// deliverMail answers it for a transcript part only: an invitation or a booking confirmation
+// refused for good answers callrules.ErrInvitationUnavailable itself, exactly as before, and its
+// person decides whether to try again (TestInvitationPermanentRefusalIsUnchanged).
+var errMailRefused = fmt.Errorf("%w: the provider refused this message for good", callrules.ErrInvitationUnavailable)
 
 // deliverMail is the one receipt path every call email takes (the file note): the receipt
 // keyed by key is written "attempting" before the provider is asked, and a receipt that is
 // not "retryable" is answered from (invitationReplay) and never sent again.
 //
-// PREPAID is the transcript parts' case (transcript_delivery.go): their policy's budget was
-// reserved for every part of the email together (reserveMail) before the first part, so a
-// long transcript is never split across budget windows. A prepaid send reads and writes no
-// budget row, takes no site gate and asks no room cap; everything else -- the receipt, the
-// authority check before and after "attempting", the provider reservation, the
-// finalization -- is the same path.
-func (s *Service) deliverMail(ctx context.Context, policy mailPolicy, site callrules.SiteRef, target, targetGate, key string, prepaid bool, authorize func(context.Context) error, build func(context.Context) (email.Message, error)) (callrules.InviteResult, error) {
+// A TRANSCRIPT PART (part non-nil, transcript_delivery.go) differs in three ways and no other:
+//   - it is prepaid: its policy's budget was reserved for every part of the email together
+//     (reserveMail) before the first part, so a long transcript is never split across budget
+//     windows, and a part's send reads and writes no budget row, takes no site gate and asks no
+//     room cap;
+//   - its receipt fingerprints the part's identity (mailPart.Fingerprint), never its words;
+//   - a refusal the provider says is permanent answers errMailRefused, which ends the copy.
+//
+// Everything else -- the receipt, the authority check before and after "attempting", the
+// provider reservation, the finalization -- is the same path.
+func (s *Service) deliverMail(ctx context.Context, policy mailPolicy, site callrules.SiteRef, target, targetGate, key string, part *mailPart, authorize func(context.Context) error, build func(context.Context) (email.Message, error)) (callrules.InviteResult, error) {
+	prepaid := part != nil
 	keys := []string{targetGate, invitationGate(key)}
 	if !prepaid {
 		keys = append(keys, policy.siteGate(site.SiteID))
@@ -221,6 +263,11 @@ func (s *Service) deliverMail(ctx context.Context, policy mailPolicy, site callr
 	}
 	message.IntentID = policy.IntentPrefix + key
 	digest := callrules.InvitationFingerprint(message.Subject, message.TextBody, message.HTMLBody)
+	if part != nil {
+		// A transcript part's receipt keeps no hash of its words (mailPart): its fingerprint
+		// names the part and its composition, which is all Revised needs to tell.
+		digest = part.Fingerprint
+	}
 	message.Revised = prior != nil && prior.Fingerprint != digest
 	// Reserve the provider before committing attempting: a busy provider gate means
 	// no attempt began, and must not strand a receipt that replay cannot safely send.
@@ -309,6 +356,12 @@ func (s *Service) deliverMail(ctx context.Context, policy mailPolicy, site callr
 		return callrules.InviteResult{Status: "unknown"}, nil
 	}
 	if status == "retryable" {
+		// The receipt says retryable either way: the provider did not take the message. Only a
+		// transcript part is told that the refusal is for good (errMailRefused), so its pass
+		// ends the copy; an invitation answers as it always has.
+		if part != nil && email.IsPermanent(sendErr) {
+			return callrules.InviteResult{}, errMailRefused
+		}
 		return callrules.InviteResult{}, callrules.ErrInvitationUnavailable
 	}
 	return callrules.InviteResult{Status: status}, nil

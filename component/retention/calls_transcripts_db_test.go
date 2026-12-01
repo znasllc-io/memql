@@ -106,6 +106,23 @@ func transcriptDeliveryFields(room, key, status string) map[string]any {
 	return fields
 }
 
+// transcriptReceiptFields is a v1:calls:invitationReceipt version as the calls store writes one
+// (writeInvitation): the binding, and a fingerprint, a status and an attempt time; no address,
+// link or words.
+func transcriptReceiptFields(room, status string) map[string]any {
+	fields := transcriptRowFieldsFor(room)
+	for k, v := range map[string]any{"status": status, "fingerprint": strings.Repeat("ab", 32), "attemptedAt": "2026-10-30T10:40:00Z"} {
+		fields[k] = v
+	}
+	return fields
+}
+
+// putTranscriptReceipt writes one version of the receipt of one part of a Callkey's emailed copy,
+// under the id the send derives (callrules.TranscriptPartReceiptID).
+func (f *fixture) putTranscriptReceipt(t *testing.T, room, key string, part int, age time.Duration, status string) string {
+	return f.putTranscriptRow(t, "MemoryNodes", callsInvitationReceiptConcept, callrules.TranscriptPartReceiptID(room, key, part), age, transcriptReceiptFields(room, status))
+}
+
 func (f *fixture) putTranscriptState(t *testing.T, room string, age time.Duration, fields map[string]any) string {
 	return f.putTranscriptRow(t, "MemoryNodes", callsTranscriptStateConcept, room, age, fields)
 }
@@ -197,6 +214,67 @@ func TestCallTranscriptPurgeDeletesEveryVersionAtTheDeadline(t *testing.T) {
 	require.NoError(t, err, "a purged transcript asked again is nothing to do")
 	require.Empty(t, keys)
 	require.Zero(t, report.Deleted)
+}
+
+// NOTHING DERIVED FROM A TRANSCRIPT'S WORDS OUTLIVES ITS DEADLINE (owner decision 2; E8 fix round,
+// M6): at the deadline the purge also deletes every version of the receipt of every part of
+// every emailed copy -- found by the id the send derives from the room, a Callkey on the state's
+// email list and the part, up to callrules.TranscriptMailPartLimit -- so no receipt of the call
+// is left. An invitation's receipt for the same call (no word of the transcript went into it)
+// and another call's part receipts stay; before the deadline nothing goes.
+func TestCallTranscriptPurgeDeletesThePartReceiptsAtTheDeadline(t *testing.T) {
+	f := transcriptRetentionFixture(t)
+	ctx := context.Background()
+	deadline := f.now.Add(time.Second)
+	room, other := "room-e7", "room-kept"
+	f.putTranscriptState(t, room, 2*time.Hour, transcriptStateFields(room, "closed", deadline, 1, []string{"key-a", "key-b", "key-never-sent"}, nil))
+	f.putTranscriptSegment(t, room, 1, "key-a", 3*time.Hour)
+	f.putTranscriptDelivery(t, room, "key-a", "sent", 2*time.Hour)
+	f.putTranscriptDelivery(t, room, "key-b", "uncertain", 2*time.Hour)
+	receipts := []string{
+		f.putTranscriptReceipt(t, room, "key-a", 1, 3*time.Hour, "attempting"),
+		f.putTranscriptReceipt(t, room, "key-a", 2, 3*time.Hour, "attempting"),
+		f.putTranscriptReceipt(t, room, "key-b", callrules.TranscriptMailPartLimit, 3*time.Hour, "unknown"),
+	}
+	// A second version of two of them: every version names the call and when a copy went.
+	f.putTranscriptReceipt(t, room, "key-a", 1, 150*time.Minute, "sent")
+	f.putTranscriptReceipt(t, room, "key-a", 2, 150*time.Minute, "sent")
+	kept := []string{
+		f.putTranscriptRow(t, "MemoryNodes", callsInvitationReceiptConcept, "invite"+strings.Repeat("0", 58), time.Hour, transcriptReceiptFields(room, "sent")),
+		f.putTranscriptReceipt(t, other, "key-a", 1, time.Hour, "sent"),
+	}
+
+	var report Report
+	_, err := f.sweep.purgeCallTranscript(ctx, transcriptTestSite, room, f.now, false, &report)
+	require.NoError(t, err)
+	require.Zero(t, report.Deleted, "before the deadline nothing goes")
+	for _, id := range receipts {
+		require.NotEmpty(t, f.versionsOf(t, id))
+	}
+
+	report = Report{}
+	_, err = f.sweep.purgeCallTranscript(ctx, transcriptTestSite, room, deadline, true, &report)
+	require.NoError(t, err)
+	require.Zero(t, report.Deleted)
+	for _, id := range receipts {
+		require.NotEmpty(t, f.versionsOf(t, id), "a dry run deleted %s", id)
+	}
+
+	report = Report{}
+	keys, err := f.sweep.purgeCallTranscript(ctx, transcriptTestSite, room, deadline, false, &report)
+	require.NoError(t, err)
+	require.Empty(t, keys)
+	require.Equal(t, 1+1+2+5, report.Deleted, "the state, one segment, two deliveries and five receipt versions")
+	for _, id := range receipts {
+		require.Empty(t, f.versionsOf(t, id), "%s outlived its transcript", id)
+	}
+	for _, id := range kept {
+		require.NotEmpty(t, f.versionsOf(t, id), "%s is no part of the purged transcript's copies", id)
+	}
+	var left int
+	require.NoError(t, f.db.QueryRowContext(ctx, `SELECT count(*) FROM "MemoryNodes" WHERE concept=? AND payload->>'roomId'=? AND id LIKE ?`, callsInvitationReceiptConcept, "v1:calls:room:"+room, callsInvitationReceiptConcept+":tdel%").Scan(&left))
+	require.Zero(t, left, "no receipt of the call's emailed copies remains")
+	require.Contains(t, f.invalidated, callsInvitationReceiptConcept)
 }
 
 // "Remove my words" deletes every version of the removed Callkey's segments up to the
@@ -395,13 +473,14 @@ func TestCallTranscriptPurgeIsRefusedToOtherCallers(t *testing.T) {
 }
 
 // The hourly retention automation's own handler, under the maintenance principal it runs as
-// and the real concepts' row admission, deletes an expired transcript whole.
+// and the real concepts' row admission, deletes an expired transcript whole, its emailed copies'
+// part receipts included.
 func TestCallTranscriptScheduledSweepPurgesUnderTheRealAdmission(t *testing.T) {
 	f := transcriptRetentionFixture(t)
 	_, err := memql.LoadUnifiedConcepts(nil)
 	require.NoError(t, err)
 	concepts := map[string]*memorynodes.Concept{}
-	for _, name := range []string{callsTranscriptStateConcept, callsTranscriptSegmentConcept, callsTranscriptDeliveryConcept} {
+	for _, name := range []string{callsTranscriptStateConcept, callsTranscriptSegmentConcept, callsTranscriptDeliveryConcept, callsInvitationReceiptConcept} {
 		c, err := memorynodes.Get(name)
 		require.NoError(t, err)
 		concepts[name] = c
@@ -411,6 +490,7 @@ func TestCallTranscriptScheduledSweepPurgesUnderTheRealAdmission(t *testing.T) {
 		f.putTranscriptState(t, room, time.Hour, transcriptStateFields(room, "closed", f.now.Add(-time.Second), 1, []string{"key-a"}, nil)),
 		f.putTranscriptSegment(t, room, 1, "key-a", 2*time.Hour),
 		f.putTranscriptDelivery(t, room, "key-a", "sent", 2*time.Hour),
+		f.putTranscriptReceipt(t, room, "key-a", 1, 2*time.Hour, "sent"),
 	}
 	integration := &Integration{context: memql.PluginContext{
 		Concepts:          memorynodes.NewRegistry(concepts),
@@ -422,7 +502,7 @@ func TestCallTranscriptScheduledSweepPurgesUnderTheRealAdmission(t *testing.T) {
 	scheduled := auth.ContextWithAccess(context.Background(), auth.MaintenanceActor(auth.AutomationOriginEngine, "retireDeclaredConceptVersions"))
 	nodes, err := integration.sweep(scheduled, map[string]any{}, 0)
 	require.NoError(t, err)
-	require.Equal(t, 3, sweepReport(t, nodes).Deleted)
+	require.Equal(t, 4, sweepReport(t, nodes).Deleted)
 	for _, id := range ids {
 		require.Empty(t, f.versionsOf(t, id))
 	}
@@ -434,8 +514,8 @@ func TestCallTranscriptScheduledSweepPurgesUnderTheRealAdmission(t *testing.T) {
 func TestCallTranscriptPurgePreservesWhatItCannotAccountFor(t *testing.T) {
 	const room = "room-e7"
 	type world struct {
-		f                    *fixture
-		state, seg, delivery []string
+		f                             *fixture
+		state, seg, receipt, delivery []string
 	}
 	build := func(t *testing.T) world {
 		f := transcriptRetentionFixture(t)
@@ -444,6 +524,7 @@ func TestCallTranscriptPurgePreservesWhatItCannotAccountFor(t *testing.T) {
 			f.putTranscriptState(t, room, 3*time.Hour, transcriptStateFields(room, "open", time.Time{}, 0, []string{"key-a"}, nil)),
 			f.putTranscriptState(t, room, time.Hour, transcriptStateFields(room, "closed", f.now.Add(-time.Second), 2, []string{"key-a"}, nil)))
 		w.seg = append(w.seg, f.putTranscriptSegment(t, room, 1, "key-a", 2*time.Hour), f.putTranscriptSegment(t, room, 2, "key-b", 2*time.Hour))
+		w.receipt = append(w.receipt, f.putTranscriptReceipt(t, room, "key-a", 1, 2*time.Hour, "sent"))
 		w.delivery = append(w.delivery, f.putTranscriptDelivery(t, room, "key-a", "sent", 2*time.Hour))
 		return w
 	}
@@ -484,14 +565,27 @@ func TestCallTranscriptPurgePreservesWhatItCannotAccountFor(t *testing.T) {
 			mutate: func(t *testing.T, w world) {
 				w.f.putTranscriptRow(t, "MemoryNodes", callsTranscriptDeliveryConcept, callrules.TranscriptDeliveryID(room, "key-a"), time.Minute, transcriptDeliveryFields(room, "key-z", "sent"))
 			},
-			gone: []string{"segments"},
+			gone: []string{"segments", "receipts"},
 		},
 		"an older state version naming another owner": {
 			mutate: func(t *testing.T, w world) {
 				_, err := w.f.db.ExecContext(context.Background(), `UPDATE "MemoryNodes" SET payload=jsonb_set(payload,'{ownerUserId}','"someone-else"') WHERE id=? AND "createdAt"=?`, w.state[0], w.f.now.Add(-3*time.Hour))
 				require.NoError(t, err)
 			},
-			gone: []string{"segments", "deliveries"},
+			gone: []string{"segments", "receipts", "deliveries"},
+		},
+		// No copy has more parts than its budget window holds, so the purge derives receipts up to
+		// that bound; a receipt past it would be one it never finds again once the state is gone.
+		"a part receipt past the part bound": {
+			mutate: func(t *testing.T, w world) {
+				w.f.putTranscriptReceipt(t, room, "key-a", callrules.TranscriptMailPartLimit+1, time.Minute, "sent")
+			},
+		},
+		"a part receipt of another call under a derived id": {
+			mutate: func(t *testing.T, w world) {
+				w.f.putTranscriptRow(t, "MemoryNodes", callsInvitationReceiptConcept, callrules.TranscriptPartReceiptID(room, "key-a", 1), time.Minute, transcriptReceiptFields("room-other", "sent"))
+			},
+			gone: []string{"segments"},
 		},
 	}
 	for name, tc := range cases {
@@ -512,7 +606,7 @@ func TestCallTranscriptPurgePreservesWhatItCannotAccountFor(t *testing.T) {
 			require.NotContains(t, err.Error(), "private-fixture-do-not-echo")
 			require.NotContains(t, err.Error(), "words")
 			require.Empty(t, keys)
-			for part, ids := range map[string][]string{"state": w.state, "segments": w.seg, "deliveries": w.delivery} {
+			for part, ids := range map[string][]string{"state": w.state, "segments": w.seg, "receipts": w.receipt, "deliveries": w.delivery} {
 				for _, id := range ids {
 					if slices.Contains(tc.gone, part) {
 						require.Empty(t, w.f.versionsOf(t, id), "%s (%s) was accounted for and stays deleted", id, part)

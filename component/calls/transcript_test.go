@@ -32,6 +32,34 @@ func TestTranscriptIDsAreDeterministicAndDistinct(t *testing.T) {
 	}
 }
 
+// A part receipt's id is the delivery id, "p" and the part number: letters and digits only, so
+// the engine composes "<concept>:<id>" for it, and the same in integrations/calls, which writes
+// the receipts, and component/retention, which deletes them at the deadline (E8 fix round, M6).
+// A copy's parts are reserved together in one minute's window, so the part bound the purge
+// derives up to is that window.
+func TestTranscriptPartReceiptIDsAreTheDeliveryIDAndThePart(t *testing.T) {
+	del := TranscriptDeliveryID("room-a", "key-a")
+	if got := TranscriptPartReceiptID("room-a", "key-a", 1); got != del+"p1" {
+		t.Fatalf("part 1's receipt id is %q, want %q", got, del+"p1")
+	}
+	if got := TranscriptPartReceiptID("room-a", "key-a", TranscriptMailPartLimit); got != del+"p30" {
+		t.Fatalf("the last part's receipt id is %q, want %q", got, del+"p30")
+	}
+	seen := map[string]bool{}
+	for _, id := range []string{TranscriptPartReceiptID("room-a", "key-a", 1), TranscriptPartReceiptID("room-a", "key-a", 2), TranscriptPartReceiptID("room-a", "key-b", 1), TranscriptPartReceiptID("room-b", "key-a", 1), del} {
+		if !ValidWorkflowID(id) {
+			t.Errorf("receipt id %q is not a valid workflow id", id)
+		}
+		if seen[id] {
+			t.Errorf("two receipts share id %q", id)
+		}
+		seen[id] = true
+	}
+	if TranscriptMailPartLimit != TranscriptMailSiteMinute || TranscriptMailPartLimit > TranscriptMailSiteDay {
+		t.Fatalf("a copy's parts must fit one minute's window of the site's transcript mail budget")
+	}
+}
+
 func TestTranscriptConstantsAreTheDesignValues(t *testing.T) {
 	if TranscriptCloseDelay.Minutes() != 10 || TranscriptRetention.Hours() != 720 || TranscriptSegmentLimit != 10000 || TranscriptTextLimit != 524288 || TranscriptReaderLimit != 1000 || TranscriptReadPage != 200 || TranscriptMailPartBytes != 196608 {
 		t.Fatalf("a transcript constant drifted from the design record")

@@ -159,7 +159,8 @@ builtin callsApplyMediaEvent {
 ///
 /// Under the room's write gate, with every row read again: once the transcript has closed and its
 /// deletion date, 30 days after the call, has passed, it deletes every version of every segment, every
-/// emailed copy's record and finally the transcript's state; before that, every version of each segment
+/// emailed copy's record and the receipts of its parts (nothing derived from the words outlives the
+/// deadline), and finally the transcript's state; before that, every version of each segment
 /// spoken by a Callkey whose removal of its words is not yet marked purged, up to where the removal was
 /// recorded, leaving everyone else's lines, and it takes the gate again for each batch of segments so
 /// a live call's publishes never wait behind the whole scan. A row it cannot account for is kept and
@@ -172,7 +173,7 @@ builtin callsApplyMediaEvent {
 /// transcript out of the per-minute pass's work (integrations/calls transcript_delivery_db_test.go
 /// TestPurgeRequestsAreMarkedAfterThePurge; component/retention calls_transcripts_db_test.go).
 @executor("integration.retention.transcripts")
-@description("Purge one call's transcript under its room's gate: past its deletion date every version of its segments, emailed copies and state; before it, every version of the segments of each Callkey whose removal of its words is not yet marked purged. Refused to every caller but the engine's own deliverCallTranscripts automation. Returns {removalsPurged}.")
+@description("Purge one call's transcript under its room's gate: past its deletion date every version of its segments, emailed copies (their part receipts included) and state; before it, every version of the segments of each Callkey whose removal of its words is not yet marked purged. Refused to every caller but the engine's own deliverCallTranscripts automation. Returns {removalsPurged}.")
 builtin callTranscriptPurge {
   siteId  string!  @description("The call's deployable.")
   roomId  string!  @description("The call's room, which is the transcript's id.")
@@ -192,9 +193,12 @@ builtin callTranscriptPurge {
 /// ended, 25 hours after it opened), recording the end, the deletion date 30 days after it, the last
 /// receive sequence and, when the media worker stopped covering the call before its end, the missing
 /// time; then it sends each pending email request whose Callkey is still a reader, one receipt per
-/// part, so a repeated pass, a second replica or a lease hand-over never sends a part twice. A request
-/// with nothing to send ends not_sent; a provider outcome nobody can know ends uncertain; budget limits
-/// and provider refusals retry for 24 hours. Every ended request's address is cleared. Returns
+/// part, so a repeated pass, a second replica or a lease hand-over never sends a part twice. It closes
+/// every due transcript before it sends anything, and starts no copy once half a minute of the pass has
+/// gone. A request with nothing to send, or one the provider refuses for good, ends not_sent; a
+/// provider outcome nobody can know ends uncertain; budget limits and other provider refusals retry
+/// for 24 hours, on a schedule counted from each pass's start, and a wait the provider names spends no
+/// budget. Every ended request's address is cleared. Returns
 /// {purges: [{siteId, roomId}]}: the transcripts with a removal of words not yet purged, or past their
 /// deletion date, for the automation to hand to callTranscriptPurge.
 @executor("integration.calls.transcriptsDeliver")

@@ -3,6 +3,7 @@ package calls
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -47,7 +48,9 @@ func TestTranscriptStateNamesThePurgeReads(t *testing.T) {
 // The payload keys and row ids, from rows this package's store writes: every row's siteId,
 // ownerUserId and roomId; the state's status, deleteAt (canonical UTC, which the purge's
 // hourly candidate query compares as text) and stateData; a segment's sequence and
-// speakerKeyId; a delivery's keyId; and the ids the purge derives for each.
+// speakerKeyId; a delivery's keyId; an emailed copy's part receipt (E8 fix round, M6: the
+// deadline purge deletes them too) under the id callrules.TranscriptPartReceiptID derives; and
+// the ids the purge derives for each.
 func TestTranscriptRowsCarryThePayloadKeysThePurgeReads(t *testing.T) {
 	cw := newCallWorld(t, "transcript-purge-keys", 30)
 	if cw == nil {
@@ -93,4 +96,30 @@ func TestTranscriptRowsCarryThePayloadKeysThePurgeReads(t *testing.T) {
 	p, _ = latestPayload(t, cw.db, transcriptDeliveryConcept, transcriptDeliveryConcept+":"+callrules.TranscriptDeliveryID(room, "key-1"))
 	binding(p)
 	require.Equal(t, "key-1", memql.BareShortId(text(p, "keyId")))
+
+	// A part's receipt, written as a transcript part's send writes it (deliverMail), and
+	// updated once, as its final status is: both versions carry the binding.
+	part := transcriptPartKey(room, "key-1", 1)
+	require.Equal(t, callrules.TranscriptPartReceiptID(room, "key-1", 1), part, "the send and the purge derive the same receipt id")
+	t.Cleanup(func() {
+		_, _ = cw.db.NewDelete().TableExpr(`"MemoryNodes"`).Where("concept = ? AND id = ?", invitationConcept, invitationConcept+":"+part).Exec(context.Background())
+	})
+	receipt := invitationReceipt{ID: part, SiteID: cw.site, RoomID: room, Status: "attempting", AttemptedAt: now, Fingerprint: strings.Repeat("ab", 32)}
+	require.NoError(t, st.writeInvitation(ctx, cw.owner, receipt, true, now))
+	written, err := st.invitationByID(memql.ContextWithFreshRead(ctx), cw.owner, part)
+	require.NoError(t, err)
+	written.Status = "sent"
+	require.NoError(t, st.writeInvitation(ctx, cw.owner, *written, false, now.Add(time.Second)))
+	var versions []map[string]any
+	var payloads []string
+	require.NoError(t, cw.db.NewRaw(`SELECT payload::text FROM "MemoryNodes" WHERE concept=? AND id=? ORDER BY "createdAt"`, invitationConcept, invitationConcept+":"+part).Scan(ctx, &payloads))
+	require.Len(t, payloads, 2)
+	for _, raw := range payloads {
+		var v map[string]any
+		require.NoError(t, json.Unmarshal([]byte(raw), &v))
+		versions = append(versions, v)
+	}
+	for _, v := range versions {
+		binding(v)
+	}
 }

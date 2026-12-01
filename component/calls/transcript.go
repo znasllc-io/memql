@@ -46,6 +46,13 @@ const (
 	TranscriptMailSiteDay     = 1_000
 	TranscriptMailPartBytes   = 196_608
 	TranscriptMailRetryWindow = 24 * time.Hour
+	// TranscriptMailPartLimit is the most parts one emailed copy can have. A copy's parts are
+	// reserved together, in one minute's window of the site's transcript mail budget
+	// (TranscriptMailSiteMinute), so a copy with more is never sent and no part receipt is
+	// written past it (integrations/calls transcript_delivery.go refuses it first); the native
+	// purge derives a copy's part receipts, TranscriptPartReceiptID, up to it (component/retention
+	// calls_transcripts.go). The bounds on a call's text and names keep a copy far below it.
+	TranscriptMailPartLimit = TranscriptMailSiteMinute
 )
 
 // TranscriptNoticeMaxRunes bounds an accepted transcript notice version, as the terms
@@ -104,6 +111,19 @@ func TranscriptSegmentID(roomID string, sequence int64) string {
 // TranscriptDeliveryID is the row id of one reader's email delivery for one call.
 func TranscriptDeliveryID(roomID, keyID string) string {
 	return transcriptDigestID("tdel", roomID, keyID)
+}
+
+// TranscriptPartReceiptID is the receipt id (a v1:calls:invitationReceipt row) of one part, from
+// 1, of a reader's emailed copy: the delivery id, "p" and the part number. It lives here because
+// two packages derive it: integrations/calls writes a part's receipt under it before the provider
+// is asked, and component/retention deletes every part's receipt at the transcript's deadline,
+// for each Callkey on the state's email list and each part up to TranscriptMailPartLimit, since
+// it cannot import the calls integration. "p" and not ":": the engine composes
+// "<concept>:<id>" only for a bare id without a colon (memql resolveFullId), so a colon-joined
+// key would be written and looked up under different ids. Letters and digits only, like the
+// delivery id it extends.
+func TranscriptPartReceiptID(roomID, keyID string, part int) string {
+	return TranscriptDeliveryID(roomID, keyID) + "p" + strconv.Itoa(part)
 }
 
 // TranscriptCallStatus is a transcribed call's transcript as a seat in it is told, the
