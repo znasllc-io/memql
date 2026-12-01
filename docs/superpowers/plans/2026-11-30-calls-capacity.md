@@ -21,9 +21,10 @@ its plan `docs/plans/2026-11-30-capacity-and-transcription-server-plan.md`.
 
 ## Global Constraints
 
-- **Start only after the coordinator says the transcripts, age-check and client-approval streams
-  are on `main`** (Task E0). Names below are from `claude/transcripts-engine` at 091048e9f; E0
-  re-checks them.
+- **Base:** on 2026-12-01 the coordinator said to build now from `claude/client-approval-b`
+  (85a26cda7: client approval, Option A, the age check, the transcripts engine at d9f8bb9f9),
+  merging that branch's new commits as they land and `main` once push B is there. Nothing is
+  pushed to `main` before push B. E0 re-checked every name below at 85a26cda7.
 - Verify with `make test`, never `go test ./...`. Database tests run against the docker
   container `memql-testdb`:
   `MEMQL_REQUIRE_DB=1 MEMQL_DATABASE_DSN='postgres://memql:memql_dev@127.0.0.1:55432/memql?sslmode=disable' go test -count=1 -p=1 github.com/znasllc-io/memql/integrations/calls -run '<Test>'`.
@@ -84,6 +85,10 @@ its plan `docs/plans/2026-11-30-capacity-and-transcription-server-plan.md`.
 ### Task E0: Rebase and re-check names
 
 **Files:** none changed unless a name moved.
+
+Done 2026-12-01 by the controller: the design commits replayed onto 85a26cda7, every name was
+found (`delegatedBookingAllowed` is a plain function in `delegation.go`, not a method), and the
+spec header names the new base.
 
 - [ ] **Step 1:** `git fetch && git rebase origin/main` on `claude/capacity`
   (`/Users/znas/projects/memql/.claude/worktrees/capacity`). Expected: the two design commits
@@ -179,7 +184,9 @@ The `pool` column is `media` while an installation runs one media server (the sp
 Tables: `calls_capacity_holds` (columns as the spec, `pool` for `server_id`), index
 `(pool, starts_at)`; `calls_capacity_events (id bigserial, at timestamptz, kind text, dimension text, site_id text)`,
 index `(at)`; `calls_processing_workers` (Task E9 fills it; created here so one migration owns the
-tables).
+tables) with the columns of E9's `workerReport`: `manager_id text primary key`,
+`credential_id text`, `capacity int`, `leased int`, `backlog_seconds int`,
+`oldest_lag_ms bigint`, `dropped int`, `at timestamptz`, index `(at)`.
 
 - [ ] **Step 1: Write the failing db tests:** `TestHoldsOverlappingReadsOnlyTheWindow` (a hold ending at
   the window's start and one starting at its end are not returned; a 1,450-minute hold starting before
@@ -245,7 +252,9 @@ cancel), `delegation.go` (delegated schedules), `capacity.go`; `component/server
 - [ ] **Step 3: Implement.** Add `commerceGlobalGate` to every booking path's gate set; inside the
   gates read the holds, call `reserveBooking`, write the hold, then the booking row (with
   `capacityGeneration`), then delete a moved booking's previous generation. Map the refusal fields
-  in `calls_handler.go` to JSON (`resource`, `alternatives[{startsAt,minutes,transcription}]`).
+  in `calls_handler.go` to JSON (`resource`, `alternatives[{startsAt,minutes,transcription}]`,
+  `fitsNowMinutes`); a refusal's `RetryAfter` travels as the calls error reply's existing
+  `retryAfterMs` field and the `Retry-After` header, as the other limited answers do.
   Record a `booking_refused` capacity event on refusal.
 - [ ] **Step 4: Run** again. Expected: PASS. `make concept-snapshot` and check the diff adds only
   `capacityGeneration`.
@@ -258,6 +267,7 @@ if slot generation lives there; tests in `integrations/calls/booking_page_db_tes
 
 **Interfaces:** Consumes `holdsOverlapping`, `Shortfall`, `InNearTerm`, and E6's
 `(s *Service) availableCents(ctx, site callrules.SiteRef, keyID string) (int64, error)`.
+**Runs after E6** for that reason (build order E4, E6, E5).
 
 - [ ] **Step 1: Failing tests:** `TestSlotsInTheNearTermSkipFullTimes`; `TestSlotsBeyondTheNearTermListEveryOpenHour`;
   `TestHostWhoCannotCoverAMeetingTypeListsNoSlots` (the page answers `host_unavailable`, never a balance).
@@ -375,6 +385,13 @@ capacity), `processing_publish.go` (dropped ranges), `dsl/calls/builtins.memql` 
 - [ ] **Step 3: Implement.** Store each lease call's report; grant while leased expected load plus the
   room's stays within the declared capacity and the lag is under 3 minutes; a dropped-range event writes
   the transcripts stream's gap type for that range and records a `transcription_behind` event.
+  **The dropped-range wire shape** (the worker's Task W2 builds against it): a
+  `callsProcessingPublish` event of the existing kind `incomplete` with `reason`
+  `"catch_up_dropped"`, the speaker's `track_id` and the usual identity fields, and
+  `start_sample` / `end_sample` on the same 16 kHz track clock a `transcript` event uses; those
+  two fields are accepted on `incomplete` only with that reason. The engine notes it as a
+  `"paused"` transcript gap (`noteTranscriptPause`) over the range's wall-clock span. A worker
+  report's `CredentialID` is the calling credential's id once E10 exists, empty before.
 - [ ] **Step 4: Run.** Expected: PASS.
 - [ ] **Step 5: Commit** (body names the new lease and rooms arguments for the worker).
 
@@ -390,21 +407,41 @@ and its test, `integrations/calls/worker_credential.go`, `integrations/calls/wor
 interceptors, `CLAUDE.md` (authentication summary).
 
 **Interfaces:**
-- Produces: `type CallsWorker struct{ CredentialID, SiteID, OwnerUserID string }`;
+- Produces: `type CallsWorker struct{ CredentialID, OwnerUserID string }` (no site: owner decision
+  12 in the spec, 2026-12-01);
   `func ContextWithCallsWorker(ctx context.Context, w CallsWorker) context.Context`;
   `func CallsWorkerFrom(ctx context.Context) (CallsWorker, bool)`;
   `func NewCallsWorkerStreamInterceptor(resolve func(ctx context.Context, token string) (auth.CallsWorker, error), logger *slog.Logger) grpc.StreamServerInterceptor`
   (scheme `CallsWorker`, falls through on any other scheme, like `NewOperatorAwareStreamInterceptor`);
   `(i *Integration) ResolveWorkerCredential(ctx, token string) (auth.CallsWorker, error)`.
+- Builtins `callsWorkerCredentialCreate(label)`, `callsWorkerCredentials()`,
+  `callsWorkerCredentialRevoke(credentialId)`: a person's session holding the owner role on the
+  stored role and `execute app:deployables/calls`; the operator credential, a connector and a run
+  are refused.
 - The engine refuses every construct but `callsProcessingRooms`, `callsProcessingLease` and
-  `callsProcessingPublish` for a context carrying `CallsWorker`; the three accept it for its own site.
+  `callsProcessingPublish` for a context carrying `CallsWorker`. The three accept it for any
+  deployable whose `processingEnabled` is on, read fresh on every call as the deployment
+  (`processingOperator` resolves the site under internal origin for a worker instead of under the
+  caller, so the client boundary does not refuse a client account's deployable); processing off
+  answers `processing_not_available`. A cluster owner keeps today's path, boundary included. The
+  builtins' `@requiresCapability("execute", "app:deployables/calls")` must admit the worker
+  context for these three only. A worker's lease owner is `worker:<credentialId>:<managerId>`.
+- The bridge takes the credential in `MEMQL_WORKER_CALLS_CREDENTIAL` and sends
+  `Authorization: CallsWorker <token>`; exactly one of it and `MEMQL_WORKER_OPERATOR_TOKEN` is set,
+  or the bridge refuses to start.
+- Docs: remove the "known limit, on a deployable in a client account" paragraph client approval
+  added to `calls.md` (its commit cf3c7dce3) and say in the client-approval design record that the
+  worker credential closed it.
 
-- [ ] **Step 1: Failing tests:** `TestWorkerCredentialIsShownOnce`; `TestWorkerCredentialNeedsAPersonWithDeployablesCalls`
-  (refuses the operator credential, a connector and a run); `TestWorkerStreamRefusesEveryOtherConstruct`;
-  `TestWorkerCredentialReachesOnlyItsSite`; `TestRevokedCredentialStopsAtTheNextCall` and
+- [ ] **Step 1: Failing tests:** `TestWorkerCredentialIsShownOnce`; `TestWorkerCredentialNeedsTheOwnerRoleInAPersonsSession`
+  (refuses a developer, the operator credential, a connector and a run); `TestWorkerStreamRefusesEveryOtherConstruct`;
+  `TestWorkerCredentialReachesOnlyDeployablesWithProcessingOn` (off answers `processing_not_available`;
+  turning it off stops the next lease and publish); `TestWorkerProcessesAClientAccountDeployableWithoutAdmittingTheOperator`
+  (the client-approval known limit, now passing; the cluster owner's own sign-in is still refused there);
+  `TestRevokedCredentialStopsAtTheNextCall` and
   `TestExpiredCredentialStops` (Review Focus 4); `TestBearerSchemeNeverAcceptsAWorkerToken`;
   `TestMintRevokeAndFirstUseAreAudited`; bridge: `TestBridgeSendsTheCallsWorkerScheme`,
-  `TestBridgeReconnectsAfterTheStreamDrops`.
+  `TestBridgeRefusesBothCredentials`, `TestBridgeReconnectsAfterTheStreamDrops`.
 - [ ] **Step 2: Run** the calls db tests and
   `go test -count=1 github.com/znasllc-io/memql/component/grpc -run CallsWorker` and the bridge tests.
   Expected: FAIL.

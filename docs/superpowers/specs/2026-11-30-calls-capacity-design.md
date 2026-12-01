@@ -1,11 +1,11 @@
 # Calls capacity: the reservation ledger, paid reservations and the speech worker credential
 
-- **Status:** written 2026-11-30 for the owner's review. Not built. Building waits for the
-  transcripts, age-check and client-approval streams to land on `main`, because they change
-  the same calls files.
-- **Checked against:** `main` at 1a40dbd3c and the transcripts engine branch
-  `claude/transcripts-engine` at 091048e9f (2026-11-30), which holds the newest calls code.
-  File references below are to that branch unless marked `main`.
+- **Status:** approved by the owner on 2026-11-30; building since 2026-12-01 on
+  `claude/capacity`, cut from the consolidated client-approval branch at the coordinator's
+  word.
+- **Checked against:** `claude/client-approval-b` at 85a26cda7 (2026-12-01): client approval,
+  the owner's Option A, the age check and the transcripts engine at d9f8bb9f9. Every function
+  name this record and its plan rely on was found there.
 - **Related:** the Callkey record `memql-callkey/docs/design/2026-11-30-capacity-and-transcription-server.md`
   (product behaviour, the transcription server, the worker's catch-up queue, rollout);
   the transcripts design `memql-callkey/docs/design/2026-11-29-transcripts.md` (decision 6:
@@ -63,6 +63,11 @@ does not know what time is already promised:
 11. **Owner.** Paid reservations. A booking takes its maximum cost from the available balance
     into reserve. A cancellation, a call that never opens, or time not used returns it. The
     company plans servers only for reserved, paid time.
+12. **Owner** (2026-12-01, "Fix after the push", relayed by the coordinator). The media worker's
+    access is limited to the deployables that turned processing on, so processing works on a
+    client account's deployable without the client admitting the operator. Client approval
+    recorded the gap as a known limit (its commit cf3c7dce3); the worker credential below
+    closes it.
 
 ## Capacity
 
@@ -291,23 +296,34 @@ cluster-owner check; a worker token (`mql_wkr_`) reaches only `WorkerService`; t
 is a synthetic cluster owner, broader than today's device sign-in. So a narrow one is added:
 
 - **A record per credential**, `v1:calls:workerCredential`: server-written, unreadable by any
-  client, storing the token's digest only, with its deployable, label, scope (`speech`), who
-  made it, when, its expiry (90 days at most), revocation and last use.
-- **Minted by a person**, `callsWorkerCredentialCreate(siteId, label)`, answering the token once
-  (`mql_cwk_` and 43 characters). It is a person's act like the other calls builtins that name a
-  deployable: it refuses the operator credential, connectors and runs, and needs
-  `execute app:deployables/calls` in the deployable's organization. Listing and revoking:
-  `callsWorkerCredentials(siteId)` (never the token) and `callsWorkerCredentialRevoke`.
+  client, storing the token's digest only, with its label, scope (`speech`), who made it, when,
+  its expiry (90 days at most), revocation and last use. It names no deployable: it belongs to
+  the installation's transcription servers (owner decision 12).
+- **Minted by a person**, `callsWorkerCredentialCreate(label)`, answering the token once
+  (`mql_cwk_` and 43 characters). It is a person's act: it refuses the operator credential,
+  connectors and runs. Because it reaches deployables in every account, it needs what reaches
+  inside client accounts already, the owner role (on the stored role, the reach Option A gives
+  that role), and `execute app:deployables/calls`. Listing and revoking take the same gate:
+  `callsWorkerCredentials()` (never the token) and `callsWorkerCredentialRevoke(credentialId)`.
 - **Presented on the existing stream**, `MemqlService.Stream`, as
   `Authorization: CallsWorker <token>`: no new HTTP route. The bff's stream interceptor finds
-  the record by digest, reading fresh, and admits the stream as a synthetic actor bound to that
-  deployable that may send only the three processing builtins (`callsProcessingRooms`,
-  `callsProcessingLease`, `callsProcessingPublish`); everything else is refused. The record is
-  read again on every builtin call, so a revocation or expiry stops the worker at its next
-  request, and the stream is closed then.
+  the record by digest, reading fresh, and admits the stream as a synthetic actor that may send
+  only the three processing builtins (`callsProcessingRooms`, `callsProcessingLease`,
+  `callsProcessingPublish`); everything else is refused. The record is read again on every
+  builtin call, so a revocation or expiry stops the worker at its next request, and the stream
+  is closed then.
+- **Reach: the deployables that turned processing on.** On each of the three calls the
+  deployable named by `siteId` is read as the deployment, fresh, and its own processing switch
+  (`processingEnabled`) must be on, or the call answers `processing_not_available`. The
+  deployable's switch is the consent, so the client boundary does not stand between the worker
+  and a client account's deployable; nothing else of that account is reachable, and a
+  deployable that turns processing off stops the worker at its next call. The worker's
+  configuration names the deployables it serves: adding one to a worker server is a step in
+  the runbook, not a grant.
 - **Speech only:** a lease for a worker credential carries microphone tracks only.
-- **The processing builtins accept** a cluster owner, as today, for local acceptance, or a worker
-  credential for that deployable.
+- **The processing builtins accept** a cluster owner, as today, for local acceptance (still
+  read through the client boundary as today), or a worker credential for a deployable whose
+  processing is on.
 - **Audited:** minting, revocation and first use write audit events. Seven days before expiry,
   the capacity notices say so; rotation is mint, install, revoke.
 
@@ -417,8 +433,9 @@ identity and opens no stream.
   - reconcile removing an orphaned hold on another replica, and the audit restoring a missing
     one;
   - a notice sent once across two passes and two replicas, its email and Discord rows written;
-  - the worker credential: shown once, refused for anything but the three builtins and other
-    deployables, speech only, stopped at the next call after revocation or expiry;
+  - the worker credential: shown once, refused for anything but the three builtins and for a
+    deployable whose processing is off, reaching a client account's deployable that turned
+    processing on, speech only, stopped at the next call after revocation or expiry;
   - processing assignment by talk load and backlog, and discovery past 100 rooms.
 - **Gates:** the vendor gate above; the conformance suite for the new concepts.
 
@@ -431,6 +448,8 @@ identity and opens no stream.
 - A hold is bookkeeping derived from bookings and rooms, kept right by write order and the
   repair passes, not by one transaction.
 - Server CPU is outside the engine's view.
+- A worker server does not discover deployables that turn processing on: its configuration
+  lists them, and the runbook adds one.
 
 ## Calls to check
 
@@ -443,3 +462,5 @@ Proposals in this record that change what a person gets:
 5. 160 seats for m1, conservative for forty-person calls.
 6. A host whose balance cannot cover a meeting type offers no slots for it.
 7. A 90-day limit on a worker credential.
+8. Only a person holding the owner role mints, lists or revokes a worker credential, since one
+   credential reaches every account's deployables that turned processing on.
