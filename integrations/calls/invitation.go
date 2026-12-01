@@ -2,7 +2,9 @@ package calls
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -33,6 +35,18 @@ const (
 	invitationSiteDay    = 100
 	invitationRoomLimit  = 20
 )
+
+// transcriptThrottleWait is how long a transcript part's receipt waits after a throttle that
+// named no wait (no Retry-After): the minute Azure Communication Services holds such a delivery
+// itself (integrations/email acs.go, submitOnce, the throttled branch).
+//
+// WHY ON THE RECEIPT (N-c of the E8 fix-round re-review). The transcript policy's own receipt wait
+// is zero, and ACS's error carries no delay when the throttle named none, so the receipt said the
+// part could go at once; the copy's next attempt then reserved budget and ACS refused it locally
+// until its own minute was over. With the minute on the receipt the copy waits for it without
+// reserving (transcriptProviderWait). A provider that would take the part sooner loses at most that
+// minute; an invitation keeps its own 30-second wait, unchanged.
+const transcriptThrottleWait = time.Minute
 
 // mailPolicy is what differs between the kinds of mail a call sends through the one receipt
 // path (deliverMail): which budget row and site gate a send spends and waits on (Scope), the
@@ -175,26 +189,64 @@ type mailPart struct {
 }
 
 // errMailRefused is a provider's refusal of a transcript part for good: it did not accept the
-// message and says these bytes would be refused again (email.SendError Permanent and
-// NotAccepted, a 4xx other than a throttle or a timeout). The transcript pass ends that copy
-// not_sent at once rather than spend its budget on a day of retries that cannot succeed (M4 of
-// the E8 review). It is callrules.ErrInvitationUnavailable to anyone who asks (errors.Is), and
-// deliverMail answers it for a transcript part only: an invitation or a booking confirmation
-// refused for good answers callrules.ErrInvitationUnavailable itself, exactly as before, and its
-// person decides whether to try again (TestInvitationPermanentRefusalIsUnchanged).
+// message, says these bytes would be refused again (email.SendError Permanent and NotAccepted, a
+// 4xx other than a throttle or a timeout), and the refusal is about the message or its recipient,
+// not the installation (mailRefusedForGood). The transcript pass ends that copy not_sent at once
+// rather than spend its budget on a day of retries that cannot succeed (M4 of the E8 review). It
+// is callrules.ErrInvitationUnavailable to anyone who asks (errors.Is), and deliverMail answers it
+// for a transcript part only: an invitation or a booking confirmation refused for good answers
+// callrules.ErrInvitationUnavailable itself, exactly as before, and its person decides whether to
+// try again (TestInvitationPermanentRefusalIsUnchanged).
 var errMailRefused = fmt.Errorf("%w: the provider refused this message for good", callrules.ErrInvitationUnavailable)
+
+// mailRefusedForGood is whether a provider's refusal of a transcript part ends its copy at once:
+// the provider says these bytes would be refused again (email.IsPermanent) and the refusal is
+// about the message or its recipient.
+//
+// A REFUSAL ABOUT THE INSTALLATION RETRIES (Minor 3 of the E8 fix-round re-review; controller
+// ruling for the final fix wave). A rotated access key (401), a credential without the permission
+// (403), a sender or resource the provider does not find (404), a proxy that wants credentials
+// (407), or a sender whose verification lapsed refuses every message the same way until an
+// operator fixes the installation, and an operator who fixes it within the day must not find every
+// copy ended. The email integration's error tells those apart by the provider's status code and by
+// email.SenderRefusal, which names the sender configurations a person fixes (unregistered, renamed,
+// azureOwnDomain). Such a refusal leaves the copy waiting on its schedule within the retry window,
+// as a provider that is not available does; a refused recipient or message is still not retried.
+//
+// WHAT THE ERROR CANNOT TELL APART (known limitation). A refusal the email integration makes before
+// anything is submitted carries no class besides SenderRefusal's, so the few about the installation
+// that it names only in a sentence ("Azure email connection belongs to another organization",
+// "Azure send receipt storage is unavailable", "could not construct Azure email request") are
+// still taken as permanent and end a copy at once. A structured class on email.SendError would
+// let the pass tell those apart too: a change to the email integration, outside this stream.
+func mailRefusedForGood(err error) bool {
+	if !email.IsPermanent(err) {
+		return false
+	}
+	var se *email.SendError
+	if errors.As(err, &se) {
+		switch se.StatusCode {
+		case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusProxyAuthRequired:
+			return false
+		}
+	}
+	return email.SenderRefusal(err) == ""
+}
 
 // deliverMail is the one receipt path every call email takes (the file note): the receipt
 // keyed by key is written "attempting" before the provider is asked, and a receipt that is
 // not "retryable" is answered from (invitationReplay) and never sent again.
 //
-// A TRANSCRIPT PART (part non-nil, transcript_delivery.go) differs in three ways and no other:
+// A TRANSCRIPT PART (part non-nil, transcript_delivery.go) differs in four ways and no other:
 //   - it is prepaid: its policy's budget was reserved for every part of the email together
 //     (reserveMail) before the first part, so a long transcript is never split across budget
 //     windows, and a part's send reads and writes no budget row, takes no site gate and asks no
 //     room cap;
 //   - its receipt fingerprints the part's identity (mailPart.Fingerprint), never its words;
-//   - a refusal the provider says is permanent answers errMailRefused, which ends the copy.
+//   - a receipt that is not retryable is answered by transcriptPartReplay, which tells a record
+//     that could not be asked (errMailRecordUnreadable) from one that answers unknown;
+//   - a refusal the provider says is permanent and about the message or its recipient answers
+//     errMailRefused, which ends the copy (mailRefusedForGood).
 //
 // Everything else -- the receipt, the authority check before and after "attempting", the
 // provider reservation, the finalization -- is the same path.
@@ -224,6 +276,9 @@ func (s *Service) deliverMail(ctx context.Context, policy mailPolicy, site callr
 	}
 	now := s.now()
 	if prior != nil && prior.Status != "retryable" {
+		if prepaid {
+			return s.transcriptPartReplay(fresh, site.OwnerUserID, policy, *prior, now)
+		}
 		return s.invitationReplay(fresh, site.OwnerUserID, policy, *prior, now)
 	}
 	if prior != nil && now.Before(prior.RetryAt) {
@@ -349,8 +404,13 @@ func (s *Service) deliverMail(ctx context.Context, policy mailPolicy, site callr
 	}
 	current.Status = status
 	current.RetryAt = s.now().Add(policy.RetryDelay)
-	if delay, throttled := email.IsThrottled(sendErr); throttled && delay > policy.RetryDelay {
-		current.RetryAt = s.now().Add(delay)
+	if delay, throttled := email.IsThrottled(sendErr); throttled {
+		if delay == 0 && part != nil {
+			delay = transcriptThrottleWait
+		}
+		if delay > policy.RetryDelay {
+			current.RetryAt = s.now().Add(delay)
+		}
 	}
 	if err = s.store.writeInvitation(finish, site.OwnerUserID, *current, false, s.now()); err != nil {
 		return callrules.InviteResult{Status: "unknown"}, nil
@@ -358,8 +418,9 @@ func (s *Service) deliverMail(ctx context.Context, policy mailPolicy, site callr
 	if status == "retryable" {
 		// The receipt says retryable either way: the provider did not take the message. Only a
 		// transcript part is told that the refusal is for good (errMailRefused), so its pass
-		// ends the copy; an invitation answers as it always has.
-		if part != nil && email.IsPermanent(sendErr) {
+		// ends the copy, and only when the refusal is about the message or its recipient
+		// (mailRefusedForGood); an invitation answers as it always has.
+		if part != nil && mailRefusedForGood(sendErr) {
 			return callrules.InviteResult{}, errMailRefused
 		}
 		return callrules.InviteResult{}, callrules.ErrInvitationUnavailable
@@ -432,6 +493,70 @@ func (s *Service) reserveMail(ctx context.Context, policy mailPolicy, site callr
 	budget.MinuteCount += n
 	budget.DayCount += n
 	return s.store.writeInvitationBudget(fresh, site.OwnerUserID, *budget, now)
+}
+
+// errMailRecordUnreadable is a transcript part's replay (transcriptPartReplay) that could not
+// learn what the provider's own record says: the sender could not be reached (none resolved), its
+// record could not be read, or what the record said could not be written down on the receipt.
+//
+// TRANSIENT, NOT UNKNOWN (Minor 2 of the E8 fix-round re-review; controller ruling for the final
+// fix wave, M3's rule applied to the replay). The record was never asked, or its answer was lost,
+// so nothing is known yet about a part that may have been accepted: the copy stays pending, the
+// pass logs the room, and the next pass asks again. It ends uncertain only when the record itself
+// answers unknown, or when the copy's retry window ends (sendTranscriptCopy, step 3).
+var errMailRecordUnreadable = errors.New("calls: the mail provider's record of a transcript part could not be asked")
+
+// transcriptPartReplay answers a transcript part's receipt that is not "retryable" without
+// sending it again, as invitationReplay does, with the provider's record read more carefully:
+//   - sent or captured as recorded; "pending" while the attempt may still be in flight;
+//   - otherwise the sender's own record of the part's intent decides: accepted is written down as
+//     sent; NOT ACCEPTED -- the provider never took the part, or took it and could not process it,
+//     and says it may be submitted again (email.OutcomeNotAccepted) -- is written down as
+//     retryable, so the copy sends it again on its schedule rather than ending uncertain about a
+//     part nobody received; unknown, or a sender that keeps no record at all, is "unknown";
+//   - errMailRecordUnreadable when the record could not be asked or its answer written.
+//
+// The caller holds the receipt's gate (deliverMail), so the receipt it writes is fenced like any
+// other write of it. Invitations keep invitationReplay's answers.
+func (s *Service) transcriptPartReplay(ctx context.Context, owner string, policy mailPolicy, prior invitationReceipt, now time.Time) (callrules.InviteResult, error) {
+	result := callrules.InviteResult{Status: prior.Status, Duplicate: true}
+	switch {
+	case prior.Status == "sent" || prior.Status == "captured":
+		return result, nil
+	case prior.Status == "attempting" && now.Sub(prior.AttemptedAt) < invitationSendLimit:
+		result.Status = "pending"
+		return result, nil
+	}
+	if s.invitationSender == nil {
+		return callrules.InviteResult{}, errMailRecordUnreadable
+	}
+	sender, err := email.ResolveDeliverySender(ctx, s.invitationSender(), email.SendAs{})
+	if err != nil {
+		return callrules.InviteResult{}, fmt.Errorf("%w: %w", errMailRecordUnreadable, err)
+	}
+	outcomes, ok := sender.(email.DeliveryOutcomes)
+	if !ok {
+		result.Status = "unknown" // a sender that keeps no record will never say
+		return result, nil
+	}
+	outcome, err := outcomes.DeliveryOutcome(ctx, email.Message{IntentID: policy.IntentPrefix + prior.ID}, email.SendAs{})
+	if err != nil {
+		return callrules.InviteResult{}, fmt.Errorf("%w: %w", errMailRecordUnreadable, err)
+	}
+	switch outcome {
+	case email.OutcomeAccepted:
+		prior.Status = "sent"
+	case email.OutcomeNotAccepted:
+		prior.Status, prior.RetryAt = "retryable", now
+	default:
+		result.Status = "unknown"
+		return result, nil
+	}
+	if err := s.store.writeInvitation(ctx, owner, prior, false, now); err != nil {
+		return callrules.InviteResult{}, fmt.Errorf("%w: %w", errMailRecordUnreadable, err)
+	}
+	result.Status = prior.Status
+	return result, nil
 }
 
 // invitationReplay answers a receipt that is not "retryable" without sending again: sent or

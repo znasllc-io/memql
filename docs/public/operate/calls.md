@@ -2140,17 +2140,27 @@ minute on one bff replica at a time, behind the cluster lease `calls-transcripts
 pending, or a removal of words not yet purged), every deployable's, as the cluster acting, and
 acts on each as the site owner its state names. The automation then hands each transcript the
 pass answers (a removal not yet purged, or a deletion date passed) to the
-[native purge](#deletion-the-native-purge) through `callTranscriptPurge`, and marks purged
-exactly the Callkeys the purge answers through `callsTranscriptPurged`; a purge or a mark that
-fails for one call leaves it due and does not stop the others. The three builtins refuse every
-caller but that automation at internal origin, declare no capability and reach no vendor. A
-transcript the pass cannot close or send is logged by its room and left for the next pass.
+[native purge](#deletion-the-native-purge) through `callTranscriptPurge`, which answers how many
+removals it purged and the version of the transcript's state it read them from; when it purged
+one, `callsTranscriptPurged` marks purged every removal the state held at that version. A purge
+or a mark that fails for one call leaves it due and does not stop the others. The three builtins
+refuse every caller but that automation at internal origin, declare no capability and reach no
+vendor. No statement result names a Callkey: the pass answers sites and rooms, the purge a count
+and a state version, the mark a count, because the automation's run journal keeps every
+statement's result, archived, where a cluster owner reads it, and removals are counted, never
+named. A transcript the pass cannot close or send is logged by its room and left for the next
+pass.
 
 **A bounded pass.** The pass closes every due transcript before it sends anything, then sends
-the copies that are due, and starts no new copy once 30 seconds of the pass have gone: the rest
-wait, pending, for the next pass. A copy already started finishes its parts, each provider call
-bounded at 30 seconds. So a slow or hanging mail provider delays no close, and the purges are
-answered within the pass. A stopped pass still answers every purge it found.
+the copies that are due, the one that has waited longest first, and starts no new copy once 30
+seconds of the pass have gone: the rest wait, pending, for the next pass, which reaches them
+among the first. So a slow or hanging mail provider delays no close of the pass's own, and its
+purges are answered within it. The bound is on starting a copy, not on the pass: a copy already
+started finishes its parts, each send bounded at 30 seconds and its receipt's last write at 10, so
+a copy started near the end of the window can carry the pass past its minute. The automation
+skips the next minute's run while a pass is still running, so a close or a purge that comes due
+then waits a minute more, longer for a copy of several parts on a slow provider. A stopped pass
+still answers every purge it found.
 
 **The close.** Ten minutes after the call ends, under the room's gate with every row read
 fresh, one write of the transcript state records `closed`, the call's end, when it closed,
@@ -2174,7 +2184,11 @@ the transcript takes no new segment, email request or removal, so what a copy ho
    `not_sent`, the address cleared.
 3. is sent when its retry time has come and no part waits on a wait the provider named: the
    transcript budget is reserved for all of its parts at once, then the parts are sent in order.
-   A part the provider refuses for good ends the copy `not_sent` at once, the address cleared.
+   A part the provider refuses for good, a refusal about the message or its recipient, ends the
+   copy `not_sent` at once, the address cleared. A refusal about the installation (a rotated
+   access key, a credential without the permission, a sender or resource the provider does not
+   find, a sender no longer verified) refuses every message until an operator fixes it, so the
+   copy waits on its schedule instead and goes once the installation is fixed within the day.
 
 **The message** is plain text with no link, image, HTML or tracking: the call's title, its date
 and UTC time range, the speakers of its lines, "Automatic transcript; some words may be missing
@@ -2185,21 +2199,28 @@ their words.") and then `[HH:MM:SS] Name: text` lines in receive order, every ti
 Callkey that removed its words has no line and is not among the speakers; every reader is sent
 the same lines. The subject is `Transcript: <title>`. A copy longer than 192 KiB is split into
 numbered parts of whole lines, each with the same head and `Part i of n.`, subject
-`Transcript: <title> (part i of n)`.
+`Transcript: <title> (part i of n)`. The title is the one the call had when the transcript
+closed: the close records it on the transcript state, and every part is composed from it, so a
+host renaming the ended call changes no part, and a part retried after a rename repeats or drops
+no line at its boundary.
 
 **One receipt per part, never twice.** Each part goes through the invitation receipt path,
 its receipt keyed by the room, the Callkey and the part and written `attempting`, under its own
 gate and the room's, before the provider is asked. A repeated pass, a second replica or a lease
 hand-over that finds the receipt answers from it: in flight for 30 seconds, then sent if the
-provider's own record says it took the message, and otherwise unknown. A part accepted or
-captured is never sent again. A part whose outcome nobody can know (an answer that says
-nothing, a crash after the send with no provider record) ends the copy `uncertain`, the address
-cleared, and no later part is sent; before that, the provider's record is asked once more, and a
-part it says it took counts as sent. When only the write of a part's final status was lost (its
-lock, read or write failed after the provider answered), or the receipt cannot be read again
-after the send, the request stays pending however long ago the attempt began, and a later pass
-decides the part from the receipt and the provider's record: sent, so the parts after it follow,
-or `uncertain` when the provider cannot say. A part's receipt keeps no fingerprint of the words:
+provider's own record says it took the message, sent again on the copy's schedule if the record
+says the provider never took it, and otherwise unknown. A part accepted or captured is never sent
+again. A part whose outcome nobody can know (an answer that says nothing, a crash after the send
+with no provider record) ends the copy `uncertain`, the address cleared, and no later part is
+sent; before that, the provider's record is asked once more, and a part it says it took counts as
+sent. When only the write of a part's final status was lost (its lock, read or write failed after
+the provider answered), or the receipt cannot be read again after the send, the request stays
+pending however long ago the attempt began, and a later pass decides the part from the receipt
+and the provider's record: sent, so the parts after it follow, or `uncertain` when the record
+answers that it does not know. A pass that cannot ask the record at all (no sender can be
+reached, the record cannot be read, or what it says cannot be written down) leaves the copy
+pending, its address kept, and the next pass asks again; only the end of the retry window ends
+such a copy `uncertain`. A part's receipt keeps no fingerprint of the words:
 its fingerprint covers the part's key, its number, the copy's part count and a composition
 version, and the receipt is deleted with the transcript at its deadline (see
 [Deletion: the native purge](#deletion-the-native-purge)).
@@ -2214,17 +2235,20 @@ after the close, when it ends `not_sent`, the address cleared. The schedule is c
 start of each pass, so a retry comes in the pass it names however long a pass takes. A part
 the provider asked to wait for (a throttle's `Retry-After`) is not tried before that wait is
 over: the copy waits for the later of its schedule and the provider's wait, and no budget is
-reserved for it meanwhile. A part the provider refuses for good (a refusal it says it would make
-again for the same message) ends the copy `not_sent` at once rather than being retried for a
-day. With the site's transcript budget used up, a copy nothing of which was tried waits on its
-schedule without the transcript being read. The pass sends through the
+reserved for it meanwhile; a throttle that names no wait holds the part for a minute, the time
+Azure itself holds such a delivery. A part the provider refuses for good (a refusal it says it
+would make again for the same message) about the message or its recipient ends the copy
+`not_sent` at once rather than being retried for a day; a refusal about the installation is
+retried on the schedule, as above. With the site's transcript budget used up, a copy nothing of
+which was tried waits on its schedule without the transcript being read. The pass sends through the
 installation's configured email transport, which it looks up when it sends, as the campaign
 sender does; with the capture transport a copy ends `captured` in the restricted Email inbox.
 
 **How a copy ends.** `sent` when the provider accepted every part (`captured` when the local
 capture transport stored every one); `not_sent` when there was nothing to send, the provider
-refused a part for good, or the retry window passed; `uncertain` when a part's outcome is
-unknown; `cancelled` when the host removed the reader. A copy some of whose parts were accepted
+refused a part for good for a reason about the message or its recipient, or the retry window
+passed; `uncertain` when a part's outcome is unknown, or could not be learned before the window
+passed; `cancelled` when the host removed the reader. A copy some of whose parts were accepted
 before a later part was never accepted within the window ends `not_sent`, since it did not
 arrive whole (the reader can download the transcript from History), and the delivery row's
 `parts` records how many parts the provider took. The address is cleared from the delivery row
@@ -2237,17 +2261,40 @@ each part's receipt gate), every write is fenced on the version it read, and no 
 across a provider call. Two passes at once close a transcript once and send each part at most
 once; a budget reservation both made for the same parts is counted twice.
 
+**No vendor, held by the build.** No part of the calls code reaches a speech or model provider
+(design decision 6), and `integrations/calls/vendor_gate_test.go` fails the build on a way to.
+In the Go code of the calls integration and `component/calls` it refuses an import or engine
+entry point that reaches speech-to-text, a model, a prompt or a tool; a lookup of another
+integration by name except the installation's email transport; a call of an integration's
+capability list or a read of a capability's handler; and any statement handed to the engine
+that is not a construct call rendered in the same function (or a plain equality read of one
+concept's rows), so the names it calls can be checked: a query, a mutation or a builtin of the
+calls or retention purge executor. In `dsl/calls` it refuses declaring a prompt, a tool, an
+action, a capability, a provider, a policy or a rule; a call from any body of a prompt, a tool,
+an agent, an action, an automation or a capability; a call of a builtin on another executor or
+of a logic declared outside `dsl/calls`; and an import from such a file. Each rule is proved
+against a file that takes its way around it (`TestCallsNeverReachAVendorRulesCatchTheirFixtures`).
+
 Regression tests (`integrations/calls/transcript_delivery_db_test.go`):
 `TestTranscriptClosesTenMinutesAfterTheCall`, `TestOneEmailPerRequest`,
 `TestUnknownSendIsNeverRepeated`, `TestALostFinalStatusIsDecidedFromTheProvidersRecord`,
 `TestEmptyTranscriptSendsNothing`, `TestCancelledRequestIsNotSent`,
 `TestArchivingDoesNotCancelACopy`, `TestTranscriptMailHasItsOwnBudget`,
 `TestTranscriptRetriesKeepTheirScheduleWhenThePassTakesTime`,
-`TestAProvidersWaitOrRefusalSpendsNoBudget`, `TestASlowSenderHoldsBackNoCloseOrPurge`,
-`TestAPartReceiptHoldsNoWords`, `TestAFullBudgetReadsNoLines`,
+`TestTranscriptRetriesKeepTheirScheduleWhicheverSecondAPassStarts`,
+`TestTranscriptAttemptDueTakesHalfAPassOfSlack`,
+`TestAProvidersWaitOrRefusalSpendsNoBudget`, `TestAnInstallationRefusalRetriesOnTheSchedule`,
+`TestOnlyARefusalAboutTheMessageOrTheRecipientEndsACopy`,
+`TestAProvidersRecordThatCannotBeAskedLeavesTheCopyPending`,
+`TestASlowSenderHoldsBackNoCloseOrPurge`, `TestTheSendHalfStartsWithTheOldestCopy`,
+`TestAPartReceiptHoldsNoWords`, `TestAFullBudgetReadsNoLines`, `TestARenameAfterTheCloseChangesNoPart`,
 `TestLongTranscriptSplitsIntoNumberedParts`, `TestTranscriptMailBody`,
-`TestPurgeRequestsAreMarkedAfterThePurge`, `TestTranscribedInvitationSaysSo` and
-`TestThePassSendsThroughTheInstallationsEmail`; invitations unchanged by
+`TestPurgeRequestsAreMarkedAfterThePurge`, `TestAPurgeMarksOnlyTheRemovalsItRead`,
+`TestTranscribedInvitationSaysSo` and
+`TestThePassSendsThroughTheInstallationsEmail`; speech the worker drains after End call is
+saved, counted by the close and mailed (`TestSpeechAfterEndCallIsSavedAndSent`,
+`transcript_end_call_speech_db_test.go`); the gate by `vendor_gate_test.go`; invitations
+unchanged by
 `TestInvitationPermanentRefusalIsUnchanged` (`invitation_db_test.go`) and the shared counter
 row's site check by `TestInvitationBudgetReadRefusesAnotherSitesRow`
 (`invitation_store_test.go`); the automation's recipe in
@@ -2257,7 +2304,12 @@ row's site check by `TestInvitationBudgetReadRefusesAnotherSitesRow`
 These tests act on their own call only: the pass is cluster-wide, so a test counts only the
 messages for its own call's copies and fails only on a pass error naming its own room.
 Known limitations: a copy whose parts are composed by two engine versions (a release deployed
-between them) would mix the two compositions; a call left open past a day is measured for its
+between them) would mix the two compositions; a transcript closed before the close recorded its
+title is composed from the call's title as it stands; a refusal about the installation that the
+email integration names only in a sentence, without a status code or a sender class (another
+organization's Azure connection, missing Azure receipt storage, an endpoint that cannot be built),
+still ends a copy at once, since the error gives the pass nothing else to tell it apart by; a call
+left open past a day is measured for its
 final pause from a processing journal that keeps one day, so it may be noted as paused from its
 opening; a budget reservation made twice by overlapping passes is counted twice; a pass whose
 closes alone take longer than 30 seconds starts no copy (it takes thousands of due transcripts);
@@ -2295,10 +2347,18 @@ of a delivery the sealed address.
   up to the sequence its removal recorded, spoken by a Callkey whose removal is not yet marked
   purged; other speakers' lines, the deliveries and the state stay. The per-minute pass asks
   for it through the builtin `callTranscriptPurge(siteId, roomId)`, which answers
-  `{removalsPurged}`, the Callkeys whose words it deleted (an empty list, never null), and
-  then marks exactly those removals purged through `callsTranscriptPurged`, under the room's
-  gate, which takes the transcript out of the pass's work; until it is marked, the removal is
-  handed over again every minute. The builtin refuses every caller but the engine's own
+  `{purged, stateVersion}`: how many removals it purged and the version of the state it read
+  them from under the room's gate, never a Callkey (`0` and `""` when there was nothing to
+  purge, and at the deadline, where the state is deleted). When it purged one, the automation calls
+  `callsTranscriptPurged(siteId, roomId, stateVersion)`, which marks purged, under the room's
+  gate, every removal the state held at that version, and that takes the transcript out of the
+  pass's work. While the state still stands at that version, every unpurged removal is marked.
+  Once a later write has moved it on, a removal's recorded time cannot tell whether it came
+  before the purge read the state (a replica whose clock runs behind records an earlier time), so
+  each removal that may have been read is marked only after its words are checked gone; a removal
+  recorded after the purge, whose words are still saved, stays unmarked and is handed over again
+  a minute later. Until it is marked, a removal is handed over again every minute. The builtin
+  refuses every caller but the engine's own
   `deliverCallTranscripts` automation at internal origin and declares no capability: no
   person, operator or other automation runs it. That automation runs as its own ordinary
   engine actor, which the builtin admits, and is not on the maintenance list.
@@ -2343,8 +2403,10 @@ backup copies expire within 30 days after deletion. Regression tests
 `TestCallTranscriptPurgeTakesALongStateInTurns`; the state fields, payload keys and row ids
 the purge reads are pinned against what the calls store writes by
 `integrations/calls/transcript_purge_names_db_test.go`; the hand-over and the mark by
-`TestPurgeRequestsAreMarkedAfterThePurge` (`integrations/calls/transcript_delivery_db_test.go`)
-and `TestDeliverCallTranscriptsHandsEachPurgeOver`. Known limitations: a deadline purge costs one
+`TestPurgeRequestsAreMarkedAfterThePurge` and `TestAPurgeMarksOnlyTheRemovalsItRead`
+(`integrations/calls/transcript_delivery_db_test.go`, which run the real native purge),
+`TestARemovalIsAtOrBeforeTheVersionThatRecordedIt` and
+`TestDeliverCallTranscriptsHandsEachPurgeOver`. Known limitations: a deadline purge costs one
 fenced delete per version (a call saves at most 10,000 segments), and a backlog takes several
 hourly passes; a pass that outlasts its 30-second cursor claim can overlap another replica's,
 which the room gate makes harmless, and the slower pass's cursor save then changes nothing,
