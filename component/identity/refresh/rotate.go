@@ -17,7 +17,10 @@
 //  3. The session must be inside the idle window
 //     (lastRefreshedAt + MEMQL_IDENTITY_SESSION_IDLE_DAYS) and the absolute
 //     max-age (firstAuthenticatedAt + MEMQL_IDENTITY_SESSION_MAX_DAYS).
-//  4. On success, mint a fresh access + refresh token pair and
+//  4. The session's person must still be ACTIVE. A refresh is where a
+//     session's authority is renewed from the person's row, so a person
+//     nobody can find there gets no new token (ErrPersonInactive).
+//  5. On success, mint a fresh access + refresh token pair and
 //     persist the new refresh-token hash atomically.
 package refresh
 
@@ -49,6 +52,11 @@ var (
 	// but only this one revokes the session and raises a signal. Declared
 	// and never returned until memql#4329.
 	ErrTokenMismatch = errors.New("refresh: refresh token was already retired and has been replayed (session revoked)")
+	// ErrPersonInactive: the session is in good order and the person it
+	// belongs to is not active (suspended, or removed). Maps to 401 with the
+	// other refusals: a client is told only that the refresh token is no
+	// longer valid. The session row is left as it is, see Rotate.
+	ErrPersonInactive = errors.New("refresh: the session's person is not active")
 )
 
 // previousRefreshGraceWindow is how long the IMMEDIATELY-PREVIOUS
@@ -292,24 +300,60 @@ func (r *Rotator) Rotate(ctx context.Context, in RotateInput) (*RotateResult, er
 		return nil, fmt.Errorf("refresh: mint refresh token: %w", err)
 	}
 
-	// Resolve the user row so the rotated access token carries the
-	// directory fields the SPA needs. Mirrors the /oauth/token mint
-	// path -- without it, every refresh would produce an access token
-	// with empty email / name / role, and the SPA's /profile would
-	// show N/A.
-	tokenInput := identity.IssueInput{
-		UserId:    row.UserId,
-		SessionId: row.ID,
+	// THE PERSON MUST STILL BE ACTIVE, and a refresh is where that is asked.
+	//
+	// Every field of the new token but its two ids comes from the person's
+	// row, read here: the role, the counter a role change raises, the name.
+	// That read (userByIdSystem) returns ACTIVE people only, so for somebody
+	// who has been suspended or removed it returns nobody.
+	//
+	// It used to be treated as optional. A row that did not come back left
+	// the token with just `sub` and `sid`, and the token was minted anyway:
+	// a deactivated person kept refreshing for as long as the session's own
+	// limits allowed (30 days of refresh token, 90 days at most), and each of
+	// those tokens was admitted by the nodes, on the claims fallback, as the
+	// person's own id. Suspension stopped nothing a signed-in person held.
+	//
+	// So it is two different answers now, and they are deliberately not one:
+	//
+	//   - NOBODY CAME BACK: a refusal (ErrPersonInactive, a 401 to the
+	//     client), recorded on the person's sign-in activity with the reason
+	//     person_inactive, the way every other refusal here is.
+	//   - THE READ FAILED: not a refusal. Nothing is known about the person,
+	//     so nothing is minted and nothing is rotated, and the caller gets an
+	//     error it retries (the handler answers 500 and leaves the cookie).
+	//     Minting on a failed read would produce a token with no counter in
+	//     it, which every node refuses as older than the person's last role
+	//     change the moment that counter is above zero; refusing as a 401
+	//     would sign somebody out because the database was slow.
+	//
+	// THE SESSION ROW IS NOT REVOKED. A suspension can be lifted, and whether
+	// it should also end the person's sessions is the operator's decision to
+	// make where they suspend, not a side effect of whichever device happened
+	// to refresh first. While the person is inactive nothing refreshes and
+	// every node refuses the tokens already out (verifier/standing.go). If
+	// the suspension is lifted, a refresh token that is still inside its own
+	// limits works again for a client that still holds it; a browser that
+	// tried to refresh in the meantime had its cookie cleared with the 401,
+	// as for any refused refresh, and signs in again.
+	user, err := r.lookupUser(ctx, row.UserId)
+	if err != nil {
+		return nil, fmt.Errorf("refresh: read the session's person: %w", err)
 	}
-	user := r.resolveUser(ctx, row.UserId)
-	if user != nil {
-		tokenInput.Email = user.PrimaryEmail
-		tokenInput.Name = user.DisplayName
-		tokenInput.GivenName = user.FirstName
-		tokenInput.FamilyName = user.LastName
-		tokenInput.Role = user.Role
-		tokenInput.Internal = user.Internal
-		tokenInput.RevocationEpoch = user.RevocationEpoch
+	if user == nil || !user.Active {
+		r.activityFailure(ctx, in, "person_inactive", row, row.ID)
+		return nil, ErrPersonInactive
+	}
+	tokenInput := identity.IssueInput{
+		UserId:          row.UserId,
+		SessionId:       row.ID,
+		Email:           user.PrimaryEmail,
+		Name:            user.DisplayName,
+		GivenName:       user.FirstName,
+		FamilyName:      user.LastName,
+		Role:            user.Role,
+		Internal:        user.Internal,
+		RevocationEpoch: user.RevocationEpoch,
 	}
 	accessTTL, refreshTTL := r.effectiveTTLs(ctx)
 	tokenInput.TTLOverride = accessTTL
@@ -435,14 +479,28 @@ func (r *Rotator) activityFailure(ctx context.Context, in RotateInput, reason st
 	r.activity(ctx, ev, user)
 }
 
-// resolveUser reads the directory row behind a session. Failure is logged and
-// returns nil: a lookup hiccup must not turn a valid refresh into a 401, and
-// the activity row degrades to a blank actor rather than being lost.
-func (r *Rotator) resolveUser(ctx context.Context, userId string) *identity.UserRow {
-	if r == nil || r.Store == nil || strings.TrimSpace(userId) == "" {
-		return nil
+// lookupUser reads the directory row behind a session and keeps the two
+// outcomes apart: (nil, nil) is "no active person has this id", an error is
+// "the row could not be read". Rotate decides differently on each.
+func (r *Rotator) lookupUser(ctx context.Context, userId string) (*identity.UserRow, error) {
+	if r == nil || r.Store == nil {
+		return nil, errors.New("no store")
 	}
-	user, err := r.Store.LookupUserById(ctx, userId)
+	if strings.TrimSpace(userId) == "" {
+		// A session row with no person is a session nobody can be asked
+		// about. It never minted before either: the issuer refuses an empty
+		// subject.
+		return nil, nil
+	}
+	return r.Store.LookupUserById(ctx, userId)
+}
+
+// resolveUser is lookupUser for the ACTIVITY ROWS, which name their actor on
+// a best-effort basis. Failure is logged and returns nil: the row degrades to
+// a blank actor rather than being lost. It decides nothing about the refresh
+// itself; that is lookupUser's caller.
+func (r *Rotator) resolveUser(ctx context.Context, userId string) *identity.UserRow {
+	user, err := r.lookupUser(ctx, userId)
 	if err != nil {
 		if r.Logger != nil {
 			r.Logger.Warn("refresh: user lookup failed",

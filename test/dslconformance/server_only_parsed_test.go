@@ -854,6 +854,15 @@ func TestServerOnlyParsedSetMatchesTheTree(t *testing.T) {
 		// an email address, not a user, so there is nothing to scope by. The
 		// store asks it under internal origin and matches the address in Go.
 		{Path: "identity/queries.memql", Name: "pendingAccessRequestsForEmail"}: true,
+		// The read behind "does this verified session still stand" (design
+		// note in component/identity/verifier/standing.go). Every node makes
+		// it, by the token's `sid`, BEFORE the request has an identity: it is
+		// part of deciding whether there will be one. So there is no actor to
+		// scope to (userByIdSystem's circularity, one concept over), and an
+		// actor.userId filter would match nothing and refuse every session.
+		// It replaced a client-reachable lookup by the bearer's hash, which
+		// found a session for its first token only.
+		{Path: "identity/queries.memql", Name: "authSessionByIdSystem"}: true,
 		// memql#4304. The two magic-link hardening fields on v1:identity:user.
 		// Both have an ADMIN caller acting on somebody else's row -- the
 		// sign-in-policy RESET is the rescue path for a person who turned

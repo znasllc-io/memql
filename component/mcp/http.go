@@ -86,6 +86,15 @@ type HTTPConfig struct {
 	// NewHTTPDependency refuses to build an unauthenticated remote endpoint
 	// (default-deny). The same per-node verifier the rest of the HTTP surface
 	// uses (app.identityVerifier).
+	//
+	// It also carries the check that a verified session still STANDS: not
+	// revoked, its person active, its token not older than the person's last
+	// change of role (verifier.Verifier.SetStanding). This endpoint used to
+	// have no such check at all -- the bff composed session revocation as a
+	// second middleware, and this endpoint is built by a different function
+	// that never got it. The check is the verifier's now, so there is nothing
+	// here to remember; a verifier with none refuses every person
+	// (http_standing_test.go).
 	Verifier *verifier.Verifier
 
 	// BaseConfig carries the deployment-wide knobs: Tier (MEMQL_MCP_MODE) and

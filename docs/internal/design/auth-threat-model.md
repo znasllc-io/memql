@@ -188,6 +188,14 @@ The Go voice-agent (`integrations/voice/agent/`) authenticates via an identity-i
 
 ### 5.3 Session revocation on long-lived streams (F7)
 
+> Superseded 2026-12-01. The interceptor this section describes
+> (`StreamInterceptorWithEpoch`) was never installed on a node, so no stream
+> compared the counter, and the session lookup by token hash matched a
+> session's first token only. Both were replaced by one check installed on the
+> verifier itself (`component/identity/verifier/standing.go`), which refuses
+> when the rows cannot be read instead of failing open. The current account is
+> [access-model.md, Session revocation](../../public/operate/auth/access-model.md#session-revocation).
+
 Session revocation is now checked at stream-open time AND on a periodic in-stream re-check via the `revocation_epoch` claim (#106). A bulk-revoke bump propagates to active streams within `EpochCheck.Interval` (default 5 min).
 
 **How it works:**

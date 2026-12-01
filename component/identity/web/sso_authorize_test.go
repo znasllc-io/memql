@@ -66,11 +66,12 @@ func signedInServer(t *testing.T) (*Server, func(r *http.Request, userId string)
 		t.Fatalf("NewJWTIssuer: %v", err)
 	}
 
+	// A signed-in person has a session that stands (standing_fixture_test.go).
 	store := &identity.Store{
-		Engine: &dcrFakeEngine{
+		Engine: standsFor(&dcrFakeEngine{
 			clientId:     dcrClientID,
 			redirectURIs: `["` + dcrRedirectURI + `"]`,
-		},
+		}),
 	}
 
 	s := &Server{
@@ -82,9 +83,10 @@ func signedInServer(t *testing.T) (*Server, func(r *http.Request, userId string)
 
 	signIn := func(r *http.Request, userId string) {
 		tok, _, err := iss.IssueAccessToken(identity.IssueInput{
-			UserId: userId,
-			Email:  "owner@example.com",
-			Role:   "owner",
+			UserId:    userId,
+			SessionId: fixtureSession,
+			Email:     "owner@example.com",
+			Role:      "owner",
 		}, time.Now().UTC())
 		if err != nil {
 			t.Fatalf("IssueAccessToken: %v", err)
@@ -246,7 +248,7 @@ func TestSSO_RegisteredClientPathNoPKCEUnchanged(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewJWTIssuer: %v", err)
 	}
-	s := &Server{Cfg: cfg, Logger: slog.Default()}
+	s := &Server{Cfg: cfg, Logger: slog.Default(), Store: standingStore()}
 	s.SetMeTokens(&MeTokens{Issuer: iss})
 
 	var captured MintSSOAuthCodeInput
@@ -263,7 +265,7 @@ func TestSSO_RegisteredClientPathNoPKCEUnchanged(t *testing.T) {
 		"redirect_uri": {"https://app.example.com/auth/callback"},
 		"state":        {"cp-state"},
 	}.Encode(), nil)
-	tok, _, err := iss.IssueAccessToken(identity.IssueInput{UserId: "v1:identity:user:cp1", Email: "u@example.com", Role: "writer"}, time.Now().UTC())
+	tok, _, err := iss.IssueAccessToken(identity.IssueInput{UserId: "v1:identity:user:cp1", SessionId: fixtureSession, Email: "u@example.com", Role: "writer"}, time.Now().UTC())
 	if err != nil {
 		t.Fatalf("IssueAccessToken: %v", err)
 	}

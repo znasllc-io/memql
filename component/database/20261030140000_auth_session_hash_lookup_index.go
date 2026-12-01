@@ -13,6 +13,14 @@ const (
 	authSessionHashLookupIndexName     = "memory_nodes_auth_session_hash_lookup_idx"
 )
 
+// SINCE 2026-12-01 THE REVOCATION CHECK NO LONGER READS THROUGH THIS INDEX. It
+// reads the session by the id a token carries (authSessionByIdSystem), because
+// the row holds the hash of a session's first access token only, so a lookup by
+// the bearer's hash found nothing for any refreshed token. The index stays: the
+// identity service's logout still looks a session up by the first-party
+// cookie's hash, and that read must not cost every session either. What follows
+// is the record of why it was built.
+//
 // The revocation check must not cost every session. It runs
 // authSessionByTokenHash for verified HTTP requests and user stream opens, and
 // the identity service's own bearer lookups run the same query. Without an index

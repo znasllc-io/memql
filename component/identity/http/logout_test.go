@@ -49,6 +49,14 @@ func (e *logoutEngine) Execute(ctx context.Context, q string) (*memqlengine.Exec
 		row := e.sessions[strings.TrimPrefix(extractField(q, "sessionId"), "v1:identity:authSession:")]
 		row["revokedAt"] = time.Now().UTC().Format(time.RFC3339Nano)
 		return e.nodes()
+	case strings.HasPrefix(q, "query authSessionByIdSystem("):
+		// The standing check's read: by the id a token carries, in either
+		// spelling.
+		id := strings.TrimPrefix(extractField(q, "sessionId"), "v1:identity:authSession:")
+		if row, ok := e.sessions[id]; ok {
+			return e.nodes(row)
+		}
+		return e.nodes()
 	case strings.HasPrefix(q, "query authSessionBy"):
 		for _, key := range []string{"tokenHash", "refreshTokenHash", "previousRefreshTokenHash"} {
 			if value := extractField(q, key); value != "" {

@@ -101,12 +101,13 @@ func legalSettingsServer(t *testing.T, eng *settingsLegalEngine) (*Server, http.
 		t.Fatalf("NewServer: %v", err)
 	}
 	srv.CountUsers = func(context.Context) (int, error) { return 1, nil }
-	srv.Store = &identity.Store{Engine: eng, Logger: slog.Default()}
+	// A signed-in person has a session that stands (standing_fixture_test.go).
+	srv.Store = &identity.Store{Engine: standsFor(eng), Logger: slog.Default()}
 	srv.SetMeTokens(&MeTokens{Issuer: iss})
 	mux := http.NewServeMux()
 	srv.Mount(mux)
 	signIn := func(r *http.Request, userId string) {
-		tok, _, err := iss.IssueAccessToken(identity.IssueInput{UserId: userId, Email: "person@example.test", Role: "writer"}, time.Now().UTC())
+		tok, _, err := iss.IssueAccessToken(identity.IssueInput{UserId: userId, SessionId: fixtureSession, Email: "person@example.test", Role: "writer"}, time.Now().UTC())
 		if err != nil {
 			t.Fatalf("IssueAccessToken: %v", err)
 		}

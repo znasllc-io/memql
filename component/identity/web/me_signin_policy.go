@@ -243,6 +243,16 @@ func redirectSettings(w http.ResponseWriter, r *http.Request, message, kind stri
 // renders either way and carries one card that does not: /me/settings is
 // client-hydrated for everything else, so bouncing a caller whose token has
 // just expired would replace a page that mostly works with a redirect.
+//
+// A SESSION THAT NO LONGER STANDS IS NO CALLER (sessionStanding). The card
+// this feeds is drawn from the caller's own row -- who can enter the account,
+// what they agreed to -- so it is not drawn for a session that was revoked,
+// whose person was deactivated, or whose token is older than the person's
+// last change of role. This verified the signature and nothing else, so a
+// revoked session's cookie kept drawing the card for the rest of the token's
+// life, on the page a person opens to see that "sign out everywhere" worked.
+// A session that could not be checked is no caller either: the page renders
+// without the card, as it does for an expired token, and nothing is touched.
 func (s *Server) optionalUser(r *http.Request) *identity.AccessTokenClaims {
 	issuer := s.userIssuer()
 	if issuer == nil {
@@ -254,6 +264,9 @@ func (s *Server) optionalUser(r *http.Request) *identity.AccessTokenClaims {
 	}
 	claims, err := issuer.VerifyAccessToken(raw, time.Now().UTC())
 	if err != nil {
+		return nil
+	}
+	if err := s.sessionStanding(r.Context(), claims); err != nil {
 		return nil
 	}
 	return claims

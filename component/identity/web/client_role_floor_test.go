@@ -297,6 +297,9 @@ func newSSOFloorServer(t *testing.T, role string) (*Server, string, *capturingAu
 	audit := &capturingAudit{}
 	srv.mlAudit = audit
 	srv.meTokens = &MeTokens{Issuer: iss}
+	// The fast path mints only for a session that still stands; this
+	// fixture's stands (standing_fixture_test.go).
+	srv.Store = standingStore()
 	srv.SetMintSSOAuthCode(func(_ context.Context, _ MintSSOAuthCodeInput) (MintSSOAuthCodeResult, error) {
 		return MintSSOAuthCodeResult{Code: "sso-code-1"}, nil
 	})
