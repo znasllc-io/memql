@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/uptrace/bun"
+
 	langparser "github.com/znasllc-io/memql/component/language/parser"
 	"github.com/znasllc-io/memql/component/memql"
 )
@@ -125,32 +127,39 @@ func TestAnAutomationEmailNamesAnOrganizationItsOwnerDidNotCreate(t *testing.T) 
 }
 
 // placeAutomationOwner places the automation's owner in the organization the
-// operator created: an active membership of its own group, approved by the
-// organization's stored owner (client approval, step 1). The automation owner is
-// a developer, primary staff, and the client boundary keeps primary staff out of
-// a client account that never placed them; in production they are placed by the
-// account or by the one-time placement before they work in it, as both cases
-// here have them do. Every assertion is unchanged.
+// operator created (placeInOrganization). The automation owner is a developer,
+// primary staff, and the client boundary keeps primary staff out of a client
+// account that never placed them; in production they are placed by the account
+// or by the one-time placement before they work in it, as both cases here have
+// them do. Every assertion is unchanged.
+func placeAutomationOwner(t *testing.T, n *digestNewsletter, org string) {
+	t.Helper()
+	placeInOrganization(t, n.db, org, n.user)
+}
+
+// placeInOrganization places user in org as a Developer: an active membership
+// of org's own group, approved by org's stored owner (client approval, step 1),
+// for a fixture whose person acts in an organization they did not create.
 //
 // createClientAccount writes the account row alone, and an account whose own
 // group does not exist places nobody, so the group is planted first, as
-// dbtest.SeedClientAccount plants it. Both rows carry the test's suffix, so
-// forgetWhenDone removes them.
-func placeAutomationOwner(t *testing.T, n *digestNewsletter, org string) {
+// dbtest.SeedClientAccount plants it. Both rows carry the organization's id,
+// so a fixture that removes its suffix's rows removes them.
+func placeInOrganization(t *testing.T, db *bun.DB, org, user string) {
 	t.Helper()
 	var owner string
-	if err := n.db.QueryRowContext(context.Background(), `SELECT payload->>'ownerUserId' FROM "MemoryNodes" WHERE concept = 'v1:accounts:account' AND id = ? ORDER BY "createdAt" DESC LIMIT 1`,
+	if err := db.QueryRowContext(context.Background(), `SELECT payload->>'ownerUserId' FROM "MemoryNodes" WHERE concept = 'v1:accounts:account' AND id = ? ORDER BY "createdAt" DESC LIMIT 1`,
 		"v1:accounts:account:"+org).Scan(&owner); err != nil || bare(owner) == "" {
 		t.Fatalf("the organization's owner: %q %v", owner, err)
 	}
-	group, err := json.Marshal(map[string]any{"name": "Brightside", "ownerUserId": "", "kind": "account", "accountId": "v1:accounts:account:" + org, "status": "active"})
+	group, err := json.Marshal(map[string]any{"name": org, "ownerUserId": "", "kind": "account", "accountId": "v1:accounts:account:" + org, "status": "active"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := n.db.ExecContext(context.Background(),
+	if _, err := db.ExecContext(context.Background(),
 		`INSERT INTO "MemoryNodes" (id,"createdAt","createdBy",concept,type,schema,payload,provenance) VALUES (?,?,'test-fixture','v1:identity:group','object','{}',?,'{"kind":"system","name":"test-fixture"}')`,
 		"v1:identity:group:acct-"+org, time.Now().UTC().Truncate(time.Microsecond), string(group)); err != nil {
 		t.Fatalf("plant the organization's own group: %v", err)
 	}
-	placeIn(t, n.db, org, n.user, bare(owner), auth.AccountDeveloper)
+	placeIn(t, db, org, user, bare(owner), auth.AccountDeveloper)
 }
