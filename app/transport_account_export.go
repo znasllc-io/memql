@@ -6,6 +6,8 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net/http"
+	"sync"
 
 	"github.com/znasllc-io/memql/component/server"
 	"github.com/znasllc-io/memql/integrations/accounts"
@@ -39,9 +41,71 @@ func (a *App) mountAccountExportDownload() {
 		Logger:    a.Logger,
 		Downloads: downloads,
 	})
-	for _, path := range server.AccountExportPaths() {
-		a.handleRoute("GET "+path, handler)
+	// The engine's request memo, which Execute would install for a call over
+	// the stream (accountExportRoute says why the route installs it).
+	var requestMemo func(context.Context) context.Context
+	if a.engine != nil {
+		engine := a.engine
+		requestMemo = func(ctx context.Context) context.Context {
+			ctx, _ = engine.OrganizationReadContext(ctx)
+			return ctx
+		}
 	}
+	route := accountExportRoute(handler, requestMemo)
+	for _, path := range server.AccountExportPaths() {
+		a.handleRoute("GET "+path, route)
+	}
+}
+
+// accountExportRoute is the download handler with ONE RESOLUTION PER REQUEST
+// (Task FX1, Task B5's concern 4). The route runs outside Execute, where a
+// request's memo is otherwise installed, so before this every ask a request
+// made read again: the export was looked up three times (the handler's
+// resolution, then the record's and the open's) and the caller's places in its
+// account four times (each lookup's visibility check, then OpenExport's own),
+// a few statements each. Each request now gets two memos before the handler
+// runs, and nothing else changes about it:
+//
+//   - requestMemo, the engine's request memo (OrganizationReadContext: a fresh
+//     account scope memo, without replacing the actor), so the caller's places
+//     are read once per request, whichever check asks;
+//   - the export's own memo (withExportDownloadMemo), so the record and the
+//     open act on the export the request resolved rather than look it up again
+//     (accountExportDownloads.resolve).
+//
+// Both are made per request and live in its context, never in the handler or
+// the adapter, which every request shares: one request's answers cannot reach
+// another's. requestMemo may be nil (no engine on this node), and the export
+// memo is installed regardless.
+func accountExportRoute(handler http.Handler, requestMemo func(context.Context) context.Context) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx := r.Context()
+		if requestMemo != nil {
+			ctx = requestMemo(ctx)
+		}
+		handler.ServeHTTP(w, r.WithContext(withExportDownloadMemo(ctx)))
+	})
+}
+
+// exportDownloadMemoKey carries one download request's resolutions.
+type exportDownloadMemoKey struct{}
+
+// exportDownloadMemo is what one download request resolved, by export id. The
+// route asks about one export; the map keeps an id the request did not resolve
+// (a file that names another) from reading as resolved.
+type exportDownloadMemo struct {
+	mu       sync.Mutex
+	resolved map[string]exportResolution
+}
+
+type exportResolution struct {
+	export accounts.Export
+	ok     bool
+}
+
+// withExportDownloadMemo installs a request's export memo on ctx.
+func withExportDownloadMemo(ctx context.Context) context.Context {
+	return context.WithValue(ctx, exportDownloadMemoKey{}, &exportDownloadMemo{resolved: map[string]exportResolution{}})
 }
 
 // accountExportSource is the part of *accounts.Exports the route uses, named so
@@ -55,27 +119,58 @@ type accountExportSource interface {
 // accountExportDownloads implements server.AccountExportDownloads over the
 // accounts plug-in.
 //
-// WHY OPEN AND RECORDDOWNLOAD LOOK THE ROW UP AGAIN rather than keep what
-// ResolveForDownload found. The handler passes back only an
-// AccountExportFile, and the adapter is shared by every request, so a kept
-// record would be a cache keyed by something: a stale or crossed entry would
-// hand one export's bytes out under another's audit event. Looking the row up
-// by the same id instead means the object opened and the event written are
-// both of the row that id names now, and the row must still be the file the
-// handler announced (same account, object key, size and digest), so a file
-// removed or replaced between the two reads is refused, not served. Both
-// refusals are errors, which the handler answers with 500 before any byte.
-// The cost is two more lookups of one row per request.
+// OPEN AND RECORDDOWNLOAD ACT ON THE EXPORT THE REQUEST RESOLVED. The handler
+// passes back only an AccountExportFile, and the adapter is shared by every
+// request, so a record kept on the adapter would be a cache keyed by something:
+// a stale or crossed entry would hand one export's bytes out under another's
+// audit event. The resolution is kept in the request's own memo instead
+// (accountExportRoute), by export id, so it is of that request and of that id
+// alone, and the record and the bytes are of the row the request resolved.
+// Every check stays, in its order: the resolution asks whether the export is
+// complete and of an account the caller may handle in bulk, the record and the
+// open require the file the handler announced to be the resolved one (same id,
+// account, object key, size and digest), and OpenExport asks for the account
+// again itself, answered from the engine's request memo. Both refusals are
+// errors, which the handler answers with 500 before any byte.
+//
+// What the second and third lookups also caught, a file removed between the
+// handler's resolution and the open, is now caught by the store: a removal
+// deletes the object before it marks the record, so the open finds no object
+// and the handler answers 500 before any byte, as a removal after the open's
+// own lookup always did. A caller outside the route, with no request memo,
+// looks the row up again on every call, as before.
 type accountExportDownloads struct {
 	exports accountExportSource
 }
 
 func (d accountExportDownloads) ResolveForDownload(ctx context.Context, exportID string) (server.AccountExportFile, bool, error) {
-	x, ok, err := d.exports.ResolveExportForDownload(ctx, exportID)
+	x, ok, err := d.resolve(ctx, exportID)
 	if err != nil || !ok {
 		return server.AccountExportFile{}, false, err
 	}
 	return accountExportFile(x), true, nil
+}
+
+// resolve is ResolveExportForDownload asked at most once per export per
+// request: from the request's memo when the route installed one, else asked
+// on every call. A lookup that failed is not kept, so it is asked again: an
+// error is no answer about the export.
+func (d accountExportDownloads) resolve(ctx context.Context, exportID string) (accounts.Export, bool, error) {
+	memo, _ := ctx.Value(exportDownloadMemoKey{}).(*exportDownloadMemo)
+	if memo == nil {
+		return d.exports.ResolveExportForDownload(ctx, exportID)
+	}
+	memo.mu.Lock()
+	defer memo.mu.Unlock()
+	if held, seen := memo.resolved[exportID]; seen {
+		return held.export, held.ok, nil
+	}
+	x, ok, err := d.exports.ResolveExportForDownload(ctx, exportID)
+	if err != nil {
+		return accounts.Export{}, false, err
+	}
+	memo.resolved[exportID] = exportResolution{export: x, ok: ok}
+	return x, ok, nil
 }
 
 func (d accountExportDownloads) Open(ctx context.Context, f server.AccountExportFile, offset, length int64) (io.ReadCloser, error) {
@@ -94,10 +189,10 @@ func (d accountExportDownloads) RecordDownload(ctx context.Context, f server.Acc
 	return d.exports.RecordExportDownload(ctx, x, userID, rangeAsked)
 }
 
-// sameRow looks the export up again by id and requires it to be the file f
-// describes.
+// sameRow is the export f names as the request resolved it (resolve), required
+// to be the file f describes.
 func (d accountExportDownloads) sameRow(ctx context.Context, f server.AccountExportFile) (accounts.Export, error) {
-	x, ok, err := d.exports.ResolveExportForDownload(ctx, f.ID)
+	x, ok, err := d.resolve(ctx, f.ID)
 	if err != nil {
 		return accounts.Export{}, err
 	}

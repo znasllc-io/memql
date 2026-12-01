@@ -6,6 +6,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"io"
 	"log/slog"
 	"net/http"
@@ -33,9 +36,17 @@ type fakeExportSource struct {
 	recorded []accounts.Export
 	users    []string
 	ranges   []string
+	// requests is the request mark (exportRequestMark) each call's context
+	// carried, in call order.
+	requests []any
 }
 
-func (f *fakeExportSource) ResolveExportForDownload(_ context.Context, id string) (accounts.Export, bool, error) {
+// exportRequestMark is a value a test's request memo puts on the context, so
+// the fake can tell which request each call ran on.
+type exportRequestMark struct{}
+
+func (f *fakeExportSource) ResolveExportForDownload(ctx context.Context, id string) (accounts.Export, bool, error) {
+	f.requests = append(f.requests, ctx.Value(exportRequestMark{}))
 	f.resolves = append(f.resolves, id)
 	if f.resolveErr != nil {
 		return accounts.Export{}, false, f.resolveErr
@@ -44,13 +55,15 @@ func (f *fakeExportSource) ResolveExportForDownload(_ context.Context, id string
 	return x, ok, nil
 }
 
-func (f *fakeExportSource) OpenExport(_ context.Context, x accounts.Export, offset, length int64) (io.ReadCloser, error) {
+func (f *fakeExportSource) OpenExport(ctx context.Context, x accounts.Export, offset, length int64) (io.ReadCloser, error) {
+	f.requests = append(f.requests, ctx.Value(exportRequestMark{}))
 	f.opened = append(f.opened, x)
 	f.openArgs = append(f.openArgs, [2]int64{offset, length})
 	return io.NopCloser(strings.NewReader("BYTES-OF-" + x.ID)), nil
 }
 
-func (f *fakeExportSource) RecordExportDownload(_ context.Context, x accounts.Export, userID, rangeAsked string) error {
+func (f *fakeExportSource) RecordExportDownload(ctx context.Context, x accounts.Export, userID, rangeAsked string) error {
+	f.requests = append(f.requests, ctx.Value(exportRequestMark{}))
 	if f.recordErr != nil {
 		return f.recordErr
 	}
@@ -93,8 +106,9 @@ func TestAccountExportAdapterNotOkIsNotFound(t *testing.T) {
 	}
 }
 
-// Open and RecordDownload act on the row the id names, looked up again, and
-// only when it is still the file the route announced.
+// Called outside the route, with no request memo, Open and RecordDownload act
+// on the row the id names, looked up again, and only when it is still the file
+// the route announced.
 func TestAccountExportAdapterActsOnTheSameRow(t *testing.T) {
 	x := sampleExport("exp-1")
 	src := &fakeExportSource{rows: map[string]accounts.Export{"exp-1": x}}
@@ -135,6 +149,130 @@ func TestAccountExportAdapterActsOnTheSameRow(t *testing.T) {
 		if len(src.opened) != before {
 			t.Errorf("%s: the plug-in was asked to open", name)
 		}
+	}
+}
+
+// ONE RESOLUTION PER REQUEST (Task FX1, Task B5's concern 4). The route as
+// mounted installs one request memo per request: the engine's (counted here as
+// requestMemo's calls), and the export's, so the export is resolved once, and
+// the audit record and the bytes act on that resolution, checked against the
+// file the route announced. Every call of the request runs on that request's
+// context, and a second request resolves afresh.
+func TestADownloadResolvesItsExportOncePerRequest(t *testing.T) {
+	x := sampleExport("exp-1")
+	src := &fakeExportSource{rows: map[string]accounts.Export{"exp-1": x}}
+	handler := server.NewAccountExportHandler(server.AccountExportHandlerOptions{
+		Logger:    slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Downloads: accountExportDownloads{exports: src},
+	})
+	requests := 0
+	route := accountExportRoute(handler, func(ctx context.Context) context.Context {
+		requests++
+		return context.WithValue(ctx, exportRequestMark{}, requests)
+	})
+	person := "v1:identity:user:7d1e5b2a-0c3f-4a9e-8b6d-1f2e3a4b5c6d"
+	ctx := auth.ContextWithClaims(context.Background(), map[string]any{"sub": person, "role": "owner"})
+	ctx = auth.ContextWithAccess(ctx, &auth.AccessContext{UserId: person, Role: auth.RoleOwner})
+	download := func() *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		route.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/accounts/exports/exp-1/content", nil).WithContext(ctx))
+		return rec
+	}
+
+	rec := download()
+	if rec.Code != http.StatusOK || rec.Body.String() != "BYTES-OF-exp-1" {
+		t.Fatalf("answered %d %q, want 200 and the file", rec.Code, rec.Body.String())
+	}
+	if len(src.resolves) != 1 {
+		t.Fatalf("one download resolved its export %d times, want once", len(src.resolves))
+	}
+	if !reflect.DeepEqual(src.recorded, []accounts.Export{x}) || !reflect.DeepEqual(src.opened, []accounts.Export{x}) {
+		t.Fatalf("recorded %+v and opened %+v, want the resolved export once each", src.recorded, src.opened)
+	}
+	if requests != 1 || !reflect.DeepEqual(src.requests, []any{1, 1, 1}) {
+		t.Fatalf("%d request memos for one request, and the calls ran on %v, want one memo every call ran on", requests, src.requests)
+	}
+
+	rec = download()
+	if rec.Code != http.StatusOK || len(src.resolves) != 2 || requests != 2 {
+		t.Fatalf("a second request answered %d after %d resolutions and %d memos, want 200, 2 and 2: a memo kept beyond its request",
+			rec.Code, len(src.resolves), requests)
+	}
+
+	// Inside one request the record and the bytes still answer only for the
+	// file the route announced, and an id it did not resolve is looked up.
+	adapter := accountExportDownloads{exports: src}
+	one := withExportDownloadMemo(context.Background())
+	f, ok, err := adapter.ResolveForDownload(one, "exp-1")
+	if err != nil || !ok {
+		t.Fatalf("resolve = %v %v", ok, err)
+	}
+	opened, resolved := len(src.opened), len(src.resolves)
+	forged := f
+	forged.ObjectKey = "account-exports/other.memqlx"
+	if _, err := adapter.Open(one, forged, 0, -1); err == nil {
+		t.Error("another object key was opened on the request's resolution")
+	}
+	if err := adapter.RecordDownload(one, forged, "p", ""); err == nil {
+		t.Error("another object key was recorded on the request's resolution")
+	}
+	if _, err := adapter.Open(one, server.AccountExportFile{ID: "exp-gone", ObjectKey: f.ObjectKey, SHA256: f.SHA256, SizeBytes: f.SizeBytes}, 0, -1); err == nil {
+		t.Error("an export the request never resolved was opened")
+	}
+	if len(src.opened) != opened || len(src.resolves) != resolved+1 {
+		t.Errorf("opened %d more and resolved %d more, want none opened and only the unknown id looked up",
+			len(src.opened)-opened, len(src.resolves)-resolved)
+	}
+}
+
+// A lookup that failed is not an answer the request keeps: it is asked again.
+func TestADownloadsFailedLookupIsNotKept(t *testing.T) {
+	src := &fakeExportSource{rows: map[string]accounts.Export{"exp-1": sampleExport("exp-1")}, resolveErr: errors.New("db down")}
+	adapter := accountExportDownloads{exports: src}
+	one := withExportDownloadMemo(context.Background())
+	if _, _, err := adapter.ResolveForDownload(one, "exp-1"); err == nil {
+		t.Fatal("a failed lookup answered no error")
+	}
+	src.resolveErr = nil
+	if _, ok, err := adapter.ResolveForDownload(one, "exp-1"); err != nil || !ok {
+		t.Fatalf("after the failure the request answered ok=%v err=%v, want the export", ok, err)
+	}
+	if len(src.resolves) != 2 {
+		t.Fatalf("resolved %d times, want the failure and one more", len(src.resolves))
+	}
+}
+
+// THE BFF INSTALLS THE ENGINE'S REQUEST MEMO on the download route: the route
+// runs outside Execute, which is where a request memo is installed otherwise,
+// and without one every ask of the caller's places in the request reads them
+// again.
+func TestTheDownloadRouteCarriesTheEnginesRequestMemo(t *testing.T) {
+	file, err := parser.ParseFile(token.NewFileSet(), "transport_account_export.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := map[string]bool{}
+	for _, decl := range file.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Name.Name != "mountAccountExportDownload" {
+			continue
+		}
+		ast.Inspect(fn.Body, func(node ast.Node) bool {
+			switch n := node.(type) {
+			case *ast.SelectorExpr:
+				if n.Sel.Name == "OrganizationReadContext" {
+					found["memo"] = true
+				}
+			case *ast.CallExpr:
+				if ident, ok := n.Fun.(*ast.Ident); ok && ident.Name == "accountExportRoute" {
+					found["route"] = true
+				}
+			}
+			return true
+		})
+	}
+	if !found["memo"] || !found["route"] {
+		t.Fatalf("mountAccountExportDownload no longer mounts accountExportRoute with the engine's OrganizationReadContext (found %v)", found)
 	}
 }
 
