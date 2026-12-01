@@ -17,7 +17,8 @@ import (
 
 // calls_transcripts.go -- the native purge of a call's transcript (design record
 // 2026-11-29-transcripts.md sections 4 and 6). Regression tests: calls_transcripts_db_test.go;
-// integrations/calls transcript_purge_names_test.go pins the stateData names read here.
+// integrations/calls transcript_purge_names_db_test.go pins the stateData names, payload keys
+// and row ids read here against what the calls store writes.
 //
 // # Why deletion runs here
 //
@@ -25,7 +26,7 @@ import (
 // (integrations/calls transcript_store.go) and has no delete path: every write appends a
 // version. Generic @retention cannot express the deadline either: it counts from each
 // version's age, and a transcript lives until 30 days after its CALL ended, which only the
-// close knows and records as the state's deleteAt, so none of the three declares one. The
+// close knows (it must record it as the state's deleteAt), so none of the three declares one. The
 // design asks for a transcript's two deletions -- at its deadline, and "Remove my words" --
 // to be one native purge of every row version (sections 4 and 6). This is that purge, beside
 // retention's other native calls sweeps.
@@ -41,19 +42,24 @@ import (
 //
 // Nothing here adds an index or a lookup key to "MemoryNodes". The state's id is the room's
 // id; a segment's id derives from (room, sequence) (callrules.TranscriptSegmentID) for each
-// sequence 1..lastSequence the close recorded; a delivery's from (room, Callkey)
-// (callrules.TranscriptDeliveryID) for each Callkey on the state's emailKeys. So THE STATE IS
-// THE INDEX, AND IT GOES LAST: a purge stopped part way -- an error, the pass's deadline, a
-// crash -- leaves the state, and the next attempt derives the same ids and finds what is
-// left. Three facts of the calls integration hold this up:
-//   - no segment is saved past lastSequence: the close copies the room's last receive
-//     sequence and nothing is published after it. The purge checks the one place a later
-//     segment would be, lastSequence+1, and keeps the transcript if one is there;
-//   - emailKeys only grows: a Callkey is added before its delivery is written and never
-//     removed, so a delivery is never left without a key naming it;
-//   - stateData spells lastSequence, emailKeys and removals as transcriptStoredState reads
-//     them (TestTranscriptStateNamesThePurgeReads), since this package cannot import that
-//     integration's types and a renamed field would read here as empty.
+// sequence 1..lastSequence; a delivery's from (room, Callkey) (callrules.TranscriptDeliveryID)
+// for each Callkey on the state's emailKeys. So THE STATE IS THE INDEX, AND IT GOES LAST: a
+// purge stopped part way -- an error, the pass's deadline, a crash -- leaves the state, and the
+// next attempt derives the same ids and finds what is left. That holds only while the calls
+// integration keeps four requirements, three of them on the per-minute close (not built yet):
+//   - the close must write deleteAt in the same version that sets the status closed. A
+//     deleteAt on a state that is not closed is refused here, and the transcript kept;
+//   - the close must copy the room's receive sequence from its processing rate row into
+//     lastSequence, so that every saved segment is at or below it (nothing is published after
+//     the call ends). The purge looks at the one place a later segment would be,
+//     lastSequence+1, and keeps the transcript if one is there;
+//   - no writer may remove a Callkey from emailKeys. The email request adds the Callkey before
+//     it writes the delivery, so as long as none is removed, no delivery is left without a key
+//     naming it, and so without the purge finding it;
+//   - stateData and the rows must spell what is read here as transcriptStoredState and the
+//     checks below read it (integrations/calls TestTranscriptStateNamesThePurgeReads and
+//     TestTranscriptRowsCarryThePayloadKeysThePurgeReads), since this package cannot import
+//     that integration's types and a renamed field would read here as empty.
 //
 // # The two purges
 //
@@ -68,32 +74,41 @@ import (
 // removal was recorded, and from that write no segment of the Callkey is saved again
 // (integrations/calls seatSpeechStands), so the range holds every one of them; an agent's
 // seat carries the Callkey that delegated it, so its lines go with its person's. The purge
-// answers the Callkeys it purged, and the per-minute pass marks those removals purged under
-// the same gate, which takes the state out of the due set.
+// answers the Callkeys it purged; the per-minute pass must then mark those removals purged,
+// under the room's gate, which is what takes the state out of the due set.
 //
 // # The gate and the fences
 //
-// Every purge holds calls.room.<room>, the write gate every publish, admission, stop, removal
-// and close of that room holds, and reads everything again, fresh, under it; so a removal's
-// through and the segments it bounds are ordered, and no segment or state version is written
-// while the purge runs. Each version is admitted (Admit, as every row retention deletes) and
+// Both purges read the state under calls.room.<room>, the write gate every publish, admission,
+// stop, removal and close of that room holds, fresh, so a removal's through and the segments
+// it bounds are ordered. The deadline purge then keeps the gate for the whole purge: the call
+// ended a month ago, and nothing of the transcript is written while it runs. The removal purge
+// cannot: the call may still be live, a publish waits only a few seconds for that gate, and a
+// publish held behind a scan of up to 10,000 sequences would lose its segment. So it releases
+// the gate after reading the state and takes it again for each batch of transcriptPurgeBatch
+// sequences. That is safe because what it deletes -- a removed Callkey's segments up to
+// through -- was all saved before the removal was recorded, and none can be saved after it,
+// a publish's duplicate repairing a missing segment included (speech authority is asked
+// before the repair); a removal recorded meanwhile is purged on the next call, the state
+// being due until it is. Each version is admitted (Admit, as every row retention deletes) and
 // checked to belong to the transcript -- its site, owner and room; a segment's sequence and
 // a delivery's Callkey -- before it is deleted by a statement fenced on the exact version
 // read. A batch then requires that none of its rows has a version left, or, for a long row
 // taken oldest first, that nothing newer than its newest appeared. Anything unexpected -- a
 // version that changed, a row of another transcript under a derived id, a copy in
 // "SecretMemoryNodes", a refused admission, more versions than a row can have -- keeps that
-// batch whole and stops the purge with an error that names no content. Batches already
-// deleted stay deleted, and the state keeps the rest findable for the next pass. Nothing lives
-// in process memory: the cursor is a shared row and the gate is the database's, so any
-// replica runs any purge, and two replicas meeting at one room take turns at its gate.
+// batch whole and stops the purge with an error that names the room and no content.
+// Batches already deleted stay deleted, and the state keeps the rest findable for the next
+// pass. Nothing lives in process memory: the cursor is a shared row and the gate is the
+// database's, so any replica runs any purge, and two replicas meeting at one room take turns
+// at its gate.
 //
 // # Who runs it
 //
-// The hourly retireDeclaredConceptVersions sweep (sweepCallTranscripts, through Run), and the
-// callTranscriptPurge builtin of the per-minute deliverCallTranscripts automation, whose
-// handler (Integration.transcripts) refuses every other caller. Both run as the retention
-// maintenance principal.
+// The hourly retireDeclaredConceptVersions sweep (sweepCallTranscripts, through Run, within at
+// most a quarter of that pass), and the callTranscriptPurge builtin of the per-minute
+// deliverCallTranscripts automation, whose handler (Integration.transcripts) refuses every
+// other caller. Both run as the retention maintenance principal.
 const (
 	callsTranscriptStateConcept    = "v1:calls:transcriptState"
 	callsTranscriptSegmentConcept  = "v1:calls:transcriptSegment"
@@ -113,9 +128,19 @@ const (
 )
 
 // transcriptRefusal is the purge's error: what it found, never a row's content, and that the
-// records were kept.
+// records were kept. transcriptInRoom adds the room it is about.
 func transcriptRefusal(what string) error {
 	return fmt.Errorf("call transcript retention %s; records preserved", what)
+}
+
+// transcriptInRoom names the room an error is about, so an operator can trace it: a bare room
+// id names a call, not anything said in it. Quoted, so an id that is not one cannot break the
+// line it is logged on.
+func transcriptInRoom(room string, err error) error {
+	if err == nil {
+		return nil
+	}
+	return fmt.Errorf("%w (room %q)", err, room)
 }
 
 // transcriptBinding names the transcript a row belongs to: its site, owner and room, bare.
@@ -332,13 +357,14 @@ func (s *Sweeper) sweepCallTranscripts(ctx context.Context, now time.Time, dry b
 		}
 		previous := nextID
 		nextID = candidate.ID
+		room := strings.TrimPrefix(candidate.ID, callsTranscriptStateConcept+":")
 		if !s.Admit(ctx, candidate) {
-			failures = append(failures, transcriptRefusal("row admission refused"))
+			failures = append(failures, transcriptInRoom(room, transcriptRefusal("row admission refused")))
 			continue
 		}
 		st, err := transcriptStateOf(candidate)
 		if err != nil {
-			failures = append(failures, err)
+			failures = append(failures, transcriptInRoom(room, err))
 			continue
 		}
 		if st.deleteAt.IsZero() || now.Before(st.deleteAt) {
@@ -365,12 +391,14 @@ func (s *Sweeper) sweepCallTranscripts(ctx context.Context, now time.Time, dry b
 // up to the removal's through, and answers those Callkeys (none in a dry run, which deletes
 // nothing). A room with no transcript state -- never transcribed, or already purged -- is
 // nothing to do. The deleted versions are counted in report: the transcript as Eligible when
-// any was (or, in a dry run, would be) deleted, the versions as Deleted.
+// any was (or, in a dry run, would be) deleted, the versions as Deleted. Every error names the
+// room.
 //
-// staged-data: MUST-NOT-GATE -- the state read here decides what is deleted; hiding a staged
-// version would let a transcript outlive its date or keep a removed participant's words.
-func (s *Sweeper) purgeCallTranscript(ctx context.Context, siteID, roomID string, now time.Time, dry bool, report *Report) ([]string, error) {
+// The gate is held for the whole deadline purge, and only for the read of the state and then
+// batch by batch for a removal (the file note's "The gate and the fences").
+func (s *Sweeper) purgeCallTranscript(ctx context.Context, siteID, roomID string, now time.Time, dry bool, report *Report) (keys []string, err error) {
 	site, room := memql.BareShortId(siteID), memql.BareShortId(roomID)
+	defer func() { err = transcriptInRoom(room, err) }()
 	if !transcriptIDShape(site) || !transcriptIDShape(room) {
 		return nil, transcriptRefusal("needs a site and a room")
 	}
@@ -378,42 +406,58 @@ func (s *Sweeper) purgeCallTranscript(ctx context.Context, siteID, roomID string
 	if err != nil {
 		return nil, err
 	}
-	release, err := memql.AcquireWriteGate(ctx, pool, "calls.room."+room)
+	gate := func() (func(), error) { return memql.AcquireWriteGate(ctx, pool, "calls.room."+room) }
+	release, err := gate()
 	if err != nil {
 		return nil, err
 	}
-	defer release()
-	var latest memorynodes.MemoryNode
-	err = s.DB.NewSelect().TableExpr(`"MemoryNodes"`).ColumnExpr("*").Where("concept=? AND id=?", callsTranscriptStateConcept, transcriptStateRowID(room)).OrderExpr(`"createdAt" DESC`).Limit(1).Scan(ctx, &latest)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, transcriptRefusal("state unavailable")
-	}
-	if !s.Admit(ctx, latest) {
-		return nil, transcriptRefusal("row admission refused")
-	}
-	st, err := transcriptStateOf(latest)
-	if err != nil {
+	latest, st, err := s.transcriptStateUnderGate(ctx, site, room)
+	if err != nil || latest == nil {
+		release()
 		return nil, err
-	}
-	// The caller names the site the transcript is of; a state of another site is not the
-	// transcript it meant, whatever the room id says.
-	if st.site != site {
-		return nil, transcriptRefusal("state names another site")
 	}
 	counts := map[string]int{}
 	defer s.tallyTranscriptPurge(report, counts, dry)
 	if !st.deleteAt.IsZero() && !now.Before(st.deleteAt) {
-		return nil, s.purgeExpiredTranscript(ctx, latest, st, counts, dry)
+		defer release()
+		return nil, s.purgeExpiredTranscript(ctx, *latest, st, counts, dry)
 	}
-	return s.purgeRemovedWords(ctx, st, counts, dry)
+	release()
+	return s.purgeRemovedWords(ctx, st, gate, counts, dry)
+}
+
+// transcriptStateUnderGate reads, admits and checks the newest version of room's state, which
+// must be of site; nil when the room has none. The caller holds the room's gate.
+//
+// staged-data: MUST-NOT-GATE -- the state read here decides what is deleted; hiding a staged
+// version would let a transcript outlive its date or keep a removed participant's words.
+func (s *Sweeper) transcriptStateUnderGate(ctx context.Context, site, room string) (*memorynodes.MemoryNode, transcriptPurgeState, error) {
+	var latest memorynodes.MemoryNode
+	err := s.DB.NewSelect().TableExpr(`"MemoryNodes"`).ColumnExpr("*").Where("concept=? AND id=?", callsTranscriptStateConcept, transcriptStateRowID(room)).OrderExpr(`"createdAt" DESC`).Limit(1).Scan(ctx, &latest)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, transcriptPurgeState{}, nil
+	}
+	if err != nil {
+		return nil, transcriptPurgeState{}, transcriptRefusal("state unavailable")
+	}
+	if !s.Admit(ctx, latest) {
+		return nil, transcriptPurgeState{}, transcriptRefusal("row admission refused")
+	}
+	st, err := transcriptStateOf(latest)
+	if err != nil {
+		return nil, st, err
+	}
+	// The caller names the site the transcript is of; a state of another site is not the
+	// transcript it meant, whatever the room id says.
+	if st.site != site {
+		return nil, st, transcriptRefusal("state names another site")
+	}
+	return &latest, st, nil
 }
 
 // purgeExpiredTranscript deletes a transcript past its deadline: its segments, its deliveries,
-// then its state, the index to both, last. The caller holds the room's gate and decided on
-// latest, the state's newest version.
+// then its state, the index to both, last. The caller holds the room's gate for all of it and
+// decided on latest, the state's newest version.
 func (s *Sweeper) purgeExpiredTranscript(ctx context.Context, latest memorynodes.MemoryNode, st transcriptPurgeState, counts map[string]int, dry bool) error {
 	// A segment past the recorded sequence is one the purge would never find again once the
 	// state is gone (the file note), so the transcript is kept rather than half deleted.
@@ -424,7 +468,7 @@ func (s *Sweeper) purgeExpiredTranscript(ctx context.Context, latest memorynodes
 	if beyond != 0 {
 		return transcriptRefusal("found a segment past the recorded sequence")
 	}
-	n, err := s.purgeTranscriptSegments(ctx, st, st.lastSequence, func(int64, string) bool { return true }, dry)
+	n, err := s.purgeTranscriptSegments(ctx, st, st.lastSequence, func(int64, string) bool { return true }, nil, dry)
 	counts[callsTranscriptSegmentConcept] += n
 	if err != nil {
 		return err
@@ -443,8 +487,9 @@ func (s *Sweeper) purgeExpiredTranscript(ctx context.Context, latest memorynodes
 
 // purgeRemovedWords deletes the words of every Callkey with an unpurged removal (the file
 // note) and answers those Callkeys, in the order the state recorded them; in a dry run it
-// deletes nothing and answers none.
-func (s *Sweeper) purgeRemovedWords(ctx context.Context, st transcriptPurgeState, counts map[string]int, dry bool) ([]string, error) {
+// deletes nothing and answers none. The caller has released the room's gate; gate takes it
+// again for each batch, so a live call's publishes are never held behind the whole scan.
+func (s *Sweeper) purgeRemovedWords(ctx context.Context, st transcriptPurgeState, gate func() (func(), error), counts map[string]int, dry bool) ([]string, error) {
 	through := map[string]int64{}
 	var keys []string
 	var upTo int64
@@ -464,7 +509,7 @@ func (s *Sweeper) purgeRemovedWords(ctx context.Context, st transcriptPurgeState
 	n, err := s.purgeTranscriptSegments(ctx, st, upTo, func(sequence int64, speaker string) bool {
 		last, removed := through[speaker]
 		return removed && sequence <= last
-	}, dry)
+	}, gate, dry)
 	counts[callsTranscriptSegmentConcept] += n
 	if err != nil || dry {
 		return nil, err
@@ -493,9 +538,11 @@ func (s *Sweeper) tallyTranscriptPurge(report *Report, counts map[string]int, dr
 // purgeTranscriptSegments goes through the transcript's sequences 1..upTo, transcriptPurgeBatch
 // derived ids a transaction, and deletes every version of each saved segment doomed answers
 // true for, given its sequence and its speaker's Callkey. A sequence with no row -- spent by a
-// publication that failed before its receipt -- is a hole and is skipped. Answers how many
-// versions it deleted, those of batches finished before an error included.
-func (s *Sweeper) purgeTranscriptSegments(ctx context.Context, st transcriptPurgeState, upTo int64, doomed func(sequence int64, speaker string) bool, dry bool) (int, error) {
+// publication that failed before its receipt -- is a hole and is skipped. gate, when set, takes
+// the room's gate for each batch and its release ends it (a removal's scan); without it the
+// caller holds the gate throughout (the deadline purge). Answers how many versions it deleted,
+// those of batches finished before an error included.
+func (s *Sweeper) purgeTranscriptSegments(ctx context.Context, st transcriptPurgeState, upTo int64, doomed func(sequence int64, speaker string) bool, gate func() (func(), error), dry bool) (int, error) {
 	removed := 0
 	for from := int64(1); from <= upTo; from += transcriptPurgeBatch {
 		if err := ctx.Err(); err != nil {
@@ -508,6 +555,14 @@ func (s *Sweeper) purgeTranscriptSegments(ctx context.Context, st transcriptPurg
 			id := transcriptSegmentRowID(st.room, n)
 			sequences[id] = n
 			ids = append(ids, id)
+		}
+		release := func() {}
+		if gate != nil {
+			held, err := gate()
+			if err != nil {
+				return removed, err
+			}
+			release = held
 		}
 		n, err := s.purgeTranscriptBatch(ctx, callsTranscriptSegmentConcept, ids, len(ids)*transcriptSegmentVersions, func(id string, versions []memorynodes.MemoryNode) (bool, error) {
 			speaker := ""
@@ -523,6 +578,7 @@ func (s *Sweeper) purgeTranscriptSegments(ctx context.Context, st transcriptPurg
 			}
 			return doomed(sequences[id], speaker), nil
 		}, dry)
+		release()
 		removed += n
 		if err != nil {
 			return removed, err

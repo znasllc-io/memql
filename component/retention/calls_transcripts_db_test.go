@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -292,6 +293,7 @@ func TestCallTranscriptSweepAdvancesItsCursor(t *testing.T) {
 	first, err := f.sweep.Run(ctx, false)
 	require.Error(t, err, "the preserved page is reported")
 	require.NotContains(t, err.Error(), "words")
+	require.Contains(t, err.Error(), `"a-preserved-000"`, "a refused candidate names its room")
 	require.Equal(t, pageSize, first.Scanned)
 	require.Zero(t, first.Deleted)
 	require.Equal(t, callsTranscriptStateConcept+":a-preserved-099", cursorID(), "the cursor passed the preserved page")
@@ -506,6 +508,7 @@ func TestCallTranscriptPurgePreservesWhatItCannotAccountFor(t *testing.T) {
 			keys, err := w.f.sweep.purgeCallTranscript(context.Background(), site, room, w.f.now, false, &report)
 			require.Error(t, err)
 			require.Contains(t, err.Error(), "records preserved")
+			require.Contains(t, err.Error(), `"`+room+`"`, "the refusal names the room an operator traces it to")
 			require.NotContains(t, err.Error(), "private-fixture-do-not-echo")
 			require.NotContains(t, err.Error(), "words")
 			require.Empty(t, keys)
@@ -552,6 +555,95 @@ func TestCallTranscriptPurgeHoldsTheRoomGate(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the purge did not finish once the gate was released")
 	}
+	require.Empty(t, f.versionsOf(t, state))
+	require.Empty(t, f.versionsOf(t, segment))
+}
+
+// A removal's scan takes the room's gate one batch of sequences at a time, never for the
+// whole scan: a live call's publish, which waits only a few seconds for that gate, gets it
+// between two batches.
+func TestCallTranscriptRemovalTakesTheGateBatchByBatch(t *testing.T) {
+	f := transcriptRetentionFixture(t)
+	ctx := context.Background()
+	room := "room-e7"
+	f.putTranscriptState(t, room, time.Hour, transcriptStateFields(room, "open", time.Time{}, 0, nil, []transcriptTestRemoval{{KeyID: "key-a", At: "2026-10-30T11:00:00Z", Through: transcriptPurgeBatch + 1}}))
+	first := f.putTranscriptSegment(t, room, 1, "key-a", 2*time.Hour)
+	second := f.putTranscriptSegment(t, room, transcriptPurgeBatch+1, "key-a", 2*time.Hour)
+	var published atomic.Bool
+	publish := make(chan error, 1)
+	publishedBetween := false
+	f.sweep.Admit = func(_ context.Context, row memorynodes.MemoryNode) bool {
+		switch row.ID {
+		case first:
+			// A publish arrives while the first batch holds the gate, and queues for it.
+			go func() {
+				release, err := memql.AcquireWriteGate(ctx, f.db.DB, "calls.room."+room)
+				if err == nil {
+					published.Store(true)
+					time.Sleep(50 * time.Millisecond)
+					release()
+				}
+				publish <- err
+			}()
+			require.Eventually(t, func() bool {
+				var waiting int
+				err := f.db.QueryRowContext(ctx, `SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND NOT granted AND database=(SELECT oid FROM pg_database WHERE datname=current_database())`).Scan(&waiting)
+				return err == nil && waiting > 0
+			}, 3*time.Second, 10*time.Millisecond, "the publish never queued for the room's gate")
+		case second:
+			publishedBetween = published.Load()
+		}
+		return true
+	}
+	keys, err := f.sweep.purgeCallTranscript(ctx, transcriptTestSite, room, f.now, false, &Report{})
+	require.NoError(t, err)
+	require.Equal(t, []string{"key-a"}, keys)
+	require.NoError(t, <-publish)
+	require.True(t, publishedBetween, "the publish waited for the whole scan instead of getting the gate between two batches")
+	require.Empty(t, f.versionsOf(t, first))
+	require.Empty(t, f.versionsOf(t, second))
+}
+
+// The hourly pass gives the transcripts at most a quarter of what is left of it: a purge
+// interrupted when that share runs out leaves the rest of the pass to the declared @retention
+// policies, and the interrupted transcript is the first the next pass examines.
+func TestCallTranscriptSweepLeavesTheRestOfThePassToDeclaredRetention(t *testing.T) {
+	f := transcriptRetentionFixture(t)
+	declared := &memorynodes.Concept{Name: "v1:test:retained", Retention: &memorynodes.RetentionPolicy{TTL: time.Hour, Archive: "none"}}
+	f.sweep.Concepts = memorynodes.NewRegistry(map[string]*memorynodes.Concept{
+		callsTranscriptStateConcept:    {Name: callsTranscriptStateConcept},
+		callsTranscriptSegmentConcept:  {Name: callsTranscriptSegmentConcept},
+		callsTranscriptDeliveryConcept: {Name: callsTranscriptDeliveryConcept},
+		declared.Name:                  declared,
+	})
+	f.concept = declared
+	f.insert(t, "MemoryNodes", declared.Name+":expired", 2*time.Hour, `{"value":"old"}`)
+	room := "room-e7"
+	state := f.putTranscriptState(t, room, time.Hour, transcriptStateFields(room, "closed", f.now.Add(-time.Second), 1, nil, nil))
+	segment := f.putTranscriptSegment(t, room, 1, "key-a", 2*time.Hour)
+	interrupted := false
+	f.sweep.Admit = func(ctx context.Context, row memorynodes.MemoryNode) bool {
+		if row.Concept == callsTranscriptSegmentConcept && !interrupted {
+			interrupted = true
+			<-ctx.Done() // the purge stalls inside a batch until its share of the pass runs out
+		}
+		return true
+	}
+	pass, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	report, err := f.sweep.Run(pass, false)
+	require.Error(t, err, "the interrupted purge is reported")
+	require.True(t, interrupted)
+	require.Empty(t, f.versionsOf(t, declared.Name+":expired"), "a stalled transcript purge left the declared policy no time in the pass")
+	require.Equal(t, 1, report.Deleted)
+	require.Len(t, f.versionsOf(t, state), 1)
+	require.Len(t, f.versionsOf(t, segment), 1)
+
+	f.sweep.Admit = func(context.Context, memorynodes.MemoryNode) bool { return true }
+	report, err = f.sweep.Run(context.Background(), false)
+	require.NoError(t, err)
+	require.Equal(t, 1, report.Scanned, "the interrupted transcript is examined first")
+	require.Equal(t, 2, report.Deleted)
 	require.Empty(t, f.versionsOf(t, state))
 	require.Empty(t, f.versionsOf(t, segment))
 }

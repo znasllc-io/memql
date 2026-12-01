@@ -160,10 +160,11 @@ builtin callsApplyMediaEvent {
 /// deletion date, 30 days after the call, has passed, it deletes every version of every segment, every
 /// emailed copy's record and finally the transcript's state; before that, every version of each segment
 /// spoken by a Callkey whose removal of its words is not yet marked purged, up to where the removal was
-/// recorded, leaving everyone else's lines. A row it cannot account for is kept and reported, with the
-/// state, so the next attempt finds it. The hourly retention sweep makes the deletion at the deadline on
-/// its own. Returns {removalsPurged}: the Callkeys whose words it removed, for the automation to mark
-/// purged, an empty list when there were none.
+/// recorded, leaving everyone else's lines, and it takes the gate again for each batch of segments so
+/// a live call's publishes never wait behind the whole scan. A row it cannot account for is kept and
+/// reported, naming the room, with the state, so the next attempt finds it. The hourly retention sweep
+/// makes the deletion at the deadline on its own. Returns {removalsPurged}: the Callkeys whose words it
+/// removed, for the automation to mark purged, an empty list when there were none.
 @executor("integration.retention.transcripts")
 @description("Purge one call's transcript under its room's gate: past its deletion date every version of its segments, emailed copies and state; before it, every version of the segments of each Callkey whose removal of its words is not yet marked purged. Refused to every caller but the engine's own deliverCallTranscripts automation. Returns {removalsPurged}.")
 builtin callTranscriptPurge {

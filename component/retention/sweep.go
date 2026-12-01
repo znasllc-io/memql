@@ -103,9 +103,17 @@ func (s *Sweeper) Run(ctx context.Context, dry bool) (Report, error) {
 		failures = append(failures, err)
 	}
 	// Call transcripts past their deletion date (calls_transcripts.go): the per-minute pass
-	// purges removed words, this pass the whole transcript 30 days after its call.
-	if err := s.sweepCallTranscripts(pass, now, dry, &report); err != nil {
-		failures = append(failures, err)
+	// purges removed words, this pass the whole transcript 30 days after its call. It gets at
+	// most a quarter of what is left of the pass: a page is up to 100 transcripts of up to
+	// 10,000 segment versions each, and a backlog must not leave the declared policies below no
+	// time. A purge the share interrupts keeps what it had not deleted, and its transcript is
+	// the first the next pass examines.
+	passEnd, _ := pass.Deadline()
+	transcripts, stop := context.WithTimeout(pass, time.Until(passEnd)/4)
+	transcriptsErr := s.sweepCallTranscripts(transcripts, now, dry, &report)
+	stop()
+	if transcriptsErr != nil {
+		failures = append(failures, transcriptsErr)
 	}
 	for n, c := range concepts {
 		deadline, _ := pass.Deadline()
