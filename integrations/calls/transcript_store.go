@@ -58,7 +58,10 @@ type transcriptState struct {
 	Readers, AgentGrants, RemovedReaders, EmailKeys  []string
 	Removals                                         []transcriptRemoval
 	Gaps                                             []callrules.TranscriptGap
-	Version                                          time.Time
+	// Title is the call's title as the close wrote it, which every emailed copy is composed
+	// from (transcript_delivery.go closeTranscript; Minor 4 of the E8 fix-round re-review).
+	Title   string
+	Version time.Time
 }
 
 // transcriptStateData is what stateData holds. Times are RFC3339 text so a zero time
@@ -75,6 +78,7 @@ type transcriptStateData struct {
 	EmailKeys      []string                  `json:"emailKeys,omitempty"`
 	Removals       []transcriptRemovalData   `json:"removals,omitempty"`
 	Gaps           []callrules.TranscriptGap `json:"gaps,omitempty"`
+	Title          string                    `json:"title,omitempty"`
 }
 type transcriptRemovalData struct {
 	KeyID   string `json:"keyId"`
@@ -121,6 +125,7 @@ func (t *transcriptState) recomputeDue(deliveries map[string]string) {
 
 func (t *transcriptState) encode() (string, error) {
 	d := transcriptStateData{OpenedAt: transcriptStamp(t.OpenedAt), StoppedAt: transcriptStamp(t.StoppedAt), EndedAt: transcriptStamp(t.EndedAt), ClosedAt: transcriptStamp(t.ClosedAt), LastSequence: t.LastSequence, Readers: t.Readers, AgentGrants: t.AgentGrants, RemovedReaders: t.RemovedReaders, EmailKeys: t.EmailKeys, Gaps: t.Gaps}
+	d.Title = t.Title
 	for _, r := range t.Removals {
 		d.Removals = append(d.Removals, transcriptRemovalData{KeyID: r.KeyID, At: transcriptStamp(r.At), Through: r.Through, Purged: r.Purged})
 	}
@@ -147,6 +152,7 @@ func transcriptStateFromRow(r map[string]any) (*transcriptState, error) {
 		return nil, accountRefusal("processing_unavailable")
 	}
 	t.LastSequence, t.Readers, t.AgentGrants, t.RemovedReaders, t.EmailKeys, t.Gaps = d.LastSequence, d.Readers, d.AgentGrants, d.RemovedReaders, d.EmailKeys, d.Gaps
+	t.Title = d.Title
 	for _, r := range d.Removals {
 		at, valid := transcriptParse(r.At)
 		if !valid {

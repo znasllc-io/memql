@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"strconv"
 	"strings"
 	"sync"
@@ -39,7 +40,11 @@ import (
 // permanent refusals spend no budget; a slow provider holds back no close and no purge; a part's
 // receipt holds nothing derived from the words; and it hands each removal of words to the native
 // purge until the purge is marked done. Invitations and booking confirmations for a transcribed
-// call say so.
+// call say so. The final engine fix wave adds: the purge and the mark name no Callkey (M3); a
+// retry is due in the pass it names whichever second that pass starts; a provider record that
+// cannot be asked leaves a copy pending; only a refusal about the message or its recipient ends a
+// copy at once; the title is fixed at the close; the send half starts with the oldest copy; and a
+// throttle that names no wait holds its part a minute.
 //
 // The mail provider is the only fake (transcriptMailbox). Receipts, budgets, gates, fences
 // and the rows are the real engine and database, and a second Service holding none of the
@@ -51,21 +56,26 @@ import (
 // pass fails a test only on an error naming the test's room (deliverPass).
 //
 // Postgres-gated like the rest of the package: MEMQL_REQUIRE_DB=1 turns a skip into a
-// failure. Three need no database: TestLongTranscriptSplitsIntoNumberedParts,
-// TestThePassSendsThroughTheInstallationsEmail and the first half of TestTranscriptMailBody.
+// failure. These need no database: TestLongTranscriptSplitsIntoNumberedParts,
+// TestThePassSendsThroughTheInstallationsEmail, TestTranscriptAttemptDueTakesHalfAPassOfSlack,
+// TestOnlyARefusalAboutTheMessageOrTheRecipientEndsACopy, TestTheSendHalfStartsWithTheOldestCopy
+// and the first half of TestTranscriptMailBody.
 
 // transcriptMailbox records every message it is handed. fail decides what the provider
 // answers for a message (nil: accepted); lost, when it answers true for a message the provider
 // accepted, loses the provider's answer (the sender is told an error that says nothing, while
 // the provider's own record says it took the message); entered and proceed, when set, hold the
 // first send until the test lets it go. Its DeliveryOutcome is the provider's own record, as
-// Azure keeps one: a message it accepted is reported accepted, anything else as not known.
+// Azure keeps one: a message it accepted is reported accepted, anything else as not known;
+// record, when set, answers instead (a record that cannot be read, or one that says the provider
+// never took the message).
 type transcriptMailbox struct {
 	mu       sync.Mutex
 	messages []email.Message
 	accepted map[string]bool
 	fail     func(email.Message) error
 	lost     func(email.Message) bool
+	record   func(email.Message) (email.Outcome, error)
 	entered  chan struct{}
 	proceed  chan struct{}
 }
@@ -108,6 +118,9 @@ func (m *transcriptMailbox) Send(ctx context.Context, msg email.Message, as emai
 func (m *transcriptMailbox) DeliveryOutcome(_ context.Context, msg email.Message, _ email.SendAs) (email.Outcome, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.record != nil {
+		return m.record(msg)
+	}
 	if m.accepted[msg.IntentID] {
 		return email.OutcomeAccepted, nil
 	}
@@ -859,6 +872,293 @@ func TestALostFinalStatusIsDecidedFromTheProvidersRecord(t *testing.T) {
 	})
 }
 
+// lostFirstPart sends a three-part copy whose first part the provider accepts after a send long
+// enough that its receipt is past its in-flight time, while the finalization's wait for the
+// receipt's gate fails (the test holds the gate from another session): the receipt stays
+// attempting and the copy pending, to be decided from the provider's record at a later pass.
+func lostFirstPart(t *testing.T) *deliveryCall {
+	t.Helper()
+	c := newDeliveryCall(t, 0)
+	if c == nil {
+		return nil
+	}
+	cw := c.cw
+	writeLongLines(t, cw, c.room, c.host.KeyID, "Host", 100, 4000)
+	c.ask(t, c.guest, "guest@example.test")
+	c.endAndWait(t)
+	var hold func()
+	t.Cleanup(func() {
+		if hold != nil {
+			hold()
+		}
+	})
+	c.box.fail = func(m email.Message) error {
+		if hold == nil && strings.Contains(m.Subject, "(part 1 of ") {
+			cw.clock.Advance(31 * time.Second)
+			release, err := memql.AcquireWriteGate(context.Background(), sharedBoot.gates, invitationGate(transcriptPartKey(c.room, c.guest.KeyID, 1)))
+			require.NoError(t, err)
+			hold = release
+		}
+		return nil
+	}
+	c.pass(t, c.svc)
+	hold()
+	hold = func() {}
+	c.box.fail = nil
+	require.Equal(t, 1, c.count())
+	require.Equal(t, "attempting", c.receipt(t, c.guest, 1).Status)
+	require.Equal(t, "pending", c.delivery(t, c.guest).Status)
+	return c
+}
+
+// TestAProvidersRecordThatCannotBeAskedLeavesTheCopyPending: Minor 2 of the E8 fix-round
+// re-review (controller ruling for the final fix wave). A part whose final status was lost is
+// decided from the provider's own record at a later pass. When that pass cannot reach the sender,
+// or cannot read its record, nothing is known yet: the copy stays pending with its address, the
+// pass reports the room, and the next pass asks again. Only a record that answers unknown, or the
+// end of the retry window, ends the copy uncertain. A record that says the provider never took a
+// part has it sent again on the copy's schedule.
+func TestAProvidersRecordThatCannotBeAskedLeavesTheCopyPending(t *testing.T) {
+	// unaskedPass runs a pass whose replay cannot ask the provider's record: the pass reports it,
+	// and the copy is still pending, its address kept, its part not sent again.
+	unaskedPass := func(t *testing.T, c *deliveryCall, svc *Service) {
+		t.Helper()
+		out, err := svc.DeliverTranscripts(context.Background())
+		require.NotNil(t, out)
+		require.ErrorIs(t, err, errMailRecordUnreadable, "the pass reports the record it could not ask")
+		d := c.delivery(t, c.guest)
+		require.Equal(t, "pending", d.Status, "a record nobody could ask is no unknown outcome")
+		require.NotEmpty(t, d.SealedEmail)
+		require.Equal(t, "attempting", c.receipt(t, c.guest, 1).Status)
+		require.Equal(t, 1, c.count(), "nothing is sent while the record cannot be asked")
+	}
+
+	t.Run("a sender that cannot be reached", func(t *testing.T) {
+		c := lostFirstPart(t)
+		if c == nil {
+			return
+		}
+		c.cw.clock.Advance(time.Minute)
+		unaskedPass(t, c, c.replica(t, nil))
+		c.cw.clock.Advance(time.Minute)
+		c.pass(t, c.replica(t, c.box))
+		sent := c.sent()
+		require.Len(t, sent, 3, "part 1 is never sent again, and parts 2 and 3 follow")
+		for i, m := range sent {
+			require.Contains(t, m.Subject, fmt.Sprintf("(part %d of 3)", i+1))
+		}
+		d := c.delivery(t, c.guest)
+		requireFinished(t, c.cw, d, "sent", "guest@example.test")
+		require.Equal(t, 3, d.Parts)
+	})
+
+	t.Run("a record that cannot be read", func(t *testing.T) {
+		c := lostFirstPart(t)
+		if c == nil {
+			return
+		}
+		c.box.record = func(email.Message) (email.Outcome, error) {
+			return email.OutcomeUnknown, errors.New("test: the provider's record could not be read")
+		}
+		c.cw.clock.Advance(time.Minute)
+		unaskedPass(t, c, c.svc)
+		c.box.record = nil
+		c.cw.clock.Advance(time.Minute)
+		c.pass(t, c.svc)
+		require.Len(t, c.sent(), 3)
+		d := c.delivery(t, c.guest)
+		requireFinished(t, c.cw, d, "sent", "guest@example.test")
+		require.Equal(t, 3, d.Parts)
+	})
+
+	t.Run("a record that answers unknown", func(t *testing.T) {
+		c := lostFirstPart(t)
+		if c == nil {
+			return
+		}
+		c.box.record = func(email.Message) (email.Outcome, error) { return email.OutcomeUnknown, nil }
+		c.cw.clock.Advance(time.Minute)
+		c.pass(t, c.svc)
+		d := c.delivery(t, c.guest)
+		requireFinished(t, c.cw, d, "uncertain", "guest@example.test")
+		require.Zero(t, d.Parts)
+		require.Equal(t, 1, c.count(), "an outcome nobody can know is never sent again")
+	})
+
+	t.Run("the retry window ends while the record cannot be asked", func(t *testing.T) {
+		c := lostFirstPart(t)
+		if c == nil {
+			return
+		}
+		closedAt := mustTranscriptState(t, c.cw, c.room).ClosedAt
+		c.cw.clock.Advance(time.Minute)
+		unaskedPass(t, c, c.replica(t, nil))
+		c.cw.advanceTo(closedAt.Add(callrules.TranscriptMailRetryWindow))
+		out, _ := c.replica(t, nil).DeliverTranscripts(context.Background())
+		require.NotNil(t, out)
+		d := c.delivery(t, c.guest)
+		requireFinished(t, c.cw, d, "uncertain", "guest@example.test")
+		require.Zero(t, d.Parts)
+		require.Equal(t, 1, c.count(), "never sent again")
+	})
+
+	t.Run("a record that says the provider never took the part", func(t *testing.T) {
+		c := newDeliveryCall(t, 1)
+		if c == nil {
+			return
+		}
+		c.box.fail = func(email.Message) error { return errors.New("test: the request timed out") }
+		c.box.record = func(email.Message) (email.Outcome, error) { return email.OutcomeNotAccepted, nil }
+		c.ask(t, c.guest, "guest@example.test")
+		c.endAndWait(t)
+		c.pass(t, c.svc)
+		require.Equal(t, 1, c.count())
+		d := c.delivery(t, c.guest)
+		require.Equal(t, "pending", d.Status, "a part the provider says it never took ends nothing")
+		require.Equal(t, 1, d.Attempts)
+		require.Equal(t, "retryable", c.receipt(t, c.guest, 1).Status, "the provider's record says the part may be sent again")
+		c.box.fail, c.box.record = nil, nil
+		c.cw.advanceTo(d.NextAttemptAt)
+		c.pass(t, c.svc)
+		require.Equal(t, 2, c.count(), "the part nobody received is sent again, once")
+		requireFinished(t, c.cw, c.delivery(t, c.guest), "sent", "guest@example.test")
+	})
+}
+
+// unregisteredSenderRefusal is the sentence the email integration refuses a sender with when the
+// organization's domain has not registered it, which email.SenderRefusal names "unregistered"
+// (TestOnlyARefusalAboutTheMessageOrTheRecipientEndsACopy checks that it still does).
+const unregisteredSenderRefusal = "choose a verified sender belonging to this organization"
+
+// TestAnInstallationRefusalRetriesOnTheSchedule: Minor 3 of the E8 fix-round re-review
+// (controller ruling for the final fix wave). Only a refusal about the message or its recipient
+// ends a copy not_sent at once. A refusal about the installation -- a rotated access key (401), a
+// sender whose verification lapsed -- refuses every message until an operator fixes it, so the copy
+// waits on its schedule within the retry window and goes once the installation is fixed.
+func TestAnInstallationRefusalRetriesOnTheSchedule(t *testing.T) {
+	for name, refusal := range map[string]error{
+		"a rotated access key":        &email.SendError{StatusCode: http.StatusUnauthorized, Permanent: true, NotAccepted: true, Detail: "Azure did not accept the message"},
+		"a sender no longer verified": &email.SendError{Permanent: true, NotAccepted: true, Detail: unregisteredSenderRefusal},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newDeliveryCall(t, 1)
+			if c == nil {
+				return
+			}
+			cw := c.cw
+			c.box.fail = func(email.Message) error { return refusal }
+			c.ask(t, c.guest, "guest@example.test")
+			c.endAndWait(t)
+			closedAt := cw.clock.Now()
+			c.pass(t, c.svc)
+			require.Equal(t, 1, c.count())
+			d := c.delivery(t, c.guest)
+			require.Equal(t, "pending", d.Status, "a refusal about the installation does not end the copy")
+			require.NotEmpty(t, d.SealedEmail)
+			require.Equal(t, 1, d.Attempts)
+			require.True(t, d.NextAttemptAt.Equal(closedAt.Add(time.Minute)), "retried on the schedule: %s", d.NextAttemptAt)
+			require.Equal(t, "retryable", c.receipt(t, c.guest, 1).Status)
+
+			c.box.fail = nil // the operator fixed the installation
+			cw.advanceTo(d.NextAttemptAt)
+			c.pass(t, c.replica(t, c.box))
+			require.Equal(t, 2, c.count())
+			requireFinished(t, cw, c.delivery(t, c.guest), "sent", "guest@example.test")
+		})
+	}
+}
+
+// TestOnlyARefusalAboutTheMessageOrTheRecipientEndsACopy: mailRefusedForGood, which needs no
+// database. A permanent refusal about the message or its recipient ends a copy; one about the
+// installation (a credential, a permission, a sender or resource the provider does not find, a
+// sender configuration a person fixes), a throttle, a server error and an error nobody classified
+// do not.
+func TestOnlyARefusalAboutTheMessageOrTheRecipientEndsACopy(t *testing.T) {
+	require.Equal(t, "unregistered", email.SenderRefusal(&email.SendError{Permanent: true, NotAccepted: true, Detail: unregisteredSenderRefusal}), "the email integration still names the refusal these tests write")
+	for name, c := range map[string]struct {
+		err     error
+		forGood bool
+	}{
+		"a refused recipient (400)":             {&email.SendError{StatusCode: http.StatusBadRequest, Permanent: true, NotAccepted: true}, true},
+		"a message too large (413)":             {&email.SendError{StatusCode: http.StatusRequestEntityTooLarge, Permanent: true, NotAccepted: true}, true},
+		"a recipient refused before submission": {&email.SendError{Permanent: true, NotAccepted: true, Detail: "recipient address is invalid"}, true},
+		"a rotated access key (401)":            {&email.SendError{StatusCode: http.StatusUnauthorized, Permanent: true, NotAccepted: true}, false},
+		"a credential without permission (403)": {&email.SendError{StatusCode: http.StatusForbidden, Permanent: true, NotAccepted: true}, false},
+		"a sender the provider does not find":   {&email.SendError{StatusCode: http.StatusNotFound, Permanent: true, NotAccepted: true}, false},
+		"a proxy that wants credentials":        {&email.SendError{StatusCode: http.StatusProxyAuthRequired, Permanent: true, NotAccepted: true}, false},
+		"a sender no longer verified":           {&email.SendError{Permanent: true, NotAccepted: true, Detail: unregisteredSenderRefusal}, false},
+		"a throttle":                            {&email.SendError{StatusCode: http.StatusTooManyRequests, Throttled: true, NotAccepted: true}, false},
+		"a server error":                        {&email.SendError{StatusCode: http.StatusBadGateway, NotAccepted: true}, false},
+		"an error nobody classified":            {errors.New("test: something failed"), false},
+	} {
+		require.Equal(t, c.forGood, mailRefusedForGood(c.err), name)
+	}
+}
+
+// TestARenameAfterTheCloseChangesNoPart: Minor 4 of the E8 fix-round re-review (controller ruling
+// for the final fix wave). The composition is fixed at the close: the title the close used is
+// recorded on the transcript state, and every part of every copy is composed from it. Here part 2
+// of a two-part copy is refused, and the host renames the ended call to a title long enough to move
+// the boundary between the parts by a line; the retried part 2 is the part 2 composed before, so no
+// line is repeated or dropped at the boundary, and the new title is in no part.
+func TestARenameAfterTheCloseChangesNoPart(t *testing.T) {
+	c := newDeliveryCall(t, 0)
+	if c == nil {
+		return
+	}
+	ctx := context.Background()
+	cw := c.cw
+	writeLongLines(t, cw, c.room, c.host.KeyID, "Host", 800, 250)
+	c.box.fail = func(m email.Message) error {
+		if strings.Contains(m.Subject, "(part 2 of ") {
+			return &email.SendError{NotAccepted: true, Detail: "test: the mailbox is not taking mail now"}
+		}
+		return nil
+	}
+	c.ask(t, c.guest, "guest@example.test")
+	c.endAndWait(t)
+	c.pass(t, c.svc)
+	sent := c.sent()
+	require.Len(t, sent, 2, "part 1 taken, part 2 refused")
+	require.Contains(t, sent[1].Subject, "(part 2 of 2)")
+	d := c.delivery(t, c.guest)
+	require.Equal(t, "pending", d.Status)
+
+	renamed := strings.Repeat("\U0001F600", 80)
+	_, err := cw.svc.HistoryAction(ctx, c.host, callrules.HistoryActionRequest{Action: "rename", ID: historyEntryFor(t, cw, c.host.KeyID, c.room), Title: &renamed})
+	require.NoError(t, err)
+	room, err := cw.svc.store.roomByID(memql.ContextWithFreshRead(ctx), cw.owner, c.room)
+	require.NoError(t, err)
+	require.Equal(t, renamed, room.Title, "the ended call was renamed")
+	firstLine := func(m email.Message) string {
+		i := strings.Index(m.TextBody, "] Host: Line ")
+		require.GreaterOrEqual(t, i, 0)
+		return m.TextBody[i+len("] Host: Line ") : i+len("] Host: Line ")+4]
+	}
+	// The rename would move the boundary: composed under the new title, part 2 starts a line early.
+	st := mustTranscriptState(t, cw, c.room)
+	require.NotEmpty(t, st.Title, "the close records the title it composed with")
+	require.NotEqual(t, renamed, st.Title)
+	require.Equal(t, "Transcript: "+st.Title+" (part 2 of 2)", sent[1].Subject)
+	lines, err := cw.svc.transcriptMailLines(ctx, cw.owner, st)
+	require.NoError(t, err)
+	moved := composeTranscriptMail(renamed, room.OpenedAt, st.EndedAt, st.Gaps, len(st.Removals), lines)
+	require.Len(t, moved, 2)
+	require.NotEqual(t, firstLine(sent[1]), firstLine(moved[1]), "the test's lines are such that the new title moves the boundary")
+
+	c.box.fail = nil
+	cw.advanceTo(d.NextAttemptAt)
+	c.pass(t, c.replica(t, c.box))
+	sent = c.sent()
+	require.Len(t, sent, 3)
+	require.Equal(t, sent[1].Subject, sent[2].Subject, "the retried part 2 carries the title the close used")
+	require.Equal(t, sent[1].TextBody, sent[2].TextBody, "the retried part 2 is the part 2 composed before")
+	for _, m := range sent {
+		require.NotContains(t, m.Subject+m.TextBody, renamed, "a rename after the close is in no part")
+	}
+	requireFinished(t, cw, c.delivery(t, c.guest), "sent", "guest@example.test")
+}
+
 // TestEmptyTranscriptSendsNothing: design section 8, "If nothing was transcribed by close, no
 // email is sent and the address is deleted" -- nothing saved at all, or every saved line a
 // Callkey's that removed its words.
@@ -1145,6 +1445,101 @@ func TestTranscriptRetriesKeepTheirScheduleWhenThePassTakesTime(t *testing.T) {
 	require.Equal(t, "pending", c.delivery(t, c.guest).Status)
 }
 
+// TestTranscriptRetriesKeepTheirScheduleWhicheverSecondAPassStarts: Minor 1 of the E8 fix-round
+// re-review. Passes do not start at the same second of their minute: the scheduler, the lease and
+// the automation take a varying time to reach the builtin. A retry is stamped from the start of
+// the pass that tried it, so when that pass started later in its minute than the pass the retry
+// names, the stamp lies after that pass's start; transcriptPassSlack, half a pass, is what still
+// makes it due there (transcriptAttemptDue). Here the passes of even minutes start 20 seconds into
+// their minute and those of odd minutes 2 seconds in, so the retries stamped at the close (minute
+// 0) and at minute 30 name a pass that starts 18 seconds before their stamp. An exact comparison
+// takes those a pass late; the schedule holds.
+func TestTranscriptRetriesKeepTheirScheduleWhicheverSecondAPassStarts(t *testing.T) {
+	c := newDeliveryCall(t, 1)
+	if c == nil {
+		return
+	}
+	cw := c.cw
+	c.ask(t, c.guest, "guest@example.test")
+	c.endAndWait(t)
+	exhaustTranscriptBudget(t, cw)
+	offset := 20 * time.Second
+	clock := &passClock{base: func() time.Time { return cw.clock.Now().Add(offset) }, step: 100 * time.Millisecond}
+	late := *c.svc
+	late.now = clock.now
+	var triedAt []int
+	for minute := 0; minute <= 45; minute++ {
+		if minute > 0 {
+			cw.clock.Advance(time.Minute)
+		}
+		offset = 20 * time.Second
+		if minute%2 == 1 {
+			offset = 2 * time.Second
+		}
+		clock.newPass()
+		before := c.delivery(t, c.guest).Attempts
+		c.pass(t, &late)
+		if c.delivery(t, c.guest).Attempts > before {
+			triedAt = append(triedAt, minute)
+		}
+	}
+	require.Equal(t, []int{0, 1, 3, 7, 15, 30, 45}, triedAt, "each retry in the pass it names, whichever second of its minute that pass started")
+	require.Zero(t, c.count())
+}
+
+// TestTheSendHalfStartsWithTheOldestCopy: N-b of the E8 fix-round re-review, which needs no
+// database. The send half orders the plans, and each plan's copies, by how long each copy has been
+// waiting (its next attempt's time, or when it was asked for when it was never tried), so a copy
+// the send window left waiting is among the first the next pass sends, whatever its room's id.
+func TestTheSendHalfStartsWithTheOldestCopy(t *testing.T) {
+	at := time.Date(2026, 12, 1, 14, 0, 0, 0, time.UTC)
+	copyOf := func(key string, requested, next time.Time) *transcriptDelivery {
+		return &transcriptDelivery{KeyID: key, RequestedAt: requested, NextAttemptAt: next}
+	}
+	plans := []*transcriptPlan{
+		{state: &transcriptState{RoomID: "room-a"}, copies: []*transcriptDelivery{
+			copyOf("a-retried", at.Add(-20*time.Minute), at),
+			copyOf("a-new", at.Add(-time.Minute), time.Time{}),
+		}},
+		{state: &transcriptState{RoomID: "room-b"}, copies: []*transcriptDelivery{
+			copyOf("b-left-waiting", at.Add(-15*time.Minute), time.Time{}),
+		}},
+		{state: &transcriptState{RoomID: "room-c"}, copies: []*transcriptDelivery{
+			copyOf("c-due-later", at.Add(-30*time.Minute), at.Add(time.Minute)),
+		}},
+	}
+	transcriptSendOrder(plans)
+	var order []string
+	for _, plan := range plans {
+		for _, d := range plan.copies {
+			order = append(order, plan.state.RoomID+"/"+d.KeyID)
+		}
+	}
+	require.Equal(t, []string{"room-b/b-left-waiting", "room-a/a-new", "room-a/a-retried", "room-c/c-due-later"}, order)
+}
+
+// TestTranscriptAttemptDueTakesHalfAPassOfSlack: the bounds of transcriptAttemptDue, which needs
+// no database. A request never tried is due; a stamp less than half a pass (transcriptPassSlack)
+// after a pass's start is due in that pass, whichever side of the start it lies; a stamp half a
+// pass or more after it waits for the next pass, so nothing is taken a pass early.
+func TestTranscriptAttemptDueTakesHalfAPassOfSlack(t *testing.T) {
+	start := time.Date(2026, 12, 1, 14, 0, 2, 0, time.UTC)
+	for _, c := range []struct {
+		name string
+		next time.Time
+		due  bool
+	}{
+		{"never tried", time.Time{}, true},
+		{"stamped by a pass that started 18 s later in its minute", start.Add(18 * time.Second), true},
+		{"stamped just under half a pass ahead", start.Add(transcriptPassSlack - time.Microsecond), true},
+		{"stamped by a pass that started earlier in its minute", start.Add(-18 * time.Second), true},
+		{"half a pass ahead: the next pass's", start.Add(transcriptPassSlack), false},
+		{"a whole pass ahead", start.Add(time.Minute), false},
+	} {
+		require.Equal(t, c.due, transcriptAttemptDue(c.next, start), c.name)
+	}
+}
+
 // TestAProvidersWaitOrRefusalSpendsNoBudget: M4 of the E8 review. A part the provider asked to
 // wait for (a throttle's Retry-After) is not due until that wait is over: the copy waits for the
 // later of its own schedule and the wait, and until then no budget is reserved and the provider
@@ -1191,6 +1586,50 @@ func TestAProvidersWaitOrRefusalSpendsNoBudget(t *testing.T) {
 		c.pass(t, c.replica(t, c.box))
 		require.Equal(t, 2, c.count())
 		require.Equal(t, spent+1, transcriptBudgetSpent(t, cw))
+		requireFinished(t, cw, c.delivery(t, c.guest), "sent", "guest@example.test")
+	})
+
+	// N-c of the E8 fix-round re-review: a throttle that names no wait (no Retry-After), arriving
+	// ten seconds into the pass. Azure holds such a delivery for a minute itself, so the part's
+	// receipt waits that minute (transcriptThrottleWait), and the copy's attempt at the pass a
+	// minute on, which starts before the minute is over, reserves no budget and does not ask the
+	// provider; the copy goes at its next attempt after the wait.
+	t.Run("a throttle that names no wait", func(t *testing.T) {
+		c := newDeliveryCall(t, 1)
+		if c == nil {
+			return
+		}
+		cw := c.cw
+		throttled := false
+		var attemptedAt time.Time
+		c.box.fail = func(email.Message) error {
+			if throttled {
+				return nil
+			}
+			cw.clock.Advance(10 * time.Second)
+			throttled, attemptedAt = true, cw.clock.Now()
+			return &email.SendError{StatusCode: http.StatusTooManyRequests, Throttled: true, NotAccepted: true, Detail: "test: slow down"}
+		}
+		c.ask(t, c.guest, "guest@example.test")
+		c.endAndWait(t)
+		c.pass(t, c.svc)
+		require.Equal(t, 1, c.count())
+		receipt := c.receipt(t, c.guest, 1)
+		require.Equal(t, "retryable", receipt.Status)
+		require.True(t, receipt.RetryAt.Equal(attemptedAt.Add(transcriptThrottleWait)), "the provider's own minute is on the receipt: %s", receipt.RetryAt)
+		spent := transcriptBudgetSpent(t, cw)
+		d := c.delivery(t, c.guest)
+
+		cw.advanceTo(d.NextAttemptAt)
+		c.pass(t, c.svc)
+		require.Equal(t, 1, c.count(), "the provider is not asked within its minute")
+		require.Equal(t, spent, transcriptBudgetSpent(t, cw), "no budget is reserved for a part that cannot go yet")
+		d = c.delivery(t, c.guest)
+		require.Equal(t, "pending", d.Status)
+
+		cw.advanceTo(d.NextAttemptAt)
+		c.pass(t, c.replica(t, c.box))
+		require.Equal(t, 2, c.count())
 		requireFinished(t, cw, c.delivery(t, c.guest), "sent", "guest@example.test")
 	})
 
