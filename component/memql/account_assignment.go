@@ -113,10 +113,12 @@ package memql
 //     the last full pass PLUS any found since; it is reset only when a full
 //     pass starts, where the other counts reset every pass. A row following a
 //     parent that will never get one from the job (of a stated or shared
-//     concept with no account, in conflict, left out) is LEFT ALONE: counted in
-//     `shared` with the other rows kept without an account on purpose, and it
-//     brings no full pass by itself. So "nothing waiting" means nothing the
-//     job will still assign is held up behind a parent.
+//     concept with no account, in conflict, left out, owned by a person in no
+//     account) is LEFT ALONE: counted in `shared` with the other rows kept
+//     without an account on purpose, and it brings no full pass by itself; so
+//     is a row whose own owner is in no account (account_assignment_rules.go,
+//     rule 5). So "nothing waiting" means nothing the job will still assign is
+//     held up behind a parent.
 //   - A requested full pass waits for no other kind (assignmentCandidates): a
 //     carrying pass writes change records, which request the next generation,
 //     so a child kind that ran too early runs again. It does not crawl either:

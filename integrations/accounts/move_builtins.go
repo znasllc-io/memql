@@ -452,7 +452,8 @@ func containsFold(needle string, values ...string) bool {
 // unplacedCountersSQL is the assignment job's own counters, read as the
 // export's readiness reads them (export_readiness.go's unplacedSQL, kept as a
 // copy so the two files change apart): `shared` is the rows the last pass left
-// without an account on purpose (left alone, or left out by an owner) and
+// without an account on purpose (left alone, left out by an owner, or owned by
+// a person in no account whom the day-one list does not answer for) and
 // `waiting` the rows held up behind a parent, exclusive outcomes of one
 // judgment. Open conflicts are not counted here; they are listed below, one
 // row each, and counting them twice would show the same row in both places.
