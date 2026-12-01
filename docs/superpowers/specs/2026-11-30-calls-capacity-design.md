@@ -123,7 +123,7 @@ data.
 | Column | Is |
 | --- | --- |
 | `hold_id` text, primary key | `booking:<bookingId>:<generation>` or `room:<roomId>`: deterministic, so a retried write is the same row |
-| `server_id` text | The media server the capacity is on |
+| `pool` text | The capacity pool: `media` while an installation runs one media server, whose seats (summed over active media servers) are its capacity |
 | `site_id` text | The deployable, for reports |
 | `kind` text | `booking` or `room` |
 | `source_id` text, `generation` int | The booking or room, and the booking's move generation |
@@ -132,7 +132,7 @@ data.
 | `overrun` boolean | Held past capacity (below) |
 | `created_at` timestamptz | |
 
-An index on `(server_id, starts_at)`. No hold is longer than 1,450 minutes (the longest
+An index on `(pool, starts_at)`. No hold is longer than 1,450 minutes (the longest
 configured call, 1,440, plus the 10 minutes a booked call opens early), and an unconfigured
 room's open-ended hold is written 24 hours long and extended while its room is open, so the
 holds that overlap `[s, e)` all start within `[s - 1,450 min, e)`: one index range.
