@@ -102,6 +102,11 @@ func (s *Sweeper) Run(ctx context.Context, dry bool) (Report, error) {
 	if err := s.sweepCallQuestions(pass, now, dry, &report); err != nil {
 		failures = append(failures, err)
 	}
+	// Call transcripts past their deletion date (calls_transcripts.go): the per-minute pass
+	// purges removed words, this pass the whole transcript 30 days after its call.
+	if err := s.sweepCallTranscripts(pass, now, dry, &report); err != nil {
+		failures = append(failures, err)
+	}
 	for n, c := range concepts {
 		deadline, _ := pass.Deadline()
 		share := time.Until(deadline) / time.Duration(len(concepts)-n)

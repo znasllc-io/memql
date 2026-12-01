@@ -108,6 +108,10 @@ func (i *Integration) Capabilities() []memql.IntegrationCapability {
 			"minReclaimPercent": "int -- the least share of the chunk's size it must give back (default 30; 5 to 100)",
 			"measureChunks":     "int -- how many changed or unmeasured chunks a pass may scan (default 4; 1 to 16)",
 		}, Handler: i.compact},
+		{Name: "transcripts", Description: "Purge one call's transcript under its room's gate: past its deletion date every version of its segments, deliveries and state; before it, every version of the segments of each Callkey with an unpurged removal. The engine's deliverCallTranscripts automation only. Returns {removalsPurged}.", ArgsSchema: map[string]string{
+			"siteId": "string -- the call's deployable",
+			"roomId": "string -- the call's room, which is the transcript's id",
+		}, Handler: i.transcripts},
 	}
 }
 func (i *Integration) sweep(ctx context.Context, args map[string]any, _ int) ([]memorynodes.MemoryNode, error) {
@@ -146,6 +150,60 @@ func (i *Integration) sweep(ctx context.Context, args map[string]any, _ int) ([]
 		return nil, err
 	}
 	return []memorynodes.MemoryNode{{ID: "conceptRetentionSweep", Concept: "integration:retention:sweep", Type: "object", CreatedAt: time.Now().UTC(), Payload: payload}}, nil
+}
+
+// transcripts is the callTranscriptPurge builtin: one call's transcript purge
+// (calls_transcripts.go), for the engine's own deliverCallTranscripts automation and nobody
+// else. That automation asks for it after each per-minute pass, for every transcript the pass
+// hands it to purge, and marks purged the removals this answers.
+//
+// THE AUTOMATION, AT INTERNAL ORIGIN, AND ONLY IT -- integrations/calls handleReconcile's
+// rule. A purge deletes a call's words for good, so no person may ask for one, whatever role
+// or part they hold, and neither may the cluster's operator, the retention sweep's own
+// principal (it purges at the deadline through its own pass, never through this builtin),
+// another automation, or an automation of the same name from a pack or a runtime domain:
+// auth.IsEngineAutomationActor admits the actor the executor mints for an automation of the
+// engine's own tree, and no other. The check comes before anything is read; the builtin
+// declares no capability for that reason (dsl/calls/builtins.memql).
+//
+// THEN IT RUNS AS THE CLUSTER, as sweep above does and for its reason: every version is
+// admitted before it is deleted, and the transcript concepts admit their site's owner and a
+// cluster owner, never an automation's ordinary reader actor, so the automation's own actor
+// would have every purge refused. The one caller admitted above is what makes the elevation
+// safe: it runs the purge the hourly sweep runs, under the room's gate, for the site and room
+// its own pass read, and answers nothing but the Callkeys whose removals it purged -- an
+// empty list, never null, when there was nothing to purge.
+func (i *Integration) transcripts(ctx context.Context, args map[string]any, _ int) ([]memorynodes.MemoryNode, error) {
+	actor, ok := auth.AccessFromContext(ctx)
+	if !ok || actor == nil || !auth.IsEngineAutomationActor(actor, transcriptPurgeAutomation) || !auth.OriginFromContext(ctx).IsInternal() {
+		return nil, fmt.Errorf("a call's transcript is purged by the cluster's own deliverCallTranscripts automation and the hourly retention sweep; nothing else purges one")
+	}
+	site, _ := args["siteId"].(string)
+	room, _ := args["roomId"].(string)
+	if i.context.BunDB == nil {
+		return nil, fmt.Errorf("call transcript retention database unavailable")
+	}
+	db := i.context.BunDB()
+	if db == nil {
+		return nil, fmt.Errorf("call transcript retention database unavailable")
+	}
+	maintenance := auth.MaintenanceActor(auth.AutomationOriginEngine, maintenanceAutomation)
+	if maintenance == nil {
+		return nil, fmt.Errorf("call transcript retention has no maintenance principal")
+	}
+	s := Sweeper{DB: db, GateDB: i.context.GateDB, Concepts: i.context.Concepts, Admit: i.context.AdmitSourceRow, Invalidate: i.context.InvalidateConcept}
+	purged, err := s.purgeCallTranscript(auth.ContextWithAccess(ctx, maintenance), site, room, time.Now().UTC(), false, &Report{})
+	if err != nil {
+		return nil, err
+	}
+	if purged == nil {
+		purged = []string{}
+	}
+	payload, err := json.Marshal(map[string]any{"removalsPurged": purged})
+	if err != nil {
+		return nil, err
+	}
+	return []memorynodes.MemoryNode{{ID: "callTranscriptPurge", Concept: "integration:retention:transcripts", Type: memorynodes.NodeTypeObject, CreatedAt: time.Now().UTC(), Payload: payload}}, nil
 }
 
 // compact runs one closed-chunk compaction pass (compact.go).

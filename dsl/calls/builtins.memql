@@ -2,10 +2,11 @@
 //
 // The calls capability's operator acts, backed by integrations/calls (operator.go). Every
 // client-callable act on the calls rows is one of these four: the concepts are @serverWritten and
-// client-unreadable, and every query and mutation beneath them is @serverOnly. The last two builtins,
-// callsReconcile and callsApplyMediaEvent, are the cluster's own: each handler refuses every caller but
-// its own engine automation, reconcileCalls and applyMediaEvent (integrations/calls reconcile.go and
-// events.go), so no person reaches either.
+// client-unreadable, and every query and mutation beneath them is @serverOnly. Three builtins,
+// callsReconcile, callsApplyMediaEvent and callTranscriptPurge, are the cluster's own: each handler
+// refuses every caller but its own engine automation, reconcileCalls, applyMediaEvent and
+// deliverCallTranscripts (integrations/calls reconcile.go and events.go, component/retention
+// plugin.go), so no person reaches any of them.
 //
 // WHO MAY CALL. Each declares execute on app:deployables/calls, seeded on owner and developer
 // (dsl/rbac/seeds.memql), and the engine refuses every other caller before the executor runs. The part
@@ -146,6 +147,28 @@ builtin callsReconcile { }
 @description("Apply one of the media server's webhooks, staged as a v1:platform:inboundRequest, to the call it names: a seat in the call, a disconnect recorded, a new screen share taking over, an empty call ended, a connection without a seat disconnected. Refused to every caller but the engine's own applyMediaEvent automation; it works only a delivery the calls media credential verified. Returns {requestId, event, outcome}.")
 builtin callsApplyMediaEvent {
   requestId  string!  @description("The staged delivery's row id, as the automation's trigger hands it.")
+}
+
+/// Purge one call's transcript: the deliverCallTranscripts automation's act.
+///
+/// THE CLUSTER'S OWN, NOT @sdk, for callsReconcile's reason: its handler refuses every caller but the
+/// engine's own deliverCallTranscripts automation at internal origin before it reads anything
+/// (component/retention plugin.go), and it declares no capability. It is retention's native purge, not
+/// the calls integration's, which has no delete path; it reaches no vendor.
+///
+/// Under the room's write gate, with every row read again: once the transcript has closed and its
+/// deletion date, 30 days after the call, has passed, it deletes every version of every segment, every
+/// emailed copy's record and finally the transcript's state; before that, every version of each segment
+/// spoken by a Callkey whose removal of its words is not yet marked purged, up to where the removal was
+/// recorded, leaving everyone else's lines. A row it cannot account for is kept and reported, with the
+/// state, so the next attempt finds it. The hourly retention sweep makes the deletion at the deadline on
+/// its own. Returns {removalsPurged}: the Callkeys whose words it removed, for the automation to mark
+/// purged, an empty list when there were none.
+@executor("integration.retention.transcripts")
+@description("Purge one call's transcript under its room's gate: past its deletion date every version of its segments, emailed copies and state; before it, every version of the segments of each Callkey whose removal of its words is not yet marked purged. Refused to every caller but the engine's own deliverCallTranscripts automation. Returns {removalsPurged}.")
+builtin callTranscriptPurge {
+  siteId  string!  @description("The call's deployable.")
+  roomId  string!  @description("The call's room, which is the transcript's id.")
 }
 
 /// Trusted operator only, refused inside runs. Returns an ephemeral 30-second

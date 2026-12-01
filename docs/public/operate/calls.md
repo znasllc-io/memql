@@ -2059,7 +2059,8 @@ processing rate row the publish writes under the same room gate), which bounds w
 deletes. From that write every reader's copy leaves the Callkey's lines out, a segment of
 theirs still in flight is refused and not saved, and a return to the call is admitted with
 the agreement but its microphone is not leased: nothing of the Callkey is transcribed again
-in that call. A second removal writes nothing.
+in that call. A second removal writes nothing. Deleting the lines already saved is the
+[native purge's](#deletion-the-native-purge).
 
 **A participant the host removes** leaves the readers and their pending email request is
 cancelled, its address cleared, under the room gate the removal holds; their in-flight
@@ -2086,8 +2087,65 @@ Regression tests (`integrations/calls/transcript_history_db_test.go`):
 `component/server/calls_transcript_handler_test.go`
 (`TestTranscriptHistoryActionsKeepTheirFields`,
 `TestAgentTranscriptActionCarriesItsEntryAndCursor`). The transcript's close and the sending
-of email are the per-minute pass's, and the deletion the native purge's; neither is built
-yet, so these tests close a transcript by writing its state.
+of email are the per-minute pass's, which is not built yet, so these tests close a transcript
+by writing its state; its deletion is the native purge's, below.
+
+### Deletion: the native purge
+
+A transcript's rows (its segments, its delivery records and its state) are deleted by
+retention's native purge (`component/retention/calls_transcripts.go`): never by the calls
+integration, which has no delete path, and never by a `@retention` age, because a transcript
+lives until 30 days after its call ended, which only the close knows. Every physical version
+of a removed row goes, because every version of a segment holds its words and every version
+of a delivery the sealed address.
+
+- **At the deadline.** The close records `deleteAt` (the call's end plus 30 days) on the
+  state, with the closed status and the last receive sequence. The hourly retention pass
+  (`retireDeclaredConceptVersions`) reads the states whose `deleteAt` has passed, up to 100 a
+  pass, from a durable cursor in `concept_retention_progress`
+  (`MemoryNodes/v1:calls:transcriptState/expired-v1`), and deletes each transcript whole:
+  every version of every segment, of every delivery, then of the state. History then answers
+  `unavailable`.
+- **Remove my words.** Before the deadline the purge deletes every version of each segment,
+  up to the sequence its removal recorded, spoken by a Callkey whose removal is not yet marked
+  purged; other speakers' lines, the deliveries and the state stay. The per-minute pass asks
+  for it through the builtin `callTranscriptPurge(siteId, roomId)`, which answers
+  `{removalsPurged}`, the Callkeys whose words it deleted, and marks those removals purged.
+  The builtin refuses every caller but the engine's own `deliverCallTranscripts` automation at
+  internal origin and declares no capability: no person, operator or other automation runs it.
+
+**How it finds and deletes rows.** No index or lookup key is added to `"MemoryNodes"`. The
+state's id is the room's, a segment's id is derived from the room and its receive sequence (1
+to the recorded last sequence), and a delivery's from the room and a Callkey on the state's
+email list. So the state goes last: a purge stopped part way leaves it, and the next one
+derives the same ids and finds what is left. Every purge holds the room's write gate, the one
+every publish, admission, stop, removal and close holds, and reads every row again under it.
+Each version is admitted, checked to belong to the transcript (its site, owner and room, a
+segment's sequence, a delivery's Callkey) and deleted by a statement fenced on the exact
+version read, at most 100 segments or versions a transaction; a batch then requires that no
+version of its rows is left. What the purge cannot account for (a version changed under it, a
+row of another call under a derived id, a copy in `"SecretMemoryNodes"`, a segment past the
+recorded sequence, a refused admission) keeps that batch and the state, and the pass reports
+it in an error that names no content. Both paths run as the retention maintenance principal.
+Nothing is kept in process memory, so any replica runs any purge, and two replicas meeting at
+one room take turns at its gate.
+
+Database backups keep deleted rows until the backups expire, which is why the notice says
+backup copies expire within 30 days after deletion. Regression tests
+(`component/retention/calls_transcripts_db_test.go`):
+`TestCallTranscriptPurgeDeletesEveryVersionAtTheDeadline`,
+`TestCallTranscriptPurgeRemovesOnlyRemovedWords`, `TestCallTranscriptSweepAdvancesItsCursor`,
+`TestCallTranscriptPurgeIsRefusedToOtherCallers`,
+`TestCallTranscriptScheduledSweepPurgesUnderTheRealAdmission`,
+`TestCallTranscriptPurgePreservesWhatItCannotAccountFor`,
+`TestCallTranscriptPurgeHoldsTheRoomGate`, `TestCallTranscriptPurgeRefusesAVersionChangedUnderIt`
+and `TestCallTranscriptPurgeTakesALongStateInTurns`; the state fields the purge reads are
+pinned by `integrations/calls/transcript_purge_names_test.go`. Known limitations: the
+per-minute pass that asks for the removal purge and marks it is not built yet; a deadline
+purge costs one fenced delete per version (a call saves at most 10,000 segments), and a pass
+that runs out of time resumes with that transcript the next hour; a pass that outlasts its
+30-second cursor claim can overlap another replica's, which the room gate makes harmless,
+and the slower pass's cursor save is then refused and reported.
 
 ## Purchase-first adult verification and provider test modes
 
