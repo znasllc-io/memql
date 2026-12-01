@@ -126,7 +126,9 @@ under their own account instead: a tag in a list of accounts, and the parent
 named by a write made outside a mutation.
 
 Recording an account does not change who can read a row. Access is still
-decided by row ownership, the sharing a concept declares, and capabilities.
+decided by row ownership, the sharing a concept declares, and capabilities. The
+one exception is a row the job below has judged and left with no account
+([A row the job leaves with no account](#a-row-the-job-leaves-with-no-account)).
 
 ### Turning it on
 
@@ -169,6 +171,20 @@ operator to decide and stay without an account until then.
 
 The job rewrites one version of every row it assigns. Check the database has
 room for that before releasing a hold on a large installation.
+
+### A row the job leaves with no account
+
+Once the job has finished a pass of a kind, a row of that kind it judged and left
+with no account stops being an ordinary row (client approval, step 3). On top of
+the kind's own rule, only the person the row names as its owner, the primary owner
+and the cluster acting for itself read or change it, until somebody places it in
+an account ([Rows with no account](access-model.md#rows-with-no-account);
+`TestALeftoverRowIsReadOnlyByItsOwnerThePrimaryOwnerAndTheCluster`). A row written
+after the job's last look reads as before, because it may still be assigned
+(`TestARowTheJobHasNotJudgedReadsAsBefore`). The resources in the table above
+that require an organization state their account and are not touched, nor are
+the concepts the cluster provides for everybody and the cluster's own records
+(`TestSharedStatedAndClusterKindsReadAsBefore`).
 
 ### What an account holds
 

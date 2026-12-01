@@ -1089,7 +1089,7 @@ fetched, and both halves read one lowered expression (`TestTheBoundarySqlMatches
 - **A row with no account is untouched by the boundary**, and so is the primary
   account's (`TestRowsWithNoRecordedAccountReadAsBefore`,
   `TestPrimaryAccountRowsReadAsBefore`). Rows with no account have a rule of their
-  own, step 3 of the design record, which this section does not describe.
+  own ([Rows with no account](#rows-with-no-account)).
 - **A person's own row is never hidden from them.** On a kind whose owner is a named
   field and that is not an organization's (notes, Library files, shares they made,
   their goals and work, a preview they opened), the row that names them
@@ -1343,6 +1343,52 @@ arrive. Measure statements and time per read for a judged caller, before and aft
 a database shaped like production's before the release. The design record's second-half
 decisions carry the measured counts.
 
+### Rows with no account
+
+Step 3 of client approval takes access away and gives none. On top of a kind's own
+rule, a row of an account kind that the account assignment job has judged and left
+with no account (a **leftover**) is read and changed only by the person the row names
+as its owner, by the primary owner and by the cluster acting for itself (design D5
+and D16; `TestALeftoverRowIsReadOnlyByItsOwnerThePrimaryOwnerAndTheCluster`,
+`TestALeftoverIsChangedOnlyByItsOwnerThePrimaryOwnerOrTheCluster`). Everybody else
+is bound in every session: another person holding the owner role, primary staff, a
+client's people, and work borrowed in anybody else's name. Internal origin lifts
+nothing.
+
+- **Which rows.** Engine-managed kinds whose rows the cluster does not provide for
+  everybody: notes, Library folders and files, goals with their runs and steps,
+  attachments, a store and its mirror rows. Not a stated kind (a site, a campaign),
+  not a shared kind or what follows one, not a cluster-wide kind (nodes, sessions,
+  audit events, logs, whose operator screens keep their role rules), not a public
+  kind, and not a kind whose parent the row's id decides (Library artifacts and
+  shares, outbox entries). The list and its tests are in
+  [per-row-authz-audit.md](per-row-authz-audit.md#rows-with-no-account-client-approval-step-3).
+- **Which of their rows.** Only once account recording is on and the job has
+  finished a pass of the kind, and then only a row whose newest version is older
+  than the job's last look, less a minute: a row written since may still be
+  assigned, and reads and writes as before (`TestARowTheJobHasNotJudgedReadsAsBefore`,
+  `TestARowTheJobHasNotJudgedIsWrittenAsBefore`). A leftover is a row waiting on a
+  parent, one whose parent is a stated row with no account or is in conflict, or
+  one in conflict itself or left out by somebody deciding its conflict.
+- **One answer.** The SQL scan, the row gate and the write ask one expression, so a
+  page comes back full and a read and a write agree about a row
+  (`TestAPageOfAKindWithLeftoverRowsComesBackFull`, `TestTheWriteAndTheReadAgree`).
+  Live subscriptions do not ask it: a live event is a version written now, which
+  the rule admits anyway.
+- **What to do with one.** Accounts lists the rows in no account for placing
+  ([Account export](../account-export.md)); placing a row records an account on it,
+  and the rule no longer applies to it.
+
+**Limits.** A kind whose tier names no owner field (an attachment, a campaign's send
+job, a Shopify mirror row) has no owner arm, so only the primary owner and the
+cluster read its leftovers, its author included
+(`TestAnUndeclaredKindsLeftoverIsThePrimaryOwnersOnly`). An edit by somebody the rule
+admits re-opens a leftover until the job's next pass, about a minute later. A node
+held by `MEMQL_ACCOUNT_STAMPING_ACTIVATE=false` applies none of this, so a hold on some
+replicas and not others answers one leftover two ways. Every pass of a covered kind,
+about once a minute, makes each node evict that kind from its result cache; not
+measured at production's size.
+
 ### Creating a client account
 
 When a primary developer or admin creates a client account, the person the
@@ -1591,6 +1637,13 @@ than every person holding the owner role. Its migration,
 columns of `client_boundary_notice` (`tried_at`, `settled`), and notices are
 claimed only by an engine that has words for their kind
 ([Account notices](#account-notices)).
+
+Step 3 (rows with no account) adds no field, wire message or migration. Each node
+decides on its own copy of the assignment job's progress, so during a roll a node
+of the previous release, like a node held by `MEMQL_ACCOUNT_STAMPING_ACTIVATE=false`,
+reads and changes a leftover as before, and the cluster answers one leftover two
+ways until every node is upgraded ([Rows with no account](#rows-with-no-account);
+by construction).
 
 ### Replacing the owner of a client account
 

@@ -1564,6 +1564,24 @@ and it lapses with nothing written once its inviter is no longer the primary own
 (`account_invitation_accept.go`;
 `TestAnOwnerInvitationLapsesWhenItsInviterIsNoLongerThePrimaryOwner`).
 
+**Client approval, step 3: a row the assignment job left with no account is its
+owner's, the primary owner's and the cluster's** ([audit](docs/public/operate/auth/per-row-authz-audit.md#rows-with-no-account-client-approval-step-3)).
+On a kind `unplacedRuleConcept` covers (engine-managed, not shared or public, and
+following no shared parent and no parent the row's id decides), a row with no account whose NEWEST
+VERSION is older than the kind's `verified_through` less the job's one-minute slack
+is admitted only when its tier's owner field names the reader, or the reader is the
+primary owner or the cluster acting for itself (`unplacedReaderExempt`); internal
+origin and the cluster-owner escape lift nothing, and a kind with no owner field is
+the primary owner's and the cluster's alone. In force only where this node records
+accounts and the job has finished a pass of the kind; each node re-reads the progress
+every 5 s and a request decides on one snapshot. ONE expression in the SQL node
+(`AccountScopeExpression.UnplacedConcept`), the row gate (`unplacedRowAllowed`) and
+the write before the merge (`unplacedWriteAllowed`); subscriptions skip it on purpose,
+a live event being a fresh version (`TestALeftoverRowIsReadOnlyByItsOwnerThePrimaryOwnerAndTheCluster`,
+`TestARowTheJobHasNotJudgedReadsAsBefore`, `TestAPageOfAKindWithLeftoverRowsComesBackFull`,
+`TestTheWriteAndTheReadAgree`). A node held by `MEMQL_ACCOUNT_STAMPING_ACTIVATE=false`
+applies none of it.
+
 **A GRANT is what a person or a group holds over and above their role** (epic
 memql#5287): `v1:rbac:grant`, one `allow` / `deny` per `(verb, resource)`,
 resolved by `auth.CapableFor(ctx, subject, verb, resource)` at every gate --
