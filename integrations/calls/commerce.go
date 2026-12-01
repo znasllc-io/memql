@@ -148,15 +148,12 @@ func (s *Service) accountCommerce(ctx context.Context, site callrules.SiteRef, t
 			if balance > 50000-req.AmountCents {
 				return callrules.AccountResult{}, fundingConflict("balance_limit")
 			}
-			if v.Adult.Status != "verified" {
-				_, held, spent := v.verificationCosts()
-				if commerceVerificationFunds(v, c, req.AmountCents)-held-spent < c.VerificationUnitCents {
-					return callrules.AccountResult{}, accountRefusal("verification_funding_required")
-				}
-				verificationCost = c.VerificationUnitCents
-				o.CostCents = verificationCost
-				o.CapacityUntil = s.now().Add(15 * time.Minute)
-			}
+			// Credit never needs an age check (memql-callkey
+			// docs/design/2026-11-29-age-check-scope.md): a checkout neither prices
+			// one, holds a check slot, nor needs margin for one, so it passes
+			// verificationCost 0 below. The check's own gates at verification_begin
+			// above keep the rule that a check is paid only from the margin of the
+			// person's own payments.
 		}
 		if err = s.commerceCapacity(fresh, c, verificationCost, 0, req.AmountCents, 0); err != nil {
 			return callrules.AccountResult{}, err
@@ -258,12 +255,9 @@ func (s *Service) completeMockCommerce(ctx context.Context, c CommerceConfig, si
 		}
 		if req.Outcome == "paid" {
 			// An unfinished mock checkout held nothing, so its room is checked now:
-			// the credit's fulfillment share and, before an age check, its cost.
-			verificationCost := c.VerificationUnitCents
-			if v.Adult.Status == "verified" {
-				verificationCost = 0
-			}
-			if err := s.commerceCapacity(ctx, c, verificationCost, 0, o.AmountCents, 0); err != nil {
+			// the credit's fulfillment share only. Credit never prices an age
+			// check; verification_begin judges that check's own capacity.
+			if err := s.commerceCapacity(ctx, c, 0, 0, o.AmountCents, 0); err != nil {
 				return err
 			}
 		}

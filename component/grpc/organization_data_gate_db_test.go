@@ -174,10 +174,23 @@ func (c organizationGroupsWireCatalog) Grants(slug string) []auth.VerbResource {
 	return nil
 }
 
-type organizationGroupsWireEngine struct{ *memqlengine.MemQLEngine }
-
-func (e organizationGroupsWireEngine) Execute(ctx context.Context, q string) (any, error) {
-	return e.MemQLEngine.Execute(ctx, q)
+// THE GROUPS PLUG-IN AS PRODUCTION WIRES IT, with the account access adapter:
+// a client account's group is changed only through account access management,
+// and its people are listed only to a caller its own roster shows them to
+// (Task B13 of docs/superpowers/plans/2026-11-28-client-approval-step-1.md). A
+// test double without the adapter took a path no node takes for a client's
+// group, and groupPeople now refuses a client's group on such a node.
+func productionGroupsIntegration(t *testing.T, eng *memqlengine.MemQLEngine) memqlengine.IntegrationProvider {
+	t.Helper()
+	for _, plugin := range memqlengine.RegisteredPlugins() {
+		if plugin.Name == "groups" {
+			provider, err := plugin.Factory(memqlengine.PluginContext{Engine: eng, Logger: eng.Logger})
+			require.NoError(t, err)
+			return provider
+		}
+	}
+	t.Fatal("the groups plug-in is not registered in this binary")
+	return nil
 }
 
 func TestOrganizationGroupManagementThroughExecuteQuery(t *testing.T) {
@@ -195,7 +208,7 @@ func TestOrganizationGroupManagementThroughExecuteQuery(t *testing.T) {
 		auth.SetMembershipSource(oldMembers)
 	})
 	eng.InstallGrantResolution()
-	require.NoError(t, eng.RegisterIntegration(groups.New(organizationGroupsWireEngine{eng}, func(string, ...any) {})))
+	require.NoError(t, eng.RegisterIntegration(productionGroupsIntegration(t, eng)))
 	suffix := fmt.Sprintf("org-groups-wire-%d", time.Now().UnixNano())
 	user, peerA, peerB, a, b, role := suffix+"-user", suffix+"-peer-a", suffix+"-peer-b", suffix+"-a", suffix+"-b", suffix+"-role"
 	seed := auth.ContextWithInternalOrigin(auth.ContextWithAccess(context.Background(), auth.SystemActor("org-groups-wire-fixture")))
@@ -217,29 +230,44 @@ func TestOrganizationGroupManagementThroughExecuteQuery(t *testing.T) {
 		_, err := db.ExecContext(context.Background(), `UPDATE "MemoryNodes" SET payload=jsonb_set(payload,'{allowedApps}','["app:deployables","app:email"]'::jsonb) WHERE concept='v1:accounts:account' AND id=?`, "v1:accounts:account:"+account)
 		require.NoError(t, err)
 		eng.InvalidateCacheForConcept("v1:accounts:account")
-		execute(fmt.Sprintf(`mutation writeGroup(groupId: %s, name: %s, kind: "account", accountId: %s, status: "active")`, quote("g-"+account), quote(account), quote(account)))
+		// The account's own group, at the id the engine gives it: account
+		// access management knows an account's people by that group alone.
+		group := groups.AccountGroupID(account)
+		execute(fmt.Sprintf(`mutation writeGroup(groupId: %s, name: %s, kind: "account", accountId: %s, status: "active")`, quote(group), quote(account), quote(account)))
 		peer := peerA
 		if account == b {
 			peer = peerB
 		}
 		for _, member := range []string{user, peer} {
-			execute(fmt.Sprintf(`mutation writeGroupMembership(membershipId: %s, groupId: %s, userId: %s, origin: "added", status: "active", accountId: %s)`, quote("m-"+account+"-"+member), quote("g-"+account), quote(member), quote(account)))
+			execute(fmt.Sprintf(`mutation writeGroupMembership(membershipId: %s, groupId: %s, userId: %s, origin: "added", status: "active", accountId: %s)`, quote("m-"+account+"-"+member), quote(group), quote(member), quote(account)))
+		}
+		if account == a {
+			// The user manages A: A made them an Admin. Only account access
+			// management writes the role a membership gives, so the fixture
+			// sets it on the stored row, as it sets A's app list above.
+			_, err := db.ExecContext(context.Background(), `UPDATE "MemoryNodes" SET payload=jsonb_set(payload,'{organizationRole}','"admin"'::jsonb) WHERE concept='v1:identity:groupMembership' AND id=?`, "v1:identity:groupMembership:m-"+account+"-"+user)
+			require.NoError(t, err)
+			eng.InvalidateCacheForConcept("v1:identity:groupMembership")
 		}
 		effect := auth.GrantAllow
 		if account == b {
 			effect = auth.GrantDeny
 		}
-		grantID := auth.GrantRowID(auth.SubjectKindGroup, "g-"+account, auth.VerbUpdate, auth.ResourceGroup)
-		execute(fmt.Sprintf(`mutation writeGrant(grantId: %s, subjectKind: "group", subjectId: %s, verb: "update", resourceType: "group", effect: %s, grantedBy: "org-groups-wire-fixture")`, quote(grantID), quote("g-"+account), quote(effect)))
+		grantID := auth.GrantRowID(auth.SubjectKindGroup, group, auth.VerbUpdate, auth.ResourceGroup)
+		execute(fmt.Sprintf(`mutation writeGrant(grantId: %s, subjectKind: "group", subjectId: %s, verb: "update", resourceType: "group", effect: %s, grantedBy: "org-groups-wire-fixture")`, quote(grantID), quote(group), quote(effect)))
 	}
+	// A custom group of A, the kind account access management renames (an
+	// account's own group carries the account's name).
+	teamA := suffix + "-team-a"
+	execute(fmt.Sprintf(`mutation writeGroup(groupId: %s, name: "A team", kind: "custom", accountId: %s, status: "active")`, quote(teamA), quote(a)))
 	auth.SetCapabilityCatalog(organizationGroupsWireCatalog{role: role, account: a})
-	put("v1:identity:user", user, map[string]any{"role": role})
+	put("v1:identity:user", user, map[string]any{"displayName": user, "primaryEmail": user + "@example.test", "role": role, "active": true})
 	require.Equal(t, a, auth.RoleAccountScope(auth.Role(role)))
 	require.False(t, auth.IsClusterOperator(auth.Role(role)), "an account-scoped high rank must not become a cluster operator")
 	session, stream := gateTestSession(t, eng, auth.Role(role))
 	session.access.UserId = user
 	stream.ctx = auth.ContextWithToken(context.Background(), &auth.TokenInfo{Subject: user})
-	driveGateQuery(t, session, "people-a", fmt.Sprintf(`builtin groupPeople(groupId: %s)`, quote("g-"+a)))
+	driveGateQuery(t, session, "people-a", fmt.Sprintf(`builtin groupPeople(groupId: %s)`, quote(groups.AccountGroupID(a))))
 	people := waitForQueryResult(t, stream, "people-a", 15*time.Second)
 	// Builtin results are one wire object keyed by the returned node IDs.
 	require.Len(t, people.GetResult().GetData(), 1)
@@ -248,28 +276,29 @@ func TestOrganizationGroupManagementThroughExecuteQuery(t *testing.T) {
 	require.Contains(t, roster, user)
 	require.Contains(t, roster, peerA)
 	require.NotContains(t, roster, peerB)
-	driveGateQuery(t, session, "update-group-a", fmt.Sprintf(`builtin groupUpdate(groupId: %s, name: "Updated through organization management")`, quote("g-"+a)))
+	driveGateQuery(t, session, "update-group-a", fmt.Sprintf(`builtin groupUpdate(groupId: %s, name: "Updated through organization management")`, quote(teamA)))
 	waitForQueryResult(t, stream, "update-group-a", 15*time.Second)
-	for _, name := range []string{"groupPeople", "groupUpdate"} {
-		requestID := "forbidden-" + name
-		query := fmt.Sprintf(`builtin %s(groupId: %s)`, name, quote("g-"+b))
-		if name == "groupUpdate" {
-			query = fmt.Sprintf(`builtin groupUpdate(groupId: %s, name: "Forbidden rename")`, quote("g-"+b))
-		}
-		driveGateQuery(t, session, requestID, query)
+	// B is refused by whichever rule stands first in each: the roster by the
+	// organization guard (the role is scoped to A), the rename by B's own
+	// account access, where the user holds no role that manages it.
+	for _, tc := range []struct{ name, query, refusal string }{
+		{"groupPeople", fmt.Sprintf(`builtin groupPeople(groupId: %s)`, quote(groups.AccountGroupID(b))), "organization"},
+		{"groupUpdate", fmt.Sprintf(`builtin groupUpdate(groupId: %s, name: "Forbidden rename")`, quote(groups.AccountGroupID(b))), "account_access_refused"},
+	} {
+		requestID := "forbidden-" + tc.name
+		driveGateQuery(t, session, requestID, tc.query)
 		_, queryErr := awaitAccountOutcome(t, stream, requestID, 15*time.Second)
-		require.NotNil(t, queryErr, name+" must not reach B")
-		require.Contains(t, strings.ToLower(queryErr.GetMessage()), "organization")
+		require.NotNil(t, queryErr, tc.name+" must not reach B")
+		require.Contains(t, strings.ToLower(queryErr.GetMessage()), tc.refusal)
 	}
-	for _, account := range []string{a, b} {
+	for _, stored := range []struct{ group, want string }{
+		{teamA, "Updated through organization management"},
+		{groups.AccountGroupID(b), b},
+	} {
 		var row concept.MemoryNode
-		require.NoError(t, db.NewSelect().Model(&row).Where("concept = ?", "v1:identity:group").Where("id = ?", "v1:identity:group:g-"+account).OrderExpr(`"createdAt" DESC`).Limit(1).Scan(context.Background()))
+		require.NoError(t, db.NewSelect().Model(&row).Where("concept = ?", "v1:identity:group").Where("id = ?", "v1:identity:group:"+stored.group).OrderExpr(`"createdAt" DESC`).Limit(1).Scan(context.Background()))
 		var payload map[string]any
 		require.NoError(t, json.Unmarshal(row.Payload, &payload))
-		want := account
-		if account == a {
-			want = "Updated through organization management"
-		}
-		require.Equal(t, want, payload["name"], "actual group integration must persist A and leave B unchanged")
+		require.Equal(t, stored.want, payload["name"], "actual group integration must persist A and leave B unchanged")
 	}
 }

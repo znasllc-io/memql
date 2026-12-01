@@ -54,6 +54,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/uptrace/bun"
 
@@ -88,6 +89,16 @@ type AccountScopeExpression struct {
 	// and treeHasClientBoundary answers true, so a kind that carries only
 	// this node does not pay for the account grant's cache terms.
 	ContentConcept string
+	// UnplacedConcept makes the node the RULE FOR ROWS WITH NO ACCOUNT for
+	// one kind (client approval design, step 3; unplaced_rows.go): it names
+	// the concept, and lowers to that kind's rule for the caller
+	// (scopedUnplacedPredicate). Every other field is ignored. Like the
+	// boundary node it is AND-ed onto a read, and it is its own kind of node
+	// to the plan key: treeHasAccountScope answers false for it and
+	// treeHasUnplacedRule answers true, so a read that carries it pays for
+	// the rule's own cache term (unplacedFingerprint) and not for the account
+	// grant's.
+	UnplacedConcept string
 	// Field is the payload property naming the row's account, as declared
 	// in `@rowAuthz(..., account="<field>")`.
 	OwnerField   string
@@ -815,10 +826,11 @@ func accountAdmitsRow(ctx context.Context, decl *langparser.RowAuthzDecl, payloa
 //
 // expr is a whole read's filter (both callers pass one), so its mandatory
 // payload terms are the read's own: a client boundary node the read's own
-// owner term already decides lowers to true (boundaryImpliedByTheRead).
+// owner term already decides lowers to true (boundaryImpliedByTheRead), and so
+// does the rule's node for rows with no account (unplacedImpliedByTheRead).
 func (e *MemQLEngine) lowerAccountScope(ctx context.Context, expr ExpressionNode) ExpressionNode {
 	var required []payloadLookupTerm
-	if treeHasClientBoundary(expr) {
+	if treeHasClientBoundary(expr) || treeHasUnplacedRule(expr) {
 		_, required, _ = latestScanTerms(expr, e.specBody)
 	}
 	return e.lowerAccountScopeWith(ctx, expr, required)
@@ -828,6 +840,9 @@ func (e *MemQLEngine) lowerAccountScopeWith(ctx context.Context, expr Expression
 	switch n := expr.(type) {
 	case *AccountScopeExpression:
 		if n.ContentConcept != "" && e.boundaryImpliedByTheRead(ctx, n.ContentConcept, required) {
+			return &constantBoolExpression{value: true}
+		}
+		if n.UnplacedConcept != "" && e.unplacedImpliedByTheRead(ctx, n.UnplacedConcept, required) {
 			return &constantBoolExpression{value: true}
 		}
 		return e.accountScopeComparison(ctx, n)
@@ -863,11 +878,14 @@ func (e *MemQLEngine) lowerAccountScopeWith(ctx context.Context, expr Expression
 // account-recorded kind, most of which carry no account grant at all. Counting
 // it here would put those terms on every read of those kinds by everybody, a
 // client's own members included, for a node that lowers to a constant for
-// them.
+// them. The rule's node for rows with no account is not one either
+// (UnplacedConcept, treeHasUnplacedRule), for the same reason: it rides on
+// every kind the rule covers and keys reads by its own term
+// (unplacedFingerprint).
 func treeHasAccountScope(expr ExpressionNode) bool {
 	switch n := expr.(type) {
 	case *AccountScopeExpression:
-		return n.ContentConcept == ""
+		return n.ContentConcept == "" && n.UnplacedConcept == ""
 	case *LogicalExpression:
 		return treeHasAccountScope(n.Left) || treeHasAccountScope(n.Right)
 	case *NotExpression:
@@ -878,11 +896,12 @@ func treeHasAccountScope(expr ExpressionNode) bool {
 }
 
 // treeHasClientBoundary reports whether a tree carries a client boundary node
-// (AccountScopeExpression.ContentConcept): exactly the nodes
-// treeHasAccountScope leaves out, found by the same walk, so every symbolic
-// account node is counted by one of the two and none by both. A tree that
-// carries one must be lowered before it reaches the SQL compiler, as a tree
-// with an account node must.
+// (AccountScopeExpression.ContentConcept): one of the two kinds of node
+// treeHasAccountScope leaves out, found by the same walk; the rule's node for
+// rows with no account is the other (treeHasUnplacedRule). So every symbolic
+// account node is counted by exactly one of the three. A tree that carries one
+// must be lowered before it reaches the SQL compiler, as a tree with an
+// account node must.
 func treeHasClientBoundary(expr ExpressionNode) bool {
 	switch n := expr.(type) {
 	case *AccountScopeExpression:
@@ -891,6 +910,23 @@ func treeHasClientBoundary(expr ExpressionNode) bool {
 		return treeHasClientBoundary(n.Left) || treeHasClientBoundary(n.Right)
 	case *NotExpression:
 		return treeHasClientBoundary(n.Target)
+	default:
+		return false
+	}
+}
+
+// treeHasUnplacedRule reports whether a tree carries the rule's node for rows
+// with no account (AccountScopeExpression.UnplacedConcept), by the walk of
+// treeHasClientBoundary. A tree that carries one must be lowered before it
+// reaches the SQL compiler, as every symbolic account node must.
+func treeHasUnplacedRule(expr ExpressionNode) bool {
+	switch n := expr.(type) {
+	case *AccountScopeExpression:
+		return n.UnplacedConcept != ""
+	case *LogicalExpression:
+		return treeHasUnplacedRule(n.Left) || treeHasUnplacedRule(n.Right)
+	case *NotExpression:
+		return treeHasUnplacedRule(n.Target)
 	default:
 		return false
 	}
@@ -926,10 +962,15 @@ func treeHasAccountInRow(expr ExpressionNode) bool {
 // A client boundary node (ContentConcept) is none of the three: it lowers to
 // the kind's boundary predicate for this caller, the same expression the row
 // gate evaluates (contentRowAllowed), and the peer-privacy term below is not
-// applied to it.
+// applied to it. Nor is the rule's node for rows with no account
+// (UnplacedConcept): it lowers to the kind's rule for this caller, the
+// expression the row gate's wrappers evaluate (unplacedRowAllowed).
 func (e *MemQLEngine) accountScopeComparison(ctx context.Context, n *AccountScopeExpression) ExpressionNode {
 	if n.ContentConcept != "" {
 		return e.scopedContentPredicate(ctx, n.ContentConcept)
+	}
+	if n.UnplacedConcept != "" {
+		return e.scopedUnplacedPredicate(ctx, n.UnplacedConcept)
 	}
 	return e.privateAccountPredicate(ctx, n.OwnerField, n.Field, e.accountScopeComparisonBase(ctx, n))
 }
@@ -1053,6 +1094,33 @@ func emptyAccountList(value any) bool {
 		return false
 	}
 }
+
+// accountBlankRunes is every rune strings.TrimSpace removes, as one string:
+// the White_Space runes unicode.IsSpace answers true for. They are what makes
+// an account value BLANK to accountValueIsTied below, and to the assignment
+// job (bareAccount), and the SQL twin of the tied test trims exactly these
+// (executor_filter.go, the everyAccount arm). Before it did, the SQL called a
+// whitespace-only account an account while Go called it none: the scan
+// selected rows the post-filter then dropped, it widened its window to make up
+// for them, and a page whose widest window held too few other rows came back
+// short and read as exhausted (client approval step 3, D1's concern 7).
+// TestTheBlankRunesAreTheOnesTrimSpaceRemoves holds this to TrimSpace,
+// TestAnAccountOfWhitespaceIsNoAccountInSqlAsInGo holds the SQL to Go, and
+// TestAPageOfAnUndeclaredKindWithLeftoversComesBackFull holds a page to it.
+var accountBlankRunes = func() string {
+	var b strings.Builder
+	for _, r := range unicode.White_Space.R16 {
+		for c := rune(r.Lo); c <= rune(r.Hi); c += rune(r.Stride) {
+			b.WriteRune(c)
+		}
+	}
+	for _, r := range unicode.White_Space.R32 {
+		for c := rune(r.Lo); c <= rune(r.Hi); c += rune(r.Stride) {
+			b.WriteRune(c)
+		}
+	}
+	return b.String()
+}()
 
 // accountValueIsTied reports whether a row's account field names any account
 // at all -- the staff rule's "present and non-empty".

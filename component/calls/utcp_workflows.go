@@ -142,6 +142,7 @@ func dtoSchema(t reflect.Type) map[string]any {
 			props["resources"].(map[string]any)["maxItems"] = 8
 			props["nodes"].(map[string]any)["maxItems"] = 64
 			props["roles"].(map[string]any)["maxItems"] = 16
+			props["requiresAdultVerification"] = map[string]any{"type": "boolean", "description": "Optional. True means running this skill, or pinning it to a booking, needs the responsible account's completed adult verification; a human host may run other skills on the 18+ declaration, and agent actions need the verification for every skill. The server also requires it for a skill with a supervisor step or a declared resource slot, whatever this field says, and every definition it returns carries the effective value."}
 		}
 		if t == reflect.TypeOf(WorkflowParallelSpec{}) {
 			props["branches"] = map[string]any{"type": "array", "items": dtoSchema(reflect.TypeOf(WorkflowParallelBranchSpec{})), "minItems": 2, "maxItems": 4, "description": "Two to four disjoint guidance branches. Controller edges exactly match their entries; every inclusive exit has one edge to the same join-all successor. No nested repeat/parallel, presentation, resource ownership or effects inside branches."}

@@ -123,7 +123,7 @@ const COPY: Record<string, RefusalCopy> = {
   // ---- app access grants (integrations/rbac grantSet / grantRevoke) -------
   //
   // Same decision-ROW shape as the role builtins: the surface reads `code`
-  // out of the reply. Headlines mirror the four governance rules.
+  // out of the reply. Headlines mirror the five governance rules.
   grant_caller_not_permitted: {
     title: "Your role does not carry that",
     next: "Writing or revoking a grant needs update on principal. An owner can grant it in Roles.",
@@ -152,6 +152,10 @@ const COPY: Record<string, RefusalCopy> = {
     title: "No active grant by that id",
     next: "",
   },
+  grant_client_not_managed: {
+    title: "That client account has not made you a manager",
+    next: "Its people and groups are given access by its owner and the people it made a Developer or an Admin. Its owner can add you.",
+  },
 
   // ---- reading what somebody can open (integrations/rbac effectiveAccessForSubject)
   //
@@ -159,7 +163,7 @@ const COPY: Record<string, RefusalCopy> = {
   // draws the refusal in place of that person's or group's answers.
   access_caller_not_permitted: {
     title: "Your role cannot read what other people can open",
-    next: "That takes a cluster role at admin rank or above. An organization's own roles cannot read it, whatever their rank.",
+    next: "That takes a cluster role at admin rank or above and, for a client account's people and groups, a manager's place in that account. An organization's own roles cannot read it, whatever their rank.",
   },
   access_subject_outranks_caller: {
     title: "They rank above you",

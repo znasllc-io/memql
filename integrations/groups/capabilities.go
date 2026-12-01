@@ -95,7 +95,7 @@ func (i *Integration) Capabilities() []memql.IntegrationCapability {
 		},
 		{
 			Name:        "groupPeople",
-			Description: "List up to 100 existing members of the group's organization for authorized membership management.",
+			Description: "List up to 100 existing members of the group's organization for authorized membership management; a client account's people only to its managers and the primary owner.",
 			Handler:     i.handleGroupPeople,
 			ArgsSchema:  map[string]string{"groupId": "string (required)"},
 		},

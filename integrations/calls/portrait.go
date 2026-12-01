@@ -236,7 +236,9 @@ func (s *Service) portraitReadable(ctx context.Context, sess callrules.Session, 
 			return nil
 		}
 	}
-	pending, err := s.pendingGuestAgents(ctx, sess.Site, *room, *seat)
+	// The awaiting-check count is ignored: an unverified host still gets no
+	// portrait, because no request detail is listed for it.
+	pending, _, err := s.pendingGuestAgents(ctx, sess.Site, *room, *seat)
 	if err != nil {
 		return err
 	}
