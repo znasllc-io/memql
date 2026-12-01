@@ -275,17 +275,23 @@ func TestTransferLeavesAPersonsSourceAccessWhereItIs(t *testing.T) {
 	}
 }
 
-// THE ENGINE A NODE WIRES CAN BE ASKED THE CLIENT BOUNDARY'S QUESTION (client approval
-// design, step 1, Task B8). The transfer asks it through an interface of its own, and an
-// engine without the method is asked nothing. So a renamed method, or a changed signature,
-// would make every node ask nothing, silently, and a transfer would stop again at the first
-// row recorded under a client account that has not admitted the person running it. The
-// plug-in hands every node the engine itself (app/plugins.go, pluginContext).
-func TestTheEngineCanBeAskedTheTransfersBoundaryQuestion(t *testing.T) {
+// THE ENGINE A NODE WIRES CAN BE ASKED THE TRANSFER'S TWO QUESTIONS (client approval
+// design, Task B8 for the client boundary, and the rule for rows with no account of step 3).
+// The transfer asks each through an interface of its own, and an engine without the method
+// is asked nothing. So a renamed method, or a changed signature, would make every node ask
+// nothing, silently, and a transfer would stop again at the first row recorded under a
+// client account that has not admitted the person running it, or at the first leftover row
+// with no account. The plug-in hands every node the engine itself (app/plugins.go,
+// pluginContext).
+func TestTheEngineCanBeAskedTheTransfersQuestions(t *testing.T) {
 	var engine memql.IntegrationEngineAccess = (*memql.MemQLEngine)(nil)
 	if _, asks := engine.(clientBoundary); !asks {
 		t.Fatal("the engine no longer answers ClientBoundaryWriteRefusal as the transfer asks it, so every " +
 			"transfer would skip nothing and stop at the first row the boundary refuses its caller")
+	}
+	if _, asks := engine.(unplacedRule); !asks {
+		t.Fatal("the engine no longer answers UnplacedRowWriteRefusal as the transfer asks it, so every " +
+			"transfer would stop at the first row with no account the rule refuses its caller")
 	}
 }
 

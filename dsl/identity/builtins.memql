@@ -87,10 +87,13 @@ builtin identityValidateScope {
 /// A transfer FINISHES, and its answer names each row it found as moved (`rows`)
 /// or left where it was (`skipped`, each with a reason). `client_account`: the row
 /// is recorded under a client account that has not admitted the person running the
-/// transfer, or admitted them as a Viewer, so it is not written. `owner_kept`: the
-/// row was written and still names its owner when read back, as an organization's
-/// row recorded under an account (a site, a package, a campaign) always does: the
-/// engine keeps its owner. Any other failure stops the transfer where it stands.
+/// transfer, or admitted them as a Viewer, so it is not written. `unplaced_row`: the
+/// row records no account, the account assignment job has judged it, and only its
+/// owner and the primary owner may change it until it is placed in one, so it is
+/// not written. `owner_kept`: the row was written and still names its owner when
+/// read back, as an organization's row recorded under an account (a site, a
+/// package, a campaign) always does: the engine keeps its owner. Any other failure
+/// stops the transfer where it stands.
 ///
 /// Audited once for the whole transfer on v1:identity:auditEvent -- the
 /// DECISIONS log -- not once per row moved: the decision was taken once, by

@@ -52,7 +52,7 @@ package identity
 // docs/superpowers/specs/2026-11-28-client-approval-and-required-accounts-design.md,
 // step 1; Task B8). A transfer of a leaver's rows FINISHES, and its answer and
 // its audit entry name every row it found as moved or as left, with the
-// reason. A row is never counted as moved because a write was attempted. Two
+// reason. A row is never counted as moved because a write was attempted. Three
 // reasons leave a row where it was:
 //
 //   - client_account: the client boundary refuses the person running the
@@ -63,6 +63,14 @@ package identity
 //     nothing is written. Without the question the write itself is refused,
 //     internal origin included, and the transfer stopped there: the rows
 //     before it moved, the rest did not, and no audit entry was written.
+//   - unplaced_row: the rule for rows with no account refuses them a write
+//     onto the row (client approval design, step 3): it records no account,
+//     the assignment job has judged it, and until it is placed in one only
+//     its owner, the primary owner and the cluster acting for itself change
+//     it. An owner-role person who is not the primary owner meets it at every
+//     such row of the leaver's. Asked BEFORE the write as well
+//     (UnplacedRowWriteRefusal), for the same reason and with the same stop
+//     before it was asked.
 //   - owner_kept: the write was accepted, and the row, read back, does not
 //     name the new owner. The engine puts the stored owner back on every write
 //     to an organization's row recorded under an account (organizationRestore,
@@ -72,17 +80,24 @@ package identity
 //     such a row as moved and its audit entry listed it.
 //
 // Every other failure still fails the call where it stands, as it always has,
-// and the audit entry is still written once, after the loop. One known stop
-// remains, unchanged: an organization's row with NO account refuses the
+// and the audit entry is still written once, after the loop. Two known stops
+// remain, unchanged. An organization's row with NO account refuses the
 // transfer's write (organization_required), so a leaver who owns one stops the
-// transfer there. Rows with no account are outside client approval, and that
-// stop is for the owner to decide with how ownership should move.
+// transfer there; rows with no account are outside client approval, and that
+// stop is for the owner to decide with how ownership should move. And an
+// account the leaver owns refuses it too (account_owner_transfer_required): an
+// account's owner moves only through the account ownership transfer, which is
+// to be run first. Accounts sort first, so that stop comes before anything has
+// moved.
 //
-// The cluster acting for itself and the operator credential are not judged by
-// the boundary, so nothing is left for the first reason when they run it.
+// The cluster acting for itself and the operator credential are bound by
+// neither rule, so nothing is left for the first two reasons when they run it,
+// and neither is the primary owner by the second.
 //
 // Regression tests: ownership_transfer_boundary_db_test.go, and
-// TestTheEngineCanBeAskedTheTransfersBoundaryQuestion.
+// TestTheEngineCanBeAskedTheTransfersQuestions; component/memql
+// TestUnplacedRowWriteRefusalIsWhatTheWriteReturns holds the second question
+// to the write's own answer.
 
 import (
 	"context"
@@ -112,6 +127,9 @@ const (
 	// skippedClientAccount: the client boundary refuses the person running the
 	// transfer a write onto the row, so nothing was written to it.
 	skippedClientAccount = "client_account"
+	// skippedUnplacedRow: the rule for rows with no account refuses the person
+	// running the transfer a write onto the row, so nothing was written to it.
+	skippedUnplacedRow = "unplaced_row"
 	// skippedOwnerKept: the row was written and, read back, does not name the
 	// new owner.
 	skippedOwnerKept = "owner_kept"
@@ -123,8 +141,17 @@ const (
 // both.
 const (
 	clientAccountSentence = "recorded under a client account the person who ran the transfer is not in, or is only a Viewer of"
+	unplacedRowSentence   = "recorded under no account yet, so until it is placed in one only its owner and the primary owner may change it, and the person who ran the transfer is neither"
 	ownerKeptSentence     = "written, but read back still naming somebody other than the new owner, which the engine does to every organization's row recorded under an account"
 )
+
+// skippedReasons is every reason a transfer leaves a row, with its sentence, in
+// the order the audit entry's sentence names them.
+var skippedReasons = []struct{ code, sentence string }{
+	{skippedClientAccount, clientAccountSentence},
+	{skippedUnplacedRow, unplacedRowSentence},
+	{skippedOwnerKept, ownerKeptSentence},
+}
 
 // clientBoundary is the one question the transfer asks the engine about a row
 // before it writes it: would the client boundary refuse this caller a write
@@ -134,6 +161,16 @@ const (
 // because IntegrationEngineAccess does not carry it.
 type clientBoundary interface {
 	ClientBoundaryWriteRefusal(ctx context.Context, concept, id string, stored map[string]any) error
+}
+
+// unplacedRule is the second question: would the rule for rows with no account
+// refuse this caller a write onto the stored row? component/memql's
+// UnplacedRowWriteRefusal answers it from the write's own read of the row
+// (that rule judges a row by the time its newest version was written, which
+// the transfer's read of the versioned table may not see) and through the
+// function the write asks, so its refusal is the one the write would meet.
+type unplacedRule interface {
+	UnplacedRowWriteRefusal(ctx context.Context, concept, id string) error
 }
 
 // handleTransferRowOwnership reassigns the declared owner field of every row
@@ -186,6 +223,7 @@ func (i *IdentityIntegration) handleTransferRowOwnership(ctx context.Context, ar
 	// and a refusal from the write fails the call where it stands, which is
 	// what the transfer did before it asked.
 	boundary, asksBoundary := i.engine.(clientBoundary)
+	unplaced, asksUnplaced := i.engine.(unplacedRule)
 	for _, conceptName := range transferableConcepts(onlyConcept) {
 		decl := conceptRowAuthz(conceptName)
 		if decl == nil {
@@ -197,17 +235,29 @@ func (i *IdentityIntegration) handleTransferRowOwnership(ctx context.Context, ar
 			return nil, err
 		}
 		for _, row := range rows {
-			// THE CLIENT BOUNDARY, ASKED BEFORE THE WRITE. Its refusal is the
-			// one failure a transfer goes past, and it is asked here, before
-			// anything is written, so that a write failing afterwards, for any
-			// reason and with any error, the boundary's own included, is never
-			// taken for it. Asked on the request's own context: the boundary
-			// does not read a call's origin, so this is the answer the write
-			// below would meet under its stamp, and the one internal-origin
-			// stamp this file holds stays inline in reassignRow
-			// (internal_origin_precondition_test.go).
+			// THE CLIENT BOUNDARY, ASKED BEFORE THE WRITE. Its refusal is one
+			// of the two failures a transfer goes past, and it is asked here,
+			// before anything is written, so that a write failing afterwards,
+			// for any reason and with any error, the boundary's own included,
+			// is never taken for it. Asked on the request's own context: the
+			// boundary does not read a call's origin, so this is the answer the
+			// write below would meet under its stamp, and the one
+			// internal-origin stamp this file holds stays inline in reassignRow
+			// (internal_origin_precondition_test.go). The same is true of the
+			// rule below.
 			if asksBoundary && boundary.ClientBoundaryWriteRefusal(ctx, conceptName, row.id, row.payload) != nil {
 				skipped = append(skipped, transferResult{Concept: conceptName, RowId: row.id, Reason: skippedClientAccount})
+				continue
+			}
+			// THE RULE FOR ROWS WITH NO ACCOUNT, asked before the write for
+			// the same reason, and after the boundary because the write asks
+			// the two in that order. Its refusal is the other failure a
+			// transfer goes past: run by an owner-role person who is not the
+			// primary owner, the write of a leftover (a row with no account the
+			// assignment job has judged) is refused, internal origin included,
+			// and the transfer stopped at the first one.
+			if asksUnplaced && unplaced.UnplacedRowWriteRefusal(ctx, conceptName, row.id) != nil {
+				skipped = append(skipped, transferResult{Concept: conceptName, RowId: row.id, Reason: skippedUnplacedRow})
 				continue
 			}
 			if err := i.reassignRow(ctx, conceptName, row.id, field, to); err != nil {
@@ -538,19 +588,22 @@ func (i *IdentityIntegration) assertPrincipalExists(ctx context.Context, userId 
 //
 // THE ROWS IT LEFT ARE PART OF THE DECISION'S RECORD. The detail lists them
 // beside the rows it moved (skipped, with skippedCount, keptCount for the rows
-// the engine kept, and skippedReason, the sentence for the reasons that
-// occurred), and the outcome stays success: what could be moved was. An
-// auditor reading only rowCount would otherwise take a transfer that left half
-// a leaver's rows for a complete one.
+// the engine kept, unplacedCount for the rows the rule for rows with no account
+// refused, and skippedReason, the sentence for the reasons that occurred), and
+// the outcome stays success: what could be moved was. An auditor reading only
+// rowCount would otherwise take a transfer that left half a leaver's rows for a
+// complete one. Each reason has a count of its own, the boundary's being what
+// the other two leave of skippedCount.
 func (i *IdentityIntegration) auditTransfer(ctx context.Context, access *componentAuth.AccessContext, from, to string, moved, skipped []transferResult) error {
 	fields := map[string]any{
-		"fromUserId":   from,
-		"toUserId":     to,
-		"rowCount":     len(moved),
-		"rows":         moved,
-		"skippedCount": len(skipped),
-		"skipped":      skipped,
-		"keptCount":    countReason(skipped, skippedOwnerKept),
+		"fromUserId":    from,
+		"toUserId":      to,
+		"rowCount":      len(moved),
+		"rows":          moved,
+		"skippedCount":  len(skipped),
+		"skipped":       skipped,
+		"keptCount":     countReason(skipped, skippedOwnerKept),
+		"unplacedCount": countReason(skipped, skippedUnplacedRow),
 	}
 	if reason := skippedReason(skipped); reason != "" {
 		fields["skippedReason"] = reason
@@ -582,19 +635,25 @@ func (i *IdentityIntegration) auditTransfer(ctx context.Context, access *compone
 }
 
 // skippedReason is the audit entry's sentence for the rows a transfer left
-// where they were: the one reason that occurred, in its own sentence, or both,
-// each named by its code, when both did. "" when nothing was left.
+// where they were: the one reason that occurred, in its own sentence, or every
+// reason that did, each named by its code, when more than one did. "" when
+// nothing was left.
 func skippedReason(skipped []transferResult) string {
-	clientAccount, kept := countReason(skipped, skippedClientAccount) > 0, countReason(skipped, skippedOwnerKept) > 0
-	switch {
-	case clientAccount && kept:
-		return skippedClientAccount + ": " + clientAccountSentence + "; " + skippedOwnerKept + ": " + ownerKeptSentence
-	case clientAccount:
-		return clientAccountSentence
-	case kept:
-		return ownerKeptSentence
+	var codes, sentences []string
+	for _, reason := range skippedReasons {
+		if countReason(skipped, reason.code) > 0 {
+			codes = append(codes, reason.code)
+			sentences = append(sentences, reason.sentence)
+		}
 	}
-	return ""
+	if len(sentences) == 1 {
+		return sentences[0]
+	}
+	named := make([]string, len(codes))
+	for idx := range codes {
+		named[idx] = codes[idx] + ": " + sentences[idx]
+	}
+	return strings.Join(named, "; ")
 }
 
 // countReason counts the rows left for one reason.

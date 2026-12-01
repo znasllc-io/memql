@@ -472,6 +472,87 @@ func TestARowAnAutomationKeptIsReportedAsNotMoved(t *testing.T) {
 	require.ElementsMatch(t, []transferRow{left(noteConcept, untied, "owner_kept")}, answer.Skipped)
 }
 
+// unplacedRuleEngine is the real engine with the rule for rows with no account
+// in force for one row, leftover, as it is once the assignment job has judged a
+// row that records no account (component/memql unplaced_rows_write.go). Asked
+// about leftover, the rule's question answers memql.ErrUnplacedRowRefused, and
+// a write onto it is refused with that error, as the engine refuses it to an
+// owner-role person who is not the primary owner. Every other row, and the
+// boundary's question, are the engine's own.
+//
+// THE RULE IS STOOD IN FOR, not put in force. It is in force on a node once
+// that node's copy of the job's progress says so, and only the node's runner
+// refreshes that copy, from a table every package's tests share in the
+// database lane: planting progress there would put the rule in force for
+// another package's engine, mid-run. component/memql's
+// TestUnplacedRowWriteRefusalIsWhatTheWriteReturns runs the real rule on a
+// schema of its own and holds the question to the write's own answer.
+type unplacedRuleEngine struct {
+	memql.IntegrationEngineAccess
+	real     *memql.MemQLEngine
+	leftover string
+	asked    []string
+}
+
+func (u *unplacedRuleEngine) ClientBoundaryWriteRefusal(ctx context.Context, concept, id string, stored map[string]any) error {
+	return u.real.ClientBoundaryWriteRefusal(ctx, concept, id, stored)
+}
+
+func (u *unplacedRuleEngine) UnplacedRowWriteRefusal(_ context.Context, _, id string) error {
+	u.asked = append(u.asked, id)
+	if id == u.leftover {
+		return memql.ErrUnplacedRowRefused
+	}
+	return nil
+}
+
+func (u *unplacedRuleEngine) Execute(ctx context.Context, query string) (*memql.ExecuteResult, error) {
+	if strings.HasPrefix(query, "insert(") && strings.Contains(query, u.leftover) {
+		return nil, fmt.Errorf("engine: %w", memql.ErrUnplacedRowRefused)
+	}
+	return u.IntegrationEngineAccess.Execute(ctx, query)
+}
+
+// A ROW WITH NO ACCOUNT THE RULE REFUSES THE CALLER IS LEFT AND LISTED, with a
+// reason of its own (Task D3's concern 3). Run by an owner-role person who is
+// not the primary owner, a transfer meets the rule for rows with no account at
+// every leftover of the leaver's, and it stopped at the first one: the rows
+// before it moved and no audit entry was written. A row with no account the
+// rule does not refuse moves as before.
+func TestALeftoverTheRuleRefusesIsLeftAndListed(t *testing.T) {
+	c := newTransferCast(t)
+	selfNote := c.note(t, "self-note", "self")
+	leftover := c.row(t, folderConcept, "leftover-"+c.s, map[string]any{
+		"ownerUserId": "v1:identity:user:" + c.leaver, "name": "a folder no account holds",
+	})
+	untied := c.row(t, noteConcept, "untied-note-"+c.s, map[string]any{
+		"ownerUserId": "v1:identity:user:" + c.leaver, "body": "a note no account holds, written since the job looked",
+	})
+	engine := &unplacedRuleEngine{IntegrationEngineAccess: c.eng, real: c.eng, leftover: leftover}
+
+	answer, err := c.transfer(t, engine, personCall(c.owner, componentAuth.RoleOwner))
+	require.NoError(t, err, "the transfer stopped at a row with no account the rule refuses its caller")
+	require.Contains(t, engine.asked, leftover, "the transfer never asked the rule about the leftover")
+
+	require.Equal(t, c.leaver, c.storedOwner(t, leftover), "a row the rule refuses was written")
+	require.Equal(t, c.heir, c.storedOwner(t, selfNote))
+	require.Equal(t, c.heir, c.storedOwner(t, untied))
+	require.ElementsMatch(t, []transferRow{moved(noteConcept, selfNote), moved(noteConcept, untied)}, answer.Rows)
+	require.ElementsMatch(t, []transferRow{left(folderConcept, leftover, "unplaced_row")}, answer.Skipped)
+
+	entries := c.auditEntries(t)
+	require.Len(t, entries, 1)
+	require.Equal(t, "success", entries[0]["outcome"])
+	detail, _ := entries[0]["detail"].(map[string]any)
+	require.NotNil(t, detail)
+	require.EqualValues(t, 2, detail["rowCount"])
+	require.EqualValues(t, 1, detail["skippedCount"])
+	require.EqualValues(t, 1, detail["unplacedCount"])
+	require.EqualValues(t, 0, detail["keptCount"])
+	require.Equal(t, "recorded under no account yet, so until it is placed in one only its owner and the primary owner may change it, "+
+		"and the person who ran the transfer is neither", detail["skippedReason"])
+}
+
 // failingEngine is the real engine, but each statement starting with prefix
 // fails with failWith instead of running. It answers the boundary's question
 // as the engine does.
