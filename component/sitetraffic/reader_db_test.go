@@ -130,6 +130,7 @@ func userCtx(userId string) context.Context {
 
 // operatorCtx is a cluster owner.
 func operatorCtx(userId string) context.Context {
+	registerStaff(userId, auth.RoleOwner)
 	ctx := auth.ContextWithAccess(context.Background(), &auth.AccessContext{UserId: userId, Role: auth.RoleOwner})
 	return auth.ContextWithToken(ctx, &auth.TokenInfo{Subject: userId})
 }
@@ -158,7 +159,9 @@ func seedDeployable(t *testing.T, eng *memql.MemQLEngine, owner, slug string) st
 	group := "acct-" + account
 	// The account owner is a real, active person (a row the account store can
 	// resolve), one per fixture so tests never share an owner.
-	seeder := account + "-owner"
+	seeder := ownerOfAccount(account)
+	currentT = t
+	registerAccount(t, account)
 	if _, err := eng.Execute(auth.ContextWithInternalOrigin(operatorCtx("traffic-seeder")), fmt.Sprintf(`insert("v1:identity:user", id=%s, payload={"displayName":"Account owner","primaryEmail":%s,"role":"viewer","active":true})`, langparser.QuoteString(seeder), langparser.QuoteString(account+"@example.test"))); err != nil {
 		t.Fatalf("seed the account owner: %v", err)
 	}
@@ -184,6 +187,106 @@ func seedDeployable(t *testing.T, eng *memql.MemQLEngine, owner, slug string) st
 		t.Fatalf("seed the deployable: %v", err)
 	}
 	return id
+}
+
+// ownerOfAccount names the person seedDeployable made the account's owner.
+func ownerOfAccount(account string) string { return account + "-owner" }
+
+// Staff placement. A primary person (stored role owner, developer or admin)
+// reaches a client account only once the account has placed them, so a test
+// that has staff read or change a fixture account's deployables places them
+// first (design record 2026-11-28, client approval step 1). The test's
+// contexts are built by operatorCtx and developerCtx, which carry no *testing.T,
+// so they register the person, and seedDeployable registers each account; a
+// person and an account of the SAME test (the generation, which restarts when
+// a different test seeds its first account) are placed in each other, in
+// whichever order they appear. The placement is the account's own
+// "creator"-origin membership, the way an account's creation places its creator.
+// Tests here run one at a time; the registry is not safe for t.Parallel.
+var staffPlacement struct {
+	sync.Mutex
+	test     string
+	accounts []string
+	staff    map[string]auth.Role
+	placed   map[string]bool
+}
+
+func registerAccount(t *testing.T, account string) {
+	p := &staffPlacement
+	p.Lock()
+	if p.test != t.Name() {
+		p.test, p.accounts, p.staff, p.placed = t.Name(), nil, map[string]auth.Role{}, map[string]bool{}
+	}
+	p.accounts = append(p.accounts, account)
+	staff := map[string]auth.Role{}
+	for u, r := range p.staff {
+		staff[u] = r
+	}
+	p.Unlock()
+	for u, r := range staff {
+		placeStaff(t, u, r, account)
+	}
+}
+
+func registerStaff(user string, role auth.Role) {
+	p := &staffPlacement
+	p.Lock()
+	if p.staff == nil {
+		p.staff, p.placed = map[string]auth.Role{}, map[string]bool{}
+	}
+	p.staff[user] = role
+	accounts := append([]string(nil), p.accounts...)
+	t := currentT
+	p.Unlock()
+	if t == nil {
+		return
+	}
+	for _, a := range accounts {
+		placeStaff(t, user, role, a)
+	}
+}
+
+// currentT is the test whose accounts the registry holds, for the helpers that
+// carry no *testing.T of their own.
+var currentT *testing.T
+
+func placeStaff(t *testing.T, user string, role auth.Role, account string) {
+	t.Helper()
+	p := &staffPlacement
+	key := user + "|" + account
+	p.Lock()
+	if p.placed[key] {
+		p.Unlock()
+		return
+	}
+	p.placed[key] = true
+	p.Unlock()
+	db, ctx := trafficEngineState.db, context.Background()
+	rows := []struct {
+		id, concept string
+		payload     string
+	}{
+		{"v1:identity:user:" + user, "v1:identity:user", fmt.Sprintf(`{"displayName":%q,"primaryEmail":%q,"role":%q,"active":true}`, user, user+"@example.test", string(role))},
+		{"v1:identity:groupMembership:acct-" + account + "-" + user, "v1:identity:groupMembership", fmt.Sprintf(`{"groupId":"v1:identity:group:acct-%s","userId":"v1:identity:user:%s","accountId":"v1:accounts:account:%s","ownerUserId":"","origin":"creator","status":"active","organizationRole":%q}`, account, user, account, string(auth.AccountDeveloper))},
+	}
+	for _, r := range rows {
+		r := r
+		// The user row may already exist from another account of the test.
+		if r.concept == "v1:identity:user" {
+			var have bool
+			if err := db.NewRaw(`SELECT EXISTS (SELECT 1 FROM "MemoryNodes" WHERE concept=? AND id=?)`, r.concept, r.id).Scan(ctx, &have); err != nil {
+				t.Fatal(err)
+			}
+			if have {
+				continue
+			}
+		}
+		if _, err := db.ExecContext(ctx, `INSERT INTO "MemoryNodes" (id,"createdAt","createdBy",concept,type,schema,payload,provenance) VALUES (?,?,'test-fixture',?,'object','{}',?,'{"kind":"system","name":"test-fixture"}')`,
+			r.id, time.Now().UTC().Truncate(time.Microsecond), r.concept, r.payload); err != nil {
+			t.Fatalf("place %s in %s: %v", user, account, err)
+		}
+		t.Cleanup(func() { _, _ = db.ExecContext(ctx, `DELETE FROM "MemoryNodes" WHERE id = ?`, r.id) })
+	}
 }
 
 // shortHost derives a hostname inside the slug rule ([a-z0-9-]{3,40}) from
