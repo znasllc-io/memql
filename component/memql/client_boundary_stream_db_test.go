@@ -1,7 +1,7 @@
 package memql
 
-// OPEN STREAMS (client approval, Task B6 of
-// docs/superpowers/plans/2026-11-28-client-approval-step-1.md). A stream lives
+// OPEN STREAMS (client approval step 1,
+// docs/superpowers/specs/2026-11-28-client-approval-and-required-accounts-design.md). A stream lives
 // for minutes or hours, and the memo it answers its live events from would
 // keep what the client boundary read about its person for that long. So:
 //

@@ -1,8 +1,8 @@
 package wholesalepack_test
 
 // client_boundary_db_test.go -- THE PACK'S OWN WORK FOR A CLIENT'S ROW, IN ITS
-// MERCHANT'S NAME (client approval design, step 1; Task B9 of
-// docs/superpowers/plans/2026-11-28-client-approval-step-1.md, rows 27 and 29),
+// MERCHANT'S NAME (client approval design, step 1,
+// docs/superpowers/specs/2026-11-28-client-approval-and-required-accounts-design.md, rows 27 and 29),
 // against a real database and a real engine.
 //
 // Nothing changes a row's owner, so an application and everything the pack

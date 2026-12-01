@@ -13,8 +13,8 @@ import (
 )
 
 // A GRANT OR A READ THAT REACHES INTO A CLIENT ACCOUNT ASKS THE ENGINE WHO
-// MANAGES IT (client approval design, step 1, D14; Task B13 of
-// docs/superpowers/plans/2026-11-28-client-approval-step-1.md).
+// MANAGES IT (client approval design, step 1, D14,
+// docs/superpowers/specs/2026-11-28-client-approval-and-required-accounts-design.md).
 //
 // No database here. The engine's two answers (memql.MayManageClientAccount and
 // MayManageClientPerson) are the double's, so what these cases hold is the

@@ -16,7 +16,7 @@ import (
 
 // The client boundary on the WRITE path (client approval design, step 1:
 // "They cannot create a row in, or move a row into, a client account they are
-// not in"; Task B3 of docs/superpowers/plans/2026-11-28-client-approval-step-1.md).
+// not in", docs/superpowers/specs/2026-11-28-client-approval-and-required-accounts-design.md).
 // client_boundary_reads_db_test.go holds what a read returns; this file holds
 // what a write may change and where it may put a row.
 //

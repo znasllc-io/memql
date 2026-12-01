@@ -729,8 +729,8 @@ func TestARunRecordsWhoRanItAndWhatItChanged(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// The placement as the cluster owner's action: previewed, then run (Task B11 of
-// docs/superpowers/plans/2026-11-28-client-approval-step-1.md). The preview and
+// The placement as the cluster owner's action: previewed, then run (client approval step 1,
+// docs/superpowers/specs/2026-11-28-client-approval-and-required-accounts-design.md). The preview and
 // the run ask one decision (decideClientBoundaryPass); these tests hold that the
 // preview writes nothing, that the run writes exactly what it answers, and that
 // its answer is what the preview showed while the rows stood still.

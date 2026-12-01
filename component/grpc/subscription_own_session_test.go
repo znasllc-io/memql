@@ -1,7 +1,7 @@
 package memql
 
-// A STREAM'S OWN SESSION AT FAN-OUT (client approval, Task B6 of
-// docs/superpowers/plans/2026-11-28-client-approval-step-1.md).
+// A STREAM'S OWN SESSION AT FAN-OUT (client approval step 1,
+// docs/superpowers/specs/2026-11-28-client-approval-and-required-accounts-design.md).
 //
 // The fan-out decides each live event on a context of its own
 // (component/memql subscriptionReadContext), which carries the stream's actor

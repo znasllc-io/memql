@@ -313,8 +313,8 @@ func TestAzureFeedbackCampaignAttributionAcrossReplicas(t *testing.T) {
 }
 
 // A PROVIDER BOUNCE IS RECORDED FOR WHOEVER SENT THE MESSAGE, whatever they may
-// do in the account now (client approval, Task B4 of
-// docs/superpowers/plans/2026-11-28-client-approval-step-1.md).
+// do in the account now (client approval step 1,
+// docs/superpowers/specs/2026-11-28-client-approval-and-required-accounts-design.md).
 //
 // ApplyAzureDelivery writes the bounce's consent event as the delivery's owner
 // at the owner role, so that a sender who has lost the right to send still has

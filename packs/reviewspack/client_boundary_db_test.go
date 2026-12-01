@@ -1,8 +1,8 @@
 package reviewspack_test
 
 // client_boundary_db_test.go -- THE PACK'S OWN WORK FOR A CLIENT'S ROW, IN ITS
-// MERCHANT'S NAME (client approval design, step 1; Task B9 of
-// docs/superpowers/plans/2026-11-28-client-approval-step-1.md, row 28),
+// MERCHANT'S NAME (client approval design, step 1,
+// docs/superpowers/specs/2026-11-28-client-approval-and-required-accounts-design.md, row 28),
 // against a real database and a real engine.
 //
 // The daily ask writes each buyer's link as the owner of the store's site, and

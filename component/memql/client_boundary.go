@@ -42,7 +42,7 @@ package memql
 // included (approvedOperatorAccounts).
 //
 // WHERE IT IS ENFORCED (Tasks B2 and B3 of
-// docs/superpowers/plans/2026-11-28-client-approval-step-1.md). A read is cut
+// docs/superpowers/specs/2026-11-28-client-approval-and-required-accounts-design.md). A read is cut
 // where its plan carries the boundary node
 // (AccountScopeExpression.ContentConcept), which enforceRowAuthzOnPlan ANDs
 // onto every bound read of a boundary kind and accountScopeComparison in
@@ -973,8 +973,8 @@ func contentRowAllowed(ctx context.Context, concept, id string, payload []byte) 
 	return err == nil && ok
 }
 
-// THE WRITE HALF (Task B3 of
-// docs/superpowers/plans/2026-11-28-client-approval-step-1.md). A cut read is
+// THE WRITE HALF (client approval step 1,
+// docs/superpowers/specs/2026-11-28-client-approval-and-required-accounts-design.md). A cut read is
 // half a boundary: a person who may not read a client's row must not change
 // it, file a row in the client's account or move one in. Every rule below
 // holds for a person the boundary judges, on a boundary kind, and for nobody
@@ -1248,8 +1248,8 @@ func (e *MemQLEngine) RecordedAccountOfRow(ctx context.Context, concept, id stri
 	return account, found, nil
 }
 
-// THE TRIGGER GATE OF AUTHORED AUTOMATIONS (Task B7 of
-// docs/superpowers/plans/2026-11-28-client-approval-step-1.md). An authored
+// THE TRIGGER GATE OF AUTHORED AUTOMATIONS (client approval step 1,
+// docs/superpowers/specs/2026-11-28-client-approval-and-required-accounts-design.md). An authored
 // automation runs as its author, and an event hands it the triggering row's
 // fields before the author's authority is asked anything: the scheduler binds
 // them into its arguments and evaluates its @filter, and only then runs it

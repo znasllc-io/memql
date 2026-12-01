@@ -23,7 +23,7 @@ import (
 
 // GRANTS, AND READING ACCESS, INSIDE A CLIENT ACCOUNT ARE ITS MANAGERS' (client
 // approval design, step 1, "Administering a client account from outside it",
-// D14; Task B13 of docs/superpowers/plans/2026-11-28-client-approval-step-1.md).
+// D14, docs/superpowers/specs/2026-11-28-client-approval-and-required-accounts-design.md).
 //
 // Against the real engine and database, through the builtins as a client calls
 // them, because the answer is the engine's own (who is in which client account,

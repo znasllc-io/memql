@@ -1,7 +1,7 @@
 package memql
 
-// AN AUTHORED AUTOMATION AND THE ROWS THAT FIRE IT (client approval, Task B7 of
-// docs/superpowers/plans/2026-11-28-client-approval-step-1.md). An event hands
+// AN AUTHORED AUTOMATION AND THE ROWS THAT FIRE IT (client approval step 1,
+// docs/superpowers/specs/2026-11-28-client-approval-and-required-accounts-design.md). An event hands
 // an authored automation the triggering row's fields before its author's
 // authority is asked anything, so the scheduler asks AuthoredTriggerAllowed
 // first: for an owner the client boundary judges, the row must pass the

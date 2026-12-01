@@ -18,7 +18,7 @@ import (
 )
 
 // The client boundary on the READ path (client approval design, step 1; Task
-// B2 of docs/superpowers/plans/2026-11-28-client-approval-step-1.md): a judged
+// B2 of docs/superpowers/specs/2026-11-28-client-approval-and-required-accounts-design.md): a judged
 // person's account scope, the boundary node AND-ed into every read of a
 // boundary kind, in SQL and in the row gate, and the cache keys.
 // client_boundary_db_test.go holds the boundary's own functions; this file

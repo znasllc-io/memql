@@ -177,7 +177,7 @@ func (c organizationGroupsWireCatalog) Grants(slug string) []auth.VerbResource {
 // THE GROUPS PLUG-IN AS PRODUCTION WIRES IT, with the account access adapter:
 // a client account's group is changed only through account access management,
 // and its people are listed only to a caller its own roster shows them to
-// (Task B13 of docs/superpowers/plans/2026-11-28-client-approval-step-1.md). A
+// (client approval step 1, docs/superpowers/specs/2026-11-28-client-approval-and-required-accounts-design.md). A
 // test double without the adapter took a path no node takes for a client's
 // group, and groupPeople now refuses a client's group on such a node.
 func productionGroupsIntegration(t *testing.T, eng *memqlengine.MemQLEngine) memqlengine.IntegrationProvider {
