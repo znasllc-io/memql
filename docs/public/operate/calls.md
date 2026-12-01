@@ -2263,17 +2263,36 @@ once; a budget reservation both made for the same parts is counted twice.
 
 **No vendor, held by the build.** No part of the calls code reaches a speech or model provider
 (design decision 6), and `integrations/calls/vendor_gate_test.go` fails the build on a way to.
-In the Go code of the calls integration and `component/calls` it refuses an import or engine
-entry point that reaches speech-to-text, a model, a prompt or a tool; a lookup of another
-integration by name except the installation's email transport; a call of an integration's
-capability list or a read of a capability's handler; and any statement handed to the engine
-that is not a construct call rendered in the same function (or a plain equality read of one
-concept's rows), so the names it calls can be checked: a query, a mutation or a builtin of the
-calls or retention purge executor. In `dsl/calls` it refuses declaring a prompt, a tool, an
-action, a capability, a provider, a policy or a rule; a call from any body of a prompt, a tool,
-an agent, an action, an automation or a capability; a call of a builtin on another executor or
-of a logic declared outside `dsl/calls`; and an import from such a file. Each rule is proved
-against a file that takes its way around it (`TestCallsNeverReachAVendorRulesCatchTheirFixtures`).
+In the Go code of the calls integration and `component/calls` it refuses:
+
+- an import, or an entry point of the engine or of the plug-in context, that reaches
+  speech-to-text, a model, a prompt, a tool, the engine's logic runner, the provider registry
+  or a provider, and reflection that reaches a method or a field by its name;
+- a lookup of another integration by name except the installation's email transport, named by
+  a literal or by a constant of its own package;
+- a call of an integration's capability list or a read of a capability's handler;
+- naming the engine's own type, `memql.MemQLEngine`, anywhere but the conversion of nil that
+  pins its integration lookup, and asserting a value to an interface that declares a method
+  outside a reviewed list (that lookup, the engine's readiness channel, and the calls code's
+  own media, mail, payment and storage backends): the engine is also handed over untyped, and
+  an assertion reaches every method of the type it asserts to;
+- any statement handed to an engine method whose name starts with `Execute` that is not a
+  construct call rendered by the language's `RenderCall` in the same function (or a plain
+  equality read of one concept's rows), so the names it calls can be checked: a query, a
+  mutation or a builtin of the calls or retention purge executor, declared in `dsl/calls` or
+  one of the reviewed platform and calendar constructs the calls code uses.
+
+In `dsl/calls` it refuses declaring a prompt, a tool, an action, a capability, a provider, a
+policy or a rule; a call from any body of a prompt, a tool, an agent, an action, an automation
+or a capability; a call of a builtin on another executor, of a logic declared outside
+`dsl/calls`, or of a query, a mutation or a builtin declared outside it and not reviewed (a
+write of another domain can start that domain's automations, one of which may call a model);
+publishing an event; and an import from such a file. Each rule is proved against a file that
+takes its way around it (`TestCallsNeverReachAVendorRulesCatchTheirFixtures`). What the gate
+cannot see is listed in the test's NOT CHECKED, chiefly code outside these packages (a package
+the calls code hands the engine to, `integrations/siteaccess` among them, or one added later),
+a value such code hands the calls code under a type of its own, and an automation of another
+domain that a write of the calls code starts.
 
 Regression tests (`integrations/calls/transcript_delivery_db_test.go`):
 `TestTranscriptClosesTenMinutesAfterTheCall`, `TestOneEmailPerRequest`,
