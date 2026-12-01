@@ -1537,9 +1537,18 @@ func (e *MemQLEngine) planCacheSignature(ctx context.Context, plan *QueryPlan) s
 	// neither their scope nor their app decisions
 	// (TestTheCalendarKeyNamesTheCalendarsAPersonMayRead). The cluster's own
 	// actors and the operator credential, whom the rule does not bind, get no
-	// term. An unbound read carries no node; it keys on the organization
-	// fingerprint, which asks app:calendar per account.
-	if treeHasCalendarRule(plan.Root) {
+	// term.
+	//
+	// AN UNBOUND READ GETS THE TERM TOO. It carries no node, but the rule still
+	// decides its rows: the row gate asks calendarRowAllowed of every event it
+	// returns. Keyed without the term, it relied on the organization
+	// fingerprint, which does not move when a person whose scope already names
+	// an account is given a place in it, so an entry cached without the
+	// account's events was served after the place until it expired (review R1,
+	// finding F2; TestAnUnboundReadOfTheSharedCalendarMissesOnceAPlaceIsGiven).
+	// It costs one memoised calendarReadAccounts per unbound read of a person
+	// the rule binds, and nothing for anybody else.
+	if treeHasCalendarRule(plan.Root) || planIsUnbound(plan) {
 		if fp := e.calendarFingerprint(ctx); fp != "" {
 			signature = "calendar:" + fp + "\x1f" + signature
 		}
