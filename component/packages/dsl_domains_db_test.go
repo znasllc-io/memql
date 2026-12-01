@@ -220,34 +220,59 @@ func TestASiteOwnerReadsTheDomainsOfThePackageTheyOwn(t *testing.T) {
 		})
 	}
 
-	// THE BOUNDARY, recorded so it is not rediscovered. The organization
-	// conjunct of the tier admits a staff reader (owner, developer, admin) only
-	// to rows TIED to an organization, so a borrowed staff owner reads none of
-	// their untied packages -- and a package without an organization cannot be
-	// written by the pipeline either (organization_required), so it has no
-	// list to read. Both fail the same way, closed. If the engine ever lets a
-	// borrowed staff owner read an untied row, this is the line that changes.
-	t.Run("a staff owner of an untied package reads nothing, and the gate fails closed", func(t *testing.T) {
+	// THE BOUNDARY, recorded so it is not rediscovered. A package with no
+	// organization is its owner's own row, and they read it under their
+	// borrowed authority as in their own session. Until client approval (Task
+	// B2, f84c276f9) a borrowed staff owner resolved to every account, and the
+	// organization conjunct admits every account only to rows TIED to one, so
+	// this named read found nothing, while the row gate, which a raw read and
+	// every unbound path ask, admitted the same row to the same borrowed
+	// context. A primary person now takes the accounts they are in, borrowed or
+	// not, and the conjunct admits an untied row to them as it always admitted
+	// one to everybody else: through the tier's own arms, which for a package
+	// are its owner's alone. So the owner reads their own untied package and
+	// nobody else's. The gate still fails closed for one in practice: a package
+	// without an organization cannot be written by the pipeline
+	// (organization_required), so it has no list unless it carried one from
+	// before. If the engine ever stops lending a borrowed owner their own
+	// untied row, or lends them somebody else's, this is the line that changes,
+	// and the access handler's comment on the owner's read with it.
+	t.Run("a staff owner of an untied package reads it, and nobody else's", func(t *testing.T) {
 		owner, pkg := seed(t, "developer-untied", auth.RoleDeveloper, "")
 		row, err := s.packageById(borrowed(owner), pkg)
-		if err != nil {
-			t.Fatal(err)
+		if err != nil || row == nil {
+			t.Fatalf("the developer's borrowed authority cannot read the untied package they own: %v (%v): the boundary this test records has moved, "+
+				"and the access handler's comment on the owner's read with it", err, row)
 		}
-		if row != nil {
-			t.Fatalf("a borrowed developer now reads an untied package they own (%v): the boundary this test records has moved, "+
-				"and the access handler's comment on it with it", row)
+		if list, _ := dslDomainsOf(row); !reflect.DeepEqual(list, []string{"acme", "beta"}) {
+			t.Fatalf("dslDomains = %v, want [acme beta]", list)
 		}
-		// The same owner, acting as themselves, still reads it: the refusal is
-		// about borrowed authority, not about the row.
+		// The same owner, acting as themselves, reads it too: their session and
+		// their borrowed authority give one answer about their own row.
 		if own, err := s.packageById(tieActorCtx(owner, auth.RoleDeveloper), pkg); err != nil || own == nil {
 			t.Fatalf("the control failed: the developer cannot read their own untied package as themselves: %v (%v)", err, own)
+		}
+		// Nothing beyond their own row: the untied package of a writer, and of
+		// another member of staff, each read by its own owner, stays unread under
+		// the developer's borrowed authority.
+		for _, other := range []struct {
+			tag  string
+			role auth.Role
+		}{{"writer-untied", auth.RoleWriter}, {"admin-untied", auth.RoleAdmin}} {
+			theirOwner, theirs := seed(t, other.tag, other.role, "")
+			if row, err := s.packageById(borrowed(theirOwner), theirs); err != nil || row == nil {
+				t.Fatalf("the control failed: the %s cannot read their own untied package under borrowed authority: %v (%v)", other.role, err, row)
+			}
+			if row, err := s.packageById(borrowed(owner), theirs); err != nil || row != nil {
+				t.Fatalf("the developer's borrowed authority reads the untied package of a %s (%v, %v): it reaches beyond their own row", other.role, row, err)
+			}
 		}
 	})
 
 	// The pipeline creates a site under its package's owner, which is every case
 	// above. A site that is somebody else's meets the same tier: a staff reader
-	// is a standing member of every organization, so a tied package is theirs to
-	// read whoever owns it; a person with no standing in it reads nothing.
+	// the package's organization placed (seed places them) reads a tied package
+	// whoever owns it; a person with no standing in it reads nothing.
 	t.Run("a staff site owner who does not own the package reads it when it is tied", func(t *testing.T) {
 		_, pkg := seed(t, "someone-elses", auth.RoleWriter, account)
 		staff, _ := seed(t, "staff-reader", auth.RoleDeveloper, account)

@@ -841,7 +841,12 @@ func (h *AccessHandler) serveCall(w http.ResponseWriter, r *http.Request, stamp 
 	// owner from the primary side whom the site's account does not count is the exception:
 	// nothing changes a row's owner, so the read is made again under a borrow marked for
 	// the site's account (app, readSiteAsOwner), and the site's own work goes on in their
-	// name while they read none of it in their own session. The row is held to the one the
+	// name while they read none of it in their own session. A package tied to no
+	// organization is its owner's own row, which their borrow reads as their own session
+	// does, primary staff included since client approval (TestASiteOwnerReadsTheDomainsOfThePackageTheyOwn,
+	// component/packages); such a package is shut by its list instead, which the pipeline
+	// never writes for one (organization_required), so the cluster's read above finds no
+	// domain unless the row carried a list from before. The row is held to the one the
 	// cluster read, and the construct's domain to the list they can see, so this cannot lend
 	// authority over anything but what was just decided on.
 	owned, err := h.store.SiteAsOwner(r.Context(), site.ID, site.OwnerUserID)
