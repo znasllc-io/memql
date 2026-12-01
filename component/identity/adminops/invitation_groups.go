@@ -150,6 +150,16 @@ func (s *Service) validateInvitationGroups(
 		// nothing more about its groups. A group of no account and the primary
 		// account's group are judged as before.
 		//
+		// SINCE EVERY INVITATION IS DECIDED BY THE ROSTER FIRST (Task E1,
+		// decideAccountInvitation), a primary person the account does not hold
+		// at Admin or above is refused by the role rule before this; for a
+		// caller the boundary does not judge the engine answers true. So this
+		// refuses only when the account's rows answer differently from the
+		// roster just read, or an engine cannot answer at all (review R4,
+		// finding 9). Known limit: MayManageClientAccount answers a read that
+		// failed as "no", so such a failure is reported here as
+		// client_invitation_refused rather than group_read_failed.
+		//
 		// AN OWNER INVITATION'S OWN GROUP IS THE EXCEPTION (client approval
 		// design, step 2, D10): the primary owner sends it from outside the
 		// account, on canReplaceOwner's authority, so asking whether he manages

@@ -31,6 +31,15 @@ func roleTestPayloadGate(envelope *memqlv1.MemqlClientMessage) badgeGateVerdict 
 			*memqlv1.IdentityAdminMsg_ResetSignInPolicy,
 			*memqlv1.IdentityAdminMsg_UpdateClusterSettings:
 			return badgeGateRestricted
+		case *memqlv1.IdentityAdminMsg_ReviewAccessRequest:
+			// An approval issues an invitation (adminops.ReviewAccessRequest
+			// calls IssueUserInvitation), so it is refused here as issuing one
+			// is (review R4, finding 11). A rejection mints nothing; any other
+			// decision is refused rather than read as one.
+			// TestRoleTestCannotApproveAnAccessRequestIntoAnInvitation.
+			if r.ReviewAccessRequest.GetDecision() != "reject" {
+				return badgeGateRestricted
+			}
 		}
 	}
 	return badgeGateAllow

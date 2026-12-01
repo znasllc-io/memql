@@ -260,9 +260,16 @@ export function IdentityScreen({ initialPath, embedded = false }: { initialPath:
       // button identity can only refuse.
       const code = value(data, "Code");
       const accepting = data.Step === "accept";
+      // An invitation that names a role in an account says which account and
+      // as what, worded by identity (AccountSentence), in place of the cluster
+      // role it carries: for a new owner or a client's invitee that is viewer,
+      // which says the opposite of what they are invited to.
+      const account = value(data, "AccountSentence");
       title = value(data, "Heading") || "Accept invitation";
-      body = <><p>{value(data, "Message") || `${value(data, "InviterName") || "An administrator"} invited ${value(data, "InviteeEmail")} to join.`}</p>
-        <p>{value(data, "NextStep") || `Role: ${value(data, "Role") || "Cluster default"}. Expires in ${value(data, "ExpiresIn")}.`}</p>
+      body = <><p>{value(data, "Message") || account || `${value(data, "InviterName") || "An administrator"} invited ${value(data, "InviteeEmail")} to join.`}</p>
+        <p>{value(data, "NextStep") || (account
+          ? `This invitation is for ${value(data, "InviteeEmail")}. Expires in ${value(data, "ExpiresIn")}.`
+          : `Role: ${value(data, "Role") || "Cluster default"}. Expires in ${value(data, "ExpiresIn")}.`)}</p>
         {data.StepUp === true && <p>We’ll verify your email before you receive this privileged role.</p>}
         {!data.Rejection && !accepting && <p>Only the browser where you press Continue can accept this invitation.</p>}
         {!data.Rejection && (accepting

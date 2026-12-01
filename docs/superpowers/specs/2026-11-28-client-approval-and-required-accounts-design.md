@@ -684,9 +684,11 @@ Other limits:
 - A recipient the account removes keeps their share notice listed until the share
   ends; opening the file is refused. [`TestASharedFileStopsOpeningWhenItsRecipientLeavesTheAccount`]
 - Nobody is in an archived client account, so export it before you archive it: after
-  that no person passes the export and row tools' account check, only the cluster
-  acting for itself and the operator credential.
-  [`TestAnArchivedClientAccountsRowsAreReadByNobodyFromThePrimarySide`]
+  that no person passes the export and row tools' account check. The cluster acting
+  for itself and the operator credential still pass it but cannot export or move rows,
+  which need a person's own session, so an archived client account cannot be exported.
+  [`TestAnArchivedClientAccountsRowsAreReadByNobodyFromThePrimarySide`,
+  `TestRequirePersonSessionRefusesEverythingElse`]
 - A read of a row as it was at an earlier time is judged by the version it returns, so
   a row's history from before it moved into a client account stays readable.
   [no test]
@@ -793,9 +795,11 @@ Each with what was done meanwhile.
 - A deployable's public surfaces read its site plainly first, and only when that finds
   nothing read it again for its account, requiring its owner to be the one the edge
   named. [`TestTheSurfacesStillFindASiteWhoseOwnerIsNotInTheAccount`]
-- The operator credential and the server's own actors keep exporting, listing and moving
-  any account's rows; a person needs to be its Owner or a Developer.
-  [`TestOnlyAnAccountsOwnerOrDevelopersHandleItInBulk`]
+- The operator credential and the server's own actors pass the bulk tools' account check
+  for any account, so they keep listing and counting its rows; exporting and moving rows
+  need a person's own signed-in session, which refuses them all, as before; a person
+  needs to be its Owner or a Developer.
+  [`TestOnlyAnAccountsOwnerOrDevelopersHandleItInBulk`, `TestRequirePersonSessionRefusesEverythingElse`]
 - A client's manager may not grant on their group while it holds a primary person who
   outranks them. [`TestAClientsManagerCannotGrantOverAPrimaryPersonWhoOutranksThem`]
 - A client's deny on its own group no longer stops a primary developer's role tests;
@@ -1191,10 +1195,22 @@ questions. Each is his to overrule; each says what it costs if it is wrong.
   outcome `success`, with the reason in its detail. The groups seam
   (`AcceptDeps.PlaceInGroups`) now takes the invitation's row, so the node's placer
   can leave the account's own group to the engine.
-  [`TestTheGroupsPlacerLeavesTheAccountsOwnGroupToTheEngine`]
+  [`TestTheGroupsPlacerLeavesTheAccountsOwnGroupToTheEngine`] An invitation whose
+  cluster role is owner or admin, which includes every Admin invitation into the
+  primary account, completes through the magic-link step-up: the link's row names
+  the invitation by its id, and when the link completes the invitation is spent with
+  the same questions, writes and placement as the page's accept (final fix wave;
+  before, the step-up made a reader in no account and left the invitation pending).
+  [`TestAStepUpLinkCompletesTheInvitationItWasIssuedUnder`,
+  `TestALinkWhoseInvitationWasWithdrawnWritesNothing`,
+  `TestTheVerifierSpendsInvitationsThroughTheAcceptSeams`] A lapsed invitation's
+  page says it can no longer be accepted and whom to ask.
+  [`TestALapsedInvitationSaysItCanNoLongerBeAccepted`]
 - **MemQL OS.** "A member" offers nobody who is primary staff on a client account;
   an invitation previews nothing; the pending owner invitation is shown once, in
-  Ownership, with Withdraw for the primary owner only.
+  Ownership, with Withdraw for the primary owner only. The primary account's owner
+  hands it on with no preview, which the engine gives for no transfer of it, the
+  consequence stated in the question (final fix wave).
   [`clients/os/test/accounts/ownerChange.test.tsx`]
 
 **Limits.**
@@ -1208,8 +1224,9 @@ questions. Each is his to overrule; each says what it costs if it is wrong.
 - Two owner invitations issued for one account at the same moment can both pass the
   one-pending check, which takes no lock; the second accepted replaces the owner
   the first made. [`TestASecondOwnerInvitationReplacesTheOwnerTheFirstMade`]
-- An invitee whose invitation lapsed sees the identity node's generic failure page.
-  [no test]
+- A magic link issued under an invitation for an address that already has a user
+  signs that person in as they are; the invitation stays pending.
+  [`TestAnInvitationLinkForAnExistingPersonSignsThemInAsTheyAre`]
 - An owner invitation for an archived account cannot be withdrawn, and expires.
   [no test]
 - During a roll, a node of the previous release refuses to rewrite an invitation

@@ -33,8 +33,9 @@ type InvitationData struct {
 
 	// Rejection is "" on the live path. Otherwise it is the machine-readable
 	// state: "invalid", "expired", "already-used", "revoked" or "wrong-kind"
-	// about the row, or "bound-elsewhere" or "not-continued" about this
-	// browser. Rendered into a data attribute so a test (and a support
+	// about the row, "bound-elsewhere" or "not-continued" about this browser,
+	// or "lapsed", the accept's refusal of an invitation its account can no
+	// longer take. Rendered into a data attribute so a test (and a support
 	// engineer reading a screenshot) can tell them apart without matching on
 	// prose.
 	Rejection string
@@ -59,6 +60,13 @@ type InvitationData struct {
 	// cluster default, and RoleSentence says so rather than naming a role
 	// nobody promised.
 	Role string
+
+	// AccountSentence says what an invitation that names a role in an account
+	// is for ("Ada has invited you to join Acme as Admin."), and is "" for one
+	// that names none. When set it replaces InviterSentence and RoleSentence,
+	// whose cluster role is not what such a person is invited to (web's
+	// invitationAccountSentence). Live path only.
+	AccountSentence string
 
 	// ExpiresIn is a rendered duration ("2 days"), live path only.
 	ExpiresIn string
@@ -135,7 +143,11 @@ templ Invitation(data InvitationData) {
 			<div class="card" data-invitation-state="valid">
 				<h1 class="card-title">You have been invited</h1>
 				<p class="text-muted">
-					{ data.InviterSentence() } { data.RoleSentence() }
+					if data.AccountSentence != "" {
+						{ data.AccountSentence }
+					} else {
+						{ data.InviterSentence() } { data.RoleSentence() }
+					}
 				</p>
 				if data.InviteeEmail != "" {
 					<p class="text-small text-subtle mt-2">

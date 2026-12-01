@@ -31,6 +31,7 @@ import {
   type InventoryConcept,
 } from "./inventory";
 import { accountNameFrom, type AccountRow } from "./rows";
+import { conflictSentence } from "./moves";
 import { AccountKindPicker, type AccountKindChoice } from "./AccountKindPicker";
 
 // The account's inventory, and the assignment of existing rows (account row
@@ -297,7 +298,7 @@ function Conflicts({ status }: { status: AssignmentStatus }) {
         {status.conflicts.map((c) => (
           <li key={`${c.concept} ${c.rowId} ${c.conflict}`}>
             <RecordRow name={c.rowId} secondary={c.concept}>
-              <span className="os-caption">{c.detail || c.conflict}</span>
+              <span className="os-caption">{conflictSentence(c)}</span>
             </RecordRow>
           </li>
         ))}

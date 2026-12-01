@@ -94,10 +94,14 @@ the same moment may still file two requests. In `waitlist` mode a directory
 sign-in is refused, not queued, as before.
 
 **Approving an access request names an account and a role in it** (client
-approval, Task E3). The review screen in MemQL OS offers "Approve and invite"
-only once both are chosen, and offers the roles the reviewer may give in the
-chosen account (below their own there; Owner only to the primary owner, into a
-client account). `ReviewAccessRequestRequest` carries `account_id` and
+approval, Task E3). The review screen in MemQL OS asks for the account first
+and offers "Approve and invite" only once its role is chosen. On a client account
+it offers the roles the reviewer may give there (below their own; Owner only to the
+primary owner) and, as the cluster role, Viewer or one of that account's own roles.
+On the primary account it asks for one role of the cluster's own ladder and sends
+no account role, which identity derives from the cluster role; it offers no
+default the identity node would refuse there
+(`clients/os/test/users/accessRequests.test.tsx`). `ReviewAccessRequestRequest` carries `account_id` and
 `account_role`, which reach the same invitation an invite names them on, so every
 rule of that invitation applies and a refusal leaves the request pending. Every
 invitation names its account, so an approval that names none is refused
@@ -166,6 +170,19 @@ sign-in itself.
    was issued a link ([Registration modes](#registration-modes)), and the
    first sign-in writes that place: the client account their role names,
    then a domain join (`placeFirstSignIn`, `app/groups_placement.go`).
+   A link issued under an invitation (the step-up of an owner or admin
+   invitation below, the sign-in page's invitation form, or the API's
+   `invitationId`) spends that invitation here instead, as the invitation
+   page's accept does: the user row takes the invitation's role, the
+   invitation is marked accepted, and the person is placed in its account
+   and groups (`TestAStepUpLinkCompletesTheInvitationItWasIssuedUnder`). The
+   link's row records the invitation's id, never its token. The invitation
+   is read again first: one withdrawn, spent, expired or lapsed since the
+   link was sent is refused with nothing written and the link left
+   unconsumed (`TestALinkWhoseInvitationWasWithdrawnWritesNothing`,
+   `TestALinkWhoseInvitationLapsedWritesNothing`). An address that already
+   has a user signs in as it is, and the invitation stays pending
+   (`TestAnInvitationLinkForAnExistingPersonSignsThemInAsTheyAre`).
 
 ### The cases that need spelling out
 
@@ -206,7 +223,10 @@ flow:
   ONCE -- only the token's SHA-256 digest is persisted, the same convention
   every other credential row in this domain follows. The recipient opens
   `/invitation?code=<token>` (memql#4601): the page resolves the token
-  server-side and shows what it says, and the accept spends it once --
+  server-side and shows what it says -- for an invitation that names a role in
+  an account, which account and as what, as its email says it, rather than the
+  cluster role it carries (`TestTheInvitationPageSaysWhichAccountAndAsWhat`) --
+  and the accept spends it once --
   provisioning the user row with the role the issuer chose, marking the
   invitation accepted, and minting a 15-minute enrolment token that lands on
   `/enroll` in the same window. The enrolment token's `issuedBy` names the
@@ -214,6 +234,15 @@ flow:
   the inviter's authority is what the invitation carried; the invitation
   itself is recorded on the token's `invitationId` (memql#4880). There is no
   separate partition grant to stamp -- the role is the whole of it.
+
+  **An owner or admin invitation proves the mailbox first** (memql#4601). Its
+  cluster role can take the cluster, so Accept does not provision: it emails a
+  magic link to the invited address, and the invitation is spent when that
+  link completes in the browser that asked for it (step 7 of the
+  [magic-link flow](#magic-link-flow-the-primary-path)), with the same
+  questions, writes and placement as the page's accept and no enrolment token,
+  because the link ends in a session. Every Admin invitation into the primary
+  account takes this path (`TestAStepUpLinkCompletesTheInvitationItWasIssuedUnder`).
 
   **Every invitation names an account and a role in it** (client approval,
   steps 2 and 4; `IssueUserInvitationRequest.account_id` and `account_role`),
@@ -246,9 +275,11 @@ flow:
     `TestOnlyThePrimaryOwnerWithdrawsAnOwnerInvitation`).
   - **Acceptance places the person.** Before anything is written, the engine
     checks the account is still active and an Owner invitation's inviter is
-    still the primary owner; if not, the accept is refused with nothing written
-    and the invitation stays pending
-    (`TestALapsedOwnerInvitationIsRefusedWithNothingWritten`). After the user
+    still the primary owner; if not, the accept is refused with nothing written,
+    the invitation stays pending
+    (`TestALapsedOwnerInvitationIsRefusedWithNothingWritten`), and its page says
+    it can no longer be accepted and to ask whoever invited them
+    (`TestALapsedInvitationSaysItCanNoLongerBeAccepted`). After the user
     row, it places the person in the account at the role
     (`TestAnAcceptedInvitationPlacesThePersonAtItsRole`), and an Owner
     invitation then makes them the owner, which is recorded and announced as

@@ -330,6 +330,10 @@ type recordingAccounts struct {
 	asked, placed []string
 	refusal       error
 	placeErr      error
+	// names answers AccountInvitationAccountName by invitation id; nameErr
+	// fails it.
+	names   map[string]string
+	nameErr error
 }
 
 func (r *recordingAccounts) AccountInvitationAcceptable(_ context.Context, invitationID string) error {
@@ -340,6 +344,166 @@ func (r *recordingAccounts) AccountInvitationAcceptable(_ context.Context, invit
 func (r *recordingAccounts) AcceptAccountInvitation(_ context.Context, invitationID, userID string) error {
 	r.placed = append(r.placed, invitationID+" "+userID)
 	return r.placeErr
+}
+
+func (r *recordingAccounts) AccountInvitationAccountName(_ context.Context, invitationID string) (string, error) {
+	r.asked = append(r.asked, "name "+invitationID)
+	return r.names[invitationID], r.nameErr
+}
+
+// REVIEW R4, FINDING 4. The invitation page says which account an invitation
+// that names a role in it is for, and as what: the role from the row, the name
+// from the engine, which reads the account's row the anonymous visitor cannot.
+// An invitation that names no account role asks the engine nothing, and a
+// name that cannot be read leaves the page saying "an account" rather than
+// failing it.
+func TestTheInvitationPageLabelNamesTheAccountFromTheEngine(t *testing.T) {
+	ctx := context.Background()
+	engine := &recordingAccounts{names: map[string]string{"v1:identity:invitation:named": "Acme"}}
+	p := &groupPlacer{accounts: engine}
+	named := &identity.InvitationRow{ID: "v1:identity:invitation:named", AccountId: "client", AccountRole: "owner"}
+	plain := &identity.InvitationRow{ID: "v1:identity:invitation:plain"}
+
+	name, role := p.invitationAccountLabel(ctx, named)
+	require.Equal(t, []string{"Acme", "owner"}, []string{name, role})
+	name, role = p.invitationAccountLabel(ctx, plain)
+	require.Equal(t, []string{"", ""}, []string{name, role})
+	require.Equal(t, []string{"name " + named.ID}, engine.asked, "an invitation that names no account role asked the engine")
+
+	engine.nameErr = errors.New("database unavailable")
+	name, role = p.invitationAccountLabel(ctx, named)
+	require.Equal(t, []string{"", "owner"}, []string{name, role}, "a name that could not be read must leave the role and no name")
+	name, role = (&groupPlacer{}).invitationAccountLabel(ctx, named)
+	require.Equal(t, []string{"", "owner"}, []string{name, role})
+}
+
+// The invitation page's resolver hands the page the account an invitation
+// names and its role (review R4, finding 4). A source-level guard for the
+// reason TestTheAccountPlacementSeamsAreInstalled gives: the resolver is
+// identity-tagged wiring no test builds, and a resolver that forgot the label
+// would put the cluster role back on the page with nothing failing.
+func TestTheInvitationPageIsGivenTheAccountLabel(t *testing.T) {
+	file, err := parser.ParseFile(token.NewFileSet(), "integrations_identity.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	labelled := 0
+	ast.Inspect(file, func(node ast.Node) bool {
+		assign, ok := node.(*ast.AssignStmt)
+		if !ok || len(assign.Lhs) != 2 || len(assign.Rhs) != 1 {
+			return true
+		}
+		call, ok := assign.Rhs[0].(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		fn, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok || fn.Sel.Name != "invitationAccountLabel" {
+			return true
+		}
+		if receiver, ok := fn.X.(*ast.Ident); !ok || receiver.Name != "placer" {
+			return true
+		}
+		names := []string{}
+		for _, lhs := range assign.Lhs {
+			if field, ok := lhs.(*ast.SelectorExpr); ok {
+				names = append(names, field.Sel.Name)
+			}
+		}
+		if len(names) == 2 && names[0] == "AccountName" && names[1] == "AccountRole" {
+			labelled++
+		}
+		return true
+	})
+	if labelled != 1 {
+		t.Errorf("the invitation resolver sets AccountName and AccountRole from placer.invitationAccountLabel %d time(s), want exactly 1", labelled)
+	}
+}
+
+// WHY A SOURCE-LEVEL GUARD, as TestTheAccountPlacementSeamsAreInstalled: the
+// identity node's wiring is under the `identity` build tag and no test builds
+// a real one. The verifier spends the invitation a magic link was issued under
+// (review R4, finding 3) with the seams it is given, and treats unset seams
+// as "place nobody": a node that forgot them would complete a step-up's
+// invitation with its role and leave the person in no account. So the
+// verifier must be handed the same seams the invitation page's accept uses,
+// one literal for both.
+func TestTheVerifierSpendsInvitationsThroughTheAcceptSeams(t *testing.T) {
+	file, err := parser.ParseFile(token.NewFileSet(), "integrations_identity.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		"AccountAcceptable": "accountInvitationAcceptable",
+		"PlaceInAccount":    "placeInAccount",
+		"PlaceInGroups":     "placeInvitedUser",
+		"JoinsOrganization": "invitationJoinsOrganization",
+	}
+	seams := map[string]map[string]string{} // variable -> AcceptDeps key -> placer method
+	verifierSeams, acceptUses := "", map[string]bool{}
+	ast.Inspect(file, func(node ast.Node) bool {
+		switch n := node.(type) {
+		case *ast.AssignStmt:
+			if len(n.Lhs) != 1 || len(n.Rhs) != 1 {
+				return true
+			}
+			name, ok := n.Lhs[0].(*ast.Ident)
+			if !ok {
+				return true
+			}
+			switch rhs := n.Rhs[0].(type) {
+			case *ast.CompositeLit:
+				if typ, ok := rhs.Type.(*ast.SelectorExpr); ok && typ.Sel.Name == "AcceptDeps" {
+					bound := map[string]string{}
+					for _, element := range rhs.Elts {
+						if field, ok := element.(*ast.KeyValueExpr); ok {
+							if key, ok := field.Key.(*ast.Ident); ok {
+								if value, ok := field.Value.(*ast.SelectorExpr); ok {
+									if receiver, ok := value.X.(*ast.Ident); ok && receiver.Name == "placer" {
+										bound[key.Name] = value.Sel.Name
+									}
+								}
+							}
+						}
+					}
+					seams[name.Name] = bound
+				}
+			case *ast.Ident:
+				// deps := invitationSeams, in the invitation page's accept.
+				acceptUses[rhs.Name] = true
+			}
+		case *ast.CompositeLit:
+			typ, ok := n.Type.(*ast.SelectorExpr)
+			if !ok || typ.Sel.Name != "Verifier" {
+				return true
+			}
+			for _, element := range n.Elts {
+				if field, ok := element.(*ast.KeyValueExpr); ok {
+					if key, ok := field.Key.(*ast.Ident); ok && key.Name == "Invitation" {
+						if value, ok := field.Value.(*ast.Ident); ok {
+							verifierSeams = value.Name
+						}
+					}
+				}
+			}
+		}
+		return true
+	})
+	if verifierSeams == "" {
+		t.Fatal("the magic-link verifier is built with no Invitation seams, so a step-up's invitation would place nobody")
+	}
+	bound, ok := seams[verifierSeams]
+	if !ok {
+		t.Fatalf("the verifier's Invitation is %s, which is not an invitation.AcceptDeps literal of placer seams", verifierSeams)
+	}
+	for key, method := range want {
+		if bound[key] != method {
+			t.Errorf("the verifier's invitation seams give %s placer.%q, want placer.%s", key, bound[key], method)
+		}
+	}
+	if !acceptUses[verifierSeams] {
+		t.Errorf("the invitation page's accept does not start from %s, so the two doors that spend an invitation could ask and place differently", verifierSeams)
+	}
 }
 
 // The two account seams hand the engine the invitation's id and the new

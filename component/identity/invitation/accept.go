@@ -116,6 +116,102 @@ var ErrNotRedeemable = errors.New("identity: invitation is not redeemable")
 // pending, and whoever invited them can fix the group or issue a new one.
 var ErrOrganizationNotJoined = errors.New("identity: the invitation's role belongs to an organization none of its groups still joins")
 
+// redeemable reports whether an invitation row can be spent now: a live user
+// invitation, still pending and unexpired. The one test Accept and the
+// confirmed accept both make, so the two doors cannot disagree about which
+// rows they spend.
+func redeemable(row *identity.InvitationRow) bool {
+	return row != nil && strings.EqualFold(strings.TrimSpace(row.Kind), "user") &&
+		row.Active && strings.EqualFold(strings.TrimSpace(row.Status), "pending") &&
+		(row.ExpiresAt.IsZero() || row.ExpiresAt.After(time.Now().UTC()))
+}
+
+// prepared is an invitation the checks before the first write have passed:
+// the role its user row takes, and whether the address is one of the
+// cluster's own.
+type prepared struct {
+	row      *identity.InvitationRow
+	role     string
+	internal bool
+}
+
+// prepare asks, WRITING NOTHING, everything spending an invitation asks
+// before its first write: the role the user row takes, D10 for a role scoped
+// to an organization, and the account the invitation names. A refusal here
+// leaves the invitation pending and nobody holding a role outside its
+// organization; the same refusal after the user write would strand a
+// half-made account behind a spent invitation.
+func prepare(ctx context.Context, deps AcceptDeps, row *identity.InvitationRow) (prepared, error) {
+	internal := deps.InternalEmail != nil && deps.InternalEmail(row.Email)
+	role := strings.TrimSpace(row.Role)
+	if role == "" && internal {
+		role = deps.InternalDefaultRole
+	}
+
+	// D10, AGAIN, BEFORE ANYTHING IS WRITTEN. A scoped role is holdable only
+	// by a member of its organization, and the membership comes from the
+	// groups this invitation carries.
+	if scope := auth.RoleAccountScope(auth.Role(role)); scope != "" {
+		if deps.JoinsOrganization == nil || !deps.JoinsOrganization(ctx, row.GroupIds, scope) {
+			return prepared{}, ErrOrganizationNotJoined
+		}
+	}
+	// THE ACCOUNT THE INVITATION NAMES, ASKED BEFORE ANYTHING IS WRITTEN, for
+	// D10's reason above: an owner invitation whose inviter is no longer the
+	// primary owner, or an invitation into an account that is no longer
+	// active, is refused while refusing still leaves nothing behind.
+	if deps.AccountAcceptable != nil {
+		if err := deps.AccountAcceptable(ctx, row); err != nil {
+			return prepared{}, err
+		}
+	}
+	return prepared{row: row, role: role, internal: internal}, nil
+}
+
+// spend writes what an accepted invitation is: the user row at its role, the
+// accepted stamp, then the account it names and its groups. The order is the
+// failure story told in Accept.
+func spend(ctx context.Context, deps AcceptDeps, p prepared, userId, displayName string) error {
+	seed := identity.UserProfileSeed{
+		// Stamped at creation for the reason memql#4304 gives: the flag
+		// should be right from the first sign-in rather than appearing
+		// later, and the heuristic never runs again.
+		SharedMailbox: registration.LooksLikeSharedMailbox(p.row.Email),
+	}
+	if err := deps.Store.CreateUserOnFirstLogin(ctx, userId, displayName, p.row.Email, p.role, p.internal, seed); err != nil {
+		return err
+	}
+	if err := deps.Store.MarkUserInvitationAccepted(ctx, p.row.ID, userId); err != nil {
+		return err
+	}
+
+	// The groups this invitation carried, plus domain join (epic memql#5165,
+	// section G).
+	//
+	// AFTER the accepted stamp, not before, and the ordering argument in
+	// Accept carries straight over: the single-use mark must land before
+	// anything that could fail leaves the invitation spendable again. A
+	// membership that fails to write is a person in the cluster but not in
+	// their client's group -- recoverable by an admin in one click. A second
+	// redemption is not recoverable at all.
+	//
+	// It cannot fail the accept, and that is the seam's contract rather than
+	// an omission here -- see PlaceInGroups' own doc.
+	//
+	// The account the invitation names comes first, at its role, because the
+	// groups placer leaves the account's own group to it.
+	if deps.PlaceInAccount != nil {
+		deps.PlaceInAccount(ctx, userId, p.row)
+	}
+	if deps.PlaceInGroups != nil {
+		// The address is treated as VERIFIED: the link was delivered to it
+		// and the person holding it just followed it, which is the same
+		// evidence a magic-link sign-in rests on.
+		deps.PlaceInGroups(ctx, userId, p.row)
+	}
+	return nil
+}
+
 const conceptUser = "v1:identity:user"
 
 // Accept spends a user invitation: it provisions the user row for the invited
@@ -137,9 +233,7 @@ func Accept(ctx context.Context, deps AcceptDeps, plainToken, sourceIP string) (
 	if err != nil {
 		return AcceptResult{}, err
 	}
-	if row == nil || !strings.EqualFold(strings.TrimSpace(row.Kind), "user") ||
-		!row.Active || !strings.EqualFold(strings.TrimSpace(row.Status), "pending") ||
-		(!row.ExpiresAt.IsZero() && !row.ExpiresAt.After(time.Now().UTC())) {
+	if !redeemable(row) {
 		return AcceptResult{}, ErrNotRedeemable
 	}
 
@@ -161,72 +255,20 @@ func Accept(ctx context.Context, deps AcceptDeps, plainToken, sourceIP string) (
 	//
 	// Enrolment token last, because it is the only one of the three the
 	// caller can be handed again by simply issuing a fresh invitation.
+	//
+	// The checks before the first write are prepare's and the writes are
+	// spend's, shared with the confirmed accept (confirmed.go), so the two
+	// doors that spend an invitation ask and write the same things.
+	p, err := prepare(ctx, deps, row)
+	if err != nil {
+		return AcceptResult{}, err
+	}
 	userId, err := identity.NewRandomId("")
 	if err != nil {
 		return AcceptResult{}, err
 	}
-	internal := deps.InternalEmail != nil && deps.InternalEmail(row.Email)
-	role := strings.TrimSpace(row.Role)
-	if role == "" && internal {
-		role = deps.InternalDefaultRole
-	}
-
-	// D10, AGAIN, BEFORE ANYTHING IS WRITTEN. A scoped role is holdable only
-	// by a member of its organization, and the membership comes from the
-	// groups this invitation carries. Refusing here writes nothing, so the
-	// invitation is still pending and nobody holds a role outside its
-	// organization; refusing after the user write would strand a half-made
-	// account behind a spent invitation.
-	if scope := auth.RoleAccountScope(auth.Role(role)); scope != "" {
-		if deps.JoinsOrganization == nil || !deps.JoinsOrganization(ctx, row.GroupIds, scope) {
-			return AcceptResult{}, ErrOrganizationNotJoined
-		}
-	}
-	// THE ACCOUNT THE INVITATION NAMES, ASKED BEFORE ANYTHING IS WRITTEN, for
-	// D10's reason above: an owner invitation whose inviter is no longer the
-	// primary owner, or an invitation into an account that is no longer
-	// active, is refused while refusing still leaves nothing behind.
-	if deps.AccountAcceptable != nil {
-		if err := deps.AccountAcceptable(ctx, row); err != nil {
-			return AcceptResult{}, err
-		}
-	}
-	seed := identity.UserProfileSeed{
-		// Stamped at creation for the reason memql#4304 gives: the flag
-		// should be right from the first sign-in rather than appearing
-		// later, and the heuristic never runs again.
-		SharedMailbox: registration.LooksLikeSharedMailbox(row.Email),
-	}
-	if err := deps.Store.CreateUserOnFirstLogin(ctx, userId, row.Email, row.Email, role, internal, seed); err != nil {
+	if err := spend(ctx, deps, p, userId, row.Email); err != nil {
 		return AcceptResult{}, err
-	}
-	if err := deps.Store.MarkUserInvitationAccepted(ctx, row.ID, userId); err != nil {
-		return AcceptResult{}, err
-	}
-
-	// The groups this invitation carried, plus domain join (epic memql#5165,
-	// section G).
-	//
-	// AFTER the accepted stamp, not before, and the ordering argument above
-	// carries straight over: the single-use mark must land before anything
-	// that could fail leaves the invitation spendable again. A membership
-	// that fails to write is a person in the cluster but not in their
-	// client's group -- recoverable by an admin in one click. A second
-	// redemption is not recoverable at all.
-	//
-	// It cannot fail the accept, and that is the seam's contract rather than
-	// an omission here -- see PlaceInGroups' own doc.
-	//
-	// The account the invitation names comes first, at its role, because the
-	// groups placer leaves the account's own group to it.
-	if deps.PlaceInAccount != nil {
-		deps.PlaceInAccount(ctx, userId, row)
-	}
-	if deps.PlaceInGroups != nil {
-		// The address is treated as VERIFIED: the link was delivered to it
-		// and the person holding it just followed it, which is the same
-		// evidence a magic-link sign-in rests on.
-		deps.PlaceInGroups(ctx, userId, row)
 	}
 
 	plain, hash, err := enrolment.Mint()

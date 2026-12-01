@@ -6,8 +6,9 @@ import { chooseOption, openSelect } from "../selectControl";
 const h = vi.hoisted(() => ({ rows: [] as Record<string, string>[], review: vi.fn(), access: {} as Record<string, unknown> }));
 // What the account directory and the reviewer's standing in the chosen account answer.
 vi.mock("../../src/apps/accounts/tie", () => ({ useAccountOptionsFeed: () => ({ state: "ready", error: "", accounts: [
+  { id: "self", name: "Our Studio", status: "active" },
   { id: "acme", name: "Acme", status: "active" }, { id: "old", name: "Old Co", status: "archived" }] }) }));
-vi.mock("../../src/apps/accounts/useAccountAccess", () => ({ useAccountAccess: (accountId: string) => ({ value: accountId ? { accountId, primary: false, people: [], ...h.access } : null, error: "", loading: false, busy: false, reload: () => {}, change: async () => false, readAt: "" }) }));
+vi.mock("../../src/apps/accounts/useAccountAccess", () => ({ useAccountAccess: (accountId: string) => ({ value: accountId ? { accountId, primary: accountId === "self", people: [], ...h.access } : null, error: "", loading: false, busy: false, reload: () => {}, change: async () => false, readAt: "" }) }));
 vi.mock("@znasllc-io/memql-sdk-core/identityadmin", () => ({ IdentityAdminClient: class { reviewAccessRequest = h.review; } }));
 const connection = { dispatcher: {}, subscriptions: null, query: { pendingAccessRequests: vi.fn(async (args: {search?:string}, opts?: {cursor?:string}) => {
  const values=h.rows.filter(row=>!args.search||[row.name,row.email,row.additionalContext].some(value=>value?.toLowerCase().includes(args.search!.toLowerCase())));
@@ -102,4 +103,47 @@ it("pages access requests and restores rows without another read", async () => {
  view.unmount();view=render(<AccessRequestsSection {...props}/>);expect(screen.getByRole("button",{name:/^Person 19(?: |$)/})).toBeTruthy();expect(connection.query.pendingAccessRequests).toHaveBeenCalledTimes(2);
  fireEvent.click(screen.getByRole("button",{name:"Search access requests"}));fireEvent.change(screen.getByRole("textbox",{name:"Search access requests"}),{target:{value:"person24"}});
  await screen.findByRole("button",{name:/^Person 24(?: |$)/});expect(connection.query.pendingAccessRequests).toHaveBeenLastCalledWith({search:"person24"},expect.anything());view.unmount();
+});
+
+// REVIEW R4, FINDING 5. An approval issues an invitation, and the identity node
+// takes on the primary account a role of the cluster's own ladder and derives
+// the account role from it (C3's table, E1): an empty cluster role there, a
+// role scoped to a client, or an account role that is not the one the cluster
+// role means is refused. So the primary account asks for one cluster role and
+// sends no account role, and a client account offers Viewer or its own roles.
+// The "internal team defaults" choice is gone: on the primary account it was
+// always refused, and on a client account it meant Viewer.
+const rung = (slug: string, name: string, rank: number, accountId = "") => ({ id: `role-${slug}`, slug, name, rank, accountId, active: true, predefined: accountId === "", aliases: [], description: "" });
+const ladderCatalog = () => ({
+  roles: [rung("owner", "Owner", 400), rung("developer", "Developer", 300), rung("admin", "Admin", 200), rung("user", "Member", 100), rung("viewer", "Viewer", 50), rung("acme-editor", "Acme editor", 75, "acme")],
+  grants: [{ id: "grant-1", roleSlug: "owner", verb: "create", resourceType: "admission", effect: "allow" as const, predefined: true, active: true }],
+  state: "ready" as const, error: "", reload: () => {},
+});
+it("on the primary account asks for a role of the cluster's own ladder, sends no account role, and offers no default it would refuse", async () => {
+  render(<AccessRequestsSection catalog={ladderCatalog() as never} viewerRole="owner" canReview />);
+  fireEvent.click(await screen.findByRole("button", { name: /Ada/ }));
+  chooseOption(screen.getByRole("combobox", { name: "Account to join" }), "Our Studio");
+  expect(screen.queryByRole("combobox", { name: "Role in the account" })).toBeNull();
+  const options = within(openSelect(screen.getByRole("combobox", { name: "Role" }))).getAllByRole("option");
+  expect(options.map(o => o.textContent)).toEqual(["Choose a role", "Owner", "Developer", "Admin", "Member", "Viewer"]);
+  expect(options.some(o => /internal team defaults/i.test(o.textContent ?? ""))).toBe(false);
+  expect(options.find(o => o.textContent === "Owner")!.getAttribute("aria-disabled")).toBe("true");
+  await readTheBar();
+  expect(screen.queryByRole("button", { name: "Approve and invite" })).toBeNull();
+  chooseOption(screen.getByRole("combobox", { name: "Role" }), "Admin");
+  await readTheBar();
+  fireEvent.click(screen.getByRole("button", { name: "Approve and invite" }));
+  await waitFor(() => expect(h.review).toHaveBeenCalledWith("request-1", "approve", "admin", "", {}, { accountId: "self", accountRole: "" }));
+});
+it("on a client account offers Viewer or that account's own roles as the cluster role, never the cluster's ladder", async () => {
+  render(<AccessRequestsSection catalog={ladderCatalog() as never} viewerRole="owner" canReview />);
+  fireEvent.click(await screen.findByRole("button", { name: /Ada/ }));
+  chooseOption(screen.getByRole("combobox", { name: "Account to join" }), "Acme");
+  const options = within(openSelect(screen.getByRole("combobox", { name: "Cluster role" }))).getAllByRole("option");
+  expect(options.map(o => o.textContent)).toEqual(["Viewer", "Acme editor"]);
+  chooseOption(screen.getByRole("combobox", { name: "Role in the account" }), "Member");
+  chooseOption(screen.getByRole("combobox", { name: "Cluster role" }), "Acme editor");
+  await readTheBar();
+  fireEvent.click(screen.getByRole("button", { name: "Approve and invite" }));
+  await waitFor(() => expect(h.review).toHaveBeenCalledWith("request-1", "approve", "acme-editor", "", {}, { accountId: "acme", accountRole: "member" }));
 });

@@ -12,7 +12,8 @@ import { useAccountOptionsFeed } from "../accounts/tie";
 import { useAccountAccess, type AccountAccess } from "../accounts/useAccountAccess";
 
 import type { RoleCatalog } from "./useRoles";
-import { rungRefusal, rungSentence, type AssignContext } from "./assign";
+import { mayAssign, rungRefusal, rungSentence, type AssignContext } from "./assign";
+import { isPrimaryAccount } from "./invite";
 
 import { LoadMore } from "../../kit/LoadMore";
 import { Refine } from "../../kit";
@@ -53,31 +54,48 @@ export function AccessRequestsSection({ catalog, viewerRole, canReview }: { cata
     reread: (id, signal) => getRowByConceptAndId(connection.query, CONCEPT, id, { signal }),
     inScope: row => text(row, "status") === "pending" && (!needle || ["name", "email", "additionalContext"].some(key => text(row, key).toLocaleLowerCase().includes(needle.toLocaleLowerCase()))),
   }));
-  const caller = roleRungOf(viewerRole);
-  const assignContext: AssignContext = { kind: "invitation", callerRole: viewerRole, callerRank: caller?.rank ?? 0,
-    callerIsOwner: caller?.slug === "owner", grants: catalog.grants, targetRole: "", targetRank: 0,
-    targetIsOwner: false, targetAccountIds: [] };
   const [selected, select] = useState<Row | null>(null);
   const [role, setRole] = useState("");
   const [accountId, setAccountId] = useState("");
   const [accountRole, setAccountRole] = useState("");
   const accounts = useAccountOptionsFeed(Boolean(selected)).accounts;
-  const accountAccess = useAccountAccess(accountId).value;
+  // THE ROLES FOLLOW THE ACCOUNT, as the identity node takes them (review R4,
+  // finding 5; C3's table as E1 built it, component/identity/adminops
+  // account_role_invitation.go). The primary account takes a role of the
+  // cluster's own ladder and derives the role in the account from it, refusing
+  // an empty one, a role scoped to a client, and an account role that is not
+  // the one the cluster role means; so there one cluster role is asked for and
+  // no account role is sent, as the invite page sends none. A client account
+  // takes an account role the reviewer may give there and, as its cluster role,
+  // Viewer (what an empty one becomes) or one of its own roles. Nothing the
+  // node would refuse is offered, which is why the "internal team defaults"
+  // choice went: refused on the primary account, and Viewer on a client's.
+  const primary = isPrimaryAccount(accountId);
+  const caller = roleRungOf(viewerRole);
+  const assignContext: AssignContext = { kind: "invitation", callerRole: viewerRole, callerRank: caller?.rank ?? 0,
+    callerIsOwner: caller?.slug === "owner", grants: catalog.grants, targetRole: "", targetRank: 0,
+    targetIsOwner: false, targetAccountIds: accountId && !primary ? [accountId] : [] };
+  const clusterRungs = !accountId ? [] : catalog.roles.filter(rung => primary ? rung.accountId === "" : rung.accountId === accountId && rung.active);
+  // The primary account's roles follow the cluster's ladder, so its roster is not read.
+  const accountAccess = useAccountAccess(primary ? "" : accountId).value;
   const givable = useMemo(() => rolesTheReviewerMayGive(accountAccess), [accountAccess]);
   // A choice the chosen account no longer offers is not a choice.
   const chosenRole = givable.includes(accountRole) ? accountRole : "";
+  const chosenClusterRole = clusterRungs.some(rung => rung.slug === role && mayAssign(rung, assignContext)) ? role : "";
+  const answered = accountId !== "" && (primary ? chosenClusterRole !== "" : chosenRole !== "");
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [result, setResult] = useState<Awaited<ReturnType<IdentityAdminClient["reviewAccessRequest"]>> | null>(null);
   const review = async (decision: "approve" | "reject") => {
-    if (!selected || !client || !canReview || busy || (decision === "approve" && !(accountId && chosenRole))) return;
+    if (!selected || !client || !canReview || busy || (decision === "approve" && !answered)) return;
     setBusy(true); setError("");
     try {
-      // A rejection names no account; an approval names the one chosen and its role.
+      // A rejection names no account; an approval names the one chosen and its
+      // role there, which on the primary account the node derives.
       setResult(decision === "approve"
-        ? await client.reviewAccessRequest(text(selected, "id"), decision, role, note, {}, { accountId, accountRole: chosenRole })
-        : await client.reviewAccessRequest(text(selected, "id"), decision, role, note));
+        ? await client.reviewAccessRequest(text(selected, "id"), decision, chosenClusterRole, note, {}, { accountId, accountRole: primary ? "" : chosenRole })
+        : await client.reviewAccessRequest(text(selected, "id"), decision, chosenClusterRole, note));
       requests.reseed();
     } catch (err) { setError(err instanceof Error ? err.message : String(err)); }
     finally { setBusy(false); }
@@ -92,16 +110,20 @@ export function AccessRequestsSection({ catalog, viewerRole, canReview }: { cata
         {result.url ? <CopyValue value={result.url} label="Invitation link" /> : null}
         {result.emailError ? <Notice tone="warn" sentence="The invitation was created, but email delivery failed." detail={result.emailError} /> : null}
       </> : !canReview ? <Notice tone="info" sentence="An owner or admin can approve or reject this request." /> : <>
-        <Field label="Initial role"><Select id="access-request-role" label="Initial role" value={role} onChange={setRole}>
-          <option value="">Use internal team defaults</option>
-          {catalog.roles.map(rung => <option key={rung.slug} value={rung.slug} disabled={Boolean(rungRefusal(rung, assignContext))} title={rungSentence(rungRefusal(rung, assignContext))}>{rung.name}</option>)}
-        </Select></Field>
         <Field label="Account to join"><AccountPicker id="access-request-account" label="Account to join" required requiredLabel="Choose an account" accounts={accounts}
-          value={accountId} onChange={next => { setAccountId(next); setAccountRole(""); }} /></Field>
-        {accountId && accountAccess && givable.length === 0 ? <Notice tone="info" sentence="You cannot invite anyone into this account." /> : null}
-        {accountId && givable.length > 0 ? <Field label="Role in the account"><Select id="access-request-account-role" label="Role in the account" value={chosenRole} onChange={setAccountRole}>
+          value={accountId} onChange={next => { setAccountId(next); setAccountRole(""); setRole(""); }} /></Field>
+        {primary ? <Field label="Role"><Select id="access-request-role" label="Role" value={chosenClusterRole} onChange={setRole}>
+          <option value="" disabled>Choose a role</option>
+          {clusterRungs.map(rung => <option key={rung.slug} value={rung.slug} disabled={!mayAssign(rung, assignContext)} title={rungSentence(rungRefusal(rung, assignContext))}>{rung.name}</option>)}
+        </Select></Field> : null}
+        {accountId && !primary && accountAccess && givable.length === 0 ? <Notice tone="info" sentence="You cannot invite anyone into this account." /> : null}
+        {accountId && !primary && givable.length > 0 ? <Field label="Role in the account"><Select id="access-request-account-role" label="Role in the account" value={chosenRole} onChange={setAccountRole}>
           <option value="" disabled>Choose a role</option>
           {givable.map(value => <option key={value} value={value}>{roleDisplayName(value)}</option>)}
+        </Select></Field> : null}
+        {accountId && !primary && givable.length > 0 && clusterRungs.length > 0 ? <Field label="Cluster role"><Select id="access-request-role" label="Cluster role" value={chosenClusterRole} onChange={setRole}>
+          <option value="">{roleDisplayName("viewer")}</option>
+          {clusterRungs.map(rung => <option key={rung.slug} value={rung.slug} disabled={!mayAssign(rung, assignContext)} title={rungSentence(rungRefusal(rung, assignContext))}>{rung.name}</option>)}
         </Select></Field> : null}
         <Field label="Review note"><Input id="access-request-note" label="Review note" value={note} onChange={setNote} placeholder="Required when rejecting" /></Field>
       </>}
@@ -111,7 +133,7 @@ export function AccessRequestsSection({ catalog, viewerRole, canReview }: { cata
     <ActionBar state={busy ? "Saving review" : result ? "Reviewed" : "Awaiting review"} tone={busy ? "busy" : "none"}
       acts={busy ? [] : [{ label: "Back", text: true, onAct: () => select(null) }, ...(result || !client || !canReview ? [] : [
         ...(note.trim() ? [{ label: "Reject", text: true, onAct: () => { void review("reject"); } }] : []),
-        ...(accountId && chosenRole ? [{ label: "Approve and invite", tone: "primary" as const, onAct: () => { void review("approve"); } }] : []),
+        ...(answered ? [{ label: "Approve and invite", tone: "primary" as const, onAct: () => { void review("approve"); } }] : []),
       ])]} />
   </div>;
   return <div className="os-settings">
