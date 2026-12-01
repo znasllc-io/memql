@@ -2,8 +2,6 @@ package calls
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,6 +17,7 @@ import (
 	memorynodes "github.com/znasllc-io/memql/component/database/memory-nodes"
 	"github.com/znasllc-io/memql/component/memql"
 	"github.com/znasllc-io/memql/component/secret"
+	"github.com/znasllc-io/memql/core/id"
 	"github.com/znasllc-io/memql/integrations/email"
 )
 
@@ -352,7 +351,8 @@ func transcriptPartKey(room, key string, part int) string {
 	return callrules.TranscriptPartReceiptID(room, key, part)
 }
 
-// transcriptPartFingerprint is the fingerprint a part's receipt keeps (mailPart): a SHA-256 over
+// transcriptPartFingerprint is the fingerprint a part's receipt keeps (mailPart): a core/id
+// content fingerprint (the repository's rule for a plain fingerprint, TestNoSHA256InIntegrations) over
 // the part's receipt key, its number, the number of parts in its copy and the composition
 // version, never over its subject or body, which hold the call's words, names and times (owner
 // decision 2: nothing derived from a transcript's words outlives its 30-day deadline; M6 of the
@@ -363,8 +363,7 @@ func transcriptPartKey(room, key string, part int) string {
 // decimal, and the composition is a fixed name of letters, digits, dots and hyphens -- so the NUL
 // separators cannot be forged.
 func transcriptPartFingerprint(key string, part, count int) string {
-	digest := sha256.Sum256([]byte("memql.calls.transcript-part.v1\x00" + transcriptPartComposition + "\x00" + key + "\x00" + strconv.Itoa(part) + "\x00" + strconv.Itoa(count)))
-	return hex.EncodeToString(digest[:])
+	return string(id.New().FromString("memql.calls.transcript-part.v1\x00" + transcriptPartComposition + "\x00" + key + "\x00" + strconv.Itoa(part) + "\x00" + strconv.Itoa(count)))
 }
 
 // transcriptEnd is the end a transcript's close records and the moment it closes (the file
