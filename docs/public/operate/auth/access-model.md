@@ -1139,7 +1139,8 @@ allowed set gains that account for that work (`TestUnattendedWorkReachesItsOwnAc
 - **Each component marks in one function**, and the account it names is read off a row
   in the same call, signed into a link the server made, or read by the engine itself
   (`RecordedAccountOfRow`). What the mark is and why is `component/auth/unattended.go`;
-  which functions mark, how many call sites each has and why is the gate's list,
+  which functions mark, which functions their callers go through to get the same marked
+  borrow, how many call sites each has and why is the gate's list,
   `TestOnlyTheServersOwnEntryPointsMarkUnattendedWork` (`unattended_callers_test.go`).
   This page keeps no second list.
 - **What one person asked for, for themselves, is not marked, on purpose**: a single

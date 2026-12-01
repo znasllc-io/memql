@@ -143,7 +143,8 @@ func policyIDFor(siteID string) string { return memql.BareShortId(siteID) }
 // (test/dslconformance/server_only_callers_stamp_test.go) asks the file that renders a
 // @serverOnly call to stamp the origin itself, so the stamp stays visible beside the
 // calls it admits. A blank owner answers false with the context unchanged, as asOwner's
-// does.
+// does. A new call of it is a new marked borrow and changes its count on the unattended
+// gate's list (ownerContext says why).
 func policyContext(ctx context.Context, owner, siteAccount string) (context.Context, bool) {
 	owned, ok := asOwner(ctx, owner, siteAccount)
 	if !ok {

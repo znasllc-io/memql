@@ -155,7 +155,8 @@ func asCluster(ctx context.Context) (context.Context, error) {
 // with internal origin, marked for the site's account (ownerContext). A BLANK OWNER
 // ANSWERS FALSE, because auth.ContextWithUserActor leaves a context unchanged for one,
 // and the row would belong to whoever happened to be calling, and a mark would then be
-// set for that caller.
+// set for that caller. A new call of it is a new marked borrow, and changes its count on
+// the unattended gate's list (ownerContext says why).
 func asOwner(ctx context.Context, owner, siteAccount string) (context.Context, bool) {
 	owner = memql.BareShortId(strings.TrimSpace(owner))
 	if owner == "" {
@@ -201,6 +202,12 @@ func asOwner(ctx context.Context, owner, siteAccount string) (context.Context, b
 // A BLANK ACCOUNT MARKS NOTHING, and the borrow is judged as the owner, as it was before
 // this: a site in no account, and every row filed before account recording began, are
 // outside every client account's boundary and need no mark.
+//
+// THE GATE COUNTS WHAT CALLERS CALL. The gate's list (unattended_callers_test.go at the
+// repository root, which asks the owner's decision for every caller) counts the call
+// sites of ownerContext, asOwner and each wrapper over asOwner named above, so a new
+// borrow through any of them changes a count there and is decided, not slipped in. A new
+// function that hands the marked context back joins that list with its count.
 func ownerContext(ctx context.Context, owner, siteAccount string) context.Context {
 	return auth.ContextWithUnattendedAccount(auth.ContextWithInternalOrigin(auth.ContextWithUserActor(ctx, owner)), siteAccount)
 }

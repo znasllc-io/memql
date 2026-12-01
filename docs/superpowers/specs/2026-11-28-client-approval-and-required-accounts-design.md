@@ -998,7 +998,8 @@ the mechanism and what it costs.
   and the mark wraps it (`TestTheMarkHoldsOnlyForThePersonItWasSetFor`). A request
   resolves one account scope per mark (`TestAMarkAddedInsideARequestIsSeenByItsScope`).
   Each component borrows and marks in one unexported function, and the build check
-  lists each function, its file, the number of its call sites and why it marks
+  lists each function, its file, the functions its callers go through to get the same
+  marked borrow, the number of call sites of each and why it marks
   (`unattended_callers_test.go`; `component/auth/unattended.go` says what the mark is).
   Work one person asked for for themselves is not marked, on purpose.
 - **The account a mark names is the server's own word**: read off a row in the same

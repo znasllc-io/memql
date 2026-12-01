@@ -6960,8 +6960,9 @@ account the run records (`ownerContext`, `runWriteContext`, `fenceRunWrite` and
   `TestTheFilesOfARunAreRetiredWhenItsOwnerIsNotInTheAccount`,
   `TestTheLogsOfARunAreEnrolledWhenItsOwnerIsNotInTheAccount`,
   `TestARunWithNoAccountIsWrittenAsBefore`, `TestABorrowOfNoOwnerMarksNoAccount`; the
-  gate `TestOnlyTheServersOwnEntryPointsMarkUnattendedWork` counts `ownerContext`'s call
-  sites.
+  gate `TestOnlyTheServersOwnEntryPointsMarkUnattendedWork` counts the call sites of
+  `ownerContext` and of `ownerWrite` and `ownerRead`, the two the Store's writes and reads
+  go through, so a new borrow through either is the owner's decision too.
 - **Unverified:** every person-facing act on a run (cancel, re-run, run latest, a
   release, allowing a channel) still reads the pipeline or the run by its owner, so
   when that owner is outside the account nobody can take them; that is a stated limit,
