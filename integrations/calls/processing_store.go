@@ -15,6 +15,13 @@ import (
 const processingConcept = "v1:calls:processingState"
 const processingTTL = 30 * time.Second
 
+// A publish accepts a still-leased speech track whose seat left or whose publication
+// vanished as departed only while its lease lives (processingPublish): the lease listed the
+// track at its last renewal, at most processingTTL ago, and that bound stays inside the speech
+// grace only while processingTTL <= ProcessingSpeechGrace. This constant expression pins it at
+// compile time: converting a negative duration to uint64 does not compile.
+const _ = uint64(callrules.ProcessingSpeechGrace - processingTTL)
+
 // Durable metadata only: no tokens, media, model output or transcript text.
 //
 // Every replica decides a lease or a publication from this row alone, read fresh under the
@@ -38,12 +45,14 @@ type processingJournal struct {
 	LegacyReceipts map[string]processingReceipt `json:"Receipts,omitempty"`
 	LegacySecond   int64                        `json:"RateSecond,omitempty"`
 	LegacyCount    int                          `json:"RateCount,omitempty"`
-	// Departed is the speech tracks a renewal dropped because their seat left or their
-	// publication ended, each with the time of that renewal. Their transcripts stay
-	// publishable under this lease until At + ProcessingSpeechGrace, so words already
-	// heard, queued or being recognised when a speaker left are kept. Bounded
-	// (processingDepartedLimit), pruned past the grace at every renewal, and emptied by a
-	// rotation: a new sampler identity means the worker cancelled everything it held.
+	// Departed is the speech track generations a renewal set aside, each with the time of
+	// that renewal: a track dropped because its seat left or its publication ended, and the
+	// prior generation of a track that changed in place under a new epoch (a person's own
+	// processing choice, a rename). Their transcripts stay publishable under this lease
+	// until At + ProcessingSpeechGrace, so words already heard, queued or being recognised
+	// are kept. Bounded (processingDepartedLimit), pruned past the grace at every renewal,
+	// and emptied by a rotation: a new sampler identity means the worker cancelled
+	// everything it held.
 	Departed []processingDeparted `json:",omitempty"`
 	// CoveredUntil is how far a worker's answer covers the room: it advances to the lease's
 	// expiry on every grant and on every no-track answer (the worker asked and nothing was
@@ -144,9 +153,10 @@ func (j *processingJournal) revoke() {
 	j.LegacyReceipts, j.LegacySecond, j.LegacyCount = nil, 0, 0
 }
 
-// depart moves the speech tracks of old that current no longer lists into Departed, at
-// now: a departure, whose words already heard stay publishable for the grace. Cameras,
-// screens and text tone have no grace. The oldest entries give way past the bound.
+// depart moves the speech tracks of old that current does not list into Departed, at now:
+// a departure (or, called with one track and no current list, a generation replaced in
+// place), whose words already heard stay publishable for the grace. Cameras, screens and
+// text tone have no grace. The oldest entries give way past the bound.
 func (j *processingJournal) depart(old, current []processingTrack, now time.Time) bool {
 	moved := false
 	for _, track := range old {

@@ -168,10 +168,13 @@ func decodeProcessingEvent(raw []byte) (processingEvent, error) {
 //
 // DEPARTED SPEECH (transcripts only; cameras, screens and text tone have no grace). A
 // transcript is still accepted, under the same lease id and owner, for a speech track that
-//   - a renewal moved to Departed (its seat left or its publication ended), until
+//   - a renewal moved to Departed (its seat left, its publication ended, or it changed in
+//     place under a new epoch and this is its prior generation), until
 //     ProcessingSpeechGrace after that renewal, whether or not the lease has expired since;
 //   - is still in the current, live lease although its seat has left or its publication
-//     vanished: the lease is at most processingTTL (the grace) old and listed it then;
+//     vanished: the lease is at most processingTTL old and listed it then, which is within
+//     the grace because processingTTL <= ProcessingSpeechGrace (pinned in
+//     processing_store.go);
 //   - belongs to the final lease of a call that ended less than the grace ago
 //     (processingEndGrace), even after the lease expired: the end of a call is a departure
 //     for every speech track.
@@ -239,9 +242,11 @@ func (s *Service) processingPublish(ctx context.Context, site callrules.SiteRef,
 	// The packet's expiry: the lease's for a live track, the end of the grace for speech
 	// that departed (zero when the track is live).
 	var departedUntil time.Time
+	// A track generation is its id AND its own epoch: a track that changed in place is
+	// leased under its new epoch while its prior generation may still be in Departed.
 	var track *processingTrack
 	for n := range j.Lease.Tracks {
-		if j.Lease.Tracks[n].TrackID == ev.TrackID {
+		if j.Lease.Tracks[n].TrackID == ev.TrackID && j.Lease.Tracks[n].Epoch == ev.Epoch {
 			track = &j.Lease.Tracks[n]
 			break
 		}

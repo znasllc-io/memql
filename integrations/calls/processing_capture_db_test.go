@@ -787,3 +787,208 @@ func TestProcessingStatusListsTranscribedSpeakers(t *testing.T) {
 	require.False(t, c.Processing.Capabilities.Insights)
 	require.Equal(t, []callrules.ProcessingSpeaker{{Seat: host.SeatID, Identity: hostID, ConsentRevision: revision}}, c.Processing.Speakers, "after a stop nobody's speech is transcribed; the host's safety choice still lists it")
 }
+
+// TestLeaseRotatesOnWithdrawalWithOtherTracksRemaining: the guarantee rotation exists for.
+// When an admission still in the room loses authority it held while other tracks stay
+// leased, the renewal does not update the lease in place: it rotates (a new lease id and
+// sampler identity, the old sampler disconnected, every remaining track a new epoch),
+// because only a new sampler guarantees the worker stops receiving the withdrawn media.
+func TestLeaseRotatesOnWithdrawalWithOtherTracksRemaining(t *testing.T) {
+	rotated := func(t *testing.T, cw *callWorld, room string, before processingBundle, remaining []string) {
+		t.Helper()
+		after := captureLease(t, cw.svc, cw, room, before.LeaseID)
+		require.NotEqual(t, before.LeaseID, after.LeaseID, "a withdrawal rotates the lease")
+		require.NotEqual(t, before.MediaIdentity, after.MediaIdentity, "and its sampler identity")
+		require.True(t, samplerRemoved(cw, room, before.MediaIdentity), "the old sampler is disconnected")
+		require.Equal(t, remaining, leasedIDs(after))
+		for _, track := range after.Tracks {
+			require.Greater(t, track.Epoch, before.Revision, "every remaining track takes a new epoch")
+		}
+	}
+
+	t.Run("revoked sign-in", func(t *testing.T) {
+		cw, k, host, start, _ := transcribedProcessingFixture(t, 30)
+		if cw == nil {
+			return
+		}
+		ctx := context.Background()
+		room := start.Call.ID
+		hostID := admissionOf(t, cw, host)
+		_, guestID := captureGuest(t, cw.svc, cw, start, "Guest")
+		cw.media.setPresent(room, person(hostID, microphone("TR_host_mic")), person(guestID, microphone("TR_guest_mic")))
+		b := captureLease(t, cw.svc, cw, room, "")
+		require.Equal(t, []string{"TR_guest_mic", "TR_host_mic"}, leasedIDs(b))
+		cred, err := cw.svc.store.credentialByID(ctx, cw.owner, k.result.Credentials[0].ID)
+		require.NoError(t, err)
+		require.NoError(t, cw.svc.store.updateCredential(ctx, cw.owner, *cred, map[string]any{"revokedAt": versionStamp(cw.clock.Now())}, cw.clock.Now()))
+		rotated(t, cw, room, b, []string{"TR_guest_mic"})
+	})
+
+	t.Run("revoked grant", func(t *testing.T) {
+		cw, _, host, start, _ := transcribedProcessingFixture(t, 30)
+		if cw == nil {
+			return
+		}
+		cleanupDelegationTestRows(t, cw)
+		ctx := context.Background()
+		room := start.Call.ID
+		hostID := admissionOf(t, cw, host)
+		owner := accountRegister(t, cw, newSoftwareAuthenticator(t))
+		commerceVerified(t, cw, owner)
+		token, grantID := guestAgentGrant(t, cw, owner, transcriptNoticeVersion)
+		raw, err := cw.svc.Agent(ctx, cw.ref, token, approvedGuestAgent(t, cw, host, token, start, "capture-rotate-agent-01"))
+		require.NoError(t, err)
+		agentID := raw.(callrules.JoinResult).Identity
+		cw.media.setPresent(room, person(hostID, microphone("TR_host_mic")), MediaParticipant{Identity: agentID, Kind: string(callrules.KindAgent), Tracks: []MediaTrack{microphone("TR_agent_mic")}})
+		b := captureLease(t, cw.svc, cw, room, "")
+		require.Equal(t, []string{"TR_agent_mic", "TR_host_mic"}, leasedIDs(b))
+		release, err := cw.svc.gates(ctx, accountGate(owner.result.Session.KeyID), delegationGate(grantID))
+		require.NoError(t, err)
+		d, err := cw.svc.store.delegation(memql.ContextWithFreshRead(ctx), cw.owner, grantID)
+		require.NoError(t, err)
+		d.State.RevokedAt = cw.clock.Now()
+		err = cw.svc.store.saveDelegation(ctx, cw.owner, d, cw.clock.Now())
+		release()
+		require.NoError(t, err)
+		rotated(t, cw, room, b, []string{"TR_host_mic"})
+	})
+
+	t.Run("stopped transcription with a camera still leased", func(t *testing.T) {
+		cw, _, host, start, _ := transcribedProcessingFixture(t, 30)
+		if cw == nil {
+			return
+		}
+		room := start.Call.ID
+		hostID := admissionOf(t, cw, host)
+		_, guestID := captureGuest(t, cw.svc, cw, start, "Guest")
+		consentProcessing(t, cw, host, true, false)
+		cw.media.setPresent(room, person(hostID, microphone("TR_host_mic"), camera("TR_host_cam")), person(guestID, microphone("TR_guest_mic")))
+		b := captureLease(t, cw.svc, cw, room, "")
+		require.Equal(t, []string{"TR_guest_mic", "TR_host_cam", "TR_host_mic"}, leasedIDs(b))
+		stopTranscript(t, cw, room)
+		rotated(t, cw, room, b, []string{"TR_host_cam"})
+	})
+}
+
+// TestDrainingSamplerLosesItsExemptionWhenTheLeaseExpires: a drained lease keeps its sampler
+// exempt from reconciliation only until the lease itself expires, which is at most the grace;
+// past that a reconciliation pass disconnects it, while the departed speech stays publishable
+// to the end of its own grace.
+func TestDrainingSamplerLosesItsExemptionWhenTheLeaseExpires(t *testing.T) {
+	cw, _, host, start, _ := transcribedProcessingFixture(t, 30)
+	if cw == nil {
+		return
+	}
+	ctx := context.Background()
+	room := start.Call.ID
+	hostID := admissionOf(t, cw, host)
+	guest, guestID := captureGuest(t, cw.svc, cw, start, "Guest")
+	cw.media.setPresent(room, person(hostID, microphone("TR_host_mic")), person(guestID, microphone("TR_guest_mic")))
+	b := captureLease(t, cw.svc, cw, room, "")
+	guestMic := leasedTrack(t, b, "TR_guest_mic")
+
+	cw.clock.Advance(5 * time.Second)
+	require.NoError(t, cw.svc.Leave(ctx, guest))
+	cw.media.setPresent(room, person(hostID))
+	_, err := cw.svc.processingLease(ctx, cw.ref, room, "operator", b.LeaseID, false, 100)
+	require.ErrorContains(t, err, "processing_no_consent")
+	exempt, err := cw.svc.processingSampler(ctx, *mustProcessingRoom(t, cw, room), b.MediaIdentity)
+	require.NoError(t, err)
+	require.True(t, exempt, "the drained lease lives, so its sampler is exempt")
+	// The sampler connects through the signalling boundary, as a real one does, and only
+	// then shows in the media room; the signalling audit judges it by the same exemption.
+	signal, err := cw.svc.BeginMediaSignal(ctx, b.MediaToken)
+	require.NoError(t, err)
+	require.NoError(t, signal.Confirm(ctx))
+	cw.media.setPresent(room, person(hostID), MediaParticipant{Identity: b.MediaIdentity})
+	cw.reconcile()
+	require.False(t, samplerRemoved(cw, room, b.MediaIdentity), "reconciliation leaves a draining sampler connected")
+
+	cw.clock.Advance(26 * time.Second)
+	exempt, err = cw.svc.processingSampler(ctx, *mustProcessingRoom(t, cw, room), b.MediaIdentity)
+	require.NoError(t, err)
+	require.False(t, exempt, "the lease expired: the exemption ends with it, inside the departed speech's grace")
+	cw.reconcile()
+	require.True(t, samplerRemoved(cw, room, b.MediaIdentity), "reconciliation disconnects the sampler once its lease expired")
+	out, err := publishUnder(cw.svc, cw, b, spoken(b, guestMic, 0, 16000))
+	requirePublished(t, out, err, "the departed speech's own grace has not ended")
+}
+
+// TestOwnChoiceChangeKeepsSpeechInFlight: a person's own processing choice does not cut their
+// speech. Saving a text-tone choice changes the microphone's consent revision, so the next
+// renewal gives it a new epoch in place; its prior generation moves to Departed for the grace,
+// so a transcript of it still in flight is accepted, and refused once the grace is over.
+func TestOwnChoiceChangeKeepsSpeechInFlight(t *testing.T) {
+	cw, _, host, start, _ := transcribedProcessingFixture(t, 30)
+	if cw == nil {
+		return
+	}
+	room := start.Call.ID
+	hostID := admissionOf(t, cw, host)
+	cw.media.setPresent(room, person(hostID, microphone("TR_host_mic")))
+	first := captureLease(t, cw.svc, cw, room, "")
+	before := leasedTrack(t, first, "TR_host_mic")
+
+	consentProcessing(t, cw, host, false, true)
+	renewed := captureLease(t, cw.svc, cw, room, first.LeaseID)
+	require.Equal(t, first.LeaseID, renewed.LeaseID)
+	after := leasedTrack(t, renewed, "TR_host_mic")
+	require.Greater(t, after.Epoch, before.Epoch, "the changed microphone takes a new epoch in place")
+	require.True(t, after.InsightsAllowed)
+	j := journalOf(t, cw, room)
+	require.Len(t, j.Departed, 1)
+	require.Equal(t, before, j.Departed[0].Track, "the prior generation stays publishable")
+
+	cw.clock.Advance(10 * time.Second)
+	out, err := publishUnder(cw.svc, cw, renewed, spoken(first, before, 0, 16000))
+	requirePublished(t, out, err, "a transcript of the prior generation still in flight is kept")
+	out, err = publishUnder(cw.svc, cw, renewed, spoken(renewed, after, 0, 16000))
+	requirePublished(t, out, err, "the new generation keeps its own receipts")
+	_, err = publishUnder(cw.svc, cw, renewed, toneOf(spoken(first, before, 0, 16000)))
+	require.Error(t, err, "only transcripts drain")
+	cw.clock.Advance(21 * time.Second)
+	_, err = publishUnder(cw.svc, cw, renewed, spoken(first, before, 16000, 32000))
+	require.ErrorContains(t, err, "processing_tracks_changed", "past the grace the prior generation is refused")
+}
+
+// TestSafetyWithdrawalRotatesOnlyWithALeasedCamera: the consent route rotates the lease on a
+// safety withdrawal only when the withdrawing admission holds a leased camera or screen. With
+// none leased (a muted camera is not) nothing it could receive is withdrawn: the consent is
+// saved and the lease and its sampler are left alone.
+func TestSafetyWithdrawalRotatesOnlyWithALeasedCamera(t *testing.T) {
+	t.Run("no leased camera", func(t *testing.T) {
+		cw, _, host, start, _ := transcribedProcessingFixture(t, 30)
+		if cw == nil {
+			return
+		}
+		room := start.Call.ID
+		hostID := admissionOf(t, cw, host)
+		consentProcessing(t, cw, host, true, false)
+		cw.media.setPresent(room, person(hostID, microphone("TR_host_mic"), MediaTrack{SID: "TR_host_cam", Source: "camera", Muted: true}))
+		b := captureLease(t, cw.svc, cw, room, "")
+		require.Equal(t, []string{"TR_host_mic"}, leasedIDs(b), "a muted camera is not leased")
+		withdrawn := consentProcessing(t, cw, host, false, false)
+		require.False(t, withdrawn.Processing.Consent.Safety, "the withdrawal is saved")
+		require.Equal(t, b.LeaseID, journalOf(t, cw, room).Lease.ID, "no leased camera, no rotation")
+		require.False(t, samplerRemoved(cw, room, b.MediaIdentity))
+		renewed := captureLease(t, cw.svc, cw, room, b.LeaseID)
+		require.Equal(t, b.LeaseID, renewed.LeaseID)
+		require.Equal(t, b.MediaIdentity, renewed.MediaIdentity)
+	})
+
+	t.Run("leased camera", func(t *testing.T) {
+		cw, _, host, start, _ := transcribedProcessingFixture(t, 30)
+		if cw == nil {
+			return
+		}
+		room := start.Call.ID
+		hostID := admissionOf(t, cw, host)
+		consentProcessing(t, cw, host, true, false)
+		cw.media.setPresent(room, person(hostID, microphone("TR_host_mic"), camera("TR_host_cam")))
+		b := captureLease(t, cw.svc, cw, room, "")
+		require.Equal(t, []string{"TR_host_cam", "TR_host_mic"}, leasedIDs(b))
+		consentProcessing(t, cw, host, false, false)
+		require.Empty(t, journalOf(t, cw, room).Lease.ID, "a leased camera's withdrawal ends the lease at once")
+		require.True(t, samplerRemoved(cw, room, b.MediaIdentity))
+	})
+}

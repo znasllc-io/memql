@@ -178,10 +178,11 @@ func processingInteger(v any) (int64, bool) {
 // (processingWithdrawn: a withdrawn consent, a host stop, removed words, a revoked sign-in
 // or grant). Joins, leaves, mutes, the visual limit and text-tone changes update the lease
 // in place: same id and sampler, each unchanged track keeps its epoch, each new or changed
-// track takes the next value of the room's counter, and dropped speech tracks move to
-// Departed. A departure needs no forced disconnect because the departed publisher's media
-// is gone; a withdrawal still disconnects, because that is the guarantee a worker loses
-// media it lost authority for.
+// track takes the next value of the room's counter, and a speech track's prior generation
+// moves to Departed both when the track drops (its seat left, its publication ended) and when
+// it changes in place. A departure needs no forced disconnect because the departed
+// publisher's media is gone; a withdrawal still disconnects, because that is the guarantee a
+// worker loses media it lost authority for.
 func (s *Service) processingLease(ctx context.Context, site callrules.SiteRef, roomID, actor, leaseID string, reset bool, maxTracks int) (processingBundle, error) {
 	none := processingBundle{}
 	fresh := memql.ContextWithFreshRead(ctx)
@@ -347,12 +348,25 @@ func (s *Service) processingLease(ctx context.Context, site callrules.SiteRef, r
 		// rotation -- takes the next value of the room's counter, so its epoch is new for
 		// that track and never above the revision the bundle reports.
 		prior := slices.IndexFunc(j.Lease.Tracks, func(t processingTrack) bool { return t.TrackID == tracks[n].TrackID })
-		if prior >= 0 && sameProcessingTracks([]processingTrack{j.Lease.Tracks[prior]}, []processingTrack{tracks[n]}) {
+		switch {
+		case prior >= 0 && sameProcessingTracks([]processingTrack{j.Lease.Tracks[prior]}, []processingTrack{tracks[n]}):
 			tracks[n].Epoch = j.Lease.Tracks[prior].Epoch
-		} else {
+		case prior >= 0:
+			// AN IN-PLACE CHANGE: the track stays leased under a new epoch because its
+			// authority changed without being withdrawn -- most often the person's own
+			// processing choice (a new consent revision, text tone on or off) or a rename.
+			// Its prior speech generation departs for the grace, transcripts only, so words
+			// of it already in flight are kept: a person's own choice must not cut their
+			// speech. A camera or screen has no grace.
+			j.depart([]processingTrack{j.Lease.Tracks[prior]}, nil, now)
 			j.Epoch++
 			tracks[n].Epoch = j.Epoch
+		default:
+			// A NEW OR RETURNING TRACK: generations it left behind in Departed are superseded
+			// (the worker cancels a retiring generation when the track is listed again).
 			j.undepart(tracks[n].TrackID)
+			j.Epoch++
+			tracks[n].Epoch = j.Epoch
 		}
 		tracks[n].ExpiresAt = j.Lease.ExpiresAt.Unix()
 	}

@@ -2629,21 +2629,28 @@ relies on.
   grant. A departure needs no forced disconnect because the departed publisher's
   media is gone; a withdrawal still disconnects, because that is the guarantee a
   worker loses media it lost authority for. A safety withdrawal on the consent
-  route ends the lease at once; a text-tone change waits for the next renewal,
-  and meanwhile the publish recheck refuses a text-tone result it no longer
-  covers.
+  route ends the lease at once when that admission holds a leased camera or
+  screen; with none leased (muted, unpublished, or dropped for the visual limit)
+  the choice is saved and the lease left alone. A text-tone change waits for the
+  next renewal, and meanwhile the publish recheck refuses a text-tone result it
+  no longer covers.
 - **Departed speech.** A speech track a renewal drops because its seat left or
   its publication ended stays publishable, for transcripts only, until
   `ProcessingSpeechGrace` (30 seconds) after that renewal, even if the lease has
-  expired since; so does a track still in the current lease whose seat has just
-  left or whose publication vanished. The end of a call is a departure for every
+  expired since; so does the prior generation of a microphone that changed in
+  place under a new epoch (the person saved a processing choice, or the seat was
+  renamed), so a person's own choice never cuts their words in flight. A track
+  still in the current lease whose seat has just left or whose publication
+  vanished is accepted too, while the lease lives (a lease lives 30 seconds, no
+  longer than the grace). The end of a call is a departure for every
   speech track: a transcript for a track of the final lease is accepted for 30
   seconds after the room ends, under the same lease id and owner, lease expiry not
   required. Cameras, screens and text tone have no grace, and a withdrawal refuses
   departed speech too. When every speaker of a lease departs, the worker's renewal
   is refused `processing_no_consent` while the lease keeps its id and sampler for
-  the drain (the sampler stays exempt from reconciliation for the grace), so a
-  speaker who joins while the lease lives is leased under it.
+  the drain (the sampler stays exempt from reconciliation until the lease expires,
+  at most the grace), so a speaker who joins while the lease lives is leased
+  under it.
 - **The visual limit drops visual tracks only.** The qualified ceiling is ten
   visual publications (camera, shared-screen or agent video), independent of the
   total track budget. Past it every visual track is dropped, never a partial set,
@@ -2669,7 +2676,11 @@ Regression tests (`integrations/calls/processing_capture_db_test.go`):
 `TestTranscribedLeaseKeepsMutedMicrophones`,
 `TestMuteJoinAndLeaveChangeOnlyThatTrack`,
 `TestDepartedSpeechIsAcceptedWithinGrace`,
-`TestEveryoneLeavingDrainsUnderTheSameLease`, `TestWithdrawalStillRotates`,
+`TestEveryoneLeavingDrainsUnderTheSameLease`,
+`TestDrainingSamplerLosesItsExemptionWhenTheLeaseExpires`,
+`TestOwnChoiceChangeKeepsSpeechInFlight`, `TestWithdrawalStillRotates`,
+`TestLeaseRotatesOnWithdrawalWithOtherTracksRemaining`,
+`TestSafetyWithdrawalRotatesOnlyWithALeasedCamera`,
 `TestVisualLimitDropsOnlyVisualTracks`, `TestPublishChecksTheTracksOwnEpoch`,
 `TestLeaseAndPublishAcrossReplicas`, `TestReturningTrackTakesANewEpoch`,
 `TestLeftSpeakerStillLeasedIsAccepted`, `TestSpeechJustBeforeTheEndIsKept`,

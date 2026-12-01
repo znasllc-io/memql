@@ -30,8 +30,11 @@ import (
 type seatAuthority struct{ Occupying, Speech, Safety, Insights bool }
 
 // seatAuthorities answers, for each admission of the given seats, what a lease may carry
-// for it. Every read is fresh under whatever gate the caller holds; t is the caller's fresh
-// read of the transcript state (nil when the call is not transcribed or has no state yet).
+// for it. Its reads use the caller's context, and t is the caller's read of the transcript
+// state (nil when the call is not transcribed or has no state yet). The lease, publish and
+// consent decisions pass a fresh read (memql.ContextWithFreshRead) taken under the room gate,
+// which is what makes them safe across replicas; room discovery (handleProcessingRooms)
+// passes its own context and only nominates rooms, which the lease then decides.
 //
 // THE MAP IS KEYED BY MEDIA IDENTITY, ONE ADMISSION, not by seat. A seat that leaves and
 // comes back is a new identity, so a track of its earlier admission finds no entry here and
@@ -416,14 +419,18 @@ func (s *Service) processingConsent(ctx context.Context, sess callrules.Session,
 		return accountRefusal("processing_admission_changed")
 	}
 	j.Consents[seat.ID] = c
-	// THE ROTATION RULE, consent half (design section 3). Only a safety withdrawal ends the
-	// lease here, at once, disconnecting its sampler after the gate: withdrawal is the
-	// guarantee that a worker loses media it lost authority for, and the camera's media is
-	// still flowing. Any other change -- adding safety, adding or withdrawing text tone --
+	// THE ROTATION RULE, consent half (design section 3). Only a safety withdrawal by an
+	// admission that holds a leased camera or screen ends the lease here, at once,
+	// disconnecting its sampler after the gate: withdrawal is the guarantee that a worker
+	// loses media it lost authority for, and that camera's media is still flowing. A safety
+	// withdrawal with no leased camera or screen (muted, unpublished, or dropped for the
+	// visual limit) withdraws nothing the worker receives, so the consent is saved and the
+	// lease left alone. Any other change -- adding safety, adding or withdrawing text tone --
 	// takes effect at the next renewal by changing only this seat's tracks (each takes a
-	// new epoch), and until then the publish recheck refuses a text-tone result the
-	// consent no longer covers.
-	if prior.Safety && !q.Safety {
+	// new epoch, its prior speech generation departing for the grace), and until then the
+	// publish recheck refuses a text-tone result the consent no longer covers.
+	leasedVisual := slices.ContainsFunc(j.Lease.Tracks, func(t processingTrack) bool { return t.MediaIdentity == seat.Identity && t.SafetyAllowed })
+	if prior.Safety && !q.Safety && leasedVisual {
 		oldIdentity = j.Lease.Identity
 		j.revoke()
 	}
@@ -445,7 +452,9 @@ func (s *Service) disconnectProcessing(ctx context.Context, r roomRow, identity 
 // (processingWithdrawn, the same authorities the lease uses). A departure does not end the
 // exemption: the departed publisher's media is gone, the next renewal drops its track, and
 // a sampler kept connected through a drain is still connected when the next speaker joins
-// under the same lease. A withdrawal does end it, so reconciliation disconnects a sampler
+// under the same lease. The exemption still ends when the lease expires, even mid-drain, so
+// a drained lease's sampler stays at most the grace (a lease lives processingTTL, which is no
+// longer than the grace). A withdrawal ends it too, so reconciliation disconnects a sampler
 // the renewal has not rotated yet.
 func (s *Service) processingSampler(ctx context.Context, r roomRow, identity string) (bool, error) {
 	j, e := s.store.processing(ctx, r.OwnerUserID, r.ID)
