@@ -5991,6 +5991,17 @@ owner chose an expiring exception.
   skipping the scan.
 - **Stop condition.** Remove the entry once a fixed picomatch is adopted. The
   date forces the decision by 2026-12-01 if none is published.
+- **Outcome (2026-12-01).** No fixed picomatch was published. GitHub withdrew
+  GHSA-fc5q-39xc-vjpf on 2026-11-18 (`withdrawn_at` is set; the record keeps
+  `<= 4.0.7` and no patched version, so the API still looks unfixed). The
+  registry reports nothing for picomatch 4.0.7, and `npm-audit.py` reads
+  exceptions and their dates only when `npm audit` reports a finding, so the
+  entry was already unused and its expiry changed nothing: against the live
+  registry every lockfile passed with no waiver, with `--today 2026-12-02` and
+  with an empty list. The owner had the entry removed on its expiry date. The
+  file ships as `[]` and the mechanism stays for the next advisory that has no
+  fix; a re-published picomatch advisory fails the audit until the owner
+  decides again.
 - **Tests.** `TestNPMAuditWaivesOnlyListedUnexpiredDevelopmentAdvisories`
   (waived; expired on the date; reaching a shipped dependency; an unlisted
   second advisory; a malformed file) and `TestNPMAuditExceptionsFileIsWellFormed`.
