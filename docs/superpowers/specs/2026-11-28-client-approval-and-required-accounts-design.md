@@ -1192,7 +1192,10 @@ questions. Each is his to overrule; each says what it costs if it is wrong.
 
 - D8 is not checked again when an invitation is accepted: an inviter lowered or
   removed since, or an owner replaced since, still places at the role named at
-  issue, and an inviter deactivated since is not judged. [no test]
+  issue, and an inviter from the client's own people deactivated since is not
+  judged. [no test] A primary-staff inviter deactivated or deleted since is judged
+  as a removed one and places nobody.
+  [`TestADeactivatedPrimaryStaffInviterPlacesNobody`]
 - Two owner invitations issued for one account at the same moment can both pass the
   one-pending check, which takes no lock; the second accepted replaces the owner
   the first made. [`TestASecondOwnerInvitationReplacesTheOwnerTheFirstMade`]

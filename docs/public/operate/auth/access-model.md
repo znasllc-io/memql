@@ -1876,7 +1876,10 @@ itself:
   the rule an invitation from outside the account already met), and
   `account_invitation_lapsed` is recorded in the audit trail
   (`TestAnIssuerRemovedFromTheAccountPlacesNobody`,
-  `TestThePrimaryAccountDoesNotJudgeTheInvitationsIssuer`). The rank rule itself
+  `TestThePrimaryAccountDoesNotJudgeTheInvitationsIssuer`). Primary staff are
+  known by their stored role whether or not they are still active, so one
+  deactivated or deleted since is judged as a removed one
+  (`TestADeactivatedPrimaryStaffInviterPlacesNobody`). The rank rule itself
   is not checked again: an inviter lowered or removed since, or an owner replaced
   since, still places at the role named at issue (by construction; no test).
 - **An owner invitation that can no longer complete** (its inviter stopped being
