@@ -44,23 +44,29 @@ package memql
 // job's next pass judges it again. That is what judging each row by its own
 // newest version costs, and it is the read's behaviour too, not a second rule.
 //
+// A CALLER THAT MUST KNOW BEFORE IT WRITES asks UnplacedRowWriteRefusal. A
+// transfer of a leaver's rows (integrations/identity, transferRowOwnership)
+// writes each row in the name of the cluster owner who runs it, under internal
+// origin, so run by an owner-role person who is not the primary owner it meets
+// this rule at every leftover of the leaver's. It asks before each write and
+// leaves such a row where it is, listed with its reason (unplaced_row), as it
+// leaves a row the client boundary refuses. It used to stop at the first one,
+// with the rows before it moved and no audit entry.
+//
 // KNOWN LIMITS, stated rather than built:
 //
 //   - MayWriteRow answers the row-authz guard alone, and so does not ask this
 //     rule. Its one caller (Connect Shopify) asks it about a site, a stated
 //     kind the rule does not cover.
-//   - A transfer of a leaver's rows (integrations/identity,
-//     transferRowOwnership) writes each row in the name of the cluster owner
-//     who runs it, under internal origin. Run by an owner-role person who is
-//     not the primary owner, it is refused at the first leftover of the
-//     leaver's, and the rows it moved before that stay moved.
 //
-// Regression tests: unplaced_rows_writes_db_test.go.
+// Regression tests: unplaced_rows_writes_db_test.go,
+// unplaced_rows_write_refusal_db_test.go.
 
 import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	memorynodes "github.com/znasllc-io/memql/component/database/memory-nodes"
@@ -102,4 +108,45 @@ func (e *MemQLEngine) unplacedWriteAllowed(ctx context.Context, concept, id stri
 		return ErrUnplacedRowRefused
 	}
 	return nil
+}
+
+// UnplacedRowWriteRefusal is the rule's write half for a caller that must know
+// before it writes: a transfer of a leaver's rows leaves a leftover the rule
+// refuses the person running it, and lists it, rather than stopping there
+// (file header). It answers ErrUnplacedRowRefused exactly when a write onto
+// the stored row would be refused by this rule, and nil otherwise; nil says
+// only that this rule does not refuse it, and the rest of executeWrite still
+// decides the write (TestUnplacedRowWriteRefusalIsWhatTheWriteReturns).
+//
+// IT READS THE ROW AS THE WRITE DOES, rather than taking the caller's copy as
+// ClientBoundaryWriteRefusal does: this rule judges a row by the time its
+// newest version was written, and the write's own read (loadPriorRow) counts
+// an observation stored outside the versioned table (a pipeline run's lease
+// renewal), which a caller reading the versioned table alone would not see.
+// It then asks unplacedWriteAllowed, the function executeWrite asks, on one
+// snapshot of the rule's state. The read happens only where the rule is in
+// force, so a node that does not record accounts pays nothing.
+//
+// A row that is not stored, and a read that fails, answer nil: the write makes
+// the same read, so its failure, or this rule's refusal on a row stored since,
+// still stops that write, and an answer of nil can never let through a write
+// the rule refuses.
+func (e *MemQLEngine) UnplacedRowWriteRefusal(ctx context.Context, concept, id string) error {
+	if e == nil {
+		return nil
+	}
+	concept, id = strings.TrimSpace(concept), strings.TrimSpace(id)
+	ctx = contextWithAccountScopeMemo(ctx, e)
+	if _, inForce := e.unplacedRuleApplies(ctx, concept); !inForce {
+		return nil
+	}
+	conceptMeta, err := memorynodes.Get(concept)
+	if err != nil || conceptMeta == nil {
+		return nil
+	}
+	prior, priorCreatedAt, exists, err := e.loadPriorRow(ctx, conceptMeta, id)
+	if err != nil || !exists {
+		return nil
+	}
+	return e.unplacedWriteAllowed(ctx, concept, id, prior, priorCreatedAt)
 }
