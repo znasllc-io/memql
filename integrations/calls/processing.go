@@ -269,8 +269,9 @@ func processingCallEnd(r roomRow, j *processingJournal) time.Time {
 //     leaves a worker's drain as little as twenty of its thirty seconds;
 //   - a spent allowance refuses every renewal from its deadline on, so the last renewal is
 //     before the recorded end and that rule changes nothing for it;
-//   - the moment endRows runs is right after every path deletes the media room, which is
-//     what the grace is measured from.
+//   - the moment endRows runs comes after the path's deletion of the media room, where it has
+//     one, which is what the grace is measured from (an empty room's end deletes the media
+//     room afterwards, or never, and records now as endedAt, so the moment adds nothing there).
 //
 // It costs one journal read for a transcribed room's end, and one write only when a lease is
 // held: a room with no lease accepts no publish, so there is nothing to grace. BEST EFFORT:

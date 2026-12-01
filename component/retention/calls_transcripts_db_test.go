@@ -477,7 +477,9 @@ func TestCallTranscriptPurgeIsRefusedToOtherCallers(t *testing.T) {
 	require.Empty(t, f.versionsOf(t, removed))
 	require.Len(t, f.versionsOf(t, kept), 1)
 
-	// A transcript with nothing to purge answers nothing purged and no version.
+	// A room with no transcript state (never transcribed) answers nothing purged and no version;
+	// a state with nothing to purge answers the version it read
+	// (TestCallTranscriptPurgeDeletesEveryVersionAtTheDeadline, before the deadline).
 	nodes, err = integration.transcripts(automation, map[string]any{"siteId": transcriptTestSite, "roomId": "room-never-transcribed"}, 0)
 	require.NoError(t, err)
 	require.Len(t, nodes, 1)

@@ -167,7 +167,8 @@ builtin callsApplyMediaEvent {
 /// reported, naming the room, with the state, so the next attempt finds it. The hourly retention sweep
 /// makes the deletion at the deadline on its own. Returns {purged, stateVersion}: how many removals of
 /// words it purged and the version of the transcript's state it read them from under the room's gate
-/// (0 and "" when there was none to purge, and at the deadline, where the state itself is deleted).
+/// (0 and the version it read when it purged nothing; "" only when no state is left: never
+/// transcribed, already purged, or deleted at its deadline).
 ///
 /// NEVER A CALLKEY (M3 of the final engine review; design sections 4 and 5: removals are counted, never
 /// named): the automation binds this answer as a statement result, and its run journal keeps every

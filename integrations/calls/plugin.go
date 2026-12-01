@@ -142,7 +142,10 @@ type integrationsByName interface {
 // app's *memql.MemQLEngine, so a rename or a new signature of its IntegrationByName would make
 // that assertion fail silently in production: no sender, every transcript email waiting out its
 // retry window to end not_sent, with every test green (they build the plug-in on a fake engine).
-// This line fails the build instead.
+// This line fails the build instead. It is the one place this package may name the engine's own
+// type: the vendor gate (vendor_gate_test.go, rule 7) refuses every other naming of
+// memql.MemQLEngine, and every assertion to an interface declaring a method outside its reviewed
+// lists, because a value of either would reach every engine entry point.
 var _ integrationsByName = (*memql.MemQLEngine)(nil)
 
 // mailIntegration is the one integration this package looks up by name: the installation's

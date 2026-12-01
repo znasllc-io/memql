@@ -1962,9 +1962,12 @@ host's own at the opening). A call takes at most
 `transcript_reader_limit` before anything is written. So is a waiter's own poll when its
 turn has come (a waiter is admitted by its poll, a host's admission past the lock
 included): the bound is asked before the admission is written, the seat stays waiting, and
-every later poll asks again. If the reader record fails after an admission was written, the
-join fails; the seat stays admitted without being a reader until a later admission of it
-records the reader (the client's retry, or a poll that hands it a fresh pass). Regression
+every later poll asks again. A refused poll does not refresh the waiter's place in line, so
+it keeps that place, ahead of later waiters, until the queue entry lapses (`queueEntryTtl`,
+10 minutes by default, after its last recorded poll). If the reader record fails after an
+admission was written, the join fails; the seat stays admitted without being a reader until
+a later admission of it records the reader (the client's retry, or a poll that hands it a
+fresh pass). Regression
 tests (`integrations/calls/transcript_consent_db_test.go`):
 `TestTranscribedJoinRequiresAgreement`, `TestTranscribedRejoinAsksAgain`,
 `TestUntranscribedCallAsksNothing`, `TestStoppedTranscriptionAsksNothing`,
@@ -2282,17 +2285,36 @@ once; a budget reservation both made for the same parts is counted twice.
 
 **No vendor, held by the build.** No part of the calls code reaches a speech or model provider
 (design decision 6), and `integrations/calls/vendor_gate_test.go` fails the build on a way to.
-In the Go code of the calls integration and `component/calls` it refuses an import or engine
-entry point that reaches speech-to-text, a model, a prompt or a tool; a lookup of another
-integration by name except the installation's email transport; a call of an integration's
-capability list or a read of a capability's handler; and any statement handed to the engine
-that is not a construct call rendered in the same function (or a plain equality read of one
-concept's rows), so the names it calls can be checked: a query, a mutation or a builtin of the
-calls or retention purge executor. In `dsl/calls` it refuses declaring a prompt, a tool, an
-action, a capability, a provider, a policy or a rule; a call from any body of a prompt, a tool,
-an agent, an action, an automation or a capability; a call of a builtin on another executor or
-of a logic declared outside `dsl/calls`; and an import from such a file. Each rule is proved
-against a file that takes its way around it (`TestCallsNeverReachAVendorRulesCatchTheirFixtures`).
+In the Go code of the calls integration and `component/calls` it refuses:
+
+- an import, or an entry point of the engine or of the plug-in context, that reaches
+  speech-to-text, a model, a prompt, a tool, the engine's logic runner, the provider registry
+  or a provider, and reflection that reaches a method or a field by its name;
+- a lookup of another integration by name except the installation's email transport, named by
+  a literal or by a constant of its own package;
+- a call of an integration's capability list or a read of a capability's handler;
+- naming the engine's own type, `memql.MemQLEngine`, anywhere but the conversion of nil that
+  pins its integration lookup, and asserting a value to an interface that declares a method
+  outside a reviewed list (that lookup, the engine's readiness channel, and the calls code's
+  own media, mail, payment and storage backends): the engine is also handed over untyped, and
+  an assertion reaches every method of the type it asserts to;
+- any statement handed to an engine method whose name starts with `Execute` that is not a
+  construct call rendered by the language's `RenderCall` in the same function (or a plain
+  equality read of one concept's rows), so the names it calls can be checked: a query, a
+  mutation or a builtin of the calls or retention purge executor, declared in `dsl/calls` or
+  one of the reviewed platform and calendar constructs the calls code uses.
+
+In `dsl/calls` it refuses declaring a prompt, a tool, an action, a capability, a provider, a
+policy or a rule; a call from any body of a prompt, a tool, an agent, an action, an automation
+or a capability; a call of a builtin on another executor, of a logic declared outside
+`dsl/calls`, or of a query, a mutation or a builtin declared outside it and not reviewed (a
+write of another domain can start that domain's automations, one of which may call a model);
+publishing an event; and an import from such a file. Each rule is proved against a file that
+takes its way around it (`TestCallsNeverReachAVendorRulesCatchTheirFixtures`). What the gate
+cannot see is listed in the test's NOT CHECKED, chiefly code outside these packages (a package
+the calls code hands the engine to, `integrations/siteaccess` among them, or one added later),
+a value such code hands the calls code under a type of its own, and an automation of another
+domain that a write of the calls code starts.
 
 Regression tests (`integrations/calls/transcript_delivery_db_test.go`):
 `TestTranscriptClosesTenMinutesAfterTheCall`, `TestOneEmailPerRequest`,
@@ -2367,8 +2389,9 @@ of a delivery the sealed address.
   purged; other speakers' lines, the deliveries and the state stay. The per-minute pass asks
   for it through the builtin `callTranscriptPurge(siteId, roomId)`, which answers
   `{purged, stateVersion}`: how many removals it purged and the version of the state it read
-  them from under the room's gate, never a Callkey (`0` and `""` when there was nothing to
-  purge, and at the deadline, where the state is deleted). When it purged one, the automation calls
+  them from under the room's gate, never a Callkey (`0` and the version it read when it purged
+  nothing; `""` only when no state is left: never transcribed, already purged, or deleted at
+  its deadline). When it purged one, the automation calls
   `callsTranscriptPurged(siteId, roomId, stateVersion)`, which marks purged, under the room's
   gate, every removal the state held at that version, and that takes the transcript out of the
   pass's work. While the state still stands at that version, every unpurged removal is marked.
@@ -3110,7 +3133,12 @@ its media identity, consent revision (`"0"` for a seat that never saved a choice
 track that departed the lease less than 30 seconds ago, so a speaker who just left
 keeps their last captions. A seat is listed once a lease holds its track, at most
 one renewal (10 seconds) after it is admitted, and a status lists at most 100
-speakers (the Callkey app's bound), departed ones giving way first. A session poll
+speakers (the Callkey app's bound), departed ones giving way first. A speaker whose
+authority is withdrawn stays listed until the next renewal, and one whose seat left the call
+stays listed for the rest of the 30-second departed grace even when its authority is withdrawn
+then or afterwards (the host removed its last seat, which counts as a departure, or it used
+Remove my words after leaving); nothing of theirs is broadcast meanwhile, because the publish
+recheck refuses it. A session poll
 works out only its own seat's authority, and only to say that no worker holds a
 lease (`reason: "processing_worker_unavailable"`), so a poll costs the same in a
 room of three or of a hundred; what is processed is still decided by the lease and

@@ -68,10 +68,11 @@ type processingJournal struct {
 	// wrap-up deadline or a spent allowance is recorded as the settlement cutoff, which the
 	// reconcile pass reaches only at its first run after it, or later after a failed media
 	// deletion. The final speech grace counts from the later of the two (processingCallEnd),
-	// because it keeps speech already heard when the media room is deleted, and every end path
-	// deletes the media room just before it writes the end (final engine review M1). Zero for a
-	// call that has not ended, one whose end found no lease, and one whose record failed: the
-	// grace then counts from endedAt, as it did before.
+	// because it keeps speech already heard when the media room is deleted, and the end is
+	// written after the path's deletion of the media room, where it has one (final engine review
+	// M1; an empty room's end deletes it afterwards, or never, and records now as endedAt, so the
+	// moment adds nothing there). Zero for a call that has not ended, one whose end found no
+	// lease, and one whose record failed: the grace then counts from endedAt, as it did before.
 	EndWrittenAt time.Time `json:",omitzero"`
 }
 
