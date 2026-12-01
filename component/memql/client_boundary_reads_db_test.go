@@ -890,3 +890,74 @@ func TestALookupReadOfAClientsRowsIsRefusedOutsideTheAccount(t *testing.T) {
 			"%s: a judged person the account admitted reads both", place.name)
 	}
 }
+
+// TestAnInvitationRecordedUnderAnAccountIsReadThroughBothHalves is Task C3's
+// finding (final fix wave FW-A, item 4). An invitation's accountId
+// relationship names `account`, which in the identity concepts' file binds
+// v1:identity:account, so the engine stores the account an invitation is for
+// as v1:identity:account:<id>. The boundary's SQL half matched only the bare
+// id and v1:accounts:account:<id>, while the row gate compared bare ids: every
+// invitation recorded under an account, the primary account's included, was cut
+// in SQL from a judged reader and admitted by the gate. Primary staff's own
+// lists of pending invitations lost them.
+func TestAnInvitationRecordedUnderAnAccountIsReadThroughBothHalves(t *testing.T) {
+	e := boundaryCast(t)
+	const invitation = "v1:identity:invitation"
+	issue := func(ctx context.Context, id, account string) {
+		t.Helper()
+		call, err := langparser.RenderCall("createUserInvitation", map[string]any{
+			"invitationId": id, "email": id + "@example.test", "tokenHash": "hash-" + id, "expiresAt": "2030-01-01T00:00:00Z",
+			"inviterId": "primary-owner", "inviterName": "primary-owner@example.test", "role": "viewer",
+			"groupIds": []string{"acct-" + account}, "accountId": account,
+		})
+		require.NoError(t, err)
+		_, err = e.Execute(ctx, "mutation "+call)
+		require.NoError(t, err, "issuing %s", id)
+	}
+	// As the identity node issues them: the inviter's own session, stamped
+	// internal origin for the one write (createUserInvitation is @serverOnly).
+	// "third" has not placed the primary owner, so its invitation is filed by
+	// the deployment, as adminops files an owner invitation (Task C3).
+	owner := func() context.Context { return ownSession(t, e, "primary-owner", auth.RoleOwner) }
+	issue(auth.ContextWithInternalOrigin(owner()), "inv-self", "self")
+	issue(auth.ContextWithInternalOrigin(owner()), "inv-client", "client")
+	issue(auth.ContextWithInternalOrigin(auth.ContextWithSystemActor(context.Background(), "account-owner-invitation")), "inv-third", "third")
+	require.Equal(t, "v1:identity:account:client", storedVersionOf(t, e, invitation, "inv-client")["accountId"],
+		"precondition: the engine stores the identity domain's spelling")
+
+	stored := []string{"inv-self", "inv-client", "inv-third"}
+	want := map[string]bool{"inv-self": true, "inv-client": true}
+	for _, reader := range []struct {
+		name string
+		ctx  func() context.Context
+	}{
+		{"the primary owner in their own session", owner},
+		{"the primary owner borrowed", func() context.Context { return borrowedRequest(e, "primary-owner") }},
+	} {
+		ctx := reader.ctx
+		require.Equal(t, want, boundaryRowsSelectedBySQL(t, e, ctx(), invitation, stored), "%s: the SQL half", reader.name)
+		require.Equal(t, want, boundaryRowsAdmittedByTheGate(t, e, ctx(), invitation, stored), "%s: the row gate", reader.name)
+	}
+
+	// The reads primary staff make: the pending list and the one by id are
+	// bound reads, cut in SQL; the raw read has only the row gate.
+	pending := rootsVisibleTo(t, e, owner(), `query pendingUserInvitations()`)
+	require.Equal(t, want, pending, "the pending list holds the invitations of the accounts the primary owner is in, and no other")
+	for _, id := range stored {
+		byID := rootsVisibleTo(t, e, owner(), fmt.Sprintf(`query invitationById(invitationId: %s)`, langparser.QuoteString(invitation+":"+id)))
+		require.Equal(t, want[id], byID[id], "invitationById %s", id)
+	}
+	raw := rootsVisibleTo(t, e, owner(), rawRead(invitation))
+	for _, id := range stored {
+		require.Equal(t, want[id], raw[id], "the raw read of %s", id)
+	}
+
+	// A judged person in no client account reads the primary account's only.
+	devPending := rootsVisibleTo(t, e, ownSession(t, e, "dev", auth.RoleDeveloper), `query pendingUserInvitations()`)
+	require.Equal(t, map[string]bool{"inv-self": true}, devPending, "a primary developer in no client account")
+
+	// Nobody the boundary does not judge is cut: the kind declares no tier, and
+	// a client's own member reads every invitation, as before.
+	member := rootsVisibleTo(t, e, ownSession(t, e, "member", clientOwnerRole), rawRead(invitation))
+	require.True(t, member["inv-self"] && member["inv-client"] && member["inv-third"], "a client's own member")
+}

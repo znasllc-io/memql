@@ -379,7 +379,7 @@ func TestTheLoweredBoundaryHasTheStatedShape(t *testing.T) {
 	require.NotNil(t, e)
 
 	const (
-		allowed  = "acme self v1:accounts:account:acme v1:accounts:account:self"
+		allowed  = "acme self v1:accounts:account:acme v1:accounts:account:self v1:identity:account:acme v1:identity:account:self"
 		recorded = "accountId in [" + allowed + "] orNone"
 		mine     = "ownerUserId in [u v1:identity:user:u]"
 		shared   = "OR(accountId in [" + allowed + "], AND(accountId in [] orNone, accountIds in [" + allowed + "] orNone))"

@@ -175,6 +175,13 @@ func TestTheBoundarySqlMatchesTheRowGate(t *testing.T) {
 		{id: "self", owner: "member", account: "self"},
 		{id: "third", owner: "member", account: "third", refused: true},
 		{id: "third-canonical", owner: "member", account: "v1:accounts:account:third", refused: true},
+		// The identity domain's spelling, which an invitation stores: its
+		// accountId relationship names `account`, which binds
+		// v1:identity:account in that file. One account in three spellings, one
+		// answer in both halves (Task C3's finding; final fix wave FW-A, item 4).
+		{id: "client-identity", owner: "member", account: "v1:identity:account:client"},
+		{id: "self-identity", owner: "member", account: "v1:identity:account:self"},
+		{id: "third-identity", owner: "member", account: "v1:identity:account:third", refused: true},
 		{id: "list-empty", owner: "member", extra: map[string]any{"accountIds": []string{}}},
 		{id: "list-third", owner: "member", extra: map[string]any{"accountIds": []string{"third"}}, notByList: true},
 		{id: "list-client", owner: "member", extra: map[string]any{"accountIds": []string{"client"}}},
@@ -224,7 +231,7 @@ func TestTheBoundarySqlMatchesTheRowGate(t *testing.T) {
 		dev := ownSession(t, e, "dev", auth.RoleDeveloper)
 		devSQL := boundaryRowsSelectedBySQL(t, e, dev, kind.concept, stored)
 		require.Equal(t, sortedIDs(boundaryRowsAdmittedByTheGate(t, e, dev, kind.concept, stored)), sortedIDs(devSQL), "%s for a person in nothing", kind.concept)
-		for _, id := range []string{prefix + "client", prefix + "client-canonical", prefix + "list-client", prefix + "own-third", prefix + "third"} {
+		for _, id := range []string{prefix + "client", prefix + "client-canonical", prefix + "client-identity", prefix + "list-client", prefix + "own-third", prefix + "third"} {
 			if id == prefix+"list-client" && !kind.list {
 				continue // a kind that does not read the list is not cut by it
 			}
@@ -232,6 +239,7 @@ func TestTheBoundarySqlMatchesTheRowGate(t *testing.T) {
 		}
 		require.True(t, devSQL[prefix+"none"] && devSQL[prefix+"self"] && devSQL[prefix+"list-empty"], "%s: rows with no account and the primary account's rows", kind.concept)
 		require.True(t, devSQL[prefix+"blank"] && devSQL[prefix+"blank-runes"], "%s: a blank account is no account", kind.concept)
+		require.True(t, devSQL[prefix+"self-identity"], "%s: the primary account in the identity domain's spelling", kind.concept)
 
 		// The same person borrowed by the server is judged by the stored role
 		// and is cut the same way.

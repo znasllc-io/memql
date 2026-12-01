@@ -75,6 +75,10 @@ import (
 const (
 	conceptIdentityGroup           = "v1:identity:group"
 	conceptIdentityGroupMembership = "v1:identity:groupMembership"
+	// conceptIdentityAccount is the concept an invitation's accountId
+	// relationship binds, so its prefix is a third spelling of an account id
+	// (addAccountSpellings).
+	conceptIdentityAccount = "v1:identity:account"
 )
 
 // AccountScopeExpression is the symbolic account-grant node.
@@ -753,9 +757,25 @@ func accountRowPayload(node memorynodes.MemoryNode) map[string]any {
 	return payload
 }
 
-// addAccountSpellings records both spellings of one account id, the
-// addOwnerSpellings discipline: an account field may be an outgoing
-// @relationship and is then stored canonical, while every client speaks bare.
+// addAccountSpellings records every spelling of one account id the engine
+// stores, the addOwnerSpellings discipline: an account field may be an
+// outgoing @relationship and is then stored canonical, while every client
+// speaks bare.
+//
+// THREE SPELLINGS, NOT TWO. Canonical is canonical to the relationship's
+// target, and one target is not v1:accounts:account: an invitation's accountId
+// names `account`, which in the identity concepts' file binds
+// v1:identity:account (the note on group.accountId there says why the DSL
+// cannot qualify it), so every invitation recorded under an account stores
+// v1:identity:account:<id>. The SQL arms compare the strings this set holds,
+// while the row gate also compares bare ids (accountScope.admits), so with two
+// spellings an invitation was cut in SQL and admitted by the gate: a judged
+// reader's pending invitations lost every one recorded under an account
+// (Task C3's finding; TestAnInvitationRecordedUnderAnAccountIsReadThroughBothHalves).
+// No other account field is stored in that spelling (the invitation's is the
+// one relationship on an account field that binds v1:identity:account), so for
+// every other kind the third spelling is one more array element that matches
+// nothing.
 func addAccountSpellings(set map[string]struct{}, id string) {
 	id = strings.TrimSpace(id)
 	if id == "" {
@@ -765,6 +785,7 @@ func addAccountSpellings(set map[string]struct{}, id string) {
 	if bare := BareShortId(id); bare != "" {
 		set[bare] = struct{}{}
 		set[conceptAccountsAccount+":"+bare] = struct{}{}
+		set[conceptIdentityAccount+":"+bare] = struct{}{}
 	}
 }
 
