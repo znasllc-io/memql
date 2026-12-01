@@ -260,13 +260,19 @@ func (w *Worker) recordFeedbackConsent(ctx context.Context, report FeedbackRepor
 			"kind", report.Kind)
 		return
 	}
-	owner, found, err := w.store.CampaignOwnerForSend(w.systemActorContext(ctx), campaignID)
+	owner, account, found, err := w.store.CampaignOwnerAndAccountForSend(w.systemActorContext(ctx), campaignID)
 	if err != nil || !found || owner == "" {
 		w.logger.Debug("campaigns: could not resolve the owner behind a reported campaign, so no consent event was appended",
 			"campaign", campaignID, "error", err)
 		return
 	}
-	if err := w.store.RecordConsent(ownerActorContext(ctx, owner), kind, ConsentRecord{
+	// Marked for the account the same send-job row answers: the record of what a
+	// provider said about the campaign's own mail, whoever the campaign names
+	// (ownerActorContext). The event itself still names no account, so for an
+	// owner the client boundary judges it is refused as an organization row with
+	// no organization (organization_required), as on main, and the mark changes
+	// nothing there today; it is marked so that the borrow says whose work it is.
+	if err := w.store.RecordConsent(ownerActorContext(ctx, owner, account), kind, ConsentRecord{
 		EventID:     id.NewShortId(),
 		EmailDigest: digest,
 		Source:      "provider",

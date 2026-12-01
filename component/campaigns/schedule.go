@@ -97,7 +97,7 @@ func (w *Worker) promoteSchedule(ctx context.Context, systemCtx context.Context,
 		return
 	}
 
-	ownerCtx := w.ownerActorContext(ctx, job.CampaignOwnerUserID)
+	ownerCtx := w.ownerActorContext(ctx, job.CampaignOwnerUserID, job.CampaignAccountID)
 	campaign, found, err := w.store.CampaignByID(ownerCtx, job.CampaignID)
 	if err != nil {
 		w.logger.Warn("campaigns worker: could not read the campaign behind a scheduled job", "job", job.ID, "error", err)

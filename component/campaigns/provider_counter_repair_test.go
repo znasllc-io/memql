@@ -161,7 +161,7 @@ func TestStaleWorkerCannotOverwriteTerminalProviderRepair(t *testing.T) {
 	stale.Status = "running"
 	stale.FailedCount = 5
 	system := w.systemActorContext(context.Background())
-	owner := w.ownerActorContext(system, testOwner)
+	owner := w.ownerActorContext(system, testOwner, "")
 	w.stampProgress(system, owner, stale)
 	w.completeJob(system, owner, stale, Campaign{ID: testCampaign})
 	if len(e.mutations("updateSendJob")) != 0 || len(e.mutations("updateCampaignProgress")) != 0 {
@@ -237,7 +237,7 @@ func TestNormalCampaignCompletionKeepsGateThroughCancelledCommit(t *testing.T) {
 			job := sendJobFromRow(e.jobs[0])
 			job.SentCount = 3
 			system := w.systemActorContext(ctx)
-			owner := w.ownerActorContext(ctx, testOwner)
+			owner := w.ownerActorContext(ctx, testOwner, "")
 			if complete {
 				w.completeJob(system, owner, job, Campaign{ID: testCampaign})
 			} else {
@@ -261,7 +261,7 @@ func TestLateWorkerDeliveryRefusesChangedOwner(t *testing.T) {
 			} else {
 				row["ownerUserId"] = "another"
 			}
-			err := w.recordWorkerDelivery(w.ownerActorContext(context.Background(), testOwner), Delivery{CampaignID: testCampaign, RecipientID: "recipient", AccountID: "account", Status: "failed", Email: "recipient@example.test"})
+			err := w.recordWorkerDelivery(w.ownerActorContext(context.Background(), testOwner, ""), Delivery{CampaignID: testCampaign, RecipientID: "recipient", AccountID: "account", Status: "failed", Email: "recipient@example.test"})
 			if err == nil {
 				t.Fatal("same-organization ownership change was accepted")
 			}

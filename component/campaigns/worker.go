@@ -35,16 +35,23 @@ import (
 //	ownerCtx   the campaign owner's identity, built from the job row's
 //	           campaignOwnerUserId -- which was itself copied off a
 //	           campaign row the STARTING CALLER had already read under
-//	           their own actor. Reaches the campaign, its template, its
-//	           audience and its delivery ledger, with exactly the owner's
-//	           authority and no more.
+//	           their own actor -- and marked as the campaign's own work
+//	           for the account the job records (ownerActorContext).
+//	           Reaches the campaign, its template, its audience and its
+//	           delivery ledger, with the owner's authority and the one
+//	           account the work is for.
 //
 // The consequence worth stating: no code path here can read or write a
-// row the campaign's owner could not. The owner tier is not weakened by
-// the existence of a sender, and `ownerUserId` on a delivery row is
-// stamped from `actor.userId` like every other write in the domain --
-// which is what took v1:campaigns:delivery off the owner-stamping gate's
-// exemption list (memql#3348).
+// row that neither the campaign's owner nor the account the campaign
+// belongs to could. The owner tier is not weakened by the existence of a
+// sender, and `ownerUserId` on a delivery row is stamped from
+// `actor.userId` like every other write in the domain -- which is what took
+// v1:campaigns:delivery off the owner-stamping gate's exemption list
+// (memql#3348). The mark is there because nothing changes a row's owner:
+// a campaign can name a primary person its client account has since
+// removed, and judged as that person alone the client boundary would refuse
+// the account's own campaign (ownerActorContext says who passes which
+// account).
 //
 // # Suppression outranks the audience, and the ORDER is the mechanism
 //
@@ -627,7 +634,9 @@ func (w *Worker) processJob(ctx context.Context, systemCtx context.Context, job 
 	}
 	job = fresh
 
-	ownerCtx := w.ownerActorContext(ctx, job.CampaignOwnerUserID)
+	// Marked for the account the job records: the campaign's own work, whoever
+	// it names (ownerActorContext).
+	ownerCtx := w.ownerActorContext(ctx, job.CampaignOwnerUserID, job.CampaignAccountID)
 	campaign, found, err := w.store.CampaignByID(ownerCtx, job.CampaignID)
 	if err != nil {
 		w.logger.Warn("campaigns worker: could not read campaign", "job", job.ID, "error", err)
@@ -1227,9 +1236,10 @@ func (w *Worker) completeJob(systemCtx, ownerCtx context.Context, job SendJob, c
 // written to both.
 //
 // The campaign write is the OWNED-tier one, made under the campaign owner's
-// borrowed identity exactly like completeJob's. A job that names no owner fails
-// without it: ownerActorContext hands a blank owner back the engine's own
-// context, and the campaign must not be written as the cluster.
+// borrowed identity, marked for the job's account, exactly like completeJob's.
+// A job that names no owner fails without it: ownerActorContext hands a blank
+// owner back the engine's own context, and the campaign must not be written as
+// the cluster.
 //
 // Both writes are best-effort and independent -- a failed one is logged, never
 // returned, and the job's failure does not wait on the campaign's.
@@ -1243,7 +1253,7 @@ func (w *Worker) failJob(systemCtx context.Context, job SendJob, reason string) 
 		w.logger.Warn("campaigns worker: could not fail send job", "error", err)
 	}
 	if job.CampaignOwnerUserID != "" {
-		ownerCtx := w.ownerActorContext(systemCtx, job.CampaignOwnerUserID)
+		ownerCtx := w.ownerActorContext(systemCtx, job.CampaignOwnerUserID, job.CampaignAccountID)
 		if err := w.store.UpdateCampaignProgress(ownerCtx, job.CampaignID, CampaignProgress{
 			Status: &status, LastError: &detail, CompletedAt: &now,
 		}); err != nil {
@@ -1302,13 +1312,96 @@ func (w *Worker) systemActorContext(ctx context.Context) context.Context {
 	})
 }
 
-// ownerActorContext borrows the campaign owner's identity for every
-// owned-tier read and write. auth.ContextWithUserActor sets all three
-// surfaces (claims, TokenInfo, AccessContext) because `createdBy` and
-// `actor.userId` read different ones (memql#2989) -- and a delivery row
-// whose ownerUserId came out empty would be a row nobody can read.
-func (w *Worker) ownerActorContext(ctx context.Context, ownerUserID string) context.Context {
-	return auth.ContextWithUserActor(ctx, ownerUserID)
+// ownerActorContext is THE ONE BORROW this package makes, and the only place
+// it marks work as unattended (client approval design, step 1; Task B9): the
+// row's owner becomes the actor for every owned-tier read and write, and the
+// borrow is then marked as work the server does for the account the row
+// records (auth.ContextWithUnattendedAccount). In that order, because the mark
+// holds only for the person the context carries when it is set.
+//
+// auth.ContextWithUserActor sets all three surfaces (claims, TokenInfo,
+// AccessContext) because `createdBy` and `actor.userId` read different ones
+// (memql#2989) -- and a delivery row whose ownerUserId came out empty would be
+// a row nobody can read.
+//
+// WHY THE MARK. Nothing changes who owns a row, so a campaign, a series, a
+// journey, a rule's mail and a storefront's welcome keep naming the person who
+// built them, who may since have been removed from the client account they
+// belong to, or never placed in it. Judged as that person, the client boundary
+// refuses the account's rows: the client's own people could not send a
+// campaign whose owner is outside ("campaign is not readable as its recorded
+// owner; refusing to send"), and no series, journey, welcome, open, click,
+// opt-out or provider verdict of that account would land. Marked, the borrow
+// reaches the row's own account as well as everything the owner may reach. The
+// mark changes no owner and makes the owner no reader: the same person in
+// their own session reads none of it.
+//
+// A BLANK ACCOUNT MARKS NOTHING, which is how a caller says the borrow is a
+// person's wish, or that no account is in hand. A BLANK OWNER borrows nothing
+// and marks nothing: ctx comes back unchanged, as auth.ContextWithUserActor
+// leaves it, so no mark is ever set for whichever actor the caller carried (a
+// job that names no owner fails without this borrow, failJob).
+//
+// Every caller, the row it acts for, and where its account comes from. Each
+// account is read off a row in the same call, or carried inside a link this
+// server signed, never taken from a request:
+//
+//   - a campaign's send job: the drain (processJob), a terminal failure
+//     (failJob) and a scheduled send coming due (promoteSchedule, schedule.go),
+//     each with job.CampaignAccountID, copied off the campaign row when the
+//     job was queued. The job names the CAMPAIGN's owner, whoever pressed
+//     Send, and the press was judged then in that person's own session; so a
+//     send the outside owner queued before the account removed them goes out
+//     like one the client's own people queued.
+//   - a series' next occurrence (promoteSeries, series.go): the series row's
+//     accountId (seriesCampaign).
+//   - a journey: the drain's enrollment (runJourney) and step
+//     (advanceEnrollment, journey.go), and the retry of a failed run a person
+//     asked for (retryEnrollment, journey_retry.go; that person was judged
+//     first, by their own read of the automation), each with the journey row's
+//     account; a confirmation that nudges a waiting run (nudgeEnrollment,
+//     email_link_store.go) with the journey row's account too.
+//   - a storefront's welcome (sendNewsletterWelcome, newsletter.go): the signup
+//     row's accountId.
+//   - the routes reached from an email already sent: an open or a click
+//     (TrackingHandler.record, tracking.go) with the account read off the
+//     same send-job row as the owner (CampaignOwnerAndAccountForSend); an
+//     opt-out (unsubscribe.go, both borrows, and the preferences page's through
+//     unsubscribeMailbox) and a recipient's page (email_links.go) with the
+//     account signed into the link. A legacy u2 unsubscribe link carries none,
+//     so it marks nothing: a known limit, pinned by
+//     TestALegacyLinkOfASenderOutsideIsNotMarked.
+//   - a provider's verdict: the consent event behind a bounce or a complaint
+//     (recordFeedbackConsent, feedback_ingest.go) with the account read off
+//     the same send-job row as the owner; the record of a provider bounce
+//     (ApplyAzureDelivery, azure_feedback.go) with report.AccountID, which was
+//     checked against the delivery's own row, and which then keeps the
+//     receiver's operator authority for the same person (azure_feedback.go
+//     says why; the mark holds, because the person is unchanged).
+//   - a deferred single send (retryDeferredSends, deferred_send.go): the
+//     delivery row's accountId when the row names what it came from, a rule
+//     (emailRuleId) or a pack's row on the row lane (rowConcept, which only a
+//     trusted job can send); "" for a send one person made by hand, which is
+//     that person's wish: its retry is judged as them and is not sent once
+//     they are outside the account
+//     (TestASingleSendMadeByHandIsNotRetriedOnceItsSenderIsOutside).
+//   - a row message's outcome (rowMessageOutcome, send_row.go): the delivery
+//     row's accountId. The receipt it reads is its owner's own row, so the
+//     mark changes nothing there; it is marked like every other borrow of the
+//     package, and says so.
+//
+// The package-level twin in unsubscribe.go delegates here, for the handlers
+// that hold no Worker.
+//
+// A NEW CALLER decides whether its borrow is the row's own work or a person's
+// wish, says which here, and changes this function's count on the gate's list
+// (unattended_callers_test.go at the repository root, which asks the owner's
+// decision for every caller). Regression tests: client_boundary_db_test.go.
+func (w *Worker) ownerActorContext(ctx context.Context, ownerUserID, account string) context.Context {
+	if strings.TrimSpace(ownerUserID) == "" {
+		return ctx
+	}
+	return auth.ContextWithUnattendedAccount(auth.ContextWithUserActor(ctx, ownerUserID), account)
 }
 
 // --- pure helpers -------------------------------------------------------

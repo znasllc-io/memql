@@ -52,6 +52,15 @@ var (
 // The same handoff registers, on an engine that takes one, the listener that
 // marks a rule paused when this node records its breaker's pause
 // (breaker_pause.go). It is registered by name, so binding again replaces it.
+//
+// And, on an engine that reads a row's account and takes the authored
+// automations' account resolvers (accountResolverEngine), the answer to which
+// account a rule's generated automation acts for (ruleBundleAccount): the
+// engine's trigger gate hands a judged author's automation a client's row only
+// when the author may read it or it is the automation's own account's, and a
+// rule's bundle records its author's account, not the rule's. Registered by
+// name too. An engine that does not implement both (this package's unit-test
+// engines) registers nothing.
 func Bind(engine ActivationEngine, deps func() memql.AuthoredRuntimeDeps) {
 	bindMu.Lock()
 	boundEng, boundDeps, boundSince = engine, deps, time.Now().UTC()
@@ -61,6 +70,64 @@ func Bind(engine ActivationEngine, deps func() memql.AuthoredRuntimeDeps) {
 			return recordBreakerPause(ctx, engine, owner, bundleID)
 		})
 	}
+	if r, ok := engine.(accountResolverEngine); ok {
+		r.SetAuthoredAccountResolver(IntegrationName, func(ctx context.Context, owner, bundleID string) (string, bool) {
+			return ruleBundleAccount(ctx, engine, r, owner, bundleID)
+		})
+	}
+}
+
+// ruleAccountReader is an engine that reads the account a row records itself,
+// never as the caller (memql's RecordedAccountOfRow). The live engine does,
+// directly as the plug-in context's engine and through EngineAdapter.
+type ruleAccountReader interface {
+	RecordedAccountOfRow(ctx context.Context, concept, id string) (account string, found bool, err error)
+}
+
+// accountResolverEngine is an engine that also takes the authored automations'
+// account resolvers. The live engine does, through EngineAdapter.
+type accountResolverEngine interface {
+	ruleAccountReader
+	SetAuthoredAccountResolver(name string, resolver memql.AuthoredAccountResolver)
+}
+
+// RecordedAccountOfRow reads the account a row records on the live engine.
+func (a EngineAdapter) RecordedAccountOfRow(ctx context.Context, concept, id string) (string, bool, error) {
+	return a.Engine.RecordedAccountOfRow(ctx, concept, id)
+}
+
+// SetAuthoredAccountResolver hands the live engine an account resolver.
+func (a EngineAdapter) SetAuthoredAccountResolver(name string, resolver memql.AuthoredAccountResolver) {
+	a.Engine.SetAuthoredAccountResolver(name, resolver)
+}
+
+// ruleBundleAccount is the account an email rule's generated automation acts
+// for: the account its rule's row records, for the automation armed from
+// bundleID and run as owner. ok is false for a bundle that is not a rule's,
+// and for a rule that cannot be traced or read, so the engine falls back to
+// the account the bundle records, which is its author's: a read that fails
+// never opens a client's rows to the automation.
+//
+// The bundle is read as its owner, whose own row it is, and is traced to its
+// rule by the dry-run report only an activation by the rule's owner writes
+// (Store.RuleOfBundle). The rule's account is the engine's own read
+// (RecordedAccountOfRow), because the owner may be outside the account the
+// rule belongs to, and is the server's own word for it. "" with ok true is a
+// rule that records no account, or no longer exists: its automation belongs to
+// no account, and is handed only what its author may read.
+func ruleBundleAccount(ctx context.Context, engine Engine, accounts ruleAccountReader, owner, bundleID string) (string, bool) {
+	if !strings.HasPrefix(memql.BareShortId(bundleID), ruleBundlePrefix) || strings.TrimSpace(owner) == "" {
+		return "", false
+	}
+	ruleID, _, ok, err := NewStore(engine).RuleOfBundle(memql.ContextWithFreshRead(auth.ContextWithUserActor(ctx, owner)), bundleID)
+	if err != nil || !ok {
+		return "", false
+	}
+	account, _, err := accounts.RecordedAccountOfRow(ctx, RuleConcept, ruleID)
+	if err != nil {
+		return "", false
+	}
+	return account, true
 }
 
 func bound() (ActivationEngine, func() memql.AuthoredRuntimeDeps, bool) {
@@ -78,6 +145,11 @@ func init() {
 		}
 		i.members = newMembershipGate(pctx.GateDB)
 		i.claim, i.release = newFirstFireClaims(pctx.BunDB, pctx.Logger)
+		// The node's engine reads a rule's account for its firing's mark
+		// (fire.go). An engine that cannot leaves the firing unmarked.
+		if reader, ok := pctx.Engine.(ruleAccountReader); ok {
+			i.accounts = reader
+		}
 		return i, nil
 	})
 }
@@ -148,12 +220,35 @@ type Integration struct {
 	release FirstFireRelease
 	gate    FiringGate
 	members MembershipGate
+	// accounts reads a rule's account as the engine, for the mark on its
+	// firing (fire.go); nil marks nothing.
+	accounts ruleAccountReader
 }
 
 // firer is the Firer this node's fire builtin runs: the created rule's
-// once-per-row claim and the firing gate, both wired from the node's database.
+// once-per-row claim and the firing gate, both wired from the node's database,
+// and the engine's own read of the rule's account (ruleAccount), which marks
+// the rule's own firing as work for that account.
 func (i *Integration) firer() *Firer {
-	return NewFirer(i.engine).WithFirstFireClaim(i.claim).WithFirstFireRelease(i.release).WithFiringGate(i.gate).WithMembershipGate(i.members)
+	return NewFirer(i.engine).WithFirstFireClaim(i.claim).WithFirstFireRelease(i.release).WithFiringGate(i.gate).WithMembershipGate(i.members).WithRuleAccount(i.ruleAccount())
+}
+
+// ruleAccount is the Firer's reader of a rule's account: one row per firing,
+// read by the engine and never as the firing's actor (RecordedAccountOfRow).
+// nil when the node's engine cannot read it. A read that failed is said at
+// Warn here, and the firing goes on unmarked, as before the client boundary.
+func (i *Integration) ruleAccount() RuleAccount {
+	if i.accounts == nil {
+		return nil
+	}
+	return func(ctx context.Context, ruleID string) (string, error) {
+		account, _, err := i.accounts.RecordedAccountOfRow(ctx, RuleConcept, ruleID)
+		if err != nil && i.logger != nil {
+			i.logger.Warn("email rule fires unmarked: its account could not be read, so it fires as its author alone and an author outside the rule's account reads it as gone",
+				"rule", ruleID, "error", err)
+		}
+		return account, err
+	}
 }
 
 func (i *Integration) IntegrationName() string { return IntegrationName }
