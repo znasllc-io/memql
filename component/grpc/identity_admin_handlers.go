@@ -156,7 +156,10 @@ func (s *streamSession) handleIdentityAdmin(envelope *memqlv1.MemqlClientMessage
 		res = svc.RevokeUserInvitation(ctx, req.RevokeUserInvitation.GetInvitationId())
 	case *memqlv1.IdentityAdminMsg_ReviewAccessRequest:
 		p := req.ReviewAccessRequest
-		res = svc.ReviewAccessRequest(ctx, adminops.AccessRequestReview{RequestID: p.GetRequestId(), Decision: p.GetDecision(), Role: p.GetRole(), Note: p.GetNote()})
+		res = svc.ReviewAccessRequest(ctx, adminops.AccessRequestReview{RequestID: p.GetRequestId(), Decision: p.GetDecision(), Role: p.GetRole(), Note: p.GetNote(),
+			// The account and role the approval gives: the reviewer's CHOICE, judged by
+			// IssueUserInvitation as this caller (Task E3).
+			AccountId: p.GetAccountId(), AccountRole: p.GetAccountRole()})
 	case *memqlv1.IdentityAdminMsg_SetOauthClientCorsOrigins:
 		p := req.SetOauthClientCorsOrigins
 		// The origin list is passed through verbatim. Validation lives in

@@ -85,6 +85,13 @@ inviter's own in that account, and an owner invitation from anybody but the
 cluster's primary owner. `IdentityAdminIssueUserInvitationPayload` gains the two
 fields, and `groupIds`, which the call already sent.
 
+**Approving an access request names the account and the role**
+(`@znasllc-io/memql-sdk-core/identityadmin`, client approval). `reviewAccessRequest`
+takes a sixth argument, `account?: InvitationAccount`, after `opts`, and sends
+`accountId` and `accountRole` only when it is given; the approval's invitation is
+judged by the rules of an invitation that names the same account and role. Existing
+calls compile and send unchanged.
+
 ### Changed
 
 **`AccessSummary.primaryStaff`, and what `everyAccount` means now**

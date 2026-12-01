@@ -9,7 +9,13 @@ import (
 	"github.com/znasllc-io/memql/component/identity"
 )
 
-type AccessRequestReview struct{ RequestID, Decision, Role, Note string }
+// AccessRequestReview is one review. AccountId and AccountRole (client approval,
+// Task E3) are the account an approval places the person in and the role it
+// gives them there; they ride to IssueUserInvitation unchanged, which holds
+// every rule about who may give which role where (Task C3) and refuses an
+// approval it will not issue, leaving the request pending. A rejection ignores
+// them. Both empty is the approval this always was.
+type AccessRequestReview struct{ RequestID, Decision, Role, Note, AccountId, AccountRole string }
 
 func (s *Service) ReviewAccessRequest(ctx context.Context, in AccessRequestReview) Result {
 	detail := map[string]any{"requestId": in.RequestID, "decision": in.Decision}
@@ -39,7 +45,7 @@ func (s *Service) ReviewAccessRequest(ctx context.Context, in AccessRequestRevie
 			result = s.finish(ctx, identity.AuditCategoryAdmin, "access_request_rejected", actor, row.ID, row.Email, detail, "Request rejected.", err)
 			return nil
 		}
-		result = s.IssueUserInvitation(ctx, UserInvitation{Email: row.Email, Role: in.Role,
+		result = s.IssueUserInvitation(ctx, UserInvitation{Email: row.Email, Role: in.Role, AccountId: in.AccountId, AccountRole: in.AccountRole,
 			beforeDelivery: func(invitationID string) error {
 				_, err := s.Engine.Execute(auth.ContextWithInternalOrigin(ctx), fmt.Sprintf(`mutation approveAccessRequest(requestId: %s, reviewedBy: %s, invitationId: %s, reviewerNote: %s)`, quote(row.ID), quote(actor.userID), quote(invitationID), quote(strings.TrimSpace(in.Note))))
 				return err

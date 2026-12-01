@@ -192,11 +192,21 @@ func fail(code int32, auditID, message string) Result {
 	return Result{Code: code, AuditEventId: auditID, ErrorMessage: message}
 }
 
+// AccessRequestStore is what a review needs of the access-request rows: the
+// cross-replica gate and a fresh read.
+type AccessRequestStore interface {
+	WithAccessRequestGate(ctx context.Context, id string, run func(context.Context) error) error
+	ReadAccessRequest(ctx context.Context, id string) (*identity.AccessRequestRow, error)
+}
+
 // Service performs the gated writes. Construct one per node; it holds no
 // per-call state.
 type Service struct {
-	RoleTests      *roletest.Service
-	AccessRequests *identity.Store
+	RoleTests *roletest.Service
+	// AccessRequests is the store of pending requests: production wires an
+	// *identity.Store; the interface is the seam a unit test fills without a
+	// database (Task E3's tests, access_request_account_test.go).
+	AccessRequests AccessRequestStore
 	// Engine executes the DSL. Required.
 	Engine identity.EngineExecutor
 	// Audit receives one event per call, refusals included. Required in
