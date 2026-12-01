@@ -540,8 +540,29 @@ func engineOverPostgres(t *testing.T) (*memql.MemQLEngine, *sql.DB) {
 	}
 	// Standalone package tests start without the cluster's bootstrap; the
 	// store fixtures rely on its self organization.
-	if _, err := eng.Execute(seedCtx(), `insert("v1:accounts:account", id="self", payload={"name":"Test cluster","status":"active","domainStatus":"unverified"})`); err != nil {
-		t.Fatalf("seed the test cluster organization: %v", err)
+	//
+	// The database is shared with other packages of the lane, which leave
+	// owner-role people behind, and the account store refuses an ownerless
+	// self once more than one exists (account_owner_required). So an existing
+	// self is left alone, and a missing one is created with an owner this
+	// test seeds: an active owner-role person.
+	var haveSelf bool
+	if err := raw.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM "MemoryNodes" WHERE concept='v1:accounts:account' AND id='v1:accounts:account:self')`).Scan(&haveSelf); err != nil {
+		t.Fatalf("look for the test cluster organization: %v", err)
+	}
+	if !haveSelf {
+		var haveOwner bool
+		if err := raw.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM "MemoryNodes" WHERE concept='v1:identity:user' AND id='v1:identity:user:dbtest-owner')`).Scan(&haveOwner); err != nil {
+			t.Fatalf("look for the test owner: %v", err)
+		}
+		if !haveOwner {
+			if _, err := eng.Execute(seedCtx(), `insert("v1:identity:user", id="dbtest-owner", payload={"displayName":"Test owner","primaryEmail":"dbtest-owner@example.test","role":"owner","active":true})`); err != nil {
+				t.Fatalf("seed the test owner: %v", err)
+			}
+		}
+		if _, err := eng.Execute(seedCtx(), `insert("v1:accounts:account", id="self", payload={"name":"Test cluster","ownerUserId":"dbtest-owner","status":"active","domainStatus":"unverified"})`); err != nil {
+			t.Fatalf("seed the test cluster organization: %v", err)
+		}
 	}
 	return eng, raw
 }
