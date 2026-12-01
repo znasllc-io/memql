@@ -6,7 +6,7 @@ import {
   type UserInvitationResult,
 } from "@znasllc-io/memql-sdk-core/identityadmin";
 
-import { renderMemQLValue, type QueryClient, type Result } from "@znasllc-io/memql-sdk-core/client";
+import { refusalSentence, renderMemQLValue, type QueryClient, type Result } from "@znasllc-io/memql-sdk-core/client";
 
 import { useOsConnection } from "../../live/connection";
 import { copyFor, refusalFrom } from "./refusals";
@@ -67,10 +67,18 @@ export function describeRefusal(err: unknown): ActionRefusal {
       denied: err.isPermissionDenied,
     };
   }
-  // A builtin refusal, which carries its code inside the message. `refusalFrom`
-  // recognises the two frames it can arrive in and answers a blank code for
-  // anything that is not one, so an ordinary failure keeps its own words.
-  const refusal = refusalFrom(err);
+  // A builtin refusal, which carries its code inside the message. THE
+  // SERVER'S FRAME COMES OFF FIRST (review R4, finding 10; accounts/refusals.ts
+  // made the same fix for the account table): a builtin refusal is an engine
+  // error, which the server sends as "MemQL engine failed to execute query.
+  // Details: <code>: <sentence>" (component/grpc/server.go,
+  // buildEngineErrorMessage) and the SDK prefixes with the call's name.
+  // `refusalFrom` alone saw "MemQL engine ..." where the code should be, so no
+  // group write showed its headline and a missing capability never read as a
+  // denial. The SDK's `refusalSentence` takes those frames off; `refusalFrom`
+  // then reads the code strictly and answers a blank one for anything that is
+  // not a refusal, so an ordinary failure keeps the cluster's own words.
+  const refusal = refusalFrom(refusalSentence(err));
   return {
     detail: refusal.detail,
     auditEventId: "",
