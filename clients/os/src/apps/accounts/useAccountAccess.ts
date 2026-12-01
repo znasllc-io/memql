@@ -24,17 +24,19 @@ export interface AccountAccess {
   actorRole: string; clusterOwner: boolean; assignsApps: boolean; revision: string; apps: string[]; people: AccountPerson[]; candidates: AccountPerson[]; groups: { id: string; name: string; kind: string; apps: string[]; userIds: string[] }[];
   // Where the reader stands and what the engine accepts from them, computed by
   // the engine for this reader (component/memql/account_access.go, roster), so
-  // the screen offers exactly those controls. A node of the previous release
-  // sends none of them while a deploy rolls; the screen then reads the role,
-  // as that release did.
+  // the screen offers exactly those controls. REQUIRED, and never stood in for
+  // by the role: the roster always sends all four, and an answer without them
+  // is refused as incomplete (accountAccessFromRows) rather than read the way
+  // an older release read the role (CLAUDE.md: no compatibility shims before
+  // release).
   /** The account has the reader in it. */
-  inAccount?: boolean;
+  inAccount: boolean;
   /** The reader manages its people: Admin and above in it. */
-  canManageMembers?: boolean;
+  canManageMembers: boolean;
   /** The reader is shown its people, groups and invitations. */
-  seesPeople?: boolean;
+  seesPeople: boolean;
   /** The reader may hand the account to a new owner. */
-  canTransfer?: boolean;
+  canTransfer: boolean;
   /** The reader is the primary owner, who alone may invite a new owner into a client account (Task C3's rule). */
   canReplaceOwner?: boolean;
   /** An owner invitation for this account is waiting to be accepted: no second one may be sent. */
@@ -68,7 +70,8 @@ export function accountAccessCall(name: "accountAccess" | "accountAccessUpdate" 
 export function accountAccessFromRows(rows: Row[]): AccountAccess {
   if (!rows.length) throw new Error("Account access could not be read.");
   const row = flatten(rows[0]!);
-  if (typeof row.accountId !== "string" || !Array.isArray(row.people) || typeof row.revision !== "string") throw new Error("Account access returned an incomplete answer.");
+  if (typeof row.accountId !== "string" || !Array.isArray(row.people) || typeof row.revision !== "string"
+    || ["inAccount", "canManageMembers", "seesPeople", "canTransfer"].some(flag => typeof row[flag] !== "boolean")) throw new Error("Account access returned an incomplete answer.");
   return row as unknown as AccountAccess;
 }
 

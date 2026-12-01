@@ -253,6 +253,20 @@ describe("a client account, read by primary staff", () => {
     expect(screen.getByRole("button", { name: "Transfer ownership" })).toBeTruthy();
   });
 
+  // NO FALLBACK TO THE ROLE (final fix wave; CLAUDE.md, "Pre-release -- no
+  // backwards-compat shims"). The engine always sends the reader's four flags;
+  // a roster without them is an incomplete answer, said as one, and never
+  // read by the role the account gave the reader, which is how a stale shell
+  // used to offer an owner the controls of every manager.
+  it("refuses a roster that does not say where the reader stands, instead of guessing from the role", async () => {
+    const { inAccount: _in, canManageMembers: _manages, seesPeople: _sees, canTransfer: _transfer, ...noFlags } = accountAccessFixture({ people: [...accountAccessFixture().people, ada] });
+    await openDetail(fakeConnection({ clientAccountsAll: [accountRow({ id: "a1" })], accountAccess: noFlags as never }));
+    expect(await screen.findByText("Account access returned an incomplete answer.")).toBeTruthy();
+    expect(screen.queryByRole("list", { name: "Account members" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Transfer ownership" })).toBeNull();
+    expect(screen.queryByLabelText("Invite by email")).toBeNull();
+  });
+
   it("offers the transfer on canTransfer, not on the owner role", async () => {
     await openDetail(connectionFor({ actorRole: "owner", canTransfer: false }));
     await screen.findByRole("list", { name: "Account members" });
