@@ -14,7 +14,9 @@ import (
 // gives them there; they ride to IssueUserInvitation unchanged, which holds
 // every rule about who may give which role where (Task C3) and refuses an
 // approval it will not issue, leaving the request pending. A rejection ignores
-// them. Both empty is the approval this always was.
+// them. An approval must name the account, as every invitation does (Task E1):
+// one that names none is refused (account_required) and the request stays
+// pending.
 type AccessRequestReview struct{ RequestID, Decision, Role, Note, AccountId, AccountRole string }
 
 func (s *Service) ReviewAccessRequest(ctx context.Context, in AccessRequestReview) Result {

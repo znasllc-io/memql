@@ -1294,7 +1294,10 @@ Each route that did not pass through the row rules asks the same question.
   its managers', refused `account_access_refused` to anybody else
   (`TestPrimaryStaffStillEditAndArchiveAClientAccount`, `TestPrimaryStaffStillSetAClientAccountsApps`,
   `TestThePrimaryOwnerStillSeesAClientAccountsPeople`,
-  `TestAPrimaryDeveloperOutsideAnAccountCannotAddItsPeople`).
+  `TestAPrimaryDeveloperOutsideAnAccountCannotAddItsPeople`). An owner invitation is the
+  exception: only the primary owner withdraws it, from the roster when he is one of the
+  account's managers and through identity admin otherwise
+  (`TestOnlyThePrimaryOwnerWithdrawsAnOwnerInvitationFromTheRoster`).
 - **Joining by domain**: a primary person turns it on only as a manager of the account
   (`account_domain_join_refused`; `TestJoiningByDomainNeedsAManagerOfTheAccount`).
 - **Export, the inventory, its rows and row moves** need the person to be the

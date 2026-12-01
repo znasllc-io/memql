@@ -130,6 +130,7 @@ export function RoleLadderPicker({
   actorRole,
   label,
   busy = false,
+  placeholder,
 }: {
   /** The ladder, strongest first. */
   rungs: readonly RoleRow[];
@@ -140,8 +141,10 @@ export function RoleLadderPicker({
   actorRole: string;
   label: string;
   busy?: boolean;
+  /** What the picker reads before a rung is chosen, where none is held yet. */
+  placeholder?: string;
 }) {
   void actorRole;
-  return <RoleSelect label={label} value={value} onChange={onChange} disabled={busy}
+  return <RoleSelect label={label} value={value} onChange={onChange} disabled={busy} placeholder={placeholder}
     options={rungs.map(rung => ({ value: rung.slug, label: rung.name, disabled: rungRefusal(rung, context) !== "", reason: rungSentence(rungRefusal(rung, context)) }))} />;
 }

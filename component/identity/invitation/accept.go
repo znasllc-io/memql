@@ -33,6 +33,11 @@ type AcceptDeps struct {
 	// is written either way, and an arrival that lands in no group is a
 	// person who signs in and sees their own work.
 	//
+	// It is handed the invitation's row, not only its groups, because an
+	// invitation that names a role in an account (row.AccountRole) has the
+	// account's own group placed by PlaceInAccount, at that role, and the
+	// node's implementation leaves that one group to it (app/groups_placement.go).
+	//
 	// A FUNCTION rather than a store handle, because this package must not
 	// depend on integrations/: the seam is what the node wires in.
 	// IT RETURNS NOTHING, and that is the contract rather than an omission.
@@ -42,7 +47,37 @@ type AcceptDeps struct {
 	// accepted" to somebody whose account was just created, and leave them
 	// unable to retry because the invitation is single-use. The
 	// implementation logs; an admin fixes a missing membership in one click.
-	PlaceInGroups func(ctx context.Context, userId, email string, groupIds []string, issuedBy string)
+	PlaceInGroups func(ctx context.Context, userId string, row *identity.InvitationRow)
+
+	// AccountAcceptable asks, BEFORE anything is written, whether an
+	// invitation that names a role in an account may still be accepted
+	// (client approval design, steps 2 and 4): the account must still be
+	// active, and an owner invitation's inviter must still be the cluster's
+	// primary owner. An error refuses the accept with nothing written, so the
+	// invitation stays pending, as ErrOrganizationNotJoined leaves it; a
+	// lapsed owner invitation then waits until it is withdrawn.
+	//
+	// The engine decides, from its own read of the invitation row
+	// (component/memql, AccountInvitationAcceptable), so the node asks about
+	// every invitation and the engine answers nil for one that names no
+	// account role. A FUNCTION for PlaceInGroups' reason. Nil asks nothing,
+	// which is the accept as it was before invitations named an account
+	// role.
+	AccountAcceptable func(ctx context.Context, row *identity.InvitationRow) error
+
+	// PlaceInAccount places the person, AFTER the user row and the accepted
+	// stamp and BEFORE PlaceInGroups, in the account the invitation names, at
+	// the role it names: the engine writes the membership of the account's
+	// own group, and an owner invitation makes them the account's owner,
+	// recorded and announced (component/memql, AcceptAccountInvitation). It
+	// runs first because PlaceInGroups leaves that group to it.
+	//
+	// IT RETURNS NOTHING, for PlaceInGroups' reason: the account exists and
+	// the invitation is spent, so its failure can only be logged. The engine
+	// writes nothing for an invitation that names no account role, and
+	// nothing on a second call. Nil places nobody in the account, which is
+	// the accept as it was before.
+	PlaceInAccount func(ctx context.Context, userId string, row *identity.InvitationRow)
 
 	// JoinsOrganization asks D10 again for an invitation whose role is scoped
 	// to an organization: does one of the groups it carries -- `groupIds` --
@@ -147,6 +182,15 @@ func Accept(ctx context.Context, deps AcceptDeps, plainToken, sourceIP string) (
 			return AcceptResult{}, ErrOrganizationNotJoined
 		}
 	}
+	// THE ACCOUNT THE INVITATION NAMES, ASKED BEFORE ANYTHING IS WRITTEN, for
+	// D10's reason above: an owner invitation whose inviter is no longer the
+	// primary owner, or an invitation into an account that is no longer
+	// active, is refused while refusing still leaves nothing behind.
+	if deps.AccountAcceptable != nil {
+		if err := deps.AccountAcceptable(ctx, row); err != nil {
+			return AcceptResult{}, err
+		}
+	}
 	seed := identity.UserProfileSeed{
 		// Stamped at creation for the reason memql#4304 gives: the flag
 		// should be right from the first sign-in rather than appearing
@@ -172,11 +216,17 @@ func Accept(ctx context.Context, deps AcceptDeps, plainToken, sourceIP string) (
 	//
 	// It cannot fail the accept, and that is the seam's contract rather than
 	// an omission here -- see PlaceInGroups' own doc.
+	//
+	// The account the invitation names comes first, at its role, because the
+	// groups placer leaves the account's own group to it.
+	if deps.PlaceInAccount != nil {
+		deps.PlaceInAccount(ctx, userId, row)
+	}
 	if deps.PlaceInGroups != nil {
 		// The address is treated as VERIFIED: the link was delivered to it
 		// and the person holding it just followed it, which is the same
 		// evidence a magic-link sign-in rests on.
-		deps.PlaceInGroups(ctx, userId, row.Email, row.GroupIds, row.InviterId)
+		deps.PlaceInGroups(ctx, userId, row)
 	}
 
 	plain, hash, err := enrolment.Mint()

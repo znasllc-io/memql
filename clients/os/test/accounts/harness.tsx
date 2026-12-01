@@ -71,6 +71,9 @@ function fakeSubscriptions(): FakeSubscriptions {
 
 export interface FakeSeed {
   accountAccess?: Row | Error;
+  /** What `accountOwnerChangePreview` answers, given the call it received.
+   *  Allowed with no notices by default, so a test that transfers has one. */
+  ownerChangePreview?: Row | Error | ((call: string) => Row | Error);
   clientAccountsAll?: Row[];
   clientAccountsBrowse?: Row[];
   senderIdentities?: Row[];
@@ -172,6 +175,12 @@ export function fakeConnection(seed: FakeSeed = {}) {
           if (seed.accountAccess instanceof Error) throw seed.accountAccess;
           const id = /accountId:\s*"([^"]*)"/.exec(filter)?.[1] ?? "a1";
           return rowsResult([seed.accountAccess ?? accountAccessFixture({ accountId: id, invitations: Array.isArray(seed.invitationsForAccount) ? seed.invitationsForAccount.map(row => ({ id: String(row["id"]), email: String(row["inviteeEmail"]), expiresAt: "2030-01-01T00:00:00Z", groupIds: [`acct-${id}`] })) : [] }) as unknown as Row]);
+        }
+
+        if (name === "accountOwnerChangePreview") {
+          const answer = typeof seed.ownerChangePreview === "function" ? seed.ownerChangePreview(filter) : seed.ownerChangePreview;
+          if (answer instanceof Error) throw answer;
+          return rowsResult([answer ?? { allowed: true, refusal: "", rendered: true, notices: [] }]);
         }
 
         // The two builtins the page calls BY NAME until the SDK generates

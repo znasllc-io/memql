@@ -80,7 +80,11 @@ func TestAcceptAgainstARealEngineHandsOffToEnrolment(t *testing.T) {
 		Role:         auth.RoleOwner,
 		IdentityId:   "v1:identity:identity:inviter-" + stamp,
 	})
-	issued := svc.IssueUserInvitation(ownerCtx, adminops.UserInvitation{Email: inviteeEmail, Role: "developer"})
+	// Into the primary account, which every invitation of a cluster role names
+	// (client approval, Task E1); its row names this test's owner, as the
+	// account the roster is read from.
+	seedPrimaryAccountNaming(t, db, inviterId)
+	issued := svc.IssueUserInvitation(ownerCtx, adminops.UserInvitation{Email: inviteeEmail, Role: "developer", AccountId: "self"})
 	if !issued.OK {
 		t.Fatalf("issue invitation: %s", issued.ErrorMessage)
 	}

@@ -122,18 +122,18 @@ export interface InvitationRow {
   deliveryState: DeliveryState;
   deliveryError: string;
   /**
-   * The client this invitation is on behalf of (epic memql#4800, D5), or ""
-   * for an invitation nobody tied.
-   *
-   * Written by the GUEST path, which went with the conversational product
-   * (epic memql#4988), so nothing writes one today and every row this app's
-   * list holds is `kind=="user"`. It is projected and rendered anyway rather
-   * than left out: guest rows already written still read back through
-   * `invitationAdminSummary`, the field is on the concept, and a surface that
-   * displayed it only after somebody remembered to add it is a surface that
-   * would have quietly shown nothing.
+   * The account this invitation places its person in: `self` for the primary
+   * account, or a client account's id. Every invitation issued since accounts
+   * became required names one (client approval, Task E1); an older one may
+   * name none.
    */
   accountId: string;
+  /**
+   * The role that account gives them (owner, developer, admin, member or
+   * viewer), "" on an invitation issued before invitations named one. A
+   * re-send names the same account and role (`actions.resendInvitation`).
+   */
+  accountRole: string;
   /**
    * The groups this person joins the moment they accept (epic memql#5165,
    * section G). Empty is the ordinary case and joins nobody.
@@ -170,6 +170,7 @@ export function invitationFromRow(raw: Row): InvitationRow {
       delivery === "sent" || delivery === "failed" ? delivery : "not_attempted",
     deliveryError: rowString(row, "deliveryError"),
     accountId: rowString(row, "accountId"),
+    accountRole: rowString(row, "accountRole"),
     groupIds: stringsOf(row, "groupIds"),
     createdAt: rowString(row, "createdAt"),
   };

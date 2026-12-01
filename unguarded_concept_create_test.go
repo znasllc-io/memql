@@ -127,16 +127,22 @@ func TestNoUnguardedDirectToStoreConceptCreate(t *testing.T) {
 		// person still being in no account, under the same lock, and it moves
 		// the account's revision. account_placement_db_test covers it.
 		//
-		// The writer also has two callers with NO ACTING PERSON, so no current
+		// The writer also has callers with NO ACTING PERSON, so no current
 		// actor to check and no revision to fence on: the creator's place in a
 		// client account the primary owner stood in for (placeAccountCreator,
-		// account_stand_in.go) and the client boundary's one-time pass
-		// (client_boundary_pass.go). Each takes the same advisory lock, loads
-		// the account's state inside it, composes its payloads in native code
-		// from that state and never from a caller, and meets the same store
-		// invariants. account_stand_in_db_test and client_boundary_pass_db_test
+		// account_stand_in.go), the client boundary's one-time pass
+		// (client_boundary_pass.go), and the place an accepted invitation that
+		// names a role in an account makes, recorded as its inviter, for a
+		// person who holds no session yet (account_invitation_accept.go). Each
+		// takes the same advisory lock, loads the account's state inside it,
+		// composes its payloads in native code from that state and never from a
+		// caller, and meets the same store invariants; the invitation's place
+		// also asks its inviter's authority again from those rows
+		// (issuerMayPlace, and for Owner the primary owner and
+		// ownerChangeRefusal). account_stand_in_db_test,
+		// client_boundary_pass_db_test and account_invitation_accept_db_test
 		// cover them.
-		"component/memql/account_access_writer.go": "closed account authority transaction: a person's change is checked against the current actor and fenced on the account's revision, and the two engine callers with no acting person compose their own payloads; all under the authority lock and the store's invariants",
+		"component/memql/account_access_writer.go": "closed account authority transaction: a person's change is checked against the current actor and fenced on the account's revision, and the engine callers with no acting person compose their own payloads; all under the authority lock and the store's invariants",
 
 		// Unit tests of Concept.Create itself, against in-memory fakes
 		// (&capturingStore{}, &fakeConceptStore{}, &redactionStore{}). No

@@ -156,9 +156,14 @@ func TestAnInviterCannotGrantAboveTheirOwnRole(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			svc, _, audit := newTestService(t)
 
+			// Into the primary account: a cluster role is given on the
+			// primary account, and every invitation names its account
+			// (client approval, Task E1). Its account rule asks the cluster's
+			// rules first, so the refusals here are still the rank cap's.
 			res := svc.IssueUserInvitation(ctxAs(tc.inviter), UserInvitation{
-				Email: "invitee@example.test",
-				Role:  tc.grant,
+				Email:     "invitee@example.test",
+				Role:      tc.grant,
+				AccountId: "self",
 			})
 
 			if !tc.refused {
@@ -203,8 +208,9 @@ func TestAnUnknownRoleIsRefusedByName(t *testing.T) {
 	svc, _, audit := newTestService(t)
 
 	res := svc.IssueUserInvitation(ctxAs(auth.RoleOwner), UserInvitation{
-		Email: "invitee@example.test",
-		Role:  "superuser",
+		Email:     "invitee@example.test",
+		Role:      "superuser",
+		AccountId: "self",
 	})
 
 	if res.OK {
@@ -247,10 +253,16 @@ func TestInvitationURLLandsOnTheInvitationPage(t *testing.T) {
 // issuingEngine accepts every mutation and records it, so an invitation can be
 // issued end-to-end. The opposite of gate_test.go's recordingEngine, which
 // refuses everything in order to prove the gate is reached; here the gate is
-// not what is under test and the call has to get past it.
+// not what is under test and the call has to get past it. The roster of the
+// account an invitation names is answered as the engine answers it for the
+// caller's cluster role (callerRoster), and is not recorded: these tests count
+// writes.
 type issuingEngine struct{ queries []string }
 
-func (e *issuingEngine) Execute(_ context.Context, q string) (*memqlengine.ExecuteResult, error) {
+func (e *issuingEngine) Execute(ctx context.Context, q string) (*memqlengine.ExecuteResult, error) {
+	if strings.HasPrefix(q, "builtin accountAccess(") {
+		return callerRoster(ctx, q), nil
+	}
 	e.queries = append(e.queries, q)
 	return nil, nil
 }
@@ -292,8 +304,9 @@ func TestIssuingAnInvitationSendsItToTheInvitee(t *testing.T) {
 	svc, _, _, sent := newIssuingService(t, nil)
 
 	res := svc.IssueUserInvitation(ctxAs(auth.RoleOwner), UserInvitation{
-		Email: "Invitee@Example.test",
-		Role:  "admin",
+		Email:     "Invitee@Example.test",
+		Role:      "admin",
+		AccountId: "self",
 	})
 
 	if !res.OK {
@@ -332,7 +345,7 @@ func TestIssuingAnInvitationSendsItToTheInvitee(t *testing.T) {
 func TestUnreadableSavedPolicyRefusesBeforeIssuingInvitation(t *testing.T) {
 	svc, eng, _, sent := newIssuingService(t, nil)
 	svc.RegistrationPolicy = func(context.Context) (string, []string, error) { return "", nil, errors.New("settings unavailable") }
-	result := svc.IssueUserInvitation(ctxAs(auth.RoleOwner), UserInvitation{Email: "person@example.test"})
+	result := svc.IssueUserInvitation(ctxAs(auth.RoleOwner), UserInvitation{Email: "person@example.test", Role: "reader", AccountId: "self"})
 	if result.OK || sent.calls != 0 {
 		t.Fatalf("unreadable policy admitted an invitation: %+v", result)
 	}
@@ -354,8 +367,9 @@ func TestAFailingSenderStillMintsTheRowAndStillReturnsTheLink(t *testing.T) {
 	svc, eng, audit, sent := newIssuingService(t, errors.New("graph: 503 service unavailable"))
 
 	res := svc.IssueUserInvitation(ctxAs(auth.RoleOwner), UserInvitation{
-		Email: "invitee@example.test",
-		Role:  "writer",
+		Email:     "invitee@example.test",
+		Role:      "writer",
+		AccountId: "self",
 	})
 
 	if !res.OK {
@@ -431,7 +445,9 @@ func TestANilMailSeamIsNotReportedAsADeliveryFailure(t *testing.T) {
 	}
 
 	res := svc.IssueUserInvitation(ctxAs(auth.RoleOwner), UserInvitation{
-		Email: "invitee@example.test",
+		Email:     "invitee@example.test",
+		Role:      "reader",
+		AccountId: "self",
 	})
 
 	if !res.OK {
@@ -484,7 +500,9 @@ func TestTheInvitationLinkNeverEntersTheAuditTrail(t *testing.T) {
 			svc, _, audit, _ := newIssuingService(t, tc.failure)
 
 			res := svc.IssueUserInvitation(ctxAs(auth.RoleOwner), UserInvitation{
-				Email: "invitee@example.test",
+				Email:     "invitee@example.test",
+				Role:      "reader",
+				AccountId: "self",
 			})
 			if res.InvitationURL == "" {
 				t.Fatal("no link was issued, so this test would pass vacuously")

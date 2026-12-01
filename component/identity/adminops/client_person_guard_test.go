@@ -141,7 +141,10 @@ func TestAnUnreadableAccountMintsNothing(t *testing.T) {
 // account when they accept, so it is the account's managers' to send: the
 // account's own group and a custom group tied to it alike. A group of no
 // account and the primary account's group are judged as before, without the
-// question.
+// question. Every invitation names its account (client approval, Task E1): an
+// invitation carrying the account's own group names it by that group, and the
+// others name it, the client for its custom group and the primary account for
+// a group of none.
 func TestAnInvitationIntoAClientsGroupNeedsItsManager(t *testing.T) {
 	groups := []map[string]any{
 		group("acct-client", "client", "account", "active"),
@@ -152,6 +155,7 @@ func TestAnInvitationIntoAClientsGroupNeedsItsManager(t *testing.T) {
 	refusesClient := clientAnswers{accountsNotManaged: map[string]bool{"client": true}}
 	for _, tc := range []struct {
 		name    string
+		account string
 		carries []string
 		answers clientAnswers
 		hooked  bool
@@ -159,13 +163,13 @@ func TestAnInvitationIntoAClientsGroupNeedsItsManager(t *testing.T) {
 		asked   []string
 	}{
 		{name: "the client's own group, not its manager", carries: []string{"acct-client"}, answers: refusesClient, hooked: true, refused: true, asked: []string{"client"}},
-		{name: "a custom group of the client, not its manager", carries: []string{"client-reviewers"}, answers: refusesClient, hooked: true, refused: true, asked: []string{"client"}},
+		{name: "a custom group of the client, not its manager", account: "client", carries: []string{"client-reviewers"}, answers: refusesClient, hooked: true, refused: true, asked: []string{"client"}},
 		{name: "behind a group that needs no manager", carries: []string{"loose", "acct-client"}, answers: refusesClient, hooked: true, refused: true, asked: []string{"client"}},
 		{name: "the client's own group, its manager", carries: []string{"acct-client", "client-reviewers"}, hooked: true, asked: []string{"client", "client"}},
-		{name: "a group of no account", carries: []string{"loose"}, answers: refusesClient, hooked: true},
+		{name: "a group of no account", account: "self", carries: []string{"loose"}, answers: refusesClient, hooked: true},
 		{name: "the primary account's group", carries: []string{"acct-self"}, answers: refusesClient, hooked: true},
 		{name: "the client's group, an engine that cannot say", carries: []string{"acct-client"}, refused: true},
-		{name: "a group of no account, an engine that cannot say", carries: []string{"loose"}},
+		{name: "a group of no account, an engine that cannot say", account: "self", carries: []string{"loose"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			eng := &membershipEngine{groups: groups, clientAnswers: tc.answers}
@@ -175,7 +179,7 @@ func TestAnInvitationIntoAClientsGroupNeedsItsManager(t *testing.T) {
 			}
 
 			res := svc.IssueUserInvitation(ctxAs(auth.RoleOwner), UserInvitation{
-				Email: "invitee@example.test", Role: "reader", GroupIds: tc.carries,
+				Email: "invitee@example.test", Role: "reader", GroupIds: tc.carries, AccountId: tc.account,
 			})
 
 			require.Equal(t, tc.asked, eng.askedAccount, "the engine is asked about a client account's groups only")
