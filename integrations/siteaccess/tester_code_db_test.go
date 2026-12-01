@@ -165,6 +165,7 @@ func TestCallsTestersCodesAreForClusterOwners(t *testing.T) {
 	operator := actorContext(w.operator, auth.RoleOwner)
 	developer := "ac-developer-" + w.suffix
 	w.principal(developer, auth.RoleDeveloper)
+	w.place(developer)
 	dev := actorContext(developer, auth.RoleDeveloper)
 	calls := w.callsSite("ac-calls", nil)
 

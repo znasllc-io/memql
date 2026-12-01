@@ -151,13 +151,40 @@ func TestACSSendReceiptReconcilesOnAnotherReplicaWithoutReposting(t *testing.T) 
 	if _, err = engines[0].Execute(owner, `insert("v1:email:sendOperation", id="forged", payload={"accountId":"self","status":"succeeded","nextPollAt":"2026-10-01T00:00:00Z","encryptedValue":"forged"})`); err == nil {
 		t.Fatal("raw owner forged provider receipt")
 	}
-	// A developer who does not own this client is accounts staff: since
-	// 68edabfcd, developers and owners view and manage every client account
-	// (owner's direction, 2026-11-10; accountsStaff in component/memql), and
-	// Azure setup is for owners and developers. Before it, the only thing that
-	// refused this developer was the account row's rank tier hiding an
-	// owner-created account, the bug that change fixed. So staff read the
-	// receipts, still without a recipient address or a delivery state.
+	// A developer who does not own this client reads its receipts once the account has
+	// placed them (push B: primary staff are in a client account only through a place
+	// its owner gave; since 68edabfcd they no longer view every client account), and
+	// Azure setup is for owners and developers. So staff read the receipts, still
+	// without a recipient address or a delivery state. The place is written directly:
+	// a stored developer row, the account's own group and an active membership with
+	// origin "creator", which the boundary counts without an approver.
+	staffUser := account + "-staff"
+	for _, row := range []struct {
+		id, concept string
+		payload     map[string]any
+	}{
+		{"v1:identity:user:" + staffUser, "v1:identity:user", map[string]any{"displayName": staffUser, "primaryEmail": staffUser + "@example.test", "role": "developer", "active": true}},
+		{"v1:identity:group:acct-" + account, "v1:identity:group", map[string]any{"name": account, "ownerUserId": "", "kind": "account", "accountId": "v1:accounts:account:" + account, "status": "active"}},
+		{"v1:identity:groupMembership:acct-" + account + "-" + staffUser, "v1:identity:groupMembership", map[string]any{
+			"groupId": "v1:identity:group:acct-" + account, "userId": "v1:identity:user:" + staffUser, "accountId": "v1:accounts:account:" + account,
+			"ownerUserId": "", "origin": "creator", "status": "active", "organizationRole": "developer"}},
+	} {
+		body, err := json.Marshal(row.payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.ExecContext(context.Background(), `INSERT INTO "MemoryNodes" (id,"createdAt","createdBy",concept,type,schema,payload,provenance) VALUES (?,?,'test-fixture',?,'object','{}',?,'{"kind":"system","name":"test-fixture"}')`,
+			row.id, time.Now().UTC().Truncate(time.Microsecond), row.concept, string(body)); err != nil {
+			t.Fatal(err)
+		}
+		id := row.id
+		t.Cleanup(func() { _, _ = db.ExecContext(context.Background(), `DELETE FROM "MemoryNodes" WHERE id = ?`, id) })
+	}
+	for _, concept := range []string{"v1:identity:group", "v1:identity:groupMembership"} {
+		for _, e := range engines {
+			e.InvalidateCacheForConcept(concept)
+		}
+	}
 	staff := auth.ContextWithAccess(context.Background(), &auth.AccessContext{UserId: account + "-staff", Role: auth.RoleDeveloper})
 	staffStatus, err := instances[0].handleAzureSetup(staff, map[string]any{"accountId": account, "action": "operations"}, 0)
 	if err != nil {
