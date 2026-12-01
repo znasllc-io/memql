@@ -58,16 +58,22 @@ func unattendedCallSites(data string) []int {
 // calls it by necessity and runs nowhere a client's rows live.
 func TestOnlyTheServersOwnEntryPointsMarkUnattendedWork(t *testing.T) {
 	allowed := map[string]bool{
-		"component/auth/unattended.go":          true, // the definition
-		"component/server/shopper_handler.go":   true, // a shopper's form on a deployable
-		"component/server/access_handler.go":    true, // an access-code call on a deployable
-		"component/campaigns/azure_feedback.go": true, // the record of a provider bounce
+		"component/auth/unattended.go":        true, // the definition
+		"component/server/shopper_handler.go": true, // a shopper's form on a deployable
+		"component/server/access_handler.go":  true, // an access-code call on a deployable
 		// Task B9 (part B9a), decided for the owner and reported to him: a
 		// pipeline's and a package's own work in its owner's name, each
 		// through its component's one borrow (ownerContext), which lists every
 		// caller and where its account comes from.
 		"component/pipelinerun/store_dsl.go": true,
 		"component/packages/store.go":        true,
+		// Task B9 (part B9b), decided for the owner and reported to him: a
+		// campaign's, a series', a journey's, a welcome's and a sent email's
+		// own work in its owner's name, through the package's one borrow
+		// (ownerActorContext), which lists every caller and where its account
+		// comes from. The record of a provider bounce, which Task B4 marked in
+		// azure_feedback.go, now marks through it too.
+		"component/campaigns/worker.go": true,
 	}
 
 	out, err := exec.Command("git", "ls-files", "--", "*.go").Output()

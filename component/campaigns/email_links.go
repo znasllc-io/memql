@@ -118,7 +118,9 @@ func (handler *EmailLinkHandler) ServeHTTP(rw http.ResponseWriter, r *http.Reque
 		defer h.finishChoice()
 		h.store = NewStore(emailPageGateEngine{Engine: h.store.engine, hold: hold})
 	}
-	owner := memql.ContextWithFreshRead(ownerActorContext(r.Context(), p.OwnerUserID))
+	// The account the link was signed for marks the borrow: the server's own
+	// word, verified above (ownerActorContext).
+	owner := memql.ContextWithFreshRead(ownerActorContext(r.Context(), p.OwnerUserID, p.AccountID))
 	organization := h.organizationRead(r.Context())
 	recipient, found, err := h.store.RecipientByID(owner, p.RecipientID)
 	if err != nil {
