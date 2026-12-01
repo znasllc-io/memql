@@ -23,9 +23,14 @@ func TestTheSameSourceCannotBeAddedTwice(t *testing.T) {
 	eng, _, _ := sharedReadMergeEngine(t)
 	suffix := uniqueSuffix("pkg-source")
 	repo := "https://github.com/acme/widget-" + suffix
-	caller := userSiteCtx("user-pkg-" + suffix)
 	account := "package-unique-account-" + suffix
-	seedAccountOwnedBy(t, eng, "unique-operator-"+suffix, auth.RoleOwner, account, "Uniqueness test account")
+	// The callers are members of the account that registers the source, as in
+	// the package tests beside this one. A primary developer in no account, the
+	// actor this test used before client approval (step 1), no longer reaches a
+	// client account it was never placed in, and who acts is not what this test
+	// is about.
+	installSiteOrganizationCapabilities(t)
+	caller := siteOrganizationMemberCtx(t, eng, "user-pkg-"+suffix, account)
 
 	first := map[string]any{
 		"packageId": "pkg-first-" + suffix, "name": "acme", "sourceKind": "repo", "accountId": account, "repoUrl": repo, "repoRef": "main",
@@ -35,7 +40,7 @@ func TestTheSameSourceCannotBeAddedTwice(t *testing.T) {
 	}
 
 	// The same owner and authorization path cannot register a spelling variant twice.
-	other := userSiteCtx("user-pkg-other-" + suffix)
+	other := siteOrganizationMemberCtx(t, eng, "user-pkg-other-"+suffix, account)
 	second := map[string]any{
 		"packageId": "pkg-second-" + suffix, "name": "acme again", "sourceKind": "repo", "accountId": account,
 		"repoUrl": strings.ToUpper(repo) + ".git", "repoRef": " main ",
