@@ -812,7 +812,11 @@ func (s *Store) SuppressionByDigest(ctx context.Context, digest string) (Suppres
 // --- writes -------------------------------------------------------------
 
 // EnqueueSend creates (or re-creates) the send job for a campaign.
-// clusterOwner-tier.
+// clusterOwner-tier and @serverOnly, so it is stamped with internal origin
+// here: no caller writes the queue, because the drain carries a job out under
+// the owner and account it names (enqueueCampaignSend's comment says why the
+// tier alone is not enough, and names the three callers, each of which takes
+// the owner and account off a campaign row it holds).
 //
 // job.Status selects between the two ways a job comes into existence
 // (memql#3459): empty or "queued" for a send starting now, "scheduled" for
@@ -850,7 +854,7 @@ func (s *Store) EnqueueSend(ctx context.Context, job SendJob) error {
 	if err != nil {
 		return err
 	}
-	return s.exec(ctx, "mutation "+rendered)
+	return s.execServerOnly(ctx, "mutation "+rendered)
 }
 
 // SendJobPatch is the set of send-job fields a caller means to change.
@@ -875,7 +879,9 @@ type SendJobPatch struct {
 	RosterOutstanding *bool
 }
 
-// UpdateJob stamps a patch onto a send job. clusterOwner-tier.
+// UpdateJob stamps a patch onto a send job. clusterOwner-tier and @serverOnly,
+// stamped here for EnqueueSend's reason: a caller who could write it could
+// re-queue a job the drain would then resume.
 func (s *Store) UpdateJob(ctx context.Context, sendJobID string, patch SendJobPatch) error {
 	args := []arg{{"sendJobId", sendJobID}}
 	if patch.VersionTime != nil {
@@ -892,7 +898,7 @@ func (s *Store) UpdateJob(ctx context.Context, sendJobID string, patch SendJobPa
 	args = appendTime(args, "throttledUntil", patch.ThrottledUntil)
 	args = appendStr(args, "rosterCursor", patch.RosterCursor)
 	args = appendBool(args, "rosterOutstanding", patch.RosterOutstanding)
-	return s.exec(ctx, call("mutation", "updateSendJob", args...))
+	return s.execServerOnly(ctx, call("mutation", "updateSendJob", args...))
 }
 
 // Delivery is one per-recipient outcome to record.
@@ -1579,7 +1585,9 @@ func (s *Store) exec(ctx context.Context, q string) error {
 // execServerOnly runs one @serverOnly mutation with internal origin stamped
 // INLINE, as the argument to the single Execute that needs it (memql#4820).
 //
-// Only the nine @serverOnly writers come through here, plus platform's
+// Only @serverOnly writers come through here (serverOnlyWrites in
+// server_only_origin_test.go pins each one this store issues, the send queue's
+// enqueueCampaignSend and updateSendJob among them), plus platform's
 // updateInboundRequestStatus, which the feedback ingester stamps on a row it
 // has just worked (feedback_ingest.go, SetInboundStatus). The stamp is what the
 // engine's gate looks for, so without it the call does not degrade -- it fails
