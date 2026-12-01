@@ -58,8 +58,8 @@ import (
 // Postgres-gated like the rest of the package: MEMQL_REQUIRE_DB=1 turns a skip into a
 // failure. These need no database: TestLongTranscriptSplitsIntoNumberedParts,
 // TestThePassSendsThroughTheInstallationsEmail, TestTranscriptAttemptDueTakesHalfAPassOfSlack,
-// TestOnlyARefusalAboutTheMessageOrTheRecipientEndsACopy, TestTheSendHalfStartsWithTheOldestCopy
-// and the first half of TestTranscriptMailBody.
+// TestOnlyARefusalAboutTheMessageOrTheRecipientEndsACopy, TestTheSendHalfStartsWithTheOldestCopy,
+// TestARemovalIsAtOrBeforeTheVersionThatRecordedIt and the first half of TestTranscriptMailBody.
 
 // transcriptMailbox records every message it is handed. fail decides what the provider
 // answers for a message (nil: accepted); lost, when it answers true for a message the provider
@@ -1516,6 +1516,21 @@ func TestTheSendHalfStartsWithTheOldestCopy(t *testing.T) {
 		}
 	}
 	require.Equal(t, []string{"room-b/b-left-waiting", "room-a/a-new", "room-a/a-retried", "room-c/c-due-later"}, order)
+}
+
+// TestARemovalIsAtOrBeforeTheVersionThatRecordedIt: transcriptRemovalAtOrBefore, which needs no
+// database. A removal's time keeps nanoseconds while a state version is a microsecond, so the
+// version that recorded a removal can read a little before the removal's own time; the mark
+// compares them to the microsecond, or that removal would never be marked (M3 of the final engine
+// review).
+func TestARemovalIsAtOrBeforeTheVersionThatRecordedIt(t *testing.T) {
+	at := time.Date(2026, 12, 1, 14, 0, 0, 123456789, time.UTC)
+	version := memql.VersionTimeAfter(time.Time{}, at)
+	require.True(t, at.After(version), "the version that recorded the removal reads before its time")
+	require.True(t, transcriptRemovalAtOrBefore(transcriptRemoval{At: at}, version), "a removal is at or before the version that recorded it")
+	require.True(t, transcriptRemovalAtOrBefore(transcriptRemoval{At: at.Add(-time.Second)}, version))
+	require.True(t, transcriptRemovalAtOrBefore(transcriptRemoval{}, version), "a removal with no recorded time")
+	require.False(t, transcriptRemovalAtOrBefore(transcriptRemoval{At: version.Add(time.Microsecond)}, version), "a removal recorded after the version")
 }
 
 // TestTranscriptAttemptDueTakesHalfAPassOfSlack: the bounds of transcriptAttemptDue, which needs

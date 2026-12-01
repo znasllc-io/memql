@@ -1264,7 +1264,7 @@ func (s *Service) markTranscriptPurged(ctx context.Context, site, roomID string,
 		var undecided []transcriptRemoval
 		for i, r := range t.Removals {
 			switch {
-			case r.Purged || r.At.After(stateVersion):
+			case r.Purged || !transcriptRemovalAtOrBefore(r, stateVersion):
 			case unchanged || gone[r.KeyID]:
 				t.Removals[i].Purged = true
 				marked++
@@ -1301,6 +1301,16 @@ func (s *Service) markTranscriptPurged(ctx context.Context, site, roomID string,
 	}
 	more, _, err := mark(gone)
 	return marked + more, err
+}
+
+// transcriptRemovalAtOrBefore is whether a removal's recorded time is at or before a state version,
+// compared to the microsecond. A version is a microsecond (memql.VersionTimeAfter truncates, and
+// the database keeps microseconds), while At keeps the recorder's nanoseconds: a removal recorded
+// in version V itself can read a few hundred nanoseconds after V, and compared exactly it would
+// never be marked, keeping its transcript due for good. Truncated, every removal a version holds
+// is at or before it, since its own version is at or after its time truncated.
+func transcriptRemovalAtOrBefore(r transcriptRemoval, version time.Time) bool {
+	return !r.At.UTC().Truncate(time.Microsecond).After(version)
 }
 
 // transcriptWordsGone is whether no saved segment of the Callkey key with a sequence up to
