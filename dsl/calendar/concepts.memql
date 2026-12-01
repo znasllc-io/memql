@@ -10,6 +10,11 @@
 // Per-user authz: every calendarEvent carries ownerUserId; queries
 // self-scope on actor.userId, mutations stamp ownerUserId from
 // actor.userId. A caller can never read or write another user's events.
+//
+// The one exception is accountCalendarEvent, a client account's SHARED
+// calendar: its events belong to the account they were published to, and the
+// engine's own rule decides who reads and writes them, everybody who currently
+// has Calendar in that account (component/memql/account_calendar.go).
 
 use identity.concepts.{ user }
 
@@ -81,4 +86,23 @@ concept booking {
   @relationship(type="parent", field="ownerUserId", target=user, direction="outgoing")
   @relationship(type="references", field="hoursId", target=bookingHours, direction="outgoing")
   @relationship(type="references", field="rescheduledToId", target=booking, direction="outgoing")
+}
+
+/// An event deliberately created in a client account calendar. The account and author are fixed at creation.
+@displayCard(primary="title", secondary="startsAt", tertiary="location", status="source")
+@rowAuthz(owner="ownerUserId", clusterOwner, account="accountId")
+@belongsTo(account, stated)
+concept accountCalendarEvent {
+  accountId   string! @description("Client account that shares this event.")
+  ownerUserId string! @description("Person who created the event in this account.")
+  title       string!
+  startsAt    datetime!
+  endsAt      datetime
+  allDay      bool
+  location    string
+  notes       string
+  recurrence  string
+  source      enum("native")!
+  deleted     bool
+  @relationship(type="parent", field="ownerUserId", target=user, direction="outgoing")
 }

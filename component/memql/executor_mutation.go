@@ -979,7 +979,11 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 	// commit store the earlier's stale read: a removed code live again, or the
 	// digest an operator just replaced back in force (measured in review at
 	// 65 to 123 of 200 rounds). The fence makes the loser fail loudly instead.
-	if (len(rowVersionFences(ctx)) > 0 || conceptMeta.Name == "v1:knowledge:documentChunk" || conceptMeta.Name == "v1:identity:user" || memorynodes.HasLiveness(conceptMeta.Name) || conceptMeta.Name == inboundRequestConcept || conceptMeta.Name == siteAccessCodeConcept) && id != "" {
+	// An event of a shared account calendar is edited by any of the account's
+	// Calendar users, on any replica, through a read-merge of the whole row:
+	// two edits racing would let the later commit restore what the earlier
+	// changed, so it is fenced too (account_calendar.go).
+	if (len(rowVersionFences(ctx)) > 0 || conceptMeta.Name == "v1:knowledge:documentChunk" || conceptMeta.Name == "v1:identity:user" || memorynodes.HasLiveness(conceptMeta.Name) || conceptMeta.Name == inboundRequestConcept || conceptMeta.Name == siteAccessCodeConcept || conceptMeta.Name == accountCalendarConcept) && id != "" {
 		var err error
 		ctx, err = e.fenceWriteTarget(ctx, conceptMeta.Name, id)
 		if err != nil {
@@ -1404,6 +1408,16 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 	}
 	if conceptMeta.Name == calendarEventConcept {
 		if err := e.validateCalendarEventWrite(ctx, id, organizationPrior, payload); err != nil {
+			return nil, meta, err
+		}
+	}
+	// THE SHARED CALENDAR'S WRITE RULE (account_calendar.go), on the final
+	// row: after the read-merge, the organization rules (which put the stored
+	// author back on an edit), the before-write hooks and the account stamp,
+	// so it judges the account and author that will be stored, for every
+	// writer, a raw insert onto an existing id and internal origin included.
+	if conceptMeta.Name == accountCalendarConcept {
+		if err := e.validateAccountCalendarEvent(ctx, organizationPrior, payload); err != nil {
 			return nil, meta, err
 		}
 	}

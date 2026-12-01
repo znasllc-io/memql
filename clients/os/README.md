@@ -1956,6 +1956,22 @@ uses the calendar's soft-delete mutation after confirmation. Callkey bookings ap
 as synced events and keep their scheduling controls in Callkey. Calendar's door is
 `read app:calendar`; its log viewer has the same admin floor as other app logs.
 
+Each client account also has a **shared calendar**. The Calendar selector in the
+agenda's head offers Personal calendar and every active client account whose
+calendar the person may open (`calendarAccountChoices`); with none to offer it is
+not shown. An event published to an account's calendar is seen by everybody who
+currently has Calendar in that account, and by no other person: somebody in the
+account (primary staff only where the account placed them) to whom Calendar is
+open there. For the account's own people Calendar must be among the account's
+apps and the apps it gave them; primary staff hold it by their own role, as they
+hold every app there, so the account's app list does not limit them. A Viewer reads
+and changes nothing; Add event, Edit and Delete appear only where the role allows
+them (`canWrite`, `canUpdate`, `canDelete`). Authorship gives no access: a person
+who loses Calendar or their place in the account no longer sees the events they
+published there. An event keeps the account and author it was published with. The
+primary account has no shared calendar, and personal events and Callkey bookings
+stay on the personal agenda. The engine's rule is `component/memql/account_calendar.go`.
+
 ## Email
 
 `apps/email/EmailApp.tsx` owns Overview, Campaigns, Automations, Audiences,

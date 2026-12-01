@@ -180,6 +180,18 @@ var tierDecidesTheRead = map[string]string{
 	"customerNoteForPropagation":        "memql#5757, as productContentForPropagation, over the Shopify-mirrored customer note.",
 	"companyLocationNoteForPropagation": "memql#5757, as productContentForPropagation, over the Shopify-mirrored company location note.",
 	"creditLimitForPropagation":         "memql#5757, as productContentForPropagation, over the Shopify-mirrored credit limit.",
+	// The shared account calendar's two reads (account_calendar.go). An event
+	// is shared with every Calendar user of the account it was published to,
+	// and the calendar's own read rule, ANDed onto every bound read of the
+	// kind beside the tier and the organization boundary, decides it for every
+	// person: an event is read only in an account whose calendar the reader
+	// may open, whoever published it. An owner conjunct would hide each event
+	// from every Calendar user of its account but its author. The test that
+	// fails if this is wrong is
+	// TestTheSharedCalendarIsReadAndWrittenByTheAccountsCalendarUsers
+	// (account_calendar_db_test.go).
+	"accountCalendarEventById":      "Shared account calendar: its own read rule and the organization boundary decide every row for every person; an owner conjunct would hide an event from the account's other Calendar users.",
+	"accountCalendarEventsInWindow": "Shared account calendar, as accountCalendarEventById, over one window of the selected account's calendar.",
 
 	"clientAccountsBrowse": "memql#5598: the mandatory organization boundary admits accounts to their authorized members, including peer-authored records, and rejects foreign organizations. TestAccountsAndGroupsBrowsePreserveOrganizationMembershipDB proves both sides before pagination.",
 	"groupsBrowse":         "memql#5598: the mandatory organization boundary admits an organization's groups to its members, including peer-authored records, and rejects foreign organizations. TestAccountsAndGroupsBrowsePreserveOrganizationMembershipDB proves both sides before pagination.",

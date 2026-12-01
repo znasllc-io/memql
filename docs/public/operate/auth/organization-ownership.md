@@ -65,6 +65,7 @@ send) keeps running in their name because it is marked for the organization
 | Knowledge domains | Public knowledge catalog; the organization tag is classification, not private ownership. |
 | Compose resources and work goals | Optional account lists classify work while retaining their existing user ownership and access contracts. |
 | Personal notes, tasks, calendar, profile, passkeys, sessions and tokens | Personal ownership and existing access rules. |
+| A client account's shared calendar | One required client account on creation; the event's account and author never change. It is read and changed only by people who currently have Calendar in that account (`component/memql/account_calendar.go`). |
 | Fleet, cluster infrastructure, providers, system settings and role definitions | Cluster administration; organization membership does not grant access. |
 
 For client campaigns, select a sender identity owned by that organization. The

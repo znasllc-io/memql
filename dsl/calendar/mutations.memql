@@ -1,5 +1,8 @@
 // Native events belong to the caller. The engine checks the existing row's owner
 // before merging each write. A linked booking projection is server-managed.
+// An event of a client account's shared calendar (accountCalendarEvent*) belongs
+// to that account: the engine holds every write of it to the calendar's rule
+// (component/memql/account_calendar.go).
 
 /// Create a native calendar event owned by the authenticated caller. ownerUserId is stamped from
 /// actor.userId (caller-scoped write); createdAt + createdBy are engine-stamped row intrinsics (NOT
@@ -202,5 +205,69 @@ mutation booking rescheduleBooking {
     ownerUserId: actor.userId
     status: "rescheduled"
     rescheduledToId: args.rescheduledToId
+  }
+}
+
+/// Add a native event to the selected client account calendar.
+@actor
+mutation accountCalendarEvent createAccountCalendarEvent {
+  args {
+    accountId string!
+    eventId string
+    title string!
+    startsAt datetime!
+    endsAt datetime
+    allDay bool
+    location string
+    notes string
+    recurrence string
+  }
+  insert {
+    accept { title, startsAt, endsAt, location, notes, recurrence }
+    stamp {
+      id: args.eventId
+      accountId: args.accountId
+      ownerUserId: actor.userId
+      allDay: args.allDay ?? false
+      source: "native"
+      deleted: false
+    }
+  }
+}
+
+// `ownerUserId: actor.userId` overlays the splatted payload, as on every
+// organization-owned update, so the payload can never name an author
+// (memql#2988's forging hole). It does not make the editor the author: the
+// engine puts the stored author back on every edit of an event recorded under
+// an account, and refuses one that would change it (account_calendar.go).
+//
+/// Change the event in place. Its account and original author are immutable.
+@actor
+mutation accountCalendarEvent updateAccountCalendarEvent {
+  args {
+    accountId string!
+    eventId string!
+    payload object!
+  }
+  update {
+    accept { accountId, payload }
+    stamp {
+      id: args.eventId
+      ownerUserId: actor.userId
+    }
+  }
+}
+
+/// Remove the event from its client calendar.
+@actor
+mutation accountCalendarEvent deleteAccountCalendarEvent {
+  args {
+    accountId string!
+    eventId string!
+  }
+  update {
+    id: args.eventId
+    accountId: args.accountId
+    deleted: true
   }
 }
