@@ -13,6 +13,7 @@ import {
 } from "../../kit";
 import type { UpdateAccountState } from "./actions";
 import { AccountFrontDoorStop } from "./AccountFrontDoorStop";
+import { accountRefusalSentence } from "./refusals";
 import type { FrontDoorRow } from "./frontDoor";
 import { accountIsSelf, accountName, domainIsVerified, type AccountRow } from "./rows";
 
@@ -189,7 +190,7 @@ export function AccountDomainRail({
               sentence={
                 update.error.includes("domain_not_verified")
                   ? "This domain is not proven yet."
-                  : "Joining was not changed."
+                  : accountRefusalSentence(update.error) || "Joining was not changed."
               }
               next={
                 update.error.includes("domain_not_verified")

@@ -36,14 +36,20 @@ package memql
 // Every global cluster operator (admin rank and above) was a standing member of
 // every account-kind group, and account-scoped roles never inherited it. Since
 // client approval (docs/superpowers/specs/2026-11-28-client-approval-and-required-accounts-design.md,
-// step 1) a PERSON with such a role reaches the primary account and the client
-// accounts that admitted them, read from rows on every request
-// (resolveAccountScope's first branch, client_boundary.go). The rule remains
-// for whoever the client boundary does not judge: the cluster acting for
-// itself, the operator credential and the server's own owner-role actors.
-// Their scope resolves to `everyAccount`, which lowers to "the account field is
-// present and non-empty" rather than to a list, so it costs no membership read
-// and never goes stale.
+// step 1) a PERSON with such a role reaches their allowed set: the primary
+// account, the client accounts that admitted them, read from rows on every
+// request, and the account their work is marked for
+// (resolveAccountScope's first branch, approvedOperatorAccounts in
+// client_boundary.go; TestAPrimaryPersonsScopeIsThePrimaryAccountAndTheAccountsTheyAreIn).
+// There is no switch: the rule is on wherever this code runs. It remains for
+// whoever the client boundary does not judge: the cluster acting for itself,
+// the operator credential and the server's own owner-role actors
+// (TestTheClusterActingKeepsEveryAccount). Their scope resolves to
+// `everyAccount`, which lowers to "the account field is present and non-empty"
+// rather than to a list, so it costs no membership read and never goes stale.
+// The operator credential keeping every account is deliberate and stated, not
+// solved: it is how the cluster is operated
+// (docs/public/operate/auth/operator-credential.md).
 
 import (
 	"context"
@@ -99,6 +105,17 @@ type AccountScopeExpression struct {
 	// the rule's own cache term (unplacedFingerprint) and not for the account
 	// grant's.
 	UnplacedConcept string
+	// CalendarConcept makes the node the SHARED CALENDAR'S READ RULE
+	// (account_calendar.go): it names v1:calendar:accountCalendarEvent, and
+	// lowers to calendarReadPredicate for the caller. Every other field is
+	// ignored. Like the two nodes above it is AND-ed onto a read and is its
+	// own kind of node to the plan key: treeHasAccountScope answers false for
+	// it and treeHasCalendarRule answers true, so the read's key carries the
+	// calendar's own term (calendarFingerprint). It binds every person, a
+	// client's own member as much as primary staff, which is why it is not
+	// the boundary's node: that one lowers to true for anybody the boundary
+	// does not judge.
+	CalendarConcept string
 	// Field is the payload property naming the row's account, as declared
 	// in `@rowAuthz(..., account="<field>")`.
 	OwnerField   string
@@ -154,7 +171,9 @@ type accountScope struct {
 	// carries both: an account field may be an outgoing @relationship and
 	// is then stored canonical, while every client speaks the bare id.
 	accounts map[string]struct{}
-	// everyAccount is the STAFF rule (D6). When set, `accounts` is empty
+	// everyAccount is the STAFF rule (D6), which since client approval only
+	// the cluster acting for itself gets (the operator credential, the
+	// server's own actors), never a person. When set, `accounts` is empty
 	// and meaningless -- the actor reaches every TIED row, and no untied
 	// one.
 	everyAccount bool
@@ -881,11 +900,12 @@ func (e *MemQLEngine) lowerAccountScopeWith(ctx context.Context, expr Expression
 // them. The rule's node for rows with no account is not one either
 // (UnplacedConcept, treeHasUnplacedRule), for the same reason: it rides on
 // every kind the rule covers and keys reads by its own term
-// (unplacedFingerprint).
+// (unplacedFingerprint). Nor is the shared calendar's node (CalendarConcept,
+// treeHasCalendarRule), which keys its reads by calendarFingerprint.
 func treeHasAccountScope(expr ExpressionNode) bool {
 	switch n := expr.(type) {
 	case *AccountScopeExpression:
-		return n.ContentConcept == "" && n.UnplacedConcept == ""
+		return n.ContentConcept == "" && n.UnplacedConcept == "" && n.CalendarConcept == ""
 	case *LogicalExpression:
 		return treeHasAccountScope(n.Left) || treeHasAccountScope(n.Right)
 	case *NotExpression:
@@ -896,12 +916,12 @@ func treeHasAccountScope(expr ExpressionNode) bool {
 }
 
 // treeHasClientBoundary reports whether a tree carries a client boundary node
-// (AccountScopeExpression.ContentConcept): one of the two kinds of node
+// (AccountScopeExpression.ContentConcept): one of the three kinds of node
 // treeHasAccountScope leaves out, found by the same walk; the rule's node for
-// rows with no account is the other (treeHasUnplacedRule). So every symbolic
-// account node is counted by exactly one of the three. A tree that carries one
-// must be lowered before it reaches the SQL compiler, as a tree with an
-// account node must.
+// rows with no account (treeHasUnplacedRule) and the shared calendar's node
+// (treeHasCalendarRule) are the others. So every symbolic account node is
+// counted by exactly one of the four. A tree that carries one must be lowered
+// before it reaches the SQL compiler, as a tree with an account node must.
 func treeHasClientBoundary(expr ExpressionNode) bool {
 	switch n := expr.(type) {
 	case *AccountScopeExpression:
@@ -964,13 +984,19 @@ func treeHasAccountInRow(expr ExpressionNode) bool {
 // gate evaluates (contentRowAllowed), and the peer-privacy term below is not
 // applied to it. Nor is the rule's node for rows with no account
 // (UnplacedConcept): it lowers to the kind's rule for this caller, the
-// expression the row gate's wrappers evaluate (unplacedRowAllowed).
+// expression the row gate's wrappers evaluate (unplacedRowAllowed). Nor is the
+// shared calendar's node (CalendarConcept): it lowers to the calendar's read
+// rule for this caller, the expression the row gate evaluates
+// (calendarRowAllowed).
 func (e *MemQLEngine) accountScopeComparison(ctx context.Context, n *AccountScopeExpression) ExpressionNode {
 	if n.ContentConcept != "" {
 		return e.scopedContentPredicate(ctx, n.ContentConcept)
 	}
 	if n.UnplacedConcept != "" {
 		return e.scopedUnplacedPredicate(ctx, n.UnplacedConcept)
+	}
+	if n.CalendarConcept != "" {
+		return e.calendarReadPredicate(ctx)
 	}
 	return e.privateAccountPredicate(ctx, n.OwnerField, n.Field, e.accountScopeComparisonBase(ctx, n))
 }
@@ -1126,8 +1152,8 @@ var accountBlankRunes = func() string {
 // at all -- the staff rule's "present and non-empty".
 //
 // An EMPTY string and an EMPTY list are untied, not tied-to-nothing. A row
-// that names no client is the operator's own work, and handing it to every
-// developer because they are staff of every client would widen the staff rule
+// that names no client is the operator's own work, and handing it to whoever
+// holds the staff rule because it reaches every client would widen the rule
 // past what it says.
 func accountValueIsTied(value any) bool {
 	switch v := value.(type) {

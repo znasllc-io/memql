@@ -76,6 +76,12 @@ type UserInvitationInput struct {
 	// optional; the template has a default colour and omits the logo block.
 	BrandPrimaryColor string
 	BrandLogoDataURI  string
+	// AccountName and AccountRole are the account an invitation names and the
+	// role it gives there (client approval design, steps 2 and 4). With an
+	// AccountRole the message says which account and as what (accountSentence);
+	// with none it is worded exactly as before, AccountName unused.
+	AccountName string
+	AccountRole string
 }
 
 // SendUserInvitation delivers the invitation email through the same integration
@@ -156,14 +162,52 @@ func inviterSentence(inviterName, brand string) string {
 	return fmt.Sprintf("%s has invited you to join %s.", strings.TrimSpace(inviterName), brand)
 }
 
+// accountSentence says what an invitation that names an account role is for:
+// "{Inviter} invited you to {Brand} as the owner of {Account}." for Owner, and
+// "... to join {Account} as {Role}." otherwise (client approval design, steps
+// 2 and 4). It REPLACES the inviter's and the role's sentences rather than
+// joining them: the cluster role such an invitation carries (a viewer of the
+// cluster, for a client account) is not what the person is invited to, and
+// "you will join with the viewer role" beside "as the owner of Acme" would
+// tell them the opposite.
+//
+// The account's name is somebody's own text, so it goes through typed, the
+// account notices' rule (account_notice.go): one line, bounded, and anything a
+// mail client would turn into a link removed. The invitation's own link stays
+// the message's only one, which is what its recipient has been taught to look
+// for.
+func accountSentence(in UserInvitationInput) string {
+	account := typed(in.AccountName)
+	if account == "" {
+		account = "an account"
+	}
+	invited := "You have been invited to " + in.BrandName
+	if inviter := strings.TrimSpace(in.InviterName); inviter != "" {
+		invited = inviter + " invited you to " + in.BrandName
+	}
+	if strings.EqualFold(strings.TrimSpace(in.AccountRole), "owner") {
+		return fmt.Sprintf("%s as the owner of %s.", invited, account)
+	}
+	return fmt.Sprintf("%s to join %s as %s.", invited, account, roleWord(in.AccountRole))
+}
+
+// namesAccountRole reports whether the message is an account-role invitation's.
+func (in UserInvitationInput) namesAccountRole() bool {
+	return strings.TrimSpace(in.AccountRole) != ""
+}
+
 // buildInvitationText assembles the plain-text body. Email clients always have
 // a text alternative even when they render HTML.
 func buildInvitationText(in UserInvitationInput) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "You have been invited to %s\n\n", in.BrandName)
-	b.WriteString(inviterSentence(in.InviterName, in.BrandName))
-	b.WriteString(" ")
-	b.WriteString(roleSentence(in.Role))
+	if in.namesAccountRole() {
+		b.WriteString(accountSentence(in))
+	} else {
+		b.WriteString(inviterSentence(in.InviterName, in.BrandName))
+		b.WriteString(" ")
+		b.WriteString(roleSentence(in.Role))
+	}
 	if exp := expirySentence(in.ExpiresAt); exp != "" {
 		b.WriteString(" ")
 		b.WriteString(exp)
@@ -183,14 +227,22 @@ func buildInvitationHTML(in UserInvitationInput) string {
 		color = "#4f46e5"
 	}
 	tmpl := template.Must(template.New("invite").Parse(htmlInvitationTemplate))
+	// The lead paragraph is the same words the text body opens with: the
+	// account's sentence alone, or the inviter's and the role's. Role is
+	// empty only for the first, and the template prints the space before it
+	// only when it is there, so the second renders byte for byte as before.
+	inviter, role := inviterSentence(in.InviterName, in.BrandName), roleSentence(in.Role)
+	if in.namesAccountRole() {
+		inviter, role = accountSentence(in), ""
+	}
 	var buf bytes.Buffer
 	_ = tmpl.Execute(&buf, map[string]any{
 		"BrandName": in.BrandName,
 		"LinkURL":   in.LinkURL,
 		"Color":     color,
 		"Logo":      in.BrandLogoDataURI,
-		"Inviter":   inviterSentence(in.InviterName, in.BrandName),
-		"Role":      roleSentence(in.Role),
+		"Inviter":   inviter,
+		"Role":      role,
 		"Expiry":    expirySentence(in.ExpiresAt),
 	})
 	return buf.String()
@@ -203,7 +255,7 @@ const htmlInvitationTemplate = `<!DOCTYPE html>
   <table cellpadding="0" cellspacing="0" border="0" align="center" width="520" style="background:#ffffff;border-radius:8px;padding:32px;">
     {{if .Logo}}<tr><td style="padding-bottom:16px;"><img src="{{.Logo}}" alt="{{.BrandName}}" style="max-height:40px;"></td></tr>{{end}}
     <tr><td style="font-size:20px;font-weight:600;color:#111827;padding-bottom:8px;">You have been invited to {{.BrandName}}</td></tr>
-    <tr><td style="font-size:14px;color:#374151;padding-bottom:16px;line-height:1.5;">{{.Inviter}} {{.Role}}</td></tr>
+    <tr><td style="font-size:14px;color:#374151;padding-bottom:16px;line-height:1.5;">{{.Inviter}}{{if .Role}} {{.Role}}{{end}}</td></tr>
     {{if .Expiry}}<tr><td style="font-size:14px;color:#374151;padding-bottom:24px;">{{.Expiry}}</td></tr>{{end}}
     <tr><td style="padding-bottom:24px;"><a href="{{.LinkURL}}" style="display:inline-block;padding:12px 20px;background:{{.Color}};color:#ffffff;text-decoration:none;border-radius:6px;font-weight:500;">Accept the invitation</a></td></tr>
     <tr><td style="font-size:12px;color:#6b7280;">If the button doesn't work, copy and paste this URL into your browser:<br><span style="word-break:break-all;color:#4b5563;">{{.LinkURL}}</span></td></tr>

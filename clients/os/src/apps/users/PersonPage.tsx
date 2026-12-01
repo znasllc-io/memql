@@ -265,66 +265,67 @@ export function PersonPage({
         {/* ---- groups ---- */}
         <Panel label={`Groups for ${name}`}>
           <Subhead meta={listCount(membershipRows?.snapshot)}>Groups</Subhead>
-          {isStaff(person, catalog) ? (
-            // THE STANDING STAFF RULE IS A RULE, NOT ROWS (epic memql#5165, D6).
-            // Developer rank and above are members of every account's group by
-            // rule, and no query returns those memberships -- so a list here
-            // would be either empty (wrong) or invented (worse). One sentence
-            // says the true thing.
-            <p className="os-caption">In every account's group, standing.</p>
-          ) : (
-            <>
-              <LiveList<MembershipRow>
-                source={membershipRows}
-                rowId={(m) => m.id}
-                fingerprint={(m) => `${m.groupId}|${m.status}|${m.origin}`}
-                label={`The groups ${name} is in`}
-                emptyText="In no groups yet. Adding somebody to a group is what lets them reach a client's work."
-                renderRow={(membership) => (
-                  <MembershipLine
-                    membership={membership}
-                    groups={groups}
-                    accounts={accounts}
-                    people={people}
-                    onRemove={() => void actions.groupMemberRemove(membership.groupId, person.id)}
-                    busy={actions.busyKey === membershipKey(membership.groupId, person.id)}
-                    removable={governable && canManageGroups}
-                  />
-                )}
+          {/* PRIMARY STAFF ARE IN THE PRIMARY ACCOUNT BY THEIR ROLE, AND IN A
+              CLIENT ACCOUNT ONLY WHERE THAT ACCOUNT COUNTS THEM (client approval,
+              step 1). They used to stand in every account's group by rule (D6),
+              so this panel drew one sentence instead of rows. Now their rows are
+              what places them in a client's account, so the rows are listed as
+              anybody's are. Whether a row counts is the account's own answer: a
+              client account's People lists a primary person only where it does
+              (component/memql/account_access.go, inAccount), so the sentence
+              points there rather than guessing per row. */}
+          {isPrimaryStaff(person, catalog) ? (
+            <p className="os-caption">In the primary account by their role. A client account counts them only where its People lists them.</p>
+          ) : null}
+          <LiveList<MembershipRow>
+            source={membershipRows}
+            rowId={(m) => m.id}
+            fingerprint={(m) => `${m.groupId}|${m.status}|${m.origin}`}
+            label={`The groups ${name} is in`}
+            emptyText="In no groups yet. Adding somebody to a group is what lets them reach a client's work."
+            renderRow={(membership) => (
+              <MembershipLine
+                membership={membership}
+                groups={groups}
+                accounts={accounts}
+                people={people}
+                onRemove={() => void actions.groupMemberRemove(membership.groupId, person.id)}
+                busy={actions.busyKey === membershipKey(membership.groupId, person.id)}
+                removable={governable && canManageGroups}
               />
-              {governable && canManageGroups ? (
-                adding ? (
-                  <FormRow>
-                    <GroupPicker
-                      groups={groups.filter(
-                        (g) => !held.some((m) => m.groupId === g.id && m.status === "active"),
-                      )}
-                      selected={[]}
-                      onChange={(next) => {
-                        const groupId = next[0];
-                        if (groupId === undefined) return;
-                        void actions.groupMemberAdd(groupId, person.id).then((ok) => {
-                          if (ok) setAdding(false);
-                        });
-                      }}
-                      label={`Groups to add ${name} to`}
-                      accountNameOf={(accountId) => accountLabel(accounts, accountId)}
-                      single
-                    />
-                    <Button onClick={() => setAdding(false)}>Cancel</Button>
-                  </FormRow>
-                ) : (
-                  // A `FormRow` around it, so the control HUGS its label rather
-                  // than stretching the panel's whole width: a Panel is a flex
-                  // column, so a bare button in one becomes a full-width bar
-                  // that reads as a banner rather than as an act.
-                  <FormRow>
-                    <Button onClick={() => setAdding(true)}>Add to a group</Button>
-                  </FormRow>
-                )
-              ) : null}
-            </>
-          )}
+            )}
+          />
+          {governable && canManageGroups ? (
+            adding ? (
+              <FormRow>
+                <GroupPicker
+                  groups={groups.filter(
+                    (g) => !held.some((m) => m.groupId === g.id && m.status === "active"),
+                  )}
+                  selected={[]}
+                  onChange={(next) => {
+                    const groupId = next[0];
+                    if (groupId === undefined) return;
+                    void actions.groupMemberAdd(groupId, person.id).then((ok) => {
+                      if (ok) setAdding(false);
+                    });
+                  }}
+                  label={`Groups to add ${name} to`}
+                  accountNameOf={(accountId) => accountLabel(accounts, accountId)}
+                  single
+                />
+                <Button onClick={() => setAdding(false)}>Cancel</Button>
+              </FormRow>
+            ) : (
+              // A `FormRow` around it, so the control HUGS its label rather
+              // than stretching the panel's whole width: a Panel is a flex
+              // column, so a bare button in one becomes a full-width bar
+              // that reads as a banner rather than as an act.
+              <FormRow>
+                <Button onClick={() => setAdding(true)}>Add to a group</Button>
+              </FormRow>
+            )
+          ) : null}
         </Panel>
 
         {/* ---- sign-in ---- */}
@@ -384,17 +385,17 @@ export function PersonPage({
 }
 
 /**
- * Whether the standing-staff rule covers this person.
- *
- * Developer (300) and above are members of every account's group by rule, and
- * developer OUTRANKS admin here -- the ladder's own ordering, which the shell
- * reads from the cluster rather than carrying its own copy of.
+ * Whether this person is primary staff: their role is unscoped and at admin rank
+ * or above (the engine's auth.IsClusterOperator), which holds a role in the
+ * primary account by rule. Read from the catalog the cluster sends, never from a
+ * ladder of the shell's own.
  */
-function isStaff(person: PersonRow, catalog: RoleCatalog): boolean {
+function isPrimaryStaff(person: PersonRow, catalog: RoleCatalog): boolean {
   const rung = roleRungOf(person.role);
-  const developer = catalog.roles.find((r) => r.slug === "developer");
-  if (rung === null || developer === undefined) return false;
-  return rung.rank >= developer.rank;
+  const admin = catalog.roles.find((r) => r.slug === "admin");
+  const role = catalog.roles.find((r) => r.slug === person.role || r.aliases.includes(person.role));
+  if (rung === null || admin === undefined || role === undefined) return false;
+  return role.accountId === "" && rung.rank >= admin.rank;
 }
 
 function accountLabel(accounts: readonly AccountRow[], accountId: string): string {

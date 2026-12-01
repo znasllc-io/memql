@@ -259,10 +259,11 @@ type EmailStatistics struct {
 // allowedAccounts is the scope a read covers: the organizations, as bare ids,
 // and whether it is every organization, the unattributed facts included.
 //
-//   - Staff (EveryAccount) who name nothing reach everything: every
-//     organization, and the facts older than organization attribution, which
-//     belong to none.
-//   - Staff who name organizations get those.
+//   - Whoever the account scope gives every account (EveryAccount: since
+//     client approval the cluster acting for itself, never a person) and names
+//     nothing reaches everything: every organization, and the facts older than
+//     organization attribution, which belong to none.
+//   - The same caller naming organizations gets those.
 //   - Anyone else gets the organizations they name that are in their grant,
 //     or their whole grant when they name none. One outside it is dropped,
 //     not refused (D11).
@@ -270,15 +271,17 @@ type EmailStatistics struct {
 // WHETHER ORGANIZATIONS WERE NAMED is the length of the list the caller sent,
 // blanks included (namedIDsArg), the website read's rule: a named list with
 // no usable id names no organization and reaches nothing, where reading it as
-// "none named" would hand staff every organization -- under the label of the
-// one they asked about -- and a member their whole grant.
+// "none named" would hand an every-account caller every organization -- under
+// the label of the one they asked about -- and a member their whole grant.
 func allowedAccounts(grant memql.AccessGrant, requested []string) (ids []string, everything bool) {
 	named := len(requested) > 0
 	if grant.EveryAccount && !named {
 		return nil, true
 	}
-	// Staff reach any organization they name; anyone else reaches their
-	// grant's. AccountIDs is empty for staff, and means "all" there.
+	// An every-account caller (since client approval the cluster acting for
+	// itself, never a person) reaches any organization it names; anyone else,
+	// primary staff included, reaches their grant's. AccountIDs is empty for
+	// an every-account caller, and means "all" there.
 	reach := map[string]bool{}
 	for _, id := range grant.AccountIDs {
 		if bare := memql.BareShortId(id); bare != "" {

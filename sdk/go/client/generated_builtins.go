@@ -838,10 +838,26 @@ func BranchRunBuild(args BranchRunArgs) string {
 	return b.String()
 }
 
+// CalendarAccountChoices -- Active client calendars the signed-in person can open.
+type CalendarAccountChoicesArgs struct {
+}
+
+// CalendarAccountChoices calls the engine builtin calendarAccountChoices.
+func (qc *QueryClient) CalendarAccountChoices(ctx context.Context, args CalendarAccountChoicesArgs) (*Result, error) {
+	call := CalendarAccountChoicesBuild(args)
+	return qc.executeNamed(ctx, "calendarAccountChoices", call)
+}
+
+func CalendarAccountChoicesBuild(args CalendarAccountChoicesArgs) string {
+	_ = args
+	return "builtin calendarAccountChoices()"
+}
+
 // CalendarOccurrencesInWindow -- A page of the signed-in owner's calendar occurrences, including events that started before the half-open window. The opaque cursor continues the same person's window.
 type CalendarOccurrencesInWindowArgs struct {
 	WindowStart string
 	WindowEnd   string
+	AccountId   string
 	Cursor      string
 }
 
@@ -861,6 +877,13 @@ func CalendarOccurrencesInWindowBuild(args CalendarOccurrencesInWindowArgs) stri
 	}
 	b.WriteString("windowEnd: ")
 	b.WriteString(quoteMemQL(args.WindowEnd))
+	if args.AccountId != "" {
+		if b.Len() > 36 {
+			b.WriteString(", ")
+		}
+		b.WriteString("accountId: ")
+		b.WriteString(quoteMemQL(args.AccountId))
+	}
 	if args.Cursor != "" {
 		if b.Len() > 36 {
 			b.WriteString(", ")
@@ -3851,7 +3874,7 @@ func EditDocumentBuild(args EditDocumentArgs) string {
 	return b.String()
 }
 
-// EffectiveAccessForSubject -- What a PERSON can open, and why, or a GROUP's own grants: the read an operator decides access from. The caller holds a cluster role at admin rank or above (the grant reads' floor, applied by the handler because a builtin carries no @requiresRank), and nobody reads a person who outranks them. A client account's person or group is read only by a manager of that account (for a person, a manager in every client account they are in) or by the cluster owner, and anybody else is refused access_caller_not_permitted. For a user, the engine's own resolver runs for that person: role, then group grants, then person grants, with an organization role's limits. One row per app door (`read app:<id>`), floored section (`read app:<id>/<section>`) and part (`execute app:<id>/<part>`) the role catalog or the person's grants name; a pair the engine decides PER ORGANIZATION (opening Email, Deployables or Pipelines, the data verbs, an organization's deployable parts) has one row per organization the person's scope reaches and no merged row, and every other pair one row with accountId empty. An operator has no per-organization rows, their scope reaching every organization alike: each app pair comes once with accountId empty, and no data verb has a row at all. The same holds for a person whose scope reaches no organization. For a group, one row per active grant it holds, held from its effect, accountId the group's own organization. Rows: {verb, resourceType, held, source, sourceId, accountId}. source is role, group, person, scoped-role-limit (an organization role's limit, which no grant lifts) or not-granted; sourceId is the role slug, the group's id or the person's id, empty for not-granted. A refusal is an error starting with its code: access_caller_not_permitted, access_subject_outranks_caller, access_unknown_subject, access_invalid or access_unavailable.
+// EffectiveAccessForSubject -- What a PERSON can open, and why, or a GROUP's own grants: the read an operator decides access from. The caller holds a cluster role at admin rank or above (the grant reads' floor, applied by the handler because a builtin carries no @requiresRank), and nobody reads a person who outranks them. A client account's person or group is read only by a manager of that account (for a person, a manager in every client account they are in) or by the cluster owner, and anybody else is refused access_caller_not_permitted. For a user, the engine's own resolver runs for that person: role, then group grants, then person grants, with an organization role's limits. One row per app door (`read app:<id>`), floored section (`read app:<id>/<section>`) and part (`execute app:<id>/<part>`) the role catalog or the person's grants name; a pair the engine decides PER ORGANIZATION (opening Email, Deployables or Pipelines, the data verbs, an organization's deployable parts) has one row per organization the person's scope reaches and no merged row, and every other pair one row with accountId empty. A primary person's scope is the primary account and the client accounts that admitted them, so they have per-organization rows there as anybody has. A person whose scope reaches no organization has none: each app pair comes once with accountId empty, and no data verb has a row at all. For a group, one row per active grant it holds, held from its effect, accountId the group's own organization. Rows: {verb, resourceType, held, source, sourceId, accountId}. source is role, group, person, scoped-role-limit (an organization role's limit, which no grant lifts) or not-granted; sourceId is the role slug, the group's id or the person's id, empty for not-granted. A refusal is an error starting with its code: access_caller_not_permitted, access_subject_outranks_caller, access_unknown_subject, access_invalid or access_unavailable.
 type EffectiveAccessForSubjectArgs struct {
 	// `user` or `group`.
 	SubjectKind string

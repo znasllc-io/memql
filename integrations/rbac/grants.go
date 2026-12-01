@@ -392,9 +392,12 @@ func accessCallerRank(ctx context.Context) (int, error) {
 //     is answered per organization ONLY: a merged row would have to pick one
 //     organization's answer for all of them, which is the confusion this read
 //     exists to end. Which pairs those are is the engine's to say; the data
-//     verbs arrive this way too. An operator, and a person whose scope
-//     reaches no organization, has none: each app pair comes once with
-//     accountId empty, and no data verb has a row at all.
+//     verbs arrive this way too. A primary person's scope is the primary
+//     account and the client accounts that admitted them (client approval: the
+//     resolver judges the person built here by their stored role), so they
+//     have rows there as anybody has. A person whose scope reaches no
+//     organization has none: each app pair comes once with accountId empty,
+//     and no data verb has a row at all.
 //
 // EVERY READ BEHIND THE ANSWER, OR NO ANSWER. The grant and membership
 // readers answer from what they could read when a read fails, on purpose: a

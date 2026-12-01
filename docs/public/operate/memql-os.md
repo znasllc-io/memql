@@ -271,8 +271,19 @@ to its operations. See [app access](auth/access-model.md).
 
 ### Calendar
 
-Calendar currently opens the signed-in person's events. Cluster and account
-owners see their own calendars here too. Team-wide browsing is not available.
+Calendar opens the signed-in person's own events. Cluster and account owners
+see their own calendars here too; nobody browses another person's agenda.
+
+Each client account also has a **shared calendar**. The **Calendar** selector
+beside **Today** offers Personal calendar and every client account whose
+calendar you may open; it is hidden when there is none. An event published to
+an account's calendar is seen by everybody who currently has Calendar in that
+account, and by no other person. Primary staff see it only in an account that
+placed them. A Viewer reads and changes nothing, and Add event, Edit and Delete
+appear only where your role in the account allows them. Losing Calendar, or
+your place in the account, removes every event of it from your view, including
+the ones you published: an event belongs to its account, and its account and
+author never change. The primary account has no shared calendar.
 
 Choose a day to see its agenda in your browser's time zone. Use **Add event**
 for a timed event, an all-day event, or a reminder with no end time. Select

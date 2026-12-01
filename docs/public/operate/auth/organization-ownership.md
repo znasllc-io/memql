@@ -26,9 +26,13 @@ claim and credential, including on another replica.
 
 ## Selecting an organization
 
-Cluster operators default to `self` and can explicitly select an active client
-organization. A client with one authorized organization defaults to it. A client
-with several memberships must deliberately select one. The server resolves
+Primary staff (a cluster role unscoped at admin rank or above) default to `self`
+and can explicitly select an active client organization once that organization
+has added them; one that has not is refused, `organization_forbidden`
+([client approval](access-model.md#the-client-boundary);
+`TestAPrimaryPersonCannotCreateARowInAClientAccountTheyAreNotIn`). A client with
+one authorized organization defaults to it. A client with several memberships
+must deliberately select one. The server resolves
 these defaults and validates the final row independently of the OS picker.
 Missing, inactive, or unauthorized organization selections are refused.
 
@@ -37,6 +41,15 @@ edits preserve that owner and record the current writer on the new row version.
 Assigning an organization does not transfer authorship or allow a caller to
 impersonate another user. Ownership of the row itself does not permit
 access outside the caller's current organization permissions.
+
+Nothing changes that owner, a removal from the organization included: the engine
+puts the stored owner back on every write to an organization's row recorded under
+an account, whoever writes (`TestNobodyChangesTheOwnerOfAnOrganizationRow`). The row
+is the organization's whoever it names. A primary person the organization has not
+added reads none of its rows in their own session, the site they built there
+included, while the server's own work for those rows (a shopper's form, a deploy, a
+send) keeps running in their name because it is marked for the organization
+([the client boundary](access-model.md#the-client-boundary)).
 
 ## Resource scope
 
@@ -52,6 +65,7 @@ access outside the caller's current organization permissions.
 | Knowledge domains | Public knowledge catalog; the organization tag is classification, not private ownership. |
 | Compose resources and work goals | Optional account lists classify work while retaining their existing user ownership and access contracts. |
 | Personal notes, tasks, calendar, profile, passkeys, sessions and tokens | Personal ownership and existing access rules. |
+| A client account's shared calendar | One required client account on creation; the event's account and author never change. It is read and changed only by people who currently have Calendar in that account (`component/memql/account_calendar.go`). |
 | Fleet, cluster infrastructure, providers, system settings and role definitions | Cluster administration; organization membership does not grant access. |
 
 For client campaigns, select a sender identity owned by that organization. The
@@ -128,8 +142,10 @@ automation. It assigns parents before the rows that follow them, in small
 batches, and resumes where it stopped after a restart. In order, a row takes:
 
 1. an account its own list of accounts names, where the concept has one: among
-   the listed accounts its owner may use (any, for a cluster operator), the
-   owner's own when it is listed, otherwise the first;
+   the listed accounts its owner may use (any, for a cluster operator: the job
+   assigns rows written before recording began and does not ask the client
+   boundary, and a row on such a list stays its owner's own row wherever it
+   lands), the owner's own when it is listed, otherwise the first;
 2. its parent's account;
 3. for a connected store, the account of the site bound to it;
 4. its owner's account, by the rule for a person above;
@@ -153,7 +169,10 @@ which owners and developers hold.
 From the same page an owner or developer opens a kind to its rows, moves rows to
 another account or places rows that have none, and exports the account into one
 checked file. Moving needs `execute app:accounts/move` and exporting needs
-`execute app:accounts/export`; both also need a person's own signed-in session.
+`execute app:accounts/export`; both also need a person's own signed-in session,
+and on a client account the person must be its Owner or one of its Developers
+(`TestABulkToolRefusesAClientAccountTheCallerIsNotIn`). The cluster acting for
+itself and the operator credential handle every account.
 [Account export](../account-export.md) describes both.
 
 ## Membership and delegated management

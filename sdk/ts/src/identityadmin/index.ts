@@ -13,6 +13,7 @@ export {
   type AdminWriteResult,
   type ClusterSettingsEdit,
   type EnrolmentLinkResult,
+  type InvitationAccount,
   type UserInvitationResult,
   type IdentityAdminCallOptions,
   type UserProfileEdit,

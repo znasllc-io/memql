@@ -21,7 +21,6 @@ import {
   RecordRow,
   RoleTag,
   Subhead,
-  roleRungOf,
 } from "../../kit";
 import { ActionBar, type Act } from "../../kit/ActionBar";
 import { useLiveView } from "../../live/liveView";
@@ -43,7 +42,7 @@ import { useMembersOfGroup } from "./useGroups";
 import type { RoleCatalog } from "./useRoles";
 import { OrganizationApps } from "./OrganizationApps";
 
-// ONE GROUP: who is in it, who is standing in it by rule, and what it grants.
+// ONE GROUP: who is in it, and what it grants.
 //
 // An organization's group also carries what its people may open: the apps its
 // allow grants open, set here (OrganizationApps) for whoever manages access,
@@ -52,7 +51,6 @@ import { OrganizationApps } from "./OrganizationApps";
 function LegacyGroupPage({
   group,
   people: clusterPeople,
-  peopleAvailable = false,
   invitations,
   invitationsAvailable = false,
   accounts,
@@ -99,22 +97,14 @@ function LegacyGroupPage({
   const people = operator ? clusterPeople : scopedPeople.people;
   const account = accounts.find((a) => a.id === group.accountId) ?? null;
 
-  // THE STANDING STAFF (epic memql#5165, D6) ARE A RULE, NOT ROWS.
-  // Global operator roles are members of every account-kind group by rule,
-  // and no query returns those memberships -- so this band is drawn from the
-  // ROSTER this window already holds, and it carries no controls: there is
-  // nothing to remove, because there is no row to remove.
-  const operatorRank = catalog.roles.find((r) => r.slug === "admin")?.rank ?? Number.MAX_SAFE_INTEGER;
-  const standing = useMemo(
-    () =>
-      group.kind !== "account"
-        ? []
-        : people.filter((person) => {
-          const role = catalog.roles.find((r) => r.slug === person.role || r.aliases.includes(person.role));
-          return role !== undefined && role.accountId === "" && (roleRungOf(person.role)?.rank ?? -1) >= operatorRank;
-        }),
-    [people, group.kind, operatorRank, catalog.roles],
-  );
+  // NOBODY STANDS IN A CLIENT'S GROUP BY RULE (client approval, step 1). A
+  // "Managed by" band used to list the cluster's operators here as standing
+  // members of every account-kind group (D6). Since the client boundary a
+  // primary person is in a client account only where its own rows place them,
+  // and those rows are the members listed above, so the band would only ever
+  // have named people the account never admitted. This page is reached for an
+  // archived account group (an active one opens the account's own editor,
+  // ManagedGroupPage), and an archived group grants nobody anything either.
 
   // People invited into this group who have not arrived. They come from the
   // invitations feed, because there is no membership row until they accept.
@@ -254,20 +244,6 @@ function LegacyGroupPage({
             </div>
           )}
         </Panel>
-
-        {standing.length === 0 ? null : (
-          <Panel label={`Managed by, for ${group.name}`}>
-            <Subhead meta={peopleAvailable && catalog.state === "ready" && !catalog.error ? standing.length : undefined}>Managed by</Subhead>
-            <p className="os-caption">Everyone at developer and above, standing.</p>
-            <RecordList as="ul" label="Standing members">
-              {standing.map((person) => (
-                <RecordRow key={person.id} name={personName(person)}>
-                  <RoleTag role={person.role} actorRole={viewerRole} />
-                </RecordRow>
-              ))}
-            </RecordList>
-          </Panel>
-        )}
 
         {account === null ? null : (
           <Panel label={`The domain of ${accountName(account)}`}>

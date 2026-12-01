@@ -45,9 +45,14 @@ type Groups struct {
 
 // Scope is the account scope the caller's memberships resolve to.
 //
-// EveryAccount is record A's D6 staff case: `account_ids` is EMPTY and the
-// bool is set. An empty list with the bool clear is the opposite fact -- no
-// scope at all -- so Reported keeps them apart.
+// EveryAccount is the case where `account_ids` is EMPTY and the bool is set.
+// It was record A's D6 staff case, every operator at admin rank and above;
+// since client approval (engine design record 2026-11-28, step 1) it is the
+// cluster acting for itself -- the operator credential, the server's own
+// actors -- and never a person. A person on the primary side arrives with
+// `account_ids` naming the primary account ("self") and the client accounts
+// that admitted them, and the bool clear. An empty list with the bool clear is
+// the opposite fact -- no scope at all -- so Reported keeps them apart.
 type Scope struct {
 	AccountIDs   []string
 	EveryAccount bool

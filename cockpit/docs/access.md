@@ -250,6 +250,14 @@ Three things are deliberately **not** `omitempty`:
   is wire-identical to silence, so emitting one for a cluster that never
   answered would hand an audit script a confident negative the cockpit invented.
 
+**Whose scope is "every account".** Only the cluster acting for itself: the
+operator credential and the server's own actors. Since client approval (engine
+design record 2026-11-28, step 1) a person on the primary side -- the primary
+owner, a primary developer or admin -- is never reported as every account: their
+`account_ids` name the primary account (`self`) and the client accounts that
+admitted them. A person who could read every client before that release and now
+sees a shorter list has not lost a grant by mistake; a client account adds them.
+
 ---
 
 ## The credential

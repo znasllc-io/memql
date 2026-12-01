@@ -128,7 +128,12 @@ import (
 //     reads it;
 //   - v1:rbac:role, whose absent account means a cluster-wide role and whose
 //     rows the role catalog reads for everybody;
-//   - everything under v1:calendar:, which is not part of this step;
+//   - everything under v1:calendar:. The shared account calendar
+//     (v1:calendar:accountCalendarEvent) has a rule of its own, which binds a
+//     client's own people as well as primary staff and asks this boundary's
+//     membership test among its conditions (account_calendar.go); the other
+//     calendar kinds, a person's own agenda and booking rows on the owner-only
+//     tier, are not part of this step;
 //   - a kind that declares the public tier, whose rows are everybody's by
 //     declaration.
 //
@@ -1375,7 +1380,10 @@ func (e *MemQLEngine) authoredAccountResolvers() []AuthoredAccountResolver {
 
 // AuthoredTriggerAllowed reports whether an authored automation may be handed
 // this row: owner is the person it runs as, bundleID the bundle it was armed
-// from, and concept, rowID and payload the row an event carries. In order:
+// from, and concept, rowID and payload the row an event carries. The shared
+// account calendar is answered by its own rule, which binds every author and
+// not only the people this boundary judges (calendarTriggerAllowed,
+// account_calendar.go). Every other kind, in order:
 //
 //  1. A kind the boundary does not cover, or a row that records no account
 //     (recordedAccounts): true, and nothing is read. A row with no account
@@ -1413,6 +1421,11 @@ func (e *MemQLEngine) authoredAccountResolvers() []AuthoredAccountResolver {
 // deadline bounds the reads, and nothing else on it is read.
 func (e *MemQLEngine) AuthoredTriggerAllowed(ctx context.Context, owner, bundleID, concept, rowID string, payload map[string]any) bool {
 	concept = strings.TrimSpace(concept)
+	// The shared account calendar is outside the boundary and decided by its
+	// own rule, which binds every author (account_calendar.go).
+	if concept == accountCalendarConcept {
+		return e.calendarTriggerAllowed(ctx, owner, rowID, payload)
+	}
 	if !accountContentConcept(concept) {
 		return true
 	}

@@ -116,10 +116,9 @@ export function WhereItLivesStop({
  * tie that does not exist. A client with no people says so plainly -- that is
  * a real state and the repair is in Users.
  *
- * IT DOES NOT COUNT THE STANDING STAFF, the same honesty the Accounts band
- * keeps: developer rank and above reach every client's work by RULE with no
- * rows anywhere, so a number that included them would be this stop deciding
- * who the cluster's staff are.
+ * IT COUNTS ONLY ROWS, as the Accounts band does: nobody reaches a client's work
+ * by rule any more but the cluster acting for itself (client approval, step 1),
+ * and a primary person the client added is in its group's rows like anybody.
  */
 function VisibleTo({
   accountId,

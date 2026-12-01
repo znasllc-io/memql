@@ -687,7 +687,8 @@ for, and an Overview that is its app's statistics hands `StatFigures` to
   control offers only what its read answers: Email has no 24 hours, because
   its facts have days and no hours. Each app remembers both choices in its
   settings document. `ScopeControl` is drawn only when there is a choice --
-  staff choose All clients or one organization, a person in several
+  a session that reaches every account chooses All clients or one
+  organization (never a person since client approval), a person in several
   organizations All my clients or one of theirs -- and a member of one
   organization sees no control and no other client's name. It is
   presentation: the read narrows on the server.

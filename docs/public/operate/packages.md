@@ -1002,6 +1002,20 @@ The deployment rules are:
   and another live attempt must finish or be canceled before a new one starts.
   Confirming a parked attempt continues that same run.
 - **A cluster-owned source cannot auto-deploy.** There is nobody to run as.
+- **The run names the package's owner, also when that owner is not in the
+  package's client account** (client approval). Nothing changes a package's
+  owner, so it can name a primary person the account has removed or never added.
+  The automatic deploy, and the record a deploy somebody in the account starts
+  opens, are the account's own work in the owner's name and are marked for the
+  package's account, so both keep working; the owner, in their own session, reads
+  neither (`TestAPackageOfAClientStillDeploysWhenItsBuilderIsNotInTheAccount`).
+  The package keeps fetching under its owner's own source credential, and only
+  that owner connects or changes the source, or hides or restores a repository in
+  the source chooser: nobody else in the account can
+  (`TestSomebodyElseInTheAccountCannotConnectThePackagesSource`). Which package
+  functions mark and why is the doc comment of `ownerContext`
+  (`component/packages/store.go`). How ownership of a package should move is not
+  decided.
 - **Infrastructure retries are limited.** A missing workbench or a build process
   that could not start can retry automatically twice after the original attempt,
   at least ten minutes apart. Each retry opens a new row and uses the original

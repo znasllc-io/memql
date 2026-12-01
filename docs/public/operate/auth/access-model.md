@@ -279,12 +279,12 @@ part deploys only a package they can read.
 until `v1:shopify:store` took a read floor at developer (Connect Shopify, D3).
 With both, **a developer may bind any storefront they can write to any store on
 the cluster**, and that reaches further than the storefronts they own.
-`v1:platform:site` carries the account grant, and staff (developer and above)
-are standing members of every account's group, so a developer can write every
-account-tied site: every client storefront, live ones included, may be
-re-pointed at any store. That is the same reach that already lets a developer
-pause, archive or delete those sites, and it is accepted rather than
-overlooked. What bounds the stores is who makes them: every store row is
+`v1:platform:site` carries the account grant, so a developer can write the
+account-tied sites of the primary account and of every client account that
+admitted them at a role that writes ([the client boundary](#the-client-boundary)):
+any of those storefronts, live ones included, may be re-pointed at any store.
+That is the same reach that already lets a developer pause, archive or delete
+those sites, and it is accepted rather than overlooked. What bounds the stores is who makes them: every store row is
 registered by a cluster owner or by server code (D15), so the Storefront token
 a binding exposes is always one an owner or Connect Shopify chose. The part
 attaches; it does not register, change, pause or resume a store, which the row
@@ -820,20 +820,21 @@ carries their client's rows with no further work.
 Accounts marks the cluster's `self` account as **Primary account**. Every account
 has one owner and can have multiple Developers, Admins, Members and Viewers.
 The primary owner and primary developers choose which apps a client account
-receives. Active, unscoped cluster roles ranked Developer or above have standing
-management access to every client account without a membership row. A primary
-developer manages a client as its Developer, unless they own that account, and
-can add people below Developer. They cannot change the client's owner or another
-developer, including primary developers with an older, lower client membership.
-The primary account's role and membership rules remain unchanged.
+receives, from outside the account too. Nobody manages a client account's people
+from outside it: inside it a primary person has exactly the role the account gave
+them, their primary rank adds nothing, and a role in one client account is no role
+in another (client approval, [the client boundary](#the-client-boundary);
+`TestAPrimaryDeveloperManagesAClientAccountOnlyOnceAdded`,
+`TestInsideAClientAccountThePrimaryRankAddsNothing`,
+`TestARoleInOneClientAccountIsNoRoleInAnother`). The primary account's role and
+membership rules remain unchanged (`TestAccountHierarchyStaffRuleStaysOffThePrimaryAccount`).
 
 A client's own owner and lower managers can invite people, organize custom groups
 and distribute only the apps assigned to that account, and can place primary
 staff in it directly ([Who may place whom](#who-may-place-whom)). Managers may
 change only people below their own account role; ownership has a separate
 transfer action.
-Client roles grant no cluster role. Cluster Admins, inactive users and
-account-scoped roles do not receive standing staff access.
+Client roles grant no cluster role.
 
 Account managers receive the account's app access. Members and Viewers receive
 apps assigned to them directly and through their custom groups. Explicit denials
@@ -879,16 +880,17 @@ leave their account before transferring ownership.
 Who may put somebody who is not yet in the account into it
 (`placesNewMembers`, `component/memql/account_access.go`):
 
-- the cluster owner, in any account (an older rule; the hierarchy fixture's
-  own setup, `seedHierarchy` in `component/memql/account_access_db_test.go`,
-  places four people this way);
-- standing staff (primary developers and above), in a client account, anybody
-  who is not standing staff themselves (an older rule, pinned by
-  `TestAccountHierarchyStaffDoesNotPlacePeerStaff` and
-  `TestAccountHierarchyStaffRuleStaysOffThePrimaryAccount` in
-  `component/memql/account_access_staff_db_test.go`);
-- a client account's own Owner, Developers and Admins, judged by the role the
-  account gave them and never by a cluster role, but only **primary staff**:
+- on the primary account, the cluster owner alone: a membership change there
+  rewrites the person's cluster role;
+- on a client account, only one of its own managers, Admin and above by the
+  role the account gave them. Being the cluster owner or a primary developer
+  gives nobody a way in from outside
+  (`TestAPrimaryDeveloperOutsideAnAccountCannotAddItsPeople`). A manager who is
+  also a primary developer or the cluster owner places anybody already on the
+  cluster, primary staff included, at a role below their own
+  (`TestAPrimaryDeveloperInTheAccountPlacesStaffBelowThemselves`);
+- any other manager of a client account, judged by the role the account gave
+  them and never by a cluster role, places only **primary staff**:
   people whose stored cluster role is unscoped and at admin rank or above. The
   role they give is strictly below their own, and the account's roster offers
   these people, by name and email, among its candidates
@@ -912,15 +914,19 @@ Every refusal is a typed code the OS keys its copy on:
 `group_self_add_refused`, `group_member_rank_not_below_caller`,
 `group_account_active`, `group_not_active`, `group_capability_missing`.
 
-### Staff are a rule, not rows
+### Primary staff are in the accounts that admit them
 
-Everyone at **developer rank and above is a standing member of every
-account-kind group**. Applied by the engine as a rule, not written as rows:
-rows drift -- a developer hired next month is in no group until something adds
-them -- and a rule does not. Their scope lowers to "any tied row", and to no
-untied one. No query returns them, because there is nothing to return.
+Until client approval, every unscoped cluster operator at admin rank and above
+was a standing member of every account-kind group, by rule and with no row.
+**That rule now holds only for the cluster acting for itself**: the operator
+credential and the server's own actors, whose scope still lowers to "any tied
+row" (`TestTheClusterActingKeepsEveryAccount`). A person on the primary side
+reaches the primary account and the client accounts that admitted them, read
+from rows on every request ([The client boundary](#the-client-boundary);
+`TestAPrimaryPersonsScopeIsThePrimaryAccountAndTheAccountsTheyAreIn`).
 
-The **account rows themselves** follow the same line: staff (developer and
+The **account rows themselves** are administration, not the account's data, and
+keep their own line: staff (developer and
 above among cluster operators, never a client-scoped role and never an unranked
 server actor; `accountsStaff` in `component/memql`) read and manage every
 client's `v1:accounts:account` row, whoever owns it. An admin's view of account
@@ -955,10 +961,11 @@ membership counts only when one of these holds:
   person who gave it, who was then in the account at Admin or above and above
   the role given, and was not the person themselves. Account access management
   writes the field (`writeMember`, `component/memql/account_access_writer.go`);
-  nothing a client sends sets it. A membership the cluster owner or standing
-  staff write from outside the account is active and does not count, because
-  their authority over the account is not the account's consent
-  (`TestAMembershipGivenFromOutsideTheAccountDoesNotCount`,
+  nothing a client sends sets it. Somebody outside the account cannot write its
+  memberships through account access management (`account_access_refused`),
+  and a membership written for a primary person by any other path from outside
+  does not count, because authority over the account is not the account's
+  consent (`TestAMembershipGivenFromOutsideTheAccountDoesNotCount`,
   `TestAStandingRoleDoesNotApproveAboveTheRoleTheAccountGave`).
 - **The engine placed them for a recorded reason.** `origin` is `transfer`
   (the previous owner's Developer place after an ownership transfer),
@@ -972,11 +979,11 @@ membership counts only when one of these holds:
 A removal by any path ends an approval: a removed membership carries no
 `clientApprovedBy`, and a person added back is approved again by whoever adds
 them (`TestRemovingAMemberEndsTheirApproval`,
-`TestALifecycleRemovalDropsTheApproval`). An edit from outside the account that
-does not raise the role (the cluster owner adjusting apps, say) keeps what the
-account approved, origin included; one that raises the role leaves the
-membership uncounted, so an approval is never widened from outside
-(`TestAnOutsideEditKeepsWhatTheAccountApproved`,
+`TestALifecycleRemovalDropsTheApproval`). An edit from outside the account is
+refused, and nothing is written; the writer underneath still keeps what the
+account approved for an edit that does not raise the role, and leaves the
+membership uncounted for one that does, so an approval is never widened from
+outside (`TestAnOutsideEditKeepsWhatTheAccountApproved`,
 `TestAnOutsideEditCannotWidenAnApproval`,
 `TestAnOutsideEditKeepsThePreviousOwnersPlace`).
 
@@ -987,17 +994,17 @@ replica is seen by the next request to another
 (`TestTheResolverAgreesWithTheAccountState`,
 `TestAPlaceGivenOnOneReplicaIsSeenByTheOther`).
 
-### What client approval changes today
+### What client approval changes
 
-The first half of client approval adds records and rules. The boundary that
-limits primary staff to the client accounts they are in is the next change and
-is not built: standing staff still manage every client account as its
-Developer, and primary staff still reach every account's rows. What does
-change with this half:
+Client approval is step 1 of the 2026-11-28 design record
+(`docs/superpowers/specs/2026-11-28-client-approval-and-required-accounts-design.md`).
+Its first half added the records and rules below; its second half is the
+boundary, which limits primary staff to the client accounts they are in
+([The client boundary](#the-client-boundary)). With the first half:
 
 - Primary staff who are in a client account read that account's own
   `v1:accounts:account` row
-  ([Staff are a rule, not rows](#staff-are-a-rule-not-rows)). For an admin the
+  ([Primary staff are in the accounts that admit them](#primary-staff-are-in-the-accounts-that-admit-them)). For an admin the
   account's owner adds, that row is new to them.
 - An admin no longer reads the row of a client account another admin creates.
   The primary owner owns it now ([below](#creating-a-client-account)) and
@@ -1029,6 +1036,305 @@ change with this half:
   `TestManagingAClientsGroupsIsDecidedAboutThatClient` pins the client case,
   `TestManagingAGroupOfNoAccountIsDecidedByTheGroupsOfNoAccount` the group of
   no account).
+
+### The client boundary
+
+A client's data belongs to the client. **Primary staff reach the primary account and
+the client accounts that added them, and no other client's rows.** The cluster acting
+for itself, the operator credential and the server's own actors reach every account;
+the operator credential is how the cluster is operated and is as powerful as the
+database password, which is stated here and not solved
+([operator credential](operator-credential.md)). The boundary is on from the release
+that carries it, with no switch. The rule is
+`component/memql/client_boundary.go`; its file header is the reference for how each
+read and write path asks it.
+
+#### Who is judged
+
+One function decides whom the boundary applies to (`humanContentOperator`), in four
+steps:
+
+1. **Not a person** (no actor, the cluster acting for itself, the anonymous actor, a
+   connector): not judged.
+2. **An actor that acts for no person**: every id under `system:` and `cluster:`, the
+   operator credential's (`cluster:operator`) among them, and the local development
+   shim: not judged.
+3. **A context whose role is not provably the person's own signed-in session** (borrowed
+   authority, an actor the server built, an HTTP route's actor built from a token's
+   claims, a forwarded hop, a badge, a role test): judged by the person's STORED role,
+   read once per request, or by an operator's role on the context that is no stand-in,
+   so a token minted before a demotion is still judged. A read that fails judges, and a
+   person judged that way reaches no account but the one their work is marked for, not
+   even the primary account.
+   A person who holds the non-operator role their own sign-in read is never asked and
+   costs no read.
+4. **Otherwise**, the role their own sign-in read off their user row: judged when it is
+   unscoped at admin rank or above.
+
+Tests: `TestWhoTheBoundaryJudges`, `TestWhoTheBoundaryJudgesWhenTheContextIsNotTheirSession`,
+`TestAStaleOperatorRoleOnTheContextIsStillJudged`, `TestAFailedRoleReadOpensNothing`,
+`TestBoundaryMayJudgeIsTheJudgedTestWithNoRead`, `TestAPersonsOwnSessionReadsNoStoredRole`.
+
+#### Which rows
+
+**The predicate, in one sentence:** on a kind whose rows record an account, a judged
+person reaches a row whose account is absent, is the primary account, or is an account
+in their allowed set (the primary account, the client accounts that placed them, and
+the account their work is marked for), or that is their own row. It is AND-ed onto the
+read in SQL and asked of every row on its way out, so a page is never cut after it was
+fetched, and both halves read one lowered expression (`TestTheBoundarySqlMatchesTheRowGate`,
+`TestAPageOfAKindWithAClientsRowsComesBackFull`, `TestTheLoweredBoundaryHasTheStatedShape`).
+
+- **A row with no account is untouched by the boundary**, and so is the primary
+  account's (`TestRowsWithNoRecordedAccountReadAsBefore`,
+  `TestPrimaryAccountRowsReadAsBefore`). Rows with no account have a rule of their
+  own, step 3 of the design record, which this section does not describe.
+- **A person's own row is never hidden from them.** On a kind whose owner is a named
+  field and that is not an organization's (notes, Library files, shares they made,
+  their goals and work, a preview they opened), the row that names them
+  passes whatever account it records, for reads and for edits in place
+  (`TestAPersonsOwnRowStaysTheirsWhateverAccountItRecords`,
+  `TestAPersonEditsTheirOwnRowWhereverItIsRecorded`). It does not let anybody file a
+  new row under a client account they are not in.
+- **An organization's row, built or record, is the account's whoever it names.** A
+  site, a package, a pipeline, a campaign and the records of what happened (deliveries,
+  runs, deployments) are never a person's own row, and neither is the server's record
+  of a site (a call's rooms, keys and history, an access-code visit). So a person who is
+  not in the account does not read one in their own session, although it names them
+  (`TestARecordAPersonMadeInAClientAccountIsNotTheirOwnRow`,
+  `TestTheRowsThatFollowAnOrganizationRowAreClassified`).
+- **No other route opens such a row**: not the cluster-owner tier, not rank, not the
+  developer read floor of pipeline runs, not the account grant
+  (`TestTheClusterOwnerEscapeDoesNotOpenAClientsRows`, `TestRankDoesNotOpenAClientsRows`,
+  `TestTheAccountGrantDoesNotOpenAClientsRows`).
+- **Writes are judged twice.** The stored row is asked the read's question ahead of the
+  write guard's escapes, and a Viewer of the account changes none of its rows but their
+  own; the row about to be stored must record only accounts the caller is in at Member
+  or above. Internal origin lifts neither, because the actor is still the person
+  (`TestAPrimaryPersonCannotEditAClientsRowThroughTheClusterOwnerEscape`,
+  `TestAPrimaryPersonCannotCreateARowInAClientAccountTheyAreNotIn`,
+  `TestAPrimaryPersonCannotMoveARowIntoOne`, `TestAViewerOfAClientAccountCannotChangeAnyOfItsRows`).
+- **Nothing changes owner.** On an organization's row recorded under an account, the
+  engine puts the stored owner back on every write, whoever writes, the cluster itself
+  included, and a deployable's paid call keys, a package's source credential, a
+  pipeline's machines, an email rule's arming and a package's email sync all rest on
+  that owner staying who it was. So a built row can name somebody the account removed,
+  or somebody nobody placed, and that is a normal state
+  (`TestNobodyChangesTheOwnerOfAnOrganizationRow`; the list is
+  `component/memql/account_built_kinds.go`).
+
+#### Unattended work
+
+The server acts for a client's row in its owner's name: a shopper's form, a pipeline's
+run, a campaign's send. Judged as that owner, the work would stop whenever the owner is
+not in the account. So **every place the server acts for a client's row in its owner's
+name marks the work as unattended for the row's account**, and a judged person's
+allowed set gains that account for that work (`TestUnattendedWorkReachesItsOwnAccount`).
+
+- **The mark belongs to one borrow.** It records who the actor is when it is set, and
+  holds only while that person is still the actor: the borrow comes first and the mark
+  wraps it (`TestTheMarkHoldsOnlyForThePersonItWasSetFor`). A request resolves one
+  account scope per mark (`TestAMarkAddedInsideARequestIsSeenByItsScope`).
+- **Each component marks in one function**, and the account it names is read off a row
+  in the same call, signed into a link the server made, or read by the engine itself
+  (`RecordedAccountOfRow`). What the mark is and why is `component/auth/unattended.go`;
+  which functions mark, how many call sites each has and why is the gate's list,
+  `TestOnlyTheServersOwnEntryPointsMarkUnattendedWork` (`unattended_callers_test.go`).
+  This page keeps no second list.
+- **What one person asked for, for themselves, is not marked, on purpose**: a single
+  send made by hand, their own authored automation, an agent, a goal or a preview of
+  theirs. Such work is judged as that person.
+
+#### Open streams and authored automations
+
+An open stream follows a place given or taken within two seconds on every replica: its
+answers are read from rows, as every request reads them, and kept for at most two
+seconds while events arrive (`TestAStreamStopsDeliveringAClientsRowsWhenThePersonIsRemovedOnAnotherReplica`,
+`TestAStreamStartsDeliveringThemWhenThePersonIsAdded`,
+`TestAStreamReadsMembershipAtMostOncePerWindow`). A stream a person's own sign-in
+opened is judged as their own session (`TestAPersonsOwnStreamIsTheirOwnSessionAtFanOut`).
+
+An event hands an authored automation a row's fields only when the row passes the
+boundary for the automation's owner, or is recorded under the account the automation
+belongs to; the same two-second window applies on every replica
+(`TestAnOutsideAuthorsAutomationIsNotHandedAClientsRow`,
+`TestAnAutomationOfAClientAccountKeepsReceivingItsRows`,
+`TestBeingAddedOpensTheGateOnAnotherReplica`). Nobody the boundary does not judge is
+affected, so a client's own member still receives fields of rows their tier would not
+admit, as before (`TestAClientsOwnMembersAutomationIsUntouched`).
+
+#### What a deploy does now
+
+1. The boundary is on. There is no switch.
+2. Nothing the server does for a client stops: every place it acts for a client's row
+   in that row's owner's name is marked.
+3. Primary people read only the client accounts they own or were admitted to. A
+   primary person no client account has admitted, and who owns none, has the primary
+   account only, whatever they built elsewhere.
+4. The cluster owner opens Accounts, reads the preview under Client approval and runs
+   it ([The one-time pass](#the-one-time-pass)). From then on the places primary people
+   already had count, and whoever built something in a client account and had no place
+   there is in it as a Developer.
+
+Until the cluster owner runs it, a primary developer who built a client's site cannot
+open it. Nothing in the product prompts the cluster owner to run it, so the notes of
+the release say it first.
+
+#### What stops, and what keeps running
+
+Each line has its test in the design record's list, "What stops, what keeps running,
+and what was decided for you"
+(`docs/superpowers/specs/2026-11-28-client-approval-and-required-accounts-design.md`),
+where the questions put to the owner are listed too.
+
+**Nothing changes owner.** A site, a package, a pipeline, a campaign or a rule keeps the
+owner it has, also when that person is removed from the account. A deployable's paid
+call keys, bookings and calls are kept under its site's owner. A package fetches its
+source under its owner's own credential. A pipeline's fleet steps run on its owner's
+machines. Only an email rule's owner may turn it on. A package's email sync takes a new
+version of a template or a brand kit as a person's edit. A removed person reads none of
+it in their own session.
+
+**Keeps running**, although the person it is done for is not in the account, each
+because it is marked:
+
+- a shopper's form, an access code and a call on a client's deployable, from the first
+  read of the site on;
+- a pipeline: its runs open, finish, are cancelled and taken over, its heads and
+  timings are saved, its notifications are sent, its old files are retired;
+- a package: its automatic deploys, and the record a manual deploy opens;
+- email: a campaign's send, a series, a journey, a newsletter's welcome, a rule's firing
+  and its breaker's record, the mail a rate limit held back, the record of a provider
+  bounce, the count of opens and clicks, an unsubscribe link and a recipient's pages in
+  mail already sent;
+- an automation recorded under a client account keeps receiving that account's rows;
+- a wholesale application is still approved, linked, mailed and accepted;
+- a review is still requested, and a reviewer's data can still be erased;
+- a share's notice is written for a recipient who may read the file.
+
+**Refused, on purpose**: what one person asked for, for themselves, once they are not
+in the account.
+
+- A single send they made by hand is not retried.
+- Their own authored automation is not handed the account's rows, and anything done in
+  their name that is not marked reads none of them and writes none there.
+- The site preview's order observation.
+- An agent, a procedure replay or an app session acting for them.
+- Work they started while acting in the account stops at its next step.
+- A direct share of the account's file with them is refused; a group share leaves them
+  out; a file shared with them stops opening.
+- A transfer of a leaver's rows skips the rows of a client account the person running
+  it is not in, or is a Viewer of, and says which; it also says which organization rows
+  the engine kept, and none of them moves ([Ownership transfer](per-row-authz-audit.md#ownership-transfer)).
+
+**Limits, known and not solved.**
+
+- What only a row's owner can do stays the owner's, and the owner may be outside the
+  account: turning an email rule on, or off and on again; a pipeline's owner-keyed
+  lists, the machines its steps run on and every pipeline act a person takes (cancel,
+  re-run, run latest, a release, allowing a channel, its files and old logs); connecting
+  or changing a package's source, and hiding or restoring a repository in the source
+  chooser; a calls deployable's paid keys; a Shopify store's connection; a store's
+  wholesale settings, which stay tied to a site of the same owner. The account's people
+  edit such a row through the account and cannot do these.
+- A rule therefore keeps running in its owner's name, and nobody else can turn it off
+  and on. Its owner can still fire it through a borrow that is not their own signed-in
+  session, such as their agent.
+- A send made by hand that names a rule is retried as the rule's mail.
+- A campaign send that its owner queued or scheduled before the account removed them
+  still goes out: the job names the campaign's owner, not who pressed Send.
+- The wholesale backfill reports an application whose owner is outside as not tied.
+- An unsubscribe link from before links carried their account, signed by a person
+  outside, records no opt-out.
+- A primary person who is not in an account still reads and edits their OWN rows
+  recorded there: notes, Library files, shares they made. Once account recording is on
+  they cannot add a new one there, such as a new step of their own work or a new share
+  of their own file; renewing a share they made still works.
+- A call's records follow their site, so a primary builder outside the account cannot
+  read them; a site preview stays its maker's own.
+- A recipient the account removes keeps their share notice listed until the share ends.
+- Nobody is in an archived client account, so export it before archiving it: after
+  that no person passes the export and row tools' account check, only the cluster
+  acting for itself and the operator credential ([Account export](../account-export.md)).
+- A read of a row as it was at an earlier time is judged by the version it returns, so
+  a row's history from before it moved into a client account stays readable.
+- A mesh hop does not carry the mark: work forwarded to another node is judged there as
+  the person it carries, by their stored role.
+- A person promoted to primary staff is not judged until they sign in again; a demoted
+  person's open stream is judged by the operator's role it still holds.
+- A run that started before a removal keeps the fields of the row that started it.
+- A linked calendar key on a site whose owner is outside the site's account reads as
+  not active, and its bookings do not count toward that person's busy time; for a call
+  room filed before account recording began, its media saves after the first go
+  unmarked until the assignment job records the room's account ([Calls](../calls.md)).
+
+#### The limit
+
+**Inside a client account the role the account gave binds a primary person, and their
+primary rank adds nothing.** The account's app list and their app assignment do not
+bind them: a placed primary Developer opens every app their cluster role holds, even
+in an account whose list is empty, while a Viewer holds no verb but `read`
+(`TestAPlacedPrimaryDeveloperOpensWhatTheirClusterRoleHolds`,
+`TestThePrimaryOwnerAddedAsAViewerCannotWriteInThatAccount`). The grants of the
+account's own groups bind them in decisions about that account, as they bind its own
+people, and nowhere else ([How a decision is resolved](#how-a-decision-is-resolved)).
+A primary person outside the account is barred from every decision about it
+(`TestAPrimaryPersonOutsideIsBarredFromEveryDecisionOfThatAccount`). Whether a client's
+app list should also limit primary staff is the owner's to decide.
+
+#### The other ways in
+
+Each route that did not pass through the row rules asks the same question.
+
+- **Administering a client account from outside it (D14).** Primary staff outside still
+  create it, edit its name, contact and domain and archive it, primary developers and
+  the primary owner set its app list, and the primary owner also sees its people,
+  read-only, and replaces its owner. Adding or
+  removing its people, its groups, the apps given to its people and its invitations are
+  its managers', refused `account_access_refused` to anybody else
+  (`TestPrimaryStaffStillEditAndArchiveAClientAccount`, `TestPrimaryStaffStillSetAClientAccountsApps`,
+  `TestThePrimaryOwnerStillSeesAClientAccountsPeople`,
+  `TestAPrimaryDeveloperOutsideAnAccountCannotAddItsPeople`).
+- **Joining by domain**: a primary person turns it on only as a manager of the account
+  (`account_domain_join_refused`; `TestJoiningByDomainNeedsAManagerOfTheAccount`).
+- **Export, the inventory, its rows and row moves** need the person to be the
+  account's Owner or one of its Developers ([Account export](../account-export.md#who-may)).
+- **A role test** of a client account's role needs the tester in that account
+  ([Role testing](role-testing.md)).
+- **A sign-in credential** for a person in a client account (an enrolment link, a new
+  recovery key, a reset of their sign-in policy): a primary person mints one only as a
+  manager of every client account that person is in (`client_account_not_managed`), and
+  nothing is minted when that cannot be read
+  (`TestMintingForAClientsPersonNeedsTheirAccountsManager`,
+  `TestAnUnreadableAccountMintsNothing`).
+- **An invitation** into a client account's group: a primary person issues one only as
+  a manager of that account (`client_invitation_refused`), and one primary staff issued
+  from outside before this rule places nobody when it is accepted
+  (`account_invitation_refused`;
+  `TestAnInvitationIntoAClientsGroupNeedsItsManager`,
+  `TestAnOldInvitationFromOutsideTheAccountPlacesNobody`,
+  `TestTheOwnerRemovingAnIssuerEndsTheirPendingInvitations`).
+- **Grants** to a client account's group or person, and reading that person's access,
+  are its managers' ([Who may write one](#who-may-write-one), [The reads](#the-reads)).
+- **A client account's people list** (`groupPeople`) is shown to its managers and the
+  primary owner only, and Fleet's share directory names no group of a client account
+  the caller is not in (`TestGroupPeopleOfAClientAccount`,
+  `TestTheShareDirectoryNamesNoGroupOfAClientTheCallerIsNotIn`).
+- **A Library share** of a client's file stops at the boundary
+  ([Library](../library.md)).
+- **A run's trace** is read only by whoever may read the run, and an unreadable run
+  answers as an unknown one (`TestATraceIsReadOnlyByWhoeverMayReadTheRun`).
+
+#### What it costs
+
+Not measured at production's size. A judged person's request reads where they are
+placed (their user row, every account row, their own memberships and the groups those
+name), cache hits included, and off their own session their stored role; a decision
+about a client account loads that account's state over one directory read per request;
+a judged stream reads where its person is placed once per two-second window while events
+arrive. Measure statements and time per read for a judged caller, before and after, on
+a database shaped like production's before the release. The design record's second-half
+decisions carry the measured counts.
 
 ### Creating a client account
 
@@ -1074,7 +1380,9 @@ still theirs after the one-time pass).
 
 Nothing in client approval changes an owner, and for most of what people
 build the engine would not let it. On a row of an organization-owned kind
-(the site, the package and the campaign kinds; `organizationOwnedConcept`,
+(the site, the package and the campaign kinds, and an event of a client
+account's shared calendar, whose author never changes;
+`organizationOwnedConcept`,
 `component/memql/organization_ownership.go`) recorded under an account, the
 engine puts the stored owner back on every write, whoever writes, the cluster
 itself included (`TestNobodyChangesTheOwnerOfAnOrganizationRow`, in
@@ -1093,18 +1401,18 @@ who it was:
 - a package's email sync takes any new version of a template or a brand kit
   for a person's edit, and stops updating it in place.
 
-The whole-user row transfer meets the same rule. It reports such a row as
-moved while the stored owner stays, and it stops part way on a site that has
-no account (`TestTheWholeUserTransfersWriteLeavesAnAccountSitesOwner`). How
+The whole-user row transfer meets the same rule. It writes such a row, reads
+it back, and lists it among the rows it left (`owner_kept`), never as moved; it
+still stops part way on an organization's row that has no account
+(`TestTheWholeUserTransfersWriteLeavesAnAccountSitesOwner`,
+`TestARowTheEngineKeptIsReportedAsNotMoved`;
+[Ownership transfer](per-row-authz-audit.md#ownership-transfer)). How
 ownership should move, kind by kind, is not decided and not built.
 
-A primary person a client account removed still reads that account's rows
-today, as all primary staff do. The boundary that ends that is the next change,
-and with it the marking of the server's own work for a row such a person owns,
-so that their sites, packages and pipelines keep running once they can no
-longer read them. Neither is built: today two entry points mark such work (a
-shopper's form and an access-code call) and nothing reads the mark
-(`component/auth/unattended.go`).
+A primary person a client account removed reads none of that account's rows in
+their own session, what they built there included, while the server's own work
+for those rows keeps running in their name because it is marked
+([The client boundary](#the-client-boundary)).
 
 ### What people build, and the records of what happened
 
@@ -1240,14 +1548,23 @@ the pass is run there; nothing has measured it.
 
 ### Rolling this out
 
-This release adds one field to membership rows (`clientApprovedBy`) and three
-values of `origin` (`transfer`, `boundary`, `creator`). An engine of the
-previous release does not declare them and refuses to rewrite a row that
-carries one. During a roll, an edit of such a member can therefore fail on a
-node that has not been upgraded yet, and after a rollback those rows stay
-unwritable for the older release. Roll forward. (By construction, from how a
+Roll forward. Client approval's first half added one field to membership rows
+(`clientApprovedBy`) and three values of `origin` (`transfer`, `boundary`,
+`creator`). An engine of the previous release does not declare them and refuses
+to rewrite a row that carries one. During a roll, an edit of such a member can
+therefore fail on a node that has not been upgraded yet, and after a rollback
+those rows stay unwritable for the older release. (By construction, from how a
 concept's schema treats a key or an enum value it does not declare; no test
 runs two releases.)
+
+Its second half adds one wire field, `primary_staff` on `MyAccess`
+([What a client is told](#what-a-client-is-told)), and five flags to the
+`accountAccess` roster (`inAccount`, `canManageMembers`, `seesPeople`,
+`canTransfer`, and on a person `primaryStaff` with `placedBy`). A shell of the
+previous release reads `every_account: false` for primary staff and offers them
+no client until it is reloaded. A new shell talking to a node of the previous
+release gets no roster flags, and the People tab then reads the role as that
+release did.
 
 ### Replacing the owner of a client account
 
@@ -1357,9 +1674,24 @@ retroactive: it applies at arrival and to nobody already here.
 
 ### What a client is told
 
-`MyAccessResult` carries `groups`, `account_ids` and `every_account`, built from
-the same resolution the row gate uses. **Read `every_account` first**: it is the
-staff rule, and when it is set `account_ids` is empty and empty means *all*.
+`MyAccessResult` carries `groups`, `account_ids`, `every_account` and
+`primary_staff`, built from the same resolution the row gate uses.
+
+- **`primary_staff`** is set for a person whose role is unscoped at admin rank or
+  above: the primary owner, primary developers and primary admins. It is the
+  engine's own answer to whom the client boundary judges, so it follows the
+  person's stored role, not the role a badge bounds the session to. A client
+  reads it, not `every_account`, to decide whether somebody is cluster staff
+  (`TestMyAccessNamesAPrimaryPersonsAccounts`,
+  `TestApplyAccessGrantCarriesThePrimaryStaffFlag`).
+- **`account_ids`** is the resolved scope as bare ids. For a primary person it is
+  the primary account (`self`) and the client accounts that admitted them, and
+  `groups` leaves out a group whose account is not among them
+  (`TestMyAccessListsAPrimaryPersonsGroupsOfTheAccountsTheyReachOnly`).
+- **`every_account`** is now the cluster acting for itself, the operator
+  credential and the server's own actors, and never a person. When it is set
+  `account_ids` is empty, and empty then means *all*
+  (`TestMyAccessReportsEveryAccountForTheClusterItself`).
 
 ## Granting access
 
@@ -1584,11 +1916,14 @@ subject, verb, resource and effect in `detail`.
   source, sourceId, accountId}` per app door, floored section and part; a
   pair the engine decides per organization (opening Email, Deployables or
   Pipelines, the data verbs, an organization's deployable parts) has one row
-  per organization the person's scope reaches and never a merged one. An
-  operator has no per-organization rows, their scope reaching every
-  organization alike: each app pair comes once with `accountId` empty, and no
-  data verb has a row at all. The same holds for a person whose scope reaches
-  no organization. For a group, the rows are its own active grants. It keeps
+  per organization the person's scope reaches and never a merged one. A
+  primary person's scope is the primary account and the client accounts that
+  admitted them, so they get one row there per organization, as anybody does
+  (by construction: the read resolves the person's own account scope,
+  `ContextForPerson`; no test reads a primary person this way). A person whose
+  scope reaches no organization has none: each app pair comes once with
+  `accountId` empty, and no data verb has a row at all. For a group, the rows
+  are its own active grants. It keeps
   the grant reads' floor -- a cluster role at admin or above, applied by the
   handler because a builtin carries no `@requiresRank` -- and nobody reads a
   person who outranks them (`access_subject_outranks_caller`). A client
