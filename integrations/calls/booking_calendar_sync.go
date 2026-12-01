@@ -103,7 +103,7 @@ func (s *Service) projectBookingCalendar(ctx context.Context, site callrules.Sit
 	}
 	defer release()
 	fresh := memql.ContextWithFreshRead(ctx)
-	b, err := s.store.bookingByID(fresh, site.OwnerUserID, id)
+	b, err := s.store.bookingByID(fresh, site.OwnerUserID, site.AccountID, id)
 	if err != nil || b == nil || !b.CalendarPending {
 		return err
 	}
@@ -117,7 +117,7 @@ func (s *Service) projectBookingCalendar(ctx context.Context, site callrules.Sit
 		// cancelling the booking makes it eligible for immediate delivery again.
 		fields = map[string]any{"calendarPending": true, "calendarRetryAt": s.now().Add(time.Minute)}
 	}
-	if err := s.store.updateBooking(fresh, site.OwnerUserID, *b, fields, memql.VersionTimeAfter(b.Version, s.now())); err != nil {
+	if err := s.store.updateBooking(fresh, site.OwnerUserID, site.AccountID, *b, fields, memql.VersionTimeAfter(b.Version, s.now())); err != nil {
 		return err
 	}
 	return deliveryErr
@@ -174,7 +174,7 @@ func (s *Service) syncWrittenCalendarBooking(ctx context.Context, site callrules
 func (s *Service) reconcileBookingCalendars(ctx context.Context) error {
 	return s.lifecycle.calendarDeliveries.run(ctx, s.store, "callsPendingCalendarDeliveries", 20, func(row map[string]any) error {
 		b := bookingFromRow(row)
-		site := callrules.SiteRef{OwnerUserID: memql.BareShortId(rowString(row, "ownerUserId")), SiteID: b.SiteID}
+		site := callrules.SiteRef{OwnerUserID: memql.BareShortId(rowString(row, "ownerUserId")), AccountID: memql.BareShortId(rowString(row, "accountId")), SiteID: b.SiteID}
 		return s.projectBookingCalendar(ctx, site, b.KeyID, b.ID)
 	})
 }
@@ -182,13 +182,13 @@ func (s *Service) reconcileBookingCalendars(ctx context.Context) error {
 // A newly linked OS calendar also receives the holder's existing upcoming
 // reservations. Marking an already pending booking is safe to retry.
 func (s *Service) queueUpcomingCalendarSync(ctx context.Context, site callrules.SiteRef, key string) error {
-	rows, err := s.store.bookingsForKey(memql.ContextWithFreshRead(ctx), site.OwnerUserID, key)
+	rows, err := s.store.bookingsForKey(memql.ContextWithFreshRead(ctx), site.OwnerUserID, site.AccountID, key)
 	if err != nil {
 		return err
 	}
 	for _, row := range rows {
 		if row.SiteID == site.SiteID && row.KeyID == key && row.End.After(s.now()) && row.status() != callrules.BookingCancelled {
-			if err := s.queueCalendarBooking(ctx, site.OwnerUserID, row); err != nil {
+			if err := s.queueCalendarBooking(ctx, site.OwnerUserID, site.AccountID, row); err != nil {
 				return err
 			}
 		}
@@ -196,16 +196,16 @@ func (s *Service) queueUpcomingCalendarSync(ctx context.Context, site callrules.
 	return nil
 }
 
-func (s *Service) queueCalendarBooking(ctx context.Context, owner string, row bookingRow) error {
+func (s *Service) queueCalendarBooking(ctx context.Context, owner, siteAccount string, row bookingRow) error {
 	release, err := s.gates(ctx, keyGate(row.KeyID), bookingGate(row.ID))
 	if err != nil {
 		return err
 	}
 	defer release()
 	fresh := memql.ContextWithFreshRead(ctx)
-	b, err := s.store.bookingByID(fresh, owner, row.ID)
+	b, err := s.store.bookingByID(fresh, owner, siteAccount, row.ID)
 	if err != nil || b == nil || b.status() == callrules.BookingCancelled {
 		return err
 	}
-	return s.store.updateBooking(fresh, owner, *b, map[string]any{"calendarPending": true, "calendarRetryAt": s.now()}, memql.VersionTimeAfter(b.Version, s.now()))
+	return s.store.updateBooking(fresh, owner, siteAccount, *b, map[string]any{"calendarPending": true, "calendarRetryAt": s.now()}, memql.VersionTimeAfter(b.Version, s.now()))
 }

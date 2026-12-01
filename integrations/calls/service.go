@@ -192,7 +192,7 @@ func (s *Service) Unlock(ctx context.Context, site callrules.SiteRef, key string
 	if err != nil {
 		return callrules.Session{}, err
 	}
-	found, err := s.store.KeyByDigest(ctx, site.OwnerUserID, site.SiteID, callrules.Digest(pepper, raw[:]))
+	found, err := s.store.KeyByDigest(ctx, site.OwnerUserID, site.AccountID, site.SiteID, callrules.Digest(pepper, raw[:]))
 	if err != nil {
 		return callrules.Session{}, err
 	}
@@ -216,7 +216,7 @@ func (s *Service) Unlock(ctx context.Context, site callrules.SiteRef, key string
 		ID: id.NewShortId(), SiteID: site.SiteID, TokenDigest: callrules.Digest(pepper, []byte(token)),
 		Kind: callrules.SessionHost, KeyID: found.ID, ExpiresAt: now.Add(callrules.SessionLifetime),
 	}
-	if err := s.store.createSession(ctx, site.OwnerUserID, row, now); err != nil {
+	if err := s.store.createSession(ctx, site.OwnerUserID, site.AccountID, row, now); err != nil {
 		return callrules.Session{}, err
 	}
 	return callrules.Session{Token: token, Kind: row.Kind, KeyID: row.KeyID, ExpiresAt: row.ExpiresAt, Site: site}, nil
@@ -247,7 +247,7 @@ func (s *Service) session(ctx context.Context, site callrules.SiteRef, token str
 	if err != nil {
 		return nil, nil, err
 	}
-	row, err := s.store.sessionByDigest(ctx, site.OwnerUserID, site.SiteID, callrules.Digest(pepper, []byte(token)))
+	row, err := s.store.sessionByDigest(ctx, site.OwnerUserID, site.AccountID, site.SiteID, callrules.Digest(pepper, []byte(token)))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -294,7 +294,7 @@ func (s *Service) Start(ctx context.Context, sess callrules.Session, body callru
 	if err != nil {
 		return callrules.StartResult{}, err
 	}
-	policy, err := s.store.PolicyFor(ctx, h.site.OwnerUserID, h.site.SiteID)
+	policy, err := s.store.PolicyFor(ctx, h.site.OwnerUserID, h.site.AccountID, h.site.SiteID)
 	if err != nil {
 		return callrules.StartResult{}, err
 	}
@@ -328,7 +328,7 @@ func (s *Service) Start(ctx context.Context, sess callrules.Session, body callru
 		return callrules.StartResult{Join: host}, err
 	}
 	if host.Outcome == callrules.OutcomeAdmit {
-		if host, err = s.admittedWithFunding(ctx, h.site.OwnerUserID, placed.server, placed.credential, placed.roomID, seat, policy); err != nil {
+		if host, err = s.admittedWithFunding(ctx, h.site.OwnerUserID, h.site.AccountID, placed.server, placed.credential, placed.roomID, seat, policy); err != nil {
 			return callrules.StartResult{}, err
 		}
 	}
@@ -348,7 +348,7 @@ func (s *Service) startGated(ctx context.Context, h keyHolder, policy callrules.
 	defer release()
 	fresh := memql.ContextWithFreshRead(ctx)
 	now := s.now()
-	current, err := s.store.sessionByID(fresh, h.site.OwnerUserID, h.row.ID)
+	current, err := s.store.sessionByID(fresh, h.site.OwnerUserID, h.site.AccountID, h.row.ID)
 	if err != nil {
 		return callrules.JoinResult{}, seatRow{}, err
 	}
@@ -356,7 +356,7 @@ func (s *Service) startGated(ctx context.Context, h keyHolder, policy callrules.
 		return callrules.JoinResult{}, seatRow{}, fmt.Errorf("%w: the session ended", callrules.ErrNoSession)
 	}
 	if o.configuration != nil {
-		existing, err := s.store.roomByID(fresh, h.site.OwnerUserID, o.roomID)
+		existing, err := s.store.roomByID(fresh, h.site.OwnerUserID, h.site.AccountID, o.roomID)
 		if err != nil {
 			return callrules.JoinResult{}, seatRow{}, err
 		}
@@ -371,7 +371,7 @@ func (s *Service) startGated(ctx context.Context, h keyHolder, policy callrules.
 		if err := s.delegatedConfigurationAllowed(fresh, h.site, current.KeyID, *o.configuration, time.Time{}); err != nil {
 			return callrules.JoinResult{}, seatRow{}, err
 		}
-		if err := s.retireUnopenedSeats(fresh, h.site.OwnerUserID, o.roomID); err != nil {
+		if err := s.retireUnopenedSeats(fresh, h.site.OwnerUserID, h.site.AccountID, o.roomID); err != nil {
 			return callrules.JoinResult{}, seatRow{}, err
 		}
 	}
@@ -452,7 +452,7 @@ func (s *Service) openRefusal(ctx context.Context, site callrules.SiteRef, keyID
 		return refuseJoin(callrules.ReasonKeyNotActive), fmt.Errorf("%w: the key opens no new call", callrules.ErrForbidden)
 	}
 	if oneCallPerKey {
-		open, err := s.store.openRoomsForKey(ctx, site.OwnerUserID, keyID)
+		open, err := s.store.openRoomsForKey(ctx, site.OwnerUserID, site.AccountID, keyID)
 		if err != nil {
 			return callrules.JoinResult{}, err
 		}
@@ -463,7 +463,7 @@ func (s *Service) openRefusal(ctx context.Context, site callrules.SiteRef, keyID
 	if held == nil {
 		return callrules.JoinResult{}, nil
 	}
-	busy, err := s.seatedElsewhere(ctx, site.OwnerUserID, held, "")
+	busy, err := s.seatedElsewhere(ctx, site.OwnerUserID, site.AccountID, held, "")
 	if err != nil {
 		return callrules.JoinResult{}, err
 	}
@@ -478,21 +478,21 @@ func (s *Service) openRefusal(ctx context.Context, site callrules.SiteRef, keyID
 // or a current legacy pass; room admission checks its time ceiling separately.
 // Cancellation requires ownership, not spending entitlement.
 func (s *Service) keyOpensCalls(ctx context.Context, site callrules.SiteRef, keyID string) (bool, error) {
-	key, err := s.store.keyByID(ctx, site.OwnerUserID, keyID)
+	key, err := s.store.keyByID(ctx, site.OwnerUserID, site.AccountID, keyID)
 	if err != nil {
 		return false, err
 	}
 	if key == nil || key.SiteID != site.SiteID || !keyActive(key.Status) {
 		return false, nil
 	}
-	wallet, err := s.simulatedWallet(ctx, site.OwnerUserID, site.SiteID, keyID)
+	wallet, err := s.simulatedWallet(ctx, site.OwnerUserID, site.AccountID, site.SiteID, keyID)
 	if err != nil {
 		return false, err
 	}
 	if wallet == nil {
 		return key.Kind != "guest", nil
 	}
-	policy, err := s.store.PolicyFor(ctx, site.OwnerUserID, site.SiteID)
+	policy, err := s.store.PolicyFor(ctx, site.OwnerUserID, site.AccountID, site.SiteID)
 	if err != nil {
 		return false, err
 	}
@@ -600,6 +600,7 @@ func (s *Service) openRoom(ctx context.Context, site callrules.SiteRef, server M
 		return refuseJoin(callrules.ReasonOf(err)), out, seatRow{}, err
 	}
 	owner := site.OwnerUserID
+	siteAccount := site.AccountID
 	var funding roomFunding
 	var allowance callrules.KeyAllowance
 	var err error
@@ -660,7 +661,7 @@ func (s *Service) openRoom(ctx context.Context, site callrules.SiteRef, server M
 		return refused, out, seatRow{}, err
 	}
 	seat.KeyID = out.KeyID
-	if err := s.store.createSeat(ctx, owner, newSeat{
+	if err := s.store.createSeat(ctx, owner, siteAccount, newSeat{
 		ID: seat.ID, SiteID: site.SiteID, RoomID: o.roomID, Identity: seat.Identity, Kind: seat.Kind,
 		DisplayName: seat.DisplayName, Status: seat.Status, Host: seat.Host, Confirm: ask.confirm, JoinedAt: joinedAt,
 		KeyID: seat.KeyID, CredentialID: seat.CredentialID,
@@ -668,7 +669,7 @@ func (s *Service) openRoom(ctx context.Context, site callrules.SiteRef, server M
 		return callrules.JoinResult{}, out, seatRow{}, err
 	}
 	if decision.Outcome == callrules.OutcomeQueue {
-		if err := s.store.createQueueEntry(ctx, owner, newQueueEntry{
+		if err := s.store.createQueueEntry(ctx, owner, siteAccount, newQueueEntry{
 			ID: entry.ID, SiteID: site.SiteID, RoomID: o.roomID, SeatID: seat.ID, KeyID: o.keyID,
 			Class: entry.Class, EnqueuedAt: entry.EnqueuedAt,
 		}, now); err != nil {
@@ -688,7 +689,7 @@ func (s *Service) openRoom(ctx context.Context, site callrules.SiteRef, server M
 	if seat.Host {
 		hostSeat, originalHostKind = seat.ID, seat.Kind
 	}
-	if err := s.store.createRoom(ctx, owner, newRoom{
+	if err := s.store.createRoom(ctx, owner, siteAccount, newRoom{
 		roomFunding: funding,
 		ID:          o.roomID, SiteID: site.SiteID, Deployable: site.Deployable, KeyID: o.keyID,
 		MediaServerID: server.ID, MediaRoom: mediaRoom, HostSeatID: hostSeat, OriginalHostKind: originalHostKind,
@@ -793,6 +794,7 @@ func (s *Service) Join(ctx context.Context, site callrules.SiteRef, sess *callru
 	}
 	now := s.now()
 	owner := site.OwnerUserID
+	siteAccount := site.AccountID
 
 	// The presented session, when it still opens anything. One that does not is no
 	// session at all: with a link the join is a first join and makes a new one.
@@ -800,12 +802,12 @@ func (s *Service) Join(ctx context.Context, site callrules.SiteRef, sess *callru
 	if presented {
 		token := strings.TrimSpace(sess.Token)
 		if callrules.TokenWellFormed(token) {
-			found, err := s.store.sessionByDigest(ctx, owner, site.SiteID, callrules.Digest(pepper, []byte(token)))
+			found, err := s.store.sessionByDigest(ctx, owner, siteAccount, site.SiteID, callrules.Digest(pepper, []byte(token)))
 			if err != nil {
 				return callrules.JoinResult{}, none, err
 			}
 			if found.usable(now) {
-				child, e := s.store.familyForSession(ctx, owner, site.SiteID, found.ID)
+				child, e := s.store.familyForSession(ctx, owner, siteAccount, site.SiteID, found.ID)
 				if e != nil {
 					return callrules.JoinResult{}, none, e
 				}
@@ -816,7 +818,7 @@ func (s *Service) Join(ctx context.Context, site callrules.SiteRef, sess *callru
 			}
 		}
 	}
-	policy, err := s.store.PolicyFor(ctx, owner, site.SiteID)
+	policy, err := s.store.PolicyFor(ctx, owner, siteAccount, site.SiteID)
 	if err != nil {
 		return callrules.JoinResult{}, none, err
 	}
@@ -853,7 +855,7 @@ func (s *Service) joinRoom(ctx context.Context, site callrules.SiteRef, room roo
 	if !room.open() {
 		return refuseJoin(callrules.ReasonCallEnded), held.state(sess, site), fmt.Errorf("%w: the call has ended", callrules.ErrEnded)
 	}
-	policy, err := s.store.PolicyFor(ctx, site.OwnerUserID, site.SiteID)
+	policy, err := s.store.PolicyFor(ctx, site.OwnerUserID, site.AccountID, site.SiteID)
 	if err != nil {
 		return callrules.JoinResult{}, held.state(sess, site), err
 	}
@@ -878,7 +880,7 @@ func (s *Service) joinRoom(ctx context.Context, site callrules.SiteRef, room roo
 	if err := s.ensureMediaRoom(ctx, *server, credential, room, policy); err != nil {
 		return callrules.JoinResult{}, out, err
 	}
-	if result, err = s.admittedWithFunding(ctx, site.OwnerUserID, *server, credential, room.ID, seat, policy); err != nil {
+	if result, err = s.admittedWithFunding(ctx, site.OwnerUserID, site.AccountID, *server, credential, room.ID, seat, policy); err != nil {
 		// THE REFUSAL KEEPS ITS REASON. A join let in under the gates can still be
 		// refused here, when the host ended the call (or the admission changed)
 		// between the gates and the pass. That join is owed the answer one arriving
@@ -918,7 +920,7 @@ func (s *Service) joinRoom(ctx context.Context, site callrules.SiteRef, room roo
 // again before it is handed one.
 func (s *Service) ensureMediaRoom(ctx context.Context, server MediaServer, credential MediaCredential, room roomRow, policy callrules.Policy) error {
 	if room.bounded() {
-		latest, err := s.store.roomByID(memql.ContextWithFreshRead(ctx), room.OwnerUserID, room.ID)
+		latest, err := s.store.roomByID(memql.ContextWithFreshRead(ctx), room.OwnerUserID, room.AccountID, room.ID)
 		if err != nil {
 			return err
 		}
@@ -970,8 +972,9 @@ var errLinkOpensNoRoom = fmt.Errorf("%w: the link opens no call on this deployab
 // roomFor is the call a join names: by its link, or the call the session is seated in.
 func (s *Service) roomFor(ctx context.Context, site callrules.SiteRef, pepper []byte, link string, asHost bool, held *sessionRow) (*roomRow, error) {
 	owner := site.OwnerUserID
+	siteAccount := site.AccountID
 	if link != "" {
-		room, err := s.store.roomByLink(ctx, owner, site.SiteID, callrules.Digest(pepper, []byte(link)), asHost)
+		room, err := s.store.roomByLink(ctx, owner, siteAccount, site.SiteID, callrules.Digest(pepper, []byte(link)), asHost)
 		if err != nil {
 			return nil, err
 		}
@@ -986,14 +989,14 @@ func (s *Service) roomFor(ctx context.Context, site callrules.SiteRef, pepper []
 	if held.SeatID == "" {
 		return nil, fmt.Errorf("%w: the session is seated in no call", callrules.ErrNotFound)
 	}
-	seat, err := s.store.seatByID(ctx, owner, held.SeatID)
+	seat, err := s.store.seatByID(ctx, owner, siteAccount, held.SeatID)
 	if err != nil {
 		return nil, err
 	}
 	if seat == nil {
 		return nil, fmt.Errorf("%w: the session's seat is gone", callrules.ErrNotFound)
 	}
-	room, err := s.store.roomByID(ctx, owner, seat.RoomID)
+	room, err := s.store.roomByID(ctx, owner, siteAccount, seat.RoomID)
 	if err != nil {
 		return nil, err
 	}
@@ -1037,9 +1040,10 @@ func (s *Service) joinGated(ctx context.Context, site callrules.SiteRef, room ro
 	defer release()
 	fresh := memql.ContextWithFreshRead(ctx)
 	owner := site.OwnerUserID
+	siteAccount := site.AccountID
 	now := s.now()
 
-	current, err := s.store.roomByID(fresh, owner, room.ID)
+	current, err := s.store.roomByID(fresh, owner, siteAccount, room.ID)
 	if err != nil {
 		return callrules.JoinResult{}, held.stateOf(ask.token, site), seatRow{}, err
 	}
@@ -1074,7 +1078,7 @@ func (s *Service) joinGated(ctx context.Context, site callrules.SiteRef, room ro
 		return rateRefusal(retry), held.stateOf(ask.token, site), seatRow{}, fmt.Errorf("%w: the call has taken its join attempts for this minute", callrules.ErrConflict)
 	}
 	counted := memql.VersionTimeAfter(current.Version, now)
-	if err := s.store.countJoin(fresh, owner, *current, window, counted); err != nil {
+	if err := s.store.countJoin(fresh, owner, siteAccount, *current, window, counted); err != nil {
 		return callrules.JoinResult{}, held.stateOf(ask.token, site), seatRow{}, err
 	}
 	// The room as written: a second write to it in this decision (a host back in the
@@ -1084,14 +1088,14 @@ func (s *Service) joinGated(ctx context.Context, site callrules.SiteRef, room ro
 	// The session and its seat, as they are now.
 	var seat *seatRow
 	if held != nil {
-		if held, err = s.store.sessionByID(fresh, owner, held.ID); err != nil {
+		if held, err = s.store.sessionByID(fresh, owner, siteAccount, held.ID); err != nil {
 			return callrules.JoinResult{}, callrules.Session{}, seatRow{}, err
 		}
 		if !held.usable(now) {
 			return callrules.JoinResult{}, callrules.Session{}, seatRow{}, callrules.Refuse(callrules.ErrConflict, "session_changed", "the session changed while joining")
 		}
 	}
-	latestPolicy, err := s.store.PolicyFor(fresh, owner, site.SiteID)
+	latestPolicy, err := s.store.PolicyFor(fresh, owner, siteAccount, site.SiteID)
 	if err != nil {
 		return callrules.JoinResult{}, callrules.Session{}, seatRow{}, err
 	}
@@ -1099,7 +1103,7 @@ func (s *Service) joinGated(ctx context.Context, site callrules.SiteRef, room ro
 		return callrules.JoinResult{}, callrules.Session{}, seatRow{}, callrules.Refuse(callrules.ErrNoSession, "passkey_required", "sign in before joining")
 	}
 	if held != nil && held.SeatID != "" {
-		if seat, err = s.store.seatByID(fresh, owner, held.SeatID); err != nil {
+		if seat, err = s.store.seatByID(fresh, owner, siteAccount, held.SeatID); err != nil {
 			return callrules.JoinResult{}, held.stateOf(ask.token, site), seatRow{}, err
 		}
 	}
@@ -1131,7 +1135,7 @@ func (s *Service) joinGated(ctx context.Context, site callrules.SiteRef, room ro
 		case seat.occupying():
 			// A REJOIN: the same seat and identity, a fresh pass, nothing counted against
 			// the room's size or the server's seats.
-			rejoined, err := s.recordJoin(fresh, owner, *seat, ask, nil, now)
+			rejoined, err := s.recordJoin(fresh, owner, siteAccount, *seat, ask, nil, now)
 			if err != nil {
 				return callrules.JoinResult{}, out, seatRow{}, err
 			}
@@ -1143,7 +1147,7 @@ func (s *Service) joinGated(ctx context.Context, site callrules.SiteRef, room ro
 			// A WAITING SEAT STAYS WAITING: it keeps its seat, its queue entry and its
 			// place in line, and is answered exactly as its poll would answer it, so a
 			// rejoin can neither skip the line nor lose a place the poll would keep.
-			recorded, err := s.recordJoin(fresh, owner, *seat, ask, nil, now)
+			recorded, err := s.recordJoin(fresh, owner, siteAccount, *seat, ask, nil, now)
 			if err != nil {
 				return callrules.JoinResult{}, out, seatRow{}, err
 			}
@@ -1154,7 +1158,7 @@ func (s *Service) joinGated(ctx context.Context, site callrules.SiteRef, room ro
 			reentry = true
 		}
 	case seat != nil && seat.placed():
-		other, err := s.store.roomByID(fresh, owner, seat.RoomID)
+		other, err := s.store.roomByID(fresh, owner, siteAccount, seat.RoomID)
 		if err != nil {
 			return callrules.JoinResult{}, out, seatRow{}, err
 		}
@@ -1178,7 +1182,7 @@ func (s *Service) joinGated(ctx context.Context, site callrules.SiteRef, room ro
 		return callrules.JoinResult{}, out, seatRow{}, err
 	}
 	live, behindLocks, expired := load.queue(now, ttls)
-	if err := s.expire(fresh, owner, current.ID, expired, now); err != nil {
+	if err := s.expire(fresh, owner, siteAccount, current.ID, expired, now); err != nil {
 		return callrules.JoinResult{}, out, seatRow{}, err
 	}
 	host := ask.asHost || (reentry && seat.Host)
@@ -1229,10 +1233,10 @@ func (s *Service) joinGated(ctx context.Context, site callrules.SiteRef, room ro
 		if taken.Status == seatWaiting {
 			fields["waitingSince"] = now
 		}
-		if _, err := s.recordJoin(fresh, owner, *seat, ask, fields, now); err != nil {
+		if _, err := s.recordJoin(fresh, owner, siteAccount, *seat, ask, fields, now); err != nil {
 			return callrules.JoinResult{}, out, seatRow{}, err
 		}
-	} else if err := s.store.createSeat(fresh, owner, newSeat{
+	} else if err := s.store.createSeat(fresh, owner, siteAccount, newSeat{
 		ID: taken.ID, SiteID: site.SiteID, RoomID: current.ID, Identity: taken.Identity, Kind: taken.Kind,
 		DisplayName: taken.DisplayName, Status: taken.Status, Host: taken.Host, Confirm: ask.confirm, JoinedAt: joinedAt,
 		KeyID: taken.KeyID, CredentialID: taken.CredentialID,
@@ -1241,7 +1245,7 @@ func (s *Service) joinGated(ctx context.Context, site callrules.SiteRef, room ro
 	}
 	switch decision.Outcome {
 	case callrules.OutcomeQueue:
-		if err := s.store.createQueueEntry(fresh, owner, newQueueEntry{
+		if err := s.store.createQueueEntry(fresh, owner, siteAccount, newQueueEntry{
 			ID: entry.ID, SiteID: site.SiteID, RoomID: current.ID, SeatID: taken.ID, KeyID: current.KeyID,
 			Class: entry.Class, EnqueuedAt: entry.EnqueuedAt,
 		}, now); err != nil {
@@ -1257,7 +1261,7 @@ func (s *Service) joinGated(ctx context.Context, site callrules.SiteRef, room ro
 	}
 	*current = funded
 	if taken.Host {
-		if err := s.hostIsIn(fresh, owner, *current, taken, now); err != nil {
+		if err := s.hostIsIn(fresh, owner, siteAccount, *current, taken, now); err != nil {
 			return callrules.JoinResult{}, out, seatRow{}, err
 		}
 	}
@@ -1282,7 +1286,7 @@ func (s *Service) joinGated(ctx context.Context, site callrules.SiteRef, room ro
 // by the seat the room names. A host who comes back as a new seat while the named seat is
 // gone therefore reclaims the role explicitly (reclaim_facilitator); this does not move it
 // for them.
-func (s *Service) hostIsIn(ctx context.Context, owner string, room roomRow, seat seatRow, now time.Time) error {
+func (s *Service) hostIsIn(ctx context.Context, owner, siteAccount string, room roomRow, seat seatRow, now time.Time) error {
 	fields := map[string]any{}
 	if !room.HostLeftAt.IsZero() {
 		fields["hostLeftAt"] = ""
@@ -1293,7 +1297,7 @@ func (s *Service) hostIsIn(ctx context.Context, owner string, room roomRow, seat
 	if len(fields) == 0 {
 		return nil
 	}
-	return s.store.updateRoom(ctx, owner, room, fields, memql.VersionTimeAfter(room.Version, now))
+	return s.store.updateRoom(ctx, owner, siteAccount, room, fields, memql.VersionTimeAfter(room.Version, now))
 }
 
 // seatJoiner records on the joiner's session the seat a join gave them: a new session
@@ -1303,6 +1307,7 @@ func (s *Service) hostIsIn(ctx context.Context, owner string, room roomRow, seat
 // moment is a refusal, which it answers beside the error.
 func (s *Service) seatJoiner(ctx context.Context, site callrules.SiteRef, held *sessionRow, ask joinAsk, out callrules.Session, seatID, roomID string, now time.Time) (callrules.Session, callrules.JoinResult, error) {
 	owner := site.OwnerUserID
+	siteAccount := site.AccountID
 	if held == nil {
 		token, err := callrules.NewToken(s.random, tokenBytes)
 		if err != nil {
@@ -1322,14 +1327,14 @@ func (s *Service) seatJoiner(ctx context.Context, site callrules.SiteRef, held *
 		if err != nil {
 			return out, callrules.JoinResult{}, err
 		}
-		if err := s.store.createKey(ctx, owner, newKey{ID: keyID, SiteID: site.SiteID, Digest: callrules.Digest(ask.pepper, raw[:]), Kind: "guest", IssuedAt: now}, now); err != nil {
+		if err := s.store.createKey(ctx, owner, siteAccount, newKey{ID: keyID, SiteID: site.SiteID, Digest: callrules.Digest(ask.pepper, raw[:]), Kind: "guest", IssuedAt: now}, now); err != nil {
 			return out, callrules.JoinResult{}, err
 		}
 		created := newSession{
 			ID: id.NewShortId(), KeyID: keyID, SiteID: site.SiteID, TokenDigest: callrules.Digest(ask.pepper, []byte(token)),
 			Kind: kind, SeatID: seatID, RoomID: roomID, ExpiresAt: now.Add(callrules.SessionLifetime),
 		}
-		if err := s.store.createSession(ctx, owner, created, now); err != nil {
+		if err := s.store.createSession(ctx, owner, siteAccount, created, now); err != nil {
 			return out, callrules.JoinResult{}, err
 		}
 		return callrules.Session{Token: token, Kind: kind, KeyID: keyID, SeatID: seatID, RoomID: roomID, ExpiresAt: created.ExpiresAt, Site: site}, callrules.JoinResult{}, nil
@@ -1337,7 +1342,7 @@ func (s *Service) seatJoiner(ctx context.Context, site callrules.SiteRef, held *
 	// Written even when the seat is the session's own (a re-entry): the write is what
 	// makes two joins moving one session at once meet on its version, under whichever
 	// two room gates they hold.
-	if err := s.store.seatSession(ctx, owner, held, seatID, roomID, memql.VersionTimeAfter(held.Version, now)); err != nil {
+	if err := s.store.seatSession(ctx, owner, siteAccount, held, seatID, roomID, memql.VersionTimeAfter(held.Version, now)); err != nil {
 		if errors.Is(err, memql.ErrRowVersionChanged) {
 			return out, refuseJoin(callrules.ReasonInAnotherCall), s.movedSession(err)
 		}
@@ -1354,7 +1359,7 @@ func (s *Service) seatJoiner(ctx context.Context, site callrules.SiteRef, held *
 // three confirmations, the host flag when the host link was presented -- together with
 // any fields the caller sets, and only when something changed, so a rejoin with
 // nothing new writes nothing. It answers the seat as written.
-func (s *Service) recordJoin(ctx context.Context, owner string, seat seatRow, ask joinAsk, fields map[string]any, now time.Time) (seatRow, error) {
+func (s *Service) recordJoin(ctx context.Context, owner, siteAccount string, seat seatRow, ask joinAsk, fields map[string]any, now time.Time) (seatRow, error) {
 	if fields == nil {
 		fields = map[string]any{}
 	}
@@ -1393,7 +1398,7 @@ func (s *Service) recordJoin(ctx context.Context, owner string, seat seatRow, as
 		return seat, nil
 	}
 	version := memql.VersionTimeAfter(seat.Version, now)
-	if err := s.store.updateSeat(ctx, owner, seat, fields, version); err != nil {
+	if err := s.store.updateSeat(ctx, owner, siteAccount, seat, fields, version); err != nil {
 		return seatRow{}, err
 	}
 	// The seat as written, at the version written: a second write to it in the same
@@ -1425,7 +1430,7 @@ func (s *Service) Queue(ctx context.Context, sess callrules.Session) (result cal
 	if err != nil {
 		return callrules.JoinResult{}, err
 	}
-	seat, room, err := s.seatAndRoom(ctx, site.OwnerUserID, row)
+	seat, room, err := s.seatAndRoom(ctx, site.OwnerUserID, site.AccountID, row)
 	if err != nil {
 		return callrules.JoinResult{}, err
 	}
@@ -1435,7 +1440,7 @@ func (s *Service) Queue(ctx context.Context, sess callrules.Session) (result cal
 	if !room.open() {
 		return refuseJoin("call_ended"), fmt.Errorf("%w: the call has ended", callrules.ErrEnded)
 	}
-	policy, err := s.store.PolicyFor(ctx, site.OwnerUserID, site.SiteID)
+	policy, err := s.store.PolicyFor(ctx, site.OwnerUserID, site.AccountID, site.SiteID)
 	if err != nil {
 		return callrules.JoinResult{}, err
 	}
@@ -1458,7 +1463,7 @@ func (s *Service) Queue(ctx context.Context, sess callrules.Session) (result cal
 	if err := s.ensureMediaRoom(ctx, *server, credential, *room, policy); err != nil {
 		return callrules.JoinResult{}, err
 	}
-	return s.admittedWithFunding(ctx, site.OwnerUserID, *server, credential, room.ID, after, policy)
+	return s.admittedWithFunding(ctx, site.OwnerUserID, site.AccountID, *server, credential, room.ID, after, policy)
 }
 
 // pollGated is a poll's decision and its writes, under the room's and the server's
@@ -1471,8 +1476,9 @@ func (s *Service) pollGated(ctx context.Context, site callrules.SiteRef, room ro
 	defer release()
 	fresh := memql.ContextWithFreshRead(ctx)
 	owner := site.OwnerUserID
+	siteAccount := site.AccountID
 	now := s.now()
-	current, err := s.store.roomByID(fresh, owner, room.ID)
+	current, err := s.store.roomByID(fresh, owner, siteAccount, room.ID)
 	if err != nil {
 		return callrules.JoinResult{}, seatRow{}, err
 	}
@@ -1489,7 +1495,7 @@ func (s *Service) pollGated(ctx context.Context, site callrules.SiteRef, room ro
 		return refuseJoin(callrules.ReasonOf(err)), seatRow{}, err
 	}
 	policy = fundedPolicy(policy, current.roomFunding)
-	seat, err := s.store.seatByID(fresh, owner, seatID)
+	seat, err := s.store.seatByID(fresh, owner, siteAccount, seatID)
 	if err != nil {
 		return callrules.JoinResult{}, seatRow{}, err
 	}
@@ -1529,6 +1535,7 @@ func (s *Service) pollGated(ctx context.Context, site callrules.SiteRef, room ro
 // pass, so this poll's reply is the only one that carries it.
 func (s *Service) answerWaiting(ctx context.Context, site callrules.SiteRef, room roomRow, server MediaServer, policy callrules.Policy, seat seatRow, now time.Time) (callrules.JoinResult, seatRow, error) {
 	owner := site.OwnerUserID
+	siteAccount := site.AccountID
 	load, err := s.store.loadOn(ctx, server)
 	if err != nil {
 		return callrules.JoinResult{}, seatRow{}, err
@@ -1542,7 +1549,7 @@ func (s *Service) answerWaiting(ctx context.Context, site callrules.SiteRef, roo
 		return callrules.JoinResult{}, seatRow{}, err
 	}
 	live, held, expired := load.queue(now, ttls)
-	if err := s.expire(ctx, owner, room.ID, expired, now); err != nil {
+	if err := s.expire(ctx, owner, siteAccount, room.ID, expired, now); err != nil {
 		return callrules.JoinResult{}, seatRow{}, err
 	}
 	stored := load.waitingEntryOf(seat.ID)
@@ -1564,11 +1571,11 @@ func (s *Service) answerWaiting(ctx context.Context, site callrules.SiteRef, roo
 	case callrules.OutcomeAdmit:
 		admittedSeat := seat
 		admittedSeat.Status, admittedSeat.JoinedAt = seatAdmitted, persistedCallTime(now)
-		if err := s.store.updateSeat(ctx, owner, seat, map[string]any{"status": seatAdmitted, "joinedAt": now}, memql.VersionTimeAfter(seat.Version, now)); err != nil {
+		if err := s.store.updateSeat(ctx, owner, siteAccount, seat, map[string]any{"status": seatAdmitted, "joinedAt": now}, memql.VersionTimeAfter(seat.Version, now)); err != nil {
 			return callrules.JoinResult{}, seatRow{}, err
 		}
 		if kept {
-			if err := s.store.updateQueueEntry(ctx, owner, *stored, entryAdmitted, time.Time{}, memql.VersionTimeAfter(stored.Version, now)); err != nil {
+			if err := s.store.updateQueueEntry(ctx, owner, siteAccount, *stored, entryAdmitted, time.Time{}, memql.VersionTimeAfter(stored.Version, now)); err != nil {
 				return callrules.JoinResult{}, seatRow{}, err
 			}
 		}
@@ -1579,20 +1586,20 @@ func (s *Service) answerWaiting(ctx context.Context, site callrules.SiteRef, roo
 		if seat.Host {
 			// A host is in the call: the countdown stops (joinGated's note), and a room
 			// that named no host seat takes this one (hostIsIn).
-			if err := s.hostIsIn(ctx, owner, room, admittedSeat, now); err != nil {
+			if err := s.hostIsIn(ctx, owner, siteAccount, room, admittedSeat, now); err != nil {
 				return callrules.JoinResult{}, seatRow{}, err
 			}
 		}
 		return callrules.JoinResult{Outcome: callrules.OutcomeAdmit}, admittedSeat, nil
 	case callrules.OutcomeQueue, callrules.OutcomeWait:
 		if kept {
-			if err := s.refreshPoll(ctx, owner, *stored, policy, now); err != nil {
+			if err := s.refreshPoll(ctx, owner, siteAccount, *stored, policy, now); err != nil {
 				return callrules.JoinResult{}, seatRow{}, err
 			}
 		} else if decision.Outcome == callrules.OutcomeQueue {
 			// A lock-waiter let through into a full server, or a waiter back after its
 			// entry expired: the back of the line.
-			if err := s.store.createQueueEntry(ctx, owner, newQueueEntry{
+			if err := s.store.createQueueEntry(ctx, owner, siteAccount, newQueueEntry{
 				ID: entry.ID, SiteID: site.SiteID, RoomID: room.ID, SeatID: seat.ID, KeyID: room.KeyID,
 				Class: entry.Class, EnqueuedAt: entry.EnqueuedAt,
 			}, now); err != nil {
@@ -1606,11 +1613,11 @@ func (s *Service) answerWaiting(ctx context.Context, site callrules.SiteRef, roo
 	}
 	// The call can no longer take this seat (it filled while they waited): the seat
 	// leaves, and its place in line goes to whoever is next.
-	if err := s.store.updateSeat(ctx, owner, seat, map[string]any{"status": seatLeft, "leftAt": now}, memql.VersionTimeAfter(seat.Version, now)); err != nil {
+	if err := s.store.updateSeat(ctx, owner, siteAccount, seat, map[string]any{"status": seatLeft, "leftAt": now}, memql.VersionTimeAfter(seat.Version, now)); err != nil {
 		return callrules.JoinResult{}, seatRow{}, err
 	}
 	if kept {
-		if err := s.store.updateQueueEntry(ctx, owner, *stored, entryExpired, time.Time{}, memql.VersionTimeAfter(stored.Version, now)); err != nil {
+		if err := s.store.updateQueueEntry(ctx, owner, siteAccount, *stored, entryExpired, time.Time{}, memql.VersionTimeAfter(stored.Version, now)); err != nil {
 			return callrules.JoinResult{}, seatRow{}, err
 		}
 	}
@@ -1621,7 +1628,7 @@ func (s *Service) answerWaiting(ctx context.Context, site callrules.SiteRef, roo
 // within the entry's lifetime when the lifetime is shorter than two minutes -- so a
 // waiter polling every few seconds writes one row version a minute rather than twenty,
 // and an entry is never left to expire under a waiter who is still polling.
-func (s *Service) refreshPoll(ctx context.Context, owner string, entry queueEntryRow, policy callrules.Policy, now time.Time) error {
+func (s *Service) refreshPoll(ctx context.Context, owner, siteAccount string, entry queueEntryRow, policy callrules.Policy, now time.Time) error {
 	every := min(time.Minute, policy.QueueEntryTTL/2)
 	seen := entry.LastPollAt
 	if seen.IsZero() {
@@ -1630,18 +1637,18 @@ func (s *Service) refreshPoll(ctx context.Context, owner string, entry queueEntr
 	if now.Sub(seen) < every {
 		return nil
 	}
-	return s.store.updateQueueEntry(ctx, owner, entry, "", now, memql.VersionTimeAfter(entry.Version, now))
+	return s.store.updateQueueEntry(ctx, owner, siteAccount, entry, "", now, memql.VersionTimeAfter(entry.Version, now))
 }
 
 // expire marks a call's queue entries that have outlived their lifetime. Only the call
 // whose gate is held: another call's entries are left to a request of that call, and
 // counted by nobody meanwhile (serverLoad.queue).
-func (s *Service) expire(ctx context.Context, owner, roomID string, expired []queueEntryRow, now time.Time) error {
+func (s *Service) expire(ctx context.Context, owner, siteAccount, roomID string, expired []queueEntryRow, now time.Time) error {
 	for _, entry := range expired {
 		if entry.RoomID != roomID {
 			continue
 		}
-		if err := s.store.updateQueueEntry(ctx, owner, entry, entryExpired, time.Time{}, memql.VersionTimeAfter(entry.Version, now)); err != nil {
+		if err := s.store.updateQueueEntry(ctx, owner, siteAccount, entry, entryExpired, time.Time{}, memql.VersionTimeAfter(entry.Version, now)); err != nil {
 			return err
 		}
 	}
@@ -1661,7 +1668,7 @@ func (s *Service) queueLifetimes(ctx context.Context, site callrules.SiteRef, po
 		if _, known := bySite[room.SiteID]; known {
 			continue
 		}
-		theirs, err := s.store.PolicyFor(ctx, room.OwnerUserID, room.SiteID)
+		theirs, err := s.store.PolicyFor(ctx, room.OwnerUserID, room.AccountID, room.SiteID)
 		if err != nil {
 			return nil, err
 		}
@@ -1714,7 +1721,7 @@ func (s *Service) Leave(ctx context.Context, sess callrules.Session) error {
 	if err != nil {
 		return err
 	}
-	seat, room, err := s.seatAndRoom(ctx, site.OwnerUserID, row)
+	seat, room, err := s.seatAndRoom(ctx, site.OwnerUserID, site.AccountID, row)
 	if err != nil || seat == nil || room == nil {
 		return err
 	}
@@ -1722,7 +1729,7 @@ func (s *Service) Leave(ctx context.Context, sess callrules.Session) error {
 		return s.closeFamily(ctx, *room, "family_guardian_left")
 	}
 	s.checkpointUsage(ctx, *room)
-	left, ended, err := s.leaveGated(ctx, site.OwnerUserID, *room, seat.ID)
+	left, ended, err := s.leaveGated(ctx, site.OwnerUserID, site.AccountID, *room, seat.ID)
 	if err != nil || left == nil {
 		return err
 	}
@@ -1752,11 +1759,11 @@ func (s *Service) finishLeave(ctx context.Context, room roomRow, left seatRow, e
 // leaveGated writes a seat's leaving under its call's gates (host.go endGates, since the
 // leave may end the call), and answers the seat as it was, or nil when it had left
 // already, and whether the call ended with it.
-func (s *Service) leaveGated(ctx context.Context, owner string, room roomRow, seatID string) (*seatRow, bool, error) {
-	return s.leaveGatedOptions(ctx, owner, room, seatID, nil)
+func (s *Service) leaveGated(ctx context.Context, owner, siteAccount string, room roomRow, seatID string) (*seatRow, bool, error) {
+	return s.leaveGatedOptions(ctx, owner, siteAccount, room, seatID, nil)
 }
 
-func (s *Service) leaveGatedOptions(ctx context.Context, owner string, room roomRow, seatID string, departure *departureWrite) (*seatRow, bool, error) {
+func (s *Service) leaveGatedOptions(ctx context.Context, owner, siteAccount string, room roomRow, seatID string, departure *departureWrite) (*seatRow, bool, error) {
 	release, err := s.gates(ctx, endGates(room)...)
 	if err != nil {
 		return nil, false, err
@@ -1764,11 +1771,11 @@ func (s *Service) leaveGatedOptions(ctx context.Context, owner string, room room
 	defer release()
 	fresh := memql.ContextWithFreshRead(ctx)
 	now := s.now()
-	seat, err := s.store.seatByID(fresh, owner, seatID)
+	seat, err := s.store.seatByID(fresh, owner, siteAccount, seatID)
 	if err != nil || seat == nil {
 		return nil, false, err
 	}
-	current, err := s.store.roomByID(fresh, owner, room.ID)
+	current, err := s.store.roomByID(fresh, owner, siteAccount, room.ID)
 	if err != nil || current == nil {
 		return nil, false, err
 	}
@@ -1793,12 +1800,12 @@ func (s *Service) leaveGatedOptions(ctx context.Context, owner string, room room
 			leftAt = memql.VersionTimeAfter(seat.LeftAt, now)
 		}
 		fields["status"], fields["leftAt"], fields["absentSince"] = seatLeft, leftAt, "" // An explicit leave ends any pending facilitator timer authority.
-		if err := s.store.updateSeat(fresh, owner, *seat, fields, memql.VersionTimeAfter(seat.Version, now)); err != nil {
+		if err := s.store.updateSeat(fresh, owner, siteAccount, *seat, fields, memql.VersionTimeAfter(seat.Version, now)); err != nil {
 			return nil, false, err
 		}
 	}
 	if seat.Status == seatWaiting {
-		if err := s.giveUpPlace(fresh, owner, room.ID, seat.ID, now); err != nil {
+		if err := s.giveUpPlace(fresh, owner, siteAccount, room.ID, seat.ID, now); err != nil {
 			return nil, false, err
 		}
 	}
@@ -1828,7 +1835,7 @@ func (s *Service) leaveGatedOptions(ctx context.Context, owner string, room room
 	// media, once no other host is still in line. A later requeue must not restart it.
 	if seat.Host && !v.hostPresent() && current.HostLeftAt.IsZero() &&
 		(seat.occupying() || (current.ScheduledCallID == "" && !v.hostComing(now))) {
-		if err := s.store.updateRoom(fresh, owner, *current, map[string]any{"hostLeftAt": now}, memql.VersionTimeAfter(current.Version, now)); err != nil {
+		if err := s.store.updateRoom(fresh, owner, siteAccount, *current, map[string]any{"hostLeftAt": now}, memql.VersionTimeAfter(current.Version, now)); err != nil {
 			return seat, false, err
 		}
 	}
@@ -1850,15 +1857,15 @@ func (s *Service) disconnect(ctx context.Context, room roomRow, identity string)
 
 // seatAndRoom is a session's seat and that seat's call, or nils for a session seated
 // nowhere or a seat or call that is gone.
-func (s *Service) seatAndRoom(ctx context.Context, owner string, row *sessionRow) (*seatRow, *roomRow, error) {
+func (s *Service) seatAndRoom(ctx context.Context, owner, siteAccount string, row *sessionRow) (*seatRow, *roomRow, error) {
 	if row.SeatID == "" {
 		return nil, nil, nil
 	}
-	seat, err := s.store.seatByID(ctx, owner, row.SeatID)
+	seat, err := s.store.seatByID(ctx, owner, siteAccount, row.SeatID)
 	if err != nil || seat == nil {
 		return nil, nil, err
 	}
-	room, err := s.store.roomByID(ctx, owner, seat.RoomID)
+	room, err := s.store.roomByID(ctx, owner, siteAccount, seat.RoomID)
 	if err != nil || room == nil {
 		return nil, nil, err
 	}
@@ -1868,15 +1875,15 @@ func (s *Service) seatAndRoom(ctx context.Context, owner string, row *sessionRow
 // seatedElsewhere reports whether a session holds a seat, in a call other than roomID,
 // that is still in its call or waiting to be, in a call still open: one browser is in
 // one call at a time.
-func (s *Service) seatedElsewhere(ctx context.Context, owner string, row *sessionRow, roomID string) (bool, error) {
+func (s *Service) seatedElsewhere(ctx context.Context, owner, siteAccount string, row *sessionRow, roomID string) (bool, error) {
 	if row.SeatID == "" {
 		return false, nil
 	}
-	seat, err := s.store.seatByID(ctx, owner, row.SeatID)
+	seat, err := s.store.seatByID(ctx, owner, siteAccount, row.SeatID)
 	if err != nil || seat == nil || seat.RoomID == roomID || !seat.placed() {
 		return false, err
 	}
-	other, err := s.store.roomByID(ctx, owner, seat.RoomID)
+	other, err := s.store.roomByID(ctx, owner, siteAccount, seat.RoomID)
 	if err != nil || other == nil {
 		return false, err
 	}
@@ -2074,6 +2081,7 @@ func keyActive(status string) bool { return status == "" || status == "active" }
 func checkSite(site callrules.SiteRef) (callrules.SiteRef, error) {
 	site.SiteID = memql.BareShortId(strings.TrimSpace(site.SiteID))
 	site.OwnerUserID = memql.BareShortId(strings.TrimSpace(site.OwnerUserID))
+	site.AccountID = memql.BareShortId(strings.TrimSpace(site.AccountID))
 	site.Deployable = strings.TrimSpace(site.Deployable)
 	if site.SiteID == "" {
 		return site, fmt.Errorf("%w: no deployable is named", callrules.ErrInvalid)

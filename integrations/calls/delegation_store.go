@@ -51,17 +51,17 @@ func delegationFromRow(r map[string]any) (*delegationRow, error) {
 	}
 	return d, nil
 }
-func (s *Store) delegation(ctx context.Context, owner, id string) (*delegationRow, error) {
+func (s *Store) delegation(ctx context.Context, owner, siteAccount, id string) (*delegationRow, error) {
 	call, err := langparser.RenderCall("callsDelegationById", map[string]any{"id": id})
-	rows, err := s.readAs(auth.ContextWithInternalOrigin(ctx), owner, "the delegated authority", call, err)
+	rows, err := s.readAs(auth.ContextWithInternalOrigin(ctx), owner, siteAccount, "the delegated authority", call, err)
 	if err != nil || len(rows) == 0 {
 		return nil, err
 	}
 	return delegationFromRow(rows[0])
 }
-func (s *Store) delegations(ctx context.Context, owner, site, key string) ([]*delegationRow, error) {
+func (s *Store) delegations(ctx context.Context, owner, siteAccount, site, key string) ([]*delegationRow, error) {
 	call, err := langparser.RenderCall("callsDelegationsForKey", map[string]any{"siteId": site, "keyId": key})
-	rows, err := s.readCompleteOwnerPage(auth.ContextWithInternalOrigin(ctx), owner, "the account's delegated authorities", call, err)
+	rows, err := s.readCompleteOwnerPage(auth.ContextWithInternalOrigin(ctx), owner, siteAccount, "the account's delegated authorities", call, err)
 	if err != nil {
 		return nil, err
 	}
@@ -78,7 +78,7 @@ func (s *Store) delegations(ctx context.Context, owner, site, key string) ([]*de
 	}
 	return out, nil
 }
-func (s *Store) saveDelegation(ctx context.Context, owner string, d *delegationRow, now time.Time) error {
+func (s *Store) saveDelegation(ctx context.Context, owner, siteAccount string, d *delegationRow, now time.Time) error {
 	data, err := json.Marshal(d.State)
 	if err != nil || len(data) > 1<<20 {
 		return accountRefusal("delegation_limit")
@@ -89,7 +89,7 @@ func (s *Store) saveDelegation(ctx context.Context, owner string, d *delegationR
 	if !d.Version.IsZero() {
 		fence = at(delegationConcept, d.ID, d.Version)
 	}
-	err = s.writeAs(auth.ContextWithInternalOrigin(ctx), owner, fence, "the delegated authority", call, err)
+	err = s.writeAs(auth.ContextWithInternalOrigin(ctx), owner, siteAccount, fence, "the delegated authority", call, err)
 	if err == nil {
 		d.Version = version
 	}

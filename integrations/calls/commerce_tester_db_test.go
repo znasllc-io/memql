@@ -27,7 +27,7 @@ func testerApply(cw *callWorld, svc *Service, k accountTestKey, kind, operation,
 
 func testerState(t *testing.T, cw *callWorld, k accountTestKey) *commerceState {
 	t.Helper()
-	v, err := cw.svc.store.commerceState(memql.ContextWithFreshRead(context.Background()), cw.owner, cw.site, k.result.Account.AccountID)
+	v, err := cw.svc.store.commerceState(memql.ContextWithFreshRead(context.Background()), cw.owner, "", cw.site, k.result.Account.AccountID)
 	require.NoError(t, err)
 	require.NotNil(t, v)
 	return v

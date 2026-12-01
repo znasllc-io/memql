@@ -60,14 +60,14 @@ func publicBookingBinding(b bookingRow) (*callrules.WorkflowBinding, error) {
 // creating a host session for the caller or depending on a publisher's cookie.
 
 func (s *Service) publicBookingPayer(ctx context.Context, site callrules.SiteRef, key string) (callrules.Policy, error) {
-	p, err := s.store.PolicyFor(ctx, site.OwnerUserID, site.SiteID)
+	p, err := s.store.PolicyFor(ctx, site.OwnerUserID, site.AccountID, site.SiteID)
 	if err != nil {
 		return p, err
 	}
 	if !p.SimulatedFunding || !p.CallConfiguration {
 		return p, accountRefusal("call_configuration_disabled")
 	}
-	k, err := s.store.keyByID(ctx, site.OwnerUserID, key)
+	k, err := s.store.keyByID(ctx, site.OwnerUserID, site.AccountID, key)
 	if err != nil {
 		return p, err
 	}
@@ -82,7 +82,7 @@ func (s *Service) publicBookingPayer(ctx context.Context, site callrules.SiteRef
 	if err := s.commerceAdultAllowed(ctx, site, key); err != nil {
 		return p, err
 	}
-	wallet, err := s.simulatedWallet(ctx, site.OwnerUserID, site.SiteID, key)
+	wallet, err := s.simulatedWallet(ctx, site.OwnerUserID, site.AccountID, site.SiteID, key)
 	if err != nil {
 		return p, err
 	}
@@ -130,6 +130,7 @@ func (s *Service) publicScheduledWrite(ctx context.Context, site callrules.SiteR
 		return nil, callrules.ErrInvalid
 	}
 	owner := site.OwnerUserID
+	siteAccount := site.AccountID
 	p, err := s.publicBookingPayer(ctx, site, key)
 	if err != nil {
 		return nil, err
@@ -148,7 +149,7 @@ func (s *Service) publicScheduledWrite(ctx context.Context, site callrules.SiteR
 	}
 	terms.Metadata = metadata
 	raw, _ := json.Marshal(terms)
-	b, err := s.store.bookingByID(ctx, owner, id)
+	b, err := s.store.bookingByID(ctx, owner, siteAccount, id)
 	if err != nil {
 		return nil, err
 	}
@@ -189,7 +190,7 @@ func (s *Service) publicScheduledWrite(ctx context.Context, site callrules.SiteR
 	guestDigest, hostDigest := callrules.Digest(pepper, []byte(links.GuestToken)), callrules.Digest(pepper, []byte(links.HostToken))
 	buffered := timing.BufferedInterval(span)
 	if create {
-		host, e := s.store.publicHost(ctx, owner, site.SiteID)
+		host, e := s.store.publicHost(ctx, owner, siteAccount, site.SiteID)
 		if e != nil {
 			return nil, e
 		}
@@ -198,14 +199,14 @@ func (s *Service) publicScheduledWrite(ctx context.Context, site callrules.SiteR
 		if timing.BufferBeforeMinutes != 0 || timing.BufferAfterMinutes != 0 {
 			n.BufferedStart, n.BufferedEnd = buffered.Start, buffered.End
 		}
-		err = s.store.createBooking(ctx, owner, n, now)
+		err = s.store.createBooking(ctx, owner, siteAccount, n, now)
 	} else {
-		err = s.store.updateBooking(ctx, owner, *b, map[string]any{"start": span.Start, "end": span.End, "bufferedStart": buffered.Start, "bufferedEnd": buffered.End, "guestDigest": guestDigest, "hostDigest": hostDigest, "usageOperation": linkOp, "publicBooking": string(raw)}, memql.VersionTimeAfter(b.Version, now))
+		err = s.store.updateBooking(ctx, owner, siteAccount, *b, map[string]any{"start": span.Start, "end": span.End, "bufferedStart": buffered.Start, "bufferedEnd": buffered.End, "guestDigest": guestDigest, "hostDigest": hostDigest, "usageOperation": linkOp, "publicBooking": string(raw)}, memql.VersionTimeAfter(b.Version, now))
 	}
 	if err != nil {
 		return nil, err
 	}
-	written, err := s.store.bookingByID(ctx, owner, id)
+	written, err := s.store.bookingByID(ctx, owner, siteAccount, id)
 	if err == nil && written == nil {
 		return nil, accountRefusal("booking_unavailable")
 	}
@@ -213,7 +214,7 @@ func (s *Service) publicScheduledWrite(ctx context.Context, site callrules.SiteR
 }
 
 func (s *Service) publicBookingEditable(ctx context.Context, site callrules.SiteRef, b bookingRow) error {
-	room, err := s.bookedRoom(ctx, site.OwnerUserID, b)
+	room, err := s.bookedRoom(ctx, site.OwnerUserID, site.AccountID, b)
 	if err != nil {
 		return err
 	}
@@ -244,7 +245,7 @@ func (s *Service) publicScheduledCancel(ctx context.Context, site callrules.Site
 	}
 	terms.Metadata = metadata
 	raw, _ := json.Marshal(terms)
-	return s.store.updateBooking(ctx, site.OwnerUserID, *b, map[string]any{"status": callrules.BookingCancelled, "publicBooking": string(raw)}, memql.VersionTimeAfter(b.Version, s.now()))
+	return s.store.updateBooking(ctx, site.OwnerUserID, site.AccountID, *b, map[string]any{"status": callrules.BookingCancelled, "publicBooking": string(raw)}, memql.VersionTimeAfter(b.Version, s.now()))
 }
 
 // Separate projections keep host authority out of the guest response type.
@@ -272,6 +273,6 @@ func (s *Service) publicScheduledLinks(ctx context.Context, site callrules.SiteR
 	if err != nil {
 		return "", callrules.CallLinks{}, err
 	}
-	host, err := s.store.publicHost(ctx, site.OwnerUserID, site.SiteID)
+	host, err := s.store.publicHost(ctx, site.OwnerUserID, site.AccountID, site.SiteID)
 	return host, configuredLinks(pepper, b.UsageOperation), err
 }

@@ -54,7 +54,7 @@ func fundingConflict(reason string) error {
 // writers with admission, and the version-fenced deterministic id prevents replay.
 // These rows can never be consumed as real balance or a paid/test key grant.
 func (s *Service) accountFunding(ctx context.Context, site callrules.SiteRef, token string, req callrules.AccountRequest) (callrules.AccountResult, error) {
-	policy, err := s.store.PolicyFor(ctx, site.OwnerUserID, site.SiteID)
+	policy, err := s.store.PolicyFor(ctx, site.OwnerUserID, site.AccountID, site.SiteID)
 	if err != nil {
 		return callrules.AccountResult{}, err
 	}
@@ -71,7 +71,7 @@ func (s *Service) accountFunding(ctx context.Context, site callrules.SiteRef, to
 	}
 	defer release()
 	fresh := memql.ContextWithFreshRead(ctx)
-	policy, err = s.store.PolicyFor(fresh, site.OwnerUserID, site.SiteID)
+	policy, err = s.store.PolicyFor(fresh, site.OwnerUserID, site.AccountID, site.SiteID)
 	if err != nil {
 		return callrules.AccountResult{}, err
 	}
@@ -87,7 +87,7 @@ func (s *Service) accountFunding(ctx context.Context, site callrules.SiteRef, to
 	// These identifiers contain no secrets and must survive a later token-pepper
 	// rotation. Authorization still comes only from the current scoped session.
 	id, digest := callrules.SimulationOperation(site.SiteID, h.row.KeyID, req)
-	existing, err := s.store.simulatedWalletEntryByID(fresh, site.OwnerUserID, id)
+	existing, err := s.store.simulatedWalletEntryByID(fresh, site.OwnerUserID, site.AccountID, id)
 	if err != nil {
 		return callrules.AccountResult{}, err
 	}
@@ -97,7 +97,7 @@ func (s *Service) accountFunding(ctx context.Context, site callrules.SiteRef, to
 		}
 		return s.fundingAnswer(fresh, site, token, req.IdempotencyKey, *existing, true)
 	}
-	previous, err := s.simulatedWallet(fresh, site.OwnerUserID, site.SiteID, h.row.KeyID)
+	previous, err := s.simulatedWallet(fresh, site.OwnerUserID, site.AccountID, site.SiteID, h.row.KeyID)
 	if err != nil {
 		return callrules.AccountResult{}, err
 	}
@@ -114,7 +114,7 @@ func (s *Service) accountFunding(ctx context.Context, site callrules.SiteRef, to
 	if entry.Pass != nil && now.Before(entry.Pass.ExpiresAt) {
 		return callrules.AccountResult{}, fundingConflict("active_pass")
 	}
-	open, err := s.store.openRoomsForKey(fresh, site.OwnerUserID, h.row.KeyID)
+	open, err := s.store.openRoomsForKey(fresh, site.OwnerUserID, site.AccountID, h.row.KeyID)
 	if err != nil {
 		return callrules.AccountResult{}, err
 	}
@@ -130,7 +130,7 @@ func (s *Service) accountFunding(ctx context.Context, site callrules.SiteRef, to
 	}
 	entry.Kind, entry.DebitedCents, entry.Plan, entry.Pass = "activation", cost, req.Plan, pass
 	entry.BalanceCents -= cost
-	if err := s.store.createSimulatedWalletEntry(fresh, site.OwnerUserID, entry); err != nil {
+	if err := s.store.createSimulatedWalletEntry(fresh, site.OwnerUserID, site.AccountID, entry); err != nil {
 		return callrules.AccountResult{}, err
 	}
 	return s.fundingAnswer(fresh, site, token, req.IdempotencyKey, entry, false)
@@ -144,7 +144,7 @@ func (s *Service) fundingHolder(ctx context.Context, site callrules.SiteRef, tok
 	if h.row.KeyID != expected {
 		return keyHolder{}, fundingConflict("account_changed")
 	}
-	key, err := s.store.keyByID(ctx, site.OwnerUserID, h.row.KeyID)
+	key, err := s.store.keyByID(ctx, site.OwnerUserID, site.AccountID, h.row.KeyID)
 	if err != nil {
 		return keyHolder{}, err
 	}
@@ -180,7 +180,7 @@ func (s *Service) fundingSnapshot(ctx context.Context, site callrules.SiteRef, o
 	if out.Account.Legacy {
 		out.Account.FundingMode = "legacy"
 	}
-	wallet, available, reserved, err := s.usageWalletSnapshot(ctx, site.OwnerUserID, site.SiteID, key.ID)
+	wallet, available, reserved, err := s.usageWalletSnapshot(ctx, site.OwnerUserID, site.AccountID, site.SiteID, key.ID)
 	if err != nil {
 		return err
 	}
@@ -209,7 +209,7 @@ func (s *Service) fundingSnapshot(ctx context.Context, site callrules.SiteRef, o
 		return nil
 	}
 	pass := *wallet.Pass
-	allowance, err := s.passAllowance(ctx, site.OwnerUserID, site.SiteID, key.ID, pass, s.now())
+	allowance, err := s.passAllowance(ctx, site.OwnerUserID, site.AccountID, site.SiteID, key.ID, pass, s.now())
 	if err != nil {
 		return err
 	}

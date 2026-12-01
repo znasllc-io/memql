@@ -161,7 +161,7 @@ func (s *Service) hostBookingPage(ctx context.Context, site callrules.SiteRef, t
 		out.Settings = &page.Settings
 	}
 	if req.Action == "settings" && out.Settings != nil {
-		rows, err := s.store.bookingsForKey(ctx, site.OwnerUserID, key)
+		rows, err := s.store.bookingsForKey(ctx, site.OwnerUserID, site.AccountID, key)
 		if err != nil {
 			return out, err
 		}
@@ -208,7 +208,7 @@ func (s *Service) guestBookingPage(ctx context.Context, site callrules.SiteRef, 
 		if err != nil {
 			return out, err
 		}
-		b, err := s.store.bookingByID(memql.ContextWithFreshRead(ctx), site.OwnerUserID, id)
+		b, err := s.store.bookingByID(memql.ContextWithFreshRead(ctx), site.OwnerUserID, site.AccountID, id)
 		if err != nil {
 			return out, err
 		}
@@ -263,7 +263,7 @@ func (s *Service) guestBookingPage(ctx context.Context, site callrules.SiteRef, 
 	}()
 	ctx = memql.ContextWithFreshRead(ctx)
 	if id != "" {
-		b, err = s.store.bookingByID(ctx, site.OwnerUserID, id)
+		b, err = s.store.bookingByID(ctx, site.OwnerUserID, site.AccountID, id)
 		if err != nil {
 			return out, err
 		}
@@ -366,7 +366,7 @@ func (s *Service) guestBookingPage(ctx context.Context, site callrules.SiteRef, 
 	}
 	// Public offers are server-configured calls and follow the same duration cap as configuredSchedule.
 	policy.MaxScheduledMinutes = 1440
-	busy, err := s.upcoming(ctx, site.OwnerUserID, key, s.now(), id)
+	busy, err := s.upcoming(ctx, site.OwnerUserID, site.AccountID, key, s.now(), id)
 	if err != nil {
 		return out, err
 	}
@@ -441,7 +441,7 @@ func (s *Service) guestBookingPage(ctx context.Context, site callrules.SiteRef, 
 }
 
 func (s *Service) pageConfirmation(ctx context.Context, site callrules.SiteRef, pepper []byte, b bookingRow, meta pageBookingMetadata) (out callrules.BookingPageResult, err error) {
-	room, err := s.bookedRoom(ctx, site.OwnerUserID, b)
+	room, err := s.bookedRoom(ctx, site.OwnerUserID, site.AccountID, b)
 	if err != nil {
 		return out, err
 	}

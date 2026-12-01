@@ -97,7 +97,7 @@ func (i *Integration) handleProcessingLease(ctx context.Context, args map[string
 	if !ok || maxTracks < 0 || maxTracks > 300 {
 		return nil, callrules.ErrInvalid
 	}
-	out, e := i.service.processingLease(ctx, callrules.SiteRef{SiteID: site.ID, OwnerUserID: site.OwnerUserID}, args["roomId"].(string), actor, leaseID, reset, maxTracks)
+	out, e := i.service.processingLease(ctx, callrules.SiteRef{SiteID: site.ID, OwnerUserID: site.OwnerUserID, AccountID: site.AccountID}, args["roomId"].(string), actor, leaseID, reset, maxTracks)
 	if e != nil {
 		return nil, e
 	}
@@ -130,7 +130,7 @@ func (i *Integration) handleProcessingPublish(ctx context.Context, args map[stri
 	if e != nil {
 		return nil, e
 	}
-	receipt, e := i.service.processingPublish(ctx, callrules.SiteRef{SiteID: site.ID, OwnerUserID: site.OwnerUserID}, args["roomId"].(string), actor, leaseID, revision, ev)
+	receipt, e := i.service.processingPublish(ctx, callrules.SiteRef{SiteID: site.ID, OwnerUserID: site.OwnerUserID, AccountID: site.AccountID}, args["roomId"].(string), actor, leaseID, revision, ev)
 	if e != nil {
 		return nil, e
 	}
@@ -159,7 +159,7 @@ func processingInteger(v any) (int64, bool) {
 func (s *Service) processingLease(ctx context.Context, site callrules.SiteRef, roomID, actor, leaseID string, reset bool, maxTracks int) (processingBundle, error) {
 	none := processingBundle{}
 	fresh := memql.ContextWithFreshRead(ctx)
-	hint, e := s.store.roomByID(fresh, site.OwnerUserID, roomID)
+	hint, e := s.store.roomByID(fresh, site.OwnerUserID, site.AccountID, roomID)
 	if e != nil {
 		return none, e
 	}
@@ -196,21 +196,21 @@ func (s *Service) processingLease(ctx context.Context, site callrules.SiteRef, r
 			s.disconnectProcessing(ctx, *hint, oldIdentity)
 		}
 	}()
-	room, e := s.store.roomByID(fresh, site.OwnerUserID, roomID)
+	room, e := s.store.roomByID(fresh, site.OwnerUserID, site.AccountID, roomID)
 	if e != nil {
 		return none, e
 	}
 	if room == nil || room.SiteID != site.SiteID || room.MediaServerID != hint.MediaServerID {
 		return none, callrules.ErrNotFound
 	}
-	policy, e := s.store.PolicyFor(fresh, site.OwnerUserID, site.SiteID)
+	policy, e := s.store.PolicyFor(fresh, site.OwnerUserID, site.AccountID, site.SiteID)
 	if e != nil {
 		return none, e
 	}
 	if !processingRoomEligible(*room, policy, s.now()) {
 		return none, accountRefusal("processing_not_available")
 	}
-	j, e := s.store.processing(fresh, site.OwnerUserID, roomID)
+	j, e := s.store.processing(fresh, site.OwnerUserID, site.AccountID, roomID)
 	if e != nil {
 		return none, e
 	}
@@ -238,7 +238,7 @@ func (s *Service) processingLease(ctx context.Context, site callrules.SiteRef, r
 		oldIdentity = j.Lease.Identity
 		j.revoke()
 		j.Reason = "processing_capacity"
-		if e = s.store.saveProcessing(fresh, site.OwnerUserID, j, s.now()); e != nil {
+		if e = s.store.saveProcessing(fresh, site.OwnerUserID, site.AccountID, j, s.now()); e != nil {
 			return none, e
 		}
 		return none, accountRefusal("processing_capacity")
@@ -247,7 +247,7 @@ func (s *Service) processingLease(ctx context.Context, site callrules.SiteRef, r
 		if j.Lease.ID != "" {
 			oldIdentity = j.Lease.Identity
 			j.revoke()
-			if e = s.store.saveProcessing(fresh, site.OwnerUserID, j, s.now()); e != nil {
+			if e = s.store.saveProcessing(fresh, site.OwnerUserID, site.AccountID, j, s.now()); e != nil {
 				return none, e
 			}
 		}
@@ -279,7 +279,7 @@ func (s *Service) processingLease(ctx context.Context, site callrules.SiteRef, r
 	if e != nil {
 		return none, e
 	}
-	if e = s.store.saveProcessing(fresh, site.OwnerUserID, j, s.now()); e != nil {
+	if e = s.store.saveProcessing(fresh, site.OwnerUserID, site.AccountID, j, s.now()); e != nil {
 		return none, e
 	}
 	return processingBundle{LeaseID: j.Lease.ID, Revision: j.Epoch, ExpiresAt: j.Lease.ExpiresAt.Unix(), RoomID: room.ID, MediaRoom: room.MediaRoom, MediaURL: server.PublicURL, MediaToken: token, MediaIdentity: j.Lease.Identity, Tracks: tracks}, nil
@@ -298,7 +298,7 @@ func sameProcessingTracks(a, b []processingTrack) bool {
 	return reflect.DeepEqual(a, b)
 }
 func (s *Service) processingTracks(ctx context.Context, r roomRow, j *processingJournal, present []MediaParticipant) ([]processingTrack, error) {
-	seats, e := s.store.seatsForRoom(ctx, r.OwnerUserID, r.ID)
+	seats, e := s.store.seatsForRoom(ctx, r.OwnerUserID, r.AccountID, r.ID)
 	if e != nil {
 		return nil, e
 	}
@@ -372,14 +372,14 @@ func (i *Integration) handleProcessingRooms(ctx context.Context, args map[string
 	if e != nil {
 		return nil, accountRefusal("processing_not_available")
 	}
-	p, e := i.store.PolicyFor(ctx, site.OwnerUserID, site.ID)
+	p, e := i.store.PolicyFor(ctx, site.OwnerUserID, site.AccountID, site.ID)
 	if e != nil {
 		return nil, e
 	}
 	out := []map[string]string{}
 	if p.ProcessingEnabled {
 		call, e := langparser.RenderCall("callsProcessingRoomCandidates", map[string]any{"siteId": site.ID})
-		rows, e := i.store.readAs(auth.ContextWithInternalOrigin(memql.ContextWithFreshRead(ctx)), site.OwnerUserID, "eligible processing rooms", call, e)
+		rows, e := i.store.readAs(auth.ContextWithInternalOrigin(memql.ContextWithFreshRead(ctx)), site.OwnerUserID, site.AccountID, "eligible processing rooms", call, e)
 		if e != nil {
 			return nil, e
 		}
@@ -388,14 +388,14 @@ func (i *Integration) handleProcessingRooms(ctx context.Context, args map[string
 			if r.SiteID != site.ID || !processingRoomEligible(r, p, i.now()) {
 				continue
 			}
-			j, e := i.store.processing(ctx, site.OwnerUserID, r.ID)
+			j, e := i.store.processing(ctx, site.OwnerUserID, site.AccountID, r.ID)
 			if e != nil {
 				return nil, e
 			}
 			if j == nil {
 				continue
 			}
-			seats, e := i.store.seatsForRoom(ctx, site.OwnerUserID, r.ID)
+			seats, e := i.store.seatsForRoom(ctx, site.OwnerUserID, site.AccountID, r.ID)
 			if e != nil {
 				return nil, e
 			}

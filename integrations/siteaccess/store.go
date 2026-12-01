@@ -184,16 +184,36 @@ func asClusterAgainst(ctx context.Context, codeID string, version time.Time) (co
 }
 
 // asOwner is the context the two creates run under, so the row they write is stamped
-// with the site's owner.
+// with the site's owner, marked as unattended work for account, the account the site
+// records. It is this store's ONE BORROW (Task B9 of the client approval build).
 //
 // A BLANK OWNER ANSWERS FALSE, because auth.ContextWithUserActor leaves a context
-// unchanged for one: the row would belong to whoever the inbound caller happened to be.
-func asOwner(ctx context.Context, owner string) (context.Context, bool) {
+// unchanged for one: the row would belong to whoever the inbound caller happened to be,
+// and a mark would be set for them.
+//
+// WHY A MARK. A code and a session are records of their site, filed in its account.
+// Nothing changes a row's owner, so a site in a client account can name, as its owner, a
+// primary person the account removed or never placed, and the client boundary refuses
+// that person a new row in the account, internal origin or not. Unmarked, no code could
+// be minted for such a deployable and no code holder could open a session. Nobody is
+// reading: a session is opened for a visitor who is nobody to MemQL, and a code is minted
+// by a person the mint has already judged under their own actor (siteForCaller). So the
+// write in the owner's name is the row's own work. The mark changes no owner and opens
+// nothing the tier does not, and it holds only while the owner is the actor.
+//
+// THE TWO CALLERS, and where each account comes from (never the request):
+//   - CreateSession: the access handler's unlock and guest open, with the account of the
+//     site it read as the cluster and held to the edge's stamp (AccessSite.AccountID);
+//   - createCode: a mint of a code or a guest pass, with the account the code copies from
+//     the site the mint read under the person minting (newCode.AccountID).
+//
+// A blank account marks nothing: a site in no account is outside every account's boundary.
+func asOwner(ctx context.Context, owner, account string) (context.Context, bool) {
 	owner = memql.BareShortId(owner)
 	if owner == "" {
 		return ctx, false
 	}
-	return auth.ContextWithInternalOrigin(auth.ContextWithUserActor(ctx, owner)), true
+	return auth.ContextWithUnattendedAccount(auth.ContextWithInternalOrigin(auth.ContextWithUserActor(ctx, owner)), account), true
 }
 
 // SiteForAccess reads a site as the cluster acting, for a request that has already
@@ -315,7 +335,8 @@ func (s *GraphStore) SessionByTokenHash(ctx context.Context, tokenHash string) (
 }
 
 // CreateSession writes a session opened with a code, as the site's owner, so the row
-// is stamped with them, and gives it an id when the caller left it without one.
+// is stamped with them, and gives it an id when the caller left it without one. account
+// is the account the site records, which the owner's borrow is marked with (asOwner).
 //
 // `issuedAt` IS WRITTEN IN ONE FORM, WHATEVER IT WAS GIVEN: UTC RFC 3339 at whole
 // seconds. siteAccessSessionLatestForCode orders sessions by the TEXT of this
@@ -324,8 +345,8 @@ func (s *GraphStore) SessionByTokenHash(ctx context.Context, tokenHash string) (
 // as the newest. The DSL cannot say so (@pattern takes strings only), so this is
 // where it is enforced, rather than a thing every caller has to know. A zero time
 // is refused, not written as the year 1: a session counts its 24 hours from it.
-func (s *GraphStore) CreateSession(ctx context.Context, owner string, in Session, tokenHash string) error {
-	owned, ok := asOwner(ctx, owner)
+func (s *GraphStore) CreateSession(ctx context.Context, owner, account string, in Session, tokenHash string) error {
+	owned, ok := asOwner(ctx, owner, account)
 	if !ok {
 		return errors.New("siteaccess: a session belongs to the site's owner, and this site has none")
 	}
@@ -633,7 +654,7 @@ type newCode struct {
 // and not two, because two mints that read the same passes ask for the same id
 // (guestPassID), and the site's witness cannot tell them apart: minting writes no site.
 func (s *GraphStore) createCode(ctx context.Context, owner string, c newCode, siteVersion time.Time) error {
-	owned, ok := asOwner(ctx, owner)
+	owned, ok := asOwner(ctx, owner, c.AccountID)
 	if !ok {
 		return errors.New("siteaccess: a code belongs to the site's owner, and this site has none")
 	}

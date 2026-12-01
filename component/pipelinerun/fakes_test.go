@@ -322,7 +322,7 @@ func (s *memStore) RunView(_ context.Context, runID string) (*Run, error) {
 
 // RunDetailRows answers nothing: pipelinesRunDetail is tested over the real
 // DSL store (run_detail_test.go).
-func (s *memStore) RunDetailRows(context.Context, string, string) ([]WorkStep, []map[string]any, error) {
+func (s *memStore) RunDetailRows(context.Context, string, string, string) ([]WorkStep, []map[string]any, error) {
 	return nil, nil, nil
 }
 
@@ -602,7 +602,7 @@ func (s *memStore) CreatePipeline(_ context.Context, p Pipeline) error {
 	return nil
 }
 
-func (s *memStore) UpdatePipeline(_ context.Context, owner, pipelineID string, patch PipelinePatch) error {
+func (s *memStore) UpdatePipeline(_ context.Context, owner, _, pipelineID string, patch PipelinePatch) error {
 	if strings.TrimSpace(owner) == "" {
 		return errors.New("memStore: a pipeline is written only under its owner")
 	}
@@ -798,7 +798,7 @@ func (s *memStore) ChannelsForOwner(ctx context.Context) ([]Channel, error) {
 // borrowed authority: the owner is an argument, not whoever the context
 // carries, and a blank one is refused before a blank name is. The newest of two
 // rows sharing a name answers.
-func (s *memStore) ChannelForOwnerByName(ctx context.Context, owner, name string) (*Channel, error) {
+func (s *memStore) ChannelForOwnerByName(ctx context.Context, owner, _, name string) (*Channel, error) {
 	if strings.TrimSpace(owner) == "" {
 		return nil, errors.New("memStore: a channel is read only under its owner")
 	}
@@ -954,7 +954,7 @@ func (s *memStore) OutboundStatuses(_ context.Context, ids []string) ([]Outbound
 
 // LibraryFileNames is libraryFileById under the owner's borrowed authority: a
 // file somebody else owns is not there to read.
-func (s *memStore) LibraryFileNames(_ context.Context, owner string, ids []string) (map[string]string, error) {
+func (s *memStore) LibraryFileNames(_ context.Context, owner, _ string, ids []string) (map[string]string, error) {
 	if strings.TrimSpace(owner) == "" {
 		return nil, errors.New("memStore: a Library file is read only under its owner")
 	}

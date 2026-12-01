@@ -64,7 +64,7 @@ func TestUsageQualificationDistinctStartsAndScheduledOpeningShareOneReservation(
 		require.NotEqual(t, callrules.OutcomeAdmit, results[index].Outcome)
 	}
 	require.Equal(t, 1, wins)
-	rooms, err := services[1].store.openRoomsForKey(ctx, cw.owner, host.KeyID)
+	rooms, err := services[1].store.openRoomsForKey(ctx, cw.owner, "", host.KeyID)
 	require.NoError(t, err)
 	require.Len(t, rooms, 1)
 	require.Equal(t, usageMeteredMode, rooms[0].FundingMode)
@@ -172,7 +172,7 @@ func TestUsageQualificationClockRollbackAndReplicaSkewCannotRepeatSettlement(t *
 	cw.media.setPresent(started.Call.ID, MediaParticipant{SID: "clock-sid", Identity: started.Join.Identity, JoinedAt: began})
 	ahead, behind := allowanceReplica(t, cw), allowanceReplica(t, cw)
 	readRoom := func() roomRow {
-		room, err := cw.svc.store.roomByID(memql.ContextWithFreshRead(ctx), cw.owner, started.Call.ID)
+		room, err := cw.svc.store.roomByID(memql.ContextWithFreshRead(ctx), cw.owner, "", started.Call.ID)
 		require.NoError(t, err)
 		require.NotNil(t, room)
 		return *room

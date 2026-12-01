@@ -51,7 +51,7 @@ func (s *Service) InvitationLink(ctx context.Context, sess callrules.Session, re
 	}
 	token := callrules.InvitationLinkToken(pepper, h.site.OwnerUserID, h.site.SiteID, h.room.ID)
 	digest := callrules.Digest(pepper, []byte(token))
-	prior, err := s.store.invitationLinkByID(fresh, h.site.OwnerUserID, h.site.SiteID, digest)
+	prior, err := s.store.invitationLinkByID(fresh, h.site.OwnerUserID, h.site.AccountID, h.site.SiteID, digest)
 	if err != nil {
 		return none, err
 	}
@@ -59,7 +59,7 @@ func (s *Service) InvitationLink(ctx context.Context, sess callrules.Session, re
 		if prior.ID != digest || prior.RoomID != h.room.ID || prior.SiteID != h.site.SiteID || prior.OwnerUserID != h.site.OwnerUserID {
 			return none, fmt.Errorf("%w: invitation link binding is invalid", callrules.ErrConflict)
 		}
-	} else if err := s.store.createInvitationLink(fresh, h.site.OwnerUserID, invitationLinkRow{
+	} else if err := s.store.createInvitationLink(fresh, h.site.OwnerUserID, h.site.AccountID, invitationLinkRow{
 		ID: digest, SiteID: h.site.SiteID, RoomID: h.room.ID,
 	}, s.now()); err != nil {
 		return none, err

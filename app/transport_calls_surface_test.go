@@ -67,9 +67,9 @@ func TestCallsSiteIsReadFreshUnderTheNamedOwner(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := &server.CallsSite{ID: "site1", OwnerUserID: "owner1", DeployableName: "meetings", Calls: true}
+	want := &server.CallsSite{ID: "site1", OwnerUserID: "owner1", AccountID: "acct1", DeployableName: "meetings", Calls: true}
 	if !reflect.DeepEqual(site, want) {
-		t.Fatalf("site = %+v, want %+v: ids bare, because the handler compares them", site, want)
+		t.Fatalf("site = %+v, want %+v: ids bare, because the handler compares them and the calls service marks its borrows with the account", site, want)
 	}
 	if len(graph.reads) != 1 {
 		t.Fatalf("reads = %+v, want the site and nothing else", graph.reads)

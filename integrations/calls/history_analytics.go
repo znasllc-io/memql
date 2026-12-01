@@ -31,12 +31,12 @@ func historyPeriod(now time.Time, days int) (time.Time, time.Time) {
 	return today.AddDate(0, 0, 1-days), today.AddDate(0, 0, 1)
 }
 
-func (s *Store) historyLedgerEntries(ctx context.Context, owner, site, key string, first, until time.Time) ([]*simulationWalletEntry, bool, error) {
+func (s *Store) historyLedgerEntries(ctx context.Context, owner, siteAccount, site, key string, first, until time.Time) ([]*simulationWalletEntry, bool, error) {
 	call, err := langparser.RenderCall("callsWalletEntriesForPeriod", map[string]any{"siteId": site, "keyId": key, "since": versionStamp(first), "until": versionStamp(until)})
 	if err != nil {
 		return nil, false, err
 	}
-	owned, ok := rowsAs(auth.ContextWithInternalOrigin(ctx), owner)
+	owned, ok := rowsAs(auth.ContextWithInternalOrigin(ctx), owner, siteAccount)
 	if !ok {
 		return nil, false, errNoOwner
 	}
@@ -120,26 +120,26 @@ func (s *Service) historyLedger(ctx context.Context, h keyHolder, out *callrules
 	fresh := memql.ContextWithFreshRead(ctx)
 	out.Ledger = &callrules.HistoryLedger{Basis: "posted_wallet_entries", Status: "incomplete"}
 	for range 3 {
-		wallet, available, reserved, err := s.usageWalletSnapshot(fresh, h.site.OwnerUserID, h.site.SiteID, h.row.KeyID)
+		wallet, available, reserved, err := s.usageWalletSnapshot(fresh, h.site.OwnerUserID, h.site.AccountID, h.site.SiteID, h.row.KeyID)
 		if err != nil {
 			if callrules.ReasonOf(err) == "wallet_snapshot_changed" {
 				continue
 			}
 			return err
 		}
-		commerce, err := s.store.commerceState(fresh, h.site.OwnerUserID, h.site.SiteID, h.row.KeyID)
+		commerce, err := s.store.commerceState(fresh, h.site.OwnerUserID, h.site.AccountID, h.site.SiteID, h.row.KeyID)
 		if err != nil {
 			return err
 		}
-		entries, limited, err := s.store.historyLedgerEntries(fresh, h.site.OwnerUserID, h.site.SiteID, h.row.KeyID, first, until)
+		entries, limited, err := s.store.historyLedgerEntries(fresh, h.site.OwnerUserID, h.site.AccountID, h.site.SiteID, h.row.KeyID, first, until)
 		if err != nil {
 			return err
 		}
-		commerceAfter, err := s.store.commerceState(fresh, h.site.OwnerUserID, h.site.SiteID, h.row.KeyID)
+		commerceAfter, err := s.store.commerceState(fresh, h.site.OwnerUserID, h.site.AccountID, h.site.SiteID, h.row.KeyID)
 		if err != nil {
 			return err
 		}
-		after, err := s.simulatedWallet(fresh, h.site.OwnerUserID, h.site.SiteID, h.row.KeyID)
+		after, err := s.simulatedWallet(fresh, h.site.OwnerUserID, h.site.AccountID, h.site.SiteID, h.row.KeyID)
 		if err != nil {
 			return err
 		}

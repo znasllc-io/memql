@@ -248,7 +248,7 @@ func (s *Service) hostOf(ctx context.Context, sess callrules.Session) (acting, e
 	if err != nil {
 		return acting{}, err
 	}
-	seat, room, err := s.seatAndRoom(ctx, site.OwnerUserID, row)
+	seat, room, err := s.seatAndRoom(ctx, site.OwnerUserID, site.AccountID, row)
 	if err != nil {
 		return acting{}, err
 	}
@@ -274,7 +274,8 @@ func (s *Service) stillHost(ctx context.Context, h acting) (roomRow, error) {
 		return roomRow{}, err
 	}
 	owner := h.site.OwnerUserID
-	room, err := s.store.roomByID(ctx, owner, h.room.ID)
+	siteAccount := h.site.AccountID
+	room, err := s.store.roomByID(ctx, owner, siteAccount, h.room.ID)
 	if err != nil {
 		return roomRow{}, err
 	}
@@ -284,14 +285,14 @@ func (s *Service) stillHost(ctx context.Context, h acting) (roomRow, error) {
 	// An occupied stable seat alone is not current authority. Its session may
 	// have ended, moved elsewhere or lost its credential while provider I/O was
 	// pending; real re-entry also replaces the media admission generation.
-	session, err := s.store.sessionByID(ctx, owner, h.session.ID)
+	session, err := s.store.sessionByID(ctx, owner, siteAccount, h.session.ID)
 	if err != nil {
 		return roomRow{}, err
 	}
 	if !session.usable(s.now()) || session.SiteID != h.site.SiteID || session.KeyID != h.session.KeyID || session.CredentialID != h.session.CredentialID || session.SeatID != h.seat.ID || session.RoomID != room.ID {
 		return roomRow{}, notHost()
 	}
-	seat, err := s.store.seatByID(ctx, owner, h.seat.ID)
+	seat, err := s.store.seatByID(ctx, owner, siteAccount, h.seat.ID)
 	if err != nil {
 		return roomRow{}, err
 	}
@@ -306,7 +307,7 @@ func (s *Service) stillHost(ctx context.Context, h acting) (roomRow, error) {
 
 // targetIn is the seat a control names, which must be a seat of the host's own call.
 func (s *Service) targetIn(ctx context.Context, h acting, seatID string) (seatRow, error) {
-	seat, err := s.store.seatByID(ctx, h.site.OwnerUserID, seatID)
+	seat, err := s.store.seatByID(ctx, h.site.OwnerUserID, h.site.AccountID, seatID)
 	if err != nil {
 		return seatRow{}, err
 	}
@@ -352,16 +353,17 @@ func (s *Service) SessionCall(ctx context.Context, sess callrules.Session) (call
 	if err != nil {
 		return none, err
 	}
-	seat, room, err := s.seatAndRoom(fresh, site.OwnerUserID, row)
+	seat, room, err := s.seatAndRoom(fresh, site.OwnerUserID, site.AccountID, row)
 	if err != nil || seat == nil || room == nil || !room.open() || !seat.placed() {
 		return none, err
 	}
 	owner := room.OwnerUserID
+	siteAccount := room.AccountID
 	v := roomView{room: *room}
-	if v.seats, err = s.store.seatsForRoom(fresh, owner, room.ID); err != nil {
+	if v.seats, err = s.store.seatsForRoom(fresh, owner, siteAccount, room.ID); err != nil {
 		return none, err
 	}
-	if v.entries, err = s.store.queueEntriesForRoom(fresh, owner, room.ID); err != nil {
+	if v.entries, err = s.store.queueEntriesForRoom(fresh, owner, siteAccount, room.ID); err != nil {
 		return none, err
 	}
 	var out callrules.SeatCall
@@ -407,7 +409,7 @@ func (s *Service) SessionCall(ctx context.Context, sess callrules.Session) (call
 		}
 	}
 	if seat.occupying() {
-		reportPolicy, e := s.store.PolicyFor(fresh, site.OwnerUserID, site.SiteID)
+		reportPolicy, e := s.store.PolicyFor(fresh, site.OwnerUserID, site.AccountID, site.SiteID)
 		if e != nil {
 			return callrules.SeatCall{}, e
 		}
@@ -436,7 +438,7 @@ func (s *Service) SessionCall(ctx context.Context, sess callrules.Session) (call
 	// A present host needs no automatic-grace policy read, but must still see a
 	// firm wrap-up selected by another host. That commitment lives in the seats.
 	if !v.hostPresent() {
-		if v.policy, err = s.store.PolicyFor(fresh, owner, room.SiteID); err != nil {
+		if v.policy, err = s.store.PolicyFor(fresh, owner, siteAccount, room.SiteID); err != nil {
 			return none, err
 		}
 	}
@@ -475,7 +477,7 @@ func (s *Service) sessionResourceSeats(ctx context.Context, room roomRow, seats 
 	}
 	// Resource start requires the room's opening key; one bounded account journal
 	// covers every candidate, including completed receipts pending seat cleanup.
-	d, err := s.store.resourceState(ctx, room.OwnerUserID, room.SiteID, room.KeyID)
+	d, err := s.store.resourceState(ctx, room.OwnerUserID, room.AccountID, room.SiteID, room.KeyID)
 	if err != nil {
 		return nil, err
 	}
@@ -628,11 +630,12 @@ func (s *Service) removeGated(ctx context.Context, h acting, seatID string) erro
 	defer release()
 	fresh := memql.ContextWithFreshRead(ctx)
 	owner := h.site.OwnerUserID
+	siteAccount := h.site.AccountID
 	now := s.now()
 	if _, err := s.stillHost(fresh, h); err != nil {
 		return err
 	}
-	seat, err := s.store.seatByID(fresh, owner, seatID)
+	seat, err := s.store.seatByID(fresh, owner, siteAccount, seatID)
 	if err != nil {
 		return err
 	}
@@ -648,19 +651,19 @@ func (s *Service) removeGated(ctx context.Context, h acting, seatID string) erro
 	if seat.placed() {
 		fields["leftAt"] = now
 	}
-	if err := s.store.updateSeat(fresh, owner, *seat, fields, memql.VersionTimeAfter(seat.Version, now)); err != nil {
+	if err := s.store.updateSeat(fresh, owner, siteAccount, *seat, fields, memql.VersionTimeAfter(seat.Version, now)); err != nil {
 		return err
 	}
 	if seat.Status == seatWaiting {
-		return s.giveUpPlace(fresh, owner, h.room.ID, seat.ID, now)
+		return s.giveUpPlace(fresh, owner, siteAccount, h.room.ID, seat.ID, now)
 	}
 	return nil
 }
 
 // giveUpPlace expires a seat's waiting queue entries: its place in line goes to whoever
 // is next.
-func (s *Service) giveUpPlace(ctx context.Context, owner, roomID, seatID string, now time.Time) error {
-	entries, err := s.store.queueEntriesForRoom(ctx, owner, roomID)
+func (s *Service) giveUpPlace(ctx context.Context, owner, siteAccount, roomID, seatID string, now time.Time) error {
+	entries, err := s.store.queueEntriesForRoom(ctx, owner, siteAccount, roomID)
 	if err != nil {
 		return err
 	}
@@ -668,7 +671,7 @@ func (s *Service) giveUpPlace(ctx context.Context, owner, roomID, seatID string,
 		if entry.SeatID != seatID || !entry.waiting() {
 			continue
 		}
-		if err := s.store.updateQueueEntry(ctx, owner, entry, entryExpired, time.Time{}, memql.VersionTimeAfter(entry.Version, now)); err != nil {
+		if err := s.store.updateQueueEntry(ctx, owner, siteAccount, entry, entryExpired, time.Time{}, memql.VersionTimeAfter(entry.Version, now)); err != nil {
 			return err
 		}
 	}
@@ -694,7 +697,7 @@ func (s *Service) setLock(ctx context.Context, h acting, locked bool) error {
 	if room.Locked == locked {
 		return nil
 	}
-	return s.store.updateRoom(fresh, h.site.OwnerUserID, room, map[string]any{"locked": locked}, memql.VersionTimeAfter(room.Version, now))
+	return s.store.updateRoom(fresh, h.site.OwnerUserID, h.site.AccountID, room, map[string]any{"locked": locked}, memql.VersionTimeAfter(room.Version, now))
 }
 
 // admit lets one waiting seat in past the lock (the file note).
@@ -709,11 +712,12 @@ func (s *Service) admit(ctx context.Context, h acting, target string) error {
 	defer release()
 	fresh := memql.ContextWithFreshRead(ctx)
 	owner := h.site.OwnerUserID
+	siteAccount := h.site.AccountID
 	now := s.now()
 	if _, err := s.stillHost(fresh, h); err != nil {
 		return err
 	}
-	seat, err := s.store.seatByID(fresh, owner, target)
+	seat, err := s.store.seatByID(fresh, owner, siteAccount, target)
 	if err != nil {
 		return err
 	}
@@ -727,7 +731,7 @@ func (s *Service) admit(ctx context.Context, h acting, target string) error {
 	case !seat.LetInAt.IsZero():
 		return nil
 	}
-	return s.store.updateSeat(fresh, owner, *seat, map[string]any{"letInAt": now}, memql.VersionTimeAfter(seat.Version, now))
+	return s.store.updateSeat(fresh, owner, siteAccount, *seat, map[string]any{"letInAt": now}, memql.VersionTimeAfter(seat.Version, now))
 }
 
 // end ends a call for everyone in it: the media room first, outside the gates, then the
@@ -800,15 +804,16 @@ type roomView struct {
 // caller holds the room's gates and passes a fresh context.
 func (s *Service) viewRoom(ctx context.Context, room roomRow) (roomView, error) {
 	owner := room.OwnerUserID
-	seats, err := s.store.seatsForRoom(ctx, owner, room.ID)
+	siteAccount := room.AccountID
+	seats, err := s.store.seatsForRoom(ctx, owner, siteAccount, room.ID)
 	if err != nil {
 		return roomView{}, err
 	}
-	entries, err := s.store.queueEntriesForRoom(ctx, owner, room.ID)
+	entries, err := s.store.queueEntriesForRoom(ctx, owner, siteAccount, room.ID)
 	if err != nil {
 		return roomView{}, err
 	}
-	policy, err := s.store.PolicyFor(ctx, owner, room.SiteID)
+	policy, err := s.store.PolicyFor(ctx, owner, siteAccount, room.SiteID)
 	if err != nil {
 		return roomView{}, err
 	}
@@ -874,7 +879,7 @@ func (s *Service) endsEmpty(ctx context.Context, v roomView, now time.Time) (boo
 	if v.room.ScheduledCallID == "" {
 		return true, nil
 	}
-	booking, err := s.store.bookingByID(ctx, v.room.OwnerUserID, v.room.ScheduledCallID)
+	booking, err := s.store.bookingByID(ctx, v.room.OwnerUserID, v.room.AccountID, v.room.ScheduledCallID)
 	if err != nil {
 		return false, err
 	}
@@ -936,11 +941,12 @@ func (s *Service) endRows(ctx context.Context, v roomView, reason string, now ti
 	}
 
 	owner := v.room.OwnerUserID
+	siteAccount := v.room.AccountID
 	for _, seat := range v.seats {
 		if !seat.placed() {
 			continue
 		}
-		if err := s.store.updateSeat(ctx, owner, seat, map[string]any{"status": seatLeft, "leftAt": now}, memql.VersionTimeAfter(seat.Version, now)); err != nil {
+		if err := s.store.updateSeat(ctx, owner, siteAccount, seat, map[string]any{"status": seatLeft, "leftAt": now}, memql.VersionTimeAfter(seat.Version, now)); err != nil {
 			return err
 		}
 	}
@@ -948,11 +954,11 @@ func (s *Service) endRows(ctx context.Context, v roomView, reason string, now ti
 		if !entry.waiting() {
 			continue
 		}
-		if err := s.store.updateQueueEntry(ctx, owner, entry, entryExpired, time.Time{}, memql.VersionTimeAfter(entry.Version, now)); err != nil {
+		if err := s.store.updateQueueEntry(ctx, owner, siteAccount, entry, entryExpired, time.Time{}, memql.VersionTimeAfter(entry.Version, now)); err != nil {
 			return err
 		}
 	}
-	if err := s.endBooking(ctx, owner, v.room, now); err != nil {
+	if err := s.endBooking(ctx, owner, siteAccount, v.room, now); err != nil {
 		return err
 	}
 	cost, err := s.settleUsage(ctx, v.room, now)
@@ -963,7 +969,7 @@ func (s *Service) endRows(ctx context.Context, v roomView, reason string, now ti
 	if cost != nil {
 		fields["usageCostCents"] = *cost
 	}
-	return s.store.updateRoom(ctx, owner, v.room, fields, memql.VersionTimeAfter(v.room.Version, now))
+	return s.store.updateRoom(ctx, owner, siteAccount, v.room, fields, memql.VersionTimeAfter(v.room.Version, now))
 }
 
 // hostLeftVerdict is what the host-left countdown says of a call now (hostLeft): what to
@@ -1033,7 +1039,7 @@ func (s *Service) hostLeft(ctx context.Context, v roomView, now time.Time) (host
 		}
 	}
 	if v.room.ScheduledCallID != "" {
-		booking, err := s.store.bookingByID(ctx, v.room.OwnerUserID, v.room.ScheduledCallID)
+		booking, err := s.store.bookingByID(ctx, v.room.OwnerUserID, v.room.AccountID, v.room.ScheduledCallID)
 		if err != nil {
 			return none, err
 		}
@@ -1119,7 +1125,7 @@ func (s *Service) recordAbandonedHost(ctx context.Context, room roomRow, load se
 	}
 	since := v.abandonedHostAt()
 	version := memql.VersionTimeAfter(room.Version, now)
-	if err := s.store.updateRoom(ctx, room.OwnerUserID, room, map[string]any{"hostLeftAt": since}, version); err != nil {
+	if err := s.store.updateRoom(ctx, room.OwnerUserID, room.AccountID, room, map[string]any{"hostLeftAt": since}, version); err != nil {
 		return room, err
 	}
 	room.HostLeftAt, room.Version = since, version
@@ -1136,7 +1142,7 @@ func (s *Service) keyHolderIn(ctx context.Context, v roomView) (*seatRow, error)
 	if v.room.bounded() {
 		return nil, nil
 	}
-	site := callrules.SiteRef{SiteID: v.room.SiteID, OwnerUserID: v.room.OwnerUserID}
+	site := callrules.SiteRef{SiteID: v.room.SiteID, OwnerUserID: v.room.OwnerUserID, AccountID: v.room.AccountID}
 	var to *seatRow
 	for i := range v.seats {
 		seat := v.seats[i]
@@ -1162,13 +1168,14 @@ func (s *Service) keyHolderIn(ctx context.Context, v roomView) (*seatRow, error)
 // call, and reconciliation's next pass clears the countdown it finds beside one.
 func (s *Service) handOver(ctx context.Context, v roomView, to seatRow, now time.Time) error {
 	owner := v.room.OwnerUserID
+	siteAccount := v.room.AccountID
 	if to.Kind == string(callrules.KindAgent) {
 		return accountRefusal("human_host_required")
 	}
-	if err := s.store.updateSeat(ctx, owner, to, map[string]any{"host": true}, memql.VersionTimeAfter(to.Version, now)); err != nil {
+	if err := s.store.updateSeat(ctx, owner, siteAccount, to, map[string]any{"host": true}, memql.VersionTimeAfter(to.Version, now)); err != nil {
 		return err
 	}
-	return s.store.updateRoom(ctx, owner, v.room, map[string]any{"hostSeatId": to.ID, "hostLeftAt": ""}, memql.VersionTimeAfter(v.room.Version, now))
+	return s.store.updateRoom(ctx, owner, siteAccount, v.room, map[string]any{"hostSeatId": to.ID, "hostLeftAt": ""}, memql.VersionTimeAfter(v.room.Version, now))
 }
 
 // ---------------------------------------------------------------------------

@@ -6,7 +6,11 @@
 //  1. Issuer.Issue validates the email under the current
 //     registration mode + invitation context (via the registration
 //     package). On reject, returns ErrEmailNotAllowed and the HTTP
-//     handler responds 403.
+//     handler responds 403. A NEW address the mode admits with no
+//     invitation is admitted only when ArrivalPlaced says something
+//     places it in an account (client approval design, step 4);
+//     otherwise an access request is filed and Issue returns
+//     ErrAccessRequestPath, minting nothing.
 //  2. On accept, mints a 32-byte random token, persists its SHA-256
 //     hash on a v1:identity:magicLinkRequest row, and hands the
 //     plaintext link to the Sender.
@@ -31,18 +35,29 @@ import (
 	"strings"
 	"time"
 
+	"github.com/znasllc-io/memql/component/auth"
 	"github.com/znasllc-io/memql/component/identity"
 	"github.com/znasllc-io/memql/component/identity/invitation"
 	"github.com/znasllc-io/memql/component/identity/registration"
 )
 
+// ReasonAwaitingPlacement is the audit reason on the access request of a
+// person the registration mode admitted and nothing placed in an account
+// (client approval design, step 4). It is what tells such a request from a
+// waitlist one in the trail; the row is the same either way, so the queue and
+// its review treat the two alike.
+const ReasonAwaitingPlacement = "awaiting_placement"
+
 // Sentinel errors callers can branch on. The HTTP layer translates
 // these into stable, non-leaky responses (403 / 400 / 500).
+// ErrAccessRequestPath means an access request was filed and no link was
+// minted: waitlist mode, or a new arrival nothing places in an account
+// (client approval design, step 4); callers show the request receipt.
 var (
 	ErrEmailNotAllowed   = errors.New("magiclink: email not allowed by registration policy")
 	ErrUnknownClient     = errors.New("magiclink: unknown clientId")
 	ErrRedirectMismatch  = errors.New("magiclink: redirectURI not registered for clientId")
-	ErrAccessRequestPath = errors.New("magiclink: routed to access-request path (waitlist mode)")
+	ErrAccessRequestPath = errors.New("magiclink: routed to access-request path (waitlist, or an arrival nothing places)")
 
 	// ErrClusterNotBootstrapped fires when the cluster hasn't
 	// completed first-run setup (clusterSettings.bootstrappedAt is
@@ -113,6 +128,26 @@ type Issuer struct {
 	// written. The first user MUST come through the /setup wizard's
 	// trusted entry point, not through random /login traffic.
 	IsBootstrapped func(ctx context.Context) bool
+
+	// ArrivalPlaced answers whether a person who arrives with no invitation
+	// would be placed in an account by arriving (client approval design,
+	// step 4, "Arrivals with no invitation": nobody lands in the primary
+	// account by default). `role` is the cluster role their first sign-in
+	// will write. The identity node installs the groups placer's check
+	// (app/groups_placement.go: a role that is primary staff by rule, or a
+	// domain join), pinned by app's TestTheArrivalCheckIsInstalled.
+	//
+	// ASKED ONLY ABOUT A NEW REGISTRANT the mode admits: not the bootstrap
+	// owner, not an address with a user row, not one a valid invitation
+	// admits -- those are unchanged. A false answer files an access request
+	// and mints nothing, so no link exists whose first use could create a
+	// user row in no account. An error refuses and mints nothing either: an
+	// unreadable answer is not a yes, and a "no" would queue somebody the
+	// domain may place.
+	//
+	// NIL ADMITS AS BEFORE. That is a test's issuer; a node that forgot to
+	// install it is what the wiring test exists to catch.
+	ArrivalPlaced func(ctx context.Context, email, role string) (bool, error)
 }
 
 // IssueInput is the per-request payload the HTTP handler passes in.
@@ -283,6 +318,11 @@ func (i *Issuer) Issue(ctx context.Context, in IssueInput) (IssueResult, error) 
 	// Both are server-stamped by trusted callers, never propagated
 	// from a request body.
 	var decision registration.Decision
+	// invite and cfg outlive the branch: the arrival check below is asked
+	// only when no invitation admitted the address, and a waiting arrival's
+	// notice goes to the reviewers cfg names.
+	var invite *registration.Invitation
+	var cfg identity.Config
 	if in.Bootstrap || in.ExistingUser {
 		decision = registration.Decision{Action: registration.ActionIssueMagicLink}
 	} else {
@@ -296,8 +336,9 @@ func (i *Issuer) Issue(ctx context.Context, in IssueInput) (IssueResult, error) 
 		// same way, because the invitation branch returned before the
 		// allowlist was consulted. The value was never hashed, never looked
 		// up, and never checked against the address registering.
-		invite := i.resolveInvitation(ctx, in, email)
-		cfg, err := i.Store.RegistrationConfig(ctx, i.Cfg)
+		invite = i.resolveInvitation(ctx, in, email)
+		var err error
+		cfg, err = i.Store.RegistrationConfig(ctx, i.Cfg)
 		if err != nil {
 			return out, fmt.Errorf("magiclink: registration policy unavailable: %w", err)
 		}
@@ -329,6 +370,54 @@ func (i *Issuer) Issue(ctx context.Context, in IssueInput) (IssueResult, error) 
 		return out, ErrEmailNotAllowed
 	}
 
+	// One read of the address's user row serves both checks below: whether
+	// this is a new registrant at all, and whether a returning account is
+	// passkey-only.
+	user, lookupErr := i.Store.LookupUserByEmail(ctx, email)
+
+	// A NEW ARRIVAL WAITS UNLESS SOMETHING PLACES THEM (client approval
+	// design, step 4, "Arrivals with no invitation"; Task E2).
+	//
+	// The mode has said this stranger MAY register (open, or an allowed
+	// domain). Before this, the first click of the link then created a user
+	// row in no account: readable by nobody's roster, filed under the
+	// primary account by CallAccount's silent default. Now they are admitted
+	// only when ArrivalPlaced says something places them -- a role that is
+	// primary staff by rule, or a domain join -- and otherwise they wait in
+	// the access-request queue as a waitlist applicant does, with nothing
+	// minted.
+	//
+	// Not asked about the bootstrap owner, an address the sign-in page
+	// already found a user for, or one a valid invitation admits (invite is
+	// nil for every unusable token): those are not new arrivals the rule is
+	// about, and are unchanged.
+	//
+	// THE USER ROW MUST BE READABLE HERE, unlike for the passkey check below:
+	// an address whose row cannot be read cannot be told from a new one, and
+	// treating it as returning would mint a link whose first use creates a
+	// user row in no account. So the read failing refuses, and mints nothing.
+	//
+	// The answer is taken at issue; the placement itself is made at the first
+	// sign-in (Verifier.OnUserProvisioned), which reads the domain join again.
+	// A join switched off within the link's lifetime (MagicLinkTTL, ten
+	// minutes by default) therefore leaves that one person in no account,
+	// for the owner to place as step 4 places everybody else in none. Known
+	// limitation, accepted for that window.
+	if i.ArrivalPlaced != nil && !in.Bootstrap && !in.ExistingUser && invite == nil {
+		if lookupErr != nil {
+			return out, fmt.Errorf("magiclink: could not tell whether this address belongs to somebody: %w", lookupErr)
+		}
+		if user == nil {
+			placed, err := i.ArrivalPlaced(ctx, email, arrivalRole(decision))
+			if err != nil {
+				return out, fmt.Errorf("magiclink: could not tell whether this address joins an account: %w", err)
+			}
+			if !placed {
+				return out, i.fileAccessRequest(ctx, cfg, in, ReasonAwaitingPlacement)
+			}
+		}
+	}
+
 	// PASSKEY-ONLY ACCOUNTS GET A NOTICE, NOT A LINK (memql#4304, design D6).
 	//
 	// Resolved here, after the registration-mode gate and before anything is
@@ -341,7 +430,7 @@ func (i *Issuer) Issue(ctx context.Context, in IssueInput) (IssueResult, error) 
 	// differently from any other address, the difference would be a way to
 	// discover which accounts are hardened. The only thing that differs is
 	// which message arrives, and only the mailbox sees that.
-	if user, lookupErr := i.Store.LookupUserByEmail(ctx, email); lookupErr == nil && user.PasskeyOnly() {
+	if lookupErr == nil && user.PasskeyOnly() {
 		i.sendSignInDisabledNotice(ctx, email)
 		i.audit(ctx, identity.AuditEvent{
 			Category:      identity.AuditCategoryAuth,
@@ -362,7 +451,9 @@ func (i *Issuer) Issue(ctx context.Context, in IssueInput) (IssueResult, error) 
 		// refusing. The alternative -- treating an unreadable user row as
 		// passkey-only -- would turn a transient database blip into a
 		// cluster-wide sign-in outage, and the policy is a hardening measure
-		// rather than a containment one.
+		// rather than a containment one. (Where the arrival check above
+		// applies, an unreadable row was already refused there: for a
+		// possible new arrival the row decides admission, not a notice.)
 		i.Logger.Warn("magiclink: sign-in policy lookup failed; issuing normally",
 			slog.String("email", email),
 			slog.String("error", lookupErr.Error()))
@@ -518,6 +609,12 @@ func (i *Issuer) Issue(ctx context.Context, in IssueInput) (IssueResult, error) 
 
 // RequestAccess records an applicant under the current joining policy and
 // notifies the configured reviewers without issuing a sign-in credential.
+//
+// This is the PUBLIC form -- the waitlist form posts here -- and it keeps its
+// mode check: only waitlist mode, or domain_restricted for a domain it does
+// not admit, queues an applicant on request. A person a mode would admit is
+// queued by Issue itself when nothing places them (fileAccessRequest with
+// ReasonAwaitingPlacement), never by asking here.
 func (i *Issuer) RequestAccess(ctx context.Context, in IssueInput) error {
 	if i == nil || i.Store == nil {
 		return errors.New("access requests are unavailable")
@@ -537,6 +634,41 @@ func (i *Issuer) RequestAccess(ctx context.Context, in IssueInput) error {
 		!(cfg.RegistrationMode == identity.RegistrationModeDomainRestricted && !cfg.IsAllowedRegistrationDomain(email))) {
 		return ErrEmailNotAllowed
 	}
+	return i.fileAccessRequest(ctx, cfg, in, "")
+}
+
+// AwaitPlacement files the access request of a person the registration mode
+// admits and nothing places in an account (client approval design, step 4),
+// for the directory (OIDC) sign-in: it has no link to withhold, so it asks for
+// the queue directly once its own arrival check has said no. The row, the
+// reviewers' notice and the audit are Issue's own, reason
+// ReasonAwaitingPlacement, so a directory arrival and a magic-link arrival wait
+// in one queue on one footing.
+//
+// It returns ErrAccessRequestPath once the request is filed and any other
+// error when it was not.
+func (i *Issuer) AwaitPlacement(ctx context.Context, in IssueInput) error {
+	if i == nil || i.Store == nil {
+		return errors.New("access requests are unavailable")
+	}
+	if !strings.Contains(strings.TrimSpace(in.Email), "@") {
+		return ErrEmailNotAllowed
+	}
+	cfg, err := i.Store.RegistrationConfig(ctx, i.Cfg)
+	if err != nil {
+		return fmt.Errorf("magiclink: registration policy unavailable: %w", err)
+	}
+	return i.fileAccessRequest(ctx, cfg, in, ReasonAwaitingPlacement)
+}
+
+// fileAccessRequest writes one access request, audits it and tells the
+// reviewers cfg names, then answers ErrAccessRequestPath. It is the ONE place a
+// person comes to wait, whatever brought them: the waitlist form and a domain a
+// mode refused (RequestAccess, no reason), and an arrival nothing places
+// (Issue and AwaitPlacement, ReasonAwaitingPlacement). The reason goes on the
+// audit row only when there is one, so a waitlist row's audit reads as before.
+func (i *Issuer) fileAccessRequest(ctx context.Context, cfg identity.Config, in IssueInput, reason string) error {
+	email := strings.TrimSpace(in.Email)
 	requestId, err := identity.NewRandomId("")
 	if err != nil {
 		return fmt.Errorf("magiclink: generate access-request id: %w", err)
@@ -554,7 +686,7 @@ func (i *Issuer) RequestAccess(ctx context.Context, in IssueInput) error {
 	); err != nil {
 		return fmt.Errorf("magiclink: persist access request: %w", err)
 	}
-	i.audit(ctx, identity.AuditEvent{
+	created := identity.AuditEvent{
 		Category:      identity.AuditCategoryAuth,
 		Action:        "access_request_created",
 		TargetType:    "accessRequest",
@@ -564,7 +696,11 @@ func (i *Issuer) RequestAccess(ctx context.Context, in IssueInput) error {
 		UserAgent:     in.UserAgent,
 		CorrelationId: in.CorrelationId,
 		Outcome:       identity.AuditOutcomeSuccess,
-	})
+	}
+	if reason != "" {
+		created.Detail = map[string]any{"reason": reason}
+	}
+	i.audit(ctx, created)
 	if sender, ok := i.Sender.(interface {
 		SendAccessRequestNotice(context.Context, string) error
 	}); ok {
@@ -579,6 +715,18 @@ func (i *Issuer) RequestAccess(ctx context.Context, in IssueInput) error {
 	// response body differently (still 200, but a "we received your
 	// request" message instead of a "check your email" message).
 	return ErrAccessRequestPath
+}
+
+// arrivalRole is the cluster role a new arrival's first sign-in will write:
+// the role the decision names (the internal default, for the cluster's own
+// domains), else reader -- what Verifier.Finish writes from the same policy.
+// The arrival check is asked about THIS role, because a role that is primary
+// staff by rule is membership of the primary account by rule.
+func arrivalRole(d registration.Decision) string {
+	if role := strings.TrimSpace(d.Role); role != "" {
+		return role
+	}
+	return string(auth.RoleReader)
 }
 
 // audit is a small wrapper that nil-guards the AuditLogger so callers

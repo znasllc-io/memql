@@ -387,9 +387,10 @@ the identity integration's ownership transfer (a cluster owner's act), and
 anything a pack's own Go writes, the reviews erasure's direct SQL among them.
 An automation a client package attaches to a pack's concept is one of these.
 
-**The owner header is self-checking.** The bff re-reads the site row *under*
-the named user, and `v1:platform:site` is composite-owner tier, so a user who
-does not own that site reads zero rows. A forged owner refuses itself.
+**The owner header is checked, not believed.** The bff re-reads the site row
+*under* the named user and answers no site unless the row's own owner is that
+user (`readSiteAsOwner`), so a forged owner refuses itself, a member of the
+site's account, whom the site's tier admits to the row, included.
 
 **Every shopper-written row carries its store.** `storeId` is stamped
 server-side from the binding the write arrived through -- the **preview**

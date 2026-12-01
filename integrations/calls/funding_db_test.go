@@ -20,7 +20,7 @@ func enableFunding(t *testing.T, cw *callWorld) {
 	t.Helper()
 	p := callrules.DefaultPolicy()
 	p.SimulatedFunding = true
-	_, err := cw.svc.store.savePolicy(context.Background(), cw.owner, nil, cw.site, p, []string{"simulatedFunding"}, cw.clock.Now())
+	_, err := cw.svc.store.savePolicy(context.Background(), cw.owner, "", nil, cw.site, p, []string{"simulatedFunding"}, cw.clock.Now())
 	require.NoError(t, err)
 }
 func topupRequest(k accountTestKey, amount int64, operation string) *callrules.AccountRequest {
@@ -48,7 +48,7 @@ func seedSimulatedCreditErr(cw *callWorld, keyID string, cents int64) error {
 	}
 	defer release()
 	ctx := memql.ContextWithFreshRead(context.Background())
-	previous, err := cw.svc.simulatedWallet(ctx, cw.owner, cw.site, keyID)
+	previous, err := cw.svc.simulatedWallet(ctx, cw.owner, "", cw.site, keyID)
 	if err != nil {
 		return err
 	}
@@ -60,7 +60,7 @@ func seedSimulatedCreditErr(cw *callWorld, keyID string, cents int64) error {
 		entry.Version = memql.VersionTimeAfter(previous.Version, now)
 	}
 	entry.BalanceCents += cents
-	return cw.svc.store.createSimulatedWalletEntry(ctx, cw.owner, entry)
+	return cw.svc.store.createSimulatedWalletEntry(ctx, cw.owner, "", entry)
 }
 
 // TestSimulatedTopupRefusedInEveryMode: credit only ever comes from a payment

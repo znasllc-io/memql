@@ -153,11 +153,11 @@ func TestPublicScheduledCallDatabaseSharesDirectCollisionGate(t *testing.T) {
 		_, err = public(when.Add(time.Hour))
 		require.NoError(t, err)
 	}
-	b, err := cw.svc.store.bookingByID(ctx, cw.owner, publicID)
+	b, err := cw.svc.store.bookingByID(ctx, cw.owner, "", publicID)
 	require.NoError(t, err)
 	require.NotNil(t, b)
 	require.NoError(t, cw.svc.publicScheduledCancel(ctx, cw.ref, key, b, "cancelled receipt"))
-	cancelled, err := cw.svc.store.bookingByID(memql.ContextWithFreshRead(ctx), cw.owner, b.ID)
+	cancelled, err := cw.svc.store.bookingByID(memql.ContextWithFreshRead(ctx), cw.owner, "", b.ID)
 	require.NoError(t, err)
 	require.Equal(t, callrules.BookingCancelled, cancelled.status())
 	require.Equal(t, "cancelled receipt", publicBookingMetadata(*cancelled))

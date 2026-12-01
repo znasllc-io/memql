@@ -282,11 +282,11 @@ func TestPresentationDatabaseReconnectCannotHideBroadParticipantDuringPolicyComm
 			// Persist exactly the desired-policy half of the mutation. A second
 			// replica may admit a reconnect before the provider half runs.
 			e := f.cw.svc.mediaSignalGated(ctx, *r, mediaSignalBinding{}, func(ctx context.Context, room roomRow) error {
-				v, e := f.cw.svc.store.workflowState(ctx, f.cw.owner, workflowStateID(room.SiteID, "run", room.ID))
+				v, e := f.cw.svc.store.workflowState(ctx, f.cw.owner, "", workflowStateID(room.SiteID, "run", room.ID))
 				if e != nil {
 					return e
 				}
-				host, e := f.cw.svc.store.seatByID(ctx, f.cw.owner, hostID)
+				host, e := f.cw.svc.store.seatByID(ctx, f.cw.owner, "", hostID)
 				if e != nil {
 					return e
 				}
@@ -305,7 +305,7 @@ func TestPresentationDatabaseReconnectCannotHideBroadParticipantDuringPolicyComm
 						return e
 					}
 				}
-				return f.cw.svc.store.saveWorkflow(ctx, f.cw.owner, v, f.cw.clock.Now())
+				return f.cw.svc.store.saveWorkflow(ctx, f.cw.owner, "", v, f.cw.clock.Now())
 			})
 			require.NoError(t, e)
 			pending, e := f.cw.svc.BeginMediaSignal(ctx, f.guestJoin.Pass)
@@ -378,7 +378,7 @@ func TestPresentationDatabasePresenterDepartureAndCancelRestore(t *testing.T) {
 	status = workflowDo(t, f.cw, f.key, callrules.WorkflowRequest{Action: "presentation_status"})
 	require.False(t, status.Presentation.Active)
 	require.Equal(t, "applied", status.Presentation.Enforcement)
-	v, e := f.cw.svc.store.workflowState(memql.ContextWithFreshRead(ctx), f.cw.owner, workflowStateID(f.cw.site, "run", f.start.Call.ID))
+	v, e := f.cw.svc.store.workflowState(memql.ContextWithFreshRead(ctx), f.cw.owner, "", workflowStateID(f.cw.site, "run", f.start.Call.ID))
 	require.NoError(t, e)
 	require.False(t, workflowActive(v), "finished policy leaves lifecycle inventory after confirmed restoration")
 }
@@ -403,17 +403,17 @@ func TestPresentationDatabaseCurrentVisitAndScopes(t *testing.T) {
 	req = f.request(t, "presentation_set", "agent-control-required", f.hostSeat(t))
 	_, e = f.cw.svc.Workflow(actor, f.cw.ref, f.key.result.Session.Token, req)
 	require.ErrorContains(t, e, "delegation_scope")
-	d, e := f.cw.svc.store.delegation(ctx, f.cw.owner, grantID)
+	d, e := f.cw.svc.store.delegation(ctx, f.cw.owner, "", grantID)
 	require.NoError(t, e)
 	d.State.Request.Scopes = append(d.State.Request.Scopes, "control")
-	require.NoError(t, f.cw.svc.store.saveDelegation(ctx, f.cw.owner, d, f.cw.clock.Now()))
+	require.NoError(t, f.cw.svc.store.saveDelegation(ctx, f.cw.owner, "", d, f.cw.clock.Now()))
 	out, e := f.cw.svc.Workflow(actor, f.cw.ref, f.key.result.Session.Token, req)
 	require.NoError(t, e)
 	require.True(t, out.Presentation.Active)
-	d, e = f.cw.svc.store.delegation(ctx, f.cw.owner, grantID)
+	d, e = f.cw.svc.store.delegation(ctx, f.cw.owner, "", grantID)
 	require.NoError(t, e)
 	d.State.Request.Scopes = slices.DeleteFunc(d.State.Request.Scopes, func(scope string) bool { return scope == "control" })
-	require.NoError(t, f.cw.svc.store.saveDelegation(ctx, f.cw.owner, d, f.cw.clock.Now()))
+	require.NoError(t, f.cw.svc.store.saveDelegation(ctx, f.cw.owner, "", d, f.cw.clock.Now()))
 	_, e = f.cw.svc.Workflow(actor, f.cw.ref, f.key.result.Session.Token, req)
 	require.ErrorContains(t, e, "delegation_scope", "a retry never outlives revoked control scope")
 }
@@ -440,7 +440,7 @@ func TestPresentationDatabaseResourceOwnerLeaseAndStopFirstHandoff(t *testing.T)
 	second := registerTestResource(t, f.cw, f.key, "presentation-source-second")
 	_, e := f.cw.svc.Resource(ctx, f.cw.ref, f.key.result.Session.Token, callrules.ResourceRequest{Action: "start", RoomID: f.start.Call.ID, ResourceID: first.ID, ExpectedRevision: first.Revision, RequestID: "presentation-source-publish"})
 	require.NoError(t, e)
-	d, e := f.cw.svc.store.resourceState(ctx, f.cw.owner, f.cw.site, f.key.result.Session.KeyID)
+	d, e := f.cw.svc.store.resourceState(ctx, f.cw.owner, "", f.cw.site, f.key.result.Session.KeyID)
 	require.NoError(t, e)
 	require.Len(t, d.State.Leases, 1)
 	lease := d.State.Leases[0]
@@ -478,9 +478,9 @@ func TestPresentationDatabaseEntitlementLossRestoresOnlyWorkflowRestriction(t *t
 	}
 	ctx := context.Background()
 	workflowDo(t, f.cw, f.key, f.request(t, "presentation_set", "present-with-insights", f.hostSeat(t)))
-	r, e := f.cw.svc.store.roomByID(ctx, f.cw.owner, f.start.Call.ID)
+	r, e := f.cw.svc.store.roomByID(ctx, f.cw.owner, "", f.start.Call.ID)
 	require.NoError(t, e)
-	v, e := f.cw.svc.store.workflowState(ctx, f.cw.owner, workflowStateID(f.cw.site, "run", r.ID))
+	v, e := f.cw.svc.store.workflowState(ctx, f.cw.owner, "", workflowStateID(f.cw.site, "run", r.ID))
 	require.NoError(t, e)
 	copy := *r
 	cfg, e := decodeUsageConfig(copy.UsageConfig)

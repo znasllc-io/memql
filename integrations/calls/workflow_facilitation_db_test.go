@@ -143,7 +143,7 @@ func TestWorkflowPresenterChangeReplaysAfterPostcommitGateBusy(t *testing.T) {
 	release()
 
 	stateID := workflowStateID(f.cw.site, "run", f.start.Call.ID)
-	state, err := svc.store.workflowState(memql.ContextWithFreshRead(ctx), f.cw.owner, stateID)
+	state, err := svc.store.workflowState(memql.ContextWithFreshRead(ctx), f.cw.owner, "", stateID)
 	require.NoError(t, err)
 	require.NotNil(t, state)
 	require.True(t, state.Presentation.Pending)
@@ -157,7 +157,7 @@ func TestWorkflowPresenterChangeReplaysAfterPostcommitGateBusy(t *testing.T) {
 	require.Equal(t, "applied", receipt.Presentation.Enforcement)
 	require.Equal(t, f.guest.SeatID, receipt.Presentation.PresenterSeatID)
 	require.False(t, f.present(t, f.start.Join.Identity), "the audience's old unrestricted connection was removed")
-	state, err = svc.store.workflowState(memql.ContextWithFreshRead(ctx), f.cw.owner, stateID)
+	state, err = svc.store.workflowState(memql.ContextWithFreshRead(ctx), f.cw.owner, "", stateID)
 	require.NoError(t, err)
 	require.Len(t, state.Operations, operations)
 	require.Equal(t, request.ExpectedRevision+1, state.Run.Revision)

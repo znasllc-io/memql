@@ -35,20 +35,23 @@ func TestInvitationStoreScopesEveryOperationToItsOwner(t *testing.T) {
 		name, fenceConcept, fenceID string
 		run                         func(string) error
 	}{
-		{"callsInvitationById", "", "", func(owner string) error { _, err := store.invitationByID(incoming, owner, receipt.ID); return err }},
+		{"callsInvitationById", "", "", func(owner string) error { _, err := store.invitationByID(incoming, owner, "", receipt.ID); return err }},
 		{"callsInvitationsForRoom", "", "", func(owner string) error {
-			_, err := store.invitationsForRoom(incoming, owner, receipt.RoomID)
+			_, err := store.invitationsForRoom(incoming, owner, "", receipt.RoomID)
 			return err
 		}},
-		{"callsInvitationBudget", "", "", func(owner string) error { _, err := store.invitationBudget(incoming, owner, budget.SiteID); return err }},
-		{"createCallsInvitation", invitationConcept, receipt.ID, func(owner string) error { return store.writeInvitation(incoming, owner, receipt, true, now) }},
-		{"updateCallsInvitation", invitationConcept, receipt.ID, func(owner string) error { return store.writeInvitation(incoming, owner, receipt, false, now) }},
+		{"callsInvitationBudget", "", "", func(owner string) error {
+			_, err := store.invitationBudget(incoming, owner, "", budget.SiteID)
+			return err
+		}},
+		{"createCallsInvitation", invitationConcept, receipt.ID, func(owner string) error { return store.writeInvitation(incoming, owner, "", receipt, true, now) }},
+		{"updateCallsInvitation", invitationConcept, receipt.ID, func(owner string) error { return store.writeInvitation(incoming, owner, "", receipt, false, now) }},
 		{"createCallsInvitationBudget", invitationBudgetConcept, budget.SiteID, func(owner string) error {
 			created := budget
 			created.Version = time.Time{}
-			return store.writeInvitationBudget(incoming, owner, created, now)
+			return store.writeInvitationBudget(incoming, owner, "", created, now)
 		}},
-		{"updateCallsInvitationBudget", invitationBudgetConcept, budget.SiteID, func(owner string) error { return store.writeInvitationBudget(incoming, owner, budget, now) }},
+		{"updateCallsInvitationBudget", invitationBudgetConcept, budget.SiteID, func(owner string) error { return store.writeInvitationBudget(incoming, owner, "", budget, now) }},
 	} {
 		t.Run(operation.name, func(t *testing.T) {
 			observedContext, observedQuery = nil, ""

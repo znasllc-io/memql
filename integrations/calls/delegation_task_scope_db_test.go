@@ -57,17 +57,17 @@ func TestDelegationTaskScopeDatabasePinsScheduleAndRecipientBeforeEffects(t *tes
 	late := context.WithValue(ctx, agentCallContext{}, grantID)
 	_, err = cw.svc.Reschedule(late, sess, booking.ID, callrules.ScheduleRequest{Start: grant.ScheduleStart.Add(time.Hour), Minutes: 60, QuoteID: quote.QuoteID, IdempotencyKey: "task-late-moved-booking"})
 	require.ErrorContains(t, err, "delegation_schedule_scope")
-	stored, err := cw.svc.store.bookingByID(memql.ContextWithFreshRead(ctx), cw.owner, booking.ID)
+	stored, err := cw.svc.store.bookingByID(memql.ContextWithFreshRead(ctx), cw.owner, "", booking.ID)
 	require.NoError(t, err)
 	require.True(t, stored.Start.Equal(grant.ScheduleStart.Truncate(time.Second)))
 	// Narrowing an approval is as effective as revocation for a request that
 	// retained its native session before waiting for a gate.
-	d, err = cw.svc.store.delegation(memql.ContextWithFreshRead(ctx), cw.owner, grantID)
+	d, err = cw.svc.store.delegation(memql.ContextWithFreshRead(ctx), cw.owner, "", grantID)
 	require.NoError(t, err)
 	d.State.Request.ScheduleStart = time.Time{}
 	d.State.Request.Scopes = []string{"read"}
 	d.State.Request.InvitationRecipients = nil
-	require.NoError(t, cw.svc.store.saveDelegation(ctx, cw.owner, d, cw.clock.Now()))
+	require.NoError(t, cw.svc.store.saveDelegation(ctx, cw.owner, "", d, cw.clock.Now()))
 	require.ErrorContains(t, cw.svc.Cancel(late, sess, booking.ID), "delegation_scope")
 }
 
@@ -93,10 +93,10 @@ func TestDelegationTaskScopeDatabaseNarrowedHostAuthorityStopsRetainedSession(t 
 	host, err := cw.svc.hostOf(late, sess)
 	require.NoError(t, err)
 	d.State.Request.Scopes = []string{"read"}
-	require.NoError(t, cw.svc.store.saveDelegation(ctx, cw.owner, d, cw.clock.Now()))
+	require.NoError(t, cw.svc.store.saveDelegation(ctx, cw.owner, "", d, cw.clock.Now()))
 	require.ErrorContains(t, cw.svc.setLock(late, host, true), "delegation_scope")
 	require.ErrorContains(t, cw.svc.Host(late, sess, callrules.HostActionRequest{Action: callrules.HostEnd}), "delegation_scope")
-	room, err := cw.svc.store.roomByID(memql.ContextWithFreshRead(ctx), cw.owner, host.room.ID)
+	room, err := cw.svc.store.roomByID(memql.ContextWithFreshRead(ctx), cw.owner, "", host.room.ID)
 	require.NoError(t, err)
 	require.True(t, room.open())
 	require.False(t, room.Locked)

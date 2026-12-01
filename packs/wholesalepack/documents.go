@@ -133,8 +133,11 @@ func (p *Provider) publishDocument(ctx context.Context, args map[string]any, _ i
 		return nil, err
 	}
 	digest := sha256Hex(body)
-	// EVERY ARGUMENT NAMED, nothing left for the mutation to stamp.
-	id, err := p.insert(auth.ContextWithUserActor(ctx, owner), "appendWholesaleDocumentVersion", map[string]any{
+	// EVERY ARGUMENT NAMED, nothing left for the mutation to stamp. Written as
+	// the site's owner, marked for the site's account (merchantContext): the
+	// person publishing was judged by their own read of the site, and the
+	// site's owner can be outside its account.
+	id, err := p.insert(merchantContext(ctx, owner, trimmed(site["accountId"])), "appendWholesaleDocumentVersion", map[string]any{
 		"ownerUserId": owner,
 		"storeId":     bareID(storeID),
 		"accountId":   trimmed(site["accountId"]),

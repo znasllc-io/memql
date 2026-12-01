@@ -15,7 +15,7 @@ type messageAgentBinding struct {
 }
 
 // One bounded batch per authority kind, never one provider call per recipient.
-func (s *Store) messageAuthorityBatch(ctx context.Context, owner, query, concept string, ids []string) (map[string]map[string]any, error) {
+func (s *Store) messageAuthorityBatch(ctx context.Context, owner, siteAccount, query, concept string, ids []string) (map[string]map[string]any, error) {
 	out := map[string]map[string]any{}
 	unique := []string{}
 	for _, v := range ids {
@@ -30,7 +30,7 @@ func (s *Store) messageAuthorityBatch(ctx context.Context, owner, query, concept
 		return nil, accountRefusal("messages_unavailable")
 	}
 	call, e := langparser.RenderCall(query, map[string]any{"ids": unique})
-	rows, e := s.readAs(auth.ContextWithInternalOrigin(memql.ContextWithFreshRead(ctx)), owner, "message recipient authority", call, e)
+	rows, e := s.readAs(auth.ContextWithInternalOrigin(memql.ContextWithFreshRead(ctx)), owner, siteAccount, "message recipient authority", call, e)
 	if e != nil {
 		return nil, e
 	}
@@ -57,15 +57,15 @@ func (s *Service) messageRecipients(ctx context.Context, room roomRow, seats []s
 			grantIDs = append(grantIDs, b.GrantID)
 		}
 	}
-	keys, e := s.store.messageAuthorityBatch(ctx, room.OwnerUserID, "callsMessageKeys", keyConcept, keyIDs)
+	keys, e := s.store.messageAuthorityBatch(ctx, room.OwnerUserID, room.AccountID, "callsMessageKeys", keyConcept, keyIDs)
 	if e != nil {
 		return nil, e
 	}
-	creds, e := s.store.messageAuthorityBatch(ctx, room.OwnerUserID, "callsMessageCredentials", credentialConcept, credentialIDs)
+	creds, e := s.store.messageAuthorityBatch(ctx, room.OwnerUserID, room.AccountID, "callsMessageCredentials", credentialConcept, credentialIDs)
 	if e != nil {
 		return nil, e
 	}
-	grants, e := s.store.messageAuthorityBatch(ctx, room.OwnerUserID, "callsMessageDelegations", delegationConcept, grantIDs)
+	grants, e := s.store.messageAuthorityBatch(ctx, room.OwnerUserID, room.AccountID, "callsMessageDelegations", delegationConcept, grantIDs)
 	if e != nil {
 		return nil, e
 	}

@@ -3,7 +3,9 @@ package memql
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -485,12 +487,152 @@ func TestTheBoundarysExportedQuestionsAnswerFromTheResolver(t *testing.T) {
 	require.NotNil(t, e.ClientAccountsOf(ctx, "dev"))
 }
 
+// PersonMayReadRow is the boundary asked about somebody other than the caller
+// (Task B10): the person a Library file is shared with, and the person opening
+// it through the share. The answer is the one a read of the row by that person
+// would give, read under a memo of its own; a row that records no client
+// account costs no read; and a read that failed is an error, never a yes.
+func TestWouldTheBoundaryLetThisPersonReadThisRow(t *testing.T) {
+	e := boundaryCast(t)
+	logStatements(e.database())
+	// may asks about one row and answers with the statements the answer cost.
+	may := func(ctx context.Context, user, concept, id string, payload map[string]any) (bool, int) {
+		t.Helper()
+		log := &statementLog{}
+		ok, err := e.PersonMayReadRow(context.WithValue(ctx, statementLogKey{}, log), user, concept, id, payload)
+		require.NoError(t, err, "%s asked about %s %s", user, concept, id)
+		log.mu.Lock()
+		defer log.mu.Unlock()
+		return ok, len(log.statements)
+	}
+	site := func(account string) map[string]any {
+		return map[string]any{"ownerUserId": userRef("client-owner"), "accountId": account, "hostname": "shop.memql.localhost"}
+	}
+	bg := context.Background()
+
+	// A client's row: not for a primary person the account never added, and
+	// yes for the account's own people and for primary people it added.
+	ok, _ := may(bg, "dev", conceptPlatformSite, "site-third", site("third"))
+	require.False(t, ok, "dev is in no client account")
+	ok, _ = may(bg, "member", conceptPlatformSite, "site-third", site("third"))
+	require.True(t, ok, "a client's own person is not judged")
+	ok, _ = may(bg, "primary-owner", conceptPlatformSite, "site-client", site("client"))
+	require.True(t, ok, "primary-owner is in client")
+	ok, _ = may(bg, "primary-owner", conceptPlatformSite, "site-third", site("third"))
+	require.False(t, ok, "primary-owner is not in third")
+
+	// A person's own row passes wherever it is recorded, as on their own read.
+	note := map[string]any{"ownerUserId": userRef("dev"), "accountId": "third", "title": "Mine"}
+	ok, _ = may(bg, "dev", "v1:notes:note", "note-third", note)
+	require.True(t, ok, "dev's own note, recorded under an account dev is not in")
+	ok, _ = may(bg, "own2", "v1:notes:note", "note-third", note)
+	require.False(t, ok, "dev's note is not own2's, and own2 is not in third")
+
+	// A row that records no client account is anybody's to read as it was,
+	// and nothing is read to say so: no account, or only the primary account.
+	for name, payload := range map[string]map[string]any{
+		"no account":                     {"ownerUserId": userRef("client-owner")},
+		"the primary account":            site("self"),
+		"the primary account, canonical": site(conceptAccount + ":self"),
+	} {
+		ok, statements := may(bg, "dev", conceptPlatformSite, "site-untied", payload)
+		require.True(t, ok, name)
+		require.Zero(t, statements, "%s: the answer read nothing", name)
+	}
+	// Nor is anything read for a kind the boundary does not cover.
+	ok, statements := may(bg, "dev", conceptAccount, "third", map[string]any{"ownerUserId": "client-owner", "accountId": "third"})
+	require.True(t, ok)
+	require.Zero(t, statements, "an account row is not a boundary kind")
+
+	// Asked on a request whose memo another person's reads resolved, the
+	// answer is the asked person's own, and that memo is left as it was.
+	req := ownSession(t, e, "primary-owner", auth.RoleOwner)
+	require.Equal(t, []string{"client", "other", "self"}, e.approvedOperatorAccounts(req))
+	require.NotNil(t, e.accountScopeFor(req))
+	memo := req.Value(accountScopeMemoKey{}).(*accountScopeMemo)
+	before := memoFootprint(memo)
+	ok, _ = may(req, "dev", conceptPlatformSite, "site-client", site("client"))
+	require.False(t, ok, "dev's own answer, not that of primary-owner, whose request it is")
+	ok, _ = may(req, "member", conceptPlatformSite, "site-client", site("client"))
+	require.True(t, ok)
+	require.Equal(t, before, memoFootprint(memo), "the request's memo is unchanged")
+	// A mark the caller's work carries is the caller's, and gives the person
+	// asked about nothing.
+	ok, _ = may(auth.ContextWithUnattendedAccount(req, "third"), "dev", conceptPlatformSite, "site-third", site("third"))
+	require.False(t, ok, "work marked for third in primary-owner's name gives dev nothing")
+
+	// A read that failed is an error, never a yes. The stored role first:
+	// member is not judged when it can be read.
+	ended, cancel := context.WithCancel(bg)
+	cancel()
+	ok, err := e.PersonMayReadRow(ended, "member", conceptPlatformSite, "site-third", site("third"))
+	require.Error(t, err, "the stored role could not be read")
+	require.False(t, ok)
+	// Then where the person is placed, which the tolerant reader answers as
+	// "in nothing" and only notes (auth.NoteReadFailure): the stored role is
+	// read, and the request ends before anything else is.
+	ends, stop := context.WithCancel(bg)
+	defer stop()
+	hook := &stopAfterTheStoredRole{stop: stop}
+	e.database().AddQueryHook(hook)
+	ok, err = e.PersonMayReadRow(context.WithValue(ends, stopAfterTheStoredRoleKey{}, hook), "primary-owner", conceptPlatformSite, "site-client", site("client"))
+	require.True(t, hook.stopped, "the stored role was read before the request ended")
+	require.Error(t, err, "where primary-owner is placed could not be read")
+	require.False(t, ok)
+
+	// A role test's session keeps its persona when it borrows anybody else
+	// (auth.ContextWithUserActor), so it cannot ask about another person: the
+	// answer would be the persona's.
+	persona := auth.ContextWithAccess(bg, &auth.AccessContext{UserId: auth.RoleTestUserPrefix + "primary-owner-viewer", Role: auth.RoleReader})
+	ok, err = e.PersonMayReadRow(persona, "dev", conceptPlatformSite, "site-third", site("third"))
+	require.Error(t, err, "a role test asking about somebody else")
+	require.False(t, ok)
+}
+
+// memoFootprint is everything a request memo holds, as one string a test
+// compares before and after.
+func memoFootprint(memo *accountScopeMemo) string {
+	var keys []string
+	memo.access.Range(func(key, _ any) bool {
+		keys = append(keys, fmt.Sprintf("%T %v", key, key))
+		return true
+	})
+	sort.Strings(keys)
+	memo.mu.Lock()
+	defer memo.mu.Unlock()
+	return fmt.Sprintf("%s | scope %p | marked %d | members %d | client roles %d | primary staff %d",
+		strings.Join(keys, ", "), memo.scope, len(memo.marked), len(memo.members), len(memo.clientRoles), len(memo.primaryStaff))
+}
+
+// stopAfterTheStoredRole ends a request's context once a statement reading a
+// person's user row has run under it, so every read after it fails.
+type stopAfterTheStoredRole struct {
+	stop    context.CancelFunc
+	stopped bool
+}
+
+type stopAfterTheStoredRoleKey struct{}
+
+func (h *stopAfterTheStoredRole) BeforeQuery(ctx context.Context, _ *bun.QueryEvent) context.Context {
+	return ctx
+}
+
+func (h *stopAfterTheStoredRole) AfterQuery(ctx context.Context, event *bun.QueryEvent) {
+	if ctx.Value(stopAfterTheStoredRoleKey{}) != h || h.stopped || !strings.Contains(event.Query, "'"+conceptIdentityUser+"'") {
+		return
+	}
+	h.stopped = true
+	h.stop()
+}
+
 func TestTheResolverStillAgreesAfterItReadsLess(t *testing.T) {
 	e := approvalFixture(t)
 	_, err := accessChange(t, e, "client-owner", clientOwnerRole, "client", map[string]any{"operation": "members", "userIds": []string{"dev"}, "role": "developer"})
 	require.NoError(t, err)
-	_, err = accessChange(t, e, "primary-owner", auth.RoleOwner, "client", map[string]any{"operation": "members", "userIds": []string{"dev2"}, "role": "developer"})
-	require.NoError(t, err)
+	// An active row nobody in the account gave, which account access
+	// management no longer writes (Task B4): planted, as a row from before
+	// that rule would stand.
+	seedMembership(t, e, "acct-client", "dev2", "active")
 
 	// One membership stored with the canonical userId and groupId, as the
 	// engine writes it, and one stored bare, as a direct insert or a row from

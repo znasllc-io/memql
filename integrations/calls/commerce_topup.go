@@ -42,7 +42,7 @@ func (s *Service) commerceAutoTopup(ctx context.Context, site callrules.SiteRef,
 	if _, err = s.fundingHolder(fresh, site, token, account); err != nil {
 		return callrules.AccountResult{}, err
 	}
-	v, err := s.store.commerceState(fresh, site.OwnerUserID, site.SiteID, account)
+	v, err := s.store.commerceState(fresh, site.OwnerUserID, site.AccountID, site.SiteID, account)
 	if err != nil {
 		return callrules.AccountResult{}, err
 	}
@@ -91,7 +91,7 @@ func (s *Service) commerceAutoTopup(ctx context.Context, site callrules.SiteRef,
 	if len(v.Operations) >= commerceJournalLimit {
 		return callrules.AccountResult{}, accountRefusal("account_journal_capacity")
 	}
-	wallet, err := s.simulatedWallet(fresh, site.OwnerUserID, site.SiteID, account)
+	wallet, err := s.simulatedWallet(fresh, site.OwnerUserID, site.AccountID, site.SiteID, account)
 	if err != nil {
 		return callrules.AccountResult{}, err
 	}
@@ -107,7 +107,7 @@ func (s *Service) commerceAutoTopup(ctx context.Context, site callrules.SiteRef,
 			balance += o.AmountCents
 		}
 	}
-	_, available, _, budgetErr := s.usageWalletSnapshot(fresh, site.OwnerUserID, site.SiteID, account)
+	_, available, _, budgetErr := s.usageWalletSnapshot(fresh, site.OwnerUserID, site.AccountID, site.SiteID, account)
 	if budgetErr != nil {
 		return callrules.AccountResult{}, budgetErr
 	}
@@ -122,7 +122,7 @@ func (s *Service) commerceAutoTopup(ctx context.Context, site callrules.SiteRef,
 	}
 	o := commerceOperation{ID: id, Kind: "auto_topup", RequestDigest: callrules.HistoryDigest(nil, "commerce-autotopup-request", operation), AmountCents: amount, Status: "dispatching", CreatedAt: s.now(), DispatchClaimed: true}
 	v.Operations = append(v.Operations, o)
-	if err = s.store.saveCommerce(fresh, site.OwnerUserID, v, s.now()); err != nil {
+	if err = s.store.saveCommerce(fresh, site.OwnerUserID, site.AccountID, v, s.now()); err != nil {
 		return callrules.AccountResult{}, err
 	}
 	customer, method := v.CustomerID, v.PaymentMethodID
@@ -146,7 +146,7 @@ func (s *Service) commerceAutoTopup(ctx context.Context, site callrules.SiteRef,
 	return s.commerceTopupAnswer(ctx, site, token, account, id)
 }
 func (s *Service) commerceTopupAnswer(ctx context.Context, site callrules.SiteRef, token, account, id string) (callrules.AccountResult, error) {
-	v, err := s.store.commerceState(memql.ContextWithFreshRead(ctx), site.OwnerUserID, site.SiteID, account)
+	v, err := s.store.commerceState(memql.ContextWithFreshRead(ctx), site.OwnerUserID, site.AccountID, site.SiteID, account)
 	if err != nil {
 		return callrules.AccountResult{}, err
 	}

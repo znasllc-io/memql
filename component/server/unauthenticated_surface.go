@@ -141,8 +141,9 @@ func HandlerAuthorizedPaths() []string {
 	// CLOSED, and "credentials" here means the edge's stamp naming a site
 	// and an owner. A request without one reaches no read and no write --
 	// readShopperStamp refuses before resolveSite is called, and resolveSite
-	// re-reads the site row UNDER the named owner, so a forged owner reads
-	// zero rows and refuses itself. There is no path through the handler
+	// re-reads the site row UNDER the named owner and takes it only when the
+	// row's own owner is that person, so a forged owner finds no site and
+	// refuses itself. There is no path through the handler
 	// that reaches a mutation on a request that failed a check it was
 	// configured to make.
 	//

@@ -367,6 +367,7 @@ shape workflowState callsWorkflowStateFull {
  kind
  active
  ownerUserId
+ accountId
  row.id
  row.createdAt
  siteId
@@ -379,6 +380,7 @@ shape workflowState callsWorkflowStateFull {
 shape resourceState callsResourceStateFull {
  active
  ownerUserId
+ accountId
  row.id
  row.createdAt
  siteId
@@ -416,6 +418,7 @@ shape agentPortrait callsPortraitFull {
  row.id
  row.createdAt
  ownerUserId
+ accountId
  siteId
  keyId
  digest

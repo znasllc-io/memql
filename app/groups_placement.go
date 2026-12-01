@@ -23,6 +23,13 @@ package app
 // to somebody whose account was just created, and leave them unable to retry
 // because the invitation is single-use. A missing membership is one click for
 // an admin; a lost arrival is a support ticket.
+//
+// # Except the question asked BEFORE an arrival
+//
+// arrivalPlaced runs before any user row exists, to decide whether a stranger
+// the registration mode admits may arrive at all (client approval design,
+// step 4). It may fail, because nothing has been written yet: the seam refuses
+// and mints nothing, and the person can simply try again.
 
 import (
 	"context"
@@ -134,6 +141,54 @@ func (p *groupPlacer) placeFirstSignIn(ctx context.Context, userId, email string
 		return
 	}
 	p.applyDomainJoin(ctx, userId, email, emailVerified)
+}
+
+// arrivalPlaced is the arrival check both sign-in seams ask before they write
+// anything for a person who arrives with no invitation: the magic-link issuer
+// before it mints a link, the directory sign-in before it writes a user row
+// (client approval design, step 4, "Arrivals with no invitation"). True means
+// arriving places them in an account; false means they wait in the
+// access-request queue with no account and no session. Nobody lands in the
+// primary account by default.
+//
+// TWO WAYS IN, AND ONLY TWO:
+//
+//   - their role is primary staff by rule (auth.IsClusterOperator: unscoped,
+//     admin rank or above). That role IS membership of the primary account,
+//     with no row to write, so no read is made. The role is the one their
+//     first sign-in will write: a directory group's mapping, or for the
+//     cluster's own domains the internal default -- writer unless an operator
+//     chose otherwise, so those domains wait like any other (open
+//     question 2).
+//   - domain join names an account (JoinsOnArrival). placeFirstSignIn makes
+//     that placement at the first sign-in, from the same reader.
+//
+// A role scoped to one client account is neither: that account's group holds
+// no membership for them, so they wait, as an invitation's scoped role without
+// its group would be refused.
+//
+// THE READS ARE FRESH. The domain join is switched on and off in Accounts, on a
+// bff; this runs on the identity node, whose result cache a sibling's eviction
+// reaches only asynchronously. A cached "joins" could admit somebody the
+// account stopped taking, so these reads skip this node's cache
+// (memql.ContextWithFreshRead). Sign-ins are rare; the round trip is not.
+//
+// A read that fails is returned, never folded into an answer: an unreadable
+// join is not a yes, and a "no" would queue somebody the domain places.
+func (p *groupPlacer) arrivalPlaced(ctx context.Context, email, role string) (bool, error) {
+	if auth.IsClusterOperator(auth.Role(role)) {
+		return true, nil
+	}
+	if p == nil || p.groups == nil {
+		// No groups integration on this node: no domain join can place them.
+		return false, nil
+	}
+	readCtx := memql.ContextWithFreshRead(auth.ContextWithInternalOrigin(groups.SystemActorContext(ctx)))
+	account, err := p.groups.JoinsOnArrival(readCtx, email)
+	if err != nil {
+		return false, err
+	}
+	return account != "", nil
 }
 
 func (p *groupPlacer) applyDomainJoin(ctx context.Context, userId, email string, emailVerified bool) {

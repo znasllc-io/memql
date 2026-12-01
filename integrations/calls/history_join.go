@@ -17,7 +17,7 @@ func (s *Service) roomFromHistory(ctx context.Context, site callrules.SiteRef, h
 	if !held.usable(s.now()) || held.SiteID != site.SiteID || held.KeyID == "" {
 		return nil, callrules.ErrNoSession
 	}
-	key, err := s.store.keyByID(ctx, site.OwnerUserID, held.KeyID)
+	key, err := s.store.keyByID(ctx, site.OwnerUserID, site.AccountID, held.KeyID)
 	if err != nil {
 		return nil, err
 	}
@@ -38,7 +38,7 @@ func (s *Service) roomFromHistory(ctx context.Context, site callrules.SiteRef, h
 	switch row.SourceKind {
 	case "room":
 	case "booking":
-		booking, err := s.store.bookingByID(ctx, site.OwnerUserID, row.SourceID)
+		booking, err := s.store.bookingByID(ctx, site.OwnerUserID, site.AccountID, row.SourceID)
 		if err != nil {
 			return nil, err
 		}
@@ -49,7 +49,7 @@ func (s *Service) roomFromHistory(ctx context.Context, site callrules.SiteRef, h
 	default:
 		return nil, callrules.ErrNotFound
 	}
-	room, err := s.store.roomByID(ctx, site.OwnerUserID, roomID)
+	room, err := s.store.roomByID(ctx, site.OwnerUserID, site.AccountID, roomID)
 	if err != nil {
 		return nil, err
 	}
@@ -70,7 +70,7 @@ func (s *Service) roomFromHistory(ctx context.Context, site callrules.SiteRef, h
 // binding, so revoking an older credential does not revoke the new sign-in.
 func (s *Service) recoverHistorySeat(ctx context.Context, site callrules.SiteRef, room roomRow, held *sessionRow, seat *seatRow, now time.Time) (*seatRow, error) {
 	if seat != nil && seat.RoomID != room.ID && seat.placed() {
-		other, err := s.store.roomByID(ctx, site.OwnerUserID, seat.RoomID)
+		other, err := s.store.roomByID(ctx, site.OwnerUserID, site.AccountID, seat.RoomID)
 		if err != nil {
 			return nil, err
 		}
@@ -82,7 +82,7 @@ func (s *Service) recoverHistorySeat(ctx context.Context, site callrules.SiteRef
 	if !bound {
 		seat = nil
 	}
-	seats, err := s.store.seatsForRoom(ctx, site.OwnerUserID, room.ID)
+	seats, err := s.store.seatsForRoom(ctx, site.OwnerUserID, site.AccountID, room.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -114,14 +114,14 @@ func (s *Service) recoverHistorySeat(ctx context.Context, site callrules.SiteRef
 	}
 	if seat.CredentialID != held.CredentialID {
 		version := memql.VersionTimeAfter(seat.Version, now)
-		if err := s.store.updateSeat(ctx, site.OwnerUserID, *seat, map[string]any{"credentialId": held.CredentialID}, version); err != nil {
+		if err := s.store.updateSeat(ctx, site.OwnerUserID, site.AccountID, *seat, map[string]any{"credentialId": held.CredentialID}, version); err != nil {
 			return nil, err
 		}
 		seat.CredentialID, seat.Version = held.CredentialID, version
 	}
 	if held.SeatID != seat.ID || held.RoomID != room.ID {
 		version := memql.VersionTimeAfter(held.Version, now)
-		if err := s.store.seatSession(ctx, site.OwnerUserID, held, seat.ID, room.ID, version); err != nil {
+		if err := s.store.seatSession(ctx, site.OwnerUserID, site.AccountID, held, seat.ID, room.ID, version); err != nil {
 			if errors.Is(err, memql.ErrRowVersionChanged) {
 				return nil, s.movedSession(err)
 			}

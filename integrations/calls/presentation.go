@@ -20,7 +20,7 @@ func (s *Service) workflowPresentation(ctx context.Context, site callrules.SiteR
 	if e != nil {
 		return out, e
 	}
-	seat, hint, e := s.seatAndRoom(ctx, site.OwnerUserID, held)
+	seat, hint, e := s.seatAndRoom(ctx, site.OwnerUserID, site.AccountID, held)
 	if e != nil {
 		return out, e
 	}
@@ -32,7 +32,7 @@ func (s *Service) workflowPresentation(ctx context.Context, site callrules.SiteR
 	// avoid serializing another full read of a result we already hold.
 	committed := false
 	e = s.mediaSignalGatedSeats(ctx, *hint, mediaSignalBinding{}, func(ctx context.Context, room roomRow, seats []seatRow) error {
-		v, e := s.store.workflowState(ctx, site.OwnerUserID, workflowStateID(site.SiteID, "run", room.ID))
+		v, e := s.store.workflowState(ctx, site.OwnerUserID, site.AccountID, workflowStateID(site.SiteID, "run", room.ID))
 		if e != nil {
 			return e
 		}
@@ -88,7 +88,7 @@ func (s *Service) workflowPresentation(ctx context.Context, site callrules.SiteR
 			if !ok || n.Type != "presentation" || workflowTerminal(v.Run) {
 				return accountRefusal("presentation_step_required")
 			}
-			presenter, e := s.store.seatByID(ctx, room.OwnerUserID, req.Presentation.PresenterSeatID)
+			presenter, e := s.store.seatByID(ctx, room.OwnerUserID, room.AccountID, req.Presentation.PresenterSeatID)
 			if e != nil {
 				return e
 			}
@@ -107,7 +107,7 @@ func (s *Service) workflowPresentation(ctx context.Context, site callrules.SiteR
 				p.Applied = maps.Clone(v.Presentation.Applied)
 			}
 			if req.Presentation.SpeakerSeatID != "" {
-				speaker, e := s.store.seatByID(ctx, room.OwnerUserID, req.Presentation.SpeakerSeatID)
+				speaker, e := s.store.seatByID(ctx, room.OwnerUserID, room.AccountID, req.Presentation.SpeakerSeatID)
 				if e != nil {
 					return e
 				}
@@ -138,7 +138,7 @@ func (s *Service) workflowPresentation(ctx context.Context, site callrules.SiteR
 		}
 		v.Run.Revision++
 		workflowRecord(v, req, held.ID, v.Run.Revision)
-		if e = s.store.saveWorkflow(ctx, room.OwnerUserID, v, s.now()); e != nil {
+		if e = s.store.saveWorkflow(ctx, room.OwnerUserID, room.AccountID, v, s.now()); e != nil {
 			return e
 		}
 		committed = true
@@ -150,7 +150,7 @@ func (s *Service) workflowPresentation(ctx context.Context, site callrules.SiteR
 	// The new policy is durable before contacting the provider. Pending work
 	// can be resumed by a different replica without replaying the mutation.
 	e = s.mediaSignalGatedSeats(ctx, *hint, mediaSignalBinding{}, func(ctx context.Context, room roomRow, seats []seatRow) error {
-		v, e := s.store.workflowState(ctx, room.OwnerUserID, workflowStateID(room.SiteID, "run", room.ID))
+		v, e := s.store.workflowState(ctx, room.OwnerUserID, room.AccountID, workflowStateID(room.SiteID, "run", room.ID))
 		if e != nil {
 			return e
 		}
@@ -177,9 +177,9 @@ func (s *Service) presentationProjectionForSeats(ctx context.Context, room roomR
 		return nil
 	}
 	out := &callrules.PresentationStatus{RunID: v.Run.ID, VisitID: v.Run.VisitID, Audience: callrules.PublicationPermissions{Microphone: true, Camera: true, ScreenShare: true}, Enforcement: "applied", ServerNow: s.now()}
-	canControl := workflowFacilitates(v, room, actor) && s.workflowAgentAllowed(ctx, callrules.SiteRef{SiteID: room.SiteID, OwnerUserID: room.OwnerUserID}, actor.KeyID, "presentation_set") == nil
+	canControl := workflowFacilitates(v, room, actor) && s.workflowAgentAllowed(ctx, callrules.SiteRef{SiteID: room.SiteID, OwnerUserID: room.OwnerUserID, AccountID: room.AccountID}, actor.KeyID, "presentation_set") == nil
 	if canControl && agentContextGrant(ctx) != "" {
-		canControl = s.workflowAgentVersionAllowed(ctx, callrules.SiteRef{SiteID: room.SiteID, OwnerUserID: room.OwnerUserID}, actor.KeyID, room, callrules.WorkflowRequest{Action: "presentation_set"}, v.Run) == nil
+		canControl = s.workflowAgentVersionAllowed(ctx, callrules.SiteRef{SiteID: room.SiteID, OwnerUserID: room.OwnerUserID, AccountID: room.AccountID}, actor.KeyID, room, callrules.WorkflowRequest{Action: "presentation_set"}, v.Run) == nil
 	}
 	n, ok := callrules.WorkflowNodeByID(v.Run.Definition, v.Run.NodeID)
 	out.CanControl = canControl && (v.Presentation != nil || ok && n.Type == "presentation" && !workflowTerminal(v.Run))
@@ -211,7 +211,7 @@ func (s *Service) presentationProjectionForSeats(ctx context.Context, room roomR
 		if roster != nil {
 			seats = *roster
 		} else {
-			seats, e = s.store.seatsForRoom(ctx, room.OwnerUserID, room.ID)
+			seats, e = s.store.seatsForRoom(ctx, room.OwnerUserID, room.AccountID, room.ID)
 		}
 		if e == nil {
 			for _, seat := range seats {
@@ -236,12 +236,12 @@ func (s *Service) reconcilePresentation(ctx context.Context, hint roomRow) error
 	// enforcement and each media operation still reads it under its gates.
 	// Any existing policy (including inactive/pending restoration) takes the
 	// original path and is read again after acquiring the complete gate set.
-	prior, err := s.store.workflowState(memql.ContextWithFreshRead(ctx), hint.OwnerUserID, workflowStateID(hint.SiteID, "run", hint.ID))
+	prior, err := s.store.workflowState(memql.ContextWithFreshRead(ctx), hint.OwnerUserID, hint.AccountID, workflowStateID(hint.SiteID, "run", hint.ID))
 	if err != nil || prior == nil || prior.Presentation == nil {
 		return err
 	}
 	return s.mediaSignalGatedSeats(ctx, hint, mediaSignalBinding{}, func(ctx context.Context, room roomRow, seats []seatRow) error {
-		v, e := s.store.workflowState(ctx, room.OwnerUserID, workflowStateID(room.SiteID, "run", room.ID))
+		v, e := s.store.workflowState(ctx, room.OwnerUserID, room.AccountID, workflowStateID(room.SiteID, "run", room.ID))
 		if e != nil {
 			return e
 		}
@@ -260,7 +260,7 @@ func (s *Service) reconcilePresentationGated(ctx context.Context, room roomRow, 
 		if reflect.DeepEqual(saved, *p) {
 			return nil
 		}
-		if err := s.store.saveWorkflow(ctx, room.OwnerUserID, v, s.now()); err != nil {
+		if err := s.store.saveWorkflow(ctx, room.OwnerUserID, room.AccountID, v, s.now()); err != nil {
 			return err
 		}
 		saved = *p

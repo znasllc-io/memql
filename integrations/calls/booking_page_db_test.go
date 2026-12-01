@@ -143,7 +143,7 @@ func TestPublicBookingPageJourneyAcrossReplicas(t *testing.T) {
 	binding := workflowDo(t, cw, k, callrules.WorkflowRequest{Action: "snapshot_binding", BookingID: moved.ID}).Binding
 	require.NotNil(t, binding)
 	require.Equal(t, "working-session", binding.SkillID)
-	row, err := cw.svc.store.bookingByID(ctx, cw.owner, moved.ID)
+	row, err := cw.svc.store.bookingByID(ctx, cw.owner, "", moved.ID)
 	require.NoError(t, err)
 	require.NotNil(t, row)
 	config, err := decodeUsageConfig(row.UsageConfig)

@@ -269,6 +269,7 @@ func (s *Service) participantGated(ctx context.Context, hint roomRow, ev mediaEv
 	defer release()
 	fresh := memql.ContextWithFreshRead(ctx)
 	owner := hint.OwnerUserID
+	siteAccount := hint.AccountID
 	room, seat, err := s.roomAndSeatOf(fresh, hint, ev.Identity)
 	if err != nil || room == nil {
 		return outcomeUnknownRoom, err
@@ -302,7 +303,7 @@ func (s *Service) participantGated(ctx context.Context, hint roomRow, ev mediaEv
 	if ev.Kind == eventParticipantJoined && seat.Status == seatAdmitted {
 		fields["status"] = seatInCall
 	}
-	if err := s.store.updateSeat(fresh, owner, *seat, fields, memql.VersionTimeAfter(seat.Version, s.now())); err != nil {
+	if err := s.store.updateSeat(fresh, owner, siteAccount, *seat, fields, memql.VersionTimeAfter(seat.Version, s.now())); err != nil {
 		return "", err
 	}
 	return outcomeApplied, nil
@@ -361,7 +362,7 @@ func (s *Service) shareGated(ctx context.Context, hint roomRow, ev mediaEvent) (
 		return outcomeOld, seatRow{}, nil
 	}
 	fields := map[string]any{"shareSeatId": seat.ID, "shareStartedAt": ev.At}
-	if err := s.store.updateRoom(fresh, hint.OwnerUserID, *room, fields, memql.VersionTimeAfter(room.Version, s.now())); err != nil {
+	if err := s.store.updateRoom(fresh, hint.OwnerUserID, hint.AccountID, *room, fields, memql.VersionTimeAfter(room.Version, s.now())); err != nil {
 		return "", seatRow{}, err
 	}
 	return outcomeApplied, *seat, nil
@@ -372,7 +373,7 @@ func (s *Service) shareGated(ctx context.Context, hint roomRow, ev mediaEvent) (
 // the meantime is the one that stands, and its own takeover stops this one. A track
 // already gone is no failure.
 func (s *Service) stopOtherShares(ctx context.Context, room roomRow, sharer seatRow, ev mediaEvent) error {
-	current, err := s.store.roomByID(memql.ContextWithFreshRead(ctx), room.OwnerUserID, room.ID)
+	current, err := s.store.roomByID(memql.ContextWithFreshRead(ctx), room.OwnerUserID, room.AccountID, room.ID)
 	if err != nil {
 		return err
 	}
@@ -435,7 +436,7 @@ func (s *Service) roomFinished(ctx context.Context, hint roomRow) (string, error
 	defer release()
 	fresh := memql.ContextWithFreshRead(ctx)
 	now := s.now()
-	room, err := s.store.roomByID(fresh, hint.OwnerUserID, hint.ID)
+	room, err := s.store.roomByID(fresh, hint.OwnerUserID, hint.AccountID, hint.ID)
 	if err != nil || room == nil {
 		return outcomeUnknownRoom, err
 	}
@@ -460,11 +461,11 @@ func (s *Service) roomFinished(ctx context.Context, hint roomRow) (string, error
 // roomAndSeatOf is a call read again under its gate, and the seat of it whose media
 // identity is identity, or nil when none is.
 func (s *Service) roomAndSeatOf(ctx context.Context, hint roomRow, identity string) (*roomRow, *seatRow, error) {
-	room, err := s.store.roomByID(ctx, hint.OwnerUserID, hint.ID)
+	room, err := s.store.roomByID(ctx, hint.OwnerUserID, hint.AccountID, hint.ID)
 	if err != nil || room == nil {
 		return nil, nil, err
 	}
-	seats, err := s.store.seatsForRoom(ctx, hint.OwnerUserID, room.ID)
+	seats, err := s.store.seatsForRoom(ctx, hint.OwnerUserID, hint.AccountID, room.ID)
 	if err != nil {
 		return nil, nil, err
 	}

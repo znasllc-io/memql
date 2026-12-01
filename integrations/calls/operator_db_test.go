@@ -640,11 +640,11 @@ func TestTestKeyIsShownOnceAndStoredAsDigest(t *testing.T) {
 	}
 
 	// The digest finds the key on its own site and on no other.
-	found, err := w.in.store.KeyByDigest(context.Background(), w.owner, w.site, digest)
+	found, err := w.in.store.KeyByDigest(context.Background(), w.owner, "", w.site, digest)
 	require.NoError(t, err)
 	require.NotNil(t, found)
 	require.Equal(t, keyID, found.ID)
-	elsewhere, err := w.in.store.KeyByDigest(context.Background(), w.owner, w.lone, digest)
+	elsewhere, err := w.in.store.KeyByDigest(context.Background(), w.owner, "", w.lone, digest)
 	require.NoError(t, err)
 	require.Nil(t, elsewhere, "a key minted for one deployable resolved at another")
 
@@ -780,7 +780,7 @@ func TestPolicySetStoresSecondsAndReadsBackDurations(t *testing.T) {
 	_, defaulted := stored["maxAgents"]
 	require.False(t, defaulted, "a value nobody set was written as if somebody had")
 
-	effective, err := w.in.store.PolicyFor(context.Background(), w.owner, w.site)
+	effective, err := w.in.store.PolicyFor(context.Background(), w.owner, "", w.site)
 	require.NoError(t, err)
 	want := callrules.DefaultPolicy()
 	want.MaxPeople = 4
@@ -789,7 +789,7 @@ func TestPolicySetStoresSecondsAndReadsBackDurations(t *testing.T) {
 
 	_, err = w.builtin(developer, "callsPolicySet", map[string]any{"siteId": w.site, "maxAgents": 0, "queuePoll": 5})
 	require.NoError(t, err)
-	effective, err = w.in.store.PolicyFor(context.Background(), w.owner, w.site)
+	effective, err = w.in.store.PolicyFor(context.Background(), w.owner, "", w.site)
 	require.NoError(t, err)
 	want.MaxAgents = 0
 	want.QueuePoll = 5 * time.Second
@@ -831,7 +831,7 @@ func TestPolicySetStoresSecondsAndReadsBackDurations(t *testing.T) {
 	require.Contains(t, requireSentence(t, err), "No deployable you can read", "a site the caller cannot read was given limits")
 	require.Nil(t, w.policyRowOf(w.lone), "a site the caller cannot read was given limits")
 
-	effective, err = w.in.store.PolicyFor(context.Background(), w.owner, w.site)
+	effective, err = w.in.store.PolicyFor(context.Background(), w.owner, "", w.site)
 	require.NoError(t, err)
 	require.Equal(t, want, effective, "a refused change was written")
 }
@@ -851,9 +851,9 @@ func TestPolicyIsPerSite(t *testing.T) {
 	_, err = w.builtin(developer, "callsPolicySet", map[string]any{"siteId": w.second, "maxAgents": 0, "hostLeftGrace": 60})
 	require.NoError(t, err)
 
-	first, err := w.in.store.PolicyFor(context.Background(), w.owner, w.site)
+	first, err := w.in.store.PolicyFor(context.Background(), w.owner, "", w.site)
 	require.NoError(t, err)
-	second, err := w.in.store.PolicyFor(context.Background(), w.owner, w.second)
+	second, err := w.in.store.PolicyFor(context.Background(), w.owner, "", w.second)
 	require.NoError(t, err)
 	wantFirst, wantSecond := callrules.DefaultPolicy(), callrules.DefaultPolicy()
 	wantFirst.MaxPeople = 3
@@ -861,7 +861,7 @@ func TestPolicyIsPerSite(t *testing.T) {
 	require.Equal(t, wantFirst, first, "the first site's limits took the second's")
 	require.Equal(t, wantSecond, second, "the second site's limits took the first's")
 
-	untouched, err := w.in.store.PolicyFor(context.Background(), w.owner, w.lone)
+	untouched, err := w.in.store.PolicyFor(context.Background(), w.owner, "", w.lone)
 	require.NoError(t, err)
 	require.Equal(t, callrules.DefaultPolicy(), untouched, "a site nobody set limits for does not have the defaults")
 	firstRow, secondRow := w.policyRowOf(w.site), w.policyRowOf(w.second)

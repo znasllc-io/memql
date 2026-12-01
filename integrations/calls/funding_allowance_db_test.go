@@ -66,7 +66,7 @@ func TestSimulatedAllowanceDeadlinePersistsAcrossTopupsHandoverAndReplicas(t *te
 	require.Error(t, err)
 	require.Equal(t, "room_full", joined.Reason)
 	cw.clock.Advance(time.Hour)
-	before, err := cw.svc.passAllowance(ctx, cw.owner, cw.site, host.KeyID, pass, cw.clock.Now())
+	before, err := cw.svc.passAllowance(ctx, cw.owner, "", cw.site, host.KeyID, pass, cw.clock.Now())
 	require.NoError(t, err)
 	require.EqualValues(t, 7200, before.RemainingSeconds)
 	seedSimulatedCredit(t, cw, host.KeyID, 1000)
@@ -87,7 +87,7 @@ func TestSimulatedAllowanceDeadlinePersistsAcrossTopupsHandoverAndReplicas(t *te
 	require.Equal(t, endReasonAllowance, rowString(room, "endReason"))
 	require.Equal(t, deadline, rowTime(room, "endedAt"))
 	require.Contains(t, cw.media.deletions(), fakeMediaRef{Server: BootstrapMediaServerID, Room: started.Call.ID})
-	after, err := other.passAllowance(ctx, cw.owner, cw.site, host.KeyID, pass, cw.clock.Now())
+	after, err := other.passAllowance(ctx, cw.owner, "", cw.site, host.KeyID, pass, cw.clock.Now())
 	require.NoError(t, err)
 	require.Zero(t, after.RemainingSeconds)
 	_, err = other.Start(ctx, host, callrules.StartBody{Name: "Cannot restart budget", Confirm: confirmed})
@@ -120,7 +120,7 @@ func TestSimulatedAllowanceDoesNotChargeQueueOrWaitingRoom(t *testing.T) {
 				hostToken = booked.HostToken
 			}
 			cw.clock.Advance(4 * time.Minute)
-			allowance, err := cw.svc.passAllowance(ctx, cw.owner, cw.site, host.KeyID, pass, cw.clock.Now())
+			allowance, err := cw.svc.passAllowance(ctx, cw.owner, "", cw.site, host.KeyID, pass, cw.clock.Now())
 			require.NoError(t, err)
 			require.EqualValues(t, 10800, allowance.RemainingSeconds)
 			require.True(t, rowTime(cw.row(roomConcept, roomID), "fundingStartedAt").IsZero())
@@ -183,7 +183,7 @@ func TestSimulatedPassScheduledGuestAndInstantStartShareOneRoomAcrossReplicas(t 
 		}
 	}
 	require.Equal(t, 1, won)
-	open, err := other.store.openRoomsForKey(ctx, cw.owner, host.KeyID)
+	open, err := other.store.openRoomsForKey(ctx, cw.owner, "", host.KeyID)
 	require.NoError(t, err)
 	require.Len(t, open, 1)
 }
@@ -242,7 +242,7 @@ func TestSimulatedAllowanceHostDepartureKeepsOriginalBudgetAndCountdown(t *testi
 	cw.advanceTo(view.CountdownEndsAt)
 	require.NoError(t, cw.svc.Reconcile(ctx))
 	require.Equal(t, callrules.EndReasonHostLeft, rowString(cw.row(roomConcept, started.Call.ID), "endReason"))
-	left, err := cw.svc.passAllowance(ctx, cw.owner, cw.site, host.KeyID, pass, cw.clock.Now())
+	left, err := cw.svc.passAllowance(ctx, cw.owner, "", cw.site, host.KeyID, pass, cw.clock.Now())
 	require.NoError(t, err)
 	require.EqualValues(t, 10800-6*60, left.RemainingSeconds, "the host-left grace is part of the sponsored room interval")
 	_, _, err = cw.rejoin(holder, started.Call.GuestToken)
@@ -280,7 +280,7 @@ func TestSimulatedAllowanceMonthlyTotalSurvivesDailyResetsAndNewSessions(t *test
 		require.Equal(t, deadline, rowTime(cw.row(roomConcept, started.Call.ID), "fundingDeadline"))
 		cw.advanceTo(deadline)
 		require.NoError(t, cw.svc.Reconcile(ctx))
-		allowance, err := cw.svc.passAllowance(ctx, cw.owner, cw.site, host.KeyID, pass, cw.clock.Now())
+		allowance, err := cw.svc.passAllowance(ctx, cw.owner, "", cw.site, host.KeyID, pass, cw.clock.Now())
 		require.NoError(t, err)
 		require.EqualValues(t, max(0, 20-(day+1)*3)*3600, allowance.RemainingSeconds)
 		if day < 6 {

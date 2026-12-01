@@ -54,7 +54,7 @@ func (s *Service) presentationAdmissionForSeats(ctx context.Context, r roomRow, 
 		return p, base, e
 	}
 	if resource {
-		d, e := s.store.resourceState(ctx, r.OwnerUserID, r.SiteID, seat.KeyID)
+		d, e := s.store.resourceState(ctx, r.OwnerUserID, r.AccountID, r.SiteID, seat.KeyID)
 		if e != nil {
 			return p, base, e
 		}
@@ -87,7 +87,7 @@ func (s *Service) presentationAdmissionForSeats(ctx context.Context, r roomRow, 
 // Only concrete native loss releases workflow-owned permissions. A failed read
 // is not evidence that a presenter left or that the account lost entitlement.
 func (s *Service) presentationCurrent(ctx context.Context, r roomRow, p presentationAdmission, seats *[]seatRow) (bool, error) {
-	seat, e := s.store.seatByID(ctx, r.OwnerUserID, p.SeatID)
+	seat, e := s.store.seatByID(ctx, r.OwnerUserID, r.AccountID, p.SeatID)
 	if e != nil {
 		return false, e
 	}
@@ -99,7 +99,7 @@ func (s *Service) presentationCurrent(ctx context.Context, r roomRow, p presenta
 		// exact durable lease proves loss, while an unreadable resource row
 		// remains unknown. DeleteIngress completion is still independently
 		// required by presentationResourcesMatch before any new presenter.
-		d, e := s.store.resourceState(ctx, r.OwnerUserID, r.SiteID, seat.KeyID)
+		d, e := s.store.resourceState(ctx, r.OwnerUserID, r.AccountID, r.SiteID, seat.KeyID)
 		if e != nil {
 			return false, e
 		}
@@ -143,7 +143,7 @@ func (s *Service) presentationEffectiveForSeats(ctx context.Context, r roomRow, 
 	if !ok || n.Type != "presentation" {
 		return false, "presentation_visit_finished", nil
 	}
-	if e := s.workflowEntitlement(ctx, callrules.SiteRef{SiteID: r.SiteID, OwnerUserID: r.OwnerUserID}, r); e != nil {
+	if e := s.workflowEntitlement(ctx, callrules.SiteRef{SiteID: r.SiteID, OwnerUserID: r.OwnerUserID, AccountID: r.AccountID}, r); e != nil {
 		switch callrules.ReasonOf(e) {
 		case "workflow_insights_required":
 			// The shared admission refusal also covers malformed configuration.
@@ -363,7 +363,7 @@ func (s *Service) currentMediaGrantForSeats(ctx context.Context, r roomRow, b me
 	if b.Kind == string(callrules.KindSampler) {
 		return base, nil
 	}
-	v, e := s.store.workflowState(ctx, r.OwnerUserID, workflowStateID(r.SiteID, "run", r.ID))
+	v, e := s.store.workflowState(ctx, r.OwnerUserID, r.AccountID, workflowStateID(r.SiteID, "run", r.ID))
 	if e != nil {
 		return base, e
 	}
@@ -382,7 +382,7 @@ func (s *Service) currentMediaGrantForSeats(ctx context.Context, r roomRow, b me
 		}
 		return base, accountRefusal("media_admission_closed")
 	}
-	seat, e := s.store.seatByID(ctx, r.OwnerUserID, b.SeatID)
+	seat, e := s.store.seatByID(ctx, r.OwnerUserID, r.AccountID, b.SeatID)
 	if e != nil {
 		return base, e
 	}
@@ -397,7 +397,7 @@ func (s *Service) currentMediaGrantForSeats(ctx context.Context, r roomRow, b me
 // Existing exact selected leases can retry; new competing starts/switches wait
 // for explicit policy release. Device start remains the owner's own action.
 func (s *Service) presentationResourceStartAllowed(ctx context.Context, r roomRow) error {
-	v, e := s.store.workflowState(ctx, r.OwnerUserID, workflowStateID(r.SiteID, "run", r.ID))
+	v, e := s.store.workflowState(ctx, r.OwnerUserID, r.AccountID, workflowStateID(r.SiteID, "run", r.ID))
 	if e != nil {
 		return e
 	}

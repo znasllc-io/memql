@@ -23,7 +23,7 @@ func TestCallkeyCalendarPrivateWindow(t *testing.T) {
 	upcoming := cw.booked(host, time.Hour, 30, "Selected key appointment")
 	cw.booked(other, 3*time.Hour, 30, "Other key's private appointment")
 	later := cw.booked(host, 5*time.Hour, 30, "Later selected appointment")
-	origin, err := cw.svc.store.publicHost(ctx, cw.owner, cw.site)
+	origin, err := cw.svc.store.publicHost(ctx, cw.owner, "", cw.site)
 	require.NoError(t, err)
 	actor := id.NewShortId()
 	for _, key := range []string{host.KeyID, other.KeyID} {

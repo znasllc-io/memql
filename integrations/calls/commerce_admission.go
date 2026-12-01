@@ -14,7 +14,7 @@ func (s *Service) commerceAdultAllowed(ctx context.Context, site callrules.SiteR
 	if !c.enabled() {
 		return nil
 	}
-	v, err := s.store.commerceState(memql.ContextWithFreshRead(ctx), site.OwnerUserID, site.SiteID, keyID)
+	v, err := s.store.commerceState(memql.ContextWithFreshRead(ctx), site.OwnerUserID, site.AccountID, site.SiteID, keyID)
 	if err != nil {
 		return err
 	}
@@ -174,7 +174,7 @@ func (s *Service) commerceAccountSnapshot(ctx context.Context, site callrules.Si
 	if !c.enabled() {
 		return nil
 	}
-	v, err := s.store.commerceState(ctx, site.OwnerUserID, site.SiteID, key.ID)
+	v, err := s.store.commerceState(ctx, site.OwnerUserID, site.AccountID, site.SiteID, key.ID)
 	if err != nil {
 		return err
 	}

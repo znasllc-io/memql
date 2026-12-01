@@ -93,7 +93,7 @@ func (s *Service) agentResource(ctx context.Context, site callrules.SiteRef, tok
 				return none, accountRefusal("delegation_room_scope")
 			}
 		} else {
-			room, err := s.store.roomByID(memql.ContextWithFreshRead(ctx), site.OwnerUserID, r.RoomID)
+			room, err := s.store.roomByID(memql.ContextWithFreshRead(ctx), site.OwnerUserID, site.AccountID, r.RoomID)
 			if err != nil {
 				return none, err
 			}
@@ -108,7 +108,7 @@ func (s *Service) agentResource(ctx context.Context, site callrules.SiteRef, tok
 	}
 	registeredID := ""
 	if r.Action == "register" {
-		state, e := s.store.resourceState(memql.ContextWithFreshRead(ctx), site.OwnerUserID, site.SiteID, d.KeyID)
+		state, e := s.store.resourceState(memql.ContextWithFreshRead(ctx), site.OwnerUserID, site.AccountID, site.SiteID, d.KeyID)
 		if e != nil {
 			return none, e
 		}

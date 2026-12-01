@@ -98,7 +98,7 @@ func revocationFixture(t *testing.T, name string) (*callWorld, accountTestKey, c
 }
 func revocationState(t *testing.T, s *Service, cw *callWorld, k accountTestKey) *resourceRow {
 	t.Helper()
-	d, err := s.store.resourceState(memql.ContextWithFreshRead(context.Background()), cw.owner, cw.site, k.result.Session.KeyID)
+	d, err := s.store.resourceState(memql.ContextWithFreshRead(context.Background()), cw.owner, "", cw.site, k.result.Session.KeyID)
 	require.NoError(t, err)
 	return d
 }
@@ -132,10 +132,10 @@ func revokeFixtureCredential(t *testing.T, cw *callWorld, k accountTestKey) {
 	release, err := cw.svc.gates(ctx, accountGate(k.result.Session.KeyID))
 	require.NoError(t, err)
 	defer release()
-	c, err := cw.svc.store.credentialByID(ctx, cw.owner, k.result.Credentials[0].ID)
+	c, err := cw.svc.store.credentialByID(ctx, cw.owner, "", k.result.Credentials[0].ID)
 	require.NoError(t, err)
 	require.NotNil(t, c)
-	require.NoError(t, cw.svc.store.updateCredential(ctx, cw.owner, *c, map[string]any{"revokedAt": versionStamp(cw.clock.Now())}, cw.clock.Now()))
+	require.NoError(t, cw.svc.store.updateCredential(ctx, cw.owner, "", *c, map[string]any{"revokedAt": versionStamp(cw.clock.Now())}, cw.clock.Now()))
 }
 
 func TestResourceRevocationDatabaseBlockedDeletePreservesHumanForwardAndCommitment(t *testing.T) {
@@ -185,7 +185,7 @@ func TestResourceRevocationDatabaseBlockedDeletePreservesHumanForwardAndCommitme
 	require.True(t, resourceStateActive(d))
 	require.Len(t, d.State.Leases, 1)
 	require.Equal(t, "revoking", d.State.Leases[0].Status)
-	seat, err := replica.store.seatByID(ctx, cw.owner, d.State.Leases[0].SeatID)
+	seat, err := replica.store.seatByID(ctx, cw.owner, "", d.State.Leases[0].SeatID)
 	require.NoError(t, err)
 	require.True(t, seat.occupying(), "unknown provider outcome retains the paid seat")
 	require.Equal(t, pub.Identity, d.State.Leases[0].Identity)
@@ -329,13 +329,13 @@ func TestResourceRevocationDatabaseEndFencesConcurrentSwitchAndLateStop(t *testi
 	d := revocationState(t, replica, cw, k)
 	require.True(t, resourceStateActive(d))
 	require.NotNil(t, d.State.Leases[0].RoomClosing)
-	r, err := replica.store.roomByID(ctx, cw.owner, start.Call.ID)
+	r, err := replica.store.roomByID(ctx, cw.owner, "", start.Call.ID)
 	require.NoError(t, err)
 	require.True(t, r.open())
 	// A different replica resumes the already-authorized close, never creates
 	// a replacement between stopping the old lease and deleting its room.
 	require.NoError(t, replica.ReconcileResources(ctx))
-	r, err = replica.store.roomByID(ctx, cw.owner, start.Call.ID)
+	r, err = replica.store.roomByID(ctx, cw.owner, "", start.Call.ID)
 	require.NoError(t, err)
 	require.False(t, r.open())
 	d = revocationState(t, replica, cw, k)
@@ -368,7 +368,7 @@ func TestResourceRevocationDatabaseBlockedEndCanResumeAfterCallerRevocation(t *t
 	// The second replica can complete the same durable narrowing operation
 	// while the initiating provider reply is still delayed.
 	require.NoError(t, replica.ReconcileResources(ctx))
-	r, err := replica.store.roomByID(ctx, cw.owner, start.Call.ID)
+	r, err := replica.store.roomByID(ctx, cw.owner, "", start.Call.ID)
 	require.NoError(t, err)
 	require.False(t, r.open())
 	resume()
@@ -411,17 +411,17 @@ func TestResourceRevocationDatabaseEndRecoversAfterNativeWriteAndCallerRevocatio
 	require.True(t, resourceStateActive(d))
 	require.Equal(t, "revoking", d.State.Leases[0].Status)
 	require.NotNil(t, d.State.Leases[0].RoomClosing)
-	r, err := replica.store.roomByID(ctx, cw.owner, start.Call.ID)
+	r, err := replica.store.roomByID(ctx, cw.owner, "", start.Call.ID)
 	require.NoError(t, err)
 	require.True(t, r.open(), "the injected failure occurs after provider deletion but before the room's final write")
-	seats, err := replica.store.seatsForRoom(ctx, cw.owner, start.Call.ID)
+	seats, err := replica.store.seatsForRoom(ctx, cw.owner, "", start.Call.ID)
 	require.NoError(t, err)
 	for _, seat := range seats {
 		require.False(t, seat.placed(), "endRows already left seats before its final room write")
 	}
 	revokeFixtureCredential(t, cw, k)
 	require.NoError(t, replica.ReconcileResources(ctx))
-	r, err = replica.store.roomByID(ctx, cw.owner, start.Call.ID)
+	r, err = replica.store.roomByID(ctx, cw.owner, "", start.Call.ID)
 	require.NoError(t, err)
 	require.False(t, r.open())
 	d = revocationState(t, replica, cw, k)
@@ -447,7 +447,7 @@ func TestResourceRevocationDatabaseEndFencesFirstStartWithoutIngress(t *testing.
 	require.Empty(t, d.State.Leases)
 	require.Len(t, d.State.ClosingRooms, 1)
 	require.True(t, resourceStateActive(d), "the no-lease end must remain in the bounded recovery inventory")
-	r, err := replica.store.roomByID(ctx, cw.owner, start.Call.ID)
+	r, err := replica.store.roomByID(ctx, cw.owner, "", start.Call.ID)
 	require.NoError(t, err)
 	intent := resourceRoomEnd{Room: *r, Close: d.State.ClosingRooms[0]}
 	_, err = replica.Resource(ctx, cw.ref, k.result.Session.Token, callrules.ResourceRequest{Action: "start", RoomID: start.Call.ID, ResourceID: source.ID, ExpectedRevision: 1, RequestID: "resource-first-start-during-end"})
@@ -487,7 +487,7 @@ func TestResourceRevocationDatabaseNoLeaseEndRecoveryNeedsNoResourceGateway(t *t
 	require.True(t, resourceStateActive(d))
 	revokeFixtureCredential(t, cw, k)
 	require.NoError(t, replica.ReconcileResources(ctx))
-	r, err := replica.store.roomByID(ctx, cw.owner, start.Call.ID)
+	r, err := replica.store.roomByID(ctx, cw.owner, "", start.Call.ID)
 	require.NoError(t, err)
 	require.False(t, r.open())
 	d = revocationState(t, replica, cw, k)
@@ -544,7 +544,7 @@ func TestResourceRevocationDatabaseCanceledDeleteRetainsFenceAndRecovers(t *test
 	d := revocationState(t, replica, cw, k)
 	require.True(t, resourceStateActive(d))
 	require.Equal(t, "revoking", d.State.Leases[0].Status)
-	seat, err := replica.store.seatByID(ctx, cw.owner, d.State.Leases[0].SeatID)
+	seat, err := replica.store.seatByID(ctx, cw.owner, "", d.State.Leases[0].SeatID)
 	require.NoError(t, err)
 	require.True(t, seat.occupying())
 	frame, cancel := context.WithTimeout(ctx, 5*time.Second)

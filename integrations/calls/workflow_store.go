@@ -38,9 +38,9 @@ type workflowState struct {
 func workflowStateID(site, kind, key string) string {
 	return callrules.HistoryDigest(nil, "workflow-"+kind, site, key)[:32]
 }
-func (s *Store) workflowState(ctx context.Context, owner, id string) (*workflowState, error) {
+func (s *Store) workflowState(ctx context.Context, owner, siteAccount, id string) (*workflowState, error) {
 	call, err := langparser.RenderCall("callsWorkflowStateById", map[string]any{"id": id})
-	rows, err := s.readAs(auth.ContextWithInternalOrigin(ctx), owner, "the workflow state", call, err)
+	rows, err := s.readAs(auth.ContextWithInternalOrigin(ctx), owner, siteAccount, "the workflow state", call, err)
 	if err != nil || len(rows) == 0 {
 		return nil, err
 	}
@@ -105,7 +105,7 @@ func (s *Store) workflowState(ctx context.Context, owner, id string) (*workflowS
 	}
 	return &v, nil
 }
-func (s *Store) saveWorkflow(ctx context.Context, owner string, v *workflowState, now time.Time) error {
+func (s *Store) saveWorkflow(ctx context.Context, owner, siteAccount string, v *workflowState, now time.Time) error {
 	if v.Run != nil && workflowTerminal(v.Run) {
 		workflowParallelArchive(v.Run, now)
 		v.Run.Repeat = nil
@@ -123,7 +123,7 @@ func (s *Store) saveWorkflow(ctx context.Context, owner string, v *workflowState
 	if !v.Version.IsZero() {
 		fence = at(workflowConcept, v.ID, v.Version)
 	}
-	err = s.writeAs(auth.ContextWithInternalOrigin(ctx), owner, fence, "the workflow state", call, err)
+	err = s.writeAs(auth.ContextWithInternalOrigin(ctx), owner, siteAccount, fence, "the workflow state", call, err)
 	if err == nil {
 		v.Version = version
 		if v.Mute == nil || !v.Mute.waitingForTimer() {

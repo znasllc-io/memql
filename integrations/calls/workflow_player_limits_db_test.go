@@ -69,7 +69,7 @@ func TestWorkflowPlayerDatabaseExtensionRespectsCallDeadline(t *testing.T) {
 		return
 	}
 	ctx := context.Background()
-	room, err := cw.svc.store.roomByID(memql.ContextWithFreshRead(ctx), cw.ref.OwnerUserID, start.Call.ID)
+	room, err := cw.svc.store.roomByID(memql.ContextWithFreshRead(ctx), cw.ref.OwnerUserID, cw.ref.AccountID, start.Call.ID)
 	require.NoError(t, err)
 	r := workflowDo(t, cw, key, callrules.WorkflowRequest{Action: "start", SkillID: "working-session", Version: 1, IdempotencyKey: "extend-start"}).Run
 	cw.clock.Advance(5 * time.Second)

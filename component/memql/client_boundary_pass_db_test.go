@@ -696,11 +696,6 @@ func passCompletedAt(t *testing.T, e *MemQLEngine) (time.Time, bool) {
 	return at[0], true
 }
 
-func accessRevisionOf(t *testing.T, e *MemQLEngine, account string) string {
-	t.Helper()
-	return stringFromAny(accountRowPayload(boundaryState(t, e, account).account)["accessRevision"])
-}
-
 // inSomeClientAccount answers, from the stored rows, whether person is in any
 // active client account: the account states' own inAccount, the one answer
 // the boundary asks.

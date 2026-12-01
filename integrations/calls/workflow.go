@@ -127,7 +127,7 @@ func (s *Service) workflowAgentAllowed(ctx context.Context, site callrules.SiteR
 	if !agent {
 		return nil
 	}
-	d, err := s.store.delegation(ctx, site.OwnerUserID, grantID)
+	d, err := s.store.delegation(ctx, site.OwnerUserID, site.AccountID, grantID)
 	if err != nil {
 		return err
 	}
@@ -147,7 +147,7 @@ func (s *Service) workflowAgentVersionAllowed(ctx context.Context, site callrule
 	if !agent || WorkflowScope(req.Action) != "skills_control" {
 		return nil
 	}
-	d, err := s.store.delegation(memql.ContextWithFreshRead(ctx), site.OwnerUserID, grantID)
+	d, err := s.store.delegation(memql.ContextWithFreshRead(ctx), site.OwnerUserID, site.AccountID, grantID)
 	if err != nil {
 		return err
 	}
@@ -206,7 +206,7 @@ func (s *Service) workflowLibrary(ctx context.Context, site callrules.SiteRef, t
 		return out, nil
 	}
 	sid := workflowStateID(site.SiteID, "library", h.row.KeyID)
-	v, err := s.store.workflowState(ctx, site.OwnerUserID, sid)
+	v, err := s.store.workflowState(ctx, site.OwnerUserID, site.AccountID, sid)
 	if err != nil {
 		return out, err
 	}
@@ -299,7 +299,7 @@ func (s *Service) workflowLibrary(ctx context.Context, site callrules.SiteRef, t
 	if err = s.workflowAgentAllowed(ctx, site, h.row.KeyID, req.Action); err != nil {
 		return out, err
 	}
-	if err = s.store.saveWorkflow(ctx, site.OwnerUserID, v, s.now()); err != nil {
+	if err = s.store.saveWorkflow(ctx, site.OwnerUserID, site.AccountID, v, s.now()); err != nil {
 		return out, err
 	}
 	out.Definition = &d
@@ -312,7 +312,7 @@ func (s *Service) workflowDefinition(ctx context.Context, site callrules.SiteRef
 	if err != nil {
 		return callrules.WorkflowDefinition{}, err
 	}
-	v, err := s.store.workflowState(ctx, site.OwnerUserID, workflowStateID(site.SiteID, "library", key))
+	v, err := s.store.workflowState(ctx, site.OwnerUserID, site.AccountID, workflowStateID(site.SiteID, "library", key))
 	if err != nil {
 		return callrules.WorkflowDefinition{}, err
 	}
@@ -429,11 +429,11 @@ func (s *Service) workflowRunCommand(ctx context.Context, site callrules.SiteRef
 	// Reconciliation only needs to discover the room once. The native
 	// dispatchers still claim and recheck their actions under their own gates.
 	if reconcile && req.Action == "snapshot" && held.RoomID != "" {
-		if err = s.workflowReconcileMute(ctx, site.OwnerUserID, workflowStateID(site.SiteID, "run", held.RoomID)); err != nil {
+		if err = s.workflowReconcileMute(ctx, site.OwnerUserID, site.AccountID, workflowStateID(site.SiteID, "run", held.RoomID)); err != nil {
 			return out, err
 		}
 	}
-	seat, room, err := s.seatAndRoom(ctx, site.OwnerUserID, held)
+	seat, room, err := s.seatAndRoom(ctx, site.OwnerUserID, site.AccountID, held)
 	if err != nil {
 		return out, err
 	}
@@ -462,7 +462,7 @@ func (s *Service) workflowRunCommand(ctx context.Context, site callrules.SiteRef
 	}
 	held, seat, room = actor.session, actor.seat, actor.room
 	sid := workflowStateID(site.SiteID, "run", room.ID)
-	v, err := s.store.workflowState(ctx, site.OwnerUserID, sid)
+	v, err := s.store.workflowState(ctx, site.OwnerUserID, site.AccountID, sid)
 	if err != nil {
 		return out, err
 	}
@@ -524,7 +524,7 @@ func (s *Service) workflowRunCommand(ctx context.Context, site callrules.SiteRef
 	}
 	if v.Run != nil {
 		if changed {
-			if err = s.store.saveWorkflow(ctx, site.OwnerUserID, v, s.now()); err != nil {
+			if err = s.store.saveWorkflow(ctx, site.OwnerUserID, site.AccountID, v, s.now()); err != nil {
 				return out, err
 			}
 		}
@@ -574,7 +574,7 @@ func (s *Service) workflowRunCommand(ctx context.Context, site callrules.SiteRef
 			}
 			release()
 			release = func() {}
-			if err = s.workflowReconcileMute(ctx, site.OwnerUserID, sid); err != nil {
+			if err = s.workflowReconcileMute(ctx, site.OwnerUserID, site.AccountID, sid); err != nil {
 				return out, err
 			}
 			return s.workflowMuteResponse(ctx, site, token, req, held.ID)
@@ -618,11 +618,11 @@ func (s *Service) workflowRunCommand(ctx context.Context, site callrules.SiteRef
 			return out, reserveErr
 		}
 		if reserved && req.Action == "arm_turn_timer" {
-			s.scheduleWorkflowTurn(site.OwnerUserID, v)
+			s.scheduleWorkflowTurn(site.OwnerUserID, site.AccountID, v)
 		} else if reserved {
-			s.workflowDispatchMute(ctx, site.OwnerUserID, sid, workflowDigest(req))
+			s.workflowDispatchMute(ctx, site.OwnerUserID, site.AccountID, sid, workflowDigest(req))
 		}
-		if err = s.workflowReconcileMute(ctx, site.OwnerUserID, sid); err != nil {
+		if err = s.workflowReconcileMute(ctx, site.OwnerUserID, site.AccountID, sid); err != nil {
 			return out, err
 		}
 		return s.workflowMuteResponse(ctx, site, token, req, held.ID)
@@ -633,7 +633,7 @@ func (s *Service) workflowRunCommand(ctx context.Context, site callrules.SiteRef
 		// interrupted request must never leave the previous guidance running.
 		// Retrying this old revision cannot install a replacement without review.
 		workflowPauseForChange(v.Run, agent, now)
-		if err = s.store.saveWorkflow(ctx, site.OwnerUserID, v, now); err != nil {
+		if err = s.store.saveWorkflow(ctx, site.OwnerUserID, site.AccountID, v, now); err != nil {
 			return out, err
 		}
 		projected := s.workflowActorProjection(ctx, site, *room, *seat, v, now)
@@ -940,7 +940,7 @@ func (s *Service) workflowRunCommand(ctx context.Context, site callrules.SiteRef
 	if err = s.workflowAgentVersionAllowed(ctx, site, held.KeyID, *room, req, v.Run); err != nil {
 		return out, err
 	}
-	if err = s.store.saveWorkflow(ctx, site.OwnerUserID, v, now); err != nil {
+	if err = s.store.saveWorkflow(ctx, site.OwnerUserID, site.AccountID, v, now); err != nil {
 		return out, err
 	}
 	projected := s.workflowActorProjection(ctx, site, *room, *seat, v, now)
@@ -979,7 +979,7 @@ func (s *Service) readWorkflowActor(ctx context.Context, site callrules.SiteRef,
 	callReadPair(func() {
 		current, _, sessionErr = s.session(fresh, site, token, s.now())
 	}, func() {
-		member, currentRoom, membershipErr = s.seatAndRoom(fresh, site.OwnerUserID, &held)
+		member, currentRoom, membershipErr = s.seatAndRoom(fresh, site.OwnerUserID, site.AccountID, &held)
 	})
 	if sessionErr != nil {
 		return nil, sessionErr

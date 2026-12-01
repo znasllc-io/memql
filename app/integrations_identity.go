@@ -187,6 +187,11 @@ func (a *App) integrationsIdentity() {
 		Sender:         emailSender,
 		Logger:         a.Logger,
 		IsBootstrapped: bootstrapCheck,
+		// A stranger the registration mode admits gets a link only when
+		// arriving places them in an account; otherwise they wait in the
+		// access-request queue (client approval design, step 4). The
+		// directory sign-in below asks the same check.
+		ArrivalPlaced: placer.arrivalPlaced,
 	}
 	mlVerifier := &magiclink.Verifier{
 		// A magic-link first sign-in is VERIFIED by the flow: the link was
@@ -258,6 +263,10 @@ func (a *App) integrationsIdentity() {
 		// An OIDC first sign-in reaches this only once the provider has
 		// VERIFIED the address -- provisionOidcUser returns early otherwise.
 		OnUserProvisioned: placer.placeFirstSignIn,
+		// The same arrival check as the magic-link issuer's: a directory
+		// sign-in nothing places files an access request through MLIssuer
+		// instead of getting a user row.
+		ArrivalPlaced: placer.arrivalPlaced,
 		// The owner exists from this moment, so the recovery-key invariant is
 		// evaluated now rather than at the next identity start.
 		OnOwnerClaimed: func(ctx context.Context) { a.ensureOwnerRecoveryKey(ctx, store) },
@@ -335,6 +344,10 @@ func (a *App) integrationsIdentity() {
 			}
 			return identityweb.IssueMagicLinkResult{}, err
 		}
+		// ErrAccessRequestPath passes through from here on purpose: Issue
+		// filed a request for a new arrival nothing places (client approval
+		// design, step 4), and handleLoginPost shows the receipt the
+		// waitlist branch above leads to.
 		res, err := mlIssuer.Issue(ctx, magiclink.IssueInput{
 			Email:               in.Email,
 			ClientId:            in.ClientId,

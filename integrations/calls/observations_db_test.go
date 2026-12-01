@@ -50,7 +50,7 @@ func observationFixture(t *testing.T, name string, insights bool) (*callWorld, a
 	}
 	_, subject, e := cw.join(start.Call.GuestToken, "Subject")
 	require.NoError(t, e)
-	room, e := cw.svc.store.roomByID(context.Background(), cw.owner, start.Call.ID)
+	room, e := cw.svc.store.roomByID(context.Background(), cw.owner, "", start.Call.ID)
 	require.NoError(t, e)
 	base, e := cw.svc.backendFor(context.Background(), *room)
 	require.NoError(t, e)
@@ -229,7 +229,7 @@ func TestObservationInsightsExpiryRecipientChurnAndWithdrawal(t *testing.T) {
 				require.Empty(t, observationRead(t, cw, subject).Observations.Permissions)
 			}
 			if mode == "insights-disabled" || mode == "family" {
-				room, e := cw.svc.store.roomByID(context.Background(), cw.owner, start.Call.ID)
+				room, e := cw.svc.store.roomByID(context.Background(), cw.owner, "", start.Call.ID)
 				require.NoError(t, e)
 				config, e := decodeUsageConfig(room.UsageConfig)
 				require.NoError(t, e)

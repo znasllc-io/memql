@@ -177,7 +177,7 @@ func (s *Service) workflowPrepareMute(ctx context.Context, site callrules.SiteRe
 			return accountRefusal("workflow_requirements_unavailable")
 		}
 	}
-	target, err := s.store.seatByID(ctx, site.OwnerUserID, r.Bindings[node.RoleID])
+	target, err := s.store.seatByID(ctx, site.OwnerUserID, site.AccountID, r.Bindings[node.RoleID])
 	if err != nil {
 		return err
 	}
@@ -205,7 +205,7 @@ func (s *Service) workflowPrepareMute(ctx context.Context, site callrules.SiteRe
 	r.Revision++
 	v.Mute = &workflowMuteIntent{Request: req, SessionID: held.ID, KeyID: held.KeyID, CredentialID: held.CredentialID, ActorSeatID: actor.ID, ActorIdentity: actor.Identity, ActorJoinedAt: actor.JoinedAt, ActorKind: actor.Kind, GrantID: agentContextGrant(ctx), ApprovalDigest: agentContextApproval(ctx), TargetSeatID: target.ID, TargetIdentity: target.Identity, TargetJoinedAt: target.JoinedAt, ParticipantSID: participant.SID, Tracks: tracks, RunID: r.ID, VisitID: r.VisitID, TargetNodeID: targetNode, Revision: r.Revision, Epoch: r.ControlEpoch, DispatchUntil: now.Add(20 * time.Second), ExpiresAt: now.Add(time.Minute)}
 	if request := seatAgentAdmissionID(actor.AgentData); actor.Kind == string(callrules.KindAgent) && request != "" {
-		j, e := s.store.agentAdmissions(ctx, site.OwnerUserID, room.ID)
+		j, e := s.store.agentAdmissions(ctx, site.OwnerUserID, site.AccountID, room.ID)
 		if e != nil {
 			return e
 		}
@@ -258,7 +258,7 @@ func (s *Service) workflowReserveMute(ctx context.Context, site callrules.SiteRe
 	}
 	defer release()
 	fresh := memql.ContextWithFreshRead(ctx)
-	current, err := s.store.workflowState(fresh, site.OwnerUserID, v.ID)
+	current, err := s.store.workflowState(fresh, site.OwnerUserID, site.AccountID, v.ID)
 	if err != nil {
 		return false, err
 	}
@@ -279,7 +279,7 @@ func (s *Service) workflowReserveMute(ctx context.Context, site callrules.SiteRe
 		}
 		return false, accountRefusal("workflow_revision_conflict")
 	}
-	room, err := s.store.roomByID(fresh, site.OwnerUserID, v.Run.RoomID)
+	room, err := s.store.roomByID(fresh, site.OwnerUserID, site.AccountID, v.Run.RoomID)
 	if err != nil {
 		return false, err
 	}
@@ -289,7 +289,7 @@ func (s *Service) workflowReserveMute(ctx context.Context, site callrules.SiteRe
 	if err = s.workflowMuteAuthority(fresh, site, *room, v); err != nil {
 		return false, err
 	}
-	err = s.store.saveWorkflow(fresh, site.OwnerUserID, v, s.now())
+	err = s.store.saveWorkflow(fresh, site.OwnerUserID, site.AccountID, v, s.now())
 	return err == nil, err
 }
 
@@ -312,21 +312,21 @@ func (s *Service) workflowMuteAuthority(ctx context.Context, site callrules.Site
 		return accountRefusal("workflow_control_changed")
 	}
 	ctx = memql.ContextWithFreshRead(workflowEffectContext{ctx})
-	held, err := s.store.sessionByID(ctx, site.OwnerUserID, m.SessionID)
+	held, err := s.store.sessionByID(ctx, site.OwnerUserID, site.AccountID, m.SessionID)
 	if err != nil {
 		return err
 	}
 	if !held.usable(s.now()) || held.SiteID != site.SiteID || held.KeyID != m.KeyID || held.CredentialID != m.CredentialID || held.RoomID != room.ID || held.SeatID != m.ActorSeatID {
 		return accountRefusal("workflow_actor_changed")
 	}
-	actor, err := s.store.seatByID(ctx, site.OwnerUserID, m.ActorSeatID)
+	actor, err := s.store.seatByID(ctx, site.OwnerUserID, site.AccountID, m.ActorSeatID)
 	if err != nil {
 		return err
 	}
 	if actor == nil || !(actor.occupying() || !m.TimerDue.IsZero() && actor.Kind == string(callrules.KindPerson) && actor.Status == seatLeft && !actor.AbsentSince.IsZero()) || !workflowDesignatedFacilitator(v, room, *actor) || actor.RoomID != room.ID || actor.Identity != m.ActorIdentity || !actor.JoinedAt.Equal(m.ActorJoinedAt) || actor.Kind != m.ActorKind {
 		return accountRefusal("workflow_actor_changed")
 	}
-	target, err := s.store.seatByID(ctx, site.OwnerUserID, m.TargetSeatID)
+	target, err := s.store.seatByID(ctx, site.OwnerUserID, site.AccountID, m.TargetSeatID)
 	if err != nil {
 		return err
 	}
@@ -342,7 +342,7 @@ func (s *Service) workflowMuteAuthority(ctx context.Context, site callrules.Site
 			return accountRefusal("workflow_actor_changed")
 		}
 		if m.AgentAdmissionID != "" {
-			j, e := s.store.agentAdmissions(ctx, site.OwnerUserID, room.ID)
+			j, e := s.store.agentAdmissions(ctx, site.OwnerUserID, site.AccountID, room.ID)
 			if e != nil {
 				return e
 			}
@@ -389,11 +389,11 @@ func (s *Service) workflowMuteAuthority(ctx context.Context, site callrules.Site
 // A persisted per-track claim is the dispatch linearization point. Cancellation
 // after that point cannot undo an in-flight mute. There is no path that retries a
 // claimed track; subsequent claims stop immediately when authority/run changes.
-func (s *Service) workflowDispatchMute(ctx context.Context, owner, stateID, digest string) {
+func (s *Service) workflowDispatchMute(ctx context.Context, owner, siteAccount, stateID, digest string) {
 	bounded, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	for index := 0; index < 8; index++ {
-		v, err := s.store.workflowState(memql.ContextWithFreshRead(bounded), owner, stateID)
+		v, err := s.store.workflowState(memql.ContextWithFreshRead(bounded), owner, siteAccount, stateID)
 		if err != nil || v == nil || v.Mute == nil || workflowDigest(v.Mute.Request) != digest {
 			return
 		}
@@ -402,21 +402,21 @@ func (s *Service) workflowDispatchMute(ctx context.Context, owner, stateID, dige
 			return
 		}
 		fresh := memql.ContextWithFreshRead(bounded)
-		v, err = s.store.workflowState(fresh, owner, stateID)
+		v, err = s.store.workflowState(fresh, owner, siteAccount, stateID)
 		if err != nil || v == nil || v.Mute == nil || workflowDigest(v.Mute.Request) != digest {
 			release()
 			return
 		}
 		m := v.Mute
-		room, e := s.store.roomByID(fresh, owner, v.Run.RoomID)
-		site := callrules.SiteRef{SiteID: v.SiteID, OwnerUserID: owner}
+		room, e := s.store.roomByID(fresh, owner, siteAccount, v.Run.RoomID)
+		site := callrules.SiteRef{SiteID: v.SiteID, OwnerUserID: owner, AccountID: siteAccount}
 		if e != nil || room == nil {
 			release()
 			return
 		}
 		if !s.now().Before(m.DispatchUntil) || s.workflowMuteAuthority(fresh, site, *room, v) != nil {
 			workflowMuteFinish(v, "cancelled", "workflow_authority_changed")
-			_ = s.store.saveWorkflow(fresh, owner, v, s.now())
+			_ = s.store.saveWorkflow(fresh, owner, siteAccount, v, s.now())
 			release()
 			return
 		}
@@ -426,13 +426,13 @@ func (s *Service) workflowDispatchMute(ctx context.Context, owner, stateID, dige
 		}
 		if index == len(m.Tracks) {
 			m.Done = true
-			_ = s.store.saveWorkflow(fresh, owner, v, s.now())
+			_ = s.store.saveWorkflow(fresh, owner, siteAccount, v, s.now())
 			release()
 			return
 		}
 		track := m.Tracks[index]
 		m.Next++
-		err = s.store.saveWorkflow(fresh, owner, v, s.now())
+		err = s.store.saveWorkflow(fresh, owner, siteAccount, v, s.now())
 		release()
 		if err != nil {
 			return
@@ -449,7 +449,7 @@ func (s *Service) workflowDispatchMute(ctx context.Context, owner, stateID, dige
 		} // Unknown delivery: readback only; do not continue.
 	}
 	// A failed or successful final dispatch may both require exact provider readback.
-	v, err := s.store.workflowState(memql.ContextWithFreshRead(ctx), owner, stateID)
+	v, err := s.store.workflowState(memql.ContextWithFreshRead(ctx), owner, siteAccount, stateID)
 	if err != nil || v == nil || v.Mute == nil {
 		return
 	}
@@ -458,16 +458,16 @@ func (s *Service) workflowDispatchMute(ctx context.Context, owner, stateID, dige
 		return
 	}
 	defer release()
-	v, err = s.store.workflowState(memql.ContextWithFreshRead(ctx), owner, stateID)
+	v, err = s.store.workflowState(memql.ContextWithFreshRead(ctx), owner, siteAccount, stateID)
 	if err == nil && v != nil && v.Mute != nil && workflowDigest(v.Mute.Request) == digest {
 		v.Mute.Done = true
-		_ = s.store.saveWorkflow(ctx, owner, v, s.now())
+		_ = s.store.saveWorkflow(ctx, owner, siteAccount, v, s.now())
 	}
 }
 
-func (s *Service) workflowReconcileMute(ctx context.Context, owner, stateID string) error {
+func (s *Service) workflowReconcileMute(ctx context.Context, owner, siteAccount, stateID string) error {
 	fresh := memql.ContextWithFreshRead(ctx)
-	v, err := s.store.workflowState(fresh, owner, stateID)
+	v, err := s.store.workflowState(fresh, owner, siteAccount, stateID)
 	if err != nil || v == nil || v.Mute == nil {
 		return err
 	}
@@ -475,22 +475,22 @@ func (s *Service) workflowReconcileMute(ctx context.Context, owner, stateID stri
 	// A live dispatcher owns this bounded interval. Reconciliation never mutes.
 	if m.waitingForTimer() {
 		if s.now().Before(m.TimerDue) {
-			s.scheduleWorkflowTurn(owner, v)
+			s.scheduleWorkflowTurn(owner, siteAccount, v)
 			return nil
 		}
-		return s.fireWorkflowTurnTimer(ctx, owner, v)
+		return s.fireWorkflowTurnTimer(ctx, owner, siteAccount, v)
 	}
 	if !m.Done && s.now().Before(m.DispatchUntil) {
 		return nil
 	}
-	room, err := s.store.roomByID(fresh, owner, v.Run.RoomID)
+	room, err := s.store.roomByID(fresh, owner, siteAccount, v.Run.RoomID)
 	if err != nil {
 		return err
 	}
 	if room == nil {
-		return s.workflowMuteMissingRoom(ctx, owner, v)
+		return s.workflowMuteMissingRoom(ctx, owner, siteAccount, v)
 	}
-	site := callrules.SiteRef{SiteID: v.SiteID, OwnerUserID: owner}
+	site := callrules.SiteRef{SiteID: v.SiteID, OwnerUserID: owner, AccountID: siteAccount}
 	people, inventoryErr := s.workflowMuteInventory(ctx, *room)
 	release, err := s.gates(ctx, workflowMuteGates(room.ID, &m)...)
 	if err != nil {
@@ -498,11 +498,11 @@ func (s *Service) workflowReconcileMute(ctx context.Context, owner, stateID stri
 	}
 	defer release()
 	fresh = memql.ContextWithFreshRead(ctx)
-	v, err = s.store.workflowState(fresh, owner, stateID)
+	v, err = s.store.workflowState(fresh, owner, siteAccount, stateID)
 	if err != nil || v == nil || v.Mute == nil || workflowDigest(v.Mute.Request) != workflowDigest(m.Request) {
 		return err
 	}
-	room, err = s.store.roomByID(fresh, owner, room.ID)
+	room, err = s.store.roomByID(fresh, owner, siteAccount, room.ID)
 	if err != nil {
 		return err
 	}
@@ -528,7 +528,7 @@ func (s *Service) workflowReconcileMute(ctx context.Context, owner, stateID stri
 			return nil
 		}
 		workflowMuteStatus(v, "uncertain", "workflow_media_unavailable")
-		return s.store.saveWorkflow(fresh, owner, v, s.now())
+		return s.store.saveWorkflow(fresh, owner, siteAccount, v, s.now())
 	} else if len(blockers) != 0 {
 		reason = "workflow_requirements_unavailable"
 	} else {
@@ -547,7 +547,7 @@ func (s *Service) workflowReconcileMute(ctx context.Context, owner, stateID stri
 		workflowMuteFinish(v, "completed", "")
 		v.Run.Revision++
 	}
-	return s.store.saveWorkflow(fresh, owner, v, s.now())
+	return s.store.saveWorkflow(fresh, owner, siteAccount, v, s.now())
 }
 func (s *Service) workflowMuteResponse(ctx context.Context, site callrules.SiteRef, token string, req callrules.WorkflowRequest, actor string) (callrules.WorkflowResult, error) {
 	// The command already reconciled the effect. Reading its receipt must not
@@ -556,7 +556,7 @@ func (s *Service) workflowMuteResponse(ctx context.Context, site callrules.SiteR
 	if err != nil || out.Run == nil {
 		return out, err
 	}
-	v, err := s.store.workflowState(memql.ContextWithFreshRead(ctx), site.OwnerUserID, workflowStateID(site.SiteID, "run", out.Run.RoomID))
+	v, err := s.store.workflowState(memql.ContextWithFreshRead(ctx), site.OwnerUserID, site.AccountID, workflowStateID(site.SiteID, "run", out.Run.RoomID))
 	if err != nil {
 		return callrules.WorkflowResult{ServerNow: s.now()}, err
 	}
@@ -568,18 +568,18 @@ func (s *Service) workflowMuteResponse(ctx context.Context, site callrules.SiteR
 	return out, nil
 }
 
-func (s *Service) workflowMuteMissingRoom(ctx context.Context, owner string, prior *workflowState) error {
+func (s *Service) workflowMuteMissingRoom(ctx context.Context, owner, siteAccount string, prior *workflowState) error {
 	release, err := s.gates(ctx, roomGate(prior.Run.RoomID))
 	if err != nil {
 		return err
 	}
 	defer release()
 	fresh := memql.ContextWithFreshRead(ctx)
-	room, err := s.store.roomByID(fresh, owner, prior.Run.RoomID)
+	room, err := s.store.roomByID(fresh, owner, siteAccount, prior.Run.RoomID)
 	if err != nil || room != nil {
 		return err
 	}
-	v, err := s.store.workflowState(fresh, owner, prior.ID)
+	v, err := s.store.workflowState(fresh, owner, siteAccount, prior.ID)
 	if err != nil || v == nil || v.Mute == nil {
 		return err
 	}
@@ -588,5 +588,5 @@ func (s *Service) workflowMuteMissingRoom(ctx context.Context, owner string, pri
 	v.Run.Status = "cancelled"
 	v.Run.Revision++
 	v.Run.ControlEpoch++
-	return s.store.saveWorkflow(fresh, owner, v, s.now())
+	return s.store.saveWorkflow(fresh, owner, siteAccount, v, s.now())
 }

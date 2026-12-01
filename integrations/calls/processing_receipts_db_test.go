@@ -46,7 +46,7 @@ func TestProcessingPublicationStorageDoesNotScaleWithRoomSize(t *testing.T) {
 	b, e := cw.svc.processingLease(ctx, cw.ref, start.Call.ID, "operator", "", false, 100)
 	require.NoError(t, e)
 	require.Len(t, b.Tracks, 100)
-	before, e := cw.svc.store.processing(ctx, cw.owner, start.Call.ID)
+	before, e := cw.svc.store.processing(ctx, cw.owner, "", start.Call.ID)
 	require.NoError(t, e)
 	beforeJSON, _ := json.Marshal(before)
 	beforeCount, beforeBytes := processingStoredBytes(t, cw, processingConcept, start.Call.ID)
@@ -80,7 +80,7 @@ func TestProcessingPublicationStorageDoesNotScaleWithRoomSize(t *testing.T) {
 	require.NoError(t, e)
 	require.Equal(t, "duplicate", duplicate["status"])
 	require.Len(t, media.packets, 2)
-	after, e := cw.svc.store.processing(ctx, cw.owner, start.Call.ID)
+	after, e := cw.svc.store.processing(ctx, cw.owner, "", start.Call.ID)
 	require.NoError(t, e)
 	afterJSON, _ := json.Marshal(after)
 	require.Equal(t, before.Version, after.Version)
@@ -184,14 +184,14 @@ func TestProcessingReplayProtectionSurvivesLegacyUpgradeAndMaximumCall(t *testin
 	ev := speechEvent(b)
 	first, e := cw.svc.processingPublish(ctx, cw.ref, start.Call.ID, "operator", b.LeaseID, b.Revision, ev)
 	require.NoError(t, e)
-	j, e := cw.svc.store.processing(ctx, cw.owner, start.Call.ID)
+	j, e := cw.svc.store.processing(ctx, cw.owner, "", start.Call.ID)
 	require.NoError(t, e)
-	receipts, e := cw.svc.store.processingReceipts(ctx, cw.owner, j, ev.TrackID)
+	receipts, e := cw.svc.store.processingReceipts(ctx, cw.owner, "", j, ev.TrackID)
 	require.NoError(t, e)
 	// Emulate an already-running old server's receipt; the upgrade must not
 	// treat a missing new-format row as permission to publish the same event.
 	j.LegacyReceipts = map[string]processingReceipt{ev.TrackID + ":transcript": receipts.Receipts["transcript"]}
-	require.NoError(t, cw.svc.store.saveProcessing(ctx, cw.owner, j, cw.clock.Now()))
+	require.NoError(t, cw.svc.store.saveProcessing(ctx, cw.owner, "", j, cw.clock.Now()))
 	_, e = cw.db.NewDelete().TableExpr(`"MemoryNodes"`).Where("concept=? AND id=?", processingReceiptConcept, processingReceiptConcept+":"+receipts.ID).Exec(ctx)
 	require.NoError(t, e)
 	replayed, e := cw.svc.processingPublish(ctx, cw.ref, start.Call.ID, "operator", b.LeaseID, b.Revision, ev)
@@ -208,10 +208,10 @@ func TestProcessingReplayProtectionSurvivesLegacyUpgradeAndMaximumCall(t *testin
 	// writes. The generation and initial receipt remain exactly as originally
 	// published, while the room approaches its configured hard deadline.
 	cw.clock.Advance(24*time.Hour - time.Minute)
-	j, e = cw.svc.store.processing(ctx, cw.owner, start.Call.ID)
+	j, e = cw.svc.store.processing(ctx, cw.owner, "", start.Call.ID)
 	require.NoError(t, e)
 	j.Lease.ExpiresAt = cw.clock.Now().Add(2 * time.Minute)
-	require.NoError(t, cw.svc.store.saveProcessing(ctx, cw.owner, j, cw.clock.Now()))
+	require.NoError(t, cw.svc.store.saveProcessing(ctx, cw.owner, "", j, cw.clock.Now()))
 	replayed, e = cw.svc.processingPublish(ctx, cw.ref, start.Call.ID, "operator", upgraded.LeaseID, upgraded.Revision, ev)
 	require.NoError(t, e)
 	require.Equal(t, "duplicate", replayed["status"])

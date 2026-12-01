@@ -228,10 +228,10 @@ func TestCommerceUnknownCreateWebhookRecoveryAndStrictAge(t *testing.T) {
 	// Migrate only this TEST fixture to the sandbox mode with a trusted prior
 	// test purchase. Production mode changes are refused by validateMode.
 	ctx := context.Background()
-	v, err := cw.svc.store.commerceState(ctx, cw.owner, cw.site, k.result.Account.AccountID)
+	v, err := cw.svc.store.commerceState(ctx, cw.owner, "", cw.site, k.result.Account.AccountID)
 	require.NoError(t, err)
 	v.Mode = providers.Sandbox
-	require.NoError(t, cw.svc.store.saveCommerce(ctx, cw.owner, v, cw.clock.Now()))
+	require.NoError(t, cw.svc.store.saveCommerce(ctx, cw.owner, "", v, cw.clock.Now()))
 	c.Mode = providers.Sandbox
 	fake := &commerceFakeVerification{err: providers.ErrOutcomeUnknown}
 	c.Verifications = fake
@@ -242,7 +242,7 @@ func TestCommerceUnknownCreateWebhookRecoveryAndStrictAge(t *testing.T) {
 	_, err = cw.svc.Account(ctx, cw.ref, k.result.Session.Token, req)
 	require.NoError(t, err)
 	require.Equal(t, 1, fake.creates)
-	state, err := cw.svc.store.commerceState(ctx, cw.owner, cw.site, k.result.Account.AccountID)
+	state, err := cw.svc.store.commerceState(ctx, cw.owner, "", cw.site, k.result.Account.AccountID)
 	require.NoError(t, err)
 	op := state.latest("verification")
 	fake.result = providers.Verification{ID: "provider_recovered_session", AccountID: k.result.Account.AccountID, OperationID: op.ID, Status: "Approved"}
@@ -264,7 +264,7 @@ func TestCommerceUnknownCreateWebhookRecoveryAndStrictAge(t *testing.T) {
 	require.False(t, errors.Is(err, providers.ErrOutcomeUnknown))
 	// A late create timeout cannot replace an already-reconciled approval.
 	cw.svc.markCommerceUnknown(ctx, cw.ref, k.result.Account.AccountID, op.ID)
-	state, err = cw.svc.store.commerceState(ctx, cw.owner, cw.site, k.result.Account.AccountID)
+	state, err = cw.svc.store.commerceState(ctx, cw.owner, "", cw.site, k.result.Account.AccountID)
 	require.NoError(t, err)
 	require.Equal(t, "approved", state.latest("verification").Status)
 	// An older in-flight approval cannot undo an authoritative underage result.
@@ -276,7 +276,7 @@ func TestCommerceUnknownCreateWebhookRecoveryAndStrictAge(t *testing.T) {
 	fake.result.Adult18 = true
 	fake.result.Underage = false
 	require.NoError(t, cw.svc.ReconcileCommerceProviderEvent(ctx, cw.ref, "didit", event))
-	state, err = cw.svc.store.commerceState(ctx, cw.owner, cw.site, k.result.Account.AccountID)
+	state, err = cw.svc.store.commerceState(ctx, cw.owner, "", cw.site, k.result.Account.AccountID)
 	require.NoError(t, err)
 	require.Equal(t, "blocked", state.Adult.Status)
 }
@@ -308,7 +308,7 @@ func TestCommercePaidFactSurvivesInterruptedCredit(t *testing.T) {
 	_, err := service.Account(ctx, cw.ref, k.result.Session.Token, &callrules.AccountRequest{Action: "mock_checkout_complete", AccountID: k.result.Account.AccountID, OperationID: pending.Lifecycle.Checkout.ID, Outcome: "paid", TesterCode: testTesterCode})
 	require.Error(t, err)
 	require.True(t, broken.failed)
-	state, err := cw.svc.store.commerceState(ctx, cw.owner, cw.site, k.result.Account.AccountID)
+	state, err := cw.svc.store.commerceState(ctx, cw.owner, "", cw.site, k.result.Account.AccountID)
 	require.NoError(t, err)
 	require.EqualValues(t, 1000, state.PaidCents)
 	require.Equal(t, "paid", state.latest("checkout").Status)
@@ -325,7 +325,7 @@ func TestCommerceRefundRetainsAdultProofAndStopsSpend(t *testing.T) {
 	}
 	commerceVerified(t, cw, k)
 	ctx := context.Background()
-	state, err := cw.svc.store.commerceState(ctx, cw.owner, cw.site, k.result.Account.AccountID)
+	state, err := cw.svc.store.commerceState(ctx, cw.owner, "", cw.site, k.result.Account.AccountID)
 	require.NoError(t, err)
 	o := state.latest("checkout")
 	out := providers.Checkout{ID: "cs_test_refund", AccountID: k.result.Account.AccountID, OperationID: o.ID, AmountCents: o.AmountCents, Currency: "usd", Paid: true, PaymentID: "pi_refund", Refunded: true}
@@ -337,7 +337,7 @@ func TestCommerceRefundRetainsAdultProofAndStopsSpend(t *testing.T) {
 	require.Equal(t, "payment_review_required", answer.Lifecycle.BlockingReason)
 	out.Refunded = false // A late paid read cannot undo an observed refund.
 	require.NoError(t, cw.svc.applyCommerceCheckout(ctx, cw.ref, k.result.Account.AccountID, o.ID, out))
-	state, err = cw.svc.store.commerceState(ctx, cw.owner, cw.site, k.result.Account.AccountID)
+	state, err = cw.svc.store.commerceState(ctx, cw.owner, "", cw.site, k.result.Account.AccountID)
 	require.NoError(t, err)
 	require.EqualValues(t, 1000, state.PaidCents)
 	require.Equal(t, "refunded", state.latest("checkout").Status)
@@ -351,7 +351,7 @@ func TestCommerceApprovedProofHasNoArbitraryAnnualExpiry(t *testing.T) {
 	commerceVerified(t, cw, k)
 	cw.clock.Advance(5 * 365 * 24 * time.Hour)
 	require.NoError(t, cw.svc.commerceAdultAllowed(context.Background(), cw.ref, k.result.Account.AccountID))
-	state, err := cw.svc.store.commerceState(context.Background(), cw.owner, cw.site, k.result.Account.AccountID)
+	state, err := cw.svc.store.commerceState(context.Background(), cw.owner, "", cw.site, k.result.Account.AccountID)
 	require.NoError(t, err)
 	attempts, _, _ := state.verificationCosts()
 	require.Equal(t, 1, attempts)

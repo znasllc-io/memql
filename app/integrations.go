@@ -36,5 +36,10 @@ func (a *App) integrationsCore() {
 	// What mails the owner of an API key that stops working. Installed on
 	// every node type; the pass that calls it is placed by its automation.
 	a.wireVendorKeyNotices()
+	// What mails the account notices (a client account's owner replaced or
+	// handed on, somebody placed in it) and words them for a preview.
+	// Installed on every node type; the pass that calls it is placed by its
+	// automation.
+	a.wireAccountNotices()
 	a.Logger.Info("core integration providers registered")
 }

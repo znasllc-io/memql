@@ -384,7 +384,7 @@ func TestAccountsSecuredHostStartPreservesKeyAndCredential(t *testing.T) {
 	seat := cw.row(seatConcept, sess.SeatID)
 	require.Equal(t, sess.KeyID, bare(seat["keyId"]), "the host seat must remain attributable to its key")
 	require.Equal(t, k.result.Credentials[0].ID, bare(seat["credentialId"]), "credential revocation must still identify this host seat")
-	storedSession, err := cw.svc.store.sessionByDigest(ctx, cw.owner, cw.site, callrules.Digest(cw.pepper(), []byte(sess.Token)))
+	storedSession, err := cw.svc.store.sessionByDigest(ctx, cw.owner, "", cw.site, callrules.Digest(cw.pepper(), []byte(sess.Token)))
 	require.NoError(t, err)
 	require.NotNil(t, storedSession)
 	require.Equal(t, k.result.Credentials[0].ID, storedSession.CredentialID)
@@ -405,7 +405,7 @@ func TestAccountsRequiredGuestJoinAndLogoutDoNotGrantHostOrAbandonSeat(t *testin
 	require.NoError(t, cw.svc.Leave(ctx, unclaimed))
 	policy := callrules.DefaultPolicy()
 	policy.RequirePasskeys = true
-	_, err = cw.svc.store.savePolicy(ctx, cw.owner, nil, cw.site, policy, []string{"requirePasskeys"}, cw.clock.Now())
+	_, err = cw.svc.store.savePolicy(ctx, cw.owner, "", nil, cw.site, policy, []string{"requirePasskeys"}, cw.clock.Now())
 	require.NoError(t, err)
 	_, _, err = cw.svc.Join(ctx, cw.ref, nil, body)
 	require.ErrorIs(t, err, callrules.ErrNoSession)
@@ -449,7 +449,7 @@ func TestAccountsSnapshotDoesNotDiscardALegacyGuestSeat(t *testing.T) {
 	// Model a seat cookie issued before durable guest accounts existed.
 	guest.Token, err = callrules.NewToken(cw.svc.random, tokenBytes)
 	require.NoError(t, err)
-	require.NoError(t, cw.svc.store.createSession(context.Background(), cw.owner, newSession{ID: "legacy-seat-cookie", SiteID: cw.site, TokenDigest: callrules.Digest(cw.pepper(), []byte(guest.Token)), Kind: callrules.SessionGuest, SeatID: guest.SeatID, RoomID: guest.RoomID, ExpiresAt: cw.clock.Now().Add(callrules.SessionLifetime)}, cw.clock.Now()))
+	require.NoError(t, cw.svc.store.createSession(context.Background(), cw.owner, "", newSession{ID: "legacy-seat-cookie", SiteID: cw.site, TokenDigest: callrules.Digest(cw.pepper(), []byte(guest.Token)), Kind: callrules.SessionGuest, SeatID: guest.SeatID, RoomID: guest.RoomID, ExpiresAt: cw.clock.Now().Add(callrules.SessionLifetime)}, cw.clock.Now()))
 	out, err := cw.svc.Account(context.Background(), cw.ref, guest.Token, nil)
 	require.NoError(t, err)
 	require.False(t, out.Authenticated)
@@ -490,7 +490,7 @@ func TestAccountsAnonymousGuestClaimsTheSameKeyAfterLeaving(t *testing.T) {
 	require.NotEqual(t, guest.Token, claimed.Session.Token)
 	_, err = cw.svc.Session(ctx, cw.ref, guest.Token)
 	require.ErrorIs(t, err, callrules.ErrNoSession)
-	seat, err := cw.svc.store.seatByID(ctx, cw.owner, guest.SeatID)
+	seat, err := cw.svc.store.seatByID(ctx, cw.owner, "", guest.SeatID)
 	require.NoError(t, err)
 	require.Equal(t, guest.KeyID, seat.KeyID)
 	signed, err := accountAssert(t, cw, accountTestKey{auth: a, handle: handle, rp: rp, origin: "https://" + rp}, "", "login", "")
@@ -546,7 +546,7 @@ func TestAccountsGuestClaimIsBoundToSessionAndSingleWinner(t *testing.T) {
 		}
 	}
 	require.Equal(t, 1, success)
-	credentials, err := cw.svc.store.credentialsForKey(ctx, cw.owner, first.KeyID)
+	credentials, err := cw.svc.store.credentialsForKey(ctx, cw.owner, "", first.KeyID)
 	require.NoError(t, err)
 	require.Len(t, credentials, 1)
 	otherSnapshot, err := cw.svc.Account(ctx, cw.ref, other.Token, nil)
@@ -602,7 +602,7 @@ func TestAccountsRevocationDisconnectsOnlyItsCredentialSeatsAndReplay(t *testing
 			}
 			firstJoin, firstSession, err := cw.svc.Join(ctx, cw.ref, first.result.Session, callrules.JoinBody{Token: start.Call.GuestToken, Name: "Revoked device", Confirm: confirmed})
 			require.NoError(t, err)
-			room, err := cw.svc.store.roomByID(ctx, cw.owner, start.Call.ID)
+			room, err := cw.svc.store.roomByID(ctx, cw.owner, "", start.Call.ID)
 			require.NoError(t, err)
 			people := []MediaParticipant{{Identity: start.Join.Identity}, {Identity: otherJoin.Identity}}
 			if !waiting {
@@ -613,10 +613,10 @@ func TestAccountsRevocationDisconnectsOnlyItsCredentialSeatsAndReplay(t *testing
 			require.NoError(t, err)
 			_, err = cw.svc.Session(ctx, cw.ref, firstSession.Token)
 			require.ErrorIs(t, err, callrules.ErrNoSession)
-			seat, err := cw.svc.store.seatByID(ctx, cw.owner, firstSession.SeatID)
+			seat, err := cw.svc.store.seatByID(ctx, cw.owner, "", firstSession.SeatID)
 			require.NoError(t, err)
 			require.Equal(t, seatLeft, seat.Status)
-			kept, err := cw.svc.store.seatByID(ctx, cw.owner, otherSession.SeatID)
+			kept, err := cw.svc.store.seatByID(ctx, cw.owner, "", otherSession.SeatID)
 			require.NoError(t, err)
 			require.True(t, kept.occupying())
 			if !waiting {
