@@ -1041,7 +1041,9 @@ after, on a database shaped like production's, before the release.
 - Client approval holds the account authority lock, which every identity write waits
   on, for one identity load, the account rows and its writes.
 - A row move holds the same lock for its whole length, up to 500 rows, and asks about
-  the destination again on another connection of the pool.
+  the destination again on its own transaction, so it needs no second connection of
+  the pool while writers wait on the lock.
+  [`TestAMoveUnderTheAuthorityLockAsksOnItsOwnTransaction`]
 
 **Rolling it out.** See [Rolling this out](../../public/operate/auth/access-model.md#rolling-this-out)
 in the access model.
@@ -1436,7 +1438,12 @@ and user provisioning's [Registration modes](../../public/operate/auth/user-prov
   table does not resolve still goes to the primary account, as before.
   [`TestAListedPersonsOldRowsStillGoToThePrimaryAccount`] The list is read only after a
   membership read that succeeded and found nothing, and a read of it that fails is an
-  error. [`TestAFailedListReadStatesNoAccount`]
+  error. [`TestAFailedListReadStatesNoAccount`] So is a read of an owner's role that
+  fails, which used to file the owner's rows under the primary account as nobody's
+  (final fix wave FW-B): the batch fails and writes nothing, and the job judges nothing
+  on a node that has not loaded the role catalog, without which a viewer or user reads
+  as nobody. [`TestAnOwnerWhoseRoleCannotBeReadFailsTheAssignmentBatch`,
+  `TestTheAssignmentWaitsForTheRoleCatalog`]
 - **Placing (Task E6).** An account that names no owner takes nobody, so the store never
   makes the primary owner its owner on the side.
   [`TestAPlacementInAnAccountThatNamesNoOwnerIsRefused`] A person whose role is scoped to
