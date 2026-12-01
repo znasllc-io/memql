@@ -156,10 +156,16 @@ func seedDeployable(t *testing.T, eng *memql.MemQLEngine, owner, slug string) st
 	// member by that owner, and the account is assigned Deployables up front.
 	account := "account-" + id
 	group := "acct-" + account
-	dbtest.SeedClientAccount(t, trafficEngineState.db.DB, account, "Traffic fixture", "traffic-seeder", "app:deployables")
-	seed := auth.ContextWithInternalOrigin(operatorCtx("traffic-seeder"))
+	// The account owner is a real, active person (a row the account store can
+	// resolve), one per fixture so tests never share an owner.
+	seeder := account + "-owner"
+	if _, err := eng.Execute(auth.ContextWithInternalOrigin(operatorCtx("traffic-seeder")), fmt.Sprintf(`insert("v1:identity:user", id=%s, payload={"displayName":"Account owner","primaryEmail":%s,"role":"viewer","active":true})`, langparser.QuoteString(seeder), langparser.QuoteString(account+"@example.test"))); err != nil {
+		t.Fatalf("seed the account owner: %v", err)
+	}
+	dbtest.SeedClientAccount(t, trafficEngineState.db.DB, account, "Traffic fixture", seeder, "app:deployables")
+	seed := auth.ContextWithInternalOrigin(operatorCtx(seeder))
 	for _, query := range []string{
-		fmt.Sprintf(`mutation writeGrant(grantId: %s, subjectKind: "user", subjectId: %s, verb: "execute", resourceType: "app:deployables/publish", effect: "allow", grantedBy: "traffic-seeder")`, langparser.QuoteString(auth.GrantRowID(auth.SubjectKindUser, owner, auth.VerbExecute, "app:deployables/publish")), langparser.QuoteString(owner)),
+		fmt.Sprintf(`mutation writeGrant(grantId: %s, subjectKind: "user", subjectId: %s, verb: "execute", resourceType: "app:deployables/publish", effect: "allow", grantedBy: %s)`, langparser.QuoteString(auth.GrantRowID(auth.SubjectKindUser, owner, auth.VerbExecute, "app:deployables/publish")), langparser.QuoteString(owner), langparser.QuoteString(seeder)),
 		fmt.Sprintf(`mutation writeGroupMembership(membershipId: %s, groupId: %s, userId: %s, accountId: %s, origin: "added", status: "active")`, langparser.QuoteString(group+"-"+owner), langparser.QuoteString(group), langparser.QuoteString(owner), langparser.QuoteString(account)),
 	} {
 		if _, err := eng.Execute(seed, query); err != nil {
