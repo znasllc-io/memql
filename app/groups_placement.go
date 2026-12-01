@@ -24,18 +24,32 @@ package app
 // because the invitation is single-use. A missing membership is one click for
 // an admin; a lost arrival is a support ticket.
 //
-// # Except the question asked BEFORE an arrival
+// # Except the questions asked BEFORE an arrival
 //
 // arrivalPlaced runs before any user row exists, to decide whether a stranger
 // the registration mode admits may arrive at all (client approval design,
 // step 4). It may fail, because nothing has been written yet: the seam refuses
 // and mints nothing, and the person can simply try again.
+//
+// accountInvitationAcceptable is the same kind of question for an invitation
+// that names a role in an account (steps 2 and 4): asked before the user row,
+// it may refuse, and the invitation stays pending.
+//
+// # The account an invitation names is the engine's to place
+//
+// An invitation may name an account and a role in it, Owner included. The
+// engine places the person there (placeInAccount, before the groups), at the
+// role or as the account's new owner, so placeInvitedUser leaves that
+// account's own group alone.
 
 import (
 	"context"
+	"errors"
 	"log/slog"
+	"strings"
 
 	"github.com/znasllc-io/memql/component/auth"
+	"github.com/znasllc-io/memql/component/identity"
 	"github.com/znasllc-io/memql/component/memql"
 	"github.com/znasllc-io/memql/integrations/groups"
 )
@@ -64,6 +78,66 @@ func (p placerEngine) Execute(ctx context.Context, query string) (any, error) {
 type groupPlacer struct {
 	groups *groups.Integration
 	logger *slog.Logger
+	// accounts is the engine's half of an invitation that names a role in an
+	// account. Nil on a node with no engine to ask, where such an invitation
+	// is refused (accountInvitationAcceptable).
+	accounts accountInvitations
+}
+
+// accountInvitations is what the placer asks the engine about an invitation
+// that names a role in an account (client approval design, steps 2 and 4;
+// component/memql, account_invitation_accept.go). The engine reads the
+// invitation row itself and decides; the placer only hands it the ids.
+type accountInvitations interface {
+	AccountInvitationAcceptable(ctx context.Context, invitationID string) error
+	AcceptAccountInvitation(ctx context.Context, invitationID, userID string) error
+}
+
+// errNoAccountPlacement refuses an invitation that names a role in an account
+// on a node with no engine to place the person.
+var errNoAccountPlacement = errors.New("account_invitation_unavailable: this node cannot place the person in the account their invitation names")
+
+// accountInvitationAcceptable is the accept seam's question BEFORE anything is
+// written (invitation.AcceptDeps.AccountAcceptable): may this invitation still
+// be accepted for the account role it names? Like arrivalPlaced it may fail,
+// because nothing has been written yet: the accept is refused and the
+// invitation stays pending.
+//
+// THE ENGINE IS ASKED ABOUT EVERY INVITATION, not only one whose row says it
+// names an account role, because the engine reads the invitation row itself
+// and answers nil for one that names none: what the identity node lifted is
+// not what decides. Without an engine, an invitation that names a role in an
+// account is refused, for the reason a scoped role is refused without its
+// membership answer: accepted, its invitee would land in no account, because
+// placeInvitedUser leaves the account's own group to the engine.
+func (p *groupPlacer) accountInvitationAcceptable(ctx context.Context, row *identity.InvitationRow) error {
+	if row == nil {
+		return nil
+	}
+	if p == nil || p.accounts == nil {
+		if strings.TrimSpace(row.AccountRole) != "" {
+			return errNoAccountPlacement
+		}
+		return nil
+	}
+	return p.accounts.AccountInvitationAcceptable(ctx, row.ID)
+}
+
+// placeInAccount places the person, after the user row and the accepted stamp
+// and before placeInvitedUser, in the account their invitation names, at the
+// role it names (invitation.AcceptDeps.PlaceInAccount). The engine writes the
+// place, or the change of owner, and writes nothing for an invitation that
+// names no account role. It never fails the arrival (the file header): a
+// failure is logged, and the person is in no account until somebody places
+// them.
+func (p *groupPlacer) placeInAccount(ctx context.Context, userId string, row *identity.InvitationRow) {
+	if p == nil || p.accounts == nil || row == nil {
+		return
+	}
+	if err := p.accounts.AcceptAccountInvitation(ctx, row.ID, userId); err != nil && p.logger != nil {
+		p.logger.Warn("accounts: could not place an invited person in the account their invitation names",
+			"user", userId, "invitation", row.ID, "account", row.AccountId, "role", row.AccountRole, "error", err.Error())
+	}
 }
 
 // placeInvitedUser writes one membership per group the invitation carried,
@@ -81,9 +155,25 @@ type groupPlacer struct {
 // person sent into a client account they no longer manage places nobody
 // (validateAccountAuthorityAppend, component/memql/account_authority_store.go),
 // and that refusal is warned about below like any other.
-func (p *groupPlacer) placeInvitedUser(ctx context.Context, userId, email string, groupIds []string, issuedBy string) {
-	if p == nil || p.groups == nil {
+//
+// THE ACCOUNT'S OWN GROUP OF AN INVITATION THAT NAMES A ROLE IN IT IS THE
+// ENGINE'S. placeInAccount has already placed the person in acct-<accountId>
+// at that role, or made them the account's owner, and asked the inviter's
+// question itself. Placed here too, the groups store would append a version of
+// that membership without its role (writeGroupMembership writes the whole
+// row), which the store refuses because only account access management changes
+// a membership's role: a warning about a place the engine made. Every other
+// group is placed as before, and so is every group of an invitation that names
+// no account role, even one that carries an account as its label.
+// TestTheGroupsPlacerLeavesTheAccountsOwnGroupToTheEngine.
+func (p *groupPlacer) placeInvitedUser(ctx context.Context, userId string, row *identity.InvitationRow) {
+	if p == nil || p.groups == nil || row == nil {
 		return
+	}
+	email, groupIds, issuedBy := row.Email, row.GroupIds, row.InviterId
+	enginesGroup := ""
+	if strings.TrimSpace(row.AccountRole) != "" && memql.BareShortId(row.AccountId) != "" {
+		enginesGroup = "acct-" + memql.BareShortId(row.AccountId)
 	}
 	// Internal origin plus a cluster-owner actor: the writes below are the
 	// deployment placing a row on the strength of a decision an admin
@@ -91,6 +181,9 @@ func (p *groupPlacer) placeInvitedUser(ctx context.Context, userId, email string
 	// yet -- they are being provisioned.
 	writeCtx := auth.ContextWithInternalOrigin(groups.SystemActorContext(ctx))
 	for _, groupId := range groupIds {
+		if enginesGroup != "" && memql.BareShortId(strings.TrimSpace(groupId)) == enginesGroup {
+			continue
+		}
 		if err := p.groups.PlaceInvitedMember(writeCtx, groupId, userId, issuedBy); err != nil {
 			p.warn("could not place an invited person in a group",
 				"user", userId, "group", groupId, "error", err.Error())

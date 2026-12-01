@@ -8,12 +8,14 @@ import (
 
 // invitation_account_role_test.go -- the account an invitation names and the
 // role it gives there (client approval design, steps 2 and 4; Task C3), as the
-// identity node reads them back. Task C4's acceptance asks the engine about an
-// invitation that names an account role BEFORE it writes the user row, and it
-// learns that it names one from these two fields. A field the shape leaves out
-// or the lift drops reads as "names no account role": the invitation would be
-// accepted as an ordinary one and the person placed nowhere, with no error. So
-// the chain is pinned the way the binding hash's is (invitation_binding_test.go):
+// identity node reads them back. The engine decides an accepted invitation from
+// its own read of the row (component/memql account_invitation_accept.go), but
+// the node's groups placer learns from these two fields that the engine places
+// the account's own group at the role, and leaves it alone
+// (app/groups_placement.go). A field the shape leaves out or the lift drops
+// reads as "names no account role": the groups placer would then write its own
+// membership of that group over the engine's place, with no error. So the
+// chain is pinned the way the binding hash's is (invitation_binding_test.go):
 // from the store's own query to the shape the tree declares, and through the
 // lift.
 

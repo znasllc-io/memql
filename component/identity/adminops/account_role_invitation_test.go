@@ -597,8 +597,9 @@ func TestAClientAccountInvitationGivesViewerOrARoleOfThatAccount(t *testing.T) {
 }
 
 // THE ACCOUNT'S OWN GROUP IS ADDED, AND EVERY GROUP KEEPS ITS MANAGER'S CHECK.
-// Accepting places the person in the account (Task C4), and the groups placer
-// knows the account by its group; B12's question about a client's groups is
+// The account's roster lists an invitation by its groups, and accepting places
+// the person in that group at the role (component/memql
+// account_invitation_accept.go); B12's question about a client's groups is
 // still asked of the inviter, on this path as on every other.
 func TestAClientAccountInvitationJoinsItsOwnGroupAndKeepsTheManagersCheck(t *testing.T) {
 	t.Run("added when absent", func(t *testing.T) {
