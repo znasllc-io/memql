@@ -139,6 +139,11 @@ func (s *Service) hostBookingPage(ctx context.Context, site callrules.SiteRef, t
 				if offer.Seats() > policy.MaxPeople {
 					return out, fundingConflict("capacity_unavailable")
 				}
+				// Publishing a transcribed type applies the same processing rule a
+				// quote does, so a page never offers what a booking would refuse.
+				if offer.Transcription && !policy.ProcessingEnabled {
+					return out, accountRefusal("transcription_unavailable")
+				}
 				if offer.SkillID == "" {
 					next.Types[i].SkillTitle = ""
 					continue
@@ -420,10 +425,13 @@ func (s *Service) guestBookingPage(ctx context.Context, site callrules.SiteRef, 
 	meta.TimeZone = req.TimeZone
 	meta.ReceiptStamp = s.now().UTC()
 	cfg := callrules.CallConfiguration{ParticipantLimit: meta.Offer.Seats(), DurationMinutes: req.DurationMinutes, ParticipationMode: "adults_only", RateVersion: callrules.PreviewRateVersion}
-	if meta.Offer.SkillID != "" {
+	if meta.Offer.SkillID != "" || meta.Offer.Transcription {
 		cfg.Insights = true
 		cfg.RateVersion = callrules.GuidanceRateVersion
 	}
+	// A transcribed meeting type (design 2026-11-29-transcripts section 1) books
+	// an Insights call with transcription; the page's terms were fixed at publish.
+	cfg.Transcription = meta.Offer.Transcription
 	raw, err := json.Marshal(meta)
 	if err != nil {
 		return out, err

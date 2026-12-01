@@ -1776,6 +1776,18 @@ participant ceiling. The current, unexpired commerce envelope must enable the
 requested capability. Insights enables deterministic session guidance, not
 unconfigured transcription, sentiment analysis or model inference.
 
+`transcription` (with `insights`) makes the call's speech a transcript for
+everyone in it. It is sealed in the quote and never taken from a start or
+schedule request. A quote, start, schedule or booking refuses it without
+Insights (`transcription_requires_insights`), without the site's
+`processingEnabled` policy (`transcription_unavailable`), and in a supervised
+family call (`family_features_unavailable`). It is priced at the Insights rate.
+The account snapshot offers it as `capabilities.transcription`, true only when
+Insights is offered and processing is on. A published meeting type may carry
+`transcription`, which books Insights and transcription; publishing one with
+processing off is refused. Regression tests:
+`integrations/calls/transcript_config_db_test.go`.
+
 A quote is an authenticated, site/key-bound five-minute configuration snapshot,
 not a reservation. Its result includes `quoteId`, the configuration,
 `rateVersion`, integer `rateMicroDollarsPerMinute`, `maxCostCents`, `expiresAt`

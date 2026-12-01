@@ -391,7 +391,7 @@ func (s *Service) Agent(ctx context.Context, site callrules.SiteRef, token strin
 		if req.ParticipantLimit > d.State.Request.MaxParticipants || req.DurationMinutes > d.State.Request.MaxDurationMinutes {
 			return nil, accountRefusal("delegation_call_limit")
 		}
-		a, e := s.quoteCall(ctx, site, sess.Token, callrules.AccountRequest{Action: "quote_call", AccountID: d.KeyID, ParticipantLimit: req.ParticipantLimit, DurationMinutes: req.DurationMinutes, Insights: req.Insights, Resources: req.Resources})
+		a, e := s.quoteCall(ctx, site, sess.Token, callrules.AccountRequest{Action: "quote_call", AccountID: d.KeyID, ParticipantLimit: req.ParticipantLimit, DurationMinutes: req.DurationMinutes, Insights: req.Insights, Transcription: req.Transcription, Resources: req.Resources})
 		if e != nil {
 			return nil, e
 		}

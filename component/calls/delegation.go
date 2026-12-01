@@ -99,6 +99,7 @@ type AgentRequest struct {
 	ParticipantLimit  int                       `json:"participantLimit,omitempty"`
 	DurationMinutes   int                       `json:"durationMinutes,omitempty"`
 	Insights          bool                      `json:"insights,omitempty"`
+	Transcription     bool                      `json:"transcription,omitempty"`
 	Resources         bool                      `json:"resources,omitempty"`
 	QuoteID           string                    `json:"quoteId,omitempty"`
 	Title             string                    `json:"title,omitempty"`

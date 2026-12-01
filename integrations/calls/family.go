@@ -32,7 +32,7 @@ func (s *Service) familyConfigurationAllowed(ctx context.Context, site callrules
 	if !s.familyAvailable() {
 		return accountRefusal("family_unavailable")
 	}
-	if delegatedSeatKind(ctx) != string(callrules.KindPerson) || c.Insights || c.Resources {
+	if delegatedSeatKind(ctx) != string(callrules.KindPerson) || c.Insights || c.Resources || c.Transcription {
 		return accountRefusal("family_features_unavailable")
 	}
 	return s.commerceAdultAllowed(ctx, site, key)

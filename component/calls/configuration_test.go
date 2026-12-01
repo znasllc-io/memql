@@ -115,3 +115,26 @@ func TestGuidanceAndResourcesUseExplicitVersionAndCoveredRates(t *testing.T) {
 		}
 	}
 }
+
+// Design 2026-11-29-transcripts section 1: transcription is an Insights call
+// with its speech kept, never alone and never in a family call.
+func TestValidConfigurationTranscription(t *testing.T) {
+	base := CallConfiguration{ParticipantLimit: 4, DurationMinutes: 30, RateVersion: GuidanceRateVersion, Transcription: true}
+	if ValidCallConfiguration(base) {
+		t.Fatal("transcription without Insights accepted")
+	}
+	base.Insights = true
+	if !ValidCallConfiguration(base) {
+		t.Fatal("Insights with transcription rejected")
+	}
+	family := base
+	family.ParticipationMode = "supervised_family"
+	if ValidCallConfiguration(family) {
+		t.Fatal("family call with transcription accepted")
+	}
+	plain := base
+	plain.Transcription = false
+	if ConfigurationRate(base, 4) != ConfigurationRate(plain, 4) {
+		t.Fatal("transcription changed the Insights rate")
+	}
+}
