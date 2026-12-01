@@ -5,11 +5,13 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"testing"
+
+	langparser "github.com/znasllc-io/memql/component/language/parser"
 )
 
 // Owner ruling, 30 November 2026 (Callkey transcripts design, decision 6):
@@ -61,24 +63,45 @@ var vendorAllowedExecutors = map[string]bool{
 	"integration.retention.transcripts": true,
 }
 
+// goSourceFiles walks root (subpackages included, so integrations/calls/providers
+// and any future subpackage are scanned) and returns every non-test Go file,
+// skipping testdata. An empty walk fails: a gate that scanned nothing is not
+// evidence of anything.
+func goSourceFiles(t *testing.T, root string) []string {
+	t.Helper()
+	var files []string
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if d.Name() == "testdata" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if strings.HasSuffix(path, ".go") && !strings.HasSuffix(path, "_test.go") {
+			files = append(files, path)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) == 0 {
+		t.Fatalf("no Go files under %s: the gate would pass on nothing", root)
+	}
+	return files
+}
+
 func TestCallsNeverReachAVendorSpeechOrModelProvider(t *testing.T) {
 	var problems []string
 	fail := func(file, item string) {
 		problems = append(problems, fmt.Sprintf("%s: %s; violates %s", file, item, vendorRuling))
 	}
 
-	for _, dir := range []string{".", filepath.Join("..", "..", "component", "calls")} {
-		files, err := filepath.Glob(filepath.Join(dir, "*.go"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(files) == 0 {
-			t.Fatalf("no Go files under %s: the gate would pass on nothing", dir)
-		}
-		for _, f := range files {
-			if strings.HasSuffix(f, "_test.go") {
-				continue
-			}
+	for _, root := range []string{".", filepath.Join("..", "..", "component", "calls")} {
+		for _, f := range goSourceFiles(t, root) {
 			tree, err := parser.ParseFile(token.NewFileSet(), f, nil, parser.SkipObjectResolution)
 			if err != nil {
 				t.Fatalf("parse %s: %v", f, err)
@@ -104,6 +127,12 @@ func TestCallsNeverReachAVendorSpeechOrModelProvider(t *testing.T) {
 		}
 	}
 
+	// The DSL is read through the engine's own lexer, not a text pattern, so a
+	// comment, an annotation before the keyword or odd spacing can neither hide
+	// nor fake an item. (The full file parser needs the loader's struct-form
+	// rewrite, which a test of this size must not reimplement.) A construct
+	// keyword at brace depth 0 starts a declaration; `@` then a name is an
+	// annotation.
 	dslDir := filepath.Join("..", "..", "dsl", "calls")
 	dslFiles, err := filepath.Glob(filepath.Join(dslDir, "*.memql"))
 	if err != nil {
@@ -112,24 +141,31 @@ func TestCallsNeverReachAVendorSpeechOrModelProvider(t *testing.T) {
 	if len(dslFiles) == 0 {
 		t.Fatalf("no DSL files under %s: the gate would pass on nothing", dslDir)
 	}
-	construct := regexp.MustCompile(`(?m)^\s*(prompt|tool)\s+\w+`)
-	level := regexp.MustCompile(`@level\(`)
-	executor := regexp.MustCompile(`@executor\("([^"]*)"\)`)
 	for _, f := range dslFiles {
 		raw, err := os.ReadFile(f)
 		if err != nil {
 			t.Fatal(err)
 		}
-		src := string(raw)
-		if m := construct.FindStringSubmatch(src); m != nil {
-			fail(f, "declares a "+m[1]+" construct")
+		tokens, err := langparser.NewLexer(string(raw)).Tokenize()
+		if err != nil {
+			t.Fatalf("lex %s: %v", f, err)
 		}
-		if level.MatchString(src) {
-			fail(f, "carries @level( (a model call level)")
-		}
-		for _, m := range executor.FindAllStringSubmatch(src, -1) {
-			if !strings.HasPrefix(m[1], vendorAllowedExecutorPrefix) && !vendorAllowedExecutors[m[1]] {
-				fail(f, "builtin executor "+m[1]+" is outside integration.calls. and integration.retention.transcripts")
+		depth := 0
+		for i, tok := range tokens {
+			switch {
+			case tok.Literal == "{":
+				depth++
+			case tok.Literal == "}":
+				depth--
+			case depth == 0 && (tok.Literal == "prompt" || tok.Literal == "tool") && i+1 < len(tokens) && tokens[i+1].Type != langparser.TokenAt:
+				fail(f, "declares a "+tok.Literal+" construct")
+			case tok.Type == langparser.TokenAt && i+1 < len(tokens) && tokens[i+1].Literal == "level":
+				fail(f, "carries @level (a model call level)")
+			case tok.Type == langparser.TokenAt && i+3 < len(tokens) && tokens[i+1].Literal == "executor":
+				exec := strings.Trim(tokens[i+3].Literal, `"`)
+				if !strings.HasPrefix(exec, vendorAllowedExecutorPrefix) && !vendorAllowedExecutors[exec] {
+					fail(f, "builtin executor "+exec+" is outside integration.calls. and integration.retention.transcripts")
+				}
 			}
 		}
 	}
