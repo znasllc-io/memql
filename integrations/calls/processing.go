@@ -31,10 +31,13 @@ type seatAuthority struct{ Occupying, Speech, Safety, Insights bool }
 
 // seatAuthorities answers, for each admission of the given seats, what a lease may carry
 // for it. Its reads use the caller's context, and t is the caller's read of the transcript
-// state (nil when the call is not transcribed or has no state yet). The lease, publish and
-// consent decisions pass a fresh read (memql.ContextWithFreshRead) taken under the room gate,
-// which is what makes them safe across replicas; room discovery (handleProcessingRooms)
-// passes its own context and only nominates rooms, which the lease then decides.
+// state (nil when the call is not transcribed or has no state yet). Its callers are the lease
+// (processingLease), the publish recheck (processing_publish.go), the sampler exemption
+// (processingSampler), the session status (processingStatus) and room discovery
+// (handleProcessingRooms); consent does not call it and asks processingSeatAuthorized. The
+// lease and publish decisions pass a fresh read (memql.ContextWithFreshRead) taken under the
+// room gate, which is what makes them safe across replicas; room discovery passes its own
+// context and only nominates rooms, which the lease then decides.
 //
 // THE MAP IS KEYED BY MEDIA IDENTITY, ONE ADMISSION, not by seat. A seat that leaves and
 // comes back is a new identity, so a track of its earlier admission finds no entry here and

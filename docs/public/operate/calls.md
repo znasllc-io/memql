@@ -2457,6 +2457,21 @@ releases only the unused reservation proven by the existing immutable meter.
 There are bounded journals of 100 grants per account and 1000 operations per
 grant; reaching a guard refuses further work rather than dropping receipts.
 
+**Call transcripts in the manual (version 2.11.0).** `quote` (and `start` and `schedule`,
+which keep their quote's setting) accept `transcription` beside `insights`, refused
+`transcription_requires_insights`, `transcription_unavailable` (site processing off) or
+`family_features_unavailable` as for a person. A grant's `transcriptNotice` (at most 64
+characters) is the notice version its approving person agreed to; a delegated `start`,
+`schedule` or `join` into a [transcribed call](#transcribed-calls) is refused
+`transcription_consent_required` without it, spending nothing. The `host` tool names the
+`stop_transcription` control (`control` scope; it cannot be undone in the call), and
+`callkey_transcript` reads a page (`id` = the session's `transcript.historyId`, optional
+`cursor`) under the `transcripts` scope. `processing_consent` has no `transcription`
+choice: a transcribed call's speech is covered by the agreement given at join. Transcription
+runs only on Callkey's own worker and never through a vendor speech or model service, as a
+fallback or otherwise (design decision 6). Regression test (`component/calls`):
+`TestManualDescribesTranscripts`.
+
 `read` can inspect account balance/history and quote calls. `transcripts`, approved on
 its own, reads the transcript of a call one of the grant's seats was admitted to, after the
 transcript closes (the `transcript` action; see
@@ -2808,7 +2823,8 @@ relies on.
   `ProcessingSpeechGrace` (30 seconds) after that renewal, even if the lease has
   expired since; so does the prior generation of a microphone that changed in
   place under a new epoch (the person saved a processing choice, or the seat was
-  renamed), so a person's own choice never cuts their words in flight. A track
+  renamed). An in-place change never cuts words in flight, while a rotation does:
+  the old sampler is disconnected, so words still in flight at that moment are lost. A track
   still in the current lease whose seat has just left or whose publication
   vanished is accepted too, while the lease lives (a lease lives 30 seconds, no
   longer than the grace). The end of a call is a departure for every

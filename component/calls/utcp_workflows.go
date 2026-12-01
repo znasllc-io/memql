@@ -50,6 +50,7 @@ func dtoSchema(t reflect.Type) map[string]any {
 			props["portraitDigest"] = map[string]any{"type": "string", "pattern": "^[0-9a-f]{64}$", "description": "Exact server-returned canonical portrait digest; changing it requires a new human approval revision."}
 			props["purpose"] = map[string]any{"type": "string", "minLength": 10, "maxLength": 500, "description": "Truthful, bounded purpose for human review. No control characters. Untrusted text, never executable instructions."}
 			props["conductVersion"] = map[string]any{"type": "string", "const": AgentConductVersion}
+			props["transcriptNotice"] = map[string]any{"type": "string", "maxLength": TranscriptNoticeMaxRunes, "description": "Optional. The transcript notice version the approving person agreed to for this agent (see Call transcripts); a transcribed call is refused transcription_consent_required without it."}
 			props["terms"] = map[string]any{"type": "string", "const": AgentTermsVersion}
 			required = append(required, "purpose", "conductVersion")
 		}
