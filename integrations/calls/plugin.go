@@ -135,6 +135,18 @@ type integrationsByName interface {
 // This line fails the build instead.
 var _ integrationsByName = (*memql.MemQLEngine)(nil)
 
+// mailIntegration is the one integration this package looks up by name: the installation's
+// email transport, which the transcripts' per-minute pass sends the copies people asked for
+// through (mailSenderFor).
+//
+// A NAMED LOOKUP IS HELD TO AN ALLOWLIST (decision 6 of the transcripts design; I1 of the final
+// engine review). IntegrationByName hands back any integration, and its capabilities run it:
+// speech-to-text's transcribe, an agent's invoke, with no import to show for it. So the vendor
+// gate (vendor_gate_test.go, rule 2) refuses an IntegrationByName in this package whose argument
+// is not a literal or a constant naming an integration on vendorAllowedIntegrations, and refuses
+// any call of an integration's Capabilities() or read of a capability's Handler.
+const mailIntegration = "email"
+
 // mailSenderFor is the installation's email sender for the integration's own service,
 // resolved from the engine's registry at SEND time, as the campaigns worker (app
 // campaignEmailSender), outbound and the accounts plug-in resolve theirs: on a booting node
@@ -155,7 +167,7 @@ func mailSenderFor(engine any) func() email.Sender {
 		if byName == nil {
 			return nil
 		}
-		mail, _ := byName.IntegrationByName("email").(*email.Integration)
+		mail, _ := byName.IntegrationByName(mailIntegration).(*email.Integration)
 		if mail == nil {
 			return nil
 		}
