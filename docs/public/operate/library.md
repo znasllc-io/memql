@@ -390,7 +390,11 @@ person whose role is cluster-wide (not scoped to one account) at admin rank or
 above -- by name only (Nov 22 2026). The account tier already counts staff as
 standing members of every account (design D6), and without them a client's
 person could receive files from the primary account but never send one back.
-A group share still reaches only that group's real members.
+A group share still reaches only that group's real members. Whoever the caller
+is, a group tied to a client account is that client's data: it is offered,
+counted and named only to somebody who may reach that account's rows, which for
+primary staff means an account they are in, and the people offered do not
+change (`TestTheShareDirectoryNamesNoGroupOfAClientTheCallerIsNotIn`).
 `libraryShareDirectory(groupId)` answers the people a share with
 that group would reach: its active members other than the caller, and nobody
 for a group not offered. It is Fleet's directory (`fleetShareDirectory`)

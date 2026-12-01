@@ -32,6 +32,12 @@ import (
 type guardWorld struct {
 	eng *memql.MemQLEngine
 	i   *Integration
+	// roster is the integration over the same engine with the account
+	// roster's answer standing in for the production adapter, showing every
+	// caller the people (rosterAnswer, people_test.go). groupPeople asks that
+	// roster after this guard (Task B13), and what this suite measures is the
+	// guard; people_boundary_db_test.go measures the roster.
+	roster *Integration
 }
 
 func newGuardWorld(t *testing.T) *guardWorld {
@@ -47,7 +53,7 @@ func newGuardWorld(t *testing.T) *guardWorld {
 	// `update` on `group`, writer does not.
 	auth.SetCapabilityCatalog(nil)
 	eng.InstallGrantResolution()
-	w := &guardWorld{eng: eng, i: New(setupDBEngine{eng}, nil)}
+	w := &guardWorld{eng: eng, i: New(setupDBEngine{eng}, nil), roster: New(rosterAnswer{Engine: setupDBEngine{eng}, seesPeople: true}, nil)}
 	seed := SystemActorContext(context.Background())
 
 	for id, role := range map[string]string{"owner": "owner", "dev": "developer", "person": "writer"} {
@@ -87,11 +93,12 @@ func (w *guardWorld) grant(t *testing.T, group, effect string) func() {
 // admitted, else the refusal code. It asks through two of the verbs that ask
 // this guard, which must agree: the roster, which reaches the guard for a
 // client's group in production (its other verbs go through the account access
-// writer), and a rename.
+// writer, and the roster reads the account's own roster after the guard), and
+// a rename.
 func (w *guardWorld) manages(t *testing.T, user string, role auth.Role, group string) string {
 	t.Helper()
 	ctx := callerCtx(user, role)
-	_, roster := w.i.handleGroupPeople(ctx, map[string]any{"groupId": group}, 0)
+	_, roster := w.roster.handleGroupPeople(ctx, map[string]any{"groupId": group}, 0)
 	_, rename := w.i.handleGroupUpdate(ctx, map[string]any{"groupId": group, "name": "Renamed " + group}, 0)
 	for _, err := range []error{roster, rename} {
 		if err != nil && RefusalCode(err) == "" {
@@ -136,4 +143,30 @@ func TestManagingAClientsGroupsIsDecidedAboutThatClient(t *testing.T) {
 		// The cluster owner is in no group of x's, so the deny is not his.
 		require.Empty(t, w.manages(t, "owner", auth.RoleOwner, "acct-x"))
 	})
+}
+
+// A GROUP OF NO ACCOUNT is managed by cluster operators alone
+// (requireOrganizationAuthority), and the decision is one about no account: the
+// groups of no account take part, and neither a client account's group nor the
+// primary account's does (subjectAboutAccount). The re-review of the grants
+// correction found no test of it and left one to Task B13.
+func TestManagingAGroupOfNoAccountIsDecidedByTheGroupsOfNoAccount(t *testing.T) {
+	w := newGuardWorld(t)
+	const dev = auth.RoleDeveloper
+	require.Empty(t, w.manages(t, "dev", dev, "board"), "precondition: the developer manages a group of no account by role")
+	require.Equal(t, CodeCapabilityMissing, w.manages(t, "person", auth.RoleWriter, "board"),
+		"a client's own member managed a group of no account through that group's allow")
+
+	for _, group := range []string{"acct-self", "acct-x"} {
+		revoke := w.grant(t, group, auth.GrantDeny)
+		require.Empty(t, w.manages(t, "dev", dev, "board"), "a deny on %s reached a decision about no account", group)
+		revoke()
+	}
+
+	seed := SystemActorContext(context.Background())
+	require.NoError(t, w.i.store.WriteGroup(seed, Group{ID: "ops", Name: "Ops", Kind: KindCustom, Status: StatusActive}))
+	require.NoError(t, w.i.store.WriteMembership(seed, Membership{ID: MembershipID("ops", "dev"), GroupID: "ops", UserID: "dev", Origin: OriginAdded, Status: StatusActive}, "owner", ""))
+	revoke := w.grant(t, "ops", auth.GrantDeny)
+	defer revoke()
+	require.Equal(t, CodeCapabilityMissing, w.manages(t, "dev", dev, "board"), "a deny on a group of no account the developer is in did not bind him")
 }
