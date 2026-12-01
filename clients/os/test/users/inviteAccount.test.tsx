@@ -1,4 +1,4 @@
-import { act, renderHook } from "@testing-library/react";
+import { act, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 // An invitation can name the account its recipient joins and the role it gives
@@ -16,7 +16,12 @@ vi.mock("../../src/live/connection", () => ({
 }));
 
 const { useUsersActions } = await import("../../src/apps/users/actions");
-const { fakeConnection } = await import("./harness");
+const { InvitePage } = await import("../../src/apps/users/InvitePage");
+const { invitationFromRow } = await import("../../src/apps/users/rows");
+const { accountFromRow } = await import("../../src/apps/accounts/rows");
+const { accountRow, adminRefusal, fakeConnection, invitationRow, withSession } = await import("./harness");
+const { click } = await import("./mount");
+const { readTheBar } = await import("../readTheBar");
 
 function connected() {
   const connection = fakeConnection();
@@ -64,5 +69,84 @@ describe("an invitation that names an account", () => {
       await result.current.resendInvitation("inv-2", "kit@acme.com", "viewer", ["acct-acme"]);
     });
     expect(sentInvitation(connection, 2)).toEqual({ email: "kit@acme.com", role: "viewer", ttlSeconds: 0, groupIds: ["acct-acme"] });
+  });
+
+  // AN OWNER INVITATION IS ONE AT A TIME PER ACCOUNT (Task C3's
+  // account_owner_invitation_pending), so its re-send withdraws the stale one
+  // FIRST: issued first, the fresh one would be refused while the stale one
+  // stands.
+  it("re-sends an owner invitation by withdrawing the stale one first", async () => {
+    const connection = connected();
+    const { result } = renderHook(() => useUsersActions());
+
+    await act(async () => {
+      await result.current.resendInvitation("inv-owner", "kit@acme.com", "viewer", ["acct-acme"], { accountId: "acme", accountRole: "owner" });
+    });
+
+    expect(connection.dispatcher.sendAndWait.mock.calls[0]?.[0]).toMatchObject({ identityAdmin: { revokeUserInvitation: { invitationId: "inv-owner" } } });
+    expect(sentInvitation(connection, 1)).toEqual({ email: "kit@acme.com", role: "viewer", ttlSeconds: 0, groupIds: ["acct-acme"], accountId: "acme", accountRole: "owner" });
+  });
+
+  it("sends no fresh owner invitation when the stale one could not be withdrawn", async () => {
+    const connection = connected();
+    connection.dispatcher.sendAndWait.mockResolvedValueOnce(adminRefusal("identity admin: only the cluster's owner can withdraw an owner invitation"));
+    const { result } = renderHook(() => useUsersActions());
+
+    await act(async () => {
+      expect(await result.current.resendInvitation("inv-owner", "kit@acme.com", "viewer", ["acct-acme"], { accountId: "acme", accountRole: "owner" })).toBeNull();
+    });
+
+    expect(connection.dispatcher.sendAndWait).toHaveBeenCalledTimes(1);
+    expect(result.current.refusal?.detail).toContain("only the cluster's owner can withdraw an owner invitation");
+  });
+});
+
+// THE INVITED PERSON'S PAGE RE-SENDS WHAT THE INVITATION SAYS (Task E1): the
+// account and the role in it come from the row, so the fresh invitation places
+// the person where the stale one would have.
+describe("re-sending from the invited person's page", () => {
+  function InvitedPage({ row }: { row: Record<string, unknown> }) {
+    const actions = useUsersActions();
+    const invitation = invitationFromRow({ ...invitationRow({ id: "inv-1" }), ...row });
+    return (
+      <InvitePage
+        invitationId="inv-1"
+        invitation={invitation}
+        groups={[]}
+        accounts={[accountFromRow(accountRow({ id: "acme", name: "Acme" }))]}
+        catalog={{ roles: [], grants: [], state: "ready", error: "", reload: () => {} }}
+        actions={actions}
+        viewerRole="owner"
+        onBack={() => {}}
+        onIssued={() => {}}
+      />
+    );
+  }
+
+  it("names the invitation's account and role, and says them", async () => {
+    const connection = connected();
+    render(withSession(<InvitedPage row={{ inviteeEmail: "kit@acme.com", inviteeRole: "viewer", groupIds: ["acct-acme"], accountId: "acme", accountRole: "admin" }} />));
+
+    expect(screen.getByText("Acme")).toBeTruthy();
+    expect(screen.getByText("Admin")).toBeTruthy();
+    await readTheBar();
+    await click(screen.getByRole("button", { name: "Resend" }));
+
+    await waitFor(() =>
+      expect(sentInvitation(connection, 0)).toEqual({ email: "kit@acme.com", role: "viewer", ttlSeconds: 0, groupIds: ["acct-acme"], accountId: "acme", accountRole: "admin" }),
+    );
+  });
+
+  it("names none for an invitation issued before invitations named one", async () => {
+    const connection = connected();
+    render(withSession(<InvitedPage row={{ inviteeEmail: "kit@acme.com", inviteeRole: "viewer", groupIds: ["acct-acme"] }} />));
+
+    await readTheBar();
+    await click(screen.getByRole("button", { name: "Resend" }));
+
+    // The server reads the account from the account's own group it carries.
+    await waitFor(() =>
+      expect(sentInvitation(connection, 0)).toEqual({ email: "kit@acme.com", role: "viewer", ttlSeconds: 0, groupIds: ["acct-acme"] }),
+    );
   });
 });
