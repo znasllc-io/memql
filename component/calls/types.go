@@ -44,6 +44,10 @@ type Policy struct {
 	ScheduleHorizon time.Duration
 	QueueEntryTTL   time.Duration
 	QueuePoll       time.Duration
+
+	// CapacityNearTerm is how far ahead a booking must fit capacity: a start
+	// strictly before now + this is near term (InNearTerm).
+	CapacityNearTerm time.Duration
 }
 
 // DefaultPolicy is the shipped policy.
@@ -60,6 +64,7 @@ func DefaultPolicy() Policy {
 		ScheduleHorizon:      30 * 24 * time.Hour,
 		QueueEntryTTL:        10 * time.Minute,
 		QueuePoll:            3 * time.Second,
+		CapacityNearTerm:     14 * 24 * time.Hour,
 	}
 }
 
@@ -111,6 +116,11 @@ const (
 	ReasonRemoved = "removed"
 	// ReasonKeyNotActive: the key is frozen or banned, and opens no new call.
 	ReasonKeyNotActive = "key_not_active"
+	// ReasonCapacityFull: the installation's capacity is used by calls open
+	// now or booked in the near term.
+	ReasonCapacityFull = "capacity_full"
+	// ReasonCapacityReserved: the time asked for is reserved by bookings.
+	ReasonCapacityReserved = "capacity_reserved"
 )
 
 // SiteRef names the deployable a calls request is for: the site, its owner,
@@ -199,6 +209,8 @@ type JoinResult struct {
 	Host, JoinMuted             bool
 	ExpiresIn, RetryAfter       time.Duration
 	Position                    int
+	// Resource names the dimension that was short on a capacity refusal.
+	Resource string
 }
 
 // StartResult is a started call's links and what became of its host.
@@ -274,6 +286,14 @@ type Refusal struct {
 	Reason string
 	Detail string
 	Cause  error
+
+	// Capacity refusals (ReasonCapacityFull, ReasonCapacityReserved) say which
+	// dimension was short, up to three other times the ask would fit, how long
+	// a call could run if opened now, and when to ask again.
+	Resource       string
+	Alternatives   []Alternative
+	FitsNowMinutes int
+	RetryAfter     time.Duration
 }
 
 func (r *Refusal) Error() string {
