@@ -5002,7 +5002,7 @@ func GroupMemberRemoveBuild(args GroupMemberRemoveArgs) string {
 	return b.String()
 }
 
-// GroupPeople -- List up to 100 active people already in this group's organization. Requires group management permission and membership of that organization; never enumerates unrelated users.
+// GroupPeople -- List up to 100 active people already in this group's organization. Requires group management permission and membership of that organization; for a client account's group, also that the account's own roster shows the caller its people, which it does for its managers and the cluster owner. Never enumerates unrelated users.
 type GroupPeopleArgs struct {
 	GroupId string
 }

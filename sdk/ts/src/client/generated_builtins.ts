@@ -3723,7 +3723,7 @@ QueryClient.prototype.groupMemberRemove = function (this: QueryClient, args: Gro
   return this.executeNamed("groupMemberRemove", buildGroupMemberRemove(args), opts);
 };
 
-/** List up to 100 active people already in this group's organization. Requires group management permission and membership of that organization; never enumerates unrelated users. */
+/** List up to 100 active people already in this group's organization. Requires group management permission and membership of that organization; for a client account's group, also that the account's own roster shows the caller its people, which it does for its managers and the cluster owner. Never enumerates unrelated users. */
 export interface GroupPeopleArgs {
   groupId: string;
 }
