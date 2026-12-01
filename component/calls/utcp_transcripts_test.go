@@ -28,10 +28,14 @@ func TestManualDescribesTranscripts(t *testing.T) {
 		r := tool["inputs"].(map[string]any)["properties"].(map[string]any)["request"].(map[string]any)
 		return r["properties"].(map[string]any), tool
 	}
-	for _, name := range []string{"callkey_quote", "callkey_start", "callkey_schedule"} {
+	quoteProps, _ := request("callkey_quote")
+	if f, _ := quoteProps["transcription"].(map[string]any); f == nil || f["type"] != "boolean" {
+		t.Error("quote does not accept transcription")
+	}
+	for _, name := range []string{"callkey_start", "callkey_schedule"} {
 		props, _ := request(name)
-		if f, _ := props["transcription"].(map[string]any); f == nil || f["type"] != "boolean" {
-			t.Errorf("%s does not accept transcription", name)
+		if props["transcription"] != nil {
+			t.Errorf("%s offers transcription; the call takes it from its quote", name)
 		}
 	}
 	for _, name := range []string{"callkey_join", "callkey_guest_join", "callkey_start", "callkey_schedule"} {
@@ -50,7 +54,7 @@ func TestManualDescribesTranscripts(t *testing.T) {
 	if tool["tool_call_template"].(map[string]any)["body_field"] != "request" {
 		t.Error("transcript tool does not use the agent route's request body")
 	}
-	if transcript["action"].(map[string]any)["const"] != "transcript" || transcript["id"] == nil || transcript["cursor"] == nil || len(transcript) != 3 {
+	if transcript["action"].(map[string]any)["const"] != "transcript" || transcript["id"].(map[string]any)["pattern"] != "^[0-9a-f]{64}$" || transcript["cursor"] == nil || len(transcript) != 3 {
 		t.Errorf("transcript tool fields %v", transcript)
 	}
 	req := tool["inputs"].(map[string]any)["properties"].(map[string]any)["request"].(map[string]any)

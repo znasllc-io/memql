@@ -2457,8 +2457,8 @@ releases only the unused reservation proven by the existing immutable meter.
 There are bounded journals of 100 grants per account and 1000 operations per
 grant; reaching a guard refuses further work rather than dropping receipts.
 
-**Call transcripts in the manual (version 2.11.0).** `quote` (and `start` and `schedule`,
-which keep their quote's setting) accept `transcription` beside `insights`, refused
+**Call transcripts in the manual (version 2.11.0).** `quote` alone accepts `transcription` beside `insights` (`start` and `schedule` take
+the setting from the quote they name), refused
 `transcription_requires_insights`, `transcription_unavailable` (site processing off) or
 `family_features_unavailable` as for a person. A grant's `transcriptNotice` (at most 64
 characters) is the notice version its approving person agreed to; a delegated `start`,
