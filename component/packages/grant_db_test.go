@@ -191,6 +191,9 @@ func TestGithubAppGrantResolutionIsOwnerScopedOverRealRows(t *testing.T) {
 
 	accountId := "grant-account-" + suffix
 	createTieAccount(t, eng, accountId)
+	// A is primary staff, placed in the account they register the package in.
+	seedTiePrincipal(t, eng, userA, auth.RoleDeveloper)
+	placeInTieAccount(t, eng, accountId, userA, auth.AccountDeveloper)
 	mustExecute(t, eng, ctxA, fmt.Sprintf(
 		`mutation createPackage(packageId: %s, name: "acme", sourceKind: "repo", repoUrl: %s, credentialId: %s, accountId: %s)`,
 		langparser.QuoteString(packageId), langparser.QuoteString(repoUrl), langparser.QuoteString(credentialId), langparser.QuoteString(accountId)))

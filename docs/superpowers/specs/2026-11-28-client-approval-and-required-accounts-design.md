@@ -1,7 +1,7 @@
 ---
 title: Client approval for primary staff, owner replacement and required accounts
 audience: internal
-status: approved by the owner on 2026-11-28; step 1 (client approval) is built, its first half (what adds) on main since 2026-11-29 and its second half (what takes away) on 2026-11-30, not yet on main; steps 2 to 4 are being built
+status: approved by the owner on 2026-11-28; step 1 (client approval) is built, its first half (what adds) on main since 2026-11-29 and its second half (what takes away) on 2026-11-30, not yet on main; steps 2 to 4 (replacing a client account's owner, rows with no account, required accounts) are built on the integration branch on 2026-11-30, not yet on main
 area: design
 owner: znas
 ---
@@ -15,6 +15,10 @@ somebody who would have to build from it; what that changed is listed at the end
 
 **For the owner, step 1 as built:** [What stops, what keeps running, and what was
 decided for you](#what-stops-what-keeps-running-and-what-was-decided-for-you).
+**Steps 2 to 4 as built**, each default chosen in his absence and each builder's
+call with its test: [Step 2, replacing a client account's owner](#step-2-replacing-a-client-accounts-owner-2026-11-30),
+[Step 3, rows with no account](#step-3-rows-with-no-account-2026-11-30) and
+[Step 4, required accounts](#step-4-required-accounts-2026-11-30).
 
 ## Why
 
@@ -96,7 +100,9 @@ Postgres, on two engines where a decision crosses replicas.
 - An account switcher, or sign-in bound to one account.
 - Any change to how rows are shared inside the primary account.
 - The shared account calendar. It rides in the held branch and returns as its own
-  step after these four.
+  step after these four. **Ported on 2026-11-30, beside steps 2 to 4 rather than
+  after them, and adapted to the boundary as built ([The shared account calendar,
+  after the four](#the-shared-account-calendar-after-the-four)).**
 - A release or a deploy. Each step is a push to `main`; releasing is a separate
   decision of the owner's.
 
@@ -320,6 +326,8 @@ it safe:
 - **The new owner** is a person who is not primary staff: an active member of that
   account, or somebody newly invited as its owner, in which case the change takes
   effect when they accept. Never the primary owner themselves. **(My call, unchallenged.)**
+  **Built: the rule binds the account's own owner's handover too (open question 1),
+  and a person whose role is scoped to another account is refused as well.**
 - **One transaction** under the account authority lock: the owner reference moves,
   the previous owner becomes a Developer of the account when still active and is left
   out when not, and the account's access revision advances, as a transfer does today.
@@ -329,10 +337,14 @@ it safe:
   previous owner and to the new owner through `component/identity/emailsender`, with
   no action link, for the reason the new-sign-in notice has none. The new owner's
   email lists every primary person in the account and says they can remove any of
-  them (D12).
+  them (D12). **Built: the change writes its emails as rows in an outbox
+  (`account_notice`) inside its own transaction, and the engine's `accountNotices`
+  automation sends them; a client's own handover is announced to its new owner too
+  (open question 5).**
 - **Afterwards** a departed previous owner can be deactivated.
 - **In MemQL OS** the action lives on the account's People tab and shows the
-  announcement it will send before it is confirmed.
+  announcement it will send before it is confirmed. **Built; an invitation shows
+  no announcement, because its emails go when the person accepts.**
 
 This makes access deliberate and visible, not impossible. Whoever runs the cluster
 could still appoint a person they control. The record and the emails protect the
@@ -346,44 +358,68 @@ before.
 - **Which rows.** Engine-managed kinds, except those that follow a `shared` parent,
   whose rows the cluster provides for everybody. A `stated` kind's absent account
   keeps its own meaning. Cluster-wide kinds (nodes, sessions, audit events, logs) are
-  not touched: their operator screens keep their role rules (D16).
+  not touched: their operator screens keep their role rules (D16). **Built: public
+  kinds, and kinds whose parent the row's id decides row by row (Library artifacts,
+  shares and share notices, outbox entries), are left out too (open question 9).**
 - **The rule.** On top of the kind's own rule, such a row is admitted only for the
   primary owner, for the person the row names as its owner, and for the cluster acting
   for itself. A row the assignment job would not guess an account for stays its
   author's until it is placed, and the Accounts app already lists those for placing.
+  **Built: a kind whose tier names no owner field has no owner arm, so its leftovers
+  are the primary owner's and the cluster's alone, their author included.**
 - **When it applies.** On a cluster where account recording is on and the assignment
   of existing rows has caught up for that kind (`AccountAssignmentStates`). Before
   that, a row with no account is ordinary, because nothing has been assigned yet. This
   follows the one-way state that exists and is not a new switch. Tests run with
   recording off, so this step's own tests turn it on; the existing suite cannot catch
-  a mistake here.
+  a mistake here. **Built per row (open question 8): where recording is on on the node
+  asked, a row is cut only when its newest version is older than the kind's
+  `verified_through` (the job's last finished pass) less the job's one-minute
+  late-commit slack.**
 
 ### Step 4. Required accounts
 
 - **"Has an account"** means a membership row in some account's group, or holding a
   primary operator role, which is membership of the primary account by rule.
+  **Built (`accountlessFrom`): an active membership of an active group tied to an
+  account, a primary-staff role, or a role scoped to an account whose own group
+  stands; a role test's persona is never counted, and an account's owner with no
+  membership row is in no account.**
 - **Invitations (D3).** An invitation names an account, the primary one or a client,
   and a role in it. Acceptance writes the membership in that account's group. The rank
   rule of D8 is checked at issue against the inviter's role in that account. The
-  invite page's account step becomes required.
+  invite page's account step becomes required. **Built; the account may be read from
+  the account's own group the invitation carries, a role left out takes the least
+  the account gives, and at acceptance only the issuer's place is asked again, not
+  D8.**
 - **Arrivals with no invitation. (My call.)** A domain join keeps joining that
   domain's account. Anybody else waits, with no account and no access, until somebody
   with the authority places them, as an access request does today. Nobody lands in the
-  primary account by default.
+  primary account by default. **Built, with two more ways in: a primary-staff role
+  (a directory group's mapping, or the internal default set to one) and a role scoped
+  to a client account. The cluster's internal domains and directory sign-ins wait
+  like anybody else (open questions 2 and 3), and an address keeps one pending
+  request.**
 - **A person whose role is scoped to one client** is placed in that client's account,
-  which their role already names.
+  which their role already names. **Built: as a Viewer (open question 10), once by the
+  day-one pass and at the first sign-in of anybody arriving later.**
 - **Everybody else who has no account today is placed by the owner, one by one
   (D13).** Nothing is automatic, because membership of the primary account opens its
   shared rows. The Accounts app lists them, each with three actions: place in the
   primary account at a role, place in a client account at a role, deactivate. Until a
-  person is placed nothing about them changes.
+  person is placed nothing about them changes. **Built (Accounts > People to place);
+  the owner may place into a client account he does not own, below Developer, and its
+  owner is emailed (open question 4).**
 - **The silent default** in `CallAccount` keeps answering for the people still on
-  that list and for nobody new. It is removed when the list is empty.
+  that list and for nobody new. It is removed when the list is empty. **Built: narrowed,
+  not removed, until production's list is read empty (open question 12).**
 
 ### After the four
 
 The shared account calendar comes back as its own step. Then
-`hold/client-approval-boundary` is deleted.
+`hold/client-approval-boundary` is deleted. **The calendar is ported (2026-11-30;
+`component/memql/account_calendar.go`). The held branch is still there; it is
+deleted when this build is cleaned up, after the four steps land.**
 
 ## What every step proves before it is pushed
 
@@ -427,6 +463,17 @@ Added for step 1's second half, which is on from the deploy (2026-11-30):
   Client approval, read its preview and run it, and that until then a primary person
   no client account has admitted reaches only the primary account and the client
   accounts they own.
+
+Added for steps 2 to 4 (2026-11-30):
+
+- the people in no account, read before the release: step 4's pass records them as
+  they are when a node of the release first runs it, with no switch, and from then on
+  a person in no account who is not on that list acts in no account;
+- for the kinds step 3 covers, the rows with no account per kind and the result
+  cache's hit rate before and after, since each pass of such a kind evicts it from
+  every node's cache;
+- the account authority lock's hold during the day-one pass, on data the size of
+  production's.
 
 ## Left to the builder
 
@@ -773,6 +820,9 @@ Each with what was done meanwhile.
   that held another role is not tested]
 - A run pressed while another node runs it is refused in words.
   [`TestARunWhileAnotherNodeRunsItIsRefusedInWords`]
+- A run is recorded in the audit trail, in the run's transaction, as `client_approval_run`
+  naming who ran it and what it changed in counts, also when it changed nothing.
+  [`TestARunRecordsWhoRanItAndWhatItChanged`, `TestThePassJudgesAPersonByTheirNewestRow`]
 - Turning on joining by domain needs a manager of the account; on an archived account a
   primary person may not. [`TestJoiningByDomainNeedsAManagerOfTheAccount`; the archived
   account: no test, `component/memql/account_authority_store.go`]
@@ -1032,7 +1082,9 @@ after, on a database shaped like production's, before the release.
 - Client approval holds the account authority lock, which every identity write waits
   on, for one identity load, the account rows and its writes.
 - A row move holds the same lock for its whole length, up to 500 rows, and asks about
-  the destination again on another connection of the pool.
+  the destination again on its own transaction, so it needs no second connection of
+  the pool while writers wait on the lock.
+  [`TestAMoveUnderTheAuthorityLockAsksOnItsOwnTransaction`]
 
 **Rolling it out.** See [Rolling this out](../../public/operate/auth/access-model.md#rolling-this-out)
 in the access model.
@@ -1047,6 +1099,445 @@ Found on the way, for the owner to decide:
   still stops part way on an organization's row that has no account
   (`organization_required`), and before anything moves when the leaver owns an
   account (`account_owner_transfer_required`), both as before.
+
+### Step 2, replacing a client account's owner, 2026-11-30
+
+Built on the integration branch by Tasks C1 to C5, on Task D1's definition of the
+primary owner, and not yet on main. The reference is the access model's
+[Replacing the owner of a client account](../../public/operate/auth/access-model.md#replacing-the-owner-of-a-client-account),
+[Account notices](../../public/operate/auth/access-model.md#account-notices) and
+[An invitation into an account](../../public/operate/auth/access-model.md#an-invitation-into-an-account).
+
+**Defaults built while the owner could not be asked**, numbered as the plan's open
+questions. Each is his to overrule; each says what it costs if it is wrong.
+
+- **1. A client's own owner cannot hand the account to primary staff, or to the
+  primary owner.** Every change of a client account's owner needs a new owner who
+  is not primary staff, whoever makes it, for the stand-in rule's reason and D10's
+  "never the primary owner themselves". Cost: a client cannot hand its account
+  back; it can name another of its people, or ask for the account to be archived.
+  [`TestNobodyFromThePrimarySideBecomesAClientAccountsOwner`]
+- **5. Every change of a client account's owner is announced, a client's own
+  handover included.** A handover tells the new owner who from the primary side is
+  in the account, because D12's notice is about the moment an account gets a new
+  owner. Cost: one more email per handover.
+  [`TestOnlyThePrimaryOwnerReplacesFromOutside`]
+- **6. Only the primary owner withdraws a pending owner invitation**, so the
+  client's managers cannot block a replacement D10 allows at any time. Cost: none
+  found. [`TestOnlyThePrimaryOwnerWithdrawsAnOwnerInvitation`,
+  `TestOnlyThePrimaryOwnerWithdrawsAnOwnerInvitationFromTheRoster`]
+- **7. An owner invitation whose inviter is no longer the primary owner is
+  refused at acceptance, with nothing written, and stays pending until it is
+  withdrawn or expires**, because the change must be the primary owner's when it
+  takes effect. Cost: the person must be invited again.
+  [`TestALapsedOwnerInvitationIsRefusedWithNothingWritten`,
+  `TestAnOwnerInvitationLapsesWhenItsInviterIsNoLongerThePrimaryOwner`]
+
+**Decided by the builders**, each his to overrule.
+
+- **Who the primary owner is, for steps 2 to 4** (`primaryOwnerOf`,
+  `component/memql/unplaced_rows.go`): the one-time pass's rule. The person the
+  primary account names, held to an active user whose stored role is owner and to
+  an active primary account; when it names nobody, the one such user if exactly
+  one exists. A primary account naming somebody who does not qualify names nobody,
+  with no fallback. The stand-in of step 1 (`namedPrimaryOwner`) is unchanged and
+  never falls back to the single owner-role user.
+  [`TestBothWaysOfNamingThePrimaryOwnerAgree`,
+  `TestThePrimaryOwnerIsWhomThePrimaryAccountNames`,
+  `TestOnlyThePrimaryAccountNamesThePrimaryOwner`]
+- **The rule is asked where the change is written.** `applyOwnerChange` asks
+  `ownerChangeRefusal` itself, and refuses a change that does not describe the
+  account as its transaction holds it (`account_owner_change_invalid`), because the
+  store takes the account access writer at its word for an account's next owner.
+  [`TestAnOwnerChangeIsCheckedWhereItIsWritten`]
+- **A new owner whose role is scoped to another account is refused**: that role
+  would keep them out of this account's rows.
+  [`TestAMemberWhoseRoleBelongsToAnotherAccountCannotOwnThisOne`]
+- **The new owner also gets a Developer membership** (origin `added`, added by
+  whoever made the change), a place to fall back to when ownership moves on, and
+  the account's row is appended once per change, with the owner moved and the
+  revision advanced. [`TestThePrimaryOwnerReplacesAClientAccountsOwnerWithAMember`,
+  `TestTheReplacementIsOneTransaction`]
+- **The audit row is written by the account access writer**, inside the change's
+  transaction (its closed list of concepts gained `v1:identity:auditEvent`), so the
+  change and its record commit together. `createAuditEvent`'s guards do not run on
+  that write, and the row carries only the fields the change composes.
+  [`TestTheReplacementIsOneTransaction`]
+- **The roster's flags follow the primary owner** on a client account: `canTransfer`
+  is the account's owner or the primary owner, `canReplaceOwner` the primary owner,
+  who is also the one person outside who `seesPeople`. A second person holding the
+  owner role no longer gets them. A transfer to a primary person whose membership
+  nobody in the account approved, which step 1 still allowed, is refused.
+  [`TestTheRosterSaysWhoMayChangeTheOwner`,
+  `TestAnOperatorWhoseMembershipDoesNotCountIsNotListedAsAMember`]
+- **The preview refuses, rather than answers, somebody who may not change the
+  owner**, so nobody the change refuses reads the names its emails carry.
+  [`TestThePreviewRefusesWhatTheChangeRefuses`]
+- **Notices.** Only the engine's own `accountNotices` automation sends them (the
+  plan named `auth.MaintenanceActor`, which answers nothing for a name that is not
+  on the maintenance list).
+  [`TestOnlyTheEnginesAccountNoticesAutomationSendsNotices`] The one-time pass's
+  notice stays in its own table, no other writer may write that kind, and it goes to
+  the account's owner as the account names them when it is sent.
+  [`TestANoticeIsWrittenOnlyWithTheTransactionThatAnnouncesIt`,
+  `TestABoundaryNoticeGoesToTheAccountsCurrentOwner`] An engine claims only the kinds
+  it has words for, so an older node during a roll does not hold a newer kind for
+  half an hour. [`TestANoticeOfAKindThisEngineDoesNotKnowIsLeftForOneThatDoes`] A
+  notice nobody can be told is settled unsent; one whose recipient could not be read
+  is tried again half an hour later.
+  [`TestANoticeNobodyCanReadIsSettledWithoutSending`] The words remove anything
+  shaped like an address from names people typed and keep each to one line of at
+  most 200 characters; email addresses are shown as they are.
+  [`TestAnAccountNoticeEscapesWhatPeopleTyped`, `TestNoAccountNoticeCarriesALink`]
+  The one-time pass's notice names its people with no role, because the pass records
+  none. [no test]
+- **Invitations.** The deployment files, stamps and withdraws an owner invitation's
+  row for the primary owner, once the admission gate and `canReplaceOwner` were
+  asked as him, because the client boundary would refuse him those rows under an
+  account that removed him.
+  [`TestOnlyTheDeploymentFilesAnOwnerInvitationUnderAnAccountThatRemovedItsInviter`,
+  `TestAnOwnerInvitationIsFiledAndWithdrawnByTheDeployment`] Where the account rule
+  sets the cluster role at viewer itself, the cluster's `MayAssignRole` is not asked
+  again, as the client manager's Viewer invitation never asked it.
+  [`TestThePrimaryOwnerInvitesANewOwnerFromOutsideTheAccount`] An account role that
+  is none of the five is refused by name, an owner invitation joins the account's
+  own group and no other, and withdrawing one reads the row first, refusing when the
+  read fails. [`TestAnUnknownAccountRoleIsRefusedByName`,
+  `TestAnOwnerInvitationIsAViewerInTheAccountsOwnGroup`,
+  `TestOnlyThePrimaryOwnerWithdrawsAnOwnerInvitation`] The refusal codes the plan
+  left open: a role, the groups or a mismatch are invalid arguments, a pending owner
+  invitation and an existing person failed preconditions, a failed lookup or read
+  internal.
+- **Acceptance.** A lapsed owner invitation gives its invitee a Viewer place only when
+  its inviter may still place people in the account (`issuerMayPlace`), and nothing
+  otherwise: D10's authority was to replace the owner, not to add people.
+  [`TestAnOwnerInvitationLapsesWhenItsInviterIsNoLongerThePrimaryOwner`] A refusal by
+  the owner-change rule there rolls the transaction back, and the lapse is recorded
+  in a fresh one, so no version records a place that never stood.
+  [`TestAnOwnerInvitationNeverMakesPrimaryStaffTheOwner`] "Settled once" is read from
+  rows: a membership version at or after the accepted stamp, or the lapse's audit row
+  at an id derived from the invitation. [`TestAcceptingTwiceWritesNothing`] An
+  unknown or unaccepted invitation, an account no longer active when the person is
+  placed and an account that names no owner each answer an error and write nothing,
+  so the node's log says why. [`TestAnInvitationNotAcceptedPlacesNobody`,
+  `TestAnInvitationIntoAnAccountNoLongerActiveLapses`,
+  `TestAnInvitationGivesAnAccountThatNamesNoOwnerNone`] A lapse's audit row carries
+  outcome `success`, with the reason in its detail. The groups seam
+  (`AcceptDeps.PlaceInGroups`) now takes the invitation's row, so the node's placer
+  can leave the account's own group to the engine.
+  [`TestTheGroupsPlacerLeavesTheAccountsOwnGroupToTheEngine`]
+- **MemQL OS.** "A member" offers nobody who is primary staff on a client account;
+  an invitation previews nothing; the pending owner invitation is shown once, in
+  Ownership, with Withdraw for the primary owner only.
+  [`clients/os/test/accounts/ownerChange.test.tsx`]
+
+**Limits.**
+
+- D8 is not checked again when an invitation is accepted: an inviter lowered or
+  removed since, or an owner replaced since, still places at the role named at
+  issue, and an inviter from the client's own people deactivated since is not
+  judged. [no test] A primary-staff inviter deactivated or deleted since is judged
+  as a removed one and places nobody.
+  [`TestADeactivatedPrimaryStaffInviterPlacesNobody`]
+- Two owner invitations issued for one account at the same moment can both pass the
+  one-pending check, which takes no lock; the second accepted replaces the owner
+  the first made. [`TestASecondOwnerInvitationReplacesTheOwnerTheFirstMade`]
+- An invitee whose invitation lapsed sees the identity node's generic failure page.
+  [no test]
+- An owner invitation for an archived account cannot be withdrawn, and expires.
+  [no test]
+- During a roll, a node of the previous release refuses to rewrite an invitation
+  that carries `accountRole`. [by construction; no test runs two releases]
+- Identity admin's refusals carry no code on the wire, so MemQL OS shows their
+  sentence under a neutral one. [no test]
+
+**What it costs, not measured at production's size.** Every acceptance makes two
+more authority reads on the identity node, and only an invitation naming an account
+role takes the account authority lock. The notice pass runs every minute on one bff
+replica and claims up to 50 notices, each send bounded at 20 seconds.
+
+### Step 3, rows with no account, 2026-11-30
+
+Built on the integration branch by Tasks D1 to D3, and not yet on main. The reference
+is the access model's [Rows with no account](../../public/operate/auth/access-model.md#rows-with-no-account)
+and the audit's [section of the same name](../../public/operate/auth/per-row-authz-audit.md#rows-with-no-account-client-approval-step-3).
+
+**Defaults built while the owner could not be asked.**
+
+- **8. Step 3 is judged per row, not per kind.** A row is cut only when its newest
+  version is older than the job's last finished pass of its kind, because judging per
+  kind would hide every fresh row that has no account yet (the cluster's own writes,
+  children of a parent not yet assigned) until the job's next pass. Cost: a leftover
+  that somebody the rule admits edits is readable again under its kind's rule for
+  about a minute, until the next pass judges it.
+  [`TestARowTheJobHasNotJudgedReadsAsBefore`, `TestARowTheJobHasNotJudgedIsWrittenAsBefore`]
+- **9. Kinds whose parent the row's id decides are left out** (Library artifacts,
+  shares and share notices, outbox entries), because some of their rows follow rows
+  the cluster provides for everybody, and the rule cannot tell which. Cost: their
+  leftovers stay readable under their kind's own rule.
+  [`TestTheRuleCoversEngineManagedKindsTheClusterDoesNotProvide`]
+
+**Decided by the builders.**
+
+- **Which kinds** (`unplacedRuleConcept`): engine-managed, not shared, not on the
+  public tier, then walked up the `via` chain. A stated parent that is not shared makes
+  a child covered; a walk that reaches an unregistered, undeclared or cluster-wide
+  parent, or a cycle, stops uncovered. Only a kind's own public tier exempts it, so a
+  child of a public parent is covered (no shipped kind is one).
+  [`TestTheRuleCoversEngineManagedKindsTheClusterDoesNotProvide`,
+  `TestTheRuleLeavesAKindWhoseChainReachesNoAccountKind`]
+- **Who it does not bind** (`unplacedReaderExempt`): no actor, the cluster's synthetic
+  actors, connectors, every id under `system:` and `cluster:`, the local development
+  shim and the operator credential's owner, and the primary owner in any context, his
+  borrowed work included. The anonymous actor is bound. [`TestWhoTheRuleBinds`]
+- **The state is a copy on each node**, read again every five seconds on the account
+  ownership runner's tick and once before the node reports ready, and a request
+  decides on one snapshot of it, with this node's own recording flag. A missing
+  progress table reads as "no kind judged"; any other failed read keeps the last copy.
+  A copy that is older cuts fewer rows, never more.
+  [`TestTheStateFollowsTheJobsProgress`, `TestTheStateIsReadOnAnotherReplicaAtItsNextRefresh`,
+  `TestARequestDecidesOnOneState`, `TestATickRefreshesTheUnplacedRowState`]
+- **The cut includes the job's one-minute late-commit slack**: a row stamped just
+  before `verified_through` can commit after the pass read past it, and the job reads
+  that minute again on its next pass. Cost: a true leftover is cut a minute later.
+  [`TestARowTheJobHasNotJudgedReadsAsBefore`, `TestTheLoweredRuleHasTheStatedShape`,
+  `TestTheRowHalfAnswersTheStatedVerdicts`]
+- **An account of whitespace is no account in SQL as in Go**, so the scan, the row gate
+  and the job agree about it. [`TestAnAccountOfWhitespaceIsNoAccountInSqlAsInGo`,
+  `TestTheBlankRunesAreTheOnesTrimSpaceRemoves`]
+- **Subscriptions do not apply the rule**: a live event is a version written after
+  every finished pass began, which the rule would admit.
+  [`TestALiveEventOfAnUnplacedRowIsAFreshVersion`]
+- **A read pinned to the caller folds the rule away**, because its owner arm already
+  admits every row such a read returns. [`TestTheRuleFoldsForAReadPinnedToTheCaller`,
+  `TestAReadPinnedToTheCallerKeepsItsShape`]
+- **The cache.** A bound reader's key carries a term on every plan while the rule is in
+  force for any kind, not only on plans naming a covered kind, because raw reads and
+  expansions reach kinds their plan does not name; exempt readers, and everybody while
+  the rule is in force for no kind, keep their keys. The fold is not consulted when the
+  key is built. When a node reads a snapshot in which a kind's cut moved, it evicts that
+  kind from its own result cache, and a fill decided on a cut since replaced is not
+  kept. [`TestTheCacheTermNamesWhatTheRuleCutsBy`, `TestTheBoundReadsKeyNamesItsKindsCut`,
+  `TestTheCacheKeyMovesWithTheJobsProgress`, `TestAReadDecidedOnAnOlderStateIsNotCached`]
+- **The write asks the read's row half of the stored row, before the merge**, with no
+  escape for a person (internal origin and the cluster owner's tier escape lift
+  nothing), and a create is not judged. A write in a request decides on the snapshot
+  that request's reads took. [`TestALeftoverIsChangedOnlyByItsOwnerThePrimaryOwnerOrTheCluster`,
+  `TestACreateIsNotJudged`, `TestTheWriteAndTheReadAgree`]
+- **A transfer of a leaver's rows asks the rule before each write** and leaves a row it
+  refuses where it is, listed as `unplaced_row`, rather than stopping at the first
+  such row (Task D3 found the stop; it was fixed with the transfer's other reasons).
+  [`TestALeftoverTheRuleRefusesIsLeftAndListed`,
+  `TestUnplacedRowWriteRefusalIsWhatTheWriteReturns`]
+
+**Limits.**
+
+- A covered kind with no owner field (no tier, or a tier naming none) is read only by
+  the primary owner and the cluster, its author included: attachments, `v1:data:*`,
+  `v1:forge:*`, planner responsibilities, `v1:safety:*`, operator memories, send jobs,
+  and every Shopify and commerce kind. Such leftovers are rare, and the server's
+  readers checked act as the cluster. [`TestAnUndeclaredKindsLeftoverIsThePrimaryOwnersOnly`]
+- A version is judged by itself, so a bound reader who is not the owner is refused an
+  older version of a row the job placed (a read as of an earlier time, a run's step
+  versions). [no test]
+- With no request memo the rule admits. The Library's training readers build file
+  rows without their version's time, so there a fresh file with no account is refused
+  to a bound reader who is not its owner; those reads are of the owner's own files.
+  [no test]
+- A replica that has not refreshed accepts, for up to five seconds, a write another
+  replica refuses. [`TestAnotherReplicaRefusesALeftoverWriteAfterItsRefresh`]
+- A node held by `MEMQL_ACCOUNT_STAMPING_ACTIVATE=false` applies no rule, so a partial
+  hold answers one leftover two ways. [by construction]
+- `MayWriteRow` does not ask the rule; its one caller asks about sites. [no test]
+
+**What it costs, not measured at production's size.** Every node reads the progress
+table and the primary owner every five seconds; until the primary account names its
+owner, that read covers every user row. Every pass of a covered kind, about once a
+minute, evicts that kind's entries from every node's result cache, so expect lower hit
+rates for those kinds. Every write onto an existing row pays a memo lookup and a
+registry walk, and where the rule is in force one rendering of the stored row and one
+evaluation.
+
+### Step 4, required accounts, 2026-11-30
+
+Built on the integration branch by Tasks E1 to E7 and three of Task FX1's fixes, and
+not yet on main. The reference is the access model's
+[People in no account](../../public/operate/auth/access-model.md#people-in-no-account)
+and [An invitation into an account](../../public/operate/auth/access-model.md#an-invitation-into-an-account),
+and user provisioning's [Registration modes](../../public/operate/auth/user-provisioning.md#registration-modes).
+
+**Defaults built while the owner could not be asked.**
+
+- **2. Arrivals on the cluster's own internal domains wait like anybody else**, because
+  nothing lands in the primary account by itself (D13): the internal default role,
+  `writer` unless an operator chose otherwise, is not primary staff. Cost: colleagues
+  on those domains are placed by hand after they ask.
+  [`TestAnArrivalIsPlacedByAPrimaryStaffRoleItsRolesAccountOrADomainJoin`]
+- **3. Directory (OIDC) sign-ins that nothing places wait**: an access request, no user
+  row, no session, because "anybody else waits" names no exception. Cost: a cluster in
+  directory mode is not self-service for people the directory maps to no operator role.
+  [`TestADirectorySignInWithNoAccountWaits`]
+- **4. The owner may place a person with no account in a client account he does not
+  own**, at Admin, Member or Viewer, and Developer only in an account he owns; that
+  account's owner is emailed. D13 gives him the list and the client choice, and D8 gives
+  Developer to an account's owner alone. Cost: he can put a person he controls in a
+  client account; the audit row and the email are what protect the client.
+  [`TestTheOwnerPlacesAPersonInAClientAccountAndItsOwnerIsTold`]
+- **10. A person whose role names their account is placed there as a Viewer**, the role
+  an invitation into a client's group gives and the least the account gives anybody.
+  Their capabilities still come from their role. Cost: such a person reads as a Viewer
+  in the account's roster until the account raises them.
+  [`TestAPersonWhoseRoleNamesTheirAccountIsPlacedInIt`]
+- **11. Rows a person writes while in no account do not move when they are placed.**
+  They stay theirs, among the rows in no account, because moving them would take a full
+  assignment pass of every kind. **The plan's cost line was too strong**: the job files
+  such a row under the account its owner joined the next time it reads the row for its
+  own reasons (a full pass of its kind, a new version of the row, or a pass within the
+  minute it reads back for late commits). Until then the account does not see those
+  rows unless somebody moves them.
+  [`TestTheAssignmentKeepsTheRowsOfAPersonPlacedLaterWhereTheyAre`]
+- **12. The `CallAccount` default is narrowed, not deleted.** It answers for the people
+  the day-one list names only, and before the list is recorded, so once everybody
+  listed is placed it answers for nobody; deleting the branch is a later push, after
+  production's list is read empty. Cost: a dead branch until then.
+  [`TestAListedPersonsCallStillActsInThePrimaryAccount`,
+  `TestNobodyNewIsFiledUnderThePrimaryAccount`]
+
+**Decided by the builders.**
+
+- **Invitations (Task E1).** The account is read from the account's own group when it is
+  not named, the first `acct-<id>` group in either spelling of its id; a custom group
+  does not name one. A role left out is Viewer on a client account and, on the primary
+  account, the role the cluster role means. C3's "one without the other" refusal is
+  retired. Every group must be of no account or of the invitation's account.
+  [`TestAnInvitationMustNameItsAccount`, `TestAnInvitationsGroupsBelongToItsAccount`]
+  **A role the cluster authored, scoped to no account, means Viewer on the primary
+  account**; without this no authored role could be given by invitation once every
+  invitation names an account. A one-line revert in `primaryAccountRole`.
+  [`TestAPrimaryAccountInvitationOfTheClustersOwnRoleIsAViewerThere`] On the primary
+  account the admission gate and the cluster's rules about the role come before the
+  roster, so a reader naming `self` is told it may not admit anybody, and an unknown or
+  owner role gets the cluster's refusal. [`TestAPrimaryAccountInvitationAsksTheClustersRulesFirst`]
+  The client manager's Viewer path is folded into the one rule, so the audit detail's
+  `accountRole` is always the invitee's and `inviterAccountRole` the inviter's
+  [`TestAnInvitationMustNameItsAccount`]. The operator credential and the local
+  development shim can no longer issue invitations, because the roster answers only a
+  signed-in person; their invitations could not be accepted before either, the enrolment
+  token naming a user. [no test] No invitation has an empty cluster role any more, so
+  the internal default role at acceptance is reached only by invitations issued before.
+  MemQL OS re-sends an owner invitation by withdrawing the pending one first, and sends
+  nothing when that is refused. [`clients/os/test/users/inviteAccount.test.tsx`]
+- **Arrivals (Task E2, and FX1's items 3 and 4).** The arrival check's reads skip the
+  identity node's result cache, because the domain join is switched on a bff and a cached
+  "joins" could admit somebody the account stopped taking.
+  [`TestJoinsOnArrivalSeesAnotherReplicasChange`] A user row that cannot be read refuses
+  on the magic-link path, because it cannot be told from a new address.
+  [`TestAFailedArrivalCheckIssuesNothing`] The sign-in page shows the request's receipt
+  for a filed request (`component/identity/web/handlers.go` was not in the plan's
+  files). [`TestALoginThatFilesAnAccessRequestShowsTheReceipt`] A directory arrival that
+  waits lands on that receipt and writes no `oidc_sign_in_failed` row; with no
+  magic-link issuer to file through it is refused outright.
+  [`TestTheCallbackShowsAWaitingArrivalTheRequestReceivedPage`,
+  `TestAFailedDirectoryArrivalCheckCreatesNobody`] **A role scoped to a client account is
+  a third way in** (FX1): the arrival is placed in that account at the first sign-in,
+  with the day-one pass's writes, where before it waited and nothing would ever place it.
+  [`TestAnArrivalWhoseRoleNamesAClientAccountIsPlacedInIt`] **An address keeps one
+  pending access request** (FX1): a repeat reuses it and writes no audit event and no
+  notice; a decided request is never reused; the pending request keeps the name and
+  context of the attempt that filed it (reuse, not refresh).
+  [`TestAnAddressKeepsOnePendingAccessRequest`]
+- **Approving an access request (Task E3)** names the account and the role; MemQL OS
+  offers "Approve and invite" only once both are chosen, and lists the accounts of the
+  account directory, telling the reviewer only after a choice that they can invite
+  nobody into it. [`TestAnApprovalNamingNoAccountIsRefused`,
+  `clients/os/test/users/accessRequests.test.tsx`]
+- **The day-one list (Task E4).** A role names an account while that account's own group
+  stands. [`TestAPersonWhoseRoleNamesAnAccountThatIsGoneIsListed`] The pass places nobody
+  over a membership row in any status, in an account that is not active, or in the
+  primary account. [`TestThePassPutsNobodyBackAndNobodyIntoThePrimaryAccount`] **A place
+  it writes advances the account's access revision** (FX1, replacing E4's call to leave
+  it), except in an account with no active owner, whose row is left alone so its owner
+  is not changed on the side. [`TestAPlaceByRoleAdvancesTheAccountsRevision`,
+  `TestAPlaceByRoleInAnAccountWithNoActiveOwnerLeavesItsRowAlone`] A missing list table
+  reads as "not recorded". [`TestTheDayOneListIsReadPerPersonOnEveryReplicaAndHeldForTheRequest`]
+  The list of people in no account refuses without the role catalog.
+  [`TestThePassWaitsForTheRoleCatalog`] An account's owner with no membership row is in
+  no account and is listed. [no test] The runner asks every 30 seconds, first 30 seconds
+  after start, each ask bounded at 15 seconds, a minute after a failure, and stops
+  asking once done. [`TestTheAccountRequiredRunnerAsksEveryThirtySecondsAndWaitsAMinuteAfterAFailure`]
+  Its refusals are `required_accounts:` and `required_accounts_unavailable:`, so a
+  failed list read never parses as the `account_required` refusal.
+- **Who acts in no account (Task E5).** A role test's persona acts in no account once
+  the list is recorded, because the list never names one; on main its rows went to the
+  primary account. The list keeps everybody it named, so a listed person placed and
+  removed acts in the primary account again, while a client's member an account removes
+  after the day acts in no account. [`TestTheListedAreThePeopleInNoAccountOnTheDay`] A
+  row that follows such a person's row is left alone, not waiting, so neither brings the
+  daily full pass, and the export's judge counts neither.
+  [`TestTheAssignmentLeavesAloneTheFollowersOfAnUnplacedOwnersRow`,
+  `TestAccountRowsStillAssignableLeaveOutAPersonInNoAccount`] An owner the principal
+  table does not resolve still goes to the primary account, as before.
+  [`TestAListedPersonsOldRowsStillGoToThePrimaryAccount`] The list is read only after a
+  membership read that succeeded and found nothing, and a read of it that fails is an
+  error. [`TestAFailedListReadStatesNoAccount`] So is a read of an owner's role that
+  fails, which used to file the owner's rows under the primary account as nobody's
+  (final fix wave FW-B): the batch fails and writes nothing, and the job judges nothing
+  on a node that has not loaded the role catalog, without which a viewer or user reads
+  as nobody. [`TestAnOwnerWhoseRoleCannotBeReadFailsTheAssignmentBatch`,
+  `TestTheAssignmentWaitsForTheRoleCatalog`]
+- **Placing (Task E6).** An account that names no owner takes nobody, so the store never
+  makes the primary owner its owner on the side.
+  [`TestAPlacementInAnAccountThatNamesNoOwnerIsRefused`] A person whose role is scoped to
+  another account is placed only in the primary account, which replaces the role.
+  [`TestAPersonWhoseRoleBelongsToAnotherAccountIsPlacedOnlyInThePrimaryAccount`] A place
+  that would not count writes nothing. [`TestAPlacementThatWouldPlaceNobodyWritesNothing`]
+  The primary owner is read under the account authority lock.
+  [`TestAPlacementReadsThePrimaryOwnerUnderTheLock`] The audit row is written by the
+  account access writer in the transaction. [`TestAPlacementIsOneTransaction`] The role
+  is matched exactly (`Member` is not `member`).
+  [`TestThePlacementGivesNoOwnerAndNoRoleItDoesNotKnow`] A place in the primary account
+  replaces the person's cluster role, an authored role included, as the members operation
+  does. [`TestTheOwnerPlacesAPersonInThePrimaryAccount`]
+- **People to place (Task E7).** Not a start page; the three acts stay where they stand
+  while one asks, and a second press does not close the question; the role starts at
+  the one the cluster role gives; Deactivate needs a reason; the client question names
+  three cases (you own it, they own it, or told by email unless a primary person, which
+  the shell cannot tell); the list is read again after every act, placed or refused, and
+  every minute in view. E7 also made the account refusal table read a code inside the
+  server's error frame, which step 1's table never did on a real cluster.
+  [`clients/os/test/accounts/placement.test.tsx`]
+
+**For the owner to decide, found while building.**
+
+- A person who arrives after the list, writes rows in no account and is then deactivated
+  is no longer in no account, so rule 6 files those rows under the primary account, as it
+  does for every owner it cannot resolve; keeping them out would also change where the
+  rows of former staff go. [no test]
+
+**Limits.**
+
+- The arrival check is made when the link is issued and the place written at the first
+  sign-in: a domain join switched off, or an account archived, within the link's lifetime
+  leaves that person in no account. [no test]
+- In open mode a new address gets the receipt where an existing one gets the link page,
+  as under waitlist and invite-only. [no test]
+- Without the direct connection, or on a lock timeout, two simultaneous attempts may
+  still file two access requests. [no test]
+- A membership row at a person's place that names somebody else stops the day-one pass
+  every time until it is repaired. [`TestARowAtAPersonsPlaceThatNamesSomebodyElseStopsThePass`]
+- People to place still offers a client account to a person whose role belongs to
+  another account; the engine refuses it in words. [no test]
+- Pre-existing, for the record: an invitation token pasted on `/login` issues a plain
+  link whose first sign-in ignores the invitation; `userByEmail` reads active users only,
+  so the directory sign-in's refusal of a deactivated person's address never fires; a
+  directory sign-in in waitlist mode is refused, not queued; a failed read of a user's
+  role in the assignment counts as "no such person". [no test]
+
+**What it costs, not measured at production's size.** The day-one pass and each
+placement hold the account authority lock for one identity load and their writes, bounded
+at 15 seconds. A person in no account costs their request one more read, of the list,
+memoised for the request; a person in an account costs nothing new. Every sign-in of a new
+address with no invitation makes the arrival check's fresh reads on the identity node.
 
 ### The shared account calendar, after the four
 

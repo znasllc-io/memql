@@ -239,7 +239,7 @@ func newWrittenWorld(t *testing.T, label string) *writtenWorld {
 
 	// The store's settings, set up by an operator who owns the site (the
 	// production shape), with the display on.
-	if _, err := eng.Execute(asPerson(w.owner, auth.RoleOwner),
+	if _, err := eng.Execute(operatorFor(w.owner),
 		`builtin reviewsUpdateSettings(storeId: `+quote(w.store)+`, siteId: `+quote(w.site)+`, publicDisplay: true)`); err != nil {
 		t.Fatalf("settings: %v", err)
 	}

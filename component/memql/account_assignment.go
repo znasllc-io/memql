@@ -55,6 +55,12 @@ package memql
 // per concept would leave the once-a-minute later passes of a hundred concepts
 // unable to keep up with one call per five seconds.
 //
+// A call does nothing, and claims nothing, until this node has the cluster's
+// role catalog: an owner's role cannot be read correctly without it
+// (runAccountAssignmentBatch says why). And a read of an owner's role that
+// fails fails the batch like any other read (accountOfUser), never "no such
+// person", which rule 6 would answer with the primary account.
+//
 // A BATCH THAT CANNOT FINISH IN TIME MUST NOT BLOCK THE QUEUE. jsonb_set
 // rewrites a row's whole payload, and for a concept whose payloads are large
 // (a model call, an observation, a document version) 500 rows can be more
@@ -176,6 +182,7 @@ import (
 	"github.com/lib/pq"
 	"github.com/uptrace/bun"
 
+	"github.com/znasllc-io/memql/component/auth"
 	memorynodes "github.com/znasllc-io/memql/component/database/memory-nodes"
 	"github.com/znasllc-io/memql/component/metrics"
 )
@@ -234,6 +241,24 @@ const AccountExportApplicationName = "memql-account-export"
 func (e *MemQLEngine) runAccountAssignmentBatch(ctx context.Context) error {
 	db := e.database()
 	if db == nil {
+		return nil
+	}
+	// NOTHING IS JUDGED BEFORE THE ROLE CATALOG IS LOADED (final fix wave FW-B
+	// item 1; review R2 important 2), for the reason the required-accounts pass
+	// waits for it (RunAccountRequiredPass). Rules 2 and 5 decide by an owner's
+	// stored role, and without the catalog the cluster knows only the compiled
+	// five (auth.IsValidRole): a person stored as viewer or user, the seed slugs
+	// every client person holds, reads as no such person, and a role scoped to
+	// an account reads as unscoped (auth.RoleAccountScope). Rule 6 would then
+	// file a client's rows under the primary account and rule 1 keep them
+	// there. The engine installs the catalog from the role rows when it starts
+	// and never withdraws it, so this waits out the first moments of a first
+	// boot. A node whose load at start failed has none until a role or
+	// capability row changes (StartCapabilityCatalog does not retry) and
+	// assigns nothing meanwhile; every other node's runner claims the same
+	// progress rows (FOR UPDATE SKIP LOCKED), so the work goes on there.
+	// TestTheAssignmentWaitsForTheRoleCatalog.
+	if auth.InstalledCapabilityCatalog() == nil {
 		return nil
 	}
 	managed, order, err := assignmentConcepts()

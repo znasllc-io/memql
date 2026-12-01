@@ -148,9 +148,15 @@ func createTieAccount(t *testing.T, eng *memql.MemQLEngine, account string) {
 			t.Fatal(err)
 		}
 		if account != "self" {
+			// The account's own group, which is what a place in the account is a
+			// membership of. createClientAccount writes the account only.
+			seedTieGroup(t, eng, "acct-"+account, account)
 			t.Cleanup(func() {
 				if _, err := db.ExecContext(context.Background(), `DELETE FROM "MemoryNodes" WHERE concept='v1:accounts:account' AND id=?`, "v1:accounts:account:"+account); err != nil {
 					t.Errorf("remove account fixture: %v", err)
+				}
+				if _, err := db.ExecContext(context.Background(), `DELETE FROM "MemoryNodes" WHERE concept='v1:identity:group' AND id IN (?,?)`, "acct-"+account, "v1:identity:group:acct-"+account); err != nil {
+					t.Errorf("remove account group fixture: %v", err)
 				}
 			})
 		}
@@ -159,6 +165,35 @@ func createTieAccount(t *testing.T, eng *memql.MemQLEngine, account string) {
 		t.Fatal(err)
 	}
 	eng.InvalidateCacheForConcept("v1:accounts:account")
+}
+
+// placeInTieAccount puts a person in a client account the way the account's own
+// creation does for its creator: an active membership of the account's own group
+// `acct-<account>` with origin "creator" (and the account role given), which the
+// client boundary counts without an approver. Push B judges primary staff by their
+// place in an account, not by their cluster role, so a fixture person who acts on
+// a package of the account has to be placed first. Written directly, since no
+// account access management runs in this suite; removed with the test.
+func placeInTieAccount(t *testing.T, eng *memql.MemQLEngine, account, user string, role auth.AccountRole) {
+	t.Helper()
+	_, db := dbEngine(t)
+	account, user = memql.BareShortId(account), memql.BareShortId(user)
+	id := "v1:identity:groupMembership:acct-" + account + "-" + user
+	payload, err := json.Marshal(map[string]any{
+		"groupId": "v1:identity:group:acct-" + account, "userId": "v1:identity:user:" + user,
+		"accountId": "v1:accounts:account:" + account, "ownerUserId": "", "origin": "creator", "status": "active",
+		"organizationRole": string(role),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(context.Background(), `INSERT INTO "MemoryNodes" (id,"createdAt","createdBy",concept,type,schema,payload,provenance) VALUES (?,?,'test-fixture','v1:identity:groupMembership','object','{}',?,'{"kind":"system","name":"test-fixture"}')`, id, time.Now().UTC().Truncate(time.Microsecond), string(payload)); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = db.ExecContext(context.Background(), `DELETE FROM "MemoryNodes" WHERE id = ?`, id)
+	})
+	eng.InvalidateCacheForConcept("v1:identity:groupMembership")
 }
 
 // createTiedPackage registers a package the way the compose flow does: the
@@ -178,6 +213,9 @@ func createTiedPackage(t *testing.T, eng *memql.MemQLEngine, owner context.Conte
 		return
 	}
 	createTieAccount(t, eng, accountId)
+	if access, ok := auth.AccessFromContext(owner); ok && accountId != "self" {
+		placeInTieAccount(t, eng, accountId, access.UserId, auth.AccountDeveloper)
+	}
 	q := fmt.Sprintf(
 		`mutation createPackage(packageId: %s, name: %s, sourceKind: "repo", repoUrl: %s`,
 		langparser.QuoteString(packageId), langparser.QuoteString(name),

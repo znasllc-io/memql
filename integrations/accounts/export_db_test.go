@@ -180,6 +180,7 @@ func newExportFixture(t *testing.T) *exportFixture {
 	logger := slog.New(slog.NewTextHandler(f.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	inv := New(func() *bun.DB { return db }, func() []*memorynodes.Concept { return exportFixtureConcepts }, false, logger)
 	inv.accountAccess = eng.AccountBulkAccess
+	inv.conflictAccounts = eng.ConflictAccountsShown
 	seedPerson(t, db, exportPerson, "owner")
 	f.x = NewExports(inv, f.exec, logger)
 	f.x.blobs = func() (ExportBlobs, error) { return f.blobs, nil }

@@ -260,6 +260,19 @@ client account's Owner or Developer is read from rows on every request, so a
 removal on one replica holds on the next request to another
 (`TestARemovalOnOneReplicaEndsBulkAccessOnTheOther`).
 
+The move's second ask reads on the move's own transaction, the one holding the
+account authority lock. Every writer of a person, an account, a group or a
+membership waits on that lock holding a connection of the replica's database
+pool, so a second connection could be found taken by them until their statement
+timeout failed them (`TestAMoveUnderTheAuthorityLockAsksOnItsOwnTransaction`).
+A conflict the assignment recorded (the rows awaiting a decision, the
+conflicts in the assignment status, and the answer to leaving one out) names to
+a primary person only the accounts they are in: a candidate account they are
+not in is left out, and a detail that could name one is left empty, so the
+screen words the conflict from its code. Everybody the client boundary does not
+judge reads conflicts as before
+(`TestAConflictNamesToAPrimaryPersonOnlyTheAccountsTheyAreIn`).
+
 Starting, cancelling, downloading or deleting an export, and moving or placing
 rows, need a person's own signed-in browser session. An access token, a service
 account, an app session and anything running inside an automation are refused.

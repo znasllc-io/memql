@@ -88,8 +88,31 @@ the failure reaches everyone except the person who could fix it.
 `MEMQL_IDENTITY_REGISTRATION_MODE=directory` sits alongside `open`,
 `domain_restricted`, `invite_only` and `waitlist`. Under it, **nobody
 self-registers by email** — a person who authenticates through the provider is
-admitted, and an address typed into the sign-in box is refused with
-`directory_sign_in_required`.
+admitted when something places them in an account (below), and an address typed
+into the sign-in box is refused with `directory_sign_in_required`.
+
+**Being in the directory is not being in an account** (client approval, step 4).
+A person the provider authenticates and this cluster has never seen gets a user
+row only when arriving places them in an account, by one of three ways
+([User provisioning](user-provisioning.md#registration-modes)):
+
+- the role their groups map to is primary staff by rule (unscoped, admin rank or
+  above), or the internal default role is one;
+- that role is scoped to a client account that is active and whose own group
+  stands; their first sign-in places them there as a Viewer;
+- a domain join names an account for their address, which the provider verified.
+
+Anybody else waits. The sign-in files an access request (its audit event carries
+the reason `awaiting_placement`), tells the reviewers, and writes no user row, no
+upstream link and no session; after the provider the browser lands on the
+request's receipt, not signed in (`TestADirectorySignInWithNoAccountWaits`,
+`TestTheCallbackShowsAWaitingArrivalTheRequestReceivedPage`). An address that
+already waits keeps its one pending request. So directory mode is self-service
+only for the people it places; whether people whom the directory maps to no
+operator role should wait is the owner's to decide. A check that cannot be made,
+or an identity service with no magic-link issuer to file the request through,
+creates nobody (`TestAFailedDirectoryArrivalCheckCreatesNobody`), and a sign-in
+that is placed signs in as before (`TestADirectorySignInThatIsPlacedSignsIn`).
 
 That reason is why it is its own mode rather than a flag on `invite_only`: there
 the answer is "ask an admin for an invitation", and here it is "sign in with your
@@ -119,9 +142,13 @@ can set their own email at the upstream can take over the matching MemQL
 account. An unverified address therefore links to nothing — the person is
 treated as a stranger and is subject to the registration mode like any other.
 
-A verified email matching a **deactivated** user is refused rather than
-registered: registering would mint a second row for an address one already
-holds, and hand access back to somebody it was deliberately removed from.
+A verified email matching a **deactivated** user is meant to be refused rather
+than registered: registering would mint a second row for an address one already
+holds, and hand access back to somebody it was deliberately removed from. **The
+lookup does not find such a user today**: `DefaultOIDCLookup` asks
+`userByEmail`, which reads active users only, so a deactivated person who never
+linked arrives as somebody new and meets the arrival check above, waiting unless
+something places them (read from the code; no test).
 
 ## Role mapping
 
@@ -141,7 +168,12 @@ somebody who needs both sets of verbs.
 
 An unmapped group is **not a ban**. It means "the cluster default", and
 conflating the two would make a missing mapping silently equivalent to
-exclusion.
+exclusion. The cluster default for a new person is `reader`, or the internal
+default role for an address on the cluster's own domains. Neither is primary
+staff unless an operator set the internal default to such a role, so a person
+whose groups map to nothing waits for placement unless that, a role scoped to a
+client account or a domain join places them
+([above](#the-directory-registration-mode)).
 
 ## What is audited
 
@@ -152,7 +184,8 @@ trail rather than from a guess:
 |---|---|
 | `oidc_sign_in_refused_by_provider` | the user declined consent, or tenant policy blocked them |
 | `oidc_sign_in_refused` | no state cookie, state mismatch, or no code |
-| `oidc_sign_in_failed` | discovery, exchange or provisioning failed |
+| `oidc_sign_in_failed` | discovery, exchange or provisioning failed; a person who waits for placement is not a failure and writes none |
+| `access_request_created` | the person was admitted and nothing placed them in an account; `detail.reason` is `awaiting_placement` |
 | `oidc_id_token_rejected` | signature, issuer, audience, expiry or nonce failed |
 | `oidc_sign_in_decided` | carries the linking decision and its reason |
 
@@ -178,7 +211,11 @@ or a session is.
 federated sign-in is not a way around `invite_only`: under any mode other than
 `directory`, the ordinary policy runs with no invitation, so a cluster that
 turned federation on without choosing `directory` admits only people it would
-have admitted anyway.
+have admitted anyway (`TestADirectorySignInTheModeRefusesIsNotAskedAbout`). **And
+the mode is no longer the whole gate**: a person it admits is then asked the
+arrival check, and is created only when something places them in an account
+([above](#the-directory-registration-mode)). Under `waitlist` a federated sign-in
+is refused rather than queued, as before (no test).
 
 `state`, `nonce` and the PKCE verifier live in one short-lived HttpOnly
 `SameSite=Lax` cookie — never in the URL, which is handed to a third party and

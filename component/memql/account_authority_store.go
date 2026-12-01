@@ -368,9 +368,19 @@ func refuseInvitationFromOutside(ctx context.Context, db bun.IDB, groupID, issue
 // issuerMayPlace is the redemption rule refuseInvitationFromOutside states,
 // over the state of the account an invitation places somebody in, loaded
 // under accountAuthorityLock: false when the invitation's recorded issuer is
-// primary staff (operator) whom the account does not hold at Admin or above
-// (inAccount), true for everybody else, including an issuer who is not primary
-// staff and an empty issuer.
+// primary staff whom the account does not hold at Admin or above (inAccount),
+// true for everybody else, including an issuer who is not primary staff and an
+// empty issuer.
+//
+// PRIMARY STAFF ARE KNOWN BY THEIR STORED ROLE, ACTIVE OR NOT (final fix wave
+// FW-B item 4; review R2 minor 8). operator() needs an active person, so an
+// issuer the account removed was refused while the same issuer, once also
+// deactivated or deleted, was no longer "primary staff" and their pending
+// invitations placed people again: the stronger removal gave the weaker check.
+// An inactive person is in no account (inAccount), so such an issuer is judged
+// as a removed one and places nobody
+// (TestADeactivatedPrimaryStaffInviterPlacesNobody). An issuer who is not
+// primary staff is judged as before, active or not.
 //
 // The primary account is not judged, as the store does not judge a group of
 // no account or of the primary account: the rule closes a way into a CLIENT
@@ -393,7 +403,9 @@ func issuerMayPlace(s *accountAccessState, issuer string) bool {
 	if BareShortId(s.account.ID) == primaryAccountBareId() {
 		return true
 	}
-	return !s.operator(issuer) || auth.AccountRoleRank(s.inAccount(issuer)) >= auth.AccountRoleRank(auth.AccountAdmin)
+	user, stored := s.users[BareShortId(issuer)]
+	primaryStaff := stored && auth.IsClusterOperator(auth.Role(stringFromAny(accountRowPayload(user)["role"])))
+	return !primaryStaff || auth.AccountRoleRank(s.inAccount(issuer)) >= auth.AccountRoleRank(auth.AccountAdmin)
 }
 
 // holdMembershipApproval keeps the evidence that places a primary person in a

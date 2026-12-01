@@ -186,6 +186,10 @@ func TestASiteOwnerReadsTheDomainsOfThePackageTheyOwn(t *testing.T) {
 		pkg = fmt.Sprintf("v1:platform:package:dd-%s-%s", tag, suffix)
 		ids = append(ids, owner, pkg)
 		seedTiePrincipal(t, eng, owner, role)
+		if tiedTo != "" && role != auth.RoleWriter {
+			// Primary staff are in the client account only when it placed them.
+			placeInTieAccount(t, eng, tiedTo, owner, auth.AccountDeveloper)
+		}
 		payload := fmt.Sprintf(`{"name":%q,"ownerUserId":%q,"sourceKind":"repo","repoUrl":"https://github.com/acme/%s","status":"active","updateAvailable":false,"accountId":%q,"dslDomains":["acme","beta"]}`,
 			pkg, owner, memql.BareShortId(pkg), tiedTo)
 		if _, err := eng.Execute(tieSeederCtx(), fmt.Sprintf(`insert("v1:platform:package", id=%s, payload=%s)`, langparser.QuoteString(pkg), payload)); err != nil {
@@ -333,6 +337,9 @@ func TestNoClientWriteCanNameTheDomainsAPackageShips(t *testing.T) {
 		seedTiePrincipal(t, eng, user, role)
 		if role == auth.RoleWriter {
 			seedTieMembership(t, eng, group, user)
+		} else {
+			// Primary staff act in the client account only when placed in it.
+			placeInTieAccount(t, eng, account, user, auth.AccountDeveloper)
 		}
 		return user
 	}
