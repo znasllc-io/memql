@@ -777,8 +777,14 @@ Each with what was done meanwhile.
   [`TestAClientSendsACampaignWhoseOwnerIsNotInTheAccount`,
   `TestASingleSendMadeByHandIsNotRetriedOnceItsSenderIsOutside`]
 - A rule is fired with its account's reach only when the call is its own owner's and
-  not their signed-in session; anybody else who knows a rule's id fires nothing.
-  [`TestOnlyTheRulesOwnFiringIsMarked`]
+  not their signed-in session. Anybody else fires it only as themselves, unmarked:
+  somebody who cannot read the rule fires nothing, and anybody who can (a client's own
+  member, a primary person in the account) can call the fire builtin directly, with an
+  event of their own, and send the rule's mail in their own name, as before this step
+  (for a row-address rule the recipient is read off that event). The builtin is not
+  gated to the generated automation.
+  [`TestOnlyTheRulesOwnFiringIsMarked`,
+  `TestAnybodyWhoReadsARuleFiresItAsThemselvesByACallOfTheBuiltin`]
 - A pack's held-back row message is sent like a rule's.
   [`TestAPacksDeferredRowMessageIsStillSentWhenItsOwnerIsNotInTheAccount`]
 - A bounce is recorded with the operator's reach the receiving server gave it, so a
