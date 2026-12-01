@@ -77,7 +77,10 @@ func installScopedCatalog(t *testing.T) {
 // Its answers about client accounts pass unless a case sets them: the inviter
 // manages the client accounts whose groups an invitation names (an invitation
 // into a client's group needs its manager, client_person_guard_test.go), so a
-// case here is decided by membership.
+// case here is decided by membership. The roster of the account an invitation
+// names is answered for the caller's cluster role (callerRoster): every
+// invitation reads it (client approval, Task E1), and the cases here are
+// decided by the cluster's rules about the role, not by the account's rows.
 type membershipEngine struct {
 	groups  []map[string]any
 	members []map[string]any
@@ -86,8 +89,11 @@ type membershipEngine struct {
 	clientAnswers
 }
 
-func (e *membershipEngine) Execute(_ context.Context, q string) (*memqlengine.ExecuteResult, error) {
+func (e *membershipEngine) Execute(ctx context.Context, q string) (*memqlengine.ExecuteResult, error) {
 	e.queries = append(e.queries, q)
+	if strings.HasPrefix(q, "builtin accountAccess(") {
+		return callerRoster(ctx, q), nil
+	}
 	switch {
 	case strings.HasPrefix(q, "query userByIdSystem"):
 		return bundleOf(map[string]any{
@@ -202,14 +208,25 @@ func refusedForMembership(audit *capturingAudit) bool {
 // is answered by the invitation itself: they become a member of every group it
 // carries when they accept. A scoped role is issuable exactly when one of those
 // groups is an active group of the role's organization.
+//
+// EVERY INVITATION NAMES ITS ACCOUNT NOW (client approval, Task E1), and an
+// invitation into a client account carries that account's own group, so two
+// cases that once reached the membership rule are refused before it: one that
+// names no organization at all (it carried no group), and one into another
+// organization (a role scoped to org-a is not a role of org-b). The rule is
+// still the one that refuses an organization's group that is archived or
+// cannot be read.
 func TestAnInvitationNamesAScopedRoleOnlyWithAGroupOfItsOrganization(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		role    string
+		account string
 		groups  []map[string]any
 		carries []string
 		readErr error
-		refused bool
+		// refused is the reason a refused invitation is audited with, and
+		// "" for one that is issued.
+		refused string
 	}{
 		{
 			name: "it carries the organization's own group", role: "org-moderator",
@@ -217,32 +234,32 @@ func TestAnInvitationNamesAScopedRoleOnlyWithAGroupOfItsOrganization(t *testing.
 			carries: []string{"acct-org-a"},
 		},
 		{
-			name: "it carries another active group of the organization", role: "org-moderator",
-			groups:  []map[string]any{group("moderators", "org-a", "custom", "active")},
+			name: "it carries another active group of the organization", role: "org-moderator", account: "org-a",
+			groups:  []map[string]any{group("moderators", "org-a", "custom", "active"), group("acct-org-a", "org-a", "account", "active")},
 			carries: []string{"moderators"},
 		},
 		{
-			name: "it carries no group", role: "org-moderator", refused: true,
+			name: "it names no organization", role: "org-moderator", refused: "account_required",
 		},
 		{
-			name: "it carries only another organization's group", role: "org-moderator",
+			name: "it names another organization", role: "org-moderator",
 			groups:  []map[string]any{group("acct-org-b", "org-b", "account", "active")},
-			carries: []string{"acct-org-b"}, refused: true,
+			carries: []string{"acct-org-b"}, refused: "account_invitation_role_mismatch",
 		},
 		{
 			name: "the organization's group is archived", role: "org-moderator",
 			groups:  []map[string]any{group("acct-org-a", "org-a", "account", "archived")},
-			carries: []string{"acct-org-a"}, refused: true,
+			carries: []string{"acct-org-a"}, refused: string(auth.AssignNotAMember),
 		},
 		{
 			name: "the group cannot be read", role: "org-moderator",
 			groups:  []map[string]any{group("acct-org-a", "org-a", "account", "active")},
-			carries: []string{"acct-org-a"}, readErr: errors.New("database unavailable"), refused: true,
+			carries: []string{"acct-org-a"}, readErr: errors.New("database unavailable"), refused: string(auth.AssignNotAMember),
 		},
 		{
 			// The clause runs for a scoped role only: a global role is
 			// unaffected and still needs no group.
-			name: "a global role needs no group", role: "reader",
+			name: "a global role needs no group", role: "reader", account: "self",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -251,35 +268,59 @@ func TestAnInvitationNamesAScopedRoleOnlyWithAGroupOfItsOrganization(t *testing.
 			svc, audit := newMembershipService(t, eng)
 
 			res := svc.IssueUserInvitation(ctxAs(auth.RoleOwner), UserInvitation{
-				Email:    "invitee@example.test",
-				Role:     tc.role,
-				GroupIds: tc.carries,
+				Email:     "invitee@example.test",
+				Role:      tc.role,
+				GroupIds:  tc.carries,
+				AccountId: tc.account,
 			})
 
-			if tc.refused {
-				if res.OK || res.Code != CodePermissionDenied {
-					t.Fatalf("%s: got ok=%v code=%d %q, want PERMISSION_DENIED", tc.name, res.OK, res.Code, res.ErrorMessage)
-				}
-				if !refusedForMembership(audit) {
-					t.Fatalf("%s: refused, but not for membership: %+v", tc.name, audit.events)
-				}
-				if eng.wrote("mutation") {
-					t.Fatalf("%s: refused and still wrote: %v", tc.name, eng.queries)
-				}
+			if tc.refused != "" {
+				requireRefusedFor(t, tc.name, res, eng, audit, tc.refused)
 				return
 			}
 			if refusedForMembership(audit) || res.Code == CodePermissionDenied {
 				t.Fatalf("%s: refused: code=%d %q (audit %+v)", tc.name, res.Code, res.ErrorMessage, audit.events)
 			}
+			// Past every rule to the write, which this engine refuses: an
+			// invitation refused for another reason before it, such as
+			// naming no account, is not one the rule admitted.
+			if !eng.wrote("mutation createUserInvitation") {
+				t.Fatalf("%s: never reached the write: code=%d %q", tc.name, res.Code, res.ErrorMessage)
+			}
 		})
+	}
+}
+
+// requireRefusedFor: the invitation was refused for reason, with the code that
+// reason carries, and nothing was written. The membership rule's refusal is
+// PERMISSION_DENIED; naming no organization, or another one, is a request the
+// caller can correct.
+func requireRefusedFor(t *testing.T, name string, res Result, eng *membershipEngine, audit *capturingAudit, reason string) {
+	t.Helper()
+	code := int32(CodeInvalidArgument)
+	if reason == string(auth.AssignNotAMember) {
+		code = CodePermissionDenied
+	}
+	if res.OK || res.Code != code {
+		t.Fatalf("%s: got ok=%v code=%d %q, want code %d", name, res.OK, res.Code, res.ErrorMessage, code)
+	}
+	refused := false
+	for _, ev := range audit.events {
+		refused = refused || ev.FailureReason == reason
+	}
+	if !refused {
+		t.Fatalf("%s: refused, but not for %s: %+v", name, reason, audit.events)
+	}
+	if eng.wrote("mutation") {
+		t.Fatalf("%s: refused and still wrote: %v", name, eng.queries)
 	}
 }
 
 // A DEVELOPER INVITES A CLIENT INTO THEIR ORGANIZATION (design record
 // 2026-11-25, developer access): Jesús inviting Carlos as the Fylo
 // organization's moderator, carrying the Fylo group, without the owner. And
-// the same rules hold for them as for the owner: no group of the organization,
-// no invitation.
+// the same rules hold for them as for the owner: an invitation that names no
+// organization is refused, as every invitation names its account (Task E1).
 func TestADeveloperInvitesAClientIntoTheirOrganization(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -289,7 +330,7 @@ func TestADeveloperInvitesAClientIntoTheirOrganization(t *testing.T) {
 	}{
 		{name: "carrying the organization's group",
 			groups: []map[string]any{group("acct-org-a", "org-a", "account", "active")}, carries: []string{"acct-org-a"}},
-		{name: "carrying no group", refused: true},
+		{name: "naming no organization", refused: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			installScopedCatalog(t)
@@ -301,13 +342,14 @@ func TestADeveloperInvitesAClientIntoTheirOrganization(t *testing.T) {
 			})
 
 			if tc.refused {
-				if res.Code != CodePermissionDenied || !refusedForMembership(audit) {
-					t.Fatalf("got code=%d %q, want a membership refusal", res.Code, res.ErrorMessage)
-				}
+				requireRefusedFor(t, tc.name, res, eng, audit, "account_required")
 				return
 			}
 			if res.Code == CodePermissionDenied || refusedForMembership(audit) {
 				t.Fatalf("a developer was refused: code=%d %q (audit %+v)", res.Code, res.ErrorMessage, audit.events)
+			}
+			if !eng.wrote("mutation createUserInvitation") {
+				t.Fatalf("a developer's invitation never reached the write: code=%d %q", res.Code, res.ErrorMessage)
 			}
 		})
 	}

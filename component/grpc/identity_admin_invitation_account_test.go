@@ -109,22 +109,27 @@ func TestTheIssueRequestCarriesTheAccountAndItsRole(t *testing.T) {
 		require.Contains(t, minted, `accountRole: "admin"`)
 		require.Contains(t, minted, `groupIds: ["acct-acme"]`)
 	})
-	t.Run("not named", func(t *testing.T) {
+	t.Run("named by the account's own group", func(t *testing.T) {
+		// The People tab's invitation: the account's own group and nothing
+		// else, from which the account is read, at Viewer (Task E1).
 		eng := &invitationAccountEngine{}
 
 		reply := issueInvitationOverTheStream(t, eng, &memqlv1.IssueUserInvitationRequest{Email: "kit@example.test", GroupIds: []string{"acct-acme"}})
 
 		require.True(t, reply.GetOk(), "code=%d %s", reply.GetErrorCode(), reply.GetErrorMessage())
-		require.Contains(t, eng.minted(), `accountId: "acme"`, "the tie its group gives, as before")
-		require.NotContains(t, eng.minted(), "accountRole")
+		require.Contains(t, eng.minted(), `accountId: "acme"`, "the account its own group names")
+		require.Contains(t, eng.minted(), `accountRole: "viewer"`)
 	})
-	t.Run("only one of the two", func(t *testing.T) {
+	t.Run("a role and no account", func(t *testing.T) {
+		// Every invitation names its account (Task E1); a role in one names
+		// none, and the reply says which choice is missing.
 		eng := &invitationAccountEngine{}
 
 		reply := issueInvitationOverTheStream(t, eng, &memqlv1.IssueUserInvitationRequest{Email: "kit@example.test", AccountRole: "admin"})
 
 		require.False(t, reply.GetOk())
 		require.Equal(t, int32(adminops.CodeInvalidArgument), reply.GetErrorCode(), reply.GetErrorMessage())
+		require.Equal(t, "identity admin: choose the account this person joins", reply.GetErrorMessage())
 		require.Empty(t, eng.minted())
 	})
 }

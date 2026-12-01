@@ -251,9 +251,10 @@ export interface IdentityAdminRevokeTokenPayload {
 /**
  * Mint a user-targeted invitation (memql#4270).
  *
- * `role` is the cluster role the recipient lands with; empty takes the
- * cluster's default. An inviter cannot grant above their own role -- the server
- * refuses, it is not a client-side check.
+ * `role` is the cluster role the recipient lands with; empty is viewer on a
+ * client account, and an invitation into the primary account names one. An
+ * inviter cannot grant above their own role -- the server refuses, it is not a
+ * client-side check.
  *
  * `ttlSeconds` of 0 takes the server's 7-day default; a larger value is clamped
  * down to the ceiling rather than refused.
@@ -261,10 +262,12 @@ export interface IdentityAdminRevokeTokenPayload {
  * `groupIds` are the groups the recipient joins on acceptance (epic memql#5165).
  *
  * `accountId` and `accountRole` name the account the recipient joins and the
- * role it gives them there (client approval, steps 2 and 4): both or neither,
- * and absent on every invitation that names none. `accountRole` is owner,
- * developer, admin, member or viewer; every role but owner must rank below
- * the inviter's own role in that account, and an owner invitation is the
+ * role it gives them there (client approval, steps 2 and 4). Every invitation
+ * names its account: in `accountId`, or by carrying the account's own group
+ * (`acct-<id>`) in `groupIds`; the server refuses one that does neither.
+ * `accountRole` is owner, developer, admin, member or viewer, and absent takes
+ * the least the account gives; every role but owner must rank below the
+ * inviter's own role in that account, and an owner invitation is the
  * cluster's primary owner's alone, for a client account. The server decides.
  */
 export interface IdentityAdminIssueUserInvitationPayload {

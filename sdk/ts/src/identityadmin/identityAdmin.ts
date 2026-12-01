@@ -207,8 +207,10 @@ export class IdentityAdminClient {
    *
    * `account` names the account an approval places the person in and the role
    * it gives them there (InvitationAccount), judged exactly as an invitation's
-   * is. It goes last so every existing call compiles unchanged; omit it and the
-   * request is the one this call always sent. A rejection needs none.
+   * is. It goes last so every existing call compiles unchanged. An approval
+   * must name one, as every invitation names its account: the server refuses
+   * an approval that names none (`account_required`) and the request stays
+   * pending. A rejection needs none.
    */
   async reviewAccessRequest(requestId: string, decision: "approve" | "reject", role = "", note = "", opts: IdentityAdminCallOptions = {}, account?: InvitationAccount): Promise<AdminWriteResult & { url: string; emailSent: boolean; emailError: string }> {
     requireArg("reviewing an access request", "requestId", requestId);
@@ -346,12 +348,17 @@ export class IdentityAdminClient {
    * surface may render the mode as guidance; it must not treat its own reading
    * of the mode as the check.
    *
-   * `role` empty takes the cluster default. An inviter cannot grant above
-   * their own role.
+   * An inviter cannot grant above their own role. `role` empty is viewer on a
+   * client account; an invitation into the primary account names one, since
+   * the role there is what it means.
    *
    * `account` names the account the recipient joins and the role it gives
-   * them there (InvitationAccount). Omit it and the request is exactly the one
-   * this call always sent.
+   * them there (InvitationAccount). Every invitation names its account: here,
+   * or by carrying that account's own group (`acct-<id>`) in `groupIds`, from
+   * which the server reads it. One that does neither is refused
+   * (`account_required`). An empty `accountRole` takes the least the account
+   * gives: viewer on a client account, and on the primary account the role
+   * `role` means there.
    *
    * The returned `url` is shown ONCE. See UserInvitationResult.
    */

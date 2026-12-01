@@ -80,10 +80,10 @@ newer of two copies of a row by hand does not write a second.
 takes a sixth argument, `account?: InvitationAccount` (`{ accountId, accountRole }`),
 and sends `accountId` and `accountRole` only when it is given, so every existing
 call sends exactly what it sent before. `accountRole` is owner, developer, admin,
-member or viewer; the server refuses one without the other, a role at or above the
-inviter's own in that account, and an owner invitation from anybody but the
-cluster's primary owner. `IdentityAdminIssueUserInvitationPayload` gains the two
-fields, and `groupIds`, which the call already sent.
+member or viewer; the server refuses a role at or above the inviter's own in that
+account, and an owner invitation from anybody but the cluster's primary owner.
+`IdentityAdminIssueUserInvitationPayload` gains the two fields, and `groupIds`,
+which the call already sent.
 
 **Approving an access request names the account and the role**
 (`@znasllc-io/memql-sdk-core/identityadmin`, client approval). `reviewAccessRequest`
@@ -93,6 +93,18 @@ judged by the rules of an invitation that names the same account and role. Exist
 calls compile and send unchanged.
 
 ### Changed
+
+**Every invitation names its account** (`@znasllc-io/memql-sdk-core/identityadmin`,
+client approval design, step 4). The server now refuses an `issueUserInvitation`
+that names no account (`account_required`), unless `groupIds` carries an account's
+own group (`acct-<id>`), from which it reads the account, as the Accounts People
+tab's invitation does. An empty `accountRole` takes the least the account gives:
+viewer on a client account, and on the primary account the role the cluster role
+means there. A group of another account than the one named is refused
+(`invitation_group_other_account`). `reviewAccessRequest` approvals follow the same
+rule and must name an account; the request stays pending when one is refused. The
+calls send what they sent before: what changed is the server's answer to a call
+that names no account.
 
 **`AccessSummary.primaryStaff`, and what `everyAccount` means now**
 (`@znasllc-io/memql-sdk-core/client`, client approval design, step 1).

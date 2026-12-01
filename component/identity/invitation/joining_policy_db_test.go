@@ -49,6 +49,9 @@ func TestJoiningPoliciesUseSavedSettingsAcrossReplicas(t *testing.T) {
 	})
 	require.NoError(t, first.CreateUserOnFirstLogin(ctx, owner, "Owner", owner+"@team.test", "owner", true, identity.UserProfileSeed{}))
 	ownerCtx := auth.ContextWithAccess(ctx, &auth.AccessContext{UserId: owner, Role: auth.RoleOwner, PrimaryEmail: owner + "@team.test"})
+	// Every invitation names its account (client approval, Task E1), and the
+	// ones below name the primary account, whose row names this test's owner.
+	seedPrimaryAccountNaming(t, db, "v1:identity:user:"+owner)
 	boot := identity.Config{BaseURL: "https://identity.example.test", RegistrationMode: identity.RegistrationModeOpen, InternalDefaultRole: "owner", InternalDomains: []string{"stale.test"}}
 	var deliveries atomic.Int32
 	service := func(store *identity.Store) *adminops.Service {
@@ -129,7 +132,7 @@ func TestJoiningPoliciesUseSavedSettingsAcrossReplicas(t *testing.T) {
 	t.Run("invitation-only admits an invited person and refuses unauthorized review", func(t *testing.T) {
 		save("invite_only", "", "team.test")
 		address := "invited-" + stamp + "@team.test"
-		invited := adminA.IssueUserInvitation(ownerCtx, adminops.UserInvitation{Email: address})
+		invited := adminA.IssueUserInvitation(ownerCtx, adminops.UserInvitation{Email: address, Role: "writer", AccountId: "self"})
 		require.True(t, invited.OK, invited.ErrorMessage)
 		policy, err := second.RegistrationConfig(ctx, boot)
 		require.NoError(t, err)
@@ -156,7 +159,7 @@ func TestJoiningPoliciesUseSavedSettingsAcrossReplicas(t *testing.T) {
 		results := make(chan adminops.Result, 2)
 		for _, admin := range []*adminops.Service{adminA, adminB} {
 			go func(s *adminops.Service) {
-				results <- s.ReviewAccessRequest(ownerCtx, adminops.AccessRequestReview{RequestID: requestID, Decision: "approve", Role: "reader"})
+				results <- s.ReviewAccessRequest(ownerCtx, adminops.AccessRequestReview{RequestID: requestID, Decision: "approve", Role: "reader", AccountId: "self"})
 			}(admin)
 		}
 		one, two := <-results, <-results

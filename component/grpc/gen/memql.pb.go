@@ -15878,10 +15878,10 @@ type ReviewAccessRequestRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	RequestId     string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
 	Decision      string                 `protobuf:"bytes,2,opt,name=decision,proto3" json:"decision,omitempty"`                          // approve | reject
-	Role          string                 `protobuf:"bytes,3,opt,name=role,proto3" json:"role,omitempty"`                                  // empty uses the internal-domain default
+	Role          string                 `protobuf:"bytes,3,opt,name=role,proto3" json:"role,omitempty"`                                  // the cluster role; empty is viewer on a client account, and the primary account needs one
 	Note          string                 `protobuf:"bytes,4,opt,name=note,proto3" json:"note,omitempty"`                                  // required when rejecting
-	AccountId     string                 `protobuf:"bytes,5,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`       // approve: the account the person joins (with account_role, both or neither)
-	AccountRole   string                 `protobuf:"bytes,6,opt,name=account_role,json=accountRole,proto3" json:"account_role,omitempty"` // approve: the role it gives them there
+	AccountId     string                 `protobuf:"bytes,5,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`       // approve: required, the account the person joins (as an invitation names it)
+	AccountRole   string                 `protobuf:"bytes,6,opt,name=account_role,json=accountRole,proto3" json:"account_role,omitempty"` // approve: the role it gives them there; empty takes the least the account gives
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -16227,9 +16227,10 @@ type IssueUserInvitationRequest struct {
 	// The address the invitation is for. Checked against the registration
 	// allowlist under domain_restricted.
 	Email string `protobuf:"bytes,1,opt,name=email,proto3" json:"email,omitempty"`
-	// The cluster role the recipient lands with on redemption. Empty means the
-	// cluster's default for a new user; an inviter cannot grant a role above
-	// their own.
+	// The cluster role the recipient lands with on redemption. Empty is viewer
+	// on a client account; an invitation into the primary account names one,
+	// since its role there is what this one means. An inviter cannot grant a
+	// role above their own.
 	Role string `protobuf:"bytes,2,opt,name=role,proto3" json:"role,omitempty"`
 	// Lifetime override in seconds. 0 uses the server default. Clamped down to
 	// the ceiling rather than refused, for the reason IssueEnrolmentLinkRequest
@@ -16248,13 +16249,16 @@ type IssueUserInvitationRequest struct {
 	GroupIds []string `protobuf:"bytes,4,rep,name=group_ids,json=groupIds,proto3" json:"group_ids,omitempty"`
 	// account_id is the v1:accounts:account the recipient joins: `self` for the
 	// primary account, or a client account's id, bare or canonical (client
-	// approval design, steps 2 and 4). Optional TOGETHER with account_role:
-	// with both empty the invitation is issued exactly as before they existed,
-	// and one without the other is refused (`account_role_required`). The
-	// account's own group is added to group_ids for a client account.
+	// approval design, steps 2 and 4). EVERY INVITATION NAMES ITS ACCOUNT: here,
+	// or by carrying the account's own group (`acct-<id>`) in group_ids, from
+	// which it is read; one that does neither is refused (`account_required`).
+	// The account's own group is added to group_ids for a client account, and
+	// every other group must belong to this account or to none.
 	AccountId string `protobuf:"bytes,5,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
 	// account_role is the role the recipient takes in account_id on acceptance:
-	// owner, developer, admin, member or viewer. Every role but owner must rank
+	// owner, developer, admin, member or viewer. Empty takes the least the
+	// account gives: viewer on a client account, and on the primary account the
+	// role `role` means there. Every role but owner must rank
 	// strictly below the inviter's own role in that account, so only its Owner
 	// invites a Developer. "owner" invites a new owner for a CLIENT account,
 	// which only the cluster's primary owner may send, for somebody who is not

@@ -77,14 +77,17 @@ type UserInvitation struct {
 	// strictly below the inviter, the same rule groupMemberAdd applies -- can
 	// only be checked while the inviter is present.
 	GroupIds []string
-	// AccountId and AccountRole name the account the recipient joins and the
+	// AccountId names the account the recipient joins, and AccountRole the
 	// role it gives them there: owner, developer, admin, member or viewer
-	// (client approval design, steps 2 and 4). Optional TOGETHER: with both
-	// empty the invitation is issued exactly as it was before the fields
-	// existed, and one without the other is refused. "owner" invites a new
-	// owner for a client account, which only the primary owner may do; every
-	// other role must rank strictly below the inviter's own role in that
-	// account. The rules are account_role_invitation.go's.
+	// (client approval design, steps 2 and 4). EVERY INVITATION NAMES ITS
+	// ACCOUNT (Task E1): AccountId, or the account's own group (acct-<id>)
+	// among GroupIds, from which it is read; one that does neither is refused
+	// (account_required). AccountRole empty takes the least the account gives:
+	// Viewer on a client account, the role the cluster role means on the
+	// primary account. "owner" invites a new owner for a client account, which
+	// only the primary owner may do; every other role must rank strictly below
+	// the inviter's own role in that account. The rules are
+	// account_role_invitation.go's.
 	AccountId   string
 	AccountRole string
 }
@@ -118,41 +121,19 @@ func (s *Service) IssueUserInvitation(ctx context.Context, in UserInvitation) Re
 		detail["sharedMailbox"] = true
 	}
 
-	// AN INVITATION THAT NAMES AN ACCOUNT AND A ROLE IN IT is decided by the
-	// engine's answer about the inviter in that account
-	// (account_role_invitation.go), which also settles the cluster role and the
-	// groups it carries. One that names neither keeps the path below, so every
-	// caller that names none issues exactly what it issued before.
-	var (
-		act        actor
-		scopedRole auth.AccountRole
-		scoped     bool
-		groupIDs   = in.GroupIds
-		named      *accountInvitation
-	)
-	if in.namesAccount() {
-		decided, refusal, ok := s.decideAccountInvitation(ctx, in, email, role, detail)
-		if !ok {
-			return refusal
-		}
-		named = &decided
-		act, role, groupIDs = decided.act, decided.role, decided.groupIDs
-		scoped, scopedRole = decided.byAccountRole, decided.actorRole
-		detail["role"] = role
-	} else {
-		act, scopedRole, scoped = s.accountInvitationAuthority(ctx, role, in.GroupIds)
-		if !scoped {
-			var refusal Result
-			var allowed bool
-			act, refusal, allowed = s.authorizeAdmission(ctx, "issuing a user invitation", detail)
-			if !allowed {
-				return refusal
-			}
-		} else {
-			role = "viewer"
-			detail["role"], detail["accountRole"] = role, scopedRole
-		}
+	// EVERY INVITATION NAMES ITS ACCOUNT AND A ROLE IN IT (client approval
+	// design, step 4, D3; Task E1), and is decided by the engine's answer
+	// about the inviter in that account (account_role_invitation.go), which
+	// also settles the cluster role, the account role and the groups it
+	// carries. There is no second path: an invitation that names no account,
+	// and carries no account's own group to read one from, is refused there.
+	named, refusal, ok := s.decideAccountInvitation(ctx, in, email, role, detail)
+	if !ok {
+		return refusal
 	}
+	act, role, groupIDs := named.act, named.role, named.groupIDs
+	scoped, scopedRole := named.byAccountRole, named.actorRole
+	detail["role"] = role
 	if email == "" {
 		return fail(CodeInvalidArgument, s.emit(ctx, identity.AuditCategoryAdmin, "user_invitation_issued",
 			act, "", "", detail, identity.AuditOutcomeFailure, "missing_email"),
@@ -164,62 +145,19 @@ func (s *Service) IssueUserInvitation(ctx context.Context, in UserInvitation) Re
 			"identity admin: "+email+" is not an email address")
 	}
 	// A NEW OWNER IS SOMEBODY NEW, asked once the address is known to be one.
-	if named != nil && named.accountRole == auth.AccountOwner {
+	if named.accountRole == auth.AccountOwner {
 		if refusal, refused := s.refuseExistingOwnerInvitee(ctx, act, email, detail); refused {
 			return refusal
 		}
 	}
 
-	// An inviter cannot grant above their own role. Without this an admin
-	// could mint an owner invitation and hold the cluster through the account
-	// it creates -- privilege escalation with a delay and a paper trail that
-	// looks like an ordinary invitation.
-	//
-	// ONE RULE, SHARED WITH SetUserRole (epic memql#5166, D4). The paragraph
-	// that stood here restated the rank cap and the people-authority clause
-	// inline, correctly, while SetUserRole applied neither -- and a rule of
-	// this shape kept in two places does not stay in two agreeing places. The
-	// reasoning now lives in auth.MayAssignRole beside the rule.
-	//
-	// The invitee's current rung is EMPTY: there is no principal yet. That is
-	// also what selects the CAPABILITY the caller must hold -- create-on-
-	// admission or create-on-principal rather than update-on-principal -- so a
-	// developer keeps the invitations memql#4917 gave it.
-	//
-	// THE MEMBERSHIP A SCOPED ROLE NEEDS (D10) is the invitation's own: there
-	// is no principal to look up, and accepting makes the recipient a member of
-	// every group the invitation carries. So a scoped role is issuable exactly
-	// when one of those groups is an active group of its organization.
-	//
-	// An invitation naming an account role whose rule fixed the cluster role at
-	// the floor itself is skipped like the scoped path (accountInvitation's
-	// floorRole says why).
-	if role != "" && !scoped && (named == nil || !named.floorRole) {
-		if !auth.IsValidRole(auth.Role(role)) {
-			return fail(CodeInvalidArgument, s.emit(ctx, identity.AuditCategoryAdmin, "user_invitation_issued",
-				act, "", email, detail, identity.AuditOutcomeFailure, "unknown_role"),
-				"identity admin: "+role+" is not a cluster role")
-		}
-		inviterSlug := auth.Role(strings.ToLower(strings.TrimSpace(string(act.role))))
-		refusal := auth.MayAssignRole(
-			auth.UserContext{ID: act.userID, Role: inviterSlug},
-			auth.AssignOnInvitation,
-			"", "", role,
-			func(accountID string) bool { return s.invitationJoinsAccount(ctx, groupIDs, accountID) },
-		)
-		if refusal != auth.AssignAllowed {
-			// `role_above_inviter` is KEPT for the two refusals that meant it
-			// before this call site changed -- the rank cap and the
-			// people-authority clause. An audit trail whose reason strings
-			// change meaning under a refactor is a trail nobody can read
-			// backwards.
-			reason := string(refusal)
-			if refusal == auth.AssignAboveCaller || refusal == auth.AssignAuthorityBeyond {
-				reason = "role_above_inviter"
-			}
-			return fail(CodePermissionDenied, s.emit(ctx, identity.AuditCategoryAdmin, "user_invitation_issued",
-				act, "", email, detail, identity.AuditOutcomeBlocked, reason),
-				"identity admin: "+auth.AssignRefusalSentence(refusal, inviterSlug, role))
+	// The cluster's own rules about the cluster role this invitation gives
+	// (refuseClusterRole). Skipped where the account rule fixed the cluster
+	// role at the floor itself (accountInvitation's floorRole says why), and
+	// where the primary account asked them already, before the roster.
+	if role != "" && !scoped && !named.floorRole && !named.clusterRoleAsked {
+		if refusal, refused := s.refuseClusterRole(ctx, act, email, role, groupIDs, detail); refused {
+			return refusal
 		}
 	}
 
@@ -241,11 +179,7 @@ func (s *Service) IssueUserInvitation(ctx context.Context, in UserInvitation) Re
 	if scoped {
 		inviterRank = auth.AccountRoleRank(scopedRole)
 	}
-	ownerOf := ""
-	if named != nil {
-		ownerOf = named.ownerOf
-	}
-	groups, refusalReason, groupErr := s.validateInvitationGroups(ctx, groupIDs, inviterRank, role, ownerOf)
+	groups, refusalReason, groupErr := s.validateInvitationGroups(ctx, groupIDs, inviterRank, role, named.accountID, named.ownerOf)
 	if groupErr != nil {
 		outcome := identity.AuditOutcomeBlocked
 		code := int32(CodeInvalidArgument)
@@ -265,16 +199,11 @@ func (s *Service) IssueUserInvitation(ctx context.Context, in UserInvitation) Re
 	if len(groups.ids) > 0 {
 		detail["groupIds"] = groups.ids
 	}
-	// The account the row records: the one the invitation names, when it
-	// names one, whatever account-kind group comes first among its groups;
-	// otherwise the tie the groups give, as before.
-	rowAccount := groups.accountID
-	if named != nil {
-		rowAccount = named.accountID
-	}
-	if rowAccount != "" {
-		detail["accountId"] = rowAccount
-	}
+	// The account the row records is the one the invitation names, or the
+	// one read from its own group: every group it carries belongs to that
+	// account or to none (validateInvitationGroups).
+	rowAccount := named.accountID
+	detail["accountId"] = rowAccount
 
 	base, baseErr := s.invitationBaseURL(ctx)
 	if baseErr != "" {
@@ -307,19 +236,13 @@ func (s *Service) IssueUserInvitation(ctx context.Context, in UserInvitation) Re
 		quote(invitationID), quote(email), quote(hash), quote(expiresAt.Format(time.RFC3339)),
 		quote(act.userID), quote(act.email), quote(role),
 	)
-	// Appended only when supplied, so a client naming no groups issues
-	// byte-identically to what it issued before the field existed. The
-	// account role likewise: the mutation stores no accountRole key for an
-	// invitation that names none (dsl/identity/mutations.memql says why).
+	// The groups are appended only when there are some, so an invitation
+	// carrying none writes no groupIds key. The account and the role in it
+	// are always named: every invitation names its account (Task E1).
 	if len(groups.ids) > 0 {
 		fmt.Fprintf(&b, ", groupIds: %s", renderStringList(groups.ids))
 	}
-	if rowAccount != "" {
-		fmt.Fprintf(&b, ", accountId: %s", quote(rowAccount))
-	}
-	if named != nil {
-		fmt.Fprintf(&b, ", accountRole: %s", quote(string(named.accountRole)))
-	}
+	fmt.Fprintf(&b, ", accountId: %s, accountRole: %s", quote(rowAccount), quote(string(named.accountRole)))
 	b.WriteString(")")
 	q := b.String()
 	// WHO WRITES THE ROW. The inviter, on internal origin (the mutations are
@@ -329,7 +252,7 @@ func (s *Service) IssueUserInvitation(ctx context.Context, in UserInvitation) Re
 	// later stamps below, so a write the boundary would refuse him is never
 	// half done.
 	writeCtx := auth.ContextWithInternalOrigin(ctx)
-	if named != nil && named.accountRole == auth.AccountOwner {
+	if named.accountRole == auth.AccountOwner {
 		writeCtx = ownerInvitationContext(ctx)
 	}
 	if _, err := s.Engine.Execute(writeCtx, q); err != nil {
@@ -409,11 +332,10 @@ func (s *Service) IssueUserInvitation(ctx context.Context, in UserInvitation) Re
 			// Mode travels so the message can be honest under `open`, where an
 			// invitation is a convenience rather than a gate.
 			RegistrationMode: mode,
-		}
-		if named != nil {
 			// The message says which account and as what. The name is the
 			// roster's, the engine's own word about the account.
-			mail.AccountName, mail.AccountRole = named.accountName, string(named.accountRole)
+			AccountName: named.accountName,
+			AccountRole: string(named.accountRole),
 		}
 		sendErr := s.SendInvitationEmail(ctx, mail)
 		if sendErr != nil {
@@ -491,6 +413,62 @@ func (s *Service) IssueUserInvitation(ctx context.Context, in UserInvitation) Re
 	res.InvitationEmailSent = emailSent
 	res.InvitationEmailError = emailErr
 	return res
+}
+
+// refuseClusterRole applies the cluster's own rules about the cluster role an
+// invitation gives, and answers the refusal to return, audited, or false.
+//
+// An inviter cannot grant above their own role. Without this an admin could
+// mint an owner invitation and hold the cluster through the account it
+// creates -- privilege escalation with a delay and a paper trail that looks
+// like an ordinary invitation.
+//
+// ONE RULE, SHARED WITH SetUserRole (epic memql#5166, D4). The paragraph that
+// stood in IssueUserInvitation restated the rank cap and the people-authority
+// clause inline, correctly, while SetUserRole applied neither -- and a rule of
+// this shape kept in two places does not stay in two agreeing places. The
+// reasoning now lives in auth.MayAssignRole beside the rule.
+//
+// The invitee's current rung is EMPTY: there is no principal yet. That is also
+// what selects the CAPABILITY the caller must hold -- create-on-admission or
+// create-on-principal rather than update-on-principal -- so a developer keeps
+// the invitations memql#4917 gave it.
+//
+// THE MEMBERSHIP A SCOPED ROLE NEEDS (D10) is the invitation's own: there is
+// no principal to look up, and accepting makes the recipient a member of every
+// group the invitation carries. So a scoped role is issuable exactly when one
+// of those groups is an active group of its organization.
+//
+// Two callers, one rule (Task E1): IssueUserInvitation for a client account's
+// scoped role, and decideAccountInvitation for the primary account, which asks
+// it before the roster (account_role_invitation.go says why).
+func (s *Service) refuseClusterRole(ctx context.Context, act actor, email, role string, groupIDs []string, detail map[string]any) (Result, bool) {
+	if !auth.IsValidRole(auth.Role(role)) {
+		return fail(CodeInvalidArgument, s.emit(ctx, identity.AuditCategoryAdmin, "user_invitation_issued",
+			act, "", email, detail, identity.AuditOutcomeFailure, "unknown_role"),
+			"identity admin: "+role+" is not a cluster role"), true
+	}
+	inviterSlug := auth.Role(strings.ToLower(strings.TrimSpace(string(act.role))))
+	refusal := auth.MayAssignRole(
+		auth.UserContext{ID: act.userID, Role: inviterSlug},
+		auth.AssignOnInvitation,
+		"", "", role,
+		func(accountID string) bool { return s.invitationJoinsAccount(ctx, groupIDs, accountID) },
+	)
+	if refusal == auth.AssignAllowed {
+		return Result{}, false
+	}
+	// `role_above_inviter` is KEPT for the two refusals that meant it before
+	// this call site changed -- the rank cap and the people-authority clause.
+	// An audit trail whose reason strings change meaning under a refactor is a
+	// trail nobody can read backwards.
+	reason := string(refusal)
+	if refusal == auth.AssignAboveCaller || refusal == auth.AssignAuthorityBeyond {
+		reason = "role_above_inviter"
+	}
+	return fail(CodePermissionDenied, s.emit(ctx, identity.AuditCategoryAdmin, "user_invitation_issued",
+		act, "", email, detail, identity.AuditOutcomeBlocked, reason),
+		"identity admin: "+auth.AssignRefusalSentence(refusal, inviterSlug, role)), true
 }
 
 // RevokeUserInvitation kills an unaccepted invitation before its TTL runs out.
