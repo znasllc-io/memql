@@ -661,19 +661,27 @@ func (i *Issuer) AwaitPlacement(ctx context.Context, in IssueInput) error {
 	return i.fileAccessRequest(ctx, cfg, in, ReasonAwaitingPlacement)
 }
 
-// fileAccessRequest writes one access request, audits it and tells the
+// fileAccessRequest files one access request, audits it and tells the
 // reviewers cfg names, then answers ErrAccessRequestPath. It is the ONE place a
 // person comes to wait, whatever brought them: the waitlist form and a domain a
 // mode refused (RequestAccess, no reason), and an arrival nothing places
 // (Issue and AwaitPlacement, ReasonAwaitingPlacement). The reason goes on the
 // audit row only when there is one, so a waitlist row's audit reads as before.
+//
+// AN ADDRESS KEEPS ONE PENDING REQUEST (identity.Store.FileAccessRequest; Task
+// FX1). An attempt while the address already waits files nothing, writes no
+// audit row and tells nobody: nothing new arrived for a reviewer, and a row, an
+// audit event and a notice per attempt are what the rule removes. It answers
+// ErrAccessRequestPath all the same, so the person sees the receipt they saw
+// the first time. A request that was decided or expired is not reused: the
+// next attempt files a new one, audited and announced as any.
 func (i *Issuer) fileAccessRequest(ctx context.Context, cfg identity.Config, in IssueInput, reason string) error {
 	email := strings.TrimSpace(in.Email)
 	requestId, err := identity.NewRandomId("")
 	if err != nil {
 		return fmt.Errorf("magiclink: generate access-request id: %w", err)
 	}
-	if err := i.Store.CreateAccessRequest(
+	requestId, filed, err := i.Store.FileAccessRequest(
 		ctx,
 		requestId,
 		email,
@@ -683,8 +691,12 @@ func (i *Issuer) fileAccessRequest(ctx context.Context, cfg identity.Config, in 
 		"", // riskSignals
 		in.SourceIP,
 		in.UserAgent,
-	); err != nil {
+	)
+	if err != nil {
 		return fmt.Errorf("magiclink: persist access request: %w", err)
+	}
+	if !filed {
+		return ErrAccessRequestPath
 	}
 	created := identity.AuditEvent{
 		Category:      identity.AuditCategoryAuth,
