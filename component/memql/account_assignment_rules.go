@@ -54,8 +54,10 @@ package memql
 //     for a cluster operator, the owner's own accounts otherwise), the owner's
 //     own account when it is one of them, otherwise the first. A tag naming an
 //     account the owner does not belong to files nothing there; with no tag
-//     left the list decides nothing. A row whose owner cannot be asked about
-//     has its tags taken as written (placeableTags).
+//     left the list decides nothing. A row whose owner nobody can ask about (no
+//     owner, or one the principal table does not resolve) has its tags taken
+//     as written (placeableTags); a read of the owner's role that failed fails
+//     the batch instead.
 //  3. It has a `via` parent that exists: the parent's account. A parent that
 //     exists with no account gives the row none either: assigning it from its
 //     owner now would disagree with the parent once the parent is assigned
@@ -92,7 +94,10 @@ package memql
 //     the principal table does not resolve (no user row, or no longer active)
 //     is not a person in no account: nothing says where they belong, so rule
 //     6 decides for their rows as before step 4
-//     (TestAListedPersonsOldRowsStillGoToThePrimaryAccount).
+//     (TestAListedPersonsOldRowsStillGoToThePrimaryAccount). An owner whose
+//     role could not be READ is neither: the read's failure fails the batch,
+//     and nothing is written until it can be read
+//     (TestAnOwnerWhoseRoleCannotBeReadFailsTheAssignmentBatch).
 //  6. Nothing decides: a `shared` concept's row stays cluster-provided
 //     (SHARED); any other row gets the primary account.
 //
@@ -837,9 +842,11 @@ func (lk *assignmentLookups) loadConflicts(meta *memorynodes.Concept, rows []ass
 // no owner field, the row's is empty, or the principal table does not resolve
 // the person. unplaced is the owner in no account whom the day-one list does not
 // answer for (accountOfUser). A read that failed is an error and fails the
-// batch: a person in several accounts read as in none would be filed under the
-// primary account, and a person whose list could not be read would be filed
-// there or kept out of every account on a guess.
+// batch: a person whose role could not be read would be filed under the primary
+// account as nobody (rule 6), a person in several accounts read as in none
+// would be filed there too, and a person whose list could not be read would be
+// filed there or kept out of every account on a guess. A failed answer is not
+// kept in owners, so the batch that hears it ends with it.
 func (lk *assignmentLookups) ownerAccount(meta *memorynodes.Concept, row assignmentRow) (account string, unplaced bool, err error) {
 	if meta.RowAuthz == nil {
 		return "", false, nil
@@ -869,7 +876,9 @@ func (lk *assignmentLookups) ownerAccount(meta *memorynodes.Concept, row assignm
 // in (placeableAccountsOfUser). A row with no owner field, no owner, or an owner
 // the principal table does not resolve was not tagged by a person anybody can
 // ask about, so its tags are taken as written: that is a row the system wrote,
-// or one whose author is gone, and the tags are all that says whose it is.
+// or one whose author is gone, and the tags are all that says whose it is. An
+// owner whose role or memberships could not be read is not such a row: the
+// read's error fails the batch, for ownerAccount's reason.
 func (lk *assignmentLookups) placeableTags(meta *memorynodes.Concept, row assignmentRow, listed []string) ([]string, error) {
 	if meta.RowAuthz == nil {
 		return listed, nil

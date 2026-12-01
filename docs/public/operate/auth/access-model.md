@@ -1982,7 +1982,13 @@ them, counting both with the rows kept without an account
 are [rows with no account](#rows-with-no-account), still their owner's. The list
 keeps everybody it named, so a listed person placed and later removed acts in the
 primary account again. A read of the list that fails is a failed read, never a
-guess (`TestAFailedListReadStatesNoAccount`). The default is narrowed, not deleted:
+guess (`TestAFailedListReadStatesNoAccount`). So is a read of a row owner's role:
+the assignment's batch fails and writes nothing, where it used to file the row
+under the primary account as an owner nobody could resolve, and the job judges
+nothing on a node that has not loaded the role catalog, without which a person
+stored as viewer or user reads as nobody
+(`TestAnOwnerWhoseRoleCannotBeReadFailsTheAssignmentBatch`,
+`TestTheAssignmentWaitsForTheRoleCatalog`). The default is narrowed, not deleted:
 once everybody on the list is placed it answers for nobody, and its code goes in a
 later release, after production's list is read empty.
 

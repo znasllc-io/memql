@@ -166,10 +166,24 @@ func (e *MemQLEngine) CallAccount(ctx context.Context) string {
 // recorded names its owner, and its account is the one that owner would act in
 // today.
 //
-// The role is the principal table's, read through personRole, never one a
-// context asserts. "" with no error is a person the table does not resolve (no
-// row, inactive, an invalid role) or an engine with no database: an answer
-// nobody can give, which a caller must not read as "in no group".
+// The role is the principal table's, never one a context asserts. "" with no
+// error is a person the table does not resolve (no row, inactive, a role the
+// cluster's catalog does not carry): an answer nobody can give, which a caller
+// must not read as "in no group".
+//
+// A READ OF THE ROLE THAT FAILED IS AN ERROR (final fix wave FW-B item 1;
+// review R1 F1). The assignment files the row of an owner nobody can resolve
+// under the primary account (rule 6), and keeps it there for good (rule 1), so
+// a failed read answered "no such person" moved a client's member's rows into
+// the account every primary person reads. The read is the request memo's
+// (contentIdentityRole), so one batch asks each owner once and gives every row
+// of theirs the same answer. personRole, which the other callers use, still
+// answers "" for a failed read: each of them reads "" as a person who holds
+// nothing (a tool floor not cleared, the cluster's account not opened, a call
+// that states no account), which costs a refusal or a row with no account,
+// never a row filed in the wrong one. An engine with no database is such a
+// failure too (storedUserRole says why).
+// TestAnOwnerWhoseRoleCannotBeReadFailsTheAssignmentBatch.
 //
 // unplaced tells the one other "" apart: a person the table resolves, in no
 // account, whom the day-one list does not answer for (the file header, In no
@@ -180,8 +194,11 @@ func (e *MemQLEngine) accountOfUser(ctx context.Context, userId string) (account
 	if e == nil || strings.TrimSpace(userId) == "" {
 		return "", false, nil
 	}
-	role := e.personRole(ctx, userId)
-	if role == "" {
+	role, found, err := e.contentIdentityRole(ctx, userId)
+	if err != nil {
+		return "", false, fmt.Errorf("reading the person's role: %w", err)
+	}
+	if !found {
 		return "", false, nil
 	}
 	return e.personAccount(ctx, userId, role, auth.IsClusterOperator(role))
@@ -194,16 +211,20 @@ func (e *MemQLEngine) accountOfUser(ctx context.Context, userId string) (account
 // a caller (callerMayWriteAccount), for the assignment of existing rows, which
 // holds an owner's id and no call.
 //
-// resolved is false for a person the principal table does not resolve, or an
-// engine with no database: nobody can say what that person may write to, and
-// the caller decides what an unanswerable owner means. An error is a read that
-// failed and is never read as "belongs to none".
+// resolved is false for a person the principal table does not resolve: nobody
+// can say what that person may write to, and the caller decides what an
+// unanswerable owner means. An error is a read that failed, of the person's
+// role (accountOfUser says why that is never "no such person") or of their
+// memberships, and is never read as "belongs to none".
 func (e *MemQLEngine) placeableAccountsOfUser(ctx context.Context, userId string, listed []string) (placeable []string, resolved bool, err error) {
 	if e == nil || strings.TrimSpace(userId) == "" {
 		return nil, false, nil
 	}
-	role := e.personRole(ctx, userId)
-	if role == "" {
+	role, found, err := e.contentIdentityRole(ctx, userId)
+	if err != nil {
+		return nil, false, fmt.Errorf("reading the person's role: %w", err)
+	}
+	if !found {
 		return nil, false, nil
 	}
 	if auth.IsClusterOperator(role) {
