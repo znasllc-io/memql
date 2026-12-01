@@ -1,42 +1,43 @@
 // Package memql session-revocation handlers.
 //
-// Two gRPC handlers live here plus a small lookup helper:
+// Three gRPC handlers live here plus the row helpers they share:
 //
-//   - handleRevokeCurrentSession: per-device sign-out. Hashes the
-//     caller's bearer token (read off the gRPC metadata), looks up
-//     the matching v1:identity:authSession row, and stamps it
-//     revoked. Idempotent: if no row is found we still succeed so
-//     the frontend can clear local state without a retry loop.
-//   - handleRevokeAllSessions: cross-device sign-out. Resolves the
-//     caller's userId from the AccessContext, lists every session
-//     row owned by them, and revokes every row that isn't already
-//     revoked / past expiresAt.
+//   - handleRevokeCurrentSession: per-device sign-out. Names the session by
+//     the `sid` of the credential the stream runs on, resolves it among the
+//     caller's own session rows, and stamps it revoked. Idempotent: if no row
+//     is found we still succeed so the frontend can clear local state without
+//     a retry loop.
+//   - handleRevokeAllSessions: cross-device sign-out. Lists every session row
+//     owned by the caller and revokes every row that isn't already revoked /
+//     past expiresAt.
+//   - handleRevokeSession: one named session of the caller's.
 //
-// The bearer token never crosses an envelope -- only its SHA-256
-// hash. Mirrors the v1:identity:invitation contract used by the
-// guest-invite flow (see guest_handlers.go).
+// A SESSION IS NAMED BY ITS ID, NEVER BY A TOKEN'S HASH. The row records the
+// hash of the session's first access token and a refresh never rewrites it,
+// so a hash finds the row for that one token only. The per-device sign-out
+// used to look the row up by the bearer's hash and so did nothing, silently,
+// on any stream whose token had ever been refreshed or rotated. The check
+// that a session still stands had the same fault and reads the row by id for
+// the same reason (component/identity/verifier/standing.go).
 
 package memql
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
 
 	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/metadata"
 
 	"github.com/znasllc-io/memql/component/auth"
 	memqlv1 "github.com/znasllc-io/memql/component/grpc/gen"
 	memqlengine "github.com/znasllc-io/memql/component/memql"
 )
 
-// authSessionSummary is the minimal projection the session handlers
-// (and the revocation middleware) read back from a session row.
+// authSessionSummary is the minimal projection the session handlers read
+// back from a session row.
 type authSessionSummary struct {
 	ID             string
 	UserId         string
@@ -52,63 +53,10 @@ type authSessionSummary struct {
 	CreatedAt      time.Time
 }
 
-// HashBearerToken returns the lowercase hex SHA-256 of a bearer
-// token. Exported because the BFF token-exchange handler and the
-// auth middleware both need it; keeping the algorithm in one place
-// stops drift between issuance and lookup.
-func HashBearerToken(token string) string {
-	sum := sha256.Sum256([]byte(strings.TrimSpace(token)))
-	return hex.EncodeToString(sum[:])
-}
-
-// bearerTokenFromIncomingContext pulls the raw bearer token out of
-// the gRPC `authorization` metadata header. Returns "" when the
-// stream is not bearer-authenticated (guest streams, no-auth dev,
-// missing header).
-func bearerTokenFromIncomingContext(ctx context.Context) string {
-	md, ok := metadata.FromIncomingContext(ctx)
-	if !ok {
-		return ""
-	}
-	values := md.Get("authorization")
-	if len(values) == 0 {
-		values = md.Get("Authorization")
-	}
-	if len(values) == 0 {
-		return ""
-	}
-	parts := strings.Fields(strings.TrimSpace(values[0]))
-	if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") {
-		return ""
-	}
-	return strings.TrimSpace(parts[1])
-}
-
-// LookupAuthSessionByTokenHash runs authSessionByTokenHash and
-// returns the matching session (or nil when no row is found).
-// Exported so the auth middleware can reuse the same projection.
-func LookupAuthSessionByTokenHash(ctx context.Context, engine *memqlengine.MemQLEngine, tokenHash string) (*authSessionSummary, error) {
-	if engine == nil {
-		return nil, fmt.Errorf("engine not configured")
-	}
-	if strings.TrimSpace(tokenHash) == "" {
-		return nil, fmt.Errorf("tokenHash required")
-	}
-	query := fmt.Sprintf(`query authSessionByTokenHash(tokenHash: "%s")`, tokenHash)
-	result, err := engine.Execute(ctx, query)
-	if err != nil {
-		return nil, fmt.Errorf("query auth session: %w", err)
-	}
-	if result == nil || result.Bundle == nil || len(result.Bundle.Nodes) == 0 {
-		return nil, nil
-	}
-	return parseAuthSessionNode(result.Bundle.Nodes[0]), nil
-}
-
 // listOwnSessions returns every session row belonging to the CALLER of ctx
-// (revoked and expired included). Both revoke handlers iterate the result:
-// revoke-all skips rows already dead, and revoke-one resolves a supplied id
-// against this set, which IS the ownership check.
+// (revoked and expired included). The revoke handlers iterate the result:
+// revoke-all skips rows already dead, and revoke-one and revoke-current
+// resolve an id against this set, which IS the ownership check.
 //
 // # IT TAKES NO SUBJECT, AND ctx MUST CARRY THE CALLER (memql#4768)
 //
@@ -120,23 +68,37 @@ func LookupAuthSessionByTokenHash(ctx context.Context, engine *memqlengine.MemQL
 // surface on the wire.
 //
 // The query is now caller-scoped (`subject==actor.userId`), so the context
-// handed in is what decides the answer. The callers below pass the STREAM
-// context for this read and keep their elevated one for the WRITES.
+// handed in is what decides the answer. The handlers reach this through
+// ownSessions, which passes callerContext(), and keep their elevated context
+// for the WRITES.
 //
-// That split is DEFENCE, not a repair -- and the distinction is worth stating
-// exactly, because the obvious version of this note is wrong. `actor.*` binds
-// from the AccessContext (`resolveActorReference` -> `auth.AccessFromContext`),
-// while `contextWithSystemActor` replaces only claims + TokenInfo and leaves
-// the AccessContext alone. So today the read would resolve to the caller under
-// EITHER context, and passing the elevated one would work.
+// # "CARRIES THE CALLER" MEANS AN AccessContext, AND THE STREAM CONTEXT HAS NONE
 //
-// It would work by accident: by which fields the elevation helper happens not
-// to touch. The day somebody makes the system actor real by attaching an
-// AccessContext to it -- the natural way to write that change -- this read
-// would silently start matching nothing, and "revoke all my sessions" would
-// report revoking zero on a healthy account with no error and no log line.
-// Taking the caller's context for a caller-scoped read costs nothing and does
-// not depend on that coupling holding.
+// `actor.*` binds from the AccessContext (`resolveActorPath` ->
+// `auth.AccessFromContext`). The verifier interceptor stamps CLAIMS on the
+// stream context and nothing else; the AccessContext is resolved per stream by
+// ensureAccess and attached per call, as handleExecuteQuery does.
+//
+// When this read became caller-scoped, its callers passed the bare stream
+// context, on the belief (recorded here at the time) that it would "resolve to
+// the caller under either context". It resolves to nobody: with no
+// AccessContext the engine refuses to bind actor.userId into a filter at all
+// (memql#3620), so both handlers answered an internal error to every caller,
+// from that change on. Nothing noticed, because the test beside this file
+// checked the source text of the call and no test drove a handler over a real
+// engine. callerContext() is the stream context plus the caller's own
+// AccessContext, which is what the read needed all along;
+// revoke_handlers_db_test.go drives the three handlers end to end.
+//
+// It is still NOT the elevated context, and that still matters:
+// `contextWithSystemActor` replaces claims + TokenInfo and leaves the
+// AccessContext alone, so passing the elevated context derived from
+// callerContext() would also resolve to the caller -- by which fields that
+// helper happens not to touch. The day somebody makes the system actor real
+// by attaching an AccessContext to it, a caller-scoped read under it would
+// match nothing, and "revoke all my sessions" would report revoking zero on a
+// healthy account. Taking the caller's context for a caller-scoped read costs
+// nothing and does not depend on that coupling holding.
 func listOwnSessions(ctx context.Context, engine *memqlengine.MemQLEngine) ([]*authSessionSummary, error) {
 	if engine == nil {
 		return nil, fmt.Errorf("engine not configured")
@@ -155,6 +117,15 @@ func listOwnSessions(ctx context.Context, engine *memqlengine.MemQLEngine) ([]*a
 		}
 	}
 	return out, nil
+}
+
+// ownSessions is listOwnSessions for this stream's caller: the one place the
+// revoke handlers read from, so the context that read runs under is decided
+// once. It is callerContext() -- the stream context carrying the caller's own
+// AccessContext -- for the reasons listOwnSessions gives.
+func (s *streamSession) ownSessions() ([]*authSessionSummary, error) {
+	ctx, _ := s.callerContext()
+	return listOwnSessions(ctx, s.service.engine)
 }
 
 // parseAuthSessionNode turns a graph-bundle node into the typed
@@ -206,10 +177,38 @@ func parseAuthSessionNode(node *memqlv1.MemoryNode) *authSessionSummary {
 	}
 }
 
-// handleRevokeCurrentSession revokes only the session row tied to
-// the caller's current bearer token. Idempotent: no-token / no-row
-// flows succeed silently so the frontend's "clear local state then
-// redirect" path doesn't need to retry.
+// handleRevokeCurrentSession revokes only the session this stream runs on.
+// Idempotent: no-session / no-row flows succeed silently so the frontend's
+// "clear local state then redirect" path doesn't need to retry.
+//
+// # Which session is "this one"
+//
+// The `sid` of the stream's CURRENT credential (currentSessionId). It was the
+// SHA-256 of the bearer in the stream's metadata, looked up against the row's
+// tokenHash, and that matched only when the stream had been opened with the
+// session's very first access token and never rotated: the row keeps the
+// first token's hash for good, and the metadata keeps the stream-open token
+// for good. Every other stream answered "no_session" and revoked nothing,
+// while reporting success.
+//
+// # The ownership check is the same one handleRevokeSession makes
+//
+// The id is resolved against the caller's OWN session rows rather than read
+// by id, for two reasons. `revokeAuthSession` carries no owner predicate, so
+// membership in the caller's own list is what stops a session id from being a
+// handle on somebody else's row; and a by-id read of a session is a
+// @serverOnly construct this package may not call (it may not stamp internal
+// origin, see listOwnSessions). The claim comes from a token the verifier
+// accepted, so the membership test should always pass; it is still made,
+// because "should" is not a gate. It shares that read's 50-row page, with the
+// same safe failure: an account holding more than 50 newer session rows
+// answers no_session for an old one.
+//
+// # The stream ends afterwards
+//
+// The session it runs on is now revoked, so the standing re-check is run at
+// once and ends the stream after this reply is sent, instead of leaving it
+// open until its next timer tick.
 func (s *streamSession) handleRevokeCurrentSession(envelope *memqlv1.MemqlClientMessage, msg *memqlv1.RevokeCurrentSessionMsg) error {
 	if msg == nil {
 		return nil
@@ -233,20 +232,21 @@ func (s *streamSession) handleRevokeCurrentSession(envelope *memqlv1.MemqlClient
 		})
 	}
 
-	plain := bearerTokenFromIncomingContext(s.stream.Context())
-	if plain == "" {
+	current := s.currentSessionId()
+	if current == "" {
 		return send(&memqlv1.RevokeCurrentSessionResult{
 			ErrorCode:    "unauthenticated",
-			ErrorMessage: "no bearer token on stream metadata",
+			ErrorMessage: "this connection's credential carries no session",
 		})
 	}
-	tokenHash := HashBearerToken(plain)
 
-	ctx := contextWithSystemActor(s.stream.Context())
-	session, err := LookupAuthSessionByTokenHash(ctx, s.service.engine, tokenHash)
+	// THE READ RUNS AS THE CALLER; THE WRITE RUNS ELEVATED (see
+	// handleRevokeAllSessions and listOwnSessions).
+	sessions, err := s.ownSessions()
 	if err != nil {
 		return s.sendAuthSessionError(requestId, correlate, codes.Internal, "revoke current: lookup", err)
 	}
+	session := pickOwnedSession(sessions, current)
 	if session == nil {
 		// The frontend still wants to clear local state. Surface
 		// "no_session" so it can log the no-op for diagnostics
@@ -257,20 +257,26 @@ func (s *streamSession) handleRevokeCurrentSession(envelope *memqlv1.MemqlClient
 		})
 	}
 	if !session.RevokedAt.IsZero() {
-		// Already revoked. Still report success.
-		return send(&memqlv1.RevokeCurrentSessionResult{
+		// Already revoked. Still report success, and still end the stream:
+		// it is running on a revoked session.
+		err := send(&memqlv1.RevokeCurrentSessionResult{
 			Success:   true,
 			SessionId: session.ID,
 		})
+		s.recheckStandingNow()
+		return err
 	}
 
+	ctx := contextWithSystemActor(s.stream.Context())
 	if err := RevokeAuthSessionRow(ctx, s.service.engine, session, "user_action"); err != nil {
 		return s.sendAuthSessionError(requestId, correlate, codes.Internal, "revoke current: persist", err)
 	}
-	return send(&memqlv1.RevokeCurrentSessionResult{
+	err = send(&memqlv1.RevokeCurrentSessionResult{
 		Success:   true,
 		SessionId: session.ID,
 	})
+	s.recheckStandingNow()
+	return err
 }
 
 // handleRevokeAllSessions revokes every session row owned by the
@@ -321,7 +327,7 @@ func (s *streamSession) handleRevokeAllSessions(envelope *memqlv1.MemqlClientMes
 	// comes from its own context now, so it takes the one that defines it
 	// rather than the elevated one (see listOwnSessions for why that is
 	// deliberate even though both happen to work today).
-	sessions, err := listOwnSessions(s.stream.Context(), s.service.engine)
+	sessions, err := s.ownSessions()
 	if err != nil {
 		return s.sendAuthSessionError(requestId, correlate, codes.Internal, "revoke all: list", err)
 	}
@@ -351,10 +357,14 @@ func (s *streamSession) handleRevokeAllSessions(envelope *memqlv1.MemqlClientMes
 		revoked++
 	}
 
-	return send(&memqlv1.RevokeAllSessionsResult{
+	err = send(&memqlv1.RevokeAllSessionsResult{
 		Success:      true,
 		RevokedCount: revoked,
 	})
+	// "All" includes the session this stream runs on. The reply goes first;
+	// then the stream ends, now rather than at its next timer tick.
+	s.recheckStandingNow()
+	return err
 }
 
 // RevokeAuthSessionRow persists a single revocation by running
@@ -523,7 +533,7 @@ func (s *streamSession) handleRevokeSession(envelope *memqlv1.MemqlClientMessage
 	// its sibling.
 	// Same split as handleRevokeAllSessions: the read is the caller's, the
 	// write is elevated.
-	sessions, err := listOwnSessions(s.stream.Context(), s.service.engine)
+	sessions, err := s.ownSessions()
 	if err != nil {
 		return s.sendAuthSessionError(requestId, correlate, codes.Internal, "revoke session: list", err)
 	}
@@ -539,24 +549,55 @@ func (s *streamSession) handleRevokeSession(envelope *memqlv1.MemqlClientMessage
 
 	// Whether this is the row backing THIS connection.
 	//
-	// FROM THE `sid` CLAIM, not from hashing the bearer. The obvious version
-	// -- HashBearerToken(bearerTokenFromIncomingContext(...)) -- reads the
-	// ORIGINAL stream metadata, which RotateAuth does not update: after a
-	// rotation the hash compares against a credential this stream no longer
-	// holds, so the row that IS current reports false and the client stays on
-	// a page it can no longer read from. The claim is re-stamped on rotation
-	// and is the same value MyAccessResult.session_id carries, so the server
-	// and the client agree on which row is "this device" by construction.
-	wasCurrent := sessionIdFromClaims(s.stream.Context()) == owned.ID
+	// FROM THE `sid` OF THE STREAM'S CURRENT CREDENTIAL, not from hashing the
+	// bearer. The obvious version -- the SHA-256 of the bearer in the stream's
+	// metadata -- reads the ORIGINAL stream metadata, which RotateAuth does not
+	// update: after a rotation the hash compares against a credential this
+	// stream no longer holds, so the row that IS current reports false and the
+	// client stays on a page it can no longer read from. It is the same
+	// session id MyAccessResult.session_id carries, so the server and the
+	// client agree on which row is "this device" by construction.
+	//
+	// COMPARED BARE. A session's first token carries the bare id identity
+	// minted; every refreshed token carries the id as the row reads back,
+	// which is the canonical spelling; and the row read here is canonical. A
+	// plain == was therefore false for any stream still on a first token.
+	wasCurrent := sameSessionId(s.currentSessionId(), owned.ID)
 
 	if err := RevokeAuthSessionRow(ctx, s.service.engine, owned, "user_action"); err != nil {
 		return s.sendAuthSessionError(requestId, correlate, codes.Internal, "revoke session: persist", err)
 	}
-	return send(&memqlv1.RevokeSessionResult{
+	err = send(&memqlv1.RevokeSessionResult{
 		Success:    true,
 		SessionId:  owned.ID,
 		WasCurrent: wasCurrent,
 	})
+	if wasCurrent {
+		// This stream's own session: it ends now, after the reply.
+		s.recheckStandingNow()
+	}
+	return err
+}
+
+// sameSessionId reports whether two spellings name one session. A session id
+// travels bare in a first token's `sid` and canonical everywhere a row is
+// read back, so the two are compared by their short ids.
+func sameSessionId(a, b string) bool {
+	a, b = memqlengine.BareShortId(a), memqlengine.BareShortId(b)
+	return a != "" && a == b
+}
+
+// pickOwnedSession returns the caller's own session with the given id,
+// WHATEVER ITS STATE, or nil. pickOwnedLiveSession below is the same test
+// narrowed to a live row; this one is for the per-device sign-out, which has
+// to tell "already revoked" (still a success) from "not yours".
+func pickOwnedSession(sessions []*authSessionSummary, id string) *authSessionSummary {
+	for _, sess := range sessions {
+		if sess != nil && sameSessionId(sess.ID, id) {
+			return sess
+		}
+	}
+	return nil
 }
 
 // pickOwnedLiveSession is the ownership check, as a decision rather than a
@@ -584,7 +625,7 @@ func pickOwnedLiveSession(sessions []*authSessionSummary, id string, now time.Ti
 		return nil
 	}
 	for _, sess := range sessions {
-		if sess == nil || sess.ID != id {
+		if sess == nil || !sameSessionId(sess.ID, id) {
 			continue
 		}
 		if !sess.RevokedAt.IsZero() {

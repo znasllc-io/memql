@@ -194,6 +194,8 @@ type Server struct {
 	// an identity verifier (rotation responds with
 	// error="verifier_unconfigured" instead of crashing).
 	tokenVerifier *verifier.Verifier
+	// standingInterval: see SetStandingRecheckInterval and stream_standing.go.
+	standingInterval time.Duration
 }
 
 // serviceRef holds the service instance constructed during Run() so
@@ -397,6 +399,7 @@ func (s *Server) prepareForRun(ctx context.Context) (context.Context, context.Ca
 		deliverySubstrate:      s.deliverySubstrate,
 		streamNodeID:           s.streamNodeID,
 		verifier:               s.tokenVerifier,
+		standingInterval:       s.standingInterval,
 	}
 	memqlv1.RegisterMemqlServiceServer(s.grpcServer, svc)
 	if s.serviceRef != nil {
@@ -508,17 +511,28 @@ func (s *Server) SetEventBus(bus *events.Bus) {
 }
 
 // SetVerifier wires the per-node JWT verifier used by the in-stream
-// auth-rotation path (RotateAuthMsg). Set during app bootstrap from
-// the same *verifier.Verifier the stream interceptor uses, so a token
-// the interceptor would accept at stream-open is also accepted by a
-// mid-stream rotate. Nodes that don't run an identity verifier leave
-// this nil; RotateAuthMsg comes back with error="verifier_unconfigured"
-// instead of crashing the stream.
+// auth-rotation path (RotateAuthMsg) and by the periodic re-check of every
+// open stream (stream_standing.go). Set during app bootstrap from the same
+// *verifier.Verifier the stream interceptor uses, so a token is judged at a
+// mid-stream rotate exactly as it would be at stream open: its signature by
+// VerifyBearer, and whether it still stands by the checker installed on that
+// same verifier (verifier.Verifier.SetStanding). Nodes that don't run an
+// identity verifier leave this nil; RotateAuthMsg comes back with
+// error="verifier_unconfigured" instead of crashing the stream.
 func (s *Server) SetVerifier(v *verifier.Verifier) {
 	if s == nil {
 		return
 	}
 	s.tokenVerifier = v
+}
+
+// SetStandingRecheckInterval overrides how often an open stream re-checks its
+// credential (DefaultStandingRecheckInterval). For tests; no node sets it.
+func (s *Server) SetStandingRecheckInterval(d time.Duration) {
+	if s == nil {
+		return
+	}
+	s.standingInterval = d
 }
 
 // SetSTTProvider wires the speech-to-text provider used by AI transcription.
@@ -672,6 +686,11 @@ type service struct {
 	aiForwarder      *AiForwardRouter   // non-nil on BFF binaries; proxies AI/voice to workers
 	verifier         *verifier.Verifier // re-verifies presented tokens for in-stream rotation; nil on no-auth nodes
 
+	// standingInterval is how often an open stream re-checks that its
+	// credential still stands (stream_standing.go); zero means
+	// DefaultStandingRecheckInterval. The check itself is the verifier's.
+	standingInterval time.Duration
+
 	// agentReplier handles AgentGenerateTurnMsg on agent nodes. Non-nil
 	// only on agent binaries (set via Server.SetAgentReplier during app
 	// bootstrap). Other binaries leave this nil; handleAgentGenerateTurn
@@ -786,15 +805,64 @@ func (s *service) Stream(stream memqlv1.MemqlService_StreamServer) error {
 		s.publishSessionEvent(events.TopicSessionClosed, events.KindSessionClosed, identity)
 	}()
 
+	// An open stream outlives the token it was opened with, so its credential
+	// is re-checked for as long as it stays open (stream_standing.go).
+	go session.watchStanding()
+
+	// RECEIVE ON ITS OWN GOROUTINE, so this loop can also end the stream.
+	//
+	// It used to be `for { stream.Recv(); handleMessage }`, which can only
+	// return when the CLIENT sends something or hangs up. A client that
+	// subscribes and then sits listening never does either, so nothing the
+	// server learned could end its stream: not a revoked session, not a role
+	// change. Returning from this function is the one way a server ends an
+	// RPC, and that needs something to select on besides Recv.
+	//
+	// Messages are still handled one at a time and in arrival order: the
+	// channel is unbuffered and the reader waits for this loop to take each
+	// message before it reads the next, so at most one message is read ahead
+	// of the handler and flow control still pushes back on a fast client.
+	//
+	// The reader cannot outlive the RPC. Once this function returns, gRPC
+	// cancels the stream and Recv returns an error; the reader then finds
+	// `done` closed and stops instead of blocking on a loop that is gone.
+	type received struct {
+		msg *memqlv1.MemqlClientMessage
+		err error
+	}
+	inbox := make(chan received)
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		for {
+			msg, err := stream.Recv()
+			select {
+			case inbox <- received{msg: msg, err: err}:
+			case <-done:
+				return
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+
 	for {
-		msg, err := stream.Recv()
-		if errors.Is(err, io.EOF) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		if err := session.handleMessage(msg); err != nil {
+		select {
+		case in := <-inbox:
+			if errors.Is(in.err, io.EOF) {
+				return nil
+			}
+			if in.err != nil {
+				return in.err
+			}
+			if err := session.handleMessage(in.msg); err != nil {
+				return err
+			}
+		case err := <-session.standingLost:
+			// The credential this stream runs on no longer stands. The status
+			// is what the client is told; it answers Unauthenticated by
+			// refreshing its token and dialing again.
 			return err
 		}
 	}
@@ -1067,6 +1135,19 @@ type streamSession struct {
 	// (sense_load_gate.go, memql#5434): a Diagnose with a file_path runs the
 	// engine's load, and a keystroke-rate client must not run one per request.
 	senseLoad senseLoadGate
+
+	// credential is the credential this stream CURRENTLY runs on, as the
+	// verifier admitted it: the stream-open one until an in-stream rotation
+	// replaces it. Guarded by accessMu, like every other fact about who the
+	// stream is. It is what the standing re-check asks about; the stream
+	// context cannot answer, because rotation never touches it.
+	credential       *verifier.VerifiedClaims
+	credentialLoaded bool
+
+	// standingLost carries the status the stream ends with once its
+	// credential no longer stands (stream_standing.go). Buffered so the
+	// re-check never blocks on a stream that is already closing.
+	standingLost chan error
 }
 
 // authoredSessionRegistry returns this stream's owner-scoped authored registry,
@@ -1115,12 +1196,13 @@ func (s *streamSession) authoredSessionRegistryIfAny() *memqlengine.AuthoredRunt
 
 func newStreamSession(svc *service, stream memqlv1.MemqlService_StreamServer, identity auth.UserIdentity) *streamSession {
 	sess := &streamSession{
-		service:   svc,
-		stream:    stream,
-		logger:    svc.logger,
-		identity:  identity,
-		eventChan: make(chan events.Event, 256),
-		closeChan: make(chan struct{}),
+		service:      svc,
+		stream:       stream,
+		logger:       svc.logger,
+		identity:     identity,
+		eventChan:    make(chan events.Event, 256),
+		closeChan:    make(chan struct{}),
+		standingLost: make(chan error, 1),
 	}
 
 	// Start event forwarding goroutine
@@ -1775,6 +1857,37 @@ func (s *streamSession) handleRotateAuth(envelope *memqlv1.MemqlClientMessage, m
 	if vc.Class == auth.RoleTestClass || claims["class"] == auth.RoleTestClass {
 		return reply(false, "role_test_reconnect_required", "Role tests use a separate connection; start a new test session.")
 	}
+
+	// A ROTATED-IN BEARER IS JUDGED AS ONE PRESENTED AT STREAM OPEN WOULD BE:
+	// its signature above, and here whether it still stands (its session is
+	// not revoked, its person is active, it is not older than the person's
+	// last change of role).
+	//
+	// This check was missing. Rotation accepted any token whose signature
+	// verified, so a stream could be kept alive on a revoked session for as
+	// long as its tokens lasted, and the first token of a session revoked a
+	// minute earlier rotated in cleanly.
+	//
+	// The stream stays open on a refusal, as in every other branch here: the
+	// existing credential remains in effect and the client decides what to do
+	// next. But a refusal usually says something about the credential in
+	// place too (a revoked session is revoked for every token of it), so that
+	// one is re-checked at once rather than at its next timer tick, and the
+	// stream ends now if it no longer stands either. A check that could not
+	// be made changes nothing: the client retries the rotation.
+	if serr := v.CheckStanding(s.stream.Context(), vc); serr != nil {
+		verifier.RecordStandingReject(metrics.SurfaceGRPC, serr)
+		if s.logger != nil {
+			s.logger.Info("rotate_auth: the presented credential no longer stands",
+				"subject", vc.UserId, "session_id", vc.SessionId, "reason", verifier.DescribeStanding(serr))
+		}
+		code, description := rotateStandingError(serr)
+		replyErr := reply(false, code, description)
+		if verifier.StandingRefused(serr) {
+			s.recheckStandingNow()
+		}
+		return replyErr
+	}
 	// Build the new UserIdentity off a synthetic context the verifier's
 	// AttachToContext populates -- this routes through the same
 	// auth.BuildTokenInfo path the interceptor uses, so the rotated
@@ -1860,6 +1973,11 @@ func (s *streamSession) handleRotateAuth(envelope *memqlv1.MemqlClientMessage, m
 	// rather than from the stream context, which cannot see this at all.
 	s.stampAuthorityLocked(vc.Class, claimString(vc.ClaimsMap, "role_ceiling"), vc.ExpiresAt)
 	s.credentialClaims = vc.ClaimsMap
+	// The credential the standing re-check asks about from now on
+	// (stream_standing.go). Same critical section as the identity swap, so a
+	// tick can never check the old token against the new identity.
+	s.credential = vc
+	s.credentialLoaded = true
 
 	if s.logger != nil {
 		s.logger.Info("rotate_auth: identity swapped",

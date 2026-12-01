@@ -127,7 +127,8 @@ func (s *Server) startBrowserSession(
 	//   - the session is LISTABLE, so a person can see a sign-in they did
 	//     not make instead of having to read an audit log they cannot reach;
 	//   - it is REVOCABLE, because revoke-one and revoke-all operate on rows
-	//     and the auth middleware checks the row on every request;
+	//     and every node reads the row, by the session id each token carries,
+	//     on every request (verifier/standing.go);
 	//   - it is NOTIFIABLE, because the new-sign-in email fires wherever a
 	//     row is created, so one hook covers every factor (memql#4305).
 	//

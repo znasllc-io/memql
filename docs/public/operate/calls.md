@@ -71,18 +71,21 @@ call automatically. Already issued JWTs are not retroactively invalidated.
 The browser uses `POST /_memql/calls/messages`; an agent uses `callkey_message` with
 explicitly approved `message` scope. Both accept only current `roomId`, media `identity`,
 positive integer `sequence`, and one closed variant: `kind:"chat"` with plain `text`,
-`kind:"reaction"` with an exact catalog `reaction`, or `kind:"hand"` with `raised`.
+`kind:"reaction"` with an exact catalog `reaction`, `kind:"hand"` with `raised`,
+`kind:"signal"` with `raised` and, when raising, one `signal`, or `kind:"clear"` with a
+list of `signals` and an optional `target` ([signals](#signals-and-who-may-lower-them)).
 Chat allows 2000 UTF-16 units / 8000 UTF-8 bytes; controls except tab/newline are refused.
 The immutable reaction catalog is available at `/reaction-identifiers.json`; its
 SHA-256 is advertised in both UTCP `application_messages` and session capabilities.
 There are no arbitrary topics, recipients, claimed sender names, or message history API.
 
-An admission has one shared sequence across these three variants. Use exactly
+An admission has one shared sequence across these variants. Use exactly
 `messages.nextSequence`. The server attributes the event to the current native seat
 and selects current admitted recipients, excluding known revoked credentials/grants.
 Recipients are an authorization snapshot, not a replacement for transport revocation.
 The room and sender gates remain held through a bounded two-second provider send.
-Per-admission limits are one chat/second, one reaction/second and one hand change/400 ms.
+Per-admission limits are one chat/second, one reaction/second, and one hand change, one
+signal change and one clear per 400 ms.
 Shared version-fenced counters allow at most 20 attempts/second per room and 32/second
 per media server, with respectively 2 MiB and 8 MiB of payload multiplied by recipient
 count in each one-second window. A conflict or uncertain counter write can spend quota
@@ -108,10 +111,50 @@ current identities and their last native hand sequence, including lowered hands;
 ignore a delayed hand event at or below its snapshot sequence. `observedAt` is Unix
 milliseconds. A fresh admission has fresh identity, receipt and sequence.
 
+#### Signals and who may lower them
+
+A signal is a standing statement a participant makes without speaking. The vocabulary
+is closed (`component/calls/signals.go`): `hand` (wants to speak), `yes` and `no` (an
+answer to a question asked aloud), `done` and `more_time` (progress on a task), `help`,
+`slower`, `cannot_hear`, `away` and `flag` (marks this moment for a look). A signal
+grants nothing: it opens no microphone, moves no step and admits nobody.
+
+- **A person holds a raised hand and one other signal at once.** The hand keeps its own
+  kind, which every earlier client and agent already speaks. `kind:"signal"` with
+  `raised:true` names the signal; raising the one already held keeps its place, and
+  raising another replaces it and takes a new time. `raised:false` names no signal and
+  lowers whichever is held.
+- **The room reads one order.** `session.messages.handRaisedAt` gives each raised hand's
+  time, and `session.messages.signals` lists `{identity, signal, raisedAt}` first raised
+  first, in Unix milliseconds on the server's clock. Raising a raised hand again does not
+  move it. `signalSequences` is each member's last signal message, raised or lowered, and
+  orders a delayed packet against a read exactly as `handSequences` does for hands. A
+  packet's own times are whole seconds, so two raised within one second are ordered by
+  the next read.
+- **Only whoever runs the call lowers what another person holds.** `kind:"clear"` is
+  accepted from a host seat or from the seat the room's skill names as its facilitator, a
+  person or an approved agent, and refused `message_clear_not_allowed` from anybody else
+  without spending a sequence. It names the signals to lower (`hand` names raised hands)
+  and optionally one `target` identity; with no target it lowers them for everybody in the
+  call, the sender included. A target who holds none of them, or who has left, changes
+  nothing. The change is made to each holder's receipt inside the room gate every message
+  holds, and the holder's own sequences are left as they are: the next read is what tells
+  every client the signal is down, and the `clear` packet lets a client show it at once.
+- **A skill names the signals its call offers** in `definition.signals`
+  ([skills](#skills-workflow-controls-and-resource-publication)). The list is what a room
+  shows, not what the relay accepts: a signal is as harmless as a chat line, so the relay
+  admits any signal in the vocabulary and a client draws the ones the running skill offers.
+- Nothing lowers a signal on its own. It stays until its holder lowers it, somebody running
+  the call clears it, or the holder leaves the call.
+
+Regression tests: `TestMessageRelaySignalsAndTheFacilitatorsClear` and
+`TestMessageRelayHandsKeepTheOrderTheyWereRaised` (`integrations/calls/messages_db_test.go`),
+`TestApplicationMessageValidationOfSignalsAndClear` (`component/calls/signals_test.go`).
+
 Message text and reactions exist only in process/provider memory, never DSL rows or
 run journals. Each admission's compact receipt stores keyed body/event digests, the
-last attempted sequence, rate timestamps and current hand state (at most 1024 bytes of
-receipt JSON). Hand toggles do not append seat versions. Old receipt and shared counter
+last attempted sequence, rate timestamps and the current hand and signal state (at most
+1024 bytes of receipt JSON). Hand and signal changes do not append seat versions. Old receipt and shared counter
 versions have a one-hour retention policy; latest receipt metadata remains through an
 immutable deadline 25 hours after room opening. Sending stops by hour 24 or any earlier
 call deadline. Scheduled maintenance then removes **all** receipt versions in bounded
@@ -2569,8 +2612,8 @@ The effective value is true when the field is set, when any step has a
 has `resourceIds`. Every response that returns a definition reports the effective
 value, and a save or publish stores it. Definitions stored earlier and the
 catalog file (`workflows/catalog.json`) are not rewritten, so published-version
-digests do not change. The UTCP manual's workflow definition schema carries the
-field and `manual_version` is 2.10.0. Running a skill and pinning it to a
+digests do not change. The UTCP manual's workflow definition schema has carried the
+field since `manual_version` 2.10.0. Running a skill and pinning it to a
 booking need the check only when the effective value is set.
 
 **Known limitation during a rolling update.** While replicas of an older engine
@@ -2845,6 +2888,12 @@ releases only the unused reservation proven by the existing immutable meter.
 There are bounded journals of 100 grants per account and 1000 operations per
 grant; reaching a guard refuses further work rather than dropping receipts.
 
+**Signals and catalog categories in the manual (version 2.12.0).** The
+application-message protocol gains `kind:"signal"` and `kind:"clear"`
+([signals](#signals-and-who-may-lower-them)), and a skill definition gains
+`category` and `signals`; both fields are optional, and a definition without
+them reads as before. 2.12.0 is these additions on top of 2.11.0's transcripts.
+
 **Call transcripts in the manual (version 2.11.0).** `quote` alone accepts `transcription` beside `insights` (`start` and `schedule` take
 the setting from the quote they name), refused
 `transcription_requires_insights`, `transcription_unavailable` (site processing off) or
@@ -2948,16 +2997,59 @@ also needs the host's passed [age check](#what-needs-the-age-check) when the
 skill's effective `requiresAdultVerification` is set (the field, a supervisor
 step, a source slot or a step's `resourceIds`); any other skill runs for a host
 with only the 18+ declaration. Authoring, saving, publishing and simulating
-never need it. The original fourteen curated template versions stay immutable;
-newer Presentation, Office hours and Planning workshop versions and Training add
-bounded graph behavior. The graph vocabulary includes readiness,
+never need it. A published version never changes: a
+built-in improves through a new version beside it, and every earlier version
+stays startable for the bookings and approvals that pin it. The graph vocabulary includes readiness,
 instruction, turn, discussion, presentation, acknowledgment, condition, handoff,
 repeat, parallel, effect and finish. Repeat permits one to eight rounds; parallel
 permits two to four disjoint branches with an all-branches join. Unbounded cycles,
 nested or overlapping parallel regions and arbitrary effects are rejected. The
 only effect node is the explicit `end_turn_mute` action described below.
 The connected-node editor and UTCP use the same definition. Preview has no real
-side effects. Published versions, run visits, server clock anchors, revision and
+side effects.
+
+**The built-in catalog** holds 48 skills on ten shelves: Meetings, Workshops and
+decisions, Presentations and events, Interviews and hiring, Learning and coaching,
+Reviews and demos, Support and service, Care and check-ins, Security and
+monitoring, and Focus and community. A definition's optional `category` is its
+shelf: one line of at most 48 characters, the same field for a person's library
+and an agent's catalog read. The set is open, so a person or an agent may file a
+skill of their own under a label of their own. A category grants nothing and
+selects no behavior; nothing in the runtime reads it. Between them the current
+versions use every step type and gate a person can author, except the step that
+mutes a speaker and continues: that step has no way forward while its speaker
+has no microphone published, so the built-ins carry the same act as the option a
+facilitator arms on a timed turn.
+
+A definition's optional `signals` names what the people in its call may signal
+without speaking, from the closed vocabulary in
+[signals](#signals-and-who-may-lower-them). Absent means the raised hand alone,
+which is what every version published before signals existed offers; an empty
+list offers nothing, the hand included, so the field is kept apart from an absent
+one wherever a definition is stored or sent. Every current built-in declares its
+own: a meeting offers a hand and a vote, an interview offers no hand, a watch
+offers a way to mark the moment, and One-on-one offers nothing.
+`TestWorkflowCatalogCurrentVersionsDeclareTheirSignals` holds that between them
+the built-ins offer the whole vocabulary, and
+`TestWorkflowSignalsKeepAbsentAndEmptyApartThroughJSON` holds the difference
+between no list and an empty one.
+
+The camera skills (Camera check, Camera patrol, Watch shift, Alarm check and
+Wildlife camera watch) work inside the resource rules below and change none of
+them: one source is live in a call at a time, on a lease of at most fifteen
+minutes. A skill with several camera slots therefore waits at each camera step
+until its owner switches the live source to that camera and resumes, and a long
+watch is a repeat of bounded windows, each starting from a live source. An
+approved agent in the call receives the room's media as any agent seat does and
+looks at it with its own model; the service samples no frames, stores no picture
+and sends no report.
+
+`TestWorkflowCatalogEveryDefinitionValidatesByName` names the record and rule of
+a bad built-in, `TestWorkflowCatalogCurrentVersionsUseTheWholeVocabulary` holds
+the vocabulary claim, and `TestWorkflowCatalogDatabaseFacilitatorAndParticipant`
+walks every current version through the persisted runtime until each of its
+steps has been reached, taking every decision each way and every approved
+alternative once after its waiting period. Published versions, run visits, server clock anchors, revision and
 control epoch survive refresh/replica changes. Participant snapshots filter
 private content before transport. Human pause/change/cancel creates a hold that
 an agent cannot bypass by rereading the latest revision.

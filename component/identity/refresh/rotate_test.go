@@ -52,6 +52,13 @@ type rotateFakeEngine struct {
 	rotations      int
 	revokeCalls    []string // revokedReason per call
 	activityLookup []string // hashes looked up
+
+	// personInactive makes the person lookup return nobody, which is what
+	// userByIdSystem returns for a person who was suspended or removed: the
+	// query selects active people only.
+	personInactive bool
+	// personLookupErr makes the person lookup fail outright.
+	personLookupErr error
 }
 
 func (f *rotateFakeEngine) Execute(_ context.Context, q string) (*memqlengine.ExecuteResult, error) {
@@ -110,6 +117,12 @@ func (f *rotateFakeEngine) Execute(_ context.Context, q string) (*memqlengine.Ex
 		return empty, nil
 
 	case strings.Contains(q, "userByIdSystem(") || strings.Contains(q, "userById("):
+		if f.personLookupErr != nil {
+			return nil, f.personLookupErr
+		}
+		if f.personInactive {
+			return empty, nil
+		}
 		node := &memqlv1.MemoryNode{
 			Id: testUserId,
 			Payload: &structpb.Struct{Fields: map[string]*structpb.Value{
@@ -461,5 +474,132 @@ func TestReplayOlderThanTheActivityWindowFallsBackToSessionNotFound(t *testing.T
 	}
 	if blocked == 0 {
 		t.Error("no session_not_found activity row for the aged-out replay")
+	}
+}
+
+// A REFRESH DOES NOT MINT FOR A PERSON WHO IS NO LONGER ACTIVE.
+//
+// It used to. The lookup that supplies the token's role and name returns
+// active people only; when it returned nobody the rotator minted anyway, with
+// just the two ids. So a suspended person refreshed for as long as the
+// session's own limits allowed, and every node admitted those tokens on the
+// claims fallback, as the person's own id. This is the test that fails on
+// that code: Rotate returned a token and a nil error.
+func TestRotationRefusesAPersonWhoIsNoLongerActive(t *testing.T) {
+	eng, plain := seedSession(t)
+	eng.personInactive = true
+	r, audit := newRotator(t, eng)
+
+	res, err := r.Rotate(context.Background(), RotateInput{
+		PresentedRefreshToken: plain, SourceIP: "203.0.113.7", UserAgent: "Mozilla/5.0",
+	})
+	if !errors.Is(err, ErrPersonInactive) {
+		t.Fatalf("Rotate = (%v, %v), want ErrPersonInactive and no token", res, err)
+	}
+	if res != nil {
+		t.Fatalf("a refused refresh returned a token: %+v", res)
+	}
+
+	// Nothing was rotated: the refresh token is as it was. If the suspension
+	// is lifted, a client still holding it can use it.
+	if eng.rotations != 0 {
+		t.Errorf("the refresh token was rotated %d time(s) on a refused refresh", eng.rotations)
+	}
+	// And the session was not revoked: suspension is reversible, and whether
+	// it ends sessions is the operator's decision, not this path's.
+	if eng.revoked || len(eng.revokeCalls) != 0 {
+		t.Errorf("the session was revoked (%v); a refusal must leave the row alone", eng.revokeCalls)
+	}
+
+	// Recorded on the person's sign-in activity, the way every other refusal
+	// here is: a blocked rotation, naming its session, its person and why.
+	if got := audit.onStream(identity.StreamAudit); len(got) != 0 {
+		t.Errorf("a blocked rotation wrote %d audit row(s); it is a mechanic", len(got))
+	}
+	activity := audit.onStream(identity.StreamActivity)
+	if len(activity) != 1 {
+		t.Fatalf("wrote %d activity row(s), want 1: %+v", len(activity), activity)
+	}
+	ev := activity[0]
+	if ev.Action != "session_refresh_blocked" || ev.Outcome != identity.AuditOutcomeBlocked {
+		t.Errorf("recorded (%q, %q), want (session_refresh_blocked, blocked)", ev.Action, ev.Outcome)
+	}
+	if ev.FailureReason != "person_inactive" {
+		t.Errorf("failureReason = %q, want person_inactive", ev.FailureReason)
+	}
+	if ev.ActorUserId != testUserId {
+		t.Errorf("actorUserId = %q, want %q: the row is the person's own, so it must name them", ev.ActorUserId, testUserId)
+	}
+	if ev.TargetId != testSessionId {
+		t.Errorf("session = %q, want %q", ev.TargetId, testSessionId)
+	}
+	if ev.SourceIP != "203.0.113.7" || ev.UserAgent != "Mozilla/5.0" {
+		t.Errorf("source = (%q, %q), want the presenting IP and UA", ev.SourceIP, ev.UserAgent)
+	}
+
+	t.Run("lifting the suspension lets the same refresh token work", func(t *testing.T) {
+		eng.personInactive = false
+		res, err := r.Rotate(context.Background(), RotateInput{PresentedRefreshToken: plain})
+		if err != nil || res == nil || res.AccessToken == "" {
+			t.Fatalf("Rotate after the suspension was lifted = (%v, %v)", res, err)
+		}
+	})
+}
+
+// A PERSON WHOSE ROW COULD NOT BE READ IS NOT A DEACTIVATED PERSON.
+//
+// Nothing is known, so nothing is decided: no token, no rotation, no refusal
+// on their activity, and an error the caller retries. Treating it as inactive
+// would sign somebody out because the database was slow; minting anyway is
+// what the fault above was.
+func TestRotationDoesNotDecideWhenThePersonCannotBeRead(t *testing.T) {
+	eng, plain := seedSession(t)
+	eng.personLookupErr = errors.New("statement timeout")
+	r, audit := newRotator(t, eng)
+
+	res, err := r.Rotate(context.Background(), RotateInput{PresentedRefreshToken: plain})
+	if err == nil || res != nil {
+		t.Fatalf("Rotate = (%v, %v), want an error and no token", res, err)
+	}
+	for _, sentinel := range []error{ErrPersonInactive, ErrSessionNotFound, ErrSessionRevoked, ErrSessionExpired, ErrTokenMismatch} {
+		if errors.Is(err, sentinel) {
+			t.Fatalf("an unreadable row was reported as a refusal (%v): the handler would answer 401 and clear the cookie", sentinel)
+		}
+	}
+	if eng.rotations != 0 {
+		t.Errorf("the refresh token was rotated on a refresh that minted nothing")
+	}
+	for _, ev := range audit.onStream(identity.StreamActivity) {
+		if ev.Action == "session_refresh_blocked" {
+			t.Errorf("a refusal was recorded for a refresh nobody refused: %+v", ev)
+		}
+	}
+
+	// The row comes back; the same token refreshes.
+	eng.personLookupErr = nil
+	if res, err := r.Rotate(context.Background(), RotateInput{PresentedRefreshToken: plain}); err != nil || res == nil {
+		t.Fatalf("Rotate once the row can be read = (%v, %v)", res, err)
+	}
+}
+
+// The token a refresh mints carries what the person's row says NOW: the role
+// after a change, and the counter that change raised. That is what makes a
+// refresh the cure for a token refused as older than a role change.
+func TestRotationStampsThePersonsCurrentRoleAndCounter(t *testing.T) {
+	eng, plain := seedSession(t)
+	r, _ := newRotator(t, eng)
+	res, err := r.Rotate(context.Background(), RotateInput{PresentedRefreshToken: plain})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claims, err := r.Issuer.VerifyAccessToken(res.AccessToken, time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if claims.Role != testUserRole || claims.Email != testUserEmail {
+		t.Errorf("claims carry (%q, %q), want the row's (%q, %q)", claims.Role, claims.Email, testUserRole, testUserEmail)
+	}
+	if claims.SessionId != testSessionId || claims.Subject != testUserId {
+		t.Errorf("claims name (%q, %q), want the session and its person", claims.SessionId, claims.Subject)
 	}
 }

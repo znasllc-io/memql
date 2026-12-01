@@ -25,6 +25,11 @@ type pairFleetEngine struct {
 func (e *pairFleetEngine) Execute(ctx context.Context, q string) (*memqlengine.ExecuteResult, error) {
 	nodes := &badgeStubEngine{}
 	switch {
+	case strings.Contains(q, "authSessionByIdSystem"):
+		// The caller's session, live: these tests are about fleet access, not
+		// about the session (pair_standing_test.go is).
+		require.True(e.t, memqlengine.FreshReadFromContext(ctx))
+		return nodes.node(map[string]any{"id": "v1:identity:authSession:" + badgeTerminalSession, "userId": badgeTerminalUser})
 	case strings.Contains(q, "userByIdSystem"):
 		require.True(e.t, memqlengine.FreshReadFromContext(ctx))
 		return nodes.node(map[string]any{"id": "v1:identity:user:kiosk-7", "role": e.role, "active": e.active})

@@ -3,6 +3,7 @@ package http
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -34,6 +35,12 @@ type refreshFakeEngine struct {
 	userId     string
 	rotations  int
 	lastNewHsh string
+
+	// personInactive makes the person lookup return nobody, as
+	// userByIdSystem does for somebody suspended or removed.
+	personInactive bool
+	// personLookupErr makes the person lookup fail.
+	personLookupErr error
 }
 
 func (f *refreshFakeEngine) Execute(_ context.Context, q string) (*memqlengine.ExecuteResult, error) {
@@ -75,12 +82,21 @@ func (f *refreshFakeEngine) Execute(_ context.Context, q string) (*memqlengine.E
 	// matching falls through to an empty bundle, quietly dropping the user-row
 	// coverage these tests exist for.
 	case strings.Contains(q, "userByIdSystem(") || strings.Contains(q, "userById("):
+		if f.personLookupErr != nil {
+			return nil, f.personLookupErr
+		}
+		if f.personInactive {
+			return &memqlengine.ExecuteResult{Bundle: &memqlv1.GraphBundle{}}, nil
+		}
 		node := &memqlv1.MemoryNode{
 			Id: f.userId,
 			Payload: &structpb.Struct{Fields: map[string]*structpb.Value{
 				"id":           structpb.NewStringValue(f.userId),
 				"primaryEmail": structpb.NewStringValue("owner@example.com"),
 				"role":         structpb.NewStringValue("owner"),
+				// The real read returns active people only; see the
+				// deactivated-person test below for the other answer.
+				"active": structpb.NewBoolValue(true),
 			}},
 		}
 		return &memqlengine.ExecuteResult{Bundle: &memqlv1.GraphBundle{Nodes: []*memqlv1.MemoryNode{node}}}, nil
@@ -229,5 +245,90 @@ func TestHandleToken_UnsupportedGrant(t *testing.T) {
 	}
 	if got := errorCode(t, rec.Body.Bytes()); got != "unsupported_grant_type" {
 		t.Fatalf("error = %q, want unsupported_grant_type", got)
+	}
+}
+
+// postRefresh drives POST /auth/refresh with the refresh token where a browser
+// carries it, in the cookie.
+func postRefresh(s *Server, refreshTok string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodPost, "/auth/refresh", nil)
+	req.AddCookie(&http.Cookie{Name: refreshCookieName, Value: refreshTok})
+	rec := httptest.NewRecorder()
+	s.handleRefresh(rec, req)
+	return rec
+}
+
+func clearedRefreshCookie(rec *httptest.ResponseRecorder) bool {
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == refreshCookieName && c.MaxAge < 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// A DEACTIVATED PERSON GETS NO NEW TOKEN FROM EITHER REFRESH ROUTE.
+//
+// Both routes hand the refresh token to the same rotator, and each has to map
+// its refusal. They answer what they answer for any dead refresh token: the
+// reason is on the person's sign-in activity, not on the wire.
+func TestRefreshRoutesRefuseADeactivatedPerson(t *testing.T) {
+	t.Run("POST /oauth/token (refresh_token grant)", func(t *testing.T) {
+		s, eng, refreshTok := newRefreshGrantTestServer(t)
+		eng.personInactive = true
+		rec := postTokenForm(t, s, "grant_type=refresh_token&refresh_token="+refreshTok)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("status = %d, want 400; body=%s", rec.Code, rec.Body.String())
+		}
+		if got := errorCode(t, rec.Body.Bytes()); got != "invalid_grant" {
+			t.Fatalf("error = %q, want invalid_grant", got)
+		}
+		if strings.Contains(rec.Body.String(), "access_token") {
+			t.Fatalf("a token was minted for a deactivated person: %s", rec.Body.String())
+		}
+		if eng.rotations != 0 {
+			t.Fatalf("the refresh token was rotated on a refused refresh")
+		}
+	})
+	t.Run("POST /auth/refresh", func(t *testing.T) {
+		s, eng, refreshTok := newRefreshGrantTestServer(t)
+		eng.personInactive = true
+		rec := postRefresh(s, refreshTok)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("status = %d, want 401; body=%s", rec.Code, rec.Body.String())
+		}
+		if strings.Contains(rec.Body.String(), "access_token") {
+			t.Fatalf("a token was minted for a deactivated person: %s", rec.Body.String())
+		}
+		if !clearedRefreshCookie(rec) {
+			t.Fatal("the refresh cookie was left in place, so the page would probe this route on every load")
+		}
+	})
+}
+
+// A PERSON WHOSE ROW COULD NOT BE READ IS TOLD TO TRY AGAIN, NOT SIGNED OUT.
+// A 500 leaves the cookie where it is; the next attempt, a moment later,
+// refreshes with the same token.
+func TestRefreshRoutesDoNotSignOutOnAnUnreadablePerson(t *testing.T) {
+	s, eng, refreshTok := newRefreshGrantTestServer(t)
+	eng.personLookupErr = errors.New("statement timeout")
+
+	rec := postRefresh(s, refreshTok)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("POST /auth/refresh status = %d, want 500; body=%s", rec.Code, rec.Body.String())
+	}
+	if clearedRefreshCookie(rec) {
+		t.Fatal("a failed read cleared the refresh cookie: one slow moment would sign the person out")
+	}
+	if rec := postTokenForm(t, s, "grant_type=refresh_token&refresh_token="+refreshTok); rec.Code != http.StatusInternalServerError {
+		t.Fatalf("POST /oauth/token status = %d, want 500; body=%s", rec.Code, rec.Body.String())
+	}
+	if eng.rotations != 0 {
+		t.Fatalf("the refresh token was rotated on a refresh that minted nothing")
+	}
+
+	eng.personLookupErr = nil
+	if rec := postRefresh(s, refreshTok); rec.Code != http.StatusOK {
+		t.Fatalf("once the row can be read the same token must refresh: status %d body=%s", rec.Code, rec.Body.String())
 	}
 }

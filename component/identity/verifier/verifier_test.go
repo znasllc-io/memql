@@ -3,22 +3,17 @@ package verifier_test
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
-	"google.golang.org/grpc/status"
 
 	"github.com/znasllc-io/memql/component/identity"
 	"github.com/znasllc-io/memql/component/identity/verifier"
@@ -205,7 +200,9 @@ func TestVerifyJWTUnknownKidTriggersForceRefresh(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// memql#106 -- revocation_epoch claim round-trip + interceptor check
+// memql#106 -- revocation_epoch claim round-trip. What is DONE with the claim
+// is in standing_test.go: the check that compares it is no longer an option
+// of the interceptor.
 // ---------------------------------------------------------------------------
 
 func TestVerifyJWT_RevocationEpoch_RoundTrip(t *testing.T) {
@@ -264,258 +261,6 @@ func (f *fakeStream) RecvMsg(any) error        { return nil }
 
 func ctxWithToken(tok string) context.Context {
 	return metadata.NewIncomingContext(context.Background(), metadata.Pairs("authorization", "Bearer "+tok))
-}
-
-// epochResolverFunc lets a test plug a closure into the
-// EpochResolver hole. The interceptor sees it as the interface.
-type epochResolverFunc func(ctx context.Context, userId string) (int64, error)
-
-func (f epochResolverFunc) CurrentEpoch(ctx context.Context, userId string) (int64, error) {
-	return f(ctx, userId)
-}
-
-func mintEpochToken(t *testing.T, srv *httptest.Server, mux *http.ServeMux, epoch int64) (string, *identity.JWTIssuer) {
-	t.Helper()
-	km, iss := newIdentityIssuer(t, srv.URL)
-	mux.Handle("/.well-known/jwks.json", jwksHandler(km))
-	tok, _, err := iss.IssueAccessToken(identity.IssueInput{
-		UserId:          "v1:identity:user:harry",
-		RevocationEpoch: epoch,
-	}, time.Now().UTC())
-	require.NoError(t, err)
-	return tok, iss
-}
-
-func TestStreamInterceptor_EpochCheck_RejectsAtOpen(t *testing.T) {
-	srv := httptest.NewServer(http.NewServeMux())
-	defer srv.Close()
-	mux := http.NewServeMux()
-	srv.Config.Handler = mux
-
-	tok, _ := mintEpochToken(t, srv, mux, 3)
-	v := newVerifier(t, srv.URL)
-
-	resolver := epochResolverFunc(func(ctx context.Context, userId string) (int64, error) {
-		return 5, nil // user's epoch advanced past the token claim
-	})
-
-	intercept := verifier.StreamInterceptorWithEpoch(v, slog.Default(), &verifier.EpochCheck{Resolver: resolver})
-
-	handlerCalled := false
-	err := intercept(nil, &fakeStream{ctx: ctxWithToken(tok)},
-		&grpc.StreamServerInfo{FullMethod: "/test.Service/Method"},
-		func(srv any, stream grpc.ServerStream) error {
-			handlerCalled = true
-			return nil
-		})
-
-	require.Error(t, err)
-	assert.Equal(t, codes.Unauthenticated, status.Code(err))
-	assert.False(t, handlerCalled, "handler must NOT run when epoch check rejects open")
-}
-
-func TestStreamInterceptor_EpochCheck_AdmitsWhenEqualOrAhead(t *testing.T) {
-	srv := httptest.NewServer(http.NewServeMux())
-	defer srv.Close()
-	mux := http.NewServeMux()
-	srv.Config.Handler = mux
-
-	tok, _ := mintEpochToken(t, srv, mux, 5)
-	v := newVerifier(t, srv.URL)
-
-	for _, current := range []int64{0, 1, 5} {
-		t.Run("current="+timeToString(current), func(t *testing.T) {
-			resolver := epochResolverFunc(func(ctx context.Context, userId string) (int64, error) {
-				return current, nil
-			})
-			intercept := verifier.StreamInterceptorWithEpoch(v, slog.Default(),
-				&verifier.EpochCheck{Resolver: resolver, Interval: time.Hour})
-
-			handlerCalled := false
-			err := intercept(nil, &fakeStream{ctx: ctxWithToken(tok)},
-				&grpc.StreamServerInfo{FullMethod: "/test.Service/Method"},
-				func(srv any, stream grpc.ServerStream) error {
-					handlerCalled = true
-					return nil
-				})
-			require.NoError(t, err)
-			assert.True(t, handlerCalled, "handler must run when token epoch >= current")
-		})
-	}
-}
-
-// timeToString is a tiny helper that lets us format int64 epoch
-// values without importing strconv just for the subtest name. Not
-// actually a time formatter despite the name -- shape parity with
-// the surrounding test code.
-func timeToString(n int64) string {
-	if n < 0 {
-		return "-" + timeToString(-n)
-	}
-	if n < 10 {
-		return string(rune('0' + n))
-	}
-	return timeToString(n/10) + timeToString(n%10)
-}
-
-func TestStreamInterceptor_EpochCheck_PeriodicReCheckClosesStream(t *testing.T) {
-	srv := httptest.NewServer(http.NewServeMux())
-	defer srv.Close()
-	mux := http.NewServeMux()
-	srv.Config.Handler = mux
-
-	tok, _ := mintEpochToken(t, srv, mux, 5)
-	v := newVerifier(t, srv.URL)
-
-	var current atomic.Int64
-	current.Store(5) // initial -- token epoch matches, stream opens
-
-	resolver := epochResolverFunc(func(ctx context.Context, userId string) (int64, error) {
-		return current.Load(), nil
-	})
-
-	intercept := verifier.StreamInterceptorWithEpoch(v, slog.Default(),
-		&verifier.EpochCheck{Resolver: resolver, Interval: 50 * time.Millisecond})
-
-	handlerObservedCancel := make(chan struct{}, 1)
-	streamCtx := ctxWithToken(tok)
-	err := intercept(nil, &fakeStream{ctx: streamCtx},
-		&grpc.StreamServerInfo{FullMethod: "/test.Service/LongLived"},
-		func(srv any, stream grpc.ServerStream) error {
-			// Simulate a long-lived handler that waits on
-			// ctx.Done(). When the epoch advances, the re-check
-			// goroutine should cancel the derived ctx.
-			handlerCtx := stream.Context()
-			// Wait briefly, then bump the epoch.
-			time.AfterFunc(75*time.Millisecond, func() {
-				current.Store(6)
-			})
-			select {
-			case <-handlerCtx.Done():
-				handlerObservedCancel <- struct{}{}
-				return handlerCtx.Err()
-			case <-time.After(3 * time.Second):
-				return errors.New("timeout: handler ctx never cancelled")
-			}
-		})
-	require.Error(t, err) // ctx.Err() comes back as context.Canceled
-	select {
-	case <-handlerObservedCancel:
-		// ok
-	default:
-		t.Fatal("handler never observed ctx cancellation")
-	}
-}
-
-func TestStreamInterceptor_EpochCheck_DisabledWhenResolverNil(t *testing.T) {
-	srv := httptest.NewServer(http.NewServeMux())
-	defer srv.Close()
-	mux := http.NewServeMux()
-	srv.Config.Handler = mux
-
-	// Token's epoch is 1; if the resolver were consulted it'd reject
-	// because we'd pretend current is 999. With Resolver == nil the
-	// interceptor must skip the check.
-	tok, _ := mintEpochToken(t, srv, mux, 1)
-	v := newVerifier(t, srv.URL)
-
-	intercept := verifier.StreamInterceptor(v, slog.Default()) // no EpochCheck
-
-	handlerCalled := false
-	err := intercept(nil, &fakeStream{ctx: ctxWithToken(tok)},
-		&grpc.StreamServerInfo{FullMethod: "/test.Service/Method"},
-		func(srv any, stream grpc.ServerStream) error {
-			handlerCalled = true
-			return nil
-		})
-	require.NoError(t, err)
-	assert.True(t, handlerCalled, "handler must run when EpochCheck is not wired")
-}
-
-func TestStreamInterceptor_EpochCheck_ResolverErrorRejects(t *testing.T) {
-	srv := httptest.NewServer(http.NewServeMux())
-	defer srv.Close()
-	mux := http.NewServeMux()
-	srv.Config.Handler = mux
-
-	tok, _ := mintEpochToken(t, srv, mux, 5)
-	v := newVerifier(t, srv.URL)
-
-	var calls atomic.Int32
-	resolver := epochResolverFunc(func(ctx context.Context, userId string) (int64, error) {
-		calls.Add(1)
-		return 0, errors.New("db down")
-	})
-
-	intercept := verifier.StreamInterceptorWithEpoch(v, slog.Default(),
-		&verifier.EpochCheck{Resolver: resolver})
-
-	err := intercept(nil, &fakeStream{ctx: ctxWithToken(tok)},
-		&grpc.StreamServerInfo{FullMethod: "/test.Service/Method"},
-		func(srv any, stream grpc.ServerStream) error {
-			return nil
-		})
-	require.Error(t, err)
-	assert.Equal(t, codes.Unauthenticated, status.Code(err))
-	assert.EqualValues(t, 1, calls.Load(), "resolver must be consulted exactly once at open")
-}
-
-// TestStreamInterceptor_EpochCheck_PeriodicCleanupOnHandlerExit
-// pins that the per-stream goroutine exits when the handler
-// returns. We watch the resolver's call count -- once the handler
-// returns, no further ticks should fire.
-func TestStreamInterceptor_EpochCheck_PeriodicCleanupOnHandlerExit(t *testing.T) {
-	srv := httptest.NewServer(http.NewServeMux())
-	defer srv.Close()
-	mux := http.NewServeMux()
-	srv.Config.Handler = mux
-
-	tok, _ := mintEpochToken(t, srv, mux, 5)
-	v := newVerifier(t, srv.URL)
-
-	var (
-		mu    sync.Mutex
-		calls int
-	)
-	resolver := epochResolverFunc(func(ctx context.Context, userId string) (int64, error) {
-		mu.Lock()
-		calls++
-		mu.Unlock()
-		return 5, nil
-	})
-
-	intercept := verifier.StreamInterceptorWithEpoch(v, slog.Default(),
-		&verifier.EpochCheck{Resolver: resolver, Interval: 20 * time.Millisecond})
-
-	err := intercept(nil, &fakeStream{ctx: ctxWithToken(tok)},
-		&grpc.StreamServerInfo{FullMethod: "/test.Service/Method"},
-		func(srv any, stream grpc.ServerStream) error {
-			// Handler returns quickly -- the goroutine should
-			// observe ctx.Done() (via deferred cancel) and exit.
-			time.Sleep(80 * time.Millisecond)
-			return nil
-		})
-	require.NoError(t, err)
-
-	// Settle: the ticker goroutine's exit is asynchronous -- the
-	// deferred cancel runs after the handler returns, ctx.Done()
-	// then races whatever in-flight tick happens to be scheduled.
-	// Wait long enough (2.5x Interval) that any last-tick race has
-	// resolved before we snapshot, otherwise CI runners under load
-	// catch the post-return tick and falsely flag the goroutine as
-	// alive. (Reported as a flake on memql#157's CI runs.)
-	time.Sleep(50 * time.Millisecond)
-	mu.Lock()
-	afterSettle := calls
-	mu.Unlock()
-
-	// Wait long enough that several more ticks WOULD fire if the
-	// goroutine were still alive.
-	time.Sleep(120 * time.Millisecond)
-
-	mu.Lock()
-	defer mu.Unlock()
-	assert.Equal(t, afterSettle, calls, "no further resolver calls after handler returns -- goroutine must have stopped")
 }
 
 func TestVerifyEmptyToken(t *testing.T) {

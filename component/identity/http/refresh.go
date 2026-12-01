@@ -70,7 +70,12 @@ func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, refresh.ErrSessionNotFound),
 			errors.Is(err, refresh.ErrSessionRevoked),
 			errors.Is(err, refresh.ErrSessionExpired),
-			errors.Is(err, refresh.ErrTokenMismatch):
+			errors.Is(err, refresh.ErrTokenMismatch),
+			errors.Is(err, refresh.ErrPersonInactive):
+			// ErrPersonInactive answers like the rest: a deactivated person
+			// is told only that the refresh token is no longer valid, and
+			// the reason is on their sign-in activity.
+			//
 			// Cookie is stale -- clear it AND the session marker so
 			// the SPA stops probing this endpoint until the user
 			// signs back in. Without the clear, every subsequent

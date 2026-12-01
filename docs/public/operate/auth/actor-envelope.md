@@ -17,7 +17,7 @@ owner: znas
 ## What the envelope is
 
 When a request hits the gRPC stream, the auth interceptor
-(`component/grpc/auth_session_middleware.go`) validates the JWT (or
+(`component/identity/verifier/interceptor.go`) validates the JWT (or
 the API-key bearer / Worker token, per the identity
 shape) and builds an `auth.Identity` struct. The engine binds that
 identity onto the request context; resolver code reads it back via
@@ -72,7 +72,7 @@ caller authenticated, but the underlying behavior differs:
 | **badge operator grant** | short-lived class="badge" JWT minted by `POST /auth/badge/grant` (memql#2513), rotated onto the stream via RotateAuth | the OPERATOR's id | operator's row role clamped to the terminal's role at grant time (`role_ceiling`) | empty | stream EXCEPT credential/session/cluster management (rejected `badge_grant_restricted` while live); after the grant's exp every envelope but the recovery control frames is rejected `badge_grant_expired` |
 | **system** | `systemActorContext(ctx)` -- internal-only | empty | `system` | empty | seed materializer, automations -- never reachable from a network request |
 
-The auth interceptor (`component/grpc/auth_session_middleware.go`)
+The auth interceptor (`component/identity/verifier/interceptor.go`)
 + the worker interceptor (`worker_stream_interceptor.go`) builds the
 right envelope based on which token shape arrived. The engine never
 re-classifies; it just reads through the envelope.

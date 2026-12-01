@@ -121,6 +121,16 @@ type PairRedeemResponse struct {
 // Identity binaries do NOT run the per-node verifier middleware (they
 // own the signing keys themselves), so we verify the bearer token
 // directly via the local issuer.
+//
+// THE CALLER'S SESSION MUST STILL STAND (requireStandingBearer). A pairing
+// code is redeemed for a worker token that lives until somebody revokes it,
+// so this route turns a fifteen-minute access token into a standing way onto
+// the fleet. It used to verify the token's signature and go ahead: a token of
+// a session the person had just signed out of everywhere still minted a
+// code. The person's CURRENT role and whether they are active were already
+// read fresh below (FleetEnrollmentOwner), which is why a demotion or a
+// suspension was honoured here and a sign-out was not; the session's row is
+// the one thing that read never looked at.
 func (s *Server) handlePairCreate(w http.ResponseWriter, r *http.Request) {
 	if !s.requireSecureRequest(w, r) {
 		return
@@ -130,7 +140,7 @@ func (s *Server) handlePairCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	caller, ok := s.requireBearer(w, r)
+	caller, ok := s.requireStandingBearer(w, r)
 	if !ok {
 		return
 	}
@@ -378,6 +388,14 @@ func (s *Server) handlePairRedeem(w http.ResponseWriter, r *http.Request) {
 // requireBearer extracts and verifies the bearer JWT against the
 // local issuer. Returns the verified claims on success; writes 401
 // and returns ok=false on failure.
+//
+// IT CHECKS THE SIGNATURE AND NOTHING ELSE. Whether the session behind the
+// token still stands -- not revoked, its person active, its token not older
+// than the person's last change of role -- is a second question, and a caller
+// of this function has to ask it: through requireStandingBearer, or through
+// sessionStands when it writes its own response (session_standing.go).
+// TestEveryBearerRouteAsksWhetherTheSessionStands fails the build on a caller
+// that does neither.
 func (s *Server) requireBearer(w http.ResponseWriter, r *http.Request) (*identity.AccessTokenClaims, bool) {
 	bearer := strings.TrimSpace(extractAuthScheme(r, "Bearer"))
 	if bearer == "" {

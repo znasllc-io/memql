@@ -11,6 +11,7 @@ import (
 	"github.com/znasllc-io/memql/component/auth"
 	"github.com/znasllc-io/memql/component/identity"
 	"github.com/znasllc-io/memql/component/identity/pat"
+	"github.com/znasllc-io/memql/component/identity/verifier"
 	webtempl "github.com/znasllc-io/memql/component/identity/web/templ"
 )
 
@@ -266,22 +267,39 @@ func (s *Server) requireUser(w http.ResponseWriter, r *http.Request) (*identity.
 		s.bounceToLoginForMe(w, r, "Your session expired", "error")
 		return nil, err
 	}
-	// A REVOKED SESSION IS NOT A VALID ONE, even though its JWT still
-	// verifies (memql#4306).
+	// A SESSION THAT NO LONGER STANDS IS NOT A VALID ONE, even though its JWT
+	// still verifies (memql#4306).
 	//
 	// Signature and expiry say the token was minted and has not aged out.
 	// Neither says the person holding it has since pressed "sign out
-	// everywhere" -- that fact lives on the session row, which is why the row
-	// exists. Without this check, "sign out everywhere" would leave every
-	// /me/* page working for the rest of the access token's life, which is
-	// precisely the reassurance somebody reaches for it to get.
+	// everywhere", lost the role the token was minted with, or been
+	// deactivated -- those facts live on the session row and the person's
+	// row, which is why sessionStanding reads them. Without this check, "sign
+	// out everywhere" would leave every /me/* page working for the rest of
+	// the access token's life, which is precisely the reassurance somebody
+	// reaches for it to get.
 	//
-	// One query per /me/* page load, on a handful of self-service pages. The
-	// mesh nodes enforce revocation by the epoch claim instead; this is the
-	// identity node's own cookie surface.
-	if s.sessionRevoked(r, raw) {
-		s.bounceToLoginForMe(w, r, "That session was signed out", "error")
-		return nil, errors.New("session revoked")
+	// Two reads by id per /me/* page load, on a handful of self-service
+	// pages. It is the same decision every other node makes about the same
+	// token (component/identity/verifier/standing.go); this is the identity
+	// node's own cookie surface making it.
+	if err := s.sessionStanding(r.Context(), claims); err != nil {
+		if verifier.StandingRefused(err) {
+			// A token older than the person's last change of role is not a
+			// session somebody signed out of; say what did happen.
+			flash := "That session was signed out"
+			if errors.Is(err, verifier.ErrTokenSuperseded) {
+				flash = "Your access changed. Sign in again to continue."
+			}
+			s.bounceToLoginForMe(w, r, flash, "error")
+			return nil, err
+		}
+		// The rows could not be read. Not a sign-out: the cookie is left
+		// alone and the page says so, and a reload works once they can be
+		// read. Serving the page on the JWT alone is what this used to do,
+		// which let a revoked session back in whenever the read failed.
+		s.renderError(w, r, http.StatusServiceUnavailable, "We couldn't check your session just now. Please try again in a moment.")
+		return nil, err
 	}
 	return claims, nil
 }
@@ -314,25 +332,53 @@ func (s *Server) bounceToLoginForMe(w http.ResponseWriter, r *http.Request, flas
 	http.Redirect(w, r, target, http.StatusSeeOther)
 }
 
-// sessionRevoked reports whether the presented bearer's session row has been
-// revoked.
+// sessionStanding asks, about a token this node verified itself, the question
+// every other node asks about the same token: is its session unrevoked, its
+// person active, and its counter not behind the person's row
+// (verifier.SessionStanding). Nil means it stands.
 //
-// FAILS OPEN, deliberately. With no store wired, or on a read error, this
-// returns false and the caller proceeds on the JWT alone -- which is exactly
-// what happened before this check existed. Failing closed would turn a
-// database blip into "everybody is signed out of their own settings page",
-// and the token is still a validly-signed, unexpired credential in that case.
-// A token with NO row is also not revoked: the row may simply predate the
-// change, or belong to a credential class that has none.
-func (s *Server) sessionRevoked(r *http.Request, bearer string) bool {
-	if s == nil || s.Store == nil || strings.TrimSpace(bearer) == "" {
-		return false
+// # It reads the session by the token's `sid`
+//
+// It was sessionRevoked(bearer), which hashed the bearer and looked the row
+// up by tokenHash. The row holds the hash of the session's FIRST access token
+// and a refresh never rewrites it, so that found the row for the cookie
+// stamped at sign-in and for nothing else: every /me/* call carrying a
+// REFRESHED bearer (which is what the page's own script sends) matched no
+// row, and a miss counted as "not revoked". `sid` is the row's id and is in
+// every token of the session.
+//
+// # What each answer does
+//
+// A refusal (verifier.StandingRefused) means the session is over for this
+// caller. Any other error means the rows could not be read, and the callers
+// treat that as neither: nobody is signed out and nobody is let in.
+//
+//   - It used to fail OPEN on a read error and on a missing row, reasoning
+//     that a database blip must not sign everybody out of their own settings
+//     page. The second half of that is still honoured -- a failed read
+//     touches no cookie. The first half was the hole: failing open means the
+//     check stops existing exactly when the database is slow.
+//   - A token with no session row is refused. Every session this service
+//     mints writes its row before the token leaves (createSessionRow), so a
+//     missing row is a session that cannot be shown not to be revoked.
+//
+// Only a person's own session token carries a session. Any other class this
+// node may be shown has no row to read and passes, as it does on every node.
+func (s *Server) sessionStanding(ctx context.Context, claims *identity.AccessTokenClaims) error {
+	if claims == nil {
+		return verifier.ErrSessionUnknown
 	}
-	row, err := s.Store.LookupAuthSessionByTokenHash(r.Context(), identity.HashSessionToken(bearer))
-	if err != nil || row == nil {
-		return false
+	if class := strings.TrimSpace(claims.Class); class != "" && class != identity.ClassUser {
+		return nil
 	}
-	return !row.RevokedAt.IsZero()
+	if s == nil || s.Store == nil {
+		return &verifier.StandingUnavailableError{Err: errors.New("no identity store wired")}
+	}
+	return verifier.SessionStanding{Source: s.Store}.Check(ctx, verifier.SessionCredential{
+		UserId:          claims.Subject,
+		SessionId:       claims.SessionId,
+		RevocationEpoch: claims.RevocationEpoch,
+	})
 }
 
 // extractUserToken accepts a token from (in priority order):

@@ -540,8 +540,36 @@ func engineOverPostgres(t *testing.T) (*memql.MemQLEngine, *sql.DB) {
 	}
 	// Standalone package tests start without the cluster's bootstrap; the
 	// store fixtures rely on its self organization.
-	if _, err := eng.Execute(seedCtx(), `insert("v1:accounts:account", id="self", payload={"name":"Test cluster","status":"active","domainStatus":"unverified"})`); err != nil {
-		t.Fatalf("seed the test cluster organization: %v", err)
+	//
+	// The database is shared with other packages of the lane, which leave
+	// owner-role people behind, and the account store refuses an ownerless
+	// self once more than one exists (account_owner_required). So an existing
+	// self is left alone, and a missing one is created with an existing active
+	// owner-role person as its owner, or one this test seeds when there is none.
+	// A context of its own: the ping's 5-second one is spent by the boot above.
+	qctx, qcancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer qcancel()
+	var haveSelf bool
+	if err := raw.QueryRowContext(qctx, `SELECT EXISTS (SELECT 1 FROM "MemoryNodes" WHERE concept='v1:accounts:account' AND id='v1:accounts:account:self')`).Scan(&haveSelf); err != nil {
+		t.Fatalf("look for the test cluster organization: %v", err)
+	}
+	if !haveSelf {
+		// The store allows one active owner-role person, so reuse one the
+		// database already holds (newest version per id, lowest id first)
+		// and seed dbtest-owner only when there is none.
+		owner := ""
+		if err := raw.QueryRowContext(qctx, `SELECT replace(id, 'v1:identity:user:', '') FROM (SELECT DISTINCT ON (id) id, payload FROM "MemoryNodes" WHERE concept='v1:identity:user' ORDER BY id, "createdAt" DESC) u WHERE payload->>'role'='owner' AND COALESCE(payload->>'active','true')<>'false' ORDER BY id LIMIT 1`).Scan(&owner); err != nil && err != sql.ErrNoRows {
+			t.Fatalf("look for an existing owner: %v", err)
+		}
+		if owner == "" {
+			owner = "dbtest-owner"
+			if _, err := eng.Execute(seedCtx(), `insert("v1:identity:user", id="dbtest-owner", payload={"displayName":"Test owner","primaryEmail":"dbtest-owner@example.test","role":"owner","active":true})`); err != nil {
+				t.Fatalf("seed the test owner: %v", err)
+			}
+		}
+		if _, err := eng.Execute(seedCtx(), `insert("v1:accounts:account", id="self", payload={"name":"Test cluster","ownerUserId":"`+owner+`","status":"active","domainStatus":"unverified"})`); err != nil {
+			t.Fatalf("seed the test cluster organization: %v", err)
+		}
 	}
 	return eng, raw
 }

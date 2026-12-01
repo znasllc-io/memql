@@ -136,7 +136,7 @@ require (
 	github.com/philhofer/fwd v1.2.0 // indirect
 	github.com/pierrec/lz4/v4 v4.1.28 // indirect
 	github.com/pion/datachannel v1.6.3 // indirect
-	github.com/pion/dtls/v3 v3.1.10 // indirect
+	github.com/pion/dtls/v3 v3.1.16 // indirect
 	github.com/pion/ice/v4 v4.4.7 // indirect
 	github.com/pion/interceptor v0.1.49 // indirect
 	github.com/pion/logging v0.2.4 // indirect
@@ -182,10 +182,11 @@ require (
 	github.com/znasllc-io/memql/component/language/dslclause v0.0.0 // indirect
 	github.com/znasllc-io/memql/component/metrics v0.0.0
 	github.com/znasllc-io/memql/component/provenance v0.0.0 // indirect
+	github.com/znasllc-io/memql/component/retention v0.0.0
 	github.com/znasllc-io/memql/docs v0.0.0 // indirect
 	github.com/znasllc-io/memql/integrations/email v0.0.0
-	go.opentelemetry.io/otel v1.45.0 // indirect
-	go.opentelemetry.io/otel/trace v1.45.0 // indirect
+	go.opentelemetry.io/otel v1.47.0 // indirect
+	go.opentelemetry.io/otel/trace v1.47.0 // indirect
 	go.uber.org/atomic v1.12.0 // indirect
 	go.uber.org/multierr v1.11.0 // indirect
 	go.uber.org/zap v1.28.0 // indirect
@@ -289,3 +290,5 @@ replace github.com/znasllc-io/memql/component/healing => ../component/healing
 replace github.com/znasllc-io/memql/component/frontdoor => ../component/frontdoor
 
 replace github.com/znasllc-io/memql/component/server => ../component/server
+
+replace github.com/znasllc-io/memql/component/retention => ../component/retention

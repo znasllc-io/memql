@@ -216,6 +216,7 @@ func readStatistics(t *testing.T, ctx context.Context, eng *memql.MemQLEngine, d
 // developerCtx is staff below the cluster owner: developer rank reaches every
 // organization's deployables as a rule, and is not the cluster owner.
 func developerCtx(userId string) context.Context {
+	registerStaff(userId, auth.RoleDeveloper)
 	ctx := auth.ContextWithAccess(context.Background(), &auth.AccessContext{UserId: userId, Role: auth.RoleDeveloper})
 	return auth.ContextWithToken(ctx, &auth.TokenInfo{Subject: userId})
 }
@@ -237,10 +238,10 @@ func accountOf(siteId string) string { return "account-" + siteId }
 // and reaches it only through the organization's group.
 func addMember(t *testing.T, eng *memql.MemQLEngine, siteId, userId string) {
 	t.Helper()
-	group := "group-" + siteId
+	group := "acct-" + accountOf(siteId)
 	q := fmt.Sprintf(`mutation writeGroupMembership(membershipId: %s, groupId: %s, userId: %s, accountId: %s, origin: "added", status: "active")`,
 		langparser.QuoteString(group+"-"+userId), langparser.QuoteString(group), langparser.QuoteString(userId), langparser.QuoteString(accountOf(siteId)))
-	if _, err := eng.Execute(auth.ContextWithInternalOrigin(operatorCtx("traffic-seeder")), q); err != nil {
+	if _, err := eng.Execute(auth.ContextWithInternalOrigin(operatorCtx(ownerOfAccount(accountOf(siteId)))), q); err != nil {
 		t.Fatalf("add %s to the organization of %s: %v", userId, siteId, err)
 	}
 }

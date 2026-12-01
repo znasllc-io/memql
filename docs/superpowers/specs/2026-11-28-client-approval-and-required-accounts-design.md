@@ -1,7 +1,7 @@
 ---
 title: Client approval for primary staff, owner replacement and required accounts
 audience: internal
-status: approved by the owner on 2026-11-28; step 1 (client approval) is built, its first half (what adds) on main since 2026-11-29 and its second half (what takes away) on 2026-11-30, not yet on main; steps 2 to 4 (replacing a client account's owner, rows with no account, required accounts) are built on the integration branch on 2026-11-30, not yet on main
+status: built. Approved by the owner on 2026-11-28; step 1's first half (what adds) reached main on 2026-11-29; step 1's second half (what takes away), steps 2 to 4 (replacing a client account's owner, rows with no account, required accounts) and the owner's Option A (D17) were finished and verified on 2026-12-01
 area: design
 owner: znas
 ---

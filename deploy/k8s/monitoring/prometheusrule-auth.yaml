@@ -40,6 +40,13 @@ spec:
               JWKS / signing-key skew or a misconfigured verifier.
               Break down by reason/surface:
               sum by (surface,reason,code)(rate(memql_auth_rejects_total{namespace="memql"}[5m])).
+              The reasons session_revoked, session_unknown, person_inactive
+              and token_revoked are refusals of a real session that no longer
+              stands (a revoked session, a deactivated person, a token older
+              than a change of role), not a key skew: a rise in those alone
+              means clients are retrying with a session that is over.
+              revocation_check_error with code Unavailable means the nodes
+              could not read the session rows.
               See memql#1523.
 
         # Unknown-kid specifically: a verifier holds no key for a token's

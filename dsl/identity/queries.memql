@@ -680,11 +680,12 @@ query authSession authSessionByPreviousRefreshTokenHash {
 // inbound refresh token and runs this query to find the matching
 // session row, then runs idle / max-age / theft-detection checks.
 //
-// This is distinct from authSessionByTokenHash (which keys off
-// the access-token hash for revocation middleware) because the
+// This is distinct from authSessionByTokenHash (which keys off the
+// hash of the session's first access token, for logout) because the
 // access-token hash and refresh-token hash live in different fields:
-//   tokenHash         -- access (bearer) token hash, set at session
-//                        creation, never rotates.
+//   tokenHash         -- hash of the FIRST access (bearer) token, set
+//                        at session creation, never rotates. It does
+//                        not identify the session for a later token.
 //   refreshTokenHash  -- refresh token hash, rotates on every
 //                        successful /auth/refresh call.
 //
@@ -710,22 +711,88 @@ query authSession authSessionByRefreshTokenHash {
   shape   authSessionFull
 }
 
+// ---- authSessionByIdSystem ----
+
+// authSessionByIdSystem - Read one session by its id, for the standing check
+// ===========================================================================
+//
+// THE READ EVERY VERIFIED REQUEST MAKES. A person's access token names its
+// session in the `sid` claim, and `sid` is this row's id for the whole life
+// of the session: a refresh mints a new token and keeps the id. So "has this
+// session been revoked" is asked by id, wherever a token is accepted
+// (component/identity/verifier/standing.go).
+//
+// It used to be asked by the bearer's hash (authSessionByTokenHash below).
+// The row records the hash of the session's FIRST access token only and a
+// refresh never rewrites it, so every later token matched no row and a
+// revoked session kept working until its token expired.
+//
+// A filter on `row.id` is a one-row read: it is answered through
+// memql_latest_node and plans no chunk of the hypertable, so it is cheaper
+// than the hash lookup it replaces and its cost does not grow with the number
+// of sessions.
+//
+// @serverOnly, for userByIdSystem's reason. It runs before there is an actor
+// (it is part of deciding whether the request has one), so it cannot be
+// scoped to actor.userId, and a by-id read of somebody's session must not be
+// reachable from the wire. Its caller is the identity store, which stamps
+// internal origin for this one read.
+//
+// THE SHAPE IS THE HASH-FREE ONE. The check reads revokedAt and nothing else,
+// so the query names authSessionAdminSummary, which carries none of the three
+// token digests. A @serverOnly read never reaches a wire and its Go caller
+// reads the row itself, so today the shape decides nothing; it is chosen so
+// that if the gate were ever lifted, this read would not hand out the digests
+// the refresh path looks sessions up by.
+//
+// Intentionally does NOT filter on revokedAt: a revoked row is exactly the
+// row the check has to find.
+//
+// Arguments:
+//   sessionId (string) - the token's `sid`, bare or canonical
+//
+// Returns:
+//   Zero or one session row, in authSessionAdminSummary shape.
+//
+
+/// Returns the auth session with this id, revoked or not -- SERVER-SIDE ONLY, no caller scoping.
+///
+/// The read behind the check that a verified token's session still stands: every node makes it,
+/// by the token's `sid`, before a request is given an identity at all. Scoping it to actor.userId
+/// is not the fix, for userByIdSystem's reason: it runs while the request is still being decided,
+/// so there is no actor yet for a filter to compare against, and an actor.userId term would match
+/// nothing and refuse every session in the cluster. A by-id read of anybody's session must not be
+/// on the wire either, so @serverOnly bars it by name; its one caller is the identity store, which
+/// stamps internal origin for this read alone.
+@serverOnly
+query authSession authSessionByIdSystem {
+  args {
+    sessionId  string!
+  }
+  filter  row => row.id == args.sessionId
+  shape   authSessionAdminSummary
+}
+
 // ---- queries/v1/identity/authSessionByTokenHash.memql ----
 
 // authSessionByTokenHash - Look up a bearer-token session by token hash
 // ======================================================================
 //
-// Hot path: the auth middleware hashes the inbound bearer token and
-// runs this query to decide whether the row has been revoked. Returns
-// the latest version of the row (append-only semantics) including
-// revokedAt; the caller branches on the timestamp. Read through
-// memory_nodes_auth_session_hash_lookup_idx, so its cost does not grow
-// with the number of sessions (component/memql payloadLookups).
+// NOT THE REVOCATION CHECK ANY MORE. The row holds the hash of the session's
+// FIRST access token and a refresh never rewrites it, so this finds a session
+// only for that one token. The check that a session still stands reads the
+// row by id (authSessionByIdSystem above).
+//
+// What still calls it is the one caller that holds a token it cannot trust
+// the claims of: identity's logout, which revokes by the first-party cookie
+// even after that cookie's token has expired
+// (component/identity/http/logout.go). The sign-in that sets that cookie
+// stamps it with the session's first token and a refresh never rewrites it,
+// so the hash matches. Read through memory_nodes_auth_session_hash_lookup_idx.
 //
 // Intentionally does NOT filter on isActiveRecord -- a revoked row
-// is still the row we need to find so the middleware can refuse the
-// token. The authSession concept carries no `deleted` field, so there
-// is no tombstone state to exclude.
+// is still the row the caller needs to find. The authSession concept
+// carries no `deleted` field, so there is no tombstone state to exclude.
 //
 // Arguments:
 //   tokenHash (string) - SHA-256 hex digest (lowercase) of the bearer token

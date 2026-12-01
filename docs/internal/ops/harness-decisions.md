@@ -5808,8 +5808,11 @@ Two fine-grained terms are intersected by id, which can only add candidates.
 
 **Kept as indexes.** The work journal and the sign-in session lookups. Seven
 hand-written statements read journal versions exactly (retention's delete
-guards among them), and the revocation check lets a request through when it
-finds no row; a missed entry there would be a wrong answer, not a slow one.
+guards among them), and the revocation check let a request through when it
+found no row; a missed entry there would be a wrong answer, not a slow one.
+(Since 2026-12-01 the revocation check reads the session by the id its token
+carries and no longer uses this lookup. Logout still does, and a missed entry
+there leaves a session unrevoked, so the index stays.)
 
 **Rejected.** Keeping the indexes and merging chunks (no help for writes or for
 index builds that strand rollouts, and it erodes); a table of each row's current
@@ -5988,6 +5991,17 @@ owner chose an expiring exception.
   skipping the scan.
 - **Stop condition.** Remove the entry once a fixed picomatch is adopted. The
   date forces the decision by 2026-12-01 if none is published.
+- **Outcome (2026-12-01).** No fixed picomatch was published. GitHub withdrew
+  GHSA-fc5q-39xc-vjpf on 2026-11-18 (`withdrawn_at` is set; the record keeps
+  `<= 4.0.7` and no patched version, so the API still looks unfixed). The
+  registry reports nothing for picomatch 4.0.7, and `npm-audit.py` reads
+  exceptions and their dates only when `npm audit` reports a finding, so the
+  entry was already unused and its expiry changed nothing: against the live
+  registry every lockfile passed with no waiver, with `--today 2026-12-02` and
+  with an empty list. The owner had the entry removed on its expiry date. The
+  file ships as `[]` and the mechanism stays for the next advisory that has no
+  fix; a re-published picomatch advisory fails the audit until the owner
+  decides again.
 - **Tests.** `TestNPMAuditWaivesOnlyListedUnexpiredDevelopmentAdvisories`
   (waived; expired on the date; reaching a shipped dependency; an unlisted
   second advisory; a malformed file) and `TestNPMAuditExceptionsFileIsWellFormed`.

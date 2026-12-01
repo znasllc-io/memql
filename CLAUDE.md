@@ -1077,6 +1077,19 @@ private key. `MEMQL_IDENTITY_VERIFIER_BASE_URL` configures the verifier,
 - **Enrolment tokens** (`mql_enr_<43>`, memql#3408): single-use, TTL'd,
   authorizing exactly ONE action (register a passkey as the named user).
   `GET /enroll` renders; the ceremony presents `Authorization: Enrolment <token>`.
+- **A person's token is checked against two rows wherever it is accepted**
+  (2026-12-01): the session by the token's `sid` (never by the bearer's hash:
+  the row holds the FIRST token's hash only), and the person by `sub`, who must
+  be active with the token's `revocation_epoch` not behind the row's
+  `revocationEpoch`. The check is installed ONCE, on the `Verifier`
+  (`app.adoptVerifier`, `verifier.SessionStanding`), so stream open, in-stream
+  rotation, the HTTP middleware and the MCP endpoint cannot skip it, and **a
+  verifier with none refuses every person**. Rows that say no answer
+  `Unauthenticated` / 401; rows that cannot be read answer `Unavailable` / 503
+  and never admit. An open stream is re-checked every five minutes and ended
+  by the server. A refresh refuses a deactivated person (`person_inactive`).
+  **Key any new session lookup by `sid`.**
+  [Session revocation](docs/public/operate/auth/access-model.md#session-revocation).
 - **The admin web app is gone.** `/admin/*` keeps the sign-in pages and a
   `410 Gone` root; the screens live in MemQL OS over `IdentityAdminMsg`
   (`component/identity/adminops`). `DeployControlService` exists only on the

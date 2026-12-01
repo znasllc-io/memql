@@ -207,6 +207,30 @@ what a magic-link first sign-in calls. Reusing them is the point — a federated
 cluster must not grow a second, subtly different definition of what a user row
 or a session is.
 
+**Every outcome of the callback is a redirect.** The browser arrived there by a
+redirect from the provider, with a spent code in its address bar, so it is
+always sent on:
+
+| Outcome | Where the browser goes |
+|---|---|
+| Signed in, and an identity page had asked for the sign-in (`/device`, `/me/*`) | back to that page: it parked its own path in the post-login cookie before sending the person to `/login` |
+| Signed in, nothing asked | the cluster's shell, `https://os.<domain>/`; or `/me` when the shell's origin cannot be named |
+| Refused, or the provider or the session mint failed | `/login?oidc_error=<reason>` |
+
+This is the same landing a magic-link sign-in with no application behind it
+uses. The destination is never read from the callback's own query string,
+which the provider's redirect supplies: only from the same-origin cookie, or
+from this server's configuration. A sign-in an application started (an
+`/authorize` for a registered client) lands on the shell too. It is not sent
+back to that application from here, because the round trip through the
+provider carries no client of ours; the session cookie it leaves is what
+`/authorize` reads, so the application's next attempt completes with no
+second ceremony.
+
+(A successful sign-in used to write no response at all. The session was
+started, its cookies were set, and the browser was left on an empty page at
+the callback URL.)
+
 **The registration mode still decides whether a new person may be created.** A
 federated sign-in is not a way around `invite_only`: under any mode other than
 `directory`, the ordinary policy runs with no invitation, so a cluster that
@@ -223,4 +247,6 @@ appears in its logs. **Lax rather than Strict is load-bearing**: the callback is
 a top-level navigation from the provider's origin, and Strict withholds the
 cookie on exactly that, which would fail every sign-in with what looks like an
 attack. The cookie is cleared on every outcome; a verifier that outlives its use
-is a second chance at a code that should have one.
+is a second chance at a code that should have one. The clearing header is set
+before the redirect is written, which is what makes that true: one added
+afterwards is never sent.

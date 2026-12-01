@@ -68,6 +68,8 @@ func newRoleFloorDeviceServer(t *testing.T, clientId, role string) (*Server, *fa
 	if err != nil {
 		t.Fatalf("new web server: %v", err)
 	}
+	// The approver is a person with a live session; the floor is what varies.
+	srv.Store = standingStore()
 	adapter := &fakeDeviceAdapter{
 		row: &devicecode.Row{
 			ID:              "v1:identity:deviceCode:dc-floor",
@@ -297,6 +299,9 @@ func newSSOFloorServer(t *testing.T, role string) (*Server, string, *capturingAu
 	audit := &capturingAudit{}
 	srv.mlAudit = audit
 	srv.meTokens = &MeTokens{Issuer: iss}
+	// The fast path mints only for a session that still stands; this
+	// fixture's stands (standing_fixture_test.go).
+	srv.Store = standingStore()
 	srv.SetMintSSOAuthCode(func(_ context.Context, _ MintSSOAuthCodeInput) (MintSSOAuthCodeResult, error) {
 		return MintSSOAuthCodeResult{Code: "sso-code-1"}, nil
 	})

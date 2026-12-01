@@ -95,6 +95,7 @@ COPY component/planner/go.* ./component/planner/
 COPY component/pipelines/go.* ./component/pipelines/
 COPY component/procedure/go.* ./component/procedure/
 COPY component/provenance/go.* ./component/provenance/
+COPY component/retention/go.* ./component/retention/
 COPY component/router/go.* ./component/router/
 COPY component/safety/go.* ./component/safety/
 COPY component/secret/go.* ./component/secret/
