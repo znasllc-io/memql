@@ -631,6 +631,103 @@ func TestThePassSaysWhatItDid(t *testing.T) {
 	require.NotContains(t, logs.String(), "client boundary pass ran")
 }
 
+// clientApprovalAudits is the payloads of every audit event a run of the pass
+// wrote, oldest first.
+func clientApprovalAudits(t *testing.T, e *MemQLEngine) []map[string]any {
+	t.Helper()
+	var rows []memorynodes.MemoryNode
+	require.NoError(t, e.database().NewSelect().Model(&rows).Where("concept = ?", conceptIdentityAuditEvent).
+		Where("payload->>'action' = ?", clientApprovalAuditAction).OrderExpr(`"createdAt" ASC`).Scan(context.Background()))
+	out := make([]map[string]any, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, accountRowPayload(row))
+	}
+	return out
+}
+
+// withoutTheRunsAudit is ids, the rows a run wrote, less its one audit event:
+// the plan is what the run wrote to accounts and memberships, and the audit is
+// the record of the run (TestARunRecordsWhoRanItAndWhatItChanged).
+func withoutTheRunsAudit(t *testing.T, ids []string) []string {
+	t.Helper()
+	out, audits := []string{}, 0
+	for _, id := range ids {
+		if strings.HasPrefix(id, conceptIdentityAuditEvent+":") {
+			audits++
+			continue
+		}
+		out = append(out, id)
+	}
+	require.Equal(t, 1, audits, "the run wrote %d audit events, want one: %v", audits, ids)
+	return out
+}
+
+// WHO RAN IT (Task FX1, Task B11's concern 7). A run that commits writes one
+// audit event of the decision kind in its own transaction: the cluster owner
+// who ran it, and what it changed in the counts its log line gives. The
+// preview, a run after the run, and a run that did not commit write none.
+func TestARunRecordsWhoRanItAndWhatItChanged(t *testing.T) {
+	e, _, _ := boundaryFixture(t)
+	seedPrincipal(t, e, "dev", auth.RoleDeveloper)
+	seedPrincipal(t, e, "dev2", auth.RoleDeveloper)
+	seedPrincipal(t, e, "adm", auth.RoleAdmin)
+	plantAccountSite(t, e, "fx1-audit", "dev", "client")
+	plantClientMembership(t, e, "dev2", "active", "viewer")
+	seedAccountOwnedBy(t, e, "adm", auth.RoleAdmin, "built", "Built")
+	owner := ownSession(t, e, "primary-owner", auth.RoleOwner)
+
+	_, err := e.PreviewClientBoundaryPass(owner)
+	require.NoError(t, err)
+	require.Empty(t, clientApprovalAudits(t, e), "the preview recorded a run")
+
+	// A run that fails at its last write, the completion record, records
+	// nothing: the audit event commits with the run or not at all.
+	ctx := context.Background()
+	_, err = e.database().ExecContext(ctx, `ALTER TABLE client_boundary_state ADD CONSTRAINT client_boundary_test_refusal CHECK (pass_completed_at IS NULL)`)
+	require.NoError(t, err)
+	_, done, err := e.RunClientBoundaryPass(owner)
+	require.Error(t, err)
+	require.False(t, done)
+	require.Empty(t, clientApprovalAudits(t, e), "a run that did not commit left its audit event behind")
+	_, err = e.database().ExecContext(ctx, `ALTER TABLE client_boundary_state DROP CONSTRAINT client_boundary_test_refusal`)
+	require.NoError(t, err)
+
+	_, done, err = e.RunClientBoundaryPass(owner)
+	require.NoError(t, err)
+	require.True(t, done)
+	audits := clientApprovalAudits(t, e)
+	require.Len(t, audits, 1)
+	audit := audits[0]
+	require.Equal(t, "admin", audit["category"])
+	require.Equal(t, clientApprovalAuditAction, audit["action"])
+	require.Equal(t, conceptIdentityUser+":primary-owner", audit["actorUserId"])
+	require.Equal(t, "primary-owner@example.test", audit["actorEmail"])
+	require.Equal(t, "owner", audit["actorRole"])
+	require.Equal(t, "account", audit["targetType"])
+	require.Equal(t, "self", audit["targetId"])
+	require.Equal(t, "success", audit["outcome"])
+	require.NotEmpty(t, audit["occurredAt"])
+	require.Equal(t, map[string]any{
+		"primaryOwnerNamed":              false,
+		"accountsMovedToThePrimaryOwner": float64(1),
+		"membershipsMadeToCount":         float64(1),
+		"peoplePlaced":                   float64(1),
+		"noticesWritten":                 float64(1),
+	}, audit["detail"], "the counts the run's log line gives")
+	keys := make([]string, 0, len(audit))
+	for key := range audit {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	require.Equal(t, []string{"action", "actorEmail", "actorRole", "actorUserId", "category", "detail", "occurredAt", "outcome", "targetId", "targetType"}, keys,
+		"the audit names who ran it and what changed in counts, never who was placed")
+
+	_, done, err = e.RunClientBoundaryPass(owner)
+	require.NoError(t, err)
+	require.True(t, done)
+	require.Len(t, clientApprovalAudits(t, e), 1, "a run after the run recorded another")
+}
+
 // ---------------------------------------------------------------------------
 // The placement as the cluster owner's action: previewed, then run (Task B11 of
 // docs/superpowers/plans/2026-11-28-client-approval-step-1.md). The preview and
@@ -766,14 +863,15 @@ func TestThePreviewWritesNothingAndTheRunDoesWhatItShowed(t *testing.T) {
 	require.True(t, done)
 	require.Equal(t, plan, answer, "the run answers what it wrote, which is what the preview showed")
 
-	// The stored rows are exactly the plan: these rows and no other got a version.
+	// The stored rows are exactly the plan: these rows and no other got a
+	// version, besides the run's one audit event.
 	require.Equal(t, []string{
 		conceptAccount + ":built",
 		conceptAccount + ":client",
 		conceptIdentityGroupMembership + ":acct-built-dev",
 		conceptIdentityGroupMembership + ":acct-client-dev2",
 		conceptIdentityGroupMembership + ":acct-client-dev3",
-	}, changedSince(before, newestVersions(t, e)))
+	}, withoutTheRunsAudit(t, changedSince(before, newestVersions(t, e))))
 	require.Equal(t, "primary-owner", rowOwner(t, e, conceptAccount, "built"))
 	p, _ := membershipPayload(t, e, "acct-built", "dev")
 	require.Equal(t, membershipOriginBoundary, p["origin"])
@@ -827,7 +925,7 @@ func TestThePassGivesAnOwnerlessClientAccountToThePrimaryOwner(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, done)
 	require.Equal(t, plan, answer)
-	require.Equal(t, []string{conceptAccount + ":orphan"}, changedSince(before, newestVersions(t, e)), "only the account row changes")
+	require.Equal(t, []string{conceptAccount + ":orphan"}, withoutTheRunsAudit(t, changedSince(before, newestVersions(t, e))), "only the account row changes")
 	require.Equal(t, "primary-owner", rowOwner(t, e, conceptAccount, "orphan"))
 	require.NotEqual(t, revision, accessRevisionOf(t, e, "orphan"), "an open Accounts screen must not save over the pass")
 	require.Equal(t, auth.AccountOwner, boundaryState(t, e, "orphan").inAccount("primary-owner"))
@@ -937,6 +1035,7 @@ func TestTwoReplicasRunItOnce(t *testing.T) {
 		}
 	}
 	require.Equal(t, 1, worked, "exactly one call does the work")
+	require.Len(t, clientApprovalAudits(t, e), 1, "and one audit event records it")
 	require.Equal(t, 1, boundaryMembershipVersions(t, e, "acct-client", "dev"), "the placement has one version")
 	require.Equal(t, 2, boundaryMembershipVersions(t, e, "acct-client", "dev2"), "the planted row and one new version")
 	require.Len(t, boundaryNotices(t, e), 1)
@@ -1121,7 +1220,7 @@ func TestThePassJudgesAPersonByTheirNewestRow(t *testing.T) {
 	_, done, err := e.RunClientBoundaryPass(context.Background())
 	require.NoError(t, err)
 	require.True(t, done)
-	require.Empty(t, changedSince(before, newestVersions(t, e)), "a row was written for somebody the account removed")
+	require.Empty(t, withoutTheRunsAudit(t, changedSince(before, newestVersions(t, e))), "a row was written for somebody the account removed")
 	require.Equal(t, auth.AccountRole(""), boundaryState(t, e, "client").inAccount("dev"))
 	require.Equal(t, auth.AccountRole(""), boundaryState(t, e, "client").inAccount("dev2"))
 }

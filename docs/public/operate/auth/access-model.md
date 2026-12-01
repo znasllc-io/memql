@@ -1213,6 +1213,14 @@ row is repaired. The preview cannot see this coming: it shows such a place as
 one that starts to count. A row written through the engine carries a role the concept
 declares, or none.
 
+A run that completes the pass records it in the audit trail in the same
+transaction: one `client_approval_run` event (category `admin`, target the
+primary account) naming the cluster owner who ran it, with what it changed in
+counts and no other person's name. The preview, a run that found the pass done,
+a run another node was making and a run that did not commit record nothing
+(`TestARunRecordsWhoRanItAndWhatItChanged`,
+`TestARunOfClientApprovalIsAuditedOnce`).
+
 On a cluster with nobody to give a client account to (the primary account
 names nobody and there is no single active owner, or it names somebody who is
 not an active user holding the owner role) the plan is Blocked with one
