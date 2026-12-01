@@ -181,14 +181,17 @@ func (r *processingRateState) takeTranscript(saveBytes int, now time.Time) (sequ
 
 // takeProcessingPublication spends one of the room's publications for this second, and, for
 // a transcript segment to be saved (saveBytes > 0), takes its receive sequence in the same
-// rate-row write (takeTranscript): sequence 0 and limited when the call reached a bound.
-// Called under the cross-replica room gate, with a version fence as a second guard. Failed
-// sends and partial writes can spend quota, or leave a sequence unused, but never expand
-// either. A refused (rate-limited) publication takes no sequence.
-func (s *Store) takeProcessingPublication(ctx context.Context, owner string, j *processingJournal, now time.Time, saveBytes int) (sequence int64, limited bool, err error) {
+// rate-row write (takeTranscript). When the call has reached a bound the sequence is 0 and
+// limitAt is the moment the rate row recorded reaching it (transcriptLimitAt), which the
+// limit gap is noted at: a publication whose note failed leaves the row's moment, so a later
+// one notes the gap at when the bound was reached rather than at its own time. limitAt is zero
+// otherwise. Called under the cross-replica room gate, with a version fence as a second guard.
+// Failed sends and partial writes can spend quota, or leave a sequence unused, but never
+// expand either. A refused (rate-limited) publication takes no sequence.
+func (s *Store) takeProcessingPublication(ctx context.Context, owner string, j *processingJournal, now time.Time, saveBytes int) (sequence int64, limitAt time.Time, err error) {
 	r, e := s.processingRate(ctx, owner, j.SiteID, j.RoomID)
 	if e != nil {
-		return 0, false, e
+		return 0, time.Time{}, e
 	}
 	if r == nil {
 		r = &processingRateState{SiteID: j.SiteID, RoomID: j.RoomID}
@@ -201,12 +204,15 @@ func (s *Store) takeProcessingPublication(ctx context.Context, owner string, j *
 		count = r.Count
 	}
 	if count < 0 || count >= 16 {
-		return 0, false, accountRefusal("processing_rate_limited")
+		return 0, time.Time{}, accountRefusal("processing_rate_limited")
 	}
 	r.Second, r.Count = now.Unix(), count+1
-	sequence, limited = r.takeTranscript(saveBytes, now)
+	sequence, limited := r.takeTranscript(saveBytes, now)
 	if e = s.saveProcessingRate(ctx, owner, r, now); e != nil {
-		return 0, false, e
+		return 0, time.Time{}, e
 	}
-	return sequence, limited, nil
+	if limited {
+		limitAt = r.TranscriptLimitAt
+	}
+	return sequence, limitAt, nil
 }

@@ -335,6 +335,38 @@ func TestNothingIsSavedOutsideTheRules(t *testing.T) {
 		require.Len(t, gapsOf(t, cw, room), 1, "the limit is noted once")
 		require.True(t, limitAt.Equal(rateOf(t, cw, room).TranscriptLimitAt), "the moment is recorded once")
 	})
+
+	t.Run("a bound whose first note failed", func(t *testing.T) {
+		cw, _, host, start, _ := transcribedProcessingFixture(t, 30)
+		if cw == nil {
+			return
+		}
+		ctx := context.Background()
+		room := start.Call.ID
+		hostID := admissionOf(t, cw, host)
+		cw.media.setPresent(room, person(hostID, microphone("TR_host_mic")))
+		b := captureLease(t, cw.svc, cw, room, "")
+		mic := leasedTrack(t, b, "TR_host_mic")
+		out, err := publishUnder(cw.svc, cw, b, spoken(b, mic, 0, 16000))
+		requirePublished(t, out, err, "within the bounds")
+
+		// A publication reached the bound and its rate row recorded when, but the limit gap
+		// it went on to note was not written. A later limited publication notes the gap at
+		// the moment the bound was reached, not at its own time.
+		reached := cw.clock.Now()
+		r := rateOf(t, cw, room)
+		r.TranscriptSequence, r.TranscriptLimitAt = callrules.TranscriptSegmentLimit, reached
+		cw.clock.Advance(time.Second)
+		require.NoError(t, cw.svc.store.saveProcessingRate(ctx, cw.owner, &r, cw.clock.Now()))
+		require.Empty(t, gapsOf(t, cw, room))
+		cw.clock.Advance(15 * time.Second)
+		out, err = publishUnder(cw.svc, cw, b, spoken(b, mic, 16000, 32000))
+		requirePublished(t, out, err, "past the bound the caption is still broadcast")
+		gaps := gapsOf(t, cw, room)
+		require.Len(t, gaps, 1)
+		require.Equal(t, "limit", gaps[0].Kind)
+		requireStamp(t, reached, gaps[0].From, "the limit gap records when the bound was reached")
+	})
 }
 
 // TestHostStopsTranscription: design section 1, "the host can stop transcription, never start
@@ -470,6 +502,40 @@ func TestPausesAreNoted(t *testing.T) {
 		requireStamp(t, grantedAt, gaps[0].To, "and ends at the grant")
 		w.run(40 * time.Second)
 		require.Len(t, gapsOf(t, cw, room), 1, "renewals that keep the room covered note nothing more")
+	})
+
+	t.Run("over capacity", func(t *testing.T) {
+		cw, _, host, start, _ := transcribedProcessingFixture(t, 30)
+		if cw == nil {
+			return
+		}
+		ctx := context.Background()
+		room := start.Call.ID
+		hostID := admissionOf(t, cw, host)
+		cw.media.setPresent(room, person(hostID, microphone("TR_host_mic")))
+		w := &transcriptWorker{t: t, cw: cw, svc: cw.svc, room: room}
+		w.poll()
+		require.NotEmpty(t, w.held.LeaseID)
+
+		// Five seconds in, the worker has no capacity for the room (maxTracks 0) and keeps
+		// asking for thirty seconds while the host speaks; then it has room again.
+		cw.clock.Advance(5 * time.Second)
+		overFrom := cw.clock.Now()
+		leaseID := w.held.LeaseID
+		for step := 0; step < 3; step++ {
+			_, err := cw.svc.processingLease(ctx, cw.ref, room, "operator", leaseID, false, 0)
+			require.ErrorContains(t, err, "processing_capacity")
+			leaseID = ""
+			cw.clock.Advance(10 * time.Second)
+		}
+		w.held = processingBundle{}
+		w.poll()
+		require.Equal(t, []string{"TR_host_mic"}, leasedIDs(w.held))
+		gaps := gapsOf(t, cw, room)
+		require.Len(t, gaps, 1, "the time over capacity is a pause")
+		require.Equal(t, "paused", gaps[0].Kind)
+		requireStamp(t, overFrom, gaps[0].From, "from the refusal that revoked the lease, not the revoked lease's expiry")
+		requireStamp(t, cw.clock.Now(), gaps[0].To, "to the grant")
 	})
 
 	t.Run("the first lease comes late", func(t *testing.T) {
@@ -645,6 +711,39 @@ func TestSessionCarriesTranscriptStatus(t *testing.T) {
 		mine, err = cw.svc.SessionCall(ctx, host)
 		require.NoError(t, err)
 		require.Equal(t, completeHistory(t, cw, host).Calls[0].ID, mine.Transcript.HistoryID)
+	})
+
+	t.Run("booked", func(t *testing.T) {
+		cw, k := transcribedFixture(t, "transcript-session-booked")
+		if cw == nil {
+			return
+		}
+		ctx := context.Background()
+		booked, err := cw.svc.Schedule(ctx, *k.result.Session, callrules.ScheduleRequest{Start: cw.clock.Now().Add(time.Hour), Minutes: 30, Title: "Transcribed", QuoteID: transcribedQuoteID(t, cw, k, true), IdempotencyKey: "transcript-session-book-0001"})
+		require.NoError(t, err)
+		cw.advanceTo(booked.Start)
+		joined, host, err := cw.svc.Join(ctx, cw.ref, k.result.Session, callrules.JoinBody{HostToken: booked.HostToken, Name: "Host", Confirm: agreed})
+		require.NoError(t, err)
+		require.Equal(t, callrules.OutcomeAdmit, joined.Outcome)
+		res, guest, err := cw.svc.Join(ctx, cw.ref, nil, callrules.JoinBody{Token: booked.GuestToken, Name: "Guest", Confirm: agreed})
+		require.NoError(t, err)
+		require.Equal(t, callrules.OutcomeWait, res.Outcome, "a booked call opens locked")
+		require.NoError(t, cw.act(host, callrules.HostAdmit, guest.SeatID))
+		in, err := cw.svc.Queue(ctx, guest)
+		require.NoError(t, err)
+		require.Equal(t, callrules.OutcomeAdmit, in.Outcome)
+
+		// A booked call's history entries are keyed by its booking, not its room: the
+		// session names that entry for each reader.
+		for name, sess := range map[string]callrules.Session{"host": host, "guest": guest} {
+			c, err := cw.svc.SessionCall(ctx, sess)
+			require.NoError(t, err, name)
+			require.NotNil(t, c.Transcript, name)
+			require.Equal(t, "on", c.Transcript.Status, name)
+			page := completeHistory(t, cw, sess)
+			require.Len(t, page.Calls, 1, name)
+			require.Equal(t, page.Calls[0].ID, c.Transcript.HistoryID, "%s: the booked call's own history entry", name)
+		}
 	})
 
 	t.Run("untranscribed", func(t *testing.T) {

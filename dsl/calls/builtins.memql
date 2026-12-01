@@ -149,13 +149,14 @@ builtin callsApplyMediaEvent {
 }
 
 /// Trusted operator only, refused inside runs. Returns an ephemeral 30-second
-/// room-wide subscribe-only sampler token and an exact consented track allowlist.
-/// Worker must filter publication SID AND participant identity. Renew with leaseId;
-/// reset with the owned live leaseId after reconnect to advance every track epoch.
+/// room-wide subscribe-only sampler token and an exact allowlist of the tracks with
+/// processing authority. Worker must filter publication SID AND participant identity.
+/// Renew with leaseId; reset with the owned live leaseId after reconnect to advance
+/// every track epoch.
 @sdk
 @executor("integration.calls.processingLease")
 @requiresCapability("execute", "app:deployables/calls")
-@description("Acquire or renew a trusted processing lease for a configured Insights call. Cluster owner only, outside runs; consent required, family calls excluded. Token grants room-wide subscription, exact track filtering remains the trusted worker's obligation. No media or tokens are journalled.")
+@description("Acquire or renew a trusted processing lease for a configured Insights call. Cluster owner only, outside runs; a microphone needs the call's transcription and its seat's join agreement, a camera or screen its seat's safety consent; family calls excluded. Token grants room-wide subscription, exact track filtering remains the trusted worker's obligation. No media or tokens are journalled.")
 builtin callsProcessingLease {
  siteId string!
  roomId string!
@@ -165,11 +166,12 @@ builtin callsProcessingLease {
 }
 
 /// Trusted operator only, refused inside runs. Exact lease/epoch/consent/source
-/// authority is rechecked before ephemeral server-origin data publication.
+/// authority is rechecked before server-origin data publication. A transcribed call's
+/// accepted transcript segments are saved; every other result stays ephemeral.
 @sdk
 @executor("integration.calls.processingPublish")
 @requiresCapability("execute", "app:deployables/calls")
-@description("Publish one bounded attributed ephemeral processing result under a current trusted lease. Reject stale consent, track or admission generations. No transcript or model observation storage; observations are not age or legal findings.")
+@description("Publish one bounded attributed processing result under a current trusted lease. Reject stale consent, track or admission generations. A transcribed call's accepted transcript segments are saved until the transcript is deleted; every other result stays ephemeral, and no model observation is stored; observations are not age or legal findings.")
 builtin callsProcessingPublish {
  siteId string!
  roomId string!
@@ -182,7 +184,7 @@ builtin callsProcessingPublish {
 @sdk
 @executor("integration.calls.processingRooms")
 @requiresCapability("execute", "app:deployables/calls")
-@description("List at most 100 eligible open rooms with current participant processing consent for one configured site. Trusted operator only, outside runs. No media credentials or participant data.")
+@description("List at most 100 eligible open rooms for one configured site in which an admitted participant has something to process: speech in a transcribed call, or a camera or screen with safety consent. Trusted operator only, outside runs. No media credentials or participant data.")
 builtin callsProcessingRooms {
  siteId string!
 }

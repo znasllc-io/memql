@@ -781,7 +781,7 @@ QueryClient.prototype.callsPolicySet = function (this: QueryClient, args: CallsP
   return this.executeNamed("callsPolicySet", buildCallsPolicySet(args), opts);
 };
 
-/** Trusted operator only, refused inside runs. Returns an ephemeral 30-second room-wide subscribe-only sampler token and an exact consented track allowlist. Worker must filter publication SID AND participant identity. Renew with leaseId; reset with the owned live leaseId after reconnect to advance every track epoch. */
+/** Trusted operator only, refused inside runs. Returns an ephemeral 30-second room-wide subscribe-only sampler token and an exact allowlist of the tracks with processing authority. Worker must filter publication SID AND participant identity. Renew with leaseId; reset with the owned live leaseId after reconnect to advance every track epoch. */
 export interface CallsProcessingLeaseArgs {
   siteId: string;
   roomId: string;
@@ -810,7 +810,7 @@ QueryClient.prototype.callsProcessingLease = function (this: QueryClient, args: 
   return this.executeNamed("callsProcessingLease", buildCallsProcessingLease(args), opts);
 };
 
-/** Trusted operator only, refused inside runs. Exact lease/epoch/consent/source authority is rechecked before ephemeral server-origin data publication. */
+/** Trusted operator only, refused inside runs. Exact lease/epoch/consent/source authority is rechecked before server-origin data publication. A transcribed call's accepted transcript segments are saved; every other result stays ephemeral. */
 export interface CallsProcessingPublishArgs {
   siteId: string;
   roomId: string;

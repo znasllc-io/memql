@@ -270,9 +270,12 @@ type transcriptSpan struct{ from, to time.Time }
 // merged and in order. A seat in the call now counts from its admission (JoinedAt) while it
 // has speech authority now (seatAuthorities); a seat that has left counts from its admission to
 // its leaving when its latest join recorded the agreement and its Callkey is a reader -- the
-// authority it had while there, whatever withdrew it since. KNOWN LIMITATION: a seat row keeps
-// only its latest stint, so an earlier stint of a seat that rejoined is not seen; a waiting
-// seat never admitted counts nothing.
+// authority it had while there, whatever withdrew it since. KNOWN LIMITATIONS: a seat row
+// keeps only its latest stint, so an earlier stint of a seat that rejoined is not seen; a seat
+// still in the call that lost its speech authority before the grant (its sign-in or grant was
+// revoked, say) contributes no span for the outage, though it could have been transcribed for
+// part of it, because authority is judged as it stands now; and a waiting seat never admitted
+// counts nothing.
 func speechSpans(seats []seatRow, authority map[string]seatAuthority, t *transcriptState, from, to time.Time) []transcriptSpan {
 	var spans []transcriptSpan
 	for _, seat := range seats {

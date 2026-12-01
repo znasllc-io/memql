@@ -1987,8 +1987,11 @@ write), and past 100 gaps a new pause merges into the last one. Regression tests
 `TestTranscriptGapsAreNotedOnceAndBounded`; the routes in
 `component/server/calls_transcript_handler_test.go`. Known limitations: a seat row
 keeps only its latest stint, so an earlier stint of a seat that rejoined during an
-outage is not counted in a pause; and an outage that lasts until the call ends is
-noted only by the transcript's close, which is not built yet.
+outage is not counted in a pause; a seat still in the call that lost its speech
+authority before the grant (a revoked sign-in or grant) contributes no time to the
+pause, though it could have been transcribed for part of the outage; and an outage
+that lasts until the call ends is noted only by the transcript's close, which is not
+built yet.
 
 ## Purchase-first adult verification and provider test modes
 
@@ -2721,9 +2724,11 @@ relies on.
 - **Coverage.** The processing journal's `CoveredUntil` advances to the lease's
   expiry on every grant and on every no-track answer (on a no-track answer it is
   rewritten only once it is within 15 seconds of running out, since a worker
-  retries an empty room every second), never on a capacity refusal. A grant or
-  no-track answer more than 20 seconds past it first notes the transcript's pause
-  (see [Transcribed calls](#transcribed-calls), "Missing time is stated").
+  retries an empty room every second); a capacity refusal, which ends the lease,
+  brings it back to the moment of the refusal (never forward), so the time a room
+  is over capacity counts in full. A grant or no-track answer more than 20 seconds
+  past it first notes the transcript's pause (see
+  [Transcribed calls](#transcribed-calls), "Missing time is stated").
 - **Across nodes.** All of this lives in the processing journal and the
   transcript state rows, read fresh under the room gate by whichever replica
   answers; nothing is kept in memory, so a renewal on one replica and a join and

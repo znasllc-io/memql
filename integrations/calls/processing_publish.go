@@ -395,18 +395,19 @@ func (s *Service) processingPublish(ctx context.Context, site callrules.SiteRef,
 	if ev.Kind == "transcript" {
 		saveBytes = len(ev.Text)
 	}
-	sequence, limited, e := s.store.takeProcessingPublication(fresh, site.OwnerUserID, j, at, saveBytes)
+	sequence, limitAt, e := s.store.takeProcessingPublication(fresh, site.OwnerUserID, j, at, saveBytes)
 	if e != nil {
 		if callrules.ReasonOf(e) == "processing_rate_limited" {
 			return map[string]any{"status": "rate_limited"}, nil
 		}
 		return nil, e
 	}
-	if limited {
+	if !limitAt.IsZero() {
 		// PAST THE BOUNDS the caption is still broadcast and nothing is saved; the transcript
-		// says when saving stopped, once (addTranscriptGap). Noted before the receipt, so a
-		// failed note fails this publish and its retry, not being a duplicate, notes it again.
-		if e = s.noteTranscriptPause(fresh, site.OwnerUserID, *room, at, time.Time{}, "limit"); e != nil {
+		// says when saving stopped, once (addTranscriptGap), at the moment the rate row
+		// recorded reaching the bound. Noted before the receipt, so a failed note fails this
+		// publish and its retry, not being a duplicate, notes it again at that same moment.
+		if e = s.noteTranscriptPause(fresh, site.OwnerUserID, *room, limitAt, time.Time{}, "limit"); e != nil {
 			return nil, e
 		}
 	}

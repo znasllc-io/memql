@@ -185,10 +185,10 @@ func processingInteger(v any) (int64, bool) {
 // publisher's media is gone; a withdrawal still disconnects, because that is the guarantee a
 // worker loses media it lost authority for.
 //
-// COVERAGE AND PAUSES. Every grant and no-track answer advances the journal's CoveredUntil
-// (never a capacity refusal); one that comes more than TranscriptPauseThreshold after it first
-// notes the uncovered time somebody could have been transcribed in as a transcript pause
-// (noteUncoveredSpeech, Task E5).
+// COVERAGE AND PAUSES. Every grant and no-track answer advances the journal's CoveredUntil,
+// and a capacity refusal brings it back to now; a grant or no-track answer that comes more
+// than TranscriptPauseThreshold after it first notes the uncovered time somebody could have
+// been transcribed in as a transcript pause (noteUncoveredSpeech, Task E5).
 func (s *Service) processingLease(ctx context.Context, site callrules.SiteRef, roomID, actor, leaseID string, reset bool, maxTracks int) (processingBundle, error) {
 	none := processingBundle{}
 	fresh := memql.ContextWithFreshRead(ctx)
@@ -284,12 +284,19 @@ func (s *Service) processingLease(ctx context.Context, site callrules.SiteRef, r
 	}
 	pruned := j.pruneDeparted(now)
 	// The worker's own budget is a capacity refusal of the whole room, as before: the lease
-	// ends (with its departed tracks) and CoveredUntil does not advance, so the time it is
-	// over capacity reads as a pause in the transcript.
+	// ends (with its departed tracks). OVER CAPACITY IS NOT COVERAGE: the revoked lease no
+	// longer covers the room, so CoveredUntil comes back to now -- only ever back, never
+	// forward, so a refusal repeated each second keeps the first one's time -- and the next
+	// grant notes the whole time the room was over capacity while somebody could have been
+	// transcribed as a pause (noteUncoveredSpeech), instead of only what outlasted the revoked
+	// lease's expiry, up to about forty seconds of cut speech otherwise.
 	if maxTracks == 0 || len(tracks) > maxTracks {
 		oldIdentity = j.Lease.Identity
 		j.revoke()
 		j.Reason = "processing_capacity"
+		if j.CoveredUntil.After(now) {
+			j.CoveredUntil = now
+		}
 		if e = s.store.saveProcessing(fresh, site.OwnerUserID, j, now); e != nil {
 			return none, e
 		}
