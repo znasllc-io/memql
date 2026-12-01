@@ -171,11 +171,7 @@ func (s *Server) handleBadgeGrant(w http.ResponseWriter, r *http.Request) {
 	// next statement reads the badge row from the same database and fails the
 	// tap anyway, so proceeding bought nothing except a window in which a
 	// revoked station still worked.
-	if serr := (verifier.SessionStanding{Source: s.Store}).Check(ctx, verifier.SessionCredential{
-		UserId:          caller.Subject,
-		SessionId:       caller.SessionId,
-		RevocationEpoch: caller.RevocationEpoch,
-	}); serr != nil {
+	if serr := s.sessionStands(ctx, caller); serr != nil {
 		if !verifier.StandingRefused(serr) {
 			if s.Logger != nil {
 				s.Logger.Warn("badge grant: the terminal session could not be checked; no grant", "error", serr)

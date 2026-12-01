@@ -23,6 +23,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -42,6 +43,7 @@ const (
 	passkeyTestRPID    = "identity.test"
 	passkeyTestOrigin  = "https://identity.test"
 	passkeyTestUserId  = "v1:identity:user:op-1"
+	passkeyTestSession = "passkey-session-1"
 )
 
 // ---------------------------------------------------------------------
@@ -231,9 +233,22 @@ type passkeyStubEngine struct {
 	// is the state that ADMITS a redemption.
 	signInRoutes []map[string]any
 
+	// sessionRevoked and sessionMissing describe the session row of the
+	// bearer that authorizes an enrolment (passkeyTestSession), as the
+	// standing check reads it. Both false is a live session.
+	sessionRevoked bool
+	sessionMissing bool
+	// standingFailure makes both reads of the standing check fail.
+	standingFailure error
+	// noPerson makes userByIdSystem find nobody: the person behind the bearer
+	// was deactivated or removed.
+	noPerson bool
+
 	queries   []string
 	mutations []string
 }
+
+var passkeyAskedUserRe = regexp.MustCompile(`userId: "((?:[^"\\]|\\.)*)"`)
 
 func (e *passkeyStubEngine) nodes(rows ...map[string]any) (*memqlengine.ExecuteResult, error) {
 	bundle := &memqlv1.GraphBundle{}
@@ -255,11 +270,44 @@ func (e *passkeyStubEngine) Execute(_ context.Context, query string) (*memqlengi
 	}
 	e.queries = append(e.queries, query)
 	switch {
-	case strings.Contains(query, "userByIdSystem"):
-		if e.user == nil {
+	case strings.Contains(query, "authSessionByIdSystem"):
+		if e.standingFailure != nil {
+			return nil, e.standingFailure
+		}
+		if e.sessionMissing || !strings.Contains(query, passkeyTestSession) {
 			return e.nodes()
 		}
-		return e.nodes(e.user)
+		row := map[string]any{"id": "v1:identity:authSession:" + passkeyTestSession}
+		if e.sessionRevoked {
+			row["revokedAt"] = "2026-12-01T00:00:00Z"
+			row["revokedReason"] = "all_sessions"
+		}
+		return e.nodes(row)
+	case strings.Contains(query, "userByIdSystem"):
+		if e.standingFailure != nil {
+			return nil, e.standingFailure
+		}
+		if e.noPerson {
+			return e.nodes()
+		}
+		// The real read returns active people only, so a row that comes back
+		// from it is active. A fixture that leaves the field out means that,
+		// and a fixture that models no row at all still has a person behind
+		// its bearer: a session cannot outlive its person's row. noPerson is
+		// how a test says the person is gone.
+		row := map[string]any{}
+		for k, v := range e.user {
+			row[k] = v
+		}
+		if _, stated := row["id"]; !stated {
+			if m := passkeyAskedUserRe.FindStringSubmatch(query); m != nil {
+				row["id"] = m[1]
+			}
+		}
+		if _, stated := row["active"]; !stated {
+			row["active"] = true
+		}
+		return e.nodes(row)
 	case strings.Contains(query, "passkeysForSelf"):
 		return e.nodes(e.forSelf...)
 	case strings.Contains(query, "enrolmentTokenByHash"):
@@ -332,9 +380,12 @@ func newPasskeyTestServer(t *testing.T, engine *passkeyStubEngine) *Server {
 	}
 }
 
+// mintPasskeyBearer mints a token of the enroller's session. Every token
+// identity mints for a person names its session, and an enrolment by bearer
+// is refused for one that does not stand (session_standing.go).
 func mintPasskeyBearer(t *testing.T, s *Server, userId, role string) string {
 	t.Helper()
-	token, _, err := s.Issuer.IssueAccessToken(identity.IssueInput{UserId: userId, Role: role}, time.Now().UTC())
+	token, _, err := s.Issuer.IssueAccessToken(identity.IssueInput{UserId: userId, SessionId: passkeyTestSession, Role: role}, time.Now().UTC())
 	require.NoError(t, err)
 	return token
 }

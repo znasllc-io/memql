@@ -439,7 +439,7 @@ ends stale tokens and not the session.
 | An open stream | at every in-stream token rotation, for the token being rotated in; and on a timer, every five minutes, for the token the stream runs on (see [Stream lifecycle](#stream-lifecycle)) |
 | The bff's HTTP routes: the WebSocket upgrade, `POST /memql/query`, the Library's byte routes, the account export download | on every request the verifier accepts |
 | The MCP endpoint | on every request |
-| On the identity node: the `/me/*` handlers that need a signed-in person, the cards `/me/` and `/me/settings` draw from the caller's own row, the single sign-on fast path at `/authorize` and `/login`, and `POST /auth/badge/grant` | on every request; identity verifies its own tokens and asks the same question with the claims it verified |
+| On the identity node: the `/me/*` handlers that need a signed-in person, the cards `/me/` and `/me/settings` draw from the caller's own row, the single sign-on fast path at `/authorize` and `/login`, the device approval page (`/device`), and the bearer routes that turn a token into something longer-lived: `POST /auth/badge/grant`, `POST /pair/codes` and passkey registration by bearer (`POST /auth/webauthn/register/*`) | on every request; identity verifies its own tokens and asks the same question with the claims it verified |
 
 **Which credentials.** Only a person's own session: a JWT of class `user`. The
 machine classes (`service_account`, `app_session`, `node`), a badge grant, a
@@ -455,6 +455,25 @@ first two is deliberate:
 | The rows say no: session revoked, session unknown, person not active, token behind the counter | `Unauthenticated` on a stream, `401` over HTTP, with the reason (`session revoked`, `session not found`, `account not active`, `token revoked`) | A client answers this by refreshing. A refresh succeeds for a person whose role changed, who is back in seconds with the right role, and is refused for a revoked session or a deactivated person, who lands on sign-in |
 | The rows could not be read | `Unavailable` on a stream, `503` with `Retry-After` over HTTP | It is never let through: that would make a revoked session usable whenever the database is slow. It is not `Unauthenticated` either: that tells a client its session is gone, and one slow minute would sign everybody out. A client retries `Unavailable` |
 | A session no row holds | refused, as the first row | Every sign-in writes its row before the token leaves and nothing deletes one. A signed token with no row is a database restored behind live tokens, or a token that names no session; neither can be shown not to be revoked |
+
+**On the identity node the check is each route's own, and a test holds it
+there.** Identity verifies its own tokens, so no middleware stands in front of
+its handlers. Its pages and bearer routes each call the same decision with
+the claims they verified (`sessionStanding` in `component/identity/web`,
+`sessionStands` in `component/identity/http`). Four of them turn a token into
+something that outlives it: the device approval page mints a new session for
+another device, a pairing code is redeemed for a worker token, a passkey is a
+new way into the account, and a badge grant puts an operator on a shared
+station. Two source gates fail the build on a function in either package that
+verifies a token and never asks about its session
+(`TestEveryPageThatVerifiesATokenAsksWhetherItsSessionStands`,
+`TestEveryBearerRouteAsksWhetherTheSessionStands`). A JSON route answers a
+refusal with `401` and one of `session_revoked`, `session_not_found`,
+`account_not_active` or `token_revoked`, the codes an in-stream rotation
+uses, and a check that could not be made with `503 session_check_unavailable`;
+the badge grant keeps its own `terminal_*` codes. The device page bounces a
+refused session to sign in, exactly as it does a signed-out visitor, so the
+page still says nothing about a code to somebody who cannot approve it.
 
 **It is wired once, and a node without it admits nobody.** The check is
 installed on the verifier itself (`verifier.Verifier.SetStanding`, called by
@@ -826,12 +845,6 @@ they suspend.
 - **Sign-in itself.** Whether a deactivated person can start a NEW session is
   decided by each sign-in route, not by this check. A session they did start
   is refused at its first request.
-- **Three routes on the identity node.** The device approval page
-  (`/device`), worker pairing codes (`POST /pair/codes`) and passkey
-  registration by bearer (`POST /auth/webauthn/register/*`) verify a token's
-  signature and do not ask whether its session still stands. Each turns a
-  token into something that outlives it, so a revoked session's token can
-  still use them until it expires.
 
 #### Regression tests
 
@@ -845,6 +858,7 @@ they suspend.
 | The three sign-out messages, end to end | `component/grpc/revoke_handlers_db_test.go` |
 | The MCP endpoint | `component/mcp/http_standing_test.go` |
 | Identity's own pages and badge grants | `component/identity/web/session_standing_test.go`, `component/identity/http/badge_grant_test.go` |
+| Device approval, pairing codes and passkey registration, and that no route of either package verifies a token without asking | `component/identity/web/device_standing_test.go`, `component/identity/http/routes_standing_test.go` |
 | A live cluster (not run in CI; needs a throwaway session) | `test/clustere2e/session_revocation_test.go` |
 
 #### The index on `tokenHash`

@@ -113,6 +113,10 @@ func newDeviceWebServer(t *testing.T) (*Server, *fakeDeviceAdapter, string) {
 	if err != nil {
 		t.Fatalf("new web server: %v", err)
 	}
+	// The approval page asks whether the approver's session still stands, so
+	// the fixture's approver has one (standing_fixture_test.go). The tests
+	// about that question build their own rows (device_standing_test.go).
+	srv.Store = standingStore()
 	adapter := &fakeDeviceAdapter{
 		row: &devicecode.Row{
 			ID:              "v1:identity:deviceCode:dc-1",

@@ -68,6 +68,8 @@ func newRoleFloorDeviceServer(t *testing.T, clientId, role string) (*Server, *fa
 	if err != nil {
 		t.Fatalf("new web server: %v", err)
 	}
+	// The approver is a person with a live session; the floor is what varies.
+	srv.Store = standingStore()
 	adapter := &fakeDeviceAdapter{
 		row: &devicecode.Row{
 			ID:              "v1:identity:deviceCode:dc-floor",

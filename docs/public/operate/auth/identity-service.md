@@ -93,10 +93,10 @@ UI (`component/identity/web`). `/.well-known/jwks.json` is mounted by
 | `GET /auth/oidc/start` | none | Begin a sign-in through the organization's directory: `303` to the provider. `404` unless a provider is configured ([oidc-federation.md](oidc-federation.md)) |
 | `GET /auth/oidc/callback` | the provider's redirect, plus the state cookie `/start` set | Complete it. Every outcome is a redirect: a success to the page that asked for the sign-in, or the cluster's shell; a refusal to `/login?oidc_error=<reason>` |
 | `POST /register` | none | RFC 7591 dynamic client registration. Gated on `MEMQL_IDENTITY_OAUTH_DCR_ENABLED` (**default false**, memql#3719); answers `403 registration_disabled` when off |
-| `POST /auth/webauthn/register/{begin,finish}` | Bearer JWT **or** `Authorization: Enrolment mql_enr_<...>` | Passkey registration (memql#3406, enrolment authorization memql#3408) |
+| `POST /auth/webauthn/register/{begin,finish}` | Bearer JWT of a session that still stands **or** `Authorization: Enrolment mql_enr_<...>` | Passkey registration (memql#3406, enrolment authorization memql#3408). Both steps ask about the session, so one signed out between them does not finish |
 | `POST /auth/webauthn/login/{begin,finish}` | none -- this pair IS the authentication | Usernameless passkey login; ends in the same auth code a magic link produces (memql#3407) |
 | `POST /device/code` | none | RFC 8628 device authorization request (memql#3410). Answers `temporarily_unavailable` when no device-code store is wired |
-| `POST /pair/codes` | Bearer JWT | Mint a worker-pairing code |
+| `POST /pair/codes` | Bearer JWT of a session that still stands | Mint a worker-pairing code |
 | `POST /pair/redeem` | `Authorization: Pair <code>` | Redeem a pairing code for a worker token |
 | `POST /auth/badge/grant` | Bearer JWT of a session that still stands | Exchange a registered badge id for a short-lived operator grant (memql#2513) |
 | `POST /node/bootstrap` | `Authorization: Bootstrap <secret>` | Self-mint a `class="node"` JWT. Off unless `MEMQL_NODE_BOOTSTRAP_TOKEN` is set |
@@ -119,7 +119,7 @@ the security-headers middleware.
 | `GET /enroll?code=mql_enr_<...>` | the enrolment token | Redeem an enrolment link and render the passkey registration page. Mounts only when the validator and audit sink are both wired (memql#3408) |
 | `GET /invitation?code=mql_inv_<...>` | the invitation | The invitation page. **Renders only -- writes nothing and sets no cookie**: it offers Continue, offers Accept to the browser that continued, and refuses any other. Mounts only when the invitation flow is wired (memql#4601) |
 | `POST /invitation/accept` | the invitation in the form body, plus the CSRF pair | `intent=continue` binds the invitation to this browser (the `memql_inv` cookie) and returns to the page; no intent accepts, only in that browser, and lands on `/enroll`. See [user-provisioning.md](user-provisioning.md#invitations) |
-| `GET`/`POST /device` | signed-in user | RFC 8628 verification page. A signed-out visitor is bounced through `/login` and returned here with the code. Mounts only when the device flow is wired (memql#3410) |
+| `GET`/`POST /device` | signed-in user, on a session that still stands | RFC 8628 verification page. A signed-out visitor, and one whose session is over, is bounced through `/login` and returned here with the code. Mounts only when the device flow is wired (memql#3410) |
 | `GET /me/`, `/me/settings`, `/me/devices`, `/me/export`, `/me/deletion-pending` | client-side, plus server-rendered cards | Self-service. `/me/devices` lists **active sessions** (server-rendered from `authSessionsForSelf`, memql#4306) and passkeys; `/me/settings` carries the sign-in-security card and the legal-acceptance card, the versions of the Terms of Service and Privacy Notice the caller accepted by signing in ([legal-pages.md](legal-pages.md)). A handler that needs a signed-in person serves only a session that still stands (below) |
 | `POST /me/devices/sessions/revoke`, `POST /me/devices/revoke-all` | Bearer or admin cookie | End one session, or all of them. The target is resolved from the caller's OWN session list, so a caller-supplied id cannot reach another person's row |
 | `POST /me/settings/sign-in-policy`, `POST /me/settings/shared-mailbox` | Bearer or admin cookie | The two magic-link hardening controls (memql#4304). Enabling `passkey_only` is refused server-side unless the caller holds an active passkey |
@@ -510,6 +510,22 @@ the session up by the bearer's hash, which matched the cookie stamped at
 sign-in and no token minted by a refresh. When the rows cannot be read the
 page answers `503` and touches no cookie; the single sign-on probe answers
 "not signed in" and shows the sign-in form.
+
+**The routes that mint something longer-lived ask too.** Four things here
+turn a fifteen-minute token into something that outlives it: approving a
+device on `/device` (a new session for that device), `POST /pair/codes` (a
+pairing code, redeemed for a worker token), passkey registration by bearer (a
+new way into the account) and `POST /auth/badge/grant`. Each acts only for a
+session that still stands. Until 2026-12-01 only the badge grant asked; the
+other three verified the token's signature and went ahead, so a token of a
+session somebody had just ended with "sign out everywhere" could still pair a
+machine, enrol a passkey or approve a device until it expired. A JSON route
+answers a refusal with `401` and `session_revoked`, `session_not_found`,
+`account_not_active` or `token_revoked`, and a check that could not be made
+with `503 session_check_unavailable` and `Retry-After`. The device page sends
+a refused session to sign in, as it does a signed-out visitor, and that
+bounce does not spend the page's guess budget. An enrolment token and a
+recovery key are not sessions and are not asked about one.
 
 `/me/` and `/me/settings` render whether or not there is a caller, and draw
 one or two cards from the caller's own row when there is: the sign-in

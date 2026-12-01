@@ -50,6 +50,7 @@ import (
 	"github.com/znasllc-io/memql/component/identity/abuse"
 	"github.com/znasllc-io/memql/component/identity/enrolment"
 	"github.com/znasllc-io/memql/component/identity/recoverykey"
+	"github.com/znasllc-io/memql/component/identity/verifier"
 	"github.com/znasllc-io/memql/component/identity/webauthn"
 )
 
@@ -572,7 +573,9 @@ type passkeyEnroller struct {
 //  1. The caller's own user-class session (memql#3406). User-class only, for
 //     the same reason the badge grant is: a passkey enrolment binds a NEW way
 //     into the account, so the session authorizing it must be a person's own
-//     login and not a derived machine or grant class.
+//     login and not a derived machine or grant class. And a session that
+//     still STANDS: not revoked, its person active, its token not older than
+//     the person's last change of role.
 //  2. A single-use enrolment token (memql#3408), presented as
 //     `Authorization: Enrolment mql_enr_<...>`. This is the authority that
 //     exists for someone who has NO session yet -- which is the entire point:
@@ -620,6 +623,35 @@ func (s *Server) requirePasskeyEnroller(w http.ResponseWriter, r *http.Request, 
 		writeJSON(w, http.StatusForbidden, WebAuthnRegisterBeginResponse{
 			ErrorCode: "caller_class_rejected",
 			Error:     "passkey enrolment requires a user-class session; got class=" + class})
+		return passkeyEnroller{}, false
+	}
+	// THE SESSION AUTHORIZING THE ENROLMENT MUST STILL STAND (session_standing.go).
+	//
+	// A passkey is a new way into the account that outlives the session it
+	// was registered from. This arm used to verify the token's signature and
+	// stop there, so a token of a session the person had just ended -- "sign
+	// out everywhere", which is what somebody presses when they think the
+	// account is in other hands -- could still register a credential for the
+	// rest of its fifteen minutes, and that credential would sign in for good.
+	//
+	// It is asked at begin AND at finish, because both come through here: a
+	// session revoked between the two does not get to finish the ceremony.
+	//
+	// A refusal is audited like every other refusal of this ceremony. A check
+	// that could not be made is a 503 the caller retries: nothing is audited
+	// as blocked, because nothing was decided about the token.
+	if serr := s.sessionStands(r.Context(), caller); serr != nil {
+		if !verifier.StandingRefused(serr) {
+			s.logStandingUnchecked(r, caller, serr)
+			w.Header().Set("Retry-After", "1")
+			writeJSON(w, http.StatusServiceUnavailable, WebAuthnRegisterBeginResponse{
+				ErrorCode: codeSessionCheckUnavailable, Error: standingUnavailableMessage})
+			return passkeyEnroller{}, false
+		}
+		code, message := standingRefusal(serr)
+		s.logStandingRefused(r, caller, code)
+		s.auditPasskey(r, deniedAction, userId, "", identity.AuditOutcomeBlocked, code, nil)
+		writeJSON(w, http.StatusUnauthorized, WebAuthnRegisterBeginResponse{ErrorCode: code, Error: message})
 		return passkeyEnroller{}, false
 	}
 	return passkeyEnroller{UserId: userId}, true

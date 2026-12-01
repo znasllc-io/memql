@@ -32,6 +32,7 @@ import (
 	"github.com/znasllc-io/memql/component/identity"
 	"github.com/znasllc-io/memql/component/identity/abuse"
 	"github.com/znasllc-io/memql/component/identity/devicecode"
+	"github.com/znasllc-io/memql/component/identity/verifier"
 	webtempl "github.com/znasllc-io/memql/component/identity/web/templ"
 )
 
@@ -407,6 +408,35 @@ func (s *Server) requireUserForDevice(w http.ResponseWriter, r *http.Request) (*
 	claims, err := s.deviceFlow.Issuer.VerifyAccessToken(raw, time.Now().UTC())
 	if err != nil || claims == nil {
 		s.bounceToLoginForDevice(w, r)
+		return nil, false
+	}
+	// THE SESSION APPROVING THE DEVICE MUST STILL STAND (sessionStanding).
+	//
+	// Approving here mints a whole new session, for another device, with
+	// refresh tokens of its own. This gate used to verify the token's
+	// signature and go on, so a token of a session the person had just ended
+	// with "sign out everywhere" could still approve a device for the rest of
+	// its fifteen minutes, and that device stayed signed in afterwards. Every
+	// other page that needs a signed-in person already asked (requireUser);
+	// this one read the token itself and so was left out.
+	//
+	// A REFUSAL IS THE SAME BOUNCE A SIGNED-OUT VISITOR GETS, for the reason
+	// given above about the guess budget: the redirect is identical whether
+	// the user_code is live, spent or invented, so a caller whose session is
+	// over learns nothing about the code space, and is sent to do the one
+	// thing that helps, which is to sign in again. It runs BEFORE the budget
+	// is charged, because only a caller who can ask the oracle a question
+	// should spend it.
+	//
+	// When the rows cannot be read the page says so and stops: nobody is sent
+	// to sign in because the database was slow, and nothing is approved on
+	// the strength of a session nobody could check.
+	if serr := s.sessionStanding(r.Context(), claims); serr != nil {
+		if verifier.StandingRefused(serr) {
+			s.bounceToLoginForDevice(w, r)
+			return nil, false
+		}
+		s.renderError(w, r, http.StatusServiceUnavailable, "We couldn't check your session just now. Please try again in a moment.")
 		return nil, false
 	}
 	if allowed, retryAfter := s.verifyLimiter().Allow(clientIP(r)); !allowed {
