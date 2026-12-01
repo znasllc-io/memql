@@ -74,32 +74,35 @@ const (
 // CountdownKind distinguishes a firm wrap_up from the legacy host_left grace.
 // Identity and LeaveToken are given only to an occupying seat.
 type SeatCall struct {
-	Messages          *MessageStatus
-	Spotlight         *Spotlight
-	Reports           ReportCapabilities
-	Processing        *ProcessingStatus
-	MediaCleanup      *MediaCleanupStatus
-	PendingAgents     []PendingAgent
-	Agents            []AgentParticipant
-	ParticipationMode string
-	Family            *FamilySession
-	RoomID            string
-	Identity          string
-	LeaveToken        string
-	CountdownKind     string
-	ParticipantLimit  int
-	Insights          bool
-	Resources         bool
-	DurationMinutes   int
-	ReservedCents     *int64
-	CostCents         *int64
-	Title             string
-	Host              bool
-	OpenedAt          time.Time
-	CountdownEndsAt   time.Time
-	AllowanceEndsAt   time.Time
-	FundingMode       string
-	Roster            *Roster
+	Messages      *MessageStatus
+	Spotlight     *Spotlight
+	Reports       ReportCapabilities
+	Processing    *ProcessingStatus
+	MediaCleanup  *MediaCleanupStatus
+	PendingAgents []PendingAgent
+	// PendingAgentsAwaitingVerification is all an unverified host is told of
+	// guest-agent requests: how many wait for the age check, nothing else.
+	PendingAgentsAwaitingVerification int
+	Agents                            []AgentParticipant
+	ParticipationMode                 string
+	Family                            *FamilySession
+	RoomID                            string
+	Identity                          string
+	LeaveToken                        string
+	CountdownKind                     string
+	ParticipantLimit                  int
+	Insights                          bool
+	Resources                         bool
+	DurationMinutes                   int
+	ReservedCents                     *int64
+	CostCents                         *int64
+	Title                             string
+	Host                              bool
+	OpenedAt                          time.Time
+	CountdownEndsAt                   time.Time
+	AllowanceEndsAt                   time.Time
+	FundingMode                       string
+	Roster                            *Roster
 }
 
 // The host controls (design section 7.7, "Host controls"). Each is stable: a client

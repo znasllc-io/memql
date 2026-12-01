@@ -222,7 +222,8 @@ func (s *Service) workflowParallelCommand(ctx context.Context, site callrules.Si
 		b.DurationSeconds += req.Seconds
 		workflowBranchEvent(r, *b, "extended", "The host extended this branch's advisory time.", now)
 	default:
-		if err := s.workflowEntitlement(ctx, site, room); err != nil {
+		// The run's pinned definition decides the account check (workflowEntitlement).
+		if err := s.workflowEntitlement(ctx, site, room, &r.Definition); err != nil {
 			return err
 		}
 		if !workflowAckReady(&v) {
