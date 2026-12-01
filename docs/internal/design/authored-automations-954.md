@@ -215,7 +215,9 @@ hand-authored mistakes today too).
   author the boundary does not judge are not gated; a client's own member
   still receives rows their tier would not admit, as before. The answers are
   read from rows and kept two seconds per author, so a place given or taken on
-  another replica, and a read that failed, last one window. Tests:
+  another replica, and a read that failed, last one window; an author whose
+  window has passed is forgotten, so the node does not keep a memo for every
+  author it ever served. Tests:
   `component/memql/client_boundary_trigger_db_test.go`,
   `component/automations/authored_trigger_gate_test.go`,
   `test/clustere2e/authored_trigger_boundary_db_test.go`.

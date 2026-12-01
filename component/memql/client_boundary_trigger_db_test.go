@@ -357,3 +357,40 @@ func TestTheTriggerGateJudgesTheOwnerByTheirStoredRole(t *testing.T) {
 	require.True(t, auth.IsRoleTestContext(roleTest), "precondition: a role test's context")
 	require.False(t, handedOn(roleTest, e, "dev", "b1", "third"), "the tester was judged in the owner's place")
 }
+
+// THE GATE FORGETS AN OWNER WHOSE WINDOW HAS PASSED (Task FX1, Task B7's
+// report). An owner's memo answers nothing once its window has passed (their
+// next event replaces its child), so keeping it would only grow a long-lived
+// node by one memo, and the last window's answers, for every person whose
+// automation an event ever reached. The next sweep drops exactly those memos
+// and keeps one whose window has not passed; forgetting changes no answer, as
+// the owner's next event reads from rows again, which it would have done
+// anyway.
+func TestTheTriggerGateForgetsAnOwnerWhoseWindowHasPassed(t *testing.T) {
+	e := boundaryCast(t)
+
+	require.False(t, handed(e, "dev", "b1", "third"), "dev is in no client account")
+	devWindow, devAt := authoredWindow(t, e, "dev")
+	require.NotNil(t, devWindow)
+	time.Sleep(time.Until(devAt.Add(800 * time.Millisecond)))
+	require.True(t, handed(e, "primary-owner", "b1", "client"), "primary-owner is a Developer of client")
+	ownerWindow, ownerAt := authoredWindow(t, e, "primary-owner")
+	require.NotNil(t, ownerWindow)
+
+	// Past dev's window and inside primary-owner's: the next event, anybody's,
+	// sweeps.
+	time.Sleep(time.Until(devAt.Add(subscriptionBoundaryMaxAge + 300*time.Millisecond)))
+	require.True(t, handed(e, "adm", "b1", "self"), "a row of the primary account")
+	if time.Since(ownerAt) >= subscriptionBoundaryMaxAge {
+		t.Fatalf("primary-owner's window passed before the sweep this test asks about (%s); the machine was too slow for its timing", time.Since(ownerAt))
+	}
+	window, _ := authoredWindow(t, e, "dev")
+	require.Nil(t, window, "dev's memo outlived its window")
+	window, _ = authoredWindow(t, e, "primary-owner")
+	require.Same(t, ownerWindow, window, "primary-owner's window has not passed, and its answers were dropped")
+
+	// Forgetting changed no answer.
+	require.False(t, handed(e, "dev", "b1", "third"))
+	require.True(t, handed(e, "dev", "b1", "self"))
+	require.True(t, handed(e, "primary-owner", "b1", "client"))
+}
