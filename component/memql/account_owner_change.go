@@ -305,7 +305,8 @@ func (s *accountAccessState) ownerChangePerson(userID string, role auth.AccountR
 // IT ASKS THE RULE ITSELF (ownerChangeRefusal), of the state this transaction
 // holds, before it writes anything. Every path that changes a client account's
 // owner comes through here (the transfer in changeAccountAccess, an accepted
-// owner invitation next), and the store takes a writer carrying that key at
+// owner invitation in account_invitation_accept.go), and the store takes a
+// writer carrying that key at
 // its word for the account's next owner (validateAccountAuthorityAppend asks
 // who the owner is only when an account is created), so a caller that forgot
 // to ask could otherwise hand a client account to primary staff. A change

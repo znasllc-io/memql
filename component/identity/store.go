@@ -2171,11 +2171,13 @@ type InvitationRow struct {
 	// none. AccountId is BARE: the row stores the canonical reference, and
 	// the account's own group, acct-<id>, is matched by the bare id.
 	//
-	// They say what the invitation is FOR, so the identity node can ask the
-	// engine before it writes anything (Task C4). They are not what places the
-	// person: the engine reads the row again itself and never trusts this
-	// struct, because the identity node is not where account authority is
-	// decided.
+	// They say what the invitation is FOR. They are not what places the
+	// person or decides whether the invitation may still be accepted: the
+	// engine reads the row again itself and never trusts this struct, because
+	// the identity node is not where account authority is decided
+	// (component/memql, account_invitation_accept.go). The node's groups
+	// placer reads them for one thing only: to leave the account's own group,
+	// which the engine places at the role, alone (app/groups_placement.go).
 	AccountId   string
 	AccountRole string
 }
