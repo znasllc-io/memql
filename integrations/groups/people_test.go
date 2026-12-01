@@ -76,7 +76,7 @@ func TestOrganizationPeopleNeverEnumeratesAnotherClient(t *testing.T) {
 
 // A CLIENT ACCOUNT'S PEOPLE ARE LISTED ONLY WHEN ITS OWN ROSTER SAYS THE CALLER
 // SEES THEM (client approval design, step 1, D14; Task B13): its managers and
-// the cluster owner. The guards before it are unchanged, so each case below
+// the primary owner. The guards before it are unchanged, so each case below
 // passes them (the caller is an admin, who holds group management by role) and
 // is about the roster's answer alone.
 func TestGroupPeopleOfAClientAccountAsksTheAccountsRoster(t *testing.T) {

@@ -29,7 +29,8 @@ import (
 //
 // THE CAST. A client account `client`, owned by its own person `client-owner`
 // (cluster role viewer), with a client's own member `member` and a custom group
-// `client-team`. The cluster owner `owner` and a primary developer `dev` are in
+// `client-team`. The primary owner `owner`, the person the primary account
+// names, a second owner-role person `own2` and a primary developer `dev` are in
 // no client account. `lead`, a primary developer, is in `client` as a
 // Developer its owner placed (the approval is on the membership row).
 
@@ -57,6 +58,20 @@ func newBoundaryWorld(t *testing.T) *boundaryWorld {
 		w.exec(t, fmt.Sprintf(`insert("v1:identity:user", id=%s, payload={"displayName":%s, "primaryEmail":%s, "role":%s, "active":true})`,
 			langparser.QuoteString(id), langparser.QuoteString(id), langparser.QuoteString(id+"@example.test"), langparser.QuoteString(role)))
 	}
+	// A second owner-role person, as an older install or a test database holds
+	// one. The engine refuses to write it (account_single_owner), so it is
+	// inserted directly.
+	raw, err := json.Marshal(map[string]any{"displayName": "own2", "primaryEmail": "own2@example.test", "role": "owner", "active": true})
+	require.NoError(t, err)
+	_, err = w.db.ExecContext(context.Background(),
+		`INSERT INTO "MemoryNodes" (id,"createdAt","createdBy",concept,type,schema,payload,provenance) VALUES ($1,$2,'test-fixture','v1:identity:user','object','{}',$3,'{"kind":"system","name":"test-fixture"}')`,
+		"v1:identity:user:own2", time.Now().UTC(), string(raw))
+	require.NoError(t, err)
+	w.eng.InvalidateCacheForConcept("v1:identity:user")
+	// The primary account names `owner`: the primary owner, the one person
+	// outside a client account its roster shows the people to (step 2,
+	// primaryOwnerInTx), and not every owner-role person.
+	w.exec(t, `insert("v1:accounts:account", id="self", payload={"name":"Primary", "ownerUserId":"owner", "status":"active", "domainStatus":"unverified"})`)
 	// The account and its group as the engine writes them: the group's
 	// accountId bare, because groupsForAccount matches the field as stored
 	// (it carries no @relationship, concepts.memql says why).
@@ -122,16 +137,22 @@ func TestGroupPeopleOfAClientAccount(t *testing.T) {
 	people := []string{"client-owner", "lead", "member"}
 
 	// A PRIMARY DEVELOPER OUTSIDE IT holds group management by role, and the
-	// account answers that they do not see its people.
+	// account answers that they do not see its people. Nor does an owner-role
+	// person the primary account does not name: the role is not the power.
 	for _, group := range []string{"acct-client", "client-team"} {
-		_, err := rosterIds(t, w, as("dev", auth.RoleDeveloper), group)
-		require.Equal(t, CodeCapabilityMissing, RefusalCode(err), "a primary developer outside the client read the people of %s: %v", group, err)
+		for name, ctx := range map[string]context.Context{
+			"a primary developer outside the client":        as("dev", auth.RoleDeveloper),
+			"a second owner-role person outside the client": as("own2", auth.RoleOwner),
+		} {
+			_, err := rosterIds(t, w, ctx, group)
+			require.Equal(t, CodeCapabilityMissing, RefusalCode(err), "%s read the people of %s: %v", name, group, err)
+		}
 	}
 
-	// THE CLUSTER OWNER OUTSIDE IT sees its people (D14: replacing its owner
+	// THE PRIMARY OWNER OUTSIDE IT sees its people (D14: replacing its owner
 	// needs them), and so does a manager inside it.
 	for name, ctx := range map[string]context.Context{
-		"the cluster owner outside the client": as("owner", auth.RoleOwner),
+		"the primary owner outside the client": as("owner", auth.RoleOwner),
 		"the client's Developer":               as("lead", auth.RoleDeveloper),
 	} {
 		got, err := rosterIds(t, w, ctx, "acct-client")
@@ -176,7 +197,7 @@ func TestGroupDoorsFollowTheAccountsOwnRule(t *testing.T) {
 		ctx  context.Context
 	}{
 		{"a primary developer", as("dev", auth.RoleDeveloper)},
-		{"the cluster owner", as("owner", auth.RoleOwner)},
+		{"the primary owner", as("owner", auth.RoleOwner)},
 	} {
 		for _, door := range doors {
 			err := door.call(outsider.ctx)

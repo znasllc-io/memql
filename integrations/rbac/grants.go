@@ -567,7 +567,12 @@ func (i *Integration) groupAccess(ctx context.Context, groupId string) ([]access
 // needs them). He is the caller whose role on the context is owner, the role
 // this read's floor and rank rule already take the caller at
 // (accessCallerRank): for a person's own session it is the role their sign-in
-// read off their user row.
+// read off their user row. That is Task B13's rule, and it is wider than the
+// account roster's since step 2, which shows a client's people from outside to
+// the primary owner alone (primaryOwnerInTx, never the role a request
+// carries): on a cluster with a second owner-role person, that person reads
+// here what groupPeople no longer lists them. Whether this read narrows the
+// same way is a decision left for the owner, not taken here.
 //
 // A NODE THAT CANNOT SAY, and a read that failed, refuse access_unavailable:
 // neither has shown the caller to be a manager, and this read's rule is that a

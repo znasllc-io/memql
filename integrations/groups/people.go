@@ -95,12 +95,14 @@ func (i *Integration) handleGroupPeople(ctx context.Context, args map[string]any
 // Who sees a client account's people is now the account's own question, and
 // the engine answers it in the roster account access returns (seesPeople,
 // Task B4): its managers (Admin and above by the role the account gave them)
-// and the cluster owner, whose one kept power over a client account he is not
-// in is seeing its people. So the roster is read before anything is listed,
-// through the same account access the five other doors write through, and
-// nothing is listed unless it says so. The read takes the account authority
-// lock and loads the account's state, which is why it comes after the cheaper
-// guard.
+// and the primary owner, the person the primary account names, whose one kept
+// power over a client account he is not in is seeing its people (step 2:
+// primaryOwnerInTx, never the role a request carries, so a second owner-role
+// person outside the account is refused here). So the roster is read before
+// anything is listed, through the same account access the five other doors
+// write through, and nothing is listed unless it says so. The read takes the
+// account authority lock and loads the account's state, which is why it comes
+// after the cheaper guard.
 //
 // A refusal from the roster itself is returned as the account gave it, as the
 // other doors return theirs: a person below Admin in the account, somebody it
@@ -133,7 +135,7 @@ func (i *Integration) requireClientPeopleSeen(ctx context.Context, accountID str
 		return err
 	}
 	if seen, _ := roster["seesPeople"].(bool); !seen {
-		return refusal(CodeCapabilityMissing, "only a manager of this client account, or the cluster owner, sees its people")
+		return refusal(CodeCapabilityMissing, "only a manager of this client account, or the primary owner, sees its people")
 	}
 	return nil
 }
