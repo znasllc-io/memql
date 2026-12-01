@@ -296,7 +296,7 @@ func (w *Worker) promoteSeries(ctx, systemCtx context.Context, scanned map[strin
 		return w.advanceSeries(systemCtx, row, "blocked", when, "", "The next occurrence has no valid date.")
 	}
 	campaign := seriesCampaign(row)
-	ownerCtx := memql.ContextWithFreshRead(w.ownerActorContext(ctx, campaign.OwnerUserID))
+	ownerCtx := memql.ContextWithFreshRead(w.ownerActorContext(ctx, campaign.OwnerUserID, campaign.AccountID))
 	if _, _, err = w.preflightAudience(ownerCtx, "recurringSend", campaign, true); err != nil {
 		return w.advanceSeries(systemCtx, row, "blocked", when, "", err.Error())
 	}

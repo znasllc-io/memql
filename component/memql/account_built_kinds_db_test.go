@@ -199,18 +199,18 @@ func TestNobodyChangesTheOwnerOfAnOrganizationRow(t *testing.T) {
 // EVIDENCE FOR THE OWNER, and the reason this work changes no owner. What
 // integrations/identity's whole-user transfer does on main to a site recorded
 // under an account. Its write is reassignRow's, reproduced here exactly (that
-// package imports this one and has no database harness): a raw insert naming
-// only the owner field, under the calling cluster owner's context with
-// internal origin. Measured:
-//   - a site recorded under an account: the write SUCCEEDS, so the transfer
-//     counts the row as moved, and the engine's organization owner restore
-//     puts the stored owner back, so nothing moved;
+// package imports this one): a raw insert naming only the owner field, under
+// the calling cluster owner's context with internal origin. Measured:
+//   - a site recorded under an account: the write SUCCEEDS, and the engine's
+//     organization owner restore puts the stored owner back, so nothing
+//     moved. On main the transfer counted the row as moved; it now reads each
+//     row back and lists this one as kept (owner_kept,
+//     integrations/identity TestARowTheEngineKeptIsReportedAsNotMoved);
 //   - a site with no account: the write is REFUSED (organization_required),
-//     which fails the whole transfer partway.
+//     which fails the whole transfer partway, as it still does.
 //
 // So no working way to move an organization row's owner exists on main, and
-// none is added here. The transfer is left as it is: what it should report,
-// and how ownership should move, are the owner's to decide.
+// none is added here. How ownership should move is the owner's to decide.
 func TestTheWholeUserTransfersWriteLeavesAnAccountSitesOwner(t *testing.T) {
 	e, _, _ := hierarchyFixture(t)
 	plantAccountSite(t, e, "transfer-site", "developer-a", "client")
@@ -220,7 +220,7 @@ func TestTheWholeUserTransfersWriteLeavesAnAccountSitesOwner(t *testing.T) {
 			langparser.QuoteString(conceptPlatformSite), langparser.QuoteString(conceptPlatformSite+":"+id)))
 		return err
 	}
-	require.NoError(t, transfer("transfer-site"), "the write succeeds, so the transfer counts the row as moved")
+	require.NoError(t, transfer("transfer-site"), "the write succeeds, which is why the transfer reads the row back")
 	require.Equal(t, "developer-a", rowOwner(t, e, conceptPlatformSite, "transfer-site"), "and the account-recorded site keeps its owner")
 	require.ErrorContains(t, transfer("transfer-untied"), "organization_required", "a site with no account refuses the transfer's write")
 	require.Equal(t, "developer-a", rowOwner(t, e, conceptPlatformSite, "transfer-untied"))

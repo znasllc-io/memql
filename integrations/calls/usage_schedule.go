@@ -91,6 +91,13 @@ func (s *Service) configuredSchedule(ctx context.Context, h keyHolder, req callr
 	if err = s.familyConfigurationAllowed(fresh, h.site, h.row.KeyID, c); err != nil {
 		return none, err
 	}
+	// Resource sharing keeps the completed age check, here too: a booking is the
+	// call it will open, and reschedule reads a fresh quote through this path.
+	if c.Resources {
+		if err = s.commerceAdultAllowed(fresh, h.site, h.row.KeyID); err != nil {
+			return none, err
+		}
+	}
 	if current != nil && current.UsageConfig != "" {
 		old, e := decodeUsageConfig(current.UsageConfig)
 		if e != nil {

@@ -17,6 +17,37 @@ package emailrules
 //     and `event.payload.<field>` is where a row-address rule finds its
 //     recipient.
 //
+// # The rule's account, and why the engine reads it (client approval, Task B9)
+//
+// Nothing changes a row's owner, so a rule of a client account keeps naming
+// the person who turned it on, and only its owner may turn it on
+// (activate.go). That person may since have been removed from the account, or
+// never placed in it, and the client boundary judges them by who they are:
+// the rule, its template and its audience would read as gone, every firing
+// would answer "rule is gone; retire its construct", and a client's order mail
+// would stop with the rule still saying active. So the firing is MARKED as the
+// rule's own work for the account the rule's row records (ruleContext, the
+// package's one mark), and goes on in its author's name. It is still the
+// author's envelope, never the system actor: the package never acts as the
+// cluster. What the mark adds is that one account.
+//
+// The automation holds only the rule's id, and its author may not read the
+// rule's row, so the ENGINE reads the account (WithRuleAccount, wired by the
+// integration to memql's RecordedAccountOfRow): one row, read as no actor, per
+// firing. Only the bare account leaves that read. A rule of no account, a node
+// with no reader and a read that failed (the reader logs it) mark nothing, and
+// the firing runs exactly as it did before the boundary.
+//
+// THE MARK IS THE RULE'S, NOT THE CALLER'S. The fire builtin is not gated on
+// its caller, so a person can call it in their own name; marked for the rule's
+// account, such a call would be a way round the boundary for anybody who knows
+// a rule's id. So the firing is marked only when it is not a person's own
+// session and its actor is the rule's own owner, read through the mark and
+// checked before anything else is read (authorsFiring). Every other call
+// fires exactly as before. The breaker's record of a pause is marked the same
+// way (breaker_pause.go), and so is the trigger gate's view of the rule's
+// automation (ruleBundleAccount, registered by Bind).
+//
 // # The two lanes, and the one thing that must never blur
 //
 // OPERATIONAL mail -- "tell the owner a new admin was added" -- rides the
@@ -75,6 +106,98 @@ type Firer struct {
 	release FirstFireRelease
 	gate    FiringGate
 	members MembershipGate
+	// account reads the account a rule's row records, as the engine and not as
+	// the firing's actor (WithRuleAccount). nil marks nothing.
+	account RuleAccount
+}
+
+// RuleAccount answers the account a rule's row records, read by the engine
+// itself: "" for a rule that records none. The integration wires it to
+// memql's RecordedAccountOfRow; an error marks nothing.
+type RuleAccount func(ctx context.Context, ruleID string) (string, error)
+
+// WithRuleAccount returns the Firer with the reader of a rule's account, which
+// marks the rule's own firing as work for that account (ruleContext). Without
+// one, a firing is never marked, as before the client boundary.
+func (f *Firer) WithRuleAccount(read RuleAccount) *Firer {
+	f.account = read
+	return f
+}
+
+// ruleContext is THE ONE MARK this package sets (client approval design, step
+// 1; Task B9): the context, which already carries the rule's author, is marked
+// as the rule's own work for account (auth.ContextWithUnattendedAccount). The
+// mark holds only for the person the context carries when it is set, so the
+// author must already be the actor. A blank account marks nothing.
+//
+// Its two callers, and where each account comes from:
+//
+//   - authorsFiring (this file), for a rule's own firing: the account the
+//     engine reads off the rule's row (WithRuleAccount), kept only when the
+//     firing is not a person's own session and its actor is the rule's own
+//     owner, so a caller who is anybody else fires unmarked, as before.
+//   - recordBreakerPause (breaker_pause.go), for the record of a breaker's
+//     pause on the rule: the same engine read, once the rule's id is traced
+//     from the paused bundle, on a borrow of the bundle's owner, who is the
+//     rule's owner.
+//
+// A NEW CALLER decides whether it is the rule's own work or a person's wish,
+// says which here, and changes this function's count on the gate's list
+// (unattended_callers_test.go at the repository root, which asks the owner's
+// decision for every caller). Regression tests: client_boundary_db_test.go.
+func ruleContext(ctx context.Context, account string) context.Context {
+	return auth.ContextWithUnattendedAccount(ctx, account)
+}
+
+// ruleAccountOf is the account of the rule's row as the Firer's reader answers
+// it, "" when there is no reader or the read failed (the reader logs it): a
+// firing that cannot be marked goes on unmarked, as before the boundary.
+func (f *Firer) ruleAccountOf(ctx context.Context, ruleID string) string {
+	if f.account == nil {
+		return ""
+	}
+	account, err := f.account(ctx, ruleID)
+	if err != nil {
+		return ""
+	}
+	return account
+}
+
+// authorsFiring reads the rule a firing is for, and answers the context the
+// firing runs on: marked as the rule's own work (ruleContext) when the rule
+// records an account, the call is not a person's own session, and its actor
+// is the rule's own owner; ctx as it came otherwise.
+//
+// WHY THE OWNER IS CHECKED. The generated automation runs as the rule's owner
+// (the bundle's owner, whom activation requires to be the rule's), so its
+// firing passes. The builtin itself is reachable by a direct call, and the
+// mark would otherwise make the account readable to whoever called it, a
+// person the account never admitted among them. The owner is on the rule's
+// row, which only the marked read can show for an author outside the account,
+// so the rule is read through the mark first and the answer is used only for
+// its owner. Anybody else's call reads the rule again unmarked and fires
+// exactly as before; nothing the marked read returned reaches them.
+//
+// WHY A PERSON'S OWN SESSION IS NOT MARKED. The rule's owner calling the
+// builtin by hand is that person's wish, not the rule's own work, and the
+// boundary keeps a person outside the account out of it in their own session.
+// The automation's firing runs on a borrow of the author
+// (automations.AuthorContext), which is never a person's own session.
+func (f *Firer) authorsFiring(ctx context.Context, ruleID string) (context.Context, Rule, bool, error) {
+	if !auth.RoleIsOwnSession(ctx) {
+		if account := f.ruleAccountOf(ctx, ruleID); account != "" {
+			marked := ruleContext(ctx, account)
+			rule, found, err := f.store.RuleByID(marked, ruleID)
+			if err != nil {
+				return ctx, Rule{}, false, err
+			}
+			if found && rule.OwnerUserID != "" && rule.OwnerUserID == memql.BareShortId(callerUserID(ctx)) {
+				return marked, rule, true, nil
+			}
+		}
+	}
+	rule, found, err := f.store.RuleByID(ctx, ruleID)
+	return ctx, rule, found, err
 }
 
 // MembershipGate holds the audience's membership lock -- the one the operator's
@@ -139,7 +262,9 @@ type FireOutcome struct {
 func (f *Firer) Fire(ctx context.Context, ruleID, nodeID string, event map[string]any) (FireOutcome, error) {
 	out := FireOutcome{RuleID: ruleID}
 
-	rule, found, err := f.store.RuleByID(ctx, ruleID)
+	// Everything below runs on the context authorsFiring answers: marked as the
+	// rule's own work for its account when it is the rule's own firing.
+	ctx, rule, found, err := f.authorsFiring(ctx, ruleID)
 	if err != nil {
 		return out, err
 	}

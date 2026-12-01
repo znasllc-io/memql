@@ -17,7 +17,9 @@ var accountAssignmentRows = prometheus.NewCounterVec(prometheus.CounterOpts{
 	Name:      "account_assignment_rows_total",
 	Help: "Rows the background assignment of existing rows to accounts has judged, by outcome (component/memql/account_assignment.go). " +
 		"assigned: the newest version of a row that had no accountId was given one, in place. kept: the row already had an account and was left alone. " +
-		"shared: a row of a concept declared @belongsTo(account, shared) that nothing placed, left cluster-provided on purpose. " +
+		"shared: a row the job keeps without an account on purpose: a row of a concept declared @belongsTo(account, shared) that nothing placed, left cluster-provided; " +
+		"a row following a parent that will never get an account from the job; a row whose conflict an owner left out; " +
+		"and a row whose owner is in no account and not on the day-one list of required accounts (component/memql/call_account.go). " +
 		"conflict: a row the job will not guess at (a store bound by sites of two accounts, an update the Library retirement fence refused), " +
 		"recorded in account_assignment_conflict and left without an account. A row waiting for its parent to be assigned counts under none of them. " +
 		"Written only by nodes on which account stamping is on and not held; a first pass over a large database moves assigned at about 500 rows per five seconds per node, and then settles to the rate new unstamped rows appear, which is zero once every node stamps.",

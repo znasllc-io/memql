@@ -261,17 +261,28 @@ func (e *MemQLEngine) tryCompileCombinedFilterIn(ctx context.Context, expr Expre
 		}
 		if node.everyAccount {
 			// Staff (D6): every TIED row, and no untied one. Spelled as
-			// "an array with elements, or a non-empty string" rather than
-			// "not null", because a row carrying `""` or `[]` is untied and
-			// admitting it would hand staff rows that belong to no client.
-			// Type names are bound params (not adjacent SQL string literals) so
-			// a path expression cannot be misread as breaking out of quotes.
+			// "an array with elements, or a string that is not blank" rather
+			// than "not null", because a row carrying `""` or `[]` is untied
+			// and admitting it would hand staff rows that belong to no client.
+			// BLANK, not only empty: the string is trimmed of exactly the runes
+			// accountValueIsTied's strings.TrimSpace removes
+			// (accountBlankRunes), so a whitespace-only account is no account
+			// here as in the post-filter, the row gate and the assignment job.
+			// Compared with '' alone, such a row was selected here and dropped
+			// by the post-filter, so the scan widened to make up for it, and a
+			// page whose widest window held too few other rows came back short
+			// and read as exhausted (client approval step 3, D1's concern 7;
+			// this arm is also the first arm of the rule for rows with no
+			// account).
+			// Type names and the runes are bound params (not adjacent SQL
+			// string literals) so a path expression cannot be misread as
+			// breaking out of quotes.
 			return compiledExpression{
 				sql: fmt.Sprintf(
 					"((jsonb_typeof(%s) = ? AND jsonb_array_length(%s) > 0) OR "+
-						"(jsonb_typeof(%s) = ? AND (%s #>> '{}') <> ''))",
+						"(jsonb_typeof(%s) = ? AND btrim(%s #>> '{}', ?) <> ''))",
 					jsonbExpr, jsonbExpr, jsonbExpr, jsonbExpr),
-				args: []any{"array", "string"},
+				args: []any{"array", "string", accountBlankRunes},
 			}, true
 		}
 		if node.allowUntied {

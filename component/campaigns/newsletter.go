@@ -739,7 +739,7 @@ func (w *Worker) sendNewsletterWelcome(ctx, systemCtx context.Context, scanned m
 		// another now is not the welcome that was scanned; the next pass reads it.
 		return nil
 	}
-	owner := memql.ContextWithFreshRead(w.ownerActorContext(phase, bare(str(row, "ownerUserId"))))
+	owner := memql.ContextWithFreshRead(w.ownerActorContext(phase, bare(str(row, "ownerUserId")), str(row, "accountId")))
 	status, reason := "blocked", "The newsletter or its deployable is no longer enabled."
 	config, readErr := w.newsletterRow(owner, "newsletterForSite", "siteId", bare(str(row, "siteId")))
 	site, siteErr := w.newsletterRow(owner, "siteById", "siteId", bare(str(row, "siteId")))

@@ -201,7 +201,8 @@ func (h *TrackingHandler) verify(token string) (TrackingPayload, bool) {
 	return payload, true
 }
 
-// record writes the engagement row under the campaign owner's actor.
+// record writes the engagement row under the campaign owner's actor, marked
+// for the account read off the same send-job row (ownerActorContext).
 //
 // Best-effort by construction: every failure is a log line and nothing else,
 // because the response is already decided. A lost open is a number; a broken
@@ -223,7 +224,7 @@ func (h *TrackingHandler) record(ctx context.Context, payload TrackingPayload) {
 			"campaign", payload.CampaignID)
 		return
 	}
-	if err := h.store.RecordEngagementEvent(ownerActorContext(ctx, owner), EngagementEvent{
+	if err := h.store.RecordEngagementEvent(ownerActorContext(ctx, owner, account), EngagementEvent{
 		CampaignID: payload.CampaignID,
 		DeliveryID: payload.DeliveryID,
 		Kind:       payload.Kind,
@@ -301,31 +302,26 @@ func tokenFromPath(path, mount string) string {
 	return rest
 }
 
-// CampaignOwnerForSend resolves which user owns a campaign, WITHOUT reading
-// the campaign row.
+// CampaignOwnerAndAccountForSend resolves which user owns a campaign, and the
+// client tie, WITHOUT reading the campaign row (epic memql#5165, section J).
 //
 // It cannot read the campaign row: that row is owner-tier, and establishing
 // the owner is the very thing being asked. So it reads the engine's own
 // clusterOwner-tier send job, whose id IS the campaign's bare short id, and
-// takes campaignOwnerUserId off it -- a value that was itself copied off a
-// campaign row the STARTING CALLER had already read under their own actor.
-// The chain of custody is the same one the drain worker relies on, and it is
-// why no caller can aim this at a user they could not act as.
-//
-// clusterOwner-tier: issue under the engine's operator identity.
-func (s *Store) CampaignOwnerForSend(ctx context.Context, campaignID string) (string, bool, error) {
-	owner, _, found, err := s.CampaignOwnerAndAccountForSend(ctx, campaignID)
-	return owner, found, err
-}
-
-// CampaignOwnerAndAccountForSend answers the owner AND the client tie in the
-// same read (epic memql#5165, section J).
+// takes campaignOwnerUserId and campaignAccountId off it -- values that were
+// themselves copied off a campaign row the STARTING CALLER had already read
+// under their own actor. The chain of custody is the same one the drain worker
+// relies on, and it is why no caller can aim this at a user they could not act
+// as, nor mark a borrow for an account the campaign is not in (the account
+// marks the borrow, ownerActorContext).
 //
 // ONE READ, not two. The tracking path is per pixel fetch and per followed
 // link, and it already reads this row to learn the owner -- so taking the
 // account off the same row costs nothing, while reading the campaign for it
 // would cost a query per hit and could not be done anyway before the owner is
 // known.
+//
+// clusterOwner-tier: issue under the engine's operator identity.
 func (s *Store) CampaignOwnerAndAccountForSend(ctx context.Context, campaignID string) (owner, account string, found bool, err error) {
 	rows, err := s.rows(ctx, call("query", "sendJobById", arg{"sendJobId", campaignID}))
 	if err != nil || len(rows) == 0 {
