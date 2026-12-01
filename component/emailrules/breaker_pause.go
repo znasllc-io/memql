@@ -60,6 +60,18 @@ func (a EngineAdapter) SetAuthoredPauseListener(name string, listener memql.Auth
 // The reads and the write run as the rule's owner -- the bundle's owner, which
 // activation requires to be the same person -- and the write with internal
 // origin, as every write of the engine's account of a rule does.
+//
+// Once the rule's id is traced from the bundle, the owner's borrow is MARKED as
+// the rule's own work for the account the rule's row records (ruleContext,
+// fire.go), read by the engine itself: the record of a pause is the rule's own
+// work, and an owner the rule's client account no longer counts would read the
+// rule as gone and leave it saying active while nothing runs. The bundle
+// itself is read unmarked: it is the owner's own row. An engine that cannot
+// read a row's account marks nothing, as before the client boundary, and so
+// does a blank owner, who borrows nobody (a mark would land on whichever actor
+// ctx carried). A read that failed marks nothing either, and is returned when
+// the rule then reads as gone, so the listener's caller logs why the pause was
+// recorded nowhere.
 func recordBreakerPause(ctx context.Context, engine Engine, owner, bundleID string) error {
 	if !strings.HasPrefix(memql.BareShortId(bundleID), ruleBundlePrefix) {
 		return nil
@@ -70,8 +82,17 @@ func recordBreakerPause(ctx context.Context, engine Engine, owner, bundleID stri
 	if err != nil || !ok || status != "paused" {
 		return err
 	}
+	var accountErr error
+	if reader, reads := engine.(ruleAccountReader); reads && strings.TrimSpace(owner) != "" {
+		var account string
+		account, _, accountErr = reader.RecordedAccountOfRow(ctx, RuleConcept, ruleID)
+		ownerCtx = ruleContext(ownerCtx, account)
+	}
 	for attempt := 0; attempt < recordAttempts; attempt++ {
 		state, found, err := store.RuleStateByID(memql.ContextWithFreshRead(ownerCtx), ruleID)
+		if err == nil && !found && accountErr != nil {
+			err = fmt.Errorf("emailrules: the account of rule %q could not be read, so the breaker's pause of %q was recorded nowhere: %w", ruleID, bundleID, accountErr)
+		}
 		if err != nil || !found {
 			return err
 		}

@@ -22,9 +22,35 @@ package rbac
 //     An empty group ranks zero. An unresolvable rank DENIES.
 //  4. Nobody grants to themselves, mirroring the membership rule that nobody
 //     adds themselves to a group.
+//  5. A grant that reaches into a CLIENT account is that account's managers'
+//     to write (refuseClientGrant).
 //
 // Only the owner can therefore write a grant whose subject is an owner, and
 // not for themselves, so no grant ever bars the cluster owner.
+//
+// # Rule 5, and why it comes last
+//
+// Client approval (design record 2026-11-28, step 1, "Administering a client
+// account from outside it", D14; Task B13) ends grants to a client's people
+// and groups for primary staff who are not in that account. A group subject
+// tied to a client account needs the caller to be a manager of it
+// (memql.MayManageClientAccount: the role the account gave them is Admin or
+// above), and a user subject needs the caller to manage them in every client
+// account they are in (MayManageClientPerson). A group of no account, a group
+// of the primary account and primary staff as subjects are judged as before,
+// and nobody the client boundary does not judge (a client's own people, the
+// operator credential, the server's own actors) is refused anything new: the
+// engine answers both questions true for them, so rules 1 to 4 decide alone.
+//
+// It is ASKED IN ADDITION to rules 1 to 4, never in place of one, and that is
+// a decision made for the owner: a client account's own manager may not write
+// a grant on their group that would bind a primary person of higher rank in
+// it, because rule 3 counts every active member of the group, primary staff
+// included, exactly as on main. Rule 3 runs first, so a caller who fails both
+// is told about the rank. Whom a written grant BINDS is not decided here: a
+// client account's group binds primary staff in it only in decisions about
+// that account (component/auth, GroupBindingSource).
+// Regressions: client_grants_db_test.go, client_grants_test.go.
 //
 // Each refusal is a typed code the OS prints beside the control. The codes
 // are the contract; the sentences are for the person reading them.
@@ -58,7 +84,7 @@ import (
 )
 
 // Refusal codes, the record's five plus the two every builtin family carries
-// for a malformed call and a row that is not there.
+// for a malformed call and a row that is not there, and rule 5's.
 const (
 	codeGrantCallerNotPermitted    = "grant_caller_not_permitted"
 	codeGrantCapabilityNotHeld     = "grant_capability_not_held"
@@ -67,7 +93,18 @@ const (
 	codeGrantUnknownSubject        = "grant_unknown_subject"
 	codeGrantInvalid               = "grant_invalid"
 	codeGrantNotFound              = "grant_not_found"
+	codeGrantClientNotManaged      = "grant_client_not_managed"
 )
+
+// clientManagers is what the engine answers about a client account's managers
+// (component/memql, client_boundary.go). Declared here, as personAccessResolver
+// is, so this package's doubles need not stand up an engine. An engine that
+// does not answer opens nothing in a client account: rule 5 and the access
+// read refuse whatever it would have had to decide.
+type clientManagers interface {
+	MayManageClientAccount(ctx context.Context, accountID string) bool
+	MayManageClientPerson(ctx context.Context, targetUserID string) (bool, error)
+}
 
 // The audit vocabulary. `grant` is declared on v1:identity:auditEvent's
 // targetType enum and on createAuditEvent's args, which
@@ -165,7 +202,7 @@ func (i *Integration) handleGrantRevoke(ctx context.Context, args map[string]any
 	if !found {
 		return grantNodes(refuseGrant(id, codeGrantNotFound, "no active grant by that id")), nil
 	}
-	// The remaining three rules apply to a revoke exactly as to a set: taking
+	// The remaining four rules apply to a revoke exactly as to a set: taking
 	// a deny off somebody is handing them the app, and lifting an allow is
 	// barring them from it, so the same authority is needed either way.
 	if d := i.checkGrantAuthority(ctx, access, spec); d.code != "" {
@@ -222,6 +259,14 @@ func (i *Integration) handleEffectiveCapabilities(ctx context.Context, _ map[str
 // refusal dressed as one would be drawn as an answer. Each message starts
 // with its code, the groups integration's convention, so a client matches the
 // contract rather than the sentence.
+//
+// A CLIENT ACCOUNT'S PEOPLE AND GROUPS ARE READ BY ITS MANAGERS AND THE CLUSTER
+// OWNER (client approval design, step 1, D14; Task B13). What a client's person
+// can open, and a client's group's grants, are the account's to see: a caller
+// past the floor and the rank rule is answered access_caller_not_permitted
+// unless the engine says they manage that person or account
+// (refuseClientRead), or they are the cluster owner, whose one kept power over
+// a client account he is not in is seeing its people.
 const (
 	codeAccessCallerNotPermitted    = "access_caller_not_permitted"
 	codeAccessSubjectOutranksCaller = "access_subject_outranks_caller"
@@ -326,6 +371,12 @@ func accessCallerRank(ctx context.Context) (int, error) {
 // access_unknown_subject: that code says nobody active is there, and a read
 // that failed has not found that out.
 //
+// THEN, FOR A CLIENT'S PERSON, WHO MAY SEE THEM. A person in a client account
+// is read by a caller who manages them in every client account they are in
+// (MayManageClientPerson) or by the cluster owner, and nobody else; primary
+// staff and a person in no client account are read as before
+// (refuseClientRead).
+//
 // THEN THE ENGINE'S RESOLVER, FOR THEM. The subject is built the way role
 // testing builds one (component/identity/roletest/service.go): an
 // AccessContext carrying their id and role (the engine's ContextForPerson),
@@ -375,6 +426,11 @@ func (i *Integration) personAccess(ctx context.Context, callerRank int, userId s
 		// somebody the rule has just refused to tell anything about them.
 		return nil, accessRefusal(codeAccessSubjectOutranksCaller,
 			"that person ranks above you, and nobody reads the access of somebody who outranks them")
+	}
+	if err := i.refuseClientRead(ctx, "person", func(m clientManagers) (bool, error) {
+		return m.MayManageClientPerson(ctx, userId)
+	}); err != nil {
+		return nil, err
 	}
 	resolver, ok := i.engine.(personAccessResolver)
 	if !ok {
@@ -452,6 +508,12 @@ func accessRowFrom(d componentAuth.Decision, role, accountId string) accessRow {
 // could not be read refuses access_unavailable instead, as the person's does.
 // The rows come from the grant source the resolver folds at the group level,
 // so the page and the gates read one set.
+//
+// A CLIENT ACCOUNT'S GROUP is read by that account's managers and the cluster
+// owner (refuseClientRead), asked as soon as the row says which account it is
+// tied to and before its status is told, so a caller who may not read it
+// learns nothing more about it. A group of no account and one of the primary
+// account are read as before.
 func (i *Integration) groupAccess(ctx context.Context, groupId string) ([]accessRow, error) {
 	groups, err := i.rows(ctx, `query groupById(groupId: `+langparser.QuoteString(groupId)+`)`)
 	if err != nil {
@@ -460,12 +522,19 @@ func (i *Integration) groupAccess(ctx context.Context, groupId string) ([]access
 	if len(groups) == 0 {
 		return nil, accessRefusal(codeAccessUnknownSubject, "no active group by that id")
 	}
+	account, _ := groups[0]["accountId"].(string)
+	account = memql.BareShortId(strings.TrimSpace(account))
+	if clientAccount(account) {
+		if err := i.refuseClientRead(ctx, "group", func(m clientManagers) (bool, error) {
+			return m.MayManageClientAccount(ctx, account), nil
+		}); err != nil {
+			return nil, err
+		}
+	}
 	status, _ := groups[0]["status"].(string)
 	if strings.TrimSpace(status) != "active" {
 		return nil, accessRefusal(codeAccessUnknownSubject, "no active group by that id")
 	}
-	account, _ := groups[0]["accountId"].(string)
-	account = memql.BareShortId(strings.TrimSpace(account))
 	src := componentAuth.InstalledGrantSource()
 	if src == nil {
 		return nil, accessRefusal(codeAccessUnavailable, "this node has no grant source to read the group's grants from")
@@ -486,6 +555,58 @@ func (i *Integration) groupAccess(ctx context.Context, groupId string) ([]access
 	}
 	sortAccessRows(rows)
 	return rows, nil
+}
+
+// refuseClientRead is the access read's client account rule: nil when the
+// caller may read what a client's person or group can open, else the refusal.
+// manages asks the engine about the subject in hand (`what` names it in the
+// sentence).
+//
+// THE CLUSTER OWNER IS NOT ASKED. Seeing a client account's people is the one
+// power over it he keeps from outside it (D14: replacing its owner, step 2,
+// needs them). He is the caller whose role on the context is owner, the role
+// this read's floor and rank rule already take the caller at
+// (accessCallerRank): for a person's own session it is the role their sign-in
+// read off their user row. That is Task B13's rule, and it is wider than the
+// account roster's since step 2, which shows a client's people from outside to
+// the primary owner alone (primaryOwnerInTx, never the role a request
+// carries): on a cluster with a second owner-role person, that person reads
+// here what groupPeople no longer lists them. Whether this read narrows the
+// same way is a decision left for the owner, not taken here.
+//
+// A NODE THAT CANNOT SAY, and a read that failed, refuse access_unavailable:
+// neither has shown the caller to be a manager, and this read's rule is that a
+// picture drawn from what could not be read is not drawn
+// (personAccess, "every read behind the answer"). The person's question
+// returns its failure (MayManageClientPerson). The group's does not:
+// MayManageClientAccount reads through the engine's tolerant reader, which
+// answers a failed read as "in no account", so that read is refused as one by
+// somebody who does not manage the account. Closed either way.
+func (i *Integration) refuseClientRead(ctx context.Context, what string, manages func(clientManagers) (bool, error)) error {
+	access, _ := componentAuth.AccessFromContext(ctx)
+	if access != nil && componentAuth.Role(strings.ToLower(strings.TrimSpace(string(access.Role)))) == componentAuth.RoleOwner {
+		return nil
+	}
+	managers, ok := i.engine.(clientManagers)
+	if !ok {
+		return accessRefusal(codeAccessUnavailable, "this node cannot tell who manages the "+what+"'s client accounts")
+	}
+	managed, err := manages(managers)
+	if err != nil {
+		return accessRefusal(codeAccessUnavailable, "who manages the "+what+" could not be read: "+err.Error())
+	}
+	if !managed {
+		return accessRefusal(codeAccessCallerNotPermitted,
+			"only a manager of that client account, or the cluster owner, reads what its people and groups can open")
+	}
+	return nil
+}
+
+// clientAccount reports whether a bare account id names a CLIENT account: not
+// empty, which is no account, and not the primary account, whose groups keep
+// their cluster meaning.
+func clientAccount(account string) bool {
+	return account != "" && account != "self"
 }
 
 // sortAccessRows orders rows by organization (the unscoped ones first), then
@@ -526,8 +647,9 @@ func accessNodes(rows []accessRow) []memorynodes.MemoryNode {
 // the guards, shared by set and revoke
 // ---------------------------------------------------------------------
 
-// checkGrantAuthority applies the record's four rules, in order, to one grant
-// the caller wants to write or take back.
+// checkGrantAuthority applies the record's four rules and client approval's
+// fifth (the file header's list), in order, to one grant the caller wants to
+// write or take back.
 func (i *Integration) checkGrantAuthority(ctx context.Context, access *componentAuth.AccessContext, spec grantSpec) grantDecision {
 	callerSubject, _ := componentAuth.SubjectFromContext(ctx)
 
@@ -564,6 +686,63 @@ func (i *Integration) checkGrantAuthority(ctx context.Context, access *component
 	// 4. Not yourself.
 	if spec.kind == componentAuth.SubjectKindUser && sameUser(spec.subject, access.UserId) {
 		return refuseGrant("", codeGrantSelf, "you cannot write a grant naming yourself")
+	}
+	// 5. A client account's people and groups are its managers' to grant to.
+	return i.refuseClientGrant(ctx, spec)
+}
+
+// refuseClientGrant is rule 5 (the file header says why it exists and why it
+// comes last): a refusal when the subject belongs to a client account the
+// caller does not manage, else nothing.
+//
+// A group's account is read again here rather than carried out of
+// subjectRank, which read the same row a moment before, so that rule 3's code
+// stays exactly main's (the rank check is not this rule's to touch, the file
+// header says why) at the cost of one more read of one group row per grant to
+// a group. A group the read no longer finds refuses, as one the rank rule did
+// not find does.
+//
+// A read that failed, and a node whose engine cannot say who manages an
+// account, refuse grant_unknown_subject, the code this file gives every read
+// about the subject that could not be answered. grant_client_not_managed is
+// for an answer that says the caller is not a manager, and would send them to
+// the account's owner for a database that blinked. One read cannot tell its
+// failure apart: MayManageClientAccount, the group's question, reads through
+// the engine's tolerant reader and answers a failed read as "in no account",
+// so a group's subject is then refused grant_client_not_managed. Closed either
+// way.
+func (i *Integration) refuseClientGrant(ctx context.Context, spec grantSpec) grantDecision {
+	const notManaged = "only a manager of that client account changes what its people and groups may open"
+	managers, answers := i.engine.(clientManagers)
+	switch spec.kind {
+	case componentAuth.SubjectKindGroup:
+		account, found, err := i.groupAccount(ctx, spec.subject)
+		if err != nil {
+			return refuseGrant("", codeGrantUnknownSubject, "the group could not be read: "+err.Error())
+		}
+		if !found {
+			return refuseGrant("", codeGrantUnknownSubject, "no active group by that id")
+		}
+		if !clientAccount(account) {
+			return grantDecision{}
+		}
+		if !answers {
+			return refuseGrant("", codeGrantUnknownSubject, "this node cannot tell who manages the group's client account")
+		}
+		if !managers.MayManageClientAccount(ctx, account) {
+			return refuseGrant("", codeGrantClientNotManaged, notManaged)
+		}
+	case componentAuth.SubjectKindUser:
+		if !answers {
+			return refuseGrant("", codeGrantUnknownSubject, "this node cannot tell who manages the person's client accounts")
+		}
+		managed, err := managers.MayManageClientPerson(ctx, spec.subject)
+		if err != nil {
+			return refuseGrant("", codeGrantUnknownSubject, "who manages the person could not be read: "+err.Error())
+		}
+		if !managed {
+			return refuseGrant("", codeGrantClientNotManaged, notManaged)
+		}
 	}
 	return grantDecision{}
 }
@@ -735,6 +914,17 @@ func (i *Integration) groupIsActive(ctx context.Context, groupId string) (active
 	}
 	status, _ := rows[0]["status"].(string)
 	return strings.TrimSpace(status) == "active", true, nil
+}
+
+// groupAccount reads the account a group is tied to, bare, "" for none; found
+// is false for a group the read does not find.
+func (i *Integration) groupAccount(ctx context.Context, groupId string) (account string, found bool, err error) {
+	rows, err := i.rows(ctx, `query groupById(groupId: `+langparser.QuoteString(groupId)+`)`)
+	if err != nil || len(rows) == 0 {
+		return "", false, err
+	}
+	account, _ = rows[0]["accountId"].(string)
+	return memql.BareShortId(strings.TrimSpace(account)), true, nil
 }
 
 // groupMemberIds reads the user ids of a group's ACTIVE memberships.

@@ -47,6 +47,57 @@ package identity
 //     refused outright, because it recreates the exact problem it is here to
 //     solve -- and does so silently, since the rows would still be there and
 //     still unwritable.
+//
+// WHAT A TRANSFER LEAVES WHERE IT WAS (client approval design,
+// docs/superpowers/specs/2026-11-28-client-approval-and-required-accounts-design.md,
+// step 1; Task B8). A transfer of a leaver's rows FINISHES, and its answer and
+// its audit entry name every row it found as moved or as left, with the
+// reason. A row is never counted as moved because a write was attempted. Three
+// reasons leave a row where it was:
+//
+//   - client_account: the client boundary refuses the person running the
+//     transfer a write onto the row, because it is recorded under a client
+//     account that has not admitted them, or admitted them as a Viewer, who
+//     changes nothing there. The engine is asked BEFORE the write
+//     (ClientBoundaryWriteRefusal, the function its write guard calls), and
+//     nothing is written. Without the question the write itself is refused,
+//     internal origin included, and the transfer stopped there: the rows
+//     before it moved, the rest did not, and no audit entry was written.
+//   - unplaced_row: the rule for rows with no account refuses them a write
+//     onto the row (client approval design, step 3): it records no account,
+//     the assignment job has judged it, and until it is placed in one only
+//     its owner, the primary owner and the cluster acting for itself change
+//     it. An owner-role person who is not the primary owner meets it at every
+//     such row of the leaver's. Asked BEFORE the write as well
+//     (UnplacedRowWriteRefusal), for the same reason and with the same stop
+//     before it was asked.
+//   - owner_kept: the write was accepted, and the row, read back, does not
+//     name the new owner. The engine puts the stored owner back on every write
+//     to an organization's row recorded under an account (organizationRestore,
+//     component/memql executor_mutation.go): nothing changes the owner of a
+//     site, a package or a campaign, and how ownership of such a row should
+//     move is the owner's decision, not built. Before this the transfer counted
+//     such a row as moved and its audit entry listed it.
+//
+// Every other failure still fails the call where it stands, as it always has,
+// and the audit entry is still written once, after the loop. Two known stops
+// remain, unchanged. An organization's row with NO account refuses the
+// transfer's write (organization_required), so a leaver who owns one stops the
+// transfer there; rows with no account are outside client approval, and that
+// stop is for the owner to decide with how ownership should move. And an
+// account the leaver owns refuses it too (account_owner_transfer_required): an
+// account's owner moves only through the account ownership transfer, which is
+// to be run first. Accounts sort first, so that stop comes before anything has
+// moved.
+//
+// The cluster acting for itself and the operator credential are bound by
+// neither rule, so nothing is left for the first two reasons when they run it,
+// and neither is the primary owner by the second.
+//
+// Regression tests: ownership_transfer_boundary_db_test.go, and
+// TestTheEngineCanBeAskedTheTransfersQuestions; component/memql
+// TestUnplacedRowWriteRefusalIsWhatTheWriteReturns holds the second question
+// to the write's own answer.
 
 import (
 	"context"
@@ -61,14 +112,70 @@ import (
 	langparser "github.com/znasllc-io/memql/component/language/parser"
 )
 
-// transferResult is what one transfer reports back.
+// transferResult is one row a transfer found. Reason is empty for a row it
+// moved, and omitted, so a moved row reads {concept, rowId} exactly as before
+// rows could be left. A row left where it was carries one of the reasons
+// below.
 type transferResult struct {
 	Concept string `json:"concept"`
 	RowId   string `json:"rowId"`
+	Reason  string `json:"reason,omitempty"`
+}
+
+// Why a row was left where it was (see the file header).
+const (
+	// skippedClientAccount: the client boundary refuses the person running the
+	// transfer a write onto the row, so nothing was written to it.
+	skippedClientAccount = "client_account"
+	// skippedUnplacedRow: the rule for rows with no account refuses the person
+	// running the transfer a write onto the row, so nothing was written to it.
+	skippedUnplacedRow = "unplaced_row"
+	// skippedOwnerKept: the row was written and, read back, does not name the
+	// new owner.
+	skippedOwnerKept = "owner_kept"
+)
+
+// The audit entry's sentence for each reason. The boundary refuses a write for
+// two reasons, an account that has not admitted the caller and one that made
+// them a Viewer (ErrClientAccountViewer), and the first sentence is true of
+// both.
+const (
+	clientAccountSentence = "recorded under a client account the person who ran the transfer is not in, or is only a Viewer of"
+	unplacedRowSentence   = "recorded under no account yet, so until it is placed in one only its owner and the primary owner may change it, and the person who ran the transfer is neither"
+	ownerKeptSentence     = "written, but read back still naming somebody other than the new owner, which the engine does to every organization's row recorded under an account"
+)
+
+// skippedReasons is every reason a transfer leaves a row, with its sentence, in
+// the order the audit entry's sentence names them.
+var skippedReasons = []struct{ code, sentence string }{
+	{skippedClientAccount, clientAccountSentence},
+	{skippedUnplacedRow, unplacedRowSentence},
+	{skippedOwnerKept, ownerKeptSentence},
+}
+
+// clientBoundary is the one question the transfer asks the engine about a row
+// before it writes it: would the client boundary refuse this caller a write
+// onto this stored row? component/memql's ClientBoundaryWriteRefusal answers
+// it, and it is the function the engine's write guard calls, so its answer is
+// the refusal the write would meet. Asked through an interface of its own
+// because IntegrationEngineAccess does not carry it.
+type clientBoundary interface {
+	ClientBoundaryWriteRefusal(ctx context.Context, concept, id string, stored map[string]any) error
+}
+
+// unplacedRule is the second question: would the rule for rows with no account
+// refuse this caller a write onto the stored row? component/memql's
+// UnplacedRowWriteRefusal answers it from the write's own read of the row
+// (that rule judges a row by the time its newest version was written, which
+// the transfer's read of the versioned table may not see) and through the
+// function the write asks, so its refusal is the one the write would meet.
+type unplacedRule interface {
+	UnplacedRowWriteRefusal(ctx context.Context, concept, id string) error
 }
 
 // handleTransferRowOwnership reassigns the declared owner field of every row
-// one principal owns to another principal.
+// one principal owns to another principal, and reports each row it found as
+// moved or as left where it was.
 func (i *IdentityIntegration) handleTransferRowOwnership(ctx context.Context, args map[string]any, _ int) ([]memorynodes.MemoryNode, error) {
 	from := strings.TrimSpace(stringArg(args, "fromUserId"))
 	to := strings.TrimSpace(stringArg(args, "toUserId"))
@@ -111,6 +218,12 @@ func (i *IdentityIntegration) handleTransferRowOwnership(ctx context.Context, ar
 	}
 
 	moved := make([]transferResult, 0)
+	skipped := make([]transferResult, 0)
+	// An engine that cannot be asked is asked nothing: every row is written,
+	// and a refusal from the write fails the call where it stands, which is
+	// what the transfer did before it asked.
+	boundary, asksBoundary := i.engine.(clientBoundary)
+	unplaced, asksUnplaced := i.engine.(unplacedRule)
 	for _, conceptName := range transferableConcepts(onlyConcept) {
 		decl := conceptRowAuthz(conceptName)
 		if decl == nil {
@@ -121,22 +234,57 @@ func (i *IdentityIntegration) handleTransferRowOwnership(ctx context.Context, ar
 		if err != nil {
 			return nil, err
 		}
-		for _, rowId := range rows {
-			if err := i.reassignRow(ctx, conceptName, rowId, field, to); err != nil {
-				return nil, fmt.Errorf("identity.transferRowOwnership: %s %s: %w", conceptName, rowId, err)
+		for _, row := range rows {
+			// THE CLIENT BOUNDARY, ASKED BEFORE THE WRITE. Its refusal is one
+			// of the two failures a transfer goes past, and it is asked here,
+			// before anything is written, so that a write failing afterwards,
+			// for any reason and with any error, the boundary's own included,
+			// is never taken for it. Asked on the request's own context: the
+			// boundary does not read a call's origin, so this is the answer the
+			// write below would meet under its stamp, and the one
+			// internal-origin stamp this file holds stays inline in reassignRow
+			// (internal_origin_precondition_test.go). The same is true of the
+			// rule below.
+			if asksBoundary && boundary.ClientBoundaryWriteRefusal(ctx, conceptName, row.id, row.payload) != nil {
+				skipped = append(skipped, transferResult{Concept: conceptName, RowId: row.id, Reason: skippedClientAccount})
+				continue
 			}
-			moved = append(moved, transferResult{Concept: conceptName, RowId: rowId})
+			// THE RULE FOR ROWS WITH NO ACCOUNT, asked before the write for
+			// the same reason, and after the boundary because the write asks
+			// the two in that order. Its refusal is the other failure a
+			// transfer goes past: run by an owner-role person who is not the
+			// primary owner, the write of a leftover (a row with no account the
+			// assignment job has judged) is refused, internal origin included,
+			// and the transfer stopped at the first one.
+			if asksUnplaced && unplaced.UnplacedRowWriteRefusal(ctx, conceptName, row.id) != nil {
+				skipped = append(skipped, transferResult{Concept: conceptName, RowId: row.id, Reason: skippedUnplacedRow})
+				continue
+			}
+			if err := i.reassignRow(ctx, conceptName, row.id, field, to); err != nil {
+				return nil, fmt.Errorf("identity.transferRowOwnership: %s %s: %w", conceptName, row.id, err)
+			}
+			owned, err := i.storedOwnerIs(ctx, conceptName, row.id, field, to)
+			if err != nil {
+				return nil, fmt.Errorf("identity.transferRowOwnership: %s %s was written but could not be read back: %w", conceptName, row.id, err)
+			}
+			if !owned {
+				skipped = append(skipped, transferResult{Concept: conceptName, RowId: row.id, Reason: skippedOwnerKept})
+				continue
+			}
+			moved = append(moved, transferResult{Concept: conceptName, RowId: row.id})
 		}
 	}
 
-	if err := i.auditTransfer(ctx, access, from, to, moved); err != nil {
+	if err := i.auditTransfer(ctx, access, from, to, moved, skipped); err != nil {
 		// The transfer HAPPENED. Failing the call now would tell the operator
 		// it did not, which is a worse lie than a missing audit row -- so this
-		// surfaces the audit failure without retracting the fact.
+		// surfaces the audit failure without retracting the fact. The sentence
+		// names what was left as well as what moved, because it is then the
+		// only record of the transfer there is.
 		return nil, fmt.Errorf(
-			"identity.transferRowOwnership moved %d row(s) from %q to %q, but the audit entry "+
-				"could not be written: %w. The transfer STOOD; record it by hand",
-			len(moved), from, to, err)
+			"identity.transferRowOwnership moved %d row(s) from %q to %q and left %d row(s) where they were, "+
+				"but the audit entry could not be written: %w. The transfer STOOD; record it by hand",
+			len(moved), from, to, len(skipped), err)
 	}
 
 	payload, _ := json.Marshal(map[string]any{
@@ -144,6 +292,7 @@ func (i *IdentityIntegration) handleTransferRowOwnership(ctx context.Context, ar
 		"toUserId":   to,
 		"moved":      len(moved),
 		"rows":       moved,
+		"skipped":    skipped,
 	})
 	return []memorynodes.MemoryNode{{
 		ID:      "transfer:" + from + ":" + to,
@@ -233,8 +382,16 @@ func bareTail(id string) string {
 	return id
 }
 
-// rowsOwnedBy lists the ids of a concept's LATEST rows whose declared owner
-// field names the departing principal.
+// ownedRow is one row a transfer found: its id as stored, and the decoded
+// payload of its newest version, the stored row the client boundary is asked
+// about before the transfer writes it.
+type ownedRow struct {
+	id      string
+	payload map[string]any
+}
+
+// rowsOwnedBy lists a concept's LATEST rows whose declared owner field names
+// the departing principal, each with the payload of that version.
 //
 // Latest-version only, and that is not an optimisation: MemQL rows are
 // append-only, so an id can have a version owned by the subject and a newer
@@ -247,7 +404,7 @@ func bareTail(id string) string {
 // unwritable later with an audit trail saying it had been handed over.
 // Ownership is orthogonal to publication: who may write a row is not a
 // question about whether it is visible yet.
-func (i *IdentityIntegration) rowsOwnedBy(ctx context.Context, conceptName, field, owner, onlyRow string) ([]string, error) {
+func (i *IdentityIntegration) rowsOwnedBy(ctx context.Context, conceptName, field, owner, onlyRow string) ([]ownedRow, error) {
 	var nodes []memorynodes.MemoryNode
 	if err := i.db().NewSelect().
 		Model(&nodes).
@@ -257,7 +414,7 @@ func (i *IdentityIntegration) rowsOwnedBy(ctx context.Context, conceptName, fiel
 		return nil, fmt.Errorf("reading %s: %w", conceptName, err)
 	}
 	seen := map[string]struct{}{}
-	out := make([]string, 0)
+	out := make([]ownedRow, 0)
 	for idx := range nodes {
 		id := strings.TrimSpace(nodes[idx].ID)
 		if id == "" {
@@ -285,10 +442,76 @@ func (i *IdentityIntegration) rowsOwnedBy(ctx context.Context, conceptName, fiel
 		if !sameOwnerId(stored, owner) {
 			continue
 		}
-		out = append(out, id)
+		out = append(out, ownedRow{id: id, payload: payload})
 	}
-	sort.Strings(out)
+	sort.Slice(out, func(a, b int) bool { return out[a].id < out[b].id })
 	return out, nil
+}
+
+// storedOwnerIs reads one row back after the transfer wrote it and answers
+// whether its newest version's owner field names to.
+//
+// THE COUNT IS WHAT THE STORE HOLDS, never what the write asked for. The engine
+// accepts a write to an organization's row recorded under an account and puts
+// the stored owner back (organizationRestore), and a before-write automation
+// may change any row's payload on its way to the store (component/memql
+// before_write.go, which runs before that restore). So every row the transfer
+// writes is read back, not only the ones that record an account: which rules
+// keep or change an owner is the engine's to decide, and a count that knew
+// only one of them would claim a move again when another appeared.
+//
+// Read through memql_latest_node, the engine's own read of one row's newest
+// version: one generic plan for every id, which probes each chunk through an
+// index the id leads and then reads the one chunk holding the version it found
+// (migration 20261129030000_latest_node_read_by_id, about half a millisecond),
+// so a whole-user transfer pays one cheap read per row and no read that plans
+// the hypertable. It also answers an observation stored in memory_liveness
+// when that is the newest version. Both spellings of the id are read, because
+// the engine stores a write under the concept-qualified id whichever spelling
+// the row was found under, and the newer answer wins. A row that reads back as
+// nothing fails the call: something removed it, and the transfer cannot say
+// what it holds.
+// staged-data: MUST-NOT-GATE -- this read is the transfer's own evidence of
+// what its write did. Gated, a staged row the transfer had just handed over
+// would read back as absent, and the transfer would fail, or report as kept in
+// its answer and its audit entry a row it moved. Ownership is orthogonal to
+// publication, as rowsOwnedBy says.
+func (i *IdentityIntegration) storedOwnerIs(ctx context.Context, conceptName, rowId, field, to string) (bool, error) {
+	var newest *memorynodes.MemoryNode
+	for _, id := range rowIdSpellings(conceptName, rowId) {
+		var rows []memorynodes.MemoryNode
+		if err := i.db().NewSelect().
+			Model(&rows).
+			ModelTableExpr("public.memql_latest_node(?::text, NULL::timestamptz) AS mn", id).
+			Scan(ctx); err != nil {
+			return false, err
+		}
+		for idx := range rows {
+			if newest == nil || rows[idx].CreatedAt.After(newest.CreatedAt) {
+				newest = &rows[idx]
+			}
+		}
+	}
+	if newest == nil {
+		return false, fmt.Errorf("no version of the row is stored")
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(newest.Payload, &payload); err != nil {
+		return false, fmt.Errorf("decoding %s: %w", newest.ID, err)
+	}
+	stored, _ := payload[field].(string)
+	return sameOwnerId(stored, to), nil
+}
+
+// rowIdSpellings is the id a row was found under and, when that is not
+// qualified by its concept, the qualified id the engine stores a write to it
+// under.
+func rowIdSpellings(conceptName, rowId string) []string {
+	rowId = strings.TrimSpace(rowId)
+	if strings.HasPrefix(rowId, conceptName+":") {
+		return []string{rowId}
+	}
+	return []string{rowId, conceptName + ":" + rowId}
 }
 
 // reassignRow writes a new version of one row carrying the new owner.
@@ -362,13 +585,30 @@ func (i *IdentityIntegration) assertPrincipalExists(ctx context.Context, userId 
 // taken once, by one person, about one pair of principals; a row per moved row
 // would bury that decision in its own consequences and make an offboarding
 // indistinguishable from a flood.
-func (i *IdentityIntegration) auditTransfer(ctx context.Context, access *componentAuth.AccessContext, from, to string, moved []transferResult) error {
-	detail, err := json.Marshal(map[string]any{
-		"fromUserId": from,
-		"toUserId":   to,
-		"rowCount":   len(moved),
-		"rows":       moved,
-	})
+//
+// THE ROWS IT LEFT ARE PART OF THE DECISION'S RECORD. The detail lists them
+// beside the rows it moved (skipped, with skippedCount, keptCount for the rows
+// the engine kept, unplacedCount for the rows the rule for rows with no account
+// refused, and skippedReason, the sentence for the reasons that occurred), and
+// the outcome stays success: what could be moved was. An auditor reading only
+// rowCount would otherwise take a transfer that left half a leaver's rows for a
+// complete one. Each reason has a count of its own, the boundary's being what
+// the other two leave of skippedCount.
+func (i *IdentityIntegration) auditTransfer(ctx context.Context, access *componentAuth.AccessContext, from, to string, moved, skipped []transferResult) error {
+	fields := map[string]any{
+		"fromUserId":    from,
+		"toUserId":      to,
+		"rowCount":      len(moved),
+		"rows":          moved,
+		"skippedCount":  len(skipped),
+		"skipped":       skipped,
+		"keptCount":     countReason(skipped, skippedOwnerKept),
+		"unplacedCount": countReason(skipped, skippedUnplacedRow),
+	}
+	if reason := skippedReason(skipped); reason != "" {
+		fields["skippedReason"] = reason
+	}
+	detail, err := json.Marshal(fields)
 	if err != nil {
 		return err
 	}
@@ -392,6 +632,39 @@ func (i *IdentityIntegration) auditTransfer(ctx context.Context, access *compone
 	// widening, which is how an escape becomes ambient.
 	_, err = i.engine.Execute(ctx, query)
 	return err
+}
+
+// skippedReason is the audit entry's sentence for the rows a transfer left
+// where they were: the one reason that occurred, in its own sentence, or every
+// reason that did, each named by its code, when more than one did. "" when
+// nothing was left.
+func skippedReason(skipped []transferResult) string {
+	var codes, sentences []string
+	for _, reason := range skippedReasons {
+		if countReason(skipped, reason.code) > 0 {
+			codes = append(codes, reason.code)
+			sentences = append(sentences, reason.sentence)
+		}
+	}
+	if len(sentences) == 1 {
+		return sentences[0]
+	}
+	named := make([]string, len(codes))
+	for idx := range codes {
+		named[idx] = codes[idx] + ": " + sentences[idx]
+	}
+	return strings.Join(named, "; ")
+}
+
+// countReason counts the rows left for one reason.
+func countReason(skipped []transferResult, reason string) int {
+	n := 0
+	for _, row := range skipped {
+		if row.Reason == reason {
+			n++
+		}
+	}
+	return n
 }
 
 // conceptIdentityUser names the principal table. Written out rather than

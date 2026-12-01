@@ -165,7 +165,7 @@ func (w *Worker) runJourney(ctx, systemCtx context.Context, scanned map[string]a
 		if j.Status != "active" || len(j.Steps) == 0 || j.OwnerUserID == "" || j.ActivatedAt.IsZero() {
 			return nil
 		}
-		actor := memql.ContextWithFreshRead(w.ownerActorContext(ctx, j.OwnerUserID))
+		actor := memql.ContextWithFreshRead(w.ownerActorContext(ctx, j.OwnerUserID, j.AccountID))
 		if err = w.requireJourneyOrganization(actor, j.AccountID); err != nil {
 			var inactive sendHeld
 			if !errors.As(err, &inactive) {
@@ -304,7 +304,7 @@ func (w *Worker) advanceEnrollment(ctx, systemCtx context.Context, journey journ
 	if bare(str(row, "journeyId")) != j.ID || bare(str(row, "ownerUserId")) != j.OwnerUserID || !sameOrganization(str(row, "accountId"), j.AccountID) {
 		return fmt.Errorf("automation enrollment scope changed")
 	}
-	actor := memql.ContextWithFreshRead(w.ownerActorContext(phase, j.OwnerUserID))
+	actor := memql.ContextWithFreshRead(w.ownerActorContext(phase, j.OwnerUserID, j.AccountID))
 	if err = w.requireJourneyOrganization(actor, j.AccountID); err != nil {
 		if errors.As(err, new(sendHeld)) {
 			return nil // Made inactive since the drain looked: the step waits, and the next drain says why.

@@ -166,6 +166,43 @@ func (e *MemQLEngine) shareDirectoryFor(ctx context.Context, accountGroupsOnly b
 	people := map[string]person{}
 	activeGroups := map[string]shareEntry{}
 	members := map[string][]string{} // group -> people with an ACTIVE membership
+
+	// A CLIENT ACCOUNT'S GROUP IS THAT ACCOUNT'S DATA (client approval design,
+	// step 1; Task B13): its name, how many people it holds and who they are.
+	// So a group tied to a client account the caller may not reach
+	// (MayAccessAccountContent: for primary staff, an account they are in) is
+	// not offered, not counted and not named, here or on a list it is already
+	// on, where it reads as a subject no row names. It still counts as one of
+	// the caller's own groups when the directory looks for their co-members:
+	// the person list is not changed, because it is the cluster's directory of
+	// people, which the caller already reads or shares a group with. A group of
+	// no account and one of the primary account are as before. For everybody
+	// the boundary does not judge, MayAccessAccountContent is the answer their
+	// account scope gives: the cluster acting and the operator credential reach
+	// every account, and a client's own person the accounts their groups tie
+	// them to (within their organization role's account, when the role names
+	// one). So a client's own person keeps their own accounts' groups and is no
+	// longer offered, or told the name of, another client's group. Asked once
+	// per account per directory, from rows on every request, so a place given
+	// or taken on one replica is the answer on the next request to another.
+	// Regressions (fleet_share_directory_boundary_db_test.go):
+	// TestTheShareDirectoryNamesNoGroupOfAClientTheCallerIsNotIn,
+	// TestTheShareDirectoryKeepsTheCoMembersOfAClientsGroupItHides,
+	// TestTheShareDirectoryFollowsAPlaceGivenOnAnotherReplica.
+	reachable := map[string]bool{}
+	hidden := map[string]struct{}{}
+	clientGroupHidden := func(payload map[string]any) bool {
+		account := BareShortId(strings.TrimSpace(stringFromAny(payload["accountId"])))
+		if account == "" || account == primaryAccountBareId() {
+			return false
+		}
+		allowed, asked := reachable[account]
+		if !asked {
+			allowed = e.MayAccessAccountContent(ctx, account)
+			reachable[account] = allowed
+		}
+		return !allowed
+	}
 	for i := range rows {
 		payload := accountRowPayload(rows[i])
 		if payload == nil {
@@ -190,7 +227,11 @@ func (e *MemQLEngine) shareDirectoryFor(ctx context.Context, accountGroupsOnly b
 			if entry.Name == "" {
 				entry.Name = "Unnamed group"
 			}
-			dir.knownGroups[id] = entry
+			if clientGroupHidden(payload) {
+				hidden[id] = struct{}{}
+			} else {
+				dir.knownGroups[id] = entry
+			}
 			if strings.TrimSpace(stringFromAny(payload["status"])) == "active" &&
 				(!accountGroupsOnly || dir.everyone || strings.TrimSpace(stringFromAny(payload["kind"])) == "account") {
 				activeGroups[id] = entry
@@ -234,6 +275,9 @@ func (e *MemQLEngine) shareDirectoryFor(ctx context.Context, accountGroupsOnly b
 	offerGroup := func(group string) {
 		entry, ok := activeGroups[group]
 		if !ok {
+			return
+		}
+		if _, no := hidden[group]; no {
 			return
 		}
 		if _, dup := dir.offeredGroups[group]; dup {

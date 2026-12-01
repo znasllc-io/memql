@@ -464,13 +464,17 @@ owner's** actor, through a query whose only predicate is the owner term. So:
   unchanged because the request answered 404.
 - **A credential never changes owner**, and neither does a saved connection
   made from it. Transferring a person's rows to somebody else
-  (`transferRowOwnership`, used when somebody leaves) moves their packages and
-  leaves their credentials and connections with them, and the engine refuses
-  any write that would change a credential's owner, a cluster owner's and
-  server code's included. A package that was handed over is refused
-  `credential_not_found` at its next fetch until its new owner selects a
-  connection of their own on its Source stop. Nobody fetches as a person who
-  left.
+  (`transferRowOwnership`, used when somebody leaves) leaves their credentials
+  and connections with them, and the engine refuses any write that would
+  change a credential's owner, a cluster owner's and server code's included.
+  It does not move a package recorded under an account either: the engine
+  keeps the owner of an organization's row on every write, and the transfer
+  lists the package among the rows it left, never as moved (`owner_kept`, or
+  `client_account` when the account has not admitted the person running it;
+  see [the transfer](auth/per-row-authz-audit.md)). A package that does
+  change hands is refused `credential_not_found` at its next fetch until its
+  new owner selects a connection of their own on its Source stop. Nobody
+  fetches as a person who left.
 
 Decryption happens only inside a fetch, or the probe that stands in for one.
 No query and no capability returns plaintext; the one query that returns

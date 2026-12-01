@@ -91,30 +91,34 @@ func (w *Worker) ApplyAzureDelivery(ctx context.Context, report email.AzureDeliv
 					values["recipientId"] = ""
 				}
 				if err := write(func(commit context.Context) error {
-					// This ONE mandatory historical audit retains the receiver's
-					// operator authority, with attribution borrowed from its fresh,
-					// authenticated delivery. The borrowed person may no longer
-					// have sending authority. It is not Synthetic: that would
-					// erase the owner stamp on the newly inserted audit.
+					// UNATTENDED WORK FOR THE DELIVERY'S ACCOUNT (client
+					// approval, Tasks B4 and B9). Nobody is acting here; the
+					// server records what the provider said happened to one of
+					// the account's rows, and a sender who has since become a
+					// Viewer of the account, been removed from it or been
+					// deactivated must still get the outcome of what they sent
+					// when they could. So the delivery's owner is borrowed
+					// through the package's one borrow, marked for
+					// report.AccountID (ownerActorContext). That account was
+					// checked against the delivery's own account above
+					// (sameOrganization), so the mark names the row's account,
+					// the server's own word.
 					ownerID := bare(str(delivery, "ownerUserId"))
+					owner := w.ownerActorContext(commit, ownerID, report.AccountID)
+					// This ONE mandatory historical audit then retains the
+					// receiver's operator authority, for the SAME person, with
+					// attribution borrowed from its fresh, authenticated
+					// delivery: the borrowed person may no longer have sending
+					// authority, and a Viewer's or a deactivated person's own
+					// role would refuse the audit whatever the mark says. The
+					// mark holds, because it belongs to the person borrowed and
+					// that person is still the actor. It is not Synthetic: that
+					// would erase the owner stamp on the newly inserted audit.
+					// TestAProviderBounceIsRecordedWhenTheSenderLostTheirPlace.
 					claims := map[string]any{"sub": ownerID, "role": "owner"}
-					owner := auth.ContextWithClaims(commit, claims)
+					owner = auth.ContextWithClaims(owner, claims)
 					owner = auth.ContextWithToken(owner, auth.BuildTokenInfo(claims))
 					owner = auth.ContextWithAccess(owner, &auth.AccessContext{UserId: ownerID, Role: auth.RoleOwner})
-					// UNATTENDED WORK FOR THE DELIVERY'S ACCOUNT (client
-					// approval, Task B4). The owner role above is a person the
-					// client boundary judges, and a decision about the account
-					// is the role the account gives them now: a Viewer of it, or
-					// a person it removed or who was deactivated, is refused
-					// the record of a message they sent when they could. Nobody
-					// is acting here; the server records what the provider said
-					// happened to one of the account's rows. report.AccountID
-					// was checked against the delivery's own account above
-					// (sameOrganization), so the mark names the row's account,
-					// the server's own word. Set on the context that already
-					// carries the borrowed owner, as every mark must be.
-					// TestAProviderBounceIsRecordedWhenTheSenderLostTheirPlace.
-					owner = auth.ContextWithUnattendedAccount(owner, report.AccountID)
 					return w.newsletterWrite(owner, "recordProviderBounce", values)
 				}); err != nil {
 					return err

@@ -18,6 +18,16 @@ import (
 // them. Until the developer role held `update` on `principal`, every grant here
 // was refused grant_caller_not_permitted and only the owner could do it.
 //
+// SINCE CLIENT APPROVAL HE IS THE DEVELOPER WHO CREATED THE ACCOUNT (design
+// record 2026-11-28, step 1, D14 and D15; Task B13). A grant to a client's
+// group, and reading what its people can open, are its managers' (and, for
+// the read, the cluster owner's), and creating the account is what makes him
+// one: he is its Developer when the primary owner stands in as its owner, and
+// its owner where the cluster names no primary owner to stand in. Either is a
+// manager, so the case holds on a database whose primary account names
+// anybody or nobody. A developer the account never added is refused
+// (client_grants_db_test.go).
+//
 // THE ROLES ARE THE SEEDS' OWN, read from dsl/rbac/seeds.memql, so this case
 // fails when a seed row it relies on is removed -- not a ladder in miniature
 // that would keep passing. The one role added is the organization's moderator,
@@ -76,11 +86,21 @@ func TestADeveloperGivesAClientGroupItsAppsAndReadsWhatTheClientCanOpen(t *testi
 	w := newAccessWorld(t)
 	account := w.id("fylo")
 	componentAuth.SetCapabilityCatalog(seededCatalogWithModerator(t, account))
-	group := w.organization(account)
-	client := w.person("carlos", onboardModeratorRole)
-	w.join(group, account, client)
 	developer := accessCaller(w.id("jesus"), componentAuth.RoleDeveloper)
 	w.person("jesus", "developer")
+	if _, err := w.eng.Execute(developer, fmt.Sprintf(`mutation createClientAccount(accountId: %s, name: "Fylo")`, langparser.QuoteString(account))); err != nil {
+		t.Fatalf("the developer creating the client account: %v", err)
+	}
+	// ensureAccountGroup writes the account's group right after the account in
+	// a running cluster; this engine runs no automations, so the case does.
+	group := "acct-" + account
+	w.group(group, "account", account)
+	if _, err := w.eng.Execute(developer, fmt.Sprintf(`builtin accountAccessUpdate(accountId: %s, revision: %s, operation: "apps", apps: ["app:deployables", "app:email", "app:files"])`,
+		langparser.QuoteString(account), langparser.QuoteString(fmt.Sprint(w.accountAccess(developer, account)["revision"])))); err != nil {
+		t.Fatalf("the developer setting the client's apps: %v", err)
+	}
+	client := w.person("carlos", onboardModeratorRole)
+	w.join(group, account, client)
 
 	for _, app := range clientApps {
 		res, err := w.eng.Execute(developer, fmt.Sprintf(

@@ -64,6 +64,11 @@ func grantsEngine(t *testing.T) (*Integration, *recordingEngine) {
 	// Grants are consulted through the resolver too; none installed here, so
 	// the caller's own capabilities are exactly the catalog's.
 	componentAuth.SetGrantSource(nil)
+	// The engine also answers who manages a client account (rule 5). Nobody
+	// here is in a client account, so the caller manages every subject, and
+	// each case below is about the rule it names; client_grants_test.go
+	// narrows the answers.
+	i.engine = &clientAnswers{recordingEngine: eng}
 	return i, eng
 }
 
@@ -699,6 +704,16 @@ func (w *accessWorld) grantTo(kind, subject, verb, resource, effect string) stri
 	return id
 }
 
+// ownerReading is the cluster owner on the request path, the reader of every
+// case below that reads a client account's person or group. Since client
+// approval only a manager of that client account, or the cluster owner, reads
+// what its people and groups can open (Task B13, client_grants_db_test.go), and
+// an admin in no client account, the reader these cases had before, reads
+// neither. w.organization writes the owner's row.
+func (w *accessWorld) ownerReading() context.Context {
+	return accessCaller(w.id("owner"), componentAuth.RoleOwner)
+}
+
 // accessCaller is a signed-in operator as the request path builds one.
 func accessCaller(userId string, role componentAuth.Role) context.Context {
 	ctx := componentAuth.ContextWithAccess(context.Background(), &componentAuth.AccessContext{
@@ -780,9 +795,9 @@ func TestEffectiveAccessForAnOrganizationModerator(t *testing.T) {
 	w.grant(group, "read", "app:deployables", "allow")
 	w.grant(group, "execute", "app:deployables/reviews", "allow")
 
-	rows, err := readAccess(t, w.eng, accessCaller(w.id("admin"), componentAuth.RoleAdmin), "user", moderator)
+	rows, err := readAccess(t, w.eng, w.ownerReading(), "user", moderator)
 	if err != nil {
-		t.Fatalf("an admin reading an organization moderator: %v", err)
+		t.Fatalf("the cluster owner reading an organization moderator: %v", err)
 	}
 	expectAccess(t, rows, account, "read", "app:deployables", true, "group", group)
 	expectAccess(t, rows, account, "execute", "app:deployables/reviews", true, "group", group)
@@ -849,9 +864,9 @@ func TestEffectiveAccessIsPerOrganization(t *testing.T) {
 	w.grant(acmeGroup, "execute", "app:deployables/reviews", "allow")
 	w.grant(betaGroup, "read", "app:deployables", "deny")
 
-	rows, err := readAccess(t, w.eng, accessCaller(w.id("admin"), componentAuth.RoleAdmin), "user", person)
+	rows, err := readAccess(t, w.eng, w.ownerReading(), "user", person)
 	if err != nil {
-		t.Fatalf("an admin reading a person in two organizations: %v", err)
+		t.Fatalf("the cluster owner reading a person in two organizations: %v", err)
 	}
 	expectAccess(t, rows, acme, "execute", "app:deployables/reviews", true, "group", acmeGroup)
 	expectAccess(t, rows, beta, "execute", "app:deployables/reviews", false, "not-granted", "")
@@ -880,9 +895,9 @@ func TestEffectiveAccessAnswersThePipelinesDoorPerOrganization(t *testing.T) {
 	w.grant(acmeGroup, "read", "app:pipelines", "allow")
 	w.grant(betaGroup, "read", "app:pipelines", "deny")
 
-	rows, err := readAccess(t, w.eng, accessCaller(w.id("admin"), componentAuth.RoleAdmin), "user", person)
+	rows, err := readAccess(t, w.eng, w.ownerReading(), "user", person)
 	if err != nil {
-		t.Fatalf("an admin reading a person in two organizations: %v", err)
+		t.Fatalf("the cluster owner reading a person in two organizations: %v", err)
 	}
 	expectAccess(t, rows, acme, "read", "app:pipelines", true, "group", acmeGroup)
 	expectAccess(t, rows, beta, "read", "app:pipelines", false, "group", betaGroup)
@@ -961,9 +976,9 @@ func TestEffectiveAccessForAGroupListsItsOwnGrants(t *testing.T) {
 	w.grant(other, "read", "app:logs", "allow")
 	caller := accessCaller(w.id("admin"), componentAuth.RoleAdmin)
 
-	rows, err := readAccess(t, w.eng, caller, "group", group)
+	rows, err := readAccess(t, w.eng, w.ownerReading(), "group", group)
 	if err != nil {
-		t.Fatalf("an admin reading an organization's group: %v", err)
+		t.Fatalf("the cluster owner reading an organization's group: %v", err)
 	}
 	if len(rows) != 3 {
 		t.Fatalf("want the group's three active grants and nothing else, got %d: %+v", len(rows), rows)
@@ -1009,18 +1024,18 @@ func TestEffectiveAccessNamesThePersonsDenyOverTheirGroupsAllow(t *testing.T) {
 	w.grant(group, "execute", "app:deployables/reviews", "allow")
 	w.grantTo(componentAuth.SubjectKindUser, denied, "read", "app:logs", "deny")
 	w.grantTo(componentAuth.SubjectKindUser, denied, "execute", "app:deployables/reviews", "deny")
-	caller := accessCaller(w.id("admin"), componentAuth.RoleAdmin)
+	caller := w.ownerReading()
 
 	rows, err := readAccess(t, w.eng, caller, "user", denied)
 	if err != nil {
-		t.Fatalf("an admin reading a person denied over their group: %v", err)
+		t.Fatalf("the cluster owner reading a person denied over their group: %v", err)
 	}
 	expectAccess(t, rows, "", "read", "app:logs", false, "person", denied)
 	expectAccess(t, rows, account, "execute", "app:deployables/reviews", false, "person", denied)
 
 	rows, err = readAccess(t, w.eng, caller, "user", member)
 	if err != nil {
-		t.Fatalf("an admin reading the control member: %v", err)
+		t.Fatalf("the cluster owner reading the control member: %v", err)
 	}
 	expectAccess(t, rows, "", "read", "app:logs", true, "group", group)
 	expectAccess(t, rows, account, "execute", "app:deployables/reviews", true, "group", group)
@@ -1037,7 +1052,7 @@ func TestEffectiveAccessRefusesAnArchivedGroup(t *testing.T) {
 	w.installCatalog(account)
 	group := w.organization(account)
 	w.grant(group, "read", "app:deployables", "allow")
-	caller := accessCaller(w.id("admin"), componentAuth.RoleAdmin)
+	caller := w.ownerReading()
 	if rows, err := readAccess(t, w.eng, caller, "group", group); err != nil || len(rows) != 1 {
 		t.Fatalf("control: the active group answers its one grant: rows=%d err=%v", len(rows), err)
 	}
@@ -1069,9 +1084,9 @@ func TestAnOrganizationRoleOpensTheSettingsDoorButNotItsSections(t *testing.T) {
 	w.grant(group, "read", "app:settings", "allow")
 	w.grant(group, "read", "app:settings/cluster", "allow")
 
-	rows, err := readAccess(t, w.eng, accessCaller(w.id("admin"), componentAuth.RoleAdmin), "user", moderator)
+	rows, err := readAccess(t, w.eng, w.ownerReading(), "user", moderator)
 	if err != nil {
-		t.Fatalf("an admin reading an organization moderator: %v", err)
+		t.Fatalf("the cluster owner reading an organization moderator: %v", err)
 	}
 	expectAccess(t, rows, "", "read", "app:settings", true, "group", group)
 	expectAccess(t, rows, "", "read", "app:settings/cluster", false, "scoped-role-limit", accessModeratorRole)
@@ -1125,7 +1140,7 @@ func TestEffectiveAccessRefusesWhenAReadBehindTheAnswerFails(t *testing.T) {
 	loner := w.person("loner", "writer")
 	w.join(group, account, member)
 	w.grant(group, "read", "app:logs", "allow")
-	caller := accessCaller(w.id("admin"), componentAuth.RoleAdmin)
+	caller := w.ownerReading()
 	rowsSource := componentAuth.InstalledGrantSource()
 
 	for _, person := range []string{member, loner} {
