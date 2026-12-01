@@ -661,6 +661,7 @@ mutation history createCallsHistory {
     configuredInsights bool
     configuredResources bool
     agentHosted bool
+    transcribed bool
     costCents int
     historyId string!
     versionTime datetime
@@ -678,7 +679,7 @@ mutation history createCallsHistory {
     purgeAt datetime
   }
   insert {
-    accept { configuredInsights, configuredResources, agentHosted, costCents, siteId, keyId, sourceKind, sourceId, title, role, status, orderKey, startedAt, endedAt, archivedAt, purgeAt }
+    accept { configuredInsights, configuredResources, agentHosted, transcribed, costCents, siteId, keyId, sourceKind, sourceId, title, role, status, orderKey, startedAt, endedAt, archivedAt, purgeAt }
     stamp {
       id: args.historyId
       ownerUserId: actor.userId
@@ -694,6 +695,7 @@ mutation history updateCallsHistory {
     configuredInsights bool
     configuredResources bool
     agentHosted bool
+    transcribed bool
     costCents int
     historyId string!
     versionTime datetime
@@ -706,7 +708,7 @@ mutation history updateCallsHistory {
     purgeAt datetime
   }
   update {
-    accept { configuredInsights, configuredResources, agentHosted, costCents, title, role, status, startedAt, endedAt, archivedAt, purgeAt }
+    accept { configuredInsights, configuredResources, agentHosted, transcribed, costCents, title, role, status, startedAt, endedAt, archivedAt, purgeAt }
     stamp {
       id: args.historyId
       createdAt: args.versionTime ?? now

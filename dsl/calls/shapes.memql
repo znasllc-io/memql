@@ -296,6 +296,7 @@ shape history callsHistoryFull {
   configuredInsights
   configuredResources
   agentHosted
+  transcribed
   costCents
   row.id
   row.createdAt

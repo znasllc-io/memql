@@ -54,6 +54,10 @@ func (s *Service) roomHistory(ctx context.Context, site callrules.SiteRef, key s
 		role = "host"
 	}
 	row := historyRow{SiteID: site.SiteID, OwnerUserID: site.OwnerUserID, KeyID: key, SourceKind: kind, SourceID: source, Title: callTitle(room.Title, room.OpenedAt), CanRename: room.KeyID == key, Role: role, Status: "active", StartedAt: room.OpenedAt, EndedAt: room.EndedAt}
+	// Every key's entry of a transcribed call says so, the guests' too: each of them may be a
+	// reader, and the list asks the transcript only for the entries that carry it
+	// (transcriptSummary). The room's configuration never changes, so neither does this.
+	_, row.Transcribed = roomTranscription(room)
 	if room.KeyID == key {
 		if room.FundingMode == usageMeteredMode {
 			config, err := decodeUsageConfig(room.UsageConfig)
@@ -152,7 +156,10 @@ func (s *Service) upsertHistory(ctx context.Context, row historyRow) (*historyRo
 	if row.AgentHosted == nil {
 		row.AgentHosted = prior.AgentHosted
 	}
-	if equalOptionalCents(prior.CostCents, row.CostCents) && equalHistoryBool(prior.ConfiguredInsights, row.ConfiguredInsights) && equalHistoryBool(prior.ConfiguredResources, row.ConfiguredResources) && equalHistoryBool(prior.AgentHosted, row.AgentHosted) && prior.Title == row.Title && prior.Role == row.Role && prior.Status == row.Status && prior.StartedAt.Equal(row.StartedAt) && prior.EndedAt.Equal(row.EndedAt) {
+	// A transcribed call stays transcribed: a recomputation that lost its room (a booking
+	// entry whose booking row is gone) must not hide a transcript its readers still have.
+	row.Transcribed = row.Transcribed || prior.Transcribed
+	if equalOptionalCents(prior.CostCents, row.CostCents) && equalHistoryBool(prior.ConfiguredInsights, row.ConfiguredInsights) && equalHistoryBool(prior.ConfiguredResources, row.ConfiguredResources) && equalHistoryBool(prior.AgentHosted, row.AgentHosted) && prior.Transcribed == row.Transcribed && prior.Title == row.Title && prior.Role == row.Role && prior.Status == row.Status && prior.StartedAt.Equal(row.StartedAt) && prior.EndedAt.Equal(row.EndedAt) {
 		prior.CanRename = row.CanRename
 		return prior, nil
 	}
@@ -349,7 +356,11 @@ func (s *Service) History(ctx context.Context, sess callrules.Session, req callr
 		if req.Role != "" && row.Role != req.Role || req.Status != "" && row.Status != req.Status || req.Search != "" && !strings.Contains(strings.ToLower(row.Title), req.Search) || !from.IsZero() && row.StartedAt.Before(from) || !to.IsZero() && !row.StartedAt.Before(to) {
 			continue
 		}
-		out.Calls = append(out.Calls, s.historyReply(h, row))
+		reply, err := s.historyAnswer(ctx, h, row)
+		if err != nil {
+			return none, err
+		}
+		out.Calls = append(out.Calls, reply)
 		if len(out.Calls) == req.Limit {
 			break
 		}

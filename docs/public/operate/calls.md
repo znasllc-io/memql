@@ -696,7 +696,7 @@ all, so a page must not assume a JSON body on a `5xx`.
 | `POST /host` | `{"action", "seat"}` | `204` |
 | `POST /leave` | `{}` (legacy), or `{ "leaveToken", "idempotencyKey", "mode"? }` | `204`: leave this admission; host mode optionally commits the room policy |
 | `GET /history` | bounded query parameters below | the authenticated key's private history and overview |
-| `POST /history` | a closed `rename`, `archive_preview`, `archive` or `restore` action | the updated history row or archive confirmation |
+| `POST /history` | a closed `rename`, `archive_preview`, `archive` or `restore` action, or a [transcript action](#after-the-call-reading-email-and-removal) (`transcript_status`, `transcript_read`, `transcript_email`, `transcript_remove`) | the updated history row or archive confirmation; a transcript action answers `{"transcript": {...}}` |
 
 `confirm` is `{"adult": true, "noMinors": true, "terms": "<version>"}`, plus
 `"transcript": "<notice version>"` when the person agreed to a transcribed call's
@@ -752,9 +752,9 @@ switch on:
 | 400 | `invalid` | a body that cannot be read, a missing confirmation, an unlock whose key does not parse (refused unread, so a page can tell a mistyped key from one that opens nothing), `transcription_consent_required` (a join into a transcribed call without the transcript agreement; show the notice and resubmit with it), and `in_past`, `beyond_horizon`, `too_long`, `title_too_long`, `minutes_invalid` |
 | 401 | `no_session` | no session, or one that ended or expired; the cookie is taken back |
 | 401 | `invalid_key` | an unlock whose key opens nothing |
-| 403 | `forbidden` | `removed`, `key_not_active`, `not_host`, a session that may not do this, and the edge's `foreign_origin` |
+| 403 | `forbidden` | `removed`, `key_not_active`, `not_host`, `transcript_not_reader` (a Callkey that may not read the call's transcript), a session that may not do this, and the edge's `foreign_origin` |
 | 404 | `not_found` | nothing here: calls off, a link or a booking that opens nothing; every miss is the same 404 |
-| 409 | `conflict` | `room_full`, `agent_seats_full`, `in_another_call`, `key_in_call`, `no_media_server`, `overlaps`, `too_many_upcoming`, `started`, `not_waiting`, `transcript_reader_limit`, `transcription_not_on` (a host's stop in a call that is not transcribed), and `not_yet` with when the call opens |
+| 409 | `conflict` | `room_full`, `agent_seats_full`, `in_another_call`, `key_in_call`, `no_media_server`, `overlaps`, `too_many_upcoming`, `started`, `not_waiting`, `transcript_reader_limit`, `transcription_not_on` (a host's stop, or a transcript action, in a call that is not transcribed), `transcript_closed` (an email request or a removal after the transcript closed), `transcript_remove_in_call` (a removal while one of the Callkey's seats is still in the call), and `not_yet` with when the call opens |
 | 410 | `ended` | `call_ended`, `cancelled` |
 | 413, 415 | `too_large`, `not_json` | a body over the route's cap, a POST that is not JSON |
 | 429 | `limited` | the room's join attempts for this minute, or one of the edge's budgets, with when to ask again |
@@ -800,7 +800,9 @@ unknown or duplicate parameters are refused by both edge and BFF. This route for
 only this validated query; other calls routes do not forward query strings.
 
 The response is `{accountId,calls,nextCursor?,collecting,overview}`. A row has
-`{id,title,role,status,startedAt?,endedAt?,durationSeconds,costCents,canRename,canArchive,archivedAt?,deleteAt?}`.
+`{id,title,role,status,startedAt?,endedAt?,durationSeconds,costCents,canRename,canArchive,archivedAt?,deleteAt?,transcript?}`,
+`transcript` only on a [transcribed call](#after-the-call-reading-email-and-removal)'s
+entry.
 `host` means the key created or booked the call; later receiving host controls does
 not claim earlier hosted time. A scheduled call and its opened room use one history
 entry. Titles are plain text. `durationSeconds` is a completed room's elapsed time,
@@ -1993,6 +1995,100 @@ pause, though it could have been transcribed for part of the outage; and an outa
 that lasts until the call ends is noted only by the transcript's close, which is not
 built yet.
 
+### After the call: reading, email and removal
+
+**Who reads.** A reader is a Callkey recorded when one of its seats was admitted (an
+agent's seat records the Callkey that delegated it), that the host has not taken off,
+asking through its own history entry for the call. The entry must not be archived:
+archiving is how a person ends their own access, and restoring it gives the access back
+while the transcript lasts. A Callkey whose seats only waited in the lobby has no entry
+for the call (`404`), and one with an entry that is no reader is refused `403 forbidden`
+`transcript_not_reader`. The entry id is the session's `transcript.historyId`; an entry
+the projection has not written yet is projected from the session's seat first. A call
+that is not transcribed refuses every transcript action `409 conflict`
+`transcription_not_on`.
+
+**The actions** are history actions on `POST /history`, each answering
+`{"transcript": {...}}`, never an empty body:
+
+| Action | Body | Effect |
+|---|---|---|
+| `transcript_status` | `{"action", "id"}` | the transcript's status, no lines |
+| `transcript_read` | `{"action", "id", "cursor"?}` | the status and, once available, one page of lines |
+| `transcript_email` | `{"action", "id", "email"}` | asks for this Callkey's copy by email, until the transcript closes |
+| `transcript_remove` | `{"action", "id", "acknowledged": true}` | removes everything this Callkey's seats said, after leaving and until the transcript closes |
+
+The answer is `{status, availableAt?, deleteAt?, title?, startedAt?, endedAt?,
+removedParticipants, wordsRemoved, email?, gaps?, lines?, cursor?}`. `status` is `pending`
+until the transcript closes (ten minutes after the call ends; `availableAt` says about when
+once the call has ended), `available` once it closed (`deleteAt` is 30 days after the call,
+and `gaps` lists the time a reader should not take as silence), and `unavailable` once it
+was deleted. `removedParticipants` counts the participants who removed their words and never
+names them; `wordsRemoved` says this Callkey did. `email` is `{address, status}` for this
+Callkey's own copy and nobody else's, `address` empty once the send finished. A history row
+of a transcribed call carries `transcript: {status, availableAt?}`: `pending` while the call
+runs and, for a reader, until the close (with `availableAt` once the call ended), `available`
+to a reader after it, and `unavailable` to a Callkey that is no reader or that the host
+removed, on an archived entry, and once the transcript was deleted.
+
+**Reading is paged.** `lines` are `{sequence, at, speaker, text}` in receive order: one page
+covers the receive sequences from `cursor` (the first when absent) for 200 sequences, each
+read by its derived id, so a page holds at most 200 lines and costs at most two reads by id.
+A sequence with no row (a publication that failed before its receipt) is skipped, and so is
+every line of a Callkey that removed its words, at once, whether or not the purge has deleted
+its rows. A page also ends early before its lines take 256 KiB encoded, so no answer is too
+large to read. `cursor`, when present, is the next sequence in decimal and asks for the next
+page; a cursor outside the transcript is refused `400 invalid` `cursor_invalid`.
+
+**Email requests.** The address, checked as an invitation's recipient and lowercased, is
+sealed on this Callkey's delivery row for the call (`v1:calls:transcriptDelivery`) and the
+Callkey joins the transcript's email list, under the history entry's and the room's gates
+with fresh reads. One address per Callkey per call: another request replaces it, and the same
+address again writes nothing. After the close the request is refused `409 conflict`
+`transcript_closed`. Sending is the per-minute close-and-send pass's.
+
+**Remove my words.** After leaving the call, and until the transcript closes, a participant
+removes everything their Callkey's seats said in it, the seats of agents it delegated
+included. While any seat of the Callkey is in the call the request is refused `409 conflict`
+`transcript_remove_in_call`: leaving is how a person stops being transcribed, so a removal
+has no later speech to exclude. It must carry `acknowledged: true` (`400 invalid` otherwise),
+cannot be undone, and after the close is refused `transcript_closed`, since copies may
+already have been emailed. Under the history entry's and the room's gates, it records on the
+transcript state the Callkey, when, and the room's current receive sequence (read from the
+processing rate row the publish writes under the same room gate), which bounds what the purge
+deletes. From that write every reader's copy leaves the Callkey's lines out, a segment of
+theirs still in flight is refused and not saved, and a return to the call is admitted with
+the agreement but its microphone is not leased: nothing of the Callkey is transcribed again
+in that call. A second removal writes nothing.
+
+**A participant the host removes** leaves the readers and their pending email request is
+cancelled, its address cleared, under the room gate the removal holds; their in-flight
+segments are refused. Readers are Callkeys, so a Callkey with another seat still in the call
+(a host removing their own agent, a person whose agent was removed) keeps reading and being
+transcribed until its last seat is removed. A removal retried after its transcript record
+failed records it; one already recorded writes nothing. Known limitation: a Callkey taken off
+stays off for the rest of the call, even if a host later admits another seat of it.
+
+**Agents** read a transcript only under the separately approved `transcripts` scope (see the
+agent route's scopes): `{"action": "transcript", "id": "<history id>", "cursor"?}` on the agent
+route answers the same object as `transcript_read`, without `email`, for a call one of the
+grant's own seats was admitted to (`transcript_not_reader` otherwise), and only what its
+delegating Callkey may read. Without the scope it is refused `delegation_scope`. The agent
+cannot ask for email or remove words; its person does that in History.
+
+Nothing here lives in process memory: every write takes the history entry's and the room's
+gates together and reads the session, the entry, the room, the state, the seats, the rate row
+and the delivery again, fresh, so a request on one replica and a read on another agree.
+Regression tests (`integrations/calls/transcript_history_db_test.go`):
+`TestReadersReadAfterClose`, `TestTranscriptEmailRequest`, `TestRemoveMyWords`,
+`TestHostRemovalEndsReading`, `TestHistoryListShowsTranscript` and
+`TestAgentReadsWithTheTranscriptsScope`; the wire in
+`component/server/calls_transcript_handler_test.go`
+(`TestTranscriptHistoryActionsKeepTheirFields`,
+`TestAgentTranscriptActionCarriesItsEntryAndCursor`). The transcript's close and the sending
+of email are the per-minute pass's, and the deletion the native purge's; neither is built
+yet, so these tests close a transcript by writing its state.
+
 ## Purchase-first adult verification and provider test modes
 
 The optional commerce lifecycle reuses the existing private account behind its
@@ -2350,7 +2446,10 @@ releases only the unused reservation proven by the existing immutable meter.
 There are bounded journals of 100 grants per account and 1000 operations per
 grant; reaching a guard refuses further work rather than dropping receipts.
 
-`read` can inspect account balance/history and quote calls. `host` starts a call
+`read` can inspect account balance/history and quote calls. `transcripts`, approved on
+its own, reads the transcript of a call one of the grant's seats was admitted to, after the
+transcript closes (the `transcript` action; see
+[After the call](#after-the-call-reading-email-and-removal)). `host` starts a call
 or joins a booking assigned to that grant. `schedule` creates, reschedules and
 cancels its own bookings. `control` manages its current host seat and edits the
 history of calls created by that grant. History archiving keeps the human

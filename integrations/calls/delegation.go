@@ -247,6 +247,10 @@ func agentScope(action string) string {
 		return "invite"
 	case "topup":
 		return "topup"
+	case "transcript":
+		// Reading a transcript is its own scope (decision 3 of the transcripts design): a
+		// person approves it separately, and read does not imply it.
+		return "transcripts"
 	}
 	return ""
 }
@@ -427,6 +431,14 @@ func (s *Service) Agent(ctx context.Context, site callrules.SiteRef, token strin
 		return s.HistoryAction(ctx, sess, action)
 	case "history":
 		return s.History(ctx, sess, callrules.HistoryRequest{Limit: 50, Period: 30})
+	case "transcript":
+		// One page of a transcript in the delegating Callkey's history, for a call one of this
+		// grant's seats was admitted to (transcript_history.go, agentTranscript). The request
+		// carries the entry id and an optional cursor, and nothing else.
+		if !reflect.DeepEqual(req, callrules.AgentRequest{Action: req.Action, ID: req.ID, Cursor: req.Cursor}) {
+			return nil, callrules.ErrInvalid
+		}
+		return s.agentTranscript(ctx, sess, d, req.ID, req.Cursor)
 	case "host":
 		if req.Control == "spotlight" && !reflect.DeepEqual(req, callrules.AgentRequest{Action: req.Action, Control: req.Control, Spotlight: req.Spotlight}) {
 			return nil, callrules.ErrInvalid

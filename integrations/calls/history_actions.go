@@ -64,6 +64,13 @@ func (s *Service) HistoryAction(ctx context.Context, sess callrules.Session, req
 	if !historyIDValid(req.ID) {
 		return none, callrules.ErrInvalid
 	}
+	// Each action takes exactly its own fields. Email and Cursor belong to the transcript
+	// actions alone (transcript_history.go), so every other action refuses them, and the
+	// transcript actions refuse a title or an archive confirmation.
+	transcript := strings.HasPrefix(req.Action, "transcript_")
+	if !transcript && (req.Email != "" || req.Cursor != "") || transcript && (req.Title != nil || req.ConfirmationToken != "") {
+		return none, callrules.ErrInvalid
+	}
 	switch req.Action {
 	case "archive_preview", "restore":
 		if req.Title != nil || req.ConfirmationToken != "" || req.Acknowledged {
@@ -77,12 +84,35 @@ func (s *Service) HistoryAction(ctx context.Context, sess callrules.Session, req
 		if req.Title == nil || req.ConfirmationToken != "" || req.Acknowledged {
 			return none, callrules.ErrInvalid
 		}
+	case "transcript_status":
+		if req.Acknowledged || req.Email != "" || req.Cursor != "" {
+			return none, callrules.ErrInvalid
+		}
+	case "transcript_read":
+		if req.Acknowledged || req.Email != "" || !transcriptCursorValid(req.Cursor) {
+			return none, callrules.ErrInvalid
+		}
+	case "transcript_email":
+		// One ordinary mailbox, checked as an invitation's recipient is, before anything is
+		// read: the address is the only thing this request writes that a person typed.
+		if _, ok := callrules.InvitationRecipient(req.Email); !ok || req.Acknowledged || req.Cursor != "" {
+			return none, callrules.ErrInvalid
+		}
+	case "transcript_remove":
+		// Removal cannot be undone (design section 4), so, like an archive, it must be
+		// acknowledged.
+		if !req.Acknowledged || req.Email != "" || req.Cursor != "" {
+			return none, callrules.ErrInvalid
+		}
 	default:
 		return none, callrules.ErrInvalid
 	}
 	h, err := s.authenticatedKey(ctx, sess)
 	if err != nil {
 		return none, err
+	}
+	if transcript {
+		return s.transcriptHistoryAction(ctx, sess, h, req)
 	}
 	row, err := s.ownedHistory(ctx, h, req.ID)
 	if err != nil {
@@ -127,7 +157,10 @@ func (s *Service) HistoryAction(ctx context.Context, sess callrules.Session, req
 	}
 	if req.Action == "restore" {
 		if row.ArchivedAt.IsZero() {
-			reply := s.historyReply(h, *row)
+			reply, err := s.historyAnswer(fresh, h, *row)
+			if err != nil {
+				return none, err
+			}
 			return callrules.HistoryActionResult{Call: &reply}, nil
 		}
 		if !now.Before(row.PurgeAt) {
@@ -140,7 +173,10 @@ func (s *Service) HistoryAction(ctx context.Context, sess callrules.Session, req
 			return none, err
 		}
 		row.ArchivedAt, row.PurgeAt = time.Time{}, time.Time{}
-		reply := s.historyReply(h, *row)
+		reply, err := s.historyAnswer(fresh, h, *row)
+		if err != nil {
+			return none, err
+		}
 		return callrules.HistoryActionResult{Call: &reply}, nil
 	}
 	payload, ok := callrules.OpenHistoryToken(h.pepper, "archive", req.ConfirmationToken)
@@ -155,7 +191,10 @@ func (s *Service) HistoryAction(ctx context.Context, sess callrules.Session, req
 		if err = s.store.writeHistoryReceipt(fresh, h.site.OwnerUserID, h.site.SiteID, row.ID, receipt, row.PurgeAt, now); err != nil {
 			return none, err
 		}
-		reply := s.historyReply(h, *row)
+		reply, err := s.historyAnswer(fresh, h, *row)
+		if err != nil {
+			return none, err
+		}
 		return callrules.HistoryActionResult{DeleteAt: historyStamp(row.PurgeAt), Call: &reply}, nil
 	}
 	if now.Before(intent.IssuedAt) || !now.Before(intent.IssuedAt.Add(historyPreviewWindow)) || intent.Version != historyStamp(row.Version) {
@@ -171,7 +210,10 @@ func (s *Service) HistoryAction(ctx context.Context, sess callrules.Session, req
 		return none, err
 	}
 	row.ArchivedAt, row.PurgeAt = now, intent.DeleteAt
-	reply := s.historyReply(h, *row)
+	reply, err := s.historyAnswer(fresh, h, *row)
+	if err != nil {
+		return none, err
+	}
 	return callrules.HistoryActionResult{DeleteAt: historyStamp(intent.DeleteAt), Call: &reply}, nil
 }
 
@@ -224,7 +266,10 @@ func (s *Service) renameHistory(ctx context.Context, h keyHolder, sess callrules
 					return none, e
 				}
 				row.Title, row.CanRename = title, true
-				reply := s.historyReply(h, row)
+				reply, e := s.historyAnswer(fresh, h, row)
+				if e != nil {
+					return none, e
+				}
 				return callrules.HistoryActionResult{Call: &reply}, nil
 			}
 		}
@@ -271,6 +316,9 @@ func (s *Service) renameHistory(ctx context.Context, h keyHolder, sess callrules
 		return none, err
 	}
 	row.Title, row.CanRename = title, true
-	reply := s.historyReply(h, row)
+	reply, err := s.historyAnswer(ctx, h, row)
+	if err != nil {
+		return none, err
+	}
 	return callrules.HistoryActionResult{Call: &reply}, nil
 }

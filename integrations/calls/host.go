@@ -49,7 +49,10 @@ import (
 //     shows it (reconcile.go). KNOWN LIMITATION: a person who clears their session and
 //     comes back through the link is somebody the call has never seen, and takes a new
 //     seat -- this part has no identity of theirs to bar; keyed-fingerprint bans come
-//     later. A host does not remove their own seat; they leave.
+//     later. A host does not remove their own seat; they leave. In a transcribed call the
+//     seat's Callkey also leaves the transcript's readers and its pending email is
+//     cancelled, unless another of its seats is still in the call
+//     (transcript_history.go, "The host's removal").
 //   - lock and unlock set room.locked.
 //   - admit lets one waiting seat in past the lock: the seat records when (letInAt) and
 //     from then on passes the lock as a host does (seatRow.passesLock). The admission
@@ -643,7 +646,8 @@ func (s *Service) removeGated(ctx context.Context, h acting, seatID string) erro
 	fresh := memql.ContextWithFreshRead(ctx)
 	owner := h.site.OwnerUserID
 	now := s.now()
-	if _, err := s.stillHost(fresh, h); err != nil {
+	room, err := s.stillHost(fresh, h)
+	if err != nil {
 		return err
 	}
 	seat, err := s.store.seatByID(fresh, owner, seatID)
@@ -653,8 +657,13 @@ func (s *Service) removeGated(ctx context.Context, h acting, seatID string) erro
 	if seat == nil || seat.RoomID != h.room.ID {
 		return fmt.Errorf("%w: no seat of this call has that id", callrules.ErrNotFound)
 	}
+	// THE TRANSCRIPT IS THE SECOND WRITE (design 2026-11-29-transcripts section 7): the
+	// removed seat's Callkey leaves the readers and its pending email is cancelled, under this
+	// same room gate (transcript_history.go, transcriptReaderRemoved). A removal retried after
+	// that write failed finds the seat already removed and records it now; one already
+	// recorded writes nothing.
 	if seat.Status == seatRemoved {
-		return nil
+		return s.transcriptReaderRemoved(fresh, room, *seat, now)
 	}
 	// A seat in the call or waiting leaves it now; one that had left already keeps the
 	// time it left, and is barred from coming back.
@@ -666,9 +675,11 @@ func (s *Service) removeGated(ctx context.Context, h acting, seatID string) erro
 		return err
 	}
 	if seat.Status == seatWaiting {
-		return s.giveUpPlace(fresh, owner, h.room.ID, seat.ID, now)
+		if err := s.giveUpPlace(fresh, owner, h.room.ID, seat.ID, now); err != nil {
+			return err
+		}
 	}
-	return nil
+	return s.transcriptReaderRemoved(fresh, room, *seat, now)
 }
 
 // giveUpPlace expires a seat's waiting queue entries: its place in line goes to whoever

@@ -24,10 +24,14 @@ type historyRow struct {
 	CanRename                                                                           bool // Derived from the fresh operational owner, never stored.
 	ID, SiteID, OwnerUserID, KeyID, SourceKind, SourceID, Title, Role, Status, OrderKey string
 	StartedAt, EndedAt, ArchivedAt, PurgeAt, Version                                    time.Time
+	// Transcribed is the room's transcription setting, fixed when the room opened (design
+	// 2026-11-29-transcripts section 1): the one entry field that says History has a
+	// transcript to describe for this call (transcript_history.go). Absent, false.
+	Transcribed bool
 }
 
 func historyFromRow(r map[string]any) historyRow {
-	return historyRow{ConfiguredInsights: optionalHistoryBool(r, "configuredInsights"), ConfiguredResources: optionalHistoryBool(r, "configuredResources"), AgentHosted: optionalHistoryBool(r, "agentHosted"), CostCents: optionalRoomCents(r, "costCents"), ID: memql.BareShortId(rowString(r, "id")), SiteID: memql.BareShortId(rowString(r, "siteId")), OwnerUserID: memql.BareShortId(rowString(r, "ownerUserId")), KeyID: memql.BareShortId(rowString(r, "keyId")), SourceKind: rowString(r, "sourceKind"), SourceID: memql.BareShortId(rowString(r, "sourceId")), Title: rowString(r, "title"), Role: rowString(r, "role"), Status: rowString(r, "status"), OrderKey: rowString(r, "orderKey"), StartedAt: rowTime(r, "startedAt"), EndedAt: rowTime(r, "endedAt"), ArchivedAt: rowTime(r, "archivedAt"), PurgeAt: rowTime(r, "purgeAt"), Version: rowTime(r, "createdAt")}
+	return historyRow{Transcribed: rowBool(r, "transcribed"), ConfiguredInsights: optionalHistoryBool(r, "configuredInsights"), ConfiguredResources: optionalHistoryBool(r, "configuredResources"), AgentHosted: optionalHistoryBool(r, "agentHosted"), CostCents: optionalRoomCents(r, "costCents"), ID: memql.BareShortId(rowString(r, "id")), SiteID: memql.BareShortId(rowString(r, "siteId")), OwnerUserID: memql.BareShortId(rowString(r, "ownerUserId")), KeyID: memql.BareShortId(rowString(r, "keyId")), SourceKind: rowString(r, "sourceKind"), SourceID: memql.BareShortId(rowString(r, "sourceId")), Title: rowString(r, "title"), Role: rowString(r, "role"), Status: rowString(r, "status"), OrderKey: rowString(r, "orderKey"), StartedAt: rowTime(r, "startedAt"), EndedAt: rowTime(r, "endedAt"), ArchivedAt: rowTime(r, "archivedAt"), PurgeAt: rowTime(r, "purgeAt"), Version: rowTime(r, "createdAt")}
 }
 func optionalHistoryBool(row map[string]any, field string) *bool {
 	if v, ok := row[field].(bool); ok {
@@ -120,6 +124,11 @@ func historyFields(r historyRow) map[string]any {
 	fields := map[string]any{"title": r.Title, "role": r.Role, "status": r.Status}
 	if r.CostCents != nil {
 		fields["costCents"] = *r.CostCents
+	}
+	// Written only when true: an untranscribed call's entry keeps the field absent, so the
+	// entries written before the field existed need no new version to read the same.
+	if r.Transcribed {
+		fields["transcribed"] = true
 	}
 	for k, v := range map[string]*bool{"configuredInsights": r.ConfiguredInsights, "configuredResources": r.ConfiguredResources, "agentHosted": r.AgentHosted} {
 		if v != nil {

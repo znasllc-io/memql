@@ -122,9 +122,19 @@ type AgentRequest struct {
 	Seat              string                    `json:"seat,omitempty"`
 	ConfirmationToken string                    `json:"confirmationToken,omitempty"`
 	Acknowledged      bool                      `json:"acknowledged,omitempty"`
+	// ID and Cursor belong to the transcript action alone (design 2026-11-29-transcripts
+	// section 7, decision 3): ID is the history entry of the call in the delegating
+	// Callkey's history (a session's transcript.historyId), Cursor a page's cursor as the
+	// previous page answered it. Any other action carrying either is refused.
+	ID     string `json:"id,omitempty"`
+	Cursor string `json:"cursor,omitempty"`
 }
 
-var DelegationScopes = []string{"read", "join", "host", "schedule", "control", "topup", "skills_read", "skills_write", "skills_control", "resources_read", "resources_publish", "resources_control", "invite", "portraits_write", "processing", "report", "message", "questions", "observations"}
+// DelegationScopes are the capabilities a person may approve for an agent, each on its
+// own. transcripts (decision 3 of the transcripts design) lets the agent read the
+// transcript of a call one of its grant's seats was admitted to, after the transcript
+// closes; no other scope implies it.
+var DelegationScopes = []string{"read", "join", "host", "schedule", "control", "topup", "skills_read", "skills_write", "skills_control", "resources_read", "resources_publish", "resources_control", "invite", "portraits_write", "processing", "report", "message", "questions", "observations", "transcripts"}
 
 func ValidDelegation(r DelegationRequest, now time.Time) bool {
 	if r.PortraitData != "" || !ValidPortraitReference(r.PortraitID, r.PortraitDigest) {
