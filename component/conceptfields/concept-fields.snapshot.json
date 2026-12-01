@@ -3919,6 +3919,7 @@
       "file": "identity/concepts.memql",
       "fields": [
         "accountId",
+        "accountRole",
         "active",
         "bindingHash",
         "deliveryAttemptedAt",
@@ -3944,6 +3945,13 @@
         "status"
       ],
       "enums": {
+        "accountRole": [
+          "admin",
+          "developer",
+          "member",
+          "owner",
+          "viewer"
+        ],
         "deliveryState": [
           "failed",
           "not_attempted",

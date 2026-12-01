@@ -221,15 +221,17 @@ func renderScope(w io.Writer, s Scope) {
 	fmt.Fprintf(w, "  %-*s%s\n", labelWidth, "Account scope", scopeLine(s))
 }
 
-// scopeLine keeps the named accounts ALONGSIDE the staff flag. --json emits
-// both, and a command whose job is to be believed must not have its two
-// renderings disagree about one record: a staff account that also holds
-// explicit per-account grants would otherwise be invisible in the human half.
+// scopeLine keeps the named accounts ALONGSIDE the every-account flag. --json
+// emits both, and a command whose job is to be believed must not have its two
+// renderings disagree about one record: an every-account reply that also names
+// accounts would otherwise be invisible in the human half.
 func scopeLine(s Scope) string {
 	named := strings.Join(s.AccountIDs, ", ")
 	if s.EveryAccount {
-		// Record A's D6: account_ids is empty AND the bool is set. Rendering
-		// that as "none" would be the exact inverse of the truth.
+		// account_ids is empty AND the bool is set: the cluster acting for
+		// itself, such as the operator credential, never a person since client
+		// approval. Rendering that as "none" would be the exact inverse of the
+		// truth.
 		if named == "" {
 			return "every account on this cluster"
 		}

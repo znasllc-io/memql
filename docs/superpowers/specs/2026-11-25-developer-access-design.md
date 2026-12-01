@@ -1,5 +1,17 @@
 # A developer does what an owner does, below the owner
 
+> **Note, 2026-11-30 (client approval, step 1).** This record assumed that a primary
+> developer stands in every client account by rule, as its Developer. That rule is
+> gone: a primary developer reaches the primary account and the client accounts that
+> added them, and manages a client account's people only from inside it, at the role
+> it gave them. From outside a client account a developer keeps only what the owner's
+> D14 kept (creating it, editing and archiving it, setting its app list), so a
+> developer now onboards a client as a Developer of the account they created. The
+> developer role's permissions on the cluster, which this record decides, are
+> unchanged by it. See
+> [the client approval record](2026-11-28-client-approval-and-required-accounts-design.md#what-stops-what-keeps-running-and-what-was-decided-for-you)
+> and `TestAPrimaryDeveloperOnboardsTheClientTheyCreated`.
+
 Date: 2026-11-25. Requested by José (cluster owner) in a call with Jesús (10:07 AM, Discord); the reading of each
 permission against José's words is Jesús's session's, for José to confirm or overrule line by line.
 

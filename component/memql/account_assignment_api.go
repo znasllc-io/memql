@@ -132,8 +132,10 @@ const assignableJudgeChunk = assignmentBatchIds
 // account. It counts, per concept, the rows the job's rules would assign, or
 // would leave waiting on a parent that can still get an account. Rows the job
 // leaves alone on purpose are not counted: the cluster's own, rows following a
-// parent that states no account, recorded conflicts. Only concepts with a
-// count are in the map, so an empty map means nothing is waiting.
+// parent that states no account, recorded conflicts, and the rows of an owner
+// in no account whom the day-one list does not answer for (rule 5). Only
+// concepts with a count are in the map, so an empty map means nothing is
+// waiting.
 //
 // The judgment is the job's own (judgeAssignmentRows), so the two cannot
 // disagree about a row. It reads through q, so the export can ask inside its

@@ -370,11 +370,13 @@ binding.
 
 **The consequence, stated (D3).** A developer may bind ANY storefront they can
 write to ANY store on the cluster, and that is not only the storefronts they
-own. `v1:platform:site`'s account grant admits staff (developer and above) to
-write every account-tied site, so every client storefront -- live ones
-included -- can be re-pointed at any store by any developer holding the store
-part. That is the same reach that already lets a developer pause, archive or
-delete those sites. Every store row is registered by a cluster owner or by
+own. `v1:platform:site`'s account grant admits a developer to write the
+account-tied sites of the primary account and of every client account that
+admitted them at a role that writes (client approval:
+[the client boundary](auth/access-model.md#the-client-boundary)), so any of those
+storefronts -- live ones included -- can be re-pointed at any store by a
+developer holding the store part. That is the same reach that already lets a
+developer pause, archive or delete those sites. Every store row is registered by a cluster owner or by
 server code (D15), so the token references a binding exposes are ones an
 owner or Connect chose. An owner who wants one developer kept out denies them
 `execute app:deployables/store` by name.

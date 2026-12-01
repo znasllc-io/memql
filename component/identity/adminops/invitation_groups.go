@@ -58,11 +58,16 @@ type invitationGroups struct {
 // Refuses on the FIRST problem rather than collecting them, because the
 // caller is a picker in a UI: it offered these groups, so a refusal means its
 // list is stale, and naming one stale entry is as actionable as naming five.
+//
+// ownerOf names the client account an Owner invitation is for, "" otherwise:
+// that account's own group is the one group the manager's check below is not
+// asked of (account_role_invitation.go says why).
 func (s *Service) validateInvitationGroups(
 	ctx context.Context,
 	groupIDs []string,
 	inviterRank int,
 	inviteeRole string,
+	ownerOf string,
 ) (invitationGroups, string, error) {
 	var out invitationGroups
 	if len(groupIDs) == 0 {
@@ -95,7 +100,18 @@ func (s *Service) validateInvitationGroups(
 		}
 		seen[id] = struct{}{}
 
-		group, err := s.groupByID(ctx, id)
+		// AN OWNER INVITATION'S OWN GROUP IS READ BY THE DEPLOYMENT, for the
+		// reason its row is written by it (ownerInvitationContext): a group
+		// records its account, so the client boundary hides a client account's
+		// groups from a primary person it has not added, and the primary owner
+		// sends this invitation from outside the account. He sees the group on
+		// the account's roster already; read as him here it would be "no
+		// group".
+		readCtx := ctx
+		if ownerOf != "" && id == "acct-"+ownerOf {
+			readCtx = ownerInvitationContext(ctx)
+		}
+		group, err := s.groupByID(readCtx, id)
 		if err != nil {
 			return out, "", err
 		}
@@ -109,7 +125,17 @@ func (s *Service) validateInvitationGroups(
 		// state is reported, so somebody who does not manage the account learns
 		// nothing more about its groups. A group of no account and the primary
 		// account's group are judged as before.
-		if account := memql.BareShortId(rowString(group, "accountId")); account != "" && account != "self" && !s.managesClientAccount(ctx, account) {
+		//
+		// AN OWNER INVITATION'S OWN GROUP IS THE EXCEPTION (client approval
+		// design, step 2, D10): the primary owner sends it from outside the
+		// account, on canReplaceOwner's authority, so asking whether he manages
+		// the account would refuse the one invitation D10 exists for. Only
+		// that group, by its id, its account and its kind: a custom group of
+		// the account still needs a manager's say, and an Owner invitation
+		// carries no other group (decideAccountInvitation).
+		account := memql.BareShortId(rowString(group, "accountId"))
+		ownersGroup := ownerOf != "" && id == "acct-"+ownerOf && account == ownerOf && rowString(group, "kind") == "account"
+		if account != "" && account != "self" && !ownersGroup && !s.managesClientAccount(ctx, account) {
 			return out, "client_invitation_refused", errors.New(
 				"identity admin: only a manager of that client account can invite into its groups")
 		}

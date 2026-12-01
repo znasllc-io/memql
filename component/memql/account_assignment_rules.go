@@ -63,9 +63,10 @@ package memql
 //     parent can still get an account from the job (parentCanStillGetAccount:
 //     it is engine-managed, not in conflict, and the rules would assign it or
 //     it waits in turn on a parent that can). Otherwise -- a parent of a stated
-//     or shared concept with no account, one in conflict or left out -- the
-//     row is LEFT ALONE: it is cluster-provided like its parent, or somebody
-//     has to place the parent, and nothing the job does will change that. Only
+//     or shared concept with no account, one in conflict or left out, one
+//     whose owner is in no account (rule 5) -- the row is LEFT ALONE: it is
+//     cluster-provided like its parent, or somebody has to place the parent
+//     or its owner, and nothing the job does will change that. Only
 //     a waiting row is counted in `waiting`, so only it brings the daily full
 //     pass (account_assignment.go, Passes); a row left alone is counted with
 //     the rows kept without an account (`shared`).
@@ -74,7 +75,24 @@ package memql
 //     (store_bound_twice): which client a store belongs to is not something to
 //     guess, and everything that follows the store waits with it.
 //  5. It has an owner (the @rowAuthz owner field): that person's account, by
-//     the rule a person's call uses (accountOfUser in call_account.go).
+//     the rule a person's call uses (accountOfUser in call_account.go). An
+//     owner in no account whom the day-one list does not answer for acts in
+//     none (call_account.go, "In no account"), and so the row is left with no
+//     account (outcomeOwnerUnplaced) where rule 6 would file it under the
+//     primary account: counted with the rows kept without an account on
+//     purpose (`shared`), bringing no full pass, and recording no conflict,
+//     because what is to be decided is where the person belongs, which is not
+//     a question about the row. Placing the person brings no pass for these
+//     rows either. They stay where they are, their owner's, until the job
+//     reads them again for its own reasons (a full pass of their kind, a new
+//     version of the row, or a pass while the row is still within the minute
+//     it reads back for late commits), which files them under the account the
+//     person is in by then (client approval design, open question 11;
+//     TestTheAssignmentKeepsTheRowsOfAPersonPlacedLaterWhereTheyAre). An owner
+//     the principal table does not resolve (no user row, or no longer active)
+//     is not a person in no account: nothing says where they belong, so rule
+//     6 decides for their rows as before step 4
+//     (TestAListedPersonsOldRowsStillGoToThePrimaryAccount).
 //  6. Nothing decides: a `shared` concept's row stays cluster-provided
 //     (SHARED); any other row gets the primary account.
 //
@@ -154,6 +172,10 @@ const (
 	// outcomeLeftAlone: the row follows a parent with no account that will
 	// never get one from the job; somebody has to place the parent.
 	outcomeLeftAlone
+	// outcomeOwnerUnplaced: the row's owner is a person in no account whom the
+	// day-one list does not answer for, so the row takes no account from them
+	// (rule 5); somebody has to place the person.
+	outcomeOwnerUnplaced
 )
 
 // assignmentDecision is the judgment of one row.
@@ -217,8 +239,9 @@ type assignmentLookups struct {
 	ctx context.Context
 	// owners memoizes accountOfUser by bare user id; the context it reads
 	// under carries the request memos, so a batch of one person's rows costs
-	// one role read and one membership read.
-	owners map[string]string
+	// one role read, one membership read and, for a person in no account, one
+	// read of the day-one list.
+	owners map[string]ownerAnswer
 	// parents maps parent concept -> bare id -> its account ("" = unassigned);
 	// an id absent from the inner map has no live row.
 	parents map[string]map[string]string
@@ -243,6 +266,12 @@ type assignmentLookups struct {
 	// followable is the batch's rows the follow rule carries, by stored id
 	// (loadParentChanges).
 	followable map[string]bool
+}
+
+// ownerAnswer is what accountOfUser answered for one owner.
+type ownerAnswer struct {
+	account  string
+	unplaced bool
 }
 
 // ledgerLine is one row of account_row_moves.
@@ -293,7 +322,7 @@ func (e *MemQLEngine) judgeAssignmentRowsAt(ctx context.Context, q AccountQuerie
 		e:      e,
 		q:      q,
 		ctx:    contextWithPersonRoleMemo(contextWithAccountScopeMemo(ctx, e)),
-		owners: map[string]string{},
+		owners: map[string]ownerAnswer{},
 	}
 	if err := lk.loadParents(meta, rows); err != nil {
 		return nil, nil, err
@@ -397,7 +426,10 @@ func (lk *assignmentLookups) judge(meta *memorynodes.Concept, row assignmentRow)
 				return d, err
 			}
 			if len(placeable) > 0 {
-				owner, err := lk.ownerAccount(meta, row)
+				// Never unplaced here: placeableAccountsOfUser admits none of
+				// the tags of an owner in no account, so they do not reach
+				// this branch.
+				owner, _, err := lk.ownerAccount(meta, row)
 				if err != nil {
 					return d, err
 				}
@@ -438,12 +470,19 @@ func (lk *assignmentLookups) judge(meta *memorynodes.Concept, row assignmentRow)
 	}
 
 	// Rule 5.
-	owner, err := lk.ownerAccount(meta, row)
+	owner, unplaced, err := lk.ownerAccount(meta, row)
 	if err != nil {
 		return d, err
 	}
 	if owner != "" {
 		return assignTo(d, owner), nil
+	}
+	if unplaced {
+		// The owner acts in no account, so the row records none, as their own
+		// call would have written it (file header, rule 5). Rule 6 would put
+		// it in the primary account, which nobody decided for them.
+		d.outcome = outcomeOwnerUnplaced
+		return d, nil
 	}
 
 	// Rule 6.
@@ -796,31 +835,34 @@ func (lk *assignmentLookups) loadConflicts(meta *memorynodes.Concept, rows []ass
 
 // ownerAccount is the account of the row's owner, or "" when the concept names
 // no owner field, the row's is empty, or the principal table does not resolve
-// the person. A read that failed is an error and fails the batch: a person in
-// several accounts read as in none would be filed under the primary account.
-func (lk *assignmentLookups) ownerAccount(meta *memorynodes.Concept, row assignmentRow) (string, error) {
+// the person. unplaced is the owner in no account whom the day-one list does not
+// answer for (accountOfUser). A read that failed is an error and fails the
+// batch: a person in several accounts read as in none would be filed under the
+// primary account, and a person whose list could not be read would be filed
+// there or kept out of every account on a guess.
+func (lk *assignmentLookups) ownerAccount(meta *memorynodes.Concept, row assignmentRow) (account string, unplaced bool, err error) {
 	if meta.RowAuthz == nil {
-		return "", nil
+		return "", false, nil
 	}
 	field := strings.TrimSpace(meta.RowAuthz.Owner)
 	if field == "" {
-		return "", nil
+		return "", false, nil
 	}
 	owner, _ := row.Payload[field].(string)
 	owner = strings.TrimSpace(owner)
 	if owner == "" {
-		return "", nil
+		return "", false, nil
 	}
 	key := BareShortId(owner)
-	if account, done := lk.owners[key]; done {
-		return account, nil
+	if answer, done := lk.owners[key]; done {
+		return answer.account, answer.unplaced, nil
 	}
-	account, err := lk.e.accountOfUser(lk.ctx, owner)
+	account, unplaced, err = lk.e.accountOfUser(lk.ctx, owner)
 	if err != nil {
-		return "", fmt.Errorf("account assignment: the account of owner %s: %w", key, err)
+		return "", false, fmt.Errorf("account assignment: the account of owner %s: %w", key, err)
 	}
-	lk.owners[key] = account
-	return account, nil
+	lk.owners[key] = ownerAnswer{account: account, unplaced: unplaced}
+	return account, unplaced, nil
 }
 
 // placeableTags narrows a row's tags to the accounts its owner may place a row
@@ -944,8 +986,9 @@ const assignableParentDepth = 16
 // account from the job: its concept is engine-managed, it has no recorded
 // conflict, and the rules would assign it now, or it waits in turn on a parent
 // that can. A parent of a stated or shared concept with no account, one in
-// conflict or left out, or one gone, leaves its follower for a person to
-// place: that follower is LEFT ALONE, not waiting (file header, rule 3).
+// conflict or left out, one whose owner is in no account (rule 5), or one gone,
+// leaves its follower for a person to place: that follower is LEFT ALONE, not
+// waiting (file header, rule 3).
 // Answers are memoized by concept and bare id for the judgment that asks.
 //
 // staged-data: MUST-NOT-GATE -- a parent's prospects are a fact about the
@@ -992,6 +1035,8 @@ func (e *MemQLEngine) judgeParentProspect(ctx context.Context, q AccountQuerier,
 	}
 	// A waiting parent was judged with its own parent's prospects already
 	// (judgeAssignmentRowsAt), so waiting here means it can still get one.
+	// Every other outcome, an owner in no account's included, gets the parent
+	// no account from the job.
 	switch plan[0].outcome {
 	case outcomeAssigned, outcomeKept, outcomeWaiting:
 		return true, nil

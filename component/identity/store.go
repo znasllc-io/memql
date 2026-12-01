@@ -16,6 +16,7 @@ import (
 
 	memqlv1 "github.com/znasllc-io/memql/component/grpc/gen"
 	langparser "github.com/znasllc-io/memql/component/language/parser"
+	memqlengine "github.com/znasllc-io/memql/component/memql"
 	"github.com/znasllc-io/memql/core/id"
 	"google.golang.org/protobuf/types/known/structpb"
 )
@@ -2164,6 +2165,19 @@ type InvitationRow struct {
 	// membership per entry and does not re-judge them -- the inviter's
 	// authority was the question, and the inviter is gone by then.
 	GroupIds []string
+	// AccountId and AccountRole are the account the recipient joins and the
+	// role it gives them there, on an invitation that names an account role
+	// (client approval design, steps 2 and 4); both empty on one that names
+	// none. AccountId is BARE: the row stores the canonical reference, and
+	// the account's own group, acct-<id>, is matched by the bare id.
+	//
+	// They say what the invitation is FOR, so the identity node can ask the
+	// engine before it writes anything (Task C4). They are not what places the
+	// person: the engine reads the row again itself and never trusts this
+	// struct, because the identity node is not where account authority is
+	// decided.
+	AccountId   string
+	AccountRole string
 }
 
 // LookupInvitationByTokenHash resolves a presented invitation token to its row.
@@ -2243,6 +2257,8 @@ func firstInvitationRow(nodes []*memqlv1.MemoryNode) *InvitationRow {
 		RespondedAt: g.time("respondedAt"),
 		BindingHash: g.str("bindingHash"),
 		GroupIds:    g.strList("groupIds"),
+		AccountId:   memqlengine.BareShortId(g.str("accountId")),
+		AccountRole: g.str("accountRole"),
 	}
 }
 

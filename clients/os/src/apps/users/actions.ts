@@ -2,6 +2,7 @@ import { useCallback, useMemo, useState } from "react";
 import {
   IdentityAdminClient,
   IdentityAdminError,
+  type InvitationAccount,
   type UserInvitationResult,
 } from "@znasllc-io/memql-sdk-core/identityadmin";
 
@@ -93,10 +94,17 @@ export interface UsersActions {
   issueEnrolmentLink: (userId: string) => Promise<string>;
   revokeEnrolmentLink: (enrolmentTokenId: string) => Promise<boolean>;
 
+  /**
+   * `account` names the account the person joins and the role it gives them
+   * there, Owner included (client approval, Task C3): the People tab's owner
+   * change and the invite page pass it. Without it the request is the one
+   * this always sent. The engine decides whether the inviter may.
+   */
   issueInvitation: (
     email: string,
     role: string,
     groupIds?: readonly string[],
+    account?: InvitationAccount,
   ) => Promise<UserInvitationResult | null>;
   revokeInvitation: (invitationId: string) => Promise<boolean>;
   /**
@@ -115,6 +123,7 @@ export interface UsersActions {
     email: string,
     role: string,
     groupIds?: readonly string[],
+    account?: InvitationAccount,
   ) => Promise<UserInvitationResult | null>;
 
   /** Suspend or reinstate a person -- Deactivate and Reactivate on their bar. */
@@ -280,8 +289,8 @@ export function useUsersActions(): UsersActions {
   );
 
   const issueInvitation = useCallback(
-    (email: string, role: string, groupIds: readonly string[] = []) =>
-      run(`invite:${email}`, (c) => c.issueUserInvitation(email, role, 0, groupIds)),
+    (email: string, role: string, groupIds: readonly string[] = [], account?: InvitationAccount) =>
+      run(`invite:${email}`, (c) => c.issueUserInvitation(email, role, 0, groupIds, {}, account)),
     [run],
   );
 
@@ -292,9 +301,14 @@ export function useUsersActions(): UsersActions {
   );
 
   const resendInvitation = useCallback(
-    (invitationId: string, email: string, role: string, groupIds: readonly string[] = []) =>
+    (invitationId: string, email: string, role: string, groupIds: readonly string[] = [], account?: InvitationAccount) =>
       run(invitationId, async (c) => {
-        const issued = await c.issueUserInvitation(email, role, 0, groupIds);
+        // The fresh invitation names the account the stale one named. An
+        // OWNER invitation is refused here while the stale one is pending
+        // (one at a time per account, account_owner_invitation_pending), and
+        // since the issue comes first the stale one is left as it was: the
+        // primary owner withdraws it, then invites again.
+        const issued = await c.issueUserInvitation(email, role, 0, groupIds, {}, account);
         // The revoke is deliberately NOT awaited into the failure path: the
         // fresh invitation is the thing the operator asked for and it already
         // exists. A failure to tidy the stale row must not report the resend

@@ -3519,6 +3519,23 @@ message IssueUserInvitationRequest {
   // checking that at acceptance would mean telling the invitee about a
   // refusal that is the inviter's to see.
   repeated string group_ids = 4;
+
+  // account_id is the v1:accounts:account the recipient joins: `self` for the
+  // primary account, or a client account's id, bare or canonical (client
+  // approval design, steps 2 and 4). Optional TOGETHER with account_role:
+  // with both empty the invitation is issued exactly as before they existed,
+  // and one without the other is refused (`account_role_required`). The
+  // account's own group is added to group_ids for a client account.
+  string account_id = 5;
+  // account_role is the role the recipient takes in account_id on acceptance:
+  // owner, developer, admin, member or viewer. Every role but owner must rank
+  // strictly below the inviter's own role in that account, so only its Owner
+  // invites a Developer. "owner" invites a new owner for a CLIENT account,
+  // which only the cluster's primary owner may send, for somebody who is not
+  // a person here yet, at most one pending per account; the change takes
+  // effect when they accept. The inviter's role in the account is the
+  // engine's answer, read as the caller, never this request's.
+  string account_role = 6;
 }
 
 // RevokeUserInvitationRequest kills an unaccepted invitation before its TTL

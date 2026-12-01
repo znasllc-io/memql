@@ -33,6 +33,8 @@ vi.mock("../../src/chrome/state", async () => {
 const { AccountsApp } = await import("../../src/apps/accounts/AccountsApp");
 const { LocalAccountsSettingsStore } = await import("../../src/apps/accounts/settings");
 const { accountRow, fakeConnection, openAccountTab, withSession } = await import("./harness");
+const { accountRefusalSentence } = await import("../../src/apps/accounts/refusals");
+const { AccountAccessEditor } = await import("../../src/apps/accounts/AccountAccessEditor");
 
 type Conn = ReturnType<typeof fakeConnection>;
 
@@ -147,5 +149,140 @@ describe("account people management", () => {
     expect(await screen.findByText("Mail is unavailable")).toBeTruthy();
     expect(screen.getByText("https://identity.example.test/invitation?code=example")).toBeTruthy();
     expect(conn.dispatcher.sendAndWait.mock.calls[0]?.[0]).toMatchObject({ identityAdmin: { issueUserInvitation: { role: "viewer", groupIds: ["acct-a1"] } } });
+  });
+});
+
+// WHERE THE READER STANDS IN A CLIENT ACCOUNT (client approval, step 1). The
+// roster carries five flags the engine computed for this reader (inAccount,
+// canManageMembers, seesPeople, canTransfer, assignsApps;
+// component/memql/account_access.go, roster), and the screen offers exactly
+// what they say: a primary person outside a client account no longer manages
+// its people (D14), and a primary person inside it is shown how they came in.
+describe("a client account, read by primary staff", () => {
+  const pat = (over: Record<string, unknown>) => ({ id: "pat", name: "Pat", email: "pat@example.test", role: "developer", apps: [], primaryStaff: true, ...over });
+  const rowOf = async (name: string) => {
+    const members = await screen.findByRole("list", { name: "Account members" });
+    return within(members).getByText(name).closest('[role="listitem"]') as HTMLElement;
+  };
+
+  it.each([
+    ["added", { placedBy: "added", placedByName: "Grace" }, "Added by Grace"],
+    ["transfer", { placedBy: "transfer" }, "Stayed when ownership was handed over"],
+    ["creator", { placedBy: "creator" }, "Created this account"],
+    ["boundary", { placedBy: "boundary" }, "Counted or placed when client approval was run"],
+  ])("says a primary person placed by %s how they came in", async (_origin, over, sentence) => {
+    const state = accountAccessFixture();
+    await openDetail(connectionFor({ people: [...state.people, pat(over)] }));
+    expect(within(await rowOf("Pat")).getByText(sentence)).toBeTruthy();
+  });
+
+  it("says Owner once on a primary person who owns the account", async () => {
+    // The role already says it; a second "Owner" beside it would say it twice
+    // (DESIGN rule 7).
+    await openDetail(connectionFor({ ownerUserId: "pat", people: [pat({ role: "owner", placedBy: "owner" })] }));
+    const row = await rowOf("Pat");
+    expect(within(row).getAllByText("Owner")).toHaveLength(1);
+  });
+
+  it("gives a client's own person no line about how they came in", async () => {
+    const state = accountAccessFixture();
+    await openDetail(connectionFor({ people: [...state.people, ada] }));
+    const row = await rowOf("Ada");
+    expect(row.textContent).not.toMatch(/Added by|Stayed when|Created this account|client approval/);
+  });
+
+  it("shows somebody outside who can only set apps the apps control and one sentence", async () => {
+    await openDetail(connectionFor({
+      actorRole: "", inAccount: false, canManageMembers: false, seesPeople: false, canTransfer: false,
+      clusterOwner: false, assignsApps: true, people: [], candidates: [], groups: [], invitations: [],
+    }));
+    expect(await screen.findByRole("button", { name: "Edit apps" })).toBeTruthy();
+    expect(screen.getByText("This account has not added you. You can set which apps it may use; its owner or a manager adds people.")).toBeTruthy();
+    expect(screen.queryByRole("list", { name: "Account members" })).toBeNull();
+    expect(screen.queryByText("No people in this group yet.")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add selected people" })).toBeNull();
+    expect(screen.queryByLabelText("Invite by email")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Create group" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Transfer ownership" })).toBeNull();
+  });
+
+  it("does not tell somebody the account placed below its managers that it has not added them", async () => {
+    await openDetail(connectionFor({
+      actorRole: "viewer", inAccount: true, canManageMembers: false, seesPeople: false, canTransfer: false,
+      clusterOwner: false, assignsApps: true, people: [], candidates: [], groups: [], invitations: [],
+    }));
+    expect(await screen.findByText("You can set which apps it may use; its owner or a manager adds people.")).toBeTruthy();
+    expect(screen.queryByText(/has not added you/)).toBeNull();
+  });
+
+  it("offers somebody outside no apps act on one of its custom groups", async () => {
+    h.connection = connectionFor({
+      actorRole: "", inAccount: false, canManageMembers: false, seesPeople: false, canTransfer: false,
+      clusterOwner: false, assignsApps: true, people: [], candidates: [], groups: [], invitations: [],
+    });
+    render(withSession(<AccountAccessEditor accountId="a1" groupId="reviewers" />));
+    expect(await screen.findByText("This account has not added you. Its owner or a manager adds people.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Assign apps to group" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Edit apps" })).toBeNull();
+  });
+
+  it("shows the cluster owner outside the people, read-only, and the transfer control", async () => {
+    const state = accountAccessFixture();
+    await openDetail(connectionFor({
+      actorRole: "", inAccount: false, canManageMembers: false, seesPeople: true, canTransfer: true,
+      clusterOwner: true, assignsApps: true, people: [...state.people, ada], candidates: [grace],
+      groups: [{ id: "reviewers", name: "Reviewers", kind: "custom", apps: [], userIds: [] }],
+      invitations: [{ id: "inv-1", email: "new@example.test", expiresAt: "2030-01-01T00:00:00Z", groupIds: ["acct-a1"] }],
+    }));
+    const members = await screen.findByRole("list", { name: "Account members" });
+    expect(within(members).getAllByRole("listitem")).toHaveLength(2);
+    expect(screen.queryByRole("combobox", { name: "Role for Ada" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Remove Ada" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Apps" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add selected people" })).toBeNull();
+    expect(screen.queryByLabelText("Invite by email")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Create group" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Revoke invitation" })).toBeNull();
+    expect(screen.getByText("new@example.test")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Reviewers" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Transfer ownership" })).toBeTruthy();
+  });
+
+  it("offers the transfer on canTransfer, not on the owner role", async () => {
+    await openDetail(connectionFor({ actorRole: "owner", canTransfer: false }));
+    await screen.findByRole("list", { name: "Account members" });
+    expect(screen.queryByRole("button", { name: "Transfer ownership" })).toBeNull();
+  });
+
+  it("says an access refusal in words, with the server's own sentence under it", async () => {
+    const message = "accountAccess: account_access_refused: this client account has not added you; its owner or one of its managers can";
+    await openDetail(fakeConnection({ clientAccountsAll: [accountRow({ id: "a1" })], accountAccess: new Error(message) }));
+    expect(await screen.findByText("Only this account's owner or one of its managers can do that.")).toBeTruthy();
+    expect(screen.getByText(message)).toBeTruthy();
+  });
+
+  it("says a membership refusal in words, with the server's own sentence under it", async () => {
+    const state = accountAccessFixture({ candidates: [ada] });
+    const conn = connectionFor(state);
+    const read = conn.query.executeNamed.getMockImplementation()!;
+    const message = "accountAccessUpdate: account_member_refused: you can manage only roles below your own; transfer ownership separately";
+    conn.query.executeNamed.mockImplementation(async (name, call) => {
+      if (name === "accountAccessUpdate") throw new Error(message);
+      return read(name, call);
+    });
+    await openDetail(conn);
+    await screen.findByText("Account owner");
+    await pick("People", "Ada");
+    fireEvent.click(screen.getByRole("button", { name: "Add selected people" }));
+    expect(await screen.findByText("You cannot make that change to this account's people.")).toBeTruthy();
+    expect(screen.getByText(message)).toBeTruthy();
+  });
+
+  it("keeps the three account refusals' sentences in one place, and invents none", () => {
+    expect(accountRefusalSentence(new Error("accountAccess: account_access_refused: x"))).toBe("Only this account's owner or one of its managers can do that.");
+    expect(accountRefusalSentence(new Error("accountAccessUpdate: account_member_refused: x"))).toBe("You cannot make that change to this account's people.");
+    expect(accountRefusalSentence(new Error("updateClientAccount: account_domain_join_refused: x"))).toBe("Only a manager of this account can turn on joining by domain.");
+    expect(accountRefusalSentence(new Error("account_something_new: the cluster said this"))).toBe("");
+    expect(accountRefusalSentence(new Error("Read timeout: 30s"))).toBe("");
   });
 });

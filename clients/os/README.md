@@ -592,11 +592,14 @@ Five things about it are the rules a FOURTH app gets wrong by default.
   `groupsForUser` per opened person. Both are still LIVE: the subscription is
   scoped by CONCEPT and cannot be scoped by argument, which is exactly what
   `inScope` is for. The roster's group facet costs one read of the ONE group
-  somebody picked, and none when they pick nothing. The standing staff --
-  developer rank and above, in every account's group by rule -- are NOT rows:
-  no query returns them, so the group page's "Managed by" band comes from the
-  roster it already holds and offers no controls, because there is nothing to
-  remove.
+  somebody picked, and none when they pick nothing. Nobody stands in a client
+  account's group by rule any more (client approval design 2026-11-28, step 1):
+  a primary person is in the primary account by their role and in a client
+  account only where its own rows place them, so the group page has no
+  "Managed by" band, and a primary person's page lists their membership rows as
+  anybody's are, under one sentence saying a client account counts them only
+  where its People lists them (`test/users/person.test.tsx`,
+  `test/users/groups.test.tsx`).
 - **The grid's vocabulary is pinned to the seeds.**
   `ROLE_GRID_VOCABULARY` in `apps/users/grid.ts` is a single-line literal, and
   `component/memql/role_grid_os_parity_test.go` holds it equal to the (verb,
@@ -613,10 +616,11 @@ Its `accountAccess` response is a reduced, account-scoped roster. Client manager
 never need the global user directory. Read-on-open/reconnect snapshots show their
 read time and offer Refresh; successful writes replace the snapshot, and a server
 revision refuses stale edits. `accountAccessUpdate` commits batches, ownership
-transfer and app assignments atomically. The primary owner chooses a client's app
-ceiling; its owner, developers and admins manage that account, while members and
-viewers receive apps directly or through custom groups. Managers receive the
-account's app ceiling. Owner is a single account reference, never a membership role.
+transfer and app assignments atomically. Primary developers and the primary owner
+choose a client's app ceiling, from outside the account too; its owner, developers
+and admins manage that account, while members and viewers receive apps directly or
+through custom groups. Managers receive the account's app ceiling. Owner is a single
+account reference, never a membership role.
 
 `MultiPicker` in the kit reuses Fleet's search-and-add interaction for people,
 groups and apps. It retains checked choices across search, paging and failures.
@@ -1638,8 +1642,9 @@ rules rather than repetitions of the five before it.
   fill it -- `groupsForAccount`, then `membersOfGroup` per group -- and it
   counts DISTINCT people, because somebody in two of a client's groups is one
   person and summing memberships would report a number nobody could reconcile.
-  It does NOT synthesize memberships for standing cluster operators, so including them would mean
-  this band deciding who the cluster's staff are, on a screen about a client.
+  It does NOT synthesize memberships for primary staff, who no longer stand in
+  every account by rule (client approval, step 1): a band that added them would
+  be deciding who works for the client, on a screen about the client.
   Opening it hands off to Users on the group by intent rather than listing
   members here -- membership is managed on the group's own page, and a members
   list in this ledger would be a second place to manage it.
@@ -1772,6 +1777,28 @@ rules rather than repetitions of the five before it.
   from then on the date. It is no start page (`ACCOUNTS_START_SECTIONS`), and
   somebody who reaches it without the part is told who runs it and nothing is
   read. `test/accounts/clientApproval.test.tsx`.
+
+- **THE PEOPLE TAB OFFERS WHAT THE ENGINE ACCEPTS FROM ITS READER** (client
+  approval design 2026-11-28, step 1). `AccountAccessEditor`'s roster says where
+  the reader stands and what they may do -- `inAccount`, `canManageMembers`
+  (Admin and above in the account), `seesPeople`, `canTransfer` and
+  `assignsApps`, computed by the engine (`component/memql/account_access.go`,
+  `roster`) -- and a control the engine would refuse is absent, not disabled. On
+  a client account a primary person outside it no longer manages its people: one
+  who can only set its apps sees the apps and one sentence ("This account has not
+  added you. You can set which apps it may use; its owner or a manager adds
+  people."), and the primary owner sees its people read-only with the transfer
+  control, which shows on `canTransfer` and never on the role. Each primary
+  person in the account carries one line saying how they came in, from the
+  roster's `placedBy`: "Added by <name>", "Stayed when ownership was handed
+  over", "Created this account" or "Counted or placed when client approval was
+  run"; the owner's role already says Owner. A refusal is said in words from ONE
+  table, `apps/accounts/refusals.ts` (`account_access_refused`,
+  `account_member_refused`, `account_domain_join_refused`), with the server's own
+  sentence under it; a code the table does not know keeps the surface's neutral
+  sentence. A node of the previous release sends none of the roster's flags while
+  a deploy rolls, and the editor then reads the role as that release did.
+  `test/accounts/people.test.tsx`, `test/accounts/domain.test.tsx`.
 
 - **A REFUSAL IS NOT A ZERO.** `invitationsForAccount` carries
   `@requiresRank("developer")`, so below that floor the engine refuses the read.

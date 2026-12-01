@@ -101,7 +101,9 @@ export function NewRolePage({
 
   const base = ladder.find((r) => r.slug === baseSlug) ?? null;
   const derived = slug === "" ? slugFrom(name) : slug;
-  const developerRank = catalog.roles.find((r) => r.slug === "developer")?.rank ?? Number.MAX_SAFE_INTEGER;
+  // Primary staff begin at the admin rung (the engine's auth.IsClusterOperator:
+  // unscoped, admin rank and above), so that is where the sentence below starts.
+  const adminRank = catalog.roles.find((r) => r.slug === "admin")?.rank ?? Number.MAX_SAFE_INTEGER;
 
   const rankTaken = ladder.some((r) => r.rank === rank);
   const rankTooHigh = rank >= callerRank;
@@ -178,9 +180,12 @@ export function NewRolePage({
             </Select>
           </Field>
           <p className="os-caption">{placementSentence(rank, ladder)}</p>
-          {accountId === "" && rank >= developerRank ? (
+          {accountId === "" && rank >= adminRank ? (
+            // NOT "every account" any more (client approval, step 1): a person
+            // at this level holds a role in the primary account by rule, and
+            // reaches a client account only once that account adds them.
             <p className="os-caption">
-              A cluster role at this level can reach every account.
+              A cluster role at this level works in the primary account, and in a client account only once that account adds the person.
             </p>
           ) : null}
           {rankTaken ? (

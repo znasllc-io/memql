@@ -652,7 +652,7 @@ individually; a new one needs the same approval.
 | **Campaign open/click tracking** | `GET /t/o/{token}`, `GET /t/c/{token}` (bff only) | A pixel is an `<img src>` and a tracked link is one a reader follows (memql#4823, P3). HMAC over the unsubscribe key ring under a DIFFERENT context string; the click destination lives INSIDE the signed payload (open-redirect-proof). Never shows a failure: the pixel always answers the GIF, a bad click token renders the "link is not valid" page. **The token must be a SINGLE PATH SEGMENT** (base64url): `SelfAuthenticatedPaths()`' exemption is bounded to one segment. `server.TrackingPaths()`; literals must agree with `campaigns.TrackingOpenPath` / `TrackingClickPath` |
 | **Library artifacts** | `POST /artifacts`, `GET /artifacts/{id}/content`, `POST /artifacts/uploads`, `GET /artifacts/uploads/{id}`, `PUT /artifacts/uploads/{id}/chunks/{n}`, `POST /artifacts/uploads/{id}/complete` (bff only) | Byte transport (memql#4341, memql#4782): 16 MiB chunks staged against Azure block blobs, resumable via the inventory `GET`. `GET .../content` STREAMS through the bff after re-resolving the row under the caller's actor, honoring single-range `Range` (206), never a redirect (no signed URLs). One added case (design record 2026-11-24): `?pipelineRun=<runId>` serves a pipeline file of that run (its logs and artifacts) to a caller at developer rank or above who does not own the run, only when they read the run through `pipelineRunView`, the artifact's `source` is `pipeline`, its `producedByRunId` is the run's work run, its owner is the run's owner and it is a live file; it is then read under that owner, as the shared-file fallback is, with `Range` and the blob-key check kept. No new route. Ordinary AUTHENTICATED routes; `server.ArtifactPaths()` routes them. Caps: `MEMQL_LIBRARY_MAX_UPLOAD_BYTES` (4 GiB/file), `MEMQL_LIBRARY_USER_QUOTA_BYTES` (100 GiB/user) |
 | **Account export download** | `GET /accounts/exports/{id}/content` (bff only) | Owner-approved 2026-11-12 (account export design, section G): a finished export is one file of up to many gigabytes that a browser must save as it arrives, and no stream message carries more than 32 MiB. An ordinary authenticated route for a signed-in person's own session holding `execute app:accounts/export`; a person who may not, and an export that is missing, removed or unfinished, answer 404 (no sign-in is refused before the route, and a method other than GET is a 405), one `Range` is honoured (resumable through `If-Range` against a SHA-256 `ETag`, under a six-hour transfer ceiling on both hops), and every request writes an audit event. `server.AccountExportPaths()` |
-| **Shopper forms** | `POST /forms/{pack}/{name}`, `GET /reads/{pack}/{name}` (bff only) | A member of the PUBLIC posting a plain HTML form on a hosted storefront, no JavaScript, no MemQL identity (epic memql#5532). **A shopper is nobody to MemQL**: reach is declared PER ROUTE by a pack (`component/memql/shopper_surface.go`). Reached ONLY through the edge at `/_memql/forms/*` on a deployable's own origin, which owns the per-site switch (`site.shopperForms`, off by default), the rate limit, the size cap and the stamp (site, store, owner: stripped then set). `HandlerAuthorizedPaths()` + **`servedButNotExternallyRouted`**, so the edge is the only way in. The stamp is a POINTER: the bff re-reads the site row UNDER the named owner, so a forged owner reads zero rows. The write runs under that owner's borrowed authority and every row carries the `storeId` of the binding it arrived through (D9 from D7) |
+| **Shopper forms** | `POST /forms/{pack}/{name}`, `GET /reads/{pack}/{name}` (bff only) | A member of the PUBLIC posting a plain HTML form on a hosted storefront, no JavaScript, no MemQL identity (epic memql#5532). **A shopper is nobody to MemQL**: reach is declared PER ROUTE by a pack (`component/memql/shopper_surface.go`). Reached ONLY through the edge at `/_memql/forms/*` on a deployable's own origin, which owns the per-site switch (`site.shopperForms`, off by default), the rate limit, the size cap and the stamp (site, store, owner: stripped then set). `HandlerAuthorizedPaths()` + **`servedButNotExternallyRouted`**, so the edge is the only way in. The stamp is a POINTER: the bff re-reads the site row UNDER the named owner and requires the row's owner to equal the stamp (an owner the site's account does not count is read under the mark for the site's account, `readSiteAsOwner`), so a forged owner finds no site. The write runs under that owner's borrowed authority and every row carries the `storeId` of the binding it arrived through (D9 from D7) |
 | **Deployable access codes** | `POST /access/unlock`, `GET /access/session`, `POST /access/leave`, `POST /access/call`, `POST /access/guest` (bff only) | A visitor holding a code an operator minted, with no MemQL identity (owner-approved 2026-10-29; `docs/superpowers/specs/2026-10-29-deployable-access-codes-design.md`), or, on the guest route, any visitor to a deployable whose operator turned guest access on (owner-approved 2026-11-08; `docs/superpowers/specs/2026-11-08-deployable-guest-access-design.md`). A browser has no identity to open a stream with and only an HTTP response can set an `HttpOnly` cookie, so the other party dictates the wire. Reached ONLY through the edge's five exact method and path pairs `/_memql/access*` on a deployable's own origin (`POST /_memql/access`, `GET /_memql/access`, `POST /_memql/access/leave`, `POST /_memql/access/call`, `POST /_memql/access/guest`), answered whatever the site's `apiProxy` says. The edge owns the content-type and `Origin` checks, the size caps (1 KiB, 64 KiB for a call), the per-replica rate limits (keyed on the right-most `X-Forwarded-For`, so they bound load and not guessing) and the stamp (site, owner: stripped on every path, then set). `HandlerAuthorizedPaths()` + `SelfAuthenticatedPaths()` + **`servedButNotExternallyRouted`**, so the edge is the only way in. The stamp is a POINTER: the bff reads the site's row and requires its own owner to equal it, and nothing is read until a credential of the right shape has found a row by its digest, so a stranger costs no read. The guest route is the one exception: it has no credential to check first, so every guest open costs one read by the site's guest digest, and its own edge buckets are what bound that (G-D7). The session cookie is `__Host-memql_access`, so a sibling site cannot plant one and it has `Path=/`: the edge removes it from everything it forwards but these five routes, and forwards no other credential on them. **A session is not a credential**: no JWT, no actor, no stream; it is read from the database on every request and nothing in the decision is cached. A call runs only a construct declared `@accessGate` for the code's gate, under the site owner's borrowed authority and NEVER internal origin, after reading the site and its package under that owner, which is what closes a site whose owner left its organization, with the reserved arguments (`siteId`, `accessCodeId`, `accessGate`, `accessSubject`, on a mutation only `accessCodeLabel`, the operator's name for the code, and `accessGuest`, a bool true for a guest's session and false for a code's) stamped last. Only a person mints a code, in Deployables (`execute app:deployables/access`) and never inside a run; it is shown once and stored as a digest. **A guest pass** is a code's row marked `guest` with no secret (its digest is of `guest:` and the site's id, which no typed code produces): the guest route opens a session on it for anybody who asks, so a deployable with none answers `closed` and DSL never opens anything to the internet. Only an operator creates one, in Deployables with `execute app:deployables/access` (a run may remove one, never create or re-time one), at most one stands per deployable, and the guest route draws on edge buckets of its own (10 a minute per site and address, 60 per site) so guests and unlock never spend each other's budget. Everything that ends a code ends guest access. All guests share one partition. [site-access-codes.md](docs/public/operate/site-access-codes.md) |
 | **Page-change ping** | `GET /_memql/view.js`, `POST /_memql/view` (served by the edge on a deployable's own origin) | Owner-approved 2026-11-08, from the website statistics design. A browser beacon is a plain POST and cannot open a stream. The edge inserts the script into every HTML document of a live, non-system deployable, where it reports a single-page app's in-app page changes and never the first load (the navigation already counted it), reads no cookie and stores nothing in the browser, and neither route is forwarded to the bff. A ping is a page view only from the site's own origin (`Origin` naming its host, or `Sec-Fetch-Site: same-origin` when `Origin` is absent or the `null` a no-referrer page sends), naming a path in at most 1 KiB and within 120 a minute per address per replica, and every outcome answers `204` so the route discloses nothing ([deployables.md](docs/public/operate/deployables.md#statistics-and-health)) |
 | **Calls surface** | `POST /calls/unlock`, `GET /calls/session`, `POST /calls/start`, `POST /calls/schedule`, `POST /calls/reschedule`, `POST /calls/cancel`, `POST /calls/join`, `GET /calls/queue`, `POST /calls/host`, `POST /calls/leave` (bff only) | Owner-approved 2026-11-17. A person starting, joining or hosting a call holds a key, a call's link or the session one opened, and no MemQL identity; only an HTTP response can set an `HttpOnly` cookie. Reached ONLY through the edge at `/_memql/calls/<route>` on a deployable whose calls switch is on; the edge owns the switch, the size caps (1 KiB, 4 KiB for schedule and reschedule), the rate limits and the stamp (site, owner: stripped, then set). `HandlerAuthorizedPaths()` + `SelfAuthenticatedPaths()` + **`servedButNotExternallyRouted`**. The stamp is a POINTER: the bff reads the site again under the stamped owner, requires the row's owner to equal it and its switch to be on (else 404), and hands the calls service only that row's site. Nothing is read until a key, a link or a session cookie of an issuable shape is presented. **Sessions are per seat** (a key's after unlock, a seat's after a first join by link) in `__Host-memql_calls`; a session is no MemQL identity. The edge refuses a POST that is not JSON or names another origin, and serves a calls site's pages a policy that admits the camera, the media servers (`MEMQL_CALLS_MEDIA_HOST_SUFFIX`) and compiling WebAssembly (`'wasm-unsafe-eval'`, for background blur). Keys, tokens, links and passes are never logged. [calls.md](docs/public/operate/calls.md) |
@@ -1383,8 +1383,11 @@ tier**: it ORs "anyone whose group ties them to this row's account" onto the
 admission, resolved per request from `v1:identity:groupMembership` and
 `v1:identity:group`. It widens WRITES as well as reads, the field may be a
 string or a string list, and its type is checked at load (the lowering is a
-jsonb containment test, which would also match a map key). Developer rank and
-above are standing members of every account-kind group as a RULE.
+jsonb containment test, which would also match a map key). Nobody stands in
+every account by rule any more except the cluster acting for itself (the
+operator credential, the server's own actors), whose scope is `everyAccount`;
+a person on the primary side reaches the primary account and the client
+accounts that admitted them (the client boundary, below).
 
 **RANK (epic memql#4832) adds three more ARGUMENTS of the owned tier, not more
 tiers** (four sites switch on the owned tier and a new tier value falls
@@ -1471,46 +1474,71 @@ ownership atomically; ordinary role assignment and invitations cannot add an
 owner. The canonical account membership carries Developer, Admin, Member or
 Viewer. Account managers manage only lower roles, and client managers distribute
 only apps within the primary owner's account ceiling. `accountAccess` supplies
-the reduced management roster. See the
+the reduced management roster, with flags saying where the reader stands
+(`inAccount`, `canManageMembers`, `seesPeople`, `canTransfer`), and the OS
+offers exactly what they allow. Nobody manages a client account's people from
+outside it; primary staff outside keep only D14's powers (create it, edit and
+archive it, set its app list; the primary owner also sees its people). See the
 [design record](docs/superpowers/specs/2026-11-26-account-hierarchy-design.md).
+Steps 2 to 4 of client approval (owner replacement, rows with no account,
+required accounts) extend this paragraph.
 
-**Client approval, first half (2026-11-29; it ADDS records and rules, and the
-boundary itself is NOT built; [design record](docs/superpowers/specs/2026-11-28-client-approval-and-required-accounts-design.md)).**
-Primary staff (`auth.IsClusterOperator` on the STORED role) are IN a client account
-when they own it or their `acct-<id>` membership COUNTS: `clientApprovedBy` names
-someone else then in the account at Admin+ above the role given (`writeMember`,
-`account_access_writer.go`), or `origin` is `transfer` / `boundary` / `creator`; the
-store refuses any other writer of either (`holdMembershipApproval`). `inAccount` and
-`clientAccountRoles` (`client_accounts.go`, read per request) are ONE answer in two
+**Client approval, step 1 (2026-11-29 and 2026-11-30; [design record](docs/superpowers/specs/2026-11-28-client-approval-and-required-accounts-design.md),
+[access model](docs/public/operate/auth/access-model.md#the-client-boundary)).**
+**THE CLIENT BOUNDARY IS ON, WITH NO SWITCH: primary staff reach the primary account and
+the client accounts that added them; the cluster acting for itself and the operator
+credential reach every account, and the operator credential is as powerful as the
+database password.** Who is judged is ONE function, `humanContentOperator`
+(`client_boundary.go`): never somebody who is not a person, an id under `system:` /
+`cluster:` or the local shim; for a context whose role is not provably the person's own
+signed-in session (a borrow, a server-built actor, an HTTP route's actor, a forwarded
+hop, a badge, a role test), the STORED role, read once per request, or an operator role
+on the context that is no stand-in, and a failed read judges and reaches only the
+marked account; otherwise the role their own sign-in read (`TestWhoTheBoundaryJudges`,
+`TestWhoTheBoundaryJudgesWhenTheContextIsNotTheirSession`). The predicate, AND-ed in SQL
+and asked by the row gate from one lowered expression: on a kind that records an
+account, the row's account is absent, `self`, or in the judged person's allowed set
+(`self`, the client accounts `clientAccountRoles` places them in, the account their
+work is marked for), or the row is their own on an own-row kind (`ownRowField`). An
+organization's row, built or record, is never a person's own, so a primary person
+outside the account does not read the site they built there
+(`TestTheBoundarySqlMatchesTheRowGate`, `TestARecordAPersonMadeInAClientAccountIsNotTheirOwnRow`).
+Writes are judged twice (the stored row ahead of the guard's escapes; the row to store
+held to accounts they are in at Member or above); internal origin lifts neither.
+Inside a client account only the ROLE it gave binds a primary person, not its app list
+(`TestAPlacedPrimaryDeveloperOpensWhatTheirClusterRoleHolds`, the stated limit); a
+client group's grants bind them only in decisions about that account (`GroupsBinding`
+in `rbac_grants.go`, asked in `auth.readGrants` when `Subject.Account` is empty).
+Primary staff are IN a client account when they own it or their `acct-<id>` membership
+COUNTS: `clientApprovedBy` names someone then in the account at Admin+ above the role
+given (`writeMember`), or `origin` is `transfer` / `boundary` / `creator`
+(`holdMembershipApproval`); `inAccount` and `clientAccountRoles` are ONE answer in two
 forms. A client's Admin+ may place primary staff (`placesNewMembers`). An account a
 primary developer or admin creates is owned by the active OWNER-role person
-`self.ownerUserId` names, the creator a `creator` Developer (`account_stand_in.go`):
-a fellow admin no longer reads its row, and an operator in a client account reads that
-account's own row (`accountInRowAdmits`). **NOTHING A PERSON BUILT CHANGES OWNER**, on
-a removal or ever: the engine puts the stored owner back on every write to an
-organization-owned row recorded under an account (`organizationRestore`, the site,
-package and campaign kinds among them), and call keys, a package's source credential
-and an email rule's arming are keyed on that owner. A pipeline's fleet steps are keyed
-on the pipeline's owner too, but a pipeline is not an organization-owned kind, so the
-restore does not cover it and nothing here writes its owner. A removed person keeps
-what they built and it keeps running (`TestNobodyChangesTheOwnerOfAnOrganizationRow`,
-and `TestNoConditionIsAddedToTheOrganizationOwnerRestore` pins the restore;
-`account_built_kinds.go` names the 15 BUILT kinds and the records). **A client
-account's group binds primary staff only in decisions about that account**: elsewhere
-its grants are left out of their resolution, allow and deny alike (`GroupsBinding` in
-`rbac_grants.go`, asked in `auth.readGrants` when `Subject.Account` is empty), and
-inside it a deny on the group still keeps them out of that organization's data
-(`organizationCapabilityDecision` names the account).
-`auth.ContextWithUnattendedAccount` has two callers; `unattended_callers_test.go` gates
-a third. The one-time pass (`client_boundary_pass.go`) runs ONLY when the cluster
-owner runs Accounts > Client approval after reading its preview (`clientApprovalPreview`
-and `clientApprovalRun`: part `app:accounts/approval` on the owner role alone, and the
-handlers also require the owner's own session and STORED role;
-`TestNothingStartsThePass` holds it to that one caller): it gives the primary owner a
-client account owned by primary staff below the owner or by nobody, makes existing
-memberships count as they stand, places a builder with no row as a Developer, leaves
-out somebody an account removed, and finds who built what before it takes the
-authority lock.
+`self.ownerUserId` names, the creator a `creator` Developer (`account_stand_in.go`).
+**NOTHING A PERSON BUILT CHANGES OWNER**, on a removal or ever: the engine puts the
+stored owner back on every write to an organization-owned row recorded under an account
+(`organizationRestore`, the site, package and campaign kinds among them), and call keys,
+a package's source credential, an email rule's arming and package sync key on that
+owner; a pipeline's fleet steps key on its owner too, and although a pipeline is not
+an organization-owned kind, nothing here writes its owner
+(`TestNobodyChangesTheOwnerOfAnOrganizationRow`,
+`TestNoConditionIsAddedToTheOrganizationOwnerRestore`; `account_built_kinds.go`). So
+**the server's work for a client's row in its owner's name is MARKED unattended for the
+row's account** (`auth.ContextWithUnattendedAccount`, one function per component; the
+mark belongs to one borrow and holds only while that person is the actor). Its doc
+comment says who marks and who does not on purpose; `unattended_callers_test.go` counts
+every caller and fails the build on a new one: each is a decision for the owner. An open
+stream and the authored-automation trigger gate follow a removal within two seconds on
+every replica (`subscriptionBoundaryMaxAge`). `MyAccess.primary_staff` says who is
+judged; `every_account` is never a person. The one-time pass (`client_boundary_pass.go`)
+runs ONLY when the cluster owner runs Accounts > Client approval after its preview
+(`clientApprovalPreview` / `clientApprovalRun`, part `app:accounts/approval` on the owner
+role, the owner's own session and STORED role; `TestNothingStartsThePass`): it makes the
+places primary people already have count, places a builder with no row as a Developer,
+gives the primary owner a client account owned by primary staff below him or by nobody,
+and leaves out somebody an account removed. Until it runs, a primary person nobody
+admitted reaches only `self` and the client accounts they own.
 
 **A GRANT is what a person or a group holds over and above their role** (epic
 memql#5287): `v1:rbac:grant`, one `allow` / `deny` per `(verb, resource)`,

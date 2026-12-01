@@ -369,11 +369,27 @@ describe("the groups panel", () => {
     expect(screen.getByRole("button", { name: "Remove from Beta" }).textContent).toBe("Remove");
   });
 
-  it("says the standing rule instead of rows for staff", async () => {
-    // The standing staff are a RULE, not rows (epic memql#5165, D6): no query
-    // returns those memberships, so a list here would be empty or invented.
+  it("lists a primary person's groups and says where their role places them", async () => {
+    // Nobody stands in every account's group any more (client approval, step
+    // 1): a primary developer is in the primary account by their role, and in
+    // a client account only where its People lists them, so their membership
+    // rows are listed as anybody's are.
     const staff = userRow({ id: "v1:identity:user:ada", displayName: "Ada", role: "developer" });
-    await openAda(seed({ searchUsers: [staff], byId: { "v1:identity:user:ada": staff } }));
-    expect(await screen.findByText(/In every account's group, standing/)).toBeTruthy();
+    await openAda(seed({
+      searchUsers: [staff],
+      byId: { "v1:identity:user:ada": staff },
+      groupsAll: [groupRow({ id: "g-acme", name: "Acme", kind: "account", accountId: "acct-acme" })],
+      groupsForUser: { "v1:identity:user:ada": [membershipRow({ id: "m1", groupId: "g-acme", userId: "v1:identity:user:ada" })] },
+    }));
+    expect(await screen.findByText("In the primary account by their role. A client account counts them only where its People lists them.")).toBeTruthy();
+    expect(await screen.findByRole("list", { name: "The groups Ada is in" })).toBeTruthy();
+    expect(screen.queryByText(/standing/)).toBeNull();
+  });
+
+  it("says nothing about the primary account for a person below admin", async () => {
+    const member = userRow({ id: "v1:identity:user:ada", displayName: "Ada", role: "user" });
+    await openAda(seed({ searchUsers: [member], byId: { "v1:identity:user:ada": member } }));
+    await screen.findByRole("region", { name: "Groups for Ada" });
+    expect(screen.queryByText(/In the primary account by their role/)).toBeNull();
   });
 });

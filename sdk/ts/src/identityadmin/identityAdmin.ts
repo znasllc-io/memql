@@ -155,6 +155,25 @@ export interface IdentityAdminCallOptions {
   signal?: AbortSignal;
 }
 
+/**
+ * The account an invitation's recipient joins and the role it gives them there
+ * (client approval, steps 2 and 4).
+ *
+ * `accountId` is `self` for the primary account or a client account's id.
+ * `accountRole` is owner, developer, admin, member or viewer. Every role but
+ * owner must rank strictly below the inviter's own role in that account, so
+ * only its Owner invites a Developer; on the primary account it must be the
+ * role the invitation's cluster role means. "owner" invites a new owner for a
+ * client account, which only the cluster's primary owner may send, for an
+ * address that belongs to nobody here yet, one pending at a time; the change
+ * takes effect when they accept. The server decides all of this: a surface
+ * offering the choices is guidance, not the check.
+ */
+export interface InvitationAccount {
+  accountId: string;
+  accountRole: string;
+}
+
 /** The directory fields an admin may set on a person. */
 export type UserProfileEdit = IdentityAdminUserProfilePayload;
 
@@ -323,6 +342,10 @@ export class IdentityAdminClient {
    * `role` empty takes the cluster default. An inviter cannot grant above
    * their own role.
    *
+   * `account` names the account the recipient joins and the role it gives
+   * them there (InvitationAccount). Omit it and the request is exactly the one
+   * this call always sent.
+   *
    * The returned `url` is shown ONCE. See UserInvitationResult.
    */
   async issueUserInvitation(
@@ -331,6 +354,7 @@ export class IdentityAdminClient {
     ttlSeconds = 0,
     groupIds: readonly string[] = [],
     opts: IdentityAdminCallOptions = {},
+    account?: InvitationAccount,
   ): Promise<UserInvitationResult> {
     requireArg("issuing an invitation", "email", email);
     const { result, raw } = await this.callRaw(
@@ -348,6 +372,10 @@ export class IdentityAdminClient {
           // an invitation cannot place somebody where the inviter could not
           // have placed them by hand.
           ...(groupIds.length > 0 ? { groupIds: [...groupIds] } : {}),
+          // THE ACCOUNT AND THE ROLE IN IT (client approval, steps 2 and 4).
+          // Sent only when the caller names an account, so every call that
+          // names none sends what it sent before the fields existed.
+          ...(account ? { accountId: account.accountId, accountRole: account.accountRole } : {}),
         },
       },
       opts,

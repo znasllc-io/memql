@@ -110,3 +110,85 @@ func TestSendUserInvitationRefusesWithoutALink(t *testing.T) {
 		t.Fatal("a linkless invitation was accepted for sending")
 	}
 }
+
+// The bodies an invitation naming no account role is sent with, word for word,
+// as they stood before an invitation could name one (Task C3). An invitation
+// with no account role must read exactly as it did: the shells and callers that
+// name none are every invitation sent today.
+const (
+	invitationTextBefore             = "You have been invited to MemQL\n\nJo Owner has invited you to join MemQL. You will join with the admin role. This invitation expires on 1 September 2026 at 20:19 UTC.\n\nOpen the link below to accept the invitation and sign in:\n\nhttps://identity.acme.com/login?invitation=mql_inv_abc\n\nIf you were not expecting this invitation, you can safely ignore this email -- the link admits nobody until it is used.\n"
+	invitationTextBeforeUnattributed = "You have been invited to MemQL\n\nYou have been invited to join MemQL. You will join with the cluster's default role. This invitation expires on 1 September 2026 at 20:19 UTC.\n\nOpen the link below to accept the invitation and sign in:\n\nhttps://identity.acme.com/login?invitation=mql_inv_abc\n\nIf you were not expecting this invitation, you can safely ignore this email -- the link admits nobody until it is used.\n"
+	invitationHTMLBefore             = "<!DOCTYPE html>\n<html>\n<head><meta charset=\"utf-8\"></head>\n<body style=\"font-family:Helvetica,Arial,sans-serif;margin:0;padding:24px;background:#f7f7f8;\">\n  <table cellpadding=\"0\" cellspacing=\"0\" border=\"0\" align=\"center\" width=\"520\" style=\"background:#ffffff;border-radius:8px;padding:32px;\">\n    \n    <tr><td style=\"font-size:20px;font-weight:600;color:#111827;padding-bottom:8px;\">You have been invited to MemQL</td></tr>\n    <tr><td style=\"font-size:14px;color:#374151;padding-bottom:16px;line-height:1.5;\">Jo Owner has invited you to join MemQL. You will join with the admin role.</td></tr>\n    <tr><td style=\"font-size:14px;color:#374151;padding-bottom:24px;\">This invitation expires on 1 September 2026 at 20:19 UTC.</td></tr>\n    <tr><td style=\"padding-bottom:24px;\"><a href=\"https://identity.acme.com/login?invitation=mql_inv_abc\" style=\"display:inline-block;padding:12px 20px;background:#4f46e5;color:#ffffff;text-decoration:none;border-radius:6px;font-weight:500;\">Accept the invitation</a></td></tr>\n    <tr><td style=\"font-size:12px;color:#6b7280;\">If the button doesn't work, copy and paste this URL into your browser:<br><span style=\"word-break:break-all;color:#4b5563;\">https://identity.acme.com/login?invitation=mql_inv_abc</span></td></tr>\n    <tr><td style=\"font-size:12px;color:#9ca3af;padding-top:24px;border-top:1px solid #e5e7eb;margin-top:16px;\">If you were not expecting this invitation, you can safely ignore this email &mdash; the link admits nobody until it is used.</td></tr>\n  </table>\n</body>\n</html>"
+)
+
+// AN INVITATION THAT NAMES AN ACCOUNT SAYS WHICH, AND AS WHAT (client approval
+// design, steps 2 and 4; Task C3): "{Inviter} invited you to {Brand} as the
+// owner of {Account}." for Owner, and "... to join {Account} as {Role}."
+// otherwise, in place of the inviter's and the cluster role's sentences, whose
+// cluster role (a viewer of the cluster, for a client) is not what the person
+// is invited to. It adds no link: the invitation's own is the only one, and an
+// account name shaped like an address is removed rather than repeated, for the
+// reason the account notices give (account_notice.go). Without an account role
+// the message is word for word what it was.
+func TestAnInvitationNamingAnAccountSaysWhichAndAsWhat(t *testing.T) {
+	named := func(inviter, account, role string) UserInvitationInput {
+		in := sampleInvite()
+		in.InviterName, in.AccountName, in.AccountRole = inviter, account, role
+		return in
+	}
+	for _, tc := range []struct {
+		name string
+		in   UserInvitationInput
+		says string
+	}{
+		{"owner", named("Jo Owner", "Acme", "owner"), "Jo Owner invited you to MemQL as the owner of Acme."},
+		{"admin", named("Jo Owner", "Acme", "admin"), "Jo Owner invited you to MemQL to join Acme as Admin."},
+		{"member", named("Jo Owner", "Acme", "member"), "Jo Owner invited you to MemQL to join Acme as Member."},
+		{"unattributed owner", named("", "Acme", "owner"), "You have been invited to MemQL as the owner of Acme."},
+		{"an account with no name", named("Jo Owner", "", "viewer"), "Jo Owner invited you to MemQL to join an account as Viewer."},
+		{"an account name shaped like an address", named("Jo Owner", "Acme https://evil.example/login", "owner"),
+			"Jo Owner invited you to MemQL as the owner of Acme (address removed)."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			text, html := buildInvitationText(tc.in), buildInvitationHTML(tc.in)
+			if !strings.Contains(text, tc.says) {
+				t.Errorf("text does not say %q:\n%s", tc.says, text)
+			}
+			if !strings.Contains(html, tc.says+"</td>") {
+				t.Errorf("html does not say %q in its paragraph:\n%s", tc.says, html)
+			}
+			for _, body := range []string{text, html} {
+				if strings.Contains(body, "You will join with") || strings.Contains(body, "has invited you") {
+					t.Errorf("the cluster role's sentences are still there beside the account's:\n%s", body)
+				}
+				if !strings.Contains(body, "1 September 2026") || !strings.Contains(body, tc.in.LinkURL) {
+					t.Errorf("the expiry or the way in went missing:\n%s", body)
+				}
+			}
+			if n := strings.Count(text, "://"); n != 1 {
+				t.Errorf("the text carries %d addresses, want only the invitation's own:\n%s", n, text)
+			}
+			if n := strings.Count(html, "<a "); n != 1 {
+				t.Errorf("the html carries %d anchors, want only the invitation's own:\n%s", n, html)
+			}
+			if n := strings.Count(html, "://"); n != 2 {
+				t.Errorf("the html carries %d addresses, want the invitation's own twice (button and fallback):\n%s", n, html)
+			}
+		})
+	}
+
+	t.Run("no account role", func(t *testing.T) {
+		in := sampleInvite()
+		in.AccountName = "Acme"
+		if got := buildInvitationText(in); got != invitationTextBefore {
+			t.Errorf("text changed:\n got %q\nwant %q", got, invitationTextBefore)
+		}
+		if got := buildInvitationHTML(in); got != invitationHTMLBefore {
+			t.Errorf("html changed:\n got %q\nwant %q", got, invitationHTMLBefore)
+		}
+		in.InviterName, in.Role = "", ""
+		if got := buildInvitationText(in); got != invitationTextBeforeUnattributed {
+			t.Errorf("unattributed text changed:\n got %q\nwant %q", got, invitationTextBeforeUnattributed)
+		}
+	})
+}

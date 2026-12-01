@@ -44,7 +44,10 @@ package memql
 //  4. THE PARENT (`via`). A child belongs wherever its parent does.
 //  5. THE CALL'S ACCOUNT (CallAccount), on a create only.
 //  6. NOTHING. The row is written without an account and the assignment of
-//     existing rows gives it one on its next pass.
+//     existing rows gives it one on its next pass, by rules that agree with
+//     the call: a person in no account whom the day-one list does not answer
+//     for acts in none, and their rows keep none there too (call_account.go,
+//     "In no account").
 //
 // `accountId: ""` counts as no key in every one of these (refinement R6),
 // including on a `shared` concept: a cluster-provided row is one that no

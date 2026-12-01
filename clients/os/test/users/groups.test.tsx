@@ -19,6 +19,7 @@ const {
   grantRow,
   groupRow,
   roleRow,
+  userRow,
   withSession,
 } = await import("./harness");
 const { click, memoryStore, renderApp } = await import("./mount");
@@ -96,6 +97,28 @@ describe("the groups list", () => {
       );
     });
     expect(await screen.findByRole("button", { name: /Reviewers/ })).toBeTruthy();
+    view.unmount();
+  });
+
+  it("names nobody as standing in an archived client group", async () => {
+    // Nobody stands in a client account's group by rule since client approval
+    // (step 1): a primary developer is in a client account only where its own
+    // rows place them, so the old "Managed by" band would name people the
+    // account never admitted.
+    h.connection = seed({
+      groupsAll: [groupRow({ id: "acct-acct-acme", name: "Acme people", kind: "account", accountId: "acct-acme", status: "archived" })],
+      searchUsers: [userRow({ id: "v1:identity:user:dev", displayName: "Dev", role: "developer" })],
+    });
+    const view = renderApp(
+      withSession(
+        <UsersApp sectionId="groups" navigate={() => {}} askContext={() => {}} store={memoryStore({ showArchivedGroups: true })} />,
+        { role: "owner" },
+      ),
+    );
+    await click(await screen.findByRole("button", { name: /Acme people/ }));
+    await screen.findByRole("region", { name: /Acme people/ });
+    expect(screen.queryByText("Managed by")).toBeNull();
+    expect(screen.queryByText(/standing/)).toBeNull();
     view.unmount();
   });
 
