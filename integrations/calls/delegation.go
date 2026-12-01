@@ -306,7 +306,10 @@ func (s *Service) Agent(ctx context.Context, site callrules.SiteRef, token strin
 	if err != nil {
 		return nil, err
 	}
-	withdrawal := req.Action == "processing_consent" && req.Processing != nil && !req.Processing.Safety && !req.Processing.Transcription && !req.Processing.Insights
+	// A consent that turns both of the agent's processing choices off (safety checks and
+	// text tone; transcription is the call's setting, not a choice) is a withdrawal, which a
+	// reduced grant may always make.
+	withdrawal := req.Action == "processing_consent" && req.Processing != nil && !req.Processing.Safety && !req.Processing.Insights
 	if scope != "authority" && !slices.Contains(d.State.Request.Scopes, scope) && !withdrawal {
 		return nil, accountRefusal("delegation_scope")
 	}

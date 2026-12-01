@@ -3,6 +3,7 @@ package calls
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"time"
 
 	"github.com/znasllc-io/memql/component/auth"
@@ -15,19 +16,51 @@ const processingConcept = "v1:calls:processingState"
 const processingTTL = 30 * time.Second
 
 // Durable metadata only: no tokens, media, model output or transcript text.
+//
+// Every replica decides a lease or a publication from this row alone, read fresh under the
+// room gate (processingLease, processingPublish); nothing about a lease lives in process
+// memory, so a renewal on one replica and a publish on another agree (design
+// 2026-11-29-transcripts section 10).
 type processingJournal struct {
 	Reason             string
 	ID, SiteID, RoomID string
 	Version            time.Time `json:"-"`
-	Epoch              int64
-	Consents           map[string]processingConsent
-	Lease              processingLeaseState
+	// Epoch is the room's counter. Each leased track carries its own epoch, the value the
+	// counter had when that track generation was first leased: a new or changed track
+	// advances the counter and takes its value, an unchanged track keeps its epoch across
+	// renewals. The bundle's revision is the counter, so it is at least every track's
+	// epoch, which the media worker requires (it refuses a lease otherwise).
+	Epoch    int64
+	Consents map[string]processingConsent
+	Lease    processingLeaseState
 	// Read compatibility only. The next renewal replaces the old lease generation;
 	// until then publication must still honor receipts issued by the previous server.
 	LegacyReceipts map[string]processingReceipt `json:"Receipts,omitempty"`
 	LegacySecond   int64                        `json:"RateSecond,omitempty"`
 	LegacyCount    int                          `json:"RateCount,omitempty"`
+	// Departed is the speech tracks a renewal dropped because their seat left or their
+	// publication ended, each with the time of that renewal. Their transcripts stay
+	// publishable under this lease until At + ProcessingSpeechGrace, so words already
+	// heard, queued or being recognised when a speaker left are kept. Bounded
+	// (processingDepartedLimit), pruned past the grace at every renewal, and emptied by a
+	// rotation: a new sampler identity means the worker cancelled everything it held.
+	Departed []processingDeparted `json:",omitempty"`
+	// CoveredUntil is how far a worker's answer covers the room: it advances to the lease's
+	// expiry on every grant and on every no-track answer (the worker asked and nothing was
+	// there to process), never on a capacity refusal. The transcript's pause gaps read it
+	// (Tasks E5 and E8): time past it with nothing covering the room is a pause.
+	CoveredUntil time.Time
 }
+
+// processingDeparted is one speech track a renewal dropped as a departure, and when.
+type processingDeparted struct {
+	Track processingTrack
+	At    time.Time
+}
+
+// processingDepartedLimit bounds Departed like the lease's own track inventory.
+const processingDepartedLimit = 300
+
 type processingConsent struct {
 	callrules.ProcessingConsent
 	Identity                string
@@ -63,7 +96,7 @@ func (s *Store) processing(ctx context.Context, owner, room string) (*processing
 	r := rows[0]
 	raw := rowString(r, "stateData")
 	var j processingJournal
-	if len(raw) > 524288 || json.Unmarshal([]byte(raw), &j) != nil || j.ID != room || j.RoomID != room || j.SiteID != memql.BareShortId(rowString(r, "siteId")) || len(j.Consents) > 128 || len(j.Lease.Tracks) > 300 || j.Epoch < 0 {
+	if len(raw) > 524288 || json.Unmarshal([]byte(raw), &j) != nil || j.ID != room || j.RoomID != room || j.SiteID != memql.BareShortId(rowString(r, "siteId")) || len(j.Consents) > 128 || len(j.Lease.Tracks) > 300 || len(j.Departed) > processingDepartedLimit || j.Epoch < 0 {
 		return nil, accountRefusal("processing_unavailable")
 	}
 	j.Version = rowTime(r, "createdAt")
@@ -74,7 +107,7 @@ func (s *Store) processing(ctx context.Context, owner, room string) (*processing
 }
 func (s *Store) saveProcessing(ctx context.Context, owner string, j *processingJournal, now time.Time) error {
 	raw, e := json.Marshal(j)
-	if e != nil || len(raw) > 524288 || len(j.Consents) > 128 || len(j.Lease.Tracks) > 300 {
+	if e != nil || len(raw) > 524288 || len(j.Consents) > 128 || len(j.Lease.Tracks) > 300 || len(j.Departed) > processingDepartedLimit {
 		return accountRefusal("processing_limit")
 	}
 	v := memql.VersionTimeAfter(j.Version, now)
@@ -99,9 +132,57 @@ func (j *processingJournal) consent(s seatRow) processingConsent {
 	}
 	return c
 }
+
+// revoke ends the lease: a rotation. The counter advances, so every track the next lease
+// holds takes a new epoch, and the departed tracks go with the lease they belonged to.
+// CoveredUntil is the room's, not the lease's, and stays.
 func (j *processingJournal) revoke() {
 	j.Reason = ""
 	j.Epoch++
 	j.Lease = processingLeaseState{}
+	j.Departed = nil
 	j.LegacyReceipts, j.LegacySecond, j.LegacyCount = nil, 0, 0
+}
+
+// depart moves the speech tracks of old that current no longer lists into Departed, at
+// now: a departure, whose words already heard stay publishable for the grace. Cameras,
+// screens and text tone have no grace. The oldest entries give way past the bound.
+func (j *processingJournal) depart(old, current []processingTrack, now time.Time) bool {
+	moved := false
+	for _, track := range old {
+		if !track.TranscriptionAllowed || slices.ContainsFunc(current, func(t processingTrack) bool { return t.TrackID == track.TrackID }) {
+			continue
+		}
+		j.Departed = append(j.Departed, processingDeparted{Track: track, At: now})
+		moved = true
+	}
+	if over := len(j.Departed) - processingDepartedLimit; over > 0 {
+		j.Departed = append([]processingDeparted(nil), j.Departed[over:]...)
+	}
+	return moved
+}
+
+// undepart forgets a track's departed generations when the track is leased again: the new
+// generation supersedes them, and the worker cancels a retiring one when it is re-listed.
+func (j *processingJournal) undepart(track string) {
+	j.Departed = slices.DeleteFunc(j.Departed, func(d processingDeparted) bool { return d.Track.TrackID == track })
+}
+
+// pruneDeparted drops departed tracks whose grace is over.
+func (j *processingJournal) pruneDeparted(now time.Time) bool {
+	before := len(j.Departed)
+	j.Departed = slices.DeleteFunc(j.Departed, func(d processingDeparted) bool {
+		return !now.Before(d.At.Add(callrules.ProcessingSpeechGrace))
+	})
+	return len(j.Departed) != before
+}
+
+// departed finds one departed generation of a track; the caller judges its grace.
+func (j *processingJournal) departed(track string, epoch int64) (*processingDeparted, bool) {
+	for n := range j.Departed {
+		if j.Departed[n].Track.TrackID == track && j.Departed[n].Track.Epoch == epoch {
+			return &j.Departed[n], true
+		}
+	}
+	return nil, false
 }

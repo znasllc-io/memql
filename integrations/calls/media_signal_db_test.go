@@ -315,13 +315,13 @@ func TestMediaSignalDatabaseSamplerRequiresExactConsentedLease(t *testing.T) {
 		return
 	}
 	ctx := context.Background()
-	consentProcessing(t, cw, host, true, true, true)
+	consentProcessing(t, cw, host, true, false)
 	b, e := cw.svc.processingLease(ctx, cw.ref, start.Call.ID, "operator", "", false, 100)
 	require.NoError(t, e)
 	lease, e := cw.svc.BeginMediaSignal(ctx, b.MediaToken)
 	require.NoError(t, e)
 	require.NoError(t, lease.Confirm(ctx))
-	consentProcessing(t, cw, host, false, false, false)
+	consentProcessing(t, cw, host, false, false)
 	_, e = cw.svc.BeginMediaSignal(ctx, b.MediaToken)
 	require.ErrorContains(t, e, "media_processing_lease_closed")
 	require.Error(t, lease.Forward(ctx, func(context.Context) error { t.Fatal("withdrawn sampler forwarded"); return nil }))

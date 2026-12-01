@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"reflect"
+	"slices"
 	"sort"
 
 	"github.com/znasllc-io/memql/component/auth"
@@ -28,10 +29,12 @@ type processingBundle struct {
 }
 
 // The pinned self-hosted media configuration permits ten simultaneous video
-// subscriptions per participant. Refuse the whole lease before minting its
-// sampler token: a larger track budget must never imply silent visual coverage.
-// Keep this conservative limit across providers until their receive path is
-// independently qualified.
+// subscriptions per participant. Past it the lease drops EVERY visual track before
+// minting its sampler token and says so (status reason processing_visual_capacity): a
+// larger track budget must never imply silent visual coverage, and a partial set would
+// check some people's cameras and not others'. Speech is never refused for it (design
+// 2026-11-29-transcripts section 3; processingTracksFor). Keep this conservative limit
+// across providers until their receive path is independently qualified.
 const processingVisualPublicationLimit = 10
 
 // Results are ephemeral. Refuse run contexts before parsing anything because a
@@ -156,6 +159,29 @@ func processingInteger(v any) (int64, bool) {
 	}
 	return 0, false
 }
+
+// processingLease grants, renews or refuses the trusted worker's lease of one room's
+// tracks, under the room gate, from rows read fresh, so any replica decides the same
+// (design 2026-11-29-transcripts sections 3 and 10; Task E4).
+//
+// WHAT A LEASE HOLDS. A microphone whose admission has speech authority, muted or not:
+// a muted microphone sends no audio, and keeping it leased is what lets a speaker who mutes
+// mid-sentence finish (the worker flushes on mute) and lets their next words after unmuting
+// be heard from the first frame. A camera or screen whose admission chose safety checks,
+// while it is unmuted. Past the visual limit every visual track is dropped and speech
+// carries on (processingTracksFor).
+//
+// THE ROTATION RULE. The lease rotates -- a new lease id, a new sampler identity, the old
+// sampler disconnected, every track a new epoch -- only when it is not alive (expired or
+// none), the worker asks for a reset, an older server's receipts are still in the journal,
+// or an admission still in the room lost speech or safety authority one of its tracks had
+// (processingWithdrawn: a withdrawn consent, a host stop, removed words, a revoked sign-in
+// or grant). Joins, leaves, mutes, the visual limit and text-tone changes update the lease
+// in place: same id and sampler, each unchanged track keeps its epoch, each new or changed
+// track takes the next value of the room's counter, and dropped speech tracks move to
+// Departed. A departure needs no forced disconnect because the departed publisher's media
+// is gone; a withdrawal still disconnects, because that is the guarantee a worker loses
+// media it lost authority for.
 func (s *Service) processingLease(ctx context.Context, site callrules.SiteRef, roomID, actor, leaseID string, reset bool, maxTracks int) (processingBundle, error) {
 	none := processingBundle{}
 	fresh := memql.ContextWithFreshRead(ctx)
@@ -207,6 +233,8 @@ func (s *Service) processingLease(ctx context.Context, site callrules.SiteRef, r
 	if e != nil {
 		return none, e
 	}
+	// An ended or ineligible room is refused before the journal is touched, so the final
+	// lease stays as it was: its speech tracks drain under it (processingEndGrace).
 	if !processingRoomEligible(*room, policy, s.now()) {
 		return none, accountRefusal("processing_not_available")
 	}
@@ -217,44 +245,90 @@ func (s *Service) processingLease(ctx context.Context, site callrules.SiteRef, r
 	if j == nil {
 		j = newProcessing(*room)
 	}
-	alive := j.Lease.ID != "" && s.now().Before(j.Lease.ExpiresAt)
+	now := s.now()
+	alive := j.Lease.ID != "" && now.Before(j.Lease.ExpiresAt)
 	if alive && (leaseID != j.Lease.ID || actor != j.Lease.Owner) {
 		return none, accountRefusal("processing_lease_busy")
 	}
 	if reset && (!alive || leaseID != j.Lease.ID || actor != j.Lease.Owner) {
 		return none, accountRefusal("processing_lease_expired")
 	}
-	tracks, e := s.processingTracks(fresh, *room, j, observed)
+	seats, e := s.store.seatsForRoom(fresh, site.OwnerUserID, roomID)
 	if e != nil {
 		return none, e
 	}
-	visualPublications := 0
-	for _, track := range tracks {
-		if track.SafetyAllowed {
-			visualPublications++
+	var transcript *transcriptState
+	if _, transcribed := roomTranscription(*room); transcribed {
+		if transcript, e = s.store.transcriptState(fresh, site.OwnerUserID, roomID); e != nil {
+			return none, e
 		}
 	}
-	if maxTracks == 0 || len(tracks) > maxTracks || visualPublications > processingVisualPublicationLimit {
+	authority, e := s.seatAuthorities(fresh, *room, seats, j, transcript)
+	if e != nil {
+		return none, e
+	}
+	tracks, visualCapped, e := processingTracksFor(*room, j, seats, authority, observed)
+	if e != nil {
+		return none, e
+	}
+	reason := ""
+	if visualCapped {
+		reason = "processing_visual_capacity"
+	}
+	pruned := j.pruneDeparted(now)
+	// The worker's own budget is a capacity refusal of the whole room, as before: the lease
+	// ends (with its departed tracks) and CoveredUntil does not advance, so the time it is
+	// over capacity reads as a pause in the transcript.
+	if maxTracks == 0 || len(tracks) > maxTracks {
 		oldIdentity = j.Lease.Identity
 		j.revoke()
 		j.Reason = "processing_capacity"
-		if e = s.store.saveProcessing(fresh, site.OwnerUserID, j, s.now()); e != nil {
+		if e = s.store.saveProcessing(fresh, site.OwnerUserID, j, now); e != nil {
 			return none, e
 		}
 		return none, accountRefusal("processing_capacity")
 	}
+	withdrawn := processingWithdrawn(j.Lease.Tracks, authority)
+	rotate := !alive || reset || len(j.LegacyReceipts) > 0 || withdrawn
 	if len(tracks) == 0 {
+		// THE NO-TRACK ANSWER. When the lease's speakers departed (their seats left, their
+		// microphones ended) the lease keeps its id, owner and sampler identity while their
+		// speech drains: its tracks move to Departed and stay publishable for the grace,
+		// even after the lease's own expiry, until the grace ends. Otherwise -- nothing
+		// departed, a withdrawal, a reset, an old server's receipts, or a lease that expired
+		// with tracks it never drained -- the lease ends as before, disconnecting its sampler.
+		changed := pruned
 		if j.Lease.ID != "" {
-			oldIdentity = j.Lease.Identity
-			j.revoke()
-			if e = s.store.saveProcessing(fresh, site.OwnerUserID, j, s.now()); e != nil {
+			speechLeft := slices.ContainsFunc(j.Lease.Tracks, func(t processingTrack) bool { return t.TranscriptionAllowed })
+			drain := !reset && len(j.LegacyReceipts) == 0 && !withdrawn &&
+				(alive && (speechLeft || len(j.Departed) > 0) || !alive && len(j.Lease.Tracks) == 0 && len(j.Departed) > 0)
+			switch {
+			case drain && len(j.Lease.Tracks) > 0:
+				j.depart(j.Lease.Tracks, nil, now)
+				j.Lease.Tracks = nil
+				changed = true
+			case !drain:
+				oldIdentity = j.Lease.Identity
+				j.revoke()
+				changed = true
+			}
+		}
+		if j.Reason != reason {
+			j.Reason, changed = reason, true
+		}
+		// The worker asked and nothing was there: the room is covered. Written at most
+		// about every fifteen seconds, since a worker retries an empty room each second.
+		if j.CoveredUntil.Before(now.Add(processingTTL / 2)) {
+			j.CoveredUntil, changed = now.Add(processingTTL), true
+		}
+		if changed {
+			if e = s.store.saveProcessing(fresh, site.OwnerUserID, j, now); e != nil {
 				return none, e
 			}
 		}
 		return none, accountRefusal("processing_no_consent")
 	}
-	changed := !alive || reset || len(j.LegacyReceipts) > 0 || !sameProcessingTracks(tracks, j.Lease.Tracks)
-	if changed {
+	if rotate {
 		oldIdentity = j.Lease.Identity
 		j.revoke()
 		j.Lease.ID, e = callrules.NewToken(s.random, tokenBytes)
@@ -264,13 +338,29 @@ func (s *Service) processingLease(ctx context.Context, site callrules.SiteRef, r
 		j.Lease.Identity = "sampler-" + id.NewShortId()
 		j.Lease.Owner = actor
 	}
-	j.Reason = ""
-	j.Lease.ExpiresAt = s.now().Add(processingTTL)
+	j.depart(j.Lease.Tracks, tracks, now)
+	j.Lease.ExpiresAt = now.Add(processingTTL)
 	for n := range tracks {
-		tracks[n].Epoch = j.Epoch
+		// PER-TRACK EPOCHS. A track the lease already held, unchanged, keeps its epoch, so
+		// the worker carries on with it (same decoder positions, same receipts). A new or
+		// changed track -- including one returning after it left, and every track after a
+		// rotation -- takes the next value of the room's counter, so its epoch is new for
+		// that track and never above the revision the bundle reports.
+		prior := slices.IndexFunc(j.Lease.Tracks, func(t processingTrack) bool { return t.TrackID == tracks[n].TrackID })
+		if prior >= 0 && sameProcessingTracks([]processingTrack{j.Lease.Tracks[prior]}, []processingTrack{tracks[n]}) {
+			tracks[n].Epoch = j.Lease.Tracks[prior].Epoch
+		} else {
+			j.Epoch++
+			tracks[n].Epoch = j.Epoch
+			j.undepart(tracks[n].TrackID)
+		}
 		tracks[n].ExpiresAt = j.Lease.ExpiresAt.Unix()
 	}
+	j.Reason = reason
 	j.Lease.Tracks = tracks
+	if j.Lease.ExpiresAt.After(j.CoveredUntil) {
+		j.CoveredUntil = j.Lease.ExpiresAt
+	}
 	proof, e := s.mediaSamplerProof(fresh, *room, j)
 	if e != nil {
 		return processingBundle{}, e
@@ -279,11 +369,15 @@ func (s *Service) processingLease(ctx context.Context, site callrules.SiteRef, r
 	if e != nil {
 		return none, e
 	}
-	if e = s.store.saveProcessing(fresh, site.OwnerUserID, j, s.now()); e != nil {
+	if e = s.store.saveProcessing(fresh, site.OwnerUserID, j, now); e != nil {
 		return none, e
 	}
+	// The revision is the room's counter: at least every track's own epoch.
 	return processingBundle{LeaseID: j.Lease.ID, Revision: j.Epoch, ExpiresAt: j.Lease.ExpiresAt.Unix(), RoomID: room.ID, MediaRoom: room.MediaRoom, MediaURL: server.PublicURL, MediaToken: token, MediaIdentity: j.Lease.Identity, Tracks: tracks}, nil
 }
+
+// sameProcessingTracks compares track lists as authority, ignoring each track's epoch and
+// expiry: what the worker's same_authority compares.
 func sameProcessingTracks(a, b []processingTrack) bool {
 	a = append([]processingTrack(nil), a...)
 	b = append([]processingTrack(nil), b...)
@@ -297,60 +391,63 @@ func sameProcessingTracks(a, b []processingTrack) bool {
 	}
 	return reflect.DeepEqual(a, b)
 }
-func (s *Service) processingTracks(ctx context.Context, r roomRow, j *processingJournal, present []MediaParticipant) ([]processingTrack, error) {
-	seats, e := s.store.seatsForRoom(ctx, r.OwnerUserID, r.ID)
-	if e != nil {
-		return nil, e
-	}
-	return s.processingTracksForSeats(ctx, r, j, present, seats)
-}
 
-func (s *Service) processingTracksForSeats(ctx context.Context, r roomRow, j *processingJournal, present []MediaParticipant, seats []seatRow) ([]processingTrack, error) {
-	config, e := decodeUsageConfig(r.UsageConfig)
-	if e != nil {
-		return nil, e
-	}
+// processingTracksFor builds the tracks a lease may hold for these seats, from their
+// authorities (seatAuthorities) and the publications the media server reports, sorted by
+// track id, epochs unset. A microphone is leased for an admission with Speech, muted or
+// not; a camera or screen for one with Safety, while unmuted. Text tone rides on the
+// microphone (InsightsAllowed). The consent revision is the admission's processing choice
+// revision, "0" when it never saved one, which the session's speakers list carries too.
+//
+// THE VISUAL LIMIT DROPS VISUAL TRACKS ONLY (design section 3). The pinned media
+// configuration lets one participant subscribe to ten videos at once
+// (processingVisualPublicationLimit). Past it every visual track is dropped, never a
+// partial set that would cover some people's cameras and silently not others', and
+// visualCapped tells the caller to say so; speech is never refused for it.
+func processingTracksFor(r roomRow, j *processingJournal, seats []seatRow, authority map[string]seatAuthority, present []MediaParticipant) ([]processingTrack, bool, error) {
 	tracks := []processingTrack{}
 	seen := map[string]bool{}
+	visual := 0
 	for _, seat := range seats {
+		a := authority[seat.Identity]
+		if !a.Occupying || seat.Identity == "" || !a.Speech && !a.Safety {
+			continue
+		}
 		c := j.consent(seat)
-		if !c.Safety && !c.Transcription {
-			continue
-		}
-		allowed, e := s.processingSeatAuthorized(ctx, r, seat, c)
-		if e != nil {
-			return nil, e
-		}
-		if !allowed {
-			continue
-		}
 		for _, p := range present {
 			if p.Identity != seat.Identity {
 				continue
 			}
 			for _, t := range p.Tracks {
-				if t.Muted || t.SID == "" || len(t.SID) > 128 || seen[t.SID] {
+				if t.SID == "" || len(t.SID) > 128 || seen[t.SID] {
 					continue
 				}
 				source := t.Source
-				speech := source == "microphone" && c.Transcription && config.Insights
-				visual := (source == "camera" || source == "screen_share") && c.Safety
-				if !speech && !visual {
+				speech := source == "microphone" && a.Speech
+				safety := (source == "camera" || source == "screen_share") && a.Safety && !t.Muted
+				if !speech && !safety {
 					continue
 				}
 				if source == "camera" && seat.Kind == string(callrules.KindAgent) {
 					source = "agent_video"
 				}
+				if safety {
+					visual++
+				}
 				seen[t.SID] = true
-				tracks = append(tracks, processingTrack{RoomID: r.ID, ParticipantID: seat.ID, MediaIdentity: seat.Identity, TrackID: t.SID, DisplayName: seat.DisplayName, ConsentRevision: c.Revision, Source: source, SafetyAllowed: visual, TranscriptionAllowed: speech, InsightsAllowed: speech && c.Insights})
+				tracks = append(tracks, processingTrack{RoomID: r.ID, ParticipantID: seat.ID, MediaIdentity: seat.Identity, TrackID: t.SID, DisplayName: seat.DisplayName, ConsentRevision: c.Revision, Source: source, SafetyAllowed: safety, TranscriptionAllowed: speech, InsightsAllowed: speech && a.Insights})
 			}
 		}
 	}
+	capped := visual > processingVisualPublicationLimit
+	if capped {
+		tracks = slices.DeleteFunc(tracks, func(t processingTrack) bool { return t.SafetyAllowed })
+	}
 	if len(tracks) > 300 {
-		return nil, accountRefusal("processing_limit")
+		return nil, false, accountRefusal("processing_limit")
 	}
 	sort.Slice(tracks, func(i, j int) bool { return tracks[i].TrackID < tracks[j].TrackID })
-	return tracks, nil
+	return tracks, capped, nil
 }
 
 func (i *Integration) handleProcessingRooms(ctx context.Context, args map[string]any, _ int) ([]memorynodes.MemoryNode, error) {
@@ -388,27 +485,32 @@ func (i *Integration) handleProcessingRooms(ctx context.Context, args map[string
 			if r.SiteID != site.ID || !processingRoomEligible(r, p, i.now()) {
 				continue
 			}
+			// A room is discovered when one admission in it has something to process, by
+			// the same authorities the lease uses. A transcribed call needs no consent, so
+			// it may have no journal yet: its speech still counts.
 			j, e := i.store.processing(ctx, site.OwnerUserID, r.ID)
 			if e != nil {
 				return nil, e
 			}
 			if j == nil {
-				continue
+				j = newProcessing(r)
+			}
+			var transcript *transcriptState
+			if _, transcribed := roomTranscription(r); transcribed {
+				if transcript, e = i.store.transcriptState(ctx, site.OwnerUserID, r.ID); e != nil {
+					return nil, e
+				}
 			}
 			seats, e := i.store.seatsForRoom(ctx, site.OwnerUserID, r.ID)
 			if e != nil {
 				return nil, e
 			}
 			for _, seat := range seats {
-				c := j.consent(seat)
-				if !c.Safety && !c.Transcription {
-					continue
-				}
-				allowed, e := i.service.processingSeatAuthorized(ctx, r, seat, c)
+				authority, e := i.service.seatAuthorities(ctx, r, []seatRow{seat}, j, transcript)
 				if e != nil {
 					return nil, e
 				}
-				if allowed {
+				if found := authority[seat.Identity]; found.Speech || found.Safety {
 					out = append(out, map[string]string{"room_id": r.ID})
 					break
 				}

@@ -773,7 +773,10 @@ func (h *callsHandler) serveQueue(w http.ResponseWriter, r *http.Request, c call
 // and that capability, and the service chooses the fixed template and transport.
 func (h *callsHandler) serveHost(w http.ResponseWriter, r *http.Request, c callsCall) {
 	var body struct {
-		Spotlight    *calls.SpotlightRequest         `json:"spotlight"`
+		Spotlight *calls.SpotlightRequest `json:"spotlight"`
+		// Processing is this admission's two choices: safety checks and text tone. A call's
+		// transcription is its setting, agreed to at join, never a consent, so the strict
+		// decoder refuses a body that still names `transcription` (400 invalid).
 		Processing   *calls.ProcessingConsentRequest `json:"processing"`
 		Action       string                          `json:"action"`
 		RequestID    *string                         `json:"requestId"`

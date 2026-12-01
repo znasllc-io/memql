@@ -1928,6 +1928,12 @@ that hands it a fresh pass). Regression tests (`integrations/calls/transcript_co
 `TestDelegatedAgentNeedsTheDeclaration`, `TestReadersAreRecordedAtAdmission` and
 `TestTranscriptReaderBoundRefusesBeforeWriting`.
 
+**Speech is captured from these rows.** The processing lease takes a seat's
+microphone only while the transcript is open, the seat's latest join recorded the
+agreement and its Callkey is a reader that has not removed its words; it keeps the
+microphone leased while muted and across other seats' joins and leaves. See
+[Continuous capture: the lease](#continuous-capture-the-lease).
+
 ## Purchase-first adult verification and provider test modes
 
 The optional commerce lifecycle reuses the existing private account behind its
@@ -2567,19 +2573,111 @@ or remote device command runner is installed by these features.
 ### Consented processing contracts
 
 Processing is disabled unless the site operator enables `processingEnabled` and
-an authorized worker is available. Current sessions expose capabilities and
-consent revision. `processing_consent` on the host route, or
-`callkey_processing_consent` with separately approved agent `processing` scope,
-acts only on that current admission's own media. A host cannot consent for peers;
-family calls are excluded. Transcription and text-tone also require Insights.
+an authorized worker is available. Current sessions expose capabilities, the
+seat's consent revision and the speakers. `processing_consent` on the host route,
+or `callkey_processing_consent` with separately approved agent `processing`
+scope, acts only on that current admission's own two choices: camera and screen
+safety checks, and text tone. A host cannot consent for peers; family calls are
+excluded.
+
+**Speech is not a consent.** A call's speech is transcribed exactly when the call
+is transcribed, under the agreement each seat gave at its join (see
+[Transcribed calls](#transcribed-calls)); a call that is not transcribed has no
+speech processing at all. A consent body naming `transcription` is refused
+`400 invalid`. Text tone reads the transcript, so it can be chosen only in a
+transcribed Insights call whose transcript is open (`processing_not_available`
+otherwise). In the session, `capabilities.transcription` says the call's speech
+is transcribed now (false after a host stop), and each speaker's `transcription`
+says that seat's speech is, revision `"0"` included for a seat that never saved
+a choice. A seat's speech is transcribed while it is admitted with an agreement
+recorded at its latest join, its Callkey is a recorded reader that has neither
+removed its words nor been removed by the host, its sign-in stands, and, for an
+agent, its grant stands and carries the transcript declaration (no `processing`
+scope is needed for speech).
 
 The cluster-owner-only `callsProcessingRooms`, `callsProcessingLease` and
-`callsProcessingPublish` builtins refuse persisted runs. A lease binds the exact
-consented identities, publication SIDs, sources and generations. Its sampler
-token can receive the whole room, so exact subscription filtering remains the
-trusted worker's duty. The qualified lease ceiling is ten visual publications
-(camera, shared-screen or agent video), independent of the total track budget;
-over-capacity refuses the whole lease before issuing a token.
+`callsProcessingPublish` builtins refuse persisted runs. A lease binds exact
+identities, publication SIDs, sources and generations. Its sampler token can
+receive the whole room, so exact subscription filtering remains the trusted
+worker's duty. A room is discovered when one admission in it has something to
+process, by the same rules the lease uses.
+
+#### Continuous capture: the lease
+
+These rules come from the transcripts design (section 3, "Continuous capture")
+and are what the media worker (`tools/media-worker` in the Callkey repository)
+relies on.
+
+- **What a lease holds.** Every microphone of an admission with speech
+  authority, **muted or not**: keeping a muted microphone leased is what lets a
+  speaker who mutes mid-sentence finish, and be heard from the first frame after
+  unmuting. A camera or screen of an admission that chose safety checks, while
+  it is unmuted.
+- **Per-track epochs.** Each track carries its own `epoch`. The lease's
+  `revision` is the room's counter and is at least every track's epoch (the
+  worker refuses a lease otherwise). An unchanged track keeps its epoch across
+  renewals; a new or changed track (another consent revision, a renamed seat, a
+  text-tone change) takes the counter's next value; a track that leaves the
+  lease and returns always takes a new epoch, never its old one.
+- **The rotation rule.** A join, a leave, a mute, the visual limit and a
+  text-tone change update the lease in place: the same `lease_id` and sampler
+  `media_identity`, unchanged tracks untouched. The lease rotates (a new id and
+  sampler, the old sampler disconnected, every track a new epoch) only when it
+  expired, the worker asks for a reset, an older server's receipts remain, or an
+  admission still in the room lost speech or safety authority one of its tracks
+  had: a withdrawn safety choice, a host stop, removed words, a revoked sign-in or
+  grant. A departure needs no forced disconnect because the departed publisher's
+  media is gone; a withdrawal still disconnects, because that is the guarantee a
+  worker loses media it lost authority for. A safety withdrawal on the consent
+  route ends the lease at once; a text-tone change waits for the next renewal,
+  and meanwhile the publish recheck refuses a text-tone result it no longer
+  covers.
+- **Departed speech.** A speech track a renewal drops because its seat left or
+  its publication ended stays publishable, for transcripts only, until
+  `ProcessingSpeechGrace` (30 seconds) after that renewal, even if the lease has
+  expired since; so does a track still in the current lease whose seat has just
+  left or whose publication vanished. The end of a call is a departure for every
+  speech track: a transcript for a track of the final lease is accepted for 30
+  seconds after the room ends, under the same lease id and owner, lease expiry not
+  required. Cameras, screens and text tone have no grace, and a withdrawal refuses
+  departed speech too. When every speaker of a lease departs, the worker's renewal
+  is refused `processing_no_consent` while the lease keeps its id and sampler for
+  the drain (the sampler stays exempt from reconciliation for the grace), so a
+  speaker who joins while the lease lives is leased under it.
+- **The visual limit drops visual tracks only.** The qualified ceiling is ten
+  visual publications (camera, shared-screen or agent video), independent of the
+  total track budget. Past it every visual track is dropped, never a partial set,
+  the session's processing `reason` says `processing_visual_capacity`, and speech
+  carries on. The worker's own track budget (`maxTracks`) still refuses the whole
+  lease, `processing_capacity`.
+- **Publish checks.** A result names the lease id and owner and a `revision` in
+  `[1, room counter]`; its `epoch` must be its own track's epoch and at most that
+  revision, so a revision older than the counter is accepted for an unchanged
+  track. Receipts and the stale check are keyed by the track's own epoch, because
+  the worker restarts sample positions at 0 for each new track epoch.
+- **Coverage.** The processing journal's `CoveredUntil` advances to the lease's
+  expiry on every grant and on every no-track answer (on a no-track answer it is
+  rewritten only once it is within 15 seconds of running out, since a worker
+  retries an empty room every second), never on a capacity refusal; the
+  transcript's pause gaps are read from it.
+- **Across nodes.** All of this lives in the processing journal and the
+  transcript state rows, read fresh under the room gate by whichever replica
+  answers; nothing is kept in memory, so a renewal on one replica and a join and
+  a publish on another agree.
+
+Regression tests (`integrations/calls/processing_capture_db_test.go`):
+`TestTranscribedLeaseKeepsMutedMicrophones`,
+`TestMuteJoinAndLeaveChangeOnlyThatTrack`,
+`TestDepartedSpeechIsAcceptedWithinGrace`,
+`TestEveryoneLeavingDrainsUnderTheSameLease`, `TestWithdrawalStillRotates`,
+`TestVisualLimitDropsOnlyVisualTracks`, `TestPublishChecksTheTracksOwnEpoch`,
+`TestLeaseAndPublishAcrossReplicas`, `TestReturningTrackTakesANewEpoch`,
+`TestLeftSpeakerStillLeasedIsAccepted`, `TestSpeechJustBeforeTheEndIsKept`,
+`TestInsightsConsentNeedsTranscription` and
+`TestProcessingStatusListsTranscribedSpeakers`; the rotation predicate alone in
+`processing_test.go` (`TestProcessingWithdrawnOnlyForAnAdmissionStillInTheRoom`).
+Not verified here: the worker against this engine and a live media server (local
+acceptance, design decision 5).
 
 Results are ephemeral and server-attributed. Compact receipts retain publication
 position/digests, not transcript or observation bodies. Captions and text-wording

@@ -153,6 +153,32 @@ func decodeProcessingEvent(raw []byte) (processingEvent, error) {
 	}
 	return ev, nil
 }
+
+// processingPublish accepts one result of the trusted worker under the room gate, after
+// rechecking the authority it was produced under from rows read fresh (design
+// 2026-11-29-transcripts sections 3 and 10; Task E4).
+//
+// THE LEASE: the lease id and owner it was granted to, and a revision in [1, room
+// counter]. A revision older than the counter is fine: a track keeps its epoch while
+// others join, leave or change, so a worker that has not yet renewed still publishes for
+// its unchanged tracks. THE TRACK: the event's epoch is that track's OWN epoch, never
+// another track's, and at most the revision it came with; the receipts and the stale check
+// below are keyed by it, because the worker's decoder restarts sample positions at 0 for
+// each new track epoch.
+//
+// DEPARTED SPEECH (transcripts only; cameras, screens and text tone have no grace). A
+// transcript is still accepted, under the same lease id and owner, for a speech track that
+//   - a renewal moved to Departed (its seat left or its publication ended), until
+//     ProcessingSpeechGrace after that renewal, whether or not the lease has expired since;
+//   - is still in the current, live lease although its seat has left or its publication
+//     vanished: the lease is at most processingTTL (the grace) old and listed it then;
+//   - belongs to the final lease of a call that ended less than the grace ago
+//     (processingEndGrace), even after the lease expired: the end of a call is a departure
+//     for every speech track.
+//
+// A departure is not a withdrawal, so a departed transcript still needs its seat's speech
+// authority without the presence half (seatSpeechAllowed): a host stop, a removal of
+// words, a host's removal, a revoked sign-in or grant refuse it.
 func (s *Service) processingPublish(ctx context.Context, site callrules.SiteRef, roomID, actor, leaseID string, revision int64, ev processingEvent) (map[string]any, error) {
 	fresh := memql.ContextWithFreshRead(ctx)
 	hint, e := s.store.roomByID(fresh, site.OwnerUserID, roomID)
@@ -170,9 +196,14 @@ func (s *Service) processingPublish(ctx context.Context, site callrules.SiteRef,
 	if !ok {
 		return nil, accountRefusal("processing_unavailable")
 	}
-	observed, e := backend.Participants(ctx, hint.MediaRoom)
-	if e != nil {
-		return nil, accountRefusal("processing_unavailable")
+	// Only the exact per-seat recheck of a camera, screen, text-tone or incomplete result
+	// reads what the media server shows; a transcript is judged by its speaker's speech
+	// authority, which does not depend on the publication still being there.
+	var observed []MediaParticipant
+	if ev.Kind != "transcript" {
+		if observed, e = backend.Participants(ctx, hint.MediaRoom); e != nil {
+			return nil, accountRefusal("processing_unavailable")
+		}
 	}
 	release, e := s.gates(ctx, roomGate(roomID))
 	if e != nil {
@@ -190,26 +221,52 @@ func (s *Service) processingPublish(ctx context.Context, site callrules.SiteRef,
 	if e != nil {
 		return nil, e
 	}
-	if !processingRoomEligible(*room, p, s.now()) {
-		return nil, accountRefusal("processing_not_available")
+	now := s.now()
+	ending := false
+	if !processingRoomEligible(*room, p, now) {
+		if ev.Kind != "transcript" || !processingEndGrace(*room, p, now) {
+			return nil, accountRefusal("processing_not_available")
+		}
+		ending = true
 	}
 	j, e := s.store.processing(fresh, site.OwnerUserID, roomID)
 	if e != nil {
 		return nil, e
 	}
-	if j == nil || j.Lease.ID != leaseID || j.Lease.Owner != actor || j.Epoch != revision || !s.now().Before(j.Lease.ExpiresAt) {
+	if j == nil || j.Lease.ID == "" || j.Lease.ID != leaseID || j.Lease.Owner != actor || revision < 1 || revision > j.Epoch {
 		return nil, accountRefusal("processing_lease_expired")
 	}
+	// The packet's expiry: the lease's for a live track, the end of the grace for speech
+	// that departed (zero when the track is live).
+	var departedUntil time.Time
 	var track *processingTrack
 	for n := range j.Lease.Tracks {
-		t := &j.Lease.Tracks[n]
-		if t.TrackID == ev.TrackID {
-			track = t
+		if j.Lease.Tracks[n].TrackID == ev.TrackID {
+			track = &j.Lease.Tracks[n]
 			break
 		}
 	}
-	if track == nil || ev.RoomID != room.ID || ev.ParticipantID != track.ParticipantID || ev.MediaIdentity != track.MediaIdentity || ev.Source != track.Source || ev.ConsentRevision != track.ConsentRevision || ev.Epoch != j.Epoch {
+	switch {
+	case track != nil && ending:
+		departedUntil = room.EndedAt.Add(callrules.ProcessingSpeechGrace)
+	case track != nil && !now.Before(j.Lease.ExpiresAt):
+		return nil, accountRefusal("processing_lease_expired")
+	case track == nil:
+		d, found := j.departed(ev.TrackID, ev.Epoch)
+		if !found {
+			return nil, accountRefusal("processing_authority_changed")
+		}
+		departedUntil = d.At.Add(callrules.ProcessingSpeechGrace)
+		if ev.Kind != "transcript" || !now.Before(departedUntil) {
+			return nil, accountRefusal("processing_tracks_changed")
+		}
+		track = &d.Track
+	}
+	if ev.RoomID != room.ID || ev.ParticipantID != track.ParticipantID || ev.MediaIdentity != track.MediaIdentity || ev.Source != track.Source || ev.ConsentRevision != track.ConsentRevision || ev.Epoch != track.Epoch || ev.Epoch > revision {
 		return nil, accountRefusal("processing_authority_changed")
+	}
+	if ev.Kind == "transcript" && !track.TranscriptionAllowed || ev.Kind == "text_tone" && !track.InsightsAllowed || ev.Kind == "visual_observation" && !track.SafetyAllowed {
+		return nil, accountRefusal("processing_not_consented")
 	}
 	// Recheck only this speaker's current native admission, credential, consent
 	// and publication. A result does not need to reread every other account.
@@ -220,31 +277,53 @@ func (s *Service) processingPublish(ctx context.Context, site callrules.SiteRef,
 	if seat == nil || seat.RoomID != room.ID {
 		return nil, accountRefusal("processing_tracks_changed")
 	}
-	current, e := s.processingTracksForSeats(fresh, *room, j, observed, []seatRow{*seat})
-	if e != nil {
-		return nil, e
-	}
-	valid := false
-	for _, candidate := range current {
-		if candidate.TrackID == track.TrackID && sameProcessingTracks([]processingTrack{candidate}, []processingTrack{*track}) {
-			valid = true
-			break
+	var transcript *transcriptState
+	if _, transcribed := roomTranscription(*room); transcribed {
+		if transcript, e = s.store.transcriptState(fresh, room.OwnerUserID, room.ID); e != nil {
+			return nil, e
 		}
 	}
-	if !valid {
-		return nil, accountRefusal("processing_tracks_changed")
+	if ev.Kind == "transcript" {
+		// Speech authority without presence: whether the speaker is still here, muted or
+		// gone, the words it said under the lease count unless authority was withdrawn.
+		allowed, e := s.seatSpeechAllowed(fresh, *room, *seat, transcript)
+		if e != nil {
+			return nil, e
+		}
+		if !allowed {
+			return nil, accountRefusal("processing_tracks_changed")
+		}
+	} else {
+		// A camera, screen, text-tone or incomplete result needs the track exactly as the
+		// seat's current authority and publications would lease it now, so a withdrawn or
+		// changed choice refuses an older result before the next renewal catches up.
+		authority, e := s.seatAuthorities(fresh, *room, []seatRow{*seat}, j, transcript)
+		if e != nil {
+			return nil, e
+		}
+		current, _, e := processingTracksFor(*room, j, []seatRow{*seat}, authority, observed)
+		if e != nil {
+			return nil, e
+		}
+		valid := false
+		for _, candidate := range current {
+			if candidate.TrackID == track.TrackID && sameProcessingTracks([]processingTrack{candidate}, []processingTrack{*track}) {
+				valid = true
+				break
+			}
+		}
+		if !valid {
+			return nil, accountRefusal("processing_tracks_changed")
+		}
 	}
-	if ev.Kind == "transcript" && !track.TranscriptionAllowed || ev.Kind == "text_tone" && !track.InsightsAllowed || ev.Kind == "visual_observation" && !track.SafetyAllowed {
-		return nil, accountRefusal("processing_not_consented")
-	}
-	if ev.Kind == "visual_observation" && (ev.CapturedAt < float64(s.now().Unix())-30 || ev.CapturedAt > float64(s.now().Unix())+1) {
+	if ev.Kind == "visual_observation" && (ev.CapturedAt < float64(now.Unix())-30 || ev.CapturedAt > float64(now.Unix())+1) {
 		return nil, callrules.ErrInvalid
 	}
 	// Visual scores are observations only: there is no broadcast, stored finding,
 	// or automatic enforcement. Retrying one cannot repeat a downstream effect,
 	// so only the compact shared rate counter is written, never a result receipt.
 	if ev.Kind == "visual_observation" {
-		if e = s.store.takeProcessingPublication(fresh, site.OwnerUserID, j, s.now()); e != nil {
+		if e = s.store.takeProcessingPublication(fresh, site.OwnerUserID, j, now); e != nil {
 			if callrules.ReasonOf(e) == "processing_rate_limited" {
 				return map[string]any{"status": "rate_limited"}, nil
 			}
@@ -258,7 +337,8 @@ func (s *Service) processingPublish(ctx context.Context, site callrules.SiteRef,
 		return nil, callrules.ErrInvalid
 	}
 	digest := string(id.NewUntracked().FromBytes(raw))
-	receipts, e := s.store.processingReceipts(fresh, site.OwnerUserID, j, ev.TrackID)
+	// Receipts belong to this track generation: its own epoch (ev.Epoch == track.Epoch).
+	receipts, e := s.store.processingReceipts(fresh, site.OwnerUserID, j, ev.TrackID, track.Epoch)
 	if e != nil {
 		return nil, e
 	}
@@ -299,6 +379,9 @@ func (s *Service) processingPublish(ctx context.Context, site callrules.SiteRef,
 	packet["event_id"] = receipt.EventID
 	packet["published_at"] = s.now().Unix()
 	packet["expires_at"] = j.Lease.ExpiresAt.Unix()
+	if !departedUntil.IsZero() {
+		packet["expires_at"] = departedUntil.Unix()
+	}
 	if ev.Kind == "transcript" {
 		packet["start_sample"] = ev.StartSample
 		packet["end_sample"] = ev.EndSample

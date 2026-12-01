@@ -43,8 +43,8 @@ import (
 // THE SEAT RECORDS THE AGREEMENT ONLY WHERE IT APPLIED. A join into a call that is not
 // being transcribed records an empty notice version even when a page sent one, so a seat
 // never claims an agreement to a call that was not being transcribed at that join (the
-// concept's rule). The lease (Task E4, not built yet) is to ask the state, not only the
-// seat.
+// concept's rule). The lease asks the state as well as the seat (seatAuthorities,
+// processing.go): speech needs the transcript open AND the seat's recorded agreement.
 //
 // # The readers
 //
@@ -58,11 +58,11 @@ import (
 // and a fence, none alone).
 //
 // A FAILED READER WRITE FAILS THE JOIN after its admission was written. The seat stays
-// admitted but is not to be transcribed (Task E4 is to lease speech only for a reader,
-// plan ruling) until a later admission of it records the key: the client's retry rejoins
-// (joinGated), and a poll that hands an admitted seat a fresh pass (pollGated) records it
-// too, which is how a start whose reader write failed is healed by the start's own replay
-// (configuredStartAnswer).
+// admitted but is not transcribed (the lease takes speech only from a reader,
+// seatAuthorities, plan ruling) until a later admission of it records the key: the
+// client's retry rejoins (joinGated), and a poll that hands an admitted seat a fresh pass
+// (pollGated) records it too, which is how a start whose reader write failed is healed by
+// the start's own replay (configuredStartAnswer).
 
 // roomTranscription is a room's configuration and whether it is a transcribed call. A
 // room with no configuration (legacy pass and preview rooms) or one whose stored
