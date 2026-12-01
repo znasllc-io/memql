@@ -1320,6 +1320,87 @@ func CreateAccountBuild(args CreateAccountArgs) string {
 	return b.String()
 }
 
+// CreateAccountCalendarEvent -- Add a native event to the selected client account calendar.
+//
+// Bound concept: v1:calendar:accountCalendarEvent (machine-readable: BoundConcepts["createAccountCalendarEvent"] in generated_concepts.go).
+type CreateAccountCalendarEventArgs struct {
+	AccountId  string
+	EventId    string
+	Title      string
+	StartsAt   string
+	EndsAt     string
+	AllDay     bool
+	AllDaySet  bool // set true to send allDay; required because zero-value bool is ambiguous
+	Location   string
+	Notes      string
+	Recurrence string
+}
+
+// CreateAccountCalendarEvent calls the engine mutation createAccountCalendarEvent.
+func (qc *QueryClient) CreateAccountCalendarEvent(ctx context.Context, args CreateAccountCalendarEventArgs) (*Result, error) {
+	call := CreateAccountCalendarEventBuild(args)
+	return qc.executeNamed(ctx, "createAccountCalendarEvent", call)
+}
+
+func CreateAccountCalendarEventBuild(args CreateAccountCalendarEventArgs) string {
+	var b strings.Builder
+	b.WriteString("mutation createAccountCalendarEvent(")
+	b.WriteString("accountId: ")
+	b.WriteString(quoteMemQL(args.AccountId))
+	if args.EventId != "" {
+		if b.Len() > 36 {
+			b.WriteString(", ")
+		}
+		b.WriteString("eventId: ")
+		b.WriteString(quoteMemQL(args.EventId))
+	}
+	if b.Len() > 36 {
+		b.WriteString(", ")
+	}
+	b.WriteString("title: ")
+	b.WriteString(quoteMemQL(args.Title))
+	if b.Len() > 36 {
+		b.WriteString(", ")
+	}
+	b.WriteString("startsAt: ")
+	b.WriteString(quoteMemQL(args.StartsAt))
+	if b.Len() > 36 {
+		b.WriteString(", ")
+	}
+	b.WriteString("endsAt: ")
+	b.WriteString(quoteMemQL(args.EndsAt))
+	if args.AllDaySet {
+		if b.Len() > 36 {
+			b.WriteString(", ")
+		}
+		b.WriteString("allDay: ")
+		b.WriteString(fmt.Sprintf("%v", args.AllDay))
+	}
+	if args.Location != "" {
+		if b.Len() > 36 {
+			b.WriteString(", ")
+		}
+		b.WriteString("location: ")
+		b.WriteString(quoteMemQL(args.Location))
+	}
+	if args.Notes != "" {
+		if b.Len() > 36 {
+			b.WriteString(", ")
+		}
+		b.WriteString("notes: ")
+		b.WriteString(quoteMemQL(args.Notes))
+	}
+	if args.Recurrence != "" {
+		if b.Len() > 36 {
+			b.WriteString(", ")
+		}
+		b.WriteString("recurrence: ")
+		b.WriteString(quoteMemQL(args.Recurrence))
+	}
+	b.WriteString(")")
+	return b.String()
+}
+
 // CreateAccountTokenIdentity -- Create an account_token identity: a credential issued to the CALLING user on behalf of args.accountId. The subject is the user; the account is a binding, never a second kind of subject. userId and mintedBy are stamped from actor.userId and are deliberately not args, so the mutation cannot mint a credential attributed to anyone but its caller. Stores only the SHA-256 hex digest -- plaintext lives at the caller for one-time display.
 //
 // Bound concept: v1:identity:identity (machine-readable: BoundConcepts["createAccountTokenIdentity"] in generated_concepts.go).
@@ -6776,6 +6857,34 @@ func DecayMemoryBeliefBuild(args DecayMemoryBeliefArgs) string {
 	}
 	b.WriteString("confidence: ")
 	b.WriteString(renderMemQLValue(args.Confidence))
+	b.WriteString(")")
+	return b.String()
+}
+
+// DeleteAccountCalendarEvent -- Remove the event from its client calendar.
+//
+// Bound concept: v1:calendar:accountCalendarEvent (machine-readable: BoundConcepts["deleteAccountCalendarEvent"] in generated_concepts.go).
+type DeleteAccountCalendarEventArgs struct {
+	AccountId string
+	EventId   string
+}
+
+// DeleteAccountCalendarEvent calls the engine mutation deleteAccountCalendarEvent.
+func (qc *QueryClient) DeleteAccountCalendarEvent(ctx context.Context, args DeleteAccountCalendarEventArgs) (*Result, error) {
+	call := DeleteAccountCalendarEventBuild(args)
+	return qc.executeNamed(ctx, "deleteAccountCalendarEvent", call)
+}
+
+func DeleteAccountCalendarEventBuild(args DeleteAccountCalendarEventArgs) string {
+	var b strings.Builder
+	b.WriteString("mutation deleteAccountCalendarEvent(")
+	b.WriteString("accountId: ")
+	b.WriteString(quoteMemQL(args.AccountId))
+	if b.Len() > 36 {
+		b.WriteString(", ")
+	}
+	b.WriteString("eventId: ")
+	b.WriteString(quoteMemQL(args.EventId))
 	b.WriteString(")")
 	return b.String()
 }
@@ -12666,6 +12775,40 @@ func UpdateAccountBuild(args UpdateAccountArgs) string {
 		b.WriteString("externalRef: ")
 		b.WriteString(quoteMemQL(args.ExternalRef))
 	}
+	b.WriteString(")")
+	return b.String()
+}
+
+// UpdateAccountCalendarEvent -- Change the event in place. Its account and original author are immutable.
+//
+// Bound concept: v1:calendar:accountCalendarEvent (machine-readable: BoundConcepts["updateAccountCalendarEvent"] in generated_concepts.go).
+type UpdateAccountCalendarEventArgs struct {
+	AccountId string
+	EventId   string
+	Payload   map[string]any
+}
+
+// UpdateAccountCalendarEvent calls the engine mutation updateAccountCalendarEvent.
+func (qc *QueryClient) UpdateAccountCalendarEvent(ctx context.Context, args UpdateAccountCalendarEventArgs) (*Result, error) {
+	call := UpdateAccountCalendarEventBuild(args)
+	return qc.executeNamed(ctx, "updateAccountCalendarEvent", call)
+}
+
+func UpdateAccountCalendarEventBuild(args UpdateAccountCalendarEventArgs) string {
+	var b strings.Builder
+	b.WriteString("mutation updateAccountCalendarEvent(")
+	b.WriteString("accountId: ")
+	b.WriteString(quoteMemQL(args.AccountId))
+	if b.Len() > 36 {
+		b.WriteString(", ")
+	}
+	b.WriteString("eventId: ")
+	b.WriteString(quoteMemQL(args.EventId))
+	if b.Len() > 36 {
+		b.WriteString(", ")
+	}
+	b.WriteString("payload: ")
+	b.WriteString(renderMemQLValue(args.Payload))
 	b.WriteString(")")
 	return b.String()
 }

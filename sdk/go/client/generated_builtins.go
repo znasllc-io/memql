@@ -838,10 +838,26 @@ func BranchRunBuild(args BranchRunArgs) string {
 	return b.String()
 }
 
+// CalendarAccountChoices -- Active client calendars the signed-in person can open.
+type CalendarAccountChoicesArgs struct {
+}
+
+// CalendarAccountChoices calls the engine builtin calendarAccountChoices.
+func (qc *QueryClient) CalendarAccountChoices(ctx context.Context, args CalendarAccountChoicesArgs) (*Result, error) {
+	call := CalendarAccountChoicesBuild(args)
+	return qc.executeNamed(ctx, "calendarAccountChoices", call)
+}
+
+func CalendarAccountChoicesBuild(args CalendarAccountChoicesArgs) string {
+	_ = args
+	return "builtin calendarAccountChoices()"
+}
+
 // CalendarOccurrencesInWindow -- A page of the signed-in owner's calendar occurrences, including events that started before the half-open window. The opaque cursor continues the same person's window.
 type CalendarOccurrencesInWindowArgs struct {
 	WindowStart string
 	WindowEnd   string
+	AccountId   string
 	Cursor      string
 }
 
@@ -861,6 +877,13 @@ func CalendarOccurrencesInWindowBuild(args CalendarOccurrencesInWindowArgs) stri
 	}
 	b.WriteString("windowEnd: ")
 	b.WriteString(quoteMemQL(args.WindowEnd))
+	if args.AccountId != "" {
+		if b.Len() > 36 {
+			b.WriteString(", ")
+		}
+		b.WriteString("accountId: ")
+		b.WriteString(quoteMemQL(args.AccountId))
+	}
 	if args.Cursor != "" {
 		if b.Len() > 36 {
 			b.WriteString(", ")

@@ -275,6 +275,34 @@ func TestTransferLeavesAPersonsSourceAccessWhereItIs(t *testing.T) {
 	}
 }
 
+// AN EVENT OF A SHARED ACCOUNT CALENDAR KEEPS ITS AUTHOR (component/memql account_calendar.go).
+// The engine fixes an event's author for every writer: it puts the stored author back on an
+// edit and refuses the edit to anybody without Calendar in the event's account, so a transfer
+// run from outside that account would stop at the first event. The reachable positive is the
+// person's own agenda, whose events ARE transferred.
+func TestTransferLeavesSharedCalendarEventsWithTheirAuthor(t *testing.T) {
+	if _, err := memql.LoadUnifiedConcepts(nil); err != nil {
+		t.Fatalf("LoadUnifiedConcepts: %v", err)
+	}
+	listed := transferableConcepts("")
+	if !slices.Contains(listed, "v1:calendar:calendarEvent") {
+		t.Fatalf("a person's own calendar events are not transferable, so this filter is not what is being measured: %v", listed)
+	}
+	const concept = "v1:calendar:accountCalendarEvent"
+	if decl := conceptRowAuthz(concept); decl == nil || decl.Owner != "ownerUserId" {
+		t.Fatalf("%s no longer declares an owner field, so nothing here is excluding it: %+v", concept, decl)
+	}
+	if slices.Contains(listed, concept) {
+		t.Errorf("%s is transferable: a whole-user transfer would stop at the first event of an account its runner has no Calendar in", concept)
+	}
+	if named := transferableConcepts(concept); len(named) != 0 {
+		t.Errorf("naming %s is a way around the exclusion: %v", concept, named)
+	}
+	if reason := stampedAtBirth[concept]; strings.TrimSpace(reason) == "" {
+		t.Errorf("%s is excluded with no reason beside it", concept)
+	}
+}
+
 // THE ENGINE A NODE WIRES CAN BE ASKED THE TRANSFER'S TWO QUESTIONS (client approval
 // design, Task B8 for the client boundary, and the rule for rows with no account of step 3).
 // The transfer asks each through an interface of its own, and an engine without the method

@@ -329,6 +329,11 @@ var stampedAtBirth = map[string]string{
 	"v1:platform:sourceConnection": "a selection one person made from their own source credential. It " +
 		"names that credential, so it stays beside it: moved alone it would offer its new owner a connection " +
 		"that resolves nothing under them",
+	"v1:calendar:accountCalendarEvent": "an event of a shared account calendar names the person who published " +
+		"it, and that author is fixed for every writer (component/memql account_calendar.go): the engine puts " +
+		"the stored author back on an edit, and refuses the edit to anybody without Calendar in the event's " +
+		"account, so a whole-user transfer run from outside that account would stop at the first event. " +
+		"Authorship gives nobody access to it, so a leaver's events stay with the account's calendar as they are",
 }
 
 // transferableConcepts lists the concepts whose rows carry a transferable

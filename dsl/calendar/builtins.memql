@@ -6,5 +6,12 @@
 builtin calendarOccurrencesInWindow {
   windowStart datetime!
   windowEnd datetime!
+  accountId string
   cursor string
 }
+
+/// Active client calendars the signed-in person can open.
+@executor("calendarAccountChoices")
+@sdk
+@description("Visible client account calendars with create, update and delete capabilities.")
+builtin calendarAccountChoices {}

@@ -136,7 +136,10 @@ package memql
 //     AdmitSourceRow on a context without it is answered "no state":
 //     admitted.
 //   - The v1:calendar:* kinds are ruled, although the client boundary leaves
-//     them out.
+//     them out, except the shared account calendar
+//     (v1:calendar:accountCalendarEvent): it states its own account, so the
+//     rule leaves it alone and its own read rule decides it
+//     (account_calendar.go).
 //
 // Regression tests: unplaced_rows_test.go (no database), unplaced_rows_db_test.go
 // (the state on one replica and on another, one state per request, the primary

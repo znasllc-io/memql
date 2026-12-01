@@ -624,6 +624,35 @@
       }
     },
     {
+      "concept": "v1:calendar:accountCalendarEvent",
+      "file": "calendar/concepts.memql",
+      "fields": [
+        "accountId",
+        "allDay",
+        "deleted",
+        "endsAt",
+        "location",
+        "notes",
+        "ownerUserId",
+        "recurrence",
+        "source",
+        "startsAt",
+        "title"
+      ],
+      "required": [
+        "accountId",
+        "ownerUserId",
+        "source",
+        "startsAt",
+        "title"
+      ],
+      "enums": {
+        "source": [
+          "native"
+        ]
+      }
+    },
+    {
       "concept": "v1:calendar:booking",
       "file": "calendar/concepts.memql",
       "fields": [
@@ -3890,6 +3919,7 @@
       "file": "identity/concepts.memql",
       "fields": [
         "accountId",
+        "accountRole",
         "active",
         "bindingHash",
         "deliveryAttemptedAt",
@@ -3915,6 +3945,13 @@
         "status"
       ],
       "enums": {
+        "accountRole": [
+          "admin",
+          "developer",
+          "member",
+          "owner",
+          "viewer"
+        ],
         "deliveryState": [
           "failed",
           "not_attempted",

@@ -308,6 +308,7 @@ shape invitation invitationFull {
   status
   respondedAt
   accountId
+  accountRole
   groupIds
   row.createdAt
 }
@@ -346,6 +347,11 @@ shape invitation invitationAdminSummary {
   deliveryError
   deliveryAttemptedAt
   accountId
+  // The role the invitee takes in accountId (client approval design, steps 2
+  // and 4), so the Users app's invitation list and the Accounts ledger can
+  // say what an invitation gives, and a re-send can name it again (Task E1).
+  // Absent on an invitation that names no account role.
+  accountRole
   // The groups this person JOINS on acceptance (epic memql#5165, section G).
   // PROJECTED because the OS draws them: the People list renders an invited
   // row as a person who has not arrived, and a group's page lists the people

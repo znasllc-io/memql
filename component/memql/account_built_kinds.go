@@ -21,9 +21,10 @@ package memql
 //
 // NOTHING HERE CHANGES THE OWNER OF THESE ROWS. Not this file, not the pass,
 // not a removal from the account. On a row of an organization-owned kind (the
-// site, the package and the campaign kinds: organizationOwnedConcept) recorded
-// under an account, the engine itself puts the stored owner back on every
-// write, whoever writes (organizationRestore, executor_mutation.go). A pipeline
+// site, the package and the campaign kinds, and a shared account calendar's
+// events: organizationOwnedConcept) recorded under an account, the engine
+// itself puts the stored owner back on every write, whoever writes
+// (organizationRestore, executor_mutation.go). A pipeline
 // and a release channel are built kinds that rule does not cover, and nothing
 // in this work writes their owner either. The cluster relies on an owner
 // staying who it was:
@@ -129,6 +130,7 @@ var recordKinds = map[string]string{
 	"v1:campaigns:recipient":         "a contact record, reached through its audience",
 	"v1:platform:packageDeployment":  "a record of one deployment on a package's timeline",
 	"v1:pipelines:run":               "a record of one pipeline run",
+	accountCalendarConcept:           "a record of an event a person published to the account's shared calendar; nothing runs from it",
 }
 
 // organizationKind reports whether concept is a kind whose rows an account's
