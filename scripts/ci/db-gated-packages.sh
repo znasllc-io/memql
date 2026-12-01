@@ -328,6 +328,15 @@ readonly MODULE_PATH="github.com/znasllc-io/memql"
 # the complement now means, having looked: the package moves from go-checks to
 # db-tests whole, and its delegation, GitHub and transfer-refusal suites are
 # unit tests that now run beside a database they ignore.
+# Client approval (Task B2) added `integrations/worktrace`. A trace reads a
+# run's history ungated, so whether the caller may read the run at all is
+# decided by the run's own newest row, admitted through the engine's row gate
+# and the client boundary (reader.go, runVisible). A recording engine admits
+# whatever it is told, so it would pass a trace handed to somebody who may not
+# read the run, which is the hole closed. What the complement now means, having
+# looked: the package moves from go-checks to db-tests whole, and its render,
+# timeline and integration suites are unit tests that now run beside a database
+# they ignore.
 readonly DB_GATED_TREES=(
     component/filebackups
 	"app"
@@ -361,6 +370,7 @@ readonly DB_GATED_TREES=(
 	"integrations/library"
 	"integrations/groups"
 	"integrations/identity"
+	"integrations/worktrace"
 	"integrations/installation"
 	"integrations/planner"
 	"integrations/procedure"
