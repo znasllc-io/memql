@@ -1785,8 +1785,18 @@ family call (`family_features_unavailable`). It is priced at the Insights rate.
 The account snapshot offers it as `capabilities.transcription`, true only when
 Insights is offered and processing is on. A published meeting type may carry
 `transcription`, which books Insights and transcription; publishing one with
-processing off is refused. Regression tests:
-`integrations/calls/transcript_config_db_test.go`.
+processing off is refused. If a site turns processing off after such a type is
+published, the page stays published, a new booking of the type is refused
+`transcription_unavailable` before anything is written, and opening an existing
+booked call is refused `transcription_unavailable` rather than opening
+untranscribed; the host can reschedule it without transcription. Regression
+tests (`integrations/calls/transcript_config_db_test.go`):
+`TestQuoteRefusesTranscriptionWithoutProcessing`,
+`TestQuoteRefusesTranscriptionWithoutInsights`,
+`TestTranscribedQuoteStartsAndSchedules`,
+`TestTranscribedMeetingTypeTurnsInsightsOn`,
+`TestAccountSnapshotOffersTranscription`, `TestFamilyCallRefusesTranscription`
+and `TestTranscriptionTurnedOffAfterPublish`.
 
 A quote is an authenticated, site/key-bound five-minute configuration snapshot,
 not a reservation. Its result includes `quoteId`, the configuration,

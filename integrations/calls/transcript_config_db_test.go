@@ -2,6 +2,7 @@ package calls
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -132,4 +133,73 @@ func TestAccountSnapshotOffersTranscription(t *testing.T) {
 	c = snap()
 	require.False(t, c.Insights)
 	require.False(t, c.Transcription)
+}
+
+// Design 2026-11-29-transcripts section 1: a supervised family call is never
+// transcribed, whichever way the configuration reaches the engine.
+func TestFamilyCallRefusesTranscription(t *testing.T) {
+	t.Setenv("MEMQL_CALLS_FAMILY_MODE", "mock")
+	cw, k, _ := commerceFixture(t, "transcript-family")
+	if cw == nil {
+		return
+	}
+	ctx := context.Background()
+	commerceVerified(t, cw, k)
+	transcriptProcessing(t, cw, 1)
+	_, err := cw.svc.Account(ctx, cw.ref, k.result.Session.Token, &callrules.AccountRequest{Action: "quote_call", AccountID: k.result.Account.AccountID, ParticipantLimit: 4, DurationMinutes: 60, ParticipationMode: familyMode, Insights: true, Transcription: true})
+	require.Equal(t, "family_features_unavailable", callrules.ReasonOf(err))
+	_, err = cw.svc.Account(ctx, cw.ref, k.result.Session.Token, &callrules.AccountRequest{Action: "quote_call", AccountID: k.result.Account.AccountID, ParticipantLimit: 4, DurationMinutes: 60, ParticipationMode: familyMode, Transcription: true})
+	require.Error(t, err)
+	// The opening path asks the same family rule as it asks for Insights.
+	cfg := callrules.CallConfiguration{ParticipationMode: familyMode, ParticipantLimit: 4, DurationMinutes: 60, RateVersion: callrules.GuidanceRateVersion, Insights: true, Transcription: true}
+	_, _, err = cw.svc.configuredFunding(ctx, cw.ref, k.result.Account.AccountID, cfg, cw.clock.Now())
+	require.Equal(t, "family_features_unavailable", callrules.ReasonOf(err))
+	cfg.Insights = false
+	cfg.RateVersion = callrules.PreviewRateVersion
+	_, _, err = cw.svc.configuredFunding(ctx, cw.ref, k.result.Account.AccountID, cfg, cw.clock.Now())
+	require.Equal(t, "family_features_unavailable", callrules.ReasonOf(err))
+}
+
+// Controller ruling: a booked transcribed call whose site later turns processing
+// off refuses to open (transcription_unavailable) rather than opening untranscribed.
+// The page stays published and new bookings of the type are refused.
+func TestTranscriptionTurnedOffAfterPublish(t *testing.T) {
+	cw, k, commerce := commerceFixture(t, "transcript-turned-off")
+	if cw == nil {
+		return
+	}
+	ctx := context.Background()
+	token, key := k.result.Session.Token, k.result.Account.AccountID
+	commerceVerified(t, cw, k)
+	transcriptProcessing(t, cw, 1)
+	settings := callrules.BookingPageSettings{Title: "Studio", Published: true, TimeZone: "America/Phoenix",
+		Types: []callrules.BookingType{{ID: "talk", Title: "Recorded talk", Format: "working-session", ParticipantLimit: 3, Durations: []int{30}, Transcription: true}}}
+	for day := range 7 {
+		settings.Hours = append(settings.Hours, callrules.BookingHours{Weekday: day, Start: "08:00", End: "18:00"})
+	}
+	host, err := cw.svc.BookingPage(ctx, cw.ref, token, callrules.BookingPageRequest{Action: "publish", AccountID: key, Settings: &settings})
+	require.NoError(t, err)
+	pageID := host.Settings.PageID
+	slots, err := cw.svc.BookingPage(ctx, cw.ref, "", callrules.BookingPageRequest{Action: "slots", PageID: pageID, TypeID: "talk", DurationMinutes: 30})
+	require.NoError(t, err)
+	svc := allowanceReplica(t, cw)
+	svc.commerce = func() CommerceConfig { return *commerce }
+	book := func(i int, id string) (callrules.BookingPageResult, error) {
+		return svc.BookingPage(ctx, cw.ref, "", callrules.BookingPageRequest{Action: "book", PageID: pageID, TypeID: "talk", Start: slots.Slots[i], DurationMinutes: 30, InviteeName: "Taylor", TimeZone: "UTC", RequestID: id})
+	}
+	booked, err := book(0, "9a1c2a5e-3f0d-4c55-9a56-0f1d5a1d7a11")
+	require.NoError(t, err)
+	transcriptProcessing(t, cw, 0)
+	before := len(cw.rowsOf(scheduledCallConcept))
+	_, err = book(1, "9a1c2a5e-3f0d-4c55-9a56-0f1d5a1d7a12")
+	require.Equal(t, "transcription_unavailable", callrules.ReasonOf(err))
+	require.Len(t, cw.rowsOf(scheduledCallConcept), before, "a refused booking writes nothing")
+	page, err := cw.svc.BookingPage(ctx, cw.ref, "", callrules.BookingPageRequest{Action: "page", PageID: pageID})
+	require.NoError(t, err)
+	require.Len(t, page.Page.Types, 1, "the page stays published")
+	start, err := time.Parse(time.RFC3339, booked.Booking.Start)
+	require.NoError(t, err)
+	cw.advanceTo(start)
+	_, _, err = cw.joinBy(callrules.JoinBody{Token: strings.Split(booked.Booking.GuestURL, "#j=")[1]})
+	require.Equal(t, "transcription_unavailable", callrules.ReasonOf(err))
 }
