@@ -1145,6 +1145,76 @@ mutation workflowQuestion saveCallsQuestion {
  stamp { id: args.questionId, ownerUserId: actor.userId, createdAt: args.versionTime }
  }
 }
+/// Fenced transcript authority; actor.userId scoping is not the fix: only native room, history and delivery gates write it.
+@serverOnly
+@actor
+mutation transcriptState saveCallsTranscript {
+ args {
+ stateId string!
+ versionTime datetime!
+ siteId string!
+ roomId string!
+ status string!
+ due bool!
+ deleteAt datetime
+ stateData string!
+ }
+ insert {
+ accept { siteId, roomId, status, due, deleteAt, stateData }
+ stamp { id: args.stateId, ownerUserId: actor.userId, createdAt: args.versionTime }
+ }
+}
+/// Transcript segment write, absent-fenced inside the publish room gate; actor.userId scoping is not the fix.
+@serverOnly
+@actor
+mutation transcriptSegment saveCallsTranscriptSegment {
+ args {
+ stateId string!
+ versionTime datetime!
+ siteId string!
+ roomId string!
+ trackId string!
+ segmentId string!
+ sequence int!
+ epoch int!
+ startSample int!
+ endSample int!
+ speakerSeatId string!
+ speakerKeyId string
+ speakerName string!
+ speakerKind string!
+ language string
+ text string!
+ receivedAt datetime!
+ }
+ insert {
+ accept { siteId, roomId, trackId, segmentId, sequence, epoch, startSample, endSample, speakerSeatId, speakerKeyId, speakerName, speakerKind, language, text, receivedAt }
+ stamp { id: args.stateId, ownerUserId: actor.userId, createdAt: args.versionTime }
+ }
+}
+/// Fenced transcript delivery bookkeeping; actor.userId scoping is not the fix: only native delivery gates write it.
+@serverOnly
+@actor
+mutation transcriptDelivery saveCallsTranscriptDelivery {
+ args {
+ stateId string!
+ versionTime datetime!
+ siteId string!
+ roomId string!
+ keyId string!
+ status string!
+ sealedEmail string
+ attempts int
+ parts int
+ requestedAt datetime!
+ nextAttemptAt datetime
+ finishedAt datetime
+ }
+ insert {
+ accept { siteId, roomId, keyId, status, sealedEmail, attempts, parts, requestedAt, nextAttemptAt, finishedAt }
+ stamp { id: args.stateId, ownerUserId: actor.userId, createdAt: args.versionTime }
+ }
+}
 /// Fenced consent/replay metadata only; actor.userId scoping is not the fix.
 @serverOnly
 @actor

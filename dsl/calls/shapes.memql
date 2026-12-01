@@ -553,6 +553,58 @@ shape workflowQuestion callsQuestionFull {
  stateData
  body
 }
+/// Private transcript authority.
+@row
+shape transcriptState callsTranscriptFull {
+ row.id
+ row.createdAt
+ siteId
+ roomId
+ status
+ due
+ deleteAt
+ stateData
+}
+
+/// Private transcript segment, text included; only the native reader projection asks for it.
+@row
+shape transcriptSegment callsTranscriptSegmentFull {
+ row.id
+ row.createdAt
+ siteId
+ roomId
+ trackId
+ segmentId
+ sequence
+ epoch
+ startSample
+ endSample
+ speakerSeatId
+ speakerKeyId
+ speakerName
+ speakerKind
+ language
+ text
+ receivedAt
+}
+
+/// Private transcript delivery bookkeeping, the sealed address included.
+@row
+shape transcriptDelivery callsTranscriptDeliveryFull {
+ row.id
+ row.createdAt
+ siteId
+ roomId
+ keyId
+ status
+ sealedEmail
+ attempts
+ parts
+ requestedAt
+ nextAttemptAt
+ finishedAt
+}
+
 /// Private observation consent and replay metadata, never observation content.
 @row
 shape observationState callsObservationFull {

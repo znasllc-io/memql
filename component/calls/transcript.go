@@ -1,0 +1,84 @@
+package calls
+
+import (
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"strconv"
+	"time"
+)
+
+// Call transcripts (design record 2026-11-29-transcripts.md). This file holds the
+// pure values: the limits every later task enforces and the deterministic row ids.
+// The rows themselves are written by integrations/calls (transcript_store.go).
+const (
+	// TranscriptCloseDelay is how long after the call ends the transcript stays open
+	// for late segments before the per-minute pass closes it and sends requested copies.
+	TranscriptCloseDelay = 10 * time.Minute
+	// TranscriptRetention is how long after the call a transcript is kept. The native
+	// purge owns expiry; the concepts carry no @retention on purpose.
+	TranscriptRetention = 30 * 24 * time.Hour
+	// TranscriptSegmentLimit bounds the segments one call may save; TranscriptTextLimit
+	// bounds their total text in bytes. A call that reaches either records a "limit" gap.
+	TranscriptSegmentLimit = 10_000
+	TranscriptTextLimit    = 524_288
+	// TranscriptReaderLimit bounds the people who may read one call's transcript.
+	TranscriptReaderLimit = 1_000
+	// TranscriptReadPage is the segments one read returns.
+	TranscriptReadPage = 200
+	// TranscriptPauseThreshold is the silence from a leased track that is recorded as a
+	// "paused" gap rather than as ordinary speech spacing.
+	TranscriptPauseThreshold = 20 * time.Second
+	// ProcessingSpeechGrace is how long a lease keeps a muted microphone's track
+	// authorised, so the last words of a person who muted mid-sentence still arrive.
+	ProcessingSpeechGrace = 30 * time.Second
+	// Email sending is bounded per site per minute and per day; a message is split into
+	// parts of at most TranscriptMailPartBytes; an unsent copy is retried for
+	// TranscriptMailRetryWindow (after 1, 2, 4 and 8 minutes, then every 15 minutes).
+	TranscriptMailSiteMinute  = 30
+	TranscriptMailSiteDay     = 1_000
+	TranscriptMailPartBytes   = 196_608
+	TranscriptMailRetryWindow = 24 * time.Hour
+)
+
+// TranscriptGap marks time a reader should not take as silence. Kind is "paused",
+// "stopped" or "limit"; From and To are RFC3339 times.
+type TranscriptGap struct {
+	Kind string `json:"kind"`
+	From string `json:"from"`
+	To   string `json:"to,omitempty"`
+}
+
+// TranscriptLine is one line of a rendered transcript: the segment's sequence, its
+// RFC3339 time, the speaker's label and the words.
+type TranscriptLine struct {
+	Sequence int64  `json:"sequence"`
+	At       string `json:"at"`
+	Speaker  string `json:"speaker"`
+	Text     string `json:"text"`
+}
+
+// transcriptDigestID derives a short row id from a purpose and its parts. Each part is
+// length-prefixed so ("room-", "a-key") and ("room", "-a-key") cannot collide, and the
+// purpose prefix keeps a segment id from ever equalling a delivery id. Letters and
+// digits only: valid for ValidWorkflowID and as the short id of a row.
+func transcriptDigestID(prefix string, parts ...string) string {
+	h := sha256.New()
+	h.Write([]byte("memql.calls.transcript.v1\x00" + prefix + "\x00"))
+	for _, part := range parts {
+		h.Write(binary.BigEndian.AppendUint32(nil, uint32(len(part))))
+		h.Write([]byte(part))
+	}
+	return prefix + hex.EncodeToString(h.Sum(nil))[:40]
+}
+
+// TranscriptSegmentID is the row id of one saved segment: a pure function of the room
+// and the room's own sequence, so a retried save names the row it already wrote.
+func TranscriptSegmentID(roomID string, sequence int64) string {
+	return transcriptDigestID("tseg", roomID, strconv.FormatInt(sequence, 10))
+}
+
+// TranscriptDeliveryID is the row id of one reader's email delivery for one call.
+func TranscriptDeliveryID(roomID, keyID string) string {
+	return transcriptDigestID("tdel", roomID, keyID)
+}

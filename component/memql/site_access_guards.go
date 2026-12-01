@@ -43,6 +43,14 @@ const callsClientUnreadableReason = "its rows are the calls integration's bookke
 // concept is on the list (TestCallsConceptsAreServerWrittenAndUnreadable).
 const callsQuestionUnreadableReason = "its rows hold participants' private question text, which the calls integration shows only to the author's current admission and an authorized host (and a selected question to the room); a raw read would hand every pending question to the site's owner and a cluster owner, and a graph event would carry the text to any automation"
 
+// callsTranscriptUnreadableReason names who may read the transcript rows: the calls
+// service, for a reader the native rules authorize (a current or past participant who
+// has not removed their words, an agent granted the transcripts scope). A segment holds
+// what people said and a delivery holds a sealed mail address, so a raw read would hand
+// every call's words to the site's owner and a cluster owner, and a graph event would
+// carry them to any automation.
+const callsTranscriptUnreadableReason = "its rows hold what participants said and the sealed address a copy is mailed to, which the calls service shows only to a reader the native rules authorize; a raw read would hand every call's words to the site's owner and a cluster owner, and a graph event would carry them to any automation"
+
 // clientUnreadableConcepts are the concepts whose rows NO CLIENT READS, by any
 // path, whatever the row tier would say. The value is the reason, and a concept
 // does not go on this list without one.
@@ -97,6 +105,9 @@ var clientUnreadableConcepts = map[string]string{
 	"v1:calls:messageRate":          callsClientUnreadableReason,
 	"v1:calls:workflowState":        callsClientUnreadableReason,
 	"v1:calls:workflowQuestion":     callsQuestionUnreadableReason,
+	"v1:calls:transcriptState":      callsTranscriptUnreadableReason,
+	"v1:calls:transcriptSegment":    callsTranscriptUnreadableReason,
+	"v1:calls:transcriptDelivery":   callsTranscriptUnreadableReason,
 	"v1:calls:resourceState":        callsClientUnreadableReason,
 	"v1:calls:delegationState":      callsClientUnreadableReason,
 	"v1:calls:agentAdmissionState":  callsClientUnreadableReason,

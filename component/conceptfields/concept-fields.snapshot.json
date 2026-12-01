@@ -907,7 +907,8 @@
         "sourceKind",
         "startedAt",
         "status",
-        "title"
+        "title",
+        "transcribed"
       ],
       "required": [
         "keyId",
@@ -1219,7 +1220,10 @@
         "rateCount",
         "rateSecond",
         "roomId",
-        "siteId"
+        "siteId",
+        "transcriptBytes",
+        "transcriptLimitAt",
+        "transcriptSequence"
       ],
       "required": [
         "ownerUserId",
@@ -1511,6 +1515,7 @@
         "siteId",
         "status",
         "termsVersion",
+        "transcriptNotice",
         "waitingSince"
       ],
       "required": [
@@ -1609,6 +1614,110 @@
         "plan": [
           "day",
           "month"
+        ]
+      }
+    },
+    {
+      "concept": "v1:calls:transcriptDelivery",
+      "file": "calls/concepts.memql",
+      "fields": [
+        "accountId",
+        "attempts",
+        "finishedAt",
+        "keyId",
+        "nextAttemptAt",
+        "ownerUserId",
+        "parts",
+        "requestedAt",
+        "roomId",
+        "sealedEmail",
+        "siteId",
+        "status"
+      ],
+      "required": [
+        "keyId",
+        "ownerUserId",
+        "requestedAt",
+        "roomId",
+        "siteId",
+        "status"
+      ],
+      "enums": {
+        "status": [
+          "cancelled",
+          "captured",
+          "not_sent",
+          "pending",
+          "sent",
+          "uncertain"
+        ]
+      }
+    },
+    {
+      "concept": "v1:calls:transcriptSegment",
+      "file": "calls/concepts.memql",
+      "fields": [
+        "accountId",
+        "endSample",
+        "epoch",
+        "language",
+        "ownerUserId",
+        "receivedAt",
+        "roomId",
+        "segmentId",
+        "sequence",
+        "siteId",
+        "speakerKeyId",
+        "speakerKind",
+        "speakerName",
+        "speakerSeatId",
+        "startSample",
+        "text",
+        "trackId"
+      ],
+      "required": [
+        "endSample",
+        "epoch",
+        "ownerUserId",
+        "receivedAt",
+        "roomId",
+        "segmentId",
+        "sequence",
+        "siteId",
+        "speakerKind",
+        "speakerName",
+        "speakerSeatId",
+        "startSample",
+        "text",
+        "trackId"
+      ]
+    },
+    {
+      "concept": "v1:calls:transcriptState",
+      "file": "calls/concepts.memql",
+      "fields": [
+        "accountId",
+        "deleteAt",
+        "due",
+        "ownerUserId",
+        "roomId",
+        "siteId",
+        "stateData",
+        "status"
+      ],
+      "required": [
+        "due",
+        "ownerUserId",
+        "roomId",
+        "siteId",
+        "stateData",
+        "status"
+      ],
+      "enums": {
+        "status": [
+          "closed",
+          "open",
+          "stopped"
         ]
       }
     },

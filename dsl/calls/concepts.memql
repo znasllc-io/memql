@@ -202,6 +202,7 @@ concept seat {
   authorityAccepted bool @description("Adult supervisor acknowledgement, distinct from independently required child consent.")
   confirmNoMinors  bool  @description("The participant confirmed, at the seat's latest join, that no one under 18 will appear on their camera or screen.")
   termsVersion  string  @description("The version of the terms the participant accepted at the seat's latest join.")
+  transcriptNotice  string  @maxLength(64)  @description("The version of the transcript notice the participant accepted at the seat's latest join, or empty when the call was not transcribed at that join.")
   joinedAt  datetime  @description("When the seat was taken.")
   leftAt  datetime  @description("When the participant left, or empty.")
   departureReceipt string @description("Server-only receipt for the last explicit bound leave. Written atomically with the seat leaving; retries cannot leave a later admission.")
@@ -434,6 +435,7 @@ concept history {
   configuredInsights bool @description("Payer-only persisted call configuration, not measured inference use; absent means unknown.")
   configuredResources bool @description("Payer-only persisted call configuration, not measured resource generation; absent means unknown.")
   agentHosted bool @description("Whether the host that opened the room was an agent; absent means unknown. No participant identity retained.")
+  transcribed bool @description("Whether this call's speech was transcribed (decided when the room opened); absent means it was not. Carries no transcript text.")
   costCents int @description("Final local simulated settlement snapshot for the payer only. Never billing authority; absent means unknown or uncharged legacy mode.")
   siteId string! @description("Deployable v1:platform:site that owns this private projection.")
   ownerUserId string! @description("Platform v1:identity:user owner used for internal row admission, not the participant account.")
@@ -669,6 +671,9 @@ concept processingRate {
  roomId string!
  rateSecond int!
  rateCount int!
+ transcriptSequence int
+ transcriptBytes int
+ transcriptLimitAt datetime
  accountId string
  @relationship(type="references", as="processingRateSite", field="siteId", target=site, direction="outgoing")
  @relationship(type="references", as="processingRateRoom", field="roomId", target=room, direction="outgoing")
@@ -768,6 +773,73 @@ concept workflowQuestion {
  @relationship(type="references", as="questionSite", field="siteId", target=site, direction="outgoing")
  @relationship(type="references", as="questionRoom", field="roomId", target=room, direction="outgoing")
  @relationship(type="references", as="questionAuthorKey", field="authorKeyId", target=key, direction="outgoing")
+}
+/// A call's transcript state: the open/stopped/closed lifecycle, who may read it, who asked for an email, who removed their words and the gaps. Its id is the room's id. Native room and history gates own every change; the deletion deadline is purged natively, so there is no @retention.
+// @no-displayCard: private transcript authority and reader lists carry no client-visible primary slot.
+@serverWritten
+@rowAuthz(owner="ownerUserId", clusterOwner)
+@belongsTo(account, via="siteId", stays="signin")
+concept transcriptState {
+ siteId string!
+ ownerUserId string!
+ roomId string!
+ status enum("open", "stopped", "closed")!
+ due bool!
+ deleteAt datetime
+ stateData string! @maxLength(262144)
+ accountId string
+ @relationship(type="references", as="transcriptSite", field="siteId", target=site, direction="outgoing")
+ @relationship(type="references", as="transcriptRoom", field="roomId", target=room, direction="outgoing")
+}
+
+/// One saved transcript segment: a participant's words from one leased track, labelled with their name. Written inside the publish room gate; read only by the calls service for an authorized reader. The native purge deletes it with its transcript, so there is no @retention.
+// @no-displayCard: private transcript text is visible only through the native reader projection.
+@serverWritten
+@rowAuthz(owner="ownerUserId", clusterOwner)
+@belongsTo(account, via="siteId", stays="signin")
+concept transcriptSegment {
+ siteId string!
+ ownerUserId string!
+ roomId string!
+ trackId string! @maxLength(256)
+ segmentId string! @maxLength(256)
+ sequence int!
+ epoch int!
+ startSample int!
+ endSample int!
+ speakerSeatId string! @maxLength(128)
+ speakerKeyId string @maxLength(128)
+ speakerName string! @maxLength(256)
+ speakerKind string! @maxLength(32)
+ language string @maxLength(32)
+ text string! @maxLength(4096) @secret
+ receivedAt datetime!
+ accountId string
+ @relationship(type="references", as="segmentSite", field="siteId", target=site, direction="outgoing")
+ @relationship(type="references", as="segmentRoom", field="roomId", target=room, direction="outgoing")
+}
+
+/// One reader's emailed copy of a transcript: its status, retry schedule and the sealed address until the send finishes. Native delivery gates own every change; the native purge deletes it with its transcript.
+// @no-displayCard: private mail address and delivery bookkeeping carry no client-visible primary slot.
+@serverWritten
+@rowAuthz(owner="ownerUserId", clusterOwner)
+@belongsTo(account, via="siteId", stays="signin")
+concept transcriptDelivery {
+ siteId string!
+ ownerUserId string!
+ roomId string!
+ keyId string!
+ status enum("pending", "sent", "captured", "not_sent", "uncertain", "cancelled")!
+ sealedEmail string @maxLength(2048) @secret
+ attempts int
+ parts int
+ requestedAt datetime!
+ nextAttemptAt datetime
+ finishedAt datetime
+ accountId string
+ @relationship(type="references", as="deliverySite", field="siteId", target=site, direction="outgoing")
+ @relationship(type="references", as="deliveryRoom", field="roomId", target=room, direction="outgoing")
+ @relationship(type="references", as="deliveryKey", field="keyId", target=key, direction="outgoing")
 }
 /// Admission-bound permission and replay metadata for untrusted observation sharing.
 /// No observation text, media, transcript, capability or device credential is retained.

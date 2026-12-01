@@ -1,0 +1,365 @@
+package calls
+
+import (
+	"context"
+	"encoding/json"
+	"slices"
+	"time"
+
+	"github.com/znasllc-io/memql/component/auth"
+	callrules "github.com/znasllc-io/memql/component/calls"
+	langparser "github.com/znasllc-io/memql/component/language/parser"
+	"github.com/znasllc-io/memql/component/memql"
+)
+
+// Transcript storage (design record 2026-11-29-transcripts.md, Task E1). Three concepts
+// hold a call's transcript; this file is the only code that reads or writes them.
+//
+//   - transcriptState: ONE row per room, its id the room's id, so every replica finds
+//     it by id with no index. It holds the lifecycle and the lists a decision needs.
+//     Writes are version-fenced like saveProcessing; the caller holds the room or
+//     history gate and reads fresh, which is what makes the read-modify-write safe
+//     across replicas (memql#5431: a lock, a fresh read and a fence, none alone).
+//   - transcriptSegment: one row per saved segment, id derived from (room, sequence),
+//     written with an ABSENT fence, so a retried publish is idempotent and a different
+//     segment under a taken id is refused rather than overwritten.
+//   - transcriptDelivery: one row per (room, reader key) email request, version-fenced.
+//
+// None carries @retention: the native purge deletes them 30 days after the call
+// (callrules.TranscriptRetention), because a TTL cannot know the call's end. None of
+// them ever lives in process memory. The segments are found by id, the states by id
+// or by the small `due` set, so nothing here adds an index or lookup key to
+// "MemoryNodes".
+const (
+	transcriptStateConcept    = "v1:calls:transcriptState"
+	transcriptSegmentConcept  = "v1:calls:transcriptSegment"
+	transcriptDeliveryConcept = "v1:calls:transcriptDelivery"
+)
+
+// transcriptRemoval records one reader's removal of their own words: the segments
+// with a sequence up to Through are theirs to withdraw, Purged says every one has
+// been deleted. A removal that is not Purged keeps the state due.
+type transcriptRemoval struct {
+	KeyID   string
+	At      time.Time
+	Through int64
+	Purged  bool
+}
+
+// transcriptState is the decoded row. Lists and gaps live in the stateData JSON;
+// Status, Due and DeleteAt are top-level fields so the due query and the purge can
+// filter on them without opening the JSON.
+type transcriptState struct {
+	ID, SiteID, OwnerUserID, RoomID, Status          string
+	OpenedAt, StoppedAt, EndedAt, ClosedAt, DeleteAt time.Time
+	LastSequence                                     int64
+	Due                                              bool
+	Readers, AgentGrants, RemovedReaders, EmailKeys  []string
+	Removals                                         []transcriptRemoval
+	Gaps                                             []callrules.TranscriptGap
+	Version                                          time.Time
+}
+
+// transcriptStateData is what stateData holds. Times are RFC3339 text so a zero time
+// is simply absent.
+type transcriptStateData struct {
+	OpenedAt       string                    `json:"openedAt,omitempty"`
+	StoppedAt      string                    `json:"stoppedAt,omitempty"`
+	EndedAt        string                    `json:"endedAt,omitempty"`
+	ClosedAt       string                    `json:"closedAt,omitempty"`
+	LastSequence   int64                     `json:"lastSequence,omitempty"`
+	Readers        []string                  `json:"readers,omitempty"`
+	AgentGrants    []string                  `json:"agentGrants,omitempty"`
+	RemovedReaders []string                  `json:"removedReaders,omitempty"`
+	EmailKeys      []string                  `json:"emailKeys,omitempty"`
+	Removals       []transcriptRemovalData   `json:"removals,omitempty"`
+	Gaps           []callrules.TranscriptGap `json:"gaps,omitempty"`
+}
+type transcriptRemovalData struct {
+	KeyID   string `json:"keyId"`
+	At      string `json:"at"`
+	Through int64  `json:"through"`
+	Purged  bool   `json:"purged,omitempty"`
+}
+
+const transcriptStateBytes = 262144
+
+func transcriptStamp(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.UTC().Format(time.RFC3339Nano)
+}
+func transcriptParse(v string) (time.Time, bool) {
+	if v == "" {
+		return time.Time{}, true
+	}
+	t, e := time.Parse(time.RFC3339Nano, v)
+	return t.UTC(), e == nil
+}
+
+// recomputeDue sets Due: the state is due while it is not closed, while a delivery
+// named in EmailKeys is still pending, or while a removal has not been purged. The
+// map is the status of each delivery by reader key; a key with no delivery row is not
+// pending. Every writer of a state calls this just before saving, so the per-minute
+// pass finds exactly the transcripts that still have work and the due set stays small.
+func (t *transcriptState) recomputeDue(deliveries map[string]string) {
+	due := t.Status != "closed"
+	for _, key := range t.EmailKeys {
+		if deliveries[key] == "pending" {
+			due = true
+		}
+	}
+	for _, r := range t.Removals {
+		if !r.Purged {
+			due = true
+		}
+	}
+	t.Due = due
+}
+
+func (t *transcriptState) encode() (string, error) {
+	d := transcriptStateData{OpenedAt: transcriptStamp(t.OpenedAt), StoppedAt: transcriptStamp(t.StoppedAt), EndedAt: transcriptStamp(t.EndedAt), ClosedAt: transcriptStamp(t.ClosedAt), LastSequence: t.LastSequence, Readers: t.Readers, AgentGrants: t.AgentGrants, RemovedReaders: t.RemovedReaders, EmailKeys: t.EmailKeys, Gaps: t.Gaps}
+	for _, r := range t.Removals {
+		d.Removals = append(d.Removals, transcriptRemovalData{KeyID: r.KeyID, At: transcriptStamp(r.At), Through: r.Through, Purged: r.Purged})
+	}
+	raw, e := json.Marshal(d)
+	if e != nil || len(raw) > transcriptStateBytes || len(t.Readers) > callrules.TranscriptReaderLimit || len(t.Gaps) > 2*callrules.TranscriptSegmentLimit {
+		return "", accountRefusal("processing_limit")
+	}
+	return string(raw), nil
+}
+
+func transcriptStateFromRow(r map[string]any) (*transcriptState, error) {
+	t := &transcriptState{ID: memql.BareShortId(rowString(r, "id")), SiteID: memql.BareShortId(rowString(r, "siteId")), OwnerUserID: memql.BareShortId(rowString(r, "ownerUserId")), RoomID: memql.BareShortId(rowString(r, "roomId")), Status: rowString(r, "status"), Due: rowBool(r, "due"), DeleteAt: rowTime(r, "deleteAt"), Version: rowTime(r, "createdAt")}
+	raw := rowString(r, "stateData")
+	var d transcriptStateData
+	if len(raw) > transcriptStateBytes || json.Unmarshal([]byte(raw), &d) != nil || t.ID == "" || t.ID != t.RoomID || t.SiteID == "" || t.Version.IsZero() || !slices.Contains([]string{"open", "stopped", "closed"}, t.Status) || len(d.Readers) > callrules.TranscriptReaderLimit {
+		return nil, accountRefusal("processing_unavailable")
+	}
+	var ok [4]bool
+	t.OpenedAt, ok[0] = transcriptParse(d.OpenedAt)
+	t.StoppedAt, ok[1] = transcriptParse(d.StoppedAt)
+	t.EndedAt, ok[2] = transcriptParse(d.EndedAt)
+	t.ClosedAt, ok[3] = transcriptParse(d.ClosedAt)
+	if !ok[0] || !ok[1] || !ok[2] || !ok[3] {
+		return nil, accountRefusal("processing_unavailable")
+	}
+	t.LastSequence, t.Readers, t.AgentGrants, t.RemovedReaders, t.EmailKeys, t.Gaps = d.LastSequence, d.Readers, d.AgentGrants, d.RemovedReaders, d.EmailKeys, d.Gaps
+	for _, r := range d.Removals {
+		at, valid := transcriptParse(r.At)
+		if !valid {
+			return nil, accountRefusal("processing_unavailable")
+		}
+		t.Removals = append(t.Removals, transcriptRemoval{KeyID: r.KeyID, At: at, Through: r.Through, Purged: r.Purged})
+	}
+	return t, nil
+}
+
+// transcriptState reads a room's transcript state, fresh and by id: nil when the call
+// was never transcribed. The state id is the room id.
+func (s *Store) transcriptState(ctx context.Context, owner, room string) (*transcriptState, error) {
+	call, e := langparser.RenderCall("callsTranscriptById", map[string]any{"id": room})
+	rows, e := s.readAs(auth.ContextWithInternalOrigin(memql.ContextWithFreshRead(ctx)), owner, "transcript authority", call, e)
+	if e != nil || len(rows) == 0 {
+		return nil, e
+	}
+	t, e := transcriptStateFromRow(rows[0])
+	if e != nil {
+		return nil, e
+	}
+	if t.ID != room {
+		return nil, accountRefusal("processing_unavailable")
+	}
+	return t, nil
+}
+
+// saveTranscriptState writes a new version of a state under a version fence: absent
+// for the first write, at the version it read for every later one, so two replicas
+// that read the same version cannot both win. Callers hold the room or history gate.
+func (s *Store) saveTranscriptState(ctx context.Context, owner string, t *transcriptState, now time.Time) error {
+	raw, e := t.encode()
+	if e != nil {
+		return e
+	}
+	v := memql.VersionTimeAfter(t.Version, now)
+	args := map[string]any{"stateId": t.ID, "versionTime": versionStamp(v), "siteId": t.SiteID, "roomId": t.RoomID, "status": t.Status, "due": t.Due, "stateData": raw}
+	if !t.DeleteAt.IsZero() {
+		args["deleteAt"] = versionStamp(t.DeleteAt)
+	}
+	call, e := langparser.RenderCall("saveCallsTranscript", args)
+	fence := absent(transcriptStateConcept, t.ID)
+	if !t.Version.IsZero() {
+		fence = at(transcriptStateConcept, t.ID, t.Version)
+	}
+	e = s.writeAs(auth.ContextWithInternalOrigin(ctx), owner, fence, "transcript authority", call, e)
+	if e == nil {
+		t.Version = v
+	}
+	return e
+}
+
+// transcriptSegment is one saved segment. The row holds words: it is never logged and
+// never leaves except through the native reader projection.
+type transcriptSegment struct {
+	ID, SiteID, OwnerUserID, RoomID, TrackID, SegmentID, SpeakerSeatID, SpeakerKeyID, SpeakerName, SpeakerKind, Language, Text string
+	Sequence, Epoch, StartSample, EndSample                                                                                    int64
+	ReceivedAt                                                                                                                 time.Time
+}
+
+func transcriptSegmentFromRow(r map[string]any) (transcriptSegment, error) {
+	g := transcriptSegment{ID: memql.BareShortId(rowString(r, "id")), SiteID: memql.BareShortId(rowString(r, "siteId")), OwnerUserID: memql.BareShortId(rowString(r, "ownerUserId")), RoomID: memql.BareShortId(rowString(r, "roomId")), TrackID: rowString(r, "trackId"), SegmentID: rowString(r, "segmentId"), SpeakerSeatID: rowString(r, "speakerSeatId"), SpeakerKeyID: memql.BareShortId(rowString(r, "speakerKeyId")), SpeakerName: rowString(r, "speakerName"), SpeakerKind: rowString(r, "speakerKind"), Language: rowString(r, "language"), Text: rowString(r, "text"), Sequence: int64(rowInt(r, "sequence")), Epoch: int64(rowInt(r, "epoch")), StartSample: int64(rowInt(r, "startSample")), EndSample: int64(rowInt(r, "endSample")), ReceivedAt: rowTime(r, "receivedAt")}
+	if g.ID == "" || g.RoomID == "" || g.Sequence < 1 {
+		return g, accountRefusal("processing_unavailable")
+	}
+	return g, nil
+}
+
+// saveTranscriptSegment saves one segment with an ABSENT fence. An existing row with
+// the same sequence, track and segment id is the same segment arriving again (a retried
+// publish, a replica that lost the reply) and is success; a different segment under the
+// id is refused, because a sequence names one thing for the life of the call. The
+// caller holds the room gate and has already checked the call's segment and byte limits.
+func (s *Store) saveTranscriptSegment(ctx context.Context, owner string, g transcriptSegment) error {
+	if g.RoomID == "" || g.Sequence < 1 || g.ID != callrules.TranscriptSegmentID(g.RoomID, g.Sequence) || g.Text == "" || len(g.Text) > 4096 {
+		return accountRefusal("processing_unavailable")
+	}
+	existing, e := s.transcriptSegments(ctx, owner, []string{g.ID})
+	if e != nil {
+		return e
+	}
+	if len(existing) > 0 {
+		old := existing[0]
+		if old.Sequence == g.Sequence && old.TrackID == g.TrackID && old.SegmentID == g.SegmentID {
+			return nil
+		}
+		return accountRefusal("processing_unavailable")
+	}
+	args := map[string]any{"stateId": g.ID, "versionTime": versionStamp(g.ReceivedAt), "siteId": g.SiteID, "roomId": g.RoomID, "trackId": g.TrackID, "segmentId": g.SegmentID, "sequence": g.Sequence, "epoch": g.Epoch, "startSample": g.StartSample, "endSample": g.EndSample, "speakerSeatId": g.SpeakerSeatID, "speakerName": g.SpeakerName, "speakerKind": g.SpeakerKind, "text": g.Text, "receivedAt": versionStamp(g.ReceivedAt)}
+	if g.SpeakerKeyID != "" {
+		args["speakerKeyId"] = g.SpeakerKeyID
+	}
+	if g.Language != "" {
+		args["language"] = g.Language
+	}
+	call, e := langparser.RenderCall("saveCallsTranscriptSegment", args)
+	return s.writeAs(auth.ContextWithInternalOrigin(ctx), owner, absent(transcriptSegmentConcept, g.ID), "transcript segment", call, e)
+}
+
+// transcriptSegments reads at most 100 segments by id. An id with no row is simply
+// absent from the answer; the order is by id.
+func (s *Store) transcriptSegments(ctx context.Context, owner string, ids []string) ([]transcriptSegment, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	if len(ids) > 100 {
+		return nil, accountRefusal("processing_limit")
+	}
+	call, e := langparser.RenderCall("callsTranscriptSegmentsByIds", map[string]any{"ids": ids})
+	rows, e := s.readAs(auth.ContextWithInternalOrigin(memql.ContextWithFreshRead(ctx)), owner, "transcript segments", call, e)
+	if e != nil {
+		return nil, e
+	}
+	out := make([]transcriptSegment, 0, len(rows))
+	for _, r := range rows {
+		g, e := transcriptSegmentFromRow(r)
+		if e != nil {
+			return nil, e
+		}
+		if !slices.Contains(ids, g.ID) {
+			return nil, accountRefusal("processing_unavailable")
+		}
+		out = append(out, g)
+	}
+	return out, nil
+}
+
+// transcriptDelivery is one reader's emailed copy. SealedEmail holds the sealed
+// address while the send is pending and is cleared when the send finishes.
+type transcriptDelivery struct {
+	ID, SiteID, OwnerUserID, RoomID, KeyID, Status, SealedEmail string
+	Attempts, Parts                                             int
+	RequestedAt, NextAttemptAt, FinishedAt, Version             time.Time
+}
+
+// transcriptDelivery reads one delivery by id, fresh: nil when none was requested.
+func (s *Store) transcriptDelivery(ctx context.Context, owner, id string) (*transcriptDelivery, error) {
+	call, e := langparser.RenderCall("callsTranscriptDeliveryById", map[string]any{"id": id})
+	rows, e := s.readAs(auth.ContextWithInternalOrigin(memql.ContextWithFreshRead(ctx)), owner, "transcript delivery", call, e)
+	if e != nil || len(rows) == 0 {
+		return nil, e
+	}
+	r := rows[0]
+	d := &transcriptDelivery{ID: memql.BareShortId(rowString(r, "id")), SiteID: memql.BareShortId(rowString(r, "siteId")), OwnerUserID: memql.BareShortId(rowString(r, "ownerUserId")), RoomID: memql.BareShortId(rowString(r, "roomId")), KeyID: memql.BareShortId(rowString(r, "keyId")), Status: rowString(r, "status"), SealedEmail: rowString(r, "sealedEmail"), Attempts: rowInt(r, "attempts"), Parts: rowInt(r, "parts"), RequestedAt: rowTime(r, "requestedAt"), NextAttemptAt: rowTime(r, "nextAttemptAt"), FinishedAt: rowTime(r, "finishedAt"), Version: rowTime(r, "createdAt")}
+	if d.ID != id || d.RoomID == "" || d.KeyID == "" || d.Version.IsZero() || !slices.Contains([]string{"pending", "sent", "captured", "not_sent", "uncertain", "cancelled"}, d.Status) {
+		return nil, accountRefusal("processing_unavailable")
+	}
+	return d, nil
+}
+
+// saveTranscriptDelivery writes a new version of a delivery under a version fence,
+// as saveTranscriptState does. The caller holds the delivery's gate.
+func (s *Store) saveTranscriptDelivery(ctx context.Context, owner string, d *transcriptDelivery, now time.Time) error {
+	if len(d.SealedEmail) > 2048 || d.RequestedAt.IsZero() {
+		return accountRefusal("processing_unavailable")
+	}
+	v := memql.VersionTimeAfter(d.Version, now)
+	args := map[string]any{"stateId": d.ID, "versionTime": versionStamp(v), "siteId": d.SiteID, "roomId": d.RoomID, "keyId": d.KeyID, "status": d.Status, "attempts": d.Attempts, "parts": d.Parts, "requestedAt": versionStamp(d.RequestedAt)}
+	// A version is a whole row, so an omitted optional argument is not carried over from
+	// the previous version: the sealed address is sent even when empty (clearing it is
+	// the point of finishing a send) and a time that no longer applies is sent as nil.
+	args["sealedEmail"] = d.SealedEmail
+	args["nextAttemptAt"], args["finishedAt"] = nil, nil
+	if !d.NextAttemptAt.IsZero() {
+		args["nextAttemptAt"] = versionStamp(d.NextAttemptAt)
+	}
+	if !d.FinishedAt.IsZero() {
+		args["finishedAt"] = versionStamp(d.FinishedAt)
+	}
+	call, e := langparser.RenderCall("saveCallsTranscriptDelivery", args)
+	fence := absent(transcriptDeliveryConcept, d.ID)
+	if !d.Version.IsZero() {
+		fence = at(transcriptDeliveryConcept, d.ID, d.Version)
+	}
+	e = s.writeAs(auth.ContextWithInternalOrigin(ctx), owner, fence, "transcript delivery", call, e)
+	if e == nil {
+		d.Version = v
+	}
+	return e
+}
+
+// transcriptsDue reads one page of the transcripts with work left (query
+// callsTranscriptsDue). The set is small by construction: a state leaves it when it
+// is closed with nothing pending, and a purged transcript's state is deleted. owner
+// is the SITE owner; the per-minute pass iterates sites as Reconcile does.
+func (s *Store) transcriptsDue(ctx context.Context, owner, cursor string) ([]*transcriptState, string, error) {
+	call, e := langparser.RenderCall("callsTranscriptsDue", map[string]any{})
+	if e != nil {
+		return nil, "", accountRefusal("processing_unavailable")
+	}
+	owned, ok := asOwner(auth.ContextWithInternalOrigin(memql.ContextWithFreshRead(ctx)), owner)
+	if !ok {
+		return nil, "", errNoOwner
+	}
+	result, e := s.engine.Execute(memql.ContextWithCursor(memql.ContextWithRootsOnlyRead(owned), cursor), "query "+call)
+	if e != nil {
+		return nil, "", accountRefusal("processing_unavailable")
+	}
+	out, rows, e := accountingInventoryPage(result)
+	if e != nil {
+		return nil, "", accountRefusal("processing_unavailable")
+	}
+	next, e := memql.ResultPageCursor(out)
+	if e != nil {
+		return nil, "", accountRefusal("processing_unavailable")
+	}
+	states := make([]*transcriptState, 0, len(rows))
+	for _, r := range rows {
+		t, e := transcriptStateFromRow(r)
+		if e != nil {
+			return nil, "", e
+		}
+		states = append(states, t)
+	}
+	return states, next, nil
+}
