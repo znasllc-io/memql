@@ -215,17 +215,60 @@ func TestASiteNoOrganizationOwnsAdmitsOnlyAGlobalHolderOfThePart(t *testing.T) {
 	}
 }
 
-func TestAClusterOwnerAndDeveloperAreAdmittedAndAnAdminIsNot(t *testing.T) {
+// TestAClusterOwnerWhoOwnsTheAccountAndAPlacedDeveloperAreAdmittedAndAnAdminIsNot:
+// primary staff are in a client account only when they own it or a
+// membership that counts places them (client approval). The cluster owner
+// owns the account (seedOrganization names them, the single owner a
+// cluster has: the store refuses a second), the developer holds a stored role
+// and a "creator" membership of the account's own group. A placed admin is
+// refused still: the part is the owner's and developer's.
+func TestAClusterOwnerWhoOwnsTheAccountAndAPlacedDeveloperAreAdmittedAndAnAdminIsNot(t *testing.T) {
 	storeID, site := servedStore(t)
-	for _, role := range []auth.Role{auth.RoleOwner, auth.RoleDeveloper} {
-		answer, err := askStatistics(t, personCtx("dbtest-storestats-staff-"+uniq(), role), site, storeID, "7d")
+	for label, ctx := range map[string]context.Context{
+		"the cluster owner who owns the account": ownerCtx(),
+		"a developer placed in the account":      placedStaffCtx(t, site, auth.RoleDeveloper),
+	} {
+		answer, err := askStatistics(t, ctx, site, storeID, "7d")
 		if err != nil || answer["storeId"] != storeID {
-			t.Errorf("a cluster %s was answered %v, %v: want the store's frame", role, answer, err)
+			t.Errorf("%s was answered %v, %v: want the store's frame", label, answer, err)
 		}
 	}
 	read := storeSalesQueries(t)
-	answer, err := askStatistics(t, personCtx("dbtest-storestats-admin-"+uniq(), auth.RoleAdmin), site, storeID, "7d")
-	refusedReadingNothing(t, "a cluster admin", read, answer, err, memql.CodeCapabilityNotHeld)
+	answer, err := askStatistics(t, placedStaffCtx(t, site, auth.RoleAdmin), site, storeID, "7d")
+	refusedReadingNothing(t, "a cluster admin placed in the account", read, answer, err, memql.CodeCapabilityNotHeld)
+}
+
+// TestStaffTheAccountNeverPlacedAreRefusedAndNothingIsRead: a cluster owner
+// who does not own the site's client account, and a developer the account
+// never placed (no membership at all), are refused with the same
+// capability_not_held every other refusal carries, and no store_sales_ table
+// is read.
+func TestStaffTheAccountNeverPlacedAreRefusedAndNothingIsRead(t *testing.T) {
+	storeID, site := servedStore(t)
+	// Hand the account to somebody else: the cluster owner then has no place in it.
+	v, _ := siteAccounts.Load(site)
+	account, _ := v.(string)
+	other := "dbtest-storestats-other-owner-" + uniq()
+	seedRow(t, "v1:identity:user", other, map[string]any{"displayName": "Other owner", "primaryEmail": other + "@example.test",
+		"role": "viewer", "active": true})
+	eng, db := statsEngine(t)
+	if _, err := db.ExecContext(context.Background(), `UPDATE "MemoryNodes" SET payload=jsonb_set(payload,'{ownerUserId}',to_jsonb(?::text)) WHERE concept='v1:accounts:account' AND id=?`,
+		other, "v1:accounts:account:"+account); err != nil {
+		t.Fatal(err)
+	}
+	eng.InvalidateCacheForConcept("v1:accounts:account")
+
+	devID := "dbtest-storestats-unplaced-" + uniq()
+	seedRow(t, "v1:identity:user", devID, map[string]any{"displayName": "Staff", "primaryEmail": devID + "@example.test",
+		"role": string(auth.RoleDeveloper), "active": true})
+	read := storeSalesQueries(t)
+	for label, ctx := range map[string]context.Context{
+		"a cluster owner who does not own the account": ownerCtx(),
+		"a developer the account never placed":         personCtx(devID, auth.RoleDeveloper),
+	} {
+		answer, err := askStatistics(t, ctx, site, storeID, "7d")
+		refusedReadingNothing(t, label, read, answer, err, memql.CodeCapabilityNotHeld)
+	}
 }
 
 func TestACallerWhoIsNotAClusterOwnerGetsAnAnswer(t *testing.T) {
@@ -909,8 +952,12 @@ func TestTheHandlerAndTheEnginesGateAgree(t *testing.T) {
 		{"a writer with no grant", personCtx("dbtest-storestats-w-"+uniq(), auth.RoleWriter), site, storeID, false},
 		{"a reader with no grant", personCtx("dbtest-storestats-r-"+uniq(), auth.RoleReader), site, storeID, false},
 		{"no session", context.Background(), site, storeID, false},
-		{"a cluster owner", personCtx("dbtest-storestats-o-"+uniq(), auth.RoleOwner), site, storeID, true},
-		{"a cluster developer", personCtx("dbtest-storestats-d-"+uniq(), auth.RoleDeveloper), site, storeID, true},
+		// Primary staff are in a client account only when it placed them
+		// (client approval): the cluster owner owns it, the developer holds a
+		// counting membership, and a developer it never placed is refused.
+		{"a cluster owner who owns the organization's account", ownerCtx(), site, storeID, true},
+		{"a cluster developer placed in the organization's account", placedStaffCtx(t, site, auth.RoleDeveloper), site, storeID, true},
+		{"a cluster developer the account never placed", personCtx("dbtest-storestats-d-"+uniq(), auth.RoleDeveloper), site, storeID, false},
 		{"a cluster admin", personCtx("dbtest-storestats-a-"+uniq(), auth.RoleAdmin), site, storeID, false},
 		{"a personal site's owner who holds no part", personCtx(plainOwner, auth.RoleWriter), plainSite, personalStore, false},
 		{"a personal site's owner who holds the part through an organization's group", personCtx(orgHolder, auth.RoleWriter), personal, personalStore, true},
