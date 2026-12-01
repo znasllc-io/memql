@@ -195,3 +195,203 @@ func TestMessageRelayRateAndHandSnapshot(t *testing.T) {
 	t.Logf("Stored JSON max bytes: receipt=%d, counter=%d; conservative accepted-attempt sum=%d (one receipt, two counters), excludes indexes/WAL", receiptMax, rateMax, receiptMax+2*rateMax)
 
 }
+
+// settleMessageBudget returns the shared media server's message budget to the
+// wall clock once a test that moved its own clock ahead is done. The budget's
+// window follows the latest time it has seen and every test here shares one
+// media server, so a test that ended ahead of real time would leave the tests
+// after it filling a window that never turns over.
+func settleMessageBudget(t *testing.T, cw *callWorld) {
+	t.Helper()
+	t.Cleanup(func() {
+		_, _ = cw.db.NewDelete().TableExpr(`"MemoryNodes"`).Where("concept = ?", messageRateConcept).Where("payload->>'scope' = 'server'").Exec(context.Background())
+	})
+}
+
+// A facilitator takes hands in the order they went up. The order is the server's:
+// every seat reads the same times, a refresh keeps them, and raising a raised hand
+// again does not move its holder.
+func TestMessageRelayHandsKeepTheOrderTheyWereRaised(t *testing.T) {
+	cw, host, start, _ := messageFixture(t)
+	if cw == nil {
+		return
+	}
+	settleMessageBudget(t, cw)
+	ctx := context.Background()
+	_, guest, e := cw.join(start.Call.GuestToken, "Guest")
+	require.NoError(t, e)
+	hand := func(sess callrules.Session, raised bool) {
+		t.Helper()
+		state, e := cw.svc.SessionCall(ctx, sess)
+		require.NoError(t, e)
+		q := callrules.MessageRequest{RoomID: state.RoomID, Identity: state.Identity, Sequence: state.Messages.NextSequence, Kind: "hand", Raised: &raised}
+		r, e := cw.svc.Message(ctx, sess, q)
+		require.NoError(t, e)
+		require.Equal(t, "published", r.Status)
+	}
+	before, e := cw.svc.SessionCall(ctx, host)
+	require.NoError(t, e)
+	require.Nil(t, before.Messages.HandRaisedAt, "nobody's hand is up")
+	hand(guest, true)
+	cw.clock.Advance(3 * time.Second)
+	hand(host, true)
+	cw.clock.Advance(2 * time.Second)
+	hand(guest, true) // The guest raises again without lowering.
+	hostView, e := cw.svc.SessionCall(ctx, host)
+	require.NoError(t, e)
+	guestView, e := cw.svc.SessionCall(ctx, guest)
+	require.NoError(t, e)
+	require.Equal(t, hostView.Messages.HandRaisedAt, guestView.Messages.HandRaisedAt, "every seat reads the same order")
+	raised := hostView.Messages.HandRaisedAt
+	require.Len(t, raised, 2)
+	require.EqualValues(t, 3000, raised[hostView.Identity]-raised[guestView.Identity], "the guest was first, by the three seconds between the raises")
+	cw.clock.Advance(time.Second)
+	hand(guest, false)
+	cw.clock.Advance(time.Second)
+	hand(guest, true)
+	hostView, e = cw.svc.SessionCall(ctx, host)
+	require.NoError(t, e)
+	raised = hostView.Messages.HandRaisedAt
+	require.Greater(t, raised[guestView.Identity], raised[hostView.Identity], "lowering and raising again goes to the back")
+	hand(host, false)
+	hostView, e = cw.svc.SessionCall(ctx, host)
+	require.NoError(t, e)
+	require.NotContains(t, hostView.Messages.HandRaisedAt, hostView.Identity)
+}
+
+// A signal is held until its holder lowers it or somebody running the call does.
+// Every seat reads one list, first raised first; a person holds one signal besides
+// a hand; and only a host or the call's facilitator lowers what another person
+// holds, one signal for one person or a set of them for everybody.
+func TestMessageRelaySignalsAndTheFacilitatorsClear(t *testing.T) {
+	cw, host, start, media := messageFixture(t)
+	if cw == nil {
+		return
+	}
+	settleMessageBudget(t, cw)
+	ctx := context.Background()
+	_, ana, e := cw.join(start.Call.GuestToken, "Ana")
+	require.NoError(t, e)
+	_, ben, e := cw.join(start.Call.GuestToken, "Ben")
+	require.NoError(t, e)
+	view := func(sess callrules.Session) callrules.SeatCall {
+		t.Helper()
+		state, e := cw.svc.SessionCall(ctx, sess)
+		require.NoError(t, e)
+		require.NotNil(t, state.Messages)
+		return state
+	}
+	send := func(sess callrules.Session, change func(*callrules.MessageRequest)) (callrules.MessageResult, error) {
+		t.Helper()
+		cw.clock.Advance(time.Second)
+		state := view(sess)
+		q := callrules.MessageRequest{RoomID: state.RoomID, Identity: state.Identity, Sequence: state.Messages.NextSequence}
+		change(&q)
+		return cw.svc.Message(ctx, sess, q)
+	}
+	published := func(sess callrules.Session, change func(*callrules.MessageRequest)) {
+		t.Helper()
+		r, e := send(sess, change)
+		require.NoError(t, e)
+		require.Equal(t, "published", r.Status)
+	}
+	raise := func(sess callrules.Session, signal string) {
+		t.Helper()
+		up := true
+		published(sess, func(q *callrules.MessageRequest) { q.Kind, q.Raised, q.Signal = "signal", &up, &signal })
+	}
+	hand := func(sess callrules.Session) {
+		t.Helper()
+		up := true
+		published(sess, func(q *callrules.MessageRequest) { q.Kind, q.Raised = "hand", &up })
+	}
+	held := func(sess callrules.Session) []string {
+		t.Helper()
+		out := []string{}
+		for _, signal := range view(sess).Messages.Signals {
+			out = append(out, signal.Identity+" "+signal.Signal)
+		}
+		return out
+	}
+	hostID, anaID, benID := view(host).Identity, view(ana).Identity, view(ben).Identity
+
+	require.Empty(t, view(host).Messages.Signals)
+	require.NotNil(t, view(host).Messages.Signals, "an empty list, not a missing one")
+	raise(ana, "yes")
+	raise(ben, "more_time")
+	raise(host, "yes")
+	want := []string{anaID + " yes", benID + " more_time", hostID + " yes"}
+	require.Equal(t, want, held(host), "first raised first")
+	require.Equal(t, want, held(ben), "every seat reads the same list")
+
+	first := view(host).Messages.Signals[0].RaisedAt
+	raise(ana, "yes")
+	require.Equal(t, first, view(host).Messages.Signals[0].RaisedAt, "raising the same signal again keeps its place")
+	raise(ana, "no")
+	require.Equal(t, []string{benID + " more_time", hostID + " yes", anaID + " no"}, held(host), "another signal replaces the first and goes to the back")
+
+	down := false
+	before := view(ben).Messages.SignalSequences[benID]
+	published(ben, func(q *callrules.MessageRequest) { q.Kind, q.Raised = "signal", &down })
+	require.Equal(t, []string{hostID + " yes", anaID + " no"}, held(host))
+	require.Greater(t, view(ben).Messages.SignalSequences[benID], before, "a lowered signal is still that member's newest signal message")
+
+	hand(ana)
+	hand(ben)
+	require.ElementsMatch(t, []string{anaID, benID}, view(host).Messages.Hands)
+	require.Equal(t, []string{hostID + " yes", anaID + " no"}, held(host), "a hand and a signal are held side by side")
+
+	// A guest who runs nothing lowers nobody's signal, and the refusal costs no sequence.
+	next := view(ben).Messages.NextSequence
+	_, e = send(ben, func(q *callrules.MessageRequest) { q.Kind, q.Signals = "clear", []string{"hand"} })
+	require.ErrorContains(t, e, "message_clear_not_allowed")
+	require.Equal(t, next, view(ben).Messages.NextSequence)
+	require.ElementsMatch(t, []string{anaID, benID}, view(host).Messages.Hands)
+
+	// The host calls on Ana and lowers her hand; Ben keeps his place and Ana keeps her answer.
+	anaHandSequence := view(host).Messages.HandSequences[anaID]
+	published(host, func(q *callrules.MessageRequest) { q.Kind, q.Signals, q.Target = "clear", []string{"hand"}, &anaID })
+	require.Equal(t, []string{benID}, view(host).Messages.Hands)
+	require.NotContains(t, view(ana).Messages.HandRaisedAt, anaID)
+	require.Equal(t, anaHandSequence, view(ana).Messages.HandSequences[anaID], "her own sequence is hers; the read is what says the hand is down")
+	require.Equal(t, []string{hostID + " yes", anaID + " no"}, held(ana))
+	var packet callrules.MessagePacket
+	require.NoError(t, json.Unmarshal(media.packets[len(media.packets)-1], &packet))
+	require.Equal(t, "clear", packet.Kind)
+	require.Equal(t, []string{"hand"}, packet.Signals)
+	require.Equal(t, anaID, *packet.Target)
+	require.Equal(t, hostID, packet.Identity)
+
+	// Ana can raise her hand again and it is a new raise.
+	hand(ana)
+	raised := view(host).Messages.HandRaisedAt
+	require.Greater(t, raised[anaID], raised[benID], "she goes behind Ben")
+
+	// The host hands facilitation to Ana. A facilitator who is not a host clears the
+	// answers for everybody, her own and the host's included, and no hand moves.
+	seat, _, e := cw.svc.session(ctx, cw.ref, ana.Token, cw.clock.Now())
+	require.NoError(t, e)
+	_, e = cw.svc.Workflow(ctx, cw.ref, host.Token, callrules.WorkflowRequest{Action: "assign_facilitator", FacilitatorSeatID: seat.SeatID, IdempotencyKey: "signals-to-ana"})
+	require.NoError(t, e)
+	published(ana, func(q *callrules.MessageRequest) { q.Kind, q.Signals = "clear", []string{"yes", "no"} })
+	require.Empty(t, held(host))
+	require.ElementsMatch(t, []string{anaID, benID}, view(ben).Messages.Hands)
+	// Ben, who is neither, is still refused.
+	_, e = send(ben, func(q *callrules.MessageRequest) { q.Kind, q.Signals, q.Target = "clear", []string{"hand"}, &anaID })
+	require.ErrorContains(t, e, "message_clear_not_allowed")
+
+	// Lowering every hand takes the sender's own down too, and a target who holds
+	// nothing or has left changes nothing.
+	hand(host)
+	published(host, func(q *callrules.MessageRequest) { q.Kind, q.Signals = "clear", []string{"hand"} })
+	require.Empty(t, view(ben).Messages.Hands)
+	gone := "nobody-here"
+	published(host, func(q *callrules.MessageRequest) {
+		q.Kind, q.Signals, q.Target = "clear", []string{"hand", "away"}, &gone
+	})
+
+	var receiptMax int
+	require.NoError(t, cw.db.QueryRowContext(ctx, `SELECT COALESCE(max(octet_length(payload->>'receiptData')),0) FROM "MemoryNodes" WHERE concept=?`, messageReceiptConcept).Scan(&receiptMax))
+	require.Less(t, receiptMax, 1024, "a receipt holding a hand and a signal stays inside its stored bound")
+	t.Logf("largest stored receipt: %d bytes", receiptMax)
+}

@@ -140,6 +140,8 @@ func dtoSchema(t reflect.Type) map[string]any {
 				props[field].(map[string]any)["maxItems"] = 16
 			}
 			props["resources"].(map[string]any)["maxItems"] = 8
+			props["category"] = map[string]any{"type": "string", "maxLength": MaxWorkflowCategoryLength, "description": "Optional shelf label for finding the skill, such as one of the built-in catalog's categories. One trimmed line without control characters. It grants nothing and selects no behavior."}
+			props["signals"] = map[string]any{"type": "array", "items": map[string]any{"type": "string", "enum": WorkflowSignalIDs}, "maxItems": len(WorkflowSignalIDs), "uniqueItems": true, "description": "What the people in a call running this skill may signal without speaking. Absent means the raised hand alone; an empty list offers nothing. hand: wants to speak, taken in the order raised. yes, no: an answer to a question asked aloud. done, more_time: progress on a task. help: is stuck. slower: asks the speaker to slow down or repeat. cannot_hear: cannot hear or see what is shared. away: stepped away. flag: marks this moment for a look. A signal grants nothing and moves no step."}
 			props["nodes"].(map[string]any)["maxItems"] = 64
 			props["roles"].(map[string]any)["maxItems"] = 16
 		}
