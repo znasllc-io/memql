@@ -71,7 +71,14 @@ func bookingMail(siteHost, recipient string, b bookingRow, meta pageBookingMetad
 		text += "\nJoin the call: " + confirmation.GuestURL + "\n"
 	}
 	text += "\nPrivate booking details and calendar download: https://" + siteHost + "/book/manage#" + confirmation.ManageToken
-	return email.Message{To: recipient, Subject: action + ": " + b.Title, TextBody: text}
+	message := email.Message{To: recipient, Subject: action + ": " + b.Title, TextBody: text}
+	// A booking confirmation is the invitation a booking guest receives, so a transcribed
+	// meeting carries the same line (design 2026-11-29-transcripts section 2); a cancellation
+	// opens no call and says nothing about one.
+	if confirmation.Status != callrules.BookingCancelled && bookingTranscribed(b) {
+		message = withTranscribedCallLine(message)
+	}
+	return message
 }
 
 // Run after the booking commits and its gates are released. A sender failure can
@@ -111,7 +118,7 @@ func (s *Service) bookingMailStatus(ctx context.Context, site callrules.SiteRef,
 		}
 		return bookingMail(host, addr, b, meta, confirmation), nil
 	}
-	result, err := s.deliverInvitation(ctx, site, b.ID, bookingGate(b.ID), key, authorized, build)
+	result, err := s.deliverInvitation(ctx, invitationMailPolicy, site, b.ID, bookingGate(b.ID), key, authorized, build)
 	if err != nil {
 		return "retryable"
 	}

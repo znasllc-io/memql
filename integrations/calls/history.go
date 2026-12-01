@@ -31,6 +31,16 @@ func historyOrder(t time.Time, id string) string {
 	return t.UTC().Format("2006-01-02T15:04:05.000000000Z") + "|" + id
 }
 
+// historySource is the source a call's history entries are keyed by: its booking when it was
+// booked, else its room. roomHistory and a seat's transcript status (transcriptCallStatus)
+// both derive an entry's id from it, so the session names the very entry History lists.
+func historySource(room roomRow) (kind, source string) {
+	if room.ScheduledCallID != "" {
+		return "booking", room.ScheduledCallID
+	}
+	return "room", room.ID
+}
+
 // A projection is per authenticated key, including an anonymous join's unclaimed
 // guest key. Legacy seats without a key have no personal history. Source rows remain operational authority; no
 // participant name, message, note, credential or media pass is copied here.
@@ -38,15 +48,16 @@ func (s *Service) roomHistory(ctx context.Context, site callrules.SiteRef, key s
 	if room.SiteID != site.SiteID || room.OwnerUserID != site.OwnerUserID {
 		return historyRow{}, callrules.ErrNotFound
 	}
-	kind, source := "room", room.ID
-	if room.ScheduledCallID != "" {
-		kind, source = "booking", room.ScheduledCallID
-	}
+	kind, source := historySource(room)
 	role := "guest"
 	if room.KeyID == key {
 		role = "host"
 	}
 	row := historyRow{SiteID: site.SiteID, OwnerUserID: site.OwnerUserID, AccountID: site.AccountID, KeyID: key, SourceKind: kind, SourceID: source, Title: callTitle(room.Title, room.OpenedAt), CanRename: room.KeyID == key, Role: role, Status: "active", StartedAt: room.OpenedAt, EndedAt: room.EndedAt}
+	// Every key's entry of a transcribed call says so, the guests' too: each of them may be a
+	// reader, and the list asks the transcript only for the entries that carry it
+	// (transcriptSummary). The room's configuration never changes, so neither does this.
+	_, row.Transcribed = roomTranscription(room)
 	if room.KeyID == key {
 		if room.FundingMode == usageMeteredMode {
 			config, err := decodeUsageConfig(room.UsageConfig)
@@ -145,7 +156,10 @@ func (s *Service) upsertHistory(ctx context.Context, row historyRow) (*historyRo
 	if row.AgentHosted == nil {
 		row.AgentHosted = prior.AgentHosted
 	}
-	if equalOptionalCents(prior.CostCents, row.CostCents) && equalHistoryBool(prior.ConfiguredInsights, row.ConfiguredInsights) && equalHistoryBool(prior.ConfiguredResources, row.ConfiguredResources) && equalHistoryBool(prior.AgentHosted, row.AgentHosted) && prior.Title == row.Title && prior.Role == row.Role && prior.Status == row.Status && prior.StartedAt.Equal(row.StartedAt) && prior.EndedAt.Equal(row.EndedAt) {
+	// A transcribed call stays transcribed: a recomputation that lost its room (a booking
+	// entry whose booking row is gone) must not hide a transcript its readers still have.
+	row.Transcribed = row.Transcribed || prior.Transcribed
+	if equalOptionalCents(prior.CostCents, row.CostCents) && equalHistoryBool(prior.ConfiguredInsights, row.ConfiguredInsights) && equalHistoryBool(prior.ConfiguredResources, row.ConfiguredResources) && equalHistoryBool(prior.AgentHosted, row.AgentHosted) && prior.Transcribed == row.Transcribed && prior.Title == row.Title && prior.Role == row.Role && prior.Status == row.Status && prior.StartedAt.Equal(row.StartedAt) && prior.EndedAt.Equal(row.EndedAt) {
 		prior.CanRename = row.CanRename
 		return prior, nil
 	}
@@ -342,7 +356,7 @@ func (s *Service) History(ctx context.Context, sess callrules.Session, req callr
 		if req.Role != "" && row.Role != req.Role || req.Status != "" && row.Status != req.Status || req.Search != "" && !strings.Contains(strings.ToLower(row.Title), req.Search) || !from.IsZero() && row.StartedAt.Before(from) || !to.IsZero() && !row.StartedAt.Before(to) {
 			continue
 		}
-		out.Calls = append(out.Calls, s.historyReply(h, row))
+		out.Calls = append(out.Calls, s.historyAnswer(ctx, h, row))
 		if len(out.Calls) == req.Limit {
 			break
 		}

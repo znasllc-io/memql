@@ -25,6 +25,7 @@ func TestHostActionsNameTheirSeatAndTheirSources(t *testing.T) {
 		{HostLock, false, nil, false},
 		{HostUnlock, false, nil, false},
 		{HostEnd, false, nil, false},
+		{HostStopTranscription, false, nil, false},
 	} {
 		if !IsHostAction(c.action) {
 			t.Errorf("%q is not a host action", c.action)

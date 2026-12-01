@@ -247,3 +247,79 @@ func TestACallSetsUpMediaWhenTheSitesOwnerIsNotInTheAccount(t *testing.T) {
 		require.True(t, unmarked.Version.IsZero(), "an unmarked read found a journal recorded in a client account its owner is not in")
 	})
 }
+
+// TestATranscriptIsKeptOnASiteWhoseOwnerIsNotInTheAccount: a transcribed call on a deployable
+// whose owner its account does not count. A transcript is a record of its site, as every
+// calls row is, so the opening files the transcript state in the site's account, naming the
+// owner, under the same marked borrow the room is created under; and the per-minute pass,
+// which starts from no request, finds the state with the account it records and reads it
+// under that mark. With the account taken off the listing, which is the mark removed by hand,
+// the pass reads nothing of it.
+//
+// The cast is the commerce world's, with its site's owner made primary staff the site's
+// account never placed: a developer by stored role, without the membership of the account's
+// own group the world gives the owner. Account recording is switched on just before the call
+// starts, so every row the call files is recorded in the site's account.
+func TestATranscriptIsKeptOnASiteWhoseOwnerIsNotInTheAccount(t *testing.T) {
+	cw, k, _ := commerceFixture(t, "boundary-transcript")
+	if cw == nil {
+		return
+	}
+	commerceVerified(t, cw, k)
+	ctx := context.Background()
+	_, err := cw.builtin(actorContext(cw.developer, auth.RoleDeveloper), "callsPolicySet", map[string]any{"siteId": cw.site, "processingEnabled": 1})
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, _ = cw.db.NewDelete().TableExpr(`"MemoryNodes"`).Where("concept IN (?)", bun.In([]string{processingConcept, processingReceiptConcept, processingRateConcept, transcriptStateConcept, transcriptSegmentConcept, transcriptDeliveryConcept})).Where("payload->>'siteId' = ?", siteConcept+":"+cw.site).Exec(context.Background())
+	})
+	quoted := commerceDo(t, cw, k, callrules.AccountRequest{Action: "quote_call", ParticipantLimit: 6, DurationMinutes: 30, Insights: true, Transcription: true})
+	require.True(t, quoted.Quote.Transcription, "the quote is not for a transcribed call")
+
+	// The site's owner becomes primary staff outside the site's account.
+	cw.principal(cw.owner, auth.RoleDeveloper)
+	_, err = cw.db.ExecContext(ctx, `DELETE FROM "MemoryNodes" WHERE id = ?`, "v1:identity:groupMembership:acct-"+cw.account+"-"+cw.owner)
+	require.NoError(t, err)
+	for _, concept := range []string{"v1:identity:user", "v1:identity:groupMembership"} {
+		cw.eng.InvalidateCacheForConcept(concept)
+	}
+	recordAccounts(t, cw.eng)
+
+	host := *k.result.Session
+	host.Site.AccountID = cw.account
+	start, err := cw.svc.Start(ctx, host, callrules.StartBody{Name: "Host", Confirm: agreed, QuoteID: quoted.Quote.QuoteID, IdempotencyKey: "boundary-transcript-0001"})
+	require.NoError(t, err)
+	require.Equal(t, callrules.OutcomeAdmit, start.Join.Outcome, "the host was not admitted: %+v", start.Join)
+	room := cw.row(roomConcept, start.Call.ID)
+	require.Equal(t, cw.account, bare(room["accountId"]), "the room is not recorded in the site's account")
+	state := cw.row(transcriptStateConcept, start.Call.ID)
+	require.NotNil(t, state, "the opening filed no transcript state")
+	require.Equal(t, cw.account, bare(state["accountId"]), "the transcript state is not recorded in the site's account")
+	require.Equal(t, cw.owner, bare(state["ownerUserId"]), "the transcript state does not name the site's owner")
+
+	var listed *transcriptState
+	for cursor := ""; listed == nil; {
+		states, _, next, err := cw.svc.store.transcriptsDue(ctx, cursor)
+		require.NoError(t, err)
+		for _, s := range states {
+			if s.RoomID == start.Call.ID {
+				listed = s
+			}
+		}
+		if next == "" {
+			break
+		}
+		cursor = next
+	}
+	require.NotNil(t, listed, "the pass does not list the call's transcript")
+	require.Equal(t, cw.account, listed.AccountID, "the pass's listing does not carry the account the state records")
+	plan, err := cw.svc.closeAndPlan(ctx, listed)
+	require.NoError(t, err)
+	require.NotNil(t, plan, "the pass could not read the transcript under the account its state records")
+	require.Equal(t, cw.account, plan.state.AccountID)
+
+	unmarked := *listed
+	unmarked.AccountID = ""
+	plan, err = cw.svc.closeAndPlan(ctx, &unmarked)
+	require.NoError(t, err)
+	require.Nil(t, plan, "an unmarked borrow read a transcript recorded in a client account its owner is not in")
+}

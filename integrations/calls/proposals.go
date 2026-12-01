@@ -99,6 +99,12 @@ func (s *Service) reviewAgentProposal(ctx context.Context, site callrules.SiteRe
 	if len(parts) != 2 || !callrules.ValidWorkflowID(parts[0]) || !callrules.ValidWorkflowID(parts[1]) || (req.Action != "proposal_review" && req.Action != "proposal_approve" && req.Action != "proposal_reject") {
 		return out, callrules.ErrInvalid
 	}
+	// Only an approval carries the approving person's transcript agreement (design
+	// 2026-11-29-transcripts section 2, "Agents"), and it has the shape of an accepted
+	// notice version; a review or a rejection that names one is malformed.
+	if req.TranscriptNotice != "" && (req.Action != "proposal_approve" || !callrules.ValidTranscriptNotice(req.TranscriptNotice)) {
+		return out, callrules.ErrInvalid
+	}
 	release, err := s.gates(ctx, accountGate(h.row.KeyID), keyGate(h.row.KeyID), delegationGate(parts[0]))
 	if err != nil {
 		return out, err
@@ -174,6 +180,13 @@ func (s *Service) reviewAgentProposal(ctx context.Context, site callrules.SiteRe
 			}
 			d.State.CustomerID, d.State.PaymentMethodID = funds.CustomerID, funds.PaymentMethodID
 		}
+		// THE GRANT'S TRANSCRIPT DECLARATION IS THE APPROVING PERSON'S, never the agent's
+		// (design 2026-11-29-transcripts section 2, "Agents"): the approval step shows the
+		// person the notice and an unticked box, and the approval sets the declaration to
+		// exactly what they agreed to there. A proposal that named one keeps it only when
+		// the person agreed again; one approved without the box loses it, so the agent
+		// stops joining transcribed calls.
+		grant.TranscriptNotice = req.TranscriptNotice
 		d.State.Request = grant
 		d.State.ApprovalRevision++
 		d.State.ApprovalPolicyDigest = callrules.AgentConductDigest

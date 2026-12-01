@@ -330,7 +330,12 @@ func TestOnlyAllowlistedPackagesStampInternalOrigin(t *testing.T) {
 		// for the engine's own reconcileCalls automation at internal origin, refusing
 		// every other caller before it reads (reconcile_db_test.go), and reads the open
 		// rooms through the media servers as the system actor and each room's rows as
-		// the owner the room row names. The REQUEST-DERIVED half is the four operator
+		// the owner the room row names. The transcripts' close-and-send pass
+		// (transcript_delivery.go) is server-initiated the same way: callsTranscriptsDeliver
+		// and callsTranscriptPurged run only for the engine's own deliverCallTranscripts
+		// automation at internal origin (transcript_delivery_db_test.go), read the due
+		// transcript states as the system actor, and each call's rows as the owner its
+		// state names. The REQUEST-DERIVED half is the four operator
 		// builtins, and what each has checked before it stamps differs
 		// (operator_db_test.go holds each):
 		//   - callsTestKeyCreate and callsPolicySet: the part, judged in the named
@@ -355,7 +360,7 @@ func TestOnlyAllowlistedPackagesStampInternalOrigin(t *testing.T) {
 		// counted and never returned, and so are a deployable's custom domains, of which
 		// only the live hostname a booked call's links are built on leaves
 		// (service_db_test.go, schedule_db_test.go).
-		"integrations/calls": "the calls capability -- server-initiated (the media bootstrap at boot) and request-derived: callsTestKeyCreate and callsPolicySet stamp only after the part judged in the site's organization, a person check and the site read under the caller, and write as the site's owner; callsMediaServers stamps only for a cluster owner and reads as the system actor; callsSiteEnable stamps nothing and writes the site under the caller; the calls service stamps to look a presented key, session or link up by its digest on the named deployable as its owner, writes that deployable's calls rows as the owner only once one resolved (a booking only for a session its own key opened, a host control only for a host seat in the call), reads a media server's load as the system actor without returning it, and reads the deployable's custom domains as the system actor for the one live hostname its links are built on; callsReconcile stamps only for the engine's own reconcileCalls automation, reads the open rooms through the media servers as the system actor and writes each room's rows as the owner the room names",
+		"integrations/calls": "the calls capability -- server-initiated (the media bootstrap at boot) and request-derived: callsTestKeyCreate and callsPolicySet stamp only after the part judged in the site's organization, a person check and the site read under the caller, and write as the site's owner; callsMediaServers stamps only for a cluster owner and reads as the system actor; callsSiteEnable stamps nothing and writes the site under the caller; the calls service stamps to look a presented key, session or link up by its digest on the named deployable as its owner, writes that deployable's calls rows as the owner only once one resolved (a booking only for a session its own key opened, a host control only for a host seat in the call), reads a media server's load as the system actor without returning it, and reads the deployable's custom domains as the system actor for the one live hostname its links are built on; callsReconcile stamps only for the engine's own reconcileCalls automation, reads the open rooms through the media servers as the system actor and writes each room's rows as the owner the room names; callsTranscriptsDeliver and callsTranscriptPurged stamp only for the engine's own deliverCallTranscripts automation, read the due transcript states (or one by id) as the system actor and read and write each call's transcript, deliveries and mail receipts as the owner its state names",
 		// component/edge records that it HONOURED a preview grant
 		// (touchSitePreviewGrant, @serverOnly). The edge already reads the
 		// site, the custom domain, the account door, the bound store and the

@@ -46,6 +46,9 @@ func TestMachineRouteDoesNotAcceptHumanSessionOrArbitraryFields(t *testing.T) {
 	}{
 		{"", `{"action":"balance"}`, 401},
 		{"grant." + rig.secrets.guestSession, `{"action":"balance","url":"https://other.example"}`, 400},
+		// Transcription is the call's setting, never an agent's processing consent (design
+		// 2026-11-29-transcripts section 3): a consent naming it is an unknown field.
+		{"grant." + rig.secrets.guestSession, `{"action":"processing_consent","processing":{"roomId":"room","identity":"agent-seat","revision":"0","safety":true,"transcription":true}}`, 400},
 		{"grant." + rig.secrets.guestSession, `{"action":"balance"}`, 200},
 	} {
 		req := httptest.NewRequest(http.MethodPost, "/calls/agent", strings.NewReader(tc.body))

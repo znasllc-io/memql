@@ -467,6 +467,12 @@ var engineGoAsks = map[string]string{
 	// nobody else before this line, runs the same pass the hourly automation
 	// runs, and answers only its report.
 	"github.com/znasllc-io/memql/component/retention.(*Integration).sweep: MaintenanceActor(retireDeclaredConceptVersions)": "after the handler has required a cluster owner",
+	// A call transcript's purge (component/retention calls_transcripts.go), asked for by the
+	// per-minute deliverCallTranscripts automation. The handler admits that automation of
+	// the engine's own tree at internal origin and nothing else before this line, so no
+	// person's request reaches it; it runs the purge the hourly sweep runs, under the room's
+	// gate, and answers only the Callkeys whose removals it purged.
+	"github.com/znasllc-io/memql/component/retention.(*Integration).transcripts: MaintenanceActor(retireDeclaredConceptVersions)": "after the handler has required the engine's own deliverCallTranscripts automation at internal origin",
 	// A missing statistics frame still needs the bound store's installation
 	// state. The handler first admits the caller's sales part, readable site,
 	// storefront kind and exact bound/preview store; this method then reads

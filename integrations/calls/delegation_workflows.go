@@ -8,6 +8,12 @@ import (
 )
 
 func agentRequestScope(r callrules.AgentRequest) string {
+	// A history entry id and a page cursor belong to the transcript action alone, which
+	// requires the id (decision 3 of the transcripts design): any other action carrying
+	// either is malformed, whatever else it names.
+	if r.Action == "transcript" && r.ID == "" || r.Action != "transcript" && (r.ID != "" || r.Cursor != "") {
+		return ""
+	}
 	if r.Action == "message" {
 		if r.Message == nil {
 			return ""

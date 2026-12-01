@@ -19,7 +19,7 @@ func commerceAction(action string) bool {
 	return false
 }
 func validCommerceRequest(r callrules.AccountRequest) bool {
-	if !commerceAction(r.Action) || r.AccountID == "" || len(r.AccountID) > 128 || r.Key != "" || r.ChallengeID != "" || len(r.Credential) != 0 || r.CredentialID != "" || r.Label != "" || r.Plan != "" || r.ParticipantLimit != 0 || r.DurationMinutes != 0 || r.Insights {
+	if !commerceAction(r.Action) || r.AccountID == "" || len(r.AccountID) > 128 || r.Key != "" || r.ChallengeID != "" || len(r.Credential) != 0 || r.CredentialID != "" || r.Label != "" || r.Plan != "" || r.ParticipantLimit != 0 || r.DurationMinutes != 0 || r.Insights || r.Transcription {
 		return false
 	}
 	// Only a gated simulated result carries a tester code. Backing out never

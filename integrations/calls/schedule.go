@@ -749,6 +749,19 @@ func (s *Service) joinBooking(ctx context.Context, site callrules.SiteRef, sess 
 				return callrules.JoinResult{}, held.state(sess, site), accountRefusal("family_guardian_required")
 			}
 		}
+		// The configuration's own refusals, then the transcript agreement (design
+		// 2026-11-29-transcripts section 2), asked before a media room is placed so a
+		// refusal takes no lock and places no room; openRoom asks both again under the
+		// gates. The configuration's come first: a booked call that cannot open
+		// (transcription_unavailable once the site turned processing off) is not one to
+		// agree to. Every first join asks, the booking guest's included: nobody has
+		// agreed to a room that does not exist yet.
+		if e = configuredPolicyAllows(policy, c); e != nil {
+			return refuseJoin(callrules.ReasonOf(e)), held.state(sess, site), e
+		}
+		if e = transcriptConsentAllowed(c, nil, ask.confirm); e != nil {
+			return refuseJoin(callrules.ReasonOf(e)), held.state(sess, site), e
+		}
 		policy.MaxPeople, policy.MaxAgents = c.ParticipantLimit, 0
 	}
 	placed, refused, err := s.placeRoom(ctx, policy)

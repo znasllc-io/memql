@@ -44,6 +44,13 @@ func (s *Service) startConfigured(ctx context.Context, sess callrules.Session, b
 	if err = configuredPolicyAllows(p, c); err != nil {
 		return callrules.StartResult{}, err
 	}
+	// The transcript agreement (design 2026-11-29-transcripts section 2): the host of a
+	// transcribed call agrees at Start like anyone else at a join. Asked before a media
+	// room is placed, so a refused start takes no lock and places no room; openRoom asks it
+	// again under the gates. A replayed start answered above carried it the first time.
+	if err = transcriptConsentAllowed(c, nil, confirm); err != nil {
+		return callrules.StartResult{}, err
+	}
 	if refused, err := s.openRefusal(ctx, h.site, h.row.KeyID, h.row, true); err != nil {
 		// A sibling may have committed after the first operation lookup.
 		if won, e := s.store.roomByID(memql.ContextWithFreshRead(ctx), h.site.OwnerUserID, h.site.AccountID, operation); e == nil && won != nil {

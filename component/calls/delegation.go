@@ -54,6 +54,15 @@ type DelegationRequest struct {
 	MaxDurationMinutes   int                     `json:"maxDurationMinutes,omitempty"`
 	ExpiresAt            time.Time               `json:"expiresAt,omitempty"`
 	Topup                AutoTopupLimit          `json:"topup"`
+	// TranscriptNotice is the transcript notice version the approving person
+	// agreed to on the agent's behalf (design 2026-11-29-transcripts section 2,
+	// "Agents"), as Participation above is its participation declaration: a
+	// delegated start, schedule or join into a transcribed call is refused
+	// without it (transcription_consent_required). On a proposal approval it is
+	// the approving person's own agreement, which replaces whatever the proposal
+	// named (integrations/calls proposals.go). Optional; omitted when empty, so
+	// a grant without it keeps its approval digest.
+	TranscriptNotice string `json:"transcriptNotice,omitempty"`
 }
 
 type DelegationInfo struct {
@@ -99,6 +108,7 @@ type AgentRequest struct {
 	ParticipantLimit  int                       `json:"participantLimit,omitempty"`
 	DurationMinutes   int                       `json:"durationMinutes,omitempty"`
 	Insights          bool                      `json:"insights,omitempty"`
+	Transcription     bool                      `json:"transcription,omitempty"`
 	Resources         bool                      `json:"resources,omitempty"`
 	QuoteID           string                    `json:"quoteId,omitempty"`
 	Title             string                    `json:"title,omitempty"`
@@ -112,15 +122,31 @@ type AgentRequest struct {
 	Seat              string                    `json:"seat,omitempty"`
 	ConfirmationToken string                    `json:"confirmationToken,omitempty"`
 	Acknowledged      bool                      `json:"acknowledged,omitempty"`
+	// ID and Cursor belong to the transcript action alone (design 2026-11-29-transcripts
+	// section 7, decision 3): ID is the history entry of the call in the delegating
+	// Callkey's history (a session's transcript.historyId), Cursor a page's cursor as the
+	// previous page answered it. Any other action carrying either is refused.
+	ID     string `json:"id,omitempty"`
+	Cursor string `json:"cursor,omitempty"`
 }
 
-var DelegationScopes = []string{"read", "join", "host", "schedule", "control", "topup", "skills_read", "skills_write", "skills_control", "resources_read", "resources_publish", "resources_control", "invite", "portraits_write", "processing", "report", "message", "questions", "observations"}
+// DelegationScopes are the capabilities a person may approve for an agent, each on its
+// own. transcripts (decision 3 of the transcripts design) lets the agent read the
+// transcript of a call one of its grant's seats was admitted to, after the transcript
+// closes; no other scope implies it.
+var DelegationScopes = []string{"read", "join", "host", "schedule", "control", "topup", "skills_read", "skills_write", "skills_control", "resources_read", "resources_publish", "resources_control", "invite", "portraits_write", "processing", "report", "message", "questions", "observations", "transcripts"}
 
 func ValidDelegation(r DelegationRequest, now time.Time) bool {
 	if r.PortraitData != "" || !ValidPortraitReference(r.PortraitID, r.PortraitDigest) {
 		return false
 	}
 	if r.Terms == "" || len(r.Terms) > 64 || (r.Participation != "adults_only" && r.Participation != "children_present") || (r.Participation == "children_present" && !r.AuthorityAccepted) {
+		return false
+	}
+	// The transcript declaration is optional (a grant without it simply cannot take
+	// an agent into a transcribed call); one that is present has the shape of an
+	// accepted notice version, so a stored grant always reads back valid.
+	if r.TranscriptNotice != "" && !ValidTranscriptNotice(r.TranscriptNotice) {
 		return false
 	}
 	if r.Action != "create" || r.GrantID != "" || strings.TrimSpace(r.Label) == "" || len([]rune(r.Label)) > 64 || strings.IndexFunc(r.Label, unicode.IsControl) >= 0 || len(r.Scopes) == 0 || len(r.Scopes) > len(DelegationScopes) {
