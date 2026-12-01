@@ -77,9 +77,30 @@ A send requires access to the Email app and permission to update data in
 its organization. Reading a shared campaign or recipient list does not grant
 permission to send. Campaigns, audiences, templates and sending identities
 must belong to the same organization. The worker checks the campaign owner's
-current authority again before each delivery, so revoked membership also
-stops queued work. Test messages and single-recipient sends use the same
-organization permission check.
+current authority again before each delivery, so a client's own person whose
+membership was revoked also stops their queued work. Test messages and
+single-recipient sends use the same organization permission check.
+
+**When the owner is a primary person the organization has removed, or never
+added** (client approval), the email domain's own work goes on, because it is the
+organization's work done in its owner's name and is marked for the organization
+([the client boundary](auth/access-model.md#the-client-boundary)). A campaign's
+send job names the campaign's owner, whoever pressed Send, so the drain still
+sends when somebody in the organization presses Send, and a send the owner queued
+or scheduled before the removal still goes out
+(`TestAClientSendsACampaignWhoseOwnerIsNotInTheAccount`). A series opens its next
+occurrence, a journey keeps enrolling and advancing, and a storefront's welcome is
+still sent (`TestAJourneyASeriesAndAWelcomeKeepRunningWhenTheirOwnerIsNotInTheAccount`).
+Opens and clicks are still counted
+(`TestAnOpenIsCountedWhenItsSenderIsNotInTheAccount`), and a provider's bounce is
+still recorded for a sender who has become a Viewer, left the organization or been
+deactivated (`TestAProviderBounceIsRecordedWhenTheSenderLostTheirPlace`). What one
+person asked for, for themselves, is theirs: a single send they made by hand is not
+retried once they are outside the organization
+(`TestASingleSendMadeByHandIsNotRetriedOnceItsSenderIsOutside`). The owner, in
+their own session, reads none of the organization's campaigns meanwhile. Which
+email functions mark this work and why is the doc comment of
+`ContextWithUnattendedAccount` (`component/auth/unattended.go`).
 
 Sending readiness is checked for the selected organization and sender. The
 operator organization's mailbox status does not enable or block client mail.
@@ -1011,6 +1032,16 @@ The one-click unsubscribe endpoint retains its existing RFC 8058 behavior.
 Confirmation, preferences and unsubscribe share mailbox coordination so
 concurrent choices cannot clear an opt-out in another audience accidentally.
 
+**Links in mail already sent keep working when their sender has left** (client
+approval). A link signs the organization it was sent for, and the page or the
+opt-out acts for that organization's rows in the sender's name, marked for that
+organization, so a sender the organization has removed, or a primary person it
+never added, does not break the recipient's page or their opt-out
+(`TestAnUnsubscribeUpdatesTheRecipientWhenItsSenderIsNotInTheAccount`,
+`TestARecipientsPageOpensWhenItsSenderIsNotInTheAccount`). An unsubscribe link
+from before links carried their organization, signed by such a sender, records no
+opt-out and answers an error page (`TestALegacyLinkOfASenderOutsideIsNotMarked`).
+
 ## Repeating campaigns
 
 Open a campaign and choose **Repeat → Set up repeating sends**. Select the first
@@ -1066,6 +1097,31 @@ Rules aimed at cluster roles use the operational outbox. They require a
 published template and render its HTML and plain text for the current cluster
 recipient. This lane carries no marketing footer, tracking or recipient links;
 it does not permit an arbitrary external address.
+
+**A rule whose owner is not in its organization keeps firing** (client approval).
+A rule runs in the name of the person who turned it on, who is its owner, and
+nothing changes that owner. When the owner is a primary person the organization
+has removed or never added, the rule's own firing is marked for the rule's
+organization, read off the rule by the engine, so it still sends, its breaker
+still records a pause, mail a rate limit held back is still sent, and its
+automation still receives that organization's rows
+(`TestARuleKeepsFiringWhenItsAuthorIsNotInTheAccount`,
+`TestABreakerPauseIsRecordedWhenTheAuthorIsNotInTheAccount`,
+`TestARulesDeferredMailIsStillSentWhenItsOwnerIsNotInTheAccount`,
+`TestARulesAutomationStillReceivesItsAccountsRows`). The mark is the rule's own
+firing only: a call of the fire builtin by anybody else, or by the owner in their
+own signed-in session, reads the rule unmarked and fires nothing they could not
+fire before (`TestOnlyTheRulesOwnFiringIsMarked`). A pack's row message held back
+by a rate limit is sent the same way
+(`TestAPacksDeferredRowMessageIsStillSentWhenItsOwnerIsNotInTheAccount`).
+
+Limits. Only a rule's owner may turn it on, or off and on again, so a rule whose
+owner is outside its organization keeps running in their name and nobody in the
+organization can do either; a Developer the organization placed does not even read
+another developer's rule (`TestSomebodyElseInTheAccountCannotArmARuleWhoseOwnerIsOutside`).
+The owner can still fire their own rule through a borrow that is not their own
+signed-in session, such as their agent. A send made by hand that names a rule is
+retried as the rule's mail. How ownership of a rule should move is not decided.
 
 An email rule fires once, on the replica where its triggering write happened, and
 the limits its runs draw on (10 concurrent runs and the automation execution
@@ -1221,7 +1277,10 @@ stamped from the caller's own actor rather than from an argument, so a
 campaign belongs to whoever made it.
 
 **What the second term buys, and what it deliberately does not.** A cluster
-owner READS every operator's campaigns, and can drive the builtins on them —
+owner READS every operator's campaigns in the primary account and in the client
+accounts that admitted him (client approval: [the client boundary](auth/access-model.md#the-client-boundary)
+takes a client's campaigns away from every primary person that client has not
+added, this term included), and can drive the builtins on them —
 `campaignStartSend`, `campaignPauseSend`, `campaignResumeSend`,
 `campaignScheduleSend`, `campaignStats`, `campaignTestSend` — because each of
 those is gated on "can the caller read the campaign row" and nothing else.
@@ -2254,11 +2313,16 @@ reaches is decided by their own grant (`ResolveAccessGrant`, the resolution the
 row gate uses), never by the list, and a grant that cannot be resolved reaches
 nothing:
 
-- **Staff** — a role at admin rank or above that is not scoped to one
-  organization — reach every organization, and with no `accountIds` their
-  figures also count the facts older than organization attribution, which
-  belong to no organization.
-- **Anyone else** reaches the organizations their groups tie them to.
+- **The cluster acting for itself** (the operator credential, the server's
+  own actors) reaches every organization, and with no `accountIds` its figures
+  also count the facts older than organization attribution, which belong to no
+  organization.
+- **Anyone else** reaches the organizations their grant names: for a member,
+  the organizations their groups tie them to; for primary staff (a role at
+  admin rank or above that is not scoped to one organization), the primary
+  account and the client accounts that admitted them, since client approval,
+  and not the facts that belong to no organization (by construction from the
+  grant, `ResolveAccessGrant`).
 - **An organization outside the caller's reach is dropped, not refused.** A
   member who names only another client's organization gets every figure `null`
   and no `measuredSince`, the answer of somebody who reaches nothing, whether
@@ -2266,10 +2330,11 @@ nothing:
   nothing and reaches nothing.
 
 In the Email app the client control follows the same reach and is drawn only
-when there is a choice: staff choose **All clients** or one organization, a
-person in several organizations **All my clients** or one of theirs, and a
-member of one organization sees no control and reads that organization. The
-control is presentation; the read narrows on the server.
+when there is a choice: a session that reaches every organization chooses
+**All clients** or one organization, a person in several organizations,
+primary staff included, **All my clients** or one of theirs, and a member of
+one organization sees no control and reads that organization. The control is
+presentation; the read narrows on the server.
 
 ### What the rollup reads
 

@@ -387,9 +387,10 @@ group of kind `account` that the caller is also an active member of -- and those
 organization groups; custom groups do not count, because they can cross
 organizations. Anyone else is also offered the cluster's **staff** -- every active
 person whose role is cluster-wide (not scoped to one account) at admin rank or
-above -- by name only (Nov 22 2026). The account tier already counts staff as
-standing members of every account (design D6), and without them a client's
-person could receive files from the primary account but never send one back.
+above -- by name only (Nov 22 2026), so that a client's person who receives files
+from the primary account can send one back. Staff no longer stand in every
+account (client approval), so a file recorded under a client account still goes
+only to staff that account has added ([below](#a-clients-file-stops-at-the-client-boundary)).
 A group share still reaches only that group's real members. Whoever the caller
 is, a group tied to a client account is that client's data: it is offered,
 counted and named only to somebody who may reach that account's rows, which for
@@ -420,6 +421,47 @@ both. A date must be after now and at most **90 days** away; the share's `days`
 is then the whole days to it, rounded up. Ninety days is the longest hand-off
 the team described (a client's campaign assets) and keeps every share, and the
 lists that compare against the clock, short-lived.
+
+### A client's file stops at the client boundary
+
+A file recorded under a client account is that client's data (client approval;
+[the client boundary](auth/access-model.md#the-client-boundary)). The account is
+the one the engine reads off the file's index row and its file row
+(`RecordedAccountOfRow`), never one the share or the request names, and the
+question for each recipient is the one a read of theirs would ask
+(`PersonMayReadRow`; `TestWouldTheBoundaryLetThisPersonReadThisRow`). Every
+question is asked before anything is written, so a refused share leaves nothing
+behind.
+
+- A file that records no account, or only the primary account, is shared as
+  before (`TestAFileOfNoClientAccountIsSharedAsBefore`).
+- A direct share of a client's file with a primary person that account has not
+  added is refused, naming them (`TestADirectShareOfAClientsFileWithSomebodyOutsideIsRefusedBeforeAnythingIsWritten`).
+- A group share leaves such a member out, and is refused when nobody is left
+  (`TestAGroupShareLeavesOutTheMemberWhoIsNotInTheAccount`,
+  `TestAGroupShareWithNobodyInTheAccountIsRefusedWithNothingWritten`). Renewing it
+  ends the notice of a member the account removed since
+  (`TestARenewedGroupShareEndsTheNoticeOfAMemberTheAccountRemoved`).
+- A read that fails refuses the whole share
+  (`TestAFailedReadRefusesTheShareWithNothingWritten`).
+- A Viewer of the account receives it: each recipient's notice is the server's
+  bookkeeping in their name, filed under the file's account and marked as
+  unattended work for it (`TestAViewerOfTheAccountReceivesTheShare`).
+- Opening the file, and saving a copy, ask again, so a recipient the account
+  removes is refused from their next open. Their notice stays listed until the
+  share ends (`TestASharedFileStopsOpeningWhenItsRecipientLeavesTheAccount`).
+
+Nobody the boundary does not judge is refused anything new here: a client's own
+people and the cluster acting for itself share and open as before.
+
+Limits. Once account recording is on, a primary person outside a client account
+cannot share a file of their own that is recorded there, because the new share
+row would be filed under that account; renewing a share they made earlier still
+works (not tested). An explicit share does not cross the boundary as the
+account's consent for one file; whether it should is for the owner to decide.
+Every share, and every open or save of a shared file, reads both rows' accounts,
+then each recipient's stored role and, for a primary recipient, where they are
+placed: not measured at a large installation's size.
 
 ### The rows
 
@@ -493,6 +535,11 @@ lookup), and `librarySaveSharedCopy` uses the same resolver,
    not archived.
 4. The blob key is held to the **sharer's** `library/{owner}/` prefix
    (`core/librarykey`) before a byte is read.
+5. The caller must be somebody the client boundary lets read the file, asked of
+   the two rows as the engine records them
+   ([above](#a-clients-file-stops-at-the-client-boundary);
+   `TestSharedFileRowsAskTheBoundaryAboutTheRowsAsTheEngineRecordsThem`,
+   `TestTheDownloadRoutesEngineAdapterAsksTheEnginesClientBoundary`).
 
 Any failure is the route's ordinary `404`. A shared read serves the current
 version only: `?version=` is a `404` too.

@@ -4,8 +4,37 @@ import { useOsConnection } from "../../live/connection";
 import { notifyGrantWritten } from "../../system/roles";
 import { flatten } from "../../kit/rows";
 
-export interface AccountPerson { id: string; name: string; email: string; role: string; apps: string[] }
-export interface AccountAccess { invitations?: { id: string; email: string; expiresAt: string; groupIds: string[] }[]; accountId: string; ownerUserId: string; primary: boolean; actorRole: string; clusterOwner: boolean; assignsApps: boolean; revision: string; apps: string[]; people: AccountPerson[]; candidates: AccountPerson[]; groups: { id: string; name: string; kind: string; apps: string[]; userIds: string[] }[] }
+/** How a primary person came to be in a client account (the roster's `placedBy`):
+ * its owner, the three places the engine writes for a recorded reason, or a
+ * membership the account approved. */
+export type PlacedBy = "owner" | "added" | "transfer" | "creator" | "boundary";
+export interface AccountPerson {
+  id: string; name: string; email: string; role: string; apps: string[];
+  /** Their cluster role is unscoped at admin rank or above: primary staff. */
+  primaryStaff?: boolean;
+  /** On a client account, how a primary person came to be in it. */
+  placedBy?: PlacedBy;
+  /** For `added`, the name of the person whose approval placed them. */
+  placedByName?: string;
+}
+export interface AccountAccess {
+  invitations?: { id: string; email: string; expiresAt: string; groupIds: string[] }[]; accountId: string; ownerUserId: string; primary: boolean;
+  /** The role this account gave the reader, "" for somebody it has not added. */
+  actorRole: string; clusterOwner: boolean; assignsApps: boolean; revision: string; apps: string[]; people: AccountPerson[]; candidates: AccountPerson[]; groups: { id: string; name: string; kind: string; apps: string[]; userIds: string[] }[];
+  // Where the reader stands and what the engine accepts from them, computed by
+  // the engine for this reader (component/memql/account_access.go, roster), so
+  // the screen offers exactly those controls. A node of the previous release
+  // sends none of them while a deploy rolls; the screen then reads the role,
+  // as that release did.
+  /** The account has the reader in it. */
+  inAccount?: boolean;
+  /** The reader manages its people: Admin and above in it. */
+  canManageMembers?: boolean;
+  /** The reader is shown its people, groups and invitations. */
+  seesPeople?: boolean;
+  /** The reader may hand the account to a new owner. */
+  canTransfer?: boolean;
+}
 
 export function accountAccessCall(name: "accountAccess" | "accountAccessUpdate", args: Record<string, unknown>): string {
   return `builtin ${name}(${Object.entries(args).filter(([, value]) => value !== undefined).map(([key, value]) => `${key}: ${renderMemQLValue(value)}`).join(", ")})`;

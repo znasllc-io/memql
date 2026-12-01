@@ -17,6 +17,18 @@ moment no other credential can cover.
 
 It is the highest-privilege credential in the system. Treat it accordingly.
 
+**It stays outside the client boundary, on purpose** (client approval design
+2026-11-28, step 1). Primary staff reach only the primary account and the client
+accounts that added them; the operator credential acts for no person, so the
+boundary never judges it, and it reaches every account's rows, exports, moves
+and decisions as the cluster acting for itself does. It is how the cluster is
+operated, and anybody holding the key is as powerful as somebody holding the
+database password: a client's data is protected from it by keeping the key
+secret, not by any rule. This is stated, not solved
+([the client boundary](access-model.md#the-client-boundary);
+`TestWhoTheBoundaryJudges`, `TestTheClusterActingKeepsEveryAccount`,
+`TestOnlyAnAccountsOwnerOrDevelopersHandleItInBulk`).
+
 Interceptor: `component/grpc/operator_stream_interceptor.go`, wired on all
 three interceptor paths in `app/transport.go`.
 

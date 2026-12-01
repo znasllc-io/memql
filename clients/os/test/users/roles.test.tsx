@@ -289,7 +289,7 @@ describe("proposing a slot on the ladder", () => {
     fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Field engineer" } });
     await readTheBar(); await click(screen.getByRole("button", { name: "Next" }));
     chooseOption(screen.getByRole("combobox", { name: "Authority" }), "Above Developer");
-    expect(await screen.findByText(/A cluster role at this level can reach every account/)).toBeTruthy();
+    expect(await screen.findByText(/A cluster role at this level works in the primary account, and in a client account only once that account adds the person/)).toBeTruthy();
     expect(screen.queryByLabelText("Rank")).toBeNull();
     view.unmount();
   });

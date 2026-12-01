@@ -66,7 +66,8 @@ export function accountGroupOf(accountId: string, groups: readonly GroupRow[]): 
  * Whether the rail has been answered enough to send.
  *
  * THE ADDRESS AND THE ROLE, AND NOT THE GROUPS. Inviting somebody into no
- * group is the ordinary case -- staff join every account's group by rule and
+ * group is the ordinary case -- a primary person holds the primary account by
+ * their role and joins a client account only when that account adds them, and
  * an ordinary colleague may belong to none -- so requiring one would make the
  * common invitation impossible.
  */

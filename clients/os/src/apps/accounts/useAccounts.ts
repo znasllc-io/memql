@@ -413,11 +413,12 @@ const EMPTY_PEOPLE: AccountPeople = {
  * groups is one person, and "5 in 2 groups" for three people would be a number
  * this window invented.
  *
- * IT DOES NOT COUNT THE STANDING STAFF, and that is the honest answer rather
- * than a gap. Developer rank and above are members of every account's group by
- * RULE, with no rows anywhere -- so adding them would mean this band deciding
- * who the cluster's staff are, on a screen about a client. The Users app says
- * the rule where it belongs, on the group's own page.
+ * IT COUNTS ONLY ROWS, and that is the honest answer rather than a gap. Until
+ * client approval (step 1) the cluster's operators stood in every account's
+ * group by RULE, with no rows, and this band rightly left them out. Nobody
+ * stands in a client's group by rule now: a primary person is in a client
+ * account only where its own rows place them, which the account's People tab
+ * shows with how they came in (AccountAccessEditor).
  *
  * A REFUSAL IS NOT A ZERO, the ledger's standing rule: the reads carry
  * `@requiresRank("admin")`, so below that the band prints the server's sentence

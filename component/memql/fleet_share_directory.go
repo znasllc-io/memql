@@ -159,8 +159,10 @@ func (e *MemQLEngine) shareDirectoryFor(ctx context.Context, accountGroupsOnly b
 		entry  shareEntry
 		active bool
 		// staff: a cluster-wide (not account-scoped) role at admin rank or
-		// above -- the people the account tier already counts as standing
-		// members of every account (rowauthz_account.go, design D6).
+		// above -- the primary staff the account tier counted as standing
+		// members of every account until client approval (design D6), and who
+		// now reach the primary account and the client accounts that admitted
+		// them (rowauthz_account.go, client_boundary.go).
 		staff bool
 	}
 	people := map[string]person{}
@@ -330,13 +332,16 @@ func (e *MemQLEngine) shareDirectoryFor(ctx context.Context, accountGroupsOnly b
 	// THE PRIMARY ACCOUNT'S STAFF, for a Library share (Jesús, Nov 22 2026).
 	// A client's person is in their own organization's group and nobody else's,
 	// so without this they could receive files from ZNAS but never send one
-	// back. The engine already treats the cluster's staff as standing members
-	// of every account, as a RULE rather than membership rows (design D6,
-	// rowauthz_account.go): rows drift, and nobody can place an owner in a
-	// group by hand (a target must rank strictly below whoever adds them).
-	// José's picture on the Nov 20 call is the same one: the primary account
-	// is the outer bubble every client account sits inside. So a Library
-	// share also offers every active staff person, by name only. Only people:
+	// back. Staff were standing members of every account by rule until client
+	// approval (design D6); they no longer are, and a file recorded under a
+	// client account is still shared only with staff that account admitted
+	// (PersonMayReadRow, integrations/library/share.go). Offering them here by
+	// name is what lets a client's person send a file back at all: nobody can
+	// place an owner in a group by hand (a target must rank strictly below
+	// whoever adds them). José's picture on the Nov 20 call is the same one:
+	// the primary account is the outer bubble every client account sits
+	// inside. So a Library share also offers every active staff person, by
+	// name only. Only people:
 	// a group share still reaches the group's real members (dir.members), and
 	// Fleet's machine lending and API-key lending (accountGroupsOnly false)
 	// are unchanged.
