@@ -182,6 +182,7 @@ require (
 	github.com/znasllc-io/memql/component/language/dslclause v0.0.0 // indirect
 	github.com/znasllc-io/memql/component/metrics v0.0.0
 	github.com/znasllc-io/memql/component/provenance v0.0.0 // indirect
+	github.com/znasllc-io/memql/component/retention v0.0.0
 	github.com/znasllc-io/memql/docs v0.0.0 // indirect
 	github.com/znasllc-io/memql/integrations/email v0.0.0
 	go.opentelemetry.io/otel v1.45.0 // indirect
@@ -289,3 +290,5 @@ replace github.com/znasllc-io/memql/component/healing => ../component/healing
 replace github.com/znasllc-io/memql/component/frontdoor => ../component/frontdoor
 
 replace github.com/znasllc-io/memql/component/server => ../component/server
+
+replace github.com/znasllc-io/memql/component/retention => ../component/retention
