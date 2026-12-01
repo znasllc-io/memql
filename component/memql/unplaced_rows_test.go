@@ -3,8 +3,10 @@ package memql
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
+	"unicode"
 
 	"github.com/stretchr/testify/require"
 
@@ -145,7 +147,10 @@ func TestTheLoweredRuleHasTheStatedShape(t *testing.T) {
 	})
 	reader := bareActorCtx(&auth.AccessContext{UserId: "u", Role: auth.Role("viewer")})
 	recordsAnAccount := &accountScopeMatch{field: accountField, everyAccount: true}
-	notJudgedYet := &ComparisonExpression{Field: FieldReference{Raw: "createdAt", Parts: []string{"createdAt"}}, Operator: OpGe, Value: "2026-11-01T00:00:00Z"}
+	// The cut is the pass's time less the job's own late-commit slack: the job
+	// reads the rows of that minute again on its next pass, so it has not
+	// judged them yet (unplacedCut).
+	notJudgedYet := &ComparisonExpression{Field: FieldReference{Raw: "createdAt", Parts: []string{"createdAt"}}, Operator: OpGe, Value: vt.Add(-assignmentLateCommitSlack).Format(time.RFC3339Nano)}
 	noAccountOrFresh := &LogicalExpression{Op: LogicalOr, Left: recordsAnAccount, Right: notJudgedYet}
 	always := &constantBoolExpression{value: true}
 
@@ -193,6 +198,8 @@ func TestTheRowHalfAnswersTheStatedVerdicts(t *testing.T) {
 		fresh bool
 	}{
 		{"written before the job's last look", vt.Add(-time.Hour), false},
+		{"written just before the slack the job reads again", vt.Add(-assignmentLateCommitSlack - time.Second), false},
+		{"written within the slack the job reads again", vt.Add(-assignmentLateCommitSlack / 2), true},
 		{"written at the job's last look", vt, true},
 		{"written after the job's last look", vt.Add(time.Minute), true},
 		{"of unknown age", time.Time{}, false},
@@ -316,4 +323,176 @@ func TestOnlyThePrimaryAccountNamesThePrimaryOwner(t *testing.T) {
 	require.Equal(t, "po", primaryOwnerFrom(row("self", named), users), "the primary account by its bare id")
 	require.Empty(t, primaryOwnerFrom(row(conceptAccount+":client", named), users), "a client account's owner is not the primary owner")
 	require.Empty(t, primaryOwnerFrom(memorynodes.MemoryNode{}, users), "no row")
+}
+
+// THE READ PATH (Task D2), without a database: where the node is AND-ed, which
+// kind of node it is, the fold, and the cache term.
+
+// unplacedNodeFor is the rule's node for concept in a tree, or nil.
+func unplacedNodeFor(expr ExpressionNode, concept string) *AccountScopeExpression {
+	switch n := expr.(type) {
+	case *AccountScopeExpression:
+		if n.UnplacedConcept == concept {
+			return n
+		}
+	case *LogicalExpression:
+		if found := unplacedNodeFor(n.Left, concept); found != nil {
+			return found
+		}
+		return unplacedNodeFor(n.Right, concept)
+	case *NotExpression:
+		return unplacedNodeFor(n.Target, concept)
+	}
+	return nil
+}
+
+func TestTheRuleNodeIsAndedOntoEveryBoundReadOfARuledKind(t *testing.T) {
+	if _, err := LoadUnifiedConcepts(nil); err != nil {
+		t.Fatalf("LoadUnifiedConcepts: %v", err)
+	}
+	authored := func() ExpressionNode {
+		return &ComparisonExpression{Field: FieldReference{Raw: "payload.name", Parts: []string{"payload", "name"}}, Operator: OpEq, Value: "x"}
+	}
+	for _, tc := range []struct {
+		concept string
+		node    bool
+		why     string
+	}{
+		{"v1:library:folder", true, "a ruled kind on the owned tier"},
+		{"v1:campaigns:sendJob", true, "a ruled kind on the cluster-owner tier"},
+		{"v1:common:attachment", true, "a ruled kind that declares no tier"},
+		{"v1:skills:skill", false, "shared"},
+		{"v1:platform:site", false, "stated"},
+		{"v1:cluster:node", false, "cluster-wide"},
+	} {
+		plan := &QueryPlan{Root: authored(), BoundConcept: tc.concept}
+		require.NoError(t, enforceRowAuthzOnPlan(plan))
+		require.Equal(t, tc.node, unplacedNodeFor(plan.Root, tc.concept) != nil, "%s (%s): the rule's node", tc.concept, tc.why)
+		require.Equal(t, tc.node, treeHasUnplacedRule(plan.Root), "%s: treeHasUnplacedRule", tc.concept)
+		// The node is AND-ed and never OR-ed: from the root down to it every
+		// operator is an AND, so it can only take away.
+		if tc.node {
+			require.True(t, onlyAndsAbove(plan.Root, unplacedNodeFor(plan.Root, tc.concept)), "%s: the node is a conjunct of the read", tc.concept)
+		}
+	}
+	// A kind that declares no tier keeps RowAuthzInjected off, so its shared
+	// cache entries stay shared (the actor is not folded into its key).
+	plan := &QueryPlan{Root: authored(), BoundConcept: "v1:common:attachment"}
+	require.NoError(t, enforceRowAuthzOnPlan(plan))
+	require.False(t, plan.RowAuthzInjected)
+	folder := &QueryPlan{Root: authored(), BoundConcept: "v1:library:folder"}
+	require.NoError(t, enforceRowAuthzOnPlan(folder))
+	require.True(t, folder.RowAuthzInjected, "a declared tier still folds the actor in")
+}
+
+// onlyAndsAbove reports whether target sits under nothing but ANDs in expr.
+func onlyAndsAbove(expr ExpressionNode, target ExpressionNode) bool {
+	if expr == target {
+		return true
+	}
+	n, ok := expr.(*LogicalExpression)
+	if !ok || n.Op != LogicalAnd {
+		return false
+	}
+	return onlyAndsAbove(n.Left, target) || onlyAndsAbove(n.Right, target)
+}
+
+func TestTheRuleNodeIsItsOwnKindOfNode(t *testing.T) {
+	node := &AccountScopeExpression{UnplacedConcept: "v1:notes:note"}
+	require.True(t, treeHasUnplacedRule(node))
+	require.True(t, treeHasUnplacedRule(&LogicalExpression{Op: LogicalAnd, Left: &constantBoolExpression{value: true}, Right: &NotExpression{Target: node}}),
+		"found under a logical node and a negation, as the other account nodes are")
+	require.False(t, treeHasAccountScope(node), "it is not the account grant: the grant's cache terms are not paid for it")
+	require.False(t, treeHasClientBoundary(node), "nor the client boundary")
+	require.False(t, treeHasUnplacedRule(&AccountScopeExpression{ContentConcept: "v1:notes:note"}))
+	require.False(t, treeHasUnplacedRule(&AccountScopeExpression{Field: accountField}))
+}
+
+func TestTheRuleFoldsForAReadPinnedToTheCaller(t *testing.T) {
+	vt := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	e := unplacedTestEngine(t, &unplacedRowState{
+		verifiedThrough: map[string]time.Time{"v1:notes:note": vt, "v1:common:attachment": vt},
+		primaryOwner:    "po",
+	})
+	reader := bareActorCtx(&auth.AccessContext{UserId: "u", Role: auth.Role("viewer")})
+	owner := func(field, value string) ExpressionNode {
+		return &ComparisonExpression{Field: FieldReference{Raw: "payload." + field, Parts: []string{"payload", field}}, Operator: OpEq, Value: value}
+	}
+	read := func(filter ExpressionNode, concept string) ExpressionNode {
+		return &LogicalExpression{Op: LogicalAnd, Left: filter, Right: &AccountScopeExpression{UnplacedConcept: concept}}
+	}
+	lowered := func(expr ExpressionNode) ExpressionNode {
+		return e.lowerAccountScope(reader, expr).(*LogicalExpression).Right
+	}
+	always := &constantBoolExpression{value: true}
+
+	for _, spelling := range []string{"u", conceptIdentityUser + ":u"} {
+		require.Equal(t, always, lowered(read(owner("ownerUserId", spelling), "v1:notes:note")),
+			"a read that requires the owner field to be the caller (%s) returns only the caller's own rows, which the owner arm admits", spelling)
+	}
+	require.Equal(t, always, lowered(read(&ComparisonExpression{Field: FieldReference{Raw: "payload.ownerUserId", Parts: []string{"payload", "ownerUserId"}}, Operator: OpIn, Value: []any{"u", conceptIdentityUser + ":u"}}, "v1:notes:note")),
+		"a membership naming only the caller's spellings")
+	for name, filter := range map[string]ExpressionNode{
+		"another owner":                 owner("ownerUserId", "other"),
+		"the caller beside another":     &ComparisonExpression{Field: FieldReference{Raw: "payload.ownerUserId", Parts: []string{"payload", "ownerUserId"}}, Operator: OpIn, Value: []any{"u", "other"}},
+		"the caller under an OR":        &LogicalExpression{Op: LogicalOr, Left: owner("ownerUserId", "u"), Right: owner("title", "x")},
+		"another field naming the user": owner("title", "u"),
+	} {
+		require.IsType(t, &LogicalExpression{}, lowered(read(filter, "v1:notes:note")), "%s: not folded, the rule stands", name)
+	}
+	require.IsType(t, &LogicalExpression{}, lowered(read(owner("uploadedBy", "u"), "v1:common:attachment")),
+		"a kind with no owner arm is never folded: its leftovers are not the caller's however the read is pinned")
+}
+
+func TestTheCacheTermNamesWhatTheRuleCutsBy(t *testing.T) {
+	vt := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	state := &unplacedRowState{
+		verifiedThrough: map[string]time.Time{"v1:notes:note": vt, "v1:library:folder": vt.Add(time.Hour), "v1:skills:skill": vt},
+		primaryOwner:    "po",
+	}
+	e := unplacedTestEngine(t, state)
+	reader := func() context.Context {
+		return contextWithAccountScopeMemo(bareActorCtx(&auth.AccessContext{UserId: "u", Role: auth.Role("viewer")}), e)
+	}
+	tree := func(concepts ...string) ExpressionNode {
+		var expr ExpressionNode = &constantBoolExpression{value: true}
+		for _, concept := range concepts {
+			expr = &LogicalExpression{Op: LogicalAnd, Left: expr, Right: &AccountScopeExpression{UnplacedConcept: concept}}
+		}
+		return expr
+	}
+	cut := func(at time.Time) string { return unplacedCut(at).Format(time.RFC3339Nano) }
+
+	require.Equal(t, "bound;v1:library:folder="+cut(vt.Add(time.Hour))+";v1:notes:note="+cut(vt),
+		e.unplacedFingerprint(reader(), tree("v1:notes:note", "v1:library:folder", "v1:notes:note")),
+		"a reader the rule binds: each ruled kind of the tree once, sorted, with the cut its SQL compares")
+	require.Equal(t, "bound", e.unplacedFingerprint(reader(), tree()),
+		"a tree with no ruled kind still names a reader the rule binds: the rows an expansion reaches are decided per reader")
+	require.Equal(t, "bound", e.unplacedFingerprint(reader(), tree("v1:skills:skill", "v1:work:goal")),
+		"a kind the rule does not cover, and a ruled kind with no finished pass, add nothing")
+
+	for name, ctx := range map[string]context.Context{
+		"the primary owner": contextWithAccountScopeMemo(ownSessionContext(t, context.Background(), "po", auth.RoleOwner), e),
+		"the cluster":       contextWithAccountScopeMemo(auth.ContextWithSystemActor(context.Background(), "x"), e),
+	} {
+		require.Empty(t, e.unplacedFingerprint(ctx, tree("v1:notes:note")), "%s: no term, so its keys are main's", name)
+	}
+	require.Empty(t, unplacedTestEngine(t, &unplacedRowState{verifiedThrough: map[string]time.Time{"v1:skills:skill": vt}}).unplacedFingerprint(reader(), tree("v1:notes:note")),
+		"no ruled kind in force anywhere: no term")
+	e.SetAccountStampingEnabled(false)
+	require.Empty(t, e.unplacedFingerprint(reader(), tree("v1:notes:note")), "a node that applies no rule: no term")
+}
+
+// The SQL twin of a blank account trims exactly the runes strings.TrimSpace
+// removes, which accountValueIsTied asks (D1's concern 7). The database test
+// TestAnAccountOfWhitespaceIsNoAccountInSqlAsInGo checks the SQL itself.
+func TestTheBlankRunesAreTheOnesTrimSpaceRemoves(t *testing.T) {
+	require.Empty(t, strings.TrimSpace(accountBlankRunes))
+	for r := rune(0); r <= unicode.MaxRune; r++ {
+		if r >= 0xD800 && r <= 0xDFFF {
+			continue // a surrogate is not a rune a string holds
+		}
+		trimmed := strings.TrimSpace(string(r)) == ""
+		require.Equal(t, trimmed, strings.ContainsRune(accountBlankRunes, r), "U+%04X", r)
+	}
 }
