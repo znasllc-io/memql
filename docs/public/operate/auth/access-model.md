@@ -1316,7 +1316,8 @@ in the account.
 #### The limit
 
 **Inside a client account the role the account gave binds a primary person, and their
-primary rank adds nothing.** The account's app list and their app assignment do not
+primary rank adds nothing**, the owner role's operator records apart
+([Which rows](#which-rows)). The account's app list and their app assignment do not
 bind them: a placed primary Developer opens every app their cluster role holds, even
 in an account whose list is empty, while a Viewer holds no verb but `read`
 (`TestAPlacedPrimaryDeveloperOpensWhatTheirClusterRoleHolds`,
