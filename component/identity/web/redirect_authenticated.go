@@ -72,7 +72,8 @@ func (s *Server) SetMintSSOAuthCode(fn MintSSOAuthCodeFunc) {
 //
 // This is the "is the user signed in?" probe. It used to be purely
 // in-memory, and its own comment invited the layering that memql#4306
-// added: it now also asks whether the session has been REVOKED.
+// added: it now also asks whether the session still STANDS (not revoked,
+// its person active, its token not older than the person's last role change).
 func (s *Server) hasValidSession(r *http.Request) bool {
 	return s.sessionClaims(r) != nil
 }
@@ -95,9 +96,16 @@ func (s *Server) hasValidSession(r *http.Request) bool {
 // without closing this one would leave "sign out everywhere" reassuring and
 // wrong for the remaining life of an access token.
 //
-// The read fails open, exactly as requireUser's does -- see sessionRevoked.
-// A signed, unexpired token stays usable when the row cannot be read, because
-// the alternative is a database blip signing everybody out.
+// It asks sessionStanding, as requireUser does, and reads the session by the
+// token's `sid`. It used to hash the cookie and look the row up by that hash,
+// which matched the cookie stamped at sign-in and no refreshed bearer.
+//
+// ANY failed check answers "not signed in" here, the unreadable case
+// included. This probe's only consequence is whether the sign-in form is
+// skipped, so declining to skip it is the safe reading of "could not tell":
+// the person sees the form, no cookie is touched, and nothing is minted on
+// the strength of a session nobody could check. It used to fail open, which
+// made the escalation above reachable whenever the read failed.
 func (s *Server) sessionClaims(r *http.Request) *identity.AccessTokenClaims {
 	// userIssuer, not meTokens alone: a binary may wire only the passkey
 	// /me surface (memql#3409), and a signed-in probe that ignores that
@@ -115,7 +123,7 @@ func (s *Server) sessionClaims(r *http.Request) *identity.AccessTokenClaims {
 	if err != nil {
 		return nil
 	}
-	if s.sessionRevoked(r, raw) {
+	if err := s.sessionStanding(r.Context(), claims); err != nil {
 		return nil
 	}
 	return claims

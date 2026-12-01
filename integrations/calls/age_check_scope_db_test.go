@@ -773,7 +773,19 @@ func TestSkillsNeedTheAgeCheckOnlyWhenTheyRequireIt(t *testing.T) {
 	// The catalog reports the effective requirement, computed on read.
 	catalog := workflowDo(t, cw, k, callrules.WorkflowRequest{Action: "catalog"}).Catalog
 	require.NotEmpty(t, catalog)
-	require.Equal(t, map[string]bool{"supervised-learning:1": true, "wildlife-watch:1": true, "design-critique:1": true}, marked(catalog))
+	// The catalog's skill versions that declare a source slot, give a step
+	// resourceIds or name a supervisor (WorkflowNeedsAdultVerification): the
+	// three of the age check's own design, and the eight catalog versions that
+	// arrived with the 48 catalog skills (main 1ae4d0849), each for one of
+	// those reasons.
+	catalogNeeding := map[string]bool{
+		"supervised-learning:1": true, "supervised-learning:2": true,
+		"wildlife-watch:1": true, "wildlife-watch:2": true,
+		"design-critique:1": true, "design-critique:2": true,
+		"demonstration:2": true, "camera-check:1": true, "camera-patrol:1": true,
+		"watch-shift:1": true, "alarm-check:1": true,
+	}
+	require.Equal(t, catalogNeeding, marked(catalog))
 
 	// One authored skill declares the requirement; another leaves the field false
 	// but has a supervisor step, so it is saved, published, listed and stored with
@@ -801,7 +813,8 @@ func TestSkillsNeedTheAgeCheckOnlyWhenTheyRequireIt(t *testing.T) {
 
 	// The facilitator's options are summaries without steps; each carries the
 	// value computed from its full definition.
-	needing := map[string]bool{"supervised-learning:1": true, "wildlife-watch:1": true, "design-critique:1": true, "agecheck-declared:1": true, "agecheck-supervised:1": true}
+	needing := maps.Clone(catalogNeeding)
+	needing["agecheck-declared:1"], needing["agecheck-supervised:1"] = true, true
 	options := workflowDo(t, cw, k, callrules.WorkflowRequest{Action: "facilitator_options"}).Catalog
 	require.Len(t, options, len(catalog)+3)
 	for _, d := range options {

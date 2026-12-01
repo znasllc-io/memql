@@ -259,10 +259,13 @@ func (s *Server) handleRefreshTokenGrant(w http.ResponseWriter, r *http.Request,
 		case errors.Is(err, refresh.ErrSessionNotFound),
 			errors.Is(err, refresh.ErrSessionRevoked),
 			errors.Is(err, refresh.ErrSessionExpired),
-			errors.Is(err, refresh.ErrTokenMismatch):
-			// Stale / revoked / stolen refresh token. RFC 6749 §5.2:
-			// invalid_grant. The client re-runs the full authorization
-			// flow from here.
+			errors.Is(err, refresh.ErrTokenMismatch),
+			errors.Is(err, refresh.ErrPersonInactive):
+			// Stale / revoked / stolen refresh token, or a session whose
+			// person is no longer active. RFC 6749 §5.2: invalid_grant. The
+			// client re-runs the full authorization flow from here. The one
+			// answer for all of them is deliberate: which of these it was is
+			// on the person's own sign-in activity, not on the wire.
 			s.writeJSONError(w, http.StatusBadRequest, "invalid_grant", "refresh token is no longer valid")
 			return
 		case errors.Is(err, refresh.ErrNoToken):

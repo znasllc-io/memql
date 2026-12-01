@@ -141,5 +141,10 @@ classes: |
   # (pipeline_db_tests_test.py's
   # test_db_step_timeout_outlasts_the_largest_class_and_its_shard_setup).
   # Keep every test and its operation deadlines.
+  # 2026-12-01: the catalog grew from 25 records to 73, and its walk
+  # (TestWorkflowCatalogDatabaseFacilitatorAndParticipant) now reaches every
+  # step of every current version. Side by side on one laptop the walk took
+  # 54s before and 102s after, with skills sharing a room by shelf; one room a
+  # record took 115s. Expect about 135s more on the bounded AKS runner.
   db      calls     integrations/calls  2700s    serial    1
   db      default   -                   180s     -         2

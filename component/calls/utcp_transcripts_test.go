@@ -7,12 +7,13 @@ import (
 )
 
 // TestManualDescribesTranscripts pins the agent contract of call transcripts (design
-// 2026-11-29-transcripts, decisions 3 and 6): manual 2.11.0, the transcription setting on
+// 2026-11-29-transcripts, decisions 3 and 6): manual 2.11.0 brought them (the manual is
+// 2.12.0 since signals and catalog categories), the transcription setting on
 // quote, start and schedule, no transcription in processing consent, the transcripts scope
 // and its one tool, the agreement the grant carries, and the host's stop control.
 func TestManualDescribesTranscripts(t *testing.T) {
 	manual := UTCPManual("https://calls.example/_memql/calls/agent")
-	if manual["manual_version"] != "2.11.0" {
+	if manual["manual_version"] != "2.12.0" {
 		t.Fatalf("manual version %v", manual["manual_version"])
 	}
 	tools := map[string]map[string]any{}

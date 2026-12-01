@@ -25,6 +25,7 @@ package http
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"strconv"
@@ -34,6 +35,7 @@ import (
 	"github.com/znasllc-io/memql/component/identity"
 	"github.com/znasllc-io/memql/component/identity/abuse"
 	"github.com/znasllc-io/memql/component/identity/badge"
+	"github.com/znasllc-io/memql/component/identity/verifier"
 )
 
 // badgeGrantMaxTTL caps the per-request ttlSeconds override. A badge
@@ -115,7 +117,6 @@ func (s *Server) handleBadgeGrant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	bearer := strings.TrimSpace(extractAuthScheme(r, "Bearer"))
 	caller, ok := s.requireBearer(w, r)
 	if !ok {
 		return
@@ -146,22 +147,46 @@ func (s *Server) handleBadgeGrant(w http.ResponseWriter, r *http.Request) {
 			"the terminal session carries no role; a badge grant needs a role to set its ceiling")
 		return
 	}
-	// Honor terminal-session revocation: the identity node runs no
-	// session-revocation interceptor, so check the authSession row here
-	// (memql#2513). Fail-open on a lookup error -- a transient engine
-	// blip must not wedge the floor -- but block a definitively revoked
-	// session.
-	store := &badge.Store{Engine: s.Store.Engine, Logger: s.Logger}
-	if revoked, err := store.TerminalBearerRevoked(ctx, bearer); err != nil {
-		if s.Logger != nil {
-			s.Logger.Warn("badge grant: session-revocation check failed; proceeding", "error", err)
+	// THE TERMINAL'S SESSION MUST STILL STAND (memql#2513). The identity node
+	// verifies its own tokens and so runs none of the mesh nodes' checks;
+	// this asks the same question they ask, of the same two rows
+	// (component/identity/verifier/standing.go): the terminal's session is
+	// not revoked, its person is active, and its token is not older than that
+	// person's last change of role.
+	//
+	// The session is read by the token's `sid`. It was looked up by the
+	// BEARER'S HASH, and the row holds the hash of the session's first token
+	// only -- so a station whose session an admin revoked after a theft kept
+	// minting operator grants from every refreshed token, which is every
+	// token a station holds ten minutes after it signs in.
+	//
+	// The third condition is not decoration here: the grant's role ceiling
+	// is the terminal's role AS WRITTEN IN ITS TOKEN (terminalRole above), so
+	// a terminal demoted a minute ago would otherwise mint grants capped at
+	// the role it no longer has.
+	//
+	// A refusal is a 401 naming which it was. A check that could not be made
+	// is a 503 and no grant: the previous code proceeded on a lookup error so
+	// that "a transient engine blip must not wedge the floor", but the very
+	// next statement reads the badge row from the same database and fails the
+	// tap anyway, so proceeding bought nothing except a window in which a
+	// revoked station still worked.
+	if serr := s.sessionStands(ctx, caller); serr != nil {
+		if !verifier.StandingRefused(serr) {
+			if s.Logger != nil {
+				s.Logger.Warn("badge grant: the terminal session could not be checked; no grant", "error", serr)
+			}
+			w.Header().Set("Retry-After", "1")
+			s.writeBadgeGrantError(w, http.StatusServiceUnavailable, "session_check_unavailable",
+				"the terminal session could not be checked just now; tap again")
+			return
 		}
-	} else if revoked {
-		s.auditBadgeGrant(ctx, terminalUserId, "", "", sourceIP, identity.AuditOutcomeBlocked, "terminal_session_revoked")
-		s.writeBadgeGrantError(w, http.StatusUnauthorized, "terminal_session_revoked",
-			"the terminal session has been revoked")
+		reason, message := terminalStandingRefusal(serr)
+		s.auditBadgeGrant(ctx, terminalUserId, "", "", sourceIP, identity.AuditOutcomeBlocked, reason)
+		s.writeBadgeGrantError(w, http.StatusUnauthorized, reason, message)
 		return
 	}
+	store := &badge.Store{Engine: s.Store.Engine, Logger: s.Logger}
 
 	var body BadgeGrantRequest
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16*1024)).Decode(&body); err != nil {
@@ -230,6 +255,23 @@ func (s *Server) handleBadgeGrant(w http.ResponseWriter, r *http.Request) {
 		ExpiresAt:      expiresAt.Format(time.RFC3339Nano),
 		OperatorUserId: operatorUserId,
 	})
+}
+
+// terminalStandingRefusal names a refused terminal session for the audit
+// trail and the response. terminal_session_revoked is the code this endpoint
+// has always answered a revoked session with; the other three are the
+// refusals the same check can now make.
+func terminalStandingRefusal(err error) (code, message string) {
+	switch {
+	case errors.Is(err, verifier.ErrSessionRevoked):
+		return "terminal_session_revoked", "the terminal session has been revoked"
+	case errors.Is(err, verifier.ErrPersonInactive):
+		return "terminal_account_inactive", "the terminal's account is not active"
+	case errors.Is(err, verifier.ErrTokenSuperseded):
+		return "terminal_token_superseded", "the terminal's access has changed since this token was issued; refresh it and tap again"
+	default:
+		return "terminal_session_unknown", "the terminal's token names no session on record"
+	}
 }
 
 // badgeGrantTTL resolves the effective grant lifetime: request

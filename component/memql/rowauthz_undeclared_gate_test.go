@@ -369,29 +369,32 @@ const undeclared4913GithubConnectReason = "memql#4913 -- GitHub Connect callback
 // THE CONSTRUCT IS ALREADY CALLER-SCOPED -- it filters userId==actor.userId
 // and takes no argument at all, so there is no way to point it at another
 // person. What is missing is a tier on the CONCEPT, and v1:identity:authSession
-// cannot carry one: authSessionByTokenHash is the auth middleware's hot path
-// and authSessionByRefreshTokenHash is rotation's, both PRE-ACTOR by
-// construction. An owner tier would AND userId==actor.userId into the lookup
-// that BUILDS the actor, so every authenticated request would fail to find its
-// own session. It is the same shape as v1:identity:identity's recorded
-// decision, one concept over.
+// cannot carry one: three of its reads are PRE-ACTOR by construction. The check
+// that a verified session still stands reads it by id on every request
+// (authSessionByIdSystem; until 2026-12-01 that read was authSessionByTokenHash,
+// by the bearer's hash), logout reads it by the first-party cookie's hash
+// (authSessionByTokenHash), and rotation by the refresh token's
+// (authSessionByRefreshTokenHash). An owner tier would AND
+// userId==actor.userId into lookups that run before there is an actor, so
+// every authenticated request would fail to find its own session. It is the
+// same shape as v1:identity:identity's recorded decision, one concept over.
 //
 // The right fix is the one written on v1:identity:identity: a read-path escape
 // mirroring rowAuthzWriteEscape, so the pre-actor reads survive injection. Until
 // that exists, this construct's own filter is the enforcement, and it is a
 // stronger one than most entries here can claim.
-const undeclared4306SelfSessionsReason = "memql#4306 -- self-scoped by its own filter (userId==actor.userId, no arguments); the CONCEPT cannot carry a tier because authSessionByTokenHash is the pre-actor read that builds the actor"
+const undeclared4306SelfSessionsReason = "memql#4306 -- self-scoped by its own filter (userId==actor.userId, no arguments); the CONCEPT cannot carry a tier because the session reads that run before a request has an actor (authSessionByIdSystem on every verified request, authSessionByTokenHash at logout) could not pass one"
 
 // undeclared4734SessionsForSubjectAdminReason covers the operator read
 // memql#4734 added so the MemQL OS Users app can show how many sessions a
 // person currently has.
 //
 // The CONCEPT still cannot carry a tier, for the reason already written on
-// undeclared4306SelfSessionsReason: authSessionByTokenHash is the PRE-ACTOR
-// read that builds the actor, so an owner tier would compare every session
-// against actor.userId == "" and match nothing -- every request in the cluster
-// would fail to authenticate. Declaring a tier to satisfy this gate would
-// break the thing the gate is protecting.
+// undeclared4306SelfSessionsReason: the session is read BEFORE the request has
+// an actor (authSessionByIdSystem, on every verified request), so an owner tier
+// would compare every session against actor.userId == "" and match nothing --
+// every request in the cluster would fail to authenticate. Declaring a tier to
+// satisfy this gate would break the thing the gate is protecting.
 //
 // So the query gates ITSELF, and it is a new query rather than a reuse of
 // authSessionsForSelfIncludingRevoked precisely because of that. Its sibling
@@ -410,14 +413,35 @@ const undeclared4306SelfSessionsReason = "memql#4306 -- self-scoped by its own f
 // nothing left to enumerate: the caller IS the scope.
 //
 // The CONCEPT still cannot carry a tier (see
-// undeclared4306SelfSessionsReason: authSessionByTokenHash is the pre-actor
-// read that builds the actor), and @serverOnly is unreachable because both
+// undeclared4306SelfSessionsReason: the session reads that run before a
+// request has an actor), and @serverOnly is unreachable because both
 // callers live in component/grpc, which may never stamp internal origin --
 // that gap is memql#4769. Caller-scoping is what closes this one without
 // depending on either.
-const undeclared4768OwnSessionsReason = "memql#4768 -- caller-scoped with no argument (subject==actor.userId), so there is nothing to enumerate; the concept cannot carry a tier because authSessionByTokenHash is the pre-actor read that builds the actor, and @serverOnly is unreachable from component/grpc (memql#4769)"
+const undeclared4768OwnSessionsReason = "memql#4768 -- caller-scoped with no argument (subject==actor.userId), so there is nothing to enumerate; the concept cannot carry a tier because the session reads that run before a request has an actor (authSessionByIdSystem, authSessionByTokenHash) could not pass one, and @serverOnly is unreachable from component/grpc (memql#4769)"
 
-const undeclared4734SessionsForSubjectAdminReason = "memql#4734 -- owner/admin operator read of another person's sessions; the concept cannot carry a tier because authSessionByTokenHash is the pre-actor read that builds the actor, so this query gates itself with requiresOwnerOrAdmin and projects a hash-free shape"
+const undeclared4734SessionsForSubjectAdminReason = "memql#4734 -- owner/admin operator read of another person's sessions; the concept cannot carry a tier because the session reads that run before a request has an actor (authSessionByIdSystem, authSessionByTokenHash) could not pass one, so this query gates itself with requiresOwnerOrAdmin and projects a hash-free shape"
+
+// undeclaredSessionStandingReason covers authSessionByIdSystem, the read behind
+// the check that a verified session still stands
+// (component/identity/verifier/standing.go).
+//
+// It replaced authSessionByTokenHash as what every verified request reads. That
+// lookup was keyed on the bearer's hash, and the row holds the hash of a
+// session's FIRST token only, so every refreshed token matched no row and a
+// revoked session kept working. The id is in every token of the session.
+//
+// The CONCEPT still cannot carry a tier, for the reason recorded on
+// undeclared4306SelfSessionsReason, and this read is the purest case of it: it
+// runs before the request has an actor at all. An owner tier would compare
+// every session against actor.userId == "" and match nothing, and every
+// request in the cluster would be refused.
+//
+// What bounds it instead: @serverOnly, so a client-origin call is refused by
+// name and it never reaches the generated SDK; and its one caller, the
+// identity store, stamps internal origin for this read alone
+// (TestTheSessionByIdReadIsRefusedFromTheWire, component/identity).
+const undeclaredSessionStandingReason = "session standing check (2026-12-01) -- pre-actor by construction: the by-id session read every node makes while deciding whether a request has an identity; @serverOnly, called only by the identity store; replaces the by-bearer-hash lookup, which found a session for its first token only"
 
 const undeclared4301MagicLinkByIdReason = "memql#4301 -- device-bound flow's by-id read; pre-actor by construction AND the row names an email rather than a user, so no owner field exists to compare; @serverOnly, authorized by the binding cookie in Go"
 
@@ -834,6 +858,7 @@ var undeclaredRowAuthzConstructs = map[string]struct {
 
 	// v1:identity:authSession
 	"authSessionByPreviousRefreshTokenHash": {"v1:identity:authSession", undeclaredGrandfatherReason},
+	"authSessionByIdSystem":                 {"v1:identity:authSession", undeclaredSessionStandingReason},
 	"authSessionByRefreshTokenHash":         {"v1:identity:authSession", undeclaredGrandfatherReason},
 	"authSessionByTokenHash":                {"v1:identity:authSession", undeclaredGrandfatherReason},
 	"authSessionsForSelfIncludingRevoked":   {"v1:identity:authSession", undeclared4768OwnSessionsReason},

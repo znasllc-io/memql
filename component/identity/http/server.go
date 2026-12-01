@@ -227,6 +227,15 @@ type Server struct {
 	oidcOnce sync.Once
 	oidcDisc *oidc.Discoverer
 
+	// oidcHTTP is the HTTP client the upstream sign-in uses for the
+	// provider's discovery document, its token endpoint and its keys. Nil
+	// means each of those builds its own client with its own timeout, which
+	// is the shipped configuration; it is a field only so a test can drive
+	// the whole callback against a stand-in provider's certificate. Same
+	// shape as GitHubClient below, and like it there is no configuration path
+	// that sets it.
+	oidcHTTP *http.Client
+
 	// OIDCLookup / OIDCSignIn are the upstream-federation seams (memql#4611).
 	// Nil on a cluster with no provider, and nil-safe: an unwired lookup reads
 	// as "nobody matched", so nothing is ever linked to a row that was not

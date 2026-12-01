@@ -130,6 +130,7 @@ func userCtx(userId string) context.Context {
 
 // operatorCtx is a cluster owner.
 func operatorCtx(userId string) context.Context {
+	registerStaff(userId, auth.RoleOwner)
 	ctx := auth.ContextWithAccess(context.Background(), &auth.AccessContext{UserId: userId, Role: auth.RoleOwner})
 	return auth.ContextWithToken(ctx, &auth.TokenInfo{Subject: userId})
 }
@@ -149,22 +150,29 @@ func seedDeployable(t *testing.T, eng *memql.MemQLEngine, owner, slug string) st
 	id := "site-traffic-" + slug
 	// Deployables belong to an organization. Give each fixture owner a real
 	// organization and membership so the ordinary writer follows that boundary.
-	account, group := "account-"+id, "group-"+id
-	seed := auth.ContextWithInternalOrigin(operatorCtx("traffic-seeder"))
+	// The seeder is the client account's own owner (dbtest.SeedClientAccount
+	// writes the account, its acct-<id> group and the owner's approved
+	// membership), because a primary operator reaches a client account only
+	// once the account has placed them. The fixture owner is then added as a
+	// member by that owner, and the account is assigned Deployables up front.
+	account := "account-" + id
+	group := "acct-" + account
+	// The account owner is a real, active person (a row the account store can
+	// resolve), one per fixture so tests never share an owner.
+	seeder := ownerOfAccount(account)
+	registerAccount(t, account)
+	if _, err := eng.Execute(auth.ContextWithInternalOrigin(operatorCtx("traffic-seeder")), fmt.Sprintf(`insert("v1:identity:user", id=%s, payload={"displayName":"Account owner","primaryEmail":%s,"role":"viewer","active":true})`, langparser.QuoteString(seeder), langparser.QuoteString(account+"@example.test"))); err != nil {
+		t.Fatalf("seed the account owner: %v", err)
+	}
+	dbtest.SeedClientAccount(t, trafficEngineState.db.DB, account, "Traffic fixture", seeder, "app:deployables")
+	seed := auth.ContextWithInternalOrigin(operatorCtx(seeder))
 	for _, query := range []string{
-		fmt.Sprintf(`insert("v1:identity:user", id=%s, payload={"displayName":"Account owner","primaryEmail":%s,"role":"viewer","active":true})`, langparser.QuoteString(account+"-owner"), langparser.QuoteString(account+"@example.test")),
-		fmt.Sprintf(`insert("v1:accounts:account", id=%s, payload={"name":"Traffic fixture","ownerUserId":%s,"status":"active","domainStatus":"unverified"})`, langparser.QuoteString(account), langparser.QuoteString(account+"-owner")),
-		fmt.Sprintf(`mutation writeGroup(groupId: %s, name: "Traffic fixture", kind: "account", accountId: %s, status: "active")`, langparser.QuoteString(group), langparser.QuoteString(account)),
-		fmt.Sprintf(`mutation writeGrant(grantId: %s, subjectKind: "user", subjectId: %s, verb: "execute", resourceType: "app:deployables/publish", effect: "allow", grantedBy: "traffic-seeder")`, langparser.QuoteString(auth.GrantRowID(auth.SubjectKindUser, owner, auth.VerbExecute, "app:deployables/publish")), langparser.QuoteString(owner)),
+		fmt.Sprintf(`mutation writeGrant(grantId: %s, subjectKind: "user", subjectId: %s, verb: "execute", resourceType: "app:deployables/publish", effect: "allow", grantedBy: %s)`, langparser.QuoteString(auth.GrantRowID(auth.SubjectKindUser, owner, auth.VerbExecute, "app:deployables/publish")), langparser.QuoteString(owner), langparser.QuoteString(seeder)),
 		fmt.Sprintf(`mutation writeGroupMembership(membershipId: %s, groupId: %s, userId: %s, accountId: %s, origin: "added", status: "active")`, langparser.QuoteString(group+"-"+owner), langparser.QuoteString(group), langparser.QuoteString(owner), langparser.QuoteString(account)),
 	} {
 		if _, err := eng.Execute(seed, query); err != nil {
 			t.Fatalf("seed deployable organization: %v", err)
 		}
-	}
-	// The fixture account has been assigned Deployables by its primary owner.
-	if _, err := trafficEngineState.db.ExecContext(context.Background(), `UPDATE "MemoryNodes" SET payload=jsonb_set(payload,'{allowedApps}','["app:deployables"]'::jsonb) WHERE concept='v1:accounts:account' AND id=?`, "v1:accounts:account:"+account); err != nil {
-		t.Fatal(err)
 	}
 	eng.InvalidateCacheForConcept("v1:accounts:account")
 	q := fmt.Sprintf(
@@ -178,6 +186,128 @@ func seedDeployable(t *testing.T, eng *memql.MemQLEngine, owner, slug string) st
 		t.Fatalf("seed the deployable: %v", err)
 	}
 	return id
+}
+
+// ownerOfAccount names the person seedDeployable made the account's owner.
+func ownerOfAccount(account string) string { return account + "-owner" }
+
+// Staff placement. A primary person (stored role owner, developer or admin)
+// reaches a client account only once the account has placed them, so a test
+// that has staff read or change a fixture account's deployables places them
+// first (design record 2026-11-28, client approval step 1). The test's
+// contexts are built by operatorCtx and developerCtx, which carry no *testing.T,
+// so they register the person, and seedDeployable registers each account; a
+// person and an account of the SAME test (the generation, which restarts when
+// a different test seeds its first account) are placed in each other, in
+// whichever order they appear. The placement is the account's own
+// "creator"-origin membership, the way an account's creation places its creator.
+// Tests here run one at a time; the registry is not safe for t.Parallel.
+//
+// The registry is cleared when the test that seeded its accounts ends. Without
+// that, a staff context built before the next test's first seedDeployable was
+// placed in the finished test's accounts, under that test's cleanup, which has
+// already run: its user row (an owner-role person, for operatorCtx) stayed in
+// the database the lane's later packages share, where a second owner-role
+// person is refused account_single_owner. Staff registered after the clear
+// belong to the test about to seed, and are placed in its first account.
+var staffPlacement struct {
+	sync.Mutex
+	test     string
+	accounts []string
+	staff    map[string]auth.Role
+	placed   map[string]bool
+}
+
+func registerAccount(t *testing.T, account string) {
+	p := &staffPlacement
+	p.Lock()
+	if p.test != t.Name() {
+		// Staff already registered belong to this test (the registry is
+		// cleared when the test before it ends), so they are kept.
+		p.test, p.accounts, p.placed = t.Name(), nil, map[string]bool{}
+		if p.staff == nil {
+			p.staff = map[string]auth.Role{}
+		}
+		currentT = t
+		t.Cleanup(func() {
+			p.Lock()
+			defer p.Unlock()
+			if p.test == t.Name() {
+				p.test, p.accounts, p.staff, p.placed = "", nil, nil, nil
+				currentT = nil
+			}
+		})
+	}
+	p.accounts = append(p.accounts, account)
+	staff := map[string]auth.Role{}
+	for u, r := range p.staff {
+		staff[u] = r
+	}
+	p.Unlock()
+	for u, r := range staff {
+		placeStaff(t, u, r, account)
+	}
+}
+
+func registerStaff(user string, role auth.Role) {
+	p := &staffPlacement
+	p.Lock()
+	if p.staff == nil {
+		p.staff, p.placed = map[string]auth.Role{}, map[string]bool{}
+	}
+	p.staff[user] = role
+	accounts := append([]string(nil), p.accounts...)
+	t := currentT
+	p.Unlock()
+	if t == nil {
+		return
+	}
+	for _, a := range accounts {
+		placeStaff(t, user, role, a)
+	}
+}
+
+// currentT is the test whose accounts the registry holds, for the helpers that
+// carry no *testing.T of their own.
+var currentT *testing.T
+
+func placeStaff(t *testing.T, user string, role auth.Role, account string) {
+	t.Helper()
+	p := &staffPlacement
+	key := user + "|" + account
+	p.Lock()
+	if p.placed[key] {
+		p.Unlock()
+		return
+	}
+	p.placed[key] = true
+	p.Unlock()
+	db, ctx := trafficEngineState.db, context.Background()
+	rows := []struct {
+		id, concept string
+		payload     string
+	}{
+		{"v1:identity:user:" + user, "v1:identity:user", fmt.Sprintf(`{"displayName":%q,"primaryEmail":%q,"role":%q,"active":true}`, user, user+"@example.test", string(role))},
+		{"v1:identity:groupMembership:acct-" + account + "-" + user, "v1:identity:groupMembership", fmt.Sprintf(`{"groupId":"v1:identity:group:acct-%s","userId":"v1:identity:user:%s","accountId":"v1:accounts:account:%s","ownerUserId":"","origin":"creator","status":"active","organizationRole":%q}`, account, user, account, string(auth.AccountDeveloper))},
+	}
+	for _, r := range rows {
+		r := r
+		// The user row may already exist from another account of the test.
+		if r.concept == "v1:identity:user" {
+			var have bool
+			if err := db.NewRaw(`SELECT EXISTS (SELECT 1 FROM "MemoryNodes" WHERE concept=? AND id=?)`, r.concept, r.id).Scan(ctx, &have); err != nil {
+				t.Fatal(err)
+			}
+			if have {
+				continue
+			}
+		}
+		if _, err := db.ExecContext(ctx, `INSERT INTO "MemoryNodes" (id,"createdAt","createdBy",concept,type,schema,payload,provenance) VALUES (?,?,'test-fixture',?,'object','{}',?,'{"kind":"system","name":"test-fixture"}')`,
+			r.id, time.Now().UTC().Truncate(time.Microsecond), r.concept, r.payload); err != nil {
+			t.Fatalf("place %s in %s: %v", user, account, err)
+		}
+		t.Cleanup(func() { _, _ = db.ExecContext(ctx, `DELETE FROM "MemoryNodes" WHERE id = ?`, r.id) })
+	}
 }
 
 // shortHost derives a hostname inside the slug rule ([a-z0-9-]{3,40}) from

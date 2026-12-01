@@ -190,9 +190,15 @@ func TestDigestLookupReadsOnlyTheMatchingRows(t *testing.T) {
 	}
 }
 
-// THE REVOCATION CHECK COSTS ITS SESSION, NOT EVERY SESSION.
+// A SESSION LOOKUP BY TOKEN HASH COSTS ITS SESSION, NOT EVERY SESSION.
 //
-// authSessionByTokenHash runs for verified HTTP requests and user stream opens.
+// authSessionByTokenHash was the revocation check, run for every verified HTTP
+// request and user stream open. Since 2026-12-01 that check reads the session
+// by the id its token carries (authSessionByIdSystem, a one-row read that plans
+// no chunk), because the row holds the hash of a session's first token only.
+// This read is still made, by the identity service's logout, and the bound
+// still has to hold for it.
+//
 // With no lookup index it collapsed every session to its latest version before
 // comparing the digest: 474,699 buffers and 1.1 s at 120,000 sessions, hit or
 // miss, measured through a real bff. This fixture is 20,000 sessions of two

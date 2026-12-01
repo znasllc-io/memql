@@ -38,14 +38,20 @@ import (
 //	jti          unique token id, useful for the future "blacklist
 //	             this specific token" capability if we ever need it.
 //	sid          v1:identity:authSession.id — every refresh keeps the
-//	             same sid so per-device revoke can target it.
+//	             same sid, so it is how a session is found: the check
+//	             that a session is not revoked reads the row by it, for
+//	             every token of the session. The first token carries the
+//	             bare id; a refreshed one carries the id as the row reads
+//	             back (canonical). Both resolve, and code that compares
+//	             two of them compares their short ids.
 //	revocation_epoch  monotonically-increasing per-user counter snapshot
-//	             at issue time. The verifier rejects any JWT whose claim
-//	             is below the user's current revocationEpoch row value;
-//	             admin "revoke all tokens for this user NOW" tooling
-//	             bumps the row, which invalidates every prior token at
-//	             the next stream-open or periodic in-stream re-check.
-//	             See memql#106.
+//	             at issue time. Every node refuses a JWT whose claim is
+//	             below the user's current revocationEpoch row value. The
+//	             store raises the row on any change of the person's role,
+//	             which invalidates every prior token: at once for a new
+//	             stream, an HTTP request and an in-stream rotation, and at
+//	             its next re-check for a stream that is already open. See
+//	             memql#106 and verifier/standing.go.
 type AccessTokenClaims struct {
 	Email           string            `json:"email,omitempty"`
 	Name            string            `json:"name,omitempty"`

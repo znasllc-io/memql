@@ -67,7 +67,10 @@ const (
 	ReasonInvalidToken         = "invalid_token"          // signature / issuer / audience / expiry / parse failure
 	ReasonMissingToken         = "missing_token"          // no / malformed Authorization metadata
 	ReasonTokenRevoked         = "token_revoked"          // revocation-epoch advanced past the token claim
-	ReasonRevocationCheckError = "revocation_check_error" // epoch resolver itself failed
+	ReasonRevocationCheckError = "revocation_check_error" // the standing check could not be made (rows unreadable, or no checker wired)
+	ReasonSessionRevoked       = "session_revoked"        // the token's session row carries revokedAt
+	ReasonSessionUnknown       = "session_unknown"        // the token names no session, or no row has its sid
+	ReasonPersonInactive       = "person_inactive"        // no active person has the token's sub
 	ReasonWrongClass           = "wrong_class"            // valid token, wrong JWT class for this surface
 	ReasonMissingBinding       = "missing_binding"        // node-class token missing node_id / node_type
 
@@ -85,6 +88,12 @@ const (
 const (
 	CodeUnauthenticated  = "Unauthenticated"
 	CodePermissionDenied = "PermissionDenied"
+	// CodeUnavailable is a check that could not be made, which is the node's
+	// fault and not the credential's: a caller retries it rather than
+	// discarding its session (component/identity/verifier/standing.go).
+	CodeUnavailable = "Unavailable"
+	// CodeInternal is a node that was built without the check at all.
+	CodeInternal = "Internal"
 )
 
 var (

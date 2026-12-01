@@ -2,12 +2,13 @@ package app
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"os"
 
 	"github.com/znasllc-io/memql/component/config"
 	"github.com/znasllc-io/memql/component/envregistry"
-	memqlgrpc "github.com/znasllc-io/memql/component/grpc"
+	"github.com/znasllc-io/memql/component/identity"
 	"github.com/znasllc-io/memql/component/identity/verifier"
 	"github.com/znasllc-io/memql/component/metrics"
 	"github.com/znasllc-io/memql/component/server"
@@ -192,7 +193,7 @@ func (a *App) configAndAuth() {
 	if err != nil {
 		a.fatal("failed to construct identity verifier", "error", err)
 	}
-	a.identityVerifier = v
+	a.adoptVerifier(v)
 	a.Logger.Info("identity verifier enabled",
 		"jwks_url", verifierCfg.EffectiveJWKSURL(),
 		"expected_issuer", verifierCfg.EffectiveIssuer(),
@@ -203,28 +204,85 @@ func (a *App) configAndAuth() {
 	a.Logger.Info("identity verifier HTTP middleware configured")
 }
 
+// adoptVerifier makes v this node's verifier and installs, on it, the check
+// that a credential it accepts still stands: its session is not revoked, its
+// person is active, and its token is not older than the person's last change
+// of role (component/identity/verifier/standing.go).
+//
+// THE ONE PLACE THAT CHECK IS WIRED, and it is wired on the verifier rather
+// than on any surface. Everything on this node that accepts a person's token
+// is handed this same object -- the stream chain (verifiedStreamChain), the
+// HTTP middleware (identityHTTPMiddleware), the MCP endpoint (transportMCP)
+// and in-stream rotation (grpcServer.SetVerifier) -- and each asks it. That
+// is the fix for how the check went missing: an interceptor that compared the
+// revocation counter existed, as a variant no node installed, and the session
+// check was a separate middleware that only two of the four surfaces had.
+//
+// A verifier this function did not adopt has no checker and REFUSES every
+// person, so assigning a.identityVerifier directly is a node nobody can use
+// rather than a node that skips the check.
+//
+// The source reads the rows through this node's engine, resolved when a
+// request arrives: the verifier is built in the config phase and the engine
+// in a later one. Until the engine exists the check cannot be made and a
+// request is refused as unavailable; nothing is served that early.
+func (a *App) adoptVerifier(v *verifier.Verifier) {
+	if v != nil {
+		v.SetStanding(verifier.SessionStanding{Source: nodeStandingSource{app: a}})
+	}
+	a.identityVerifier = v
+}
+
+// nodeStandingSource is verifier.StandingSource over this node's engine: the
+// identity store's two reads by id (component/identity/session_standing.go).
+// Every node reads the same two rows from the shared database, which is what
+// makes a revocation made through one node hold on all the others.
+type nodeStandingSource struct{ app *App }
+
+func (s nodeStandingSource) store() (*identity.Store, error) {
+	if s.app == nil || s.app.engine == nil {
+		return nil, errors.New("this node has no engine yet")
+	}
+	return &identity.Store{Engine: s.app.engine, Logger: s.app.Logger}, nil
+}
+
+func (s nodeStandingSource) SessionRevocation(ctx context.Context, sessionId string) (bool, bool, string, error) {
+	store, err := s.store()
+	if err != nil {
+		return false, false, "", err
+	}
+	return store.SessionRevocation(ctx, sessionId)
+}
+
+func (s nodeStandingSource) PersonStanding(ctx context.Context, userId string) (bool, int64, error) {
+	store, err := s.store()
+	if err != nil {
+		return false, 0, err
+	}
+	return store.PersonStanding(ctx, userId)
+}
+
 // identityHTTPMiddleware captures route declarations when the completed mux is
 // wrapped, after databaseAndConcepts anchors packs. Capturing in configAndAuth
 // would omit the shopper routes on a fresh process and reject them with 401
 // before their handler's site/owner/store authorization can run.
 //
-// The session-revocation check is built in behind the verifier rather than
-// appended to a.middlewares beside it. It acts only on a request carrying the
-// claims the verifier attaches, so placed ahead of the verifier it would stop
-// enforcing without a sound, and one composition leaves no order to get wrong.
-// It needs a backing store, and a.engine is set by the time the mux is wrapped.
+// The check that a verified session still stands is not composed here any
+// more. It was a second middleware built in behind the verifier
+// (NewSessionRevocationHTTPMiddleware), which looked the session up by the
+// bearer's hash and so matched a session's first token only. It is now part
+// of the verifier's own middleware and is installed on the verifier itself
+// (adoptVerifier), so there is no second layer to order, or to leave out.
+//
+// No UnauthorizedHandler: the default answers a refused session with the
+// refusal's own sentence ("session revoked"), which a custom handler would
+// replace with a bare "Unauthorized".
 func (a *App) identityHTTPMiddleware() server.MiddlewareFunc {
 	return func(next http.Handler) http.Handler {
-		if a.engine != nil {
-			next = memqlgrpc.NewSessionRevocationHTTPMiddleware(a.engine, a.Logger)(next)
-		}
 		return verifier.HTTPMiddleware(a.identityVerifier, verifier.MiddlewareOptions{
 			Logger:                 a.Logger,
 			PublicPaths:            server.PublicPaths(),
 			SelfAuthenticatedPaths: server.SelfAuthenticatedPaths(),
-			UnauthorizedHandler: func(w http.ResponseWriter, r *http.Request) {
-				http.Error(w, http.StatusText(http.StatusUnauthorized), http.StatusUnauthorized)
-			},
 		})(next)
 	}
 }

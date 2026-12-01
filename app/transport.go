@@ -152,11 +152,13 @@ func (a *App) transportBase() {
 	//   pair-aware    -- Authorization: Pair <code> redeems a
 	//                   worker pairing code without an existing
 	//                   JWT. Falls through on any other scheme.
-	//   session-revocation -- hands the stream to base, then looks up
-	//                   the bearer's tokenHash in
-	//                   v1:identity:authSession and rejects
-	//                   revoked tokens.
-	//   base          -- identity-issued JWT verification via JWKS.
+	//   base          -- identity-issued JWT verification via JWKS, then
+	//                   the check that the credential still stands: its
+	//                   session row (read by the token's sid) is not
+	//                   revoked, its person is active, and its token is
+	//                   not older than the person's last change of role.
+	//                   The check is the verifier's own (adoptVerifier);
+	//                   it is not a layer of this chain.
 	//
 	// On the identity binary the chain collapses to operator-aware
 	// alone. Identity is the JWKS authority; its gRPC surface
@@ -164,14 +166,7 @@ func (a *App) transportBase() {
 	// users authenticate through the HTTP magic-link / OAuth /
 	// admin paths wired by transportIdentity.
 	if a.identityVerifier != nil {
-		a.grpcServer.SetStreamInterceptor(a.verifiedStreamChain())
-		// Hand the verifier to the gRPC server so the in-stream
-		// rotation handler (RotateAuthMsg) can re-verify a refreshed
-		// bearer against the same JWKS + audience + issuer the
-		// interceptor enforces at stream open. Without this the
-		// handler responds with error="verifier_unconfigured" and
-		// the cockpit falls back to reconnect-with-fresh-token.
-		a.grpcServer.SetVerifier(a.identityVerifier)
+		a.installVerifiedStreamAuth()
 	} else if a.authDisabled {
 		// Auth DISABLED for troubleshooting (MEMQL_IDENTITY_ENABLED=false
 		// on a verifier-consuming node). Every stream is admitted as a
@@ -231,11 +226,36 @@ func (a *App) transportBase() {
 	}
 }
 
+// installVerifiedStreamAuth gives the gRPC server the two things a node with a
+// verifier authenticates streams with: the chain every stream opens through,
+// and the verifier itself for what happens AFTER a stream is open.
+//
+// The second half is easy to mistake for bookkeeping. The stream handler uses
+// the verifier to re-verify a bearer at an in-stream rotation (RotateAuthMsg)
+// against the same JWKS + audience + issuer the interceptor enforces at stream
+// open, and to ask whether a credential still stands: for the token being
+// rotated in, and on a timer for every open stream
+// (component/grpc/stream_standing.go). Without it rotation answers
+// error="verifier_unconfigured" (the cockpit then reconnects with a fresh
+// token) and an open stream is never re-checked.
+//
+// Its own function so a test can stand up a server exactly as a node does and
+// drive real streams through it (session_standing_replicas_db_test.go).
+func (a *App) installVerifiedStreamAuth() {
+	a.grpcServer.SetStreamInterceptor(a.verifiedStreamChain())
+	a.grpcServer.SetVerifier(a.identityVerifier)
+}
+
 // verifiedStreamChain is the MemqlService stream chain of a node with a verifier,
 // as transportBase describes it. It is a method so a test can open a stream
 // through what the node really installs, because that chain is the only thing
 // that refuses a revoked bearer the gateway forwards from a path the verifier
 // skipped (TestARevokedSessionIsRefusedThroughTheGatewayOnAPublicPrefix).
+//
+// There is no session-revocation layer in it any more. That layer looked the
+// session up by the bearer's hash, which matched a session's first token
+// only; the base interceptor now asks the verifier whether the credential
+// still stands, by the token's sid and sub (adoptVerifier).
 func (a *App) verifiedStreamChain() grpc.StreamServerInterceptor {
 	// Delegation resolver (memql#112). When the verified JWT
 	// subject has an active delegation row, the resolver builds a
@@ -248,8 +268,7 @@ func (a *App) verifiedStreamChain() grpc.StreamServerInterceptor {
 	delegationAuditor := &identity.SlogAuditLogger{Logger: a.Logger}
 	delegationResolver := identity.NewEngineDelegationResolver(a.engine, delegationAuditor, a.Logger)
 	base := verifier.StreamInterceptor(a.identityVerifier, a.Logger, delegationResolver)
-	sessionChecked := memqlgrpc.NewSessionRevocationStreamInterceptor(base, a.engine, a.Logger)
-	operatorChecked := memqlgrpc.NewOperatorAwareStreamInterceptor(sessionChecked, a.Logger)
+	operatorChecked := memqlgrpc.NewOperatorAwareStreamInterceptor(base, a.Logger)
 	// Service-account: class="service_account" identity-issued JWT pinned
 	// to the read/query surface (#691, deployment-v2 Phase 3). Verified via
 	// the same JWKS verifier (no DB lookup), so it works on the BFF/mesh

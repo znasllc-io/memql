@@ -547,8 +547,10 @@ func (h *Handler) serveAccessSurface(w http.ResponseWriter, r *http.Request, sit
 // header the bff's middleware accepts one from (Sec-WebSocket-Protocol is the other, and
 // the shared rewrite copies it for the bridge), not a cookie the deployable's own page
 // set. Left on, they were a read a visitor could drive, from any page with a WebSocket
-// (the session-revocation middleware looks up any bearer it finds) and a lockout nobody
-// could explain (a revoked sign-in answered a plain-text 401 on all five routes). The
+// (the session-revocation middleware of the time looked up any bearer it found) and a
+// lockout nobody could explain (a revoked sign-in answered a plain-text 401 on all five
+// routes). The check that replaced that middleware reads nothing on these routes: it
+// runs for a bearer the verifier accepted, and the verifier skips them. The
 // shared rewrite has already taken the access cookie out of what it copied, so this reads
 // the request as it arrived, and the value goes through as it was sent.
 func accessStamp(route accessRoute, siteID, owner string) func(*httputil.ProxyRequest) {

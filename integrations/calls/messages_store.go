@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"github.com/znasllc-io/memql/component/auth"
+	callrules "github.com/znasllc-io/memql/component/calls"
 	langparser "github.com/znasllc-io/memql/component/language/parser"
 	"github.com/znasllc-io/memql/component/memql"
 	"github.com/znasllc-io/memql/core/id"
+	"slices"
 	"time"
 )
 
@@ -25,7 +27,34 @@ type messageReceiptState struct {
 	HandAt       int64  `json:"handAt,omitempty"`
 	HandSequence int64  `json:"handSequence,omitempty"`
 	HandRaised   bool   `json:"handRaised,omitempty"`
+	// HandRaisedAt is when the hand last went from lowered to raised. HandAt moves
+	// on every hand message, a repeated raise included, and paces the sender.
+	HandRaisedAt int64 `json:"handRaisedAt,omitempty"`
+	// Signal is the one signal this member holds besides a hand, or nothing.
+	// SignalRaisedAt is when it was raised; raising the same one again keeps it,
+	// and raising another one starts again. SignalAt and ClearAt pace the sender.
+	Signal         string `json:"signal,omitempty"`
+	SignalAt       int64  `json:"signalAt,omitempty"`
+	SignalSequence int64  `json:"signalSequence,omitempty"`
+	SignalRaisedAt int64  `json:"signalRaisedAt,omitempty"`
+	ClearAt        int64  `json:"clearAt,omitempty"`
 }
+
+// lower takes down what the receipt holds of the named signals and reports
+// whether anything changed. The member's own sequences stay as they are: they
+// order that member's own messages, and a read after the change is what tells
+// every client the signal is down.
+func (s *messageReceiptState) lower(signals []string) bool {
+	changed := false
+	if s.HandRaised && slices.Contains(signals, callrules.SignalHand) {
+		s.HandRaised, s.HandRaisedAt, changed = false, 0, true
+	}
+	if s.Signal != "" && slices.Contains(signals, s.Signal) {
+		s.Signal, s.SignalRaisedAt, changed = "", 0, true
+	}
+	return changed
+}
+
 type messageReceipt struct {
 	ID, SiteID, RoomID, SeatID, Identity string
 	JoinedAt, ExpiresAt, Version         time.Time
@@ -48,7 +77,7 @@ func decodeMessageReceipt(row map[string]any, r roomRow, seat seatRow) (*message
 	key := messageReceiptID(r, seat)
 	out := &messageReceipt{ID: key, SiteID: memql.BareShortId(rowString(row, "siteId")), RoomID: memql.BareShortId(rowString(row, "roomId")), SeatID: memql.BareShortId(rowString(row, "seatId")), Identity: rowString(row, "identity"), JoinedAt: rowTime(row, "joinedAt"), ExpiresAt: rowTime(row, "expiresAt"), Version: rowTime(row, "createdAt")}
 	raw := rowString(row, "receiptData")
-	if len(raw) > 1024 || json.Unmarshal([]byte(raw), &out.State) != nil || out.SiteID != r.SiteID || out.RoomID != r.ID || out.SeatID != seat.ID || out.Identity != seat.Identity || !out.JoinedAt.Equal(seat.JoinedAt) || !out.ExpiresAt.Equal(r.OpenedAt.Add(25*time.Hour)) || out.State.HandSequence < 0 || out.State.HandSequence > out.State.Sequence || out.State.Sequence < 0 || out.State.Sequence > 9007199254740990 || (out.State.Sequence == 0 && out.State.Status != "ready") || (out.State.Sequence > 0 && (out.State.Status != "attempted" || len(out.State.Digest) != 64 || len(out.State.EventID) != 64)) {
+	if len(raw) > 1024 || json.Unmarshal([]byte(raw), &out.State) != nil || out.SiteID != r.SiteID || out.RoomID != r.ID || out.SeatID != seat.ID || out.Identity != seat.Identity || !out.JoinedAt.Equal(seat.JoinedAt) || !out.ExpiresAt.Equal(r.OpenedAt.Add(25*time.Hour)) || out.State.HandSequence < 0 || out.State.SignalSequence < 0 || out.State.SignalSequence > out.State.Sequence || (out.State.Signal != "" && !callrules.ValidHeldSignal(out.State.Signal)) || out.State.HandSequence > out.State.Sequence || out.State.Sequence < 0 || out.State.Sequence > 9007199254740990 || (out.State.Sequence == 0 && out.State.Status != "ready") || (out.State.Sequence > 0 && (out.State.Status != "attempted" || len(out.State.Digest) != 64 || len(out.State.EventID) != 64)) {
 		return nil, accountRefusal("messages_unavailable")
 	}
 	return out, nil

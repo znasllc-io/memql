@@ -80,6 +80,29 @@ func HTTPMiddleware(v *Verifier, opts MiddlewareOptions) func(http.Handler) http
 				respondUnauthorized(w, r, opts.UnauthorizedHandler)
 				return
 			}
+			// After the signature, before the claims are attached: a
+			// credential that no longer stands must not reach a handler as an
+			// identity. The bff's HTTP routes and the MCP endpoint both get
+			// this, because both are built from this function and both ask
+			// the verifier they were given.
+			//
+			// It runs on every request the verifier accepts, and only on
+			// those: a public or self-authenticated path returned above
+			// before any token was read, so a bearer nobody verified still
+			// costs no database read.
+			if serr := v.CheckStanding(r.Context(), vc); serr != nil {
+				if logger != nil {
+					logger.Info("http auth: credential no longer stands",
+						"subject", vc.UserId,
+						"session_id", vc.SessionId,
+						"reason", describeStanding(serr),
+						"path", r.URL.Path,
+						"token_source", source)
+				}
+				RecordStandingReject(metrics.SurfaceHTTP, serr)
+				respondStanding(w, r, serr, opts.UnauthorizedHandler)
+				return
+			}
 			if logger != nil {
 				logger.Debug("http auth: success",
 					"subject", vc.UserId,
@@ -334,6 +357,32 @@ func respondUnauthorized(w http.ResponseWriter, r *http.Request, handler func(ht
 		return
 	}
 	http.Error(w, http.StatusText(http.StatusUnauthorized), http.StatusUnauthorized)
+}
+
+// respondStanding answers a request whose credential verified and then
+// failed the standing check.
+//
+// A REFUSAL is a 401, through the installer's own unauthorized handler when
+// it has one: the MCP endpoint's adds the WWW-Authenticate hint its clients
+// re-authorize from, and a revoked session is exactly when they should.
+// Otherwise the body is the refusal's own sentence ("session revoked"), which
+// is what the revocation middleware this replaces answered.
+//
+// A check that could not be MADE is a 503 with Retry-After, never a 401. A
+// 401 tells a client its session is gone, and it would discard a session
+// nothing is wrong with because the database was slow for a moment.
+func respondStanding(w http.ResponseWriter, r *http.Request, err error, unauthorized func(http.ResponseWriter, *http.Request)) {
+	code, message := StandingHTTPStatus(err)
+	switch code {
+	case http.StatusUnauthorized:
+		if unauthorized != nil {
+			unauthorized(w, r)
+			return
+		}
+	case http.StatusServiceUnavailable:
+		w.Header().Set("Retry-After", "1")
+	}
+	http.Error(w, message, code)
 }
 
 func logAuthFailure(logger *slog.Logger, err error, r *http.Request, tokenSource string) {

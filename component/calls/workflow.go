@@ -37,6 +37,15 @@ type WorkflowDefinition struct {
 	// WorkflowNeedsAdultVerification. Omitted when false, so a definition
 	// without it serializes exactly as it did before the field existed.
 	RequiresAdultVerification bool `json:"requiresAdultVerification,omitempty"`
+	// Category is a shelf label for finding a skill, the same for a person's
+	// library and an agent's catalog read. It carries no authority and selects
+	// no behavior: nothing in the runtime reads it.
+	Category string `json:"category,omitempty"`
+	// Signals names what the people in a call running this skill may signal
+	// without speaking, from the closed vocabulary in signals.go. Absent means
+	// the raised hand alone, which is what every earlier version offers; an
+	// empty list offers nothing, so the tag is omitzero and not omitempty.
+	Signals []string `json:"signals,omitzero"`
 }
 type WorkflowRole struct {
 	ID       string `json:"id"`
@@ -373,6 +382,7 @@ func ValidateWorkflow(d WorkflowDefinition) []WorkflowIssue {
 		}
 	}
 	issues = append(issues, workflowMetadataIssues(d)...)
+	issues = append(issues, workflowSignalIssues(d)...)
 	issues = append(issues, workflowResourceIssues(d)...)
 	issues = append(issues, workflowReadinessIssues(d)...)
 	if len(issues) == 0 {

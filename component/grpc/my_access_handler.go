@@ -40,7 +40,12 @@ func (s *streamSession) handleMyAccess(envelope *memqlv1.MemqlClientMessage, msg
 		// query. Empty when no row resolved; a client falls back to the
 		// email it is holding anyway.
 		DisplayName: ac.DisplayName,
-		SessionId:   memql.BareShortId(sessionIdFromClaims(ctx)),
+		// The session the stream runs on NOW (currentSessionId), bare. The
+		// same value the revoke handlers compare against, so the row a client
+		// marks "this device" is the row "sign out here" ends. Reading the
+		// claim off the stream context gave the stream-open session, which
+		// in-stream rotation never updates.
+		SessionId: memql.BareShortId(s.currentSessionId()),
 		// The role as a SLUG (epic memql#5166, D12). It was the UserRole enum,
 		// which could name only the roles this repo shipped -- a cluster's own
 		// role reported USER_ROLE_UNSPECIFIED, the value an unauthenticated

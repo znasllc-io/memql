@@ -145,7 +145,7 @@ func (s *Server) oidcRedirectURI() string {
 
 func (s *Server) oidcDiscoverer() *oidc.Discoverer {
 	s.oidcOnce.Do(func() {
-		s.oidcDisc = &oidc.Discoverer{}
+		s.oidcDisc = &oidc.Discoverer{HTTP: s.oidcHTTP}
 	})
 	return s.oidcDisc
 }

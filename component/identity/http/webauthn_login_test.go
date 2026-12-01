@@ -172,6 +172,11 @@ func newPasskeyLoginServer(t *testing.T, rows ...map[string]any) (*Server, *pass
 		"primaryEmail": "op@example.test",
 		"displayName":  "Op One",
 		"role":         "writer",
+		// userByIdSystem returns active people only, so a row it returns is
+		// an active one. A stub row without the field is a row the real read
+		// could never produce, and everything that asks "is this person
+		// active" would read it as no.
+		"active": true,
 	}
 	s := newPasskeyTestServer(t, &engine.passkeyStubEngine)
 	// Re-point the store at the extended engine: newPasskeyTestServer

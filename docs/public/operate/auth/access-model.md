@@ -99,13 +99,21 @@ Key fields:
 
 ### `v1:identity:authSession`
 
-Per-token session record. The identity service's magic-link / refresh
-handlers create one row per access token. Looked up on every
-authenticated request to enforce per-session revocation.
+One row per **sign-in**. Whichever flow signs a person in creates the row, and a
+refresh keeps it: the new access token is a different token of the same
+session. Every access token carries the row's id as its `sid` claim, and that
+id is how a session is found on every authenticated request (see
+[Session revocation](#session-revocation)).
 
 Key fields: `userId`, `subject`, `tokenHash`, `expiresAt`,
 `firstAuthenticatedAt`, `lastRefreshedAt`, `refreshTokenHash`,
 `previousRefreshTokenHash`, `previousRotatedAt`, `revokedAt`.
+
+`tokenHash` is the hash of the session's **first** access token. It is written
+at sign-in and a refresh never rewrites it, so it identifies the session for
+that one token and for no later one. Nothing checks revocation by it. Its one
+reader is `POST /auth/logout`, which finds the session behind the first-party
+cookie stamped at sign-in.
 
 `previousRefreshTokenHash` + `previousRotatedAt` carry a 30-second
 grace window for the IMMEDIATELY-PREVIOUS refresh-token hash. The
@@ -386,7 +394,10 @@ they never narrow which rows come back.
 ### Token verification
 
 Every node binary other than `identity` runs the per-node verifier
-middleware (`component/identity/verifier`). On each gRPC stream open:
+(`component/identity/verifier`). A person's token is accepted in two steps.
+Both must pass before a request is given an identity.
+
+#### 1. The token is genuine
 
 1. Bearer token is extracted from `Authorization`.
 2. **PAT path** (`mql_pat_<...>`): rejected on bff/agent/etc.
@@ -396,11 +407,97 @@ middleware (`component/identity/verifier`). On each gRPC stream open:
    JWKS-cached EdDSA public key. The verifier checks signature, exp,
    `iss`, and `aud`. Unknown `kid` triggers a one-shot JWKS refresh
    to handle rotation overlap.
-4. The verified claims (`sub`, `email`, `name`, `role`, `internal`,
-   `sid`) are stamped onto the request context using
-   `auth.ContextWithClaims` + `auth.BuildTokenInfo`, exactly as the
-   legacy auth path did. The identity-issued JWT no longer carries a
-   `partitions` claim.
+
+#### 2. The credential still stands
+
+A signature says a token was minted by identity and has not expired. It cannot
+say what has happened since: that the person signed out, that an operator
+ended the session, that the person's role changed, or that the person was
+deactivated. Those facts are in two rows, and the token names both. So for a
+person's own session token the verifier then reads them, each by id
+(`component/identity/verifier/standing.go`; the reads are in
+`component/identity/session_standing.go`):
+
+| Row | Read by | The token is refused when |
+|---|---|---|
+| The session, `v1:identity:authSession` | the token's `sid` | no row has that id, or the row carries `revokedAt` |
+| The person, `v1:identity:user` | the token's `sub` | no active person has that id, or the token's `revocation_epoch` is below the row's `revocationEpoch` |
+
+**The counter.** A token is a snapshot. It carries the role the person had when
+it was minted and the value of `revocationEpoch` then. The store raises
+`revocationEpoch` on any write that changes the person's role
+(`component/memql/account_authority_store.go`); nothing else writes it. A
+token minted before the change is therefore behind the row and is refused. A
+refresh mints at the current value with the current role, so a role change
+ends stale tokens and not the session.
+
+**Where it runs.** Everywhere a person's token is accepted:
+
+| Surface | When |
+|---|---|
+| `MemqlService.Stream` | when the stream opens |
+| An open stream | at every in-stream token rotation, for the token being rotated in; and on a timer, every five minutes, for the token the stream runs on (see [Stream lifecycle](#stream-lifecycle)) |
+| The bff's HTTP routes: the WebSocket upgrade, `POST /memql/query`, the Library's byte routes, the account export download | on every request the verifier accepts |
+| The MCP endpoint | on every request |
+| On the identity node: the `/me/*` handlers that need a signed-in person, the cards `/me/` and `/me/settings` draw from the caller's own row, the single sign-on fast path at `/authorize` and `/login`, the device approval page (`/device`), and the bearer routes that turn a token into something longer-lived: `POST /auth/badge/grant`, `POST /pair/codes` and passkey registration by bearer (`POST /auth/webauthn/register/*`) | on every request; identity verifies its own tokens and asks the same question with the claims it verified |
+
+**Which credentials.** Only a person's own session: a JWT of class `user`. The
+machine classes (`service_account`, `app_session`, `node`), a badge grant, a
+role-test token and a PAT have no session row and carry no counter. They pass
+this step untouched and stay bounded by their own lifetimes and their own
+checks, as before.
+
+**What a failed check does.** Three outcomes, and the difference between the
+first two is deliberate:
+
+| The check finds | The caller gets | Why |
+|---|---|---|
+| The rows say no: session revoked, session unknown, person not active, token behind the counter | `Unauthenticated` on a stream, `401` over HTTP, with the reason (`session revoked`, `session not found`, `account not active`, `token revoked`) | A client answers this by refreshing. A refresh succeeds for a person whose role changed, who is back in seconds with the right role, and is refused for a revoked session or a deactivated person, who lands on sign-in |
+| The rows could not be read | `Unavailable` on a stream, `503` with `Retry-After` over HTTP | It is never let through: that would make a revoked session usable whenever the database is slow. It is not `Unauthenticated` either: that tells a client its session is gone, and one slow minute would sign everybody out. A client retries `Unavailable` |
+| A session no row holds | refused, as the first row | Every sign-in writes its row before the token leaves and nothing deletes one. A signed token with no row is a database restored behind live tokens, or a token that names no session; neither can be shown not to be revoked |
+
+**On the identity node the check is each route's own, and a test holds it
+there.** Identity verifies its own tokens, so no middleware stands in front of
+its handlers. Its pages and bearer routes each call the same decision with
+the claims they verified (`sessionStanding` in `component/identity/web`,
+`sessionStands` in `component/identity/http`). Four of them turn a token into
+something that outlives it: the device approval page mints a new session for
+another device, a pairing code is redeemed for a worker token, a passkey is a
+new way into the account, and a badge grant puts an operator on a shared
+station. Two source gates fail the build on a function in either package that
+verifies a token and never asks about its session
+(`TestEveryPageThatVerifiesATokenAsksWhetherItsSessionStands`,
+`TestEveryBearerRouteAsksWhetherTheSessionStands`). A JSON route answers a
+refusal with `401` and one of `session_revoked`, `session_not_found`,
+`account_not_active` or `token_revoked`, the codes an in-stream rotation
+uses, and a check that could not be made with `503 session_check_unavailable`;
+the badge grant keeps its own `terminal_*` codes. The device page bounces a
+refused session to sign in, exactly as it does a signed-out visitor, so the
+page still says nothing about a code to somebody who cannot approve it.
+
+**It is wired once, and a node without it admits nobody.** The check is
+installed on the verifier itself (`verifier.Verifier.SetStanding`, called by
+`app.adoptVerifier`), and every surface above is handed that same verifier
+and asks it. A verifier with no check installed refuses every person rather
+than skipping the check. It used to be optional per surface: an interceptor
+that compared the counter existed, as a variant no node installed, and the
+session check was a separate middleware that the bff's two surfaces had and
+the MCP endpoint and in-stream rotation did not.
+
+**What it costs.** Two reads of one row each, both by id, on every verified
+request and stream open, and for each open stream every five minutes. A read
+by id is answered through `memql_latest_node` and plans no chunk of the
+hypertable; `component/memql/latest_scan_point.go` records what such a read
+was measured at. A bearer the verifier did not accept, and any bearer on a
+path the verifier skips, costs no read.
+
+#### 3. The claims are attached
+
+The verified claims (`sub`, `email`, `name`, `role`, `internal`,
+`sid`) are stamped onto the request context using
+`auth.ContextWithClaims` + `auth.BuildTokenInfo`, exactly as the
+legacy auth path did. The identity-issued JWT no longer carries a
+`partitions` claim.
 
 ### A shopper is nobody, and reaches exactly what a pack declared
 
@@ -610,8 +707,8 @@ See `component/server/unauthenticated_surface.go` and
 
 ### Stream lifecycle
 
-1. gRPC stream opens. The verifier middleware validates the JWT and
-   attaches claims to the stream context.
+1. gRPC stream opens. The verifier validates the JWT, checks that the
+   credential still stands (above), and attaches claims to the stream context.
 2. First message reaches `handleMessage`. The access middleware
    calls `ensureAccess(ctx)` (`component/grpc/server.go`), which
    resolves the actor through `IdentityResolver.LoadFromClaims`
@@ -631,6 +728,28 @@ See `component/server/unauthenticated_surface.go` and
    documents and three code comments (memql#2984); a reader who follows the citation to an
    owner-or-admin-gated query concludes the circularity constraint is
    imaginary.
+3. **While the stream is open, its credential keeps being checked**
+   (`component/grpc/stream_standing.go`). A stream stays open for as long as
+   the client stays connected, and the role it acts with was resolved once, in
+   step 2. So:
+   - Every five minutes the stream re-checks the credential it currently runs
+     on, by the same decision as stream open. The first check lands at a
+     random point inside the first five minutes, so streams that a deploy
+     reconnects together do not all read at the same instant afterwards.
+   - A client swaps its token on a live stream with `RotateAuthMsg`. The token
+     being rotated in is verified and checked exactly as at stream open, and
+     becomes the credential the timer asks about. A refused rotation leaves
+     the stream on the credential it had, and that one is then re-checked at
+     once.
+4. **The server ends a stream whose credential no longer stands**, with the
+   same `Unauthenticated` status a new stream would get. The client refreshes
+   and dials again; the new stream resolves the person's role from the row, so
+   this is also how a role change reaches a stream that was already open.
+   When the rows cannot be read, the stream is not ended on the first failure:
+   it was checked at most five minutes ago, and ending every open stream
+   because one read failed would turn a slow database into every client
+   redialing at once. The check is retried after 30 seconds, and after three
+   failures in a row the stream ends as `Unavailable`.
 
 There is no further per-message envelope check after that. #56 removed the
 per-partition ACL this step used to run (`CheckPartition` against the
@@ -645,25 +764,110 @@ There is no separate envelope-level gate above that to describe.
 
 ### Session revocation
 
-After the verifier accepts a JWT, the session-revocation middleware
-(`component/grpc/auth_session_middleware.go`) hashes the bearer
-token and looks up the matching `v1:identity:authSession` row.
-Revoked rows fail the request with 401 / `Unauthenticated`. The
-check runs at stream-open time only -- already-established streams
-keep their socket open until the JWT expires or the client
-disconnects.
+A session is revoked by stamping `revokedAt` on its row
+(`revokeAuthSession`). It is written when a person signs out
+(`POST /auth/logout`, or the stream's `RevokeCurrentSessionMsg`), when a
+person ends one or all of their sessions (`/me/devices`, or the stream's
+`RevokeSessionMsg` and `RevokeAllSessionsMsg`), and by the refresh rotator
+when a retired refresh token is replayed (`reuse_detected`).
 
-The lookup waits for the verifier, so a bearer the verifier refused
-costs no session read. A path the verifier skips (a public or
-self-authenticated one) is not checked by this middleware, a revoked
-bearer included, because its handler does not read the bearer. The
-gateway is the exception: it claims any `POST` ending in `/memql/query`,
-so `POST /healthz/memql/query` skips the verifier and still forwards the
-bearer to the stream, and the check at stream open refuses it there.
+From that write on, every node refuses **every token of the session**, because
+the check reads the row by the token's `sid` and every token of a session
+carries the same one
+([Token verification, step 2](#2-the-credential-still-stands)):
 
-The read goes through `memory_nodes_auth_session_hash_lookup_idx`, so its
-cost does not grow with the number of sessions. It does still visit each
-chunk's index.
+| Where the token is presented | When the revocation takes effect |
+|---|---|
+| A new stream, on any node | at once |
+| An HTTP request to the bff or the MCP endpoint | at once |
+| An in-stream rotation onto a token of the session | at once; the stream is then ended if it runs on that session too |
+| A stream that is already open, on any node | at its next check: five minutes at most |
+| The stream the revocation was sent on | at once, after the reply |
+| `POST /auth/refresh` and the refresh grant | at once (`session_revoked`) |
+
+**Across nodes.** A session is revoked through one node and the request that
+must be refused arrives at another. Nothing carries the change between them:
+the row is the only state they share, so each node reads it, and both reads
+ask for a fresh answer that the node's result cache can neither serve nor
+fill. `app/session_standing_replicas_db_test.go` runs two full nodes over one
+database and revokes through one while a client holds a stream on the other.
+
+**Why by id, and what it replaced.** The check used to hash the bearer and look
+the row up by `tokenHash`. The row holds the hash of the session's first
+access token only, so every token a refresh minted matched no row, and a miss
+was let through. Revoking a session therefore stopped its first token and no
+later one; a client that had refreshed once kept working until its token
+expired, and a stream that was already open kept working for as long as it
+stayed connected. `sid` is the row's id and is in every token. It is written
+bare in a session's first token and as the row reads back (canonical) in every
+refreshed one; both resolve, and code that compares two session ids compares
+their short ids.
+
+**A path the verifier skips is not checked.** The reads are made for a bearer
+the verifier accepted, so a bearer the verifier refused costs no session
+read, and neither does any bearer on a public or self-authenticated path: its
+handler does not read the bearer, and a revoked one is served there like
+anyone else. The gateway is the exception that still holds: it claims any
+`POST` ending in `/memql/query`, so `POST /healthz/memql/query` skips the
+verifier and still forwards the bearer to the stream, and the check at stream
+open refuses it there.
+
+#### What each change does to somebody who is signed in
+
+| The change | Their open streams | Their next request or stream | Their next refresh |
+|---|---|---|---|
+| Their session is revoked | end within five minutes | refused, `session revoked` | refused; they sign in again |
+| Their role changes | end within five minutes; the client reconnects | refused once, `token revoked`; the client refreshes | succeeds, with the new role |
+| They are deactivated (suspended) | end within five minutes | refused, `account not active` | refused, and recorded on their sign-in activity as `person_inactive` |
+| The suspension is lifted | n/a | a token they still hold works again for what is left of its life | succeeds, for a client that still holds its refresh token; a browser that tried to refresh while suspended had its cookie cleared and signs in again |
+
+Deactivating a person does not revoke their sessions. Nothing refreshes and
+every token is refused while they are inactive, and whether a suspension
+should also end the person's sessions is the operator's decision to make where
+they suspend.
+
+#### What it does not cover
+
+- **Credentials with no session.** A service-account token, an app-session
+  token and a badge grant already issued are not revocable; they end at their
+  own expiry. A badge grant is *minted* only for a terminal whose session
+  stands.
+- **The five minutes.** A stream that is already open on a session that has
+  just been revoked keeps working until its next check, except the stream the
+  revocation was sent on. A stream whose check cannot be made keeps running
+  for at most one more interval plus three 30-second retries.
+- **The clock.** An open stream is not ended because its token has expired or
+  because its session has passed its idle or absolute limit. Those are
+  enforced where a token is minted (the refresh) and where one is presented (a
+  new stream, an HTTP request, an in-stream rotation). A stream that simply
+  stays connected is ended by a revocation, a change of role or a
+  deactivation, and by nothing else.
+- **Sign-in itself.** Whether a deactivated person can start a NEW session is
+  decided by each sign-in route, not by this check. A session they did start
+  is refused at its first request.
+
+#### Regression tests
+
+| What it holds | Where |
+|---|---|
+| The decision, the two answers a failed check maps to, and that a verifier with no check refuses every person | `component/identity/verifier/standing_test.go` |
+| The two reads over a real database: either spelling of the id, and a write on one replica read by another | `component/identity/session_standing_db_test.go` |
+| A node's own HTTP middleware and stream chain: every token of a revoked session, every way of carrying a bearer, a role change, a deactivation, the gateway on a public prefix | `app/identity_http_middleware_db_test.go` |
+| Two full nodes: a change through one ends a live stream on the other | `app/session_standing_replicas_db_test.go` |
+| In-stream rotation, the timer, and the stream loop that can end a stream | `component/grpc/stream_standing_test.go` |
+| The three sign-out messages, end to end | `component/grpc/revoke_handlers_db_test.go` |
+| The MCP endpoint | `component/mcp/http_standing_test.go` |
+| Identity's own pages and badge grants | `component/identity/web/session_standing_test.go`, `component/identity/http/badge_grant_test.go` |
+| Device approval, pairing codes and passkey registration, and that no route of either package verifies a token without asking | `component/identity/web/device_standing_test.go`, `component/identity/http/routes_standing_test.go` |
+| A live cluster (not run in CI; needs a throwaway session) | `test/clustere2e/session_revocation_test.go` |
+
+#### The index on `tokenHash`
+
+`memory_nodes_auth_session_hash_lookup_idx` was built for the old check, when
+every verified request read a session by its token's hash. The check no longer
+reads through it. It stays because `POST /auth/logout` still looks a session
+up by the hash of the first-party cookie, and that read must not grow with the
+number of sessions either. It does still visit each chunk's index.
 
 **Building that index on a large table.** Migration
 `20261030140000_auth_session_hash_lookup_index` builds it one chunk per
