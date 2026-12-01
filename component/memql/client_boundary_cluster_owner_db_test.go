@@ -21,7 +21,10 @@ import (
 // apply to them on a row recorded under a client account: they read and change
 // what a client's own member at that role reads and changes. On the primary
 // account and on rows with no account both apply as before, and nobody the
-// boundary does not judge sees a change.
+// boundary does not judge sees a change. The one exception is the owner
+// role's operator records, the pure cluster-owner tier's kinds (the owner's
+// decision "Option A"), which client_boundary_operator_records_db_test.go
+// holds; the quotes below are such records.
 //
 // THE CAST is boundaryCast's: primary-owner (the cluster owner, a Developer of
 // "client" after the transfer, the owner of "other"), own2 (a second
@@ -146,6 +149,13 @@ func TestAPlacedPrimaryPersonReadsWhatAClientsOwnMemberAtTheSameRoleReads(t *tes
 	// theirs; the goal the list shares with the account is read through the
 	// tier's account arm.
 	wantClient := map[string]bool{"g-client-shared": true}
+	// The quote is an OPERATOR RECORD (the pure cluster-owner tier), which
+	// stays with the owner role at whatever role the account gave him and
+	// with no place at all (the owner's decision "Option A";
+	// client_boundary_operator_records_db_test.go). So the primary owner reads
+	// of the client's rows what its own member at his role reads, and the
+	// account's quote besides.
+	wantOwnerRole := map[string]bool{"g-client-shared": true, "q-client": true}
 	// The primary account's rows and rows that record no account: the
 	// cluster-owner arm applies to him as on main. A client's own person is
 	// no cluster owner and reads none of them.
@@ -158,7 +168,7 @@ func TestAPlacedPrimaryPersonReadsWhatAClientsOwnMemberAtTheSameRoleReads(t *tes
 	clientMember := readsOf(t, e, func() context.Context { return ownSession(t, e, "developer-b", clientOwnerRole) }, "a client's own Member", rows)
 	require.Equal(t, wantClient, clientMember, "precondition: what a client's own Member reads")
 	asMember := readsOf(t, e, owner, "the primary owner, a Member", rows)
-	require.Equal(t, clientMember, clientRecorded(asMember), "placed as a Member, he reads of the client's rows what its own Member reads")
+	require.Equal(t, wantOwnerRole, clientRecorded(asMember), "placed as a Member, he reads of the client's rows what its own Member reads, and the account's quote")
 	for id := range wantPrimary {
 		require.True(t, asMember[id], "the primary owner reads %s, a row of the primary account or of none, as on main", id)
 	}
@@ -170,14 +180,14 @@ func TestAPlacedPrimaryPersonReadsWhatAClientsOwnMemberAtTheSameRoleReads(t *tes
 	clientViewer := readsOf(t, e, func() context.Context { return ownSession(t, e, "developer-a", clientOwnerRole) }, "a client's own Viewer", rows)
 	require.Equal(t, wantClient, clientViewer, "precondition: what a client's own Viewer reads")
 	asViewer := readsOf(t, e, owner, "the primary owner, a Viewer", rows)
-	require.Equal(t, clientViewer, clientRecorded(asViewer), "placed as a Viewer, he reads of the client's rows what its own Viewer reads")
+	require.Equal(t, wantOwnerRole, clientRecorded(asViewer), "placed as a Viewer, he reads of the client's rows what its own Viewer reads, and the account's quote")
 	for id := range wantPrimary {
 		require.True(t, asViewer[id], "a Viewer of a client account still reads %s as on main", id)
 	}
 
 	// A live event is decided by the same row gate (AdmitSubscriptionRow): a
 	// member's folder in the client account does not reach his own stream,
-	// the primary account's does.
+	// the primary account's does, and so does the account's quote.
 	stream := ownSessionContext(t, context.Background(), "primary-owner", auth.RoleOwner)
 	streamActor, _ := auth.AccessFromContext(stream)
 	event := func(concept, id string) SubscriptionAdmission {
@@ -188,7 +198,7 @@ func TestAPlacedPrimaryPersonReadsWhatAClientsOwnMemberAtTheSameRoleReads(t *tes
 		return AdmitSubscriptionRow(e.SubscriptionRankContext(stream), streamActor, concept, id, row.Payload)
 	}
 	require.Equal(t, SubscriptionDeny, event("v1:library:folder", "f-client"), "a client member's folder on his stream")
-	require.Equal(t, SubscriptionDeny, event("v1:commerce:quote", "q-client"), "the client's quote on his stream")
+	require.Equal(t, SubscriptionAdmit, event("v1:commerce:quote", "q-client"), "the client's quote, an operator record, on his stream")
 	require.Equal(t, SubscriptionAdmit, event("v1:library:folder", "f-self"), "the primary account's folder on his stream, as on main")
 
 	// The same person borrowed by the server: a borrow carries the writer
@@ -208,9 +218,10 @@ func TestAPlacedPrimaryPersonReadsWhatAClientsOwnMemberAtTheSameRoleReads(t *tes
 	require.Equal(t, every, readsOf(t, e, func() context.Context { return auth.ContextWithSystemActor(context.Background(), "arm-reads") }, "the cluster acting for itself", rows))
 
 	// An owner-role person in no client account: the boundary refuses the
-	// client's rows, as before, and the arm still opens the primary account's.
+	// client's people's rows, as before, and the arm still opens the primary
+	// account's. The account's quote is the owner role's, his too.
 	own2 := readsOf(t, e, func() context.Context { return ownSession(t, e, "own2", auth.RoleOwner) }, "own2", rows)
-	require.Empty(t, clientRecorded(own2))
+	require.Equal(t, map[string]bool{"q-client": true}, clientRecorded(own2))
 	for id := range wantPrimary {
 		require.True(t, own2[id], "own2 reads %s as on main", id)
 	}
@@ -226,7 +237,9 @@ func TestAPlacedPrimaryPersonChangesWhatAClientsOwnMemberAtTheSameRoleChanges(t 
 	} {
 		seedRowIn(t, e, folder, row.id, "ownerUserId", userRef(row.owner), row.account, map[string]any{"name": "Folder " + row.id})
 	}
-	seedRowIn(t, e, quote, "q-client", "", "", "client", map[string]any{"status": "draft"})
+	seedRowIn(t, e, quote, "q-client", "", "", "client", map[string]any{
+		"status": "draft", "storeId": "store-client", "quoteNumber": "Q-1", "companyGid": "gid://shopify/Company/1", "currencyCode": "USD",
+	})
 	seedRowIn(t, e, conceptNote, "note-client", "ownerUserId", userRef("member"), "client", map[string]any{"title": "Member's note", "body": "private"})
 	for _, row := range []struct{ id, account string }{{"cal-client", "client"}, {"cal-self", "self"}} {
 		seedRowIn(t, e, agenda, row.id, "ownerUserId", userRef("member"), row.account, map[string]any{"title": "Dentist", "startsAt": "2026-12-01T10:00:00Z", "source": "native"})
@@ -250,8 +263,13 @@ func TestAPlacedPrimaryPersonChangesWhatAClientsOwnMemberAtTheSameRoleChanges(t 
 	require.ErrorIs(t, rename(owner(), "f-client", "By the primary owner, a Member"), ErrClientAccountRoleBinds)
 	require.Equal(t, "Folder f-client", nameOf("f-client"))
 	require.Error(t, writeOn(e, clientMember(), rawInsertOf(t, quote, "q-client", map[string]any{"status": "sent"})), "precondition: nor a quote of the account")
-	require.ErrorIs(t, writeOn(e, owner(), rawInsertOf(t, quote, "q-client", map[string]any{"status": "sent"})), ErrClientAccountRoleBinds)
 	require.Equal(t, "draft", storedVersionOf(t, e, quote, "q-client")["status"])
+	// The quote is an operator record (the pure cluster-owner tier), which
+	// stays with the owner role at whatever role the account gave him (the
+	// owner's decision "Option A"; client_boundary_operator_records_db_test.go):
+	// the escape applies to it, as on the primary account's rows.
+	require.NoError(t, writeOn(e, owner(), rawInsertOf(t, quote, "q-client", map[string]any{"status": "sent"})))
+	require.Equal(t, "sent", storedVersionOf(t, e, quote, "q-client")["status"])
 	// A note is on the owner-only tier, which has no read arm: the escape let
 	// him change it blind, by its id (review R2, finding 1).
 	require.Error(t, writeOn(e, clientMember(), rawInsertOf(t, conceptNote, "note-client", map[string]any{"title": "Changed"})), "precondition: nor another member's note")
@@ -312,6 +330,12 @@ func TestAPlacedPrimaryPersonChangesWhatAClientsOwnMemberAtTheSameRoleChanges(t 
 // (a stand-in, so their stored role decides), with every other key term held
 // still. No constructor makes an owner-role stand-in; it is built here to
 // isolate the key.
+//
+// On an operator record (a quote is one) a third fact decides: whether the
+// judged person acts in the owner role by their stored role (the owner's
+// decision "Option A", primaryOwnerActs), which the `boundary:` term carries
+// too. So the stored role goes writer (not judged), developer (judged, held)
+// and owner (judged, the owner role's), and each answer has a key of its own.
 func TestTheClusterOwnerArmsKeyMovesWithTheJudgedAnswer(t *testing.T) {
 	e := boundaryCast(t)
 	const quote = "v1:commerce:quote"
@@ -335,36 +359,53 @@ func TestTheClusterOwnerArmsKeyMovesWithTheJudgedAnswer(t *testing.T) {
 	require.True(t, rootsVisibleTo(t, e, flip(), call)["q-flip"])
 	require.Equal(t, start+1, hits(), "precondition: the read is answered from the cache")
 
-	// The stored role becomes an operator's: the same context is judged now,
+	// The stored role becomes a developer's: the same context is judged now,
 	// placed in "client", and the arm does not apply to the client's quote.
 	time.Sleep(2 * time.Millisecond)
-	seedPrincipal(t, e, "flip", auth.RoleOwner)
+	seedPrincipal(t, e, "flip", auth.RoleDeveloper)
 	require.True(t, e.humanContentOperator(flip()), "precondition: an operator's stand-in is judged by the stored role")
 	judged := e.planCacheSignature(flip(), plan)
 	require.NotEqual(t, unjudged, judged, "the key moved with the judged answer")
 	start = hits()
 	require.False(t, rootsVisibleTo(t, e, flip(), call)["q-flip"], "judged, the arm does not open the client's quote, and the entry cached before was not served")
 	require.Equal(t, start, hits(), "the judged read was not answered from the cache")
+
+	// And an owner's: the quote is an operator record, which stays with the
+	// owner role, so the arm applies again; the key moved once more, and
+	// neither earlier entry answers.
+	time.Sleep(2 * time.Millisecond)
+	seedPrincipal(t, e, "flip", auth.RoleOwner)
+	require.True(t, e.humanContentOperator(flip()))
+	asOwner := e.planCacheSignature(flip(), plan)
+	require.NotEqual(t, judged, asOwner, "the key moved with the owner role's answer")
+	require.NotEqual(t, unjudged, asOwner)
+	start = hits()
+	require.True(t, rootsVisibleTo(t, e, flip(), call)["q-flip"], "the owner role reads the client's quote")
+	require.Equal(t, start, hits(), "not answered from an entry cached for another answer")
 }
 
 // A read floor still reaches inside a client account: it names a rank, not the
 // cluster owner, and the rule withdraws only the cluster-owner arm and escape.
-// A stated limit, pinned so that changing it is a decision: the primary owner
-// the account made a Viewer reads its store row from the developer floor of
-// v1:shopify:store, which the account's own Viewer does not, in SQL and in the
-// row gate alike.
+// A stated limit, pinned so that changing it is a decision: a primary
+// developer the account made a Viewer reads its store row from the developer
+// floor of v1:shopify:store, which the account's own Viewer does not, in SQL
+// and in the row gate alike. (The primary owner reads it at every role and
+// with no place, by another rule: a store is an operator record, which stays
+// with the owner role, the owner's decision "Option A";
+// client_boundary_operator_records_db_test.go.)
 func TestAReadFloorStillReachesInsideAClientAccount(t *testing.T) {
 	e := boundaryCast(t)
 	const store = "v1:shopify:store"
 	seedRowIn(t, e, store, "store-client", "", "", "client", map[string]any{"shopDomain": "client-shop.myshopify.com"})
-	demoteToViewer(t, e)
+	placeStaff(t, e, "client", "dev", auth.AccountViewer)
+	require.Equal(t, auth.AccountViewer, inAccountOf(t, e, "client", "dev"), "fixture: the account made dev a Viewer")
 	stored := []string{"store-client"}
 	for _, reader := range []struct {
 		name string
 		ctx  func() context.Context
 		want bool
 	}{
-		{"the primary owner, a Viewer", func() context.Context { return ownSession(t, e, "primary-owner", auth.RoleOwner) }, true},
+		{"a primary developer, a Viewer", func() context.Context { return ownSession(t, e, "dev", auth.RoleDeveloper) }, true},
 		{"the account's own Viewer", func() context.Context { return ownSession(t, e, "developer-a", clientOwnerRole) }, false},
 	} {
 		require.Equal(t, reader.want, tierRowsSelectedBySQL(t, e, reader.ctx(), store, stored)["store-client"], "%s: the SQL half", reader.name)

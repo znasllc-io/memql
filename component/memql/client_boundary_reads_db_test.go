@@ -269,29 +269,40 @@ func TestANestedBorrowInsideMarkedWorkInheritsTheFirstPersonsScope(t *testing.T)
 		"the nested borrow inherits the request's scope, which is the first person's unmarked scope")
 }
 
+// The cluster-owner arm of the owned tier opens no client's rows: not in an
+// account the cluster owner is not in, which the boundary cuts, and not in one
+// that placed him, where he holds the role it gave
+// (client_boundary_cluster_owner.go). A member's private folder is such a row.
+// The pure cluster-owner tier is the one exception, for the owner role alone:
+// its kinds are operator records, which stay with him in every account (the
+// owner's decision "Option A"; client_boundary_operator_records_db_test.go).
 func TestTheClusterOwnerEscapeDoesNotOpenAClientsRows(t *testing.T) {
 	e := boundaryCast(t)
-	const quote = "v1:commerce:quote"
-	require.True(t, accountContentConcept(quote), "a cluster-owner tier kind that records an account is a boundary kind")
-	seedRowIn(t, e, quote, "q-client", "", "", "client", map[string]any{"status": "draft"})
-	seedRowIn(t, e, quote, "q-third", "", "", "third", map[string]any{"status": "draft"})
-	seedRowIn(t, e, quote, "q-self", "", "", "self", map[string]any{"status": "draft"})
+	const folder = "v1:library:folder"
+	require.True(t, accountContentConcept(folder), "a composite-tier kind that records an account is a boundary kind")
+	seedRowIn(t, e, folder, "f-client", "ownerUserId", userRef("member"), "client", map[string]any{"name": "In client"})
+	seedRowIn(t, e, folder, "f-third", "ownerUserId", userRef("member"), "third", map[string]any{"name": "In third"})
+	seedRowIn(t, e, folder, "f-self", "ownerUserId", userRef("member"), "self", map[string]any{"name": "In the primary account"})
 
 	owner := func() context.Context { return ownSession(t, e, "primary-owner", auth.RoleOwner) }
-	read := rootsVisibleTo(t, e, owner(), rawRead(quote))
-	require.False(t, read["q-third"], "the cluster-owner tier does not open a quote of an account the cluster owner is not in")
-	// Nor of one they are in: the account made him a Developer, and a
-	// client's own Developer reads no quote, the tier being the cluster owner's
-	// alone (client_boundary_cluster_owner.go).
-	require.False(t, read["q-client"], "the cluster-owner tier does not open a quote of an account that placed him either")
-	require.True(t, read["q-self"], "the primary account's quote is read as on main")
-	require.False(t, gateAdmitsStored(t, e, owner(), quote, "q-client"))
-	require.False(t, gateAdmitsStored(t, e, owner(), quote, "q-third"))
-	require.True(t, gateAdmitsStored(t, e, owner(), quote, "q-self"))
+	read := rootsVisibleTo(t, e, owner(), rawRead(folder))
+	require.False(t, read["f-third"], "the cluster-owner arm does not open a member's folder in an account the cluster owner is not in")
+	// Nor in one they are in: the account made him a Developer, and a
+	// client's own Developer reads no member's private folder.
+	require.False(t, read["f-client"], "the cluster-owner arm does not open a member's folder in an account that placed him either")
+	require.True(t, read["f-self"], "the primary account's folder is read through the arm as on main")
+	require.False(t, gateAdmitsStored(t, e, owner(), folder, "f-client"))
+	require.False(t, gateAdmitsStored(t, e, owner(), folder, "f-third"))
+	require.True(t, gateAdmitsStored(t, e, owner(), folder, "f-self"))
+
+	// A quote is an operator record: the owner role reads it in an account
+	// that has not added him.
+	seedRowIn(t, e, "v1:commerce:quote", "q-third", "", "", "third", map[string]any{"status": "draft"})
+	require.True(t, rootsVisibleTo(t, e, owner(), rawRead("v1:commerce:quote"))["q-third"])
 
 	system := func() context.Context { return auth.ContextWithSystemActor(context.Background(), "boundary-reads") }
-	all := rootsVisibleTo(t, e, system(), rawRead(quote))
-	require.True(t, all["q-client"] && all["q-third"], "the cluster acting for itself reads both")
+	all := rootsVisibleTo(t, e, system(), rawRead(folder))
+	require.True(t, all["f-client"] && all["f-third"], "the cluster acting for itself reads both")
 }
 
 func TestRankDoesNotOpenAClientsRows(t *testing.T) {

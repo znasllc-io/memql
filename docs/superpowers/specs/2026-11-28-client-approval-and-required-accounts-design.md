@@ -76,6 +76,7 @@ owner confirmed and how it lands.
 | D14 | Primary staff not in a client account can still create it, edit its name, contact and domain, archive it and set which apps it may use, and the primary owner can replace its owner and see its people. They can no longer add or remove its people, give its people access, export it or move its rows. | same |
 | D15 | When a primary developer or admin creates a client account, the primary owner stands in as its owner and the creator is in it as a Developer. | same |
 | D16 | The operator screens for system records (nodes, sessions, audit events, logs) keep their role rules. "Owner only" (D5) applies to the leftover rows of account kinds that have no account. | same |
+| D17 | (2026-12-01, "Option A", relayed by the coordinator.) The kinds of the pure cluster-owner tier, `@rowAuthz(clusterOwner)` with or without a read floor (a Shopify store and its mirrored data, the commerce records, a campaign's send jobs), stay with the primary owner role acting as himself, inside and outside client accounts, whether or not a client admitted him and at whatever role it gave him. Everything else is held to the role a client gave. Interim until a person chooses the account a session acts in. | "I thought those belong to system, and I thought that the primary owner has access to all his records and all system records. I mean the primary owner, not a normal owner of an account."; "even if I'm a primary owner or developer, if I'm given a role in that client, I can only access and act as that role for that client." |
 
 Proposals of mine that he approved ("Yes, they stand"):
 
@@ -257,6 +258,10 @@ client's person, is sent the list.
 - Inside a client account a primary person has exactly the role they were given
   there. Their primary rank adds nothing: one added as a Viewer views. This removes
   the operator exemption in `accountHierarchyDecision` for client accounts.
+  **Narrowed by D17 (2026-12-01): the kinds of the pure cluster-owner tier (a store,
+  its mirrored data, the commerce records, a campaign's send jobs) stay with the
+  primary owner role in every account, decided by his stored role, until a person
+  chooses the account a session acts in.**
 - Approval is recorded when it is given and lasts until somebody removes the person.
   Replacing the owner, or removing the person who added them, removes nobody else.
 
@@ -723,20 +728,24 @@ Other limits:
   [`TestTheWholeUserTransfersWriteLeavesAnAccountSitesOwner` for the first]
 - No screen runs that transfer yet; one that does must show the rows it left.
   [no test]
-- Inside a client account the cluster-owner tier no longer reaches a primary person,
-  but three reaches that name a rank or a create do. The read floor: primary staff at
-  developer rank and above, the primary owner among them, read the account's store
-  rows and its pipeline runs from the developer floor, a peer Developer's runs
-  included. [`TestAReadFloorStillReachesInsideAClientAccount` for the store; the runs:
-  no test]
+- Inside a client account the cluster-owner tier no longer reaches a primary person
+  but the owner role on its operator records (D17), and three reaches that name a rank
+  or a create do. The read floor: primary staff at developer rank and above whom the
+  account placed read its store rows and its pipeline runs from the developer floor, a
+  peer Developer's runs included; the owner role reads the store anyway, as an operator
+  record, and a pipeline run is no operator record.
+  [`TestAReadFloorStillReachesInsideAClientAccount` for the store; the runs: no test]
 - The developer-peer privacy of the account arm does not bind the owner role, so the
   primary owner the account made a Developer reads a peer Developer's rows that the
   account arm shares, which its own Developer does not. [no test;
   `component/memql/account_access_policy.go`, `resolveDeveloperPeers`]
 - A create takes the cluster-owner escape still: a judged owner the account made a
   Member or more can file there, through the raw insert, a row naming another person as
-  its owner, or a row of a kind the tier gives the cluster owner alone, which they then
-  neither read nor change. [no test; `component/memql/rowauthz_insert_stamp.go`,
+  its owner, which they then neither read nor change. And the tier's create admission
+  reads the role on the context, so a demoted owner whose session still says owner,
+  placed at Member or more, can file there a row of a kind the tier gives the cluster
+  owner alone, which he then neither reads nor changes. The owner role files such rows
+  in any account, as D17 says. [no test; `component/memql/rowauthz_insert_stamp.go`,
   `create_rank_floor.go`]
 
 ### 5. For you to decide
@@ -856,11 +865,16 @@ Each with what was done meanwhile.
   on its rows the tier's cluster-owner read arm and the write guard's cluster-owner
   escape do not apply to them, so the primary owner a client placed reads and changes
   what its own member at that role does, and no longer reads its members' private
-  folders, files, beliefs and work, nor rows the tier gives the cluster owner alone,
-  such as its quotes and its store's mirrored data. The operator credential still
-  reaches them; it is the break-glass.
+  folders, files, beliefs and work. The operator credential still reaches them; it is
+  the break-glass.
   [`TestAPlacedPrimaryPersonReadsWhatAClientsOwnMemberAtTheSameRoleReads`,
   `TestAPlacedPrimaryPersonChangesWhatAClientsOwnMemberAtTheSameRoleChanges`]
+  You overruled the rest of it on 2026-12-01 (D17, "Option A"): rows the tier gives
+  the cluster owner alone, such as a client's quotes, its store and the store's
+  mirrored data, stay with the owner role in every account, decided by the stored
+  role, until a person chooses the account a session acts in.
+  [`TestTheOwnerRoleReadsAndChangesAClientsOperatorRecordsWithNoPlace`,
+  `TestADemotedOwnerWhoseSessionStillSaysOwnerGetsNothing`]
 - The server's marked work writes in the marked account although the person it borrows
   holds no role there that would let them.
   [`TestAShopperFormStillWritesToAClientsSiteWhoseBuilderLeft`,
@@ -1051,7 +1065,64 @@ the mechanism and what it costs.
   the context, which the actor term names
   (`TestAPlacedPrimaryPersonReadsWhatAClientsOwnMemberAtTheSameRoleReads`,
   `TestAPlacedPrimaryPersonChangesWhatAClientsOwnMemberAtTheSameRoleChanges`,
-  `TestTheClusterOwnerArmsKeyMovesWithTheJudgedAnswer`).
+  `TestTheClusterOwnerArmsKeyMovesWithTheJudgedAnswer`). The owner narrowed this
+  ruling for his own role (D17, next bullet).
+- **The owner role keeps the operator records** (D17, the owner's decision "Option A",
+  2026-12-01, relayed by the coordinator). His words: "I thought those belong to
+  system, and I thought that the primary owner has access to all his records and all
+  system records. I mean the primary owner, not a normal owner of an account." And on
+  a client's roles generally: "even if I'm a primary owner or developer, if I'm given
+  a role in that client, I can only access and act as that role for that client."
+  - *What.* An operator record is a kind of the pure cluster-owner tier,
+    `@rowAuthz(clusterOwner)` with or without a read floor, whose rows record an
+    account: 83 kinds on this branch, the Shopify store (the one with a read floor),
+    the 65 kinds mirrored from it and its compliance jobs, nine commerce kinds, a
+    campaign's send jobs and suppressions, two email records (a connection's state and
+    a send operation), an account's front door and custom domains, and the outbox. For a
+    person who acts in the owner role by their stored role they are exempt from the
+    boundary's read half, its write half (the Viewer's rule included), its placement,
+    the stamp's check of an account a write names, and the previous bullet's hold:
+    in every client account, with a place or without one, at any role
+    (`ownerKeepsOperatorRecord`, `component/memql/client_boundary_cluster_owner.go`).
+    The tier then decides, as on the primary account's rows
+    (`TestTheOwnerRoleReadsAndChangesAClientsOperatorRecordsWithNoPlace`,
+    `TestTheOwnerRolePlacedAsAViewerStillReadsAndChangesThem`,
+    `TestTheOwnerRoleFilesANewOperatorRecordInAClientAccountWithNoPlace`,
+    `TestTheStampLetsTheOwnerRoleNameAClientAccountOnAnOperatorRecord`).
+  - *Everything else as built.* A client's people's own rows (the owned tier with the
+    cluster-owner second arm) keep the boundary and the hold for the owner too, at every
+    role a client gives him (`TestAtEveryPlaceTheOwnerHoldsOnlyItsRoleOnAMembersPrivateRow`);
+    a primary developer's or admin's read floor stays under the boundary
+    (`TestAPrimaryDeveloperWithNoPlaceStillReadsNoClientStore`); a client's own people
+    gain nothing (`TestAClientsOwnOwnerReachesNoOperatorRecord`); the cluster acting for
+    itself and the operator credential are not judged and are unchanged
+    (`TestTheClusterAndTheOperatorCredentialStillReachEveryOperatorRecord`).
+  - *Who is the owner role.* The answer widens what a person reaches, so it is the
+    person's STORED role, read as the boundary reads one, once per person per request
+    (`primaryOwnerActs`), and never the role on the context: a person demoted from owner
+    whose session still says owner gets nothing, in his own session and in a borrow of
+    him alike (`TestADemotedOwnerWhoseSessionStillSaysOwnerGetsNothing`). In his own
+    signed-in session the stored role is read only when the session's role is the
+    owner's too, so a person promoted to owner whose session still holds a lower role
+    reads what that role reads until their next sign-in, as every other gate treats a
+    promotion; the allowed set is fixed before that read, so a read that fails
+    withholds the exemption and nothing else. Elsewhere (a borrow, an actor the server
+    built, a token's claims, a forwarded hop) the stored role alone decides, which the
+    judged test has read already. Read from rows on every request, so a demotion
+    written on one replica is the answer on another at its next request
+    (`TestTwoReplicasAgreeOnTheOwnerRolesOperatorRecords`). The answer is entered in the
+    `boundary:` cache term, because a demoted owner keeps his id, his places and his
+    session's role. One person is answered two ways meanwhile: somebody promoted to
+    owner whose session still holds a lower role is exempt on a context that is not
+    that session (a borrow, a forwarded hop of it) and not in the session itself, until
+    a sign-in resolves them again. Both answers are about somebody whose row says owner.
+  - *What it costs.* The owner's own session now reads his stored role once per
+    request (the cache key asks on every plan of his); nobody else pays a read.
+  - *Interim, and the planned follow-up.* This holds until account switching exists: a
+    separate design session, "Account switching at sign-in and in Profile", is designing
+    a per-session account choice. Once it exists, signing in to a client account holds
+    the owner to that client's role on everything, operator records included, and this
+    exemption is removed.
 - **The unattended mark belongs to one borrow.** It records who the actor is when it is
   set and holds only while that person is still the actor, so the borrow comes first
   and the mark wraps it (`TestTheMarkHoldsOnlyForThePersonItWasSetFor`). A request

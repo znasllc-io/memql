@@ -119,11 +119,12 @@ Rows with no account have a rule of their own
   one lowered expression (`TestTheBoundarySqlMatchesTheRowGate`,
   `TestAPageOfAKindWithAClientsRowsComesBackFull`,
   `TestAPageOfAnUndeclaredKindWithAClientsRowsComesBackFull`).
-- **No escape lifts it.** Not the cluster-owner tier, not rank, not the developer
-  read floor, not the account grant, not internal origin: internal origin says
-  trusted Go is writing, and the actor is still the person
+- **No escape lifts it.** Not the cluster-owner arm of a person's own rows, not rank,
+  not the developer read floor, not the account grant, not internal origin: internal
+  origin says trusted Go is writing, and the actor is still the person
   (`TestTheClusterOwnerEscapeDoesNotOpenAClientsRows`, `TestRankDoesNotOpenAClientsRows`,
-  `TestAPrimaryPersonCannotEditAClientsRowThroughTheClusterOwnerEscape`).
+  `TestAPrimaryPersonCannotEditAClientsRowThroughTheClusterOwnerEscape`). The owner
+  role's operator records are the exception (below).
 - **Inside a client account the cluster-owner arm and escape do not apply.** For a
   judged person, on a row recorded under a client account, `enforceRowAuthzOnPlan`
   ANDs a node onto every cluster-owner leaf of the tier (`holdClusterOwnerArm`), the
@@ -137,6 +138,22 @@ Rows with no account have a rule of their own
   (`component/memql/client_boundary_cluster_owner.go`;
   `TestAPlacedPrimaryPersonReadsWhatAClientsOwnMemberAtTheSameRoleReads`,
   `TestAPlacedPrimaryPersonChangesWhatAClientsOwnMemberAtTheSameRoleChanges`).
+- **The owner role keeps the operator records** (the owner's decision, 2026-12-01).
+  On a kind of the pure cluster-owner tier, `@rowAuthz(clusterOwner)` with or
+  without a read floor, whose rows record an account (`operatorRecordConcept`: a
+  Shopify store and its mirrored data, the commerce records, a campaign's send jobs
+  and suppressions), a person whose STORED role is owner is not cut, held or placed:
+  the boundary's predicate lowers to true for him, its write half and placement pass
+  him (the Viewer's rule and the stamp's check included), and the cluster-owner arm
+  and escape apply as on the primary account's rows, in SQL, the row gate and the
+  write guard alike (`ownerKeepsOperatorRecord`). The stored role is read once per
+  request, in his own session too (`primaryOwnerActs`), and is named in the result
+  cache's `boundary:` term, so a demoted owner whose session still says owner reads
+  and changes none of them and is not served an answer cached before
+  (`TestTheOwnerRoleReadsAndChangesAClientsOperatorRecordsWithNoPlace`,
+  `TestADemotedOwnerWhoseSessionStillSaysOwnerGetsNothing`,
+  `TestTwoReplicasAgreeOnTheOwnerRolesOperatorRecords`). Interim, until a person
+  chooses the account a session acts in.
 - **A person's own row is never hidden from them** (`ownRowField`): an owned kind
   whose owner is a named field and that is not an organization's. An organization's
   row, built or record, and the server's record of a site (a call's rows, an
@@ -145,7 +162,8 @@ Rows with no account have a rule of their own
   `TestARecordAPersonMadeInAClientAccountIsNotTheirOwnRow`,
   `TestTheRowsThatFollowAnOrganizationRowAreClassified`).
 - **The result cache keys a judged reader's reads** by the accounts and roles they
-  are in (`boundary:` in `planCacheSignature`), so a place given or taken on one
+  are in, and by whether they act in the owner role by their stored role
+  (`boundary:` in `planCacheSignature`), so a place given or taken on one
   replica is never served from an older answer on another
   (`TestBeingAddedOpensTheClientsRowsOnAnotherReplica`,
   `TestAnUndeclaredKindIsCutForAJudgedReaderOnly`).

@@ -719,9 +719,14 @@ func TestTheBoundaryFingerprintFollowsTheAccountsAndTheRoles(t *testing.T) {
 	fingerprint := func(ctx context.Context) string {
 		return contentEngine(ctx).clientBoundaryFingerprint(ctx)
 	}
-	// owner is a cluster owner's own session, in the accounts in names.
+	// owner is a cluster owner's own session, in the accounts in names, whose
+	// stored role is the owner's (stubbed): whether a person acts in the owner
+	// role by their stored role is part of the key (primaryOwnerActs), and in
+	// their own session it is read only for the owner role.
 	owner := func(id string, in map[string]map[string]auth.AccountRole) string {
-		return fingerprint(boundaryTestSession(t, id, auth.RoleOwner, in))
+		ctx := boundaryTestSession(t, id, auth.RoleOwner, in)
+		withStoredRole(t, ctx, id, auth.RoleOwner)
+		return fingerprint(ctx)
 	}
 	as := func(role auth.AccountRole) map[string]map[string]auth.AccountRole {
 		return map[string]map[string]auth.AccountRole{"u": {"acme": role}, "w": {"acme": role}}
@@ -751,6 +756,19 @@ func TestTheBoundaryFingerprintFollowsTheAccountsAndTheRoles(t *testing.T) {
 	require.NotEmpty(t, inNothing)
 	require.NotEqual(t, inNothing, viewer, "being added to an account must move the key")
 	require.NotEqual(t, developer, owner("u", map[string]map[string]auth.AccountRole{"u": {"beta": auth.AccountDeveloper}}), "another account must move the key")
+
+	// Demoted while the session still says owner: the same person, the same
+	// places and the same role on the context, and the operator records of a
+	// client account are no longer theirs (client_boundary_cluster_owner.go),
+	// so the key must move. A primary developer's own session asks no stored
+	// role for it and gets no owner answer.
+	demoted := boundaryTestSession(t, "u", auth.RoleOwner, as(auth.AccountDeveloper))
+	withStoredRole(t, demoted, "u", auth.RoleAdmin)
+	require.NotEqual(t, developer, fingerprint(demoted), "the owner role's stored answer must move the key")
+	asDeveloper := boundaryTestSession(t, "u", auth.RoleDeveloper, as(auth.AccountDeveloper))
+	require.NotEmpty(t, fingerprint(asDeveloper))
+	require.False(t, storedRoleAsked(asDeveloper, "u"), "a developer's own session asked for the stored role")
+	require.Equal(t, fingerprint(demoted), fingerprint(asDeveloper), "neither acts in the owner role, and both hold the same places")
 
 	// The mark is part of the answer, so it is part of the key: marked for an
 	// account the person is not in, marked for one they are in, and unmarked

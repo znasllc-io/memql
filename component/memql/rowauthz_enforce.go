@@ -314,6 +314,9 @@ func enforceRowAuthzOnPlan(plan *QueryPlan) error {
 		// row records no client account" for a judged cluster owner: inside a
 		// client account they read what the tier's other arms give them, which
 		// is what a client's own member at the role the account gave reads.
+		// On an operator record (the pure cluster-owner tier) it lowers to
+		// true as well for a person who acts in the owner role by their stored
+		// role (ownerKeepsOperatorRecord; the owner's decision "Option A").
 		// Symbolic for the boundary node's reason, and inside the tier rather
 		// than beside it because it narrows one arm, not the whole read. The
 		// row gate's twin is clusterOwnerArmAdmitsRow, in rowAuthzAdmitsMode.
@@ -553,7 +556,10 @@ func rowAuthzAdmitsMode(ctx context.Context, conceptName string, id string, payl
 	// carries (enforceRowAuthzOnPlan), so a row the filter selected is never
 	// dropped here, and it is what decides the reads that carry no filter: an
 	// unbound query, graph expansion, a builtin's rows, a subscription. For
-	// anybody the boundary does not judge it is the constant true.
+	// anybody the boundary does not judge it is the constant true, and so it
+	// is on an operator record for a person who acts in the owner role by
+	// their stored role (the owner's decision "Option A";
+	// ownerKeepsOperatorRecord in client_boundary_cluster_owner.go).
 	if !contentRowAllowed(ctx, conceptName, id, payload) {
 		return rowAuthzDeny
 	}
@@ -658,7 +664,11 @@ func rowAuthzAdmitsMode(ctx context.Context, conceptName string, id string, payl
 		// The tier is the cluster-owner arm alone, and inside a client account
 		// it does not admit a judged person (clusterOwnerArmAdmitsRow, the
 		// expression the read's SQL carries): a client's own member at any
-		// role reads none of these rows either.
+		// role reads none of these rows either. Except a person who acts in the
+		// owner role by their stored role: these kinds are operator records,
+		// which stay with the owner role in every account (the owner's
+		// decision "Option A"), and the arm admits him on them as on the
+		// primary account's rows.
 		if rowAuthzIsClusterOwner(ctx) && contentEngine(ctx).clusterOwnerArmAdmitsRow(ctx, conceptName, id, payload) {
 			return rowAuthzAdmit
 		}

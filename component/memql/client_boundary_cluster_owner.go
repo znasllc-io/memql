@@ -29,7 +29,7 @@ package memql
 // operator credential (which stays the break-glass, as powerful as the
 // database's password), the server's own owner-role actors, and internal
 // origin, whose escape this rule leaves alone because it is trusted Go writing,
-// not a rank.
+// not a rank. The owner role's operator records are the one exception, below.
 //
 // WHICH KINDS (clusterOwnerArmConcept): every kind whose rows record an account
 // and whose tier carries the arm or the escape. That is the boundary's kinds
@@ -38,6 +38,45 @@ package memql
 // which has no read arm, but the escape reached them: an owner-role person in
 // no client account rewrote a client member's agenda by id (review R2,
 // finding 3).
+//
+// THE OWNER ROLE KEEPS THE OPERATOR RECORDS (the owner's decision "Option A",
+// 2026-12-01, relayed by the coordinator; the design record's decisions of the
+// second half). An OPERATOR RECORD is a kind of the PURE cluster-owner tier,
+// @rowAuthz(clusterOwner) with or without a read floor, whose rows record an
+// account (operatorRecordConcept): a Shopify store and the kinds mirrored from
+// it, the commerce records, a campaign's send job and suppressions, a custom
+// domain, an account's front door, the outbox. Those rows name no person, and
+// the tier gives them to the cluster owner. For a person who acts in the owner
+// role by their STORED role (primaryOwnerActs), they are exempt from the
+// boundary's read half (contentPredicate), its write half
+// (contentWriteAllowed, the Viewer's rule included), its placement
+// (validateContentPlacement, and the stamp's check of an account a write
+// names, callerMayWriteAccount) and from this file's rule
+// (clusterOwnerArmPredicate, so clusterOwnerArmAdmitsRow and
+// clusterOwnerEscapeHeld too): inside and outside client accounts, whether or
+// not a client placed him, at whatever role it gave him. The tier then
+// decides, as on the primary account's rows. In his words: "I thought those
+// belong to system, and I thought that the primary owner has access to all his
+// records and all system records. I mean the primary owner, not a normal owner
+// of an account."
+//
+// NOTHING ELSE MOVES. The owned tier with the cluster-owner second arm (a
+// client's people's own folders, files, notes, goals and runs) keeps the
+// boundary and this rule for the owner too; the read floor of primary
+// developers and admins stays under the boundary; a client's own people,
+// whatever their role in the account, gain nothing. He said of a client's
+// roles: "even if I'm a primary owner or developer, if I'm given a role in
+// that client, I can only access and act as that role for that client."
+//
+// WHY THE STORED ROLE: the exemption widens what a person reaches, and the role
+// on the context outlives a demotion, so it is read as the boundary reads a
+// stored role, once per person per request (primaryOwnerActs says where and
+// why). A demoted owner whose session still says owner gets nothing.
+//
+// INTERIM. It holds until account switching exists (a per-session account
+// choice, designed in its own session). Then signing in to a client account
+// holds the owner to that client's role on everything, operator records
+// included, and this exception is removed.
 //
 // WHAT "RECORDED UNDER A CLIENT ACCOUNT" MEANS (recordedAccountMatch, asked with
 // the primary account alone). The row's accountId names an account other than
@@ -60,30 +99,37 @@ package memql
 // cluster-owner escape for a stored row the arm does not admit
 // (clusterOwnerEscapeHeld), and the tier then decides through the row gate.
 //
-// THE RESULT CACHE KEY needs no term of its own. The lowered node turns on two
-// facts about the caller: whether the boundary judges them, which the
-// `boundary:` term of planCacheSignature states by being there, and the role on
-// the context, which the `actor:` term carries on every read of a kind with a
-// tier. The row's account is the row's, not the caller's
-// (TestTheClusterOwnerArmsKeyMovesWithTheJudgedAnswer).
+// THE RESULT CACHE KEY. The lowered node turns on three facts about the
+// caller: whether the boundary judges them, which the `boundary:` term of
+// planCacheSignature states by being there; the role on the context, which the
+// `actor:` term carries on every read of a kind with a tier; and, on an
+// operator record, whether they act in the owner role by their stored role,
+// which the `boundary:` term names (clientBoundaryFingerprint) because neither
+// of the others moves when an owner is demoted and his session still says
+// owner. The row's account is the row's, not the caller's
+// (TestTheClusterOwnerArmsKeyMovesWithTheJudgedAnswer,
+// TestADemotedOwnerWhoseSessionStillSaysOwnerGetsNothing).
 //
 // NOT HERE, AND STATED (the design record's limits). The read floor names a
 // rank, not the cluster owner, and is not withdrawn: inside a client account
-// primary staff at developer rank and above, the primary owner among them,
-// still read its store rows and its pipeline runs from the developer floor, a
-// peer Developer's runs included (TestAReadFloorStillReachesInsideAClientAccount
-// pins the store). The developer-peer privacy of the account arm does not bind
-// the owner role (resolveDeveloperPeers), so the primary owner placed as a
-// Developer reads a peer Developer's rows the arm shares. And a create is not a
-// write onto a stored row: the raw insert's owner stamp
-// (rowauthz_insert_stamp.go) and the cluster-owner tier's create admission
-// (create_rank_floor.go) still take the escape, so a judged owner whom a client
-// account made a Member or more can still file there a row naming another
-// person as its owner, or a row of a cluster-owner-tier kind, which they then
-// neither read nor change. Whether any of these should follow is the owner's
-// to decide.
+// primary staff at developer rank and above still read its store rows and its
+// pipeline runs from the developer floor, a peer Developer's runs included
+// (TestAReadFloorStillReachesInsideAClientAccount pins the store; the owner
+// role reads the store as an operator record whatever the floor). The
+// developer-peer privacy of the account arm does not bind the owner role
+// (resolveDeveloperPeers), so the primary owner placed as a Developer reads a
+// peer Developer's rows the arm shares. And a create is not a write onto a
+// stored row: the raw insert's owner stamp (rowauthz_insert_stamp.go) still
+// takes the escape, so a judged owner whom a client account made a Member or
+// more can still file there a row naming another person as its owner, which
+// they then neither read nor change; and the cluster-owner tier's create
+// admission (create_rank_floor.go) reads the role on the context, so a demoted
+// owner whose session still says owner, placed at Member or more, can still
+// file an operator record there that he then neither reads nor changes.
+// Whether any of these should follow is the owner's to decide.
 //
-// Regression tests: client_boundary_cluster_owner_db_test.go.
+// Regression tests: client_boundary_cluster_owner_db_test.go and, for the
+// operator records, client_boundary_operator_records_db_test.go.
 
 import (
 	"context"
@@ -93,6 +139,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/znasllc-io/memql/component/auth"
 	memorynodes "github.com/znasllc-io/memql/component/database/memory-nodes"
 	langparser "github.com/znasllc-io/memql/component/language/parser"
 )
@@ -164,15 +211,110 @@ func treeHasClusterOwnerArm(expr ExpressionNode) bool {
 
 // clusterOwnerArmPredicate is the rule's node for concept, lowered for the
 // caller: the constant true for a caller who holds no owner role on the
-// context, whose arm is false whatever this answers, and for a caller the
-// boundary does not judge; otherwise "the row records no client account". It
-// reads nothing the boundary has not read for the request, and nothing at all
-// for a caller who is not a cluster owner. Safe on a nil engine.
+// context, whose arm is false whatever this answers, for a caller the
+// boundary does not judge, and on an operator record for a caller who acts in
+// the owner role by their stored role (ownerKeepsOperatorRecord, Option A);
+// otherwise "the row records no client account". It reads nothing the
+// boundary has not read for the request, and nothing at all for a caller who
+// is not a cluster owner, but the owner role's stored role on an operator
+// record (primaryOwnerActs). Safe on a nil engine.
 func (e *MemQLEngine) clusterOwnerArmPredicate(ctx context.Context, concept string) ExpressionNode {
-	if !rowAuthzIsClusterOwner(ctx) || !e.humanContentOperator(ctx) {
+	if !rowAuthzIsClusterOwner(ctx) || !e.humanContentOperator(ctx) || e.ownerKeepsOperatorRecord(ctx, concept) {
 		return &constantBoolExpression{value: true}
 	}
 	return recordedAccountMatch(concept, primaryAccountSpellings())
+}
+
+// operatorRecordConcept reports whether concept is an OPERATOR RECORD: a kind
+// of the PURE cluster-owner tier (@rowAuthz(clusterOwner), with or without a
+// read floor) whose rows record an account, so the boundary or the hold
+// reaches it (clusterOwnerArmConcept). A Shopify store and every kind mirrored
+// from it, the commerce records, a campaign's send job and suppressions, a
+// custom domain, an account's front door, the outbox: rows that name no
+// person, which the tier gives to the cluster owner. The owned tier with the
+// cluster-owner second arm is not one, whatever it records: its rows are a
+// client's people's own. Nor is a kind that declares no tier.
+func operatorRecordConcept(concept string) bool {
+	concept = strings.TrimSpace(concept)
+	decl := rowAuthzDeclFor(concept)
+	return decl != nil && decl.Tier == langparser.RowAuthzClusterOwner && clusterOwnerArmConcept(concept)
+}
+
+// ownerKeepsOperatorRecord is the owner's decision "Option A" for one kind and
+// one caller: the kind is an operator record and the caller acts in the owner
+// role by their stored role (primaryOwnerActs). When it holds, the boundary's
+// read half (contentPredicate), its write half (contentWriteAllowed), its
+// placement (validateContentPlacement, and the stamp's check of an account a
+// write names, callerMayWriteAccount) and the hold of the tier's cluster-owner
+// arm and escape (clusterOwnerArmPredicate) answer as for a row of the primary
+// account, and the tier decides. The kind is asked first, so no other kind
+// costs a read. Safe on a nil engine.
+func (e *MemQLEngine) ownerKeepsOperatorRecord(ctx context.Context, concept string) bool {
+	return operatorRecordConcept(concept) && e.primaryOwnerActs(ctx)
+}
+
+// primaryOwnerActs reports whether the actor on ctx acts in the OWNER ROLE BY
+// THEIR STORED ROLE: a person the boundary judges (humanContentOperator) whose
+// user row says owner, read as the boundary reads a stored role
+// (contentIdentityRole, once per person per request). Memoised for the request
+// per actor at its first ask (judgedActorEntry), as the judged answer and the
+// allowed set are, so a read's predicates, its row gate and its cache key
+// carry one answer; computed each time without a memo.
+//
+// THE STORED ROLE, BECAUSE THE ANSWER WIDENS WHAT A PERSON REACHES. The role
+// on the context outlives a demotion (a session, a token), and an owner
+// demoted while his session still says owner must reach no client's operator
+// record (TestADemotedOwnerWhoseSessionStillSaysOwnerGetsNothing). A read that
+// fails, no such person, an inactive one and any other role answer false.
+//
+//   - In the person's own signed-in session the stored role is asked only
+//     when the session's role is the owner's too. A session holding a lower
+//     role is not acting in the owner role, and a promotion reaches it at the
+//     next sign-in or RotateAuth, as it reaches every other gate
+//     (boundaryMayJudge says the same of a promotion to primary staff). The
+//     judged test read nothing in this session, and the allowed set must not
+//     come to depend on a read it did not need: the set is fixed first
+//     (allowedSetFor), so a read that fails here withholds the exemption and
+//     nothing else. An actor asked before a failure keeps its set anyway
+//     (judgedActorKey); this makes the order of the asks not matter.
+//   - Anywhere else (a borrow of him, an actor the server built, a token's
+//     claims, a forwarded hop, a badge), the stored role alone decides, which
+//     the judged test has read already: the same answer however the context
+//     was built, on this node or behind a mesh hop. The tier still reads the
+//     role on the context, so a borrow (whose role is a writer's) gains only
+//     what the boundary took from it: the server's work in his name on these
+//     kinds, under internal origin, is not stopped by the account a row
+//     records.
+//
+// The cluster acting for itself and the operator credential are never judged
+// and never asked (step 2 of humanContentOperator). A role test's persona is a
+// reserved user of its own, never the owner. Safe on a nil engine.
+func (e *MemQLEngine) primaryOwnerActs(ctx context.Context) bool {
+	if !e.humanContentOperator(ctx) {
+		return false
+	}
+	ac, _ := auth.AccessFromContext(ctx)
+	entry := judgedActorEntryFor(ctx, ac)
+	if entry == nil {
+		return e.resolvePrimaryOwnerActs(ctx, ac)
+	}
+	entry.ownerOnce.Do(func() { entry.owner = e.resolvePrimaryOwnerActs(ctx, ac) })
+	return entry.owner
+}
+
+// resolvePrimaryOwnerActs is primaryOwnerActs for a judged actor, worked out.
+func (e *MemQLEngine) resolvePrimaryOwnerActs(ctx context.Context, ac *auth.AccessContext) bool {
+	if !roleIsNotTheActorsOwn(ctx, ac) {
+		if !ac.IsClusterOwner() {
+			return false
+		}
+		// Asked for its side effect: the actor's allowed set is fixed now,
+		// before the read below, so a failure of that read cannot narrow it
+		// (resolveAllowedSet honours a failed stored-role read of the request).
+		e.allowedSetFor(ctx)
+	}
+	role, found, err := e.contentIdentityRole(ctx, ac.UserId)
+	return err == nil && found && role == auth.RoleOwner
 }
 
 // clusterOwnerArmAdmitsRow is the row gate's half of the rule: may the

@@ -124,11 +124,13 @@ type AccountScopeExpression struct {
 	// for one kind (client_boundary_cluster_owner.go): enforceRowAuthzOnPlan
 	// ANDs it onto every cluster-owner leaf of the tier it injects, and it
 	// lowers to clusterOwnerArmPredicate for the caller, the constant true for
-	// anybody the boundary does not judge and "the row records no client
-	// account" for a judged cluster owner. Every other field is ignored. It is
-	// its own kind of node to the plan key, as the three above are:
-	// treeHasAccountScope answers false for it and treeHasClusterOwnerArm
-	// true, and it needs no cache term of its own (the boundary's term and the
+	// anybody the boundary does not judge, and on an operator record for a
+	// person who acts in the owner role by their stored role, and "the row
+	// records no client account" for any other judged cluster owner. Every
+	// other field is ignored. It is its own kind of node to the plan key, as
+	// the three above are: treeHasAccountScope answers false for it and
+	// treeHasClusterOwnerArm true, and it needs no cache term of its own (the
+	// boundary's term, which names the owner role's stored answer, and the
 	// actor's role already say how it lowers).
 	ClusterOwnerConcept string
 	// Field is the payload property naming the row's account, as declared

@@ -1511,9 +1511,14 @@ func (e *MemQLEngine) planCacheSignature(ctx context.Context, plan *QueryPlan) s
 	// The term also keys the CLUSTER-OWNER ARM INSIDE A CLIENT ACCOUNT
 	// (client_boundary_cluster_owner.go), which needs no term of its own: its
 	// node lowers by whether the boundary judges the caller, which this term
-	// states by being there, and by the role on the context, which the actor
-	// term carries on every read of a kind with a tier
-	// (TestTheClusterOwnerArmsKeyMovesWithTheJudgedAnswer).
+	// states by being there, by the role on the context, which the actor
+	// term carries on every read of a kind with a tier, and, on the owner
+	// role's operator records (the owner's decision "Option A"), by whether
+	// the caller acts in the owner role by their stored role, which this term
+	// names: a demoted owner whose session still says owner keeps his id, his
+	// places and the actor term, and must miss
+	// (TestTheClusterOwnerArmsKeyMovesWithTheJudgedAnswer,
+	// TestADemotedOwnerWhoseSessionStillSaysOwnerGetsNothing).
 	//
 	// THE RULE FOR ROWS WITH NO ACCOUNT (client approval design, step 3;
 	// unplacedFingerprint) comes before it. The rule decides a row by the job's

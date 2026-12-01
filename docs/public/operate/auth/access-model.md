@@ -242,7 +242,8 @@ role matters only where something reads it. Three places do:
   fact that admin sounds privileged. Inside a client account it is no
   escape for a person the client boundary judges, and the tier's
   cluster-owner read arm does not apply to them there either
-  ([Which rows](#which-rows)).
+  ([Which rows](#which-rows)), except on an operator record (a kind of
+  the pure cluster-owner tier) for a person whose STORED role is owner.
 - **`@requiresRank("<slug>")` on a construct** -- an actor-rank FLOOR,
   validated at load and enforced at execution.
 - **`@requiresCapability("<verb>", "<resource>")` on a construct** -- the
@@ -1107,10 +1108,12 @@ fetched, and both halves read one lowered expression (`TestTheBoundarySqlMatches
   not in the account does not read one in their own session, although it names them
   (`TestARecordAPersonMadeInAClientAccountIsNotTheirOwnRow`,
   `TestTheRowsThatFollowAnOrganizationRowAreClassified`).
-- **No other route opens such a row**: not the cluster-owner tier, not rank, not the
-  developer read floor of pipeline runs, not the account grant
-  (`TestTheClusterOwnerEscapeDoesNotOpenAClientsRows`, `TestRankDoesNotOpenAClientsRows`,
-  `TestTheAccountGrantDoesNotOpenAClientsRows`).
+- **No other route opens such a row**: not the cluster-owner arm of a person's own
+  rows, not rank, not the developer read floor of pipeline runs or of a store, not the
+  account grant (`TestTheClusterOwnerEscapeDoesNotOpenAClientsRows`, `TestRankDoesNotOpenAClientsRows`,
+  `TestTheAccountGrantDoesNotOpenAClientsRows`,
+  `TestAPrimaryDeveloperWithNoPlaceStillReadsNoClientStore`). The one exception is the
+  owner role's operator records, below.
 - **Writes are judged twice.** The stored row is asked the read's question ahead of the
   write guard's escapes, and a Viewer of the account changes none of its rows but their
   own; the row about to be stored must record only accounts the caller is in at Member
@@ -1118,20 +1121,43 @@ fetched, and both halves read one lowered expression (`TestTheBoundarySqlMatches
   (`TestAPrimaryPersonCannotEditAClientsRowThroughTheClusterOwnerEscape`,
   `TestAPrimaryPersonCannotCreateARowInAClientAccountTheyAreNotIn`,
   `TestAPrimaryPersonCannotMoveARowIntoOne`, `TestAViewerOfAClientAccountCannotChangeAnyOfItsRows`).
-- **Inside a client account the cluster-owner tier opens nothing more.** For a judged
-  person, on a row recorded under a client account, the tier's cluster-owner read arm
-  and the write guard's cluster-owner escape do not apply, so the primary owner a
-  client placed reads and changes what the account's own member at that role reads and
-  changes: not another member's private folders, files, notes, beliefs or work, and not
-  the rows of a kind the tier gives to the cluster owner alone, such as the account's
-  quotes and its store's mirrored data. On the primary account and on rows with no
-  account both apply as before, and the cluster acting for itself, the operator
-  credential and server code stamping internal origin are unchanged. The rule covers a
-  person's own agenda, booking hours and bookings too, which are outside the boundary's
-  kinds: an owner-role person no longer rewrites a client member's agenda by its id
+  The owner role's operator records are the exception, below.
+- **Inside a client account the cluster-owner tier opens nothing more**, but for the
+  owner role on its operator records (next point). For a judged person, on a row
+  recorded under a client account, the tier's cluster-owner read arm and the write
+  guard's cluster-owner escape do not apply, so the primary owner a client placed reads
+  and changes what the account's own member at that role reads and changes: not
+  another member's private folders, files, notes, beliefs or work. On the primary
+  account and on rows with no account both apply as before, and the cluster acting for
+  itself, the operator credential and server code stamping internal origin are
+  unchanged. The rule covers a person's own agenda, booking hours and bookings too,
+  which are outside the boundary's kinds: an owner-role person no longer rewrites a
+  client member's agenda by its id
   (`TestAPlacedPrimaryPersonReadsWhatAClientsOwnMemberAtTheSameRoleReads`,
   `TestAPlacedPrimaryPersonChangesWhatAClientsOwnMemberAtTheSameRoleChanges`,
   `TestTheClusterOwnerArmsKeyMovesWithTheJudgedAnswer`).
+- **The owner role keeps the operator records** (the owner's decision, 2026-12-01). An
+  operator record is a kind of the pure cluster-owner tier, `@rowAuthz(clusterOwner)`
+  with or without a read floor, whose rows record an account: a Shopify store and the
+  data mirrored from it, the commerce records (quotes, credit limits and the like), a
+  campaign's send jobs and suppressions, an account's front door and custom domains.
+  For a person whose STORED role is owner, those rows are not cut, held or placed by
+  the boundary in any account, whether or not a client admitted him and at whatever
+  role it gave him, a Viewer's included: he reads them, changes them and files new ones
+  as on the primary account, and the tier decides. Nobody else gains anything: a
+  client's people's own rows hold him to the role the account gave
+  (`TestAtEveryPlaceTheOwnerHoldsOnlyItsRoleOnAMembersPrivateRow`), a primary
+  developer's or admin's read floor stays under the boundary, and a client's own people
+  reach none of these rows (`TestAClientsOwnOwnerReachesNoOperatorRecord`). The role is
+  read from his user row once per request, in his own session too, never off his
+  session or token: a person demoted from owner whose session still says owner gets
+  nothing, and a read cached while he was the owner is not served to him after
+  (`TestTheOwnerRoleReadsAndChangesAClientsOperatorRecordsWithNoPlace`,
+  `TestTheOwnerRolePlacedAsAViewerStillReadsAndChangesThem`,
+  `TestADemotedOwnerWhoseSessionStillSaysOwnerGetsNothing`,
+  `TestTwoReplicasAgreeOnTheOwnerRolesOperatorRecords`). This holds until a person
+  chooses the account a session acts in; then signing in to a client account holds the
+  owner to that client's role on everything, operator records included.
 - **Nothing changes owner.** On an organization's row recorded under an account, the
   engine puts the stored owner back on every write, whoever writes, the cluster itself
   included, and a deployable's paid call keys, a package's source credential, a
@@ -1290,7 +1316,8 @@ in the account.
 #### The limit
 
 **Inside a client account the role the account gave binds a primary person, and their
-primary rank adds nothing.** The account's app list and their app assignment do not
+primary rank adds nothing**, the owner role's operator records apart
+([Which rows](#which-rows)). The account's app list and their app assignment do not
 bind them: a placed primary Developer opens every app their cluster role holds, even
 in an account whose list is empty, while a Viewer holds no verb but `read`
 (`TestAPlacedPrimaryDeveloperOpensWhatTheirClusterRoleHolds`,
@@ -1302,17 +1329,20 @@ A primary person outside the account is barred from every decision about it
 app list should also limit primary staff is the owner's to decide.
 
 On the account's rows the tier's cluster-owner arm and escape do not apply to them
-([Which rows](#which-rows)), and three reaches that name a rank or a create rather
-than the cluster owner remain, stated and not decided. The read floor: primary staff
-at developer rank and above, the primary owner among them, read the account's store
-rows and its pipeline runs from the developer floor, a peer Developer's runs included
-(`TestAReadFloorStillReachesInsideAClientAccount` for the store; the runs have no
-test). The developer-peer privacy of the account arm does not bind the owner role, so
-the primary owner the account made a Developer reads a peer Developer's rows the arm
-shares (no test). And a create: a judged owner the account made a Member or more can
-still file there, through the raw insert, a row naming another person as its owner or
-a row of a kind the tier gives to the cluster owner alone, which they then neither
-read nor change (no test).
+([Which rows](#which-rows)), but for the owner role on the operator records, and three
+reaches that name a rank or a create rather than the cluster owner remain, stated and
+not decided. The read floor: primary staff at developer rank and above whom the
+account placed read its store rows and its pipeline runs from the developer floor, a
+peer Developer's runs included (`TestAReadFloorStillReachesInsideAClientAccount` for
+the store; the runs have no test); the owner role reads the store anyway, as an
+operator record. The developer-peer privacy of the account arm does not bind the owner role,
+so the primary owner the account made a Developer reads a peer Developer's rows the
+arm shares (no test). And a create: a judged owner the account made a Member or more
+can still file there, through the raw insert, a row naming another person as its
+owner, which they then neither read nor change; and a demoted owner whose session
+still says owner, placed at Member or more, can file there a row of a kind the tier
+gives to the cluster owner alone, which he then neither reads nor changes, because the
+tier's create admission reads the role on the context (no test).
 
 #### The other ways in
 
@@ -1378,7 +1408,8 @@ Each route that did not pass through the row rules asks the same question.
 
 Not measured at production's size. A judged person's request reads where they are
 placed (their user row, every account row, their own memberships and the groups those
-name), cache hits included, and off their own session their stored role; a decision
+name), cache hits included, and off their own session their stored role, which the
+owner role's own session reads too, once per request, for the operator records; a decision
 about a client account loads that account's state over one directory read per request;
 a judged stream reads where its person is placed once per two-second window while events
 arrive. Measure statements and time per read for a judged caller, before and after, on
