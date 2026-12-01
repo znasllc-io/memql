@@ -71,7 +71,10 @@ type transcriptState struct {
 	Readers, AgentGrants, RemovedReaders, EmailKeys  []string
 	Removals                                         []transcriptRemoval
 	Gaps                                             []callrules.TranscriptGap
-	Version                                          time.Time
+	// Title is the call's title as the close wrote it, which every emailed copy is composed
+	// from (transcript_delivery.go closeTranscript; Minor 4 of the E8 fix-round re-review).
+	Title   string
+	Version time.Time
 	// AccountID is the MemQL account the state records, its site's (the engine copies the
 	// site's account onto every calls row it files), beside OwnerUserID: the per-minute pass
 	// and the purge's mark read the state as the cluster and borrow its owner marked for this
@@ -93,6 +96,7 @@ type transcriptStateData struct {
 	EmailKeys      []string                  `json:"emailKeys,omitempty"`
 	Removals       []transcriptRemovalData   `json:"removals,omitempty"`
 	Gaps           []callrules.TranscriptGap `json:"gaps,omitempty"`
+	Title          string                    `json:"title,omitempty"`
 }
 type transcriptRemovalData struct {
 	KeyID   string `json:"keyId"`
@@ -139,6 +143,7 @@ func (t *transcriptState) recomputeDue(deliveries map[string]string) {
 
 func (t *transcriptState) encode() (string, error) {
 	d := transcriptStateData{OpenedAt: transcriptStamp(t.OpenedAt), StoppedAt: transcriptStamp(t.StoppedAt), EndedAt: transcriptStamp(t.EndedAt), ClosedAt: transcriptStamp(t.ClosedAt), LastSequence: t.LastSequence, Readers: t.Readers, AgentGrants: t.AgentGrants, RemovedReaders: t.RemovedReaders, EmailKeys: t.EmailKeys, Gaps: t.Gaps}
+	d.Title = t.Title
 	for _, r := range t.Removals {
 		d.Removals = append(d.Removals, transcriptRemovalData{KeyID: r.KeyID, At: transcriptStamp(r.At), Through: r.Through, Purged: r.Purged})
 	}
@@ -165,6 +170,7 @@ func transcriptStateFromRow(r map[string]any) (*transcriptState, error) {
 		return nil, accountRefusal("processing_unavailable")
 	}
 	t.LastSequence, t.Readers, t.AgentGrants, t.RemovedReaders, t.EmailKeys, t.Gaps = d.LastSequence, d.Readers, d.AgentGrants, d.RemovedReaders, d.EmailKeys, d.Gaps
+	t.Title = d.Title
 	for _, r := range d.Removals {
 		at, valid := transcriptParse(r.At)
 		if !valid {
@@ -203,6 +209,10 @@ func (s *Store) saveTranscriptState(ctx context.Context, owner, siteAccount stri
 	}
 	v := memql.VersionTimeAfter(t.Version, now)
 	args := map[string]any{"stateId": t.ID, "versionTime": versionStamp(v), "siteId": t.SiteID, "roomId": t.RoomID, "status": t.Status, "due": t.Due, "stateData": raw}
+	// A DELETION DATE IS NEVER CLEARED. An insert at an existing id inherits every field it
+	// omits (the engine's read-merge, memql#1709), so a state read without one keeps the date
+	// its row has. No writer needs to clear it: only the close writes it, and a closed state
+	// never reopens.
 	if !t.DeleteAt.IsZero() {
 		args["deleteAt"] = versionStamp(t.DeleteAt)
 	}
@@ -329,9 +339,11 @@ func (s *Store) saveTranscriptDelivery(ctx context.Context, owner, siteAccount s
 	}
 	v := memql.VersionTimeAfter(d.Version, now)
 	args := map[string]any{"stateId": d.ID, "versionTime": versionStamp(v), "siteId": d.SiteID, "roomId": d.RoomID, "keyId": d.KeyID, "status": d.Status, "attempts": d.Attempts, "parts": d.Parts, "requestedAt": versionStamp(d.RequestedAt)}
-	// A version is a whole row, so an omitted optional argument is not carried over from
-	// the previous version: the sealed address is sent even when empty (clearing it is
-	// the point of finishing a send) and a time that no longer applies is sent as nil.
+	// AN INSERT AT AN EXISTING ID INHERITS EVERY FIELD IT OMITS (the engine's read-merge,
+	// memql#1709), so a field is cleared only by sending it empty or nil: the sealed address
+	// is sent even when empty (clearing it is the point of finishing a send), and a time that
+	// no longer applies is sent as nil. Left out, the previous version's address would survive
+	// the final status.
 	args["sealedEmail"] = d.SealedEmail
 	args["nextAttemptAt"], args["finishedAt"] = nil, nil
 	if !d.NextAttemptAt.IsZero() {

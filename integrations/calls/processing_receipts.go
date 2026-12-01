@@ -129,10 +129,13 @@ func (s *Store) processingRate(ctx context.Context, owner, siteAccount, site, ro
 }
 
 // saveProcessingRate writes a new version of the rate row under a version fence: absent for
-// the first write, at the version it read for every later one. A VERSION IS A WHOLE ROW: an
-// argument left out is not carried over from the previous version, so every write sends the
-// transcript fields as read, the visual observations' writes included, or the next one would
-// drop the sequence. Zero values are left out, which is how an older row reads them.
+// the first write, at the version it read for every later one. AN INSERT AT AN EXISTING ID
+// INHERITS EVERY FIELD IT OMITS (the engine's read-merge, memql#1709), so a field is cleared
+// only by sending it empty or nil. Every write sends the transcript fields as read, the visual
+// observations' writes included, so what a version holds never rests on the merge. A zero value
+// is left out, which is how an older row reads it; leaving it out inherits the previous value,
+// which is safe because the sequence and the bytes only grow and the limit moment is written
+// once and never cleared.
 func (s *Store) saveProcessingRate(ctx context.Context, owner, siteAccount string, r *processingRateState, now time.Time) error {
 	v := memql.VersionTimeAfter(r.Version, now)
 	args := map[string]any{"stateId": r.RoomID, "versionTime": versionStamp(v), "siteId": r.SiteID, "roomId": r.RoomID, "rateSecond": r.Second, "rateCount": r.Count}

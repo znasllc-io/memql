@@ -441,20 +441,48 @@ func TestDelegatedAgentNeedsTheDeclaration(t *testing.T) {
 		commerceVerified(t, cw, owner)
 		bare, _ := guestAgentGrant(t, cw, owner, "")
 		agent, _ := guestAgentGrant(t, cw, owner, transcriptNoticeVersion)
+		lapsed, _ := guestAgentGrant(t, cw, owner, transcriptNoticeVersion)
 		hostSess, room := transcribedCall(t, cw, host, "transcript-agent-guest-0001")
 
-		join := approvedGuestAgent(t, cw, hostSess, bare, room, "transcript-guest-bare-0001")
+		// A grant without the declaration is refused at its review request (agentRequestJoin),
+		// so the host is never asked to review an agent whose join would be refused: no
+		// request is recorded and the host has nothing pending.
+		_, err := cw.svc.Agent(ctx, cw.ref, bare, callrules.AgentRequest{Action: "request_join", GuestToken: room.Call.GuestToken, Name: "Approved assistant", IdempotencyKey: "transcript-guest-bare-0001"})
+		requireReason(t, err, callrules.ErrInvalid, "transcription_consent_required")
+		j, err := cw.svc.store.agentAdmissions(memql.ContextWithFreshRead(ctx), cw.owner, "", room.Call.ID)
+		require.NoError(t, err)
+		require.Nil(t, j, "a refused review request records nothing")
+		view, err := cw.svc.SessionCall(ctx, hostSess)
+		require.NoError(t, err)
+		require.Empty(t, view.PendingAgents, "the host has nothing to review")
+
+		// A grant that loses the declaration after its host approved the review (its person
+		// approved a proposal without the agreement) is refused at its join, under the room
+		// gate and before its one-shot attempt is recorded: no seat, no count, the review not
+		// spent.
+		join := approvedGuestAgent(t, cw, hostSess, lapsed, room, "transcript-guest-lapse-0001")
+		proposal := callrules.AgentProposalRequest{Label: "Changed purpose", Grant: delegationTestRequest(cw)}
+		proposal.Grant.Scopes, proposal.Grant.TranscriptNotice = []string{"read", "join"}, transcriptNoticeVersion
+		proposal.Grant.Purpose = "Participate in a separately reviewed discussion"
+		raw, err := cw.svc.Agent(ctx, cw.ref, lapsed, callrules.AgentRequest{Action: "proposal", IdempotencyKey: "transcript-guest-lapse-prop-01", Proposal: &proposal})
+		require.NoError(t, err)
+		p := raw.(callrules.AgentProposal)
+		_, err = accountAssert(t, cw, owner, owner.result.Session.Token, "verify", "")
+		require.NoError(t, err)
+		_, err = cw.svc.Delegation(ctx, cw.ref, owner.result.Session.Token, &callrules.DelegationRequest{Action: "proposal_approve", ProposalID: p.ID, ReviewDigest: p.ReviewDigest})
+		require.NoError(t, err)
+		join.Acceptance = acceptedAgent(t, cw, lapsed)
 		seats, versions := len(cw.seatsIn(room.Call.ID)), cw.versions(roomConcept, room.Call.ID)
-		_, err := cw.svc.Agent(ctx, cw.ref, bare, join)
+		_, err = cw.svc.Agent(ctx, cw.ref, lapsed, join)
 		requireReason(t, err, callrules.ErrInvalid, "transcription_consent_required")
 		require.Len(t, cw.seatsIn(room.Call.ID), seats, "a refused guest agent takes no seat")
 		require.Equal(t, versions, cw.versions(roomConcept, room.Call.ID), "a refused guest agent is not counted against the room")
-		j, err := cw.svc.store.agentAdmissions(memql.ContextWithFreshRead(ctx), cw.owner, "", room.Call.ID)
+		j, err = cw.svc.store.agentAdmissions(memql.ContextWithFreshRead(ctx), cw.owner, "", room.Call.ID)
 		require.NoError(t, err)
 		require.Equal(t, "approved", j.find(join.RequestID).Status, "the refusal spent no host review")
 
 		join = approvedGuestAgent(t, cw, hostSess, agent, room, "transcript-guest-note-0001")
-		raw, err := cw.svc.Agent(ctx, cw.ref, agent, join)
+		raw, err = cw.svc.Agent(ctx, cw.ref, agent, join)
 		require.NoError(t, err)
 		require.Equal(t, callrules.OutcomeAdmit, raw.(callrules.JoinResult).Outcome)
 		found := 0
@@ -466,6 +494,68 @@ func TestDelegatedAgentNeedsTheDeclaration(t *testing.T) {
 		}
 		require.Equal(t, 1, found)
 	})
+}
+
+// TestBookingOfAnAgentWithoutTheDeclarationRefusesItsOpeners: the final engine review's E3
+// row. A transcribed call an agent booked opens only while the agent's grant carries the
+// transcript declaration. When an approval since has removed it, a person opening the booking
+// is refused agent_transcript_declaration_missing, because the grant lacks the agreement and
+// not the person: a guest who agreed is not sent back to the notice, and the refusal comes
+// before a media room is placed, so no attempt places one, and before anything is written.
+// The agent's own opening is refused transcription_consent_required, its own declaration
+// missing. Approved again with the agreement, the booking opens for the guest.
+func TestBookingOfAnAgentWithoutTheDeclarationRefusesItsOpeners(t *testing.T) {
+	cw, k := transcribedFixture(t, "transcript-agent-booking-open")
+	if cw == nil {
+		return
+	}
+	cleanupDelegationTestRows(t, cw)
+	ctx := context.Background()
+	grant := delegationTestRequest(cw)
+	grant.TranscriptNotice = transcriptNoticeVersion
+	agent, agentID := delegationTestGrant(t, cw, k, grant)
+	quoted, err := delegationTestAgent(t, cw, cw.svc, ctx, cw.ref, agent, callrules.AgentRequest{Action: "quote", ParticipantLimit: 2, DurationMinutes: 60, Insights: true, Transcription: true})
+	require.NoError(t, err)
+	booked, err := delegationTestAgent(t, cw, cw.svc, ctx, cw.ref, agent, callrules.AgentRequest{Action: "schedule", IdempotencyKey: "transcript-agent-open-book-01", QuoteID: quoted.(*callrules.CallQuote).QuoteID, Title: "Agent session", Start: cw.clock.Now().Add(time.Hour)})
+	require.NoError(t, err)
+	booking := booked.(callrules.ScheduledCall)
+
+	// The person approves a proposal without ticking the agreement: the grant loses it.
+	approve := func(agreement string, nonce string) {
+		t.Helper()
+		proposal := callrules.AgentProposalRequest{Label: "Changed purpose", Grant: grant}
+		proposal.Grant.Purpose = "Lead the reviewed conversation " + nonce
+		raw, err := cw.svc.Agent(ctx, cw.ref, agent, callrules.AgentRequest{Action: "proposal", IdempotencyKey: "transcript-agent-open-" + nonce, Proposal: &proposal})
+		require.NoError(t, err)
+		p := raw.(callrules.AgentProposal)
+		_, err = accountAssert(t, cw, k, k.result.Session.Token, "verify", "")
+		require.NoError(t, err)
+		_, err = cw.svc.Delegation(ctx, cw.ref, k.result.Session.Token, &callrules.DelegationRequest{Action: "proposal_approve", ProposalID: p.ID, ReviewDigest: p.ReviewDigest, TranscriptNotice: agreement})
+		require.NoError(t, err)
+		row, err := cw.svc.store.delegation(memql.ContextWithFreshRead(ctx), cw.owner, "", agentID)
+		require.NoError(t, err)
+		require.Equal(t, agreement, row.State.Request.TranscriptNotice)
+	}
+	approve("", "prop-0001")
+	cw.advanceTo(booking.Start)
+
+	before, placed := joinWrites(t, cw), len(cw.media.rooms())
+	for attempt := range 2 {
+		res, out, err := cw.svc.Join(ctx, cw.ref, nil, callrules.JoinBody{Token: booking.GuestToken, Name: "Booked guest", Confirm: agreed})
+		requireRefused(t, res, err, callrules.ErrConflict, "agent_transcript_declaration_missing")
+		require.Empty(t, out.Token, "attempt %d", attempt)
+		require.Equal(t, before, joinWrites(t, cw), "attempt %d: a refused opening writes nothing", attempt)
+		require.Len(t, cw.media.rooms(), placed, "attempt %d: a refused opening places no media room", attempt)
+	}
+	_, err = delegationTestAgent(t, cw, cw.svc, ctx, cw.ref, agent, callrules.AgentRequest{Action: "join", CallID: booking.ID, Name: "Assistant", IdempotencyKey: "transcript-agent-open-join-01"})
+	requireReason(t, err, callrules.ErrInvalid, "transcription_consent_required")
+	require.Len(t, cw.media.rooms(), placed, "the agent's own refused opening places no media room")
+
+	approve(transcriptNoticeVersion, "prop-0002")
+	res, guest, err := cw.svc.Join(ctx, cw.ref, nil, callrules.JoinBody{Token: booking.GuestToken, Name: "Booked guest", Confirm: agreed})
+	require.NoError(t, err)
+	require.Equal(t, callrules.OutcomeWait, res.Outcome, "approved with the agreement, the booking opens, its guest waiting for the host")
+	require.Equal(t, transcriptNoticeVersion, seatNotice(cw, guest.SeatID))
 }
 
 // TestReadersAreRecordedAtAdmission: design section 7 and decision 3. The Callkey of every
@@ -584,4 +674,60 @@ func TestTranscriptReaderBoundRefusesBeforeWriting(t *testing.T) {
 	res, _, err = cw.svc.Join(ctx, cw.ref, &host, callrules.JoinBody{Name: "Host", Confirm: agreed})
 	require.NoError(t, err)
 	require.Equal(t, callrules.OutcomeAdmit, res.Outcome, "a recorded reader is let back in at the bound")
+}
+
+// TestTranscriptReaderBoundLeavesAWaiterWaiting: the reader bound on the poll path (final
+// engine review M2). A guest waits behind the call's lock while the transcript fills to its
+// reader bound, and the host lets them in: their own poll, which is their admission, is refused
+// transcript_reader_limit before anything is written, so the seat stays waiting rather than
+// being stored admitted with no pass, and every poll answers the same. Once the transcript has
+// room for its Callkey the same seat's poll admits it.
+func TestTranscriptReaderBoundLeavesAWaiterWaiting(t *testing.T) {
+	cw, k := transcribedFixture(t, "transcript-reader-bound-wait")
+	if cw == nil {
+		return
+	}
+	ctx := context.Background()
+	host, started := transcribedCall(t, cw, k, "transcript-reader-bound-wait-0001")
+	room := started.Call.ID
+	require.NoError(t, cw.act(host, callrules.HostLock, ""))
+	res, guest, err := cw.svc.Join(ctx, cw.ref, nil, callrules.JoinBody{Token: started.Call.GuestToken, Name: "Waiter", Confirm: agreed})
+	require.NoError(t, err)
+	require.Equal(t, callrules.OutcomeWait, res.Outcome, "the locked call holds the guest in the lobby")
+	st := mustTranscriptState(t, cw, room)
+	full := append([]string(nil), st.Readers...)
+	for i := len(full); i < callrules.TranscriptReaderLimit; i++ {
+		full = append(full, fmt.Sprintf("bound-reader-%04d", i))
+	}
+	st.Readers = full
+	require.NoError(t, cw.svc.store.saveTranscriptState(ctx, cw.owner, "", st, cw.clock.Now()))
+	require.NoError(t, cw.act(host, callrules.HostAdmit, guest.SeatID))
+
+	replica := allowanceReplica(t, cw)
+	replica.commerce = cw.svc.commerce
+	before := joinWrites(t, cw)
+	for _, poll := range []struct {
+		name string
+		svc  *Service
+	}{{"the first poll", cw.svc}, {"a later poll, on another replica", replica}} {
+		name, svc := poll.name, poll.svc
+		_, err = svc.Queue(ctx, guest)
+		requireReason(t, err, callrules.ErrConflict, "transcript_reader_limit")
+		seat, serr := cw.svc.store.seatByID(memql.ContextWithFreshRead(ctx), cw.owner, "", guest.SeatID)
+		require.NoError(t, serr)
+		require.Equal(t, seatWaiting, seat.Status, "%s: the seat stays waiting", name)
+		require.True(t, seat.JoinedAt.IsZero(), "%s: no admission was written", name)
+		require.Equal(t, before, joinWrites(t, cw), "%s: a poll past the bound writes nothing", name)
+		require.NotContains(t, mustTranscriptState(t, cw, room).Readers, guest.KeyID, name)
+	}
+
+	// The transcript has room for one more Callkey: the waiter's next poll admits it and
+	// records it as a reader.
+	st = mustTranscriptState(t, cw, room)
+	st.Readers = st.Readers[:callrules.TranscriptReaderLimit-1]
+	require.NoError(t, cw.svc.store.saveTranscriptState(ctx, cw.owner, "", st, cw.clock.Now()))
+	in, err := cw.svc.Queue(ctx, guest)
+	require.NoError(t, err)
+	require.Equal(t, callrules.OutcomeAdmit, in.Outcome)
+	require.Contains(t, mustTranscriptState(t, cw, room).Readers, guest.KeyID)
 }

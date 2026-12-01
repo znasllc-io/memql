@@ -182,7 +182,10 @@ func decodeProcessingEvent(raw []byte) (processingEvent, error) {
 //     processing_store.go);
 //   - belongs to the final lease of a call that ended less than the grace ago
 //     (processingEndGrace), even after the lease expired: the end of a call is a departure
-//     for every speech track.
+//     for every speech track. The grace counts from the later of the room's recorded end
+//     and the moment that end was written (processingCallEnd): a firm wrap-up or a spent
+//     allowance records its cutoff as the end, up to a reconcile interval before the media
+//     room was deleted.
 //
 // A departure is not a withdrawal, so a departed transcript still needs its seat's speech
 // authority without the presence half (seatSpeechAllowed): a host stop, a removal of
@@ -236,16 +239,23 @@ func (s *Service) processingPublish(ctx context.Context, site callrules.SiteRef,
 		return nil, e
 	}
 	now := s.now()
-	ending := false
-	if !processingRoomEligible(*room, p, now) {
-		if ev.Kind != "transcript" || !processingEndGrace(*room, p, now) {
-			return nil, accountRefusal("processing_not_available")
-		}
-		ending = true
+	eligible := processingRoomEligible(*room, p, now)
+	if !eligible && ev.Kind != "transcript" {
+		return nil, accountRefusal("processing_not_available")
 	}
 	j, e := s.store.processing(fresh, site.OwnerUserID, site.AccountID, roomID)
 	if e != nil {
 		return nil, e
+	}
+	// The end grace is decided after the journal is read: it counts from the later of the
+	// room's recorded end and the moment that end was written, which the journal holds
+	// (processingCallEnd; final engine review M1).
+	ending := false
+	if !eligible {
+		if !processingEndGrace(*room, p, j, now) {
+			return nil, accountRefusal("processing_not_available")
+		}
+		ending = true
 	}
 	if j == nil || j.Lease.ID == "" || j.Lease.ID != leaseID || j.Lease.Owner != actor || revision < 1 || revision > j.Epoch {
 		return nil, accountRefusal("processing_lease_expired")
@@ -264,7 +274,7 @@ func (s *Service) processingPublish(ctx context.Context, site callrules.SiteRef,
 	}
 	switch {
 	case track != nil && ending:
-		departedUntil = room.EndedAt.Add(callrules.ProcessingSpeechGrace)
+		departedUntil = processingCallEnd(*room, j).Add(callrules.ProcessingSpeechGrace)
 	case track != nil && !now.Before(j.Lease.ExpiresAt):
 		return nil, accountRefusal("processing_lease_expired")
 	case track == nil:

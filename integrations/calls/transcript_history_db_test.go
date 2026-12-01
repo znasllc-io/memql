@@ -572,6 +572,110 @@ func TestHostRemovalEndsReading(t *testing.T) {
 	requireReason(t, err, callrules.ErrForbidden, "transcript_not_reader")
 }
 
+// TestHistoryPageStopsAtItsByteCapAndResumes: the final engine review's E6 M11 row. A
+// transcript_read page also stops before it holds transcriptReadPageBytes of encoded lines;
+// its cursor then names the first line it left out, and the next page starts there, so the
+// pages together carry every saved line once, in order, with nothing dropped at the cut.
+func TestHistoryPageStopsAtItsByteCapAndResumes(t *testing.T) {
+	cw, k := transcribedFixture(t, "transcript-page-bytes")
+	if cw == nil {
+		return
+	}
+	ctx := context.Background()
+	host, started := transcribedCall(t, cw, k, "transcript-page-bytes-0001")
+	room := started.Call.ID
+	const saved = 100
+	long := strings.Repeat("a long spoken line ", 220)[:3996]
+	for n := int64(1); n <= saved; n++ {
+		g := transcriptSegment{ID: callrules.TranscriptSegmentID(room, n), SiteID: cw.site, RoomID: room, TrackID: "TR_written", SegmentID: fmt.Sprintf("written-%d", n), SpeakerSeatID: "seat-written", SpeakerKeyID: host.KeyID, SpeakerName: "Host", SpeakerKind: string(callrules.KindPerson), Language: "en", Text: fmt.Sprintf("%03d %s", n, long), Sequence: n, Epoch: 1, StartSample: n * 16000, EndSample: (n + 1) * 16000, ReceivedAt: cw.clock.Now()}
+		require.NoError(t, cw.svc.store.saveTranscriptSegment(ctx, cw.owner, "", g))
+	}
+	cw.clock.Advance(time.Minute)
+	require.NoError(t, cw.act(host, callrules.HostEnd, ""))
+	closeTranscript(t, cw, room, saved)
+
+	read := callrules.HistoryActionRequest{Action: "transcript_read", ID: historyEntryFor(t, cw, host.KeyID, room)}
+	first, err := transcriptAct(t, cw.svc, host, read)
+	require.NoError(t, err)
+	require.NotEmpty(t, first.Lines)
+	require.Less(t, len(first.Lines), saved, "the byte cap, not the window, ends the first page")
+	size := 0
+	for _, line := range first.Lines {
+		encoded, err := json.Marshal(line)
+		require.NoError(t, err)
+		size += len(encoded)
+	}
+	require.LessOrEqual(t, size, transcriptReadPageBytes, "a page stays within its byte cap")
+	cut := first.Lines[len(first.Lines)-1].Sequence
+	require.Equal(t, fmt.Sprint(cut+1), first.Cursor, "the cursor names the first line the page left out")
+
+	next := read
+	next.Cursor = first.Cursor
+	second, err := transcriptAct(t, cw.svc, host, next)
+	require.NoError(t, err)
+	require.Equal(t, cut+1, second.Lines[0].Sequence, "the next page starts at the line left out")
+	require.Empty(t, second.Cursor, "the last page names no next page")
+	all := append(sequencesOf(first.Lines), sequencesOf(second.Lines)...)
+	want := make([]int64, 0, saved)
+	for n := int64(1); n <= saved; n++ {
+		want = append(want, n)
+	}
+	require.Equal(t, want, all, "every saved line once, in order, nothing dropped at the cut")
+}
+
+// TestHistoryAgentRemovedByTheHostReadsNothing: design section 7 and the final engine review's
+// E6 M9 row. When the host removes an agent's seat, the agent's grant leaves the transcript's
+// AgentGrants whatever its Callkey's other seats: the person who delegated it, still in the
+// call, keeps reading, and the agent can no longer read the transcript through the agent route,
+// though its grant carries the transcripts scope.
+func TestHistoryAgentRemovedByTheHostReadsNothing(t *testing.T) {
+	cw, _, host, start, _ := transcribedProcessingFixture(t, 30)
+	if cw == nil {
+		return
+	}
+	cleanupDelegationTestRows(t, cw)
+	ctx := context.Background()
+	room := start.Call.ID
+	owner := accountRegister(t, cw, newSoftwareAuthenticator(t))
+	commerceVerified(t, cw, owner)
+	ownerKey := owner.result.Session.KeyID
+	grant := delegationTestRequest(cw)
+	grant.Scopes = []string{"read", "join", "transcripts"}
+	grant.Purpose = "Participate as an assistant in the approved discussion"
+	grant.TranscriptNotice = transcriptNoticeVersion
+	token, grantID := delegationTestGrant(t, cw, owner, grant)
+	raw, err := cw.svc.Agent(ctx, cw.ref, token, approvedGuestAgent(t, cw, host, token, start, "removed-agent-read-01"))
+	require.NoError(t, err)
+	require.Equal(t, callrules.OutcomeAdmit, raw.(callrules.JoinResult).Outcome)
+	res, person, err := cw.svc.Join(ctx, cw.ref, owner.result.Session, callrules.JoinBody{Token: start.Call.GuestToken, Name: "Owner", Confirm: agreed})
+	require.NoError(t, err)
+	require.Equal(t, callrules.OutcomeAdmit, res.Outcome)
+	require.Contains(t, mustTranscriptState(t, cw, room).AgentGrants, grantID)
+	agentSeat := ""
+	for id, seat := range cw.seatsIn(room) {
+		if rowString(seat, "kind") == string(callrules.KindAgent) {
+			agentSeat = id
+		}
+	}
+	require.NotEmpty(t, agentSeat)
+
+	require.NoError(t, cw.svc.Host(ctx, host, callrules.HostActionRequest{Action: callrules.HostRemove, Seat: agentSeat}))
+	st := mustTranscriptState(t, cw, room)
+	require.NotContains(t, st.AgentGrants, grantID, "the removed agent's grant is no reader")
+	require.Contains(t, st.Readers, ownerKey)
+	require.NotContains(t, st.RemovedReaders, ownerKey, "its person is still in the call")
+
+	writeSegments(t, cw, room, ownerKey, "Owner", 1, 2)
+	require.NoError(t, cw.act(host, callrules.HostEnd, ""))
+	closeTranscript(t, cw, room, 2)
+	entry := historyEntryFor(t, cw, ownerKey, room)
+	mine, err := transcriptAct(t, cw.svc, person, callrules.HistoryActionRequest{Action: "transcript_read", ID: entry})
+	require.NoError(t, err)
+	require.Equal(t, []int64{1, 2}, sequencesOf(mine.Lines), "the person reads the call")
+	_, err = cw.svc.Agent(ctx, cw.ref, token, callrules.AgentRequest{Action: "transcript", ID: entry})
+	requireReason(t, err, callrules.ErrForbidden, "transcript_not_reader")
+}
+
 // TestHistoryListShowsTranscript: design sections 7 and 9. A transcribed call's history entry
 // carries transcript.status: pending while the call runs, pending with when it will be available
 // once the call ended, available after the close; unavailable on an archived entry. An entry
@@ -642,8 +746,9 @@ func TestHistoryListShowsTranscript(t *testing.T) {
 // TestAgentReadsWithTheTranscriptsScope: decision 3. An agent reads a transcript through the
 // agent route only with the transcripts scope its person approved, and only for a call one of
 // its grant's seats was admitted to; it reads what its person reads, the person's emailed copy
-// aside. Without the scope it is refused delegation_scope; a grant none of whose seats was
-// admitted is refused transcript_not_reader.
+// aside, and like every reader none of the lines of a participant who removed their words
+// (the final engine review's E6 M11 row). Without the scope it is refused delegation_scope; a
+// grant none of whose seats was admitted is refused transcript_not_reader.
 func TestAgentReadsWithTheTranscriptsScope(t *testing.T) {
 	cw, k := transcribedFixture(t, "transcript-agent-read")
 	if cw == nil {
@@ -693,14 +798,25 @@ func TestAgentReadsWithTheTranscriptsScope(t *testing.T) {
 	person := *k.result.Session
 	_, err = transcriptAct(t, cw.svc, person, callrules.HistoryActionRequest{Action: "transcript_email", ID: entry, Email: "person@example.test"})
 	require.NoError(t, err)
+
+	// A guest speaks, leaves and removes their words before the close.
+	res, guest, err := cw.svc.Join(ctx, cw.ref, nil, callrules.JoinBody{Token: call.Call.GuestToken, Name: "Guest", Confirm: agreed})
+	require.NoError(t, err)
+	require.Equal(t, callrules.OutcomeAdmit, res.Outcome)
+	writeSegments(t, cw, room, guest.KeyID, "Guest", 3, 4)
+	require.NoError(t, cw.svc.Leave(ctx, guest))
+	_, err = transcriptAct(t, cw.svc, guest, callrules.HistoryActionRequest{Action: "transcript_remove", ID: historyEntryFor(t, cw, guest.KeyID, room), Acknowledged: true})
+	require.NoError(t, err)
+
 	_, err = delegationTestAgent(t, cw, cw.svc, ctx, cw.ref, reader, callrules.AgentRequest{Action: "host", Control: callrules.HostEnd})
 	require.NoError(t, err)
-	closeTranscript(t, cw, room, 2)
+	closeTranscript(t, cw, room, 4)
 
 	read, err := agentRead(reader, callrules.AgentRequest{Action: "transcript", ID: entry})
 	require.NoError(t, err)
 	require.Equal(t, "available", read.Status)
-	require.Equal(t, []int64{1, 2}, sequencesOf(read.Lines))
+	require.Equal(t, []int64{1, 2}, sequencesOf(read.Lines), "the guest's removed lines are left out of the agent's read")
+	require.Equal(t, 1, read.RemovedParticipants, "the count, never who")
 	require.Equal(t, "Assistant", read.Lines[0].Speaker)
 	require.Nil(t, read.Email, "an agent never sees its person's address")
 	mine, err := transcriptAct(t, cw.svc, person, callrules.HistoryActionRequest{Action: "transcript_read", ID: entry})

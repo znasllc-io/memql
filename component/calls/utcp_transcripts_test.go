@@ -38,7 +38,7 @@ func TestManualDescribesTranscripts(t *testing.T) {
 			t.Errorf("%s offers transcription; the call takes it from its quote", name)
 		}
 	}
-	for _, name := range []string{"callkey_join", "callkey_guest_join", "callkey_start", "callkey_schedule"} {
+	for _, name := range []string{"callkey_join", "callkey_request_join", "callkey_guest_join", "callkey_start", "callkey_schedule"} {
 		_, tool := request(name)
 		if !strings.Contains(tool["description"].(string), "transcriptNotice") {
 			t.Errorf("%s does not name the agreement", name)
