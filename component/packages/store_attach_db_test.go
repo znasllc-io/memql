@@ -89,6 +89,12 @@ func TestAStorefrontDeployAttachesOnlyAStoreTheCallerMayAttach(t *testing.T) {
 	// A new deployable names the organization it belongs to; both callers
 	// below may deploy into it, so the store is the only thing that differs.
 	createTieAccount(t, eng, accountId)
+	// Both callers are primary staff the account placed: a deploy into a client
+	// account is judged by the place, not by the cluster role.
+	seedTiePrincipal(t, eng, developer, auth.RoleDeveloper)
+	seedTiePrincipal(t, eng, owner, auth.RoleOwner)
+	placeInTieAccount(t, eng, accountId, developer, auth.AccountDeveloper)
+	placeInTieAccount(t, eng, accountId, owner, auth.AccountDeveloper)
 	mustExecute(t, eng, tieSeederCtx(), fmt.Sprintf(
 		`mutation writeGrant(grantId: %s, subjectKind: "user", subjectId: %s, verb: "execute", resourceType: "app:deployables/store", effect: "deny", grantedBy: "store-attach-seeder")`,
 		langparser.QuoteString(grantId), langparser.QuoteString(developer)))
