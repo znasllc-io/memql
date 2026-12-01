@@ -257,7 +257,8 @@ var vendorForeignConstructs = map[string]string{
 // calls code asserts a value to may declare (rule 7), each with what it reaches. The first are
 // the engine's own methods, each reviewed for reaching no model, because the engine is handed
 // over as any and an assertion to one of them reaches it there: IntegrationByName and Ready,
-// reviewed at the final fix review. The second are the methods the calls code asserts its media,
+// reviewed at the final fix review, and RecordedAccountOfRow, reviewed when this gate met client
+// approval's calls store (it reads one row's recorded account, nothing else). The second are the methods the calls code asserts its media,
 // mail, payment and storage backends to, as listed at that review, none of which the engine or
 // the provider registry has. The real-tree test reads the engine's and the registry's types to
 // hold both lists to that (assertableMethodProblems) and fails on an entry nothing asserts.
@@ -265,6 +266,9 @@ var vendorForeignConstructs = map[string]string{
 var vendorAssertableEngineMethods = map[string]string{
 	"IntegrationByName": "the engine's lookup of the email integration, whose name rule 2 holds (plugin.go mailSenderFor)",
 	"Ready":             "the engine's readiness channel, which the media bootstrap waits on (plugin.go engineReady)",
+	"RecordedAccountOfRow": "the engine's read of the account one row records, by id, under the cluster's read: " +
+		"client approval's calls store marks a site owner's borrow for that account (media_signal_store.go " +
+		"siteAccountOfRoom, plugin.go engineAdapter); it reads the row's account column and reaches no model",
 }
 
 var vendorAssertableMethods = map[string]string{
