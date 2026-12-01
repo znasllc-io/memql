@@ -40,8 +40,8 @@ import (
 // first one's state (processingReplica) decides the same.
 //
 // Postgres-gated like the rest of the package: MEMQL_REQUIRE_DB=1 turns a skip into a
-// failure. TestLongTranscriptSplitsIntoNumberedParts and the first half of
-// TestTranscriptMailBody are pure.
+// failure. Three need no database: TestLongTranscriptSplitsIntoNumberedParts,
+// TestThePassSendsThroughTheInstallationsEmail and the first half of TestTranscriptMailBody.
 
 // transcriptMailbox records every message it is handed. fail decides what the provider
 // answers for a message (nil: accepted); entered and proceed, when set, hold the first send
