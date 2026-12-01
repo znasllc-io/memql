@@ -79,14 +79,15 @@ type Provider struct {
 	*Exports
 	*Moves    // the move calls (move_builtins.go)
 	*Approval // client approval, the cluster owner's one-time action (approval.go)
-	// The pass that sends the account notices (notices.go).
+	// The pass that sends the account notices (notices.go), and the preview
+	// of an owner change, which words them (owner_change_preview.go).
 	*Notices
 	*Placement // the people in no account, placed by the cluster's owner (placement.go)
 }
 
 // Capabilities implements memql.IntegrationProvider: every half's.
 func (p *Provider) Capabilities() []memql.IntegrationCapability {
-	return append(append(append(append(append(p.Integration.Capabilities(), p.Exports.exportCapabilities()...), p.Moves.moveCapabilities()...), p.Approval.approvalCapabilities()...), p.Notices.noticeCapabilities()...), p.Placement.placementCapabilities()...)
+	return append(append(append(append(append(append(p.Integration.Capabilities(), p.Exports.exportCapabilities()...), p.Moves.moveCapabilities()...), p.Approval.approvalCapabilities()...), p.Notices.noticeCapabilities()...), p.Notices.ownerChangeCapabilities()...), p.Placement.placementCapabilities()...)
 }
 
 // engineWithIntegrations is the concrete engine's registry accessor, which the

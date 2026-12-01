@@ -1012,10 +1012,10 @@ change with this half:
   ([Who may place whom](#who-may-place-whom);
   `TestTheRosterOffersPrimaryStaffToTheAccountsOwner`).
 - A developer or admin who creates a client account is no longer its owner,
-  so only the cluster owner can transfer it to the client: a transfer is the
-  account owner's or the cluster owner's to make (`changeAccountAccess`,
-  `component/memql/account_access.go`; by construction, no test names this
-  case).
+  so it is the primary owner, who stands in, that hands it to the client:
+  changing a client account's owner is its owner's or the primary owner's to
+  make, and never names primary staff
+  ([Replacing the owner of a client account](#replacing-the-owner-of-a-client-account)).
 - A client account's group's grants no longer follow a primary person in it
   outside that account, allow and deny alike
   ([How a decision is resolved](#how-a-decision-is-resolved)).
@@ -1238,6 +1238,57 @@ node that has not been upgraded yet, and after a rollback those rows stay
 unwritable for the older release. Roll forward. (By construction, from how a
 concept's schema treats a key or an enum value it does not declare; no test
 runs two releases.)
+
+### Replacing the owner of a client account
+
+A client account's owner changes in two ways, both the `transfer` operation
+of `accountAccessUpdate`: its owner hands it to one of its people, or the
+primary owner replaces its owner, at any time and from outside the account
+(design D10). The rule is `ownerChangeRefusal` and the change
+`applyOwnerChange` (`component/memql/account_owner_change.go`), which asks
+the rule itself before it writes anything, so no path that changes a client
+account's owner goes around it (`TestAnOwnerChangeIsCheckedWhereItIsWritten`).
+
+- **Who.** The account's owner, or the primary owner: the person the primary
+  account names, an active user whose stored role is owner, read from the rows
+  in the transaction that decides. A second person holding the owner role is
+  not the primary owner, and while the primary account names nobody and
+  several people hold the role, nobody is
+  (`TestOnlyThePrimaryOwnerReplacesFromOutside`,
+  `TestThePrimaryOwnerIsWhomThePrimaryAccountNames`).
+- **To whom.** A person in the account by the account's own say who is not
+  primary staff and whose role is not scoped to another account. So nobody
+  from the primary side becomes a client account's owner by any hand, the
+  primary owner naming himself and the account's own owner included
+  (`TestNobodyFromThePrimarySideBecomesAClientAccountsOwner`,
+  `TestAMemberWhoseRoleBelongsToAnotherAccountCannotOwnThisOne`).
+- **One transaction.** The previous owner stays as a Developer when still
+  active and is left out when not (`TestAPreviousOwnerWhoIsInactiveIsLeftOut`),
+  the owner reference moves, the access revision advances, one audit event
+  records it (`account_owner_replaced` for the primary owner's change,
+  `account_owner_transferred` for the owner's own; category `admin`, target
+  type `account`) and the notices are written. A failure anywhere writes
+  nothing (`TestTheReplacementIsOneTransaction`). Handing over an account the
+  primary owner stands in for is the same action, and he stays as a Developer
+  (`TestThePrimaryOwnerHandsOverAnAccountHeStandsIn`). A previous owner who
+  owns no other active account can be deactivated afterwards
+  (`TestADepartedPreviousOwnerCanBeDeactivated`).
+- **Announced, every time.** The primary owner's change tells the previous
+  owner and the new one; the owner's own handover tells the new owner. The new
+  owner's notice lists every primary person in the account and says they can
+  remove any of them (design D12;
+  `TestThePrimaryOwnerReplacesAClientAccountsOwnerWithAMember`).
+- **Previewed.** `accountOwnerChangePreview` answers whether the change would
+  be made and each notice it would send, in its words, and writes nothing. It
+  answers only the two people who may make the change
+  (`TestThePreviewWritesNothingAndShowsWhatTheChangeWrites`,
+  `TestThePreviewRefusesWhatTheChangeRefuses`).
+- **The roster** says who may: `canTransfer` is the account's owner or the
+  primary owner, `canReplaceOwner` the primary owner, who also `seesPeople`
+  from outside (`TestTheRosterSaysWhoMayChangeTheOwner`).
+
+The primary account's own transfer, the cluster's owner moving, is unchanged
+and writes no account notice.
 
 ### Account notices
 

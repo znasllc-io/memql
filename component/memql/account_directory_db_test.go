@@ -166,7 +166,7 @@ func TestTheSharedDirectoryBuildsTheStateLoadAccountAccessBuilds(t *testing.T) {
 			require.Equal(t, loadedExplicit, sharedExplicit, "%s: assignedApps of %s", account, person)
 			require.ElementsMatch(t, loadedApps, sharedApps, "%s: assignedApps of %s", account, person)
 		}
-		require.Equal(t, rosterForComparison(t, loaded.roster(loaded.owner())), rosterForComparison(t, shared.roster(shared.owner())), "%s: roster for its owner", account)
+		require.Equal(t, rosterForComparison(t, loaded.roster(loaded.owner(), "")), rosterForComparison(t, shared.roster(shared.owner(), "")), "%s: roster for its owner", account)
 
 		// Asked again in the same request, the state is the one already built.
 		again, err := e.accountAccessFor(ctx, "v1:accounts:account:"+account)
@@ -308,7 +308,7 @@ func TestAReadPathNeverWritesTheSharedDirectory(t *testing.T) {
 			}
 			state.owner()
 			state.ceiling()
-			state.roster(state.owner())
+			state.roster(state.owner(), "")
 		}
 		e.accountAccessFingerprint(ctx)
 		e.developerPeerOwners(ctx)
