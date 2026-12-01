@@ -66,6 +66,12 @@ package memql
 // organization-owned kinds). Internal origin lifts none of it: it says trusted
 // Go is writing, and the actor is still the person.
 //
+// A row handed by the server from one person to another is asked about its
+// recipient (PersonMayReadRow, Task B10): the read's question for that person,
+// on a memo of its own. A Library file is shared only with, and opened through
+// a share only by, a person it admits (integrations/library/share.go,
+// component/server's EngineLibraryStore.SharedFile).
+//
 // EVERY ANSWER IS READ FROM ROWS, per request, and memoised only on the
 // request's own memo (accountScopeMemo). A place given or taken on one
 // replica is the answer on every other at its next request, with nothing to
@@ -1574,6 +1580,92 @@ func (f *authoredTriggerFailure) sayOnce() (say bool, err error) {
 	}
 	f.warned = true
 	return true, f.err
+}
+
+// PersonMayReadRow answers whether the client boundary would let userID read
+// this row if they asked for it themselves. The server asks it before it hands
+// one person's row to another: a Library file shared with somebody, and again
+// each time they open it (Task B10, integrations/library/share.go and
+// component/server's EngineLibraryStore.SharedFile). payload is the row as
+// stored, or as the caller holds it with the account the row records: the
+// boundary reads the row's accountId, the list its kind's `account=` names
+// and its owner field, so a projection that leaves the account out says
+// nothing about the row (RecordedAccountOfRow reads it).
+//
+// TRUE, READING NOTHING, for a kind the boundary does not cover and for a row
+// that records no client account: none at all, or only the primary account.
+// The second is the one place this can answer otherwise than a read of the
+// person's own would. A judged person whose stored role cannot be read is
+// refused even the primary account's rows on such a read
+// (approvedOperatorAccounts), but nobody is reading here, and this step leaves
+// the primary account's rows as they were: a share of one must not come to
+// depend on a read about its recipient.
+//
+// Otherwise the person is borrowed (auth.ContextWithUserActor), as the server
+// acts in a person's name, so the stored role judges them
+// (humanContentOperator), and the predicate is asked about the row
+// (contentRowAllowed), their own-row arm included, as on a read of theirs. A
+// person the boundary does not judge may read it.
+//
+// ASKED ABOUT SOMEBODY WHO IS NOT THE CALLER, it resolves under a memo of its
+// own and inherits nothing from the request. The request's memo holds the
+// caller's answers, which are no answer about the asked person, and what this
+// read would leave on it would outlive the question. An unattended mark holds
+// only for the person it was set for, so a mark the caller's work carries
+// gives anybody else nothing here.
+//
+// A READ THAT FAILED answers false with the error: the stored role, or where
+// the person is placed, which the tolerant reader answers as "in nothing" and
+// only notes (clientAccountRoles), so the reads run under a holder that hears
+// it (auth.ContextWithReadFailures). Nobody knows whether the boundary would
+// let this person through, and a caller must refuse rather than act on a
+// guess. Regression: TestWouldTheBoundaryLetThisPersonReadThisRow.
+func (e *MemQLEngine) PersonMayReadRow(ctx context.Context, userID, concept, id string, payload map[string]any) (bool, error) {
+	concept = strings.TrimSpace(concept)
+	if !accountContentConcept(concept) || !recordsClientAccount(concept, payload) {
+		return true, nil
+	}
+	person := BareShortId(strings.TrimSpace(userID))
+	if person == "" {
+		return false, errors.New("client boundary: no person was named to ask about")
+	}
+	if e == nil {
+		return false, errors.New("client boundary: there is no engine to ask")
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return false, fmt.Errorf("client boundary: encoding the %s row %s: %w", concept, BareShortId(id), err)
+	}
+	asked, failures := auth.ContextWithReadFailures(auth.ContextWithUserActor(ctx, person))
+	asked = context.WithValue(asked, accountScopeMemoKey{}, &accountScopeMemo{engine: e})
+	// A role test's session keeps its persona when it borrows anybody else
+	// (auth.ContextWithUserActor), so the actor here would not be the person
+	// asked about, and its answer would be the persona's.
+	if ac, _ := auth.AccessFromContext(asked); ac == nil || BareShortId(ac.UserId) != person {
+		return false, fmt.Errorf("client boundary: %s cannot be asked about from this context", person)
+	}
+	if !e.humanContentOperator(asked) {
+		return true, nil
+	}
+	if _, _, err := e.contentIdentityRole(asked, person); err != nil {
+		return false, fmt.Errorf("client boundary: reading the role of %s: %w", person, err)
+	}
+	allowed := contentRowAllowed(asked, concept, id, raw)
+	if err := failures.Err(); err != nil {
+		return false, fmt.Errorf("client boundary: reading where %s is placed: %w", person, err)
+	}
+	return allowed, nil
+}
+
+// recordsClientAccount reports whether a row records an account other than the
+// primary one, by the predicate's own reading of it (recordedAccounts).
+func recordsClientAccount(concept string, row map[string]any) bool {
+	for _, account := range recordedAccounts(concept, row) {
+		if account != primaryAccountBareId() {
+			return true
+		}
+	}
+	return false
 }
 
 // clientBoundaryFingerprint identifies the boundary's answer for the result

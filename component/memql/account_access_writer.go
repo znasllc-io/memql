@@ -54,6 +54,11 @@ func (w *accountAccessWriter) appendRow(ctx context.Context, concept, id string,
 	// account authority checks; no caller can choose a concept or raw payload.
 	switch concept {
 	case conceptAccount, conceptIdentityUser, conceptIdentityGroup, conceptIdentityGroupMembership, "v1:identity:invitation":
+	case "v1:identity:auditEvent":
+		// The audit row of an operation that records itself in its own
+		// transaction (the placement of a person in no account,
+		// account_placement.go), so the act and its record commit together
+		// or not at all. The engine composes that payload too.
 	default:
 		return errors.New("account_access_concept_refused")
 	}

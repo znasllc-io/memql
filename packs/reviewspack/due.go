@@ -169,7 +169,9 @@ func (p *Provider) askLine(ctx context.Context, site map[string]any, eff Setting
 	defer release()
 	sys := auth.ContextWithSystemActor(held, dueActor)
 	owner := strings.TrimSpace(asString(site["ownerUserId"]))
-	merchant := auth.ContextWithUserActor(held, owner)
+	// THE SITE'S OWNER, marked for the site's account (merchantContext): the
+	// owner can be outside the account, and the link is the store's own work.
+	merchant := merchantContext(held, owner, strings.TrimSpace(asString(site["accountId"])))
 	existing, at, err := p.currentRequest(sys, id)
 	if err != nil {
 		// R2: unread is not absent. An existing row may already be mailed.

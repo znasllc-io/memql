@@ -61,6 +61,7 @@ func TestOnlyTheServersOwnEntryPointsMarkUnattendedWork(t *testing.T) {
 		"component/auth/unattended.go":        true, // the definition
 		"component/server/shopper_handler.go": true, // a shopper's form on a deployable
 		"component/server/access_handler.go":  true, // an access-code call on a deployable
+		"integrations/library/share.go":       true, // a recipient's notice of a share they may read
 		// Task B9 (part B9a), decided for the owner and reported to him: a
 		// pipeline's and a package's own work in its owner's name, each
 		// through its component's one borrow (ownerContext), which lists every
@@ -79,6 +80,12 @@ func TestOnlyTheServersOwnEntryPointsMarkUnattendedWork(t *testing.T) {
 		// the account the rule's row records, through the package's one mark
 		// (ruleContext), which lists both callers.
 		"component/emailrules/fire.go": true,
+		// merchantContext, the wholesale pack's one borrow of a store's merchant
+		// for the pack's own work on a row of the store (Task B9, row 27).
+		"packs/wholesalepack/entitlement.go": true,
+		// merchantContext, the reviews pack's one borrow of a store's merchant
+		// for the pack's own work on a buyer's link (Task B9, row 28).
+		"packs/reviewspack/request.go": true,
 	}
 
 	out, err := exec.Command("git", "ls-files", "--", "*.go").Output()
