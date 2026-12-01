@@ -337,7 +337,8 @@ func validateAccountAuthorityAppend(ctx context.Context, db bun.IDB, node *memor
 // removes the person.
 //
 // It loads the account's state, the read every account access change makes
-// under this lock, once per accepted invitation into a client's group.
+// under this lock, once per accepted invitation into a client's group. The
+// rule itself, over that state, is issuerMayPlace.
 // Regression tests: client_boundary_invitation_db_test.go.
 func refuseInvitationFromOutside(ctx context.Context, db bun.IDB, groupID, issuer string) error {
 	if issuer == "" {
@@ -358,10 +359,41 @@ func refuseInvitationFromOutside(ctx context.Context, db bun.IDB, groupID, issue
 	if err != nil {
 		return err
 	}
-	if state.operator(issuer) && auth.AccountRoleRank(state.inAccount(issuer)) < auth.AccountRoleRank(auth.AccountAdmin) {
+	if !issuerMayPlace(state, issuer) {
 		return errors.New("account_invitation_refused: the person who sent this invitation is not a manager of this account")
 	}
 	return nil
+}
+
+// issuerMayPlace is the redemption rule refuseInvitationFromOutside states,
+// over the state of the account an invitation places somebody in, loaded
+// under accountAuthorityLock: false when the invitation's recorded issuer is
+// primary staff (operator) whom the account does not hold at Admin or above
+// (inAccount), true for everybody else, including an issuer who is not primary
+// staff and an empty issuer.
+//
+// The primary account is not judged, as the store does not judge a group of
+// no account or of the primary account: the rule closes a way into a CLIENT
+// account. It is stated here for a caller that has the state already, because
+// the store's own call returns before it for that account. Only primary staff
+// on an authored role differ: the primary account maps that role below Admin
+// (accountRoleForClusterRole), so without this their invitations into it
+// would place nobody.
+//
+// Asked from two places. The store asks it of a lifecycle writer's invitation
+// membership (refuseInvitationFromOutside). An accepted invitation that names
+// a role in an account is placed by the engine itself, with
+// accountAuthorityMutationKey, which the store reads as account access
+// management having decided, so its writer asks it here
+// (account_invitation_accept.go). Regression tests:
+// client_boundary_invitation_db_test.go and
+// account_invitation_accept_db_test.go (TestAnIssuerRemovedFromTheAccountPlacesNobody,
+// TestThePrimaryAccountDoesNotJudgeTheInvitationsIssuer).
+func issuerMayPlace(s *accountAccessState, issuer string) bool {
+	if BareShortId(s.account.ID) == primaryAccountBareId() {
+		return true
+	}
+	return !s.operator(issuer) || auth.AccountRoleRank(s.inAccount(issuer)) >= auth.AccountRoleRank(auth.AccountAdmin)
 }
 
 // holdMembershipApproval keeps the evidence that places a primary person in a

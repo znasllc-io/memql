@@ -193,6 +193,7 @@ var appReadFloors = map[string][]Role{
 	"app:accounts":               {RoleOwner, RoleDeveloper, RoleAdmin},
 	"app:accounts/logs":          {RoleOwner, RoleDeveloper, RoleAdmin},
 	"app:accounts/approval":      {RoleOwner},
+	"app:accounts/placement":     {RoleOwner},
 	"app:calendar":               {RoleOwner, RoleDeveloper, RoleAdmin, RoleWriter, RoleReader},
 	"app:calendar/logs":          {RoleOwner, RoleDeveloper, RoleAdmin},
 	"app:email":                  {RoleOwner, RoleDeveloper, RoleAdmin, RoleWriter, RoleReader},
@@ -335,9 +336,8 @@ var appPartGrants = map[string][]Role{
 	// client account's is given from outside it. The owner role alone; the
 	// engine also requires the caller's own session and that the primary
 	// account names them as its owner (component/memql/account_placement.go).
-	// No read floor yet: a seeded `read` no MemQL OS section requires fails
-	// TestOsRegistryRequiresMatchTheAppSeeds, so the `read` row, and its
-	// appReadFloors entry, arrive with the section that requires them.
+	// Its `read` floor, in appReadFloors, opens the People to place section of
+	// Accounts.
 	"app:accounts/placement": {RoleOwner},
 	// The reviews part: see a store's reviews and act on them in the
 	// Deployables app. Held by the cluster's operators so they can host and

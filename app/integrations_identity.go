@@ -138,6 +138,19 @@ func (a *App) integrationsIdentity() {
 		}),
 		logger: a.Logger,
 	}
+	// The engine places an arrival whose role names a client account, and
+	// answers the arrival check about it (component/memql/account_arrival_role.go).
+	// An invitation that names a role in an account is the engine's to judge
+	// and to place too (client approval design, steps 2 and 4;
+	// component/memql/account_invitation_accept.go). Guarded on a.engine for
+	// the reason the door resolver below is: a typed nil in the interface
+	// would answer every arrival with an error and refuse every invitation,
+	// where none places nobody by role and refuses only the invitations that
+	// name an account role.
+	if a.engine != nil {
+		placer.roles = a.engine
+		placer.accounts = a.engine
+	}
 	emailSender := emailsender.New(a.engine, a.Logger, cfg)
 
 	// Bootstrap-state callback shared by the magic-link issuer + the
@@ -713,6 +726,11 @@ func (a *App) integrationsIdentity() {
 				InternalDefaultRole: policy.InternalDefaultRole,
 				PlaceInGroups:       placer.placeInvitedUser,
 				JoinsOrganization:   placer.invitationJoinsOrganization,
+				// The account an invitation names, asked about before the
+				// user row and placed after the accepted stamp, ahead of the
+				// groups (component/memql, account_invitation_accept.go).
+				AccountAcceptable: placer.accountInvitationAcceptable,
+				PlaceInAccount:    placer.placeInAccount,
 			}, plainToken, sourceIP)
 			if err != nil {
 				return identityweb.InvitationAcceptResult{}, err

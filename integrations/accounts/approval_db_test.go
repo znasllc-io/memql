@@ -411,3 +411,75 @@ func TestARunWhileAnotherNodeRunsItIsRefusedInWords(t *testing.T) {
 	run := approvalMust(t, owner, eng, "clientApprovalRun", map[string]any{"confirm": "run"})
 	require.Len(t, run["accounts"], 1, "once the other node is done, the run is made: %v", run)
 }
+
+// approvalAudits is the payloads of the audit events client approval wrote,
+// oldest first.
+func approvalAudits(t *testing.T, db *bun.DB) []map[string]any {
+	t.Helper()
+	rows, err := db.DB.QueryContext(context.Background(),
+		`SELECT payload FROM "MemoryNodes" WHERE concept = 'v1:identity:auditEvent' AND payload->>'action' = 'client_approval_run' ORDER BY "createdAt"`)
+	require.NoError(t, err)
+	defer rows.Close()
+	var out []map[string]any
+	for rows.Next() {
+		var raw []byte
+		require.NoError(t, rows.Scan(&raw))
+		var p map[string]any
+		require.NoError(t, json.Unmarshal(raw, &p))
+		out = append(out, p)
+	}
+	require.NoError(t, rows.Err())
+	return out
+}
+
+// WHO RAN IT (Task FX1, Task B11's concern 7). A run made from Accounts is
+// recorded once in the security log, naming the cluster owner who made it and
+// what it changed in counts. A call refused for who made it, an unconfirmed
+// run, a run another node was making, the preview and a run after the run
+// record nothing.
+func TestARunOfClientApprovalIsAuditedOnce(t *testing.T) {
+	eng, db := approvalEngine(t)
+	f := newApprovalRows(db)
+	f.person(t, "boss", "Boss", "owner")
+	f.account(t, primaryAccount, "Primary", "boss")
+	f.person(t, "dana", "Dana", "viewer")
+	f.account(t, "acme", "Acme", "dana")
+	f.person(t, "dev", "Dev", "developer")
+	f.site(t, "audit-site", "dev", "acme")
+	withCatalog(t, nil)
+	owner := approvalSession("boss", auth.RoleOwner, nil)
+
+	_, err := approvalCall(approvalSession("dev", auth.RoleDeveloper, nil), eng, "clientApprovalRun", map[string]any{"confirm": "run"})
+	require.Error(t, err, "a developer ran client approval")
+	_, err = approvalCall(owner, eng, "clientApprovalRun", map[string]any{"confirm": "yes"})
+	require.ErrorContains(t, err, codeClientApprovalUnconfirmed)
+	approvalMust(t, owner, eng, "clientApprovalPreview", nil)
+	held, err := db.BeginTx(context.Background(), nil)
+	require.NoError(t, err)
+	_, err = held.ExecContext(context.Background(), `SELECT pg_advisory_xact_lock(1297173610, 1)`)
+	require.NoError(t, err)
+	_, err = approvalCall(owner, eng, "clientApprovalRun", map[string]any{"confirm": "run"})
+	require.ErrorContains(t, err, codeClientApprovalBusy)
+	require.NoError(t, held.Rollback())
+	require.Empty(t, approvalAudits(t, db), "a call that ran nothing was recorded as a run")
+
+	approvalMust(t, owner, eng, "clientApprovalRun", map[string]any{"confirm": "run"})
+	audits := approvalAudits(t, db)
+	require.Len(t, audits, 1)
+	audit := audits[0]
+	require.Equal(t, "admin", audit["category"])
+	require.Equal(t, "v1:identity:user:boss", audit["actorUserId"])
+	require.Equal(t, "boss@example.test", audit["actorEmail"])
+	require.Equal(t, "owner", audit["actorRole"])
+	require.Equal(t, "account", audit["targetType"])
+	require.Equal(t, primaryAccount, audit["targetId"])
+	require.Equal(t, "success", audit["outcome"])
+	require.Equal(t, map[string]any{
+		"primaryOwnerNamed": false, "accountsMovedToThePrimaryOwner": float64(0),
+		"membershipsMadeToCount": float64(0), "peoplePlaced": float64(1), "noticesWritten": float64(1),
+	}, audit["detail"])
+
+	again := approvalMust(t, owner, eng, "clientApprovalRun", map[string]any{"confirm": "run"})
+	require.Equal(t, true, again["done"])
+	require.Len(t, approvalAudits(t, db), 1, "a run after the run was recorded")
+}

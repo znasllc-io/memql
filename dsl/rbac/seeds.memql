@@ -400,14 +400,15 @@ seed capability cap-owner-execute-app-accounts-approval { roleSlug: "owner"  ver
 // THE OWNER ROLE ALONE (client approval design 2026-11-28, step 4, D13): the
 // people who are in no account are the cluster owner's to place, because a place
 // opens an account's shared rows to the person, and placing somebody in a client
-// account is done from outside it. `execute` is what accountlessPeople and
-// accountlessPlace declare (dsl/accounts/builtins.memql). The engine also
-// requires the caller's own signed-in session and that the primary account names
-// them as its owner (component/memql/account_placement.go), so a role authored
-// and given this part, or a second person holding the owner role, still cannot
-// place anybody. There is no `read` row: a seeded `read app:*` that no MemQL OS
-// section requires fails TestOsRegistryRequiresMatchTheAppSeeds, so the row that
-// opens a section arrives with the section that requires it.
+// account is done from outside it. `read` opens the People to place section of
+// Accounts (ACCOUNTS_SECTIONS, clients/os/src/apps/accounts/settings.ts), and
+// `execute` is what accountlessPeople and accountlessPlace declare
+// (dsl/accounts/builtins.memql). The engine also requires the caller's own
+// signed-in session and that the primary account names them as its owner
+// (component/memql/account_placement.go), so a role authored and given this
+// part, or a second person holding the owner role, still cannot place anybody.
+@description("owner: open the People to place section of the Accounts app.")
+seed capability cap-owner-read-app-accounts-placement { roleSlug: "owner"  verb: "read"  resourceType: "app:accounts/placement"  predefined: true }
 @description("owner: the placement part of the Accounts app -- listing the people who are in no account and placing each one in the primary account or a client account.")
 seed capability cap-owner-execute-app-accounts-placement { roleSlug: "owner"  verb: "execute"  resourceType: "app:accounts/placement"  predefined: true }
 

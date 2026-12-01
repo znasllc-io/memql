@@ -1778,6 +1778,30 @@ rules rather than repetitions of the five before it.
   somebody who reaches it without the part is told who runs it and nothing is
   read. `test/accounts/clientApproval.test.tsx`.
 
+- **PEOPLE TO PLACE IS THE CLUSTER OWNER'S, ONE PERSON AT A TIME** (client
+  approval design 2026-11-28, step 4, D13). A section of its own, `requires:
+  "app:accounts/placement"`, seeded on the owner role alone; the engine also
+  requires the primary account's owner in his own session
+  (`component/memql/account_placement.go`). It lists `accountlessPeople`, the
+  people in no account, by name, address and cluster role, read when it opens,
+  after every act, and quietly every minute while in view (`AutoRefresh`), never
+  live: no event carries the list. Each row keeps three acts where they stand
+  while one asks its question under the row: **Place in the primary account**
+  (a role; the question says it opens the primary account's shared work and,
+  when it does, what their cluster role becomes), **Place in a client account**
+  (an active client account, then a role; the question says its owner is told
+  by email unless they are a primary person, or that nobody is when the reader
+  owns it) and **Deactivate** (the Users suspend, with a reason it waits for).
+  Developer is offered only for an account the reader owns, and while Developer
+  is chosen only those accounts can be (DESIGN rule 5). The act stands once the
+  question can be answered and is held a moment after the question changes
+  (`InPlaceAsk`). A placed person reads "Placed" until the list read after the
+  act takes them away; a refusal is said in words from the account refusal
+  table with the cluster's own text under it, and the list is read again. An
+  empty list says "Everybody has an account." It is no start page, and
+  somebody who reaches it without the part is told who places people and
+  nothing is read. `test/accounts/placement.test.tsx`.
+
 - **THE PEOPLE TAB OFFERS WHAT THE ENGINE ACCEPTS FROM ITS READER** (client
   approval design 2026-11-28, step 1). `AccountAccessEditor`'s roster says where
   the reader stands and what they may do -- `inAccount`, `canManageMembers`
@@ -1794,11 +1818,38 @@ rules rather than repetitions of the five before it.
   over", "Created this account" or "Counted or placed when client approval was
   run"; the owner's role already says Owner. A refusal is said in words from ONE
   table, `apps/accounts/refusals.ts` (`account_access_refused`,
-  `account_member_refused`, `account_domain_join_refused`), with the server's own
-  sentence under it; a code the table does not know keeps the surface's neutral
-  sentence. A node of the previous release sends none of the roster's flags while
+  `account_member_refused`, `account_domain_join_refused`,
+  `account_owner_required`, and since step 2 `account_transfer_refused` and the
+  owner-invitation codes), read through the frame the server puts round an
+  engine error, with the server's own sentence under it; a code the table does
+  not know keeps the surface's neutral sentence. A node of the previous release sends none of the roster's flags while
   a deploy rolls, and the editor then reads the role as that release did.
   `test/accounts/people.test.tsx`, `test/accounts/domain.test.tsx`.
+
+- **REPLACING A CLIENT ACCOUNT'S OWNER** (client approval, step 2, Task C5;
+  `AccountOwnerChange.tsx`). Shown on `canTransfer`. The account's own owner is
+  offered "A member"; the primary owner (`canReplaceOwner`) also "Invite a new
+  owner", by email, unless an owner invitation is pending (the engine allows one
+  at a time, so the pending one is shown with its email and expiry and, to the
+  primary owner only, Withdraw). "A member" lists the account's people who are
+  not primary staff (`primaryStaff`) and not the owner, because the engine
+  refuses a client account's owner who is on the cluster's staff; the primary
+  account keeps its own rule and lists everybody but the owner. Choosing a
+  member asks `accountOwnerChangePreview`, which runs the change's own rule
+  read-only and words each email as the mail will read; a refused preview shows
+  its sentence and no confirm, and a node with no renderer says so instead of
+  showing blanks. An invitation previews nothing: the emails go when the person
+  accepts, and the panel says so. The confirmation restates who becomes owner,
+  that the current owner becomes a developer and who is told, and is answered in
+  place (`InPlaceAsk`). Withdraw calls identity admin's `RevokeUserInvitation`
+  (the roster refuses the primary owner's withdrawal from outside the account),
+  and an owner invitation is said once, in Ownership, never with a roster
+  "Revoke invitation". The invitation's link is held by the editor so a quiet
+  roster re-read (`refresh`) does not lose it. Limit: identity admin's refusals
+  carry no code on the wire (the reason is in its audit row only), so an
+  invitation refusal shows the server's sentence under a neutral one.
+  `test/accounts/ownerChange.test.tsx`; the QA scene is `qa/accounts-owner-change.html`
+  (`who=primary|owner`, `pending=true`, `mode`, `width=narrow`).
 
 - **A REFUSAL IS NOT A ZERO.** `invitationsForAccount` carries
   `@requiresRank("developer")`, so below that floor the engine refuses the read.

@@ -16078,3 +16078,27 @@ button[data-ask-control="running"], [data-ask-control="running"] > button { outl
   .os-account-person { grid-template-columns: minmax(0, 1fr) 112px; }
   .os-account-person > .os-account-access-actions { grid-column: 2; justify-content: flex-end; }
 }
+
+/* Replacing a client account's owner (client approval, step 2): the section's
+ * panel, the emails it will send read as the person will read them (a readable
+ * measure, line breaks kept), and the question Cancel and the act close. */
+.os-owner-change { display: grid; gap: 10px; min-width: 0; }
+.os-owner-panel, .os-owner-pending, .os-owner-notices { display: grid; gap: 10px; min-width: 0; }
+.os-owner-notice { display: grid; gap: 4px; min-width: 0; padding: 10px 0; border-bottom: 1px solid var(--os-rail); }
+.os-owner-notice strong { font-weight: 500; overflow-wrap: anywhere; }
+.os-owner-notice-text { margin: 0; font-size: 13px; line-height: 1.5; max-width: 80ch; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--os-muted); }
+.os-owner-ask { display: grid; gap: 10px; min-width: 0; }
+.os-owner-ask > .os-caption { max-width: 80ch; white-space: normal; }
+
+/* People to place (client approval, step 4): the question one person's act
+ * asks, under their row and on its text edge. The choices stand side by side
+ * at a field's width and wrap (rule 9: the measure belongs to the field), the
+ * sentence keeps a readable measure, and Cancel and the act keep the right edge
+ * (rule 8). */
+.os-placement-ask { display: grid; gap: 12px; min-width: 0; padding: 2px 4px 18px; }
+.os-placement-fields { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px 16px; min-width: 0; }
+.os-placement-fields > .os-form-field { flex: 0 1 16rem; min-width: 0; }
+.os-placement-fields .os-role-select { flex: 1 1 auto; }
+.os-placement-fields .os-role-select .os-select-wrap { width: 100%; }
+.os-placement-answer { display: grid; gap: 10px; min-width: 0; }
+.os-placement-answer > .os-caption { max-width: 80ch; white-space: normal; }

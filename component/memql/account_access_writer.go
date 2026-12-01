@@ -137,7 +137,12 @@ func (w *accountAccessWriter) appendRow(ctx context.Context, concept, id string,
 //     approval and counted origin when it does not raise the role, and
 //     otherwise leaves the row uncounted (see keeps below);
 //   - any other origin deletes it, because transfer, boundary and creator
-//     place by their origin and need no approver.
+//     place by their origin and need no approver. So does invitation, the
+//     place an accepted invitation that names a role in the account writes
+//     as its inviter (account_invitation_accept.go): its invitee is a client's
+//     own person, whom any active row places, and the inviter's authority was
+//     judged where the invitation was issued and again where it is placed
+//     (issuerMayPlace), not recorded here as the account's approval.
 //
 // The primary account is outside this rule: primary staff are in it by their
 // cluster role.

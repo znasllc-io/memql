@@ -47,11 +47,31 @@ type arrivalEngine struct {
 	lookupErr error
 	// invited is the address a valid, pending invitation was issued for.
 	invited string
-	writes  []string
-	unknown []string
+	// requests are the access requests written, by id: the address and the
+	// status the pending read answers from. A test decides one by setting its
+	// status (decide). pendingErr fails that read.
+	requests   map[string]*arrivalRequest
+	pendingErr error
+	writes     []string
+	unknown    []string
 }
 
-var arrivalAddressArg = regexp.MustCompile(`primaryEmail: "([^"]*)"`)
+type arrivalRequest struct{ email, status string }
+
+var (
+	arrivalAddressArg  = regexp.MustCompile(`primaryEmail: "([^"]*)"`)
+	arrivalRequestArgs = regexp.MustCompile(`requestId: "([^"]*)",email: "([^"]*)"`)
+	arrivalPendingArg  = regexp.MustCompile(`email: "([^"]*)"`)
+)
+
+// decide sets the status of every access request written so far.
+func (e *arrivalEngine) decide(status string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, r := range e.requests {
+		r.status = status
+	}
+}
 
 func (e *arrivalEngine) Execute(_ context.Context, q string) (*memqlengine.ExecuteResult, error) {
 	e.mu.Lock()
@@ -86,8 +106,31 @@ func (e *arrivalEngine) Execute(_ context.Context, q string) (*memqlengine.Execu
 			"inviteeRole":  structpb.NewStringValue("reader"),
 			"expiresAt":    structpb.NewStringValue(time.Now().UTC().Add(time.Hour).Format(time.RFC3339Nano)),
 		}), nil
+	case strings.HasPrefix(q, "query pendingAccessRequestsForEmail("):
+		// The database's narrowing: pending, and the address contains the one
+		// asked about in any letter case. The store matches exactly.
+		if e.pendingErr != nil {
+			return nil, e.pendingErr
+		}
+		m := arrivalPendingArg.FindStringSubmatch(q)
+		var nodes []*memqlv1.MemoryNode
+		for id, r := range e.requests {
+			if m != nil && r.status == "pending" && strings.Contains(strings.ToLower(r.email), strings.ToLower(m[1])) {
+				nodes = append(nodes, arrivalNode("v1:identity:accessRequest:"+id, map[string]*structpb.Value{
+					"email":  structpb.NewStringValue(r.email),
+					"status": structpb.NewStringValue(r.status),
+				}).Bundle.Nodes...)
+			}
+		}
+		return &memqlengine.ExecuteResult{Bundle: &memqlv1.GraphBundle{Nodes: nodes}}, nil
 	case strings.HasPrefix(q, "mutation "):
 		e.writes = append(e.writes, q)
+		if m := arrivalRequestArgs.FindStringSubmatch(q); m != nil && strings.HasPrefix(q, "mutation createAccessRequest(") {
+			if e.requests == nil {
+				e.requests = map[string]*arrivalRequest{}
+			}
+			e.requests[m[1]] = &arrivalRequest{email: m[2], status: "pending"}
+		}
 		return empty, nil
 	}
 	e.unknown = append(e.unknown, q)

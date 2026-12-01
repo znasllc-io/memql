@@ -1294,7 +1294,10 @@ Each route that did not pass through the row rules asks the same question.
   its managers', refused `account_access_refused` to anybody else
   (`TestPrimaryStaffStillEditAndArchiveAClientAccount`, `TestPrimaryStaffStillSetAClientAccountsApps`,
   `TestThePrimaryOwnerStillSeesAClientAccountsPeople`,
-  `TestAPrimaryDeveloperOutsideAnAccountCannotAddItsPeople`).
+  `TestAPrimaryDeveloperOutsideAnAccountCannotAddItsPeople`). An owner invitation is the
+  exception: only the primary owner withdraws it, from the roster when he is one of the
+  account's managers and through identity admin otherwise
+  (`TestOnlyThePrimaryOwnerWithdrawsAnOwnerInvitationFromTheRoster`).
 - **Joining by domain**: a primary person turns it on only as a manager of the account
   (`account_domain_join_refused`; `TestJoiningByDomainNeedsAManagerOfTheAccount`).
 - **Export, the inventory, its rows and row moves** need the person to be the
@@ -1520,6 +1523,14 @@ carry. The pass then fails naming the account and stays not done until that
 row is repaired. The preview cannot see this coming: it shows such a place as
 one that starts to count. A row written through the engine carries a role the concept
 declares, or none.
+
+A run that completes the pass records it in the audit trail in the same
+transaction: one `client_approval_run` event (category `admin`, target the
+primary account) naming the cluster owner who ran it, with what it changed in
+counts and no other person's name. The preview, a run that found the pass done,
+a run another node was making and a run that did not commit record nothing
+(`TestARunRecordsWhoRanItAndWhatItChanged`,
+`TestARunOfClientApprovalIsAuditedOnce`).
 
 On a cluster with nobody to give a client account to (the primary account
 names nobody and there is no single active owner, or it names somebody who is

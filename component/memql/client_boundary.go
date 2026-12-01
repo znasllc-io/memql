@@ -87,7 +87,8 @@ package memql
 // its memo for the stream's life, as before but for the account directory
 // (directoryHolder), and the boundary reads nothing for it. The other is the
 // trigger gate's, one per owner of an authored automation
-// (AuthoredTriggerAllowed).
+// (AuthoredTriggerAllowed), forgotten once its window has passed
+// (pruneAuthoredTriggerOwners).
 //
 // Regression tests: client_boundary_test.go (no database),
 // client_boundary_db_test.go (two engines over one database where an answer
@@ -250,11 +251,21 @@ func recentAccountScopeMemo(memo *accountScopeMemo, now time.Time) *accountScope
 	}
 	memo.recentMu.Lock()
 	defer memo.recentMu.Unlock()
-	if memo.recent == nil || now.Before(memo.recentAt) || now.Sub(memo.recentAt) > subscriptionBoundaryMaxAge {
+	if windowPassed(memo, now) {
 		memo.recent = &accountScopeMemo{engine: memo.engine}
 		memo.recentAt = now
 	}
 	return memo.recent
+}
+
+// windowPassed reports whether memo's child no longer answers at now: none has
+// been made, it is older than subscriptionBoundaryMaxAge, or now is before it
+// was made. The caller holds memo.recentMu. It is the one test both
+// recentAccountScopeMemo (which renews the child) and the trigger gate (which
+// forgets an owner's memo, pruneAuthoredTriggerOwners) ask, so a memo is
+// forgotten exactly when its next caller would have dropped its answers.
+func windowPassed(memo *accountScopeMemo, now time.Time) bool {
+	return memo.recent == nil || now.Before(memo.recentAt) || now.Sub(memo.recentAt) > subscriptionBoundaryMaxAge
 }
 
 // ownRowField answers the owner field of an OWN-ROW KIND, and whether concept
@@ -1275,12 +1286,17 @@ type AuthoredAccountResolver func(ctx context.Context, owner, bundleID string) (
 // between events.
 type authoredTriggerState struct {
 	// owners is one memo per owner, by bare id, of which only the child is
-	// ever put on a context (recentAccountScopeMemo): the memo lives as long
-	// as the node, as a stream's lives as long as the stream, so every answer
-	// the gate reads, a failed read included, is at most one window old. It is
-	// never cleared. There is one entry per person whose automation an event
-	// reached, each holding one window's answers.
+	// ever put on a context (recentAccountScopeMemo), so every answer the gate
+	// reads, a failed read included, is at most one window old. An entry is
+	// forgotten once its window has passed (pruneAuthoredTriggerOwners): it
+	// answers nothing by then, and kept, the map would grow for the life of
+	// the node by one memo, holding its last window's answers, for every
+	// person whose automation an event ever reached (Task FX1, Task B7's
+	// report).
 	owners sync.Map
+	// prunedAt is when owners was last swept, in Unix nanoseconds, 0 before
+	// the first sweep: a sweep runs at most once per window.
+	prunedAt atomic.Int64
 
 	mu        sync.Mutex
 	resolvers map[string]AuthoredAccountResolver
@@ -1392,7 +1408,8 @@ func (e *MemQLEngine) authoredAccountResolvers() []AuthoredAccountResolver {
 // the node runs, as a stream stays open, so a memo kept for longer would hold
 // a place given or taken on another replica, and a read that failed, until a
 // restart; read for every event, the owner's role, places and bundle would be
-// read for every row event of some 150 kinds.
+// read for every row event of some 150 kinds. The memo itself is forgotten once
+// its window has passed (pruneAuthoredTriggerOwners), which changes no answer.
 //
 // A READ THAT FAILED ANSWERS FALSE, for the window it failed in: a failed role
 // read leaves nobody known, so the owner is given no account at all, not even
@@ -1433,7 +1450,9 @@ func (e *MemQLEngine) AuthoredTriggerAllowed(ctx context.Context, owner, bundleI
 		return false
 	}
 
-	window := recentAccountScopeMemo(e.authoredTriggerOwnerMemo(owner), time.Now())
+	now := time.Now()
+	e.pruneAuthoredTriggerOwners(now)
+	window := recentAccountScopeMemo(e.authoredTriggerOwnerMemo(owner), now)
 	// The holder hears the one read that is tolerant of a failure: where the
 	// owner is placed (clientAccountRoles), which answers "in nothing" when
 	// it fails.
@@ -1479,6 +1498,47 @@ func (e *MemQLEngine) authoredTriggerDecision(ctx, judged context.Context, windo
 		}
 	}
 	return false, nil
+}
+
+// pruneAuthoredTriggerOwners forgets the memo of every owner whose window has
+// passed at now (windowPassed), at most once per window, on the path of an
+// event that needs an owner's memo: a node whose automations receive no events
+// sweeps nothing and holds at most the memos of the last window. One caller
+// sweeps; a concurrent one that loses the swap of prunedAt leaves it to the
+// winner.
+//
+// IT CHANGES NO ANSWER. A memo whose window has passed has its child replaced
+// by its next caller (recentAccountScopeMemo), and its own fields are never put
+// on a context, so the owner's next event reads from rows either way; dropping
+// the memo only drops what would have been replaced. A memo with no child yet
+// is one an event is filling right now, and is kept. The test of a passed
+// window is checked and the entry deleted under the memo's own lock, and only
+// if the map still holds that memo (CompareAndDelete), so a memo an event is
+// renewing at that moment is judged on its renewed child. An event that loaded
+// a memo just before it was dropped finishes on it, and the owner's next event
+// makes a new one: at worst one extra read of the owner in that window.
+//
+// Age, not size, bounds it, because age is what bounds every other memo the
+// boundary keeps beyond a request (recentAccountScopeMemo): one window
+// (TestTheTriggerGateForgetsAnOwnerWhoseWindowHasPassed).
+func (e *MemQLEngine) pruneAuthoredTriggerOwners(now time.Time) {
+	state := &e.authoredTrigger
+	last := state.prunedAt.Load()
+	if since := now.Sub(time.Unix(0, last)); last != 0 && since >= 0 && since <= subscriptionBoundaryMaxAge {
+		return
+	}
+	if !state.prunedAt.CompareAndSwap(last, now.UnixNano()) {
+		return
+	}
+	state.owners.Range(func(key, held any) bool {
+		memo := held.(*accountScopeMemo)
+		memo.recentMu.Lock()
+		if memo.recent != nil && windowPassed(memo, now) {
+			state.owners.CompareAndDelete(key, memo)
+		}
+		memo.recentMu.Unlock()
+		return true
+	})
 }
 
 // authoredTriggerOwnerMemo is owner's memo, made at the first event that needs

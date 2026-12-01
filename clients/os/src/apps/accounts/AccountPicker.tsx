@@ -48,6 +48,7 @@ export function AccountPicker({
   disabled = false,
   required = false,
   requiredLabel = "Choose an organization",
+  optionState,
 }: {
   value: string;
   onChange: (next: string) => void;
@@ -66,25 +67,34 @@ export function AccountPicker({
   required?: boolean;
   /** Wording for the required, unselected prompt in the calling flow. */
   requiredLabel?: string;
+  /**
+   * What the caller's other choices make of one account (DESIGN.md rule 5): a
+   * combination the engine would refuse stays listed and cannot be chosen, and
+   * `hint` is its short line, shown whether or not it can be. People to place
+   * uses it so that, with Developer chosen, only accounts the reader owns can be.
+   */
+  optionState?: (account: AccountRow) => { disabled: boolean; hint: string };
 }) {
   const options = useMemo(() => {
     const known = accounts.filter((a) => !required || !accountIsArchived(a) || a.id === value).map((a) => ({
       id: a.id,
       label: accountIsArchived(a) ? `${accountName(a)} (archived)` : accountName(a),
+      state: optionState?.(a),
     }));
     const held = value.trim();
     if (held !== "" && !known.some((o) => o.id === held)) {
-      known.unshift({ id: held, label: `${held} (not visible to you)` });
+      known.unshift({ id: held, label: `${held} (not visible to you)`, state: undefined });
     }
     return known;
-  }, [accounts, value, required]);
+  }, [accounts, value, required, optionState]);
 
   return (
     <Select value={value} onChange={onChange} onCommit={onCommit} id={id} label={label}>
       {/* Optional labels can be cleared; required ownership uses a prompt. */}
       <option value="" disabled={required || disabled}>{required ? requiredLabel : emptyLabel}</option>
       {options.map((o) => (
-        <option key={o.id} value={o.id} disabled={disabled || (required && !accounts.some((account) => account.id === o.id && !accountIsArchived(account)))}>
+        <option key={o.id} value={o.id} data-hint={o.state?.hint || undefined}
+          disabled={disabled || o.state?.disabled === true || (required && !accounts.some((account) => account.id === o.id && !accountIsArchived(account)))}>
           {o.label}
         </option>
       ))}

@@ -62,11 +62,13 @@ package adminops
 //     makes a Developer (D8). The cluster role is viewer, or a role scoped to
 //     that account, which keeps today's scoped-role path (authorizeAdmission and
 //     MayAssignRole). The account's own group is added when absent, because the
-//     groups placer knows the account by it, and every group keeps B12's
-//     manager check. An inviter whose authority is the role the account gave
-//     them reaches the account's own groups only, as a client manager's Viewer
-//     invitation always has; a group outside the account needs the cluster's
-//     say.
+//     account's roster lists an invitation by its groups (invitationBelongs)
+//     and a scoped role's acceptance asks for one of them (JoinsOrganization);
+//     the engine, not the groups placer, places the person in it at the role.
+//     Every group keeps B12's manager check. An inviter whose authority is the
+//     role the account gave them reaches the account's own groups only, as a
+//     client manager's Viewer invitation always has; a group outside the
+//     account needs the cluster's say.
 //   - The primary account: the account role the cluster role means
 //     (primaryAccountRole), because on the primary account a person's role IS
 //     their cluster role and an invitation naming another would promise a role
@@ -81,19 +83,22 @@ package adminops
 //
 // # What is not decided here
 //
-// What acceptance asks again is Task C4's (component/memql
-// account_invitation_accept.go): the account is still active, an Owner
-// invitation's inviter is still the primary owner, and the issuer may still
-// place the person. Withdrawing an owner invitation is the primary owner's alone
-// (ownerInvitationWithdrawal here; the roster's revokeInvitation in C4).
+// What acceptance asks again is the engine's (component/memql
+// account_invitation_accept.go): before anything is written, that the account
+// is still active and an Owner invitation's inviter still the primary owner;
+// when it places the person, that the issuer may still place people there
+// (issuerMayPlace). Withdrawing an owner invitation is the primary owner's alone
+// (ownerInvitationWithdrawal here; the roster's revokeInvitation in
+// component/memql account_access.go).
 //
 // # A known limit
 //
 // "One pending owner invitation" is read from the roster before the row is
 // written, with no lock between the two, so two issues racing for one account
 // can both pass. Only the primary owner can send one, so it takes him sending
-// twice at once. What accepting the second would do is acceptance's question
-// (Task C4), not answered here.
+// twice at once. Each is then accepted as the primary owner's replacement of
+// the owner: the second replaces the owner the first made, and both changes
+// are recorded and announced (component/memql account_invitation_accept.go).
 //
 // Regression tests: account_role_invitation_test.go; the roster's answers and
 // the boundary's two halves in component/memql

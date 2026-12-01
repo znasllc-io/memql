@@ -706,6 +706,19 @@ func (e *MemQLEngine) changeAccountAccess(ctx context.Context, tx bun.Tx, s *acc
 			return nil, errors.New("account_invitation_refused")
 		}
 		p := accountRowPayload(row)
+		// AN OWNER INVITATION IS THE PRIMARY OWNER'S TO WITHDRAW (client
+		// approval design, step 2; default 6 of its plan). It is his
+		// replacement of the account's owner, which D10 lets him make at any
+		// time, so the account's own managers, who withdraw its other
+		// invitations here, must not be able to block it; nor may a second
+		// owner-role person the account made one of its managers. From outside
+		// the account the gate above refuses him this operation, and he
+		// withdraws it through identity admin (component/identity/adminops,
+		// RevokeUserInvitation), which asks the same rule.
+		// TestOnlyThePrimaryOwnerWithdrawsAnOwnerInvitationFromTheRoster.
+		if stringFromAny(p["accountRole"]) == string(auth.AccountOwner) && actor != primary {
+			return nil, errors.New("account_invitation_refused: only the cluster's owner can withdraw an owner invitation")
+		}
 		p["active"], p["status"], p["respondedAt"] = false, "dismissed", time.Now().UTC().Format(time.RFC3339Nano)
 		if err := w.appendRow(ctx, "v1:identity:invitation", iid, p); err != nil {
 			return nil, err

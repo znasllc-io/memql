@@ -60,6 +60,12 @@ func (e *oidcArrivalEngine) Execute(_ context.Context, q string) (*memqlengine.E
 		e.writes = append(e.writes, q)
 		return memqlengine.NewResultWithOutput([]any{}), nil
 	}
+	if strings.HasPrefix(q, "query pendingAccessRequestsForEmail(") {
+		// No address here is already waiting: each test files its first
+		// request (an address's later attempts are the store's and the
+		// issuer's tests, Task FX1).
+		return memqlengine.NewResultWithOutput([]any{}), nil
+	}
 	e.unknown = append(e.unknown, q)
 	return nil, fmt.Errorf("unexpected construct: %s", q)
 }
