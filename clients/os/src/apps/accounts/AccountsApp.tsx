@@ -9,6 +9,7 @@ import { AccountsSection } from "./AccountsSection";
 import { FirstRunCard } from "./FirstRunCard";
 import { useArchiveAccount, useCreateAccount, useUpdateAccount } from "./actions";
 import { ClientApprovalSection } from "./ClientApproval";
+import { PlacementSection } from "./PlacementSection";
 import { accountFromRow, needsFirstRun, SELF_ACCOUNT_ID, type AccountRow } from "./rows";
 import { useAccountRecord } from "./useAccounts";
 import {
@@ -82,6 +83,9 @@ export function AccountsApp({
   // The cluster owner's one-time action. It takes nothing from the rest of the
   // app: it reads one builtin of its own and decides its own door.
   if (sectionId === "approval") return <ClientApprovalSection />;
+  // The cluster owner's people in no account, the same way: its own builtins,
+  // its own door, nothing from the feed or the settings here.
+  if (sectionId === "placement") return <PlacementSection />;
   // CREDENTIALS IS ITS OWN SECTION AND SHARES NOTHING WITH THE REST OF THIS
   // APP (memql#5013). It reads `v1:identity:account` -- the paying account of the
   // isolation model -- while everything else in this app reads

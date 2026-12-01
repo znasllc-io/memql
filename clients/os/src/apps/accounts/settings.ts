@@ -18,6 +18,12 @@ import type { OsAppSection } from "../../system/registry";
  */
 export const ACCOUNTS_SECTIONS: OsAppSection[] = [
   { id: "accounts", name: "Accounts" },
+  // People to place (client approval design 2026-11-28, step 4, D13): the
+  // people who are in no account, which the cluster's owner places one by one.
+  // `app:accounts/placement` is seeded on the owner role alone, and both of its
+  // builtins declare `execute` on it, so this floor mirrors a gate rather than
+  // deciding one; the engine also requires the primary account's owner.
+  { id: "placement", name: "People to place", requires: "app:accounts/placement" },
   // Client approval (client approval design 2026-11-28, step 1): the one-time
   // pass the cluster owner previews and runs. `app:accounts/approval` is
   // seeded on the owner role alone, and its two builtins declare `execute` on
@@ -32,12 +38,14 @@ export const ACCOUNTS_SECTIONS: OsAppSection[] = [
 ];
 
 /**
- * The sections the app may be set to open on: every section but Client
- * approval, an act done once rather than a place to start from, and one most
- * of the people who open Accounts cannot open. A stored value naming it is
- * repaired like any unknown one.
+ * The sections the app may be set to open on: every section but the cluster
+ * owner's two. Client approval is an act done once rather than a place to start
+ * from; both are sections most of the people who open Accounts cannot open, and
+ * the picker that offers this list offers it to all of them. A stored value
+ * naming either is repaired like any unknown one.
  */
-export const ACCOUNTS_START_SECTIONS: OsAppSection[] = ACCOUNTS_SECTIONS.filter((s) => s.id !== "approval");
+const OWNER_SECTIONS = new Set(["approval", "placement"]);
+export const ACCOUNTS_START_SECTIONS: OsAppSection[] = ACCOUNTS_SECTIONS.filter((s) => !OWNER_SECTIONS.has(s.id));
 
 export const ACCOUNTS_START_SECTION_IDS = ACCOUNTS_START_SECTIONS.map((s) => s.id);
 
