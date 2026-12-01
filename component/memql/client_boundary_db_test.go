@@ -164,6 +164,12 @@ func TestTheBoundarySqlMatchesTheRowGate(t *testing.T) {
 		{id: "none", owner: "member"},
 		{id: "null", owner: "member", extra: map[string]any{"accountId": nil}},
 		{id: "empty", owner: "member", extra: map[string]any{"accountId": ""}},
+		// BLANK is no account either, in both halves: whitespace of the runes
+		// strings.TrimSpace removes (accountBlankRunes), as recordedAccounts
+		// reads it (review R1, finding F3; final fix wave FW-A, item 3).
+		{id: "blank", owner: "member", extra: map[string]any{"accountId": "   "}},
+		{id: "blank-runes", owner: "member", extra: map[string]any{"accountId": "\t\n 　"}},
+		{id: "blank-listed-third", owner: "member", extra: map[string]any{"accountId": " ", "accountIds": []string{"third"}}, notByList: true},
 		{id: "client", owner: "member", account: "client"},
 		{id: "client-canonical", owner: "member", account: "v1:accounts:account:client"},
 		{id: "self", owner: "member", account: "self"},
@@ -225,6 +231,7 @@ func TestTheBoundarySqlMatchesTheRowGate(t *testing.T) {
 			require.False(t, devSQL[id], "%s %s was shown to a person who is in no client account", kind.concept, id)
 		}
 		require.True(t, devSQL[prefix+"none"] && devSQL[prefix+"self"] && devSQL[prefix+"list-empty"], "%s: rows with no account and the primary account's rows", kind.concept)
+		require.True(t, devSQL[prefix+"blank"] && devSQL[prefix+"blank-runes"], "%s: a blank account is no account", kind.concept)
 
 		// The same person borrowed by the server is judged by the stored role
 		// and is cut the same way.
@@ -244,6 +251,56 @@ func TestTheBoundarySqlMatchesTheRowGate(t *testing.T) {
 		require.Len(t, boundaryRowsSelectedBySQL(t, e, member, kind.concept, stored), len(stored), "%s for a client's own member", kind.concept)
 		require.Len(t, boundaryRowsAdmittedByTheGate(t, e, member, kind.concept, stored), len(stored), "%s for a client's own member", kind.concept)
 	}
+}
+
+// TestABlankAccountIsNoAccountToEveryPartOfTheBoundary is review R1's third
+// finding (final fix wave FW-A, item 3). A row whose accountId is whitespace
+// was a client account nobody is in to the boundary's predicate, in SQL and in
+// the row gate alike, and no account to everything that reads recordedAccounts:
+// the trigger gate, PersonMayReadRow and the placement. So a judged person was
+// refused the row on every read, handed its fields by every event, told by the
+// share path they may read it, and let file a row with that value. It is no
+// account to all of them now. The organization node shares the untied arm, so
+// a blank organization row is untied in its SQL too, as the row gate's member
+// arm (organizationReadAllows) has always read it.
+func TestABlankAccountIsNoAccountToEveryPartOfTheBoundary(t *testing.T) {
+	e := boundaryCast(t)
+	const folder = "v1:library:folder"
+	seedRowIn(t, e, folder, "f-blank", "ownerUserId", userRef("member"), "", map[string]any{"accountId": "   ", "name": "Blank"})
+	seedRowIn(t, e, folder, "f-none", "ownerUserId", userRef("member"), "", map[string]any{"name": "None"})
+	seedRowIn(t, e, folder, "f-third", "ownerUserId", userRef("member"), "third", map[string]any{"name": "Third"})
+	stored := []string{"f-blank", "f-none", "f-third"}
+	dev := func() context.Context { return ownSession(t, e, "dev", auth.RoleDeveloper) }
+
+	// The read: both halves read the blank row as they read the untied one.
+	require.Equal(t, []string{"f-blank", "f-none"}, sortedIDs(boundaryRowsSelectedBySQL(t, e, dev(), folder, stored)), "the SQL half")
+	require.Equal(t, []string{"f-blank", "f-none"}, sortedIDs(boundaryRowsAdmittedByTheGate(t, e, dev(), folder, stored)), "the row gate")
+
+	// Everything that reads the accounts a row records gives the same answer.
+	blank := map[string]any{"ownerUserId": userRef("member"), "accountId": "   ", "name": "Blank"}
+	require.Empty(t, recordedAccounts(folder, blank), "recordedAccounts records no account")
+	require.True(t, e.AuthoredTriggerAllowed(context.Background(), "dev", "", folder, folder+":f-blank", blank), "the trigger gate hands it on as a row with no account")
+	may, err := e.PersonMayReadRow(context.Background(), "dev", folder, "f-blank", blank)
+	require.NoError(t, err)
+	require.True(t, may, "the share path's answer")
+	require.NoError(t, e.validateContentPlacement(dev(), folder, blank, nil), "the placement files it under no account")
+
+	// The organization node: a blank site is read as an untied one, in SQL and
+	// in the row gate, by the cluster owner, who reads untied sites as on main.
+	site := func(id string, extra map[string]any) {
+		payload := map[string]any{"title": id, "hostname": id + ".example.test", "status": "live", "kind": "spa", "bundleRef": "blob://sites/" + id + "/v1/"}
+		for k, v := range extra {
+			payload[k] = v
+		}
+		seedRowIn(t, e, conceptPlatformSite, id, "ownerUserId", userRef("member"), "", payload)
+	}
+	site("site-blank", map[string]any{"accountId": " \t "})
+	site("site-none", nil)
+	owner := func() context.Context { return ownSession(t, e, "primary-owner", auth.RoleOwner) }
+	read := rootsVisibleTo(t, e, owner(), `query sitesAll()`)
+	require.True(t, read["site-none"], "precondition: the cluster owner reads an untied site")
+	require.True(t, read["site-blank"], "a bound read selects the blank site in SQL as the untied one")
+	require.True(t, gateAdmitsStored(t, e, owner(), conceptPlatformSite, "site-blank"), "and the row gate admits it")
 }
 
 func TestABorrowedPrimaryPersonIsJudgedByTheirStoredRole(t *testing.T) {

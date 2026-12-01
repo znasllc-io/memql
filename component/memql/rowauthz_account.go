@@ -1084,13 +1084,15 @@ func accountScopeMatchesNode(node memorynodes.MemoryNode, n *accountScopeMatch, 
 	}
 	value, present := payload[strings.TrimSpace(n.field)]
 	// The untied forms, stated as the SQL arm states them: an absent key,
-	// JSON null, the empty string and the empty list. The list is here for a
+	// JSON null, a blank string and the empty list. The list is here for a
 	// kind whose account field holds several (account="accountIds"): a row
 	// shared with nobody records no account, and without this case it would
 	// be hidden from a reader the client boundary judges by a list that names
-	// nothing. The organization node passes allowUntied over `accountId`, a
-	// string, so this case never changes its answer.
-	if n.allowUntied && (!present || value == nil || value == "" || emptyAccountList(value)) {
+	// nothing. A blank string is whitespace of the runes strings.TrimSpace
+	// removes, which the SQL arm trims (accountBlankRunes): it is no account
+	// here as it is to recordedAccounts, the trigger gate, PersonMayReadRow
+	// and the placement (review R1, finding F3).
+	if n.allowUntied && (!present || value == nil || blankAccountString(value) || emptyAccountList(value)) {
 		return true
 	}
 	if !present {
@@ -1105,6 +1107,15 @@ func accountScopeMatchesNode(node memorynodes.MemoryNode, n *accountScopeMatch, 
 	}
 	scope := &accountScope{accounts: set}
 	return scope.admitsAny(value)
+}
+
+// blankAccountString reports whether a row's account value is a string that
+// names nothing once trimmed: the in-process twin of the allowUntied SQL arm,
+// which trims a jsonb string of accountBlankRunes and finds nothing left. Only
+// a string; a list is untied only when it is empty (emptyAccountList).
+func blankAccountString(value any) bool {
+	s, ok := value.(string)
+	return ok && strings.TrimSpace(s) == ""
 }
 
 // emptyAccountList reports whether a row's account value is a list that names
@@ -1133,6 +1144,10 @@ func emptyAccountList(value any) bool {
 // TestTheBlankRunesAreTheOnesTrimSpaceRemoves holds this to TrimSpace,
 // TestAnAccountOfWhitespaceIsNoAccountInSqlAsInGo holds the SQL to Go, and
 // TestAPageOfAnUndeclaredKindWithLeftoversComesBackFull holds a page to it.
+// The untied arm (allowUntied, the client boundary's predicate and the
+// organization node) trims the same runes, in SQL and in
+// accountScopeMatchesNode (blankAccountString), for the same reason
+// (TestABlankAccountIsNoAccountToEveryPartOfTheBoundary).
 var accountBlankRunes = func() string {
 	var b strings.Builder
 	for _, r := range unicode.White_Space.R16 {

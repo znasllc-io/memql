@@ -885,7 +885,7 @@ func (e *MemQLEngine) boundaryImpliedByTheRead(ctx context.Context, concept stri
 //
 // Otherwise, with A the allowed set in both spellings of each id:
 //
-//	the row's accountId is absent, null, empty, or in A
+//	the row's accountId is absent, null, blank, or in A
 //
 // For a kind whose `account=` names another field F (a list of the accounts a
 // row is shared with), the recorded account decides first and the list is read
