@@ -160,7 +160,6 @@ func seedDeployable(t *testing.T, eng *memql.MemQLEngine, owner, slug string) st
 	// The account owner is a real, active person (a row the account store can
 	// resolve), one per fixture so tests never share an owner.
 	seeder := ownerOfAccount(account)
-	currentT = t
 	registerAccount(t, account)
 	if _, err := eng.Execute(auth.ContextWithInternalOrigin(operatorCtx("traffic-seeder")), fmt.Sprintf(`insert("v1:identity:user", id=%s, payload={"displayName":"Account owner","primaryEmail":%s,"role":"viewer","active":true})`, langparser.QuoteString(seeder), langparser.QuoteString(account+"@example.test"))); err != nil {
 		t.Fatalf("seed the account owner: %v", err)
@@ -203,6 +202,14 @@ func ownerOfAccount(account string) string { return account + "-owner" }
 // whichever order they appear. The placement is the account's own
 // "creator"-origin membership, the way an account's creation places its creator.
 // Tests here run one at a time; the registry is not safe for t.Parallel.
+//
+// The registry is cleared when the test that seeded its accounts ends. Without
+// that, a staff context built before the next test's first seedDeployable was
+// placed in the finished test's accounts, under that test's cleanup, which has
+// already run: its user row (an owner-role person, for operatorCtx) stayed in
+// the database the lane's later packages share, where a second owner-role
+// person is refused account_single_owner. Staff registered after the clear
+// belong to the test about to seed, and are placed in its first account.
 var staffPlacement struct {
 	sync.Mutex
 	test     string
@@ -215,7 +222,21 @@ func registerAccount(t *testing.T, account string) {
 	p := &staffPlacement
 	p.Lock()
 	if p.test != t.Name() {
-		p.test, p.accounts, p.staff, p.placed = t.Name(), nil, map[string]auth.Role{}, map[string]bool{}
+		// Staff already registered belong to this test (the registry is
+		// cleared when the test before it ends), so they are kept.
+		p.test, p.accounts, p.placed = t.Name(), nil, map[string]bool{}
+		if p.staff == nil {
+			p.staff = map[string]auth.Role{}
+		}
+		currentT = t
+		t.Cleanup(func() {
+			p.Lock()
+			defer p.Unlock()
+			if p.test == t.Name() {
+				p.test, p.accounts, p.staff, p.placed = "", nil, nil, nil
+				currentT = nil
+			}
+		})
 	}
 	p.accounts = append(p.accounts, account)
 	staff := map[string]auth.Role{}
