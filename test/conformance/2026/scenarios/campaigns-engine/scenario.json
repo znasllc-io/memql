@@ -58,6 +58,12 @@
               "$id": "organization"
             },
             "status": "active"
+          },
+          "as": {
+            "userId": {
+              "$id": "owner"
+            },
+            "role": "owner"
           }
         },
         {
