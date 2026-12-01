@@ -36,14 +36,20 @@ package memql
 // Every global cluster operator (admin rank and above) was a standing member of
 // every account-kind group, and account-scoped roles never inherited it. Since
 // client approval (docs/superpowers/specs/2026-11-28-client-approval-and-required-accounts-design.md,
-// step 1) a PERSON with such a role reaches the primary account and the client
-// accounts that admitted them, read from rows on every request
-// (resolveAccountScope's first branch, client_boundary.go). The rule remains
-// for whoever the client boundary does not judge: the cluster acting for
-// itself, the operator credential and the server's own owner-role actors.
-// Their scope resolves to `everyAccount`, which lowers to "the account field is
-// present and non-empty" rather than to a list, so it costs no membership read
-// and never goes stale.
+// step 1) a PERSON with such a role reaches their allowed set: the primary
+// account, the client accounts that admitted them, read from rows on every
+// request, and the account their work is marked for
+// (resolveAccountScope's first branch, approvedOperatorAccounts in
+// client_boundary.go; TestAPrimaryPersonsScopeIsThePrimaryAccountAndTheAccountsTheyAreIn).
+// There is no switch: the rule is on wherever this code runs. It remains for
+// whoever the client boundary does not judge: the cluster acting for itself,
+// the operator credential and the server's own owner-role actors
+// (TestTheClusterActingKeepsEveryAccount). Their scope resolves to
+// `everyAccount`, which lowers to "the account field is present and non-empty"
+// rather than to a list, so it costs no membership read and never goes stale.
+// The operator credential keeping every account is deliberate and stated, not
+// solved: it is how the cluster is operated
+// (docs/public/operate/auth/operator-credential.md).
 
 import (
 	"context"
@@ -143,7 +149,9 @@ type accountScope struct {
 	// carries both: an account field may be an outgoing @relationship and
 	// is then stored canonical, while every client speaks the bare id.
 	accounts map[string]struct{}
-	// everyAccount is the STAFF rule (D6). When set, `accounts` is empty
+	// everyAccount is the STAFF rule (D6), which since client approval only
+	// the cluster acting for itself gets (the operator credential, the
+	// server's own actors), never a person. When set, `accounts` is empty
 	// and meaningless -- the actor reaches every TIED row, and no untied
 	// one.
 	everyAccount bool
@@ -1058,8 +1066,8 @@ func emptyAccountList(value any) bool {
 // at all -- the staff rule's "present and non-empty".
 //
 // An EMPTY string and an EMPTY list are untied, not tied-to-nothing. A row
-// that names no client is the operator's own work, and handing it to every
-// developer because they are staff of every client would widen the staff rule
+// that names no client is the operator's own work, and handing it to whoever
+// holds the staff rule because it reaches every client would widen the rule
 // past what it says.
 func accountValueIsTied(value any) bool {
 	switch v := value.(type) {
