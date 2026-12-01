@@ -26,7 +26,9 @@ package accounts
 // only when both of its accounts are ones the caller may open, or it placed a
 // row that had none. Rows in no account have no account to ask: accountRows
 // with an empty account, accountUnplaced and accountConflictLeaveOut are as
-// they were.
+// they were, except that a conflict's candidates and detail name accounts, and
+// a person the client boundary judges is told only those in their allowed set
+// (boundary.go, conflictView).
 //
 // # Rows are read directly
 //
@@ -519,6 +521,9 @@ func (m *Moves) handleUnplaced(ctx context.Context, _ map[string]any, _ int) ([]
 		out = append(out, n)
 	}
 
+	// What a conflict says about accounts is narrowed for a person the client
+	// boundary judges (boundary.go, conflictView).
+	view := m.rowsInv.conflictViewFor(ctx)
 	conflicts, err := db.DB.QueryContext(ctx, openConflictsSQL, conflictLimit)
 	if err != nil {
 		return nil, fmt.Errorf("accountUnplaced: read the conflicts: %w", err)
@@ -531,7 +536,8 @@ func (m *Moves) handleUnplaced(ctx context.Context, _ map[string]any, _ int) ([]
 		if err := conflicts.Scan(&concept, &rowID, &code, &detail, &candidates, &found); err != nil {
 			return nil, fmt.Errorf("accountUnplaced: read the conflicts: %w", err)
 		}
-		n, err := node("conflict:"+concept+":"+rowID+":"+code, conflictPayload(concept, rowID, code, detail, candidates, found))
+		shownDetail, shownCandidates := view.show(detail, candidates)
+		n, err := node("conflict:"+concept+":"+rowID+":"+code, conflictPayload(concept, rowID, code, shownDetail, shownCandidates, found))
 		if err != nil {
 			return nil, err
 		}
@@ -774,7 +780,11 @@ func (m *Moves) handleConflictLeaveOut(ctx context.Context, args map[string]any,
 	m.auditAct(ctx, auditConflictLeftOut, "", "success", map[string]any{
 		"concept": concept, "rowId": rowID, "conflict": code, "candidates": []string(candidates),
 	})
-	p := conflictPayload(concept, rowID, code, detail, candidates, found)
+	// The audit trail keeps every candidate; the answer is held to what the
+	// caller may be told, as accountUnplaced's rows are (boundary.go,
+	// conflictView).
+	shownDetail, shownCandidates := m.rowsInv.conflictViewFor(ctx).show(detail, candidates)
+	p := conflictPayload(concept, rowID, code, shownDetail, shownCandidates, found)
 	p["leftOutAt"] = leftOut.UTC().Format(time.RFC3339Nano)
 	n, err := node("conflict:"+concept+":"+rowID+":"+code, p)
 	if err != nil {

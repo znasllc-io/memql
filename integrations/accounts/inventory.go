@@ -12,7 +12,9 @@ package accounts
 // payload that could leave. The capability opens the tool and names no
 // account, so the account is the engine's question too (boundary.go): the
 // inventory refuses one the caller may not handle in bulk before it reads
-// anything, and the status's per-account totals leave such accounts out.
+// anything, the status's per-account totals leave such accounts out, and its
+// conflicts name to a person the client boundary judges only the accounts in
+// their allowed set (conflictView).
 //
 // # Why raw SQL
 //
@@ -57,6 +59,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/lib/pq"
 	"github.com/uptrace/bun"
 
 	memorynodes "github.com/znasllc-io/memql/component/database/memory-nodes"
@@ -112,6 +115,10 @@ type Integration struct {
 	// plug-in where the engine is the concrete one. nil refuses every account
 	// (boundary.go, allowed).
 	accountAccess func(ctx context.Context, account string) bool
+	// conflictAccounts is the engine's answer to which accounts a conflict row
+	// may name to the caller (memql.MemQLEngine.ConflictAccountsShown), wired
+	// beside accountAccess. nil names no account (boundary.go, conflictView).
+	conflictAccounts func(ctx context.Context) (shown map[string]bool, narrowed bool)
 	// held is this node's MEMQL_ACCOUNT_STAMPING_ACTIVATE=false. Reported
 	// beside the cluster's switch because a held node neither stamps nor
 	// assigns even where the switch is on, and the operator reading the panel
@@ -218,7 +225,7 @@ const progressSQL = `SELECT concept, assigned, kept, shared, conflicts, pass_sta
   FROM account_assignment_progress
  ORDER BY concept`
 
-const conflictsSQL = `SELECT concept, row_id, kind, detail, found_at
+const conflictsSQL = `SELECT concept, row_id, kind, detail, candidates, found_at
   FROM account_assignment_conflict
  WHERE resolved_at IS NULL
  ORDER BY found_at DESC, concept, row_id, kind
@@ -386,7 +393,7 @@ func (i *Integration) handleAssignmentStatus(ctx context.Context, _ map[string]a
 	}
 	progress.Close()
 
-	conflictRows, err := readConflicts(ctx, db)
+	conflictRows, err := readConflicts(ctx, db, i.conflictViewFor(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -411,8 +418,10 @@ func (i *Integration) handleAssignmentStatus(ctx context.Context, _ map[string]a
 }
 
 // readConflicts is one {kind: "conflict"} row per unresolved conflict, newest
-// first, at most conflictLimit.
-func readConflicts(ctx context.Context, db *bun.DB) ([]memorynodes.MemoryNode, error) {
+// first, at most conflictLimit. The row carries no candidates, but they are
+// read to decide whether the detail may name its accounts to the caller
+// (boundary.go, conflictView).
+func readConflicts(ctx context.Context, db *bun.DB, view conflictView) ([]memorynodes.MemoryNode, error) {
 	conflicts, err := db.DB.QueryContext(ctx, conflictsSQL, conflictLimit)
 	if err != nil {
 		return nil, fmt.Errorf("accountAssignmentStatus: read conflicts: %w", err)
@@ -421,13 +430,15 @@ func readConflicts(ctx context.Context, db *bun.DB) ([]memorynodes.MemoryNode, e
 	var out []memorynodes.MemoryNode
 	for conflicts.Next() {
 		var concept, rowId, kind, detail string
+		var candidates pq.StringArray
 		var found time.Time
-		if err := conflicts.Scan(&concept, &rowId, &kind, &detail, &found); err != nil {
+		if err := conflicts.Scan(&concept, &rowId, &kind, &detail, &candidates, &found); err != nil {
 			return nil, fmt.Errorf("accountAssignmentStatus: read conflicts: %w", err)
 		}
+		shownDetail, _ := view.show(detail, candidates)
 		n, err := node("conflict:"+concept+":"+rowId+":"+kind, map[string]any{
 			"kind": "conflict", "concept": concept, "rowId": rowId, "conflict": kind,
-			"detail": detail, "foundAt": found.UTC().Format(time.RFC3339Nano),
+			"detail": shownDetail, "foundAt": found.UTC().Format(time.RFC3339Nano),
 		})
 		if err != nil {
 			return nil, err

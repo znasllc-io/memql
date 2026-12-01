@@ -26,14 +26,19 @@ package accounts
 //
 // Not changed: rows in no account (accountRows with an empty account,
 // accountUnplaced, accountConflictLeaveOut), which no account can decide; what
-// an export contains; and who is told when one starts.
+// an export contains; and who is told when one starts. One thing about those
+// rows is narrowed: a conflict's candidates and detail name accounts, and a
+// person the boundary judges is told only the ones in their allowed set
+// (conflictView; final fix wave FW-B item 3).
 //
-// Tests: boundary_db_test.go, and component/memql/account_move_boundary_db_test.go
-// for the rule and the move's own second ask.
+// Tests: boundary_db_test.go, conflict_view_db_test.go, and
+// component/memql/account_move_boundary_db_test.go for the rule and the move's
+// own second ask.
 
 import (
 	"context"
 	"errors"
+	"strings"
 
 	"github.com/znasllc-io/memql/component/memql"
 )
@@ -74,6 +79,60 @@ func (s *Exports) visibleExport(ctx context.Context, id string) (Export, bool, e
 		return Export{}, false, nil
 	}
 	return x, true, nil
+}
+
+// conflictView is what the conflict rows one request reads may say about
+// accounts (final fix wave FW-B item 3; review R2 minor 6). A conflict carries
+// candidates, the accounts its row could belong to, and a detail the job words
+// from them for a store bound twice ("bound by sites of accounts X, Y"). Read
+// whole, a conflict told a primary person outside a client account its id and
+// that its sites bind a store, which AccountBulkAccess refuses them every other
+// way.
+type conflictView struct {
+	// narrowed: the caller is told only the accounts in shown. False for a
+	// caller the client boundary does not judge, who reads every conflict as
+	// it is stored, as before.
+	narrowed bool
+	// shown is a judged person's allowed set, by bare id.
+	shown map[string]bool
+}
+
+// conflictViewFor asks the engine once for the request
+// (memql.MemQLEngine.ConflictAccountsShown). An integration built without the
+// engine has no hook and names no account, for allowed's reason: a tool that
+// cannot ask the rule must not answer as if it had been told every account is
+// the caller's to hear about.
+func (i *Integration) conflictViewFor(ctx context.Context) conflictView {
+	if i == nil || i.conflictAccounts == nil {
+		return conflictView{narrowed: true}
+	}
+	shown, narrowed := i.conflictAccounts(ctx)
+	return conflictView{narrowed: narrowed, shown: shown}
+}
+
+// show is one conflict as the caller may read it: the candidates in their
+// allowed set, and the detail only while every candidate is one of them. A
+// detail beside a candidate they may not be told of is left empty, and so is
+// one with no candidate to check it against (a conflict recorded before
+// candidates were, whose detail may still name accounts): the screen then
+// words the conflict from its code (clients/os UnplacedSection's
+// conflictSentence). The rule does not read the code, so a kind added later
+// is held to it too; the cost is the Library fence's account-free sentence,
+// which is dropped like any other once its candidate is hidden.
+func (v conflictView) show(detail string, candidates []string) (string, []string) {
+	if !v.narrowed {
+		return detail, candidates
+	}
+	kept := make([]string, 0, len(candidates))
+	for _, candidate := range candidates {
+		if v.shown[memql.BareShortId(strings.TrimSpace(candidate))] {
+			kept = append(kept, candidate)
+		}
+	}
+	if len(candidates) == 0 || len(kept) < len(candidates) {
+		detail = ""
+	}
+	return detail, kept
 }
 
 // movableAccounts is every account the caller may handle in bulk among the
