@@ -399,7 +399,10 @@ func TestTheSqlAndTheRowGateAgreeOnUnplacedRows(t *testing.T) {
 // gate on a page. Were the rule only in the gate, the newest ten rows would be
 // mostly leftovers, the gate would drop them after the window was cut, and the
 // short page would read as exhaustion. A fifth of the leftovers record a blank
-// account, which the SQL once called an account (concern 7).
+// account. own2 is primary staff, so the client boundary leaves those out as
+// well, as an account that is not one of theirs; a blank account is the rule's
+// alone for a reader the boundary does not judge
+// (TestAPageOfAnUndeclaredKindWithLeftoversComesBackFull).
 //
 // The read is the Concepts inspector's search (searchPage): no folder query of
 // the tree leaves the owner open.
@@ -949,22 +952,40 @@ func TestAnExpansionReachesNoLeftover(t *testing.T) {
 // kind that declares no tier, whose plan carries the rule's node on its root
 // alone (enforceRowAuthzOnPlan). A client's own member reads records, newest
 // first, in pages of ten.
+//
+// It is also D1's concern 7 on a page. Every third leftover records a blank
+// account, whitespace only, which is no account to the rule, and the client
+// boundary does not judge the member, so the rule alone decides those rows.
+// The scan's window is held to the page: a scan widens its window until the
+// post-filter fills the page (executeCombinedFilterQuery), so with the default
+// ceiling rows the SQL selected and the post-filter dropped would cost only
+// scanning. At ten, a blank account the SQL called an account while Go called
+// it none comes back as a short page.
 func TestAPageOfAnUndeclaredKindWithLeftoversComesBackFull(t *testing.T) {
 	e := boundaryCast(t)
 	vt := recordAccountsAndJudge(t, e, unplacedRecord)
 	placed := map[string]bool{}
+	leftovers := 0
 	for i := 0; i < 40; i++ {
 		at := vt.Add(-time.Hour - time.Duration(i)*time.Minute)
 		id, account := fmt.Sprintf("record-leftover-%02d", i), ""
-		if i%8 == 0 || i%8 == 3 || i%8 == 5 {
-			id, account = fmt.Sprintf("record-placed-%02d", i), "self"
-			placed[id] = true
-		}
-		seedRowAt(t, e, unplacedRecord, id, "importedBy", "member", account, at, map[string]any{
+		payload := map[string]any{
 			"active": true, "validationState": "draft", "data": map[string]any{}, "label": id,
 			"recordType": "vehicle", "partitionId": "unplaced-pages", "importSource": "manual",
-		})
+		}
+		if i%8 == 0 || i%8 == 3 || i%8 == 5 {
+			id, account = fmt.Sprintf("record-placed-%02d", i), "self"
+			payload["label"] = id
+			placed[id] = true
+		} else {
+			if leftovers%3 == 0 {
+				payload["accountId"] = " \u00a0\t"
+			}
+			leftovers++
+		}
+		seedRowAt(t, e, unplacedRecord, id, "importedBy", "member", account, at, payload)
 	}
+	require.Equal(t, 25, leftovers)
 	e.config.MaxWindow = 10
 	page := func(cursor string) ([]string, string) {
 		t.Helper()

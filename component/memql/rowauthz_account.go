@@ -1100,11 +1100,13 @@ func emptyAccountList(value any) bool {
 // an account value BLANK to accountValueIsTied below, and to the assignment
 // job (bareAccount), and the SQL twin of the tied test trims exactly these
 // (executor_filter.go, the everyAccount arm). Before it did, the SQL called a
-// whitespace-only account an account while Go called it none, so a page of
-// leftovers recording one came back short and read as exhausted (client
-// approval step 3, D1's concern 7). TestTheBlankRunesAreTheOnesTrimSpaceRemoves
-// holds this to TrimSpace, and TestAnAccountOfWhitespaceIsNoAccountInSqlAsInGo
-// holds the SQL to Go.
+// whitespace-only account an account while Go called it none: the scan
+// selected rows the post-filter then dropped, it widened its window to make up
+// for them, and a page whose widest window held too few other rows came back
+// short and read as exhausted (client approval step 3, D1's concern 7).
+// TestTheBlankRunesAreTheOnesTrimSpaceRemoves holds this to TrimSpace,
+// TestAnAccountOfWhitespaceIsNoAccountInSqlAsInGo holds the SQL to Go, and
+// TestAPageOfAnUndeclaredKindWithLeftoversComesBackFull holds a page to it.
 var accountBlankRunes = func() string {
 	var b strings.Builder
 	for _, r := range unicode.White_Space.R16 {

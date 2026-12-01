@@ -818,11 +818,11 @@ func rowAuthzOwnerValue(payload []byte, ownerField string) (string, bool) {
 // admit anyway (unplaced_rows.go, SUBSCRIPTIONS). And the write guard returns
 // before its tier for internal origin and the cluster owner, escapes that must
 // not lift this rule for a person: a write's half of the rule is asked of the
-// stored row on its own, apart from the guard (Task D3 of the plan for steps 2
-// to 4). unplacedRowAllowed evaluates the request's one lowered rule for the
-// reader and kind, the tree the read's SQL compiled unless the read folded it
-// to true (unplacedImpliedByTheRead), so the two halves cannot disagree about
-// a row.
+// stored row on its own, apart from the guard (unplacedWriteAllowed,
+// unplaced_rows_write.go). unplacedRowAllowed evaluates the request's one
+// lowered rule for the reader and kind, the tree the read's SQL compiled
+// unless the read folded it to true (unplacedImpliedByTheRead), so the two
+// halves cannot disagree about a row.
 
 // admitRowAuthzNode applies the row gate to a fetched row on a FILTERED
 // read.

@@ -269,9 +269,11 @@ func (e *MemQLEngine) tryCompileCombinedFilterIn(ctx context.Context, expr Expre
 			// (accountBlankRunes), so a whitespace-only account is no account
 			// here as in the post-filter, the row gate and the assignment job.
 			// Compared with '' alone, such a row was selected here and dropped
-			// after the scan, and a page of them came back short and read as
-			// exhausted (client approval step 3, D1's concern 7; this arm is
-			// also the first arm of the rule for rows with no account).
+			// by the post-filter, so the scan widened to make up for it, and a
+			// page whose widest window held too few other rows came back short
+			// and read as exhausted (client approval step 3, D1's concern 7;
+			// this arm is also the first arm of the rule for rows with no
+			// account).
 			// Type names and the runes are bound params (not adjacent SQL
 			// string literals) so a path expression cannot be misread as
 			// breaking out of quotes.

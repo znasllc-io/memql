@@ -15,8 +15,9 @@ package memql
 // This file is what the rule is made of, and its read half: where a read
 // carries it, how it is cached, and what a node keeps when the job's progress
 // moves (WHERE A READ IS CUT, below; Task D2 of the plan for steps 2 to 4).
-// The write half is not in this file (Task D3). Four questions, each with one
-// answer that every caller shares:
+// The write half asks the same row half of the stored row before a write
+// changes it (unplacedWriteAllowed, unplaced_rows_write.go; Task D3). Four
+// questions, each with one answer that every caller shares:
 //
 //   - WHICH KINDS (unplacedRuleConcept). Engine-managed kinds whose rows the
 //     cluster does not provide for everybody. A stated kind's absent account
@@ -139,8 +140,9 @@ package memql
 // Regression tests: unplaced_rows_test.go (no database), unplaced_rows_db_test.go
 // (the state on one replica and on another, one state per request, the primary
 // owner), unplaced_rows_reads_db_test.go (what a read returns, its pages, its
-// cache and another replica), and TestATickRefreshesTheUnplacedRowState
-// (account_ownership_runner_test.go).
+// cache and another replica), unplaced_rows_writes_db_test.go (what a write may
+// change, and that it agrees with the read), and
+// TestATickRefreshesTheUnplacedRowState (account_ownership_runner_test.go).
 
 import (
 	"context"
