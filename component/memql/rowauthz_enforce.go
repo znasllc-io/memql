@@ -319,6 +319,20 @@ func enforceRowAuthzOnPlan(plan *QueryPlan) error {
 		// rule never covers one.
 		predicate = &LogicalExpression{Op: LogicalAnd, Left: predicate, Right: &AccountScopeExpression{UnplacedConcept: conceptName}}
 	}
+	if conceptName == accountCalendarConcept {
+		// THE SHARED CALENDAR'S READ RULE (account_calendar.go), one more AND
+		// beside the boundary's, for every person: an event is read only in
+		// an account whose calendar the reader may open, whatever the tier's
+		// owner and cluster-owner arms say, so authorship and rank open
+		// nothing. Symbolic for the boundary's reason, and lowered to the
+		// constant true for the cluster's own actors and the operator
+		// credential. The tier's account arm loses the developer-peer
+		// privacy first: publishing to the account's calendar shares the
+		// event with its Calendar users, a peer Developer among them
+		// (calendarSharedAccountArm; the row gate's twin is
+		// calendarAccountArmDecl).
+		predicate = &LogicalExpression{Op: LogicalAnd, Left: calendarSharedAccountArm(predicate), Right: &AccountScopeExpression{CalendarConcept: conceptName}}
+	}
 	// Stamp the concept ON the injected node so the canonicalize-RHS pass
 	// resolves it from the DECLARATION too (memql#3172). Without this the
 	// pass falls back to extractConceptFromExpression, which answers ""
@@ -530,6 +544,17 @@ func rowAuthzAdmitsMode(ctx context.Context, conceptName string, id string, payl
 	if !contentRowAllowed(ctx, conceptName, id, payload) {
 		return rowAuthzDeny
 	}
+	// THE SHARED CALENDAR'S READ RULE (account_calendar.go), beside the
+	// boundary and for the same reasons: it only takes away, it binds every
+	// person whatever the tier's owner and cluster-owner arms would say, and
+	// it is what decides the reads that carry no filter, a live event among
+	// them. It evaluates the predicate a bound read's SQL carries
+	// (enforceRowAuthzOnPlan). Asked for writes too: a row a person may not
+	// read is not one they change, and the verb is the write validation's
+	// (validateAccountCalendarEvent). True for every other kind.
+	if !calendarRowAllowed(ctx, conceptName, id, payload) {
+		return rowAuthzDeny
+	}
 
 	// NO CLIENT READS THESE ROWS, WHATEVER THE TIER SAYS (design D14). Answered
 	// before the tier because it is not a tier: the concepts on this list are
@@ -717,7 +742,9 @@ func rowAuthzAdmitsMode(ctx context.Context, conceptName string, id string, payl
 		// because a member who may read a tied row may write it when their
 		// role holds the verb -- and the verb is decided upstream, never
 		// here.
-		if accountAdmitsRow(ctx, decl, payload) {
+		// The shared calendar's arm shares with the whole account, a peer
+		// Developer's events included (calendarAccountArmDecl).
+		if accountAdmitsRow(ctx, calendarAccountArmDecl(conceptName, decl), payload) {
 			return rowAuthzAdmit
 		}
 		if !ok {

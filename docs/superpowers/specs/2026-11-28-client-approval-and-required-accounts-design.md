@@ -532,6 +532,12 @@ first half of step 1 (what adds); the second half adds its own.
   way, so a client group's allow does not count toward it and a test `main`
   allowed only because of such an allow is refused. Inside the account the
   deny still binds them, and the persona of the account's role carries it.
+- **The shared account calendar** from the held branch was ported, adapted to
+  the boundary as built: an event is seen by everybody who currently has
+  Calendar in its account and by nobody else, primary staff only where the
+  account placed them, authorship gives no access, and its account and author
+  never change (`component/memql/account_calendar.go`). Calendar is asked of the
+  app for read and the verb of the data, so a role above Viewer writes.
 
 Found on the way and not changed, for the owner to decide:
 

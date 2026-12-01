@@ -706,10 +706,30 @@ QueryClient.prototype.branchRun = function (this: QueryClient, args: BranchRunAr
   return this.executeNamed("branchRun", buildBranchRun(args), opts);
 };
 
+/** Active client calendars the signed-in person can open. */
+export interface CalendarAccountChoicesArgs {
+}
+
+export function buildCalendarAccountChoices(args: CalendarAccountChoicesArgs): string {
+  void args;
+  return "builtin calendarAccountChoices()";
+}
+
+declare module "./query.js" {
+  interface QueryClient {
+    calendarAccountChoices(args?: CalendarAccountChoicesArgs, opts?: QueryCallOptions): Promise<Result>;
+  }
+}
+
+QueryClient.prototype.calendarAccountChoices = function (this: QueryClient, args: CalendarAccountChoicesArgs = {} as CalendarAccountChoicesArgs, opts?: QueryCallOptions): Promise<Result> {
+  return this.executeNamed("calendarAccountChoices", buildCalendarAccountChoices(args), opts);
+};
+
 /** A page of the signed-in owner's calendar occurrences, including events that started before the half-open window. The opaque cursor continues the same person's window. */
 export interface CalendarOccurrencesInWindowArgs {
   windowStart: string;
   windowEnd: string;
+  accountId?: string;
   cursor?: string;
 }
 
@@ -717,6 +737,7 @@ export function buildCalendarOccurrencesInWindow(args: CalendarOccurrencesInWind
   const parts: string[] = [];
   parts.push("windowStart: " + renderMemQLValue(args.windowStart));
   parts.push("windowEnd: " + renderMemQLValue(args.windowEnd));
+  if (args.accountId !== undefined) parts.push("accountId: " + renderMemQLValue(args.accountId));
   if (args.cursor !== undefined) parts.push("cursor: " + renderMemQLValue(args.cursor));
   return "builtin calendarOccurrencesInWindow(" + parts.join(", ") + ")";
 }

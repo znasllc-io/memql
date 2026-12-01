@@ -1074,7 +1074,9 @@ still theirs after the one-time pass).
 
 Nothing in client approval changes an owner, and for most of what people
 build the engine would not let it. On a row of an organization-owned kind
-(the site, the package and the campaign kinds; `organizationOwnedConcept`,
+(the site, the package and the campaign kinds, and an event of a client
+account's shared calendar, whose author never changes;
+`organizationOwnedConcept`,
 `component/memql/organization_ownership.go`) recorded under an account, the
 engine puts the stored owner back on every write, whoever writes, the cluster
 itself included (`TestNobodyChangesTheOwnerOfAnOrganizationRow`, in

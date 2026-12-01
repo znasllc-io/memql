@@ -1527,6 +1527,23 @@ func (e *MemQLEngine) planCacheSignature(ctx context.Context, plan *QueryPlan) s
 	if fp := e.unplacedFingerprint(ctx, plan.Root); fp != "" {
 		signature = "unplaced:" + fp + "\x1f" + signature
 	}
+	// THE SHARED CALENDAR'S ANSWER (account_calendar.go; calendarFingerprint),
+	// on a plan that carries its node: the calendars the reader may read, from
+	// the list the node was lowered from. A place in an account, or Calendar
+	// in it, given or taken away changes that answer without changing who the
+	// reader is or writing the kind, and the terms above do not always move
+	// with it: a place in an account's own group, for somebody whose scope
+	// already names the account through another of its groups, changes
+	// neither their scope nor their app decisions
+	// (TestTheCalendarKeyNamesTheCalendarsAPersonMayRead). The cluster's own
+	// actors and the operator credential, whom the rule does not bind, get no
+	// term. An unbound read carries no node; it keys on the organization
+	// fingerprint, which asks app:calendar per account.
+	if treeHasCalendarRule(plan.Root) {
+		if fp := e.calendarFingerprint(ctx); fp != "" {
+			signature = "calendar:" + fp + "\x1f" + signature
+		}
+	}
 	if fp := e.clientBoundaryFingerprint(ctx); fp != "" {
 		signature = "boundary:" + fp + "\x1f" + signature
 	}
