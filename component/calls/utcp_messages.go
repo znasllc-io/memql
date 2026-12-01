@@ -4,7 +4,13 @@ import "reflect"
 
 func messageUTCPTool(endpoint string) any {
 	variants := []any{}
-	for _, kind := range []string{"chat", "reaction", "hand"} {
+	held := []string{}
+	for _, id := range WorkflowSignalIDs {
+		if ValidHeldSignal(id) {
+			held = append(held, id)
+		}
+	}
+	for _, kind := range []string{"chat", "reaction", "hand", "signal", "signal_lower", "clear"} {
 		fields := map[string]any{"roomId": map[string]any{"type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9_-]+$"}, "identity": map[string]any{"type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9_-]+$"}, "sequence": map[string]any{"type": "integer", "minimum": 1, "maximum": 9007199254740990}, "kind": map[string]any{"const": kind}}
 		required := []string{"roomId", "identity", "sequence", "kind"}
 		switch kind {
@@ -17,13 +23,27 @@ func messageUTCPTool(endpoint string) any {
 		case "hand":
 			fields["raised"] = map[string]any{"type": "boolean"}
 			required = append(required, "raised")
+		case "signal":
+			fields["raised"] = map[string]any{"const": true}
+			fields["signal"] = map[string]any{"type": "string", "enum": held, "description": "The signal you raise. You hold one at a time besides a hand: raising another replaces it, and raising the same one again keeps its place."}
+			required = append(required, "raised", "signal")
+		case "signal_lower":
+			fields["kind"] = map[string]any{"const": "signal"}
+			fields["raised"] = map[string]any{"const": false, "description": "Lowers whichever signal you hold."}
+			required = append(required, "raised")
+		case "clear":
+			fields["signals"] = map[string]any{"type": "array", "items": map[string]any{"type": "string", "enum": WorkflowSignalIDs}, "minItems": 1, "maxItems": len(WorkflowSignalIDs), "uniqueItems": true, "description": "The signals to lower for others; hand names raised hands."}
+			fields["target"] = map[string]any{"type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9_-]+$", "description": "One participant's identity. Omit it to lower the named signals for everybody in the call."}
+			required = append(required, "signals")
 		}
 		variants = append(variants, map[string]any{"type": "object", "properties": fields, "required": required, "additionalProperties": false})
 	}
 	request := map[string]any{"type": "object", "properties": map[string]any{"action": map[string]any{"const": "message"}, "message": map[string]any{"oneOf": variants}}, "required": []string{"action", "message"}, "additionalProperties": false}
-	description := "Send chat, a catalog reaction or your own raised-hand state with explicit message scope. " +
+	description := "Send chat, a catalog reaction, your own raised-hand state or your own signal with explicit message scope. " +
 		"Requires session.messages.available and exact nextSequence/current roomId/identity. Native relay sets sender attribution. " +
-		"Chat 1/second, reaction 1/second, hand 1/400 ms; shared room/backend limits may refuse sooner. " +
+		"Chat 1/second, reaction 1/second, hand, signal and clear 1/400 ms each; shared room/backend limits may refuse sooner. " +
+		"A signal is a standing statement held until you lower it: session.messages.signals lists who holds what, first raised first, and a running skill's definition.signals names the ones its call offers (absent means hand alone). " +
+		"clear lowers signals other people hold and is accepted only from a host seat or the call's current facilitator; any other sender is refused message_clear_not_allowed. " +
 		"Retry ambiguous requests with identical sequence and body only. duplicate means a prior send attempt, not confirmed delivery; never automatically resend under a new sequence. " +
 		"Refresh session before a new intent after stale or abandoned work. Receive only authenticated server packets on callkey.application.v1, deduplicate eventId. " +
 		"No history endpoint or content retention. New relay-room tokens cannot publish peer data; old issued tokens are not retroactively revoked."

@@ -26,6 +26,17 @@ type WorkflowField struct {
 
 var workflowLanguage = regexp.MustCompile(`^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8}){0,5}$`)
 
+// MaxWorkflowCategoryLength bounds the shelf label in characters, not bytes, so
+// a label in any script gets the same room.
+const MaxWorkflowCategoryLength = 48
+
+// ValidWorkflowCategory admits no category, or one trimmed line with no control
+// character. The set of labels is open: the built-in catalog uses a small one,
+// and a person may file a skill of their own under a label of their own.
+func ValidWorkflowCategory(value string) bool {
+	return utf8.ValidString(value) && value == strings.TrimSpace(value) && utf8.RuneCountInString(value) <= MaxWorkflowCategoryLength && strings.IndexFunc(value, unicode.IsControl) < 0
+}
+
 func workflowMetadataText(value string, maximum int, required bool) bool {
 	return utf8.ValidString(value) && len(value) <= maximum && (!required || strings.TrimSpace(value) != "") && strings.IndexFunc(value, func(r rune) bool { return unicode.IsControl(r) && r != '\n' && r != '\t' }) < 0
 }
@@ -33,6 +44,9 @@ func workflowMetadataIssues(d WorkflowDefinition) []WorkflowIssue {
 	issues := []WorkflowIssue{}
 	add := func(path, message string) {
 		issues = append(issues, WorkflowIssue{Path: path, Code: "invalid_metadata", Message: message})
+	}
+	if !ValidWorkflowCategory(d.Category) {
+		add("category", "A category is one short line of at most 48 characters.")
 	}
 	if len(d.Languages) > 8 {
 		add("languages", "Declare at most eight language tags.")
