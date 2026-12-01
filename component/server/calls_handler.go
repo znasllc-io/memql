@@ -49,8 +49,9 @@ import (
 // key calls.ParseKey reads. Each shape is the one the service itself refuses unread, so a
 // request turned away here gets the answer the service gives that credential, without the
 // site read and without the service's digest read. A credential of the right shape pays
-// for one read of the site, then the service does the rest. A session is not resolved
-// first: the service reads the row its token names on every call it is handed.
+// for one read of the site (two reads more on a site whose owner its client account does
+// not count, app readSiteAsOwner), then the service does the rest. A session is not
+// resolved first: the service reads the row its token names on every call it is handed.
 //
 // # What a session is
 //
@@ -113,6 +114,12 @@ const callsSiteConcept = "v1:platform:site"
 // them into a reply.
 type CallsSite struct {
 	ID, OwnerUserID string
+	// AccountID is the account the site row records, or "" for a site in none. It is
+	// never answered to anybody: it rides SiteRef to the calls service, whose every read
+	// and write of the site's rows borrows the owner's authority marked as unattended work
+	// for it, because the owner may be somebody the account does not count (nothing
+	// changes a row's owner) and a member of the public is on the other end, not them.
+	AccountID string
 	// DeployableName is the site's package deployable, which a call's room records. A site
 	// with none is not refused: calls need no gate of a deployable's.
 	DeployableName string
@@ -483,7 +490,10 @@ func (h *callsHandler) resolveSite(w http.ResponseWriter, r *http.Request, c *ca
 	c.site = calls.SiteRef{
 		SiteID:      memql.BareShortId(site.ID),
 		OwnerUserID: memql.BareShortId(site.OwnerUserID),
-		Deployable:  strings.TrimSpace(site.DeployableName),
+		// The row's account, off the same read that was held to the stamp, never the
+		// request's: it is what the calls service marks the owner's borrow with.
+		AccountID:  memql.BareShortId(site.AccountID),
+		Deployable: strings.TrimSpace(site.DeployableName),
 	}
 	return true
 }
@@ -1104,7 +1114,10 @@ type callsSessionReply struct {
 	Processing    *calls.ProcessingStatus   `json:"processing,omitempty"`
 	MediaCleanup  *calls.MediaCleanupStatus `json:"mediaCleanup,omitempty"`
 	PendingAgents []calls.PendingAgent      `json:"pendingAgents,omitempty"`
-	Agents        []calls.AgentParticipant  `json:"agents,omitempty"`
+	// PendingAgentsAwaitingVerification counts guest-agent requests waiting for an
+	// unverified host's age check; the Callkey client reads it. No details.
+	PendingAgentsAwaitingVerification int                      `json:"pendingAgentsAwaitingVerification,omitempty"`
+	Agents                            []calls.AgentParticipant `json:"agents,omitempty"`
 }
 
 // callsRosterReply is a host's roster on the wire: whether the call is locked, the seat ids
@@ -1140,22 +1153,23 @@ func (h *callsHandler) sessionReply(sess calls.Session, call calls.SeatCall) cal
 		Messages:          call.Messages,
 		Spotlight:         call.Spotlight,
 		ParticipationMode: call.ParticipationMode, Family: call.Family,
-		Identity:      call.Identity,
-		LeaveToken:    call.LeaveToken,
-		CountdownKind: call.CountdownKind,
-		Kind:          sess.Kind,
-		KeyID:         memql.BareShortId(sess.KeyID),
-		SeatID:        memql.BareShortId(sess.SeatID),
-		RoomID:        memql.BareShortId(sess.RoomID),
-		ExpiresAt:     sess.ExpiresAt.UTC().Format(time.RFC3339Nano),
-		ExpiresInMs:   callsMs(sess.ExpiresAt.Sub(h.now())),
-		Host:          call.Host,
-		Roster:        rosterReply(call.Roster),
-		Agents:        call.Agents,
-		PendingAgents: call.PendingAgents,
-		Reports:       call.Reports,
-		Processing:    call.Processing,
-		MediaCleanup:  call.MediaCleanup,
+		Identity:                          call.Identity,
+		LeaveToken:                        call.LeaveToken,
+		CountdownKind:                     call.CountdownKind,
+		Kind:                              sess.Kind,
+		KeyID:                             memql.BareShortId(sess.KeyID),
+		SeatID:                            memql.BareShortId(sess.SeatID),
+		RoomID:                            memql.BareShortId(sess.RoomID),
+		ExpiresAt:                         sess.ExpiresAt.UTC().Format(time.RFC3339Nano),
+		ExpiresInMs:                       callsMs(sess.ExpiresAt.Sub(h.now())),
+		Host:                              call.Host,
+		Roster:                            rosterReply(call.Roster),
+		Agents:                            call.Agents,
+		PendingAgents:                     call.PendingAgents,
+		PendingAgentsAwaitingVerification: call.PendingAgentsAwaitingVerification,
+		Reports:                           call.Reports,
+		Processing:                        call.Processing,
+		MediaCleanup:                      call.MediaCleanup,
 	}
 	if !call.CountdownEndsAt.IsZero() {
 		reply.CountdownEndsAt = call.CountdownEndsAt.UTC().Format(time.RFC3339Nano)

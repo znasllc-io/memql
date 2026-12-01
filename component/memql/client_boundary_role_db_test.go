@@ -25,7 +25,8 @@ import (
 // is barred from every decision about it. From outside, primary staff keep what
 // D14 keeps: creating the account, editing its name, contact and domain and
 // archiving it, and, from developer rank, setting its app list; the primary
-// owner also sees its people and transfers it. Adding or removing its people,
+// owner also sees its people and replaces its owner (step 2,
+// account_owner_change_db_test.go). Adding or removing its people,
 // its groups and its invitations, and opening its door by domain, are its
 // managers' alone.
 //
@@ -225,11 +226,17 @@ func TestAPrimaryDeveloperOutsideAnAccountCannotAddItsPeople(t *testing.T) {
 }
 
 // The primary owner outside a client account still sees its people and still
-// transfers it (as on main, until step 2 replaces the owner the other way); he
-// is in none of its roles and places nobody.
+// changes its owner (step 2, D10: the person the primary account names, never
+// another owner-role person, whose refusal TestOnlyThePrimaryOwnerReplacesFromOutside
+// holds); he is in none of its roles and places nobody. The account's owner
+// first removes the Developer place the fixture's handover left him, so he is
+// outside it.
 func TestThePrimaryOwnerStillSeesAClientAccountsPeople(t *testing.T) {
 	e := roleCast(t)
-	state, err := hierarchyCall(t, e, "own2", auth.RoleOwner, "client", nil)
+	_, err := accessChange(t, e, "client-owner", clientOwnerRole, "client", map[string]any{"operation": "members", "userIds": []string{"primary-owner"}, "remove": true})
+	require.NoError(t, err)
+	require.Equal(t, auth.AccountRole(""), inAccountOf(t, e, "client", "primary-owner"), "precondition: the primary owner is outside client")
+	state, err := hierarchyCall(t, e, "primary-owner", auth.RoleOwner, "client", nil)
 	require.NoError(t, err)
 	require.Equal(t, "", state["actorRole"])
 	require.Equal(t, false, state["inAccount"])
@@ -239,9 +246,9 @@ func TestThePrimaryOwnerStillSeesAClientAccountsPeople(t *testing.T) {
 	require.Contains(t, rosterEntries(t, state, "people"), "client-owner")
 	require.Empty(t, rosterEntries(t, state, "candidates"), "somebody outside the account places nobody")
 
-	_, err = accessChange(t, e, "own2", auth.RoleOwner, "client", map[string]any{"operation": "members", "userIds": []string{"stranger"}, "role": "viewer"})
+	_, err = accessChange(t, e, "primary-owner", auth.RoleOwner, "client", map[string]any{"operation": "members", "userIds": []string{"stranger"}, "role": "viewer"})
 	require.ErrorContains(t, err, "account_access_refused")
-	state, err = accessChange(t, e, "own2", auth.RoleOwner, "client", map[string]any{"operation": "transfer", "userId": "member"})
+	state, err = accessChange(t, e, "primary-owner", auth.RoleOwner, "client", map[string]any{"operation": "transfer", "userId": "member"})
 	require.NoError(t, err)
 	require.Equal(t, "member", state["ownerUserId"])
 }
@@ -530,11 +537,12 @@ func TestAnOperatorWhoseMembershipDoesNotCountIsNotListedAsAMember(t *testing.T)
 	require.NoError(t, err)
 	require.NotContains(t, rosterEntries(t, state, "people"), "dev")
 	require.Contains(t, rosterEntries(t, state, "candidates"), "dev")
-	// The transfer still names whom it named on main, until step 2 replaces
-	// it: any active member of the account's group.
+	// Nor does it make them somebody the account can be handed to (step 2):
+	// a new owner is one of the account's people as the account itself says
+	// (ownerChangeRefusal), and the row nobody approved says nothing.
 	_, err = accessChange(t, e, "client-owner", clientOwnerRole, "client", map[string]any{"operation": "transfer", "userId": "dev"})
-	require.NoError(t, err)
-	require.Equal(t, "dev", storedAccountOwner(t, e, "client"))
+	require.ErrorContains(t, err, "choose an active member of this account")
+	require.Equal(t, "client-owner", storedAccountOwner(t, e, "client"))
 }
 
 // An edit of a member's apps is a members change, and from outside the account

@@ -168,10 +168,12 @@ func (s *Service) Schedule(ctx context.Context, sess callrules.Session, req call
 		return none, err
 	}
 	owner := h.site.OwnerUserID
-	if err := s.commerceAdultAllowed(ctx, h.site, h.row.KeyID); err != nil {
+	siteAccount := h.site.AccountID
+	// Scheduling is ordinary hosting (see commerceHostAllowed).
+	if err := s.commerceHostAllowed(ctx, h.site, h.row.KeyID); err != nil {
 		return none, err
 	}
-	policy, err := s.store.PolicyFor(ctx, owner, h.site.SiteID)
+	policy, err := s.store.PolicyFor(ctx, owner, siteAccount, h.site.SiteID)
 	if err != nil {
 		return none, err
 	}
@@ -187,7 +189,7 @@ func (s *Service) Schedule(ctx context.Context, sess callrules.Session, req call
 	if err := invalidBooking(s.now(), span, policy); err != nil {
 		return none, err
 	}
-	host, err := s.store.publicHost(ctx, owner, h.site.SiteID)
+	host, err := s.store.publicHost(ctx, owner, siteAccount, h.site.SiteID)
 	if err != nil {
 		return none, err
 	}
@@ -227,7 +229,7 @@ func (s *Service) bookGated(ctx context.Context, h keyHolder, policy callrules.P
 	if err := s.checkFundingBooking(fresh, h, n.Start, n.End); err != nil {
 		return now, err
 	}
-	upcoming, err := s.upcoming(fresh, h.site.OwnerUserID, h.row.KeyID, now, "")
+	upcoming, err := s.upcoming(fresh, h.site.OwnerUserID, h.site.AccountID, h.row.KeyID, now, "")
 	if err != nil {
 		return now, err
 	}
@@ -237,7 +239,7 @@ func (s *Service) bookGated(ctx context.Context, h keyHolder, policy callrules.P
 	if err := s.checkConnectedSlot(fresh, h.site, h.row.KeyID, "", callrules.Interval{Start: n.Start, End: n.End}); err != nil {
 		return now, err
 	}
-	return now, s.store.createBooking(fresh, h.site.OwnerUserID, n, now)
+	return now, s.store.createBooking(fresh, h.site.OwnerUserID, h.site.AccountID, n, now)
 }
 
 // Reschedule moves a booking that has not started to a new span, checked as a new
@@ -256,11 +258,12 @@ func (s *Service) Reschedule(ctx context.Context, sess callrules.Session, callID
 		return none, err
 	}
 	owner := h.site.OwnerUserID
+	siteAccount := h.site.AccountID
 	b, err := s.bookingOf(ctx, h, callID)
 	if err != nil {
 		return none, err
 	}
-	policy, err := s.store.PolicyFor(ctx, owner, h.site.SiteID)
+	policy, err := s.store.PolicyFor(ctx, owner, siteAccount, h.site.SiteID)
 	if err != nil {
 		return none, err
 	}
@@ -276,7 +279,7 @@ func (s *Service) Reschedule(ctx context.Context, sess callrules.Session, callID
 	if err := invalidBooking(s.now(), span, policy); err != nil {
 		return none, err
 	}
-	host, err := s.store.publicHost(ctx, owner, h.site.SiteID)
+	host, err := s.store.publicHost(ctx, owner, siteAccount, h.site.SiteID)
 	if err != nil {
 		return none, err
 	}
@@ -308,6 +311,7 @@ func (s *Service) moveGated(ctx context.Context, h keyHolder, callID string, pol
 	defer release()
 	fresh := memql.ContextWithFreshRead(ctx)
 	owner := h.site.OwnerUserID
+	siteAccount := h.site.AccountID
 	now := s.now()
 	if err := s.heldKey(fresh, h, now); err != nil {
 		return bookingRow{}, now, err
@@ -316,7 +320,7 @@ func (s *Service) moveGated(ctx context.Context, h keyHolder, callID string, pol
 	if err != nil {
 		return bookingRow{}, now, err
 	}
-	room, err := s.bookedRoom(fresh, owner, *current)
+	room, err := s.bookedRoom(fresh, owner, siteAccount, *current)
 	if err != nil {
 		return bookingRow{}, now, err
 	}
@@ -328,7 +332,7 @@ func (s *Service) moveGated(ctx context.Context, h keyHolder, callID string, pol
 	case callrules.BookingStarted:
 		return bookingRow{}, now, callrules.Refuse(callrules.ErrConflict, callrules.ReasonStarted, "a call that has started is not moved")
 	}
-	upcoming, err := s.upcoming(fresh, owner, h.row.KeyID, now, current.ID)
+	upcoming, err := s.upcoming(fresh, owner, siteAccount, h.row.KeyID, now, current.ID)
 	if err != nil {
 		return bookingRow{}, now, err
 	}
@@ -355,7 +359,7 @@ func (s *Service) moveGated(ctx context.Context, h keyHolder, callID string, pol
 		// it opened nothing, and the move books it again.
 		fields["status"] = callrules.BookingScheduled
 	}
-	if err := s.store.updateBooking(fresh, owner, *current, fields, memql.VersionTimeAfter(current.Version, now)); err != nil {
+	if err := s.store.updateBooking(fresh, owner, siteAccount, *current, fields, memql.VersionTimeAfter(current.Version, now)); err != nil {
 		return bookingRow{}, now, err
 	}
 	current.Start, current.End = span.Start, span.End
@@ -396,6 +400,7 @@ func (s *Service) Cancel(ctx context.Context, sess callrules.Session, callID str
 	defer release()
 	fresh := memql.ContextWithFreshRead(ctx)
 	owner := h.site.OwnerUserID
+	siteAccount := h.site.AccountID
 	now := s.now()
 	if err := s.heldKeyForCancellation(fresh, h, now); err != nil {
 		return err
@@ -410,7 +415,7 @@ func (s *Service) Cancel(ctx context.Context, sess callrules.Session, callID str
 	if err := delegatedBookingAllowed(ctx, current); err != nil {
 		return err
 	}
-	room, err := s.bookedRoom(fresh, owner, *current)
+	room, err := s.bookedRoom(fresh, owner, siteAccount, *current)
 	if err != nil {
 		return err
 	}
@@ -429,13 +434,13 @@ func (s *Service) Cancel(ctx context.Context, sess callrules.Session, callID str
 		}
 		return s.cancelPageBooking(fresh, h.site, current, &meta)
 	}
-	return s.store.updateBooking(fresh, owner, *current, map[string]any{"status": callrules.BookingCancelled}, memql.VersionTimeAfter(current.Version, now))
+	return s.store.updateBooking(fresh, owner, siteAccount, *current, map[string]any{"status": callrules.BookingCancelled}, memql.VersionTimeAfter(current.Version, now))
 }
 
 // heldKey asks again, under the gates, what keyHolderOf asked: that the session still
 // opens anything, and that its key is the deployable's and active (keyOpensCalls).
 func (s *Service) heldKey(ctx context.Context, h keyHolder, now time.Time) error {
-	current, err := s.store.sessionByID(ctx, h.site.OwnerUserID, h.row.ID)
+	current, err := s.store.sessionByID(ctx, h.site.OwnerUserID, h.site.AccountID, h.row.ID)
 	if err != nil {
 		return err
 	}
@@ -462,7 +467,7 @@ func (s *Service) bookingOf(ctx context.Context, h keyHolder, callID string) (*b
 	if callID == "" {
 		return nil, fmt.Errorf("%w: no call is named", callrules.ErrInvalid)
 	}
-	b, err := s.store.bookingByID(ctx, h.site.OwnerUserID, callID)
+	b, err := s.store.bookingByID(ctx, h.site.OwnerUserID, h.site.AccountID, callID)
 	if err != nil {
 		return nil, err
 	}
@@ -478,9 +483,9 @@ func (s *Service) bookingOf(ctx context.Context, h keyHolder, callID string) (*b
 // upcoming excludes the booking being moved. Only live or upcoming meetings
 // count toward MaxUpcomingScheduled. A confirmed break still blocks overlap
 // until it expires, even when its meeting has ended.
-func (s *Service) upcoming(ctx context.Context, owner, keyID string, now time.Time, except string) (bookingConflicts, error) {
+func (s *Service) upcoming(ctx context.Context, owner, siteAccount, keyID string, now time.Time, except string) (bookingConflicts, error) {
 	var result bookingConflicts
-	rows, err := s.store.bookingsForKey(ctx, owner, keyID)
+	rows, err := s.store.bookingsForKey(ctx, owner, siteAccount, keyID)
 	if err != nil {
 		return result, err
 	}
@@ -488,7 +493,7 @@ func (s *Service) upcoming(ctx context.Context, owner, keyID string, now time.Ti
 		if b.ID == except || b.status() == callrules.BookingCancelled {
 			continue
 		}
-		span, holds, err := s.heldSpan(ctx, owner, b, now)
+		span, holds, err := s.heldSpan(ctx, owner, siteAccount, b, now)
 		if err != nil {
 			return result, err
 		}
@@ -536,13 +541,13 @@ func (b bookingConflicts) validate(now time.Time, want callrules.Interval, polic
 // overlaps no booking that can be made: what it changes is the count. A booking made while
 // a call runs late can still open while that call runs, as any booked opening can while
 // another room of the key is open (the file note).
-func (s *Service) heldSpan(ctx context.Context, owner string, b bookingRow, now time.Time) (callrules.Interval, bool, error) {
+func (s *Service) heldSpan(ctx context.Context, owner, siteAccount string, b bookingRow, now time.Time) (callrules.Interval, bool, error) {
 	span := callrules.Interval{Start: b.Start, End: b.End}
 	switch b.status() {
 	case callrules.BookingCancelled, callrules.BookingEnded:
 		return span, false, nil
 	case callrules.BookingStarted:
-		room, err := s.bookedRoom(ctx, owner, b)
+		room, err := s.bookedRoom(ctx, owner, siteAccount, b)
 		if err != nil {
 			return span, false, err
 		}
@@ -584,11 +589,11 @@ func standing(b bookingRow, room *roomRow, now time.Time) string {
 // its room once it is marked started, and one marked started whose room was never written
 // opened none (the file note's write order). A room that does not name the booking back
 // is not its room.
-func (s *Service) bookedRoom(ctx context.Context, owner string, b bookingRow) (*roomRow, error) {
+func (s *Service) bookedRoom(ctx context.Context, owner, siteAccount string, b bookingRow) (*roomRow, error) {
 	if b.status() != callrules.BookingStarted || b.RoomID == "" {
 		return nil, nil
 	}
-	room, err := s.store.roomByID(ctx, owner, b.RoomID)
+	room, err := s.store.roomByID(ctx, owner, siteAccount, b.RoomID)
 	if err != nil || room == nil || room.ScheduledCallID != b.ID {
 		return nil, err
 	}
@@ -604,18 +609,18 @@ func bookingGate(callID string) string { return "calls.scheduled." + memql.BareS
 // sequence and under the booking's gate the caller holds (host.go endRows): the booking
 // the room was opened for, while it is started and names this room. A booking that is
 // not -- an ad hoc call's room names none -- is left alone.
-func (s *Service) endBooking(ctx context.Context, owner string, room roomRow, now time.Time) error {
+func (s *Service) endBooking(ctx context.Context, owner, siteAccount string, room roomRow, now time.Time) error {
 	if room.ScheduledCallID == "" {
 		return nil
 	}
-	b, err := s.store.bookingByID(ctx, owner, room.ScheduledCallID)
+	b, err := s.store.bookingByID(ctx, owner, siteAccount, room.ScheduledCallID)
 	if err != nil || b == nil {
 		return err
 	}
 	if b.status() != callrules.BookingStarted || b.RoomID != room.ID {
 		return nil
 	}
-	return s.store.updateBooking(ctx, owner, *b, map[string]any{"status": callrules.BookingEnded}, memql.VersionTimeAfter(b.Version, now))
+	return s.store.updateBooking(ctx, owner, siteAccount, *b, map[string]any{"status": callrules.BookingEnded}, memql.VersionTimeAfter(b.Version, now))
 }
 
 // ---------------------------------------------------------------------------
@@ -696,7 +701,8 @@ func scheduledCall(callID string, span callrules.Interval, title string, links c
 // is answered at once and writes nothing.
 func (s *Service) joinBooking(ctx context.Context, site callrules.SiteRef, sess *callrules.Session, held *sessionRow, ask joinAsk) (callrules.JoinResult, callrules.Session, error) {
 	owner := site.OwnerUserID
-	b, err := s.store.bookingByLink(ctx, owner, site.SiteID, callrules.Digest(ask.pepper, []byte(ask.link)), ask.asHost)
+	siteAccount := site.AccountID
+	b, err := s.store.bookingByLink(ctx, owner, siteAccount, site.SiteID, callrules.Digest(ask.pepper, []byte(ask.link)), ask.asHost)
 	if err != nil {
 		return callrules.JoinResult{}, held.state(sess, site), err
 	}
@@ -704,7 +710,7 @@ func (s *Service) joinBooking(ctx context.Context, site callrules.SiteRef, sess 
 		return callrules.JoinResult{}, held.state(sess, site), errLinkOpensNoRoom
 	}
 	// Opened by a join that the room lookup raced: joined as any call is.
-	if room, err := s.bookedRoom(ctx, owner, *b); err != nil || room != nil {
+	if room, err := s.bookedRoom(ctx, owner, siteAccount, *b); err != nil || room != nil {
 		if err != nil {
 			return callrules.JoinResult{}, held.state(sess, site), err
 		}
@@ -722,7 +728,14 @@ func (s *Service) joinBooking(ctx context.Context, site callrules.SiteRef, sess 
 	if refused, err := s.openRefusal(ctx, site, b.KeyID, held, false); err != nil {
 		return refused, held.state(sess, site), err
 	}
-	policy, err := s.store.PolicyFor(ctx, owner, site.SiteID)
+	// The booking's completed-age-check rule, asked before a media room is placed so a
+	// refusal takes no lock and opens no room; openGated asks it again under the gates.
+	if bookingNeedsAdultVerification(*b) {
+		if err := s.commerceAdultAllowed(ctx, site, b.KeyID); err != nil {
+			return callrules.JoinResult{}, held.state(sess, site), err
+		}
+	}
+	policy, err := s.store.PolicyFor(ctx, owner, siteAccount, site.SiteID)
 	if err != nil {
 		return callrules.JoinResult{}, held.state(sess, site), err
 	}
@@ -756,11 +769,36 @@ func (s *Service) joinBooking(ctx context.Context, site callrules.SiteRef, sess 
 	if opened.result.Outcome != callrules.OutcomeAdmit {
 		return opened.result, opened.out, nil
 	}
-	result, err := s.admittedWithFunding(ctx, site.OwnerUserID, placed.server, placed.credential, placed.roomID, opened.seat, policy)
+	result, err := s.admittedWithFunding(ctx, site.OwnerUserID, site.AccountID, placed.server, placed.credential, placed.roomID, opened.seat, policy)
 	if err != nil {
 		return callrules.JoinResult{}, opened.out, err
 	}
 	return result, opened.out, nil
+}
+
+// bookingNeedsAdultVerification says whether opening this booking keeps the
+// completed age check (memql-callkey docs/design/2026-11-29-age-check-scope.md,
+// "What needs the check"). A call booked through a public booking page: a standing
+// public page brings strangers to the host. A call an agent arranged: the booking is
+// the agent's act, not the host's own hosting. A call whose stored configuration
+// shares resources: resource sharing exists only to start external sources, which
+// keep the check, and the whole call is charged for it. A supervised family call:
+// the guardian's configuration keeps the check (familyConfigurationAllowed), and
+// asking it here refuses the opening before a media room is placed, where
+// commerceOpeningAllowed would refuse it only after placement. Every other booked
+// call opens on the host check. An unreadable stored configuration does not decide
+// here; the join's own decode refuses it. One helper, so the ungated and gated asks
+// cannot drift apart. Regressions: the opening tests in age_check_scope_db_test.go,
+// TestFamilyBookingOpeningRefusedBeforeMediaRoom among them.
+func bookingNeedsAdultVerification(b bookingRow) bool {
+	if b.PublicBooking != "" || b.DelegationID != "" {
+		return true
+	}
+	if b.UsageConfig == "" {
+		return false
+	}
+	c, err := decodeUsageConfig(b.UsageConfig)
+	return err == nil && (c.Resources || c.ParticipationMode == familyMode)
 }
 
 // bookingJoinRefusal is a join of a booking whose room is not open, refused by
@@ -816,11 +854,12 @@ func (s *Service) openGated(ctx context.Context, site callrules.SiteRef, b booki
 	defer release()
 	fresh := memql.ContextWithFreshRead(ctx)
 	owner := site.OwnerUserID
+	siteAccount := site.AccountID
 	now := s.now()
 
 	// The booking as it stands, found again BY ITS LINK: a move since the lookup replaced
 	// the link, and the old one opens nothing.
-	current, err := s.store.bookingByLink(fresh, owner, site.SiteID, callrules.Digest(ask.pepper, []byte(ask.link)), ask.asHost)
+	current, err := s.store.bookingByLink(fresh, owner, siteAccount, site.SiteID, callrules.Digest(ask.pepper, []byte(ask.link)), ask.asHost)
 	if err != nil {
 		return opening{out: held.stateOf(ask.token, site)}, err
 	}
@@ -842,21 +881,30 @@ func (s *Service) openGated(ctx context.Context, site callrules.SiteRef, b booki
 			}
 		}
 	}
-	if room, err := s.bookedRoom(fresh, owner, *current); err != nil || room != nil {
+	if room, err := s.bookedRoom(fresh, owner, siteAccount, *current); err != nil || room != nil {
 		return opening{out: held.stateOf(ask.token, site), joinIn: room}, err
+	}
+	// The gated ask of bookingNeedsAdultVerification (joinBooking asks it first,
+	// ungated, so a refusal opens no media room); read fresh under the key and
+	// global gates already held. An already open room above joins without it, as it
+	// was admitted when it opened.
+	if bookingNeedsAdultVerification(*current) {
+		if err := s.commerceAdultAllowed(fresh, site, current.KeyID); err != nil {
+			return opening{}, err
+		}
 	}
 	if refused, err := bookingJoinRefusal(*current, now); err != nil {
 		return opening{result: refused, out: held.stateOf(ask.token, site)}, err
 	}
 	if held != nil {
-		if held, err = s.store.sessionByID(fresh, owner, held.ID); err != nil {
+		if held, err = s.store.sessionByID(fresh, owner, siteAccount, held.ID); err != nil {
 			return opening{}, err
 		}
 		if !held.usable(now) {
 			return opening{}, callrules.Refuse(callrules.ErrConflict, "session_changed", "the session changed while joining")
 		}
 	}
-	latestPolicy, err := s.store.PolicyFor(fresh, owner, site.SiteID)
+	latestPolicy, err := s.store.PolicyFor(fresh, owner, siteAccount, site.SiteID)
 	if err != nil {
 		return opening{}, err
 	}
@@ -867,14 +915,14 @@ func (s *Service) openGated(ctx context.Context, site callrules.SiteRef, b booki
 	if refused, err := s.openRefusal(fresh, site, current.KeyID, held, false); err != nil {
 		return opening{result: refused, out: out}, err
 	}
-	guestDigest, hostDigest, err := s.store.bookingDigests(fresh, owner, current.ID)
+	guestDigest, hostDigest, err := s.store.bookingDigests(fresh, owner, siteAccount, current.ID)
 	if err != nil {
 		return opening{out: out}, err
 	}
 	// THE BOOKING IS MARKED STARTED, naming its room, after the seat and before the room is
 	// written (the file note's write order), fenced on the version read under its gate.
 	markStarted := func(ctx context.Context, now time.Time) error {
-		return s.store.updateBooking(ctx, owner, *current, map[string]any{
+		return s.store.updateBooking(ctx, owner, siteAccount, *current, map[string]any{
 			"status": callrules.BookingStarted, "roomId": roomID,
 		}, memql.VersionTimeAfter(current.Version, now))
 	}
@@ -903,12 +951,13 @@ func (s *Service) openGated(ctx context.Context, site callrules.SiteRef, b booki
 // ---------------------------------------------------------------------------
 
 // bookingsAs is the context a site's bookings are read and written under: the site's
-// owner, with internal origin. asOwner stamps the origin too; it is stamped again here
+// owner, with internal origin, marked as unattended work for siteAccount by asOwner
+// (store.go, ownerContext). asOwner stamps the origin too; it is stamped again here
 // because every booking construct is @serverOnly, and the server-only caller gate
 // (test/dslconformance/server_only_callers_stamp_test.go) asks the file that renders one
 // to stamp it itself. A blank owner answers false with the context unchanged.
-func bookingsAs(ctx context.Context, owner string) (context.Context, bool) {
-	owned, ok := asOwner(ctx, owner)
+func bookingsAs(ctx context.Context, owner, siteAccount string) (context.Context, bool) {
+	owned, ok := asOwner(ctx, owner, siteAccount)
 	if !ok {
 		return ctx, false
 	}
@@ -960,16 +1009,16 @@ func bookingFromRow(r map[string]any) bookingRow {
 	}
 }
 
-func (s *Store) readBookings(ctx context.Context, owner, what, call string, rendered error) ([]map[string]any, error) {
-	owned, ok := bookingsAs(ctx, owner)
+func (s *Store) readBookings(ctx context.Context, owner, siteAccount, what, call string, rendered error) ([]map[string]any, error) {
+	owned, ok := bookingsAs(ctx, owner, siteAccount)
 	if !ok {
 		return nil, errNoOwner
 	}
 	return s.read(memql.ContextWithRootsOnlyRead(owned), what, call, rendered)
 }
 
-func (s *Store) oneBooking(ctx context.Context, owner, what, call string, rendered error) (*bookingRow, error) {
-	rows, err := s.readBookings(ctx, owner, what, call, rendered)
+func (s *Store) oneBooking(ctx context.Context, owner, siteAccount, what, call string, rendered error) (*bookingRow, error) {
+	rows, err := s.readBookings(ctx, owner, siteAccount, what, call, rendered)
 	if err != nil || len(rows) == 0 {
 		return nil, err
 	}
@@ -978,27 +1027,27 @@ func (s *Store) oneBooking(ctx context.Context, owner, what, call string, render
 }
 
 // bookingByID reads one booking by its id, as the site's owner. A miss is (nil, nil).
-func (s *Store) bookingByID(ctx context.Context, owner, callID string) (*bookingRow, error) {
+func (s *Store) bookingByID(ctx context.Context, owner, siteAccount, callID string) (*bookingRow, error) {
 	call, err := langparser.RenderCall("callsScheduledCallById", map[string]any{"id": memql.BareShortId(callID)})
-	return s.oneBooking(ctx, owner, "the booking", call, err)
+	return s.oneBooking(ctx, owner, siteAccount, "the booking", call, err)
 }
 
 // bookingByLink finds a booking by the digest of one of its links, on one site: the host
 // link when host is true, the guest link otherwise. A miss is (nil, nil).
-func (s *Store) bookingByLink(ctx context.Context, owner, siteID, digest string, host bool) (*bookingRow, error) {
+func (s *Store) bookingByLink(ctx context.Context, owner, siteAccount, siteID, digest string, host bool) (*bookingRow, error) {
 	if host {
 		call, err := langparser.RenderCall("callsScheduledCallByHostDigest", map[string]any{"siteId": memql.BareShortId(siteID), "hostDigest": digest})
-		return s.oneBooking(ctx, owner, "a booking by its host link", call, err)
+		return s.oneBooking(ctx, owner, siteAccount, "a booking by its host link", call, err)
 	}
 	call, err := langparser.RenderCall("callsScheduledCallByGuestDigest", map[string]any{"siteId": memql.BareShortId(siteID), "guestDigest": digest})
-	return s.oneBooking(ctx, owner, "a booking by its guest link", call, err)
+	return s.oneBooking(ctx, owner, siteAccount, "a booking by its guest link", call, err)
 }
 
 // bookingsForKey returns upcoming or open meetings and public bookings whose
 // protected break remains within the scheduling horizon.
-func (s *Store) bookingsForKey(ctx context.Context, owner, keyID string) ([]bookingRow, error) {
+func (s *Store) bookingsForKey(ctx context.Context, owner, siteAccount, keyID string) ([]bookingRow, error) {
 	call, err := langparser.RenderCall("callsScheduledCallsForKey", map[string]any{"keyId": memql.BareShortId(keyID)})
-	rows, err := s.readBookings(ctx, owner, "the key's bookings", call, err)
+	rows, err := s.readBookings(ctx, owner, siteAccount, "the key's bookings", call, err)
 	if err != nil {
 		return nil, err
 	}
@@ -1011,9 +1060,9 @@ func (s *Store) bookingsForKey(ctx context.Context, owner, keyID string) ([]book
 
 // bookingDigests reads a booking's two link digests, the one read that returns a digest:
 // the room a booked call opens carries both (the file note).
-func (s *Store) bookingDigests(ctx context.Context, owner, callID string) (guest, host string, err error) {
+func (s *Store) bookingDigests(ctx context.Context, owner, siteAccount, callID string) (guest, host string, err error) {
 	call, err := langparser.RenderCall("callsScheduledCallDigestsById", map[string]any{"id": memql.BareShortId(callID)})
-	rows, err := s.readBookings(ctx, owner, "the booking's link digests", call, err)
+	rows, err := s.readBookings(ctx, owner, siteAccount, "the booking's link digests", call, err)
 	if err != nil {
 		return "", "", err
 	}
@@ -1037,7 +1086,7 @@ type newBooking struct {
 	Start, End                                                     time.Time
 }
 
-func (s *Store) createBooking(ctx context.Context, owner string, n newBooking, versionTime time.Time) error {
+func (s *Store) createBooking(ctx context.Context, owner, siteAccount string, n newBooking, versionTime time.Time) error {
 	args := map[string]any{
 		"calendarPending": true,
 		"calendarRetryAt": versionStamp(versionTime),
@@ -1067,12 +1116,12 @@ func (s *Store) createBooking(ctx context.Context, owner string, n newBooking, v
 		args["usageConfig"], args["usageOperation"], args["usageDigest"], args["usageRequests"] = n.UsageConfig, n.UsageOperation, n.UsageDigest, n.UsageRequests
 	}
 	call, err := langparser.RenderCall("createCallsScheduledCall", args)
-	return s.writeBooking(ctx, owner, absent(scheduledCallConcept, n.ID), "the booking", call, err)
+	return s.writeBooking(ctx, owner, siteAccount, absent(scheduledCallConcept, n.ID), "the booking", call, err)
 }
 
 // updateBooking writes the named fields of a booking, against the version it was read at.
 // Times are passed as time.Time and stamped here.
-func (s *Store) updateBooking(ctx context.Context, owner string, prior bookingRow, fields map[string]any, versionTime time.Time) error {
+func (s *Store) updateBooking(ctx context.Context, owner, siteAccount string, prior bookingRow, fields map[string]any, versionTime time.Time) error {
 	args := map[string]any{"scheduledCallId": prior.ID, "versionTime": versionStamp(versionTime)}
 	for name, value := range fields {
 		if stamp, isTime := value.(time.Time); isTime {
@@ -1089,13 +1138,13 @@ func (s *Store) updateBooking(ctx context.Context, owner string, prior bookingRo
 		}
 	}
 	call, err := langparser.RenderCall("updateCallsScheduledCall", args)
-	return s.writeBooking(ctx, owner, at(scheduledCallConcept, prior.ID, prior.Version), "the booking", call, err)
+	return s.writeBooking(ctx, owner, siteAccount, at(scheduledCallConcept, prior.ID, prior.Version), "the booking", call, err)
 }
 
 // writeBooking is one of a site's booking writes, as the site's owner, under the fence it
 // is handed.
-func (s *Store) writeBooking(ctx context.Context, owner string, fence func(context.Context) (context.Context, error), what, call string, rendered error) error {
-	owned, ok := bookingsAs(ctx, owner)
+func (s *Store) writeBooking(ctx context.Context, owner, siteAccount string, fence func(context.Context) (context.Context, error), what, call string, rendered error) error {
+	owned, ok := bookingsAs(ctx, owner, siteAccount)
 	if !ok {
 		return errNoOwner
 	}
@@ -1114,8 +1163,8 @@ func (s *Store) writeBooking(ctx context.Context, owner string, fence func(conte
 // has one, the first by hostname of several, and otherwise its own hostname. The site is
 // read as its owner and its custom domains as the cluster acting (the file note); both
 // fresh, since the links handed out are the only copies there will be.
-func (s *Store) publicHost(ctx context.Context, owner, siteID string) (string, error) {
-	owned, ok := asOwner(ctx, owner)
+func (s *Store) publicHost(ctx context.Context, owner, siteAccount, siteID string) (string, error) {
+	owned, ok := asOwner(ctx, owner, siteAccount)
 	if !ok {
 		return "", errNoOwner
 	}

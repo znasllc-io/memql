@@ -51,7 +51,10 @@ package memql
 // its way out, the unbound reads, graph expansion and the subscription gate
 // included. A judged person's account scope is their allowed set
 // (resolveAccountScope), and the result cache keys their reads by
-// clientBoundaryFingerprint (planCacheSignature).
+// clientBoundaryFingerprint (planCacheSignature). An event hands an authored
+// automation a row's fields only when AuthoredTriggerAllowed admits the row
+// for the automation's owner (Task B7), because the fields reach it before
+// anything runs under that owner.
 //
 // A write is judged twice (the write half, below). The stored row is asked the
 // read's question first in the write guard, ahead of its escapes, and a Viewer
@@ -63,26 +66,36 @@ package memql
 // organization-owned kinds). Internal origin lifts none of it: it says trusted
 // Go is writing, and the actor is still the person.
 //
+// A row handed by the server from one person to another is asked about its
+// recipient (PersonMayReadRow, Task B10): the read's question for that person,
+// on a memo of its own. A Library file is shared only with, and opened through
+// a share only by, a person it admits (integrations/library/share.go,
+// component/server's EngineLibraryStore.SharedFile).
+//
 // EVERY ANSWER IS READ FROM ROWS, per request, and memoised only on the
 // request's own memo (accountScopeMemo). A place given or taken on one
 // replica is the answer on every other at its next request, with nothing to
 // invalidate, because no node keeps an answer beyond the request it was read
-// for. The one memo that outlives a request is the subscription gate's:
+// for. Two memos outlive a request, and each is only ever read through its
+// child, at most two seconds old (recentAccountScopeMemo), so a place given or
+// taken reaches them on every replica within seconds and a read that failed
+// binds one window only. One is the subscription gate's:
 // SubscriptionRankContext installs one per stream. A stream the boundary may
 // judge (boundaryMayJudge) answers every event, other than an organization
-// boundary kind's, from that memo's child, at most two seconds old
-// (recentAccountScopeMemo), so a place given or taken reaches its open streams
-// on every replica within seconds, and a read that failed binds one window
-// only; an organization boundary kind gets a fresh memo per event, as before.
-// A stream the boundary never judges keeps its memo for the stream's life, as
-// before but for the account directory (directoryHolder), and the boundary
-// reads nothing for it.
+// boundary kind's, from that memo's child; an organization boundary kind gets
+// a fresh memo per event, as before. A stream the boundary never judges keeps
+// its memo for the stream's life, as before but for the account directory
+// (directoryHolder), and the boundary reads nothing for it. The other is the
+// trigger gate's, one per owner of an authored automation
+// (AuthoredTriggerAllowed).
 //
 // Regression tests: client_boundary_test.go (no database),
 // client_boundary_db_test.go (two engines over one database where an answer
 // crosses replicas), client_boundary_reads_db_test.go (what a read returns),
-// client_boundary_writes_db_test.go (what a write may do) and
-// client_boundary_stream_db_test.go (what an open stream receives).
+// client_boundary_writes_db_test.go (what a write may do),
+// client_boundary_stream_db_test.go (what an open stream receives) and
+// client_boundary_trigger_db_test.go (which rows fire an authored
+// automation).
 
 import (
 	"context"
@@ -93,6 +106,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/uptrace/bun"
@@ -147,7 +161,8 @@ func accountContentConcept(concept string) bool {
 // it. So the answers are read from rows, as every request reads them, and kept
 // for two seconds while events arrive: a removal reaches every open stream on
 // every replica within that, and a busy stream pays one read of each per
-// window.
+// window. The trigger gate of authored automations keeps its answers per owner
+// for the same window, for the same reasons (AuthoredTriggerAllowed).
 const subscriptionBoundaryMaxAge = 2 * time.Second
 
 // boundaryMayJudge answers, from the access context alone and with no read,
@@ -1218,6 +1233,439 @@ func (e *MemQLEngine) RecordedAccountOfRow(ctx context.Context, concept, id stri
 		return "", false, fmt.Errorf("client boundary: reading the account %s %s records: %w", concept, bare, err)
 	}
 	return account, found, nil
+}
+
+// THE TRIGGER GATE OF AUTHORED AUTOMATIONS (Task B7 of
+// docs/superpowers/plans/2026-11-28-client-approval-step-1.md). An authored
+// automation runs as its author, and an event hands it the triggering row's
+// fields before the author's authority is asked anything: the scheduler binds
+// them into its arguments and evaluates its @filter, and only then runs it
+// under the author (component/automations/authored_scheduler.go,
+// subscribeEvent). For a person the boundary judges that was a way round it:
+// the body's own reads of a client's rows are refused, and the row was already
+// in its arguments, to be copied anywhere. So the scheduler asks
+// AuthoredTriggerAllowed first, through the node's trigger gate
+// (automations.AuthoredTriggerGate), and binds nothing for a row it refuses.
+//
+// It takes away from the people the boundary judges and from nobody else. A
+// client's own member still receives the fields of rows their tier would not
+// let them read, another client's among them, exactly as before: admitting a
+// row by its tier would change every author's automations, which is the
+// owner's decision (Task B16 puts it to him).
+//
+// Regression tests: client_boundary_trigger_db_test.go,
+// component/automations/authored_trigger_gate_test.go and, across two nodes,
+// test/clustere2e/authored_trigger_boundary_db_test.go.
+
+// AuthoredAccountResolver is an integration's word for the account an
+// automation it GENERATED belongs to: ok false for a bundle that is not one of
+// its own. It exists because a generated bundle is recorded where its author's
+// call was, not where the row it was generated for is: an email rule's bundle
+// records its author's account, and the rule's own account is what its
+// automation acts for (Task B9 registers that one). The account may be bare or
+// canonical; "" with ok true says the automation belongs to no account.
+type AuthoredAccountResolver func(ctx context.Context, owner, bundleID string) (account string, ok bool)
+
+// authoredTriggerState is what AuthoredTriggerAllowed keeps on the engine
+// between events.
+type authoredTriggerState struct {
+	// owners is one memo per owner, by bare id, of which only the child is
+	// ever put on a context (recentAccountScopeMemo): the memo lives as long
+	// as the node, as a stream's lives as long as the stream, so every answer
+	// the gate reads, a failed read included, is at most one window old. It is
+	// never cleared. There is one entry per person whose automation an event
+	// reached, each holding one window's answers.
+	owners sync.Map
+
+	mu        sync.Mutex
+	resolvers map[string]AuthoredAccountResolver
+	// generation counts the registrations, and the account an automation
+	// belongs to is kept under it (authoredAccountKey), so an answer is never
+	// served after the resolvers that gave it changed. It is bumped under mu
+	// after the map changes and read without it.
+	generation atomic.Uint64
+}
+
+// The gate's entries in an owner's window (recentAccountScopeMemo's child),
+// each a type of its own so that none collides with another entry of
+// memo.access.
+type (
+	// authoredTriggerActorKey is the borrowed actor every event of the window
+	// is judged as (authoredTriggerContext says why one).
+	authoredTriggerActorKey struct{}
+	// authoredAccountKey is the account one bundle's automation belongs to,
+	// under one generation of the resolvers.
+	authoredAccountKey struct {
+		bundle     string
+		generation uint64
+	}
+	// authoredTriggerFailureKey is the window's first failed read, and whether
+	// it was said.
+	authoredTriggerFailureKey struct{}
+)
+
+type authoredAccountEntry struct {
+	once    sync.Once
+	account string
+	err     error
+}
+
+type authoredTriggerFailure struct {
+	mu     sync.Mutex
+	err    error
+	warned bool
+}
+
+// SetAuthoredAccountResolver registers resolver under name, replacing one
+// already registered under it; nil removes it (the shape of
+// SetAuthoredPauseListener). The change reaches the next event, also inside a
+// window, because the answers are kept under the registrations' generation.
+func (e *MemQLEngine) SetAuthoredAccountResolver(name string, resolver AuthoredAccountResolver) {
+	if e == nil {
+		return
+	}
+	state := &e.authoredTrigger
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	if resolver == nil {
+		delete(state.resolvers, name)
+	} else {
+		if state.resolvers == nil {
+			state.resolvers = map[string]AuthoredAccountResolver{}
+		}
+		state.resolvers[name] = resolver
+	}
+	state.generation.Add(1)
+}
+
+// authoredAccountResolvers is the registered resolvers in name order, the
+// order AuthoredTriggerAllowed asks them in: registration order would make the
+// answer depend on which integration happened to bind first.
+func (e *MemQLEngine) authoredAccountResolvers() []AuthoredAccountResolver {
+	state := &e.authoredTrigger
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	names := make([]string, 0, len(state.resolvers))
+	for name := range state.resolvers {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	out := make([]AuthoredAccountResolver, 0, len(names))
+	for _, name := range names {
+		out = append(out, state.resolvers[name])
+	}
+	return out
+}
+
+// AuthoredTriggerAllowed reports whether an authored automation may be handed
+// this row: owner is the person it runs as, bundleID the bundle it was armed
+// from, and concept, rowID and payload the row an event carries. In order:
+//
+//  1. A kind the boundary does not cover, or a row that records no account
+//     (recordedAccounts): true, and nothing is read. A row with no account
+//     fires as it always did.
+//  2. An owner the boundary does not judge: true. The owner is judged as the
+//     run is made, under a borrow of them (automations.AuthorContext; here
+//     auth.ContextWithUserActor), so by their STORED role: the session they
+//     authored the automation in is not on the scheduler's context, and
+//     auth.RoleIsOwnSession is false there. The actor of ctx is never the one
+//     judged. A client's own member costs one read of their role per window;
+//     the cluster's own actors and the operator credential cost nothing.
+//  3. The row passes the boundary for the owner (contentRowAllowed): their
+//     allowed set and their own-row arm, with nothing added.
+//  4. One of the row's recorded accounts is the account the automation
+//     belongs to (authoredAutomationAccount): an automation of a client
+//     account keeps receiving that account's rows whoever authored it.
+//  5. Otherwise false.
+//
+// EVERY ANSWER IS READ FROM ROWS AND KEPT ONE WINDOW (subscriptionBoundaryMaxAge),
+// per owner, in the child of a memo the engine keeps for them
+// (recentAccountScopeMemo). An owner's automations stay armed for as long as
+// the node runs, as a stream stays open, so a memo kept for longer would hold
+// a place given or taken on another replica, and a read that failed, until a
+// restart; read for every event, the owner's role, places and bundle would be
+// read for every row event of some 150 kinds.
+//
+// A READ THAT FAILED ANSWERS FALSE, for the window it failed in: a failed role
+// read leaves nobody known, so the owner is given no account at all, not even
+// the primary account (approvedOperatorAccounts). The event is dropped for that
+// automation and nothing retries an event, so it is said at Warn, at most once
+// per owner per window (authoredTriggerFailure).
+//
+// ctx is the node's own (the scheduler asks it on a context of its own): its
+// deadline bounds the reads, and nothing else on it is read.
+func (e *MemQLEngine) AuthoredTriggerAllowed(ctx context.Context, owner, bundleID, concept, rowID string, payload map[string]any) bool {
+	concept = strings.TrimSpace(concept)
+	if !accountContentConcept(concept) {
+		return true
+	}
+	recorded := recordedAccounts(concept, payload)
+	if len(recorded) == 0 {
+		return true
+	}
+	// An automation with no owner runs as nobody (the scheduler refuses one at
+	// arming), and a borrow of nobody would leave ctx's own actor to be judged.
+	if strings.TrimSpace(owner) == "" {
+		return true
+	}
+	borrowed := auth.ContextWithUserActor(ctx, owner)
+	actor, _ := auth.AccessFromContext(borrowed)
+	if !boundaryMayJudge(actor) {
+		return true
+	}
+	// The owner cannot be judged with no engine to read through, nor on a
+	// context that refused the borrow and kept its own actor (a role test's
+	// keeps the tester): either answers as a failed read does.
+	if e == nil || BareShortId(actor.UserId) != BareShortId(owner) {
+		return false
+	}
+
+	window := recentAccountScopeMemo(e.authoredTriggerOwnerMemo(owner), time.Now())
+	// The holder hears the one read that is tolerant of a failure: where the
+	// owner is placed (clientAccountRoles), which answers "in nothing" when
+	// it fails.
+	judged, failures := auth.ContextWithReadFailures(authoredTriggerContext(borrowed, actor, window))
+	allowed, accountErr := e.authoredTriggerDecision(ctx, judged, window, owner, bundleID, concept, rowID, payload, recorded)
+	failure := authoredTriggerFailureOf(window)
+	failure.note(failures.Err())
+	failure.note(accountErr)
+	if e.storedRoleReadFailed(judged, owner) {
+		_, _, err := e.contentIdentityRole(judged, owner)
+		failure.note(err)
+	}
+	if allowed {
+		return true
+	}
+	if say, err := failure.sayOnce(); say && e.Component != nil && e.Logger != nil {
+		e.Logger.Warn("authored automation not handed an event: a read the client boundary needs failed, so the event is dropped for this automation and nothing retries it; the owner's next window reads again",
+			"component", ComponentName, "owner", BareShortId(owner), "bundleId", bundleID, "concept", concept, "error", err)
+	}
+	return false
+}
+
+// authoredTriggerDecision is steps 2 to 4 of AuthoredTriggerAllowed, asked on
+// judged, the owner's context for this window. accountErr is the failure of
+// the read of the automation's own account, nil when it was not needed or
+// answered.
+func (e *MemQLEngine) authoredTriggerDecision(ctx, judged context.Context, window *accountScopeMemo, owner, bundleID, concept, rowID string, payload map[string]any, recorded []string) (allowed bool, accountErr error) {
+	if !e.humanContentOperator(judged) {
+		return true, nil
+	}
+	// The row gate's own half, over the payload as stored bytes, which is what
+	// it takes. Marshalled only for a judged owner and a row with an account.
+	if raw, err := json.Marshal(payload); err == nil && contentRowAllowed(judged, concept, rowID, raw) {
+		return true, nil
+	}
+	account, err := e.authoredAutomationAccount(ctx, window, owner, bundleID)
+	if err != nil || account == "" {
+		return false, err
+	}
+	for _, candidate := range recorded {
+		if candidate == account {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// authoredTriggerOwnerMemo is owner's memo, made at the first event that needs
+// it. Only its child is put on a context.
+func (e *MemQLEngine) authoredTriggerOwnerMemo(owner string) *accountScopeMemo {
+	key := BareShortId(strings.TrimSpace(owner))
+	if held, ok := e.authoredTrigger.owners.Load(key); ok {
+		return held.(*accountScopeMemo)
+	}
+	held, _ := e.authoredTrigger.owners.LoadOrStore(key, &accountScopeMemo{engine: e})
+	return held.(*accountScopeMemo)
+}
+
+// authoredTriggerContext is the context the gate judges the owner on:
+// borrowed, a borrow of the owner whose actor is actor, carrying the owner's
+// window as its memo.
+//
+// ONE ACTOR PER WINDOW. The boundary keeps the judged answer and the lowered
+// predicate per actor POINTER (judgedActorKey, contentPredicateKey), and every
+// borrow is a new actor. A window would keep two entries for every event it
+// answered, and keep them after the events stopped, until the owner's next
+// event replaced it. So every event of a window is judged as the window's first
+// borrow of the owner: the same person, with the same role and the same flags,
+// on a context the borrow built the same way. The reads were kept per person
+// anyway (contentIdentityKey, clientRolesEntry).
+func authoredTriggerContext(borrowed context.Context, actor *auth.AccessContext, window *accountScopeMemo) context.Context {
+	if held, loaded := window.access.LoadOrStore(authoredTriggerActorKey{}, actor); loaded {
+		borrowed = auth.ContextWithAccess(borrowed, held.(*auth.AccessContext))
+	}
+	return context.WithValue(borrowed, accountScopeMemoKey{}, window)
+}
+
+// authoredAutomationAccount is the account the automation armed from bundleID
+// belongs to, as a bare id, "" for none: the first registered resolver that
+// answers, asked in name order (an automation an integration generated), else
+// the account the bundle's own row records (RecordedAccountOfRow). It is kept
+// per bundle in the owner's window, so no event pays for it twice in a window,
+// and it is asked only of a row the owner may not read by their own allowed
+// set.
+//
+// A bundle a primary person authored from their own session records the
+// primary account or nothing (a person's own call acts in the primary
+// account, CallAccount), so it adds nothing to what they are handed. A bundle
+// recorded under a client account keeps receiving that account's rows, whoever
+// authored it. An automation armed from no bundle belongs to no account.
+//
+// The resolvers and the row read are given the node's context (ctx), not the
+// owner's: a resolver that reads as the owner builds that borrow itself, on a
+// request memo of its own, and the window's memo must not hold a scope its
+// reads resolved.
+func (e *MemQLEngine) authoredAutomationAccount(ctx context.Context, window *accountScopeMemo, owner, bundleID string) (string, error) {
+	bundle := BareShortId(strings.TrimSpace(bundleID))
+	if bundle == "" {
+		return "", nil
+	}
+	resolve := func() (string, error) {
+		for _, resolver := range e.authoredAccountResolvers() {
+			if account, ok := resolver(ctx, owner, bundleID); ok {
+				return bareAccount(account), nil
+			}
+		}
+		account, _, err := e.RecordedAccountOfRow(ctx, conceptAuthoringBundle, bundle)
+		return account, err
+	}
+	if window == nil {
+		return resolve()
+	}
+	// The generation is read before the resolvers are: a registration bumps it
+	// after it changed the map, so an answer kept under a generation never
+	// comes from the resolvers before it.
+	entry := &authoredAccountEntry{}
+	cached, _ := window.access.LoadOrStore(authoredAccountKey{bundle: bundle, generation: e.authoredTrigger.generation.Load()}, entry)
+	entry = cached.(*authoredAccountEntry)
+	entry.once.Do(func() { entry.account, entry.err = resolve() })
+	return entry.account, entry.err
+}
+
+// authoredTriggerFailureOf is the window's record of a failed read. Every
+// event asks for it, so the record is made once per window and only looked up
+// after.
+func authoredTriggerFailureOf(window *accountScopeMemo) *authoredTriggerFailure {
+	if held, ok := window.access.Load(authoredTriggerFailureKey{}); ok {
+		return held.(*authoredTriggerFailure)
+	}
+	held, _ := window.access.LoadOrStore(authoredTriggerFailureKey{}, &authoredTriggerFailure{})
+	return held.(*authoredTriggerFailure)
+}
+
+// note keeps the window's first failed read. It is called with every event's
+// failures, refused or not, because the read of where the owner is placed is
+// made once per window, by whichever event asks first, and is heard only
+// there: an event refused later in the window is refused because of it.
+func (f *authoredTriggerFailure) note(err error) {
+	if err == nil {
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err == nil {
+		f.err = err
+	}
+}
+
+// sayOnce answers the window's failed read the first time a refusal asks, and
+// nothing after: one Warn per owner per window, which bounds the log however
+// many events a failure drops.
+func (f *authoredTriggerFailure) sayOnce() (say bool, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err == nil || f.warned {
+		return false, nil
+	}
+	f.warned = true
+	return true, f.err
+}
+
+// PersonMayReadRow answers whether the client boundary would let userID read
+// this row if they asked for it themselves. The server asks it before it hands
+// one person's row to another: a Library file shared with somebody, and again
+// each time they open it (Task B10, integrations/library/share.go and
+// component/server's EngineLibraryStore.SharedFile). payload is the row as
+// stored, or as the caller holds it with the account the row records: the
+// boundary reads the row's accountId, the list its kind's `account=` names
+// and its owner field, so a projection that leaves the account out says
+// nothing about the row (RecordedAccountOfRow reads it).
+//
+// TRUE, READING NOTHING, for a kind the boundary does not cover and for a row
+// that records no client account: none at all, or only the primary account.
+// The second is the one place this can answer otherwise than a read of the
+// person's own would. A judged person whose stored role cannot be read is
+// refused even the primary account's rows on such a read
+// (approvedOperatorAccounts), but nobody is reading here, and this step leaves
+// the primary account's rows as they were: a share of one must not come to
+// depend on a read about its recipient.
+//
+// Otherwise the person is borrowed (auth.ContextWithUserActor), as the server
+// acts in a person's name, so the stored role judges them
+// (humanContentOperator), and the predicate is asked about the row
+// (contentRowAllowed), their own-row arm included, as on a read of theirs. A
+// person the boundary does not judge may read it.
+//
+// ASKED ABOUT SOMEBODY WHO IS NOT THE CALLER, it resolves under a memo of its
+// own and inherits nothing from the request. The request's memo holds the
+// caller's answers, which are no answer about the asked person, and what this
+// read would leave on it would outlive the question. An unattended mark holds
+// only for the person it was set for, so a mark the caller's work carries
+// gives anybody else nothing here.
+//
+// A READ THAT FAILED answers false with the error: the stored role, or where
+// the person is placed, which the tolerant reader answers as "in nothing" and
+// only notes (clientAccountRoles), so the reads run under a holder that hears
+// it (auth.ContextWithReadFailures). Nobody knows whether the boundary would
+// let this person through, and a caller must refuse rather than act on a
+// guess. Regression: TestWouldTheBoundaryLetThisPersonReadThisRow.
+func (e *MemQLEngine) PersonMayReadRow(ctx context.Context, userID, concept, id string, payload map[string]any) (bool, error) {
+	concept = strings.TrimSpace(concept)
+	if !accountContentConcept(concept) || !recordsClientAccount(concept, payload) {
+		return true, nil
+	}
+	person := BareShortId(strings.TrimSpace(userID))
+	if person == "" {
+		return false, errors.New("client boundary: no person was named to ask about")
+	}
+	if e == nil {
+		return false, errors.New("client boundary: there is no engine to ask")
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return false, fmt.Errorf("client boundary: encoding the %s row %s: %w", concept, BareShortId(id), err)
+	}
+	asked, failures := auth.ContextWithReadFailures(auth.ContextWithUserActor(ctx, person))
+	asked = context.WithValue(asked, accountScopeMemoKey{}, &accountScopeMemo{engine: e})
+	// A role test's session keeps its persona when it borrows anybody else
+	// (auth.ContextWithUserActor), so the actor here would not be the person
+	// asked about, and its answer would be the persona's.
+	if ac, _ := auth.AccessFromContext(asked); ac == nil || BareShortId(ac.UserId) != person {
+		return false, fmt.Errorf("client boundary: %s cannot be asked about from this context", person)
+	}
+	if !e.humanContentOperator(asked) {
+		return true, nil
+	}
+	if _, _, err := e.contentIdentityRole(asked, person); err != nil {
+		return false, fmt.Errorf("client boundary: reading the role of %s: %w", person, err)
+	}
+	allowed := contentRowAllowed(asked, concept, id, raw)
+	if err := failures.Err(); err != nil {
+		return false, fmt.Errorf("client boundary: reading where %s is placed: %w", person, err)
+	}
+	return allowed, nil
+}
+
+// recordsClientAccount reports whether a row records an account other than the
+// primary one, by the predicate's own reading of it (recordedAccounts).
+func recordsClientAccount(concept string, row map[string]any) bool {
+	for _, account := range recordedAccounts(concept, row) {
+		if account != primaryAccountBareId() {
+			return true
+		}
+	}
+	return false
 }
 
 // clientBoundaryFingerprint identifies the boundary's answer for the result

@@ -46,7 +46,7 @@ func TestMediaSignalDatabaseHandshakeEpochStartsAtPendingIntentCreation(t *testi
 			require.Equal(t, 2, clocked.journalReads)
 			require.NotNil(t, lease)
 
-			room, err := cw.svc.store.roomByID(ctx, cw.owner, start.Call.ID)
+			room, err := cw.svc.store.roomByID(ctx, cw.owner, "", start.Call.ID)
 			require.NoError(t, err)
 			require.NotNil(t, room)
 			journal, err := cw.svc.store.mediaSignals(ctx, *room)

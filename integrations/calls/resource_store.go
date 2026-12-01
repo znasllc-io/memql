@@ -45,13 +45,17 @@ type resourceRow struct {
 	Version           time.Time
 	State             resourceState
 	ProjectionKnown   bool
+	// AccountID is the MemQL account the row records (its site's), or, for a row not
+	// written yet, the account the read that found none was marked with. It is the
+	// account beside State.OwnerUserID for every borrow made for the row (ownerContext).
+	AccountID string
 }
 
 func resourceStateID(site, key string) string {
 	return callrules.HistoryDigest(nil, "resource-account", site, key)[:32]
 }
 func resourceFromRow(r map[string]any) (*resourceRow, error) {
-	d := &resourceRow{ID: memql.BareShortId(rowString(r, "id")), SiteID: memql.BareShortId(rowString(r, "siteId")), KeyID: memql.BareShortId(rowString(r, "keyId")), Version: rowTime(r, "createdAt")}
+	d := &resourceRow{ID: memql.BareShortId(rowString(r, "id")), SiteID: memql.BareShortId(rowString(r, "siteId")), KeyID: memql.BareShortId(rowString(r, "keyId")), AccountID: memql.BareShortId(rowString(r, "accountId")), Version: rowTime(r, "createdAt")}
 	data := rowString(r, "stateData")
 	if len(data) > 1<<20 || json.Unmarshal([]byte(data), &d.State) != nil || d.ID != resourceStateID(d.SiteID, d.KeyID) || d.State.OwnerUserID == "" || len(d.State.Sources) > callrules.MaxResources || len(d.State.Leases) > callrules.MaxResourceLeases || len(d.State.Registrations) > 128 || len(d.State.ClosingRooms) > callrules.MaxResourceLeases {
 		return nil, resourceRefusal("resource_state_unavailable")
@@ -107,15 +111,15 @@ func resourceFromRow(r map[string]any) (*resourceRow, error) {
 	}
 	return d, nil
 }
-func (s *Store) resourceState(ctx context.Context, owner, site, key string) (*resourceRow, error) {
+func (s *Store) resourceState(ctx context.Context, owner, siteAccount, site, key string) (*resourceRow, error) {
 	stateID := resourceStateID(site, key)
 	call, err := langparser.RenderCall("callsResourceStateById", map[string]any{"id": stateID})
-	rows, err := s.readAs(auth.ContextWithInternalOrigin(ctx), owner, "the account's named resources", call, err)
+	rows, err := s.readAs(auth.ContextWithInternalOrigin(ctx), owner, siteAccount, "the account's named resources", call, err)
 	if err != nil {
 		return nil, err
 	}
 	if len(rows) == 0 {
-		return &resourceRow{ID: stateID, SiteID: site, KeyID: key, State: resourceState{OwnerUserID: owner, Sources: []callrules.ResourceInfo{}, Registrations: map[string]string{}}}, nil
+		return &resourceRow{ID: stateID, SiteID: site, KeyID: key, AccountID: memql.BareShortId(siteAccount), State: resourceState{OwnerUserID: owner, Sources: []callrules.ResourceInfo{}, Registrations: map[string]string{}}}, nil
 	}
 	d, err := resourceFromRow(rows[0])
 	if err == nil && (d.SiteID != site || d.KeyID != key || d.State.OwnerUserID != owner) {
@@ -176,7 +180,7 @@ func (s *Store) saveResourceState(ctx context.Context, d *resourceRow, now time.
 	if !d.Version.IsZero() {
 		fence = at(resourceConcept, d.ID, d.Version)
 	}
-	err = s.writeAs(auth.ContextWithInternalOrigin(ctx), d.State.OwnerUserID, fence, "the resource commitment", call, err)
+	err = s.writeAs(auth.ContextWithInternalOrigin(ctx), d.State.OwnerUserID, d.AccountID, fence, "the resource commitment", call, err)
 	if err == nil {
 		d.Version = version
 		d.ProjectionKnown = true

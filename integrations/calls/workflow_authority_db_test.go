@@ -49,7 +49,7 @@ func TestWorkflowSnapshotRechecksAuthorityAfterMediaInventory(t *testing.T) {
 				// The outer agent dispatcher has already selected its internal
 				// session; the inner Skills read must still recheck the grant.
 				actor = context.WithValue(ctx, agentCallContext{}, grantID)
-				grant, err := cw.svc.store.delegation(ctx, cw.owner, grantID)
+				grant, err := cw.svc.store.delegation(ctx, cw.owner, "", grantID)
 				require.NoError(t, err)
 				actor = context.WithValue(actor, agentApprovalContext{}, delegationApprovalDigest(grant))
 			}
@@ -77,18 +77,18 @@ func TestWorkflowSnapshotRechecksAuthorityAfterMediaInventory(t *testing.T) {
 			fresh := memql.ContextWithFreshRead(ctx)
 			switch change {
 			case "credential_revoked":
-				credential, err := peer.store.credentialByID(fresh, cw.owner, key.result.Credentials[0].ID)
+				credential, err := peer.store.credentialByID(fresh, cw.owner, "", key.result.Credentials[0].ID)
 				require.NoError(t, err)
 				// Credential revocation is durable before best-effort provider cleanup.
-				require.NoError(t, peer.store.updateCredential(fresh, cw.owner, *credential, map[string]any{"revokedAt": versionStamp(cw.clock.Now())}, cw.clock.Now()))
+				require.NoError(t, peer.store.updateCredential(fresh, cw.owner, "", *credential, map[string]any{"revokedAt": versionStamp(cw.clock.Now())}, cw.clock.Now()))
 			case "session_retired":
 				row, _, err := peer.session(fresh, cw.ref, key.result.Session.Token, cw.clock.Now())
 				require.NoError(t, err)
 				// This is the logout/rotation persistence boundary. Public Logout
 				// intentionally refuses a currently occupied call; no bypass is added.
-				require.NoError(t, peer.store.updateAccountSession(fresh, cw.owner, row, map[string]any{"endedAt": versionStamp(cw.clock.Now())}, cw.clock.Now()))
+				require.NoError(t, peer.store.updateAccountSession(fresh, cw.owner, "", row, map[string]any{"endedAt": versionStamp(cw.clock.Now())}, cw.clock.Now()))
 			default:
-				grant, err := peer.store.delegation(fresh, cw.owner, grantID)
+				grant, err := peer.store.delegation(fresh, cw.owner, "", grantID)
 				require.NoError(t, err)
 				if change == "grant_revoked" {
 					grant.State.RevokedAt = cw.clock.Now()
@@ -97,7 +97,7 @@ func TestWorkflowSnapshotRechecksAuthorityAfterMediaInventory(t *testing.T) {
 				} else {
 					grant.State.Request.Scopes = []string{"read", "host"}
 				}
-				require.NoError(t, peer.store.saveDelegation(fresh, cw.owner, grant, cw.clock.Now()))
+				require.NoError(t, peer.store.saveDelegation(fresh, cw.owner, "", grant, cw.clock.Now()))
 			}
 			release()
 			resume()

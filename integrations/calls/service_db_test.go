@@ -309,7 +309,7 @@ func (cw *callWorld) mintKey(status string) string {
 	require.NoError(cw.t, err)
 	keyID := id.NewShortId()
 	row := newKey{ID: keyID, SiteID: cw.site, Digest: callrules.Digest(cw.pepper(), raw[:]), Kind: "test"}
-	require.NoError(cw.t, cw.calls.store.createKey(context.Background(), cw.owner, row, time.Now()))
+	require.NoError(cw.t, cw.calls.store.createKey(context.Background(), cw.owner, "", row, time.Now()))
 	cw.mintedKeys[keyID] = key
 	if status != "active" {
 		cw.asOwnerMutate(keyConcept, keyID, "updateCallsKey", map[string]any{"keyId": keyID, "status": status})
@@ -404,7 +404,7 @@ func (cw *callWorld) admittedIn(roomID string) int {
 // version after the row's newest, whichever clock wrote that one.
 func (cw *callWorld) asOwnerMutate(concept, rowID, name string, args map[string]any) {
 	cw.t.Helper()
-	owned, ok := asOwner(context.Background(), cw.owner)
+	owned, ok := asOwner(context.Background(), cw.owner, "")
 	require.True(cw.t, ok)
 	newest := stateWhere(cw.t, cw.db, `concept = ? AND id = ?`, concept, concept+":"+rowID).Newest
 	args["versionTime"] = versionStamp(memql.VersionTimeAfter(newest, cw.clock.Now()))

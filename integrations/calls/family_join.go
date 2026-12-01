@@ -31,7 +31,7 @@ func (s *Service) joinFamily(ctx context.Context, site callrules.SiteRef, sess *
 	if held == nil || v.SessionID != held.ID {
 		return callrules.JoinResult{}, none, accountRefusal("family_invitation_claimed")
 	}
-	r, e := s.store.roomByID(ctx, site.OwnerUserID, v.RoomID)
+	r, e := s.store.roomByID(ctx, site.OwnerUserID, site.AccountID, v.RoomID)
 	if e != nil {
 		return callrules.JoinResult{}, none, e
 	}

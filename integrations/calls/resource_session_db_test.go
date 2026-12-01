@@ -23,10 +23,10 @@ func TestResourceSessionRestoresWithoutInventingAgentApproval(t *testing.T) {
 	require.Equal(t, callrules.OutcomeAdmit, joined.Outcome)
 	source := registerTestResource(t, cw, owner, "resource-session-registration")
 	publication := workflowResourcePublish(t, cw, owner, started.Call.ID, source, "resource-session-publication")
-	room, err := cw.svc.store.roomByID(ctx, cw.owner, started.Call.ID)
+	room, err := cw.svc.store.roomByID(ctx, cw.owner, "", started.Call.ID)
 	require.NoError(t, err)
 	require.NotNil(t, room)
-	d, err := cw.svc.store.resourceState(ctx, cw.owner, cw.site, room.KeyID)
+	d, err := cw.svc.store.resourceState(ctx, cw.owner, "", cw.site, room.KeyID)
 	require.NoError(t, err)
 	require.Len(t, d.State.Leases, 1)
 	lease := d.State.Leases[0]
@@ -103,9 +103,9 @@ func TestResourceSessionRequiresExactLeaseAndPreservesReviewedAgent(t *testing.T
 
 	source := registerTestResource(t, cw, owner, "resource-session-classify-registration")
 	publication := workflowResourcePublish(t, cw, owner, started.Call.ID, source, "resource-session-classify-publication")
-	room, err := cw.svc.store.roomByID(ctx, cw.owner, started.Call.ID)
+	room, err := cw.svc.store.roomByID(ctx, cw.owner, "", started.Call.ID)
 	require.NoError(t, err)
-	d, err := cw.svc.store.resourceState(ctx, cw.owner, cw.site, room.KeyID)
+	d, err := cw.svc.store.resourceState(ctx, cw.owner, "", cw.site, room.KeyID)
 	require.NoError(t, err)
 	require.Len(t, d.State.Leases, 1)
 	lease := d.State.Leases[0]
@@ -141,7 +141,7 @@ func TestResourceSessionRequiresExactLeaseAndPreservesReviewedAgent(t *testing.T
 	}
 	d.State.Leases[0] = lease
 	require.NoError(t, cw.svc.store.saveResourceState(ctx, d, cw.clock.Now()))
-	resourceSeat, err := cw.svc.store.seatByID(ctx, cw.owner, lease.SeatID)
+	resourceSeat, err := cw.svc.store.seatByID(ctx, cw.owner, "", lease.SeatID)
 	require.NoError(t, err)
 	require.NotNil(t, resourceSeat)
 	for _, field := range []string{"key", "room"} {
@@ -191,14 +191,14 @@ func TestResourceSessionDelegatedPublisherIsNotAnotherReviewedAgent(t *testing.T
 	require.NoError(t, err)
 	publication := raw.(callrules.ResourceResult).Publication
 	require.NotNil(t, publication)
-	room, err := cw.svc.store.roomByID(ctx, cw.owner, started.Call.ID)
+	room, err := cw.svc.store.roomByID(ctx, cw.owner, "", started.Call.ID)
 	require.NoError(t, err)
-	d, err := cw.svc.store.resourceState(ctx, cw.owner, cw.site, room.KeyID)
+	d, err := cw.svc.store.resourceState(ctx, cw.owner, "", cw.site, room.KeyID)
 	require.NoError(t, err)
 	require.Len(t, d.State.Leases, 1)
 	lease := d.State.Leases[0]
 	require.NotEmpty(t, lease.GrantID)
-	resourceSeat, err := cw.svc.store.seatByID(ctx, cw.owner, lease.SeatID)
+	resourceSeat, err := cw.svc.store.seatByID(ctx, cw.owner, "", lease.SeatID)
 	require.NoError(t, err)
 	require.NotNil(t, resourceSeat)
 	require.NotEmpty(t, resourceSeat.AgentData, "resource creation inherits the delegated publisher's reviewed context")

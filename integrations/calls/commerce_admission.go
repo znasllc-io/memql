@@ -9,29 +9,63 @@ import (
 	"github.com/znasllc-io/memql/integrations/calls/providers"
 )
 
-func (s *Service) commerceAdultAllowed(ctx context.Context, site callrules.SiteRef, keyID string) error {
+// commerceStateChecked is the part of both account checks that does not differ:
+// with commerce off it answers (nil, false, nil); otherwise it reads the account's
+// state fresh (so every replica answers the same) and, when there is one, refuses
+// a provider-mode mismatch, a financial hold and a blocked (under-18) result.
+// A nil state with a nil error means the account has none; each caller says what
+// that costs.
+func (s *Service) commerceStateChecked(ctx context.Context, site callrules.SiteRef, keyID string) (*commerceState, bool, error) {
 	c := s.commerceConfig()
 	if !c.enabled() {
-		return nil
+		return nil, false, nil
 	}
-	v, err := s.store.commerceState(memql.ContextWithFreshRead(ctx), site.OwnerUserID, site.SiteID, keyID)
-	if err != nil {
+	v, err := s.store.commerceState(memql.ContextWithFreshRead(ctx), site.OwnerUserID, site.AccountID, site.SiteID, keyID)
+	if err != nil || v == nil {
+		return nil, true, err
+	}
+	if err = v.validateMode(c); err != nil {
+		return nil, true, err
+	}
+	if v.FinancialHold {
+		return nil, true, accountRefusal("payment_review_required")
+	}
+	if v.Adult.Status == "blocked" {
+		return nil, true, accountRefusal("age_requirement_not_met")
+	}
+	return v, true, nil
+}
+
+// commerceAdultAllowed asks for the COMPLETED age check (agents, booking pages,
+// family calls, sources): no state or no verified evidence is
+// adult_verification_required.
+func (s *Service) commerceAdultAllowed(ctx context.Context, site callrules.SiteRef, keyID string) error {
+	v, on, err := s.commerceStateChecked(ctx, site, keyID)
+	if err != nil || !on {
+		return err
+	}
+	if v == nil || v.Adult.Status != "verified" || v.Adult.VerifiedAt == nil || v.AdultReference == "" {
+		return accountRefusal("adult_verification_required")
+	}
+	return nil
+}
+
+// commerceHostAllowed is the check for ordinary hosting: starting, scheduling
+// and opening a call. Hosting works on the host's 18+ declaration, made with
+// every purchase and again at every start and join (checkJoiner), so an account
+// that has not completed the age check (or whose proof needs a recheck) may
+// host. A blocked (under-18) result, a financial hold and a provider-mode
+// mismatch refuse it. An account with no commerce state has never paid, so it is
+// refused funding_required BEFORE any media room or booking is written (a
+// code-unlocked key and a host invitation's unfunded guest key have no state and
+// must stop here, as they did under the old gate).
+func (s *Service) commerceHostAllowed(ctx context.Context, site callrules.SiteRef, keyID string) error {
+	v, on, err := s.commerceStateChecked(ctx, site, keyID)
+	if err != nil || !on {
 		return err
 	}
 	if v == nil {
-		return accountRefusal("adult_verification_required")
-	}
-	if err = v.validateMode(c); err != nil {
-		return err
-	}
-	if v.FinancialHold {
-		return accountRefusal("payment_review_required")
-	}
-	if v.Adult.Status == "blocked" {
-		return accountRefusal("age_requirement_not_met")
-	}
-	if v.Adult.Status != "verified" || v.Adult.VerifiedAt == nil || v.AdultReference == "" {
-		return accountRefusal("adult_verification_required")
+		return accountRefusal("funding_required")
 	}
 	return nil
 }
@@ -69,10 +103,9 @@ func (s *Service) commerceCapacity(ctx context.Context, c CommerceConfig, verifi
 			if o.Kind != "verification" && paymentPending(o.Status) {
 				liability += (o.AmountCents*c.FulfillmentReserveBPS + 9999) / 10000
 			}
-			if o.Kind == "checkout" && paymentPending(o.Status) && s.now().Before(o.CapacityUntil) {
-				verificationTotal += o.CostCents
-				pending++
-			}
+			// A checkout holds no age check (credit never needs one), so a stored
+			// checkout's CostCents/CapacityUntil, written by an older engine, are
+			// ignored: neither its cost nor a pending slot is counted.
 			if o.Kind == "verification" && verificationPending(o.Status) {
 				pending++
 			}
@@ -118,11 +151,22 @@ func (s *Service) commerceOpeningAllowed(ctx context.Context, site callrules.Sit
 	if !c.enabled() {
 		return nil
 	}
-	if err := s.commerceAdultAllowed(ctx, site, keyID); err != nil {
+	// Opening a configured call is ordinary hosting: the host check, not the
+	// completed age check.
+	if err := s.commerceHostAllowed(ctx, site, keyID); err != nil {
 		return err
 	}
 	if cfg == nil {
 		return accountRefusal("configured_call_required")
+	}
+	// Resource sharing exists only to start external sources, and the whole call
+	// is charged for it, so it keeps the completed age check. It is judged at
+	// opening too, and funds are reserved then: a booking made while verified is
+	// refused here once the payer has fallen to recheck_required, whoever opens it.
+	if cfg.Resources {
+		if err := s.commerceAdultAllowed(ctx, site, keyID); err != nil {
+			return err
+		}
 	}
 	cost := (callrules.PreviewReservation(*cfg)*c.FulfillmentReserveBPS + 9999) / 10000
 	return s.commerceCapacity(ctx, c, 0, cost, 0, cfg.ParticipantLimit)
@@ -142,7 +186,11 @@ func (s *Service) commerceRegistrationAllowed(ctx context.Context) error {
 	if count >= c.MaxAccounts {
 		return accountRefusal("registration_capacity")
 	}
-	return s.commerceCapacity(ctx, c, c.VerificationUnitCents, 0, 0, 0)
+	// Registering or claiming an account needs no age check, so it reserves
+	// none. A closed admission window (asked above and again in
+	// commerceCapacity), the account cap, an open unmetered commitment and the
+	// business reserve still refuse it.
+	return s.commerceCapacity(ctx, c, 0, 0, 0, 0)
 }
 func commerceSnapshot(v *commerceState, c CommerceConfig, canHost bool) *callrules.AccountLifecycle {
 	out := &callrules.AccountLifecycle{Mode: string(c.Mode), Adult: v.Adult, MinimumTopUpCents: 1000, SavedPaymentMethod: v.CustomerID != "" && v.PaymentMethodID != ""}
@@ -153,17 +201,16 @@ func commerceSnapshot(v *commerceState, c CommerceConfig, canHost bool) *callrul
 	if o := v.latest("verification"); o != nil {
 		out.Verification = &callrules.VerificationState{ID: o.ID, Status: o.Status, URL: o.URL}
 	}
-	out.HostingAllowed = canHost && v.Adult.Status == "verified" && v.Adult.VerifiedAt != nil && v.AdultReference != "" && !v.FinancialHold
+	// Ordinary hosting works on the 18+ declaration: a held or blocked
+	// (under-18) account refuses, an unchecked one does not. What needs the
+	// completed check is listed for the client instead of blocking hosting.
+	out.AdultVerificationRequiredFor = append([]string(nil), callrules.AdultVerificationActions...)
+	out.HostingAllowed = canHost && !v.FinancialHold && v.Adult.Status != "blocked"
 	switch {
 	case v.FinancialHold:
 		out.BlockingReason = "payment_review_required"
-		out.HostingAllowed = false
 	case v.Adult.Status == "blocked":
 		out.BlockingReason = "age_requirement_not_met"
-	case v.PaidCents < 1000:
-		out.BlockingReason = "purchase_required"
-	case v.Adult.Status != "verified":
-		out.BlockingReason = "adult_verification_required"
 	case !canHost:
 		out.BlockingReason = "funding_required"
 	}
@@ -174,7 +221,7 @@ func (s *Service) commerceAccountSnapshot(ctx context.Context, site callrules.Si
 	if !c.enabled() {
 		return nil
 	}
-	v, err := s.store.commerceState(ctx, site.OwnerUserID, site.SiteID, key.ID)
+	v, err := s.store.commerceState(ctx, site.OwnerUserID, site.AccountID, site.SiteID, key.ID)
 	if err != nil {
 		return err
 	}

@@ -10,7 +10,26 @@ import (
 	"github.com/znasllc-io/memql/component/memql"
 )
 
-func (s *Service) workflowEntitlement(ctx context.Context, site callrules.SiteRef, room roomRow) error {
+// workflowEntitlement is asked by every skill action, at each step and by the
+// reconciliation pass, under the gates that action holds. The room's own rules
+// come first; the paying account's check last.
+//
+// d is the definition the action runs under: the run's pinned definition, or
+// the one being started or changed. nil means no run exists and asks only the
+// host check. Which account check applies is the owner's rule for skills
+// (memql-callkey docs/design/2026-11-29-age-check-scope.md, decisions 4 and 5): a
+// skill whose effective requirement is set, by its requiresAdultVerification
+// field or, whatever the field says, by a supervisor step (a verified adult must
+// hold that role) or an external source (sources keep the check), needs the
+// account's completed age check (commerceAdultAllowed). Every other skill runs
+// on the host's 18+ declaration, so it takes the host check ordinary hosting
+// takes (commerceHostAllowed: a blocked result, a financial hold or a mode
+// mismatch still refuse). Both read the commerce state fresh and nothing is
+// kept in memory, so every replica answers the same and a proof withdrawn
+// mid-run stops the next action of a skill that needs it. Agents are judged
+// separately and always need the check (workflowAgentAllowed). Regression:
+// TestSkillsNeedTheAgeCheckOnlyWhenTheyRequireIt (age_check_scope_db_test.go).
+func (s *Service) workflowEntitlement(ctx context.Context, site callrules.SiteRef, room roomRow, d *callrules.WorkflowDefinition) error {
 	// Family/children's Skills remain a separate consent, entitlement and
 	// safety decision. A future billing flag must not silently enable them.
 	if familyRoom(room) {
@@ -26,13 +45,16 @@ func (s *Service) workflowEntitlement(ctx context.Context, site callrules.SiteRe
 	if err = s.commerceConfig().admission(s.now()); err != nil {
 		return err
 	}
-	return s.commerceAdultAllowed(ctx, site, room.KeyID)
+	if d != nil && callrules.WorkflowNeedsAdultVerification(*d) {
+		return s.commerceAdultAllowed(ctx, site, room.KeyID)
+	}
+	return s.commerceHostAllowed(ctx, site, room.KeyID)
 }
 func (s *Service) workflowBindings(ctx context.Context, site callrules.SiteRef, room roomRow, d callrules.WorkflowDefinition, bindings map[string]string) error {
 	if len(bindings) > 16 {
 		return callrules.ErrInvalid
 	}
-	seats, err := s.store.seatsForRoom(ctx, site.OwnerUserID, room.ID)
+	seats, err := s.store.seatsForRoom(ctx, site.OwnerUserID, site.AccountID, room.ID)
 	if err != nil {
 		return err
 	}
@@ -94,7 +116,7 @@ func (s *Service) workflowRequirementsObserved(ctx context.Context, site callrul
 			var member *seatRow
 			if seatID := r.Bindings[n.RoleID]; seatID != "" {
 				var err error
-				member, err = s.store.seatByID(ctx, site.OwnerUserID, seatID)
+				member, err = s.store.seatByID(ctx, site.OwnerUserID, site.AccountID, seatID)
 				if err != nil {
 					return nil, err
 				}
@@ -106,7 +128,7 @@ func (s *Service) workflowRequirementsObserved(ctx context.Context, site callrul
 		resources, err := s.workflowResourceRequirements(ctx, site, room, r, n, participants, available)
 		return append(blockers, resources...), err
 	}
-	seats, err := s.store.seatsForRoom(ctx, site.OwnerUserID, room.ID)
+	seats, err := s.store.seatsForRoom(ctx, site.OwnerUserID, site.AccountID, room.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -194,7 +216,8 @@ func (s *Service) workflowObserve(ctx context.Context, site callrules.SiteRef, r
 		return true, nil
 	}
 	blockers := []string{}
-	if err := s.workflowEntitlement(ctx, site, room); err != nil {
+	// The run's pinned definition decides the account check (workflowEntitlement).
+	if err := s.workflowEntitlement(ctx, site, room, &r.Definition); err != nil {
 		blockers = append(blockers, "insights_or_account_unavailable")
 	}
 	required, err := s.workflowRequirements(ctx, site, room, *r, r.NodeID)
@@ -232,6 +255,10 @@ func workflowProjection(run callrules.WorkflowRun, seat seatRow, agent bool, now
 
 func workflowProjectionFor(run callrules.WorkflowRun, seat seatRow, agent bool, now time.Time, isFacilitator bool) callrules.WorkflowRun {
 	r := run
+	// Report the pinned definition's effective age-check requirement. A run
+	// pinned from the catalog, or from a version saved before the field existed,
+	// stores none; the stored run is not rewritten.
+	r.Definition = callrules.WithEffectiveAdultVerification(run.Definition)
 	if run.Readiness != nil {
 		wait := *run.Readiness
 		r.Readiness = &wait
@@ -416,22 +443,23 @@ func (s *Service) ReconcileWorkflows(ctx context.Context) error {
 	}
 	return s.lifecycle.workflows.run(ctx, s.store, "callsWorkflowStates", 200, func(row map[string]any) error {
 		owner := memql.BareShortId(rowString(row, "ownerUserId"))
+		siteAccount := memql.BareShortId(rowString(row, "accountId"))
 		stateID := memql.BareShortId(rowString(row, "id"))
 		if owner == "" || stateID == "" {
 			return accountRefusal("workflow_state_unavailable")
 		}
-		v, err := s.store.workflowState(memql.ContextWithFreshRead(ctx), owner, stateID)
+		v, err := s.store.workflowState(memql.ContextWithFreshRead(ctx), owner, siteAccount, stateID)
 		if err != nil {
 			return err
 		}
 		if v == nil || v.Kind != "run" || !workflowActive(v) {
 			return nil
 		}
-		return s.workflowReconcileOne(ctx, owner, v)
+		return s.workflowReconcileOne(ctx, owner, siteAccount, v)
 	})
 }
-func (s *Service) workflowReconcileOne(ctx context.Context, owner string, v *workflowState) error {
-	roomHint, err := s.store.roomByID(memql.ContextWithFreshRead(ctx), owner, v.Run.RoomID)
+func (s *Service) workflowReconcileOne(ctx context.Context, owner, siteAccount string, v *workflowState) error {
+	roomHint, err := s.store.roomByID(memql.ContextWithFreshRead(ctx), owner, siteAccount, v.Run.RoomID)
 	if err != nil {
 		return err
 	}
@@ -444,7 +472,7 @@ func (s *Service) workflowReconcileOne(ctx context.Context, owner string, v *wor
 	if workflowTerminal(v.Run) {
 		return nil
 	}
-	if err := s.workflowReconcileMute(ctx, owner, v.ID); err != nil {
+	if err := s.workflowReconcileMute(ctx, owner, siteAccount, v.ID); err != nil {
 		return err
 	}
 	release, err := s.gates(ctx, roomGate(v.Run.RoomID))
@@ -453,24 +481,24 @@ func (s *Service) workflowReconcileOne(ctx context.Context, owner string, v *wor
 	}
 	defer release()
 	fresh := memql.ContextWithFreshRead(ctx)
-	v, err = s.store.workflowState(fresh, owner, v.ID)
+	v, err = s.store.workflowState(fresh, owner, siteAccount, v.ID)
 	if err != nil || v == nil || v.Run == nil {
 		return err
 	}
-	room, err := s.store.roomByID(fresh, owner, v.Run.RoomID)
+	room, err := s.store.roomByID(fresh, owner, siteAccount, v.Run.RoomID)
 	if err != nil {
 		return err
 	}
 	if room == nil {
 		return accountRefusal("workflow_room_unavailable")
 	}
-	site := callrules.SiteRef{SiteID: v.SiteID, OwnerUserID: owner}
+	site := callrules.SiteRef{SiteID: v.SiteID, OwnerUserID: owner, AccountID: siteAccount}
 	changed, err := s.workflowObserve(fresh, site, *room, v.Run, s.now())
 	if err != nil {
 		return err
 	}
 	if changed {
-		return s.store.saveWorkflow(fresh, owner, v, s.now())
+		return s.store.saveWorkflow(fresh, owner, siteAccount, v, s.now())
 	}
 	return nil
 }

@@ -170,8 +170,10 @@ func (w *Worker) retryEnrollment(ctx, system context.Context, j journeyRow, scan
 	// retry, so the attempt is recorded as not accepted and the next one submits.
 	// A complete receipt is never touched: that email went.
 	// The receipt belongs to the owner the drain sent as; only that actor reads and
-	// versions it.
-	ownerCtx := auth.ContextWithInternalOrigin(memql.ContextWithFreshRead(w.ownerActorContext(phase, owner)))
+	// versions it. Marked for the journey's account, as the drain's own borrow is:
+	// the person asking was judged by their own read of the automation, and the
+	// settled delivery below is the journey's record.
+	ownerCtx := auth.ContextWithInternalOrigin(memql.ContextWithFreshRead(w.ownerActorContext(phase, owner, j.AccountID)))
 	receipts, err := w.store.rows(ownerCtx, call("query", "campaignSingleSendById", arg{"receiptId", receiptID}))
 	if err != nil {
 		return false, err

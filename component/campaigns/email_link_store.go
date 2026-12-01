@@ -72,7 +72,7 @@ func (s *Store) nudgeEnrollment(ctx context.Context, recipientID string, at time
 	if journey.Status == "archived" {
 		return nil
 	}
-	recipient, found, err := s.RecipientByID(ownerActorContext(phase, journey.OwnerUserID), recipientID)
+	recipient, found, err := s.RecipientByID(ownerActorContext(phase, journey.OwnerUserID, journey.AccountID), recipientID)
 	if err != nil {
 		return err
 	}

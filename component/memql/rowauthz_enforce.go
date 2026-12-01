@@ -271,10 +271,29 @@ func enforceRowAuthzOnPlan(plan *QueryPlan) error {
 	// every shared entry by caller for a node that lowers to true for almost
 	// all of them. A judged caller is kept apart by the `boundary:` term of
 	// planCacheSignature instead (TestAnUndeclaredKindIsCutForAJudgedReaderOnly).
+	//
+	// THE RULE FOR ROWS WITH NO ACCOUNT (client approval design, step 3;
+	// unplaced_rows.go) is one more AND beside the boundary's, on every bound
+	// read of a kind the rule covers, for the same reasons. The node is
+	// symbolic because this runs at parse time with nobody to ask whether the
+	// rule is in force: the read's lowering asks (scopedUnplacedPredicate) and
+	// answers the constant true until it is, so nothing changes for anybody
+	// while account recording is off or the job has finished no pass of the
+	// kind. And a page is cut before its window only when the SQL carries the
+	// rule (TestAPageOfAKindWithLeftoverRowsComesBackFull). A kind that
+	// declares no tier gets it on the root with RowAuthzInjected left off, as
+	// the boundary node does: such a kind has no owner arm, so every reader
+	// the rule binds lowers it alike and its shared entries stay shared, a
+	// reader the rule exempts being kept apart by the `unplaced:` term of
+	// planCacheSignature instead.
 	content := accountContentConcept(conceptName)
+	unplaced := unplacedRuleConcept(conceptName)
 	if decl == nil {
 		if content {
 			plan.Root = &LogicalExpression{Op: LogicalAnd, Left: plan.Root, Right: &AccountScopeExpression{ContentConcept: conceptName}}
+		}
+		if unplaced {
+			plan.Root = &LogicalExpression{Op: LogicalAnd, Left: plan.Root, Right: &AccountScopeExpression{UnplacedConcept: conceptName}}
 		}
 		return nil
 	}
@@ -292,6 +311,13 @@ func enforceRowAuthzOnPlan(plan *QueryPlan) error {
 		// boundary takes away from whatever the tier and the organization
 		// grant, and from nothing else.
 		predicate = &LogicalExpression{Op: LogicalAnd, Left: predicate, Right: &AccountScopeExpression{ContentConcept: conceptName}}
+	}
+	if unplaced {
+		// Beside the boundary node and before the organization node, so the
+		// rule too takes away from whatever the tier and the organization
+		// grant, and from nothing else. A public kind returned above: the
+		// rule never covers one.
+		predicate = &LogicalExpression{Op: LogicalAnd, Left: predicate, Right: &AccountScopeExpression{UnplacedConcept: conceptName}}
 	}
 	// Stamp the concept ON the injected node so the canonicalize-RHS pass
 	// resolves it from the DECLARATION too (memql#3172). Without this the
@@ -778,6 +804,26 @@ func rowAuthzOwnerValue(payload []byte, ownerField string) (string, bool) {
 	return strings.TrimSpace(s), true
 }
 
+// THE RULE FOR ROWS WITH NO ACCOUNT (client approval design, step 3;
+// unplaced_rows.go) is asked in the three wrappers below, after the tier, and
+// not in rowAuthzAdmitsMode beside the client boundary. They are where a row
+// the SQL did not cut is decided: the post-filter of every read and the whole
+// gate of a raw one (filterRowAuthzSet), graph expansion, a top-level
+// builtin's rows and AdmitSourceRow, which integrations ask of rows they read
+// directly. And they hold the whole node, while rowAuthzAdmitsMode is handed
+// a concept, an id and a payload: the rule judges a row by the time of its
+// version (node.CreatedAt), the column the read's SQL compares. Two callers
+// of rowAuthzAdmitsMode must not apply it. The subscription gate's events are
+// versions written now, after every finished pass began, which the rule would
+// admit anyway (unplaced_rows.go, SUBSCRIPTIONS). And the write guard returns
+// before its tier for internal origin and the cluster owner, escapes that must
+// not lift this rule for a person: a write's half of the rule is asked of the
+// stored row on its own, apart from the guard (unplacedWriteAllowed,
+// unplaced_rows_write.go). unplacedRowAllowed evaluates the request's one
+// lowered rule for the reader and kind, the tree the read's SQL compiled
+// unless the read folded it to true (unplacedImpliedByTheRead), so the two
+// halves cannot disagree about a row.
+
 // admitRowAuthzNode applies the row gate to a fetched row on a FILTERED
 // read.
 //
@@ -787,14 +833,14 @@ func rowAuthzOwnerValue(payload []byte, ownerField string) (string, bool) {
 // conjunct, so the join has already been performed. On the traversal
 // path nothing ran, so there is nothing to defer to.
 func admitRowAuthzNode(ctx context.Context, node memorynodes.MemoryNode) bool {
-	return rowAuthzAdmits(ctx, node.Concept, node.ID, node.Payload) != rowAuthzDeny
+	return rowAuthzAdmits(ctx, node.Concept, node.ID, node.Payload) != rowAuthzDeny && unplacedRowAllowed(ctx, node)
 }
 
 // admitRowAuthzTraversal applies the row gate to a row reached by graph
 // expansion, where there is no filter to have narrowed anything.
 // Undecidable fails closed here for that reason.
 func admitRowAuthzTraversal(ctx context.Context, node memorynodes.MemoryNode) bool {
-	return rowAuthzAdmits(ctx, node.Concept, node.ID, node.Payload) == rowAuthzAdmit
+	return rowAuthzAdmits(ctx, node.Concept, node.ID, node.Payload) == rowAuthzAdmit && unplacedRowAllowed(ctx, node)
 }
 
 // admitRowAuthzBuiltinResult applies the row gate to a row handed back by
@@ -848,7 +894,7 @@ func admitRowAuthzTraversal(ctx context.Context, node memorynodes.MemoryNode) bo
 // rows should be denied, that is a change to rowAuthzAdmits' undeclared
 // branch and applies to every seam at once -- not a local override here.
 func admitRowAuthzBuiltinResult(ctx context.Context, node memorynodes.MemoryNode) bool {
-	return rowAuthzAdmits(ctx, node.Concept, node.ID, node.Payload) == rowAuthzAdmit
+	return rowAuthzAdmits(ctx, node.Concept, node.ID, node.Payload) == rowAuthzAdmit && unplacedRowAllowed(ctx, node)
 }
 
 // filterRowAuthzBuiltinNodes drops every row of a top-level builtin's

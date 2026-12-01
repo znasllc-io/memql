@@ -240,6 +240,13 @@ func TestRecurringCampaignsAcrossReplicas(t *testing.T) {
 	cleanupCampaignUser(t, peerID)
 	execute(system, fmt.Sprintf(`insert("v1:identity:user", id=%s, payload={"primaryEmail":%s,"displayName":"Peer","role":"owner","active":true})`, langparser.QuoteString(peerID), langparser.QuoteString(peerID+"@example.test")))
 	peer := actor(peerID, auth.RoleOwner)
+	// The peer is primary staff, and the client boundary keeps primary staff out
+	// of a client account that never placed them (client approval, step 1): the
+	// organization places them before they edit its series. Every assertion is
+	// unchanged.
+	placementDB := bun.NewDB(sql.OpenDB(pgdriver.NewConnector(pgdriver.WithDSN(dbtest.DSN()))), pgdialect.New())
+	t.Cleanup(func() { _ = placementDB.Close() })
+	placeInOrganization(t, placementDB, org, peerID)
 	current := read(workers[0])
 	if _, err = workers[1].handleConfigureSeries(peer, map[string]any{"campaignId": blueprint, "action": "pause", "expectedRevision": templateTime(current["createdAt"]).Format(time.RFC3339Nano)}, 0); err != nil {
 		t.Fatal(err)

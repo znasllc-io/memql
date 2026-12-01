@@ -107,7 +107,10 @@ func (organizationSplitGroupGrantSource) ActiveGrantsForGroups(_ context.Context
 	return out, nil
 }
 func TestOrganizationRosterGrantDoesNotFlattenAnotherOrganizationsDenial(t *testing.T) {
-	i, stub := newFixture(t)
+	_, stub := newFixture(t)
+	// The account roster lets the caller see both accounts' people, so the
+	// refusal below is the organization guard's and nothing after it.
+	i := New(rosterAnswer{Engine: stub, seesPeople: true}, func(string, ...any) {})
 	stub.groups["beta"] = map[string]any{"id": "beta", "accountId": "beta", "status": StatusActive, "kind": KindAccount}
 	oldMembership, oldGrants := auth.InstalledMembershipSource(), auth.InstalledGrantSource()
 	auth.SetMembershipSource(&organizationMembershipSource{groups: []string{"acct-acme", "beta"}})

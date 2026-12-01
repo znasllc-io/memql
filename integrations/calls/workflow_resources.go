@@ -22,15 +22,15 @@ func workflowResourceRefs(bindings map[string]callrules.WorkflowResourceBinding)
 
 // Resolve the entry preference before a guest client can request a microphone.
 // If a preference cannot be read, the guest can still enter and enable it by hand.
-func (s *Service) workflowGuestJoinsMuted(ctx context.Context, owner string, room roomRow) bool {
-	v, err := s.store.workflowState(ctx, owner, workflowStateID(room.SiteID, "run", room.ID))
+func (s *Service) workflowGuestJoinsMuted(ctx context.Context, owner, siteAccount string, room roomRow) bool {
+	v, err := s.store.workflowState(ctx, owner, siteAccount, workflowStateID(room.SiteID, "run", room.ID))
 	if err != nil {
 		return true
 	}
 	if v != nil && v.Run != nil {
 		return !workflowTerminal(v.Run) && v.Run.Definition.AudienceJoinsMuted
 	}
-	site := callrules.SiteRef{SiteID: room.SiteID, OwnerUserID: owner}
+	site := callrules.SiteRef{SiteID: room.SiteID, OwnerUserID: owner, AccountID: siteAccount}
 	b, err := s.workflowLiveBinding(ctx, site, room)
 	if err != nil || b == nil {
 		return err != nil
@@ -64,7 +64,7 @@ func (s *Service) workflowResourceAuthority(ctx context.Context, site callrules.
 		return nil
 	}
 	if grantID, agent := ctx.Value(agentCallContext{}).(string); agent {
-		d, err := s.store.delegation(ctx, site.OwnerUserID, grantID)
+		d, err := s.store.delegation(ctx, site.OwnerUserID, site.AccountID, grantID)
 		if err != nil {
 			return err
 		}
@@ -111,7 +111,7 @@ func (s *Service) workflowCheckResourceRefs(ctx context.Context, site callrules.
 	if len(refs) == 0 {
 		return nil
 	}
-	d, err := s.store.resourceState(ctx, site.OwnerUserID, site.SiteID, key)
+	d, err := s.store.resourceState(ctx, site.OwnerUserID, site.AccountID, site.SiteID, key)
 	if err != nil {
 		return err
 	}
@@ -151,7 +151,7 @@ func (s *Service) workflowPinResourceLeases(ctx context.Context, site callrules.
 	if len(node.Requirements.ResourceIDs) == 0 {
 		return nil
 	}
-	d, err := s.store.resourceState(ctx, site.OwnerUserID, site.SiteID, room.KeyID)
+	d, err := s.store.resourceState(ctx, site.OwnerUserID, site.AccountID, site.SiteID, room.KeyID)
 	if err != nil {
 		return err
 	}
@@ -208,7 +208,7 @@ func (s *Service) workflowResourceRequirements(ctx context.Context, site callrul
 	if len(node.Requirements.ResourceIDs) == 0 {
 		return nil, nil
 	}
-	d, err := s.store.resourceState(ctx, site.OwnerUserID, site.SiteID, room.KeyID)
+	d, err := s.store.resourceState(ctx, site.OwnerUserID, site.AccountID, site.SiteID, room.KeyID)
 	if err != nil {
 		return nil, err
 	}
@@ -263,7 +263,7 @@ func (s *Service) workflowResourceRequirements(ctx context.Context, site callrul
 }
 
 func (s *Service) workflowResourceOptions(ctx context.Context, site callrules.SiteRef, ownerKey, actorKey, roomID, bookingID string, approved map[string]callrules.WorkflowResourceRef, slots []callrules.WorkflowResourceSlot) ([]callrules.WorkflowResourceOption, error) {
-	d, err := s.store.resourceState(ctx, site.OwnerUserID, site.SiteID, ownerKey)
+	d, err := s.store.resourceState(ctx, site.OwnerUserID, site.AccountID, site.SiteID, ownerKey)
 	if err != nil {
 		return nil, err
 	}

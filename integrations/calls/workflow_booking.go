@@ -26,7 +26,7 @@ func (s *Service) workflowBookingAuthority(ctx context.Context, site callrules.S
 			return accountRefusal("delegation_booking_scope")
 		}
 		if req.Action == "bind_booking" {
-			d, err := s.store.delegation(memql.ContextWithFreshRead(ctx), site.OwnerUserID, grant)
+			d, err := s.store.delegation(memql.ContextWithFreshRead(ctx), site.OwnerUserID, site.AccountID, grant)
 			if err != nil {
 				return err
 			}
@@ -56,7 +56,7 @@ func (s *Service) workflowBooking(ctx context.Context, site callrules.SiteRef, t
 	if err != nil {
 		return out, err
 	}
-	b, err := s.store.bookingByID(fresh, site.OwnerUserID, req.BookingID)
+	b, err := s.store.bookingByID(fresh, site.OwnerUserID, site.AccountID, req.BookingID)
 	if err != nil {
 		return out, err
 	}
@@ -75,7 +75,7 @@ func (s *Service) workflowBooking(ctx context.Context, site callrules.SiteRef, t
 		return out, err
 	}
 	sid := workflowStateID(site.SiteID, "booking", b.ID)
-	v, err := s.store.workflowState(fresh, site.OwnerUserID, sid)
+	v, err := s.store.workflowState(fresh, site.OwnerUserID, site.AccountID, sid)
 	if err != nil {
 		return out, err
 	}
@@ -110,7 +110,25 @@ func (s *Service) workflowBooking(ctx context.Context, site callrules.SiteRef, t
 	if err = s.commerceConfig().admission(s.now()); err != nil {
 		return out, err
 	}
-	if err = s.commerceAdultAllowed(fresh, site, h.row.KeyID); err != nil {
+	// Pinning a skill to a booking takes the same account check as running it
+	// (workflowEntitlement; memql-callkey
+	// docs/design/2026-11-29-age-check-scope.md, decisions 4 and 5), so the
+	// definition is resolved first, a read with no effect. A skill whose effective
+	// requirement is set, by its field or by a supervisor step or an external
+	// source, needs the account's completed age check; any other skill is pinned
+	// on the host check. Both read the commerce state fresh under the account,
+	// key and booking gates held above, and both still come before the replay
+	// answer and before anything is written.
+	d, err := s.workflowDefinition(fresh, site, h.row.KeyID, req)
+	if err != nil {
+		return out, err
+	}
+	if callrules.WorkflowNeedsAdultVerification(d) {
+		err = s.commerceAdultAllowed(fresh, site, h.row.KeyID)
+	} else {
+		err = s.commerceHostAllowed(fresh, site, h.row.KeyID)
+	}
+	if err != nil {
 		return out, err
 	}
 	seen, err := workflowOperationSeen(v, req, h.row.ID)
@@ -126,10 +144,6 @@ func (s *Service) workflowBooking(ctx context.Context, site callrules.SiteRef, t
 	}
 	if req.ExpectedRevision != revision {
 		return out, accountRefusal("workflow_revision_conflict")
-	}
-	d, err := s.workflowDefinition(fresh, site, h.row.KeyID, req)
-	if err != nil {
-		return out, err
 	}
 	if err = s.workflowResourceAuthority(fresh, site, b.KeyID, h.row.KeyID, "", b.ID, req.ResourceBindings, approvedResources); err != nil {
 		return out, err
@@ -166,7 +180,7 @@ func (s *Service) workflowBooking(ctx context.Context, site callrules.SiteRef, t
 	if err = s.workflowBookingAuthority(fresh, site, h.row.KeyID, *b, req); err != nil {
 		return out, err
 	}
-	if err = s.store.saveWorkflow(fresh, site.OwnerUserID, v, s.now()); err != nil {
+	if err = s.store.saveWorkflow(fresh, site.OwnerUserID, site.AccountID, v, s.now()); err != nil {
 		return out, err
 	}
 	out.Binding = v.Binding
@@ -176,7 +190,7 @@ func (s *Service) workflowLiveBinding(ctx context.Context, site callrules.SiteRe
 	if room.ScheduledCallID == "" {
 		return nil, nil
 	}
-	b, err := s.store.bookingByID(ctx, site.OwnerUserID, room.ScheduledCallID)
+	b, err := s.store.bookingByID(ctx, site.OwnerUserID, site.AccountID, room.ScheduledCallID)
 	if err != nil {
 		return nil, err
 	}
@@ -189,7 +203,7 @@ func (s *Service) workflowLiveBinding(ctx context.Context, site callrules.SiteRe
 	if b.PublicBooking != "" {
 		return publicBookingBinding(*b)
 	}
-	v, err := s.store.workflowState(ctx, site.OwnerUserID, workflowStateID(site.SiteID, "booking", b.ID))
+	v, err := s.store.workflowState(ctx, site.OwnerUserID, site.AccountID, workflowStateID(site.SiteID, "booking", b.ID))
 	if err != nil || v == nil {
 		return nil, err
 	}

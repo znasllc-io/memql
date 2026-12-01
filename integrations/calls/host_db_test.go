@@ -861,7 +861,7 @@ func TestEndingABookedCallMarksItsBookingEnded(t *testing.T) {
 	countedOut := cw.booked(sess, 65*time.Minute, 30, "Counted out")  // 1:05 to 1:35
 
 	idsOf := func() []string {
-		read, err := cw.calls.store.bookingsForKey(ctx, cw.owner, sess.KeyID)
+		read, err := cw.calls.store.bookingsForKey(ctx, cw.owner, "", sess.KeyID)
 		require.NoError(t, err)
 		var out []string
 		for _, b := range read {
@@ -922,7 +922,7 @@ func TestAKeyThatOpenedAndEndedManyBookedCallsStillBooks(t *testing.T) {
 		require.NoError(t, cw.act(host, callrules.HostEnd, ""))
 		cw.clock.Advance(time.Minute)
 	}
-	read, err := cw.calls.store.bookingsForKey(ctx, cw.owner, sess.KeyID)
+	read, err := cw.calls.store.bookingsForKey(ctx, cw.owner, "", sess.KeyID)
 	require.NoError(t, err)
 	require.Empty(t, read, "the key's bookings read grew with the calls it ended")
 	cw.booked(sess, time.Hour, 30, "First of two")

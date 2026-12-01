@@ -24,10 +24,13 @@ type historyRow struct {
 	CanRename                                                                           bool // Derived from the fresh operational owner, never stored.
 	ID, SiteID, OwnerUserID, KeyID, SourceKind, SourceID, Title, Role, Status, OrderKey string
 	StartedAt, EndedAt, ArchivedAt, PurgeAt, Version                                    time.Time
+	// AccountID is the MemQL account the entry's site records, beside OwnerUserID, which
+	// every write of the entry is marked with (ownerContext).
+	AccountID string
 }
 
 func historyFromRow(r map[string]any) historyRow {
-	return historyRow{ConfiguredInsights: optionalHistoryBool(r, "configuredInsights"), ConfiguredResources: optionalHistoryBool(r, "configuredResources"), AgentHosted: optionalHistoryBool(r, "agentHosted"), CostCents: optionalRoomCents(r, "costCents"), ID: memql.BareShortId(rowString(r, "id")), SiteID: memql.BareShortId(rowString(r, "siteId")), OwnerUserID: memql.BareShortId(rowString(r, "ownerUserId")), KeyID: memql.BareShortId(rowString(r, "keyId")), SourceKind: rowString(r, "sourceKind"), SourceID: memql.BareShortId(rowString(r, "sourceId")), Title: rowString(r, "title"), Role: rowString(r, "role"), Status: rowString(r, "status"), OrderKey: rowString(r, "orderKey"), StartedAt: rowTime(r, "startedAt"), EndedAt: rowTime(r, "endedAt"), ArchivedAt: rowTime(r, "archivedAt"), PurgeAt: rowTime(r, "purgeAt"), Version: rowTime(r, "createdAt")}
+	return historyRow{ConfiguredInsights: optionalHistoryBool(r, "configuredInsights"), ConfiguredResources: optionalHistoryBool(r, "configuredResources"), AgentHosted: optionalHistoryBool(r, "agentHosted"), CostCents: optionalRoomCents(r, "costCents"), ID: memql.BareShortId(rowString(r, "id")), SiteID: memql.BareShortId(rowString(r, "siteId")), OwnerUserID: memql.BareShortId(rowString(r, "ownerUserId")), AccountID: memql.BareShortId(rowString(r, "accountId")), KeyID: memql.BareShortId(rowString(r, "keyId")), SourceKind: rowString(r, "sourceKind"), SourceID: memql.BareShortId(rowString(r, "sourceId")), Title: rowString(r, "title"), Role: rowString(r, "role"), Status: rowString(r, "status"), OrderKey: rowString(r, "orderKey"), StartedAt: rowTime(r, "startedAt"), EndedAt: rowTime(r, "endedAt"), ArchivedAt: rowTime(r, "archivedAt"), PurgeAt: rowTime(r, "purgeAt"), Version: rowTime(r, "createdAt")}
 }
 func optionalHistoryBool(row map[string]any, field string) *bool {
 	if v, ok := row[field].(bool); ok {
@@ -38,9 +41,9 @@ func optionalHistoryBool(row map[string]any, field string) *bool {
 func equalHistoryBool(a, b *bool) bool {
 	return a == nil && b == nil || a != nil && b != nil && *a == *b
 }
-func (s *Store) historyByID(ctx context.Context, owner, id string) (*historyRow, error) {
+func (s *Store) historyByID(ctx context.Context, owner, siteAccount, id string) (*historyRow, error) {
 	call, err := langparser.RenderCall("callsHistoryById", map[string]any{"id": id})
-	rows, err := s.readAs(auth.ContextWithInternalOrigin(ctx), owner, "private call history", call, err)
+	rows, err := s.readAs(auth.ContextWithInternalOrigin(ctx), owner, siteAccount, "private call history", call, err)
 	if err != nil || len(rows) == 0 {
 		return nil, err
 	}
@@ -51,12 +54,12 @@ func (s *Store) historyByID(ctx context.Context, owner, id string) (*historyRow,
 // Keep the public cursor as the authenticated last orderKey, but obtain
 // exhaustion from native continuation metadata. An operator may cap this
 // query below its declared 51 rows; a short page is not proof of exhaustion.
-func (s *Store) historyForKey(ctx context.Context, owner, site, key, after string, archived bool) ([]historyRow, bool, error) {
+func (s *Store) historyForKey(ctx context.Context, owner, siteAccount, site, key, after string, archived bool) ([]historyRow, bool, error) {
 	call, err := langparser.RenderCall("callsHistoryForKey", map[string]any{"siteId": site, "keyId": key, "afterKey": after, "archived": archived})
 	if err != nil {
 		return nil, false, quietly("calls: render private history page", err)
 	}
-	owned, ok := rowsAs(ctx, owner)
+	owned, ok := rowsAs(ctx, owner, siteAccount)
 	if !ok {
 		return nil, false, errNoOwner
 	}
@@ -100,20 +103,20 @@ func (s *Store) historyForKey(ctx context.Context, owner, site, key, after strin
 
 // Source bits are authoritative even if an event hook failed or its process
 // stopped. Each probe is key/site-scoped and returns at most one private row.
-func (s *Store) historyPendingForKey(ctx context.Context, owner, site, key string) (bool, error) {
+func (s *Store) historyPendingForKey(ctx context.Context, owner, siteAccount, site, key string) (bool, error) {
 	args := map[string]any{"siteId": site, "keyId": key}
 	call, err := langparser.RenderCall("callsHistoryPendingRooms", args)
-	rows, err := s.readAs(auth.ContextWithInternalOrigin(ctx), owner, "pending room history", call, err)
+	rows, err := s.readAs(auth.ContextWithInternalOrigin(ctx), owner, siteAccount, "pending room history", call, err)
 	if err != nil || len(rows) > 0 {
 		return len(rows) > 0, err
 	}
 	call, err = langparser.RenderCall("callsHistoryPendingBookings", args)
-	rows, err = s.readAs(auth.ContextWithInternalOrigin(ctx), owner, "pending booked history", call, err)
+	rows, err = s.readAs(auth.ContextWithInternalOrigin(ctx), owner, siteAccount, "pending booked history", call, err)
 	if err != nil || len(rows) > 0 {
 		return len(rows) > 0, err
 	}
 	call, err = langparser.RenderCall("callsHistoryPendingSeats", args)
-	rows, err = s.readAs(auth.ContextWithInternalOrigin(ctx), owner, "pending joined history", call, err)
+	rows, err = s.readAs(auth.ContextWithInternalOrigin(ctx), owner, siteAccount, "pending joined history", call, err)
 	return len(rows) > 0, err
 }
 func historyFields(r historyRow) map[string]any {
@@ -135,7 +138,7 @@ func historyFields(r historyRow) map[string]any {
 	}
 	return fields
 }
-func (s *Store) createHistory(ctx context.Context, owner string, r historyRow, now time.Time) error {
+func (s *Store) createHistory(ctx context.Context, owner, siteAccount string, r historyRow, now time.Time) error {
 	args := historyFields(r)
 	args["historyId"] = r.ID
 	args["siteId"] = r.SiteID
@@ -145,15 +148,15 @@ func (s *Store) createHistory(ctx context.Context, owner string, r historyRow, n
 	args["orderKey"] = r.OrderKey
 	args["versionTime"] = versionStamp(now)
 	call, err := langparser.RenderCall("createCallsHistory", args)
-	return s.writeAs(auth.ContextWithInternalOrigin(ctx), owner, absent(historyConcept, r.ID), "private call history", call, err)
+	return s.writeAs(auth.ContextWithInternalOrigin(ctx), owner, siteAccount, absent(historyConcept, r.ID), "private call history", call, err)
 }
-func (s *Store) updateHistory(ctx context.Context, owner string, r historyRow, fields map[string]any, now time.Time) error {
+func (s *Store) updateHistory(ctx context.Context, owner, siteAccount string, r historyRow, fields map[string]any, now time.Time) error {
 	args := map[string]any{"historyId": r.ID, "versionTime": versionStamp(memql.VersionTimeAfter(r.Version, now))}
 	for k, v := range fields {
 		args[k] = v
 	}
 	call, err := langparser.RenderCall("updateCallsHistory", args)
-	return s.writeAs(auth.ContextWithInternalOrigin(ctx), owner, at(historyConcept, r.ID, r.Version), "private call history", call, err)
+	return s.writeAs(auth.ContextWithInternalOrigin(ctx), owner, siteAccount, at(historyConcept, r.ID, r.Version), "private call history", call, err)
 }
 
 type historyReceipt struct {
@@ -161,16 +164,16 @@ type historyReceipt struct {
 	PurgeAt, Version        time.Time
 }
 
-func (s *Store) historyReceiptByID(ctx context.Context, owner, id string) (*historyReceipt, error) {
+func (s *Store) historyReceiptByID(ctx context.Context, owner, siteAccount, id string) (*historyReceipt, error) {
 	call, err := langparser.RenderCall("callsHistoryReceiptById", map[string]any{"id": id})
-	rows, err := s.readAs(auth.ContextWithInternalOrigin(ctx), owner, "private history suppression receipt", call, err)
+	rows, err := s.readAs(auth.ContextWithInternalOrigin(ctx), owner, siteAccount, "private history suppression receipt", call, err)
 	if err != nil || len(rows) == 0 {
 		return nil, err
 	}
 	r := rows[0]
 	return &historyReceipt{ID: memql.BareShortId(rowString(r, "id")), SiteID: memql.BareShortId(rowString(r, "siteId")), OwnerUserID: memql.BareShortId(rowString(r, "ownerUserId")), PurgeAt: rowTime(r, "purgeAt"), Version: rowTime(r, "createdAt")}, nil
 }
-func (s *Store) writeHistoryReceipt(ctx context.Context, owner, site, id string, prior *historyReceipt, deadline, now time.Time) error {
+func (s *Store) writeHistoryReceipt(ctx context.Context, owner, siteAccount, site, id string, prior *historyReceipt, deadline, now time.Time) error {
 	args := map[string]any{"historyId": id, "versionTime": versionStamp(now), "purgeAt": ""}
 	if !deadline.IsZero() {
 		args["purgeAt"] = versionStamp(deadline)
@@ -178,11 +181,11 @@ func (s *Store) writeHistoryReceipt(ctx context.Context, owner, site, id string,
 	if prior == nil {
 		args["siteId"] = site
 		call, err := langparser.RenderCall("createCallsHistoryReceipt", args)
-		return s.writeAs(auth.ContextWithInternalOrigin(ctx), owner, absent(historyReceiptConcept, id), "private history suppression receipt", call, err)
+		return s.writeAs(auth.ContextWithInternalOrigin(ctx), owner, siteAccount, absent(historyReceiptConcept, id), "private history suppression receipt", call, err)
 	}
 	args["versionTime"] = versionStamp(memql.VersionTimeAfter(prior.Version, now))
 	call, err := langparser.RenderCall("updateCallsHistoryReceipt", args)
-	return s.writeAs(auth.ContextWithInternalOrigin(ctx), owner, at(historyReceiptConcept, id, prior.Version), "private history suppression receipt", call, err)
+	return s.writeAs(auth.ContextWithInternalOrigin(ctx), owner, siteAccount, at(historyReceiptConcept, id, prior.Version), "private history suppression receipt", call, err)
 }
 
 type historySync struct {
@@ -191,32 +194,32 @@ type historySync struct {
 	Version                           time.Time
 }
 
-func (s *Store) historySyncByID(ctx context.Context, owner, id string) (*historySync, error) {
+func (s *Store) historySyncByID(ctx context.Context, owner, siteAccount, id string) (*historySync, error) {
 	call, err := langparser.RenderCall("callsHistorySyncById", map[string]any{"id": id})
-	rows, err := s.readAs(auth.ContextWithInternalOrigin(ctx), owner, "private history repair progress", call, err)
+	rows, err := s.readAs(auth.ContextWithInternalOrigin(ctx), owner, siteAccount, "private history repair progress", call, err)
 	if err != nil || len(rows) == 0 {
 		return nil, err
 	}
 	r := rows[0]
 	return &historySync{ID: memql.BareShortId(rowString(r, "id")), SiteID: memql.BareShortId(rowString(r, "siteId")), KeyID: memql.BareShortId(rowString(r, "keyId")), Phase: rowString(r, "phase"), AfterID: rowString(r, "afterCursor"), Complete: rowBool(r, "complete"), Version: rowTime(r, "createdAt")}, nil
 }
-func (s *Store) writeHistorySync(ctx context.Context, owner string, r historySync, now time.Time) error {
+func (s *Store) writeHistorySync(ctx context.Context, owner, siteAccount string, r historySync, now time.Time) error {
 	args := map[string]any{"historyId": r.ID, "phase": r.Phase, "afterCursor": r.AfterID, "complete": r.Complete, "versionTime": versionStamp(now)}
 	if r.Version.IsZero() {
 		args["siteId"] = r.SiteID
 		args["keyId"] = r.KeyID
 		call, err := langparser.RenderCall("createCallsHistorySync", args)
-		return s.writeAs(auth.ContextWithInternalOrigin(ctx), owner, absent(historySyncConcept, r.ID), "private history repair progress", call, err)
+		return s.writeAs(auth.ContextWithInternalOrigin(ctx), owner, siteAccount, absent(historySyncConcept, r.ID), "private history repair progress", call, err)
 	}
 	args["versionTime"] = versionStamp(memql.VersionTimeAfter(r.Version, now))
 	call, err := langparser.RenderCall("updateCallsHistorySync", args)
-	return s.writeAs(auth.ContextWithInternalOrigin(ctx), owner, at(historySyncConcept, r.ID, r.Version), "private history repair progress", call, err)
+	return s.writeAs(auth.ContextWithInternalOrigin(ctx), owner, siteAccount, at(historySyncConcept, r.ID, r.Version), "private history repair progress", call, err)
 }
-func (s *Store) historySources(ctx context.Context, owner string, state historySync) ([]map[string]any, string, error) {
-	return s.scopedHistorySources(ctx, owner, state, map[string]any{"siteId": state.SiteID, "keyId": state.KeyID})
+func (s *Store) historySources(ctx context.Context, owner, siteAccount string, state historySync) ([]map[string]any, string, error) {
+	return s.scopedHistorySources(ctx, owner, siteAccount, state, map[string]any{"siteId": state.SiteID, "keyId": state.KeyID})
 }
 
-func (s *Store) scopedHistorySources(ctx context.Context, owner string, state historySync, args map[string]any) ([]map[string]any, string, error) {
+func (s *Store) scopedHistorySources(ctx context.Context, owner, siteAccount string, state historySync, args map[string]any) ([]map[string]any, string, error) {
 	var call string
 	var err error
 	switch state.Phase {
@@ -232,7 +235,7 @@ func (s *Store) scopedHistorySources(ctx context.Context, owner string, state hi
 	if err != nil {
 		return nil, "", fmt.Errorf("calls: render history sources: %w", scrubbed(err))
 	}
-	owned, ok := rowsAs(auth.ContextWithInternalOrigin(ctx), owner)
+	owned, ok := rowsAs(auth.ContextWithInternalOrigin(ctx), owner, siteAccount)
 	if !ok {
 		return nil, "", errNoOwner
 	}

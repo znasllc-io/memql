@@ -349,6 +349,53 @@ QueryClient.prototype.accountUnplaced = function (this: QueryClient, args: Accou
   return this.executeNamed("accountUnplaced", buildAccountUnplaced(args), opts);
 };
 
+/** The people who are in no account, for the cluster's owner to place one by one: {id, name, email, role, listed} per person, by name and then id, and no row when everybody has an account. role is the person's cluster role; listed is whether they were in no account on the day the list was recorded. Writes nothing. */
+export interface AccountlessPeopleArgs {
+}
+
+export function buildAccountlessPeople(args: AccountlessPeopleArgs): string {
+  void args;
+  return "builtin accountlessPeople()";
+}
+
+declare module "./query.js" {
+  interface QueryClient {
+    accountlessPeople(args?: AccountlessPeopleArgs, opts?: QueryCallOptions): Promise<Result>;
+  }
+}
+
+QueryClient.prototype.accountlessPeople = function (this: QueryClient, args: AccountlessPeopleArgs = {} as AccountlessPeopleArgs, opts?: QueryCallOptions): Promise<Result> {
+  return this.executeNamed("accountlessPeople", buildAccountlessPeople(args), opts);
+};
+
+/** Place one person who is in no account. In the primary account at developer, admin, member or viewer, which also makes their cluster role developer, admin, user or viewer; or in an active client account at admin, member or viewer, and developer only in an account the cluster's owner owns. A client account's owner who is not on the cluster's own staff is told by email. One transaction, audited as account_person_placed. Answers {placed: true}, or a refusal in words: account_placement_refused (the person is no longer waiting, among others), account_role_invalid (owner, or no role of the four), account_owner_required (an account that names no owner) or account_unavailable (an account that is not active). */
+export interface AccountlessPlaceArgs {
+  /** The person, as accountlessPeople answered them. */
+  userId: string;
+  /** self for the primary account, or a client account as its bare id or v1:accounts:account:<bare>. */
+  accountId: string;
+  /** developer, admin, member or viewer. */
+  role: string;
+}
+
+export function buildAccountlessPlace(args: AccountlessPlaceArgs): string {
+  const parts: string[] = [];
+  parts.push("userId: " + renderMemQLValue(args.userId));
+  parts.push("accountId: " + renderMemQLValue(args.accountId));
+  parts.push("role: " + renderMemQLValue(args.role));
+  return "builtin accountlessPlace(" + parts.join(", ") + ")";
+}
+
+declare module "./query.js" {
+  interface QueryClient {
+    accountlessPlace(args: AccountlessPlaceArgs, opts?: QueryCallOptions): Promise<Result>;
+  }
+}
+
+QueryClient.prototype.accountlessPlace = function (this: QueryClient, args: AccountlessPlaceArgs = {} as AccountlessPlaceArgs, opts?: QueryCallOptions): Promise<Result> {
+  return this.executeNamed("accountlessPlace", buildAccountlessPlace(args), opts);
+};
+
 /** Ask what kind of tree a zip in the caller's Library is (epic memql#4885, D11). Opens it through the same fetch a deploy uses -- the caller's own bytes, expanded by OpenZip under the packages limits, so a zip the deploy would refuse is refused here by the same code -- and answers {isPackage, isBuiltSite, fileCount, totalBytes}. isPackage: memql-package.yaml sits at the root, and the package path takes it from here. isBuiltSite: index.html sits at the root and there is no manifest, and the hand-made path takes it and asks for the kind. Neither: the zip is something else, commonly a folder wrapping the site one level down. fileCount and totalBytes are counted over the opened tree. Writes nothing; the artifact stays exactly the Library row it was. */
 export interface ArtifactProbeArgs {
   /** The v1:library:artifact index row of the zip to probe. */
@@ -2746,7 +2793,7 @@ QueryClient.prototype.editDocument = function (this: QueryClient, args: EditDocu
   return this.executeNamed("editDocument", buildEditDocument(args), opts);
 };
 
-/** What a PERSON can open, and why, or a GROUP's own grants: the read an operator decides access from. The caller holds a cluster role at admin rank or above (the grant reads' floor, applied by the handler because a builtin carries no @requiresRank), and nobody reads a person who outranks them. For a user, the engine's own resolver runs for that person: role, then group grants, then person grants, with an organization role's limits. One row per app door (`read app:<id>`), floored section (`read app:<id>/<section>`) and part (`execute app:<id>/<part>`) the role catalog or the person's grants name; a pair the engine decides PER ORGANIZATION (opening Email, Deployables or Pipelines, the data verbs, an organization's deployable parts) has one row per organization the person's scope reaches and no merged row, and every other pair one row with accountId empty. An operator has no per-organization rows, their scope reaching every organization alike: each app pair comes once with accountId empty, and no data verb has a row at all. The same holds for a person whose scope reaches no organization. For a group, one row per active grant it holds, held from its effect, accountId the group's own organization. Rows: {verb, resourceType, held, source, sourceId, accountId}. source is role, group, person, scoped-role-limit (an organization role's limit, which no grant lifts) or not-granted; sourceId is the role slug, the group's id or the person's id, empty for not-granted. A refusal is an error starting with its code: access_caller_not_permitted, access_subject_outranks_caller, access_unknown_subject, access_invalid or access_unavailable. */
+/** What a PERSON can open, and why, or a GROUP's own grants: the read an operator decides access from. The caller holds a cluster role at admin rank or above (the grant reads' floor, applied by the handler because a builtin carries no @requiresRank), and nobody reads a person who outranks them. A client account's person or group is read only by a manager of that account (for a person, a manager in every client account they are in) or by the cluster owner, and anybody else is refused access_caller_not_permitted. For a user, the engine's own resolver runs for that person: role, then group grants, then person grants, with an organization role's limits. One row per app door (`read app:<id>`), floored section (`read app:<id>/<section>`) and part (`execute app:<id>/<part>`) the role catalog or the person's grants name; a pair the engine decides PER ORGANIZATION (opening Email, Deployables or Pipelines, the data verbs, an organization's deployable parts) has one row per organization the person's scope reaches and no merged row, and every other pair one row with accountId empty. An operator has no per-organization rows, their scope reaching every organization alike: each app pair comes once with accountId empty, and no data verb has a row at all. The same holds for a person whose scope reaches no organization. For a group, one row per active grant it holds, held from its effect, accountId the group's own organization. Rows: {verb, resourceType, held, source, sourceId, accountId}. source is role, group, person, scoped-role-limit (an organization role's limit, which no grant lifts) or not-granted; sourceId is the role slug, the group's id or the person's id, empty for not-granted. A refusal is an error starting with its code: access_caller_not_permitted, access_subject_outranks_caller, access_unknown_subject, access_invalid or access_unavailable. */
 export interface EffectiveAccessForSubjectArgs {
   /** `user` or `group`. */
   subjectKind: string;
@@ -3572,7 +3619,7 @@ QueryClient.prototype.githubConnectBegin = function (this: QueryClient, args: Gi
   return this.executeNamed("githubConnectBegin", buildGithubConnectBegin(args), opts);
 };
 
-/** Revoke one grant by its id: writes active:false as a new version of the same row, so the decision and its reversal are both history. The same four rules a set applies, because lifting a deny is handing somebody the app and lifting an allow is barring them from it. An id naming no active grant is grant_not_found. Audited as grant_revoked. Returns {ok, grantId, code, message}. */
+/** Revoke one grant by its id: writes active:false as a new version of the same row, so the decision and its reversal are both history. The same rules a set applies, because lifting a deny is handing somebody the app and lifting an allow is barring them from it. An id naming no active grant is grant_not_found. Audited as grant_revoked. Returns {ok, grantId, code, message}. */
 export interface GrantRevokeArgs {
   /** The grant's derived row id, as grantsForSubject / grantsForResource / grantSet report it. */
   grantId: string;
@@ -3594,7 +3641,7 @@ QueryClient.prototype.grantRevoke = function (this: QueryClient, args: GrantRevo
   return this.executeNamed("grantRevoke", buildGrantRevoke(args), opts);
 };
 
-/** Write one grant: a person's or a group's allow or deny over one (verb, resourceType), as a new version at the derived row id -- re-granting the same subject the same pair never mints a second row. Guards, in order: the caller holds `update` on `principal` (grant_caller_not_permitted); the caller holds the capability being granted, resolved for themselves (grant_capability_not_held); the subject ranks no higher than the caller -- a user as their role, a group as its highest-ranked active member, an empty group as zero, and an unresolvable rank refuses (grant_subject_outranks_caller); the subject is not the caller (grant_self). A subject that is not an active user or group is grant_unknown_subject. Audited as grant_set. Returns {ok, grantId, code, message}. */
+/** Write one grant: a person's or a group's allow or deny over one (verb, resourceType), as a new version at the derived row id -- re-granting the same subject the same pair never mints a second row. Guards, in order: the caller holds `update` on `principal` (grant_caller_not_permitted); the caller holds the capability being granted, resolved for themselves (grant_capability_not_held); the subject ranks no higher than the caller -- a user as their role, a group as its highest-ranked active member, an empty group as zero, and an unresolvable rank refuses (grant_subject_outranks_caller); the subject is not the caller (grant_self); a subject that belongs to a client account -- a group tied to one, or a person in one -- is written only by a manager of that account, somebody it made an Admin or above, and for a person a manager in every client account they are in (grant_client_not_managed), asked after the rank rule and never in its place. A subject that is not an active user or group, or whose client account's managers could not be read, is grant_unknown_subject. Audited as grant_set. Returns {ok, grantId, code, message}. */
 export interface GrantSetArgs {
   /** `user` or `group`. A role is never a subject: a role's abilities are edited on the role. */
   subjectKind: string;
@@ -3723,7 +3770,7 @@ QueryClient.prototype.groupMemberRemove = function (this: QueryClient, args: Gro
   return this.executeNamed("groupMemberRemove", buildGroupMemberRemove(args), opts);
 };
 
-/** List up to 100 active people already in this group's organization. Requires group management permission and membership of that organization; never enumerates unrelated users. */
+/** List up to 100 active people already in this group's organization. Requires group management permission and membership of that organization; for a client account's group, also that the account's own roster shows the caller its people, which it does for its managers and the primary owner. Never enumerates unrelated users. */
 export interface GroupPeopleArgs {
   groupId: string;
 }

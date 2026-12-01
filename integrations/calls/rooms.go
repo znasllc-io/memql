@@ -82,10 +82,11 @@ func queueClassOf(stored string) callrules.QueueClass {
 }
 
 // rowsAs is the context a site's call rows are read and written under: the site's owner,
-// with internal origin (see the file note for why it is stamped here too). A blank owner
+// with internal origin (see the file note for why it is stamped here too), marked as
+// unattended work for siteAccount by asOwner (store.go, ownerContext). A blank owner
 // answers false with the context unchanged, as asOwner's does.
-func rowsAs(ctx context.Context, owner string) (context.Context, bool) {
-	owned, ok := asOwner(ctx, owner)
+func rowsAs(ctx context.Context, owner, siteAccount string) (context.Context, bool) {
+	owned, ok := asOwner(ctx, owner, siteAccount)
 	if !ok {
 		return ctx, false
 	}
@@ -105,8 +106,8 @@ func clusterRowsAs(ctx context.Context) (context.Context, error) {
 // readAs is one of a site's reads: roots only, as the site's owner. Every calls query is
 // @cache(0), so it is answered by the database whatever the context says; a caller under
 // a gate marks it fresh as well, which is the rule a reader under a gate keeps.
-func (s *Store) readAs(ctx context.Context, owner, what, call string, rendered error) ([]map[string]any, error) {
-	owned, ok := rowsAs(ctx, owner)
+func (s *Store) readAs(ctx context.Context, owner, siteAccount, what, call string, rendered error) ([]map[string]any, error) {
+	owned, ok := rowsAs(ctx, owner, siteAccount)
 	if !ok {
 		return nil, errNoOwner
 	}
@@ -115,8 +116,8 @@ func (s *Store) readAs(ctx context.Context, owner, what, call string, rendered e
 
 // writeAs is one of a site's writes, as the site's owner, under the fence it is handed:
 // absent for a create, at for an update.
-func (s *Store) writeAs(ctx context.Context, owner string, fence func(context.Context) (context.Context, error), what, call string, rendered error) error {
-	owned, ok := rowsAs(ctx, owner)
+func (s *Store) writeAs(ctx context.Context, owner, siteAccount string, fence func(context.Context) (context.Context, error), what, call string, rendered error) error {
+	owned, ok := rowsAs(ctx, owner, siteAccount)
 	if !ok {
 		return errNoOwner
 	}
@@ -172,22 +173,22 @@ func sessionFromRow(r map[string]any) *sessionRow {
 
 // sessionByDigest finds a session by the digest of its token, on one site. A miss is
 // (nil, nil), and that covers a session of another site.
-func (s *Store) sessionByDigest(ctx context.Context, owner, siteID, digest string) (*sessionRow, error) {
+func (s *Store) sessionByDigest(ctx context.Context, owner, siteAccount, siteID, digest string) (*sessionRow, error) {
 	call, err := langparser.RenderCall("callsSessionByTokenDigest", map[string]any{"siteId": memql.BareShortId(siteID), "tokenDigest": digest})
-	rows, err := s.readAs(ctx, owner, "a session by its digest", call, err)
+	rows, err := s.readAs(ctx, owner, siteAccount, "a session by its digest", call, err)
 	if err != nil || len(rows) == 0 {
 		return nil, err
 	}
-	return s.checkedSessionRow(ctx, owner, sessionFromRow(rows[0]))
+	return s.checkedSessionRow(ctx, owner, siteAccount, sessionFromRow(rows[0]))
 }
 
-func (s *Store) sessionByID(ctx context.Context, owner, sessionID string) (*sessionRow, error) {
+func (s *Store) sessionByID(ctx context.Context, owner, siteAccount, sessionID string) (*sessionRow, error) {
 	call, err := langparser.RenderCall("callsSessionById", map[string]any{"id": memql.BareShortId(sessionID)})
-	rows, err := s.readAs(ctx, owner, "the session", call, err)
+	rows, err := s.readAs(ctx, owner, siteAccount, "the session", call, err)
 	if err != nil || len(rows) == 0 {
 		return nil, err
 	}
-	return s.checkedSessionRow(ctx, owner, sessionFromRow(rows[0]))
+	return s.checkedSessionRow(ctx, owner, siteAccount, sessionFromRow(rows[0]))
 }
 
 // newSession is what a session's create writes. The digest is all that is left of the
@@ -199,7 +200,7 @@ type newSession struct {
 	ExpiresAt                                            time.Time
 }
 
-func (s *Store) createSession(ctx context.Context, owner string, n newSession, versionTime time.Time) error {
+func (s *Store) createSession(ctx context.Context, owner, siteAccount string, n newSession, versionTime time.Time) error {
 	args := map[string]any{
 		"sessionId":   n.ID,
 		"siteId":      n.SiteID,
@@ -220,18 +221,18 @@ func (s *Store) createSession(ctx context.Context, owner string, n newSession, v
 		}
 	}
 	call, err := langparser.RenderCall("createCallsSession", args)
-	return s.writeAs(ctx, owner, absent(sessionConcept, n.ID), "the session", call, err)
+	return s.writeAs(ctx, owner, siteAccount, absent(sessionConcept, n.ID), "the session", call, err)
 }
 
 // seatSession records the seat a session holds, against the version it was read at.
-func (s *Store) seatSession(ctx context.Context, owner string, prior *sessionRow, seatID, roomID string, versionTime time.Time) error {
+func (s *Store) seatSession(ctx context.Context, owner, siteAccount string, prior *sessionRow, seatID, roomID string, versionTime time.Time) error {
 	call, err := langparser.RenderCall("updateCallsSession", map[string]any{
 		"sessionId":   prior.ID,
 		"seatId":      seatID,
 		"roomId":      roomID,
 		"versionTime": versionStamp(versionTime),
 	})
-	return s.writeAs(ctx, owner, at(sessionConcept, prior.ID, prior.Version), "the session", call, err)
+	return s.writeAs(ctx, owner, siteAccount, at(sessionConcept, prior.ID, prior.Version), "the session", call, err)
 }
 
 // ---------------------------------------------------------------------------
@@ -239,9 +240,9 @@ func (s *Store) seatSession(ctx context.Context, owner string, prior *sessionRow
 // ---------------------------------------------------------------------------
 
 // keyByID reads one key as the site's owner. A miss is (nil, nil).
-func (s *Store) keyByID(ctx context.Context, owner, keyID string) (*Key, error) {
+func (s *Store) keyByID(ctx context.Context, owner, siteAccount, keyID string) (*Key, error) {
 	call, err := langparser.RenderCall("callsKeyById", map[string]any{"id": memql.BareShortId(keyID)})
-	rows, err := s.readAs(ctx, owner, "the key", call, err)
+	rows, err := s.readAs(ctx, owner, siteAccount, "the key", call, err)
 	if err != nil || len(rows) == 0 {
 		return nil, err
 	}
@@ -270,6 +271,11 @@ type roomRow struct {
 	OpenedAt, HostLeftAt, EndedAt, ShareStartedAt                                time.Time
 	Window                                                                       callrules.JoinWindow
 	Version                                                                      time.Time
+	// AccountID is the MemQL account the room row records (its site's, which the engine
+	// copies onto every calls row it files), bare, or "" for a room filed before account
+	// recording began. Every borrow made for the room's rows is marked with it
+	// (ownerContext), beside OwnerUserID, which is the same person as the site's owner.
+	AccountID string
 }
 
 // open is the concept's rule: an absent status reads as open.
@@ -285,6 +291,7 @@ func roomFromRow(r map[string]any) roomRow {
 		ID:               memql.BareShortId(rowString(r, "id")),
 		SiteID:           memql.BareShortId(rowString(r, "siteId")),
 		OwnerUserID:      memql.BareShortId(rowString(r, "ownerUserId")),
+		AccountID:        memql.BareShortId(rowString(r, "accountId")),
 		KeyID:            memql.BareShortId(rowString(r, "keyId")),
 		MediaServerID:    memql.BareShortId(rowString(r, "mediaServerId")),
 		MediaRoom:        rowString(r, "mediaRoom"),
@@ -304,8 +311,8 @@ func roomFromRow(r map[string]any) roomRow {
 	}
 }
 
-func (s *Store) oneRoom(ctx context.Context, owner, what, call string, rendered error) (*roomRow, error) {
-	rows, err := s.readAs(ctx, owner, what, call, rendered)
+func (s *Store) oneRoom(ctx context.Context, owner, siteAccount, what, call string, rendered error) (*roomRow, error) {
+	rows, err := s.readAs(ctx, owner, siteAccount, what, call, rendered)
 	if err != nil || len(rows) == 0 {
 		return nil, err
 	}
@@ -313,33 +320,33 @@ func (s *Store) oneRoom(ctx context.Context, owner, what, call string, rendered 
 	return &room, nil
 }
 
-func (s *Store) roomByID(ctx context.Context, owner, roomID string) (*roomRow, error) {
+func (s *Store) roomByID(ctx context.Context, owner, siteAccount, roomID string) (*roomRow, error) {
 	call, err := langparser.RenderCall("callsRoomById", map[string]any{"id": memql.BareShortId(roomID)})
-	return s.oneRoom(ctx, owner, "the room", call, err)
+	return s.oneRoom(ctx, owner, siteAccount, "the room", call, err)
 }
 
 // roomByLink finds a room by the digest of one of its links, on one site: the host link
 // when host is true, the guest link otherwise. A miss is (nil, nil).
-func (s *Store) roomByLink(ctx context.Context, owner, siteID, digest string, host bool) (*roomRow, error) {
+func (s *Store) roomByLink(ctx context.Context, owner, siteAccount, siteID, digest string, host bool) (*roomRow, error) {
 	if host {
 		call, err := langparser.RenderCall("callsRoomByHostDigest", map[string]any{"siteId": memql.BareShortId(siteID), "hostDigest": digest})
-		return s.oneRoom(ctx, owner, "a room by its host link", call, err)
+		return s.oneRoom(ctx, owner, siteAccount, "a room by its host link", call, err)
 	}
 	call, err := langparser.RenderCall("callsRoomByGuestDigest", map[string]any{"siteId": memql.BareShortId(siteID), "guestDigest": digest})
-	room, err := s.oneRoom(ctx, owner, "a room by its guest link", call, err)
+	room, err := s.oneRoom(ctx, owner, siteAccount, "a room by its guest link", call, err)
 	if err != nil || room != nil {
 		return room, err
 	}
 	// Recovery adds one guest-only alias without replacing either original link.
 	// Its digest is its row id, so this fallback is bounded and never enumerates
 	// rooms. The host branch above deliberately never consults aliases.
-	return s.roomByInvitationLink(ctx, owner, siteID, digest)
+	return s.roomByInvitationLink(ctx, owner, siteAccount, siteID, digest)
 }
 
 // openRoomsForKey is the open rooms one key opened.
-func (s *Store) openRoomsForKey(ctx context.Context, owner, keyID string) ([]roomRow, error) {
+func (s *Store) openRoomsForKey(ctx context.Context, owner, siteAccount, keyID string) ([]roomRow, error) {
 	call, err := langparser.RenderCall("callsOpenRoomsForKey", map[string]any{"keyId": memql.BareShortId(keyID)})
-	rows, err := s.readAs(ctx, owner, "the key's open rooms", call, err)
+	rows, err := s.readAs(ctx, owner, siteAccount, "the key's open rooms", call, err)
 	if err != nil {
 		return nil, err
 	}
@@ -363,7 +370,7 @@ type newRoom struct {
 	Window                                                              callrules.JoinWindow
 }
 
-func (s *Store) createRoom(ctx context.Context, owner string, n newRoom, versionTime time.Time) error {
+func (s *Store) createRoom(ctx context.Context, owner, siteAccount string, n newRoom, versionTime time.Time) error {
 	args := map[string]any{
 		"messageProtocol":     callrules.MessageProtocol,
 		"historyPending":      true,
@@ -406,25 +413,25 @@ func (s *Store) createRoom(ctx context.Context, owner string, n newRoom, version
 		args["usageConfig"], args["usageOperation"], args["usageDigest"], args["usageReservedCents"], args["usageMeter"] = n.UsageConfig, n.UsageOperation, n.UsageDigest, n.UsageReservedCents, n.UsageMeter
 	}
 	call, err := langparser.RenderCall("createCallsRoom", args)
-	return s.writeAs(ctx, owner, absent(roomConcept, n.ID), "the room", call, err)
+	return s.writeAs(ctx, owner, siteAccount, absent(roomConcept, n.ID), "the room", call, err)
 }
 
 // countJoin writes a room's join window, against the version it was read at.
-func (s *Store) countJoin(ctx context.Context, owner string, prior roomRow, w callrules.JoinWindow, versionTime time.Time) error {
+func (s *Store) countJoin(ctx context.Context, owner, siteAccount string, prior roomRow, w callrules.JoinWindow, versionTime time.Time) error {
 	call, err := langparser.RenderCall("updateCallsRoom", map[string]any{
 		"roomId":              prior.ID,
 		"joinWindowStartedAt": versionStamp(w.StartedAt),
 		"joinWindowCount":     w.Count,
 		"versionTime":         versionStamp(versionTime),
 	})
-	return s.writeAs(ctx, owner, at(roomConcept, prior.ID, prior.Version), "the room's join count", call, err)
+	return s.writeAs(ctx, owner, siteAccount, at(roomConcept, prior.ID, prior.Version), "the room's join count", call, err)
 }
 
 // updateRoom writes the named fields of a room -- its lock, its host seat, when its host
 // left, its end -- against the version it was read at. Times are passed as time.Time and
 // stamped here; an empty string clears an optional time, the concept's convention for "no
 // value".
-func (s *Store) updateRoom(ctx context.Context, owner string, prior roomRow, fields map[string]any, versionTime time.Time) error {
+func (s *Store) updateRoom(ctx context.Context, owner, siteAccount string, prior roomRow, fields map[string]any, versionTime time.Time) error {
 	args := map[string]any{"roomId": prior.ID, "versionTime": versionStamp(versionTime)}
 	for name, value := range fields {
 		if stamp, isTime := value.(time.Time); isTime {
@@ -438,7 +445,7 @@ func (s *Store) updateRoom(ctx context.Context, owner string, prior roomRow, fie
 		}
 	}
 	call, err := langparser.RenderCall("updateCallsRoom", args)
-	return s.writeAs(ctx, owner, at(roomConcept, prior.ID, prior.Version), "the room", call, err)
+	return s.writeAs(ctx, owner, siteAccount, at(roomConcept, prior.ID, prior.Version), "the room", call, err)
 }
 
 // ---------------------------------------------------------------------------
@@ -514,9 +521,9 @@ func seatFromRow(r map[string]any) seatRow {
 	}
 }
 
-func (s *Store) seatByID(ctx context.Context, owner, seatID string) (*seatRow, error) {
+func (s *Store) seatByID(ctx context.Context, owner, siteAccount, seatID string) (*seatRow, error) {
 	call, err := langparser.RenderCall("callsSeatById", map[string]any{"id": memql.BareShortId(seatID)})
-	rows, err := s.readAs(ctx, owner, "the seat", call, err)
+	rows, err := s.readAs(ctx, owner, siteAccount, "the seat", call, err)
 	if err != nil || len(rows) == 0 {
 		return nil, err
 	}
@@ -526,9 +533,9 @@ func (s *Store) seatByID(ctx context.Context, owner, seatID string) (*seatRow, e
 
 // seatsForRoom is every seat of one room, as the site's owner, ordered by id so a
 // decision over them is the same whichever replica makes it.
-func (s *Store) seatsForRoom(ctx context.Context, owner, roomID string) ([]seatRow, error) {
+func (s *Store) seatsForRoom(ctx context.Context, owner, siteAccount, roomID string) ([]seatRow, error) {
 	call, err := langparser.RenderCall("callsSeatsForRoom", map[string]any{"roomId": memql.BareShortId(roomID)})
-	rows, err := s.readAs(ctx, owner, "the room's seats", call, err)
+	rows, err := s.readAs(ctx, owner, siteAccount, "the room's seats", call, err)
 	if err != nil {
 		return nil, err
 	}
@@ -550,7 +557,7 @@ type newSeat struct {
 	JoinedAt                                                       time.Time
 }
 
-func (s *Store) createSeat(ctx context.Context, owner string, n newSeat, versionTime time.Time) error {
+func (s *Store) createSeat(ctx context.Context, owner, siteAccount string, n newSeat, versionTime time.Time) error {
 	args := map[string]any{
 		"historyPending":    n.KeyID != "" && !n.JoinedAt.IsZero(),
 		"seatId":            n.ID,
@@ -587,12 +594,12 @@ func (s *Store) createSeat(ctx context.Context, owner string, n newSeat, version
 		args["keyId"] = n.KeyID
 	}
 	call, err := langparser.RenderCall("createCallsSeat", args)
-	return s.writeAs(ctx, owner, absent(seatConcept, n.ID), "the seat", call, err)
+	return s.writeAs(ctx, owner, siteAccount, absent(seatConcept, n.ID), "the seat", call, err)
 }
 
 // updateSeat writes the named fields of a seat, against the version it was read at.
 // Times are passed as time.Time and stamped here.
-func (s *Store) updateSeat(ctx context.Context, owner string, prior seatRow, fields map[string]any, versionTime time.Time) error {
+func (s *Store) updateSeat(ctx context.Context, owner, siteAccount string, prior seatRow, fields map[string]any, versionTime time.Time) error {
 	args := map[string]any{"seatId": prior.ID, "versionTime": versionStamp(versionTime)}
 	for name, value := range fields {
 		if stamp, isTime := value.(time.Time); isTime {
@@ -606,7 +613,7 @@ func (s *Store) updateSeat(ctx context.Context, owner string, prior seatRow, fie
 		}
 	}
 	call, err := langparser.RenderCall("updateCallsSeat", args)
-	return s.writeAs(ctx, owner, at(seatConcept, prior.ID, prior.Version), "the seat", call, err)
+	return s.writeAs(ctx, owner, siteAccount, at(seatConcept, prior.ID, prior.Version), "the seat", call, err)
 }
 
 // ---------------------------------------------------------------------------
@@ -648,7 +655,7 @@ type newQueueEntry struct {
 	EnqueuedAt                        time.Time
 }
 
-func (s *Store) createQueueEntry(ctx context.Context, owner string, n newQueueEntry, versionTime time.Time) error {
+func (s *Store) createQueueEntry(ctx context.Context, owner, siteAccount string, n newQueueEntry, versionTime time.Time) error {
 	args := map[string]any{
 		"queueEntryId": n.ID,
 		"siteId":       n.SiteID,
@@ -664,12 +671,12 @@ func (s *Store) createQueueEntry(ctx context.Context, owner string, n newQueueEn
 		args["keyId"] = n.KeyID
 	}
 	call, err := langparser.RenderCall("createCallsQueueEntry", args)
-	return s.writeAs(ctx, owner, absent(queueEntryConcept, n.ID), "the queue entry", call, err)
+	return s.writeAs(ctx, owner, siteAccount, absent(queueEntryConcept, n.ID), "the queue entry", call, err)
 }
 
 // updateQueueEntry writes an entry's status, its last poll, or both (a zero time and an
 // empty status are left as they are), against the version it was read at.
-func (s *Store) updateQueueEntry(ctx context.Context, owner string, prior queueEntryRow, status string, lastPollAt, versionTime time.Time) error {
+func (s *Store) updateQueueEntry(ctx context.Context, owner, siteAccount string, prior queueEntryRow, status string, lastPollAt, versionTime time.Time) error {
 	args := map[string]any{"queueEntryId": prior.ID, "versionTime": versionStamp(versionTime)}
 	if status != "" {
 		args["status"] = status
@@ -678,7 +685,7 @@ func (s *Store) updateQueueEntry(ctx context.Context, owner string, prior queueE
 		args["lastPollAt"] = versionStamp(lastPollAt)
 	}
 	call, err := langparser.RenderCall("updateCallsQueueEntry", args)
-	return s.writeAs(ctx, owner, at(queueEntryConcept, prior.ID, prior.Version), "the queue entry", call, err)
+	return s.writeAs(ctx, owner, siteAccount, at(queueEntryConcept, prior.ID, prior.Version), "the queue entry", call, err)
 }
 
 // ---------------------------------------------------------------------------
@@ -934,9 +941,9 @@ func placeInLine(live []callrules.QueueEntry, entry callrules.QueueEntry) int {
 }
 
 // queueEntriesForRoom is every queue entry of one room, as the site's owner.
-func (s *Store) queueEntriesForRoom(ctx context.Context, owner, roomID string) ([]queueEntryRow, error) {
+func (s *Store) queueEntriesForRoom(ctx context.Context, owner, siteAccount, roomID string) ([]queueEntryRow, error) {
 	call, err := langparser.RenderCall("callsQueueEntriesForRoom", map[string]any{"roomId": memql.BareShortId(roomID)})
-	rows, err := s.readAs(ctx, owner, "the room's queue entries", call, err)
+	rows, err := s.readAs(ctx, owner, siteAccount, "the room's queue entries", call, err)
 	if err != nil {
 		return nil, err
 	}

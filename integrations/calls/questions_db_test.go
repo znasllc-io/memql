@@ -40,7 +40,7 @@ func questionRequest(t *testing.T, cw *callWorld, session callrules.Session, run
 	t.Helper()
 	held, _, e := cw.svc.session(context.Background(), cw.ref, session.Token, cw.clock.Now())
 	require.NoError(t, e)
-	seat, room, e := cw.svc.seatAndRoom(context.Background(), cw.ref.OwnerUserID, held)
+	seat, room, e := cw.svc.seatAndRoom(context.Background(), cw.ref.OwnerUserID, cw.ref.AccountID, held)
 	require.NoError(t, e)
 	q := &callrules.QuestionRequest{RoomID: room.ID, Identity: seat.Identity, RunID: run.ID, IdempotencyKey: op, Text: text}
 	if action == "question_submit" {
@@ -111,12 +111,12 @@ func TestQuestionsPrivateSelectionTerminalAndExactReplay(t *testing.T) {
 	require.NoError(t, e)
 	require.Equal(t, "withdrawn", withdrawn.QuestionReceipt.Status)
 	require.Nil(t, withdrawn.Questions.Selected)
-	saved, e := cw.svc.store.question(ctx, cw.ref.OwnerUserID, own.ID)
+	saved, e := cw.svc.store.question(ctx, cw.ref.OwnerUserID, cw.ref.AccountID, own.ID)
 	require.NoError(t, e)
 	require.Empty(t, saved.Body)
 	require.EqualValues(t, 3, saved.Revision)
 	require.Empty(t, cw.media.mutes())
-	state, e := cw.svc.store.workflowState(ctx, cw.ref.OwnerUserID, workflowStateID(cw.ref.SiteID, "run", start.Call.ID))
+	state, e := cw.svc.store.workflowState(ctx, cw.ref.OwnerUserID, cw.ref.AccountID, workflowStateID(cw.ref.SiteID, "run", start.Call.ID))
 	require.NoError(t, e)
 	require.Equal(t, run.Revision, state.Run.Revision)
 }
@@ -282,7 +282,7 @@ func TestQuestionsCommittedReplyLossReplaysOneVersionAndNoTextReceipts(t *testin
 	require.Equal(t, 1, versions)
 	require.NoError(t, cw.db.QueryRowContext(ctx, `SELECT count(*) FROM "MemoryNodes" WHERE concept<>? AND payload::text LIKE ?`, questionConcept, "%benign unique private question fixture 349%").Scan(&otherCopies))
 	require.Zero(t, otherCopies)
-	row, e := cw.svc.store.question(ctx, cw.owner, out.QuestionReceipt.ID)
+	row, e := cw.svc.store.question(ctx, cw.owner, "", out.QuestionReceipt.ID)
 	require.NoError(t, e)
 	metadata, e := json.Marshal(row.State)
 	require.NoError(t, e)
@@ -334,9 +334,9 @@ func TestQuestionsSelectionRechecksAuthorSession(t *testing.T) {
 			require.NoError(t, e)
 			switch mode {
 			case "expired":
-				require.NoError(t, cw.svc.store.updateAccountSession(ctx, cw.owner, held, map[string]any{"expiresAt": versionStamp(cw.clock.Now())}, cw.clock.Now()))
+				require.NoError(t, cw.svc.store.updateAccountSession(ctx, cw.owner, "", held, map[string]any{"expiresAt": versionStamp(cw.clock.Now())}, cw.clock.Now()))
 			case "logged_out":
-				require.NoError(t, cw.svc.store.updateAccountSession(ctx, cw.owner, held, map[string]any{"endedAt": versionStamp(cw.clock.Now())}, cw.clock.Now()))
+				require.NoError(t, cw.svc.store.updateAccountSession(ctx, cw.owner, "", held, map[string]any{"endedAt": versionStamp(cw.clock.Now())}, cw.clock.Now()))
 			case "reentered":
 				require.NoError(t, cw.svc.Leave(ctx, guest))
 				_, _, e = cw.svc.Join(ctx, cw.ref, &guest, callrules.JoinBody{Token: start.Call.GuestToken, Name: "Returned", Confirm: confirmed})
@@ -418,7 +418,7 @@ func TestQuestionsAgentHostSelectsHumanWithoutBorrowingItsGrant(t *testing.T) {
 	grant.RoomIDs = []string{run.RoomID}
 	grant.SkillVersions = []callrules.SkillVersionAuthority{{SkillID: run.DefinitionID, Version: run.DefinitionVersion}}
 	_, id := delegationTestGrant(t, cw, key, grant)
-	d, e := cw.svc.store.delegation(ctx, cw.owner, id)
+	d, e := cw.svc.store.delegation(ctx, cw.owner, "", id)
 	require.NoError(t, e)
 	agent := context.WithValue(ctx, agentCallContext{}, id)
 	agent = context.WithValue(agent, agentApprovalContext{}, delegationApprovalDigest(d))
@@ -470,7 +470,7 @@ func TestQuestionsNativeCursorPagesAndVisibleRevisionBinding(t *testing.T) {
 	host := *key.result.Session
 	submitted, e := cw.svc.Workflow(ctx, cw.ref, host.Token, questionRequest(t, cw, host, run, "question_submit", "paging-seed", "Benign question paging fixture"))
 	require.NoError(t, e)
-	original, e := cw.svc.store.question(ctx, cw.owner, submitted.QuestionReceipt.ID)
+	original, e := cw.svc.store.question(ctx, cw.owner, "", submitted.QuestionReceipt.ID)
 	require.NoError(t, e)
 	// Bounded synthetic previous-admission inventory exercises actual engine cursors.
 	for i := range 24 {
@@ -479,7 +479,7 @@ func TestQuestionsNativeCursorPagesAndVisibleRevisionBinding(t *testing.T) {
 		q.AuthorKeyID = callrules.HistoryDigest(nil, "fixture-key", fmt.Sprint(i/10))[:32]
 		q.AuthorAdmission = callrules.HistoryDigest(nil, "fixture-admission", fmt.Sprint(i))
 		q.Version = time.Time{}
-		require.NoError(t, cw.svc.store.saveQuestion(ctx, cw.owner, &q, cw.clock.Now()))
+		require.NoError(t, cw.svc.store.saveQuestion(ctx, cw.owner, "", &q, cw.clock.Now()))
 	}
 	first := questionRead(t, cw, host, run)
 	require.Len(t, first.Items, 20)
@@ -669,7 +669,7 @@ func TestQuestionsCrossReplicaRetrySelectionAndLaggingClock(t *testing.T) {
 		require.NotNil(t, view.Questions.Selected, "%s on replica A does not see the selection made on replica B", name)
 		require.Equal(t, text, view.Questions.Selected.Text)
 	}
-	stored, e := cw.svc.store.question(ctx, cw.owner, retried.QuestionReceipt.ID)
+	stored, e := cw.svc.store.question(ctx, cw.owner, "", retried.QuestionReceipt.ID)
 	require.NoError(t, e)
 	require.Len(t, stored.State.Operations, 2)
 	require.False(t, stored.State.Operations[1].At.Before(stored.State.Operations[0].At), "the stored journal runs backwards")

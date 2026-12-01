@@ -10,7 +10,7 @@ import (
 )
 
 func (s *Service) dispatchCommerce(ctx context.Context, site callrules.SiteRef, token, key, id string, c CommerceConfig) error {
-	v, err := s.store.commerceState(memql.ContextWithFreshRead(ctx), site.OwnerUserID, site.SiteID, key)
+	v, err := s.store.commerceState(memql.ContextWithFreshRead(ctx), site.OwnerUserID, site.AccountID, site.SiteID, key)
 	if err != nil {
 		return err
 	}
@@ -21,7 +21,7 @@ func (s *Service) dispatchCommerce(ctx context.Context, site callrules.SiteRef, 
 	if o == nil || !o.DispatchClaimed || o.Status != "dispatching" {
 		return allowanceUnavailable()
 	}
-	host, err := s.store.publicHost(ctx, site.OwnerUserID, site.SiteID)
+	host, err := s.store.publicHost(ctx, site.OwnerUserID, site.AccountID, site.SiteID)
 	if err != nil {
 		return err
 	}
@@ -48,7 +48,7 @@ func (s *Service) dispatchCommerce(ctx context.Context, site callrules.SiteRef, 
 	return s.applyCommerceVerification(ctx, site, key, id, out, false)
 }
 func (s *Service) refreshCommerce(ctx context.Context, site callrules.SiteRef, key, id string, c CommerceConfig) error {
-	v, err := s.store.commerceState(memql.ContextWithFreshRead(ctx), site.OwnerUserID, site.SiteID, key)
+	v, err := s.store.commerceState(memql.ContextWithFreshRead(ctx), site.OwnerUserID, site.AccountID, site.SiteID, key)
 	if err != nil {
 		return err
 	}
@@ -98,7 +98,7 @@ func (s *Service) changeCommerce(ctx context.Context, site callrules.SiteRef, ke
 	}
 	defer release()
 	fresh := memql.ContextWithFreshRead(ctx)
-	v, err := s.store.commerceState(fresh, site.OwnerUserID, site.SiteID, key)
+	v, err := s.store.commerceState(fresh, site.OwnerUserID, site.AccountID, site.SiteID, key)
 	if err != nil {
 		return err
 	}
@@ -112,7 +112,7 @@ func (s *Service) changeCommerce(ctx context.Context, site callrules.SiteRef, ke
 	if err = change(v, o); err != nil {
 		return err
 	}
-	return s.store.saveCommerce(fresh, site.OwnerUserID, v, s.now())
+	return s.store.saveCommerce(fresh, site.OwnerUserID, site.AccountID, v, s.now())
 }
 func (s *Service) markCommerceUnknown(ctx context.Context, site callrules.SiteRef, key, id string) {
 	// Failure to write unknown leaves dispatching, which has the same conservative
@@ -196,6 +196,15 @@ func (s *Service) applyCommerceVerification(ctx context.Context, site callrules.
 		o.ProviderID = out.ID
 		o.URL = out.URL
 		if !authoritative && !verificationPending(o.Status) {
+			return nil
+		}
+		// Age does not decrease, and a passed check is kept for good. Didit's
+		// default document monitoring ("Reject expired") sends "Kyc Expired" when
+		// the person's ID document itself reaches its expiry date, which says
+		// nothing about their age. On a verified account it changes nothing: not
+		// the proof, and not the operation's own status, so no new paid check is
+		// asked for. Only a decline after Didit's own review withdraws a result.
+		if mapped := verificationStatus(out.Status); mapped == "recheck_required" && v.Adult.Status == "verified" {
 			return nil
 		}
 		o.Status = verificationStatus(out.Status)

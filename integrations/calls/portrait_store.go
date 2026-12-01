@@ -30,17 +30,17 @@ func portraitFromRow(row map[string]any) (*portraitRow, error) {
 	}
 	return p, nil
 }
-func (s *Store) portrait(ctx context.Context, owner, id string) (*portraitRow, error) {
+func (s *Store) portrait(ctx context.Context, owner, siteAccount, id string) (*portraitRow, error) {
 	call, err := langparser.RenderCall("callsPortraitById", map[string]any{"id": id})
-	rows, err := s.readAs(auth.ContextWithInternalOrigin(ctx), owner, "agent portrait", call, err)
+	rows, err := s.readAs(auth.ContextWithInternalOrigin(ctx), owner, siteAccount, "agent portrait", call, err)
 	if err != nil || len(rows) == 0 {
 		return nil, err
 	}
 	return portraitFromRow(rows[0])
 }
-func (s *Store) portraits(ctx context.Context, owner, site, key string) ([]*portraitRow, error) {
+func (s *Store) portraits(ctx context.Context, owner, siteAccount, site, key string) ([]*portraitRow, error) {
 	call, err := langparser.RenderCall("callsPortraitsForKey", map[string]any{"siteId": site, "keyId": key})
-	rows, err := s.readCompleteOwnerPage(auth.ContextWithInternalOrigin(ctx), owner, "account portraits", call, err)
+	rows, err := s.readCompleteOwnerPage(auth.ContextWithInternalOrigin(ctx), owner, siteAccount, "account portraits", call, err)
 	if err != nil {
 		return nil, err
 	}
@@ -54,7 +54,7 @@ func (s *Store) portraits(ctx context.Context, owner, site, key string) ([]*port
 	}
 	return out, nil
 }
-func (s *Store) savePortrait(ctx context.Context, owner string, p *portraitRow, now time.Time) error {
+func (s *Store) savePortrait(ctx context.Context, owner, siteAccount string, p *portraitRow, now time.Time) error {
 	if p.Status == "" {
 		p.Status = "active"
 	}
@@ -64,7 +64,7 @@ func (s *Store) savePortrait(ctx context.Context, owner string, p *portraitRow, 
 	if !p.Version.IsZero() {
 		fence = at(portraitConcept, p.ID, p.Version)
 	}
-	err = s.writeAs(auth.ContextWithInternalOrigin(ctx), owner, fence, "agent portrait", call, err)
+	err = s.writeAs(auth.ContextWithInternalOrigin(ctx), owner, siteAccount, fence, "agent portrait", call, err)
 	if err == nil {
 		p.Version = version
 	}
@@ -82,14 +82,14 @@ func (p *portraitRow) available() bool { return p != nil && (p.Status == "" || p
 // readCompleteOwnerPage refuses truncated bounded inventories. Cleanup and asset
 // limits cannot treat a lower operator MaxResults ceiling as proof of absence.
 // It clears inherited cursors and preserves the existing private owner authority.
-func (s *Store) readCompleteOwnerPage(ctx context.Context, owner, what, call string, rendered error) ([]map[string]any, error) {
+func (s *Store) readCompleteOwnerPage(ctx context.Context, owner, siteAccount, what, call string, rendered error) ([]map[string]any, error) {
 	if rendered != nil {
 		return nil, quietly("calls: render "+what, rendered)
 	}
 	if s == nil || s.engine == nil {
 		return nil, errNoEngine
 	}
-	owned, ok := rowsAs(ctx, owner)
+	owned, ok := rowsAs(ctx, owner, siteAccount)
 	if !ok {
 		return nil, errNoOwner
 	}

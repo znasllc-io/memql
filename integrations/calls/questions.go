@@ -77,7 +77,7 @@ func (s *Service) workflowQuestions(ctx context.Context, site callrules.SiteRef,
 		return none, e
 	}
 	q := req.Question
-	firstSeat, firstRoom, e := s.seatAndRoom(ctx, site.OwnerUserID, first)
+	firstSeat, firstRoom, e := s.seatAndRoom(ctx, site.OwnerUserID, site.AccountID, first)
 	if e != nil {
 		return none, e
 	}
@@ -96,7 +96,7 @@ func (s *Service) workflowQuestions(ctx context.Context, site callrules.SiteRef,
 	reviewerKey := ""
 	if grant := agentContextGrant(ctx); grant != "" {
 		if admissionID := seatAgentAdmissionID(firstSeat.AgentData); admissionID != "" {
-			journal, e := s.store.agentAdmissions(ctx, site.OwnerUserID, firstRoom.ID)
+			journal, e := s.store.agentAdmissions(ctx, site.OwnerUserID, site.AccountID, firstRoom.ID)
 			if e != nil {
 				return none, e
 			}
@@ -119,7 +119,7 @@ func (s *Service) workflowQuestions(ctx context.Context, site callrules.SiteRef,
 	var selectionTarget *questionRow
 	if req.Action == "question_select" {
 		if g := agentContextGrant(ctx); g != "" {
-			d, e := s.store.delegation(ctx, site.OwnerUserID, g)
+			d, e := s.store.delegation(ctx, site.OwnerUserID, site.AccountID, g)
 			if e != nil {
 				return none, e
 			}
@@ -127,7 +127,7 @@ func (s *Service) workflowQuestions(ctx context.Context, site callrules.SiteRef,
 				return none, accountRefusal("questions_host_required")
 			}
 		}
-		selectionTarget, e = s.store.question(ctx, site.OwnerUserID, q.ID)
+		selectionTarget, e = s.store.question(ctx, site.OwnerUserID, site.AccountID, q.ID)
 		if e != nil {
 			return none, e
 		}
@@ -169,7 +169,7 @@ func (s *Service) workflowQuestions(ctx context.Context, site callrules.SiteRef,
 	if !deadline.IsZero() && !s.now().Before(deadline) {
 		return none, accountRefusal("questions_admission_changed")
 	}
-	v, e := s.store.workflowState(ctx, site.OwnerUserID, workflowStateID(site.SiteID, "run", room.ID))
+	v, e := s.store.workflowState(ctx, site.OwnerUserID, site.AccountID, workflowStateID(site.SiteID, "run", room.ID))
 	if e != nil {
 		return none, e
 	}
@@ -180,7 +180,7 @@ func (s *Service) workflowQuestions(ctx context.Context, site callrules.SiteRef,
 	a.actor = callrules.HistoryDigest(pepper, "question-actor", site.SiteID, held.KeyID, held.ID, a.admission)
 	a.budget = callrules.HistoryDigest(pepper, "question-budget", site.SiteID, held.KeyID)
 	if g := agentContextGrant(ctx); g != "" {
-		a.grant, e = s.store.delegation(ctx, site.OwnerUserID, g)
+		a.grant, e = s.store.delegation(ctx, site.OwnerUserID, site.AccountID, g)
 		if e != nil {
 			return none, e
 		}
@@ -189,7 +189,7 @@ func (s *Service) workflowQuestions(ctx context.Context, site callrules.SiteRef,
 		}
 	}
 	if selectionTarget != nil {
-		current, e := s.store.question(ctx, site.OwnerUserID, selectionTarget.ID)
+		current, e := s.store.question(ctx, site.OwnerUserID, site.AccountID, selectionTarget.ID)
 		if e != nil {
 			return none, e
 		}
@@ -197,7 +197,7 @@ func (s *Service) workflowQuestions(ctx context.Context, site callrules.SiteRef,
 			return none, accountRefusal("questions_revision_conflict")
 		}
 	}
-	rows, e := s.store.questionInventory(ctx, site.OwnerUserID, site.SiteID, room.ID)
+	rows, e := s.store.questionInventory(ctx, site.OwnerUserID, site.AccountID, site.SiteID, room.ID)
 	if e != nil {
 		return none, e
 	}
@@ -207,7 +207,7 @@ func (s *Service) workflowQuestions(ctx context.Context, site callrules.SiteRef,
 			return none, e
 		}
 		none.QuestionReceipt = receipt
-		rows, e = s.store.questionInventory(ctx, site.OwnerUserID, site.SiteID, room.ID)
+		rows, e = s.store.questionInventory(ctx, site.OwnerUserID, site.AccountID, site.SiteID, room.ID)
 		if e != nil {
 			return callrules.WorkflowResult{ServerNow: s.now()}, e
 		}
@@ -224,7 +224,8 @@ func (s *Service) workflowQuestions(ctx context.Context, site callrules.SiteRef,
 	return none, nil
 }
 func (s *Service) questionAvailability(ctx context.Context, site callrules.SiteRef, a questionActor) string {
-	if e := s.workflowEntitlement(ctx, site, a.room); e != nil {
+	// The run's pinned definition decides the account check (workflowEntitlement).
+	if e := s.workflowEntitlement(ctx, site, a.room, &a.run.Definition); e != nil {
 		return "questions_insights_required"
 	}
 	if a.run.Status != "running" && a.run.Status != "paused" {
@@ -267,7 +268,7 @@ func (s *Service) questionProjection(ctx context.Context, site callrules.SiteRef
 			if out.Selected != nil {
 				return nil, accountRefusal("questions_unavailable")
 			}
-			full, e := s.store.question(ctx, site.OwnerUserID, q.ID)
+			full, e := s.store.question(ctx, site.OwnerUserID, site.AccountID, q.ID)
 			if e != nil {
 				return nil, e
 			}
@@ -299,7 +300,7 @@ func (s *Service) questionProjection(ctx context.Context, site callrules.SiteRef
 	if continued {
 		cursor = request.Cursor
 	}
-	page, next, e := s.store.questionPage(ctx, site.OwnerUserID, ids, cursor)
+	page, next, e := s.store.questionPage(ctx, site.OwnerUserID, site.AccountID, ids, cursor)
 	if e != nil {
 		return nil, e
 	}
@@ -359,7 +360,7 @@ func (s *Service) questionMutate(ctx context.Context, site callrules.SiteRef, to
 			q.State.GrantID = a.grant.ID
 			q.State.ApprovalDigest = delegationApprovalDigest(a.grant)
 			if guest, ok := ctx.Value(guestAgentContext{}).(guestAgentContext); ok {
-				journal, e := s.store.agentAdmissions(ctx, site.OwnerUserID, a.room.ID)
+				journal, e := s.store.agentAdmissions(ctx, site.OwnerUserID, site.AccountID, a.room.ID)
 				if e != nil {
 					return nil, e
 				}
@@ -398,7 +399,7 @@ func (s *Service) questionMutate(ctx context.Context, site callrules.SiteRef, to
 		if !questionActive(q) {
 			return nil, accountRefusal("questions_terminal")
 		}
-		full, e := s.store.question(ctx, site.OwnerUserID, q.ID)
+		full, e := s.store.question(ctx, site.OwnerUserID, site.AccountID, q.ID)
 		if e != nil {
 			return nil, e
 		}
@@ -465,7 +466,7 @@ func (s *Service) questionMutate(ctx context.Context, site callrules.SiteRef, to
 	if e := s.questionCurrentActor(ctx, site, token, a.session, a.seat, a.room, req.Action); e != nil {
 		return nil, e
 	}
-	if e := s.store.saveQuestion(ctx, site.OwnerUserID, q, now); e != nil {
+	if e := s.store.saveQuestion(ctx, site.OwnerUserID, site.AccountID, q, now); e != nil {
 		return nil, e
 	}
 	return &callrules.QuestionReceipt{ID: q.ID, Revision: q.Revision, Status: q.Status}, nil
@@ -475,14 +476,14 @@ func (s *Service) questionMutate(ctx context.Context, site callrules.SiteRef, to
 // Selection holds author and reviewer authority gates alongside the room gate.
 func (s *Service) questionAuthorAllowed(ctx context.Context, site callrules.SiteRef, room roomRow, q *questionRow) error {
 	ctx = memql.ContextWithFreshRead(workflowEffectContext{ctx})
-	held, e := s.store.sessionByID(ctx, site.OwnerUserID, q.State.SessionID)
+	held, e := s.store.sessionByID(ctx, site.OwnerUserID, site.AccountID, q.State.SessionID)
 	if e != nil {
 		return e
 	}
 	if !held.usable(s.now()) || held.SiteID != site.SiteID || held.KeyID != q.AuthorKeyID || held.SeatID != q.State.SeatID || held.CredentialID != q.State.CredentialID || held.RoomID != room.ID {
 		return callrules.ErrNoSession
 	}
-	author, e := s.store.seatByID(ctx, site.OwnerUserID, q.State.SeatID)
+	author, e := s.store.seatByID(ctx, site.OwnerUserID, site.AccountID, q.State.SeatID)
 	if e != nil {
 		return e
 	}
@@ -494,7 +495,7 @@ func (s *Service) questionAuthorAllowed(ctx context.Context, site callrules.Site
 		ctx = context.WithValue(ctx, agentApprovalContext{}, q.State.ApprovalDigest)
 		ctx = context.WithValue(ctx, agentScopeContext{}, "questions")
 		if q.State.GuestAdmissionID != "" {
-			j, e := s.store.agentAdmissions(ctx, site.OwnerUserID, room.ID)
+			j, e := s.store.agentAdmissions(ctx, site.OwnerUserID, site.AccountID, room.ID)
 			if e != nil {
 				return e
 			}

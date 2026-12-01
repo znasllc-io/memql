@@ -95,7 +95,7 @@ func TestWorkflowResourcesDatabaseExactLeaseSourceAndExplicitRenewal(t *testing.
 	require.Contains(t, r.Blockers, "bound_resource_lease_unavailable")
 	require.Equal(t, pinned, r.ResourceBindings["display"], "replacement publication cannot silently satisfy an old visit")
 	require.Contains(t, r.AllowedActions, "resume", "the authoritative UI must expose the explicit lease check")
-	room, err := cw.svc.store.roomByID(ctx, cw.ref.OwnerUserID, start.Call.ID)
+	room, err := cw.svc.store.roomByID(ctx, cw.ref.OwnerUserID, cw.ref.AccountID, start.Call.ID)
 	require.NoError(t, err)
 	require.NoError(t, cw.svc.workflowPinResourceLeases(ctx, cw.ref, *room, r, r.NodeID))
 	require.Equal(t, pinned, r.ResourceBindings["display"], "ordinary branch/step navigation preserves the shared slot")
@@ -259,7 +259,7 @@ func TestWorkflowResourcesDatabaseTariffAndExpiredFundingRemainRequired(t *testi
 	workflowDo(t, cw, k, callrules.WorkflowRequest{Action: "publish", Definition: &d, IdempotencyKey: "publish-no-resource-tariff"})
 	_, err := cw.svc.Workflow(ctx, cw.ref, k.result.Session.Token, callrules.WorkflowRequest{Action: "start", SkillID: d.ID, Version: 1, ResourceBindings: workflowResourceRefsFor(source), IdempotencyKey: "refuse-no-resource-tariff"})
 	require.Equal(t, "resource_tariff_required", callrules.ReasonOf(err))
-	room, err := cw.svc.store.roomByID(ctx, cw.ref.OwnerUserID, start.Call.ID)
+	room, err := cw.svc.store.roomByID(ctx, cw.ref.OwnerUserID, cw.ref.AccountID, start.Call.ID)
 	require.NoError(t, err)
 	cfg, err := decodeUsageConfig(room.UsageConfig)
 	require.NoError(t, err)
@@ -268,9 +268,9 @@ func TestWorkflowResourcesDatabaseTariffAndExpiredFundingRemainRequired(t *testi
 	cfg.Insights = false
 	cfg.RateVersion = callrules.PreviewRateVersion
 	family.UsageConfig = encodeUsageConfig(cfg)
-	require.Equal(t, "workflow_family_unavailable", callrules.ReasonOf(cw.svc.workflowEntitlement(ctx, cw.ref, family)))
+	require.Equal(t, "workflow_family_unavailable", callrules.ReasonOf(cw.svc.workflowEntitlement(ctx, cw.ref, family, nil)))
 	room.FundingDeadline = cw.clock.Now()
-	require.Equal(t, "workflow_call_deadline", callrules.ReasonOf(cw.svc.workflowEntitlement(ctx, cw.ref, *room)))
+	require.Equal(t, "workflow_call_deadline", callrules.ReasonOf(cw.svc.workflowEntitlement(ctx, cw.ref, *room, nil)))
 }
 
 func TestWorkflowResourcesDatabaseMuteClaimRechecksStoppedTargetLease(t *testing.T) {
@@ -294,9 +294,9 @@ func TestWorkflowResourcesDatabaseMuteClaimRechecksStoppedTargetLease(t *testing
 	cw.media.setPresent(start.Call.ID, host, person(pub.Identity, MediaTrack{SID: "source-screen", Source: "screen_share"}))
 	held, _, err := cw.svc.session(ctx, cw.ref, k.result.Session.Token, cw.clock.Now())
 	require.NoError(t, err)
-	seat, room, err := cw.svc.seatAndRoom(ctx, cw.ref.OwnerUserID, held)
+	seat, room, err := cw.svc.seatAndRoom(ctx, cw.ref.OwnerUserID, cw.ref.AccountID, held)
 	require.NoError(t, err)
-	v, err := cw.svc.store.workflowState(ctx, cw.ref.OwnerUserID, workflowStateID(cw.ref.SiteID, "run", start.Call.ID))
+	v, err := cw.svc.store.workflowState(ctx, cw.ref.OwnerUserID, cw.ref.AccountID, workflowStateID(cw.ref.SiteID, "run", start.Call.ID))
 	require.NoError(t, err)
 	req := workflowCommand(r, "end_turn_mute", "reviewed-resource-effect")
 	require.NoError(t, cw.svc.workflowPrepareMute(ctx, cw.ref, k.result.Session.Token, *held, *seat, *room, v, req))

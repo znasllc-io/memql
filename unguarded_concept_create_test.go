@@ -113,12 +113,19 @@ func TestNoUnguardedDirectToStoreConceptCreate(t *testing.T) {
 		// executor would use another connection and break that invariant. Its
 		// closed writer (accountAccessWriter.appendRow, in its own file so every
 		// account-access writer shares it) accepts only
-		// account/user/group/membership/invitation; native operations compose
-		// payloads after the account authority checks, never caller-selected
-		// concepts or raw payloads. The store independently enforces the owner
-		// and approval invariants. account_access_db_test and
+		// account/user/group/membership/invitation, and the audit row of an
+		// operation that records itself in its own transaction; native
+		// operations compose payloads after the account authority checks, never
+		// caller-selected concepts or raw payloads. The store independently
+		// enforces the owner and approval invariants. account_access_db_test and
 		// client_accounts_db_test cover stale callers, peer escalation, failed
 		// batch rollback, concurrent transfers, and ordinary-writer bypasses.
+		//
+		// The cluster owner's placement of a person in no account
+		// (account_placement.go) is a person's change too: checked against the
+		// current actor and the primary owner the rows name, and against the
+		// person still being in no account, under the same lock, and it moves
+		// the account's revision. account_placement_db_test covers it.
 		//
 		// The writer also has two callers with NO ACTING PERSON, so no current
 		// actor to check and no revision to fence on: the creator's place in a

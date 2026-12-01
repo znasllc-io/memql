@@ -742,7 +742,9 @@ func (w *Worker) rowMessageOutcome(ctx context.Context, row map[string]any) (str
 	if owner == "" {
 		return "", "", errors.New("the message's sending identity could not be read")
 	}
-	actor := auth.ContextWithInternalOrigin(memql.ContextWithFreshRead(w.ownerActorContext(ctx, owner)))
+	// Marked for the delivery's account like every borrow of the package; the
+	// receipt read below is its owner's own row, so the mark changes nothing here.
+	actor := auth.ContextWithInternalOrigin(memql.ContextWithFreshRead(w.ownerActorContext(ctx, owner, str(row, "accountId"))))
 	// Direct callers can carry a canonical user id; deferred workers borrow
 	// its bare form. Older receipts hash the spelling the sending actor carried.
 	// Read both: a definite refusal under one must not hide an unknown hand-over

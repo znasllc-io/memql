@@ -65,7 +65,8 @@ func TestCommercePurchaseFirstReuseAndReplica(t *testing.T) {
 	require.False(t, pending.Account.CanHost)
 	paid := commerceDo(t, cw, k, callrules.AccountRequest{Action: "mock_checkout_complete", OperationID: pending.Lifecycle.Checkout.ID, Outcome: "paid", TesterCode: testTesterCode})
 	require.EqualValues(t, 1000, *paid.Account.BalanceCents)
-	require.False(t, paid.Account.CanHost)
+	// Ordinary hosting works on the 18+ declaration, before any age check.
+	require.True(t, paid.Account.CanHost)
 	replay := commerceDo(t, cw, k, callrules.AccountRequest{Action: "mock_checkout_complete", OperationID: pending.Lifecycle.Checkout.ID, Outcome: "paid", TesterCode: testTesterCode})
 	require.EqualValues(t, 1000, *replay.Account.BalanceCents)
 	v := commerceBeginVerification(t, cw, k, "commerce-verification-001")
@@ -181,27 +182,47 @@ func TestCommerceUnverifiedCallAndOldFundingCannotBypass(t *testing.T) {
 	commercePurchase(t, cw, k, "commerce-buy-no-proof")
 	_, err := cw.svc.Account(ctx, cw.ref, k.result.Session.Token, topupRequest(k, 1000, "commerce-old-topup"))
 	require.ErrorContains(t, err, "checkout_required")
+	// An unverified account hosts an ordinary call: the check is for agents,
+	// booking pages, family calls and sources, not for hosting.
 	q := meteredQuote(t, cw, k, 2, 60)
-	_, err = cw.svc.Start(ctx, *k.result.Session, callrules.StartBody{Name: "Host", Confirm: confirmed, QuoteID: q.QuoteID, IdempotencyKey: "commerce-no-adult-start"})
-	require.ErrorContains(t, err, "adult_verification_required")
-	require.Empty(t, cw.rowsOf(roomConcept))
-	require.Empty(t, cw.media.rooms(), "adult proof is checked before any media effect")
+	start, err := cw.svc.Start(ctx, *k.result.Session, callrules.StartBody{Name: "Host", Confirm: confirmed, QuoteID: q.QuoteID, IdempotencyKey: "commerce-no-adult-start"})
+	require.NoError(t, err)
+	require.NotEmpty(t, start.Call.ID)
 }
-func TestCommerceCheckoutCapacityReservedBeforePurchase(t *testing.T) {
-	// Sandbox keeps the hold: a real hosted checkout can still be paid. Mock mode
-	// holds nothing (TestCommerceMockCheckoutBeginHoldsNoVerificationSlot).
-	cw, one, c, _ := commerceSandboxFixture(t, "commerce-checkout-cap")
-	if cw == nil {
-		return
+
+// Credit never needs an age check, so a checkout prices no check and holds no
+// check slot (memql-callkey docs/design/2026-11-29-age-check-scope.md, "Engine
+// changes" item 5). Starting a check keeps its own capacity rules
+// (TestCommerceFreshnessCashAndConcurrentVerificationCapacity).
+func TestCommerceCheckoutHoldsNoAgeCheck(t *testing.T) {
+	for _, mode := range []string{"sandbox", "mock"} {
+		t.Run(mode, func(t *testing.T) {
+			var cw *callWorld
+			var one accountTestKey
+			var c *CommerceConfig
+			if mode == "sandbox" {
+				cw, one, c, _ = commerceSandboxFixture(t, "commerce-checkout-nohold-"+mode)
+			} else {
+				cw, one, c = commerceFixture(t, "commerce-checkout-nohold-"+mode)
+			}
+			if cw == nil {
+				return
+			}
+			two := accountRegister(t, cw, newSoftwareAuthenticator(t))
+			c.MaxPendingVerifications = 1
+			commerceDo(t, cw, one, callrules.AccountRequest{Action: "checkout_begin", AmountCents: 1000, IdempotencyKey: "commerce-hold-first", AdultDeclared: true, TermsAccepted: true})
+			_, err := cw.svc.Account(context.Background(), cw.ref, two.result.Session.Token, &callrules.AccountRequest{Action: "checkout_begin", AccountID: two.result.Account.AccountID, AmountCents: 1000, IdempotencyKey: "commerce-hold-second", AdultDeclared: true, TermsAccepted: true})
+			require.NoError(t, err)
+			for _, k := range []accountTestKey{one, two} {
+				state, err := cw.svc.store.commerceState(context.Background(), cw.owner, "", cw.site, k.result.Account.AccountID)
+				require.NoError(t, err)
+				op := state.latest("checkout")
+				require.NotNil(t, op)
+				require.Zero(t, op.CostCents, "a checkout prices no age check")
+				require.True(t, op.CapacityUntil.IsZero(), "a checkout holds no age-check slot")
+			}
+		})
 	}
-	two := accountRegister(t, cw, newSoftwareAuthenticator(t))
-	c.MaxPendingVerifications = 1
-	commerceDo(t, cw, one, callrules.AccountRequest{Action: "checkout_begin", AmountCents: 1000, IdempotencyKey: "commerce-hold-first", AdultDeclared: true, TermsAccepted: true})
-	_, err := cw.svc.Account(context.Background(), cw.ref, two.result.Session.Token, &callrules.AccountRequest{Action: "checkout_begin", AccountID: two.result.Account.AccountID, AmountCents: 1000, IdempotencyKey: "commerce-hold-blocked", AdultDeclared: true, TermsAccepted: true})
-	require.ErrorContains(t, err, "verification_capacity")
-	// The verification hold of an unpaid checkout lasts 15 minutes.
-	cw.clock.Advance(15 * time.Minute)
-	commerceDo(t, cw, two, callrules.AccountRequest{Action: "checkout_begin", AmountCents: 1000, IdempotencyKey: "commerce-hold-second", AdultDeclared: true, TermsAccepted: true})
 }
 
 // Provider interfaces are faked only at the HTTP boundary. The real DSL store,
@@ -228,10 +249,10 @@ func TestCommerceUnknownCreateWebhookRecoveryAndStrictAge(t *testing.T) {
 	// Migrate only this TEST fixture to the sandbox mode with a trusted prior
 	// test purchase. Production mode changes are refused by validateMode.
 	ctx := context.Background()
-	v, err := cw.svc.store.commerceState(ctx, cw.owner, cw.site, k.result.Account.AccountID)
+	v, err := cw.svc.store.commerceState(ctx, cw.owner, "", cw.site, k.result.Account.AccountID)
 	require.NoError(t, err)
 	v.Mode = providers.Sandbox
-	require.NoError(t, cw.svc.store.saveCommerce(ctx, cw.owner, v, cw.clock.Now()))
+	require.NoError(t, cw.svc.store.saveCommerce(ctx, cw.owner, "", v, cw.clock.Now()))
 	c.Mode = providers.Sandbox
 	fake := &commerceFakeVerification{err: providers.ErrOutcomeUnknown}
 	c.Verifications = fake
@@ -242,7 +263,7 @@ func TestCommerceUnknownCreateWebhookRecoveryAndStrictAge(t *testing.T) {
 	_, err = cw.svc.Account(ctx, cw.ref, k.result.Session.Token, req)
 	require.NoError(t, err)
 	require.Equal(t, 1, fake.creates)
-	state, err := cw.svc.store.commerceState(ctx, cw.owner, cw.site, k.result.Account.AccountID)
+	state, err := cw.svc.store.commerceState(ctx, cw.owner, "", cw.site, k.result.Account.AccountID)
 	require.NoError(t, err)
 	op := state.latest("verification")
 	fake.result = providers.Verification{ID: "provider_recovered_session", AccountID: k.result.Account.AccountID, OperationID: op.ID, Status: "Approved"}
@@ -264,7 +285,7 @@ func TestCommerceUnknownCreateWebhookRecoveryAndStrictAge(t *testing.T) {
 	require.False(t, errors.Is(err, providers.ErrOutcomeUnknown))
 	// A late create timeout cannot replace an already-reconciled approval.
 	cw.svc.markCommerceUnknown(ctx, cw.ref, k.result.Account.AccountID, op.ID)
-	state, err = cw.svc.store.commerceState(ctx, cw.owner, cw.site, k.result.Account.AccountID)
+	state, err = cw.svc.store.commerceState(ctx, cw.owner, "", cw.site, k.result.Account.AccountID)
 	require.NoError(t, err)
 	require.Equal(t, "approved", state.latest("verification").Status)
 	// An older in-flight approval cannot undo an authoritative underage result.
@@ -276,7 +297,7 @@ func TestCommerceUnknownCreateWebhookRecoveryAndStrictAge(t *testing.T) {
 	fake.result.Adult18 = true
 	fake.result.Underage = false
 	require.NoError(t, cw.svc.ReconcileCommerceProviderEvent(ctx, cw.ref, "didit", event))
-	state, err = cw.svc.store.commerceState(ctx, cw.owner, cw.site, k.result.Account.AccountID)
+	state, err = cw.svc.store.commerceState(ctx, cw.owner, "", cw.site, k.result.Account.AccountID)
 	require.NoError(t, err)
 	require.Equal(t, "blocked", state.Adult.Status)
 }
@@ -308,7 +329,7 @@ func TestCommercePaidFactSurvivesInterruptedCredit(t *testing.T) {
 	_, err := service.Account(ctx, cw.ref, k.result.Session.Token, &callrules.AccountRequest{Action: "mock_checkout_complete", AccountID: k.result.Account.AccountID, OperationID: pending.Lifecycle.Checkout.ID, Outcome: "paid", TesterCode: testTesterCode})
 	require.Error(t, err)
 	require.True(t, broken.failed)
-	state, err := cw.svc.store.commerceState(ctx, cw.owner, cw.site, k.result.Account.AccountID)
+	state, err := cw.svc.store.commerceState(ctx, cw.owner, "", cw.site, k.result.Account.AccountID)
 	require.NoError(t, err)
 	require.EqualValues(t, 1000, state.PaidCents)
 	require.Equal(t, "paid", state.latest("checkout").Status)
@@ -325,7 +346,7 @@ func TestCommerceRefundRetainsAdultProofAndStopsSpend(t *testing.T) {
 	}
 	commerceVerified(t, cw, k)
 	ctx := context.Background()
-	state, err := cw.svc.store.commerceState(ctx, cw.owner, cw.site, k.result.Account.AccountID)
+	state, err := cw.svc.store.commerceState(ctx, cw.owner, "", cw.site, k.result.Account.AccountID)
 	require.NoError(t, err)
 	o := state.latest("checkout")
 	out := providers.Checkout{ID: "cs_test_refund", AccountID: k.result.Account.AccountID, OperationID: o.ID, AmountCents: o.AmountCents, Currency: "usd", Paid: true, PaymentID: "pi_refund", Refunded: true}
@@ -337,7 +358,7 @@ func TestCommerceRefundRetainsAdultProofAndStopsSpend(t *testing.T) {
 	require.Equal(t, "payment_review_required", answer.Lifecycle.BlockingReason)
 	out.Refunded = false // A late paid read cannot undo an observed refund.
 	require.NoError(t, cw.svc.applyCommerceCheckout(ctx, cw.ref, k.result.Account.AccountID, o.ID, out))
-	state, err = cw.svc.store.commerceState(ctx, cw.owner, cw.site, k.result.Account.AccountID)
+	state, err = cw.svc.store.commerceState(ctx, cw.owner, "", cw.site, k.result.Account.AccountID)
 	require.NoError(t, err)
 	require.EqualValues(t, 1000, state.PaidCents)
 	require.Equal(t, "refunded", state.latest("checkout").Status)
@@ -351,7 +372,7 @@ func TestCommerceApprovedProofHasNoArbitraryAnnualExpiry(t *testing.T) {
 	commerceVerified(t, cw, k)
 	cw.clock.Advance(5 * 365 * 24 * time.Hour)
 	require.NoError(t, cw.svc.commerceAdultAllowed(context.Background(), cw.ref, k.result.Account.AccountID))
-	state, err := cw.svc.store.commerceState(context.Background(), cw.owner, cw.site, k.result.Account.AccountID)
+	state, err := cw.svc.store.commerceState(context.Background(), cw.owner, "", cw.site, k.result.Account.AccountID)
 	require.NoError(t, err)
 	attempts, _, _ := state.verificationCosts()
 	require.Equal(t, 1, attempts)

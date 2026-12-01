@@ -33,7 +33,7 @@ func (s *Service) observationParty(ctx context.Context, room roomRow, seat seatR
 		}
 		p.GrantID, p.ApprovalDigest = binding.GrantID, binding.ApprovalDigest
 		if admission := seatAgentAdmissionID(seat.AgentData); admission != "" {
-			j, e := s.store.agentAdmissions(ctx, room.OwnerUserID, room.ID)
+			j, e := s.store.agentAdmissions(ctx, room.OwnerUserID, room.AccountID, room.ID)
 			if e != nil {
 				return p, e
 			}
@@ -72,7 +72,7 @@ type observationAuthority struct {
 }
 
 func (s *Service) observationAuthority(ctx context.Context, room roomRow) (*observationAuthority, error) {
-	seats, e := s.store.seatsForRoom(ctx, room.OwnerUserID, room.ID)
+	seats, e := s.store.seatsForRoom(ctx, room.OwnerUserID, room.AccountID, room.ID)
 	if e != nil {
 		return nil, e
 	}
@@ -115,7 +115,7 @@ func (a *observationAuthority) allowed(p observationParty) bool {
 	s := a.service
 	ctx := memql.ContextWithFreshRead(workflowEffectContext{a.ctx})
 	if p.SessionID != "" {
-		held, e := s.store.sessionByID(ctx, a.room.OwnerUserID, p.SessionID)
+		held, e := s.store.sessionByID(ctx, a.room.OwnerUserID, a.room.AccountID, p.SessionID)
 		if e != nil || !held.usable(s.now()) || held.SiteID != a.room.SiteID || held.RoomID != a.room.ID || held.SeatID != p.SeatID || held.KeyID != p.KeyID || held.CredentialID != p.CredentialID {
 			return false
 		}
@@ -125,7 +125,7 @@ func (a *observationAuthority) allowed(p observationParty) bool {
 		if len(seat.AgentData) > 4096 || json.Unmarshal([]byte(seat.AgentData), &binding) != nil || binding.GrantID != p.GrantID || binding.ApprovalDigest != p.ApprovalDigest {
 			return false
 		}
-		d, e := s.store.delegation(ctx, a.room.OwnerUserID, p.GrantID)
+		d, e := s.store.delegation(ctx, a.room.OwnerUserID, a.room.AccountID, p.GrantID)
 		if e != nil || d == nil || d.SiteID != a.room.SiteID || d.KeyID != p.KeyID || delegationApprovalDigest(d) != p.ApprovalDigest || !slices.Contains(d.State.Request.Scopes, "observations") || !d.State.RevokedAt.IsZero() || !s.now().Before(d.State.Request.ExpiresAt) {
 			return false
 		}
@@ -139,7 +139,7 @@ func (a *observationAuthority) allowed(p observationParty) bool {
 		ctx = context.WithValue(ctx, agentCallContext{}, p.GrantID)
 		ctx = context.WithValue(ctx, agentApprovalContext{}, p.ApprovalDigest)
 		if admission := seatAgentAdmissionID(seat.AgentData); admission != "" {
-			j, e := s.store.agentAdmissions(ctx, a.room.OwnerUserID, a.room.ID)
+			j, e := s.store.agentAdmissions(ctx, a.room.OwnerUserID, a.room.AccountID, a.room.ID)
 			if e != nil {
 				return false
 			}
@@ -149,7 +149,7 @@ func (a *observationAuthority) allowed(p observationParty) bool {
 			}
 			ctx = context.WithValue(ctx, guestAgentContext{}, guestAgentContext{RoomID: a.room.ID, RequestID: v.ID, GrantID: v.GrantID, ApprovalDigest: v.ApprovalDigest, AdmissionKey: v.AdmissionKey})
 		}
-		if s.commerceAdultAllowed(ctx, callrules.SiteRef{SiteID: a.room.SiteID, OwnerUserID: a.room.OwnerUserID}, p.KeyID) != nil || s.agentSeatAllowed(ctx, a.room, seat) != nil {
+		if s.commerceAdultAllowed(ctx, callrules.SiteRef{SiteID: a.room.SiteID, OwnerUserID: a.room.OwnerUserID, AccountID: a.room.AccountID}, p.KeyID) != nil || s.agentSeatAllowed(ctx, a.room, seat) != nil {
 			return false
 		}
 	}
@@ -245,7 +245,7 @@ func (s *Service) workflowObservations(ctx context.Context, site callrules.SiteR
 	if e != nil {
 		return out, e
 	}
-	seat, room, e := s.seatAndRoom(ctx, site.OwnerUserID, held)
+	seat, room, e := s.seatAndRoom(ctx, site.OwnerUserID, site.AccountID, held)
 	if e != nil {
 		return out, e
 	}
@@ -263,13 +263,13 @@ func (s *Service) workflowObservations(ctx context.Context, site callrules.SiteR
 	if actor.GrantID != agentContextGrant(ctx) || actor.ApprovalDigest != agentContextApproval(ctx) {
 		return out, accountRefusal("observations_admission_changed")
 	}
-	j, e := s.store.observationState(ctx, site.OwnerUserID, site.SiteID, room.ID)
+	j, e := s.store.observationState(ctx, site.OwnerUserID, site.AccountID, site.SiteID, room.ID)
 	if e != nil {
 		return out, e
 	}
 	parties := []observationParty{actor}
 	if req.Action == "observation_request" {
-		seats, e := s.store.seatsForRoom(ctx, site.OwnerUserID, room.ID)
+		seats, e := s.store.seatsForRoom(ctx, site.OwnerUserID, site.AccountID, room.ID)
 		if e != nil {
 			return out, e
 		}
@@ -307,7 +307,7 @@ func (s *Service) workflowObservations(ctx context.Context, site callrules.SiteR
 	if current.ID != held.ID || current.RoomID != room.ID || current.SeatID != seat.ID || current.CredentialID != held.CredentialID {
 		return out, accountRefusal("observations_admission_changed")
 	}
-	room, e = s.store.roomByID(ctx, site.OwnerUserID, room.ID)
+	room, e = s.store.roomByID(ctx, site.OwnerUserID, site.AccountID, room.ID)
 	if e != nil {
 		return out, e
 	}
@@ -321,7 +321,7 @@ func (s *Service) workflowObservations(ctx context.Context, site callrules.SiteR
 	if !a.allowed(actor) {
 		return out, accountRefusal("observations_admission_changed")
 	}
-	j, e = s.store.observationState(ctx, site.OwnerUserID, site.SiteID, room.ID)
+	j, e = s.store.observationState(ctx, site.OwnerUserID, site.AccountID, site.SiteID, room.ID)
 	if e != nil {
 		return out, e
 	}
@@ -381,7 +381,7 @@ func (s *Service) workflowObservations(ctx context.Context, site callrules.SiteR
 			return out, accountRefusal("observations_limit")
 		}
 		if actor.GrantID != "" {
-			d, e := s.store.delegation(ctx, site.OwnerUserID, actor.GrantID)
+			d, e := s.store.delegation(ctx, site.OwnerUserID, site.AccountID, actor.GrantID)
 			if e != nil {
 				return out, e
 			}
@@ -476,7 +476,7 @@ func (s *Service) workflowObservations(ctx context.Context, site callrules.SiteR
 		packet := callrules.ObservationPacket{Protocol: callrules.ObservationProtocol, EventID: receipt.EventID, RoomID: room.ID, PermissionID: p.ID, Revision: p.Revision, Observer: p.Observer.ObservationPerson, Subject: p.Subject.ObservationPerson, Purpose: p.Purpose, Text: q.Text, PublishedAt: s.now().Unix(), ExpiresAt: minTime(s.now().Add(30*time.Second), p.ExpiresAt).Unix()}
 		payload, _ = json.Marshal(packet)
 		for _, budget := range []struct{ kind, id string }{{"server", room.MediaServerID}, {"room", room.ID}} {
-			delay, e := s.store.takeMessageRate(ctx, site.OwnerUserID, budget.kind, budget.id, int64(len(payload)*len(recipients)), s.now())
+			delay, e := s.store.takeMessageRate(ctx, site.OwnerUserID, site.AccountID, budget.kind, budget.id, int64(len(payload)*len(recipients)), s.now())
 			if e != nil {
 				return out, e
 			}
@@ -488,7 +488,7 @@ func (s *Service) workflowObservations(ctx context.Context, site callrules.SiteR
 		p.PublishedAt = now
 	}
 	p.Operations = append(p.Operations, observationOperation{Key: q.IdempotencyKey, Digest: digest, Actor: actorID, Action: req.Action, Receipt: receipt, At: now})
-	if e = s.store.saveObservation(ctx, site.OwnerUserID, j, now); e != nil {
+	if e = s.store.saveObservation(ctx, site.OwnerUserID, site.AccountID, j, now); e != nil {
 		return out, e
 	}
 	if publisher != nil {

@@ -127,7 +127,7 @@ func (s *Service) workflowAgentAllowed(ctx context.Context, site callrules.SiteR
 	if !agent {
 		return nil
 	}
-	d, err := s.store.delegation(ctx, site.OwnerUserID, grantID)
+	d, err := s.store.delegation(ctx, site.OwnerUserID, site.AccountID, grantID)
 	if err != nil {
 		return err
 	}
@@ -147,7 +147,7 @@ func (s *Service) workflowAgentVersionAllowed(ctx context.Context, site callrule
 	if !agent || WorkflowScope(req.Action) != "skills_control" {
 		return nil
 	}
-	d, err := s.store.delegation(memql.ContextWithFreshRead(ctx), site.OwnerUserID, grantID)
+	d, err := s.store.delegation(memql.ContextWithFreshRead(ctx), site.OwnerUserID, site.AccountID, grantID)
 	if err != nil {
 		return err
 	}
@@ -168,6 +168,22 @@ func (s *Service) workflowAgentVersionAllowed(ctx context.Context, site callrule
 		return accountRefusal("delegation_room_scope")
 	}
 	return nil
+}
+
+// workflowEffectiveDefinitions copies defs for a response, each reporting its
+// effective age-check requirement (callrules.WithEffectiveAdultVerification).
+// The catalog and stored library versions are copied, never rewritten: the
+// published-version digests stay as they are, and a version saved before the
+// field existed is reported as its structure requires.
+func workflowEffectiveDefinitions(defs []callrules.WorkflowDefinition) []callrules.WorkflowDefinition {
+	if defs == nil {
+		return nil
+	}
+	out := make([]callrules.WorkflowDefinition, len(defs))
+	for i, d := range defs {
+		out[i] = callrules.WithEffectiveAdultVerification(d)
+	}
+	return out
 }
 
 func (s *Service) workflowLibrary(ctx context.Context, site callrules.SiteRef, token string, req callrules.WorkflowRequest) (callrules.WorkflowResult, error) {
@@ -191,22 +207,28 @@ func (s *Service) workflowLibrary(ctx context.Context, site callrules.SiteRef, t
 		return out, err
 	}
 	if req.Action == "catalog" {
-		out.Catalog, err = workflowCatalog()
-		return out, err
+		catalog, err := workflowCatalog()
+		if err != nil {
+			return out, err
+		}
+		out.Catalog = workflowEffectiveDefinitions(catalog)
+		return out, nil
 	}
 	if req.Action == "validate" || req.Action == "simulate" {
 		if req.Definition == nil {
 			return out, callrules.ErrInvalid
 		}
-		out.Issues = callrules.ValidateWorkflow(*req.Definition)
+		// Judge the bytes a save would store (below), so validate predicts save.
+		d := callrules.WithEffectiveAdultVerification(*req.Definition)
+		out.Issues = callrules.ValidateWorkflow(d)
 		if req.Action == "simulate" && len(out.Issues) == 0 {
-			sim := callrules.SimulateWorkflow(*req.Definition)
+			sim := callrules.SimulateWorkflow(d)
 			out.Simulation = &sim
 		}
 		return out, nil
 	}
 	sid := workflowStateID(site.SiteID, "library", h.row.KeyID)
-	v, err := s.store.workflowState(ctx, site.OwnerUserID, sid)
+	v, err := s.store.workflowState(ctx, site.OwnerUserID, site.AccountID, sid)
 	if err != nil {
 		return out, err
 	}
@@ -216,7 +238,7 @@ func (s *Service) workflowLibrary(ctx context.Context, site callrules.SiteRef, t
 	if v.SiteID != site.SiteID || v.KeyID != h.row.KeyID || v.Kind != "library" {
 		return out, accountRefusal("workflow_state_unavailable")
 	}
-	out.Definitions = v.Definitions
+	out.Definitions = workflowEffectiveDefinitions(v.Definitions)
 	if req.Action == "list" {
 		return out, nil
 	}
@@ -238,7 +260,7 @@ func (s *Service) workflowLibrary(ctx context.Context, site callrules.SiteRef, t
 		}
 		for i := len(v.Definitions) - 1; i >= 0; i-- {
 			if v.Definitions[i].ID == target && v.Definitions[i].Revision == revision {
-				d := v.Definitions[i]
+				d := callrules.WithEffectiveAdultVerification(v.Definitions[i])
 				out.Definition = &d
 				break
 			}
@@ -249,6 +271,14 @@ func (s *Service) workflowLibrary(ctx context.Context, site callrules.SiteRef, t
 	if d.ID == "" {
 		d.ID = id.NewShortId()
 	}
+	// The saved or published version stores the effective age-check requirement
+	// (memql-callkey docs/design/2026-11-29-age-check-scope.md, decision 4): a
+	// supervisor step or a source slot sets the field whatever the author sent, so
+	// the stored definition says what the engine enforces. The gates recompute it
+	// from the structure anyway (callrules.WorkflowNeedsAdultVerification); this is
+	// the record. Set before validation, so the 128 KiB bound is judged on the
+	// bytes that are stored and loading the library never refuses them.
+	d = callrules.WithEffectiveAdultVerification(d)
 	out.Issues = callrules.ValidateWorkflow(d)
 	if len(out.Issues) > 0 {
 		return out, nil
@@ -299,11 +329,11 @@ func (s *Service) workflowLibrary(ctx context.Context, site callrules.SiteRef, t
 	if err = s.workflowAgentAllowed(ctx, site, h.row.KeyID, req.Action); err != nil {
 		return out, err
 	}
-	if err = s.store.saveWorkflow(ctx, site.OwnerUserID, v, s.now()); err != nil {
+	if err = s.store.saveWorkflow(ctx, site.OwnerUserID, site.AccountID, v, s.now()); err != nil {
 		return out, err
 	}
 	out.Definition = &d
-	out.Definitions = v.Definitions
+	out.Definitions = workflowEffectiveDefinitions(v.Definitions)
 	return out, nil
 }
 
@@ -312,7 +342,7 @@ func (s *Service) workflowDefinition(ctx context.Context, site callrules.SiteRef
 	if err != nil {
 		return callrules.WorkflowDefinition{}, err
 	}
-	v, err := s.store.workflowState(ctx, site.OwnerUserID, workflowStateID(site.SiteID, "library", key))
+	v, err := s.store.workflowState(ctx, site.OwnerUserID, site.AccountID, workflowStateID(site.SiteID, "library", key))
 	if err != nil {
 		return callrules.WorkflowDefinition{}, err
 	}
@@ -429,11 +459,11 @@ func (s *Service) workflowRunCommand(ctx context.Context, site callrules.SiteRef
 	// Reconciliation only needs to discover the room once. The native
 	// dispatchers still claim and recheck their actions under their own gates.
 	if reconcile && req.Action == "snapshot" && held.RoomID != "" {
-		if err = s.workflowReconcileMute(ctx, site.OwnerUserID, workflowStateID(site.SiteID, "run", held.RoomID)); err != nil {
+		if err = s.workflowReconcileMute(ctx, site.OwnerUserID, site.AccountID, workflowStateID(site.SiteID, "run", held.RoomID)); err != nil {
 			return out, err
 		}
 	}
-	seat, room, err := s.seatAndRoom(ctx, site.OwnerUserID, held)
+	seat, room, err := s.seatAndRoom(ctx, site.OwnerUserID, site.AccountID, held)
 	if err != nil {
 		return out, err
 	}
@@ -462,7 +492,7 @@ func (s *Service) workflowRunCommand(ctx context.Context, site callrules.SiteRef
 	}
 	held, seat, room = actor.session, actor.seat, actor.room
 	sid := workflowStateID(site.SiteID, "run", room.ID)
-	v, err := s.store.workflowState(ctx, site.OwnerUserID, sid)
+	v, err := s.store.workflowState(ctx, site.OwnerUserID, site.AccountID, sid)
 	if err != nil {
 		return out, err
 	}
@@ -524,7 +554,7 @@ func (s *Service) workflowRunCommand(ctx context.Context, site callrules.SiteRef
 	}
 	if v.Run != nil {
 		if changed {
-			if err = s.store.saveWorkflow(ctx, site.OwnerUserID, v, s.now()); err != nil {
+			if err = s.store.saveWorkflow(ctx, site.OwnerUserID, site.AccountID, v, s.now()); err != nil {
 				return out, err
 			}
 		}
@@ -574,7 +604,7 @@ func (s *Service) workflowRunCommand(ctx context.Context, site callrules.SiteRef
 			}
 			release()
 			release = func() {}
-			if err = s.workflowReconcileMute(ctx, site.OwnerUserID, sid); err != nil {
+			if err = s.workflowReconcileMute(ctx, site.OwnerUserID, site.AccountID, sid); err != nil {
 				return out, err
 			}
 			return s.workflowMuteResponse(ctx, site, token, req, held.ID)
@@ -618,11 +648,11 @@ func (s *Service) workflowRunCommand(ctx context.Context, site callrules.SiteRef
 			return out, reserveErr
 		}
 		if reserved && req.Action == "arm_turn_timer" {
-			s.scheduleWorkflowTurn(site.OwnerUserID, v)
+			s.scheduleWorkflowTurn(site.OwnerUserID, site.AccountID, v)
 		} else if reserved {
-			s.workflowDispatchMute(ctx, site.OwnerUserID, sid, workflowDigest(req))
+			s.workflowDispatchMute(ctx, site.OwnerUserID, site.AccountID, sid, workflowDigest(req))
 		}
-		if err = s.workflowReconcileMute(ctx, site.OwnerUserID, sid); err != nil {
+		if err = s.workflowReconcileMute(ctx, site.OwnerUserID, site.AccountID, sid); err != nil {
 			return out, err
 		}
 		return s.workflowMuteResponse(ctx, site, token, req, held.ID)
@@ -633,7 +663,7 @@ func (s *Service) workflowRunCommand(ctx context.Context, site callrules.SiteRef
 		// interrupted request must never leave the previous guidance running.
 		// Retrying this old revision cannot install a replacement without review.
 		workflowPauseForChange(v.Run, agent, now)
-		if err = s.store.saveWorkflow(ctx, site.OwnerUserID, v, now); err != nil {
+		if err = s.store.saveWorkflow(ctx, site.OwnerUserID, site.AccountID, v, now); err != nil {
 			return out, err
 		}
 		projected := s.workflowActorProjection(ctx, site, *room, *seat, v, now)
@@ -643,12 +673,16 @@ func (s *Service) workflowRunCommand(ctx context.Context, site callrules.SiteRef
 		if v.Run != nil && !workflowTerminal(v.Run) && req.Action == "start" {
 			return out, accountRefusal("workflow_already_running")
 		}
-		if err = s.workflowEntitlement(ctx, site, *room); err != nil {
-			return out, err
-		}
+		// The definition being started or changed decides the account check, so
+		// it is resolved first (a read with no effect); the check still comes
+		// before any resource check or binding and before the new run is written.
+		// A change has already committed its pause above, refused or not.
 		d, e := s.workflowDefinition(ctx, site, room.KeyID, req)
 		if e != nil {
 			return out, e
+		}
+		if err = s.workflowEntitlement(ctx, site, *room, &d); err != nil {
+			return out, err
 		}
 		resourceRefs := req.ResourceBindings
 		if req.Action == "start" && out.Binding != nil {
@@ -768,7 +802,8 @@ func (s *Service) workflowRunCommand(ctx context.Context, site callrules.SiteRef
 				if req.Action == "handoff" && agent {
 					return out, accountRefusal("workflow_human_handoff_required")
 				}
-				if err = s.workflowEntitlement(ctx, site, *room); err != nil {
+				// The run's pinned definition decides whether the paying account needs the full age check or only the host check; re-asked on every command so a proof withdrawn mid-run stops the next action.
+				if err = s.workflowEntitlement(ctx, site, *room, &r.Definition); err != nil {
 					return out, err
 				}
 				if err = s.workflowPinCurrentResources(ctx, site, *room, r, req.Action == "resume"); err != nil {
@@ -819,7 +854,8 @@ func (s *Service) workflowRunCommand(ctx context.Context, site callrules.SiteRef
 					workflowEvent(r, "acknowledged", "The assigned participant acknowledged this step.", now)
 				}
 			case "fallback":
-				if err = s.workflowEntitlement(ctx, site, *room); err != nil {
+				// The run's pinned definition decides whether the paying account needs the full age check or only the host check; re-asked on every command so a proof withdrawn mid-run stops the next action.
+				if err = s.workflowEntitlement(ctx, site, *room, &r.Definition); err != nil {
 					return out, err
 				}
 				target, e := workflowFallbackTarget(r, now)
@@ -848,7 +884,8 @@ func (s *Service) workflowRunCommand(ctx context.Context, site callrules.SiteRef
 				if r.Parallel != nil && req.Action == "next" && !workflowParallelJoined(r) {
 					return out, accountRefusal("workflow_parallel_join_required")
 				}
-				if err = s.workflowEntitlement(ctx, site, *room); err != nil {
+				// The run's pinned definition decides whether the paying account needs the full age check or only the host check; re-asked on every command so a proof withdrawn mid-run stops the next action.
+				if err = s.workflowEntitlement(ctx, site, *room, &r.Definition); err != nil {
 					return out, err
 				}
 				if !workflowAckReady(r) {
@@ -932,7 +969,10 @@ func (s *Service) workflowRunCommand(ctx context.Context, site callrules.SiteRef
 		return callrules.WorkflowResult{ServerNow: s.now()}, err
 	}
 	if slices.Contains([]string{"start", "change", "resume", "handoff", "next", "previous", "seek", "end_turn", "fallback", "evaluate_condition"}, req.Action) {
-		if err = s.workflowEntitlement(ctx, site, *room); err != nil {
+		// Asked again after the provider boundary above. v.Run is the run being
+		// committed (for start or change, the new one), so its pinned definition
+		// decides the account check.
+		if err = s.workflowEntitlement(ctx, site, *room, &v.Run.Definition); err != nil {
 			return out, err
 		}
 	}
@@ -940,7 +980,7 @@ func (s *Service) workflowRunCommand(ctx context.Context, site callrules.SiteRef
 	if err = s.workflowAgentVersionAllowed(ctx, site, held.KeyID, *room, req, v.Run); err != nil {
 		return out, err
 	}
-	if err = s.store.saveWorkflow(ctx, site.OwnerUserID, v, now); err != nil {
+	if err = s.store.saveWorkflow(ctx, site.OwnerUserID, site.AccountID, v, now); err != nil {
 		return out, err
 	}
 	projected := s.workflowActorProjection(ctx, site, *room, *seat, v, now)
@@ -979,7 +1019,7 @@ func (s *Service) readWorkflowActor(ctx context.Context, site callrules.SiteRef,
 	callReadPair(func() {
 		current, _, sessionErr = s.session(fresh, site, token, s.now())
 	}, func() {
-		member, currentRoom, membershipErr = s.seatAndRoom(fresh, site.OwnerUserID, &held)
+		member, currentRoom, membershipErr = s.seatAndRoom(fresh, site.OwnerUserID, site.AccountID, &held)
 	})
 	if sessionErr != nil {
 		return nil, sessionErr

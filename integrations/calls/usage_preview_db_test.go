@@ -111,24 +111,24 @@ func TestUsagePreviewRequiresOptInFundsAndClaimedKey(t *testing.T) {
 	_, err = cw.svc.Start(ctx, *k.result.Session, callrules.StartBody{Name: "Simulation disabled", Confirm: confirmed})
 	requireReason(t, err, callrules.ErrForbidden, "simulation_disabled")
 	enableUsagePreview(t, cw, 1)
-	wallet, err := cw.svc.simulatedWallet(ctx, cw.owner, cw.site, k.result.Account.KeyID)
+	wallet, err := cw.svc.simulatedWallet(ctx, cw.owner, "", cw.site, k.result.Account.KeyID)
 	require.NoError(t, err)
-	policy, _ := cw.svc.store.PolicyFor(ctx, cw.owner, cw.site)
+	policy, _ := cw.svc.store.PolicyFor(ctx, cw.owner, "", cw.site)
 	wrong := cw.ref
 	wrong.SiteID = "another-site"
 	eligible, err := cw.svc.usagePreviewEligible(ctx, wrong, k.result.Account.KeyID, wallet, policy)
 	require.NoError(t, err)
 	require.False(t, eligible)
 	// A guest key with no passkey cannot borrow somebody else's wallet eligibility.
-	key, err := cw.svc.store.keyByID(ctx, cw.owner, k.result.Account.KeyID)
+	key, err := cw.svc.store.keyByID(ctx, cw.owner, "", k.result.Account.KeyID)
 	require.NoError(t, err)
-	credentials, err := cw.svc.store.credentialsForKey(ctx, cw.owner, key.ID)
+	credentials, err := cw.svc.store.credentialsForKey(ctx, cw.owner, "", key.ID)
 	require.NoError(t, err)
 	require.NotEmpty(t, credentials)
 	// Revocation is tested through the same durable predicate used when an invited
 	// guest opens a scheduled preview without the payer's browser session.
 	for _, credential := range credentials {
-		require.NoError(t, cw.svc.store.updateCredential(ctx, cw.owner, credential, map[string]any{"revokedAt": cw.clock.Now()}, cw.clock.Now()))
+		require.NoError(t, cw.svc.store.updateCredential(ctx, cw.owner, "", credential, map[string]any{"revokedAt": cw.clock.Now()}, cw.clock.Now()))
 	}
 	eligible, err = cw.svc.usagePreviewEligible(ctx, cw.ref, key.ID, wallet, policy)
 	require.NoError(t, err)
@@ -171,7 +171,7 @@ func TestUsagePreviewScheduleAndStartSerializeAcrossReplicas(t *testing.T) {
 		}
 	}
 	require.Equal(t, 1, wins)
-	open, err := other.store.openRoomsForKey(ctx, cw.owner, host.KeyID)
+	open, err := other.store.openRoomsForKey(ctx, cw.owner, "", host.KeyID)
 	require.NoError(t, err)
 	require.Len(t, open, 1)
 	require.Equal(t, usagePreviewMode, open[0].FundingMode)
@@ -284,7 +284,7 @@ func TestUsagePreviewPreservesExistingPassRoomAndHostLeftCountdown(t *testing.T)
 	cw.advanceTo(view.CountdownEndsAt)
 	require.NoError(t, cw.svc.Reconcile(ctx))
 	require.Equal(t, callrules.EndReasonHostLeft, rowString(cw.row(roomConcept, started.Call.ID), "endReason"))
-	wallet, err := cw.svc.simulatedWallet(ctx, cw.owner, cw.site, k.result.Account.KeyID)
+	wallet, err := cw.svc.simulatedWallet(ctx, cw.owner, "", cw.site, k.result.Account.KeyID)
 	require.NoError(t, err)
 	require.EqualValues(t, 850, wallet.BalanceCents)
 }

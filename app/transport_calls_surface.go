@@ -5,9 +5,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/znasllc-io/memql/component/auth"
 	callstypes "github.com/znasllc-io/memql/component/calls"
-	langparser "github.com/znasllc-io/memql/component/language/parser"
 	"github.com/znasllc-io/memql/component/memql"
 	"github.com/znasllc-io/memql/component/server"
 	"github.com/znasllc-io/memql/integrations/calls"
@@ -88,9 +86,16 @@ func (a *callsEngineAdapter) Execute(ctx context.Context, query string) (any, er
 	return a.engine.Execute(ctx, query)
 }
 
-// SiteAsOwner resolves a site UNDER the named owner's own actor, as shopperSiteReader does:
-// v1:platform:site is composite-owner tier, so somebody who does not own it, and is not a
-// member of its organization, reads no row. A miss is (nil, nil).
+// RecordedAccountOfRow is the engine's own read of the account a row records, which
+// readSiteAsOwner asks when the site comes back empty under its owner.
+func (a *callsEngineAdapter) RecordedAccountOfRow(ctx context.Context, concept, id string) (string, bool, error) {
+	return a.engine.RecordedAccountOfRow(ctx, concept, id)
+}
+
+// SiteAsOwner resolves a site UNDER the named owner's own actor, through the read the three
+// public surfaces share (readSiteAsOwner): a row whose own owner is not the stamped person
+// is no site, so a member of the site's account, whom the tier's account arm admits, is not
+// taken for its owner. A miss is (nil, nil).
 //
 // UNSTAMPED, because this read IS the check on the edge's stamp: internal origin would be
 // the engine's escape for trusted Go, and would let the stamp name anybody.
@@ -100,30 +105,17 @@ func (a *callsEngineAdapter) Execute(ctx context.Context, query string) (any, er
 // handed to a new owner, has to count from the next request rather than when an entry ages
 // out. THE ROW AND NOTHING ELSE: what the row is related to adds nothing to the decision.
 func (s *callsSurface) SiteAsOwner(ctx context.Context, siteID, owner string) (*server.CallsSite, error) {
-	siteID, owner = memql.BareShortId(strings.TrimSpace(siteID)), memql.BareShortId(strings.TrimSpace(owner))
-	if siteID == "" || owner == "" || s.engine == nil {
-		// A blank owner returns ctx unchanged from ContextWithUserActor, so this read would
-		// otherwise run as whoever the request happened to be.
-		return nil, nil
-	}
-	call, err := langparser.RenderCall("siteById", map[string]any{"siteId": siteID})
-	if err != nil {
+	row, _, err := readSiteAsOwner(ctx, s.engine, siteID, owner, freshRowsOnly)
+	if err != nil || row == nil {
+		// NOT AN ERROR when there is no row. A site this user cannot read gets what a
+		// stranger gets.
 		return nil, err
 	}
-	asOwner := memql.ContextWithRootsOnlyRead(memql.ContextWithFreshRead(auth.ContextWithUserActor(ctx, owner)))
-	result, err := s.engine.Execute(asOwner, "query "+call)
-	if err != nil {
-		return nil, err
-	}
-	rows := memql.MaterializeRows(result)
-	if len(rows) == 0 {
-		// NOT AN ERROR. A site this user cannot read gets what a stranger gets.
-		return nil, nil
-	}
-	return callsSiteFromRow(rows[0]), nil
+	return callsSiteFromRow(row), nil
 }
 
 // callsSiteFromRow projects a site row onto the four fields the handler decides on, and
+// the account the calls service marks its borrows of the owner with (calls.SiteRef), and
 // nothing else of it. Ids bare, because the handler compares them and hands them on.
 func callsSiteFromRow(row map[string]any) *server.CallsSite {
 	deployable, _ := row["packageDeployableName"].(string)
@@ -133,6 +125,7 @@ func callsSiteFromRow(row map[string]any) *server.CallsSite {
 	return &server.CallsSite{
 		ID:             accessBareField(row, "id"),
 		OwnerUserID:    accessBareField(row, "ownerUserId"),
+		AccountID:      accessBareField(row, "accountId"),
 		DeployableName: strings.TrimSpace(deployable),
 		Calls:          on,
 	}

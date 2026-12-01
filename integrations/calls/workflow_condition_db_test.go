@@ -55,7 +55,7 @@ func TestObservedDecisionUsesCurrentPresenterPublicationAndRefusesUnreadableInve
 			if test == "screen_shared" {
 				source = "screen_share"
 			}
-			guest, err := f.cw.svc.store.seatByID(ctx, f.cw.owner, f.guest.SeatID)
+			guest, err := f.cw.svc.store.seatByID(ctx, f.cw.owner, "", f.guest.SeatID)
 			require.NoError(t, err)
 			yesTrack := MediaTrack{SID: "video-1", Source: source}
 			other := person(f.start.Join.Identity, yesTrack)

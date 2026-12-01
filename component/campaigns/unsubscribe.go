@@ -176,7 +176,11 @@ func (handler *UnsubscribeHandler) servePost(rw http.ResponseWriter, r *http.Req
 	// resubscribe from lifting an opt-out that arrived after its consent read.
 	account, digest := payload.AccountID, payload.EmailDigest
 	if !payload.organizationBound || digest == "" {
-		recipient, _, err := h.store.RecipientByID(memql.ContextWithFreshRead(ownerActorContext(r.Context(), payload.OwnerUserID)), payload.RecipientID)
+		// This branch runs only for a link that signs no account (one that signs
+		// an account signs its mailbox's digest too), so this borrow is never
+		// marked: the limit of a legacy u2 link (ownerActorContext). The account
+		// is passed all the same, so the borrow says where its mark comes from.
+		recipient, _, err := h.store.RecipientByID(memql.ContextWithFreshRead(ownerActorContext(r.Context(), payload.OwnerUserID, payload.AccountID)), payload.RecipientID)
 		if err == nil {
 			if !payload.organizationBound {
 				account = recipient.AccountID
@@ -217,8 +221,13 @@ func (h *UnsubscribeHandler) suppress(ctx context.Context, payload UnsubscribePa
 
 // unsubscribeMailbox persists the signed mailbox suppression before converging
 // the membership. Preferences and RFC 8058 share the same authoritative path.
+//
+// The signer is borrowed marked for the account signed into the link, never
+// for the one a recipient read answers: a legacy u2 link names no account, so
+// its borrow is not marked, and a signer outside the recipient's account
+// cannot read the recipient to find one (TestALegacyLinkOfASenderOutsideIsNotMarked).
 func unsubscribeMailbox(ctx context.Context, store *Store, system func(context.Context) context.Context, now time.Time, payload UnsubscribePayload, source string) error {
-	ownerCtx := memql.ContextWithFreshRead(ownerActorContext(ctx, payload.OwnerUserID))
+	ownerCtx := memql.ContextWithFreshRead(ownerActorContext(ctx, payload.OwnerUserID, payload.AccountID))
 	recipient, found, readErr := store.RecipientByID(ownerCtx, payload.RecipientID)
 	account, digest := payload.AccountID, payload.EmailDigest
 	if !payload.organizationBound {
@@ -263,9 +272,11 @@ func unsubscribeMailbox(ctx context.Context, store *Store, system func(context.C
 }
 
 // ownerActorContext is the package-level twin of the worker's method, so
-// the handler does not need a Worker to borrow an identity.
-func ownerActorContext(ctx context.Context, ownerUserID string) context.Context {
-	return (&Worker{}).ownerActorContext(ctx, ownerUserID)
+// the handler does not need a Worker to borrow an identity. It delegates, so
+// the package still borrows and marks in one place (worker.go says who passes
+// which account).
+func ownerActorContext(ctx context.Context, ownerUserID, account string) context.Context {
+	return (&Worker{}).ownerActorContext(ctx, ownerUserID, account)
 }
 
 type unsubscribePage int

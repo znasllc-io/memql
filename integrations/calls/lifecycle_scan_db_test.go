@@ -21,7 +21,7 @@ func TestLifecycleWorkflowCursorPassesHeldAndBrokenRowsBeyondEngineCap(t *testin
 	run := workflowDo(t, cw, key, callrules.WorkflowRequest{Action: "start", SkillID: "working-session", Version: 1, IdempotencyKey: "lifecycle-workflow-start"}).Run
 	require.NotNil(t, run)
 	stateID := workflowStateID(cw.site, "run", started.Call.ID)
-	state, err := cw.svc.store.workflowState(ctx, cw.owner, stateID)
+	state, err := cw.svc.store.workflowState(ctx, cw.owner, "", stateID)
 	require.NoError(t, err)
 	seed := func(id string, state workflowState) {
 		data, err := json.Marshal(state)
@@ -57,16 +57,16 @@ func TestLifecycleWorkflowCursorPassesHeldAndBrokenRowsBeyondEngineCap(t *testin
 			require.Equal(t, "workflow_state_unavailable", callrules.ReasonOf(err))
 		}
 		if pass < 3 {
-			current, readErr := cw.svc.store.workflowState(memql.ContextWithFreshRead(ctx), cw.owner, dueID)
+			current, readErr := cw.svc.store.workflowState(memql.ContextWithFreshRead(ctx), cw.owner, "", dueID)
 			require.NoError(t, readErr)
 			require.Equal(t, "running", current.Run.Status)
 		}
 		copyService = *cw.svc
 	}
-	current, err := cw.svc.store.workflowState(memql.ContextWithFreshRead(ctx), cw.owner, dueID)
+	current, err := cw.svc.store.workflowState(memql.ContextWithFreshRead(ctx), cw.owner, "", dueID)
 	require.NoError(t, err)
 	require.Equal(t, "cancelled", current.Run.Status)
-	first, err := cw.svc.store.workflowState(memql.ContextWithFreshRead(ctx), cw.owner, fmt.Sprintf("scan-%s-%04d", cw.suffix, 0))
+	first, err := cw.svc.store.workflowState(memql.ContextWithFreshRead(ctx), cw.owner, "", fmt.Sprintf("scan-%s-%04d", cw.suffix, 0))
 	require.NoError(t, err)
 	require.Equal(t, "paused", first.Run.Status, "an unchanged first row is not a reason to restart its page")
 	require.Empty(t, cw.svc.lifecycle.workflows.cursor)
@@ -87,7 +87,7 @@ func TestLifecycleResourcesCompleteAccountingAndFairExpiryBeyondEngineCap(t *tes
 	source := registerTestResource(t, cw, key, "lifecycle-resource-register")
 	_, err := cw.svc.Resource(ctx, cw.ref, key.result.Session.Token, callrules.ResourceRequest{Action: "start", RoomID: started.Call.ID, ResourceID: source.ID, ExpectedRevision: source.Revision, RequestID: "lifecycle-resource-start"})
 	require.NoError(t, err)
-	state, err := cw.svc.store.resourceState(ctx, cw.owner, cw.site, key.result.Session.KeyID)
+	state, err := cw.svc.store.resourceState(ctx, cw.owner, "", cw.site, key.result.Session.KeyID)
 	require.NoError(t, err)
 	broken := state.State
 	broken.Leases = append([]resourceLease(nil), state.State.Leases...)
@@ -116,7 +116,7 @@ func TestLifecycleResourcesCompleteAccountingAndFairExpiryBeyondEngineCap(t *tes
 	}
 	require.Empty(t, provider.values, "even inventory overflow and broken rows cannot block an expired provider lease")
 	require.Equal(t, 1, provider.deleted)
-	state, err = cw.svc.store.resourceState(memql.ContextWithFreshRead(ctx), cw.owner, cw.site, key.result.Session.KeyID)
+	state, err = cw.svc.store.resourceState(memql.ContextWithFreshRead(ctx), cw.owner, "", cw.site, key.result.Session.KeyID)
 	require.NoError(t, err)
 	require.False(t, resourceStateActive(state))
 }
@@ -153,7 +153,7 @@ func TestLifecycleLegacyResourceQueuePassesUnrepairableRows(t *testing.T) {
 	require.NoError(t, cw.svc.ReconcileResources(ctx))
 	normalized := 0
 	for _, id := range keys {
-		row, err := cw.svc.store.resourceState(memql.ContextWithFreshRead(ctx), cw.owner, cw.site, id)
+		row, err := cw.svc.store.resourceState(memql.ContextWithFreshRead(ctx), cw.owner, "", cw.site, id)
 		if err == nil && row.ProjectionKnown {
 			normalized++
 		}

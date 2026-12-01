@@ -5,7 +5,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/znasllc-io/memql/component/auth"
 	langparser "github.com/znasllc-io/memql/component/language/parser"
 	"github.com/znasllc-io/memql/component/memql"
 	"github.com/znasllc-io/memql/component/server"
@@ -57,6 +56,12 @@ func (a *AccessEngineAdapter) Execute(ctx context.Context, query string) (any, e
 	return a.Engine.Execute(ctx, query)
 }
 
+// RecordedAccountOfRow is the engine's own read of the account a row records, which
+// readSiteAsOwner asks when the site comes back empty under its owner.
+func (a *AccessEngineAdapter) RecordedAccountOfRow(ctx context.Context, concept, id string) (string, bool, error) {
+	return a.Engine.RecordedAccountOfRow(ctx, concept, id)
+}
+
 // accessStore is the graph, in the handler's terms.
 //
 // Everything but one read goes through integrations/siteaccess, which reads and updates
@@ -100,9 +105,12 @@ func (s *accessStore) PackageDomainsAsCluster(ctx context.Context, packageID str
 	return s.graph.PackageDomainsForAccess(ctx, packageID)
 }
 
-// SiteAsOwner resolves a site UNDER the named owner's own actor, as shopperSiteReader
-// does. A miss is (nil, nil). A site with no package deployable is not one: it was read,
-// it has no gates to open, and it comes back with a blank name.
+// SiteAsOwner resolves a site UNDER the named owner's own actor, through the read the three
+// public surfaces share (readSiteAsOwner), and reads its package under the context that
+// read was made under: the plain borrow, or for a site whose owner its account does not
+// count, the borrow marked for the site's account. A miss is (nil, nil). A site with no
+// package deployable is not one: it was read, it has no gates to open, and it comes back
+// with a blank name.
 //
 // FRESH, both reads, because nothing in the access decision is cached (D11). siteById
 // and packageById are ordinary cached reads, and the handler compares what comes back:
@@ -111,18 +119,10 @@ func (s *accessStore) PackageDomainsAsCluster(ctx context.Context, packageID str
 // ROWS AND NOTHING ELSE, for the reason on the store's own reads: what the owner's
 // authority costs is who they are, and what the row is related to adds nothing to that.
 func (s *accessStore) SiteAsOwner(ctx context.Context, siteID, owner string) (*server.AccessSite, error) {
-	siteID, owner = strings.TrimSpace(siteID), memql.BareShortId(owner)
-	if siteID == "" || owner == "" {
-		return nil, nil
-	}
-	// A blank owner returns ctx unchanged from ContextWithUserActor, which is why it was
-	// refused above: this read must never run as whoever the request happened to be.
-	asOwner := memql.ContextWithRootsOnlyRead(memql.ContextWithFreshRead(auth.ContextWithUserActor(ctx, owner)))
-	rows, err := s.read(asOwner, "siteById", map[string]any{"siteId": siteID})
-	if err != nil || len(rows) == 0 {
+	row, asOwner, err := readSiteAsOwner(ctx, s.engine, siteID, owner, freshRowsOnly)
+	if err != nil || row == nil {
 		return nil, err
 	}
-	row := rows[0]
 	deployable, _ := row["packageDeployableName"].(string)
 	site := &server.AccessSite{
 		ID:             accessBareField(row, "id"),
@@ -197,8 +197,8 @@ func (s *accessStore) SessionByTokenHash(ctx context.Context, tokenHash string) 
 	return &converted, err
 }
 
-func (s *accessStore) CreateSession(ctx context.Context, owner string, in server.AccessSession, tokenHash string) error {
-	return s.graph.CreateSession(ctx, owner, siteaccess.Session(in), tokenHash)
+func (s *accessStore) CreateSession(ctx context.Context, owner, account string, in server.AccessSession, tokenHash string) error {
+	return s.graph.CreateSession(ctx, owner, account, siteaccess.Session(in), tokenHash)
 }
 
 func (s *accessStore) EndSession(ctx context.Context, sessionID string, at time.Time) error {

@@ -179,9 +179,9 @@ func TestResourceActualTracksAndHumanPresenterHold(t *testing.T) {
 	status, err = cw.svc.Resource(ctx, cw.ref, k.result.Session.Token, callrules.ResourceRequest{Action: "list"})
 	require.NoError(t, err)
 	require.Equal(t, "publishing", status.Resources[0].Status)
-	room, err := cw.svc.store.roomByID(ctx, cw.ref.OwnerUserID, started.Call.ID)
+	room, err := cw.svc.store.roomByID(ctx, cw.ref.OwnerUserID, cw.ref.AccountID, started.Call.ID)
 	require.NoError(t, err)
-	require.NoError(t, cw.svc.store.updateRoom(ctx, cw.ref.OwnerUserID, *room, map[string]any{"shareSeatId": room.HostSeatID}, room.Version.Add(time.Microsecond)))
+	require.NoError(t, cw.svc.store.updateRoom(ctx, cw.ref.OwnerUserID, cw.ref.AccountID, *room, map[string]any{"shareSeatId": room.HostSeatID}, room.Version.Add(time.Microsecond)))
 	cw.media.mu.Lock()
 	cw.media.present[started.Call.ID] = append(cw.media.present[started.Call.ID], MediaParticipant{Identity: started.Join.Identity, Tracks: []MediaTrack{{SID: "human-screen", Source: "screen_share"}}})
 	cw.media.mu.Unlock()
@@ -202,7 +202,7 @@ func TestResourceGenericHostStopShareRevokesWithoutOwnership(t *testing.T) {
 	source := registerTestResource(t, cw, k, "resource-register-0001")
 	_, err := cw.svc.Resource(ctx, cw.ref, k.result.Session.Token, callrules.ResourceRequest{Action: "start", RoomID: started.Call.ID, ResourceID: source.ID, ExpectedRevision: 1, RequestID: "resource-publish-0001"})
 	require.NoError(t, err)
-	d, err := cw.svc.store.resourceState(ctx, cw.ref.OwnerUserID, cw.ref.SiteID, k.result.Session.KeyID)
+	d, err := cw.svc.store.resourceState(ctx, cw.ref.OwnerUserID, cw.ref.AccountID, cw.ref.SiteID, k.result.Session.KeyID)
 	require.NoError(t, err)
 	require.Len(t, d.State.Leases, 1)
 	cohost := accountRegister(t, cw, newSoftwareAuthenticator(t))
@@ -247,7 +247,7 @@ func TestResourceReconciliationIgnoresHistoricalAccountsAndMigratesLegacyLease(t
 	request.RequestID = "resource-legacy-start"
 	_, err = cw.svc.Resource(ctx, cw.ref, k.result.Session.Token, request)
 	require.NoError(t, err)
-	d, err := cw.svc.store.resourceState(ctx, cw.ref.OwnerUserID, cw.ref.SiteID, k.result.Session.KeyID)
+	d, err := cw.svc.store.resourceState(ctx, cw.ref.OwnerUserID, cw.ref.AccountID, cw.ref.SiteID, k.result.Session.KeyID)
 	require.NoError(t, err)
 	for i := range d.State.Leases {
 		if d.State.Leases[i].active() {
@@ -274,7 +274,7 @@ func TestResourceReconciliationIgnoresHistoricalAccountsAndMigratesLegacyLease(t
 	cw.clock.Advance(2 * time.Second)
 	require.NoError(t, cw.svc.ReconcileResources(ctx))
 	require.Empty(t, provider.values)
-	d, err = cw.svc.store.resourceState(ctx, cw.ref.OwnerUserID, cw.ref.SiteID, k.result.Session.KeyID)
+	d, err = cw.svc.store.resourceState(ctx, cw.ref.OwnerUserID, cw.ref.AccountID, cw.ref.SiteID, k.result.Session.KeyID)
 	require.NoError(t, err)
 	require.True(t, d.ProjectionKnown)
 	require.False(t, resourceStateActive(d))

@@ -246,7 +246,7 @@ func (s *Service) checkMediaBindingSeats(ctx context.Context, r roomRow, b media
 		return accountRefusal("media_admission_closed")
 	}
 	if b.Kind == string(callrules.KindSampler) {
-		j, e := s.store.processing(ctx, r.OwnerUserID, r.ID)
+		j, e := s.store.processing(ctx, r.OwnerUserID, r.AccountID, r.ID)
 		if e != nil {
 			return e
 		}
@@ -265,7 +265,7 @@ func (s *Service) checkMediaBindingSeats(ctx context.Context, r roomRow, b media
 	var seat *seatRow
 	if seats == nil {
 		var err error
-		seat, err = s.store.seatByID(ctx, r.OwnerUserID, b.SeatID)
+		seat, err = s.store.seatByID(ctx, r.OwnerUserID, r.AccountID, b.SeatID)
 		if err != nil {
 			return err
 		}
@@ -280,7 +280,7 @@ func (s *Service) checkMediaBindingSeats(ctx context.Context, r roomRow, b media
 	if seat == nil || !seat.occupying() || seat.RoomID != r.ID || seat.Identity != b.Identity || seat.Kind != b.Kind || seat.KeyID != b.KeyID || seat.CredentialID != b.CredentialID || !seat.JoinedAt.Equal(b.JoinedAt) {
 		return accountRefusal("media_admission_closed")
 	}
-	sess, e := s.store.sessionByID(ctx, r.OwnerUserID, b.SessionID)
+	sess, e := s.store.sessionByID(ctx, r.OwnerUserID, r.AccountID, b.SessionID)
 	if e != nil {
 		return e
 	}
@@ -288,7 +288,7 @@ func (s *Service) checkMediaBindingSeats(ctx context.Context, r roomRow, b media
 		return accountRefusal("media_session_closed")
 	}
 	if b.KeyID != "" {
-		k, e := s.store.keyByID(ctx, r.OwnerUserID, b.KeyID)
+		k, e := s.store.keyByID(ctx, r.OwnerUserID, r.AccountID, b.KeyID)
 		if e != nil {
 			return e
 		}
@@ -302,13 +302,13 @@ func (s *Service) checkMediaBindingSeats(ctx context.Context, r roomRow, b media
 		}
 	}
 	if b.GrantID != "" {
-		site := callrules.SiteRef{SiteID: r.SiteID, OwnerUserID: r.OwnerUserID}
+		site := callrules.SiteRef{SiteID: r.SiteID, OwnerUserID: r.OwnerUserID, AccountID: r.AccountID}
 		ctx = context.WithValue(ctx, agentCallContext{}, b.GrantID)
 		ctx = context.WithValue(ctx, agentApprovalContext{}, b.ApprovalDigest)
 		if e := s.delegatedEffectAllowed(ctx, site, b.KeyID); e != nil {
 			return e
 		}
-		d, e := s.store.delegation(ctx, r.OwnerUserID, b.GrantID)
+		d, e := s.store.delegation(ctx, r.OwnerUserID, r.AccountID, b.GrantID)
 		if e != nil {
 			return e
 		}
@@ -334,7 +334,7 @@ func (s *Service) checkMediaBindingSeats(ctx context.Context, r roomRow, b media
 			return accountRefusal("delegation_scope")
 		}
 		if request != "" {
-			j, e := s.store.agentAdmissions(ctx, r.OwnerUserID, r.ID)
+			j, e := s.store.agentAdmissions(ctx, r.OwnerUserID, r.AccountID, r.ID)
 			if e != nil {
 				return e
 			}
@@ -369,9 +369,9 @@ func (s *Service) mediaSignalMembership(ctx context.Context, r roomRow, b mediaS
 	var journal *agentAdmissionJournal
 	var seatErr, journalErr error
 	callReadPair(func() {
-		seats, seatErr = s.store.seatsForRoom(ctx, r.OwnerUserID, r.ID)
+		seats, seatErr = s.store.seatsForRoom(ctx, r.OwnerUserID, r.AccountID, r.ID)
 	}, func() {
-		journal, journalErr = s.store.agentAdmissions(ctx, r.OwnerUserID, r.ID)
+		journal, journalErr = s.store.agentAdmissions(ctx, r.OwnerUserID, r.AccountID, r.ID)
 	})
 	if seatErr != nil {
 		return nil, nil, seatErr
@@ -452,7 +452,7 @@ func (s *Service) mediaSignalGatedSeats(ctx context.Context, hint roomRow, b med
 			// must never retain account/room write gates after such a failure.
 			defer release()
 			phaseAt = time.Now()
-			r, e := s.store.roomByID(fresh, hint.OwnerUserID, hint.ID)
+			r, e := s.store.roomByID(fresh, hint.OwnerUserID, hint.AccountID, hint.ID)
 			trace.record("gate_room_read", time.Since(phaseAt), e)
 			if e != nil {
 				return false, e

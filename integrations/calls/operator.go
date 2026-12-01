@@ -129,7 +129,7 @@ func (i *Integration) handleTestKeyCreate(ctx context.Context, args map[string]a
 	}
 	keyID := id.NewShortId()
 	row := newKey{ID: keyID, SiteID: site.ID, Digest: callrules.Digest(pepper, raw[:]), Label: label, Kind: "test"}
-	if err := i.store.createKey(ctx, site.OwnerUserID, row, i.now()); err != nil {
+	if err := i.store.createKey(ctx, site.OwnerUserID, site.AccountID, row, i.now()); err != nil {
 		return nil, i.failed("testKeyCreate", siteID, err)
 	}
 	return i.node("testKeyCreate:"+keyID, map[string]any{
@@ -314,7 +314,7 @@ func (i *Integration) handlePolicySet(ctx context.Context, args map[string]any, 
 	}
 	defer release()
 	fresh := memql.ContextWithFreshRead(ctx)
-	prior, err := i.store.policyRowFor(fresh, site.OwnerUserID, site.ID)
+	prior, err := i.store.policyRowFor(fresh, site.OwnerUserID, site.AccountID, site.ID)
 	if err != nil {
 		return nil, i.failed("policySet", siteID, err)
 	}
@@ -338,7 +338,7 @@ func (i *Integration) handlePolicySet(ctx context.Context, args map[string]any, 
 	if effective.QueueEntryTTL <= effective.QueuePoll {
 		return nil, refuse("The queueEntryTtl limit must be longer than queuePoll, or a waiter's place expires before it can poll.")
 	}
-	policyRowID, err := i.store.savePolicy(fresh, site.OwnerUserID, prior, site.ID, policyFromValues(changed), named, memql.VersionTimeAfter(priorVersion, i.now()))
+	policyRowID, err := i.store.savePolicy(fresh, site.OwnerUserID, site.AccountID, prior, site.ID, policyFromValues(changed), named, memql.VersionTimeAfter(priorVersion, i.now()))
 	if err != nil {
 		return nil, i.failed("policySet", siteID, err)
 	}

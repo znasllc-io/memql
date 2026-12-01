@@ -62,8 +62,17 @@ func hierarchyFixture(t *testing.T) (*MemQLEngine, string, string) {
 // seedHierarchy writes the hierarchy fixture through e. It is separate from
 // hierarchyFixture so a cross-replica test can seed through one of the two
 // engines livenessEngines returns and read through the other.
+//
+// Its last step hands client to client-owner, and every change of a client
+// account's owner writes its notices in its own transaction
+// (account_owner_change.go), so the schema needs the outbox before that step:
+// the isolated schema copies only the row tables (withNoticeTables). The
+// fixture's own notice is then removed, so a test reads exactly the notices
+// its own changes wrote; the handover's notice is held by
+// TestOnlyThePrimaryOwnerReplacesFromOutside.
 func seedHierarchy(t *testing.T, e *MemQLEngine) (string, string) {
 	t.Helper()
+	withNoticeTables(t, e)
 	seedPrincipal(t, e, "primary-owner", auth.RoleOwner)
 	for _, uid := range []string{"client-owner", "developer-a", "developer-b", "member", "stranger"} {
 		seedPrincipal(t, e, uid, auth.Role("viewer"))
@@ -83,6 +92,8 @@ func seedHierarchy(t *testing.T, e *MemQLEngine) (string, string) {
 	change(map[string]any{"operation": "members", "userIds": []string{"client-owner", "developer-a", "developer-b", "member"}, "role": "viewer"})
 	change(map[string]any{"operation": "apps", "apps": []string{"app:deployables", "app:email"}})
 	change(map[string]any{"operation": "transfer", "userId": "client-owner"})
+	_, err = e.database().ExecContext(context.Background(), `DELETE FROM account_notice`)
+	require.NoError(t, err)
 	return "client", fmt.Sprint(state["revision"])
 }
 

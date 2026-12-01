@@ -47,7 +47,7 @@ func (s *Service) recheckHistoryAuthority(ctx context.Context, sess callrules.Se
 }
 
 func (s *Service) ownedHistory(ctx context.Context, h keyHolder, id string) (*historyRow, error) {
-	row, err := s.store.historyByID(memql.ContextWithFreshRead(ctx), h.site.OwnerUserID, id)
+	row, err := s.store.historyByID(memql.ContextWithFreshRead(ctx), h.site.OwnerUserID, h.site.AccountID, id)
 	if err != nil {
 		return nil, err
 	}
@@ -121,7 +121,7 @@ func (s *Service) HistoryAction(ctx context.Context, sess callrules.Session, req
 		body, _ := json.Marshal(intent)
 		return callrules.HistoryActionResult{DeleteAt: historyStamp(intent.DeleteAt), ConfirmationToken: callrules.SealHistoryToken(h.pepper, "archive", body)}, nil
 	}
-	receipt, err := s.store.historyReceiptByID(fresh, h.site.OwnerUserID, row.ID)
+	receipt, err := s.store.historyReceiptByID(fresh, h.site.OwnerUserID, h.site.AccountID, row.ID)
 	if err != nil {
 		return none, err
 	}
@@ -136,7 +136,7 @@ func (s *Service) HistoryAction(ctx context.Context, sess callrules.Session, req
 		// Restore only the metadata under the shared purge gate. Its old opaque
 		// receipt remains: existing restored metadata outranks it, and it still
 		// prevents resurrection if a later explicit archive is purged.
-		if err = s.store.updateHistory(fresh, h.site.OwnerUserID, *row, map[string]any{"archivedAt": "", "purgeAt": ""}, now); err != nil {
+		if err = s.store.updateHistory(fresh, h.site.OwnerUserID, h.site.AccountID, *row, map[string]any{"archivedAt": "", "purgeAt": ""}, now); err != nil {
 			return none, err
 		}
 		row.ArchivedAt, row.PurgeAt = time.Time{}, time.Time{}
@@ -152,7 +152,7 @@ func (s *Service) HistoryAction(ctx context.Context, sess callrules.Session, req
 		if !row.PurgeAt.Equal(intent.DeleteAt) {
 			return none, callrules.Refuse(callrules.ErrConflict, "archive_changed", "open a fresh archive confirmation")
 		}
-		if err = s.store.writeHistoryReceipt(fresh, h.site.OwnerUserID, h.site.SiteID, row.ID, receipt, row.PurgeAt, now); err != nil {
+		if err = s.store.writeHistoryReceipt(fresh, h.site.OwnerUserID, h.site.AccountID, h.site.SiteID, row.ID, receipt, row.PurgeAt, now); err != nil {
 			return none, err
 		}
 		reply := s.historyReply(h, *row)
@@ -164,10 +164,10 @@ func (s *Service) HistoryAction(ctx context.Context, sess callrules.Session, req
 	if row.Status != "ended" && row.Status != "cancelled" {
 		return none, callrules.Refuse(callrules.ErrConflict, "history_not_finished", "only finished or cancelled history can be archived")
 	}
-	if err = s.store.writeHistoryReceipt(fresh, h.site.OwnerUserID, h.site.SiteID, row.ID, receipt, intent.DeleteAt, now); err != nil {
+	if err = s.store.writeHistoryReceipt(fresh, h.site.OwnerUserID, h.site.AccountID, h.site.SiteID, row.ID, receipt, intent.DeleteAt, now); err != nil {
 		return none, err
 	}
-	if err = s.store.updateHistory(fresh, h.site.OwnerUserID, *row, map[string]any{"archivedAt": historyStamp(now), "purgeAt": historyStamp(intent.DeleteAt)}, now); err != nil {
+	if err = s.store.updateHistory(fresh, h.site.OwnerUserID, h.site.AccountID, *row, map[string]any{"archivedAt": historyStamp(now), "purgeAt": historyStamp(intent.DeleteAt)}, now); err != nil {
 		return none, err
 	}
 	row.ArchivedAt, row.PurgeAt = now, intent.DeleteAt
@@ -186,9 +186,9 @@ func (s *Service) renameHistory(ctx context.Context, h keyHolder, sess callrules
 	}
 	var room *roomRow
 	if row.SourceKind == "room" {
-		room, err = s.store.roomByID(ctx, h.site.OwnerUserID, row.SourceID)
+		room, err = s.store.roomByID(ctx, h.site.OwnerUserID, h.site.AccountID, row.SourceID)
 	} else {
-		b, e := s.store.bookingByID(ctx, h.site.OwnerUserID, row.SourceID)
+		b, e := s.store.bookingByID(ctx, h.site.OwnerUserID, h.site.AccountID, row.SourceID)
 		err = e
 		if b == nil && err == nil {
 			return none, callrules.ErrNotFound
@@ -198,7 +198,7 @@ func (s *Service) renameHistory(ctx context.Context, h keyHolder, sess callrules
 				return none, callrules.ErrForbidden
 			}
 			if b.RoomID != "" {
-				room, err = s.store.roomByID(ctx, h.site.OwnerUserID, b.RoomID)
+				room, err = s.store.roomByID(ctx, h.site.OwnerUserID, h.site.AccountID, b.RoomID)
 			} else {
 				release, e := s.gates(ctx, keyGate(h.row.KeyID), bookingGate(b.ID))
 				if e != nil {
@@ -209,7 +209,7 @@ func (s *Service) renameHistory(ctx context.Context, h keyHolder, sess callrules
 				if e = s.recheckHistoryAuthority(fresh, sess, h); e != nil {
 					return none, e
 				}
-				b, e = s.store.bookingByID(fresh, h.site.OwnerUserID, b.ID)
+				b, e = s.store.bookingByID(fresh, h.site.OwnerUserID, h.site.AccountID, b.ID)
 				if e != nil {
 					return none, e
 				}
@@ -220,7 +220,7 @@ func (s *Service) renameHistory(ctx context.Context, h keyHolder, sess callrules
 					return none, callrules.ErrConflict
 				}
 				title = callTitle(title, b.Start)
-				if e = s.store.updateBooking(fresh, h.site.OwnerUserID, *b, map[string]any{"title": title}, memql.VersionTimeAfter(b.Version, s.now())); e != nil {
+				if e = s.store.updateBooking(fresh, h.site.OwnerUserID, h.site.AccountID, *b, map[string]any{"title": title}, memql.VersionTimeAfter(b.Version, s.now())); e != nil {
 					return none, e
 				}
 				row.Title, row.CanRename = title, true
@@ -257,7 +257,7 @@ func (s *Service) renameHistory(ctx context.Context, h keyHolder, sess callrules
 		if e = s.recheckHistoryAuthority(fresh, sess, h); e != nil {
 			return none, e
 		}
-		room, e = s.store.roomByID(fresh, h.site.OwnerUserID, room.ID)
+		room, e = s.store.roomByID(fresh, h.site.OwnerUserID, h.site.AccountID, room.ID)
 		if e != nil {
 			return none, e
 		}
@@ -265,7 +265,7 @@ func (s *Service) renameHistory(ctx context.Context, h keyHolder, sess callrules
 			return none, callrules.ErrForbidden
 		}
 		title = callTitle(title, room.OpenedAt)
-		err = s.store.updateRoom(fresh, h.site.OwnerUserID, *room, map[string]any{"title": title}, memql.VersionTimeAfter(room.Version, s.now()))
+		err = s.store.updateRoom(fresh, h.site.OwnerUserID, h.site.AccountID, *room, map[string]any{"title": title}, memql.VersionTimeAfter(room.Version, s.now()))
 	}
 	if err != nil {
 		return none, err

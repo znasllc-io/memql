@@ -48,10 +48,10 @@ func TestDelegationStartValidationPrecedesReservationAndAutomaticTopup(t *testin
 			} else {
 				require.ErrorIs(t, err, callrules.ErrInvalid)
 			}
-			stored, err := cw.svc.store.delegation(memql.ContextWithFreshRead(ctx), cw.owner, grantID)
+			stored, err := cw.svc.store.delegation(memql.ContextWithFreshRead(ctx), cw.owner, "", grantID)
 			require.NoError(t, err)
 			require.Empty(t, stored.State.Operations, "a deterministic refusal must not reserve usage or top-up authority")
-			funds, err := cw.svc.store.commerceState(memql.ContextWithFreshRead(ctx), cw.owner, cw.site, k.result.Account.AccountID)
+			funds, err := cw.svc.store.commerceState(memql.ContextWithFreshRead(ctx), cw.owner, "", cw.site, k.result.Account.AccountID)
 			require.NoError(t, err)
 			for _, op := range funds.Operations {
 				require.NotEqual(t, "auto_topup", op.Kind, "a deterministic refusal must not submit a saved-method charge")
@@ -75,7 +75,7 @@ func TestDelegationStartValidationPrecedesReservationAndAutomaticTopup(t *testin
 	legacyRequest.Participation = "children_present"
 	_, err = delegationTestAgent(t, cw, cw.svc, ctx, cw.ref, legacyCredential, legacyRequest)
 	require.ErrorContains(t, err, "family_consent_required")
-	legacyStored, err := cw.svc.store.delegation(memql.ContextWithFreshRead(ctx), cw.owner, legacyID)
+	legacyStored, err := cw.svc.store.delegation(memql.ContextWithFreshRead(ctx), cw.owner, "", legacyID)
 	require.NoError(t, err)
 	require.Empty(t, legacyStored.State.Operations)
 	unchanged, err := cw.svc.Account(ctx, cw.ref, k.result.Session.Token, nil)
@@ -90,7 +90,7 @@ func TestDelegationStartValidationPrecedesReservationAndAutomaticTopup(t *testin
 	replay, err := delegationTestAgent(t, cw, cw.svc, ctx, cw.ref, credential, request)
 	require.NoError(t, err)
 	require.Equal(t, started.Call.ID, replay.(callrules.StartResult).Call.ID)
-	stored, err := cw.svc.store.delegation(memql.ContextWithFreshRead(ctx), cw.owner, grantID)
+	stored, err := cw.svc.store.delegation(memql.ContextWithFreshRead(ctx), cw.owner, "", grantID)
 	require.NoError(t, err)
 	require.Len(t, stored.State.Operations, 2)
 	_, topups := delegationUsage(stored, "topup", cw.clock.Now())
@@ -122,7 +122,7 @@ func TestDelegationAgentCannotUseHumanFamilyQuote(t *testing.T) {
 	familyRequest.QuoteID = familyQuote.Quote.QuoteID
 	_, err = delegationTestAgent(t, cw, cw.svc, ctx, cw.ref, credential, familyRequest)
 	require.ErrorContains(t, err, "family_features_unavailable")
-	unfunded, err := cw.svc.store.delegation(memql.ContextWithFreshRead(ctx), cw.owner, grantID)
+	unfunded, err := cw.svc.store.delegation(memql.ContextWithFreshRead(ctx), cw.owner, "", grantID)
 	require.NoError(t, err)
 	require.Empty(t, unfunded.State.Operations)
 	unchanged, err := cw.svc.Account(ctx, cw.ref, k.result.Session.Token, nil)

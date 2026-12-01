@@ -99,15 +99,16 @@ func (e *MemQLEngine) ProbeLower(ctx context.Context, position tiers.Position, c
 	// The read path's own passes, in its order (evaluateExpressionSet): the
 	// caller's actor references resolved, canonicalId values resolved,
 	// relationship values canonicalised. A rank or account scope needs the
-	// principal tables, which a probe does not read, and so does the client
-	// boundary's node, which the read path lowers beside them.
+	// principal tables, which a probe does not read, and so do the client
+	// boundary's node and the rule's node for rows with no account, which the
+	// read path lowers beside them.
 	resolved, err := resolveActorReferences(ctx, expanded)
 	if err != nil {
 		return nil, err
 	}
 	resolved = e.resolveCanonicalIdComparisons(ctx, resolved)
 	resolved = e.canonicalizeRelationshipComparisons(ctx, resolved, conceptID)
-	if treeHasRankScope(resolved) || treeHasAccountScope(resolved) || treeHasClientBoundary(resolved) {
+	if treeHasRankScope(resolved) || treeHasAccountScope(resolved) || treeHasClientBoundary(resolved) || treeHasUnplacedRule(resolved) {
 		return nil, fmt.Errorf("`%s` reads a rank or account scope, which the probe does not resolve", ast.FormatExpr(lam))
 	}
 	compiled, ok := e.tryCompileCombinedFilter(ctx, resolved, conceptID)

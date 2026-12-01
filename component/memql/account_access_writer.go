@@ -54,6 +54,13 @@ func (w *accountAccessWriter) appendRow(ctx context.Context, concept, id string,
 	// account authority checks; no caller can choose a concept or raw payload.
 	switch concept {
 	case conceptAccount, conceptIdentityUser, conceptIdentityGroup, conceptIdentityGroupMembership, "v1:identity:invitation":
+	case conceptIdentityAuditEvent:
+		// The audit row of an operation that records itself in its own
+		// transaction (the change of a client account's owner,
+		// account_owner_change.go; the placement of a person in no account,
+		// account_placement.go), so the act and its record commit together
+		// or not at all, which a write through createAuditEvent on another
+		// connection could not promise. The engine composes that payload too.
 	default:
 		return errors.New("account_access_concept_refused")
 	}
@@ -123,11 +130,12 @@ func (w *accountAccessWriter) appendRow(ctx context.Context, concept, id string,
 //     by inAccount, the role the ACCOUNT gave them. Since Task B4 account
 //     access management lets only such a manager change a client account's
 //     people, so its members changes are approvals. One write still reaches
-//     here as "added" without one: the cluster owner's transfer from outside
-//     the account (the new owner's Developer row), which is authority over the
-//     account, not its consent. Such a write over a row the account already
-//     counted keeps that row's approval and counted origin when it does not
-//     raise the role, and otherwise leaves the row uncounted (see keeps below);
+//     here as "added" without one: the primary owner's replacement of the
+//     owner from outside the account (applyOwnerChange, the new owner's
+//     Developer row), which is authority over the account, not its consent.
+//     Such a write over a row the account already counted keeps that row's
+//     approval and counted origin when it does not raise the role, and
+//     otherwise leaves the row uncounted (see keeps below);
 //   - any other origin deletes it, because transfer, boundary and creator
 //     place by their origin and need no approver.
 //
@@ -162,10 +170,10 @@ func (w *accountAccessWriter) writeMember(ctx context.Context, groupID, userID s
 		// keeps: a write the writer cannot approve, over a row the account had
 		// already counted, that does not raise the role. An approval is the
 		// account's decision and lasts until somebody removes the person, so a
-		// write from outside it (the cluster owner's transfer) must not end it
-		// -- and must not widen it either, which is why a raised role falls
-		// through to deletion. A write that passes no new role arrives here
-		// with the stored role and qualifies.
+		// write from outside it (the primary owner's replacement of the owner)
+		// must not end it -- and must not widen it either, which is why a
+		// raised role falls through to deletion. A write that passes no new
+		// role arrives here with the stored role and qualifies.
 		// TestAnOutsideEditKeepsThePreviousOwnersPlace drives this directly.
 		keeps := !remove && !approves && origin == "added" &&
 			stringFromAny(stored["status"]) == "active" &&

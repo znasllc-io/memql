@@ -48,18 +48,24 @@ const unattendedAccountKey contextKey = "unattendedAccount"
 // a package's own fetch and deployment records, a pipeline's own writes. Only
 // the first two carry the mark today. A blank account marks nothing.
 //
-// WHO MARKS TODAY. Exactly three entry points, held to that by
+// WHO MARKS TODAY. The callers on the allowed list of
 // TestOnlyTheServersOwnEntryPointsMarkUnattendedWork (unattended_callers_test.go
-// at the repository root): a shopper's form (component/server/shopper_handler.go)
-// and an access-code call (component/server/access_handler.go), each with the
-// account of the site the request arrived on, read from the site row and never
-// from the request; and the record of a provider bounce
+// at the repository root), among them a shopper's form
+// (component/server/shopper_handler.go) and an access-code call
+// (component/server/access_handler.go), each with the account of the site the
+// request arrived on, read from the site row and never from the request; the
+// record of a provider bounce
 // (component/campaigns/azure_feedback.go), with the account of the delivery the
 // authenticated report was matched to, checked against that delivery's own row,
 // so that a sender who has since become a Viewer of the account, left it or
-// been deactivated still gets the outcome of what they sent recorded. A new
-// caller is a new way around the client boundary and needs the owner's
-// decision.
+// been deactivated still gets the outcome of what they sent recorded; and a
+// recipient's notice of a share they may read (integrations/library/share.go),
+// with the account the shared file's index row records, read by the engine
+// itself. The notice is the server's bookkeeping in the recipient's name, filed
+// under that account, for a person the client boundary has just found able to
+// read the file: unmarked, a Viewer the account gave no right to file rows there
+// would stop the share half written. A new caller is a new way around the client
+// boundary and needs the owner's decision.
 //
 // WHAT IS NOT MARKED YET. Every other place the server acts for a row in its
 // owner's name, a package's fetch (component/packages/credentials.go) and a

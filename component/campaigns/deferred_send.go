@@ -33,7 +33,7 @@ func (w *Worker) retryDeferredSends(ctx, systemCtx context.Context) {
 			if owner == "" {
 				return nil
 			}
-			actor := w.ownerActorContext(ctx, owner)
+			actor := w.ownerActorContext(ctx, owner, deferredSendAccount(row))
 			args := map[string]any{}
 			for _, key := range []string{"templateId", "recipientId", "senderIdentityId", "emailRuleId", "requestId"} {
 				args[key] = str(row, key)
@@ -123,6 +123,31 @@ func (w *Worker) retryDeferredSends(ctx, systemCtx context.Context) {
 		}
 		cursor = next
 	}
+}
+
+// deferredSendAccount is the account a deferred send's replay is marked for
+// (ownerActorContext): the delivery row's own, when the row names what it came
+// from -- a rule (emailRuleId), whose mail is the rule's own work, or a pack's
+// row on the row lane (rowConcept), which only a trusted job sends -- and none
+// for a send one person made by hand.
+//
+// THE LINE IS WHO ASKED. A rule's mail and a pack's message exist because a row
+// of the account asked for them, so the replay is that row's own work and goes
+// out whoever the row names, as the send it replays did. A send made by hand is
+// that person's wish, and its replay is judged as them: once the account no
+// longer counts them it is not sent
+// (TestASingleSendMadeByHandIsNotRetriedOnceItsSenderIsOutside). Both fields
+// are the server's own word: the delivery concept is @serverWritten and these
+// fields are set only by the send path (singleSend.ledgerRow,
+// recordCampaignDelivery), a rule's id only after the send checked that its
+// caller could read the rule and that it is the recipient's organization's. A
+// send made by hand that named a rule is therefore retried as the rule's mail:
+// its caller could read the rule, in that organization, when they sent it.
+func deferredSendAccount(row map[string]any) string {
+	if bare(str(row, "emailRuleId")) == "" && str(row, "rowConcept") == "" {
+		return ""
+	}
+	return str(row, "accountId")
 }
 
 // deferredSendOptions is how a deferred send is replayed. A row that names the

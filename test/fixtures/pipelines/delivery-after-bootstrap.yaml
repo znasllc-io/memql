@@ -120,6 +120,8 @@ pipeline:
       - integrations/similarity
       - integrations/library
       - integrations/groups
+      - integrations/identity
+      - integrations/worktrace
       - integrations/installation
       - integrations/planner
       - integrations/procedure

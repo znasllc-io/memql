@@ -366,8 +366,10 @@ func (e *MemQLEngine) evaluateExpressionSetWithContext(ctx context.Context, expr
 	// (AccountScopeExpression.ContentConcept) is lowered by the same walk and
 	// must be: treeHasAccountScope leaves it out so the account grant's cache
 	// terms are not paid for it, and a symbolic node that reached the SQL
-	// compiler would refuse the read.
-	if treeHasAccountScope(expr) || treeHasClientBoundary(expr) {
+	// compiler would refuse the read. So is the rule's node for rows with no
+	// account (AccountScopeExpression.UnplacedConcept, unplaced_rows.go), for
+	// the same two reasons.
+	if treeHasAccountScope(expr) || treeHasClientBoundary(expr) || treeHasUnplacedRule(expr) {
 		ctx = contextWithAccountScopeMemo(ctx, e)
 		expr = e.lowerAccountScope(ctx, expr)
 	}

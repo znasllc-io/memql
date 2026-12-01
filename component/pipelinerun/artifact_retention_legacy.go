@@ -209,7 +209,11 @@ func (i *Integration) EnrollLegacyLogs(ctx context.Context) (map[string]any, err
 	}()
 	owner, work := page[0].owner, page[0].work
 	out := map[string]any{"workRunId": work, "inspected": len(page), "enrolled": 0, "refused": 0, "retrying": 0}
-	ownerCtx := memql.ContextWithFreshRead(auth.ContextWithUserActor(ctx, owner))
+	// UNMARKED: the work journal, its steps and its Library files are the
+	// owner's own rows, which the client boundary never hides from them. The
+	// pipeline run the journal names is read marked, in
+	// legacyEnrollmentProducer (ownerContext).
+	ownerCtx := memql.ContextWithFreshRead(ownerContext(ctx, owner, ""))
 	producerErr := legacyEnrollmentProducer(ownerCtx, d, owner, work)
 	for _, e := range page {
 		if ctx.Err() != nil {
@@ -302,6 +306,11 @@ func legacyEnrollmentProducer(ctx context.Context, d Deps, owner, work string) e
 	if runID == "" {
 		return errors.New("legacy log enrollment requires its pipeline identity")
 	}
+	// The run, and the producer check after it, are the run's own work, marked
+	// for the account the engine reads off the run (recordedRunAccount), as the
+	// retention sweep marks its visit: unmarked, an owner outside that account
+	// reads no run, and the logs would never be enrolled.
+	ctx = memql.ContextWithFreshRead(ownerContext(ctx, owner, recordedRunAccount(ctx, d, runID)))
 	run, err := d.Store.RunForOwner(ctx, runID)
 	if err != nil {
 		return err

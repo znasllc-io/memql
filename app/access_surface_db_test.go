@@ -910,7 +910,7 @@ func TestAccessSurfaceEndToEnd(t *testing.T) {
 		// And a session already open on it, as one would be had the move raced the mint.
 		token := accessUnheldToken(t)
 		store := siteaccess.NewGraphStore(&AccessEngineAdapter{Engine: rig.eng})
-		require.NoError(t, store.CreateSession(context.Background(), w.owner, siteaccess.Session{
+		require.NoError(t, store.CreateSession(context.Background(), w.owner, "", siteaccess.Session{
 			SiteID: w.site, CodeID: codeID, Generation: 1, IssuedAt: time.Now(),
 		}, memql.AccessSessionTokenDigest(token)))
 		rec := w.session(token)
@@ -944,7 +944,7 @@ func TestAccessSurfaceEndToEnd(t *testing.T) {
 		// A session under somebody else is honored the same way, and ended the same way.
 		moved := accessUnheldToken(t)
 		store := siteaccess.NewGraphStore(&AccessEngineAdapter{Engine: rig.eng})
-		require.NoError(t, store.CreateSession(context.Background(), w.member, siteaccess.Session{
+		require.NoError(t, store.CreateSession(context.Background(), w.member, "", siteaccess.Session{
 			SiteID: w.site, CodeID: codeID, Generation: 1, IssuedAt: time.Now(),
 		}, memql.AccessSessionTokenDigest(moved)))
 		require.Equal(t, http.StatusOK, w.session(moved).Code)

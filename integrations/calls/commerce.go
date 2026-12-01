@@ -64,7 +64,7 @@ func (s *Service) accountCommerce(ctx context.Context, site callrules.SiteRef, t
 	if err != nil {
 		return callrules.AccountResult{}, err
 	}
-	v, err := s.store.commerceState(fresh, site.OwnerUserID, site.SiteID, h.row.KeyID)
+	v, err := s.store.commerceState(fresh, site.OwnerUserID, site.AccountID, site.SiteID, h.row.KeyID)
 	if err != nil {
 		return callrules.AccountResult{}, err
 	}
@@ -132,7 +132,7 @@ func (s *Service) accountCommerce(ctx context.Context, site callrules.SiteRef, t
 			o.CostCents = verificationCost
 			o.Status = "not_started"
 		} else {
-			wallet, err := s.simulatedWallet(fresh, site.OwnerUserID, site.SiteID, h.row.KeyID)
+			wallet, err := s.simulatedWallet(fresh, site.OwnerUserID, site.AccountID, site.SiteID, h.row.KeyID)
 			if err != nil {
 				return callrules.AccountResult{}, err
 			}
@@ -148,15 +148,12 @@ func (s *Service) accountCommerce(ctx context.Context, site callrules.SiteRef, t
 			if balance > 50000-req.AmountCents {
 				return callrules.AccountResult{}, fundingConflict("balance_limit")
 			}
-			if v.Adult.Status != "verified" {
-				_, held, spent := v.verificationCosts()
-				if commerceVerificationFunds(v, c, req.AmountCents)-held-spent < c.VerificationUnitCents {
-					return callrules.AccountResult{}, accountRefusal("verification_funding_required")
-				}
-				verificationCost = c.VerificationUnitCents
-				o.CostCents = verificationCost
-				o.CapacityUntil = s.now().Add(15 * time.Minute)
-			}
+			// Credit never needs an age check (memql-callkey
+			// docs/design/2026-11-29-age-check-scope.md): a checkout neither prices
+			// one, holds a check slot, nor needs margin for one, so it passes
+			// verificationCost 0 below. The check's own gates at verification_begin
+			// above keep the rule that a check is paid only from the margin of the
+			// person's own payments.
 		}
 		if err = s.commerceCapacity(fresh, c, verificationCost, 0, req.AmountCents, 0); err != nil {
 			return callrules.AccountResult{}, err
@@ -166,7 +163,7 @@ func (s *Service) accountCommerce(ctx context.Context, site callrules.SiteRef, t
 			o.DispatchClaimed = true
 		}
 		v.Operations = append(v.Operations, o)
-		if err = s.store.saveCommerce(fresh, site.OwnerUserID, v, s.now()); err != nil {
+		if err = s.store.saveCommerce(fresh, site.OwnerUserID, site.AccountID, v, s.now()); err != nil {
 			return callrules.AccountResult{}, err
 		}
 		unlock()
@@ -195,7 +192,7 @@ func (s *Service) accountCommerce(ctx context.Context, site callrules.SiteRef, t
 		if changed {
 			// A recorded failure must survive the refusal, and a cleared count the
 			// result; both are saved under the gates this request already holds.
-			if err = s.store.saveCommerce(fresh, site.OwnerUserID, v, s.now()); err != nil {
+			if err = s.store.saveCommerce(fresh, site.OwnerUserID, site.AccountID, v, s.now()); err != nil {
 				return callrules.AccountResult{}, err
 			}
 		}
@@ -205,7 +202,7 @@ func (s *Service) accountCommerce(ctx context.Context, site callrules.SiteRef, t
 		if err = s.completeMockCommerce(fresh, c, site, v, o, req); err != nil {
 			return callrules.AccountResult{}, err
 		}
-		if err = s.store.saveCommerce(fresh, site.OwnerUserID, v, s.now()); err != nil {
+		if err = s.store.saveCommerce(fresh, site.OwnerUserID, site.AccountID, v, s.now()); err != nil {
 			return callrules.AccountResult{}, err
 		}
 		unlock()
@@ -258,12 +255,9 @@ func (s *Service) completeMockCommerce(ctx context.Context, c CommerceConfig, si
 		}
 		if req.Outcome == "paid" {
 			// An unfinished mock checkout held nothing, so its room is checked now:
-			// the credit's fulfillment share and, before an age check, its cost.
-			verificationCost := c.VerificationUnitCents
-			if v.Adult.Status == "verified" {
-				verificationCost = 0
-			}
-			if err := s.commerceCapacity(ctx, c, verificationCost, 0, o.AmountCents, 0); err != nil {
+			// the credit's fulfillment share only. Credit never prices an age
+			// check; verification_begin judges that check's own capacity.
+			if err := s.commerceCapacity(ctx, c, 0, 0, o.AmountCents, 0); err != nil {
 				return err
 			}
 		}
@@ -314,11 +308,11 @@ func (s *Service) creditCommerceCheckout(ctx context.Context, site callrules.Sit
 	if o.Status != "paid" {
 		return nil
 	}
-	if err := s.store.saveCommerce(ctx, site.OwnerUserID, v, s.now()); err != nil {
+	if err := s.store.saveCommerce(ctx, site.OwnerUserID, site.AccountID, v, s.now()); err != nil {
 		return err
 	}
 	id := callrules.HistoryDigest(nil, "commerce-credit", site.SiteID, v.KeyID, o.ID)[:32]
-	existing, err := s.store.simulatedWalletEntryByID(ctx, site.OwnerUserID, id)
+	existing, err := s.store.simulatedWalletEntryByID(ctx, site.OwnerUserID, site.AccountID, id)
 	if err != nil {
 		return err
 	}
@@ -328,7 +322,7 @@ func (s *Service) creditCommerceCheckout(ctx context.Context, site callrules.Sit
 		}
 		return nil
 	}
-	previous, err := s.simulatedWallet(ctx, site.OwnerUserID, site.SiteID, v.KeyID)
+	previous, err := s.simulatedWallet(ctx, site.OwnerUserID, site.AccountID, site.SiteID, v.KeyID)
 	if err != nil {
 		return err
 	}
@@ -343,7 +337,7 @@ func (s *Service) creditCommerceCheckout(ctx context.Context, site callrules.Sit
 		return fundingConflict("balance_limit")
 	}
 	entry.BalanceCents += o.AmountCents
-	return s.store.createSimulatedWalletEntry(ctx, site.OwnerUserID, entry)
+	return s.store.createSimulatedWalletEntry(ctx, site.OwnerUserID, site.AccountID, entry)
 }
 
 // Verification spends only the customer-funded margin AFTER conservatively

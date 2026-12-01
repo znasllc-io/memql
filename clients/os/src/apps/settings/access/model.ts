@@ -589,6 +589,10 @@ const COPY: Record<string, RefusalCopy> = {
     title: "That grant is already gone",
     next: "Somebody revoked it first. The matrix re-reads on focus, so it is current now.",
   },
+  grant_client_not_managed: {
+    title: "That client account has not made you a manager",
+    next: "What a client's people and groups can open is decided by the account's owner and the people it made a Developer or an Admin. Its owner can add you.",
+  },
 };
 
 export function grantRefusalCopy(code: string): RefusalCopy | null {

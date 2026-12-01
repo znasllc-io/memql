@@ -77,7 +77,7 @@ func TestMessageRelayTwoReplicaGlobalBudgetWithTwoGateConnections(t *testing.T) 
 	pool, e := database.NewGatePool(sharedBoot.dsn, 2)
 	require.NoError(t, e)
 	t.Cleanup(func() { _ = pool.Close() })
-	room, e := cw.svc.store.roomByID(ctx, cw.owner, start.Call.ID)
+	room, e := cw.svc.store.roomByID(ctx, cw.owner, "", start.Call.ID)
 	require.NoError(t, e)
 	now := cw.clock.Now().Add(2 * time.Second)
 	var allowed atomic.Int32
@@ -96,7 +96,7 @@ func TestMessageRelayTwoReplicaGlobalBudgetWithTwoGateConnections(t *testing.T) 
 			}
 			defer release()
 			for i := 0; i < 24; i++ {
-				wait, e := svc.store.takeMessageRate(ctx, cw.owner, "server", room.MediaServerID, 1024, now)
+				wait, e := svc.store.takeMessageRate(ctx, cw.owner, "", "server", room.MediaServerID, 1024, now)
 				if e != nil {
 					require.ErrorContains(t, e, "message_budget_busy")
 					refused.Add(1)
@@ -153,9 +153,9 @@ func TestMessageRelayRechecksDelayedAdmissionAndCredential(t *testing.T) {
 				t.Fatal("message did not reach gate")
 			}
 			if change == "revoked" {
-				cred, e := cw.svc.store.credentialByID(ctx, cw.owner, key.result.Credentials[0].ID)
+				cred, e := cw.svc.store.credentialByID(ctx, cw.owner, "", key.result.Credentials[0].ID)
 				require.NoError(t, e)
-				require.NoError(t, cw.svc.store.updateCredential(ctx, cw.owner, *cred, map[string]any{"revokedAt": cw.clock.Now()}, cw.clock.Now()))
+				require.NoError(t, cw.svc.store.updateCredential(ctx, cw.owner, "", *cred, map[string]any{"revokedAt": cw.clock.Now()}, cw.clock.Now()))
 			} else {
 				require.NoError(t, cw.svc.LeaveWithOptions(ctx, host, departureAsk(t, cw.svc, host, callrules.LeaveKeepRunning, "message-leave-fixture-0001")))
 				joined, _, e := cw.svc.Join(ctx, cw.ref, &host, callrules.JoinBody{HostToken: start.Call.HostToken, Name: "Host returned", Confirm: confirmed})
@@ -183,7 +183,7 @@ func TestMessageRelayExcludesKnownRevokedAndExpiredAgentRecipients(t *testing.T)
 	agent := raw.(callrules.JoinResult)
 	require.Equal(t, callrules.OutcomeAdmit, agent.Outcome)
 	cw.media.setPresent(start.Call.ID, person(start.Join.Identity), person(agent.Identity))
-	roomRowValue, e := cw.svc.store.roomByID(ctx, cw.owner, start.Call.ID)
+	roomRowValue, e := cw.svc.store.roomByID(ctx, cw.owner, "", start.Call.ID)
 	require.NoError(t, e)
 	backend, e := cw.svc.backendFor(ctx, *roomRowValue)
 	require.NoError(t, e)
@@ -198,7 +198,7 @@ func TestMessageRelayExcludesKnownRevokedAndExpiredAgentRecipients(t *testing.T)
 	_, e = cw.svc.Agent(ctx, cw.ref, token, callrules.AgentRequest{Action: "message", Message: &q})
 	require.Error(t, e)
 	for _, mode := range []string{"revoked", "expired"} {
-		grant, e := cw.svc.store.delegation(ctx, cw.owner, grantID)
+		grant, e := cw.svc.store.delegation(ctx, cw.owner, "", grantID)
 		require.NoError(t, e)
 		if mode == "revoked" {
 			grant.State.RevokedAt = cw.clock.Now()
@@ -206,7 +206,7 @@ func TestMessageRelayExcludesKnownRevokedAndExpiredAgentRecipients(t *testing.T)
 			grant.State.RevokedAt = time.Time{}
 			grant.State.Request.ExpiresAt = cw.clock.Now()
 		}
-		require.NoError(t, cw.svc.store.saveDelegation(ctx, cw.owner, grant, cw.clock.Now()))
+		require.NoError(t, cw.svc.store.saveDelegation(ctx, cw.owner, "", grant, cw.clock.Now()))
 		cw.clock.Advance(time.Second)
 		q.Sequence++
 		r, e = cw.svc.Message(ctx, *host.result.Session, q)
@@ -227,11 +227,11 @@ func TestMessageRelayMissingReceiptNeverReopensSequenceOrMinting(t *testing.T) {
 	r, e := cw.svc.Message(ctx, host, q)
 	require.NoError(t, e)
 	require.Equal(t, "published", r.Status)
-	room, e := cw.svc.store.roomByID(ctx, cw.owner, start.Call.ID)
+	room, e := cw.svc.store.roomByID(ctx, cw.owner, "", start.Call.ID)
 	require.NoError(t, e)
 	var packet callrules.MessagePacket
 	require.NoError(t, json.Unmarshal(media.packets[0], &packet))
-	seat, e := cw.svc.store.seatByID(ctx, cw.owner, packet.SeatID)
+	seat, e := cw.svc.store.seatByID(ctx, cw.owner, "", packet.SeatID)
 	require.NoError(t, e)
 	legacy := *room
 	legacy.MessageProtocol = ""
@@ -266,7 +266,7 @@ func TestMessageRelayAgentNeedsExplicitScopeAndNativeAttribution(t *testing.T) {
 	require.NoError(t, e)
 	started := out.(callrules.StartResult)
 	require.Equal(t, callrules.OutcomeAdmit, started.Join.Outcome)
-	room, e := cw.svc.store.roomByID(ctx, cw.owner, started.Call.ID)
+	room, e := cw.svc.store.roomByID(ctx, cw.owner, "", started.Call.ID)
 	require.NoError(t, e)
 	backend, e := cw.svc.backendFor(ctx, *room)
 	require.NoError(t, e)

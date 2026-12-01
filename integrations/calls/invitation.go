@@ -89,13 +89,13 @@ func (s *Service) deliverInvitation(ctx context.Context, site callrules.SiteRef,
 	if err = authorize(fresh); err != nil {
 		return callrules.InviteResult{}, err
 	}
-	prior, err := s.store.invitationByID(fresh, site.OwnerUserID, key)
+	prior, err := s.store.invitationByID(fresh, site.OwnerUserID, site.AccountID, key)
 	if err != nil {
 		return callrules.InviteResult{}, err
 	}
 	now := s.now()
 	if prior != nil && prior.Status != "retryable" {
-		return s.invitationReplay(fresh, site.OwnerUserID, *prior, now)
+		return s.invitationReplay(fresh, site.OwnerUserID, site.AccountID, *prior, now)
 	}
 	if prior != nil && now.Before(prior.RetryAt) {
 		return callrules.InviteResult{}, invitationLimited(prior.RetryAt.Sub(now))
@@ -108,7 +108,7 @@ func (s *Service) deliverInvitation(ctx context.Context, site callrules.SiteRef,
 		return callrules.InviteResult{}, callrules.ErrInvitationUnavailable
 	}
 	if prior == nil {
-		roomReceipts, err := s.store.invitationsForRoom(fresh, site.OwnerUserID, target)
+		roomReceipts, err := s.store.invitationsForRoom(fresh, site.OwnerUserID, site.AccountID, target)
 		if err != nil {
 			return callrules.InviteResult{}, err
 		}
@@ -116,7 +116,7 @@ func (s *Service) deliverInvitation(ctx context.Context, site callrules.SiteRef,
 			return callrules.InviteResult{}, callrules.Refuse(callrules.ErrConflict, "invitation_full", "this call has used its email invitations")
 		}
 	}
-	budget, err := s.store.invitationBudget(fresh, site.OwnerUserID, site.SiteID)
+	budget, err := s.store.invitationBudget(fresh, site.OwnerUserID, site.AccountID, site.SiteID)
 	if err != nil {
 		return callrules.InviteResult{}, err
 	}
@@ -176,10 +176,10 @@ func (s *Service) deliverInvitation(ctx context.Context, site callrules.SiteRef,
 	}
 	budget.MinuteCount++
 	budget.DayCount++
-	if err = s.store.writeInvitationBudget(fresh, site.OwnerUserID, *budget, now); err != nil {
+	if err = s.store.writeInvitationBudget(fresh, site.OwnerUserID, site.AccountID, *budget, now); err != nil {
 		return callrules.InviteResult{}, err
 	}
-	if err = s.store.writeInvitation(fresh, site.OwnerUserID, receipt, prior == nil, now); err != nil {
+	if err = s.store.writeInvitation(fresh, site.OwnerUserID, site.AccountID, receipt, prior == nil, now); err != nil {
 		return callrules.InviteResult{}, err
 	}
 	if err = authorize(memql.ContextWithFreshRead(ctx)); err != nil {
@@ -187,10 +187,10 @@ func (s *Service) deliverInvitation(ctx context.Context, site callrules.SiteRef,
 		// cannot be trapped behind an ambiguous-delivery receipt.
 		receipt.Status = "retryable"
 		receipt.RetryAt = s.now()
-		current, e := s.store.invitationByID(memql.ContextWithFreshRead(ctx), site.OwnerUserID, key)
+		current, e := s.store.invitationByID(memql.ContextWithFreshRead(ctx), site.OwnerUserID, site.AccountID, key)
 		if e == nil && current != nil {
 			receipt.Version = current.Version
-			_ = s.store.writeInvitation(fresh, site.OwnerUserID, receipt, false, s.now())
+			_ = s.store.writeInvitation(fresh, site.OwnerUserID, site.AccountID, receipt, false, s.now())
 		}
 		return callrules.InviteResult{}, err
 	}
@@ -221,7 +221,7 @@ func (s *Service) deliverInvitation(ctx context.Context, site callrules.SiteRef,
 		return callrules.InviteResult{Status: "unknown"}, nil
 	}
 	defer unlock()
-	current, err := s.store.invitationByID(memql.ContextWithFreshRead(finish), site.OwnerUserID, key)
+	current, err := s.store.invitationByID(memql.ContextWithFreshRead(finish), site.OwnerUserID, site.AccountID, key)
 	if err != nil || current == nil {
 		return callrules.InviteResult{Status: "unknown"}, nil
 	}
@@ -230,7 +230,7 @@ func (s *Service) deliverInvitation(ctx context.Context, site callrules.SiteRef,
 	if delay, throttled := email.IsThrottled(sendErr); throttled && delay > invitationRetryDelay {
 		current.RetryAt = s.now().Add(delay)
 	}
-	if err = s.store.writeInvitation(finish, site.OwnerUserID, *current, false, s.now()); err != nil {
+	if err = s.store.writeInvitation(finish, site.OwnerUserID, site.AccountID, *current, false, s.now()); err != nil {
 		return callrules.InviteResult{Status: "unknown"}, nil
 	}
 	if status == "retryable" {
@@ -243,7 +243,7 @@ func invitationLimited(delay time.Duration) error {
 	return &callrules.InvitationLimit{RetryAfter: delay}
 }
 
-func (s *Service) invitationReplay(ctx context.Context, owner string, prior invitationReceipt, now time.Time) (callrules.InviteResult, error) {
+func (s *Service) invitationReplay(ctx context.Context, owner, siteAccount string, prior invitationReceipt, now time.Time) (callrules.InviteResult, error) {
 	result := callrules.InviteResult{Status: prior.Status, Duplicate: true}
 	if prior.Status == "sent" || prior.Status == "captured" {
 		return result, nil
@@ -264,7 +264,7 @@ func (s *Service) invitationReplay(ctx context.Context, owner string, prior invi
 		outcome, err := outcomes.DeliveryOutcome(ctx, email.Message{IntentID: "calls-invitation-" + prior.ID}, email.SendAs{})
 		if err == nil && outcome == email.OutcomeAccepted {
 			prior.Status = "sent"
-			if err := s.store.writeInvitation(ctx, owner, prior, false, now); err != nil {
+			if err := s.store.writeInvitation(ctx, owner, siteAccount, prior, false, now); err != nil {
 				return result, nil
 			}
 			result.Status = "sent"
@@ -310,7 +310,7 @@ func (s *Service) invitationAuthority(ctx context.Context, sess callrules.Sessio
 		if err != nil {
 			return site, target, key, start, err
 		}
-		linked, err := s.store.roomByLink(ctx, h.site.OwnerUserID, h.site.SiteID, callrules.Digest(pepper, []byte(req.Token)), false)
+		linked, err := s.store.roomByLink(ctx, h.site.OwnerUserID, h.site.AccountID, h.site.SiteID, callrules.Digest(pepper, []byte(req.Token)), false)
 		if err != nil {
 			return site, target, key, start, err
 		}
@@ -326,7 +326,7 @@ func (s *Service) invitationAuthority(ctx context.Context, sess callrules.Sessio
 	if err != nil {
 		return site, target, key, start, err
 	}
-	b, err := s.store.bookingByLink(ctx, h.site.OwnerUserID, h.site.SiteID, callrules.Digest(h.pepper, []byte(req.Token)), false)
+	b, err := s.store.bookingByLink(ctx, h.site.OwnerUserID, h.site.AccountID, h.site.SiteID, callrules.Digest(h.pepper, []byte(req.Token)), false)
 	if err != nil {
 		return site, target, key, start, err
 	}
@@ -353,7 +353,7 @@ func (s *Service) invitationDelegationAllowed(ctx context.Context, site callrule
 	if err := s.delegatedEffectAllowed(ctx, site, key); err != nil {
 		return err
 	}
-	d, err := s.store.delegation(memql.ContextWithFreshRead(ctx), site.OwnerUserID, grant)
+	d, err := s.store.delegation(memql.ContextWithFreshRead(ctx), site.OwnerUserID, site.AccountID, grant)
 	if err != nil {
 		return err
 	}

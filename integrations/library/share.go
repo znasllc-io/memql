@@ -11,7 +11,9 @@ package library
 //	libraryShareFile        the sharer, a PERSON (not borrowed, not synthetic),
 //	                        on a file they own. Writes the share under the
 //	                        sharer and the recipient's notice under the
-//	                        recipient, borrowed for that one write.
+//	                        recipient, borrowed for that one write and marked
+//	                        as the server's work for the file's account (the
+//	                        client boundary, in handleShareFile).
 //	libraryShareStop        the sharer, on a share read back as theirs -- or
 //	                        someone overseeing it (librarySharesOverseen's
 //	                        rule), on a share read back under its sharer.
@@ -158,6 +160,26 @@ func (e shareEngine) Execute(ctx context.Context, q string) (any, error) {
 	return res, nil
 }
 
+// RecordedAccountOfRow and PersonMayReadRow hand the shared-file resolver the
+// engine's client boundary (server.LibraryShareBoundary), so a copy saved
+// through a share is held to the rule the download route is held to. An
+// engine that cannot be asked refuses, as the resolver refuses one.
+func (e shareEngine) RecordedAccountOfRow(ctx context.Context, concept, id string) (string, bool, error) {
+	boundary, ok := e.engine.(server.LibraryShareBoundary)
+	if !ok {
+		return "", false, server.ErrNoShareBoundary
+	}
+	return boundary.RecordedAccountOfRow(ctx, concept, id)
+}
+
+func (e shareEngine) PersonMayReadRow(ctx context.Context, userID, concept, id string, payload map[string]any) (bool, error) {
+	boundary, ok := e.engine.(server.LibraryShareBoundary)
+	if !ok {
+		return false, server.ErrNoShareBoundary
+	}
+	return boundary.PersonMayReadRow(ctx, userID, concept, id, payload)
+}
+
 func (i *Integration) shareStore() *server.EngineLibraryStore {
 	return server.NewEngineLibraryStore(shareEngine{i.engine})
 }
@@ -179,6 +201,9 @@ func (i *Integration) shareStore() *server.EngineLibraryStore {
 // own. A renewal re-reads them: newcomers are told, and the notices of members
 // who left are ended -- they were already refused, because every access also
 // checks the caller is still in the group (component/server SharedFile).
+//
+// A SHARE DOES NOT CROSS THE CLIENT BOUNDARY, for a person or a group alike
+// (the block before the file's gate says how).
 func (i *Integration) handleShareFile(ctx context.Context, args map[string]any, _ int) ([]memorynodes.MemoryNode, error) {
 	sharer := sharingPerson(ctx)
 	if sharer == "" {
@@ -267,6 +292,54 @@ func (i *Integration) handleShareFile(ctx context.Context, args map[string]any, 
 		}
 	}
 
+	// THE CLIENT BOUNDARY (client approval design, step 1; Task B10). A file
+	// recorded under a client account is shared only with somebody that
+	// account would let read it, asked of the engine for each person the share
+	// would reach over the file's row and its index row, with the account the
+	// engine has each recorded under (server.SharedFileRows). A primary person
+	// the account has not added is not handed a client's file by its owner's
+	// choice of recipient. A file that records no client account asks nothing
+	// and reaches whom it reached before, and so does every share between
+	// people the boundary does not judge, whatever accounts they are in.
+	//
+	// EVERY QUESTION IS ASKED HERE, before the file's gate is taken and before
+	// anything is written, and a read that failed refuses the whole call: half
+	// a share reaches some of its people and not the others, and answers the
+	// sharer with an error as if it had reached none. A person is refused with
+	// a sentence that says who must act; a group's member is left out, with no
+	// notice and no access, and the share names only the rest (memberUserIds,
+	// which every access reads), so nothing fails for them. A renewal then ends
+	// the notice of a member the account removed since (the loop after the
+	// notices).
+	boundary, err := server.ReadSharedFileRows(ctx, i.engine, artifactID, artifact, stringField(file, "id"), file)
+	if err != nil {
+		return nil, err
+	}
+	if group == "" {
+		ok, err := boundary.Reach(ctx, recipient)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			return nil, fmt.Errorf("%s has not been added to the client account this file belongs to. Its owner or one of its managers adds them first; then share the file again.", recipientName)
+		}
+	} else {
+		kept := make([]string, 0, len(reached))
+		for _, person := range reached {
+			ok, err := boundary.Reach(ctx, person)
+			if err != nil {
+				return nil, err
+			}
+			if ok {
+				kept = append(kept, person)
+			}
+		}
+		if len(kept) == 0 {
+			return nil, fmt.Errorf("nobody in that group has been added to the client account this file belongs to, so there is nobody to share it with")
+		}
+		reached = kept
+	}
+
 	release, err := i.fileVersionGate(ctx, stringField(file, "id"))
 	if err != nil {
 		return nil, err
@@ -313,11 +386,25 @@ func (i *Integration) handleShareFile(ctx context.Context, args map[string]any, 
 	}
 	// Each recipient's own row, so it is written as them: borrowed for this
 	// one write, which is what stamps them its owner.
+	//
+	// AND MARKED AS THE SERVER'S WORK FOR THE FILE'S ACCOUNT
+	// (auth.ContextWithUnattendedAccount), with the account the index row
+	// records: the notice follows its share, which follows the file's index
+	// row, so that is the account the notice is filed under. Nothing after
+	// the share row may be refused by the client boundary, or the share is
+	// left half written, and one case still was: a primary person the account
+	// made a Viewer may read the file, but a Viewer files nothing new there in
+	// their own name (validateContentPlacement), and this notice is a new row
+	// filed in that account as them. It is the server's bookkeeping in their
+	// name, for a file the boundary has just found them able to read, and the
+	// account is the engine's own read of the row in hand.
+	// Regression: TestAViewerOfTheAccountReceivesTheShare.
 	// ponytail: one notice write per member, in this request; a group of
 	// hundreds is hundreds of writes -- batch them if groups grow that large.
 	for _, person := range reached {
 		notice["noticeId"] = noticeID(shareID, group, person)
-		if err := sharestore.Write(auth.ContextWithUserActor(ctx, person), i.engine, "putLibraryShareNotice", notice); err != nil {
+		recipientWrite := auth.ContextWithUnattendedAccount(auth.ContextWithUserActor(ctx, person), boundary.Account())
+		if err := sharestore.Write(recipientWrite, i.engine, "putLibraryShareNotice", notice); err != nil {
 			return nil, err
 		}
 	}

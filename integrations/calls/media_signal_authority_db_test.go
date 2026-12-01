@@ -173,7 +173,7 @@ func TestMediaSignalDatabaseQueuedForwardDiscardsPreGateSeats(t *testing.T) {
 	require.NoError(t, lease.Confirm(ctx))
 	r, _, _, binding, _, err := cw.svc.authenticateMediaSignal(ctx, start.Join.Pass)
 	require.NoError(t, err)
-	seat, err := cw.svc.store.seatByID(ctx, cw.owner, binding.SeatID)
+	seat, err := cw.svc.store.seatByID(ctx, cw.owner, "", binding.SeatID)
 	require.NoError(t, err)
 	require.NotNil(t, seat)
 	release, err := cw.svc.gates(ctx, roomGate(r.ID), accountGate(binding.KeyID), keyGate(binding.KeyID))
@@ -198,7 +198,7 @@ func TestMediaSignalDatabaseQueuedForwardDiscardsPreGateSeats(t *testing.T) {
 	}
 	// Commit the native departure while holding the same mutation gates that
 	// the queued Forward must acquire; its pre-acquisition row is now stale.
-	require.NoError(t, cw.svc.store.updateSeat(ctx, cw.owner, *seat, map[string]any{"status": seatLeft}, cw.clock.Now()))
+	require.NoError(t, cw.svc.store.updateSeat(ctx, cw.owner, "", *seat, map[string]any{"status": seatLeft}, cw.clock.Now()))
 	close(hook.resume)
 	releaseOnce.Do(release)
 	require.ErrorContains(t, <-done, "media_admission_closed")
@@ -229,12 +229,12 @@ func TestMediaSignalDatabaseReconcileRechecksSessionExpiryAfterInventory(t *test
 	require.NoError(t, lease.Confirm(ctx))
 	r, _, _, binding, _, err := cw.svc.authenticateMediaSignal(ctx, start.Join.Pass)
 	require.NoError(t, err)
-	session, err := cw.svc.store.sessionByID(ctx, cw.owner, binding.SessionID)
+	session, err := cw.svc.store.sessionByID(ctx, cw.owner, "", binding.SessionID)
 	require.NoError(t, err)
 	require.NotNil(t, session)
 	release, err := cw.svc.gates(ctx, accountGate(binding.KeyID))
 	require.NoError(t, err)
-	err = cw.svc.store.updateAccountSession(ctx, cw.owner, session, map[string]any{"expiresAt": versionStamp(cw.clock.Now().Add(time.Second))}, cw.clock.Now())
+	err = cw.svc.store.updateAccountSession(ctx, cw.owner, "", session, map[string]any{"expiresAt": versionStamp(cw.clock.Now().Add(time.Second))}, cw.clock.Now())
 	release()
 	require.NoError(t, err)
 	original := cw.svc.media
@@ -271,7 +271,7 @@ func TestMediaSignalActiveFrameWaitsForBusyWorkflowAndRechecksAuthority(t *testi
 			require.NoError(t, err)
 			cw.media.setPresent(start.Call.ID, person(lease.Identity))
 			require.NoError(t, lease.Confirm(ctx))
-			seat, err := cw.svc.store.seatByID(ctx, cw.owner, host.SeatID)
+			seat, err := cw.svc.store.seatByID(ctx, cw.owner, "", host.SeatID)
 			require.NoError(t, err)
 			require.NotNil(t, seat)
 			release, err := cw.svc.gates(ctx, roomGate(start.Call.ID))
@@ -303,7 +303,7 @@ func TestMediaSignalActiveFrameWaitsForBusyWorkflowAndRechecksAuthority(t *testi
 			case <-time.After(350 * time.Millisecond):
 			}
 			if leave {
-				require.NoError(t, cw.svc.store.updateSeat(ctx, cw.owner, *seat, map[string]any{"status": seatLeft}, cw.clock.Now()))
+				require.NoError(t, cw.svc.store.updateSeat(ctx, cw.owner, "", *seat, map[string]any{"status": seatLeft}, cw.clock.Now()))
 			}
 			release()
 			err = <-result

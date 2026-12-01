@@ -90,7 +90,7 @@ func (cw *callWorld) writeBooking(sess callrules.Session, start, end time.Time, 
 	links, err := cw.svc.mintLinks()
 	require.NoError(cw.t, err)
 	callID := id.NewShortId()
-	require.NoError(cw.t, cw.calls.store.createBooking(context.Background(), cw.owner, newBooking{
+	require.NoError(cw.t, cw.calls.store.createBooking(context.Background(), cw.owner, "", newBooking{
 		ID: callID, SiteID: cw.site, KeyID: sess.KeyID, Start: start, End: end,
 		GuestDigest: callrules.Digest(cw.pepper(), []byte(links.GuestToken)),
 		HostDigest:  callrules.Digest(cw.pepper(), []byte(links.HostToken)),
@@ -107,7 +107,7 @@ func (cw *callWorld) capUpcoming(n int) {
 	cw.t.Helper()
 	p := callrules.DefaultPolicy()
 	p.MaxUpcomingScheduled = n
-	_, err := cw.calls.store.savePolicy(context.Background(), cw.owner, nil, cw.site, p, []string{"maxUpcomingScheduled"}, time.Now())
+	_, err := cw.calls.store.savePolicy(context.Background(), cw.owner, "", nil, cw.site, p, []string{"maxUpcomingScheduled"}, time.Now())
 	require.NoError(cw.t, err)
 }
 
@@ -324,7 +324,7 @@ func TestScheduleRefusesOverlapOnOneKey(t *testing.T) {
 
 	p := callrules.DefaultPolicy()
 	p.MaxUpcomingScheduled = 3
-	_, err = cw.calls.store.savePolicy(ctx, cw.owner, nil, cw.site, p, []string{"maxUpcomingScheduled"}, time.Now())
+	_, err = cw.calls.store.savePolicy(ctx, cw.owner, "", nil, cw.site, p, []string{"maxUpcomingScheduled"}, time.Now())
 	require.NoError(t, err)
 	_, err = cw.book(sess, 10*time.Hour, 30, "One too many")
 	requireReason(t, err, callrules.ErrConflict, callrules.ReasonTooManyUpcoming)
@@ -360,7 +360,7 @@ func TestAKeysBookingsReadOnlyThoseThatHoldASlot(t *testing.T) {
 	}
 	require.Len(t, cw.rowsOf(scheduledCallConcept), 11)
 
-	read, err := cw.calls.store.bookingsForKey(ctx, cw.owner, sess.KeyID)
+	read, err := cw.calls.store.bookingsForKey(ctx, cw.owner, "", sess.KeyID)
 	require.NoError(t, err)
 	var ids []string
 	for _, b := range read {
@@ -599,7 +599,7 @@ func TestHostLinkGrantsHostAndCreatorNeedNotAttend(t *testing.T) {
 	verifyPass(t, hres.Pass, testMediaConfig().APIKey, testAPISecret)
 	require.Equal(t, callrules.SessionHost, hsess.Kind)
 	require.NotEmpty(t, hsess.KeyID, "an anonymous host link should retain its unclaimed guest key")
-	guestKey, err := cw.svc.store.keyByID(ctx, cw.owner, hsess.KeyID)
+	guestKey, err := cw.svc.store.keyByID(ctx, cw.owner, "", hsess.KeyID)
 	require.NoError(t, err)
 	require.NotNil(t, guestKey)
 	require.Equal(t, "guest", guestKey.Kind)

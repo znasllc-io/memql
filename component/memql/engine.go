@@ -322,6 +322,11 @@ type MemQLEngine struct {
 	// remembered: engine-managed ones that carry no list of accounts. See
 	// account_stamp.go.
 	accountParents accountParentCache
+	// authoredTrigger is what the trigger gate of authored automations keeps
+	// between events: a memo per owner, renewed every two seconds, and the
+	// resolvers integrations register for the automations they generate. See
+	// AuthoredTriggerAllowed in client_boundary.go.
+	authoredTrigger authoredTriggerState
 }
 
 // #250: the useLegacyMemqlParser field + UseLangparserRuntime
@@ -1384,7 +1389,12 @@ func (e *MemQLEngine) executeWith(ctx context.Context, query string, fns *Functi
 			// carried @cache.
 			denylisted := anyConceptCacheDenylisted(deps)
 			explicitHint := len(plan.CacheHints) > 0
-			if len(deps) > 0 && (explicitHint || !denylisted) {
+			// Nor a result decided by the rule for rows with no account on a
+			// cut this node has replaced since the request took it: the node
+			// evicted the kinds whose cut moved when it read the new state,
+			// and this fill would put one back under a key that names no cut
+			// (unplacedStateStillCurrent).
+			if len(deps) > 0 && (explicitHint || !denylisted) && e.unplacedStateStillCurrent(ctx, deps) {
 				e.cache.setAt(cacheKey, result, ttl, deps, cacheEpoch)
 			}
 		}
@@ -1497,6 +1507,26 @@ func (e *MemQLEngine) planCacheSignature(ctx context.Context, plan *QueryPlan) s
 	// boundary node, lowered to an empty AND child for every such caller, but
 	// it gains it for all of them alike and so splits no entry
 	// (TestAnUndeclaredKindIsCutForAJudgedReaderOnly).
+	//
+	// THE RULE FOR ROWS WITH NO ACCOUNT (client approval design, step 3;
+	// unplacedFingerprint) comes before it. The rule decides a row by the job's
+	// progress, read from this node's copy, and by whether it binds the reader,
+	// and the actor says neither: the job's next pass changes what a reader may
+	// read without changing who they are, and the primary owner and the cluster
+	// read leftovers that a reader the rule binds must not be served under a
+	// key they share. So a reader the rule binds gets the term on every plan
+	// while the rule is in force for any kind, an expansion reaching kinds the
+	// plan does not name, and the term names each ruled kind of the tree with
+	// the cut its lowered node compares, so a bound read's key moves with the
+	// job's progress (TestTheBoundReadsKeyNamesItsKindsCut). A kind the tree
+	// does not name is evicted from this node's cache when its cut moves
+	// instead (evictUnplacedKindsThatMoved). A reader the rule exempts, and
+	// everybody while it is in force for no kind, gets no term, so their keys
+	// are what they were before the rule; two readers it binds share an entry
+	// wherever they did before (TestAnUndeclaredKindsLeftoverIsThePrimaryOwnersOnly).
+	if fp := e.unplacedFingerprint(ctx, plan.Root); fp != "" {
+		signature = "unplaced:" + fp + "\x1f" + signature
+	}
 	if fp := e.clientBoundaryFingerprint(ctx); fp != "" {
 		signature = "boundary:" + fp + "\x1f" + signature
 	}

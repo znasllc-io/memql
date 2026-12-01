@@ -89,13 +89,14 @@ func (s *Service) ReconcilePortraits(ctx context.Context) error {
 		}
 		p, e := portraitFromRow(row)
 		owner := memql.BareShortId(rowString(row, "ownerUserId"))
+		siteAccount := memql.BareShortId(rowString(row, "accountId"))
 		if e != nil || owner == "" {
 			if first == nil {
 				first = accountRefusal("portrait_maintenance_invalid")
 			}
 			continue
 		}
-		retiring, e := s.preparePortraitRetirement(ctx, owner, p)
+		retiring, e := s.preparePortraitRetirement(ctx, owner, siteAccount, p)
 		if e != nil {
 			if first == nil {
 				first = e
@@ -104,7 +105,7 @@ func (s *Service) ReconcilePortraits(ctx context.Context) error {
 		}
 		if retiring != nil && attempts < 2 {
 			attempts++
-			if e = s.finishPortraitRetirement(ctx, owner, retiring, storage); e != nil && first == nil {
+			if e = s.finishPortraitRetirement(ctx, owner, siteAccount, retiring, storage); e != nil && first == nil {
 				first = e
 			}
 		}
@@ -152,8 +153,8 @@ func (s *Store) portraitMaintenanceCandidates(ctx context.Context, cursor string
 	}
 	return rows, next, nil
 }
-func (s *Service) preparePortraitRetirement(ctx context.Context, owner string, candidate *portraitRow) (*portraitRow, error) {
-	grants, e := s.store.delegations(memql.ContextWithFreshRead(ctx), owner, candidate.SiteID, candidate.KeyID)
+func (s *Service) preparePortraitRetirement(ctx context.Context, owner, siteAccount string, candidate *portraitRow) (*portraitRow, error) {
+	grants, e := s.store.delegations(memql.ContextWithFreshRead(ctx), owner, siteAccount, candidate.SiteID, candidate.KeyID)
 	if e != nil {
 		return nil, e
 	}
@@ -172,7 +173,7 @@ func (s *Service) preparePortraitRetirement(ctx context.Context, owner string, c
 	}
 	defer release()
 	fresh := memql.ContextWithFreshRead(ctx)
-	p, e := s.store.portrait(fresh, owner, candidate.ID)
+	p, e := s.store.portrait(fresh, owner, siteAccount, candidate.ID)
 	if e != nil || p == nil {
 		return nil, e
 	}
@@ -185,7 +186,7 @@ func (s *Service) preparePortraitRetirement(ctx context.Context, owner string, c
 	if p.Status == "retiring" {
 		return p, nil
 	}
-	grants, e = s.store.delegations(fresh, owner, p.SiteID, p.KeyID)
+	grants, e = s.store.delegations(fresh, owner, siteAccount, p.SiteID, p.KeyID)
 	if e != nil {
 		return nil, e
 	}
@@ -199,14 +200,14 @@ func (s *Service) preparePortraitRetirement(ctx context.Context, owner string, c
 			return nil, accountRefusal("portrait_reference_changed")
 		}
 	}
-	referenced, e := s.portraitReferenced(fresh, owner, p, grants)
+	referenced, e := s.portraitReferenced(fresh, owner, siteAccount, p, grants)
 	if e != nil {
 		return nil, e
 	}
 	if referenced {
 		if !p.UnusedSince.IsZero() {
 			p.UnusedSince = time.Time{}
-			e = s.store.savePortrait(fresh, owner, p, s.now())
+			e = s.store.savePortrait(fresh, owner, siteAccount, p, s.now())
 		}
 		return nil, e
 	}
@@ -215,19 +216,19 @@ func (s *Service) preparePortraitRetirement(ctx context.Context, owner string, c
 		if p.UnusedSince.Before(p.IssuedAt) {
 			p.UnusedSince = p.IssuedAt
 		}
-		return nil, s.store.savePortrait(fresh, owner, p, s.now())
+		return nil, s.store.savePortrait(fresh, owner, siteAccount, p, s.now())
 	}
 	if s.now().Before(p.UnusedSince.Add(portraitUnusedGrace)) {
 		return nil, nil
 	}
 	p.Status = "retiring"
 	p.RetirementID = id.NewShortId()
-	if e = s.store.savePortrait(fresh, owner, p, s.now()); e != nil {
+	if e = s.store.savePortrait(fresh, owner, siteAccount, p, s.now()); e != nil {
 		return nil, e
 	}
 	return p, nil
 }
-func (s *Service) portraitReferenced(ctx context.Context, owner string, p *portraitRow, grants []*delegationRow) (bool, error) {
+func (s *Service) portraitReferenced(ctx context.Context, owner, siteAccount string, p *portraitRow, grants []*delegationRow) (bool, error) {
 	for _, d := range grants {
 		if !d.State.RevokedAt.IsZero() || !s.now().Before(d.State.Request.ExpiresAt) {
 			continue
@@ -243,7 +244,7 @@ func (s *Service) portraitReferenced(ctx context.Context, owner string, p *portr
 		}
 	}
 	call, e := langparser.RenderCall("callsPortraitOccupiedSeats", map[string]any{"siteId": p.SiteID, "keyId": p.KeyID})
-	rows, e := s.store.readCompleteOwnerPage(auth.ContextWithInternalOrigin(ctx), owner, "portrait seat references", call, e)
+	rows, e := s.store.readCompleteOwnerPage(auth.ContextWithInternalOrigin(ctx), owner, siteAccount, "portrait seat references", call, e)
 	if e != nil {
 		return false, e
 	}
@@ -265,7 +266,7 @@ func (s *Service) portraitReferenced(ctx context.Context, owner string, p *portr
 	}
 	return false, nil
 }
-func (s *Service) finishPortraitRetirement(ctx context.Context, owner string, p *portraitRow, storage PortraitLifecycleStorage) error {
+func (s *Service) finishPortraitRetirement(ctx context.Context, owner, siteAccount string, p *portraitRow, storage PortraitLifecycleStorage) error {
 	// The persisted retirement ID and receipt, once present, are immutable.
 	if !p.RetirementReady {
 		bounded, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -281,7 +282,7 @@ func (s *Service) finishPortraitRetirement(ctx context.Context, owner string, p 
 		if e != nil {
 			return e
 		}
-		current, e := s.store.portrait(memql.ContextWithFreshRead(ctx), owner, p.ID)
+		current, e := s.store.portrait(memql.ContextWithFreshRead(ctx), owner, siteAccount, p.ID)
 		if e == nil && (current == nil || current.Status != "retiring" || current.RetirementID != p.RetirementID) {
 			e = accountRefusal("portrait_reference_changed")
 		}
@@ -290,7 +291,7 @@ func (s *Service) finishPortraitRetirement(ctx context.Context, owner string, p 
 				current.Size = receipt.Size
 				current.RetirementETag = receipt.ETag
 				current.RetirementReady = true
-				e = s.store.savePortrait(ctx, owner, current, s.now())
+				e = s.store.savePortrait(ctx, owner, siteAccount, current, s.now())
 			}
 			p = current
 		}
@@ -310,7 +311,7 @@ func (s *Service) finishPortraitRetirement(ctx context.Context, owner string, p 
 		return e
 	}
 	defer release()
-	current, e := s.store.portrait(memql.ContextWithFreshRead(ctx), owner, p.ID)
+	current, e := s.store.portrait(memql.ContextWithFreshRead(ctx), owner, siteAccount, p.ID)
 	if e != nil {
 		return e
 	}
@@ -326,5 +327,5 @@ func (s *Service) finishPortraitRetirement(ctx context.Context, owner string, p 
 	current.Status = "retired"
 	current.RetiredAt = s.now()
 	current.PurgeAt = current.RetiredAt.Add(portraitRetiredMetadataGrace)
-	return s.store.savePortrait(ctx, owner, current, s.now())
+	return s.store.savePortrait(ctx, owner, siteAccount, current, s.now())
 }

@@ -263,6 +263,45 @@ builtin clientApprovalRun {
   confirm  string!  @description("The word run.")
 }
 
+// PEOPLE TO PLACE (client approval design
+// docs/superpowers/specs/2026-11-28-client-approval-and-required-accounts-design.md,
+// step 4, D13), backed by integrations/accounts (placement.go) over the engine's
+// placement (component/memql/account_placement.go): the people who are in no
+// account, and the cluster's owner placing each one in the primary account or a
+// client account, at a role. Both declare execute on app:accounts/placement,
+// seeded on the owner role alone, and the engine refuses every other caller
+// before the executor runs. Each handler also refuses, before it reads anything,
+// a caller who is not a person in their own signed-in session
+// (person_session_required), and the engine refuses anybody the primary account
+// does not name as its owner (account_placement_refused): a second person
+// holding the owner role does not place people.
+
+/// The people who are in no account, for the cluster's owner to place one by one: {id, name, email,
+/// role, listed} per person, by name and then id, and no row when everybody has an account. role is
+/// the person's cluster role; listed is whether they were in no account on the day the list was
+/// recorded. Writes nothing.
+@sdk
+@executor("integration.accounts.accountlessPeople")
+@requiresCapability("execute", "app:accounts/placement")
+builtin accountlessPeople { }
+
+/// Place one person who is in no account. In the primary account at developer, admin, member or
+/// viewer, which also makes their cluster role developer, admin, user or viewer; or in an active
+/// client account at admin, member or viewer, and developer only in an account the cluster's owner
+/// owns. A client account's owner who is not on the cluster's own staff is told by email. One
+/// transaction, audited as account_person_placed. Answers {placed: true}, or a refusal in words:
+/// account_placement_refused (the person is no longer waiting, among others), account_role_invalid
+/// (owner, or no role of the four), account_owner_required (an account that names no owner) or
+/// account_unavailable (an account that is not active).
+@sdk
+@executor("integration.accounts.accountlessPlace")
+@requiresCapability("execute", "app:accounts/placement")
+builtin accountlessPlace {
+  userId     string!  @description("The person, as accountlessPeople answered them.")
+  accountId  string!  @description("self for the primary account, or a client account as its bare id or v1:accounts:account:<bare>.")
+  role       string!  @description("developer, admin, member or viewer.")
+}
+
 /// Read the account manager's reduced roster and current access revision.
 @executor("accountAccess")
 builtin accountAccess {
@@ -286,4 +325,24 @@ builtin accountAccessUpdate {
   role string
   remove bool
   apps []string
+}
+
+// REPLACING A CLIENT ACCOUNT'S OWNER, previewed (client approval design,
+// docs/superpowers/specs/2026-11-28-client-approval-and-required-accounts-design.md,
+// step 2), backed by integrations/accounts (owner_change_preview.go) over the
+// engine's rule (component/memql/account_owner_change.go). The change itself is
+// accountAccessUpdate's transfer. It declares no capability: who may change a
+// client account's owner is the account's owner or the primary owner, read from
+// the rows, and the engine answers nobody else, because the notices name the
+// account's people.
+
+/// What changing a client account's owner to one of its people would do, without doing it: one
+/// row {allowed, refusal, rendered, notices}. refusal is the sentence the change would be refused
+/// with, "" when allowed. notices is each email the change would send, {to: {name, email}, kind,
+/// subject, text}, in the words it would be sent with; rendered is false, and the words empty, on a
+/// node that has none. Only the account's owner and the primary owner are answered. Writes nothing.
+@executor("integration.accounts.ownerChangePreview")
+builtin accountOwnerChangePreview {
+  accountId  string!  @description("The client account, as its bare id or v1:accounts:account:<bare>.")
+  userId     string   @description("The person who would become its owner.")
 }
