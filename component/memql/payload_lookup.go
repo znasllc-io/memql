@@ -70,9 +70,13 @@ var payloadLookups = []payloadLookup{
 	// of every owner, so the index holds only this one's runs.
 	{index: "memory_nodes_work_run_revision_lookup_idx", field: "automationName", concepts: []string{"v1:work:run"},
 		partial: []payloadEquality{{"automationName", "reviseLibraryDocument"}}},
-	// The revocation check (authSessionByTokenHash) runs for verified HTTP
-	// requests and user stream opens. A digest names one session, so its range
-	// is that session's versions, however many sessions the cluster has.
+	// authSessionByTokenHash. It was the revocation check, run for every
+	// verified HTTP request and stream open; that check now reads the session
+	// by its id (authSessionByIdSystem), because the row holds the hash of a
+	// session's FIRST token only and the lookup found nothing for any later
+	// one. What still reads by this field is identity's logout, which revokes
+	// by the first-party cookie. A digest names one session, so its range is
+	// that session's versions, however many sessions the cluster has.
 	{index: "memory_nodes_auth_session_hash_lookup_idx", field: "tokenHash", concepts: []string{"v1:identity:authSession"}},
 	{index: "memory_nodes_recipient_digest_lookup_idx", field: "emailDigest", concepts: []string{"v1:campaigns:recipient"}},
 	{index: "memory_nodes_consent_digest_lookup_idx", field: "emailDigest", concepts: []string{"v1:campaigns:consentEvent"}},

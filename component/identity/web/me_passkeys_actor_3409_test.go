@@ -149,14 +149,16 @@ func passkeyServer(t *testing.T, adapter *fakePasskeyAdapter) (*Server, *recordi
 	}
 
 	audit := &recordingAudit{}
-	s := &Server{Cfg: cfg, Logger: slog.Default()}
+	// A signed-in person has a session that stands (standing_fixture_test.go).
+	s := &Server{Cfg: cfg, Logger: slog.Default(), Store: standingStore()}
 	s.SetMePasskeys(&MePasskeys{Adapter: adapter, Issuer: iss, Audit: audit})
 
 	signIn := func(r *http.Request, userId string) {
 		tok, _, err := iss.IssueAccessToken(identity.IssueInput{
-			UserId: userId,
-			Email:  userId + "@example.com",
-			Role:   "writer",
+			UserId:    userId,
+			SessionId: fixtureSession,
+			Email:     userId + "@example.com",
+			Role:      "writer",
 		}, time.Now().UTC())
 		if err != nil {
 			t.Fatalf("IssueAccessToken: %v", err)

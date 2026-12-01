@@ -2,8 +2,6 @@ package badge
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -151,43 +149,6 @@ func (s *Store) TouchLastUsed(ctx context.Context, row *Row, at time.Time) error
 		return fmt.Errorf("badge.Store.TouchLastUsed: %w", err)
 	}
 	return nil
-}
-
-// TerminalBearerRevoked reports whether the terminal's bearer token
-// belongs to a REVOKED auth session (memql#2513). The grant endpoint
-// runs on the identity node, which does not carry the per-node
-// session-revocation interceptor (that gates the bff/mesh gRPC plane),
-// so a station whose session an admin revoked in response to a theft
-// would otherwise keep minting operator grants until the bearer's
-// natural exp. This closes that window by consulting the same
-// authSession row the interceptor checks.
-//
-// Returns (revoked, err). A missing session row is NOT revoked
-// (returns false): not every valid bearer has a session row (e.g.
-// synthetic/dev tokens), and failing closed on absence would break
-// those; the caller logs and proceeds on a lookup error.
-func (s *Store) TerminalBearerRevoked(ctx context.Context, bearer string) (bool, error) {
-	if s == nil || s.Engine == nil {
-		return false, errors.New("badge.Store: engine not wired")
-	}
-	sum := sha256.Sum256([]byte(strings.TrimSpace(bearer)))
-	tokenHash := hex.EncodeToString(sum[:])
-	q := fmt.Sprintf(`query authSessionByTokenHash(tokenHash:%s)`, langparser.QuoteString(tokenHash))
-	res, err := s.Engine.Execute(ctx, q)
-	if err != nil {
-		return false, fmt.Errorf("badge.Store.TerminalBearerRevoked: %w", err)
-	}
-	if res == nil || res.Bundle == nil || len(res.Bundle.Nodes) == 0 {
-		return false, nil
-	}
-	fields := res.Bundle.Nodes[0].GetPayload().GetFields()
-	if fields == nil {
-		return false, nil
-	}
-	if v, ok := fields["revokedAt"]; ok && v != nil {
-		return strings.TrimSpace(v.GetStringValue()) != "", nil
-	}
-	return false, nil
 }
 
 // maxPageWalk bounds the keyset walk (mirrors workertoken.maxPageWalk).

@@ -228,8 +228,10 @@ var UnneededMemoryNodesIndexes = []string{
 // Two of them are lookups that stay indexes, because their readers need an
 // exact answer rather than candidates: the work journal (seven hand-written
 // statements read versions through it, retention's delete guards among them)
-// and the sign-in session (the revocation check lets a request through when it
-// finds no row).
+// and the sign-in session by token hash (kept when it was the revocation
+// check, which let a request through on a miss; since 2026-12-01 that check
+// reads the session by id, and what still reads through this index is logout,
+// where a miss leaves a session unrevoked).
 var ReviewedMemoryNodesIndexes = []string{
 	"MemoryNodes_pkey",
 	"memory_nodes_id_created_at_desc_idx",

@@ -106,9 +106,13 @@ func (s *Server) issueSessionForUser(w http.ResponseWriter, r *http.Request, in 
 		return out, fmt.Errorf("issue access token: %w", err)
 	}
 
-	// The session row tracks the access-token hash for the auth
-	// middleware's revocation check; the refresh-token hash rolls
-	// forward via rotateAuthSession on every /auth/refresh.
+	// The session row records THIS token's hash, the session's first, and
+	// never another: a refresh does not rewrite it. So the hash identifies a
+	// session only for its first token, which is why nothing checks
+	// revocation by it any more; every token carries the row's id as `sid`
+	// and the check reads the row by that (verifier/standing.go). The
+	// refresh-token hash rolls forward via rotateAuthSession on every
+	// /auth/refresh.
 	expiresAt := now.Add(live.RefreshTokenTTL).Format(time.RFC3339Nano)
 	if err := s.createSessionRow(r.Context(), r, sessionRowInput{
 		SessionId:   sessionId,

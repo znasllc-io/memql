@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-// The session read behind both revoke handlers is CALLER-SCOPED (memql#4768).
+// The session read behind the revoke handlers is CALLER-SCOPED (memql#4768).
 //
 // # What this stops coming back
 //
@@ -69,44 +69,64 @@ func TestOwnSessionsReadTakesNoArgument(t *testing.T) {
 	}
 }
 
-// 2. The read runs on the STREAM context, never on the elevated one.
+// 2. The read runs as the CALLER, never on the elevated context.
 //
 //	contextWithSystemActor stamps sub=grpc-system-actor, so a read handed
 //	that context compares `subject` against the bridge agent and matches
 //	nothing. The writes still need it; the read must not have it.
+//
+//	"As the caller" is callerContext(): the stream context plus the caller's
+//	own AccessContext. This used to demand the BARE stream context at every
+//	call site, which carries claims and no AccessContext, so the engine
+//	refused the read for every caller. A source test could not see that,
+//	which is why the handlers are also driven over a real engine
+//	(revoke_handlers_db_test.go). What a source test CAN see is that there is
+//	one place the read is made from and that the handlers all go through it.
 func TestOwnSessionsReadRunsAsTheCaller(t *testing.T) {
 	src := authSessionHandlerSource(t)
 
-	// Line-based rather than one regex over the file: the argument list
-	// contains a nested `)`, so a naive `[^)]*` group truncates at
-	// `s.stream.Context(` and then fails on its own truncation -- a test that
-	// reports the code is wrong when the test is.
-	calls := 0
+	// The one caller of the read, and the context it takes.
+	wrapper := regexp.MustCompile(`(?s)func \(s \*streamSession\) ownSessions\(\)[^{]*\{(.*?)\n\}`).FindStringSubmatch(src)
+	if wrapper == nil {
+		t.Fatal("ownSessions not found -- if it was renamed, update this test")
+	}
+	if !strings.Contains(wrapper[1], "ctx, _ := s.callerContext()") || !strings.Contains(wrapper[1], "listOwnSessions(ctx, s.service.engine)") {
+		t.Errorf("ownSessions does not read as the caller:%s\n"+
+			"A caller-scoped read must take the context that defines its scope: "+
+			"s.callerContext(), the stream context carrying the caller's AccessContext. "+
+			"The bare stream context has no AccessContext and the engine refuses the read; "+
+			"the elevated context happens to leave the AccessContext alone, so it would "+
+			"resolve the same today -- but that is a coupling, not a guarantee: give "+
+			"the system actor an AccessContext and this read silently matches nothing, "+
+			"reporting 'revoked 0 sessions' on a healthy account (memql#4768).", wrapper[1])
+	}
+
+	// Nothing else calls the read, and every revoke handler goes through the
+	// wrapper. Line-based rather than one regex over the file.
+	direct, viaWrapper := 0, 0
 	for _, line := range strings.Split(src, "\n") {
 		trimmed := strings.TrimSpace(line)
-		if !strings.Contains(trimmed, "listOwnSessions(") {
-			continue
-		}
 		if strings.HasPrefix(trimmed, "func ") || strings.HasPrefix(trimmed, "//") {
 			continue
 		}
-		calls++
-		if !strings.Contains(trimmed, "listOwnSessions(s.stream.Context()") {
-			t.Errorf("call site does not read from the stream context: %s\n"+
-				"A caller-scoped read must take the context that defines its scope. The "+
-				"elevated context here happens to leave the AccessContext alone, so it "+
-				"resolves the same today -- but that is a coupling, not a guarantee: give "+
-				"the system actor an AccessContext and this read silently matches nothing, "+
-				"reporting 'revoked 0 sessions' on a healthy account (memql#4768).", trimmed)
+		if strings.Contains(trimmed, "listOwnSessions(") {
+			direct++
+		}
+		if strings.Contains(trimmed, "s.ownSessions()") {
+			viaWrapper++
 		}
 	}
-	if calls == 0 {
-		t.Fatal("no listOwnSessions call site found -- if the helper was renamed, update this test")
+	if direct != 1 {
+		t.Errorf("found %d direct listOwnSessions call sites, want 1 (inside ownSessions): a handler "+
+			"calling it itself chooses its own context, which is how the read came to run as nobody", direct)
 	}
-	// Both revoke handlers read it. One would mean a call site was dropped or
-	// went back to reading sessions some other way.
-	if calls != 2 {
-		t.Errorf("found %d listOwnSessions call sites, want 2 (revoke-all and revoke-one)", calls)
+	// All three revoke handlers read it. Fewer would mean a call site was
+	// dropped or went back to reading sessions some other way -- which is what
+	// the per-device sign-out did until it joined them: it looked its session
+	// up by the hash of the stream's bearer, found it only for a session's
+	// first token, and revoked nothing for every other stream.
+	if viaWrapper != 3 {
+		t.Errorf("found %d s.ownSessions() call sites, want 3 (revoke-current, revoke-all and revoke-one)", viaWrapper)
 	}
 }
 

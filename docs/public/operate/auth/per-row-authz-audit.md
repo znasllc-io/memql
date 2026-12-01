@@ -1043,6 +1043,18 @@ operation is genuinely about somebody else, use a purpose-built allowlisted
 package with a precondition test (`adminops`); never stamp in a handler
 (memql#4769).
 
+**The caller-scoped read then answered nobody, until 2026-12-01.** Its two
+handlers passed the bare stream context, which carries the claims the verifier
+attached and no `AccessContext`. `actor.userId` binds from the `AccessContext`
+(the paragraphs below measured the same thing for a write), and the engine
+refuses to bind it for nobody, so "sign out everywhere" and "end this session"
+on the stream answered an internal error to every caller from memql#4768 on.
+The test beside the handlers compared the source text of the call and passed.
+They now read through `callerContext()`, the stream context plus the caller's
+own `AccessContext`, and `component/grpc/revoke_handlers_db_test.go` drives all
+three sign-out messages over a real engine. A caller-scoped construct needs a
+test that runs it as a caller.
+
 The actual fix was three `stamp { ownerUserId: actor.userId }` lines
 **plus a correction to the synthetic-actor helper they depend on**, and
 the second half is the part worth reading.

@@ -151,6 +151,11 @@ func newRotateAuthFixtureWithBadge(t *testing.T) (
 	if err != nil {
 		t.Fatalf("verifier.New: %v", err)
 	}
+	// These fixtures mint tokens for people with no rows, to test rotation's
+	// own mechanics. A verifier with no standing checker refuses every
+	// person, so the tests that are not about standing say so here. The ones
+	// that are install a checker of their own (stream_standing_test.go).
+	v.SetStanding(verifier.StandingUnchecked)
 
 	issue = func(user, email, role string) string {
 		tok, _, err := iss.IssueAccessToken(identity.IssueInput{

@@ -834,10 +834,16 @@ mutation oauthClient setOAuthClientCORSOrigins {
 //
 // Persists a v1:identity:authSession row at the moment a bearer token is
 // minted -- either by the BFF /auth/exchange handler (the product SPA) or
-// the /auth/callback handler (browser admin UI cookie). Future requests
-// that present the same token are matched against this row by tokenHash;
-// a revokedAt stamp on the row makes the middleware reject the token even
-// though the JWT signature is still valid.
+// the /auth/callback handler (browser admin UI cookie). Every token of the
+// session carries this row's id as its `sid` claim, the first and every
+// refreshed one, and a request is matched against the row BY THAT ID: a
+// revokedAt stamp on the row makes every node refuse the token even though
+// the JWT signature is still valid.
+//
+// tokenHash is the hash of the token minted HERE, the session's first, and
+// is never rewritten. It does not identify the session for any later token,
+// so nothing checks revocation by it; its one reader is logout, which finds
+// the session behind the first-party cookie.
 //
 // Storing only the hash mirrors the v1:identity:invitation contract: the
 // plaintext token never lives in the graph. All-sessions revoke fans out
@@ -1934,8 +1940,12 @@ mutation accessRequest rejectAccessRequest {
 // =================
 //
 // Stamps a single v1:identity:authSession row as revoked (append-only
-// version bump). After this lands, the auth middleware's tokenHash
-// lookup returns a row with non-nil revokedAt and rejects the request.
+// version bump). After this lands, every node refuses every token of the
+// session: each token carries the row's id as `sid`, and the check that a
+// verified session still stands reads the row by that id and finds
+// revokedAt (component/identity/verifier/standing.go). It reaches the
+// session's first token and its refreshed ones alike, a new stream, an HTTP
+// request, and a stream that is already open at its next re-check.
 //
 // Preserves all the discriminator fields the latest-wins projection
 // needs to keep the row coherent (userId, subject, tokenHash, source,

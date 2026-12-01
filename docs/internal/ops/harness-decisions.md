@@ -5781,8 +5781,11 @@ Two fine-grained terms are intersected by id, which can only add candidates.
 
 **Kept as indexes.** The work journal and the sign-in session lookups. Seven
 hand-written statements read journal versions exactly (retention's delete
-guards among them), and the revocation check lets a request through when it
-finds no row; a missed entry there would be a wrong answer, not a slow one.
+guards among them), and the revocation check let a request through when it
+found no row; a missed entry there would be a wrong answer, not a slow one.
+(Since 2026-12-01 the revocation check reads the session by the id its token
+carries and no longer uses this lookup. Logout still does, and a missed entry
+there leaves a session unrevoked, so the index stays.)
 
 **Rejected.** Keeping the indexes and merging chunks (no help for writes or for
 index builds that strand rollouts, and it erodes); a table of each row's current

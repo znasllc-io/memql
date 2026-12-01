@@ -68,9 +68,9 @@ type VerifiedClaims struct {
 	// RevocationEpoch is the per-user counter snapshot the token was
 	// minted at. Populated from the JWT `revocation_epoch` claim;
 	// always 0 for PATs (PAT revocation is row-state, not claim-state).
-	// Used by EpochResolver-equipped interceptors to invalidate tokens
-	// when the user's current epoch has advanced past the claim. See
-	// memql#106.
+	// The standing check (standing.go) refuses a person's token whose
+	// value is below the counter on the person's row, which the store
+	// raises when their role changes. See memql#106.
 	RevocationEpoch int64
 
 	// Class identifies the credential family the token was minted
@@ -111,6 +111,35 @@ type RoleTestVerifier interface {
 // SetRoleTestVerifier is bootstrap wiring, installed before serving requests.
 func (v *Verifier) SetRoleTestVerifier(r RoleTestVerifier) { v.roleTests = r }
 
+// SetStanding installs the check that a credential this verifier accepted
+// still stands (standing.go). Bootstrap wiring, installed before serving
+// requests.
+//
+// ON THE VERIFIER, so that it is wired ONCE. Every place a node accepts a
+// person's token already holds this object -- the stream interceptor, the
+// HTTP middleware, the MCP endpoint, in-stream rotation -- and each asks it
+// through CheckStanding. A check wired per seam is a check one seam can be
+// built without, which is what happened: the variant that compared the
+// revocation counter existed and no node installed it.
+func (v *Verifier) SetStanding(s StandingChecker) { v.standing = s }
+
+// CheckStanding reports whether a credential this verifier accepted still
+// stands. Nil means admit it. An error satisfying StandingRefused is a
+// verdict; any other error means the check could not be made.
+//
+// A VERIFIER WITH NO CHECKER REFUSES EVERY PERSON (ErrStandingNotConfigured).
+// It does not skip the check. A node that forgets SetStanding therefore
+// admits nobody, which the first request on any cluster or in any test shows,
+// instead of admitting everybody whose signature verifies, which nothing
+// shows. A test of something else installs StandingUnchecked and so says, in
+// its own source, that it leaves the check out.
+func (v *Verifier) CheckStanding(ctx context.Context, vc *VerifiedClaims) error {
+	if v == nil {
+		return ErrStandingNotConfigured
+	}
+	return checkStanding(ctx, v.standing, vc)
+}
+
 // Verifier is the per-node JWT+PAT verifier. Reads from a JWKSCache
 // to validate JWTs; delegates to PATVerifier for mql_pat_* tokens.
 //
@@ -124,6 +153,7 @@ type Verifier struct {
 	issuer    string
 	audience  string
 	roleTests RoleTestVerifier
+	standing  StandingChecker
 }
 
 // New constructs a Verifier. cache must be non-nil and already
@@ -307,7 +337,30 @@ func AttachToContext(ctx context.Context, vc *VerifiedClaims) context.Context {
 	}
 	ctx = auth.ContextWithClaims(ctx, vc.ClaimsMap)
 	ctx = auth.ContextWithToken(ctx, auth.BuildTokenInfo(vc.ClaimsMap))
-	return ctx
+	return context.WithValue(ctx, verifiedClaimsKey{}, vc)
+}
+
+type verifiedClaimsKey struct{}
+
+// VerifiedFromContext returns the credential the verifier admitted this
+// request under, as it verified it.
+//
+// The claims map on the context is what authorization reads. This is for the
+// one caller that has to ask the verifier's own question again later: a
+// long-lived stream re-checks whether its credential still stands
+// (standing.go), and that question is about the typed credential -- its
+// source and class decide whether it carries a session at all, and neither is
+// recoverable from the claims map for a credential that is not a JWT.
+//
+// Absent on any context this package did not attach to: a stream admitted by
+// the operator, service-account or anonymous interceptors carries none, and
+// has no session to re-check.
+func VerifiedFromContext(ctx context.Context) (*VerifiedClaims, bool) {
+	if ctx == nil {
+		return nil, false
+	}
+	vc, ok := ctx.Value(verifiedClaimsKey{}).(*VerifiedClaims)
+	return vc, ok && vc != nil
 }
 
 func (v *Verifier) warn(msg string, args ...any) {

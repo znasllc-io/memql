@@ -747,8 +747,13 @@ func (s *Store) LookupUserByEmail(ctx context.Context, email string) (*UserRow, 
 
 // BumpUserRevocationEpoch reads the user's current revocationEpoch,
 // computes current+1, and persists it via
-// bumpUserRevocationEpoch. Returns the new value. Used by
-// the bulk-revoke admin path (memql#106).
+// bumpUserRevocationEpoch. Returns the new value.
+//
+// NO PRODUCTION CALLER. It was written for a bulk-revoke admin path
+// (memql#106) that was never built. What moves the counter in production is
+// the store itself, on any write that changes a person's role
+// (component/memql/account_authority_store.go). The check that reads the
+// counter is component/identity/verifier/standing.go.
 //
 // Note: this is a non-transactional read-then-write. Concurrent
 // bumps can collide on the same target value (both observe N, both
@@ -778,21 +783,6 @@ func (s *Store) BumpUserRevocationEpoch(ctx context.Context, userId string) (int
 		return 0, fmt.Errorf("identity.store: bump revocation epoch: %w", err)
 	}
 	return next, nil
-}
-
-// CurrentUserRevocationEpoch implements verifier.EpochResolver
-// against the identity Store. Falls back to 0 (the steady-state
-// value for never-bumped users) when the user row can't be found --
-// matches the issued-token value of 0 so the comparison passes.
-func (s *Store) CurrentUserRevocationEpoch(ctx context.Context, userId string) (int64, error) {
-	user, err := s.LookupUserById(ctx, userId)
-	if err != nil {
-		return 0, err
-	}
-	if user == nil {
-		return 0, nil
-	}
-	return user.RevocationEpoch, nil
 }
 
 // userRowFromNode projects a MemQL node onto UserRow. Shared by every
@@ -1343,9 +1333,19 @@ func (s *Store) CreateAuthSession(
 	return nil
 }
 
-// LookupAuthSessionByTokenHash returns the session row matching the
-// given access-token hash, or nil if none exists. Used by the auth
-// middleware on every authenticated request.
+// LookupAuthSessionByTokenHash returns the session row whose tokenHash
+// matches, or nil.
+//
+// THE ROW HOLDS THE HASH OF THE SESSION'S FIRST ACCESS TOKEN ONLY. A refresh
+// never rewrites it, so this finds a session for that one token and for no
+// later one. It is therefore not how a revocation is checked: that reads the
+// row by the token's `sid` (LookupAuthSessionById, session_standing.go), which
+// every token of the session carries.
+//
+// Its one caller is logout, which revokes by the first-party cookie. That
+// cookie is stamped once at sign-in, so it holds the session's first token,
+// and it may have expired by the time somebody signs out, so its claims
+// cannot be trusted but its hash can still be matched.
 func (s *Store) LookupAuthSessionByTokenHash(ctx context.Context, tokenHash string) (*AuthSessionRow, error) {
 	query := fmt.Sprintf(`query authSessionByTokenHash(tokenHash: "%s")`, escapeMemQLString(tokenHash))
 	return s.lookupAuthSession(ctx, query)
@@ -1378,30 +1378,7 @@ func (s *Store) lookupAuthSession(ctx context.Context, query string) (*AuthSessi
 	if len(nodes) == 0 {
 		return nil, nil
 	}
-	node := nodes[0]
-	if node == nil {
-		return nil, nil
-	}
-	g := newFieldGetter(node)
-	return &AuthSessionRow{
-		ID:                       firstNonEmpty(g.str("id"), node.GetId()),
-		UserId:                   g.str("userId"),
-		IdentityId:               g.str("identityId"),
-		Subject:                  g.str("subject"),
-		TokenHash:                g.str("tokenHash"),
-		Source:                   g.str("source"),
-		ClientLabel:              g.str("clientLabel"),
-		ExpiresAt:                g.time("expiresAt"),
-		LastActivityAt:           g.time("lastActivityAt"),
-		LastRefreshedAt:          g.time("lastRefreshedAt"),
-		FirstAuthAt:              g.time("firstAuthenticatedAt"),
-		RefreshTokenHash:         g.str("refreshTokenHash"),
-		PreviousRefreshTokenHash: g.str("previousRefreshTokenHash"),
-		PreviousRotatedAt:        g.time("previousRotatedAt"),
-		RevokedAt:                g.time("revokedAt"),
-		RevokedReason:            g.str("revokedReason"),
-		CreatedAt:                g.time("createdAt"),
-	}, nil
+	return authSessionRowFromNode(nodes[0]), nil
 }
 
 // RotateAuthSession bumps the refresh-token bookkeeping after a

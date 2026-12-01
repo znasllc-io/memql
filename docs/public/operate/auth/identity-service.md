@@ -88,15 +88,17 @@ UI (`component/identity/web`). `/.well-known/jwks.json` is mounted by
 | `POST /auth/magic-link` | none | Issue a magic link (or an access request). The one route wrapped in the anti-abuse stack |
 | `GET /auth/complete` | the link | Consume a magic link, redirect to the client with an auth code |
 | `POST /oauth/token` | none | Redeem an auth code, a refresh token, or a `device_code` for tokens |
-| `POST /auth/refresh` | refresh token | Rotate the refresh token |
+| `POST /auth/refresh` | refresh token | Rotate the refresh token. Refused when the session is revoked or past its limits, and when the session's person is no longer active (see [What ends a session early](#what-ends-a-session-early)) |
 | `POST /auth/logout` | session | Revoke the current session |
+| `GET /auth/oidc/start` | none | Begin a sign-in through the organization's directory: `303` to the provider. `404` unless a provider is configured ([oidc-federation.md](oidc-federation.md)) |
+| `GET /auth/oidc/callback` | the provider's redirect, plus the state cookie `/start` set | Complete it. Every outcome is a redirect: a success to the page that asked for the sign-in, or the cluster's shell; a refusal to `/login?oidc_error=<reason>` |
 | `POST /register` | none | RFC 7591 dynamic client registration. Gated on `MEMQL_IDENTITY_OAUTH_DCR_ENABLED` (**default false**, memql#3719); answers `403 registration_disabled` when off |
 | `POST /auth/webauthn/register/{begin,finish}` | Bearer JWT **or** `Authorization: Enrolment mql_enr_<...>` | Passkey registration (memql#3406, enrolment authorization memql#3408) |
 | `POST /auth/webauthn/login/{begin,finish}` | none -- this pair IS the authentication | Usernameless passkey login; ends in the same auth code a magic link produces (memql#3407) |
 | `POST /device/code` | none | RFC 8628 device authorization request (memql#3410). Answers `temporarily_unavailable` when no device-code store is wired |
 | `POST /pair/codes` | Bearer JWT | Mint a worker-pairing code |
 | `POST /pair/redeem` | `Authorization: Pair <code>` | Redeem a pairing code for a worker token |
-| `POST /auth/badge/grant` | Bearer JWT | Exchange a registered badge id for a short-lived operator grant (memql#2513) |
+| `POST /auth/badge/grant` | Bearer JWT of a session that still stands | Exchange a registered badge id for a short-lived operator grant (memql#2513) |
 | `POST /node/bootstrap` | `Authorization: Bootstrap <secret>` | Self-mint a `class="node"` JWT. Off unless `MEMQL_NODE_BOOTSTRAP_TOKEN` is set |
 
 Every route above also answers `OPTIONS` for CORS, and every one is wrapped in
@@ -118,7 +120,7 @@ the security-headers middleware.
 | `GET /invitation?code=mql_inv_<...>` | the invitation | The invitation page. **Renders only -- writes nothing and sets no cookie**: it offers Continue, offers Accept to the browser that continued, and refuses any other. Mounts only when the invitation flow is wired (memql#4601) |
 | `POST /invitation/accept` | the invitation in the form body, plus the CSRF pair | `intent=continue` binds the invitation to this browser (the `memql_inv` cookie) and returns to the page; no intent accepts, only in that browser, and lands on `/enroll`. See [user-provisioning.md](user-provisioning.md#invitations) |
 | `GET`/`POST /device` | signed-in user | RFC 8628 verification page. A signed-out visitor is bounced through `/login` and returned here with the code. Mounts only when the device flow is wired (memql#3410) |
-| `GET /me/`, `/me/settings`, `/me/devices`, `/me/export`, `/me/deletion-pending` | client-side, plus server-rendered cards | Self-service. `/me/devices` lists **active sessions** (server-rendered from `authSessionsForSelf`, memql#4306) and passkeys; `/me/settings` carries the sign-in-security card and the legal-acceptance card, the versions of the Terms of Service and Privacy Notice the caller accepted by signing in ([legal-pages.md](legal-pages.md)) |
+| `GET /me/`, `/me/settings`, `/me/devices`, `/me/export`, `/me/deletion-pending` | client-side, plus server-rendered cards | Self-service. `/me/devices` lists **active sessions** (server-rendered from `authSessionsForSelf`, memql#4306) and passkeys; `/me/settings` carries the sign-in-security card and the legal-acceptance card, the versions of the Terms of Service and Privacy Notice the caller accepted by signing in ([legal-pages.md](legal-pages.md)). A handler that needs a signed-in person serves only a session that still stands (below) |
 | `POST /me/devices/sessions/revoke`, `POST /me/devices/revoke-all` | Bearer or admin cookie | End one session, or all of them. The target is resolved from the caller's OWN session list, so a caller-supplied id cannot reach another person's row |
 | `POST /me/settings/sign-in-policy`, `POST /me/settings/shared-mailbox` | Bearer or admin cookie | The two magic-link hardening controls (memql#4304). Enabling `passkey_only` is refused server-side unless the caller holds an active passkey |
 | `GET`/`POST /me/tokens`, `POST /me/tokens/revoke` | Bearer or admin cookie | PAT issuance and revocation. Mounts only when the PAT adapter is wired |
@@ -457,6 +459,67 @@ sessions authenticated through that link.
 | `MEMQL_IDENTITY_INVITATION_TTL_DAYS`          | 7            | Admin-issued user invitations.                                     |
 | `MEMQL_IDENTITY_SESSION_IDLE_DAYS`            | 14           | Refresh fails if `lastRefreshedAt + idle < now`.                   |
 | `MEMQL_IDENTITY_SESSION_MAX_DAYS`             | 90           | Refresh fails if `firstAuthenticatedAt + max < now`.               |
+
+### What ends a session early
+
+The lifetimes above are how long a session lasts when nothing happens to it.
+Three things end one sooner, or end the tokens it has out, and identity is
+where two of them are decided.
+
+**The session is revoked.** `revokedAt` is stamped on its row. A refresh is
+refused from then on (`session_revoked`), and every node refuses every token
+of the session, the first and each refreshed one, because the check reads the
+row by the token's `sid`.
+
+**The person's role changes.** The store raises `revocationEpoch` on the
+person's row. Every token carries the value it was minted at, so every token
+out is now behind the row and is refused. The session is not ended: the next
+refresh mints at the current value with the current role.
+
+**The person is deactivated.** A refresh is where a session's authority is
+renewed from the person's row: the role, the counter and the name in the new
+token are read there. That read (`userByIdSystem`) returns active people
+only. So a refresh for a person it does not find is **refused**, the caller is
+told only that the refresh token is no longer valid, and the refusal is
+recorded on the person's own sign-in activity as `session_refresh_blocked`
+with the reason `person_inactive`. Before this, the row was treated as
+optional: the token was minted anyway with just its two ids, so a suspended
+person went on refreshing for as long as the session's own limits allowed,
+and the nodes admitted those tokens as the person's own id.
+
+Two details of that refusal are deliberate:
+
+- **The session row is left alone.** It is not revoked and its refresh token
+  is not rotated. A suspension can be lifted; while it stands nothing
+  refreshes and every token is refused, and a client that still holds its
+  refresh token when it is lifted can use it. Whether suspending somebody
+  should also end their sessions is the operator's decision to make.
+- **A row that cannot be READ is not a deactivated person.** Nothing is
+  minted and nothing is refused: the caller gets a `500` it retries, and the
+  refresh cookie stays. Treating it as a refusal would sign somebody out
+  because the database was slow.
+
+**Identity's own pages ask the same question.** Identity verifies its own
+tokens, so none of the other nodes' checks run here. The `/me/*` handlers
+that need a signed-in person, the single sign-on fast path and
+`POST /auth/badge/grant` each read the session by the token's `sid` and the
+person by its `sub`, and serve only a session that is not revoked, whose
+person is active, and whose token is not behind the person's counter
+(`component/identity/web/me_tokens.go`, `sessionStanding`). They used to look
+the session up by the bearer's hash, which matched the cookie stamped at
+sign-in and no token minted by a refresh. When the rows cannot be read the
+page answers `503` and touches no cookie; the single sign-on probe answers
+"not signed in" and shows the sign-in form.
+
+`/me/` and `/me/settings` render whether or not there is a caller, and draw
+one or two cards from the caller's own row when there is: the sign-in
+security card, the legal-acceptance card, the shared-mailbox notice. A
+session that does not stand, or cannot be checked, is no caller there: the
+page renders without those cards, as it does for an expired token.
+
+The decision, every surface that makes it, and what each outcome does to a
+person who is signed in are in
+[access-model.md](access-model.md#session-revocation).
 
 ### Refresh-token rotation grace window
 
@@ -1001,6 +1064,15 @@ everyone. A non-owner admin uses the second one and sees exactly what it says.
 Giving a person their own activity is the point of the tier, not a side effect:
 "a device I do not recognise refreshed my session" is a signal the account
 holder is best placed to spot, and it does not need an operator's help.
+
+**What a blocked refresh says.** A `session_refresh_blocked` row carries a
+`failureReason`: `session_not_found`, `previous_refresh_grace_expired`,
+`session_revoked`, `session_expired_absolute`, `session_idle_timeout`,
+`session_max_age_exceeded`, or `person_inactive` -- the session is in good
+order and the person it belongs to is no longer active
+([What ends a session early](#what-ends-a-session-early)). The row names the
+person, so a cluster owner reading the roll-up sees a suspended account still
+trying to refresh, on which session and from where.
 
 ### The rotation cadence, and why it used to be a storm
 

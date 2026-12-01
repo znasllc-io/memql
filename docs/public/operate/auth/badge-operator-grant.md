@@ -66,10 +66,11 @@ Two guards make the grant attribution-grade rather than a full session:
    row-resolved role is clamped to at most that ceiling, so an admin badging
    into a writer kiosk acts as a writer. A grant with a missing or malformed
    ceiling fails closed to `reader`.
-2. **Per-envelope expiry gate.** Stream rotation is durable and session
-   revocation runs at stream-open only, so the engine additionally gates
-   every envelope on a badge session against the grant's `exp` (an in-memory
-   check, no DB hit). After expiry, work is rejected with
+2. **Per-envelope expiry gate.** Stream rotation is durable, and a grant
+   carries no session for the periodic check of an open stream to read
+   ([access-model.md](access-model.md#session-revocation)), so the engine
+   additionally gates every envelope on a badge session against the grant's
+   `exp` (an in-memory check, no DB hit). After expiry, work is rejected with
    `badge_grant_expired` while the control frames a client needs to recover
    (RotateAuth, hello, ack, cancel, unsubscribe) stay admitted.
 
@@ -84,6 +85,12 @@ Additional containment:
 - Grants require a **user-class** terminal bearer -- a grant cannot mint from
   another grant (no chaining), and machine classes (service_account, node)
   are refused.
+- Grants require the terminal's session to **still stand**, on any token of
+  it: not revoked (`terminal_session_revoked`), its account active
+  (`terminal_account_inactive`), and its token not older than the account's
+  last change of role (`terminal_token_superseded`; the grant's ceiling is the
+  role written in that token). When that cannot be checked the tap answers
+  `503 session_check_unavailable` and no grant is minted.
 - Grant attempts are rate-limited per source IP and audited
   (`badge_grant_issued` / `badge_grant_denied` on `v1:identity:auditEvent`,
   with the terminal identity, badge row, and source IP).

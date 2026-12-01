@@ -21,8 +21,8 @@ package auth
 // The server side must negotiate the scheme entry back on the 101 response
 // (nhooyr AcceptOptions.Subprotocols) or browsers abort the handshake; the
 // upgrade handlers own that part. This helper owns the parsing, shared by
-// the identity-verifier HTTP middleware, the session-revocation middleware,
-// and the WS-to-gRPC bridges.
+// the identity-verifier HTTP middleware (which also asks whether the
+// credential's session still stands) and the WS-to-gRPC bridges.
 
 import (
 	"net/http"

@@ -58,72 +58,35 @@ func RejectMessage(err error) string {
 		"different keyset. Every identity replica must derive its key from one shared MEMQL_IDENTITY_SIGNING_KEY_B64 (memql#3400)."
 }
 
-// EpochResolver looks up the v1:identity:user.revocationEpoch for the
-// given user. Implementations should be fast + cache-friendly --
-// CurrentEpoch is called on every authenticated stream open AND on
-// every periodic re-check tick for long-lived streams (see memql#106).
+// StreamInterceptor returns a gRPC stream interceptor that verifies the
+// bearer token on the incoming Authorization metadata, checks that the
+// credential still stands, and stamps the verified claims onto the stream's
+// context.
 //
-// Returning an error short-circuits the epoch check; the stream is
-// rejected with codes.Unauthenticated. Returning (0, nil) is the
-// expected steady state for a user whose row has never been bumped --
-// stamped tokens carry 0 too, so they match.
-type EpochResolver interface {
-	CurrentEpoch(ctx context.Context, userId string) (int64, error)
-}
-
-// EpochCheck wires the periodic-recheck loop. When non-nil and the
-// verified token's Source == SourceJWT, the interceptor:
-//   - rejects at stream-open if the token's revocation_epoch claim is
-//     below Resolver.CurrentEpoch(userId);
-//   - starts a per-stream ticker (Interval, default 5m) that re-checks
-//     the epoch and cancels the stream's derived context when the
-//     epoch has advanced past the token claim. The cancellation
-//     propagates to the handler via ctx.Done(); long-lived streaming
-//     RPCs observe and shut down.
+// Rejects with codes.Unauthenticated when the token does not verify or its
+// session no longer stands, and with codes.Unavailable when the standing
+// check could not be made (see standing.go for why those differ). On success,
+// downstream handlers can reach for auth.ClaimsFromContext,
+// auth.UserIdentityFromContext or VerifiedFromContext.
 //
-// PAT tokens (SourcePAT) bypass the check entirely -- PAT revocation
-// is row-state on v1:identity:identity, not claim-state.
+// THE STANDING CHECK IS THE VERIFIER'S, NOT AN OPTION OF THIS FUNCTION. It
+// used to be: StreamInterceptorWithEpoch took the counter check as an
+// argument, the bff installed the plain StreamInterceptor, and so no stream
+// in production compared the counter at all. There is one constructor now,
+// and it asks the verifier it was given (Verifier.CheckStanding), which
+// refuses every person until a checker has been installed.
 //
-// Resolver == nil disables the whole feature.
-type EpochCheck struct {
-	Resolver EpochResolver
-	// Interval between epoch re-checks for a single open stream.
-	// Defaults to 5 minutes. Tests may pass a shorter value.
-	Interval time.Duration
-}
-
-// DefaultEpochCheckInterval is the period the per-stream re-check
-// loop runs at when EpochCheck.Interval is zero. Matches the value in
-// memql#106's acceptance criteria.
-const DefaultEpochCheckInterval = 5 * time.Minute
-
-// StreamInterceptor returns a gRPC stream interceptor that verifies
-// the bearer token on the incoming Authorization metadata, builds an
-// auth.AccessContext-compatible claims map, and stamps it onto the
-// stream's context.
-//
-// Rejects with codes.Unauthenticated on every failure path; on
-// success, downstream handlers can reach for auth.ClaimsFromContext
-// or auth.UserIdentityFromContext.
+// IT RUNS ONCE HERE, AT STREAM OPEN. An open stream outlives the token it was
+// opened with, and nothing in this package watches it afterwards: a stream's
+// credential changes under in-stream rotation, which only the stream's own
+// handler sees. MemqlService.Stream therefore re-checks its CURRENT
+// credential on a timer and at every rotation
+// (component/grpc/stream_standing.go).
 //
 // An optional auth.DelegationResolver may be provided. When a
 // resolved delegation exists for the verified subject, it's attached
 // to the context via auth.ContextWithDelegation.
 func StreamInterceptor(v *Verifier, logger *slog.Logger, resolver ...auth.DelegationResolver) grpc.StreamServerInterceptor {
-	return StreamInterceptorWithEpoch(v, logger, nil, resolver...)
-}
-
-// StreamInterceptorWithEpoch is StreamInterceptor plus an opt-in
-// revocation-epoch check (memql#106). When epoch == nil it behaves
-// identically to StreamInterceptor. When epoch != nil and the
-// verified token is a JWT, the interceptor (a) rejects if the
-// token's revocation_epoch claim is below the user's current row
-// value and (b) starts a per-stream goroutine that re-checks every
-// epoch.Interval (default 5m) and cancels the stream's derived
-// context when the epoch advances. PAT tokens skip both checks --
-// PAT revocation is row-state on v1:identity:identity, not claim-
-// state.
-func StreamInterceptorWithEpoch(v *Verifier, logger *slog.Logger, epoch *EpochCheck, resolver ...auth.DelegationResolver) grpc.StreamServerInterceptor {
 	if v == nil {
 		return func(srv interface{}, ss grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
 			return status.Error(codes.Internal, "verifier not configured")
@@ -132,10 +95,6 @@ func StreamInterceptorWithEpoch(v *Verifier, logger *slog.Logger, epoch *EpochCh
 	var dr auth.DelegationResolver
 	if len(resolver) > 0 {
 		dr = resolver[0]
-	}
-	interval := DefaultEpochCheckInterval
-	if epoch != nil && epoch.Interval > 0 {
-		interval = epoch.Interval
 	}
 	return func(srv interface{}, ss grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
 		ctx := ss.Context()
@@ -155,26 +114,18 @@ func StreamInterceptorWithEpoch(v *Verifier, logger *slog.Logger, epoch *EpochCh
 			metrics.AuthReject(metrics.SurfaceGRPC, rejectReason(err), metrics.CodeUnauthenticated)
 			return status.Error(codes.Unauthenticated, RejectMessage(err))
 		}
-		if epoch != nil && epoch.Resolver != nil && vc.Source == SourceJWT {
-			cur, eerr := epoch.Resolver.CurrentEpoch(ctx, vc.UserId)
-			if eerr != nil {
-				if logger != nil {
-					logger.Warn("grpc auth: epoch lookup failed (rejecting open)", "subject", vc.UserId, "method", info.FullMethod, "error", eerr)
-				}
-				metrics.AuthReject(metrics.SurfaceGRPC, metrics.ReasonRevocationCheckError, metrics.CodeUnauthenticated)
-				return status.Error(codes.Unauthenticated, "revocation check failed")
+		// After the signature, before anything is attached: a credential that
+		// no longer stands must not reach a handler carrying claims.
+		if serr := v.CheckStanding(ctx, vc); serr != nil {
+			if logger != nil {
+				logger.Info("grpc auth: credential no longer stands",
+					"subject", vc.UserId,
+					"session_id", vc.SessionId,
+					"reason", describeStanding(serr),
+					"method", info.FullMethod)
 			}
-			if vc.RevocationEpoch < cur {
-				if logger != nil {
-					logger.Info("grpc auth: token rejected by revocation epoch",
-						"subject", vc.UserId,
-						"token_epoch", vc.RevocationEpoch,
-						"current_epoch", cur,
-						"method", info.FullMethod)
-				}
-				metrics.AuthReject(metrics.SurfaceGRPC, metrics.ReasonTokenRevoked, metrics.CodeUnauthenticated)
-				return status.Error(codes.Unauthenticated, "token revoked")
-			}
+			RecordStandingReject(metrics.SurfaceGRPC, serr)
+			return StandingStatus(serr)
 		}
 		if logger != nil {
 			logger.Debug("grpc auth: success",
@@ -195,12 +146,6 @@ func StreamInterceptorWithEpoch(v *Verifier, logger *slog.Logger, epoch *EpochCh
 						"method", info.FullMethod)
 				}
 			}
-		}
-		if epoch != nil && epoch.Resolver != nil && vc.Source == SourceJWT {
-			derived, cancel := context.WithCancel(ctx)
-			defer cancel()
-			go runEpochRecheck(derived, logger, info.FullMethod, vc, epoch.Resolver, interval, cancel)
-			ctx = derived
 		}
 		if vc.Source == SourceRoleTest {
 			// Deadlines stop in-flight work; each received message rechecks the
@@ -247,45 +192,6 @@ func (s *roleTestStream) RecvMsg(m any) error {
 		return status.Error(codes.Unauthenticated, "role-test session ended")
 	}
 	return nil
-}
-
-// runEpochRecheck polls the EpochResolver every `interval` and
-// cancels the parent context once the resolver reports an epoch
-// greater than the token's. Exits when the parent context fires
-// (i.e. the stream ends normally) -- the deferred cancel() in the
-// caller cleans up either way.
-func runEpochRecheck(ctx context.Context, logger *slog.Logger, method string, vc *VerifiedClaims, resolver EpochResolver, interval time.Duration, cancel context.CancelFunc) {
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			cur, err := resolver.CurrentEpoch(ctx, vc.UserId)
-			if err != nil {
-				if logger != nil {
-					logger.Warn("grpc auth: periodic epoch lookup failed (closing stream)",
-						"subject", vc.UserId,
-						"method", method,
-						"error", err)
-				}
-				cancel()
-				return
-			}
-			if vc.RevocationEpoch < cur {
-				if logger != nil {
-					logger.Info("grpc auth: epoch advanced -- closing long-lived stream",
-						"subject", vc.UserId,
-						"token_epoch", vc.RevocationEpoch,
-						"current_epoch", cur,
-						"method", method)
-				}
-				cancel()
-				return
-			}
-		}
-	}
 }
 
 // authenticatedStream wraps a gRPC stream so handler() sees the
