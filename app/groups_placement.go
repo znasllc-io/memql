@@ -98,6 +98,7 @@ type groupPlacer struct {
 type accountInvitations interface {
 	AccountInvitationAcceptable(ctx context.Context, invitationID string) error
 	AcceptAccountInvitation(ctx context.Context, invitationID, userID string) error
+	AccountInvitationAccountName(ctx context.Context, invitationID string) (string, error)
 }
 
 // errNoAccountPlacement refuses an invitation that names a role in an account
@@ -145,6 +146,33 @@ func (p *groupPlacer) placeInAccount(ctx context.Context, userId string, row *id
 		p.logger.Warn("accounts: could not place an invited person in the account their invitation names",
 			"user", userId, "invitation", row.ID, "account", row.AccountId, "role", row.AccountRole, "error", err.Error())
 	}
+}
+
+// invitationAccountLabel is what the invitation page says an invitation that
+// names a role in an account is for: that role and the account's name, as the
+// invitation's email says it (review R4, finding 4; web's
+// invitationAccountSentence). The role is the row's; the name is the engine's
+// to read (memql.AccountInvitationAccountName), because the account's row is
+// not readable by the anonymous visitor the page serves.
+//
+// A LABEL NEVER FAILS THE PAGE. A name that cannot be read is logged and left
+// empty, and the page says "an account": whether the invitation may still be
+// accepted is asked when it is (accountInvitationAcceptable), not here.
+func (p *groupPlacer) invitationAccountLabel(ctx context.Context, row *identity.InvitationRow) (name, role string) {
+	if row == nil {
+		return "", ""
+	}
+	role = strings.TrimSpace(row.AccountRole)
+	if role == "" || p == nil || p.accounts == nil {
+		return "", role
+	}
+	name, err := p.accounts.AccountInvitationAccountName(ctx, row.ID)
+	if err != nil {
+		p.warn("could not read the name of the account an invitation names, so its page says \"an account\"",
+			"invitation", row.ID, "error", err.Error())
+		return "", role
+	}
+	return name, role
 }
 
 // arrivalRoles is what the placer asks the engine about an arrival's role,

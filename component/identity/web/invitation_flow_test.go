@@ -27,6 +27,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -337,12 +338,14 @@ type nativeInvitation struct {
 	Page     string `json:"page"`
 	Redirect string `json:"redirect"`
 	Data     struct {
-		Rejection    string
-		Heading      string
-		Step         string
-		Code         string
-		InviteeEmail string
-		StepUp       bool
+		Rejection       string
+		Heading         string
+		Step            string
+		Code            string
+		InviteeEmail    string
+		StepUp          bool
+		Role            string
+		AccountSentence string
 	} `json:"data"`
 }
 
@@ -869,6 +872,38 @@ func TestAcceptWithoutContinueIsRefused(t *testing.T) {
 	}
 }
 
+// REVIEW R4, FINDING 6. An invitation the engine says has lapsed (its account
+// is no longer active, or an owner invitation's inviter is no longer the
+// primary owner) is refused with nothing written and stays pending. Pressing
+// again repeats it, so the page says it can no longer be accepted and whom to
+// ask, instead of the "try again in a moment" a passing fault gets.
+func TestALapsedInvitationSaysItCanNoLongerBeAccepted(t *testing.T) {
+	nonce := "the-browser-that-continued"
+	h := newInvitationHarness(t, continuedResolution(nonce))
+	h.acceptErr = fmt.Errorf("accept: %w", identity.ErrInvitationLapsed)
+	rec := h.accept(t, liveInvitation, []*http.Cookie{{Name: invitationCookieName, Value: nonce}})
+	if rec.Code != http.StatusGone {
+		t.Errorf("a lapsed invitation answered %d, want 410", rec.Code)
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, `data-invitation-state="`+string(InvitationLapsed)+`"`) {
+		t.Errorf("the refusal is not the %q page:\n%s", InvitationLapsed, body)
+	}
+	if !strings.Contains(body, "can no longer be accepted") || strings.Contains(body, "Try again in a moment") {
+		t.Errorf("the lapsed page does not say the invitation can no longer be accepted, or tells the reader to retry:\n%s", body)
+	}
+	if ev := h.audit.last(); ev.Action != "invitation_accept_denied" || ev.FailureReason != "invitation_lapsed" {
+		t.Errorf("the lapse was audited as %s/%s, want invitation_accept_denied/invitation_lapsed", ev.Action, ev.FailureReason)
+	}
+
+	// Any other failure is still a passing fault, said as one.
+	h.acceptErr = errors.New("the engine could not be reached")
+	rec = h.accept(t, liveInvitation, []*http.Cookie{{Name: invitationCookieName, Value: nonce}})
+	if rec.Code != http.StatusInternalServerError || !strings.Contains(rec.Body.String(), "Try again in a moment") {
+		t.Errorf("a failure that is not a lapse answered %d without the retry page", rec.Code)
+	}
+}
+
 // An intent the page never posts is a broken client, not an Accept.
 func TestAnUnknownIntentSpendsAndBindsNothing(t *testing.T) {
 	h := newInvitationHarness(t, validResolution())
@@ -917,6 +952,48 @@ func TestStepUpIssuesAMagicLinkAndDoesNotSpendTheInvitation(t *testing.T) {
 	}
 	if h.accepted != 0 {
 		t.Error("step-up spent the invitation; it must be spent when the link is consumed, not before")
+	}
+}
+
+// REVIEW R4, FINDING 4. An invitation that names a role in an account says
+// which account and as what, as its email does (emailsender accountSentence),
+// instead of the cluster role it carries: a new owner and every client's
+// invitee land as a viewer of the cluster, and "You will join with the viewer
+// role" beside an invitation to own an account says the opposite of what it
+// is. An invitation that names no account role keeps its role sentence.
+func TestTheInvitationPageSaysWhichAccountAndAsWhat(t *testing.T) {
+	cases := []struct {
+		name, accountName, accountRole, role, inviter, want string
+	}{
+		{"an owner invitation", "Acme", "owner", "viewer", "Ada", "Ada has invited you to be the owner of Acme."},
+		{"a client account's member", "Acme", "member", "viewer", "", "You have been invited to join Acme as Member."},
+		{"the primary account at Admin", "Our Studio", "admin", "admin", "Ada", "Ada has invited you to join Our Studio as Admin."},
+		{"an account whose name could not be read", "", "viewer", "viewer", "Ada", "Ada has invited you to join an account as Viewer."},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			res := validResolution()
+			res.Role, res.InviterName, res.AccountName, res.AccountRole = tc.role, tc.inviter, tc.accountName, tc.accountRole
+			h := newInvitationHarness(t, res)
+			page := readNative(t, h.get("?code="+liveInvitation))
+			if page.Data.AccountSentence != tc.want {
+				t.Errorf("the page says %q, want %q", page.Data.AccountSentence, tc.want)
+			}
+			// The server-rendered page draws the same field (MemQL OS draws it
+			// from the native data above).
+			var html strings.Builder
+			data := webtempl.InvitationData{Role: tc.role, InviterName: tc.inviter, AccountSentence: page.Data.AccountSentence, Step: webtempl.InvitationStepContinue}
+			if err := webtempl.Invitation(data).Render(context.Background(), &html); err != nil {
+				t.Fatal(err)
+			}
+			if body := html.String(); !strings.Contains(body, tc.want) || strings.Contains(body, "You will join with the") {
+				t.Errorf("the rendered page does not say %q, or still names the cluster role:\n%s", tc.want, body)
+			}
+		})
+	}
+	plain := readNative(t, newInvitationHarness(t, validResolution()).get("?code="+liveInvitation))
+	if plain.Data.AccountSentence != "" || plain.Data.Role != "developer" {
+		t.Errorf("an invitation that names no account role lost its role sentence: %+v", plain.Data)
 	}
 }
 

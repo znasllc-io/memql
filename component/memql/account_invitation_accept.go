@@ -9,9 +9,11 @@ package memql
 // (accountId, accountRole), checked at issue by component/identity/adminops
 // (account_role_invitation.go): below the inviter's own role in that account
 // (D8), and Owner only from the primary owner, for a client account (D10).
-// The identity node spends it (component/identity/invitation, Accept) and asks
-// the engine twice, through the two seams the node wires in
-// (app/groups_placement.go):
+// The identity node spends it (component/identity/invitation: Accept on the
+// invitation's page, and the confirmed accept the magic-link verifier uses
+// when a link issued under it completes, an owner or admin invitation's
+// step-up among them) and asks the engine twice, through the two seams the
+// node wires in (app/groups_placement.go):
 //
 //   - BEFORE it writes anything, AccountInvitationAcceptable. An error refuses
 //     the accept: no user row, nothing placed, and the invitation stays
@@ -112,10 +114,10 @@ package memql
 //     invited somebody and was lowered or removed since is not judged again,
 //     as B12 judges only primary staff; neither is an issuer deactivated since
 //     (operator holds only for an active person).
-//   - The invitee who opens a lapsed invitation sees the identity node's
-//     generic failure page (component/identity/web): the lapse is in its log,
-//     the audit trail and the invitation still pending on the inviter's
-//     screen.
+//   - The invitee who opens a lapsed invitation is told it can no longer be
+//     accepted (component/identity/web, identity.ErrInvitationLapsed re-exports
+//     ErrAccountInvitationLapsed so the page tells it from a failed read); the
+//     invitation stays pending on the inviter's screen.
 //
 // Regression tests: account_invitation_accept_db_test.go; the seam's order in
 // component/identity/invitation (accept_account_db_test.go); the wiring in
