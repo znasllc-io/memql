@@ -103,7 +103,18 @@ func (s *Store) holdsOverlapping(ctx context.Context, pool string, w callrules.I
 
 // putHold writes a hold, replacing the one with the same id (a retry or a
 // re-extension is the same row; created_at is kept).
+//
+// A hold whose end is not after its start, or that is longer than longestHold, is
+// refused and nothing is written: holdsOverlapping's one index range would never
+// return such a hold for a window starting more than longestHold after its start,
+// so capacity checks would undercount.
 func (s *Store) putHold(ctx context.Context, h holdRow) error {
+	if !h.Window.End.After(h.Window.Start) {
+		return fmt.Errorf("calls: hold %s refused: its end is not after its start", h.HoldID)
+	}
+	if h.Window.End.Sub(h.Window.Start) > longestHold {
+		return fmt.Errorf("calls: hold %s refused: its window is longer than the longest hold, %s", h.HoldID, longestHold)
+	}
 	db, err := s.ledger()
 	if err != nil {
 		return err
@@ -142,13 +153,20 @@ func (s *Store) setHoldTalkLoad(ctx context.Context, holdID string, talk int) er
 	return err
 }
 
-// extendHold moves a hold's end (an open-ended room is extended while it is open).
+// extendHold moves a hold's end (an open-ended room is extended while it is open)
+// and keeps the longest-hold invariant itself: starts_at moves forward to the later
+// of its current value and (end - longestHold), in the same UPDATE. Moving the start
+// is safe because capacity decisions only ever ask about windows from now on, so the
+// part of an open room's hold further back than the longest hold is history that no
+// decision reads. Without it, repeated extension would push ends_at past
+// starts_at + longestHold and holdsOverlapping would silently omit the hold.
 func (s *Store) extendHold(ctx context.Context, holdID string, end time.Time) error {
 	db, err := s.ledger()
 	if err != nil {
 		return err
 	}
-	_, err = db.ExecContext(ctx, `UPDATE calls_capacity_holds SET ends_at = ? WHERE hold_id = ?`, end.UTC(), holdID)
+	_, err = db.ExecContext(ctx, `UPDATE calls_capacity_holds SET ends_at = ?, starts_at = GREATEST(starts_at, ?::timestamptz) WHERE hold_id = ?`,
+		end.UTC(), end.Add(-longestHold).UTC(), holdID)
 	return err
 }
 

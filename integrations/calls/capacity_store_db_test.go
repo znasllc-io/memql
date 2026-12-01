@@ -172,3 +172,41 @@ func TestCapacityEventCountsSince(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, map[string]int{"refused:seats": 2, "refused:calls": 1, "warning": 1}, got)
 }
+
+func TestPutHoldRefusesAWindowBeyondTheBound(t *testing.T) {
+	s, pool := ledgerStore(t)
+	if s == nil {
+		return
+	}
+	ctx := context.Background()
+	at := time.Date(2031, 6, 1, 9, 0, 0, 0, time.UTC)
+	w := callrules.Interval{Start: at.Add(-time.Hour), End: at.Add(3 * time.Hour)}
+	require.Error(t, s.putHold(ctx, hold(pool, "too-long", at, 1451)))
+	require.Error(t, s.putHold(ctx, hold(pool, "empty", at, 0)))
+	require.Error(t, s.putHold(ctx, hold(pool, "backwards", at, -5)))
+	require.NoError(t, s.putHold(ctx, hold(pool, "at-the-bound", at, 1450)))
+	got, err := s.holdsOverlapping(ctx, pool, w)
+	require.NoError(t, err)
+	require.Equal(t, []string{"at-the-bound"}, holdIDs(got), "refused holds wrote nothing")
+}
+
+func TestExtendHoldKeepsTheBound(t *testing.T) {
+	s, pool := ledgerStore(t)
+	if s == nil {
+		return
+	}
+	ctx := context.Background()
+	at := time.Date(2031, 7, 1, 9, 0, 0, 0, time.UTC)
+	require.NoError(t, s.putHold(ctx, hold(pool, "room", at, 24*60)))
+	end := at.Add(24 * time.Hour)
+	for i := 0; i < 5; i++ {
+		end = end.Add(24 * time.Hour)
+		require.NoError(t, s.extendHold(ctx, "room", end))
+	}
+	got, err := s.holdsOverlapping(ctx, pool, callrules.Interval{Start: end.Add(-time.Hour), End: end})
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	require.True(t, got[0].Window.End.Equal(end))
+	require.LessOrEqual(t, got[0].Window.End.Sub(got[0].Window.Start), longestHold)
+	require.True(t, got[0].Window.Start.After(at), "the start moved forward")
+}
