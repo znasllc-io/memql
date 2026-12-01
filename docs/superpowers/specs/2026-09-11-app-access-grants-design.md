@@ -1,9 +1,9 @@
 # App access grants -- Design (sub-project E of the access program)
 
 - **Date:** 2026-09-11
-- **Epics:** filed 2026-09-12 from this record, four of them; the numbers are in the plan
-  (`docs/superpowers/plans/2026-09-11-app-access-grants-plan.md`) and in each epic's
-  body.
+- **Epics:** filed 2026-09-12 from this record, four of them; the numbers are in each
+  epic's body and in the plan, deleted as executed on 2026-12-01 (git history keeps it
+  at `docs/superpowers/plans/2026-09-11-app-access-grants-plan.md`).
 - **Status:** approved in the 2026-09-11 brainstorm; **engine shipped** 2026-09-13 (epic
   memql#5287: sections 1 and 3, decisions D1, D2, D5, D6, D9 -- the concept, the resolver,
   the seven call sites, governance, audit and the reads); **apps as resources shipped**
