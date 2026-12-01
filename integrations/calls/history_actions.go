@@ -157,10 +157,7 @@ func (s *Service) HistoryAction(ctx context.Context, sess callrules.Session, req
 	}
 	if req.Action == "restore" {
 		if row.ArchivedAt.IsZero() {
-			reply, err := s.historyAnswer(fresh, h, *row)
-			if err != nil {
-				return none, err
-			}
+			reply := s.historyAnswer(fresh, h, *row)
 			return callrules.HistoryActionResult{Call: &reply}, nil
 		}
 		if !now.Before(row.PurgeAt) {
@@ -173,10 +170,7 @@ func (s *Service) HistoryAction(ctx context.Context, sess callrules.Session, req
 			return none, err
 		}
 		row.ArchivedAt, row.PurgeAt = time.Time{}, time.Time{}
-		reply, err := s.historyAnswer(fresh, h, *row)
-		if err != nil {
-			return none, err
-		}
+		reply := s.historyAnswer(fresh, h, *row)
 		return callrules.HistoryActionResult{Call: &reply}, nil
 	}
 	payload, ok := callrules.OpenHistoryToken(h.pepper, "archive", req.ConfirmationToken)
@@ -191,10 +185,7 @@ func (s *Service) HistoryAction(ctx context.Context, sess callrules.Session, req
 		if err = s.store.writeHistoryReceipt(fresh, h.site.OwnerUserID, h.site.SiteID, row.ID, receipt, row.PurgeAt, now); err != nil {
 			return none, err
 		}
-		reply, err := s.historyAnswer(fresh, h, *row)
-		if err != nil {
-			return none, err
-		}
+		reply := s.historyAnswer(fresh, h, *row)
 		return callrules.HistoryActionResult{DeleteAt: historyStamp(row.PurgeAt), Call: &reply}, nil
 	}
 	if now.Before(intent.IssuedAt) || !now.Before(intent.IssuedAt.Add(historyPreviewWindow)) || intent.Version != historyStamp(row.Version) {
@@ -210,10 +201,7 @@ func (s *Service) HistoryAction(ctx context.Context, sess callrules.Session, req
 		return none, err
 	}
 	row.ArchivedAt, row.PurgeAt = now, intent.DeleteAt
-	reply, err := s.historyAnswer(fresh, h, *row)
-	if err != nil {
-		return none, err
-	}
+	reply := s.historyAnswer(fresh, h, *row)
 	return callrules.HistoryActionResult{DeleteAt: historyStamp(intent.DeleteAt), Call: &reply}, nil
 }
 
@@ -266,10 +254,7 @@ func (s *Service) renameHistory(ctx context.Context, h keyHolder, sess callrules
 					return none, e
 				}
 				row.Title, row.CanRename = title, true
-				reply, e := s.historyAnswer(fresh, h, row)
-				if e != nil {
-					return none, e
-				}
+				reply := s.historyAnswer(fresh, h, row)
 				return callrules.HistoryActionResult{Call: &reply}, nil
 			}
 		}
@@ -316,9 +301,6 @@ func (s *Service) renameHistory(ctx context.Context, h keyHolder, sess callrules
 		return none, err
 	}
 	row.Title, row.CanRename = title, true
-	reply, err := s.historyAnswer(ctx, h, row)
-	if err != nil {
-		return none, err
-	}
+	reply := s.historyAnswer(ctx, h, row)
 	return callrules.HistoryActionResult{Call: &reply}, nil
 }

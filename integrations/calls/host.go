@@ -50,9 +50,11 @@ import (
 //     comes back through the link is somebody the call has never seen, and takes a new
 //     seat -- this part has no identity of theirs to bar; keyed-fingerprint bans come
 //     later. A host does not remove their own seat; they leave. In a transcribed call the
-//     seat's Callkey also leaves the transcript's readers and its pending email is
+//     seat's Callkey first leaves the transcript's readers and its pending email is
 //     cancelled, unless another of its seats is still in the call
-//     (transcript_history.go, "The host's removal").
+//     (transcript_history.go, "The host's removal"); that record is written before the
+//     seat, so a removal that fails leaves the seat in the roster to remove again, and once
+//     the seat is written the identity is disconnected whatever fails after it.
 //   - lock and unlock set room.locked.
 //   - admit lets one waiting seat in past the lock: the seat records when (letInAt) and
 //     from then on passes the lock as a host does (seatRow.passesLock). The admission
@@ -625,22 +627,28 @@ func (s *Service) remove(ctx context.Context, h acting, target string) error {
 	if err != nil {
 		return err
 	}
-	if err := s.removeGated(ctx, h, seat.ID); err != nil {
-		return err
-	}
+	written, err := s.removeGated(ctx, h, seat.ID)
 	// After the gates, for Leave's reason, and best effort: reconciliation disconnects
-	// the identity again whenever the media server shows it.
-	if err := s.disconnect(ctx, h.room, seat.Identity); err != nil {
-		s.logger.Warn("calls: a seat was removed but its media identity could not be disconnected; reconciliation tries again",
-			"component", pluginName, "room", h.room.ID, "seat", seat.ID, "reason", failureReason(err))
+	// the identity again whenever the media server shows it. WHENEVER THE SEAT'S REMOVAL WAS
+	// WRITTEN, even when a write after it failed: the removed seat has left the host's roster,
+	// so the host has nothing left to retry on, and the person must not stay connected. The
+	// failure is still answered. A removal that failed before the seat was written leaves the
+	// seat in the call and in the roster, and disconnects nobody.
+	if written {
+		if derr := s.disconnect(ctx, h.room, seat.Identity); derr != nil {
+			s.logger.Warn("calls: a seat was removed but its media identity could not be disconnected; reconciliation tries again",
+				"component", pluginName, "room", h.room.ID, "seat", seat.ID, "reason", failureReason(derr))
+		}
 	}
-	return nil
+	return err
 }
 
-func (s *Service) removeGated(ctx context.Context, h acting, seatID string) error {
+// removeGated writes a seat's removal under the room's and the server's gates, and reports
+// whether the seat's removal is written (now or before), which is what remove disconnects on.
+func (s *Service) removeGated(ctx context.Context, h acting, seatID string) (bool, error) {
 	release, err := s.gates(ctx, roomGate(h.room.ID), serverGate(h.room.MediaServerID))
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer release()
 	fresh := memql.ContextWithFreshRead(ctx)
@@ -648,22 +656,28 @@ func (s *Service) removeGated(ctx context.Context, h acting, seatID string) erro
 	now := s.now()
 	room, err := s.stillHost(fresh, h)
 	if err != nil {
-		return err
+		return false, err
 	}
 	seat, err := s.store.seatByID(fresh, owner, seatID)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if seat == nil || seat.RoomID != h.room.ID {
-		return fmt.Errorf("%w: no seat of this call has that id", callrules.ErrNotFound)
+		return false, fmt.Errorf("%w: no seat of this call has that id", callrules.ErrNotFound)
 	}
-	// THE TRANSCRIPT IS THE SECOND WRITE (design 2026-11-29-transcripts section 7): the
-	// removed seat's Callkey leaves the readers and its pending email is cancelled, under this
-	// same room gate (transcript_history.go, transcriptReaderRemoved). A removal retried after
-	// that write failed finds the seat already removed and records it now; one already
-	// recorded writes nothing.
+	// A seat already removed wrote its transcript record before its seat (below), so a
+	// second removal writes nothing and is disconnected again, best effort.
 	if seat.Status == seatRemoved {
-		return s.transcriptReaderRemoved(fresh, room, *seat, now)
+		return true, nil
+	}
+	// THE TRANSCRIPT RECORD COMES FIRST (design 2026-11-29-transcripts section 7): the seat's
+	// Callkey leaves the readers and its pending email is cancelled, under this same room gate
+	// (transcript_history.go, transcriptReaderRemoved), BEFORE the seat is written. A failure
+	// there leaves the seat in the call and in the host's roster, so the host can remove it
+	// again and the retry finishes it; written the other way round, a lost record would leave
+	// a person out of the roster yet still a reader, with nothing left to retry on.
+	if err := s.transcriptReaderRemoved(fresh, room, *seat, now); err != nil {
+		return false, err
 	}
 	// A seat in the call or waiting leaves it now; one that had left already keeps the
 	// time it left, and is barred from coming back.
@@ -672,14 +686,14 @@ func (s *Service) removeGated(ctx context.Context, h acting, seatID string) erro
 		fields["leftAt"] = now
 	}
 	if err := s.store.updateSeat(fresh, owner, *seat, fields, memql.VersionTimeAfter(seat.Version, now)); err != nil {
-		return err
+		return false, err
 	}
 	if seat.Status == seatWaiting {
 		if err := s.giveUpPlace(fresh, owner, h.room.ID, seat.ID, now); err != nil {
-			return err
+			return true, err
 		}
 	}
-	return s.transcriptReaderRemoved(fresh, room, *seat, now)
+	return true, nil
 }
 
 // giveUpPlace expires a seat's waiting queue entries: its place in line goes to whoever

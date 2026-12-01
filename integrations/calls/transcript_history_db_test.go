@@ -3,7 +3,10 @@ package calls
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,6 +15,7 @@ import (
 	callrules "github.com/znasllc-io/memql/component/calls"
 	"github.com/znasllc-io/memql/component/memql"
 	"github.com/znasllc-io/memql/component/secret"
+	"github.com/znasllc-io/memql/core/id"
 )
 
 // transcript_history_db_test.go -- Task E6 of the call transcripts build (design record
@@ -98,6 +102,45 @@ func deliveryOf(t *testing.T, cw *callWorld, room, key string) *transcriptDelive
 	d, err := cw.svc.store.transcriptDelivery(context.Background(), cw.owner, callrules.TranscriptDeliveryID(room, key))
 	require.NoError(t, err)
 	return d
+}
+
+// failingEngine refuses every statement that names one of its constructs, as a database
+// refusing that write would, and passes everything else through.
+type failingEngine struct {
+	Engine
+	names    []string
+	failures int
+}
+
+func (e *failingEngine) Execute(ctx context.Context, query string) (any, error) {
+	for _, name := range e.names {
+		if strings.Contains(query, name+"(") {
+			e.failures++
+			return nil, errors.New("test: the statement was refused")
+		}
+	}
+	return e.Engine.Execute(ctx, query)
+}
+
+// failingService is the test's Service over a store whose engine refuses the named
+// constructs (failingEngine): the same media, gates and clock, nothing else changed.
+func failingService(cw *callWorld, names ...string) (*Service, *failingEngine) {
+	store := *cw.svc.store
+	broken := &failingEngine{Engine: store.engine, names: names}
+	store.engine = broken
+	service := *cw.svc
+	service.store = &store
+	return &service, broken
+}
+
+// removedIdentity reports whether the media server was asked to disconnect the identity.
+func removedIdentity(cw *callWorld, identity string) bool {
+	for _, removal := range cw.media.removals() {
+		if removal.Identity == identity {
+			return true
+		}
+	}
+	return false
 }
 
 // sequencesOf is the receive sequences of a page's lines, in order.
@@ -450,9 +493,9 @@ func TestRemoveMyWords(t *testing.T) {
 
 // TestHostRemovalEndsReading: design section 7. A participant the host removes is taken off
 // the transcript's readers and their pending email is cancelled, its address cleared; a segment
-// of theirs still in flight is refused. A removal retried after its transcript record was lost
-// completes it. Readers are Callkeys: a Callkey with another seat still in the call (a person
-// whose agent the host removed) stays a reader until its last seat is removed.
+// of theirs still in flight is refused, and they can neither read nor ask for email. Readers
+// are Callkeys: a Callkey with another seat still in the call (a person whose agent the host
+// removed) stays a reader until its last seat is removed.
 func TestHostRemovalEndsReading(t *testing.T) {
 	cw, _, host, start, _ := transcribedProcessingFixture(t, 30)
 	if cw == nil {
@@ -489,11 +532,8 @@ func TestHostRemovalEndsReading(t *testing.T) {
 	require.ErrorContains(t, err, "processing_tracks_changed", "a removed participant's speech is not saved")
 	require.Nil(t, segmentAt(t, cw, room, 1))
 
-	// The seat write landed and the transcript record did not: the retried removal records it.
-	st.RemovedReaders = nil
-	require.NoError(t, cw.svc.store.saveTranscriptState(ctx, cw.owner, st, cw.clock.Now()))
-	require.NoError(t, cw.act(host, callrules.HostRemove, guest.SeatID))
-	require.Equal(t, []string{guest.KeyID}, mustTranscriptState(t, cw, room).RemovedReaders)
+	// A second removal of the removed seat writes nothing: its transcript record was written
+	// before the seat was.
 	version := mustTranscriptState(t, cw, room).Version
 	require.NoError(t, cw.act(host, callrules.HostRemove, guest.SeatID))
 	require.True(t, mustTranscriptState(t, cw, room).Version.Equal(version), "a removal already recorded writes nothing")
@@ -694,4 +734,163 @@ func TestAgentReadsWithTheTranscriptsScope(t *testing.T) {
 	require.NoError(t, err)
 	_, err = cw.svc.Agent(ctx, cw.ref, reader, callrules.AgentRequest{Action: "transcript", ID: entry})
 	require.Error(t, err)
+}
+
+// TestHostRemovalFailureLeavesARetry: a host's removal writes the transcript's record -- the
+// Callkey off the readers, its pending email cancelled -- before the seat, so a removal whose
+// transcript write fails leaves the seat in the call, connected and in the roster, for the host
+// to remove again; and once the seat's removal is written its identity is disconnected even
+// when a later write fails. A Callkey that never was a reader (a seat that only waited) is not
+// written into the record.
+func TestHostRemovalFailureLeavesARetry(t *testing.T) {
+	cw, _, host, start, _ := transcribedProcessingFixture(t, 30)
+	if cw == nil {
+		return
+	}
+	ctx := context.Background()
+	room, link := start.Call.ID, start.Call.GuestToken
+	guest, guestID := captureGuest(t, cw.svc, cw, start, "Guest")
+	entry := historyEntryFor(t, cw, guest.KeyID, room)
+	_, err := transcriptAct(t, cw.svc, guest, callrules.HistoryActionRequest{Action: "transcript_email", ID: entry, Email: "retry@example.test"})
+	require.NoError(t, err)
+
+	// The transcript state cannot be saved: nothing of the removal is written.
+	broken, engine := failingService(cw, "saveCallsTranscript")
+	err = broken.Host(ctx, host, callrules.HostActionRequest{Action: callrules.HostRemove, Seat: guest.SeatID})
+	require.Error(t, err)
+	require.Positive(t, engine.failures)
+	require.NotEqual(t, seatRemoved, rowString(cw.row(seatConcept, guest.SeatID), "status"), "the seat stays in the call for the host to remove again")
+	require.NotContains(t, mustTranscriptState(t, cw, room).RemovedReaders, guest.KeyID)
+	require.Equal(t, "pending", deliveryOf(t, cw, room, guest.KeyID).Status, "nothing of the removal was written")
+	require.False(t, removedIdentity(cw, guestID), "a seat still in the call is not disconnected")
+	roster := cw.roster(host)
+	require.NotNil(t, roster)
+	listed := false
+	for _, seat := range roster.InCall {
+		listed = listed || seat.Seat == guest.SeatID
+	}
+	require.True(t, listed, "the host still sees the seat to remove")
+
+	// The host's retry succeeds, and the Callkey can neither ask for email nor read.
+	require.NoError(t, cw.act(host, callrules.HostRemove, guest.SeatID))
+	require.Equal(t, seatRemoved, rowString(cw.row(seatConcept, guest.SeatID), "status"))
+	require.Equal(t, []string{guest.KeyID}, mustTranscriptState(t, cw, room).RemovedReaders)
+	d := deliveryOf(t, cw, room, guest.KeyID)
+	require.Equal(t, "cancelled", d.Status)
+	require.Empty(t, d.SealedEmail)
+	require.True(t, removedIdentity(cw, guestID), "the removed seat is disconnected")
+	for _, req := range []callrules.HistoryActionRequest{{Action: "transcript_email", ID: entry, Email: "again@example.test"}, {Action: "transcript_read", ID: entry}} {
+		_, err := cw.svc.HistoryAction(ctx, guest, req)
+		requireReason(t, err, callrules.ErrForbidden, "transcript_not_reader")
+	}
+
+	// A seat that only waited holds a place in line, and expiring that place fails after the
+	// seat's removal was written: the removal answers the failure and still disconnects it.
+	require.NoError(t, cw.act(host, callrules.HostLock, ""))
+	res, waiter, err := cw.svc.Join(ctx, cw.ref, nil, callrules.JoinBody{Token: link, Name: "Waiter", Confirm: agreed})
+	require.NoError(t, err)
+	require.Equal(t, callrules.OutcomeWait, res.Outcome)
+	waiterID := rowString(cw.row(seatConcept, waiter.SeatID), "identity")
+	require.NotEmpty(t, waiterID)
+	now := cw.clock.Now()
+	require.NoError(t, cw.calls.store.createQueueEntry(ctx, cw.owner, newQueueEntry{ID: id.NewShortId(), SiteID: cw.site, RoomID: room, SeatID: waiter.SeatID, KeyID: host.KeyID, Class: callrules.ClassRunningCall, EnqueuedAt: now}, now))
+	version := mustTranscriptState(t, cw, room).Version
+	broken, engine = failingService(cw, "updateCallsQueueEntry")
+	err = broken.Host(ctx, host, callrules.HostActionRequest{Action: callrules.HostRemove, Seat: waiter.SeatID})
+	require.Error(t, err, "the failure after the seat's removal is answered")
+	require.Positive(t, engine.failures)
+	require.Equal(t, seatRemoved, rowString(cw.row(seatConcept, waiter.SeatID), "status"))
+	require.True(t, removedIdentity(cw, waiterID), "a seat whose removal was written is disconnected whatever failed after")
+	st := mustTranscriptState(t, cw, room)
+	require.NotContains(t, st.RemovedReaders, waiter.KeyID, "a Callkey that never read is not recorded")
+	require.True(t, st.Version.Equal(version), "nor is the state written for it")
+}
+
+// TestTranscriptPastItsDeadlineReadsAsDeleted: design section 6, the 30-day promise holds at
+// read time. A transcript past its deletion deadline reads as deleted -- unavailable, no lines
+// -- in transcript_read, transcript_status and History, whether or not the purge has run.
+func TestTranscriptPastItsDeadlineReadsAsDeleted(t *testing.T) {
+	cw, k := transcribedFixture(t, "transcript-deadline")
+	if cw == nil {
+		return
+	}
+	ctx := context.Background()
+	host, started := transcribedCall(t, cw, k, "transcript-deadline-0001")
+	room := started.Call.ID
+	writeSegments(t, cw, room, host.KeyID, "Host", 1, 3)
+	cw.clock.Advance(time.Minute)
+	require.NoError(t, cw.act(host, callrules.HostEnd, ""))
+	closeTranscript(t, cw, room, 3)
+	entry := historyEntryFor(t, cw, host.KeyID, room)
+	read := callrules.HistoryActionRequest{Action: "transcript_read", ID: entry}
+	page, err := transcriptAct(t, cw.svc, host, read)
+	require.NoError(t, err)
+	require.Equal(t, "available", page.Status)
+	require.Len(t, page.Lines, 3)
+
+	st := mustTranscriptState(t, cw, room)
+	st.DeleteAt = cw.clock.Now()
+	require.NoError(t, cw.svc.store.saveTranscriptState(ctx, cw.owner, st, cw.clock.Now()))
+	require.NotNil(t, mustTranscriptState(t, cw, room), "the purge has not run")
+	gone, err := transcriptAct(t, cw.svc, host, read)
+	require.NoError(t, err)
+	require.Equal(t, callrules.HistoryTranscript{Status: "unavailable", Title: gone.Title, StartedAt: gone.StartedAt, EndedAt: gone.EndedAt}, *gone, "no lines, gaps, counts or deadline")
+	status, err := transcriptAct(t, cw.svc, host, callrules.HistoryActionRequest{Action: "transcript_status", ID: entry})
+	require.NoError(t, err)
+	require.Equal(t, "unavailable", status.Status)
+	listed := completeHistory(t, cw, host)
+	require.Len(t, listed.Calls, 1)
+	require.Equal(t, &callrules.HistoryTranscriptSummary{Status: "unavailable"}, listed.Calls[0].Transcript)
+}
+
+// TestTranscriptSummaryFailureDegrades: a history entry's transcript summary is a read beside
+// the entry. When it fails -- a state row that does not decode, a room that cannot be found --
+// that entry's summary says unavailable and the failure is logged, and neither the History list
+// nor a rename, archive or restore already written reports a failure.
+func TestTranscriptSummaryFailureDegrades(t *testing.T) {
+	cw, k := transcribedFixture(t, "transcript-summary-failure")
+	if cw == nil {
+		return
+	}
+	ctx := context.Background()
+	logs := &lockedBuffer{}
+	cw.svc.logger = slog.New(slog.NewTextHandler(logs, nil))
+	host, started := transcribedCall(t, cw, k, "transcript-summary-failure-0001")
+	room := started.Call.ID
+	cw.clock.Advance(time.Minute)
+	require.NoError(t, cw.act(host, callrules.HostEnd, ""))
+	closeTranscript(t, cw, room, 0)
+	entry := historyEntryFor(t, cw, host.KeyID, room)
+	unavailable := &callrules.HistoryTranscriptSummary{Status: "unavailable"}
+
+	_, err := cw.db.NewRaw(`UPDATE "MemoryNodes" SET payload = jsonb_set(payload, '{stateData}', '"not a transcript state"') WHERE concept = ? AND id = ?`, transcriptStateConcept, transcriptStateConcept+":"+room).Exec(ctx)
+	require.NoError(t, err)
+	_, err = cw.svc.store.transcriptState(ctx, cw.owner, room)
+	require.Error(t, err, "the state row no longer decodes")
+
+	page := completeHistory(t, cw, host)
+	require.Len(t, page.Calls, 1)
+	require.Equal(t, unavailable, page.Calls[0].Transcript, "the list answers, that entry's summary unavailable")
+	title := "Renamed review"
+	renamed, err := cw.svc.HistoryAction(ctx, host, callrules.HistoryActionRequest{Action: "rename", ID: entry, Title: &title})
+	require.NoError(t, err, "a rename that was written is no failure")
+	require.Equal(t, title, renamed.Call.Title)
+	require.Equal(t, unavailable, renamed.Call.Transcript)
+	preview, err := cw.svc.HistoryAction(ctx, host, callrules.HistoryActionRequest{Action: "archive_preview", ID: entry})
+	require.NoError(t, err)
+	archived, err := cw.svc.HistoryAction(ctx, host, callrules.HistoryActionRequest{Action: "archive", ID: entry, ConfirmationToken: preview.ConfirmationToken, Acknowledged: true})
+	require.NoError(t, err)
+	require.Equal(t, unavailable, archived.Call.Transcript)
+	restored, err := cw.svc.HistoryAction(ctx, host, callrules.HistoryActionRequest{Action: "restore", ID: entry})
+	require.NoError(t, err, "a restore that was written is no failure")
+	require.Empty(t, restored.Call.ArchivedAt)
+	require.Equal(t, unavailable, restored.Call.Transcript)
+	require.Contains(t, logs.String(), "transcript summary could not be read")
+
+	// A room that cannot be found reads as no transcript too.
+	_, err = cw.db.NewDelete().TableExpr(`"MemoryNodes"`).Where("concept = ? AND id = ?", roomConcept, roomConcept+":"+room).Exec(ctx)
+	require.NoError(t, err)
+	page = completeHistory(t, cw, host)
+	require.Len(t, page.Calls, 1)
+	require.Equal(t, unavailable, page.Calls[0].Transcript)
 }

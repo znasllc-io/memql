@@ -356,11 +356,7 @@ func (s *Service) History(ctx context.Context, sess callrules.Session, req callr
 		if req.Role != "" && row.Role != req.Role || req.Status != "" && row.Status != req.Status || req.Search != "" && !strings.Contains(strings.ToLower(row.Title), req.Search) || !from.IsZero() && row.StartedAt.Before(from) || !to.IsZero() && !row.StartedAt.Before(to) {
 			continue
 		}
-		reply, err := s.historyAnswer(ctx, h, row)
-		if err != nil {
-			return none, err
-		}
-		out.Calls = append(out.Calls, reply)
+		out.Calls = append(out.Calls, s.historyAnswer(ctx, h, row))
 		if len(out.Calls) == req.Limit {
 			break
 		}

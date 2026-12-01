@@ -38,7 +38,9 @@ import (
 // The transcript is read only once it closed (Task E8's per-minute pass closes it ten minutes
 // after the call): before that an answer is "pending" with when it will be available and no
 // line; once the state is gone (deleted 30 days after the call by the native purge, Task E7)
-// it is "unavailable". A participant who removed their words still reads everyone else's.
+// it is "unavailable". THE 30-DAY PROMISE HOLDS AT READ TIME: a state past its deleteAt reads
+// exactly as a deleted one (transcriptExpired), lines, History summary and all, however late
+// the purge runs. A participant who removed their words still reads everyone else's.
 //
 // # Reading, paged
 //
@@ -86,12 +88,19 @@ import (
 // unless another seat of the same Callkey still occupies the call: readers are Callkeys, and a
 // Callkey still in the call -- the host removing their own agent, a guest whose agent was
 // removed -- keeps reading the call everyone in it reads, and keeps being transcribed. The
-// removal of its last seat takes it off. Readers keeps the record of who was one. From then
-// on the Callkey reads nothing, asks for nothing, and its in-flight segments are refused
-// (seatSpeechStands reads RemovedReaders). The seat write comes first and this second: a
-// removal retried after the second failed finds the seat already removed and records it then,
-// and one already recorded writes nothing. KNOWN LIMITATION: a Callkey taken off stays off for
-// the rest of the call, even if a host later admits another seat of it.
+// removal of its last seat takes it off. A Callkey that is no reader (its seats only waited)
+// read nothing and asked for nothing, so nothing is recorded for it and it spends no state
+// bytes. Readers keeps the record of who was one. From then on the Callkey reads nothing, asks
+// for nothing, and its in-flight segments are refused (seatSpeechStands reads RemovedReaders).
+//
+// THIS RECORD IS WRITTEN BEFORE THE SEAT, the state first and then the delivery, each part
+// skipped once done. A failure leaves the seat in the call and in the host's roster, so the
+// host removes it again and the retry finishes what is left; once the seat is written, the
+// identity is disconnected whatever fails after it (remove). The state goes first so that a
+// failure between the two never leaves a reader whose request was cancelled: a removed
+// reader's still-pending delivery is never sent (the pass asks the reader rules again before
+// a send, Task E8), and the retry cancels it. KNOWN LIMITATION: a Callkey taken off stays off
+// for the rest of the call, even if a host later admits another seat of it.
 //
 // # Across nodes
 //
@@ -174,9 +183,9 @@ func (s *Service) historyRoom(ctx context.Context, h keyHolder, entry historyRow
 // transcriptForHistory decides whether the entry's Callkey reads its call's transcript (the
 // file note, "Who reads"), and answers the transcript state and the room. An archived entry is
 // no reader; a call that is not transcribed refuses transcription_not_on. A nil state with no
-// error is a transcribed call with no transcript state: deleted, or (while the room is open)
-// not yet written by a first admission; nobody is a reader of it, and nothing can be read. The
-// caller passes a fresh context.
+// error is a transcribed call with no transcript to read: deleted, past its deletion deadline,
+// or (while the room is open) not yet written by a first admission; nobody is a reader of it.
+// The caller passes a fresh context.
 func (s *Service) transcriptForHistory(ctx context.Context, h keyHolder, entry historyRow) (*transcriptState, roomRow, error) {
 	if !entry.ArchivedAt.IsZero() {
 		return nil, roomRow{}, transcriptNotReader()
@@ -195,10 +204,21 @@ func (s *Service) transcriptForHistory(ctx context.Context, h keyHolder, entry h
 	if err != nil || t == nil {
 		return nil, *room, err
 	}
+	// Past its deadline the transcript is deleted for every reader, whether or not the purge
+	// has reached it yet (the file note: the 30-day promise holds at read time).
+	if transcriptExpired(t, s.now()) {
+		return nil, *room, nil
+	}
 	if !slices.Contains(t.Readers, h.row.KeyID) || slices.Contains(t.RemovedReaders, h.row.KeyID) {
 		return nil, *room, transcriptNotReader()
 	}
 	return t, *room, nil
+}
+
+// transcriptExpired reports whether a transcript is past its deletion deadline (set at the
+// close, 30 days after the call), when it reads as deleted.
+func transcriptExpired(t *transcriptState, now time.Time) bool {
+	return t != nil && !t.DeleteAt.IsZero() && !now.Before(t.DeleteAt)
 }
 
 // transcriptHistoryEntry is the session's own history entry by id. A seat's session names its
@@ -510,10 +530,12 @@ func (s *Service) removeTranscriptWords(ctx context.Context, h keyHolder, t *tra
 	return s.store.saveTranscriptState(ctx, owner, t, now)
 }
 
-// transcriptReaderRemoved takes the Callkey of a seat the host removed off the transcript's
-// readers and cancels its pending email (the file note, "The host's removal"). removeGated
-// calls it under the room gate, after the seat's removal is written, with room and the seats
-// read fresh; it writes nothing when there is nothing left to record.
+// transcriptReaderRemoved takes the Callkey of a seat the host is removing off the
+// transcript's readers and cancels its pending email (the file note, "The host's removal").
+// removeGated calls it under the room gate BEFORE the seat's removal is written, with room and
+// the seats read fresh: the state first, then the delivery, each skipped once done, so a retry
+// after a failure finishes what is left and a removal fully recorded writes nothing. The seat
+// being removed still occupies the room here, so only the Callkey's other seats are asked.
 func (s *Service) transcriptReaderRemoved(ctx context.Context, room roomRow, seat seatRow, now time.Time) error {
 	if _, transcribed := roomTranscription(room); !transcribed || seat.KeyID == "" {
 		return nil
@@ -529,42 +551,35 @@ func (s *Service) transcriptReaderRemoved(ctx context.Context, room roomRow, sea
 		}
 	}
 	t, err := s.store.transcriptState(ctx, owner, room.ID)
-	if err != nil || t == nil || t.Status == "closed" {
+	// A Callkey that is no reader never read or asked for anything: there is nothing to take
+	// back, and recording it would only spend the state's bounded bytes.
+	if err != nil || t == nil || t.Status == "closed" || !slices.Contains(t.Readers, key) {
 		return err
 	}
-	deliveries := map[string]string{}
-	if slices.Contains(t.EmailKeys, key) {
-		d, err := s.store.transcriptDelivery(ctx, owner, callrules.TranscriptDeliveryID(room.ID, key))
-		if err != nil {
+	if !slices.Contains(t.RemovedReaders, key) {
+		t.RemovedReaders = append(t.RemovedReaders, key)
+		// Open or stopped, the state is due whatever its deliveries say (recomputeDue).
+		t.recomputeDue(nil)
+		if err := s.store.saveTranscriptState(ctx, owner, t, now); err != nil {
 			return err
 		}
-		if d != nil && d.Status == "pending" {
-			d.Status, d.SealedEmail, d.NextAttemptAt, d.FinishedAt = "cancelled", "", time.Time{}, now
-			if err := s.store.saveTranscriptDelivery(ctx, owner, d, now); err != nil {
-				return err
-			}
-		}
-		if d != nil {
-			deliveries[key] = d.Status
-		}
 	}
-	if slices.Contains(t.RemovedReaders, key) {
+	if !slices.Contains(t.EmailKeys, key) {
 		return nil
 	}
-	t.RemovedReaders = append(t.RemovedReaders, key)
-	t.recomputeDue(deliveries)
-	return s.store.saveTranscriptState(ctx, owner, t, now)
+	d, err := s.store.transcriptDelivery(ctx, owner, callrules.TranscriptDeliveryID(room.ID, key))
+	if err != nil || d == nil || d.Status != "pending" {
+		return err
+	}
+	d.Status, d.SealedEmail, d.NextAttemptAt, d.FinishedAt = "cancelled", "", time.Time{}, now
+	return s.store.saveTranscriptDelivery(ctx, owner, d, now)
 }
 
 // historyAnswer is an entry as History lists it (historyReply), with its transcript summary.
-func (s *Service) historyAnswer(ctx context.Context, h keyHolder, row historyRow) (callrules.HistoryCall, error) {
+func (s *Service) historyAnswer(ctx context.Context, h keyHolder, row historyRow) callrules.HistoryCall {
 	reply := s.historyReply(h, row)
-	summary, err := s.transcriptSummary(ctx, h, row)
-	if err != nil {
-		return reply, err
-	}
-	reply.Transcript = summary
-	return reply, nil
+	reply.Transcript = s.transcriptSummary(ctx, h, row)
+	return reply
 }
 
 // transcriptSummary is a transcribed call's transcript as the entry's Callkey's History shows
@@ -572,30 +587,46 @@ func (s *Service) historyAnswer(ctx context.Context, h keyHolder, row historyRow
 // unavailable on an archived entry, and otherwise decided by transcriptSummaryOf from the
 // entry's room and transcript state, read fresh. Only an entry marked Transcribed costs a
 // read.
-func (s *Service) transcriptSummary(ctx context.Context, h keyHolder, row historyRow) (*callrules.HistoryTranscriptSummary, error) {
+//
+// A SUMMARY THAT CANNOT BE READ SAYS UNAVAILABLE. It is a read beside the entry, so a failure
+// -- a state row that does not decode, a room that cannot be found -- is logged and degrades
+// this entry's summary alone: it never fails the History list, nor reports a failure for a
+// rename, archive or restore already written. The transcript actions read the same rows and
+// still answer a failure.
+func (s *Service) transcriptSummary(ctx context.Context, h keyHolder, row historyRow) *callrules.HistoryTranscriptSummary {
 	if !row.Transcribed {
-		return nil, nil
+		return nil
 	}
 	unavailable := &callrules.HistoryTranscriptSummary{Status: "unavailable"}
 	if !row.ArchivedAt.IsZero() {
-		return unavailable, nil
+		return unavailable
 	}
 	fresh := memql.ContextWithFreshRead(ctx)
 	room, err := s.historyRoom(fresh, h, row)
-	if err != nil || room == nil {
-		return unavailable, err
+	var t *transcriptState
+	if err == nil && room != nil {
+		t, err = s.store.transcriptState(fresh, h.site.OwnerUserID, room.ID)
 	}
-	t, err := s.store.transcriptState(fresh, h.site.OwnerUserID, room.ID)
 	if err != nil {
-		return nil, err
+		if s.logger != nil {
+			s.logger.Warn("calls: a history entry's transcript summary could not be read; it says unavailable", "component", pluginName, "reason", failureReason(err))
+		}
+		return unavailable
 	}
-	return transcriptSummaryOf(*room, t, h.row.KeyID), nil
+	if room == nil {
+		return unavailable
+	}
+	if transcriptExpired(t, s.now()) {
+		t = nil
+	}
+	return transcriptSummaryOf(*room, t, h.row.KeyID)
 }
 
 // transcriptSummaryOf: while the call runs, pending (a Callkey not yet a reader may still be
 // admitted); once it ended, pending with when it will be available for a reader until the
 // close, then available to a reader; unavailable to a Callkey that is no reader (its seats
-// never got in) or that the host removed, and once the state is gone.
+// never got in) or that the host removed, and once the state is gone (t nil: deleted, or past
+// its deadline).
 func transcriptSummaryOf(room roomRow, t *transcriptState, key string) *callrules.HistoryTranscriptSummary {
 	switch {
 	case t == nil && room.open():

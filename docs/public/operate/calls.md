@@ -2023,13 +2023,19 @@ removedParticipants, wordsRemoved, email?, gaps?, lines?, cursor?}`. `status` is
 until the transcript closes (ten minutes after the call ends; `availableAt` says about when
 once the call has ended), `available` once it closed (`deleteAt` is 30 days after the call,
 and `gaps` lists the time a reader should not take as silence), and `unavailable` once it
-was deleted. `removedParticipants` counts the participants who removed their words and never
+was deleted. A transcript past its `deleteAt` reads as deleted (`unavailable`, no lines, in
+the actions and in History alike) whether or not the purge has reached it yet, so the 30-day
+promise holds at read time. `removedParticipants` counts the participants who removed their words and never
 names them; `wordsRemoved` says this Callkey did. `email` is `{address, status}` for this
 Callkey's own copy and nobody else's, `address` empty once the send finished. A history row
 of a transcribed call carries `transcript: {status, availableAt?}`: `pending` while the call
 runs and, for a reader, until the close (with `availableAt` once the call ended), `available`
 to a reader after it, and `unavailable` to a Callkey that is no reader or that the host
-removed, on an archived entry, and once the transcript was deleted.
+removed, on an archived entry, and once the transcript was deleted or passed its deadline.
+The summary is a read beside the entry: when it cannot be read (a transcript state that does
+not decode, a room that cannot be found) that entry's summary says `unavailable` and the
+failure is logged, and neither the list nor a rename, archive or restore already written
+reports a failure.
 
 **Reading is paged.** `lines` are `{sequence, at, speaker, text}` in receive order: one page
 covers the receive sequences from `cursor` (the first when absent) for 200 sequences, each
@@ -2063,11 +2069,15 @@ in that call. A second removal writes nothing.
 
 **A participant the host removes** leaves the readers and their pending email request is
 cancelled, its address cleared, under the room gate the removal holds; their in-flight
-segments are refused. Readers are Callkeys, so a Callkey with another seat still in the call
-(a host removing their own agent, a person whose agent was removed) keeps reading and being
-transcribed until its last seat is removed. A removal retried after its transcript record
-failed records it; one already recorded writes nothing. Known limitation: a Callkey taken off
-stays off for the rest of the call, even if a host later admits another seat of it.
+segments are refused, and they can neither read nor ask for email. Readers are Callkeys, so
+a Callkey with another seat still in the call (a host removing their own agent, a person
+whose agent was removed) keeps reading and being transcribed until its last seat is removed.
+A Callkey that is no reader (its seats only waited) has nothing recorded. This record is
+written before the seat's removal: if it fails, the removal fails, the seat stays in the call
+and in the host's roster, and the host removes it again; once the seat's removal is written,
+its media identity is disconnected even if a later write fails (the failure is still
+answered). A second removal of a removed seat writes nothing. Known limitation: a Callkey
+taken off stays off for the rest of the call, even if a host later admits another seat of it.
 
 **Agents** read a transcript only under the separately approved `transcripts` scope (see the
 agent route's scopes): `{"action": "transcript", "id": "<history id>", "cursor"?}` on the agent
@@ -2081,8 +2091,9 @@ gates together and reads the session, the entry, the room, the state, the seats,
 and the delivery again, fresh, so a request on one replica and a read on another agree.
 Regression tests (`integrations/calls/transcript_history_db_test.go`):
 `TestReadersReadAfterClose`, `TestTranscriptEmailRequest`, `TestRemoveMyWords`,
-`TestHostRemovalEndsReading`, `TestHistoryListShowsTranscript` and
-`TestAgentReadsWithTheTranscriptsScope`; the wire in
+`TestHostRemovalEndsReading`, `TestHostRemovalFailureLeavesARetry`,
+`TestHistoryListShowsTranscript`, `TestTranscriptPastItsDeadlineReadsAsDeleted`,
+`TestTranscriptSummaryFailureDegrades` and `TestAgentReadsWithTheTranscriptsScope`; the wire in
 `component/server/calls_transcript_handler_test.go`
 (`TestTranscriptHistoryActionsKeepTheirFields`,
 `TestAgentTranscriptActionCarriesItsEntryAndCursor`). The transcript's close and the sending
