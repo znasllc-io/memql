@@ -60,8 +60,35 @@ func accountsStaff(ctx context.Context) bool {
 	return ac != nil && !ac.Unranked && auth.IsClusterOperator(ac.Role) && floor > 0 && auth.RoleRank(ac.Role) >= floor
 }
 
+// organizationDefaultAccountFor is the default account of an organization-owned
+// create whose payload names none: the account the person signed in to when the
+// context carries one (auth.SessionAccountFromContext), else
+// organizationDefaultAccount's rules.
+//
+// WHY THE SESSION COMES FIRST (account switching, design record
+// docs/superpowers/specs/2026-12-01-account-switching-design.md, sections 2 and
+// 5). A person in several accounts used to be refused organization_required
+// because nothing said which one they meant. Their session now does, and the
+// person chose it. Only the DEFAULT changes: the account picked here goes
+// through exactly the membership, app, data-verb and active-account checks a
+// named account does (validateOrganizationOwnership, below), so a stale or
+// foreign binding is refused there, never trusted here. A session bound to no
+// account (empty Account) says nothing and falls through, so a person in no
+// account meets the rules they met before. The binding answers only for the
+// person it was made for, so borrowed authority never inherits it.
+// TestAnOrganizationCreateDefaultsToTheSessionsAccount,
+// TestAnOrganizationCreateWithNoSessionStillAsksForOne.
+func organizationDefaultAccountFor(ctx context.Context, operator bool, scope *accountScope) (string, error) {
+	if session, bound := auth.SessionAccountFromContext(ctx); bound && session.Account != "" {
+		return BareShortId(session.Account), nil
+	}
+	return organizationDefaultAccount(operator, scope)
+}
+
 // Operators default to the cluster's own organization. Other defaults resolve
 // from current shared memberships; multiple memberships require a choice.
+// Callers holding a context use organizationDefaultAccountFor, which asks the
+// session's account first.
 func organizationDefaultAccount(operator bool, scope *accountScope) (string, error) {
 	if operator {
 		return BareShortId(selfAccountId), nil
@@ -136,7 +163,7 @@ func (e *MemQLEngine) validateOrganizationOwnership(ctx context.Context, concept
 			scope = nil
 		}
 		var err error
-		account, err = organizationDefaultAccount(organizationOperator(ctx), scope)
+		account, err = organizationDefaultAccountFor(ctx, organizationOperator(ctx), scope)
 		if err != nil {
 			return err
 		}

@@ -15,16 +15,34 @@ package memql
 //     row triggered, a shopper form, an access-code visit and a forwarded
 //     request each know the account, and their actor cannot say it. Stated, it
 //     is the answer whoever the actor is.
-//  2. NOBODY: no actor, the anonymous actor, a connector, or the cluster acting
+//  2. THE SESSION'S ACCOUNT (auth.ContextWithSessionAccount; account switching,
+//     design record docs/superpowers/specs/2026-12-01-account-switching-design.md,
+//     sections 2 and 5). A person who signed in to an account acts in it, so a
+//     row they create records that account, whichever of their accounts is
+//     oldest. "The account they belong to" (rule 6) becomes "the account they
+//     signed in to". Whatever set it (default, chosen, door, work, forwarded),
+//     a bound account counts; it answers only while the context's actor is the
+//     person it was bound for (auth.SessionAccountFromContext), so borrowed
+//     authority never inherits it. A binding with no account (a person in none)
+//     states nothing and falls through to the rules below, so the day-one list
+//     still decides for them. An entry point's statement (rule 1) still wins:
+//     it is the server's own word about the row, the session is the person's.
+//  3. NOBODY: no actor, the anonymous actor, a connector, or the cluster acting
 //     for itself. These act in no account. A scheduled sweep or a seed has no
 //     account of its own, and its rows follow a parent or stay cluster-provided.
-//  3. A CLUSTER OPERATOR acts in the primary account, `self`.
-//  4. A PERSON WHOSE ROLE IS SCOPED TO ONE ACCOUNT acts in that account.
-//  5. ANYBODY ELSE acts in the account they belong to: the one their active
+//  4. A CLUSTER OPERATOR acts in the primary account, `self`.
+//  5. A PERSON WHOSE ROLE IS SCOPED TO ONE ACCOUNT acts in that account.
+//  6. ANYBODY ELSE acts in the account they belong to: the one their active
 //     memberships tie them to, and the oldest of those when there are
 //     several. A person in none acts in the primary account only while the
 //     day-one list answers for them, and otherwise in no account (In no
 //     account, below).
+//
+// The call account is still never an authorization input: it records, and opens
+// a row to nobody. The session key it now reads is the one that becomes an
+// authorization input, in a later push of account switching, which narrows
+// reads and writes to it (component/auth/session_account.go says how). Here it
+// only decides which account a NEW row records.
 //
 // # Why this is not the organization default
 //
@@ -121,6 +139,12 @@ func (e *MemQLEngine) CallAccount(ctx context.Context) string {
 	ac, _ := auth.AccessFromContext(ctx)
 	if e == nil || !actorIsAPerson(ac) {
 		return ""
+	}
+	// Rule 2: the account the person signed in to. After the person test, so
+	// the cluster acting for itself never takes an account from a binding; the
+	// key's own actor test keeps a borrowed identity from inheriting one.
+	if session, bound := auth.SessionAccountFromContext(ctx); bound && session.Account != "" {
+		return session.Account
 	}
 
 	// THE ROLE THAT DECIDES IS THE PERSON'S, and on two actors the one on the
@@ -257,7 +281,7 @@ func (e *MemQLEngine) placeableAccountsOfUser(ctx context.Context, userId string
 	return placeable, true, nil
 }
 
-// personAccount is rules 3 to 5 of the file header for one person whose role is
+// personAccount is rules 4 to 6 of the file header for one person whose role is
 // already known: the primary account for a cluster operator, the account of a
 // role scoped to one, else the account their memberships tie them to, and for a
 // person in none what the day-one list answers (memberAccount). The one copy of

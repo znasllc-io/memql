@@ -179,7 +179,7 @@ func changedStoreId(payload map[string]any, field, priorStoreId string) string {
 func (e *MemQLEngine) MayChangeStoreBinding(ctx context.Context, accountId, priorStoreId, storeId string) bool {
 	if strings.TrimSpace(accountId) == "" {
 		var err error
-		accountId, err = organizationDefaultAccount(organizationOperator(ctx), e.accountScopeFor(ctx))
+		accountId, err = organizationDefaultAccountFor(ctx, organizationOperator(ctx), e.accountScopeFor(ctx))
 		if err != nil {
 			return false
 		}

@@ -182,7 +182,7 @@ func (e *MemQLEngine) refuseOrganizationActionCapability(ctx context.Context, fn
 		account = requested
 		if account == "" {
 			var err error
-			account, err = organizationDefaultAccount(organizationOperator(ctx), e.accountScopeFor(ctx))
+			account, err = organizationDefaultAccountFor(ctx, organizationOperator(ctx), e.accountScopeFor(ctx))
 			if err != nil {
 				return true, err
 			}
