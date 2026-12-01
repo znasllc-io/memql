@@ -468,7 +468,7 @@ func (s *Service) Agent(ctx context.Context, site callrules.SiteRef, token strin
 		if !d.State.Request.ScheduleStart.IsZero() {
 			return nil, accountRefusal("delegation_schedule_scope")
 		}
-		confirm = callrules.Confirmation{Adult: true, NoMinors: d.State.Request.Participation == "adults_only", Terms: d.State.Request.Terms, Participation: d.State.Request.Participation, AuthorityAccepted: d.State.Request.AuthorityAccepted}
+		confirm = callrules.Confirmation{Adult: true, NoMinors: d.State.Request.Participation == "adults_only", Terms: d.State.Request.Terms, Participation: d.State.Request.Participation, AuthorityAccepted: d.State.Request.AuthorityAccepted, Transcript: d.State.Request.TranscriptNotice}
 		if (req.Terms != "" && req.Terms != confirm.Terms) || (req.Participation != "" && req.Participation != confirm.Participation) {
 			return nil, accountRefusal("delegation_participation_scope")
 		}
@@ -478,6 +478,16 @@ func (s *Service) Agent(ctx context.Context, site callrules.SiteRef, token strin
 		if _, _, err = checkJoiner(req.Name, confirm); err != nil {
 			return nil, err
 		}
+	}
+	// A TRANSCRIBED CALL NEEDS THE GRANT'S TRANSCRIPT DECLARATION (design
+	// 2026-11-29-transcripts section 2, "Agents"): the approving person agreed to the
+	// notice on the agent's behalf, as the grant carries its participation declaration.
+	// A delegated start, schedule or reschedule into one without it is refused here,
+	// before acceptance is recorded, usage reserved or a saved method charged, and again
+	// under the native gates against the fresh grant (delegatedConfigurationAllowed, and
+	// openRoom for the start's own seat).
+	if err = transcriptConsentAllowed(config, nil, callrules.Confirmation{Transcript: d.State.Request.TranscriptNotice}); err != nil {
+		return nil, err
 	}
 	if req.Action != "start" && !d.State.Request.ScheduleStart.IsZero() && !req.Start.Truncate(time.Second).Equal(d.State.Request.ScheduleStart.Truncate(time.Second)) {
 		return nil, accountRefusal("delegation_schedule_scope")
@@ -752,7 +762,11 @@ func (s *Service) delegatedConfigurationAllowed(ctx context.Context, site callru
 	if config.ParticipantLimit > r.MaxParticipants || config.DurationMinutes > r.MaxDurationMinutes || callrules.PreviewReservation(config) > r.MaxCallCents {
 		return accountRefusal("delegation_call_limit")
 	}
-	return nil
+	// The transcript declaration, read from the fresh grant for the reason above (design
+	// 2026-11-29-transcripts section 2, "Agents"): an approval since -- a proposal approved
+	// without the agreement -- wins over the snapshot the request began with, so a
+	// transcribed call the agent booked earlier no longer opens under it.
+	return transcriptConsentAllowed(config, nil, callrules.Confirmation{Transcript: r.TranscriptNotice})
 }
 func (s *Service) delegatedTopupAllowed(ctx context.Context, site callrules.SiteRef, key string, amount, available int64) error {
 	grant, ok := ctx.Value(agentCallContext{}).(string)
@@ -808,7 +822,10 @@ func (s *Service) agentJoin(ctx context.Context, site callrules.SiteRef, d *dele
 	}
 	links := configuredLinks(pepper, booked.UsageOperation)
 	grant := d.State.Request
-	confirm := callrules.Confirmation{Adult: true, NoMinors: grant.Participation == "adults_only", Terms: grant.Terms, Participation: grant.Participation, AuthorityAccepted: grant.AuthorityAccepted}
+	// The grant's transcript declaration rides the confirmation as a person's agreement
+	// does (design 2026-11-29-transcripts section 2): the join's own gate decides whether
+	// this call needs it.
+	confirm := callrules.Confirmation{Adult: true, NoMinors: grant.Participation == "adults_only", Terms: grant.Terms, Participation: grant.Participation, AuthorityAccepted: grant.AuthorityAccepted, Transcript: grant.TranscriptNotice}
 	result, _, err := s.Join(ctx, site, &sess, callrules.JoinBody{HostToken: links.HostToken, Name: req.Name, Confirm: confirm})
 	return result, err
 }

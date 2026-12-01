@@ -166,6 +166,10 @@ still require the adults-only declaration. The acknowledgment is not evidence of
 parental/school authority or legally sufficient child consent. An unattended child
 account and a complete child-safety processing system are not implemented here.
 
+**A join into a transcribed call also carries the transcript agreement**: the
+version of the transcript notice the person agreed to, every join, the host's start
+and every rejoin included (see [Transcribed calls](#transcribed-calls)).
+
 **Every pass is handed out once its call's media room is open.** The media server opens no
 room a connection names (`room.auto_create` is off), and it can lose a room a call still
 holds: it closes one that has stayed empty, and forgets them all when it restarts. So
@@ -693,8 +697,9 @@ all, so a page must not assume a JSON body on a `5xx`.
 | `GET /history` | bounded query parameters below | the authenticated key's private history and overview |
 | `POST /history` | a closed `rename`, `archive_preview`, `archive` or `restore` action | the updated history row or archive confirmation |
 
-`confirm` is `{"adult": true, "noMinors": true, "terms": "<version>"}`, and `start` an RFC
-3339 time. A session's answer is `{kind, keyId, seatId, roomId, expiresAt, expiresInMs}`,
+`confirm` is `{"adult": true, "noMinors": true, "terms": "<version>"}`, plus
+`"transcript": "<notice version>"` when the person agreed to a transcribed call's
+notice, and `start` an RFC 3339 time. A session's answer is `{kind, keyId, seatId, roomId, expiresAt, expiresInMs}`,
 its ids bare, and never its token; to a seat in an open call it adds `host: true` while
 the seat hosts the call, `countdownEndsAt` (an RFC 3339 time) while the host-left
 countdown runs, and to a host the `roster`, each absent otherwise. `expiresAt` less
@@ -738,12 +743,12 @@ switch on:
 
 | Status | `error` | When |
 |---|---|---|
-| 400 | `invalid` | a body that cannot be read, a missing confirmation, an unlock whose key does not parse (refused unread, so a page can tell a mistyped key from one that opens nothing), and `in_past`, `beyond_horizon`, `too_long`, `title_too_long`, `minutes_invalid` |
+| 400 | `invalid` | a body that cannot be read, a missing confirmation, an unlock whose key does not parse (refused unread, so a page can tell a mistyped key from one that opens nothing), `transcription_consent_required` (a join into a transcribed call without the transcript agreement; show the notice and resubmit with it), and `in_past`, `beyond_horizon`, `too_long`, `title_too_long`, `minutes_invalid` |
 | 401 | `no_session` | no session, or one that ended or expired; the cookie is taken back |
 | 401 | `invalid_key` | an unlock whose key opens nothing |
 | 403 | `forbidden` | `removed`, `key_not_active`, `not_host`, a session that may not do this, and the edge's `foreign_origin` |
 | 404 | `not_found` | nothing here: calls off, a link or a booking that opens nothing; every miss is the same 404 |
-| 409 | `conflict` | `room_full`, `agent_seats_full`, `in_another_call`, `key_in_call`, `no_media_server`, `overlaps`, `too_many_upcoming`, `started`, `not_waiting`, and `not_yet` with when the call opens |
+| 409 | `conflict` | `room_full`, `agent_seats_full`, `in_another_call`, `key_in_call`, `no_media_server`, `overlaps`, `too_many_upcoming`, `started`, `not_waiting`, `transcript_reader_limit`, and `not_yet` with when the call opens |
 | 410 | `ended` | `call_ended`, `cancelled` |
 | 413, 415 | `too_large`, `not_json` | a body over the route's cap, a POST that is not JSON |
 | 429 | `limited` | the room's join attempts for this minute, or one of the edge's budgets, with when to ask again |
@@ -1878,6 +1883,51 @@ Regression coverage includes `usage_metered_db_test.go`, the pure configuration
 and usage-meter tests, the existing pass/preview tests and
 `history_current_db_test.go`.
 
+### Transcribed calls
+
+**Everyone agrees at every join.** A join into a transcribed call carries
+`confirm.transcript`, the version of the transcript notice the person agreed to:
+guests, the host's Start and every rejoin, a join from History, a booked call's first
+join and agents alike. Without it the join is refused `400 invalid`
+`transcription_consent_required` before any session, key, seat, queue entry, room or
+booking row is written, the room's join count included, and an opening places no media
+room; the page then shows the notice and an unticked box and resubmits. The version is
+checked like the terms version (at most 64 characters, no control characters) and is
+recorded on the seat as sent, at every join. The check runs where seats are written,
+under the room's gate, from the call's configuration and a fresh read of its transcript
+state: a call that is not transcribed asks nothing, and neither does one whose host
+stopped transcription (a later joiner agrees to nothing, and a seat's recorded version
+is then empty). A booked call whose site turned processing off is refused
+`transcription_unavailable` first, since it cannot open at all.
+
+**Agents carry the approving person's declaration.** A grant may carry
+`transcriptNotice`, the notice version the person who approved it agreed to on the
+agent's behalf. A delegated start, schedule or join into a transcribed call, and a
+guest agent's join into one, is refused `transcription_consent_required` without it:
+a start or schedule before anything is reserved, and again under the payer lock against
+the current grant, so an approval that removed it also stops a booking the agent made
+earlier from opening; a guest agent before its admission attempt is recorded, so the
+host's review is not spent. When a person approves an agent's proposal, the approval's
+own `transcriptNotice` replaces whatever the proposal named: only the approving
+person's own agreement counts, and approving without it leaves the grant without it.
+
+**Readers are recorded at admission.** When a seat is admitted to a transcribed call,
+its Callkey is recorded as a reader of the transcript, under the same room gate, on
+whichever replica admits it; an agent's seat records the Callkey that delegated it and
+the agent's grant. A seat that only waits in the lobby is not a reader until it is
+admitted. The record lives in the call's transcript state row (`v1:calls:transcriptState`,
+never in memory), which the call's first admission writes (for a started call, the
+host's own at the opening). A call takes at most
+1,000 readers: a join whose Callkey would be one more is refused `409 conflict`
+`transcript_reader_limit` before anything is written. If the reader record fails after
+an admission was written, the join fails; the seat stays admitted without being a
+reader until a later admission of it records the reader (the client's retry, or a poll
+that hands it a fresh pass). Regression tests (`integrations/calls/transcript_consent_db_test.go`):
+`TestTranscribedJoinRequiresAgreement`, `TestTranscribedRejoinAsksAgain`,
+`TestUntranscribedCallAsksNothing`, `TestStoppedTranscriptionAsksNothing`,
+`TestDelegatedAgentNeedsTheDeclaration`, `TestReadersAreRecordedAtAdmission` and
+`TestTranscriptReaderBoundRefusesBeforeWriting`.
+
 ## Purchase-first adult verification and provider test modes
 
 The optional commerce lifecycle reuses the existing private account behind its
@@ -2182,8 +2232,10 @@ session cookie. Changing passkeys, identity evidence, payment methods or grants
 requires human account authentication; an agent cannot approve its own authority.
 
 Each grant fixes its terms version, adults-only or supervised-child participation
-declaration, scopes, participant/duration ceilings, per-call ceiling, UTC calendar
-month ceiling, lifetime ceiling and expiry (at most 90 days). Prices and limits
+declaration, optional transcript declaration (`transcriptNotice`, required for a
+[transcribed call](#transcribed-calls)), scopes, participant/duration ceilings,
+per-call ceiling, UTC calendar month ceiling, lifetime ceiling and expiry (at most
+90 days). Prices and limits
 use integer USD cents. Unknown outcomes retain the full reserved maximum, even
 across a month boundary. Retry effectful operations with the same
 `idempotencyKey`; changing the request under that key is refused. Settled usage

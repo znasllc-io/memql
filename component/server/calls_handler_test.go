@@ -1561,6 +1561,29 @@ func TestCallsRequestsReachTheServiceAsSent(t *testing.T) {
 		}
 	})
 
+	// THE TRANSCRIPT AGREEMENT RIDES THE CONFIRMATION (design 2026-11-29-transcripts
+	// section 2): the notice version a person agreed to reaches the service as sent, on a
+	// start and a join alike, and is absent when the page did not send one.
+	t.Run("a transcript agreement reaches the service as sent", func(t *testing.T) {
+		rig := newCallsRig(t)
+		rig.post("/calls/start", `{"name":"Ada","confirm":{"adult":true,"noMinors":true,"terms":"2026-11","transcript":"2026-11-30"}}`, rig.secrets.hostSession)
+		if got := rig.svc.last().start.Confirm.Transcript; got != "2026-11-30" {
+			t.Fatalf("start transcript = %q", got)
+		}
+		rig.post("/calls/join", callsJSON(t, map[string]any{
+			"token": rig.secrets.guestLink, "name": "Grace",
+			"confirm": map[string]any{"adult": true, "noMinors": true, "terms": "2026-11", "transcript": "2026-11-30"},
+		}), "")
+		want := calls.JoinBody{Token: rig.secrets.guestLink, Name: "Grace", Confirm: calls.Confirmation{Adult: true, NoMinors: true, Terms: "2026-11", Transcript: "2026-11-30"}}
+		if got := rig.svc.last().join; got != want {
+			t.Fatalf("join = %+v, want %+v", got, want)
+		}
+		rig.post("/calls/join", rig.joinBody(rig.secrets.guestLink, ""), "")
+		if got := rig.svc.last().join.Confirm.Transcript; got != "" {
+			t.Fatalf("a join with no agreement carried %q", got)
+		}
+	})
+
 	t.Run("a confirmation left out reaches the service as not given", func(t *testing.T) {
 		rig := newCallsRig(t)
 		rig.svc.refusals["Start"] = callsFakeRefusal{err: calls.ErrInvalid}

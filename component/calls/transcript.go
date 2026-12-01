@@ -5,7 +5,10 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"strconv"
+	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 // Call transcripts (design record 2026-11-29-transcripts.md). This file holds the
@@ -42,6 +45,21 @@ const (
 	TranscriptMailPartBytes   = 196_608
 	TranscriptMailRetryWindow = 24 * time.Hour
 )
+
+// TranscriptNoticeMaxRunes bounds an accepted transcript notice version, as the terms
+// version a join accepts is bounded.
+const TranscriptNoticeMaxRunes = 64
+
+// ValidTranscriptNotice is the shape of an accepted transcript notice version: what a
+// join's confirmation (Confirmation.Transcript) and an agent grant's declaration
+// (DelegationRequest.TranscriptNotice) carry. Design section 2 and the plan ruling: the
+// server checks the shape only -- non-empty, already trimmed, at most
+// TranscriptNoticeMaxRunes runes, no control characters -- and records the version as
+// sent, exactly as it treats the human terms version; the notice text itself is the
+// client's copy, so an outdated client's version is accepted rather than pinned.
+func ValidTranscriptNotice(v string) bool {
+	return v != "" && strings.TrimSpace(v) == v && utf8.RuneCountInString(v) <= TranscriptNoticeMaxRunes && strings.IndexFunc(v, unicode.IsControl) < 0
+}
 
 // TranscriptGap marks time a reader should not take as silence. Kind is "paused",
 // "stopped" or "limit"; From and To are RFC3339 times.

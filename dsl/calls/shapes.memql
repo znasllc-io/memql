@@ -133,6 +133,7 @@ shape seat callsSeatFull {
   participation
   authorityAccepted
   termsVersion
+  transcriptNotice
   joinedAt
   leftAt
   keyId

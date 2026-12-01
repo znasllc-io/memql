@@ -574,17 +574,21 @@ func (h *callsHandler) serveSession(w http.ResponseWriter, r *http.Request, c ca
 	h.write(w, http.StatusOK, reply)
 }
 
-// callsConfirmBody is the three confirmations every seat records.
+// callsConfirmBody is the three confirmations every seat records, and the transcript
+// notice version the person agreed to when the call is transcribed (design
+// 2026-11-29-transcripts section 2). Whether a join needs that agreement is the service's
+// to decide, under the room's gate; the route only carries what the page sent.
 type callsConfirmBody struct {
 	Participation     string `json:"participation,omitempty"`
 	AuthorityAccepted bool   `json:"authorityAccepted,omitempty"`
 	Adult             bool   `json:"adult"`
 	NoMinors          bool   `json:"noMinors"`
 	Terms             string `json:"terms"`
+	Transcript        string `json:"transcript,omitempty"`
 }
 
 func (b callsConfirmBody) confirmation() calls.Confirmation {
-	return calls.Confirmation{Adult: b.Adult, NoMinors: b.NoMinors, Terms: b.Terms, Participation: b.Participation, AuthorityAccepted: b.AuthorityAccepted}
+	return calls.Confirmation{Adult: b.Adult, NoMinors: b.NoMinors, Terms: b.Terms, Participation: b.Participation, AuthorityAccepted: b.AuthorityAccepted, Transcript: b.Transcript}
 }
 
 func (h *callsHandler) serveStart(w http.ResponseWriter, r *http.Request, c callsCall) {

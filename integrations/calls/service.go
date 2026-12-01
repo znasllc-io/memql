@@ -616,6 +616,19 @@ func (s *Service) openRoom(ctx context.Context, site callrules.SiteRef, server M
 	if err != nil {
 		return refuseJoin(callrules.ReasonOf(err)), out, seatRow{}, err
 	}
+	// THE TRANSCRIPT AGREEMENT, for every opening alike (design 2026-11-29-transcripts
+	// section 2): after the configuration's own refusals above, transcription_unavailable
+	// among them (a call that cannot open is not one to agree to), and before the first
+	// write below. A room that is opening has no transcript state yet, so the opener of a
+	// transcribed call always agrees; the seat records what applied (transcriptAgreed).
+	var configured callrules.CallConfiguration
+	if o.configuration != nil {
+		configured = *o.configuration
+	}
+	if err := transcriptConsentAllowed(configured, nil, ask.confirm); err != nil {
+		return refuseJoin(callrules.ReasonOf(err)), out, seatRow{}, err
+	}
+	ask.confirm = transcriptAgreed(configured, nil, ask.confirm)
 	policy = fundedPolicy(policy, funding)
 	placed, err := s.store.MediaServerByID(ctx, server.ID)
 	if err != nil {
@@ -700,6 +713,16 @@ func (s *Service) openRoom(ctx context.Context, site callrules.SiteRef, server M
 		OpenedAt: now, Window: window, Title: callTitle(o.title, now),
 	}, now); err != nil {
 		return callrules.JoinResult{}, out, seatRow{}, err
+	}
+	// AN ADMITTED OPENER IS THE TRANSCRIPT'S FIRST READER, and its admission writes the
+	// state, opened when the room opened (design section 7). After the room row, so a
+	// state never names a room that was not written; a waiting or queued opener becomes a
+	// reader on the poll that admits it (answerWaiting).
+	if decision.Outcome == callrules.OutcomeAdmit {
+		opened := roomRow{ID: o.roomID, SiteID: site.SiteID, OwnerUserID: owner, OpenedAt: persistedCallTime(now), roomFunding: funding}
+		if err := s.recordTranscriptReader(ctx, opened, seat, now); err != nil {
+			return callrules.JoinResult{}, out, seatRow{}, err
+		}
 	}
 	switch decision.Outcome {
 	case callrules.OutcomeQueue:
@@ -1070,6 +1093,17 @@ func (s *Service) joinGated(ctx context.Context, site callrules.SiteRef, room ro
 	if err := s.guestAgentAdmissionAllowed(fresh, site, *current, held, ask.asHost); err != nil {
 		return refuseJoin(callrules.ReasonOf(err)), held.stateOf(ask.token, site), seatRow{}, err
 	}
+	// THE TRANSCRIPT AGREEMENT IS ASKED BEFORE THE ATTEMPT IS COUNTED (design
+	// 2026-11-29-transcripts section 2): a join into a transcribed call that lacks it is
+	// refused before anything is written, the join count included, so a client that shows
+	// the notice and resubmits has spent nothing. The rule reads the transcript state
+	// fresh under this room's gate, which every writer of it holds, and decides what the
+	// seat records (transcriptJoinAllowed). The reader bound refuses here too.
+	confirm, err := s.transcriptJoinAllowed(fresh, *current, held.keyHeld(), ask.confirm)
+	if err != nil {
+		return refuseJoin(callrules.ReasonOf(err)), held.stateOf(ask.token, site), seatRow{}, err
+	}
+	ask.confirm = confirm
 	policy = fundedPolicy(policy, current.roomFunding)
 	// THE ATTEMPT IS COUNTED BEFORE ANYTHING IS DECIDED, and past the limit nothing is
 	// written at all.
@@ -1141,6 +1175,11 @@ func (s *Service) joinGated(ctx context.Context, site callrules.SiteRef, room ro
 			}
 			if _, err := s.beginRoomFunding(fresh, *current, now); err != nil {
 				return refuseJoin(callrules.ReasonOf(err)), out, seatRow{}, err
+			}
+			// Already a reader, so normally nothing is written; this is what records a
+			// Callkey whose reader write failed after its admission (transcript_readers.go).
+			if err := s.recordTranscriptReader(fresh, *current, rejoined, now); err != nil {
+				return callrules.JoinResult{}, out, seatRow{}, err
 			}
 			return callrules.JoinResult{Outcome: callrules.OutcomeAdmit}, out, rejoined, nil
 		case seat.Status == seatWaiting:
@@ -1265,6 +1304,12 @@ func (s *Service) joinGated(ctx context.Context, site callrules.SiteRef, room ro
 			return callrules.JoinResult{}, out, seatRow{}, err
 		}
 	}
+	// THE ADMITTED SEAT'S CALLKEY READS THE TRANSCRIPT (design section 7), recorded after
+	// the admission is written and under the same room gate; a failure fails the join and
+	// the retry records it (transcript_readers.go).
+	if err := s.recordTranscriptReader(fresh, *current, taken, now); err != nil {
+		return callrules.JoinResult{}, out, seatRow{}, err
+	}
 	return callrules.JoinResult{Outcome: callrules.OutcomeAdmit}, out, taken, nil
 }
 
@@ -1354,10 +1399,10 @@ func (s *Service) seatJoiner(ctx context.Context, site callrules.SiteRef, held *
 	return out, callrules.JoinResult{}, nil
 }
 
-// recordJoin writes what a join confirmed onto a seat it keeps -- the name and the
-// three confirmations, the host flag when the host link was presented -- together with
-// any fields the caller sets, and only when something changed, so a rejoin with
-// nothing new writes nothing. It answers the seat as written.
+// recordJoin writes what a join confirmed onto a seat it keeps -- the name, the three
+// confirmations and the transcript notice version, the host flag when the host link was
+// presented -- together with any fields the caller sets, and only when something changed,
+// so a rejoin with nothing new writes nothing. It answers the seat as written.
 func (s *Service) recordJoin(ctx context.Context, owner string, seat seatRow, ask joinAsk, fields map[string]any, now time.Time) (seatRow, error) {
 	if fields == nil {
 		fields = map[string]any{}
@@ -1377,6 +1422,13 @@ func (s *Service) recordJoin(ctx context.Context, owner string, seat seatRow, as
 		fields["participation"], fields["authorityAccepted"] = ask.confirm.Participation, ask.confirm.AuthorityAccepted
 		seat.ConfirmAdult, seat.ConfirmNoMinors, seat.TermsVersion = ask.confirm.Adult, ask.confirm.NoMinors, ask.confirm.Terms
 		seat.Participation, seat.AuthorityAccepted = ask.confirm.Participation, ask.confirm.AuthorityAccepted
+	}
+	// The transcript notice version is recorded as the terms version is (design
+	// 2026-11-29-transcripts section 2): what this join carried, written when it changed.
+	// The join's gate emptied it where the call was not being transcribed, so a rejoin
+	// after a host's stop clears an earlier agreement rather than keeping it as current.
+	if seat.TranscriptNotice != ask.confirm.Transcript {
+		fields["transcriptNotice"], seat.TranscriptNotice = ask.confirm.Transcript, ask.confirm.Transcript
 	}
 	if ask.asHost && !seat.Host {
 		fields["host"], seat.Host = true, true
@@ -1511,6 +1563,12 @@ func (s *Service) pollGated(ctx context.Context, site callrules.SiteRef, room ro
 		if _, err := s.beginRoomFunding(fresh, *current, now); err != nil {
 			return refuseJoin(callrules.ReasonOf(err)), seatRow{}, err
 		}
+		// A fresh pass for a seat already admitted. Normally its Callkey is a reader and
+		// nothing is written; this records one whose reader write failed, which is how a
+		// start's replay (configuredStartAnswer, a poll) heals it (transcript_readers.go).
+		if err := s.recordTranscriptReader(fresh, *current, *seat, now); err != nil {
+			return callrules.JoinResult{}, seatRow{}, err
+		}
 		return callrules.JoinResult{Outcome: callrules.OutcomeAdmit}, *seat, nil
 	case seat.Status != seatWaiting:
 		return callrules.JoinResult{}, seatRow{}, fmt.Errorf("%w: the seat has left the call", callrules.ErrNotFound)
@@ -1586,6 +1644,11 @@ func (s *Service) answerWaiting(ctx context.Context, site callrules.SiteRef, roo
 			if err := s.hostIsIn(ctx, owner, room, admittedSeat, now); err != nil {
 				return callrules.JoinResult{}, seatRow{}, err
 			}
+		}
+		// A waiter's own poll is its admission: its Callkey reads the transcript from now
+		// on (design section 7), never while it only waited in the lobby.
+		if err := s.recordTranscriptReader(ctx, room, admittedSeat, now); err != nil {
+			return callrules.JoinResult{}, seatRow{}, err
 		}
 		return callrules.JoinResult{Outcome: callrules.OutcomeAdmit}, admittedSeat, nil
 	case callrules.OutcomeQueue, callrules.OutcomeWait:
@@ -2090,8 +2153,11 @@ func checkSite(site callrules.SiteRef) (callrules.SiteRef, error) {
 
 // checkJoiner holds what a person brings to a seat: a name other participants can read,
 // and all three confirmations every seat records -- 18 or older, no one under 18 on
-// their camera or screen, and the terms version they accept. Anything missing is
-// ErrInvalid, before anything is read or written.
+// their camera or screen, and the terms version they accept -- plus, when present, the
+// transcript notice version they agreed to. Anything missing or malformed is ErrInvalid,
+// before anything is read or written. Whether a join NEEDS the transcript agreement is not
+// asked here: only the room's configuration and transcript state, read under its gate,
+// can say (transcript_readers.go).
 // checkDisplayName validates display text without inventing age or consent evidence.
 func checkDisplayName(name string) (string, error) {
 	name = strings.TrimSpace(name)
@@ -2128,6 +2194,13 @@ func checkJoiner(name string, c callrules.Confirmation) (string, callrules.Confi
 	c.Terms = strings.TrimSpace(c.Terms)
 	if c.Terms == "" || utf8.RuneCountInString(c.Terms) > maxTermsVersionRunes || strings.IndexFunc(c.Terms, unicode.IsControl) >= 0 {
 		return "", c, fmt.Errorf("%w: the terms version the person accepts is needed", callrules.ErrInvalid)
+	}
+	// The transcript agreement is checked like the terms version (design
+	// 2026-11-29-transcripts section 2, plan ruling): trimmed, then at most 64 runes and
+	// no control characters. Absent is not an error here; a transcribed call refuses it.
+	c.Transcript = strings.TrimSpace(c.Transcript)
+	if c.Transcript != "" && !callrules.ValidTranscriptNotice(c.Transcript) {
+		return "", c, fmt.Errorf("%w: the transcript notice version is malformed", callrules.ErrInvalid)
 	}
 	return name, c, nil
 }

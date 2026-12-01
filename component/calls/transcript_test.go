@@ -37,3 +37,30 @@ func TestTranscriptConstantsAreTheDesignValues(t *testing.T) {
 		t.Fatalf("a transcript constant drifted from the design record")
 	}
 }
+
+// Design 2026-11-29-transcripts section 2 and the plan ruling: an accepted transcript
+// notice version is checked for shape only, like the human terms version.
+func TestValidTranscriptNoticeIsShapeOnly(t *testing.T) {
+	for _, ok := range []string{"2026-11-30", "v2", "an outdated client's version"} {
+		if !ValidTranscriptNotice(ok) {
+			t.Errorf("%q refused", ok)
+		}
+	}
+	long := ""
+	for range 65 {
+		long += "x"
+	}
+	for _, bad := range []string{"", " 2026-11-30", "2026-11-30 ", "2026\n11-30", "2026\x0011", long} {
+		if ValidTranscriptNotice(bad) {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+	// Sixty-four runes is the bound, not sixty-four bytes.
+	wide := ""
+	for range 64 {
+		wide += "é"
+	}
+	if !ValidTranscriptNotice(wide) {
+		t.Errorf("sixty-four runes refused")
+	}
+}

@@ -61,7 +61,9 @@ func TestTranscribedQuoteStartsAndSchedules(t *testing.T) {
 	require.True(t, q.Quote.Transcription)
 	require.Equal(t, plain.Quote.RateMicroDollarsPerMinute, q.Quote.RateMicroDollarsPerMinute)
 	host := *k.result.Session
-	started, err := cw.svc.Start(ctx, host, callrules.StartBody{Name: "Host", Confirm: confirmed, QuoteID: q.Quote.QuoteID, IdempotencyKey: "transcript-start-0001"})
+	// The host of a transcribed call agrees to the transcript notice at Start like
+	// anyone at a join (Task E3, transcript_consent_db_test.go).
+	started, err := cw.svc.Start(ctx, host, callrules.StartBody{Name: "Host", Confirm: agreed, QuoteID: q.Quote.QuoteID, IdempotencyKey: "transcript-start-0001"})
 	require.NoError(t, err)
 	room, err := cw.svc.store.roomByID(ctx, cw.owner, started.Call.ID)
 	require.NoError(t, err)
@@ -187,11 +189,27 @@ func TestTranscriptionTurnedOffAfterPublish(t *testing.T) {
 	book := func(i int, id string) (callrules.BookingPageResult, error) {
 		return svc.BookingPage(ctx, cw.ref, "", callrules.BookingPageRequest{Action: "book", PageID: pageID, TypeID: "talk", Start: slots.Slots[i], DurationMinutes: 30, InviteeName: "Taylor", TimeZone: "UTC", RequestID: id})
 	}
+	// The second booking takes the first slot that starts once the first booking ends:
+	// the slot grid is finer than the meeting, so the next slot can overlap the first
+	// booking (late in the page's day the first two slots are both tomorrow morning) and
+	// would be refused slot_unavailable before the refusal this test is about.
+	first, err := time.Parse(time.RFC3339, slots.Slots[0])
+	require.NoError(t, err)
+	later := -1
+	for i, raw := range slots.Slots {
+		at, err := time.Parse(time.RFC3339, raw)
+		require.NoError(t, err)
+		if !at.Before(first.Add(30 * time.Minute)) {
+			later = i
+			break
+		}
+	}
+	require.Positive(t, later, "no slot starts after the first booking ends")
 	booked, err := book(0, "9a1c2a5e-3f0d-4c55-9a56-0f1d5a1d7a11")
 	require.NoError(t, err)
 	transcriptProcessing(t, cw, 0)
 	before := len(cw.rowsOf(scheduledCallConcept))
-	_, err = book(1, "9a1c2a5e-3f0d-4c55-9a56-0f1d5a1d7a12")
+	_, err = book(later, "9a1c2a5e-3f0d-4c55-9a56-0f1d5a1d7a12")
 	require.Equal(t, "transcription_unavailable", callrules.ReasonOf(err))
 	require.Len(t, cw.rowsOf(scheduledCallConcept), before, "a refused booking writes nothing")
 	page, err := cw.svc.BookingPage(ctx, cw.ref, "", callrules.BookingPageRequest{Action: "page", PageID: pageID})
@@ -199,6 +217,9 @@ func TestTranscriptionTurnedOffAfterPublish(t *testing.T) {
 	require.Len(t, page.Page.Types, 1, "the page stays published")
 	start, err := time.Parse(time.RFC3339, booked.Booking.Start)
 	require.NoError(t, err)
+	// The first slot can be tomorrow morning, past the fixture's one-hour commerce
+	// envelope, which would refuse the opening admission_stale first.
+	commerce.ValidUntil = start.Add(time.Hour)
 	cw.advanceTo(start)
 	_, _, err = cw.joinBy(callrules.JoinBody{Token: strings.Split(booked.Booking.GuestURL, "#j=")[1]})
 	require.Equal(t, "transcription_unavailable", callrules.ReasonOf(err))
