@@ -149,22 +149,22 @@ func seedDeployable(t *testing.T, eng *memql.MemQLEngine, owner, slug string) st
 	id := "site-traffic-" + slug
 	// Deployables belong to an organization. Give each fixture owner a real
 	// organization and membership so the ordinary writer follows that boundary.
-	account, group := "account-"+id, "group-"+id
+	// The seeder is the client account's own owner (dbtest.SeedClientAccount
+	// writes the account, its acct-<id> group and the owner's approved
+	// membership), because a primary operator reaches a client account only
+	// once the account has placed them. The fixture owner is then added as a
+	// member by that owner, and the account is assigned Deployables up front.
+	account := "account-" + id
+	group := "acct-" + account
+	dbtest.SeedClientAccount(t, trafficEngineState.db.DB, account, "Traffic fixture", "traffic-seeder", "app:deployables")
 	seed := auth.ContextWithInternalOrigin(operatorCtx("traffic-seeder"))
 	for _, query := range []string{
-		fmt.Sprintf(`insert("v1:identity:user", id=%s, payload={"displayName":"Account owner","primaryEmail":%s,"role":"viewer","active":true})`, langparser.QuoteString(account+"-owner"), langparser.QuoteString(account+"@example.test")),
-		fmt.Sprintf(`insert("v1:accounts:account", id=%s, payload={"name":"Traffic fixture","ownerUserId":%s,"status":"active","domainStatus":"unverified"})`, langparser.QuoteString(account), langparser.QuoteString(account+"-owner")),
-		fmt.Sprintf(`mutation writeGroup(groupId: %s, name: "Traffic fixture", kind: "account", accountId: %s, status: "active")`, langparser.QuoteString(group), langparser.QuoteString(account)),
 		fmt.Sprintf(`mutation writeGrant(grantId: %s, subjectKind: "user", subjectId: %s, verb: "execute", resourceType: "app:deployables/publish", effect: "allow", grantedBy: "traffic-seeder")`, langparser.QuoteString(auth.GrantRowID(auth.SubjectKindUser, owner, auth.VerbExecute, "app:deployables/publish")), langparser.QuoteString(owner)),
 		fmt.Sprintf(`mutation writeGroupMembership(membershipId: %s, groupId: %s, userId: %s, accountId: %s, origin: "added", status: "active")`, langparser.QuoteString(group+"-"+owner), langparser.QuoteString(group), langparser.QuoteString(owner), langparser.QuoteString(account)),
 	} {
 		if _, err := eng.Execute(seed, query); err != nil {
 			t.Fatalf("seed deployable organization: %v", err)
 		}
-	}
-	// The fixture account has been assigned Deployables by its primary owner.
-	if _, err := trafficEngineState.db.ExecContext(context.Background(), `UPDATE "MemoryNodes" SET payload=jsonb_set(payload,'{allowedApps}','["app:deployables"]'::jsonb) WHERE concept='v1:accounts:account' AND id=?`, "v1:accounts:account:"+account); err != nil {
-		t.Fatal(err)
 	}
 	eng.InvalidateCacheForConcept("v1:accounts:account")
 	q := fmt.Sprintf(
