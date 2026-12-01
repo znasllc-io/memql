@@ -174,12 +174,28 @@ func principalCtx(t *testing.T, automation string) context.Context {
 }
 
 // ownerCtx is a person who is a cluster owner, signed in.
+//
+// This person owns every client account seedOrganization writes, as the
+// owner-role person owns the client accounts staff create in a deployed
+// cluster (component/memql/account_stand_in.go). Primary staff are in a
+// client account only when they own it or a membership that counts places
+// them (client approval design, "Being in a client account"), so a test that
+// calls as this person needs the account to name them as its owner.
 func ownerCtx() context.Context {
-	claims := map[string]any{"sub": "dbtest-storestats-owner", "role": "owner"}
+	claims := map[string]any{"sub": clusterOwnerID, "role": "owner"}
 	ctx := auth.ContextWithClaims(context.Background(), claims)
 	ctx = auth.ContextWithToken(ctx, auth.BuildTokenInfo(claims))
-	return auth.ContextWithAccess(ctx, &auth.AccessContext{UserId: "dbtest-storestats-owner", Role: auth.RoleOwner})
+	return auth.ContextWithAccess(ctx, &auth.AccessContext{UserId: clusterOwnerID, Role: auth.RoleOwner})
 }
+
+// clusterOwnerID is ownerCtx's person, by bare user id: the one the accounts
+// of seedOrganization name as their owner.
+const clusterOwnerID = "dbtest-storestats-owner"
+
+// ownerRows is the tests that have written clusterOwnerID's stored user row,
+// so a test that makes several organizations writes it once. The row is
+// deleted with the test (forget), and the entry with it.
+var ownerRows sync.Map
 
 // newStore writes a store of the test's own through createStore, as its owner,
 // and answers its bare id. The store's graph rows and its store_sales_store
@@ -633,8 +649,15 @@ func siteFor(t *testing.T, storeID string, over map[string]any) string {
 // group's id.
 func seedOrganization(t *testing.T, account string) string {
 	t.Helper()
-	owner := account + "-owner"
-	seedRow(t, "v1:identity:user", owner, map[string]any{"displayName": "Account owner", "primaryEmail": owner + "@example.test", "role": "viewer", "active": true})
+	// The account's owner is the cluster owner ownerCtx signs in as, who has
+	// a stored owner-role row (the boundary reads the STORED role, never the
+	// token's). Every test of this package that calls as that person is
+	// therefore in the account by owning it.
+	owner := clusterOwnerID
+	if _, written := ownerRows.LoadOrStore(t.Name(), true); !written {
+		seedRow(t, "v1:identity:user", owner, map[string]any{"displayName": "Cluster owner", "primaryEmail": owner + "@example.test", "role": string(auth.RoleOwner), "active": true})
+		t.Cleanup(func() { ownerRows.Delete(t.Name()) })
+	}
 	seedRow(t, "v1:accounts:account", account, map[string]any{"name": account, "ownerUserId": owner, "status": "active", "domainStatus": "unverified"})
 	eng, db := statsEngine(t)
 	if _, err := db.ExecContext(context.Background(), `UPDATE "MemoryNodes" SET payload=jsonb_set(payload,'{allowedApps}','["app:deployables"]'::jsonb) WHERE concept='v1:accounts:account' AND id=?`, "v1:accounts:account:"+account); err != nil {
@@ -668,6 +691,47 @@ func personCtx(userID string, role auth.Role) context.Context {
 	canonical := "v1:identity:user:" + userID
 	ctx := auth.ContextWithAccess(context.Background(), &auth.AccessContext{UserId: canonical, Role: role})
 	return auth.ContextWithToken(ctx, &auth.TokenInfo{Subject: canonical})
+}
+
+// placedStaffCtx is a primary staff person (a cluster owner, developer or
+// admin by their STORED role) who the site's client account has placed: a
+// user row with that role and an active membership of the account's own group
+// with origin "creator", one of the origins that counts without an approval
+// (membershipPlaces). Answered signed in as personCtx spells them. A staff
+// person the account never placed is personCtx alone.
+func placedStaffCtx(t *testing.T, siteID string, role auth.Role) context.Context {
+	t.Helper()
+	v, ok := siteAccounts.Load(siteID)
+	account, _ := v.(string)
+	if !ok || account == "" {
+		t.Fatalf("placedStaffCtx: site %s was not made by siteFor in an organization", siteID)
+	}
+	userID := "dbtest-storestats-staff-" + uniq()
+	seedRow(t, "v1:identity:user", userID, map[string]any{"displayName": "Staff", "primaryEmail": userID + "@example.test",
+		"role": string(role), "active": true})
+	// A counted membership is written straight into the table, as the
+	// account's creation writes its creator's (component/emailstats'
+	// placeStaffIn is the same fixture): the store refuses any writer but
+	// account access management a counted origin, and this fixture is the
+	// shape that management would have stored.
+	group := "acct-" + account
+	id := "v1:identity:groupMembership:" + group + "-" + userID
+	body, err := json.Marshal(map[string]any{"groupId": "v1:identity:group:" + group, "userId": "v1:identity:user:" + userID,
+		"accountId": "v1:accounts:account:" + account, "ownerUserId": "", "origin": "creator", "status": "active",
+		"organizationRole": string(auth.AccountDeveloper)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng, db := statsEngine(t)
+	if _, err := db.ExecContext(context.Background(), `INSERT INTO "MemoryNodes" (id,"createdAt","createdBy",concept,type,schema,payload,provenance) VALUES (?,?,'test-fixture','v1:identity:groupMembership','object','{}',?,'{"kind":"system","name":"test-fixture"}')`,
+		id, time.Now().UTC().Truncate(time.Microsecond), string(body)); err != nil {
+		t.Fatalf("place %s in %s: %v", userID, account, err)
+	}
+	t.Cleanup(func() {
+		_, _ = db.ExecContext(context.Background(), `DELETE FROM "MemoryNodes" WHERE id = ?`, id)
+	})
+	eng.InvalidateCacheForConcept("v1:identity:groupMembership")
+	return personCtx(userID, role)
 }
 
 // memberCtx is a person of the site's organization who is not a cluster
