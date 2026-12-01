@@ -1,7 +1,6 @@
 package memql
 
 import (
-	"github.com/znasllc-io/memql/component/auth"
 	memqlv1 "github.com/znasllc-io/memql/component/grpc/gen"
 	"github.com/znasllc-io/memql/component/identity/adminops"
 )
@@ -59,7 +58,7 @@ func (s *streamSession) handleIdentityAdmin(envelope *memqlv1.MemqlClientMessage
 
 	ctx := s.stream.Context()
 	if ac := s.ensureAccess(ctx); ac != nil {
-		ctx = auth.ContextWithAccess(ctx, ac)
+		ctx = s.bindCaller(ctx, ac)
 	}
 
 	var res adminops.Result

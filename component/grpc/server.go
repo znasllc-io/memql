@@ -686,6 +686,11 @@ type service struct {
 	aiForwarder      *AiForwardRouter   // non-nil on BFF binaries; proxies AI/voice to workers
 	verifier         *verifier.Verifier // re-verifies presented tokens for in-stream rotation; nil on no-auth nodes
 
+	// sessionAccountSource answers the session's account and the live front
+	// doors; nil means the engine does (session_account_stream.go). A test sets
+	// one to answer without a database.
+	sessionAccountSource sessionAccountSource
+
 	// standingInterval is how often an open stream re-checks that its
 	// credential still stands (stream_standing.go); zero means
 	// DefaultStandingRecheckInterval. The check itself is the verifier's.
@@ -1076,6 +1081,11 @@ type streamSession struct {
 	access       *auth.AccessContext
 	accessLoaded bool
 
+	// sessionAcct is the account this stream's sign-in session acts in
+	// (session_account_stream.go), resolved with `access` and swapped with it
+	// by a rotation, under the same lock.
+	sessionAcct streamSessionAccount
+
 	// rankCtx carries this stream's RESOLVED-ONCE rank scope for the
 	// subscription row gate (epic memql#4832). Guarded by accessMu because it
 	// is the same fact at the same granularity as `access` above -- the stream
@@ -1450,6 +1460,12 @@ func (s *streamSession) rankScopeContext() context.Context {
 	if loaded {
 		if session, actor := s.callerContext(); actor == access {
 			base = auth.CarryOwnSession(base, session)
+			// The session's account goes with it, for the admission an
+			// account-narrowed read will make (later pushes). Cleared with
+			// rankCtx by a rotation; a switch ends the stream (Task 1.6).
+			if sa, ok := auth.SessionAccountFromContext(session); ok {
+				base = auth.ContextWithSessionAccount(base, access.UserId, sa)
+			}
 		}
 	}
 	built := s.service.engine.SubscriptionRankContext(base)
@@ -1518,6 +1534,12 @@ func (s *streamSession) ensureAccess(ctx context.Context) *auth.AccessContext {
 		ac, err := resolver.LoadFromClaims(ctx, claims)
 		if err == nil {
 			s.access = ac
+			// The person's own session starts in an account (account
+			// switching). A forwarded stream binds none here: the mesh carries
+			// its own (Task 3.4), and this node must not invent one for it.
+			if _, forwarded := s.stream.(*forwardedStream); !forwarded {
+				s.resetSessionAccountLocked(ac, ownSessionID(ctx, ac))
+			}
 			return s.access
 		}
 		if !errors.Is(err, auth.ErrUserNotProvisioned) {
@@ -1930,12 +1952,20 @@ func (s *streamSession) handleRotateAuth(envelope *memqlv1.MemqlClientMessage, m
 		}
 		s.access = newAccess
 		s.accessLoaded = true
+		// THE SESSION'S ACCOUNT IS READ AGAIN for the credential rotated in,
+		// in the same critical section as the actor, so a request can never
+		// pair the new person with the old session's account. A credential
+		// that is not a person's own session clears it. The row is not a
+		// reason to refuse the rotation: a failed read binds nothing and is
+		// retried (session_account_stream.go).
+		s.resetSessionAccountLocked(newAccess, ownSessionID(auth.ContextWithClaims(s.stream.Context(), vc.ClaimsMap), newAccess))
 	} else {
 		// No identity resolver (test paths / no-DB builds). Clear the
 		// cache; downstream code that needs an AccessContext will hit
 		// ensureAccess and fall through to the claims-derived form.
 		s.access = auth.FallbackFromClaims(vc.ClaimsMap)
 		s.accessLoaded = true
+		s.sessionAcct = streamSessionAccount{}
 	}
 
 	// THE RANK SCOPE GOES WITH THE CREDENTIAL (epic memql#4832).
@@ -2248,7 +2278,7 @@ func (s *streamSession) handleExecuteQuery(envelope *memqlv1.MemqlClientMessage,
 	// stream). Without this the engine's resolveActorPath sees no
 	// AccessContext, actor.userId resolves to "", and every self-scoped
 	// query/mutation silently no-ops (zero rows). See memql#216.
-	ctx = auth.ContextWithAccess(ctx, s.ensureAccess(ctx))
+	ctx = s.bindCaller(ctx, s.ensureAccess(ctx))
 	ctx = s.bindQueryAuthority(ctx)
 
 	// The client-origin stamp that used to live here (#2800) moved to the
@@ -2734,7 +2764,7 @@ func (s *streamSession) handleCallTool(envelope *memqlv1.MemqlClientMessage, msg
 // a tool's floor and a query's are judged against one person.
 func (s *streamSession) toolCallerContext(ctx context.Context, envelope *memqlv1.MemqlClientMessage) context.Context {
 	if ac, ok := auth.AccessFromContext(ctx); !ok || ac == nil || (strings.TrimSpace(ac.UserId) == "" && !ac.IsAnonymousActor()) {
-		ctx = auth.ContextWithAccess(ctx, s.ensureAccess(ctx))
+		ctx = s.bindCaller(ctx, s.ensureAccess(ctx))
 	}
 	if role := callerRoleFromMetadata(envelope); role != "" {
 		ctx = memqlengine.WithActingAgentRole(ctx, role)

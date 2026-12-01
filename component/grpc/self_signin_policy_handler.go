@@ -3,7 +3,6 @@ package memql
 import (
 	"strings"
 
-	"github.com/znasllc-io/memql/component/auth"
 	memqlv1 "github.com/znasllc-io/memql/component/grpc/gen"
 	"github.com/znasllc-io/memql/component/identity"
 	"github.com/znasllc-io/memql/component/identity/adminops"
@@ -54,7 +53,7 @@ func (s *streamSession) handleSetSignInPolicy(envelope *memqlv1.MemqlClientMessa
 
 	ctx := s.stream.Context()
 	if ac := s.ensureAccess(ctx); ac != nil {
-		ctx = auth.ContextWithAccess(ctx, ac)
+		ctx = s.bindCaller(ctx, ac)
 	}
 
 	policy := strings.TrimSpace(msg.GetPolicy())

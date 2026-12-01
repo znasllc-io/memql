@@ -41,6 +41,11 @@ type MemQLEngine struct {
 	// Sign in action (fleet_app_signin.go). Nil on a node with no route to one.
 	appSignInRelay AppSignInRelay
 
+	// liveDoors and boundSessions are account switching's two per-node memos
+	// (front_door_account.go, session_account_binding.go). Zero values work.
+	liveDoors     liveDoorSet
+	boundSessions boundSessionCache
+
 	// vendorSignInWG counts the background sign-ins SignInToConfiguredVendors
 	// has started, so a test can wait for one (ai_vendor_signin_boot.go).
 	vendorSignInWG sync.WaitGroup

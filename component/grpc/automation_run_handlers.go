@@ -132,6 +132,9 @@ func (s *streamSession) handleRunAutomation(envelope *memqlv1.MemqlClientMessage
 		return sink.refuse(automations.RunCodePermissionDenied, "running an automation requires a current cluster owner or admin grant")
 	}
 	ctx := auth.BindForwardedContext(s.stream.Context(), principal.Claims, access, principal.Authority)
+	// The run is the person's own request on this stream, so it acts in the
+	// account their session acts in (session_account_stream.go).
+	ctx = s.bindSessionAccountOf(ctx, ac)
 
 	runner := s.service.automationRunner
 	if runner == nil {

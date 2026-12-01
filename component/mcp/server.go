@@ -298,6 +298,7 @@ func (s *Server) route(ctx context.Context, req *rpcRequest) *rpcResponse {
 	// empty" (#1595). Applies to every engine-backed method (tools/call,
 	// resources/read, prompts/get).
 	ctx = s.withActorEnvelope(ctx)
+	ctx = s.withSessionAccount(ctx)
 	switch req.Method {
 	case "initialize":
 		return successResponse(req.ID, s.initializeResult(req.Params))

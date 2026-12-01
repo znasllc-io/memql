@@ -1,0 +1,79 @@
+package server
+
+// session_account_http.go -- THE SESSION'S ACCOUNT, BOUND ON THE BFF'S HTTP
+// ROUTES THAT ACT FOR A PERSON (account switching, Task 1.5; design record
+// docs/superpowers/specs/2026-12-01-account-switching-design.md, sections 2, 6
+// and 12; the stream's half is component/grpc session_account_stream.go).
+//
+// The Library's file routes and the account export download run under the
+// person's own sign-in, so the rows they write take the account that sign-in
+// session acts in. The binding is by the token's `sid`, read through
+// MemQLEngine.BoundSessionAccount: a request here is one of dozens a page
+// makes, so the answer comes from the node's two-second memo and not from a
+// rebuild of the person's account list on every request.
+//
+// WHICH REQUESTS. auth.RequirePersonSession decides: the request must carry a
+// signed-in person's own credential (a user token, no badge, no personal access
+// token, no machine class, no app session, nothing borrowed) and a `sid`. Any
+// other request binds nothing and is judged as before. The check is made on the
+// actor the route resolved, so the account is bound for that person only
+// (auth.ContextWithSessionAccount records whom).
+//
+// THE DOOR. The edge stamps frontdoor.DoorAccountHeader; anything that reaches
+// the bff's API host directly can write it, so it counts only when a live door
+// row names that account (MemQLEngine.LiveDoorAccount).
+//
+// A FAILED READ BINDS NOTHING for that request and logs a warning with the
+// subject. The next request reads again (nothing is cached on failure), so
+// there is no state to freeze.
+//
+// Regression tests: session_account_http_test.go.
+
+import (
+	"context"
+	"log/slog"
+	"net/http"
+	"strings"
+
+	"github.com/znasllc-io/memql/component/auth"
+	"github.com/znasllc-io/memql/component/frontdoor"
+)
+
+// HTTPSessionAccounts is the engine's half of the HTTP binding. The engine
+// implements it; the interface lets a test answer without a database.
+type HTTPSessionAccounts interface {
+	BoundSessionAccount(ctx context.Context, sessionID, userID, door string) (auth.SessionAccount, error)
+	LiveDoorAccount(ctx context.Context, account string) bool
+}
+
+// bindSessionAccount returns r carrying the session's account when r is a
+// person's own signed-in request. It never fails a request.
+func bindSessionAccount(r *http.Request, src HTTPSessionAccounts, logger *slog.Logger) *http.Request {
+	if src == nil {
+		return r
+	}
+	ctx := r.Context()
+	userID, err := auth.RequirePersonSession(ctx)
+	if err != nil {
+		return r
+	}
+	claims, _ := auth.ClaimsFromContext(ctx)
+	sid, _ := claims["sid"].(string)
+	sid = strings.TrimSpace(sid)
+	if sid == "" {
+		return r
+	}
+	door := ""
+	if h := strings.TrimSpace(r.Header.Get(frontdoor.DoorAccountHeader)); h != "" && len(r.Header.Values(frontdoor.DoorAccountHeader)) == 1 && src.LiveDoorAccount(ctx, h) {
+		door = h
+	}
+	got, err := src.BoundSessionAccount(ctx, sid, userID, door)
+	if err != nil {
+		if logger != nil {
+			logger.Warn("session account: the read failed; this request carries no account",
+				"error", err, "subject", userID)
+		}
+		return r
+	}
+	return r.WithContext(auth.ContextWithSessionAccount(ctx, userID, got))
+}

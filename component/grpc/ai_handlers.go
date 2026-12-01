@@ -367,8 +367,10 @@ func (s *streamSession) callerContext() (context.Context, *auth.AccessContext) {
 	if actor == nil {
 		return ctx, nil
 	}
-	ctx = auth.ContextWithAccess(ctx, actor)
-	if !forwarded {
+	if forwarded {
+		ctx = auth.ContextWithAccess(ctx, actor)
+	} else {
+		ctx = s.bindCaller(ctx, actor)
 		ctx = s.bindQueryAuthority(ctx)
 	}
 	return ctx, actor

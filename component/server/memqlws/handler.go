@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/znasllc-io/memql/component/auth"
+	"github.com/znasllc-io/memql/component/frontdoor"
 	memqlv1 "github.com/znasllc-io/memql/component/grpc/gen"
 	"github.com/znasllc-io/memql/component/metrics"
 	"github.com/znasllc-io/memql/core/grpclimits"
@@ -1156,6 +1157,24 @@ func (s *session) pingLoop() error {
 }
 
 func metadataFromRequest(r *http.Request) metadata.MD {
+	md := credentialMetadata(r)
+	// THE FRONT DOOR'S ACCOUNT RIDES THE STREAM AS METADATA (account switching,
+	// design section 2). The bridge dials the gRPC stream itself, so the
+	// header the edge stamped on the upgrade request would stop here without
+	// this. It is a pointer, never a credential: the stream's server checks it
+	// against a live front door row before believing it, because anything that
+	// reaches the bff's API host can write it (frontdoor.DoorAccountHeader).
+	if r != nil {
+		if door := strings.TrimSpace(r.Header.Get(frontdoor.DoorAccountHeader)); door != "" {
+			md.Set(strings.ToLower(frontdoor.DoorAccountHeader), door)
+		}
+	}
+	return md
+}
+
+// credentialMetadata carries the request's credential, by whichever channel
+// it arrived.
+func credentialMetadata(r *http.Request) metadata.MD {
 	md := metadata.MD{}
 	if r == nil {
 		return md

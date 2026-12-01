@@ -612,25 +612,30 @@ type ArtifactHandlerOptions struct {
 	// land the artifact index row. Zero takes the defaults below.
 	PromotionWait time.Duration
 	PromotionPoll time.Duration
+	// SessionAccounts binds the signed-in session's account to the request
+	// (session_account_http.go). Nil binds nothing.
+	SessionAccounts HTTPSessionAccounts
 }
 
 // ArtifactHandler serves the Library's byte routes: the one-shot upload,
 // the chunked session family, and the content export.
 type ArtifactHandler struct {
-	logger         *slog.Logger
-	bucket         string
-	uploader       FileUploader
-	downloader     FileDownloader
-	store          LibraryStore
-	analyzer       LibraryAnalyzer
-	sessions       UploadSessionStore
-	blocks         BlockStore
-	streamer       StreamDownloader
-	maxUploadBytes int64
-	userQuotaBytes int64
-	chunkSizeBytes int64
-	promotionWait  time.Duration
-	promotionPoll  time.Duration
+	// sessionAccounts: see ArtifactHandlerOptions.SessionAccounts.
+	sessionAccounts HTTPSessionAccounts
+	logger          *slog.Logger
+	bucket          string
+	uploader        FileUploader
+	downloader      FileDownloader
+	store           LibraryStore
+	analyzer        LibraryAnalyzer
+	sessions        UploadSessionStore
+	blocks          BlockStore
+	streamer        StreamDownloader
+	maxUploadBytes  int64
+	userQuotaBytes  int64
+	chunkSizeBytes  int64
+	promotionWait   time.Duration
+	promotionPoll   time.Duration
 }
 
 var _ http.Handler = (*ArtifactHandler)(nil)
@@ -667,20 +672,21 @@ func NewArtifactHandler(opts ArtifactHandlerOptions) *ArtifactHandler {
 		poll = defaultPromotionPoll
 	}
 	return &ArtifactHandler{
-		logger:         logger,
-		bucket:         opts.Bucket,
-		uploader:       opts.Uploader,
-		downloader:     opts.Downloader,
-		store:          opts.Store,
-		analyzer:       opts.Analyzer,
-		sessions:       opts.Sessions,
-		blocks:         opts.Blocks,
-		streamer:       opts.Streamer,
-		maxUploadBytes: maxBytes,
-		userQuotaBytes: quota,
-		chunkSizeBytes: chunkSize,
-		promotionWait:  wait,
-		promotionPoll:  poll,
+		logger:          logger,
+		bucket:          opts.Bucket,
+		uploader:        opts.Uploader,
+		downloader:      opts.Downloader,
+		store:           opts.Store,
+		analyzer:        opts.Analyzer,
+		sessions:        opts.Sessions,
+		blocks:          opts.Blocks,
+		streamer:        opts.Streamer,
+		maxUploadBytes:  maxBytes,
+		userQuotaBytes:  quota,
+		chunkSizeBytes:  chunkSize,
+		sessionAccounts: opts.SessionAccounts,
+		promotionWait:   wait,
+		promotionPoll:   poll,
 	}
 }
 
@@ -695,6 +701,7 @@ func (h *ArtifactHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// per handler family rather than a global middleware. Every ownership
 	// gate and store read below binds the actor from it.
 	r = requestWithResolvedAccess(r)
+	r = bindSessionAccount(r, h.sessionAccounts, h.logger)
 	path := r.URL.Path
 	switch {
 	case r.Method == http.MethodPost && isUploadInitPath(path):

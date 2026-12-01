@@ -187,7 +187,7 @@ func (s *streamSession) handleRevokeBadge(envelope *memqlv1.MemqlClientMessage, 
 	// resolveActorPath actually reads, and it has to be ATTACHED to the ctx
 	// (returning it is not enough) -- same step handleQuery takes for
 	// currentUser, and the same silent zero-row no-op if skipped (memql#216).
-	readCtx := auth.ContextWithAccess(s.stream.Context(), s.ensureAccess(s.stream.Context()))
+	readCtx := s.bindCaller(s.stream.Context(), s.ensureAccess(s.stream.Context()))
 
 	rows, err := store.ListForSelf(readCtx)
 	if err != nil {

@@ -51,12 +51,16 @@ type AccountExportDownloads interface {
 type AccountExportHandlerOptions struct {
 	Logger    *slog.Logger
 	Downloads AccountExportDownloads
+	// SessionAccounts binds the signed-in session's account to the request
+	// (session_account_http.go). Nil binds nothing.
+	SessionAccounts HTTPSessionAccounts
 }
 
 // AccountExportHandler serves GET /accounts/exports/{id}/content on the bff.
 type AccountExportHandler struct {
-	logger    *slog.Logger
-	downloads AccountExportDownloads
+	logger          *slog.Logger
+	downloads       AccountExportDownloads
+	sessionAccounts HTTPSessionAccounts
 }
 
 // NewAccountExportHandler builds the handler. The app mounts it on the bff as
@@ -66,7 +70,7 @@ func NewAccountExportHandler(opts AccountExportHandlerOptions) *AccountExportHan
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &AccountExportHandler{logger: logger, downloads: opts.Downloads}
+	return &AccountExportHandler{logger: logger, downloads: opts.Downloads, sessionAccounts: opts.SessionAccounts}
 }
 
 // notFound is the one refusal. Every reason a request is not served -- no
@@ -89,6 +93,7 @@ func (h *AccountExportHandler) ServeHTTP(w http.ResponseWriter, r *http.Request)
 		h.notFound(w)
 		return
 	}
+	r = bindSessionAccount(r, h.sessionAccounts, h.logger)
 	ctx := r.Context()
 
 	// A person's own session first, then the part for that person. The order

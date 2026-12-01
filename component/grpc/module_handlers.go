@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/znasllc-io/memql/component/auth"
 	"github.com/znasllc-io/memql/component/envregistry"
 	memqlv1 "github.com/znasllc-io/memql/component/grpc/gen"
 	"github.com/znasllc-io/memql/component/identity"
@@ -52,7 +51,7 @@ func (s *Server) SetModuleAuditLogger(l identity.AuditLogger) {
 func (s *streamSession) moduleCtx() context.Context {
 	c := s.stream.Context()
 	if ac := s.ensureAccess(c); ac != nil {
-		c = auth.ContextWithAccess(c, ac)
+		c = s.bindCaller(c, ac)
 	}
 	return c
 }

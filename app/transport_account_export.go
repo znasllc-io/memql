@@ -40,6 +40,8 @@ func (a *App) mountAccountExportDownload() {
 	handler := server.NewAccountExportHandler(server.AccountExportHandlerOptions{
 		Logger:    a.Logger,
 		Downloads: downloads,
+		// A nil engine must not become a typed-nil interface.
+		SessionAccounts: sessionAccountsFor(a.engine),
 	})
 	// The engine's request memo, which Execute would install for a call over
 	// the stream (accountExportRoute says why the route installs it).
