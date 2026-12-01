@@ -762,7 +762,7 @@ switch on:
 | 401 | `invalid_key` | an unlock whose key opens nothing |
 | 403 | `forbidden` | `removed`, `key_not_active`, `not_host`, `transcript_not_reader` (a Callkey that may not read the call's transcript), a session that may not do this, and the edge's `foreign_origin` |
 | 404 | `not_found` | nothing here: calls off, a link or a booking that opens nothing; every miss is the same 404 |
-| 409 | `conflict` | `room_full`, `agent_seats_full`, `in_another_call`, `key_in_call`, `no_media_server`, `overlaps`, `too_many_upcoming`, `started`, `not_waiting`, `transcript_reader_limit`, `transcription_not_on` (a host's stop, or a transcript action, in a call that is not transcribed), `transcript_closed` (an email request or a removal after the transcript closed), `transcript_remove_in_call` (a removal while one of the Callkey's seats is still in the call), and `not_yet` with when the call opens |
+| 409 | `conflict` | `room_full`, `agent_seats_full`, `in_another_call`, `key_in_call`, `no_media_server`, `overlaps`, `too_many_upcoming`, `started`, `not_waiting`, `transcript_reader_limit` (a join, or a waiter's poll when its turn has come, whose Callkey would be one reader too many; the seat stays waiting), `agent_transcript_declaration_missing` (a person opening a transcribed call an agent booked whose grant no longer carries its person's agreement to the transcript; showing the notice again does not help, the agent's person must approve the grant again with it), `transcription_not_on` (a host's stop, or a transcript action, in a call that is not transcribed), `transcript_closed` (an email request or a removal after the transcript closed), `transcript_remove_in_call` (a removal while one of the Callkey's seats is still in the call), and `not_yet` with when the call opens |
 | 410 | `ended` | `call_ended`, `cancelled` |
 | 413, 415 | `too_large`, `not_json` | a body over the route's cap, a POST that is not JSON |
 | 429 | `limited` | the room's join attempts for this minute, or one of the edge's budgets, with when to ask again |
@@ -1922,10 +1922,17 @@ agent's behalf. A delegated start, schedule or join into a transcribed call, and
 guest agent's join into one, is refused `transcription_consent_required` without it:
 a start or schedule before anything is reserved, and again under the payer lock against
 the current grant, so an approval that removed it also stops a booking the agent made
-earlier from opening; a guest agent before its admission attempt is recorded, so the
-host's review is not spent. When a person approves an agent's proposal, the approval's
-own `transcriptNotice` replaces whatever the proposal named: only the approving
-person's own agreement counts, and approving without it leaves the grant without it.
+earlier from opening; a guest agent's review request before it is recorded, so the host is
+never asked to review an agent whose join would be refused; and a guest agent's join before
+its admission attempt is recorded, so a declaration removed after the review spends no host
+review. A booking the agent made opens only while its grant still carries the declaration,
+asked before a media room is placed: the agent's own opening is refused
+`transcription_consent_required`, and a person opening it (a guest, the host) `409 conflict`
+`agent_transcript_declaration_missing`, because the grant lacks the agreement, not the
+person, so the page does not ask them to agree again. When a person approves an agent's
+proposal, the approval's own `transcriptNotice` replaces whatever the proposal named: only
+the approving person's own agreement counts, and approving without it leaves the grant
+without it.
 
 **Readers are recorded at admission.** When a seat is admitted to a transcribed call,
 its Callkey is recorded as a reader of the transcript, under the same room gate, on
@@ -1935,14 +1942,19 @@ admitted. The record lives in the call's transcript state row (`v1:calls:transcr
 never in memory), which the call's first admission writes (for a started call, the
 host's own at the opening). A call takes at most
 1,000 readers: a join whose Callkey would be one more is refused `409 conflict`
-`transcript_reader_limit` before anything is written. If the reader record fails after
-an admission was written, the join fails; the seat stays admitted without being a
-reader until a later admission of it records the reader (the client's retry, or a poll
-that hands it a fresh pass). Regression tests (`integrations/calls/transcript_consent_db_test.go`):
+`transcript_reader_limit` before anything is written. So is a waiter's own poll when its
+turn has come (a waiter is admitted by its poll, a host's admission past the lock
+included): the bound is asked before the admission is written, the seat stays waiting, and
+every later poll asks again. If the reader record fails after an admission was written, the
+join fails; the seat stays admitted without being a reader until a later admission of it
+records the reader (the client's retry, or a poll that hands it a fresh pass). Regression
+tests (`integrations/calls/transcript_consent_db_test.go`):
 `TestTranscribedJoinRequiresAgreement`, `TestTranscribedRejoinAsksAgain`,
 `TestUntranscribedCallAsksNothing`, `TestStoppedTranscriptionAsksNothing`,
-`TestDelegatedAgentNeedsTheDeclaration`, `TestReadersAreRecordedAtAdmission` and
-`TestTranscriptReaderBoundRefusesBeforeWriting`.
+`TestDelegatedAgentNeedsTheDeclaration`,
+`TestBookingOfAnAgentWithoutTheDeclarationRefusesItsOpeners`,
+`TestReadersAreRecordedAtAdmission`, `TestTranscriptReaderBoundRefusesBeforeWriting` and
+`TestTranscriptReaderBoundLeavesAWaiterWaiting`.
 
 **Speech is captured from these rows.** The processing lease takes a seat's
 microphone only while the transcript is open, the seat's latest join recorded the
@@ -2085,7 +2097,10 @@ cancelled, its address cleared, under the room gate the removal holds; their in-
 segments are refused, and they can neither read nor ask for email. Readers are Callkeys, so
 a Callkey with another seat still in the call (a host removing their own agent, a person
 whose agent was removed) keeps reading and being transcribed until its last seat is removed.
-A Callkey that is no reader (its seats only waited) has nothing recorded. This record is
+An agent the host removes stops reading in any case: its grant leaves the transcript's agent
+grants, so the agent route refuses it `transcript_not_reader`, while its person, still in the
+call, keeps reading as a person. A host who admits the same agent again records its grant
+again. A Callkey that is no reader (its seats only waited) has nothing recorded. This record is
 written before the seat's removal: if it fails, the removal fails, the seat stays in the call
 and in the host's roster, and the host removes it again; once the seat's removal is written,
 its media identity is disconnected even if a later write fails (the failure is still
@@ -2105,8 +2120,11 @@ and the delivery again, fresh, so a request on one replica and a read on another
 Regression tests (`integrations/calls/transcript_history_db_test.go`):
 `TestReadersReadAfterClose`, `TestTranscriptEmailRequest`, `TestRemoveMyWords`,
 `TestHostRemovalEndsReading`, `TestHostRemovalFailureLeavesARetry`,
-`TestHistoryListShowsTranscript`, `TestTranscriptPastItsDeadlineReadsAsDeleted`,
-`TestTranscriptSummaryFailureDegrades` and `TestAgentReadsWithTheTranscriptsScope`; the wire in
+`TestHistoryAgentRemovedByTheHostReadsNothing`, `TestHistoryListShowsTranscript`,
+`TestHistoryPageStopsAtItsByteCapAndResumes` (a page cut at its byte cap resumes at the
+first line it left out), `TestTranscriptPastItsDeadlineReadsAsDeleted`,
+`TestTranscriptSummaryFailureDegrades` and `TestAgentReadsWithTheTranscriptsScope` (an
+agent's read leaves out removed words too); the wire in
 `component/server/calls_transcript_handler_test.go`
 (`TestTranscriptHistoryActionsKeepTheirFields`,
 `TestAgentTranscriptActionCarriesItsEntryAndCursor`). These tests close a transcript by
@@ -3004,9 +3022,19 @@ speech processing at all. A consent body naming `transcription` is refused
 `400 invalid`. Text tone reads the transcript, so it can be chosen only in a
 transcribed Insights call whose transcript is open (`processing_not_available`
 otherwise). In the session, `capabilities.transcription` says the call's speech
-is transcribed now (false after a host stop), and each speaker's `transcription`
-says that seat's speech is, revision `"0"` included for a seat that never saved
-a choice. A seat's speech is transcribed while it is admitted with an agreement
+is transcribed now (false after a host stop). `speakers` is what the processing
+lease processes now, as its last renewal recorded it: one speaker per seat, with
+its media identity, consent revision (`"0"` for a seat that never saved a choice),
+`transcription` and `insights`, from the live lease's tracks, and from every speech
+track that departed the lease less than 30 seconds ago, so a speaker who just left
+keeps their last captions. A seat is listed once a lease holds its track, at most
+one renewal (10 seconds) after it is admitted, and a status lists at most 100
+speakers (the Callkey app's bound), departed ones giving way first. A session poll
+works out only its own seat's authority, and only to say that no worker holds a
+lease (`reason: "processing_worker_unavailable"`), so a poll costs the same in a
+room of three or of a hundred; what is processed is still decided by the lease and
+the publish recheck, which read every authority fresh. A seat's speech is
+transcribed while it is admitted with an agreement
 recorded at its latest join, its Callkey is a recorded reader that has neither
 removed its words nor been removed by the host, its sign-in stands, and, for an
 agent, its grant stands and carries the transcript declaration (no `processing`
@@ -3063,8 +3091,21 @@ relies on.
   longer than the grace). The end of a call is a departure for every
   speech track: a transcript for a track of the final lease is accepted for 30
   seconds after the room ends, under the same lease id and owner, lease expiry not
-  required. Cameras, screens and text tone have no grace, and a withdrawal refuses
-  departed speech too. When every speaker of a lease departs, the worker's renewal
+  required. **The 30 seconds count from when the end was written**, not from the
+  room's `endedAt`: a firm wrap-up deadline or a spent allowance is recorded as
+  `endedAt`, and the reconcile pass reaches it only at its next run, up to 30
+  seconds later (more after a failed media deletion), just after deleting the media
+  room. The end of a transcribed call with a lease records that moment on the
+  processing journal (`EndWrittenAt`), and the grace counts from the later of the
+  two. Recording the moment was chosen over deriving it from the final lease's last
+  renewal, which needs no write but can come 10 seconds before the deletion and, for
+  a spent allowance, before its deadline, since renewals are refused from it on. The
+  record is best effort: when the journal cannot be read or written the end is still
+  written, and the grace counts from `endedAt`. Known limitation: once an allowance
+  runs out, renewals and publishes are refused until the pass writes the end, so a
+  transcript the worker drains in those seconds is refused; what it drains after the
+  end is written is kept. Cameras, screens and text tone have no grace, and a
+  withdrawal refuses departed speech too. When every speaker of a lease departs, the worker's renewal
   is refused `processing_no_consent` while the lease keeps its id and sampler for
   the drain (the sampler stays exempt from reconciliation until the lease expires,
   at most the grace), so a speaker who joins while the lease lives is leased
@@ -3105,8 +3146,10 @@ Regression tests (`integrations/calls/processing_capture_db_test.go`):
 `TestVisualLimitDropsOnlyVisualTracks`, `TestPublishChecksTheTracksOwnEpoch`,
 `TestLeaseAndPublishAcrossReplicas`, `TestReturningTrackTakesANewEpoch`,
 `TestLeftSpeakerStillLeasedIsAccepted`, `TestSpeechJustBeforeTheEndIsKept`,
-`TestInsightsConsentNeedsTranscription` and
-`TestProcessingStatusListsTranscribedSpeakers`; the rotation predicate alone in
+`TestSpeechGraceCountsFromWhenTheEndWasWritten`, `TestProcessingRefusesDepartedTextTone`,
+`TestInsightsConsentNeedsTranscription`,
+`TestProcessingStatusListsTranscribedSpeakers` and
+`TestProcessingStatusListsTheLeasesSpeakers`; the rotation predicate alone in
 `processing_test.go` (`TestProcessingWithdrawnOnlyForAnAdmissionStillInTheRoom`).
 Not verified here: the worker against this engine and a live media server (local
 acceptance, design decision 5).
