@@ -69,7 +69,10 @@ passkey-only installations retain that sign-in restriction in every mode.
 **Users → Access requests** reviews pending requests. Approval names the account
 the person joins and their role in it, and offers "Approve and invite" only once
 both are chosen; it issues an invitation through the existing admission
-authority, whose rules for an account apply. An address keeps one pending request,
+authority, whose rules for an account apply. The roles follow the account, as
+identity takes them: on the primary account one role of the cluster's own ladder
+and no account role (identity derives it); on a client account a role below the
+reviewer's own there and, as the cluster role, Viewer or one of its own roles. An address keeps one pending request,
 however often it tries. Rejection requires a note.
 A shared database lock serializes competing reviews. Creation and review events
 broadcast across nodes. Notification recipients are optional; an empty list
@@ -639,7 +642,9 @@ control; invitation issuance still uses the IdentityAdmin credential lifecycle.
 
 The existing global directory and legacy unbound/archived group views retain
 their scoped live feeds. `refusals.ts` maps integration refusal codes, with
-`test/users/refusals.test.ts` checking that new codes remain named.
+`test/users/refusals.test.ts` checking that new codes remain named; a refusal
+is read once the frame the server puts round an engine error is taken off
+(`describeRefusal`), as every builtin refusal arrives in it.
 
 Every section is a view union with ONE `Head` per view, the
 `DeployablesSection` sibling-views form, and `test/users/layout.test.tsx`
@@ -1834,8 +1839,9 @@ rules rather than repetitions of the five before it.
   `account_owner_required`, and since step 2 `account_transfer_refused` and the
   owner-invitation codes), read through the frame the server puts round an
   engine error, with the server's own sentence under it; a code the table does
-  not know keeps the surface's neutral sentence. A node of the previous release sends none of the roster's flags while
-  a deploy rolls, and the editor then reads the role as that release did.
+  not know keeps the surface's neutral sentence. The four flags are required and
+  never stood in for by the role: a roster without them is refused as an
+  incomplete answer.
   `test/accounts/people.test.tsx`, `test/accounts/domain.test.tsx`.
 
 - **REPLACING A CLIENT ACCOUNT'S OWNER** (client approval, step 2, Task C5;
@@ -1847,11 +1853,15 @@ rules rather than repetitions of the five before it.
   primary owner only, Withdraw). "A member" lists the account's people who are
   not primary staff (`primaryStaff`) and not the owner, because the engine
   refuses a client account's owner who is on the cluster's staff; the primary
-  account keeps its own rule and lists everybody but the owner. Choosing a
-  member asks `accountOwnerChangePreview`, which runs the change's own rule
-  read-only and words each email as the mail will read; a refused preview shows
-  its sentence and no confirm, and a node with no renderer says so instead of
-  showing blanks. An invitation previews nothing: the emails go when the person
+  account keeps its own rule and lists everybody but the owner. On a client
+  account choosing a member asks `accountOwnerChangePreview`, which runs the
+  change's own rule read-only and words each email as the mail will read; a
+  refused preview shows its sentence and no confirm, and a node with no renderer
+  says so instead of showing blanks. The primary account has no preview (the
+  engine previews no transfer of it: that transfer is the cluster's own and sends
+  nothing), so its confirm is offered as soon as a person is chosen, saying that
+  they become the cluster's owner, who becomes a developer, and that nobody is
+  emailed. An invitation previews nothing: the emails go when the person
   accepts, and the panel says so. The confirmation restates who becomes owner,
   that the current owner becomes a developer and who is told, and is answered in
   place (`InPlaceAsk`). Withdraw calls identity admin's `RevokeUserInvitation`
@@ -1864,7 +1874,8 @@ rules rather than repetitions of the five before it.
   issue's answer carries no invitation id, so an invitation just sent can be
   withdrawn only once that re-read has listed it.
   `test/accounts/ownerChange.test.tsx`; the QA scene is `qa/accounts-owner-change.html`
-  (`who=primary|owner`, `pending=true`, `mode`, `width=narrow`).
+  (`who=primary|owner|self`, `self` being the cluster's owner on the primary
+  account; `pending=true`, `mode`, `width=narrow`).
 
 - **A REFUSAL IS NOT A ZERO.** `invitationsForAccount` carries
   `@requiresRank("developer")`, so below that floor the engine refuses the read.

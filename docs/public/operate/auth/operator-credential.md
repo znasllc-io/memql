@@ -20,9 +20,9 @@ It is the highest-privilege credential in the system. Treat it accordingly.
 **It stays outside the client boundary, on purpose** (client approval design
 2026-11-28, step 1). Primary staff reach only the primary account and the client
 accounts that added them; the operator credential acts for no person, so the
-boundary never judges it, and it reaches every account's rows, exports, moves
-and decisions as the cluster acting for itself does. It is how the cluster is
-operated, and anybody holding the key is as powerful as somebody holding the
+boundary never judges it, and it reads every account's rows and passes every
+account's decisions as the cluster acting for itself does. It is how the cluster
+is operated, and anybody holding the key is as powerful as somebody holding the
 database password: a client's data is protected from it by keeping the key
 secret, not by any rule. This is stated, not solved
 ([the client boundary](access-model.md#the-client-boundary);
@@ -32,6 +32,15 @@ person nothing more inside a client account, the primary owner a client placed
 included, so when an operator must reach a client member's private rows, this
 credential is the break-glass
 (`TestAPlacedPrimaryPersonReadsWhatAClientsOwnMemberAtTheSameRoleReads`).
+
+**What needs a signed-in person, it does not do.** It lists and counts any
+account's rows, but starting, cancelling, downloading or removing an export, and
+moving or placing rows, need a person's own signed-in session, which refuses the
+operator credential as it refuses the cluster acting for itself, as before client
+approval ([Account export](../account-export.md#who-may);
+`TestRequirePersonSessionRefusesEverythingElse`). It issues no invitation either:
+every invitation is decided by the inviter's place in the account it names, and
+the account's roster answers only a signed-in person (by construction; no test).
 
 Interceptor: `component/grpc/operator_stream_interceptor.go`, wired on all
 three interceptor paths in `app/transport.go`.

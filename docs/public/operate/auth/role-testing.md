@@ -61,7 +61,9 @@ credential passes directly to the new editor tab, stays in memory and does not
 appear in its URL or browser storage. The editor uses a separate temporary
 profile, so it cannot reconnect using your original editor credentials.
 Native editors and account-security setup are unavailable in a test session.
-Test sessions also cannot issue credentials or deploy the cluster.
+Test sessions also cannot issue credentials or deploy the cluster, and cannot
+approve an access request, because approving one issues an invitation; they can
+still reject one (`TestRoleTestCannotApproveAnAccessRequestIntoAnInvitation`).
 
 ## Ending and restarting
 

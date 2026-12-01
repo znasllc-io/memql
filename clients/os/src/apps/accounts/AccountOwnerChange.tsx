@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Button, Caption, ChoiceRow, Input, MultiPicker, Notice } from "../../kit";
 import { InPlaceAsk } from "../../kit/pressHold";
+import { useSessionIfPresent } from "../../chrome/access";
 import { useUsersActions } from "../users/actions";
 import { InvitationDelivery } from "../users/InvitationDelivery";
 import type { UserInvitationResult } from "@znasllc-io/memql-sdk-core/identityadmin";
@@ -32,6 +33,23 @@ import type { AccountAccess, AccountPerson, OwnerChangePreview } from "./useAcco
 // is previewed: the notices go when the invitee accepts, so the panel says so
 // and shows only whom the invitation goes to.
 //
+// THE PRIMARY ACCOUNT HAS NO PREVIEW, AND IS HANDED ON DIRECTLY (review R4,
+// finding 2). Its owner is the cluster's owner, and its transfer is the
+// cluster's own (component/memql/account_access.go, changeAccountAccess): it
+// rewrites both people's cluster roles and sends no notice, so the engine
+// refuses to preview it (account_owner_change.go,
+// errOwnerChangePreviewPrimary). Asking anyway left the confirm unreachable,
+// which made the cluster's owner impossible to hand on from the OS, the one
+// place that does it. So on the primary account the confirm is offered as
+// soon as a person is chosen, stating what moves, as main's direct transfer
+// was; a refusal still arrives from the write itself.
+//
+// WHO "YOU" IS. On a client account the role the account gave the reader is
+// Owner only for its owner. On the primary account every cluster owner reads
+// Owner (the cluster role is the account role there), and a cluster owner who
+// is not the account's owner moves the account's owner, not themselves; so
+// there the session says whether the reader is the one becoming a developer.
+//
 // A WITHDRAWAL IS IDENTITY ADMIN'S, not the roster's: the roster refuses the
 // primary owner's withdrawal of an owner invitation from outside the account
 // (Task C4), and the Users app's invitation actions call the same
@@ -40,6 +58,13 @@ import type { AccountAccess, AccountPerson, OwnerChangePreview } from "./useAcco
 // Tests: test/accounts/ownerChange.test.tsx.
 
 const nameOf = (person: Pick<AccountPerson, "name" | "email">) => person.name || person.email || "Unnamed person";
+
+/** Two user ids name the same person: the session's canonical id against the
+ * roster's bare one (identifiers are compared bare, never parsed for meaning). */
+function samePerson(a: string | undefined, b: string | undefined): boolean {
+  const bare = (id: string | undefined) => (id ?? "").trim().split(":").pop() ?? "";
+  return bare(a) !== "" && bare(a) === bare(b);
+}
 
 /** Whom the owner change will tell, in one clause. */
 function toldSentence(preview: OwnerChangePreview): string {
@@ -61,6 +86,7 @@ export function AccountOwnerChange({ accountId, data, previewOwnerChange, change
   onInvited: (result: UserInvitationResult | null) => void;
 }) {
   const invites = useUsersActions();
+  const session = useSessionIfPresent();
   const [open, setOpen] = useState(false), [how, setHow] = useState<"member" | "invite">("member");
   const [chosen, setChosen] = useState<string[]>([]), [email, setEmail] = useState(""), [withdrawing, setWithdrawing] = useState(false);
   const [preview, setPreview] = useState<{ userId: string; state: "loading" | "done" | "failed"; value?: OwnerChangePreview; error?: string } | null>(null);
@@ -71,23 +97,29 @@ export function AccountOwnerChange({ accountId, data, previewOwnerChange, change
   const mayInvite = !!data.canReplaceOwner && !data.primary && !pending;
   const asMember = how === "member" || !mayInvite;
   const owner = data.people.find(person => person.id === data.ownerUserId);
-  const readerIsOwner = data.actorRole === "owner";
+  const readerIsOwner = data.primary ? samePerson(session?.access?.userId, data.ownerUserId) : data.actorRole === "owner";
   const outgoing = readerIsOwner ? "You become" : `${owner ? nameOf(owner) : "The current owner"} becomes`;
   const candidates = data.people.filter(person => person.id !== data.ownerUserId && (data.primary || !person.primaryStaff));
   const userId = asMember ? chosen[0] ?? "" : "";
   const person = data.people.find(item => item.id === userId);
 
   useEffect(() => {
-    if (!open || !userId) { setPreview(null); return; }
+    if (!open || !userId || data.primary) { setPreview(null); return; }
     let live = true;
     setPreview({ userId, state: "loading" });
     previewOwnerChange(userId)
       .then(value => { if (live) setPreview({ userId, state: "done", value }); })
       .catch((cause: unknown) => { if (live) setPreview({ userId, state: "failed", error: cause instanceof Error ? cause.message : String(cause) }); });
     return () => { live = false; };
-  }, [open, userId, previewOwnerChange, data.revision, attempt]);
+  }, [open, userId, previewOwnerChange, data.revision, data.primary, attempt]);
 
   const close = () => { setOpen(false); setChosen([]); setEmail(""); setHow("member"); };
+  /** The question that hands the account to `target`, answered in place. */
+  const confirmTransfer = (target: AccountPerson, question: string) => <InPlaceAsk className="os-owner-ask">
+    <Caption>{question}</Caption>
+    <div className="os-panel-actions"><Button disabled={busy} onClick={close}>Cancel</Button>
+      <Button tone="primary" busy={busy} onClick={() => void change({ operation: "transfer", userId: target.id }).then(saved => { if (saved) close(); })}>{`Make ${nameOf(target)} the owner`}</Button></div>
+  </InPlaceAsk>;
   const ready = preview?.userId === userId ? preview : null;
 
   const sendInvitation = async () => {
@@ -122,7 +154,8 @@ export function AccountOwnerChange({ accountId, data, previewOwnerChange, change
       {asMember ? <>
         {candidates.length ? <MultiPicker label="New owner" single choices={candidates.map(item => ({ id: item.id, label: nameOf(item), description: item.email }))} selected={chosen} onChange={setChosen} disabled={busy} />
           : <Caption>{data.primary ? "There is nobody else in this account to hand it to." : "No member can become the owner yet. Primary staff cannot own a client account; add a person from the client first."}</Caption>}
-        {userId && person ? (!ready || ready.state === "loading" ? <Caption>Reading what this would send…</Caption>
+        {userId && person && data.primary ? confirmTransfer(person, `${nameOf(person)} becomes the cluster's owner and the owner of this account. ${outgoing} a developer. Nobody is emailed.`)
+        : userId && person ? (!ready || ready.state === "loading" ? <Caption>Reading what this would send…</Caption>
           : ready.state === "failed" ? <Notice tone="error" sentence={accountRefusalSentence(ready.error) || "What this would send could not be read."} detail={ready.error}><Button onClick={() => setAttempt(count => count + 1)}>Try again</Button></Notice>
           : !ready.value?.allowed ? <Notice tone="warn" sentence={accountRefusalSentence(ready.value?.refusal) || "This change is not allowed."} detail={ready.value?.refusal || undefined} />
           : <>
@@ -132,11 +165,7 @@ export function AccountOwnerChange({ accountId, data, previewOwnerChange, change
                 {ready.value!.rendered ? <><strong>{notice.subject}</strong><p className="os-owner-notice-text">{notice.text}</p></> : <Caption>The wording is not available from this node.</Caption>}
               </div>)}
             </div>
-            <InPlaceAsk className="os-owner-ask">
-              <Caption>{`${nameOf(person)} becomes the owner of this account. ${outgoing} a developer. ${toldSentence(ready.value)}`}</Caption>
-              <div className="os-panel-actions"><Button disabled={busy} onClick={close}>Cancel</Button>
-                <Button tone="primary" busy={busy} onClick={() => void change({ operation: "transfer", userId }).then(saved => { if (saved) close(); })}>{`Make ${nameOf(person)} the owner`}</Button></div>
-            </InPlaceAsk>
+            {confirmTransfer(person, `${nameOf(person)} becomes the owner of this account. ${outgoing} a developer. ${toldSentence(ready.value)}`)}
           </>) : null}
         {!userId || !person ? <div className="os-panel-actions"><Button disabled={busy} onClick={close}>Cancel</Button></div> : null}
       </> : <>

@@ -16,6 +16,7 @@ package web
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -49,6 +50,8 @@ type fakeMLVerifier struct {
 	finishes int
 	// finishResult is what Finish returns on success.
 	finishResult *magiclink.VerifyResult
+	// finishErr, when set, is what Finish returns instead.
+	finishErr error
 	// inspectErr, when set, is returned by Inspect instead of the row.
 	inspectErr error
 }
@@ -74,6 +77,9 @@ func (f *fakeMLVerifier) Finish(_ context.Context, in magiclink.FinishInput) (*m
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.finishes++
+	if f.finishErr != nil {
+		return nil, f.finishErr
+	}
 	if !f.row.ConsumedAt.IsZero() {
 		return nil, magiclink.ErrTokenAlreadyUsed
 	}
@@ -437,6 +443,27 @@ func TestInspectErrorsRenderDistinctMessages(t *testing.T) {
 				t.Error("a failed inspect still ran finish")
 			}
 		})
+	}
+}
+
+// A link issued under an invitation that can no longer be accepted (withdrawn,
+// spent or expired since it was sent, or lapsed by its account) refuses at the
+// finish, writing nothing (magiclink.Verifier.Finish, review R4 finding 3).
+// The page says why and what to do instead of "something went wrong", because
+// pressing again repeats it.
+func TestALinkWhoseInvitationCanNoLongerBeAcceptedSaysSo(t *testing.T) {
+	fx := newFlowFixture(t)
+	fx.verifier.finishErr = fmt.Errorf("%w: %w", magiclink.ErrInvitationNotAcceptable, identity.ErrInvitationLapsed)
+	rec := postLanding(t, fx, true)
+	body := rec.Body.String()
+	if !strings.Contains(body, "can no longer be accepted") || !strings.Contains(body, "Ask whoever invited you") {
+		t.Errorf("the refused finish did not say the invitation can no longer be accepted and what to do; body=%s", body)
+	}
+	if strings.Contains(body, "Something went wrong") {
+		t.Error("a permanent refusal was shown as a passing fault")
+	}
+	if fx.sessions != 0 {
+		t.Error("a refused finish started a session")
 	}
 }
 

@@ -646,6 +646,24 @@ describe("existing data", () => {
     expect(within(panel).getByText("Tagged for two accounts")).toBeTruthy();
   });
 
+  // The engine withholds a conflict's detail from a person the client boundary
+  // judges when it names an account they are not in (final fix wave FW-B,
+  // integrations/accounts conflictView). The panel then words the conflict
+  // from its code, as "Awaiting a decision" does, and never shows the code.
+  it("words a conflict whose detail the engine withheld, never showing its code", async () => {
+    setEffectiveCapabilities(seededAccessWithout("owner", "app:accounts/move"));
+    const { panel } = await openPrimary([
+      { kind: "switch", enabled: true, held: false },
+      progress("v1:shopify:store", 4, true),
+      { kind: "conflict", concept: "v1:shopify:store", rowId: "store-7", conflict: "store_bound_twice", detail: "", foundAt: "2026-11-12T09:01:00Z" },
+      { kind: "conflict", concept: "v1:library:artifact", rowId: "art-9", conflict: "a_code_from_a_later_release", detail: "", foundAt: "2026-11-12T09:02:00Z" },
+    ]);
+    expect(await within(panel).findByText("Its store is bound to more than one account.")).toBeTruthy();
+    expect(within(panel).getByText("It needs a decision.")).toBeTruthy();
+    expect(within(panel).queryByText("store_bound_twice")).toBeNull();
+    expect(within(panel).queryByText("a_code_from_a_later_release")).toBeNull();
+  });
+
   it("is absent on any account but the primary one", async () => {
     const conn = fakeConnection({ clientAccountsAll: ACCOUNTS, accountAssignmentStatus: [{ kind: "switch", enabled: true, held: false }] });
     mount(conn);

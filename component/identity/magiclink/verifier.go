@@ -15,6 +15,7 @@ import (
 
 	"github.com/znasllc-io/memql/component/auth"
 	"github.com/znasllc-io/memql/component/identity"
+	"github.com/znasllc-io/memql/component/identity/invitation"
 	"github.com/znasllc-io/memql/component/identity/registration"
 )
 
@@ -24,6 +25,12 @@ var (
 	ErrTokenExpired      = errors.New("magiclink: token expired")
 	ErrTokenAlreadyUsed  = errors.New("magiclink: token already consumed")
 	ErrOAuthCtxCorrupted = errors.New("magiclink: oauth context unparseable")
+	// ErrInvitationNotAcceptable refuses a link issued under an invitation
+	// that can no longer be accepted: revoked, spent or expired since the
+	// link was sent, gone, or lapsed by its account (identity.ErrInvitationLapsed).
+	// Nothing was written and the link was not consumed; pressing again
+	// repeats it, so the page says to ask for a new invitation.
+	ErrInvitationNotAcceptable = errors.New("magiclink: the invitation this link was issued under can no longer be accepted")
 )
 
 // RoleFloorError is returned by Finish when the link was valid, the person is
@@ -69,6 +76,32 @@ type Verifier struct {
 	// it returns nothing -- it must never fail a sign-in that has already
 	// succeeded.
 	OnUserProvisioned func(ctx context.Context, userId, email string, emailVerified bool)
+
+	// Invitation is what spending an invitation needs, for a link issued
+	// under one (review R4, finding 3): the seams the invitation page's accept
+	// is given (invitation.AcceptDeps: the account's question and place, D10's
+	// question and the groups placer), so a first sign-in through the
+	// step-up, the sign-in page's invitation form or the API completes the
+	// invitation exactly as the invitation page does. Store, InternalEmail and
+	// InternalDefaultRole are filled per call from this verifier's own store
+	// and the registration policy Finish reads; Enrolments is not used.
+	//
+	// The zero value still completes the invitation (its role and the
+	// accepted stamp) and places nobody, and refuses a role scoped to an
+	// organization, as a nil JoinsOrganization does for Accept. The identity
+	// node installs the same seams as its invitation page
+	// (app/integrations_identity.go, TestTheVerifierSpendsInvitationsThroughTheAcceptSeams).
+	Invitation invitation.AcceptDeps
+}
+
+// invitationDeps is Invitation completed for one call: the verifier's store
+// and the policy Finish read for this address.
+func (v *Verifier) invitationDeps(cfg identity.Config) invitation.AcceptDeps {
+	deps := v.Invitation
+	deps.Store = v.Store
+	deps.InternalEmail = cfg.IsInternalEmail
+	deps.InternalDefaultRole = cfg.InternalDefaultRole
+	return deps
 }
 
 // VerifyInput is the per-request payload from GET /auth/complete.
@@ -182,9 +215,26 @@ type FinishInput struct {
 //  3. Consume EXACTLY ONCE (Store.ConsumeMagicLinkRequest is a
 //     compare-and-swap under an advisory lock -- memql#4301).
 //  4. Decode oauthCtx.
-//  5. Ensure-or-create the v1:identity:user (+ identity row).
+//  5. Ensure-or-create the v1:identity:user (+ identity row). A new
+//     address whose link was issued under an invitation is created by
+//     spending that invitation (below).
 //  6. Mint a one-time auth code.
 //  7. Audit the consume and the completion.
+//
+// A LINK ISSUED UNDER AN INVITATION SPENDS IT (review R4, finding 3). The
+// row's invitationId is the invitation the issuer admitted for this address
+// (the step-up of an owner or admin invitation, the sign-in page's
+// invitation form, the API). For an address with no user row, the invitation
+// is read again and checked before the consume (invitation.PrepareConfirmed:
+// still pending, unexpired, this address, D10, the account it names), so a
+// refusal writes nothing and leaves the link unconsumed; once the link is
+// consumed it is spent (Confirmed.Spend): the user row at the invitation's
+// role, the accepted stamp, the account's place and the groups, as the
+// invitation page's accept writes them. Before, this function never read the
+// id, so the step-up made a reader in no account and left the invitation
+// pending. An address that already has a user row signs in as it is and the
+// invitation is not read: an invitation creates a person and never changes
+// one (that is SetUserRole's), so it stays for its inviter to withdraw.
 //
 // The returned VerifyResult.AuthCode is the plaintext code the handler
 // appends to the redirect URL; the row is keyed by codeHash so the
@@ -269,10 +319,24 @@ func (v *Verifier) Finish(ctx context.Context, fin FinishInput) (*VerifyResult, 
 		return nil, fmt.Errorf("magiclink: user lookup: %w", err)
 	}
 	cfg := v.Cfg
+	// invited is the invitation this link spends, nil for none (the function
+	// doc). Asked here, before the consume, for the policy read's reason.
+	var invited *invitation.Confirmed
 	if user == nil || user.ID == "" {
 		cfg, err = v.Store.RegistrationConfig(ctx, v.Cfg)
 		if err != nil {
 			return nil, fmt.Errorf("magiclink: registration policy unavailable: %w", err)
+		}
+		if invitationId := strings.TrimSpace(row.InvitationId); invitationId != "" {
+			invited, err = invitation.PrepareConfirmed(ctx, v.invitationDeps(cfg), invitationId, row.Email)
+			if err != nil {
+				if errors.Is(err, invitation.ErrNotRedeemable) || errors.Is(err, identity.ErrInvitationLapsed) {
+					v.auditFailure(ctx, "magic_link_consume", in, "invitation_not_acceptable")
+					return nil, fmt.Errorf("%w: %w", ErrInvitationNotAcceptable, err)
+				}
+				v.auditFailure(ctx, "magic_link_consume", in, "invitation_check_failed")
+				return nil, fmt.Errorf("magiclink: the invitation this link was issued under could not be checked: %w", err)
+			}
 		}
 	}
 
@@ -326,26 +390,41 @@ func (v *Verifier) Finish(ctx context.Context, fin FinishInput) (*VerifyResult, 
 		// Display name defaults to local part of email; admin UI can
 		// override it later.
 		displayName := defaultDisplayName(row.Email)
-		// THE SHARED-MAILBOX HINT, STAMPED AT CREATION (memql#4304). The
-		// heuristic runs exactly once, here, at the moment the account comes
-		// into existence -- so the flag is right from the first sign-in
-		// rather than appearing later and looking like an accusation. It
-		// blocks nothing; the user or an admin can clear it in one click.
-		seed := identity.UserProfileSeed{
-			SharedMailbox: registration.LooksLikeSharedMailbox(row.Email),
-		}
-		if err := v.Store.CreateUserOnFirstLogin(ctx, userId, displayName, row.Email, role, internal, seed); err != nil {
-			return nil, fmt.Errorf("magiclink: create user: %w", err)
-		}
-		// VERIFIED, and the proof is the flow itself: the link was mailed to
-		// this address and the person holding it just followed it. That is
-		// the same evidence an accepted invitation rests on, and stronger
-		// than a provider claim -- which is why the OIDC path has to gate on
-		// its own EmailVerified and this one does not.
-		if v.OnUserProvisioned != nil {
-			v.OnUserProvisioned(ctx, userId, row.Email, true)
+		detail := map[string]any{}
+		if invited != nil {
+			// THE INVITATION MAKES THE PERSON (the function doc): its role,
+			// its accepted stamp, its account's place and its groups. Its
+			// placement replaces OnUserProvisioned, as the invitation page's
+			// accept never calls that seam: the groups placer applies domain
+			// join itself, and the account it names is placed by the engine.
+			role, internal = invited.Role(), invited.Internal()
+			if err := invited.Spend(ctx, userId, displayName); err != nil {
+				return nil, fmt.Errorf("magiclink: spend the invitation: %w", err)
+			}
+			detail["invitationId"] = invited.InvitationId()
+		} else {
+			// THE SHARED-MAILBOX HINT, STAMPED AT CREATION (memql#4304). The
+			// heuristic runs exactly once, here, at the moment the account comes
+			// into existence -- so the flag is right from the first sign-in
+			// rather than appearing later and looking like an accusation. It
+			// blocks nothing; the user or an admin can clear it in one click.
+			seed := identity.UserProfileSeed{
+				SharedMailbox: registration.LooksLikeSharedMailbox(row.Email),
+			}
+			if err := v.Store.CreateUserOnFirstLogin(ctx, userId, displayName, row.Email, role, internal, seed); err != nil {
+				return nil, fmt.Errorf("magiclink: create user: %w", err)
+			}
+			// VERIFIED, and the proof is the flow itself: the link was mailed to
+			// this address and the person holding it just followed it. That is
+			// the same evidence an accepted invitation rests on, and stronger
+			// than a provider claim -- which is why the OIDC path has to gate on
+			// its own EmailVerified and this one does not.
+			if v.OnUserProvisioned != nil {
+				v.OnUserProvisioned(ctx, userId, row.Email, true)
+			}
 		}
 		effectiveRole = role
+		detail["internal"], detail["role"] = internal, role
 		v.audit(ctx, identity.AuditEvent{
 			Category:    identity.AuditCategoryIdentity,
 			Action:      "user_registered",
@@ -355,10 +434,7 @@ func (v *Verifier) Finish(ctx context.Context, fin FinishInput) (*VerifyResult, 
 			SourceIP:    in.SourceIP,
 			UserAgent:   in.UserAgent,
 			Outcome:     identity.AuditOutcomeSuccess,
-			Detail: map[string]any{
-				"internal": internal,
-				"role":     role,
-			},
+			Detail:      detail,
 		})
 	}
 
