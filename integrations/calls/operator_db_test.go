@@ -440,11 +440,54 @@ func newWorld(t *testing.T, name string) *world {
 	w.principal(w.stranger, auth.RoleWriter)
 	w.organization(w.account, w.group)
 	w.join(w.group, w.owner)
+	// The account has its own owner, and the developer is PLACED in it: primary staff
+	// act in a client account only when its owner placed them (push B), so a fixture
+	// that has the developer set up this deployable's calls places them first.
+	w.ownAccount()
 	w.siteRow(w.site, nil)
 	w.siteRow(w.second, nil)
 	w.siteRow(w.lone, map[string]any{"accountId": nil})
 	w.siteRow(w.unowned, map[string]any{"ownerUserId": nil})
 	return w
+}
+
+// ownAccount gives the world's account an owner of its own and places the developer in
+// it with an approved membership of the account's own group, as `placeStaff` does in
+// component/memql. The owner is neither the site's owner nor the world's member: an
+// account's owner holds every part of the account's apps, and `owner` is the person the
+// tests use as one who holds no calls part. The rows are written directly
+// (dbtest.SeedClientAccount for the account, its group and the account owner's
+// membership), because no account access management runs in this suite. The account
+// keeps the one app the world assigns it, so a test that enables Calls still meets the
+// part check it always met.
+func (w *world) ownAccount() {
+	w.t.Helper()
+	acctOwner := "cl-acct-owner-" + w.suffix
+	w.principal(acctOwner, auth.Role("viewer"))
+	dbtest.SeedClientAccount(w.t, w.db.DB, w.account, w.account, acctOwner, "app:deployables")
+	ctx := context.Background()
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	group := "v1:identity:group:acct-" + w.account
+	// The developer, approved by the account's owner; and the site's owner, who is the
+	// world's member and so a member of the account's own group (a person who is not
+	// primary staff is placed by the row itself, and a member holds no calls part).
+	for user, role := range map[string]auth.AccountRole{w.developer: auth.AccountDeveloper, w.owner: auth.AccountMember} {
+		id := "v1:identity:groupMembership:acct-" + w.account + "-" + user
+		payload, err := json.Marshal(map[string]any{
+			"groupId": group, "userId": "v1:identity:user:" + user, "accountId": "v1:accounts:account:" + w.account,
+			"ownerUserId": "", "origin": "added", "status": "active", "organizationRole": string(role),
+			"addedBy": acctOwner, "clientApprovedBy": acctOwner,
+		})
+		require.NoError(w.t, err)
+		_, err = w.db.ExecContext(ctx, `INSERT INTO "MemoryNodes" (id,"createdAt","createdBy",concept,type,schema,payload,provenance) VALUES (?,?,'test-fixture','v1:identity:groupMembership','object','{}',?,'{"kind":"system","name":"test-fixture"}')`, id, at, string(payload))
+		require.NoError(w.t, err)
+		w.t.Cleanup(func() {
+			_, _ = w.db.ExecContext(ctx, `DELETE FROM "MemoryNodes" WHERE id = ?`, id)
+		})
+	}
+	for _, concept := range []string{"v1:accounts:account", "v1:identity:group", "v1:identity:groupMembership"} {
+		w.eng.InvalidateCacheForConcept(concept)
+	}
 }
 
 // sweep takes away what this test wrote: the shared lane's table is not a place to
