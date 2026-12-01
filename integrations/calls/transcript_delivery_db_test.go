@@ -22,6 +22,8 @@ import (
 	callrules "github.com/znasllc-io/memql/component/calls"
 	memorynodes "github.com/znasllc-io/memql/component/database/memory-nodes"
 	"github.com/znasllc-io/memql/component/memql"
+	// The native purge's plug-in, so a test runs the per-minute recipe whole (nativePurge).
+	_ "github.com/znasllc-io/memql/component/retention"
 	"github.com/znasllc-io/memql/component/secret"
 	"github.com/znasllc-io/memql/integrations/email"
 )
@@ -1487,10 +1489,71 @@ func TestTranscriptMailBody(t *testing.T) {
 	}
 }
 
-// TestPurgeRequestsAreMarkedAfterThePurge: design section 4 and the E7 contract. A removal of
-// words not yet purged is handed to the purge on every pass until callsTranscriptPurged marks
-// it, then never again. Both builtins act for the engine's own deliverCallTranscripts
-// automation at internal origin and refuse everyone else before they read anything.
+// nativePurge is component/retention's callTranscriptPurge handler over the test database, built
+// from its registered plug-in as an engine builds it, so a test can run the per-minute recipe whole:
+// the pass, the native purge, then the mark.
+func nativePurge(t *testing.T, cw *callWorld) func(context.Context, map[string]any, int) ([]memorynodes.MemoryNode, error) {
+	t.Helper()
+	for _, plugin := range memql.RegisteredPlugins() {
+		if plugin.Name != "retention" {
+			continue
+		}
+		provider, err := plugin.Factory(memql.PluginContext{
+			Concepts:          memorynodes.DefaultRegistry(),
+			BunDB:             func() *bun.DB { return cw.db },
+			GateDB:            func() *sql.DB { return sharedBoot.gates },
+			AdmitSourceRow:    memql.AdmitSourceRow,
+			InvalidateConcept: func(string) {},
+			Logger:            slog.New(slog.NewTextHandler(io.Discard, nil)),
+		})
+		require.NoError(t, err)
+		for _, capability := range provider.Capabilities() {
+			if capability.Name == "transcripts" {
+				return capability.Handler
+			}
+		}
+	}
+	t.Fatal("the retention plug-in registers no transcripts capability")
+	return nil
+}
+
+// purgeAs runs the native purge as the per-minute automation does and answers its result: how
+// many removals it purged and the state version it read them from.
+func purgeAs(t *testing.T, purge func(context.Context, map[string]any, int) ([]memorynodes.MemoryNode, error), site, room string, keys ...string) (int, string) {
+	t.Helper()
+	nodes, err := purge(transcriptsAutomationContext(), map[string]any{"siteId": site, "roomId": room}, 0)
+	require.NoError(t, err)
+	require.Len(t, nodes, 1)
+	for _, key := range keys {
+		require.NotContains(t, string(nodes[0].Payload), key, "the purge's answer names a Callkey")
+	}
+	var out struct {
+		Purged       int    `json:"purged"`
+		StateVersion string `json:"stateVersion"`
+	}
+	require.NoError(t, json.Unmarshal(nodes[0].Payload, &out))
+	return out.Purged, out.StateVersion
+}
+
+// requireNamesNoCallkey fails when a builtin's answer, as the automation would bind it, holds one
+// of the Callkeys.
+func requireNamesNoCallkey(t *testing.T, rows []map[string]any, keys ...string) {
+	t.Helper()
+	raw, err := json.Marshal(rows)
+	require.NoError(t, err)
+	for _, key := range keys {
+		require.NotContains(t, string(raw), key, "a statement result names a Callkey")
+	}
+}
+
+// TestPurgeRequestsAreMarkedAfterThePurge: design section 4, the E7 contract and M3 of the final
+// engine review. A removal of words not yet purged is handed to the native purge on every pass
+// until callsTranscriptPurged marks it, then never again; the purge answers how many removals it
+// purged and the state version it read them from, and the mark, handed that version, marks every
+// removal recorded at or before it. No statement result of the recipe -- the pass's, the purge's
+// or the mark's -- names a Callkey, because the automation's run journal keeps them. Both calls
+// builtins act for the engine's own deliverCallTranscripts automation at internal origin and
+// refuse everyone else before they read anything.
 func TestPurgeRequestsAreMarkedAfterThePurge(t *testing.T) {
 	c := newDeliveryCall(t, 1)
 	if c == nil {
@@ -1498,6 +1561,7 @@ func TestPurgeRequestsAreMarkedAfterThePurge(t *testing.T) {
 	}
 	ctx := context.Background()
 	cw := c.cw
+	keys := []string{c.host.KeyID, c.guest.KeyID}
 	c.say(t, "TR_guest_mic", 1)
 	require.NoError(t, cw.svc.Leave(ctx, c.guest))
 	_, err := transcriptAct(t, c.svc, c.guest, callrules.HistoryActionRequest{Action: "transcript_remove", ID: historyEntryFor(t, cw, c.guest.KeyID, c.room), Acknowledged: true})
@@ -1509,8 +1573,8 @@ func TestPurgeRequestsAreMarkedAfterThePurge(t *testing.T) {
 	internal := func(ac *auth.AccessContext) context.Context {
 		return auth.ContextWithInternalOrigin(auth.ContextWithAccess(ctx, ac))
 	}
-	mark := map[string]any{"siteId": cw.site, "roomId": c.room, "keys": []any{c.guest.KeyID}}
 	version := mustTranscriptState(t, cw, c.room).Version
+	mark := map[string]any{"siteId": cw.site, "roomId": c.room, "stateVersion": version.Format(time.RFC3339Nano)}
 	for name, caller := range map[string]context.Context{
 		"the site's owner":                       actorContext(cw.owner, auth.RoleWriter),
 		"the cluster's operator":                 actorContext(cw.operator, auth.RoleOwner),
@@ -1526,50 +1590,119 @@ func TestPurgeRequestsAreMarkedAfterThePurge(t *testing.T) {
 			require.Error(t, err, "%s marked a removal", name)
 		})
 	}
-	_, err = cw.builtin(actorContext(cw.owner, auth.RoleWriter), "callsTranscriptPurged", map[string]any{"siteId": cw.site, "roomId": c.room, "keys": []string{c.guest.KeyID}})
+	_, err = cw.builtin(actorContext(cw.owner, auth.RoleWriter), "callsTranscriptPurged", mark)
 	require.Error(t, err, "a person marked a removal through the engine")
+	_, err = cw.builtin(transcriptsAutomationContext(), "callsTranscriptPurged", map[string]any{"siteId": cw.site, "roomId": c.room, "stateVersion": "yesterday"})
+	require.Error(t, err, "a state version that is not a time marks nothing")
 	require.True(t, mustTranscriptState(t, cw, c.room).Version.Equal(version), "a refused caller wrote nothing")
 
-	// The pass's own builtin, as its automation, through the engine.
+	// The pass's own builtin, as its automation, through the engine: sites and rooms only.
 	rows, err := cw.builtin(transcriptsAutomationContext(), "callsTranscriptsDeliver", nil)
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
+	requireNamesNoCallkey(t, rows, keys...)
 	raw, err := json.Marshal(rows[0]["purges"])
 	require.NoError(t, err)
 	require.Contains(t, string(raw), c.room)
 
-	// Nothing named, or a Callkey with no removal, marks nothing.
-	for _, keys := range [][]string{{}, {c.host.KeyID}} {
-		rows, err := cw.builtin(transcriptsAutomationContext(), "callsTranscriptPurged", map[string]any{"siteId": cw.site, "roomId": c.room, "keys": keys})
-		require.NoError(t, err)
-		require.EqualValues(t, 0, rows[0]["marked"])
-	}
-	require.True(t, mustTranscriptState(t, cw, c.room).Version.Equal(version), "nothing to mark writes nothing")
+	segment := segmentAt(t, cw, c.room, 2)
+	require.NotNil(t, segment, "the guest's line is saved")
+	require.Equal(t, c.guest.KeyID, segment.SpeakerKeyID)
 
-	rows, err = cw.builtin(transcriptsAutomationContext(), "callsTranscriptPurged", map[string]any{"siteId": cw.site, "roomId": c.room, "keys": []string{c.guest.KeyID}})
+	// The native purge deletes the guest's line and answers a count and the version it read.
+	purge := nativePurge(t, cw)
+	purged, stateVersion := purgeAs(t, purge, cw.site, c.room, keys...)
+	require.Equal(t, 1, purged)
+	require.Equal(t, version.UTC().Format(time.RFC3339Nano), stateVersion, "the version the purge read under the room gate")
+	require.Nil(t, segmentAt(t, cw, c.room, 2), "the removed Callkey's line is deleted")
+	require.NotNil(t, segmentAt(t, cw, c.room, 1), "the host's line stays")
+
+	rows, err = cw.builtin(transcriptsAutomationContext(), "callsTranscriptPurged", map[string]any{"siteId": cw.site, "roomId": c.room, "stateVersion": stateVersion})
 	require.NoError(t, err)
+	requireNamesNoCallkey(t, rows, keys...)
 	require.EqualValues(t, 1, rows[0]["marked"])
 	st := mustTranscriptState(t, cw, c.room)
 	require.Len(t, st.Removals, 1)
-	require.True(t, st.Removals[0].Purged, "the removal the purge answered is marked")
+	require.True(t, st.Removals[0].Purged, "the removal the purge read is marked")
 	require.True(t, st.Due, "the call is still open")
 	require.NotContains(t, c.pass(t, c.svc), want, "a marked removal is not handed over again")
-	rows, err = cw.builtin(transcriptsAutomationContext(), "callsTranscriptPurged", map[string]any{"siteId": cw.site, "roomId": c.room, "keys": []string{c.guest.KeyID}})
+	rows, err = cw.builtin(transcriptsAutomationContext(), "callsTranscriptPurged", map[string]any{"siteId": cw.site, "roomId": c.room, "stateVersion": stateVersion})
 	require.NoError(t, err)
 	require.EqualValues(t, 0, rows[0]["marked"], "marking it again marks nothing")
 
 	// Closed with nothing left, the transcript leaves the pass's work; a mark for a transcript
-	// already deleted (the purge at its deadline answers no Callkey, but a late mark may come)
+	// already deleted (the purge at its deadline answers no version, but a late mark may come)
 	// writes nothing.
 	c.endAndWait(t)
 	c.pass(t, c.svc)
 	require.False(t, mustTranscriptState(t, cw, c.room).Due)
 	_, err = cw.db.NewDelete().TableExpr(`"MemoryNodes"`).Where("concept = ? AND id = ?", transcriptStateConcept, transcriptStateConcept+":"+c.room).Exec(ctx)
 	require.NoError(t, err)
-	rows, err = cw.builtin(transcriptsAutomationContext(), "callsTranscriptPurged", map[string]any{"siteId": cw.site, "roomId": c.room, "keys": []string{c.guest.KeyID}})
+	rows, err = cw.builtin(transcriptsAutomationContext(), "callsTranscriptPurged", map[string]any{"siteId": cw.site, "roomId": c.room, "stateVersion": stateVersion})
 	require.NoError(t, err)
 	require.EqualValues(t, 0, rows[0]["marked"])
 	require.Nil(t, mustTranscriptState(t, cw, c.room))
+}
+
+// TestAPurgeMarksOnlyTheRemovalsItRead: M3 of the final engine review. The mark is handed the state
+// version the purge read, never a Callkey, and marks only the removals the state held at it. Here
+// the guest removes its words and the native purge deletes them, reading the state at V; then the
+// host, who also spoke, ends the call and removes theirs, recorded after V. The test's clock stands
+// still, so the host's removal records a time at or before V, as a replica whose clock runs behind
+// would: its time alone cannot tell it apart. The mark of V marks the guest's removal (its words are
+// checked gone) and leaves the host's (its words are still there); the transcript stays due, and the
+// next purge and mark finish it.
+func TestAPurgeMarksOnlyTheRemovalsItRead(t *testing.T) {
+	c := newDeliveryCall(t, 1)
+	if c == nil {
+		return
+	}
+	ctx := context.Background()
+	cw := c.cw
+	keys := []string{c.host.KeyID, c.guest.KeyID}
+	remove := func(sess callrules.Session) {
+		t.Helper()
+		_, err := transcriptAct(t, c.svc, sess, callrules.HistoryActionRequest{Action: "transcript_remove", ID: historyEntryFor(t, cw, sess.KeyID, c.room), Acknowledged: true})
+		require.NoError(t, err)
+	}
+	markAt := func(version string) any {
+		t.Helper()
+		rows, err := cw.builtin(transcriptsAutomationContext(), "callsTranscriptPurged", map[string]any{"siteId": cw.site, "roomId": c.room, "stateVersion": version})
+		require.NoError(t, err)
+		requireNamesNoCallkey(t, rows, keys...)
+		return rows[0]["marked"]
+	}
+	c.say(t, "TR_guest_mic", 1)
+	require.NoError(t, cw.svc.Leave(ctx, c.guest))
+	remove(c.guest)
+	purge := nativePurge(t, cw)
+	purged, version := purgeAs(t, purge, cw.site, c.room, keys...)
+	require.Equal(t, 1, purged)
+	require.Nil(t, segmentAt(t, cw, c.room, 2), "the guest's line is deleted")
+
+	require.NoError(t, cw.act(c.host, callrules.HostEnd, ""))
+	remove(c.host)
+	read, err := time.Parse(time.RFC3339Nano, version)
+	require.NoError(t, err)
+	st := mustTranscriptState(t, cw, c.room)
+	require.Len(t, st.Removals, 2)
+	require.True(t, st.Version.After(read), "the host's removal moved the state on")
+	require.False(t, st.Removals[1].At.After(read), "the host's removal records a time at or before the version the purge read")
+
+	require.EqualValues(t, 1, markAt(version), "only the removal the purge read is marked")
+	st = mustTranscriptState(t, cw, c.room)
+	require.True(t, st.Removals[0].Purged, "the guest's removal")
+	require.False(t, st.Removals[1].Purged, "the host's removal, recorded after the purge's version, whose words are still there")
+	require.True(t, st.Due)
+	require.NotNil(t, segmentAt(t, cw, c.room, 1), "the host's line was not purged")
+	require.Contains(t, c.pass(t, c.svc), map[string]any{"siteId": cw.site, "roomId": c.room}, "the unmarked removal is handed to the purge again")
+
+	purged, again := purgeAs(t, purge, cw.site, c.room, keys...)
+	require.Equal(t, 1, purged, "the host's removal")
+	require.Nil(t, segmentAt(t, cw, c.room, 1), "the host's line is deleted")
+	require.EqualValues(t, 1, markAt(again))
+	st = mustTranscriptState(t, cw, c.room)
+	require.True(t, st.Removals[0].Purged && st.Removals[1].Purged, "both removals are marked")
 }
 
 // TestTranscribedInvitationSaysSo: design section 2, "Invitation email: one line saying the call

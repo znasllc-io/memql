@@ -2122,11 +2122,16 @@ minute on one bff replica at a time, behind the cluster lease `calls-transcripts
 pending, or a removal of words not yet purged), every deployable's, as the cluster acting, and
 acts on each as the site owner its state names. The automation then hands each transcript the
 pass answers (a removal not yet purged, or a deletion date passed) to the
-[native purge](#deletion-the-native-purge) through `callTranscriptPurge`, and marks purged
-exactly the Callkeys the purge answers through `callsTranscriptPurged`; a purge or a mark that
-fails for one call leaves it due and does not stop the others. The three builtins refuse every
-caller but that automation at internal origin, declare no capability and reach no vendor. A
-transcript the pass cannot close or send is logged by its room and left for the next pass.
+[native purge](#deletion-the-native-purge) through `callTranscriptPurge`, which answers how many
+removals it purged and the version of the transcript's state it read them from; when it purged
+one, `callsTranscriptPurged` marks purged every removal the state held at that version. A purge
+or a mark that fails for one call leaves it due and does not stop the others. The three builtins
+refuse every caller but that automation at internal origin, declare no capability and reach no
+vendor. No statement result names a Callkey: the pass answers sites and rooms, the purge a count
+and a state version, the mark a count, because the automation's run journal keeps every
+statement's result, archived, where a cluster owner reads it, and removals are counted, never
+named. A transcript the pass cannot close or send is logged by its room and left for the next
+pass.
 
 **A bounded pass.** The pass closes every due transcript before it sends anything, then sends
 the copies that are due, and starts no new copy once 30 seconds of the pass have gone: the rest
@@ -2228,7 +2233,8 @@ Regression tests (`integrations/calls/transcript_delivery_db_test.go`):
 `TestAProvidersWaitOrRefusalSpendsNoBudget`, `TestASlowSenderHoldsBackNoCloseOrPurge`,
 `TestAPartReceiptHoldsNoWords`, `TestAFullBudgetReadsNoLines`,
 `TestLongTranscriptSplitsIntoNumberedParts`, `TestTranscriptMailBody`,
-`TestPurgeRequestsAreMarkedAfterThePurge`, `TestTranscribedInvitationSaysSo` and
+`TestPurgeRequestsAreMarkedAfterThePurge`, `TestAPurgeMarksOnlyTheRemovalsItRead`,
+`TestTranscribedInvitationSaysSo` and
 `TestThePassSendsThroughTheInstallationsEmail`; invitations unchanged by
 `TestInvitationPermanentRefusalIsUnchanged` (`invitation_db_test.go`) and the shared counter
 row's site check by `TestInvitationBudgetReadRefusesAnotherSitesRow`
@@ -2277,10 +2283,18 @@ of a delivery the sealed address.
   up to the sequence its removal recorded, spoken by a Callkey whose removal is not yet marked
   purged; other speakers' lines, the deliveries and the state stay. The per-minute pass asks
   for it through the builtin `callTranscriptPurge(siteId, roomId)`, which answers
-  `{removalsPurged}`, the Callkeys whose words it deleted (an empty list, never null), and
-  then marks exactly those removals purged through `callsTranscriptPurged`, under the room's
-  gate, which takes the transcript out of the pass's work; until it is marked, the removal is
-  handed over again every minute. The builtin refuses every caller but the engine's own
+  `{purged, stateVersion}`: how many removals it purged and the version of the state it read
+  them from under the room's gate, never a Callkey (`0` and `""` when there was nothing to
+  purge, and at the deadline, where the state is deleted). When it purged one, the pass calls
+  `callsTranscriptPurged(siteId, roomId, stateVersion)`, which marks purged, under the room's
+  gate, every removal the state held at that version, and that takes the transcript out of the
+  pass's work. While the state still stands at that version, every unpurged removal is marked.
+  Once a later write has moved it on, a removal's recorded time cannot tell whether it came
+  before the purge read the state (a replica whose clock runs behind records an earlier time), so
+  each removal that may have been read is marked only after its words are checked gone; a removal
+  recorded after the purge, whose words are still saved, stays unmarked and is handed over again
+  a minute later. Until it is marked, a removal is handed over again every minute. The builtin
+  refuses every caller but the engine's own
   `deliverCallTranscripts` automation at internal origin and declares no capability: no
   person, operator or other automation runs it. That automation runs as its own ordinary
   engine actor, which the builtin admits, and is not on the maintenance list.
@@ -2325,8 +2339,9 @@ backup copies expire within 30 days after deletion. Regression tests
 `TestCallTranscriptPurgeTakesALongStateInTurns`; the state fields, payload keys and row ids
 the purge reads are pinned against what the calls store writes by
 `integrations/calls/transcript_purge_names_db_test.go`; the hand-over and the mark by
-`TestPurgeRequestsAreMarkedAfterThePurge` (`integrations/calls/transcript_delivery_db_test.go`)
-and `TestDeliverCallTranscriptsHandsEachPurgeOver`. Known limitations: a deadline purge costs one
+`TestPurgeRequestsAreMarkedAfterThePurge` and `TestAPurgeMarksOnlyTheRemovalsItRead`
+(`integrations/calls/transcript_delivery_db_test.go`, which run the real native purge) and
+`TestDeliverCallTranscriptsHandsEachPurgeOver`. Known limitations: a deadline purge costs one
 fenced delete per version (a call saves at most 10,000 segments), and a backlog takes several
 hourly passes; a pass that outlasts its 30-second cursor claim can overlap another replica's,
 which the room gate makes harmless, and the slower pass's cursor save then changes nothing,

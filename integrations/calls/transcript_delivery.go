@@ -27,10 +27,12 @@ import (
 // deliverCallTranscripts automation (dsl/calls/automations.memql) runs it every minute on one
 // bff replica behind the cluster lease calls-transcripts, through callsTranscriptsDeliver
 // (DeliverTranscripts), then hands each transcript it answers to retention's native purge
-// (callTranscriptPurge, component/retention calls_transcripts.go) and marks purged exactly the
-// Callkeys the purge answers (callsTranscriptPurged, markTranscriptPurged). Regression tests:
+// (callTranscriptPurge, component/retention calls_transcripts.go), which answers a count and the
+// state version it read, and marks purged every removal the state held at that version
+// (callsTranscriptPurged, markTranscriptPurged). No statement result names a Callkey (M3 of the
+// final engine review): the automation's run journal keeps them. Regression tests:
 // transcript_delivery_db_test.go (database, with a second Service holding none of the first
-// one's state); the automation's recipe in component/automations/steps
+// one's state, and the real native purge); the automation's recipe in component/automations/steps
 // automation_calls_transcripts_corpus_test.go (TestDeliverCallTranscriptsHandsEachPurgeOver);
 // the placement in app/automation_schedule_placement_test.go
 // (TestCallTranscriptDeliveryRunsOnlyOnElectedBFF).
@@ -1097,19 +1099,33 @@ func (s *Service) updatePendingDelivery(ctx context.Context, owner, roomID, id s
 	return s.store.saveTranscriptDelivery(fresh, owner, d, now)
 }
 
-// markTranscriptPurged marks purged every removal of words the native purge answered for one
-// transcript (callsTranscriptPurged), and works out again whether the transcript has work left,
-// under the room gate with the state read fresh. It marks exactly the named Callkeys: a Callkey
-// records one removal, recorded before the purge read the state, so the purge deleted every one
-// of its lines (no segment of it is saved after its removal). Nothing named, a transcript
-// already deleted (the purge at the deadline deletes the state and names nobody) or a Callkey
-// with no unpurged removal writes nothing. The state is found as the cluster acting, since the
-// builtin is handed only the site and the room, and is then read and written as its owner.
-func (s *Service) markTranscriptPurged(ctx context.Context, site, roomID string, keys []string) (int, error) {
+// markTranscriptPurged marks purged the removals of words the native purge purged for one
+// transcript (callsTranscriptPurged): every unpurged removal recorded at or before stateVersion,
+// the version of the state the purge read them from under the room gate. It then works out
+// again whether the transcript has work left. The state is found as the cluster acting, since
+// the builtin is handed only the site and the room, and is then read and written as its owner.
+//
+// A VERSION, NEVER A CALLKEY (M3 of the final engine review; design sections 4 and 5: removals
+// are counted, never named). The automation binds the purge's answer and this one as statement
+// results, which its run journal keeps, archived, in rows a cluster owner reads, so neither
+// names a Callkey.
+//
+// WHICH REMOVALS THE PURGE READ. A removal is only ever added to the state, under the room gate,
+// and a Callkey records one; so the purge purged every removal the state held at stateVersion,
+// deleting each one's lines up to its Through (no segment of a Callkey is saved after its removal
+// is recorded, seatSpeechStands). When the state still stands at that version, those are every
+// unpurged removal it holds, and they are marked. When a later write moved it on, the newest
+// version alone cannot say which removals came after the purge's read: a removal's At is its
+// recorder's clock, which can lie before a version written earlier (a replica whose clock runs
+// behind, or two writes within one microsecond, VersionTimeAfter). So the removals that may have
+// been read -- every unpurged one whose At is at or before stateVersion, which includes all that
+// were -- are marked only once their words are checked gone (transcriptWordsGone), outside the
+// gate, since a removed Callkey's words never come back: a removal recorded after the purge, with
+// words left, stays unmarked, the transcript stays due, and the next pass purges it. A removal
+// recorded after the purge with no words at all may be marked with the others, which is true of
+// it. A state older than stateVersion, or none (deleted at its deadline), marks nothing.
+func (s *Service) markTranscriptPurged(ctx context.Context, site, roomID string, stateVersion time.Time) (int, error) {
 	site, roomID = memql.BareShortId(site), memql.BareShortId(roomID)
-	if len(keys) == 0 {
-		return 0, nil
-	}
 	listed, err := s.store.transcriptStateAsCluster(ctx, roomID)
 	if err != nil || listed == nil {
 		return 0, err
@@ -1118,46 +1134,90 @@ func (s *Service) markTranscriptPurged(ctx context.Context, site, roomID string,
 		return 0, accountRefusal("processing_unavailable")
 	}
 	owner := listed.OwnerUserID
-	release, err := s.gates(ctx, roomGate(roomID))
-	if err != nil {
-		return 0, err
-	}
-	defer release()
-	fresh := memql.ContextWithFreshRead(ctx)
-	t, err := s.store.transcriptState(fresh, owner, roomID)
-	if err != nil || t == nil {
-		return 0, err
-	}
-	if t.SiteID != site {
-		return 0, accountRefusal("processing_unavailable")
-	}
-	named := map[string]bool{}
-	for _, key := range keys {
-		named[memql.BareShortId(key)] = true
-	}
-	marked := 0
-	for i := range t.Removals {
-		if !t.Removals[i].Purged && named[t.Removals[i].KeyID] {
-			t.Removals[i].Purged = true
-			marked++
-		}
-	}
-	if marked == 0 {
-		return 0, nil
-	}
-	var statuses map[string]string
-	if t.Status == "closed" {
-		deliveries, err := s.transcriptDeliveries(fresh, owner, t)
+	// mark marks, under the room gate with the state read fresh, the unpurged removals at or
+	// before stateVersion: all of them while the state stands at it, otherwise those whose words
+	// were checked gone. It answers how many it marked and which it could not decide.
+	mark := func(gone map[string]bool) (int, []transcriptRemoval, error) {
+		release, err := s.gates(ctx, roomGate(roomID))
 		if err != nil {
-			return 0, err
+			return 0, nil, err
 		}
-		statuses = transcriptDeliveryStatuses(deliveries)
+		defer release()
+		fresh := memql.ContextWithFreshRead(ctx)
+		t, err := s.store.transcriptState(fresh, owner, roomID)
+		if err != nil || t == nil || t.Version.Before(stateVersion) {
+			return 0, nil, err
+		}
+		if t.SiteID != site {
+			return 0, nil, accountRefusal("processing_unavailable")
+		}
+		unchanged := t.Version.Equal(stateVersion)
+		marked := 0
+		var undecided []transcriptRemoval
+		for i, r := range t.Removals {
+			switch {
+			case r.Purged || r.At.After(stateVersion):
+			case unchanged || gone[r.KeyID]:
+				t.Removals[i].Purged = true
+				marked++
+			default:
+				undecided = append(undecided, r)
+			}
+		}
+		if marked == 0 {
+			return 0, undecided, nil
+		}
+		var statuses map[string]string
+		if t.Status == "closed" {
+			deliveries, err := s.transcriptDeliveries(fresh, owner, t)
+			if err != nil {
+				return 0, nil, err
+			}
+			statuses = transcriptDeliveryStatuses(deliveries)
+		}
+		t.recomputeDue(statuses)
+		if err := s.store.saveTranscriptState(fresh, owner, t, s.now()); err != nil {
+			return 0, nil, err
+		}
+		return marked, undecided, nil
 	}
-	t.recomputeDue(statuses)
-	if err := s.store.saveTranscriptState(fresh, owner, t, s.now()); err != nil {
-		return 0, err
+	marked, undecided, err := mark(nil)
+	if err != nil || len(undecided) == 0 {
+		return marked, err
 	}
-	return marked, nil
+	gone := map[string]bool{}
+	for _, r := range undecided {
+		if gone[r.KeyID], err = s.transcriptWordsGone(ctx, owner, roomID, r.KeyID, r.Through); err != nil {
+			return marked, err
+		}
+	}
+	more, _, err := mark(gone)
+	return marked + more, err
+}
+
+// transcriptWordsGone is whether no saved segment of the Callkey key with a sequence up to
+// through is left in the room's transcript: the segments are read fresh by their derived ids, a
+// hundred at a time (at most callrules.TranscriptSegmentLimit, so a hundred reads). Outside the
+// room gate, which every publish holds: a removed Callkey's segments are never saved again, so
+// what it finds gone stays gone.
+func (s *Service) transcriptWordsGone(ctx context.Context, owner, roomID, key string, through int64) (bool, error) {
+	key, through = memql.BareShortId(key), min(through, callrules.TranscriptSegmentLimit)
+	for from := int64(1); from <= through; from += 100 {
+		ids := make([]string, 0, 100)
+		for n := from; n < from+100 && n <= through; n++ {
+			ids = append(ids, callrules.TranscriptSegmentID(roomID, n))
+		}
+		rows, err := s.store.transcriptSegments(memql.ContextWithFreshRead(ctx), owner, ids)
+		if err != nil {
+			return false, err
+		}
+		for _, g := range rows {
+			if g.SpeakerKeyID == key {
+				return false, nil
+			}
+		}
+	}
+	return true, nil
 }
 
 // composeTranscriptMail renders a transcript as plain-text email parts, To left for the caller
@@ -1374,51 +1434,22 @@ func (i *Integration) handleTranscriptsDeliver(ctx context.Context, _ map[string
 }
 
 // handleTranscriptPurged is the callsTranscriptPurged builtin, for the same one caller as
-// handleTranscriptsDeliver and for its reason: it marks removals purged after the native purge
-// answered them (markTranscriptPurged). Returns {marked}.
+// handleTranscriptsDeliver and for its reason: it marks purged the removals the native purge
+// purged, given the state version the purge answered (markTranscriptPurged). Returns {marked}.
 func (i *Integration) handleTranscriptPurged(ctx context.Context, args map[string]any, _ int) ([]memorynodes.MemoryNode, error) {
 	if !transcriptsAutomationCalling(ctx) {
 		return nil, refuse("A transcript's removals are marked purged by the cluster's own deliverCallTranscripts automation, after the purge. Nothing else marks them.")
 	}
 	site, _ := args["siteId"].(string)
 	room, _ := args["roomId"].(string)
-	keys, ok := transcriptKeysArg(args["keys"])
-	if !ok || strings.TrimSpace(site) == "" || strings.TrimSpace(room) == "" {
-		return nil, refuse("Name the call's deployable, its room and the Callkeys the purge answered.")
+	raw, _ := args["stateVersion"].(string)
+	version, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(raw))
+	if err != nil || strings.TrimSpace(site) == "" || strings.TrimSpace(room) == "" {
+		return nil, refuse("Name the call's deployable, its room and the state version the purge answered.")
 	}
-	marked, err := i.service.markTranscriptPurged(ctx, site, room, keys)
+	marked, err := i.service.markTranscriptPurged(ctx, site, room, version.UTC())
 	if err != nil {
 		return nil, err
 	}
 	return transcriptBuiltinResult("transcriptPurged", map[string]any{"marked": marked})
-}
-
-// transcriptKeysArg is the keys argument as Callkey ids: a list of non-empty strings, at most
-// one per possible reader.
-func transcriptKeysArg(v any) ([]string, bool) {
-	var raw []any
-	switch list := v.(type) {
-	case nil:
-		return nil, true
-	case []string:
-		for _, s := range list {
-			raw = append(raw, s)
-		}
-	case []any:
-		raw = list
-	default:
-		return nil, false
-	}
-	if len(raw) > callrules.TranscriptReaderLimit {
-		return nil, false
-	}
-	out := make([]string, 0, len(raw))
-	for _, item := range raw {
-		key, ok := item.(string)
-		if key = strings.TrimSpace(key); !ok || key == "" || len(key) > 256 {
-			return nil, false
-		}
-		out = append(out, key)
-	}
-	return out, true
 }

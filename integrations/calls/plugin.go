@@ -300,12 +300,12 @@ func (i *Integration) Capabilities() []memql.IntegrationCapability {
 		},
 		{
 			Name:        "transcriptPurged",
-			Description: "Mark purged the removals of words of the named Callkeys on one call's transcript, after the native purge deleted their lines. Only the engine's own deliverCallTranscripts automation runs it. Returns {marked}.",
+			Description: "Mark purged the removals of words on one call's transcript that the native purge read at the state version it answered, after it deleted their lines. Only the engine's own deliverCallTranscripts automation runs it. Returns {marked}.",
 			Handler:     i.handleTranscriptPurged,
 			ArgsSchema: map[string]string{
-				"siteId": "string (required) -- the call's deployable.",
-				"roomId": "string (required) -- the call's room, which is the transcript's id.",
-				"keys":   "[]string (required, may be empty) -- the Callkeys callTranscriptPurge answered.",
+				"siteId":       "string (required) -- the call's deployable.",
+				"roomId":       "string (required) -- the call's room, which is the transcript's id.",
+				"stateVersion": "string (required) -- the state version callTranscriptPurge answered (RFC 3339, UTC).",
 			},
 		},
 	}
