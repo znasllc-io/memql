@@ -133,6 +133,7 @@ shape seat callsSeatFull {
   participation
   authorityAccepted
   termsVersion
+  transcriptNotice
   joinedAt
   leftAt
   keyId
@@ -295,6 +296,7 @@ shape history callsHistoryFull {
   configuredInsights
   configuredResources
   agentHosted
+  transcribed
   costCents
   row.id
   row.createdAt
@@ -468,6 +470,9 @@ shape processingRate callsProcessingRateFull {
  roomId
  rateSecond
  rateCount
+ transcriptSequence
+ transcriptBytes
+ transcriptLimitAt
 }
 
 @row
@@ -556,6 +561,62 @@ shape workflowQuestion callsQuestionFull {
  stateData
  body
 }
+/// Private transcript authority. ownerUserId names whose rows the room's are: the per-minute pass reads
+/// the due transcripts of every deployable at once and acts on each as its own site's owner, marked for
+/// the account the state records (accountId, its site's).
+@row
+shape transcriptState callsTranscriptFull {
+ row.id
+ row.createdAt
+ siteId
+ ownerUserId
+ accountId
+ roomId
+ status
+ due
+ deleteAt
+ stateData
+}
+
+/// Private transcript segment, text included; only the native reader projection asks for it.
+@row
+shape transcriptSegment callsTranscriptSegmentFull {
+ row.id
+ row.createdAt
+ siteId
+ roomId
+ trackId
+ segmentId
+ sequence
+ epoch
+ startSample
+ endSample
+ speakerSeatId
+ speakerKeyId
+ speakerName
+ speakerKind
+ language
+ text
+ receivedAt
+}
+
+/// Private transcript delivery bookkeeping, the sealed address included.
+@row
+shape transcriptDelivery callsTranscriptDeliveryFull {
+ row.id
+ row.createdAt
+ siteId
+ roomId
+ keyId
+ status
+ sealedEmail
+ attempts
+ parts
+ requestedAt
+ nextAttemptAt
+ finishedAt
+}
+
 /// Private observation consent and replay metadata, never observation content.
 @row
 shape observationState callsObservationFull {

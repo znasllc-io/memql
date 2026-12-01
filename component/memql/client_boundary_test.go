@@ -238,8 +238,8 @@ func TestTheRowsThatFollowAnOrganizationRowAreClassified(t *testing.T) {
 		"invitationBudget", "invitationLink", "invitationReceipt", "key", "mediaSignalState",
 		"messageReceipt", "observationState", "policy", "processingRate", "processingReceipt",
 		"processingState", "queueEntry", "reportAccessAudit", "reportCase", "resourceState",
-		"room", "scheduledCall", "seat", "session", "simulatedWalletEntry", "workflowQuestion",
-		"workflowState",
+		"room", "scheduledCall", "seat", "session", "simulatedWalletEntry", "transcriptDelivery",
+		"transcriptSegment", "transcriptState", "workflowQuestion", "workflowState",
 	} {
 		records["v1:calls:"+kind] = true
 	}

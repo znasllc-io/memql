@@ -94,7 +94,7 @@ func (h *callsHandler) agentReply(result any) any {
 		// The native agent result contains call state only, not a human session.
 		// Reuse its normalization without inventing an expiry or cookie identity.
 		r := h.sessionReply(calls.Session{}, v)
-		return callsAgentSessionReply{Messages: r.Messages, Spotlight: r.Spotlight, Reports: r.Reports, Processing: r.Processing, MediaCleanup: r.MediaCleanup, RoomID: memql.BareShortId(v.RoomID), Identity: r.Identity, LeaveToken: r.LeaveToken, CountdownKind: r.CountdownKind, ParticipantLimit: r.ParticipantLimit, DurationMinutes: r.DurationMinutes, Insights: r.Insights, Resources: r.Resources, ReservedCents: r.ReservedCents, CostCents: r.CostCents, Host: r.Host, OpenedAt: r.OpenedAt, Title: r.Title, CountdownEndsAt: r.CountdownEndsAt, AllowanceEndsAt: r.AllowanceEndsAt, FundingMode: r.FundingMode, Roster: r.Roster, Agents: r.Agents}
+		return callsAgentSessionReply{Messages: r.Messages, Spotlight: r.Spotlight, Reports: r.Reports, Processing: r.Processing, MediaCleanup: r.MediaCleanup, RoomID: memql.BareShortId(v.RoomID), Identity: r.Identity, LeaveToken: r.LeaveToken, CountdownKind: r.CountdownKind, ParticipantLimit: r.ParticipantLimit, DurationMinutes: r.DurationMinutes, Insights: r.Insights, Resources: r.Resources, ReservedCents: r.ReservedCents, CostCents: r.CostCents, Host: r.Host, OpenedAt: r.OpenedAt, Title: r.Title, CountdownEndsAt: r.CountdownEndsAt, AllowanceEndsAt: r.AllowanceEndsAt, FundingMode: r.FundingMode, Roster: r.Roster, Agents: r.Agents, Transcript: r.Transcript}
 	case calls.InvitationLinkResult:
 		return struct {
 			GuestToken string `json:"guestToken"`
@@ -148,6 +148,9 @@ type callsAgentSessionReply struct {
 	AllowanceEndsAt  string                    `json:"allowanceEndsAt,omitempty"`
 	FundingMode      string                    `json:"fundingMode,omitempty"`
 	Roster           *callsRosterReply         `json:"roster,omitempty"`
+	// Transcript is the human reply's field, unchanged: an agent seat of a transcribed call
+	// is told the transcript's status and its delegating Callkey's history entry.
+	Transcript *calls.TranscriptCallStatus `json:"transcript,omitempty"`
 }
 
 func (h *callsHandler) serveCommerceWebhook(w http.ResponseWriter, r *http.Request, c callsCall) {

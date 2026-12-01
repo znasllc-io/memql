@@ -13,6 +13,7 @@ import (
 
 	"github.com/znasllc-io/memql/component/memql"
 	"github.com/znasllc-io/memql/component/secret"
+	"github.com/znasllc-io/memql/integrations/email"
 )
 
 // plugin.go -- self-registration, and the one piece of boot work.
@@ -68,6 +69,7 @@ func init() {
 			GateDB:              pctx.GateDB,
 			ResolveSystemSecret: pctx.ResolveSystemSecret,
 			Logger:              pctx.Logger,
+			MailSender:          mailSenderFor(pctx.Engine),
 		})
 		if !present {
 			return integration, nil
@@ -114,7 +116,9 @@ func engineReady(engine memql.IntegrationEngineAccess) <-chan struct{} {
 // Deps is what the integration is built from. Random and Now are the randomness and
 // the clock, for a test to pin; nil means crypto/rand and time.Now. NewMediaBackend
 // builds one media server's control API from its row and its credential, so a test
-// can stand a fake in for every server; nil means LiveKit's (liveKitFor).
+// can stand a fake in for every server; nil means LiveKit's (liveKitFor). MailSender is
+// the installation's email sender for the integration's own service (mailSenderFor); nil
+// means that service sends no mail, which is a test's choice, never production's.
 type Deps struct {
 	Engine              Engine
 	GateDB              func() *sql.DB
@@ -123,6 +127,50 @@ type Deps struct {
 	Random              io.Reader
 	Now                 func() time.Time
 	NewMediaBackend     func(server MediaServer, credential MediaCredential) (MediaBackend, error)
+	MailSender          func() email.Sender
+}
+
+// integrationsByName is the engine's lookup of another integration by name, nil-safe on the
+// engine (memql.MemQLEngine IntegrationByName).
+type integrationsByName interface {
+	IntegrationByName(name string) memql.IntegrationProvider
+}
+
+// THE PRODUCTION ENGINE IS PINNED TO THE LOOKUP (M2 of the E8 review). mailSenderFor takes the
+// engine as `any` and asserts the lookup at run time, because PluginContext hands the engine
+// over as memql.IntegrationEngineAccess, which does not carry it. app/plugins.go hands over the
+// app's *memql.MemQLEngine, so a rename or a new signature of its IntegrationByName would make
+// that assertion fail silently in production: no sender, every transcript email waiting out its
+// retry window to end not_sent, with every test green (they build the plug-in on a fake engine).
+// This line fails the build instead.
+var _ integrationsByName = (*memql.MemQLEngine)(nil)
+
+// mailSenderFor is the installation's email sender for the integration's own service,
+// resolved from the engine's registry at SEND time, as the campaigns worker (app
+// campaignEmailSender), outbound and the accounts plug-in resolve theirs: on a booting node
+// the registry may not hold the email integration yet, and a sender captured at boot would
+// be nil for ever.
+//
+// WHY THE INTEGRATION'S OWN SERVICE NEEDS ONE. The HTTP surface sends invitations from a copy
+// of the service carrying the transport's sender (app transport_calls_surface.go,
+// WithInvitationSender), and that copy never reaches a builtin. The transcripts' per-minute
+// pass (transcript_delivery.go) runs from its builtin on this service, on whichever bff
+// replica holds the pass's lease, so without a sender here every requested copy would wait
+// out its retry window and end not_sent. An engine that cannot name its integrations, or has
+// no email integration, gives no sender: the pass then retries each copy, as it does for any
+// sender that is not available.
+func mailSenderFor(engine any) func() email.Sender {
+	byName, _ := engine.(integrationsByName)
+	return func() email.Sender {
+		if byName == nil {
+			return nil
+		}
+		mail, _ := byName.IntegrationByName("email").(*email.Integration)
+		if mail == nil {
+			return nil
+		}
+		return mail.SenderAccess()
+	}
 }
 
 // Integration is the calls capability's Go half.
@@ -164,6 +212,7 @@ func New(d Deps) *Integration {
 		lifecycle: &lifecycleScans{},
 		store:     i.store, gateDB: i.gateDB, pepper: i.pepper, random: i.random, testerCodes: siteaccess.NewGraphStore(d.Engine),
 		now: i.now, media: media, logger: i.logger, guestRetirement: &guestRetirementScan{}, portraitMaintenance: &portraitMaintenanceState{},
+		invitationSender: d.MailSender,
 	}
 	return i
 }
@@ -189,8 +238,10 @@ func (i *Integration) IntegrationName() string { return pluginName }
 
 // Capabilities implements memql.IntegrationProvider: the four operator acts
 // (operator.go), the reconciliation pass the reconcileCalls automation runs
-// (reconcile.go), and the media server's webhooks the applyMediaEvent automation applies
-// (events.go), declared in dsl/calls/builtins.memql.
+// (reconcile.go), the media server's webhooks the applyMediaEvent automation applies
+// (events.go), and the transcripts' close-and-send pass and its purge mark, which only the
+// deliverCallTranscripts automation runs (transcript_delivery.go), declared in
+// dsl/calls/builtins.memql.
 func (i *Integration) Capabilities() []memql.IntegrationCapability {
 	return []memql.IntegrationCapability{
 		{Name: "reportList", Description: "Private bounded report metadata inventory.", Handler: i.handleReportList, ArgsSchema: map[string]string{"siteId": "string required", "cursor": "string optional"}},
@@ -198,7 +249,7 @@ func (i *Integration) Capabilities() []memql.IntegrationCapability {
 		{Name: "reportReview", Description: "Revision-bound private report review, with no sanction side effect.", Handler: i.handleReportReview, ArgsSchema: map[string]string{"siteId": "string required", "caseId": "string required", "revision": "integer required", "outcome": "string required", "note": "string required", "idempotencyKey": "string required"}},
 		{Name: "processingRooms", Description: "Bounded trusted worker room discovery.", Handler: i.handleProcessingRooms, ArgsSchema: map[string]string{"siteId": "string required"}},
 		{Name: "processingLease", Description: "Trusted processing lease; operator only, outside runs.", Handler: i.handleProcessingLease, ArgsSchema: map[string]string{"siteId": "string required", "roomId": "string required", "leaseId": "string optional", "reset": "boolean optional", "maxTracks": "integer required"}},
-		{Name: "processingPublish", Description: "Ephemeral consent-bound processing result; operator only, outside runs.", Handler: i.handleProcessingPublish, ArgsSchema: map[string]string{"siteId": "string required", "roomId": "string required", "leaseId": "string required", "revision": "integer required", "event": "object required"}},
+		{Name: "processingPublish", Description: "Processing result under a trusted lease; a transcribed call's accepted transcript segments are saved, every other result stays ephemeral; operator only, outside runs.", Handler: i.handleProcessingPublish, ArgsSchema: map[string]string{"siteId": "string required", "roomId": "string required", "leaseId": "string required", "revision": "integer required", "event": "object required"}},
 		{
 			Name:        "testKeyCreate",
 			Description: "Mint a test calls key for a deployable. Returns {keyId, key}: the key once, here and nowhere else; only its digest is stored.",
@@ -239,6 +290,21 @@ func (i *Integration) Capabilities() []memql.IntegrationCapability {
 			Handler:     i.handleApplyMediaEvent,
 			ArgsSchema: map[string]string{
 				"requestId": "string (required) -- the staged v1:platform:inboundRequest row's id.",
+			},
+		},
+		{
+			Name:        "transcriptsDeliver",
+			Description: "One close-and-send pass over every call transcript with work left: each closed ten minutes after its call ended, each requested email sent once, one receipt per part. Only the engine's own deliverCallTranscripts automation runs it. Returns {purges: [{siteId, roomId}]}.",
+			Handler:     i.handleTranscriptsDeliver,
+		},
+		{
+			Name:        "transcriptPurged",
+			Description: "Mark purged the removals of words of the named Callkeys on one call's transcript, after the native purge deleted their lines. Only the engine's own deliverCallTranscripts automation runs it. Returns {marked}.",
+			Handler:     i.handleTranscriptPurged,
+			ArgsSchema: map[string]string{
+				"siteId": "string (required) -- the call's deployable.",
+				"roomId": "string (required) -- the call's room, which is the transcript's id.",
+				"keys":   "[]string (required, may be empty) -- the Callkeys callTranscriptPurge answered.",
 			},
 		},
 	}

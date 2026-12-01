@@ -1148,6 +1148,47 @@ query workflowQuestion callsQuestionPage {
  paginate 20
  shape callsQuestionFull
 }
+/// Private transcript authority; actor.userId scoping is not the fix: only the native reader, host and delivery gates may read it.
+@serverOnly
+@actor
+@cache(0)
+query transcriptState callsTranscriptById {
+ args { id string! }
+ filter row => row.id == args.id && (row.ownerUserId == actor.userId || actor.isClusterOwner == true)
+ paginate 1
+ shape callsTranscriptFull
+}
+/// The transcripts that still have work: not closed, a pending email or an unpurged removal. A small set by construction; actor.userId scoping is not the fix: only the native per-minute pass reads it.
+@serverOnly
+@actor
+@cache(0)
+query transcriptState callsTranscriptsDue {
+ filter row => row.due == true && (row.ownerUserId == actor.userId || actor.isClusterOwner == true)
+ sort "row.id", "asc"
+ paginate 50
+ shape callsTranscriptFull
+}
+/// Private transcript text by exact ids; actor.userId scoping is not the fix: only the native reader projection may ask.
+@serverOnly
+@actor
+@cache(0)
+query transcriptSegment callsTranscriptSegmentsByIds {
+ args { ids []string! }
+ filter row => row.id in args.ids && (row.ownerUserId == actor.userId || actor.isClusterOwner == true)
+ sort "row.id", "asc"
+ paginate 100
+ shape callsTranscriptSegmentFull
+}
+/// Private delivery bookkeeping; actor.userId scoping is not the fix: only the native delivery gates may read it.
+@serverOnly
+@actor
+@cache(0)
+query transcriptDelivery callsTranscriptDeliveryById {
+ args { id string! }
+ filter row => row.id == args.id && (row.ownerUserId == actor.userId || actor.isClusterOwner == true)
+ paginate 1
+ shape callsTranscriptDeliveryFull
+}
 /// Private native consent metadata; actor.userId scoping is not the fix for a public read.
 @serverOnly
 @actor

@@ -126,7 +126,7 @@ func (s *Service) publicSkillTerms(ctx context.Context, site callrules.SiteRef, 
 // gate by joins and cancellation, across replicas. operation identifies this
 // confirmed change and yields a fresh pair of links on every successful move.
 func (s *Service) publicScheduledWrite(ctx context.Context, site callrules.SiteRef, key, id, operation string, start time.Time, title string, config callrules.CallConfiguration, skillID string, skillVersion int, metadata string, create bool, timing callrules.BookingAvailabilityRules) (*bookingRow, error) {
-	if metadata == "" || operation == "" || !callrules.ValidWorkflowID(id) || config.ParticipantLimit < 2 || config.Resources || config.Insights != (skillID != "") || config.ParticipationMode == familyMode {
+	if metadata == "" || operation == "" || !callrules.ValidWorkflowID(id) || config.ParticipantLimit < 2 || config.Resources || config.Insights != (skillID != "" || config.Transcription) || config.ParticipationMode == familyMode {
 		return nil, callrules.ErrInvalid
 	}
 	owner := site.OwnerUserID

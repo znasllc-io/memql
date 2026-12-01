@@ -1,9 +1,10 @@
 // automations.memql
 //
-// The calls capability's two automations, backed by integrations/calls: the media server's
-// webhooks applied as they arrive (events.go), and reconciliation (reconcile.go), which
-// repairs whatever a webhook missed or reported out of order. An automation loads only from
-// its domain's automations.memql (dsl/construct_placement.go), which is why this file exists.
+// The calls capability's three automations, backed by integrations/calls: the media server's
+// webhooks applied as they arrive (events.go), reconciliation (reconcile.go), which repairs
+// whatever a webhook missed or reported out of order, and the transcripts' close-and-send pass
+// (transcript_delivery.go). An automation loads only from its domain's automations.memql
+// (dsl/construct_placement.go), which is why this file exists.
 
 /// Repair every open call against what its media server shows, every thirty seconds.
 ///
@@ -24,6 +25,38 @@
 @mode(single)
 automation reconcileCalls {
   builtin callsReconcile()
+}
+
+/// Close each call transcript ten minutes after its call ends, send the copies its readers asked for by
+/// email, and finish "Remove my words", every minute.
+///
+/// WHY A PASS AT ALL. A transcript closes ten minutes after its call ends, which gives people time to
+/// remove their words and keeps mail from going out while they are still leaving (design record
+/// 2026-11-29-transcripts.md section 9); nothing happens at that moment for a request to hang on, and
+/// every email asked for must still go out if the replica that took the request is gone. So the pass reads
+/// the small set of transcripts with work left, closes the ones that are due and sends their emails
+/// (callsTranscriptsDeliver), then hands each transcript with a removal of words not yet purged, or past its
+/// deletion date, to retention's native purge (callTranscriptPurge) and marks purged exactly the Callkeys
+/// the purge answers (callsTranscriptPurged).
+///
+/// PLACED on one bff replica at a time, behind the cluster lease `calls-transcripts`, for reconcileCalls'
+/// reason: the pass is the cluster's work, not a replica's. Every transcript is still decided under its
+/// room's lock and every email part under its own receipt, so a lease that changes hands mid-pass, or two
+/// passes at once, cost a repeat and never a second email. single: a pass that outlasts its minute is not
+/// overlapped by the next one in this process.
+///
+/// A PURGE OR A MARK THAT FAILS FOR ONE CALL does not stop the others: the transcript stays due, and the next
+/// pass hands it over again; a purge that failed marks nothing, since nothing it answered was deleted.
+@trigger(schedule="0 * * * * *", node="bff", lease="calls-transcripts")
+@mode(single)
+automation deliverCallTranscripts {
+  pass := builtin callsTranscriptsDeliver()
+  for purge in pass.purges {
+    purged := builtin callTranscriptPurge(siteId: purge.siteId, roomId: purge.roomId) on error continue
+    if purged != nil {
+      builtin callsTranscriptPurged(siteId: purge.siteId, roomId: purge.roomId, keys: purged.removalsPurged) on error continue
+    }
+  }
 }
 
 /// Apply each of the media server's webhooks to the call it names, as it arrives.

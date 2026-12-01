@@ -147,7 +147,7 @@ func validAccountRequest(r callrules.AccountRequest) bool {
 	if r.Action == "quote_call" {
 		return validQuoteRequest(r)
 	}
-	if r.ParticipantLimit != 0 || r.DurationMinutes != 0 || r.Insights || r.ParticipationMode != "" {
+	if r.ParticipantLimit != 0 || r.DurationMinutes != 0 || r.Insights || r.Transcription || r.ParticipationMode != "" {
 		return false
 	}
 	if r.Action == "simulate_topup" || r.Action == "activate_pass" {
@@ -181,7 +181,10 @@ func validAccountRequest(r callrules.AccountRequest) bool {
 
 func (s *Service) accountBase(ctx context.Context, site callrules.SiteRef) (callrules.AccountResult, error) {
 	policy, err := s.store.PolicyFor(ctx, site.OwnerUserID, site.AccountID, site.SiteID)
-	return callrules.AccountResult{Capabilities: callrules.AccountCapabilities{Reports: reportCapabilities(policy), FamilyMode: s.familyCapability(), Insights: policy.SimulatedFunding && policy.CallConfiguration && s.commerceConfig().admission(s.now()) == nil,
+	insights := policy.SimulatedFunding && policy.CallConfiguration && s.commerceConfig().admission(s.now()) == nil
+	// Design 2026-11-29-transcripts section 1: transcription is offered exactly
+	// where Insights is and the site's processing switch is on.
+	return callrules.AccountResult{Capabilities: callrules.AccountCapabilities{Reports: reportCapabilities(policy), FamilyMode: s.familyCapability(), Insights: insights, Transcription: insights && policy.ProcessingEnabled,
 		Resources: policy.SimulatedFunding && policy.CallConfiguration && s.commerceConfig().admission(s.now()) == nil, Passkeys: true, RequirePasskeys: policy.RequirePasskeys, Payments: false, SimulatedFunding: policy.SimulatedFunding, CallConfiguration: policy.SimulatedFunding && policy.CallConfiguration, UsagePreview: policy.SimulatedFunding && policy.UsagePreview}, Credentials: []callrules.AccountCredential{}}, err
 }
 func (s *Service) accountSnapshot(ctx context.Context, site callrules.SiteRef, token string) (callrules.AccountResult, error) {

@@ -103,6 +103,10 @@ type SeatCall struct {
 	AllowanceEndsAt                   time.Time
 	FundingMode                       string
 	Roster                            *Roster
+	// Transcript is what an occupying seat of a transcribed call is told about its
+	// transcript (TranscriptCallStatus); nil in a call that is not transcribed, and for a
+	// seat with no Callkey, which has no history entry to name.
+	Transcript *TranscriptCallStatus
 }
 
 // The host controls (design section 7.7, "Host controls"). Each is stable: a client
@@ -124,6 +128,11 @@ const (
 	HostAdmit = "admit"
 	// HostEnd ends the call for everyone in it.
 	HostEnd = "end"
+	// HostStopTranscription stops a transcribed call's transcription for everyone, for the
+	// rest of the call (design 2026-11-29-transcripts section 1: a host can stop it, never
+	// start it, so nobody already inside is transcribed without having agreed). It acts on
+	// the call, names no seat, and is the agent route's `control` too.
+	HostStopTranscription = "stop_transcription"
 )
 
 // The reasons a call ends, as v1:calls:room.endReason records them. Each is stable.
@@ -154,7 +163,7 @@ const (
 // track it does not name.
 var (
 	seatControls = map[string]bool{HostMute: true, HostCameraOff: true, HostStopShare: true, HostRemove: true, HostAdmit: true}
-	callControls = map[string]bool{HostLock: true, HostUnlock: true, HostEnd: true}
+	callControls = map[string]bool{HostLock: true, HostUnlock: true, HostEnd: true, HostStopTranscription: true}
 	trackSources = map[string][]string{
 		HostMute:      {sourceMicrophone},
 		HostCameraOff: {sourceCamera},

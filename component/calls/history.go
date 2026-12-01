@@ -30,6 +30,51 @@ type HistoryCall struct {
 	CanArchive      bool   `json:"canArchive"`
 	ArchivedAt      string `json:"archivedAt,omitempty"`
 	DeleteAt        string `json:"deleteAt,omitempty"`
+	// Transcript is present only on the entry of a transcribed call (design
+	// 2026-11-29-transcripts section 7): what this Callkey can do with its transcript now.
+	Transcript *HistoryTranscriptSummary `json:"transcript,omitempty"`
+}
+
+// HistoryTranscriptSummary is a transcribed call's transcript as one Callkey's history
+// entry shows it. Status is "pending" until the transcript closes, AvailableAt (RFC 3339)
+// then saying about when it will, once the call has ended; "available" once it closed and
+// this Callkey may read it; "unavailable" when it may not, or no longer can: it never
+// became a reader, the host removed it, the entry is archived, or the transcript was
+// deleted.
+type HistoryTranscriptSummary struct {
+	Status      string `json:"status"`
+	AvailableAt string `json:"availableAt,omitempty"`
+}
+
+// HistoryTranscript is the answer of the history transcript actions (transcript_status,
+// transcript_read, transcript_email, transcript_remove) and of the agent's transcript
+// action. Status and AvailableAt are the summary's. DeleteAt is when the transcript is
+// deleted, once it closed. RemovedParticipants counts the participants who removed their
+// words, never naming them; WordsRemoved says this Callkey did. Email is this Callkey's own
+// emailed copy, to nobody else (its address is gone once the send finished). Gaps and Lines
+// come only once the transcript is available; Lines are one page of at most
+// TranscriptReadPage lines, and Cursor, when present, asks for the next.
+type HistoryTranscript struct {
+	Status              string                  `json:"status"`
+	AvailableAt         string                  `json:"availableAt,omitempty"`
+	DeleteAt            string                  `json:"deleteAt,omitempty"`
+	Title               string                  `json:"title,omitempty"`
+	StartedAt           string                  `json:"startedAt,omitempty"`
+	EndedAt             string                  `json:"endedAt,omitempty"`
+	RemovedParticipants int                     `json:"removedParticipants"`
+	WordsRemoved        bool                    `json:"wordsRemoved"`
+	Email               *HistoryTranscriptEmail `json:"email,omitempty"`
+	Gaps                []TranscriptGap         `json:"gaps,omitempty"`
+	Lines               []TranscriptLine        `json:"lines,omitempty"`
+	Cursor              string                  `json:"cursor,omitempty"`
+}
+
+// HistoryTranscriptEmail is the requesting Callkey's emailed copy: the address it gave
+// (empty once the send finished, when the address is deleted) and the delivery's status,
+// one of pending, sent, captured, not_sent, uncertain or cancelled.
+type HistoryTranscriptEmail struct {
+	Address string `json:"address"`
+	Status  string `json:"status"`
 }
 
 type HistorySeries struct {
@@ -83,18 +128,26 @@ type HistoryPage struct {
 	CurrentCall *HistoryCall    `json:"currentCall,omitempty"`
 }
 
+// HistoryActionRequest is one action on a history entry. Email is the address a
+// transcript_email asks the transcript to be sent to; Cursor is a transcript_read page's
+// cursor, as the previous page answered it. Every other action refuses both.
 type HistoryActionRequest struct {
 	Action            string  `json:"action"`
 	ID                string  `json:"id"`
 	Title             *string `json:"title,omitempty"`
 	ConfirmationToken string  `json:"confirmationToken,omitempty"`
 	Acknowledged      bool    `json:"acknowledged,omitempty"`
+	Email             string  `json:"email,omitempty"`
+	Cursor            string  `json:"cursor,omitempty"`
 }
 
+// HistoryActionResult answers a history action. Every transcript action answers
+// Transcript, never an empty body.
 type HistoryActionResult struct {
-	DeleteAt          string       `json:"deleteAt,omitempty"`
-	ConfirmationToken string       `json:"confirmationToken,omitempty"`
-	Call              *HistoryCall `json:"call,omitempty"`
+	DeleteAt          string             `json:"deleteAt,omitempty"`
+	ConfirmationToken string             `json:"confirmationToken,omitempty"`
+	Call              *HistoryCall       `json:"call,omitempty"`
+	Transcript        *HistoryTranscript `json:"transcript,omitempty"`
 }
 
 // HistoryDigest is a length-framed keyed identifier, not authorization. Its

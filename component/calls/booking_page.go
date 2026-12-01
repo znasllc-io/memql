@@ -38,6 +38,9 @@ type BookingType struct {
 	SkillID          string `json:"skillId,omitempty"`
 	SkillVersion     int    `json:"skillVersion,omitempty"`
 	SkillTitle       string `json:"skillTitle,omitempty"`
+	// Transcription turns Insights on for every booking of this type and
+	// transcribes the call (design 2026-11-29-transcripts section 1).
+	Transcription bool `json:"transcription,omitempty"`
 }
 
 // Seats includes the facilitator. Existing meeting types were two-person rooms.

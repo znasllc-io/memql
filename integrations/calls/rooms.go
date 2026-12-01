@@ -95,7 +95,10 @@ func rowsAs(ctx context.Context, owner, siteAccount string) (context.Context, bo
 	return auth.ContextWithInternalOrigin(owned), true
 }
 
-// clusterRowsAs is the context a media server's load is read under: the cluster acting,
+// clusterRowsAs is the context the calls integration's cluster-wide reads are made under -- a
+// media server's load and its open rooms (loadOn, openRoomsOn), the call a media webhook names
+// (roomForMediaRoom), the server-wide message rate (takeMessageRateOnce) and every deployable's
+// due transcripts (transcriptsDue) -- each a read that names no deployable: the cluster acting,
 // with internal origin, roots only and fresh, as readAsCluster's reads are.
 func clusterRowsAs(ctx context.Context) (context.Context, error) {
 	cluster, err := asCluster(ctx)
@@ -477,6 +480,10 @@ type seatRow struct {
 	// waitingSince). Read it only while the seat is waiting.
 	WaitingSince time.Time
 	Version      time.Time
+	// TranscriptNotice is the transcript notice version the seat's latest join agreed
+	// to, or empty when that join was into a call not being transcribed (design
+	// 2026-11-29-transcripts section 2; written by createSeat and recordJoin).
+	TranscriptNotice string
 }
 
 // occupying reports whether the seat holds a media server's seat.
@@ -507,6 +514,7 @@ func seatFromRow(r map[string]any) seatRow {
 		DisplayName:          rowString(r, "displayName"),
 		Status:               rowString(r, "status"),
 		TermsVersion:         rowString(r, "termsVersion"),
+		TranscriptNotice:     rowString(r, "transcriptNotice"),
 		KeyID:                memql.BareShortId(rowString(r, "keyId")),
 		Host:                 rowBool(r, "host"),
 		ConfirmAdult:         rowBool(r, "confirmAdult"),
@@ -549,8 +557,9 @@ func (s *Store) seatsForRoom(ctx context.Context, owner, siteAccount, roomID str
 	return out, nil
 }
 
-// newSeat is what a seat's create writes, the three confirmations included, and the key
-// its holder unlocked when a key opened their session.
+// newSeat is what a seat's create writes, the three confirmations and the transcript
+// notice version included, and the key its holder unlocked when a key opened their
+// session.
 type newSeat struct {
 	ID, SiteID, RoomID, Identity, Kind, DisplayName, Status, KeyID string
 	CredentialID                                                   string
@@ -590,6 +599,12 @@ func (s *Store) createSeat(ctx context.Context, owner, siteAccount string, n new
 	}
 	if n.CredentialID != "" {
 		args["credentialId"] = n.CredentialID
+	}
+	// The transcript notice version the join agreed to, absent when it agreed to none:
+	// the join's gate has already emptied it for a call not being transcribed
+	// (transcript_readers.go).
+	if n.Confirm.Transcript != "" {
+		args["transcriptNotice"] = n.Confirm.Transcript
 	}
 	// Legacy link-only seats may have no key; new invited guests retain theirs.
 	if n.KeyID != "" {
