@@ -785,14 +785,19 @@ func (s *Service) joinBooking(ctx context.Context, site callrules.SiteRef, sess 
 }
 
 // bookingNeedsAdultVerification says whether opening this booking keeps the
-// completed age check (design 2026-11-29-age-check-scope, "What needs the check").
-// A call booked through a public booking page: a standing public page brings
-// strangers to the host. A call an agent arranged: the booking is the agent's act,
-// not the host's own hosting. A call whose stored configuration shares resources:
-// resource sharing exists only to start external sources, which keep the check, and
-// the whole call is charged for it. Every other booked call opens on the host check.
-// An unreadable stored configuration does not decide here; the join's own decode
-// refuses it. One helper, so the ungated and gated asks cannot drift apart.
+// completed age check (memql-callkey docs/design/2026-11-29-age-check-scope.md,
+// "What needs the check"). A call booked through a public booking page: a standing
+// public page brings strangers to the host. A call an agent arranged: the booking is
+// the agent's act, not the host's own hosting. A call whose stored configuration
+// shares resources: resource sharing exists only to start external sources, which
+// keep the check, and the whole call is charged for it. A supervised family call:
+// the guardian's configuration keeps the check (familyConfigurationAllowed), and
+// asking it here refuses the opening before a media room is placed, where
+// commerceOpeningAllowed would refuse it only after placement. Every other booked
+// call opens on the host check. An unreadable stored configuration does not decide
+// here; the join's own decode refuses it. One helper, so the ungated and gated asks
+// cannot drift apart. Regressions: the opening tests in age_check_scope_db_test.go,
+// TestFamilyBookingOpeningRefusedBeforeMediaRoom among them.
 func bookingNeedsAdultVerification(b bookingRow) bool {
 	if b.PublicBooking != "" || b.DelegationID != "" {
 		return true
@@ -801,7 +806,7 @@ func bookingNeedsAdultVerification(b bookingRow) bool {
 		return false
 	}
 	c, err := decodeUsageConfig(b.UsageConfig)
-	return err == nil && c.Resources
+	return err == nil && (c.Resources || c.ParticipationMode == familyMode)
 }
 
 // bookingJoinRefusal is a join of a booking whose room is not open, refused by

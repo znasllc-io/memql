@@ -191,8 +191,9 @@ func TestCommerceUnverifiedCallAndOldFundingCannotBypass(t *testing.T) {
 }
 
 // Credit never needs an age check, so a checkout prices no check and holds no
-// check slot (design 2026-11-29-age-check-scope, "Engine changes" item 5).
-// Starting a check keeps its own capacity rules (TestCommerceFreshnessCash...).
+// check slot (memql-callkey docs/design/2026-11-29-age-check-scope.md, "Engine
+// changes" item 5). Starting a check keeps its own capacity rules
+// (TestCommerceFreshnessCashAndConcurrentVerificationCapacity).
 func TestCommerceCheckoutHoldsNoAgeCheck(t *testing.T) {
 	for _, mode := range []string{"sandbox", "mock"} {
 		t.Run(mode, func(t *testing.T) {

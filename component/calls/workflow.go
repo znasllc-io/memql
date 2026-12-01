@@ -390,8 +390,8 @@ func ValidateWorkflow(d WorkflowDefinition) []WorkflowIssue {
 // WorkflowNeedsAdultVerification is a skill's effective age-check requirement:
 // running it, or pinning it to a booking, needs the responsible account's
 // completed adult verification rather than the 18+ declaration ordinary hosting
-// takes. It is the owner's rule for skills (memql-callkey design record
-// 2026-11-29-age-check-scope, decisions 4 and 5): the author's
+// takes. It is the owner's rule for skills (memql-callkey
+// docs/design/2026-11-29-age-check-scope.md, decisions 4 and 5): the author's
 // RequiresAdultVerification field, or a structure that needs a verified host
 // whatever the field says. A step with a supervisor role needs a verified adult
 // in that role, and the account running the skill answers for that

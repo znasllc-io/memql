@@ -30,8 +30,13 @@ func (s *Service) startConfigured(ctx context.Context, sess callrules.Session, b
 		return callrules.StartResult{}, err
 	}
 	// A quote taken while verified is judged again when it is used, and before any
-	// media room is placed: resource sharing keeps the completed age check.
-	if c.Resources {
+	// media room is placed: resource sharing and a supervised family call keep the
+	// completed age check. commerceOpeningAllowed asks it again under the gates
+	// (through familyConfigurationAllowed for a family call), but only after a media
+	// room is placed; asking here first keeps a refused start from placing one.
+	// Regressions: TestResourceSharingNeedsTheAgeCheck and
+	// TestStaleFamilyQuoteRefusedBeforeMediaRoom (age_check_scope_db_test.go).
+	if c.Resources || c.ParticipationMode == familyMode {
 		if err = s.commerceAdultAllowed(memql.ContextWithFreshRead(ctx), h.site, h.row.KeyID); err != nil {
 			return callrules.StartResult{}, err
 		}

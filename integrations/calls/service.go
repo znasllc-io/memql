@@ -435,10 +435,27 @@ func (s *Service) openRefusal(ctx context.Context, site callrules.SiteRef, keyID
 	if err := s.delegatedEffectAllowed(ctx, site, keyID); err != nil {
 		return callrules.JoinResult{}, err
 	}
-	// Starting or opening a call is ordinary hosting: the 18+ declaration is
-	// enough; only a blocked result or a financial hold refuses.
+	// Starting or opening a call is ordinary hosting, so the host check applies
+	// (commerceHostAllowed): the host's 18+ declaration is enough, and only a
+	// financial hold, a blocked (under-18) result, a provider-mode mismatch or an
+	// account with no commerce state (funding_required) refuses it.
 	if err := s.commerceHostAllowed(ctx, site, keyID); err != nil {
 		return callrules.JoinResult{}, err
+	}
+	// An agent's start, or its opening of a booked call (one its host booked
+	// included), is the agent's act, and everything an agent does keeps the
+	// completed age check. agentAuthority asks the check when the request arrives,
+	// without the gates. Asking it here as well means the ungated ask before
+	// placement refuses before a media room exists, and the gated asks in startGated
+	// and openGated read it fresh under the key and global gates a Didit withdrawal
+	// also takes, so a proof withdrawn after the request was authenticated stops the
+	// opening. delegatedEffectAllowed above has already tied the grant to keyID, so
+	// this asks the responsible account's check. Regression:
+	// TestAgentOpeningRechecksTheAgeCheckAfterAuthentication.
+	if ctx.Value(agentCallContext{}) != nil {
+		if err := s.commerceAdultAllowed(ctx, site, keyID); err != nil {
+			return callrules.JoinResult{}, err
+		}
 	}
 	if c := s.commerceConfig(); c.enabled() {
 		if err := c.admission(s.now()); err != nil {

@@ -51,13 +51,14 @@ func (s *Service) commerceAdultAllowed(ctx context.Context, site callrules.SiteR
 }
 
 // commerceHostAllowed is the check for ordinary hosting: starting, scheduling
-// and opening a call. Hosting works on the 18+ declaration made at purchase, so
-// an account that has not completed the age check (or whose proof needs a
-// recheck) may host. Only a blocked (under-18) result, a financial hold and a
-// provider-mode mismatch refuse it. An account with no commerce state has never
-// paid, so it is refused funding_required BEFORE any media room or booking is
-// written (a code-unlocked key and a host invitation's unfunded guest key have
-// no state and must stop here, as they did under the old gate).
+// and opening a call. Hosting works on the host's 18+ declaration, made with
+// every purchase and again at every start and join (checkJoiner), so an account
+// that has not completed the age check (or whose proof needs a recheck) may
+// host. A blocked (under-18) result, a financial hold and a provider-mode
+// mismatch refuse it. An account with no commerce state has never paid, so it is
+// refused funding_required BEFORE any media room or booking is written (a
+// code-unlocked key and a host invitation's unfunded guest key have no state and
+// must stop here, as they did under the old gate).
 func (s *Service) commerceHostAllowed(ctx context.Context, site callrules.SiteRef, keyID string) error {
 	v, on, err := s.commerceStateChecked(ctx, site, keyID)
 	if err != nil || !on {
@@ -186,7 +187,9 @@ func (s *Service) commerceRegistrationAllowed(ctx context.Context) error {
 		return accountRefusal("registration_capacity")
 	}
 	// Registering or claiming an account needs no age check, so it reserves
-	// none; only the account cap and the business reserve apply.
+	// none. A closed admission window (asked above and again in
+	// commerceCapacity), the account cap, an open unmetered commitment and the
+	// business reserve still refuse it.
 	return s.commerceCapacity(ctx, c, 0, 0, 0, 0)
 }
 func commerceSnapshot(v *commerceState, c CommerceConfig, canHost bool) *callrules.AccountLifecycle {
