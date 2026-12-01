@@ -67,8 +67,10 @@ func (a *App) mountAccountExportDownload() {
 // runs, and nothing else changes about it:
 //
 //   - requestMemo, the engine's request memo (OrganizationReadContext: a fresh
-//     account scope memo, without replacing the actor), so the caller's places
-//     are read once per request, whichever check asks;
+//     account scope memo and grant memo on the request's own actor, and a
+//     holder of failed reads nothing here consults, so every reader answers as
+//     it did), so the caller's places are read once per request, whichever
+//     check asks;
 //   - the export's own memo (withExportDownloadMemo), so the record and the
 //     open act on the export the request resolved rather than look it up again
 //     (accountExportDownloads.resolve).
