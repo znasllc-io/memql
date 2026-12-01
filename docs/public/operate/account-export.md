@@ -237,6 +237,29 @@ account, that account's members stop reading it.
 Exports and moves are for owners and developers. Two capabilities hold them,
 `execute app:accounts/export` and `execute app:accounts/move`.
 
+**For a client account, the person must also be its Owner or one of its
+Developers** (client approval). A primary person the account has not added, or
+added as an Admin, a Member or a Viewer, is refused every bulk tool on it before
+anything is read: the inventory, readiness, preparing and listing exports, its
+rows and its moves, with `this needs you in that account as its owner or a
+developer`; an export of an account they may not open reads as one that does not
+exist; a move into such an account is refused, and a row of one reads as not
+found (`TestABulkToolRefusesAClientAccountTheCallerIsNotIn`,
+`TestAViewerOrAdminOfTheAccountDoesNot`,
+`TestAnOwnerOrDeveloperOfTheAccountUsesThem`,
+`TestAnExportOfAnotherAccountReadsAsMissing`,
+`TestRowsMoveOnlyBetweenAccountsTheCallerIsIn`). The primary account keeps the
+rule above alone (`TestThePrimaryAccountKeepsTodaysRule`), and the account list
+leaves out what the caller cannot open
+(`TestTheAccountListLeavesOutWhatTheCallerCannotOpen`). A move asks about its
+destination again under the account authority lock, so a removal made while it
+waited stops it (`TestAMoveSeesARemovalMadeWhileItWaited`). The cluster acting
+for itself and the operator credential handle every account
+(`TestOnlyAnAccountsOwnerOrDevelopersHandleItInBulk`). Whether somebody is a
+client account's Owner or Developer is read from rows on every request, so a
+removal on one replica holds on the next request to another
+(`TestARemovalOnOneReplicaEndsBulkAccessOnTheOther`).
+
 Starting, cancelling, downloading or deleting an export, and moving or placing
 rows, need a person's own signed-in browser session. An access token, a service
 account, an app session and anything running inside an automation are refused.
@@ -279,3 +302,10 @@ the beginning.
   The export itself does not depend on them.
 - Rows that follow a moved row are carried by a background pass, so a large move
   takes time to settle before an export can start.
+- Nobody is in an archived client account, so once one is archived only the
+  cluster acting for itself exports, lists or moves its rows. Export a client
+  account before archiving it
+  (`TestAnArchivedClientAccountsRowsAreReadByNobodyFromThePrimarySide`).
+- A move holds the account authority lock for its whole length, up to 500 rows,
+  and every identity write waits on it meanwhile; not measured on a large
+  installation.

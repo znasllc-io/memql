@@ -21,7 +21,24 @@ stays signed in.
 | Admin, Member, Viewer | None |
 
 There is no Owner test identity. A restriction on a Developer account can
-prevent role testing; a test must not bypass a denial on its operator.
+prevent role testing; a test must not bypass a denial on its operator. A denial
+written on a client account's own group counts only inside that account, so it
+does not stop a primary developer's tests
+(`TestAPrimaryDeveloperInAClientGroupThatDeniesCanStartARoleTest`).
+
+## A client account's role
+
+A role that belongs to a client account is tested only by somebody that account
+has added, the cluster owner included; Role testing does not offer it to anybody
+else, and starting it is refused (client approval;
+`TestATesterOutsideAClientAccountCannotTestItsRole`, `TestATesterInTheAccountCan`).
+A role of the primary account, and a cluster role, need no such place
+(`TestARoleOfThePrimaryAccountNeedsNoClientPlace`, `TestAGlobalRoleIsTestedAsBefore`).
+When the account removes the tester, their running test fails its next check on
+every replica (`TestRemovingTheTesterEndsTheTest`). The persona joins the
+account's group, so a denial on that group binds it inside the account, as it
+binds the account's own people
+(`TestAClientMemberOfThatGroupIsStillBoundByItsDeny`).
 
 ## Identities and data
 

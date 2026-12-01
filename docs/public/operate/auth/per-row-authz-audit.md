@@ -62,6 +62,14 @@ to this row's account". It composes with `clusterOwner` and the rank modifiers
 as one more OR-ed branch, and it changes no bucket: a concept declaring it is
 still classified `owned`.
 
+Whose group ties them is the caller's account scope, resolved per request. For a
+person on the primary side (an unscoped role at admin rank or above) it is the
+primary account and the client accounts that admitted them, no longer every
+account; only the cluster acting for itself, the operator credential and the
+server's own actors keep "every account" (`TestTheAccountGrantDoesNotOpenAClientsRows`,
+`TestTheClusterActingKeepsEveryAccount`). The client boundary below is AND-ed on
+top, so no OR-ed branch opens a client's row to somebody it does not admit.
+
 Declared today:
 
 | Concept | Field |
@@ -81,6 +89,54 @@ backing rows -- their reach follows the artifact that indexes them.
 before its `accountId` existed carries no value and stays owner-only. A member
 reads the deliveries written after the change and not the ones before it, and
 that is the honest state rather than a history pretending to have moved.
+
+### The client boundary is AND-ed onto every tier (client approval, step 1)
+
+Every bucket above widens. The client boundary only takes away, and it is not an
+argument of any tier: on a kind whose rows record an account (`@belongsTo(account)`,
+except the account row itself, `v1:rbac:role`, the calendar kinds and a public
+kind, and including the kinds that declare no `@rowAuthz` at all;
+`TestTheBoundaryKindsAreTheAccountRecordedKinds`), a person on
+the primary side reaches a row only when its account is absent, is the primary
+account, or is a client account that admitted them (or the account their work is
+marked for), or when the row is their own on a kind whose rows are a person's own.
+Nobody else is judged: a client's own people, the cluster acting for itself, the
+operator credential and the server's own actors read as the tiers alone decide.
+
+- **One expression, four places.** `enforceRowAuthzOnPlan` ANDs the boundary node
+  onto every bound read of such a kind, the undeclared ones included, which is why
+  it cannot ride on the tier's early returns; `rowAuthzAdmitsMode` asks
+  `contentRowAllowed` first for every row on its way out (unbound reads, graph
+  expansion, the subscription gate); the write guard asks it of the stored row
+  ahead of its escapes; and the placement holds the row about to be stored to
+  accounts the caller is in at Member or above. The SQL half and the row gate read
+  one lowered expression (`TestTheBoundarySqlMatchesTheRowGate`,
+  `TestAPageOfAKindWithAClientsRowsComesBackFull`,
+  `TestAPageOfAnUndeclaredKindWithAClientsRowsComesBackFull`).
+- **No escape lifts it.** Not the cluster-owner tier, not rank, not the developer
+  read floor, not the account grant, not internal origin: internal origin says
+  trusted Go is writing, and the actor is still the person
+  (`TestTheClusterOwnerEscapeDoesNotOpenAClientsRows`, `TestRankDoesNotOpenAClientsRows`,
+  `TestAPrimaryPersonCannotEditAClientsRowThroughTheClusterOwnerEscape`).
+- **A person's own row is never hidden from them** (`ownRowField`): an owned kind
+  whose owner is a named field and that is not an organization's. An organization's
+  row, built or record, and the server's record of a site (a call's rows, an
+  access-code visit) are never a person's own, whoever they name
+  (`TestAPersonsOwnRowStaysTheirsWhateverAccountItRecords`,
+  `TestARecordAPersonMadeInAClientAccountIsNotTheirOwnRow`,
+  `TestTheRowsThatFollowAnOrganizationRowAreClassified`).
+- **The result cache keys a judged reader's reads** by the accounts and roles they
+  are in (`boundary:` in `planCacheSignature`), so a place given or taken on one
+  replica is never served from an older answer on another
+  (`TestBeingAddedOpensTheClientsRowsOnAnotherReplica`,
+  `TestAnUndeclaredKindIsCutForAJudgedReaderOnly`).
+- **One row read by id and a lookup read** keep their plan and apply the whole
+  filter to what they find (`TestAOneRowReadByIdOfAClientsRowIsRefusedOutsideTheAccount`,
+  `TestALookupReadOfAClientsRowsIsRefusedOutsideTheAccount`).
+
+Who is judged and what the boundary leaves running are the access model's
+([the client boundary](access-model.md#the-client-boundary)); the rule is
+`component/memql/client_boundary.go`.
 
 ### The two group concepts
 
@@ -158,8 +214,10 @@ owners read every store; everyone below reads **zero rows, not an error**.
 account="accountId", rankFloor="developer")`. The owner, cluster-owner and
 account arms decide writes and the person-facing reads as before; the floor
 adds READS for every caller at developer rank or above (never an
-organization-scoped role), so a developer reads every run, memQL's own and a
-client's, and changes none. Every act resolves a run through
+organization-scoped role), so a developer reads every run of the primary
+account, of no account and of the client accounts that admitted them, and
+changes none. The client boundary takes away a client's runs from a developer
+that client has not admitted, the floor included (`TestRankDoesNotOpenAClientsRows`). Every act resolves a run through
 `pipelineRunForOwner`, whose filter is the owner. The developer reads
 `pipelineRunsBrowseAll` and `pipelineRunView` carry `@requiresRank("developer")`
 and no owner conjunct (`tierDecidesTheRead`). A run's steps and files stay

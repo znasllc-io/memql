@@ -1894,6 +1894,42 @@ the work dispatcher never executes one, the spine's waiting sweep leaves it
 alone, and Nexus's re-run and branch refuse it. Re-run a pipeline run with
 `pipelinesRerun`.
 
+### Whose name a run carries
+
+A run names its pipeline's owner (`ownerUserId`, copied when the run opens, the
+one place a run's owner is set), and every write of a pipeline or a run is made in
+that person's name. Nothing changes a pipeline's owner: not a removal from its
+client account, not anything in client approval.
+
+**What keeps running when that owner is not in the pipeline's client account**
+(a primary person the account removed, or never added): the driver's work for the
+pipeline is the account's own and is marked for the pipeline's account, so runs
+still open and finish, a cancel the server records still lands, a run is still
+taken over by another replica, the poll still saves heads and timings, and
+notifications are still sent
+(`TestAPipelineOpensAndFinishesARunWhenItsOwnerIsNotInTheAccount`). Retention
+still retires a run's old files and enrolls its old logs, reading each run's
+account itself (`TestTheFilesOfARunAreRetiredWhenItsOwnerIsNotInTheAccount`,
+`TestTheLogsOfARunAreEnrolledWhenItsOwnerIsNotInTheAccount`). A run with no account
+is written as before (`TestARunWithNoAccountIsWrittenAsBefore`). Connecting a
+pipeline and making a channel are the connecting person's own acts, judged as
+them and never marked (`TestConnectingAPipelineIsJudgedAsThePersonWhoConnects`).
+Which pipeline functions mark and why is the doc comment of `ownerContext`
+(`component/pipelinerun/store_dsl.go`) and the gate's list
+(`unattended_callers_test.go`).
+
+**What only its owner can do**, and the owner may be outside the account: a
+pipeline appears only in its owner's own lists, its fleet steps run on its owner's
+machines, a source's page shows the pipeline only to its owner, and a notify stage
+finds a channel only among its owner's own (`TestOnlyItsOwnerSeesAPipelineInTheOwnerKeyedLists`).
+Every act a person takes on a run reads the pipeline or the run by its owner:
+cancel, re-run, run latest, a release, allowing a channel, the run's detail, a
+SARIF report, cleaning up files and adopting an old log. So when the owner is
+outside the account nobody in it can take them, and the owner cannot either,
+because the client boundary keeps the account's rows from them in their own
+session. A cluster owner outside the account can still disconnect its pipeline,
+as before. How ownership of a pipeline should move is not decided.
+
 ## Operator run admission
 
 An installation can pause all new CI/CD runs before they acquire a driver lease

@@ -1506,7 +1506,19 @@ reaches it.
   (they are read as the new owner), `callsPolicySet` on it fails for good (its policy row
   keeps the old owner), and it runs on the default limits. Part 1 moves no calls
   deployable to a new owner; this is to be fixed before part 2, where a transfer would
-  strand paid keys.
+  strand paid keys. Client approval changes no owner either: a deployable's paid keys
+  stay its owner's, also when that owner is a primary person the deployable's client
+  account has removed or never added.
+- A call on a deployable whose owner is not in its client account still starts and
+  sets up its media: every calls row is read and written for the site's account,
+  under a mark, in the owner's name (client approval;
+  `TestACallIsStartedOnASiteWhoseOwnerIsNotInTheAccount`,
+  `TestACallSetsUpMediaWhenTheSitesOwnerIsNotInTheAccount`). A call's rows follow
+  their site, so that owner, in their own session, reads none of them. Two gaps
+  remain: a linked calendar key on such a site reads as not active, and its bookings
+  do not count toward the owner's busy time (`nativeCalendarKeys` names no account);
+  and for a room filed before account recording began, its media saves after the
+  first go unmarked until the account assignment job records the room's account.
 - Behind a fronting proxy every caller arriving through one front address shares the
   edge's calls budgets ([A deployable on its own domain](#a-deployable-on-its-own-domain)),
   until the edge can learn a visitor's own address behind a front it can prove, which is

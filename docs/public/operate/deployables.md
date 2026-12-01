@@ -553,10 +553,31 @@ to it. The artifact stays exactly the Library row it was.
 ## Ownership
 
 `v1:platform:site` declares `@rowAuthz(owner="ownerUserId", clusterOwner)`:
-the owner, or a cluster owner. A cluster owner still sees every site, which is
-the capability the old `clusterOwner`-only tier existed to protect -- the
-composite keeps "list every site in this cluster" expressible while adding
-per-user ownership underneath it.
+the owner, or a cluster owner. A cluster owner still sees every site of the
+primary account, of no account and of the client accounts that admitted him,
+which is the capability the old `clusterOwner`-only tier existed to protect --
+the composite keeps "list every site in this cluster" expressible while adding
+per-user ownership underneath it. The client boundary takes a client's sites
+away from every primary person that client has not added, this term and the
+owner's own included ([the client boundary](auth/access-model.md#the-client-boundary)).
+
+**A site recorded under a client account is the account's, whoever it names.**
+Nothing changes its owner, so it can name a primary person the account removed,
+or one nobody has placed yet. That person reads none of the account's sites in
+their own session, the one they built included, and the site keeps serving: the
+shopper, access-code and calls surfaces read the site as its stamped owner, and
+when that finds nothing they read it again for the site's own account, under a
+mark, and still require the row's owner to be the one the edge stamped
+(`TestTheSurfacesStillFindASiteWhoseOwnerIsNotInTheAccount`,
+`TestAShopperFormAnAccessCodeAndACallWorkOnASiteWhoseOwnerIsNotInTheAccount`).
+Access codes and their sessions, and every calls row, are written for the
+site's account in the same way
+(`TestAnAccessSessionIsWrittenOnASiteWhoseOwnerIsNotInTheAccount`,
+`TestACallIsStartedOnASiteWhoseOwnerIsNotInTheAccount`). What keys on the
+owner stays the owner's: a calls deployable's paid keys and bookings
+([calls](calls.md)), and the package's source credential
+([private sources](#private-sources-the-credential)). How ownership of a site
+should move is not decided.
 
 `ownerUserId` is **stamped from the actor** by `createSite`; there is no
 `ownerUserId` argument. Go only ever NARROWS it: a privileged writer (cluster

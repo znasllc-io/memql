@@ -6913,6 +6913,60 @@ write that changes only `driverHeartbeatAt` replaces the run's one row in
   The OS run lists kept their plan on 2,000 local runs (one empty index-only
   scan of `memory_liveness` added); production's planner and data were not read.
 
+## The driver writes a run in its owner's name, marked for the run's account (2026-11-30)
+
+Every write of a `v1:pipelines:run` row by the pipelines driver borrows the run's
+owner, who is its pipeline's owner, and marks the borrow as unattended work for the
+account the run records (`ownerContext`, `runWriteContext`, `fenceRunWrite` and
+`runAccountKey`, `component/pipelinerun/store_dsl.go`; client approval design
+2026-11-28, step 1).
+
+- **Trigger:** every write of a run: the opening (`CreateRun`), a claim, every write
+  under the lease, a cancel, a conclusion, the poll's head and timing writes of its
+  pipeline (`UpdatePipeline`), and the retention sweep's reads of a run.
+- **Evidence:** nothing changes a run's owner, and the client boundary refuses a
+  primary person a client account has not admitted every row of that account, under
+  internal origin too. A run whose owner is such a person would open nothing, and a
+  run already open could not be concluded, recovered or cancelled: it would stay open
+  for good (Task B9, row 1).
+- **Chosen path:** the account rides beside the row-version fence, from the same
+  fresh read that sets the fence (`runAccountKey`, keyed by the run's bare id), so the
+  account marked is the account of the version being written over, and no Store
+  signature changed for it. `CreateRun` marks with the new row's own account, copied
+  off the pipeline. A caller that holds the run uses `runWriteContext`, the fence plus
+  the account; `fenceRunWrite` reads the run and does the same. The borrow comes
+  first and the mark wraps it, because a mark belongs to one borrow
+  (`auth.ContextWithUnattendedAccount`).
+- **Alternatives:** an `account` argument on `UpdateRun` would have changed twelve
+  callers and two test doubles; a context key without the run id would lend one
+  run's account to a write of another. Leaving runs unmarked was refused: it stops a
+  client's pipeline whenever its owner is not in its account.
+- **Fallback and stop conditions:** a fence set without the account, a run with no
+  account, or a create of a run that records none marks nothing, so the write is
+  judged as the run's owner, as before the boundary. The retention sweep asks the
+  engine for a run's account (`RecordedAccountOfRow`, one row per visit); an engine
+  without that answer, or a failed read, marks nothing and the visit goes on as
+  before.
+- **Invariant:** the account a run's write is marked for is the account its stored
+  row records, read in the same call; a person's own act on a pipeline (connecting
+  it, making a channel) is never marked
+  (`TestConnectingAPipelineIsJudgedAsThePersonWhoConnects`), and no borrow, mark or
+  fence of a run is made outside `store_dsl.go` (`TestThePipelinesBorrowIsOneFunction`).
+- **Survives a retry, pause or replica change:** the mark is a context value and does
+  not cross the mesh. A takeover on another replica reads the run fresh under its
+  gate and marks from that read (`TestAPipelineOpensAndFinishesARunWhenItsOwnerIsNotInTheAccount`
+  drives a takeover on a second engine).
+- **Tests:** `TestAPipelineOpensAndFinishesARunWhenItsOwnerIsNotInTheAccount`,
+  `TestTheFilesOfARunAreRetiredWhenItsOwnerIsNotInTheAccount`,
+  `TestTheLogsOfARunAreEnrolledWhenItsOwnerIsNotInTheAccount`,
+  `TestARunWithNoAccountIsWrittenAsBefore`, `TestABorrowOfNoOwnerMarksNoAccount`; the
+  gate `TestOnlyTheServersOwnEntryPointsMarkUnattendedWork` counts `ownerContext`'s call
+  sites.
+- **Unverified:** every person-facing act on a run (cancel, re-run, run latest, a
+  release, allowing a channel) still reads the pipeline or the run by its owner, so
+  when that owner is outside the account nobody can take them; that is a stated limit,
+  not solved here.
+
 ## The timing table learns from the steps it balances (2026-11-02)
 
 The pipeline's timing table has one row per package and one reader:

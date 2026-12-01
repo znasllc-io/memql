@@ -1,7 +1,7 @@
 ---
 title: Client approval for primary staff, owner replacement and required accounts
 audience: internal
-status: approved by the owner on 2026-11-28; the first half of step 1 (what adds) is built on 2026-11-29 and not yet on main
+status: approved by the owner on 2026-11-28; step 1 (client approval) is built, its first half (what adds) on main since 2026-11-29 and its second half (what takes away) on 2026-11-30, not yet on main; steps 2 to 4 are being built
 area: design
 owner: znas
 ---
@@ -12,6 +12,9 @@ Date: 2026-11-28. Decided by the owner in conversation that evening. His words a
 quoted where a rule is his. Everything marked **(my call)** is the writing session's
 and is his to overrule. A second reader checked this record against the code as
 somebody who would have to build from it; what that changed is listed at the end.
+
+**For the owner, step 1 as built:** [What stops, what keeps running, and what was
+decided for you](#what-stops-what-keeps-running-and-what-was-decided-for-you).
 
 ## Why
 
@@ -232,7 +235,10 @@ the boundary hide the account's rows from them without stopping anything. Three
 things keep it true: they cannot create a row there (below); a person removed from
 the account passes what they own in it to the account's owner, by the transfer a
 leaver's rows already get, which leaves a source connection with the person who made
-it; and the one-time pass below.
+it; and the one-time pass below. **Not built that way: nothing changes owner, so a
+built row can name somebody outside its account, and the server's work for such a row
+is marked instead ("Nothing changes owner" and "Unattended work is marked, not
+inferred", under Decisions made while building).**
 
 **The one-time pass on the day this ships.** For every client account: an owner who
 is a primary developer or admin is replaced by the primary owner and kept as a
@@ -274,7 +280,11 @@ is no back door.)**
 **Unattended work keeps running.** A site's public forms, a package's deployments and
 a pipeline's writes act for the row they belong to and are not a person reading. They
 are not judged by this boundary, and after the one-time pass no such row in a client
-account is owned by somebody outside it.
+account is owned by somebody outside it. **Built differently: such a row can be owned
+by somebody outside its account, before the pass and after it, because nothing
+changes owner; every place the server acts for it in its owner's name marks the work
+for the row's account, and the marks are listed by component in the gate
+(`unattended_callers_test.go`).**
 
 **Administering a client account from outside it (D14).** Kept for primary staff:
 creating it, editing its name, contact and domain, archiving it and setting its app
@@ -297,7 +307,9 @@ that account's rows on streams already open, within seconds and on every replica
 accounts where they own something, as a Developer of each, and loses the rows of
 every other client account until somebody adds them. The primary owner keeps every
 account he stands in for. A client's own owner is told who from the primary side is
-in their account.
+in their account. **Built differently: the deploy keeps nobody anywhere by itself.
+The boundary is on from the deploy, and the places come when the cluster owner runs
+client approval from Accounts (see "What a deploy does now", below).**
 
 ### Step 2. Replacing a client account's owner
 
@@ -404,12 +416,25 @@ With the owner's approval for the read, production is checked for:
 - client accounts whose owner is a primary developer or admin;
 - people with no membership who are not primary operators, with their roles.
 
+Added for step 1's second half, which is on from the deploy (2026-11-30):
+
+- every built row under a client account whose owner is primary staff and not in that
+  account (there will be some: that is what client approval is for), and one of each
+  kind exercised on a copy of production's data, to catch server work nobody marked;
+- statements and time per read for a judged caller, before and after, on a database
+  shaped like production's (see "What it costs" under the second half's decisions);
+- the notes of the release say, first, that the cluster owner must open Accounts >
+  Client approval, read its preview and run it, and that until then a primary person
+  no client account has admitted reaches only the primary account and the client
+  accounts they own.
+
 ## Left to the builder
 
 - How approval is recorded on a membership row. The held branch added
   `clientApprovedBy` beside the existing `addedBy`.
 - The exact predicate shape and how much of the held branch's code is lifted.
-- How an open stream learns of a removal.
+- How an open stream learns of a removal. **Decided: from rows, at most two seconds
+  late on every replica (second half, below).**
 - Refusal codes, audit event names and the wording of the emails.
 - The screens, within the interface rules.
 - The order of commits inside a step, with one constraint for step 1: what adds
@@ -417,12 +442,349 @@ With the owner's approval for the read, production is checked for:
   and the one-time pass) lands and has run before what takes away (the scope, the
   predicate and the closed routes). Step 1 is several pushes, not one.
 
+## What stops, what keeps running, and what was decided for you
+
+Step 1 as it is built, on 2026-11-30. Each line names the test that holds it; a line
+that no test holds says so. [Access model](../../public/operate/auth/access-model.md#the-client-boundary)
+repeats these lists without the questions.
+
+**What a deploy does now, in this order.**
+
+1. The boundary is on. There is no switch.
+   [`TestAPrimaryPersonsScopeIsThePrimaryAccountAndTheAccountsTheyAreIn`]
+2. Nothing the server does for a client stops: every place it acts for a client's row
+   in that row's owner's name marks the work for the row's account.
+   [`TestOnlyTheServersOwnEntryPointsMarkUnattendedWork` keeps the list]
+3. Primary people read only the client accounts they own or were admitted to.
+   [`TestAPrimaryPersonsScopeIsThePrimaryAccountAndTheAccountsTheyAreIn`]
+4. A primary person no client account has admitted, and who owns none, has the primary
+   account only, whatever they built elsewhere. [`TestARecordAPersonMadeInAClientAccountIsNotTheirOwnRow`,
+   `TestABuiltRowsOwnerOutsideTheAccountIsRefusedInTheirOwnName`]
+5. You open Accounts, read the preview under Client approval, and run it.
+   [`TestThePreviewWritesNothingAndTheRunDoesWhatItShowed`,
+   `TestOnlyTheClusterOwnerPreviewsAndRunsClientApproval`]
+6. From then on the places primary people already had count.
+   [`TestThePassCountsAnActiveMembershipAsItStands`]
+7. Whoever built something in a client account and had no place there is in it as a
+   Developer. [`TestThePassPlacesABuilderWithNoRowAsADeveloper`]
+
+Until you run it, a primary developer who built a client's site cannot open it, and
+nothing in the product tells you to run it: the notes of the release that carries this
+must say so first. Nothing starts it for you. [`TestNothingStartsThePass`]
+
+### 1. Nothing changes owner
+
+- A site, a package, a pipeline, a campaign or a rule keeps the owner it has, also
+  when that person is removed from the account.
+  [`TestNobodyChangesTheOwnerOfAnOrganizationRow` for a site and a package;
+  `TestThePassLeavesOutSomebodyTheAccountRemoved`; nothing in this work writes a
+  pipeline's owner, by reading]
+- A deployable's paid call keys, bookings and calls are kept under its site's owner,
+  and after a change of owner they would open nothing.
+  [no test of a change of owner; `integrations/calls/store.go`, `asOwner`]
+- A package fetches its source under its owner's own source credential, which never
+  changes hands. [`TestSomebodyElseInTheAccountCannotConnectThePackagesSource`]
+- A pipeline's fleet steps run on its owner's machines.
+  [no test of a change of owner; `pipelines-substrate.md`]
+- Only an email rule's owner may turn it on.
+  [`TestSomebodyElseInTheAccountCannotArmARuleWhoseOwnerIsOutside`]
+- A package's email sync takes a new version of a template or a brand kit as a
+  person's edit. [no test; `component/memql/account_built_kinds.go` lists it]
+- A removed person reads none of it in their own session.
+  [`TestABuiltRowsOwnerOutsideTheAccountIsRefusedInTheirOwnName`,
+  `TestAPackageOfAClientStillDeploysWhenItsBuilderIsNotInTheAccount`]
+
+### 2. Keeps running, although the person it is done for is not in the account
+
+Each of these is a mark, and each was decided for you.
+
+- A shopper's form, an access code and a call on a client's deployable work from the
+  first read of the site on.
+  [`TestAShopperFormAnAccessCodeAndACallWorkOnASiteWhoseOwnerIsNotInTheAccount`,
+  `TestTheSurfacesStillFindASiteWhoseOwnerIsNotInTheAccount`]
+- An access code's session is written on such a site.
+  [`TestAnAccessSessionIsWrittenOnASiteWhoseOwnerIsNotInTheAccount`]
+- A call starts and sets up its media on such a site.
+  [`TestACallIsStartedOnASiteWhoseOwnerIsNotInTheAccount`,
+  `TestACallSetsUpMediaWhenTheSitesOwnerIsNotInTheAccount`]
+- A pipeline opens and finishes its runs, records a cancel, is taken over by another
+  replica, saves its heads and timings, and sends its notifications.
+  [`TestAPipelineOpensAndFinishesARunWhenItsOwnerIsNotInTheAccount`]
+- A run's old files are retired and its old logs are enrolled for retention.
+  [`TestTheFilesOfARunAreRetiredWhenItsOwnerIsNotInTheAccount`,
+  `TestTheLogsOfARunAreEnrolledWhenItsOwnerIsNotInTheAccount`]
+- A package still deploys on its own, and a deploy somebody in the account starts
+  still opens its record.
+  [`TestAPackageOfAClientStillDeploysWhenItsBuilderIsNotInTheAccount`]
+- A campaign is still sent when somebody in the account presses Send, and a scheduled
+  send still comes due. [`TestAClientSendsACampaignWhoseOwnerIsNotInTheAccount`]
+- A series opens its next occurrence, a journey keeps enrolling and advancing, and a
+  newsletter's welcome is still sent.
+  [`TestAJourneyASeriesAndAWelcomeKeepRunningWhenTheirOwnerIsNotInTheAccount`]
+- An email rule keeps firing, and its breaker still records a pause.
+  [`TestARuleKeepsFiringWhenItsAuthorIsNotInTheAccount`,
+  `TestABreakerPauseIsRecordedWhenTheAuthorIsNotInTheAccount`]
+- Mail a rate limit held back is still sent, a rule's and a pack's row's.
+  [`TestARulesDeferredMailIsStillSentWhenItsOwnerIsNotInTheAccount`,
+  `TestAPacksDeferredRowMessageIsStillSentWhenItsOwnerIsNotInTheAccount`]
+- A provider's bounce is still recorded when the sender has become a Viewer, left the
+  account or been deactivated. [`TestAProviderBounceIsRecordedWhenTheSenderLostTheirPlace`]
+- Opens and clicks are still counted. [`TestAnOpenIsCountedWhenItsSenderIsNotInTheAccount`]
+- An unsubscribe link and a recipient's pages in mail already sent still work.
+  [`TestAnUnsubscribeUpdatesTheRecipientWhenItsSenderIsNotInTheAccount`,
+  `TestARecipientsPageOpensWhenItsSenderIsNotInTheAccount`]
+- An automation recorded under a client account keeps receiving that account's rows,
+  an email rule's among them. [`TestAnAutomationOfAClientAccountKeepsReceivingItsRows`,
+  `TestARulesAutomationStillReceivesItsAccountsRows`]
+- A wholesale application is still approved, linked, mailed and accepted, and the
+  store's people still publish documents and add buyers.
+  [`TestAnApplicationIsApprovedWhenItsMerchantIsNotInTheAccount`,
+  `TestAnAcceptanceThroughAShopperFormRestsOnThePacksOwnMark`,
+  `TestAnApplicationsEmailIsRecordedWhenItsMerchantIsNotInTheAccount`,
+  `TestTheStoresPeopleActOnASiteWhoseOwnerIsNotInTheAccount`]
+- A review is still requested, and a reviewer's data can still be erased.
+  [`TestAReviewIsRequestedAndAReviewerErasedWhenTheOwnerIsNotInTheAccount`,
+  `TestALinkIssuedByHandIsWrittenAsTheSitesOwnerWhoIsNotInTheAccount`]
+- A share's notice is written for a recipient who may read the file, a Viewer of the
+  account among them. [`TestAViewerOfTheAccountReceivesTheShare`]
+
+### 3. Refused, on purpose: what one person asked for, for themselves
+
+Once that person is not in the account:
+
+- A single send they made by hand is not retried.
+  [`TestASingleSendMadeByHandIsNotRetriedOnceItsSenderIsOutside`]
+- Their own authored automation is not handed the account's rows.
+  [`TestAnOutsideAuthorsAutomationIsNotHandedAClientsRow`,
+  `TestAnEventFiresAnOutsideAuthorsAutomationOnlyForRowsTheyMayRead`]
+- Work done in their name that is not marked reads none of the account's rows and
+  writes none there, their automation's run included.
+  [`TestABorrowedPrimaryPersonIsJudgedByTheirStoredRole`,
+  `TestABuiltRowsOwnerOutsideTheAccountIsRefusedInTheirOwnName`]
+- The site preview's order observation is refused.
+  [no test; `integrations/sitepreview/order.go`]
+- An agent, a procedure replay or an app session acting for them is judged as them.
+  [`TestWhoTheBoundaryJudgesWhenTheContextIsNotTheirSession`]
+- Work they started while acting in the account stops: its next step is refused.
+  [`TestWorkStartedInAClientAccountStopsAfterItsOwnerLeaves`]
+- A direct share of the account's file with them is refused before anything is
+  written. [`TestADirectShareOfAClientsFileWithSomebodyOutsideIsRefusedBeforeAnythingIsWritten`]
+- A group share leaves them out. [`TestAGroupShareLeavesOutTheMemberWhoIsNotInTheAccount`]
+- A file shared with them stops opening. [`TestASharedFileStopsOpeningWhenItsRecipientLeavesTheAccount`]
+- A transfer of a leaver's rows skips the rows of a client account the person who runs
+  it is not in, or is a Viewer of, and says which.
+  [`TestATransferMovesWhatItMayAndListsWhatItSkipped`,
+  `TestAViewerOfTheAccountLeavesItsRowsToo`]
+- The transfer also says which organization rows the engine kept: none of them moves.
+  [`TestARowTheEngineKeptIsReportedAsNotMoved`]
+
+### 4. Limits, known and not solved
+
+What only a row's owner can do stays the owner's, and the owner may be outside the
+account. The account's people edit such a row through the account and cannot do these:
+
+- Turning an email rule on, or off and on again. A Developer the account placed does
+  not even read another developer's rule, as before.
+  [`TestSomebodyElseInTheAccountCannotArmARuleWhoseOwnerIsOutside`]
+- A pipeline's owner-keyed lists, and the machines its steps run on.
+  [`TestOnlyItsOwnerSeesAPipelineInTheOwnerKeyedLists`]
+- Every pipeline act a person takes: cancel, re-run, run latest, a release, allowing a
+  channel, the run's detail, a SARIF report, cleaning up its files and adopting an old
+  log. The owner, outside the account, cannot reach them either.
+  [no test; `component/pipelinerun`, each act reads the pipeline or the run by its owner]
+- A source's page shows its pipeline only to the pipeline's owner, and a notify stage
+  finds a channel only among the owner's own.
+  [no test; `pipelineForPackage`, `pipelineChannelForOwnerByName`]
+- Connecting or changing a package's source, and hiding or restoring a repository in
+  the source chooser. [`TestSomebodyElseInTheAccountCannotConnectThePackagesSource`;
+  hiding and restoring: no test, `component/memql/source_connection_write.go`]
+- A calls deployable's paid keys. [no test; `integrations/calls/store.go`, `asOwner`]
+- A Shopify store's connection: only the store row's owner manages or reconnects it.
+  [no test; `integrations/shopify/connections.go`, `managedTarget`]
+- A store's wholesale settings stay tied to a site of the same owner, so a store whose
+  site somebody else rebuilds cannot be tied again.
+  [no test; `packs/wholesalepack/settings.go`]
+
+Other limits:
+
+- A rule therefore keeps running in its owner's name, and nobody else can turn it off
+  and on. [`TestARuleKeepsFiringWhenItsAuthorIsNotInTheAccount`]
+- A rule's owner outside the account can still fire their own rule through a borrow
+  that is not their own signed-in session, such as their agent.
+  [no test; `component/emailrules/fire.go`, `authorsFiring`]
+- A send made by hand that names a rule is retried as the rule's mail.
+  [no test; `component/campaigns/deferred_send.go`]
+- A campaign send that its owner queued or scheduled before the account removed them
+  still goes out: the job names the campaign's owner, not who pressed Send.
+  [`TestAClientSendsACampaignWhoseOwnerIsNotInTheAccount`]
+- The wholesale backfill reports an application whose owner is outside as not tied.
+  [no test; `packs/wholesalepack/backfill.go`]
+- An unsubscribe link from before links carried their account, signed by a person
+  outside, records no opt-out and answers an error page.
+  [`TestALegacyLinkOfASenderOutsideIsNotMarked`]
+- A primary person who is not in an account still reads and edits their OWN rows
+  recorded there: notes, Library files, shares they made. This is intended.
+  [`TestAPersonsOwnRowStaysTheirsWhateverAccountItRecords`,
+  `TestAPersonEditsTheirOwnRowWhereverItIsRecorded`]
+- Once account recording is on, they cannot add a new row under one of those there,
+  such as a new step of their own work or a new share of their own file; renewing a
+  share they made still works. [`TestWorkStartedInAClientAccountStopsAfterItsOwnerLeaves`;
+  no test for the share]
+- A call's records follow their site, so a primary builder outside the account cannot
+  read them; a site preview stays its maker's own.
+  [`TestARecordAPersonMadeInAClientAccountIsNotTheirOwnRow`,
+  `TestTheRowsThatFollowAnOrganizationRowAreClassified`]
+- A recipient the account removes keeps their share notice listed until the share
+  ends; opening the file is refused. [`TestASharedFileStopsOpeningWhenItsRecipientLeavesTheAccount`]
+- Nobody is in an archived client account, so export it before you archive it: after
+  that only the cluster itself exports, lists or moves its rows.
+  [`TestAnArchivedClientAccountsRowsAreReadByNobodyFromThePrimarySide`]
+- A read of a row as it was at an earlier time is judged by the version it returns, so
+  a row's history from before it moved into a client account stays readable.
+  [no test]
+- A mesh hop does not carry the mark: work forwarded to another node is judged there as
+  the person it carries, by their stored role.
+  [`TestWhoTheBoundaryJudgesWhenTheContextIsNotTheirSession`]
+- A person promoted to primary staff is not judged until they sign in again; a demoted
+  person's open stream is judged by the operator's role it still holds.
+  [`TestBoundaryMayJudgeIsTheJudgedTestWithNoRead`,
+  `TestADemotedPersonsStreamIsJudgedByTheRoleItsSignInResolved`]
+- A run that started before a removal keeps the fields of the row that started it.
+  [no test]
+- A linked calendar key on a site whose owner is outside the site's account reads as
+  not active, and its bookings do not count toward that person's busy time.
+  [no test; `integrations/calls`, `nativeCalendarKeys`]
+- For a call room filed before account recording began, its media saves after the
+  first go unmarked until the assignment job records the room's account.
+  [no test; `integrations/calls/media_signal_store.go`]
+- A membership row with a role the concept refuses makes the client approval run fail,
+  naming the account, and the preview does not show it coming.
+  [no test; `component/memql/client_boundary_pass.go`]
+- A transfer of a leaver's rows still stops where it stands at an organization's row
+  with no account, and before anything moves when the leaver owns an account.
+  [`TestTheWholeUserTransfersWriteLeavesAnAccountSitesOwner` for the first]
+- No screen runs that transfer yet; one that does must show the rows it left.
+  [no test]
+
+### 5. For you to decide
+
+Each with what was done meanwhile.
+
+- How should ownership of a built thing move, kind by kind? Meanwhile it does not: D12's
+  last clause (a removed person's things pass to the account's owner) is not built.
+  [`TestNobodyChangesTheOwnerOfAnOrganizationRow`]
+- Should a client's app list bind primary staff who are in the account? Meanwhile it
+  does not: the role the account gave binds them, and in decisions about the account so
+  do the grants of its groups. [`TestAPlacedPrimaryDeveloperOpensWhatTheirClusterRoleHolds`,
+  `TestAClientGroupsDenyBindsThePrimaryOwnerInThatAccountAndNowhereElse`]
+- May an explicit share cross the boundary, as the account's consent for that one file?
+  Meanwhile it may not. [`TestADirectShareOfAClientsFileWithSomebodyOutsideIsRefusedBeforeAnythingIsWritten`]
+- Should an authored automation be handed only rows its author's tier admits, for
+  everybody? Meanwhile only the boundary is asked, and only about the people it judges;
+  a client's own member still receives fields of rows they could not read, as before.
+  [`TestAClientsOwnMembersAutomationIsUntouched`]
+- The whole-user transfer reported organization rows as moved when the engine had kept
+  their owner. It now says which rows it left and why, and still stops where it stands
+  at an organization's row with no account.
+  [`TestARowTheEngineKeptIsReportedAsNotMoved`,
+  `TestTheWholeUserTransfersWriteLeavesAnAccountSitesOwner`]
+- You approved two places that mark work as unattended, a shopper's form and an access
+  code. Every place that marks now, with the reason for each, is the gate's list.
+  [`TestOnlyTheServersOwnEntryPointsMarkUnattendedWork`, `unattended_callers_test.go`]
+- An account's own managers see the name and email of primary staff as people they can
+  add. [`TestTheRosterOffersPrimaryStaffToTheAccountsOwner`]
+- Should a provider's consent event be filed under its campaign's account? Meanwhile it
+  names none, so for a campaign whose owner is primary staff it is refused, as before.
+  [no test; `component/campaigns/feedback_ingest.go`]
+- Should a cluster owner outside a client account keep disconnecting its pipelines?
+  Meanwhile he can, as before. [no test; `component/pipelinerun/connect.go`]
+- The operator credential and the server's own actors reach every account; the
+  credential is as powerful as the database password. This is stated, not solved.
+  [`TestTheClusterActingKeepsEveryAccount`, `TestOnlyAnAccountsOwnerOrDevelopersHandleItInBulk`]
+- Seen on the way and not changed: erasing a reviewer returns before redacting when the
+  request's own write fails. [no test; `packs/reviewspack/erase.go`]
+
+### Decided for you while building, each yours to overrule
+
+- Who the boundary judges is read from the person's stored role whenever their context
+  cannot show that its role is their own signed-in session's.
+  [`TestWhoTheBoundaryJudgesWhenTheContextIsNotTheirSession`,
+  `TestAnAuthorsWriterContextIsJudgedByTheirStoredRole`]
+- A token still carrying an operator's role after a demotion is judged.
+  [`TestAStaleOperatorRoleOnTheContextIsStillJudged`]
+- A person holding the non-operator role their own sign-in read is never judged and
+  costs no read. [`TestBoundaryMayJudgeIsTheJudgedTestWithNoRead`]
+- When a judged person's role cannot be read, they get no account for that request but
+  the one their work is marked for, the primary account included. [`TestAFailedRoleReadOpensNothing`,
+  `TestAFailedRoleReadHoldsForTheOwnSessionOfTheSameRequest`]
+- A call's records and an access-code visit follow their site and are not a person's
+  own rows; a preview grant and what it observed stay their maker's.
+  [`TestTheRowsThatFollowAnOrganizationRowAreClassified`]
+- A second person borrowed inside marked work keeps the first person's reach, as before.
+  [`TestANestedBorrowInsideMarkedWorkInheritsTheFirstPersonsScope`]
+- A run's trace is read only by whoever may read the run; before, anybody who knew the
+  run's id read it. [`TestATraceIsReadOnlyByWhoeverMayReadTheRun`]
+- A campaign's queued send is the campaign's own work and keeps going; only a single
+  send made by hand is one person's wish.
+  [`TestAClientSendsACampaignWhoseOwnerIsNotInTheAccount`,
+  `TestASingleSendMadeByHandIsNotRetriedOnceItsSenderIsOutside`]
+- A rule is fired with its account's reach only when the call is its own owner's and
+  not their signed-in session; anybody else who knows a rule's id fires nothing.
+  [`TestOnlyTheRulesOwnFiringIsMarked`]
+- A pack's held-back row message is sent like a rule's.
+  [`TestAPacksDeferredRowMessageIsStillSentWhenItsOwnerIsNotInTheAccount`]
+- A bounce is recorded with the operator's reach the receiving server gave it, so a
+  sender who became a Viewer or was deactivated still has the outcome recorded.
+  [`TestAProviderBounceIsRecordedWhenTheSenderLostTheirPlace`]
+- A deployable's public surfaces read its site plainly first, and only when that finds
+  nothing read it again for its account, requiring its owner to be the one the edge
+  named. [`TestTheSurfacesStillFindASiteWhoseOwnerIsNotInTheAccount`]
+- The operator credential and the server's own actors keep exporting, listing and moving
+  any account's rows; a person needs to be its Owner or a Developer.
+  [`TestOnlyAnAccountsOwnerOrDevelopersHandleItInBulk`]
+- A client's manager may not grant on their group while it holds a primary person who
+  outranks them. [`TestAClientsManagerCannotGrantOverAPrimaryPersonWhoOutranksThem`]
+- A client's deny on its own group no longer stops a primary developer's role tests;
+  inside that account it still binds.
+  [`TestAPrimaryDeveloperInAClientGroupThatDeniesCanStartARoleTest`,
+  `TestAClientMemberOfThatGroupIsStillBoundByItsDeny`]
+- Client approval also gives you a client account whose row names no owner.
+  [`TestThePassGivesAnOwnerlessClientAccountToThePrimaryOwner`]
+- It judges each person by their newest membership row.
+  [`TestThePassJudgesAPersonByTheirNewestRow`]
+- The previous owner of an account it moves to you is placed as a Developer, whatever
+  role their own row held. [`TestThePassMovesADeveloperOwnedAccountToTheOwner`; a row
+  that held another role is not tested]
+- A run pressed while another node runs it is refused in words.
+  [`TestARunWhileAnotherNodeRunsItIsRefusedInWords`]
+- Turning on joining by domain needs a manager of the account; on an archived account a
+  primary person may not. [`TestJoiningByDomainNeedsAManagerOfTheAccount`; the archived
+  account: no test, `component/memql/account_authority_store.go`]
+- An open stream, and the gate that hands rows to an authored automation, follow a
+  removal within two seconds on every replica.
+  [`TestAStreamStopsDeliveringAClientsRowsWhenThePersonIsRemovedOnAnotherReplica`,
+  `TestBeingAddedOpensTheGateOnAnotherReplica`]
+- A stream a person's own sign-in opened is judged as their own session.
+  [`TestAPersonsOwnStreamIsTheirOwnSessionAtFanOut`]
+- A Viewer of a client account changes none of its rows but their own.
+  [`TestAViewerOfAClientAccountCannotChangeAnyOfItsRows`]
+- The server's marked work writes in the marked account although the person it borrows
+  holds no role there that would let them.
+  [`TestAShopperFormStillWritesToAClientsSiteWhoseBuilderLeft`,
+  `TestUnattendedWorkKeepsTheAnswerItHasToday`]
+- Work in a primary person's name that names no organization for a site or a campaign
+  is refused, as before, rather than filed under the primary account; only their own
+  session takes the primary account by default.
+  [`TestABorrowedPrimaryPersonsOrganizationRowWithNoAccountIsRefusedAsOnMain`]
+
 ## Decisions made while building
 
 Made by the building session on 2026-11-28 and 2026-11-29, after the owner approved
 this record and asked for it to be built end to end. Each is the builder's and is
-his to overrule. The reasons are from reading the code. This section covers the
-first half of step 1 (what adds); the second half adds its own.
+his to overrule. The reasons are from reading the code. The list below is the first
+half of step 1 (what adds); [the second half](#second-half-what-takes-away-2026-11-30)
+(what takes away) follows it, and what it decided for the owner is listed, one line
+each, in [What stops, what keeps running, and what was decided for you](#what-stops-what-keeps-running-and-what-was-decided-for-you).
 
 - **Who "the primary owner" is.** The person the primary account names
   (`ownerUserId` of the `self` account), when that person is an active user who
@@ -488,10 +850,12 @@ first half of step 1 (what adds); the second half adds its own.
   nobody reading, it marks the work with the row's account. In this half two places
   do: a public form and an access-code call. A build check fails when another place
   starts marking, because each one is a way around the boundary and is the owner's
-  to decide. The second half adds more and lists them.
+  to decide. The second half adds more, one function per component, and the build
+  check lists them with the reason for each (`unattended_callers_test.go`).
 - **The one-time pass** is recorded in a table of its own, with no switch, and
-  runs once. Nothing starts it yet: the second half gives the cluster owner an
-  action that previews it and runs it. It counts existing places as they stand:
+  runs once. Nothing starts it but the cluster owner, from Accounts > Client
+  approval, after a preview (second half, Task B11). It counts existing places as
+  they stand:
   an active membership of a primary person that nobody in the account gave is
   made to count with the role it already says, never raised, which also keeps the
   previous owner of a transfer made before this half. It places a primary person
@@ -533,12 +897,114 @@ first half of step 1 (what adds); the second half adds its own.
   allowed only because of such an allow is refused. Inside the account the
   deny still binds them, and the persona of the account's role carries it.
 
-Found on the way and not changed, for the owner to decide:
+### Second half (what takes away), 2026-11-30
 
-- The whole-user row transfer (`transferRowOwnership`) reports an organization's
-  rows as moved while the engine puts the old owner back, and stops part way on a
-  site that has no account. `TestTheWholeUserTransfersWriteLeavesAnAccountSitesOwner`
-  shows it.
+How the rule was built. Each choice made for the owner is listed, one line each with
+its test, in [What stops, what keeps running, and what was decided for
+you](#what-stops-what-keeps-running-and-what-was-decided-for-you); this part records
+the mechanism and what it costs.
+
+- **Who is judged** is one function, `humanContentOperator`
+  (`component/memql/client_boundary.go`), in four steps. Not a person (no actor, the
+  cluster acting for itself, the anonymous actor, a connector): not judged. An actor
+  that acts for no person (every id under `system:` and `cluster:`, the operator
+  credential's among them) or the local development shim: not judged. A context
+  whose role is not provably the person's own signed-in session (borrowed authority,
+  an actor the server built, a token's claims, a forwarded hop, a badge, a role test):
+  judged by the person's stored role, read once per request, or by an operator's role
+  on the context that is no stand-in; a read that fails judges. Otherwise the role
+  their own sign-in read (`TestWhoTheBoundaryJudges`,
+  `TestWhoTheBoundaryJudgesWhenTheContextIsNotTheirSession`,
+  `TestAStaleOperatorRoleOnTheContextIsStillJudged`).
+- **What they reach** is the allowed set: the primary account, the client accounts
+  `clientAccountRoles` places them in (read from rows on every request), and the
+  account their work is marked for. A failed read of their role leaves only the
+  marked account (`TestAnUnattendedAccountJoinsTheAllowedSet`,
+  `TestAFailedRoleReadOpensNothing`).
+- **The predicate** is one expression per kind, AND-ed onto every read of a kind that
+  records an account and asked of every row on its way out: the row's account is
+  absent, is the primary account or is in the allowed set; on a kind whose rows are a
+  person's own, or the row names the caller as its owner. An organization's row,
+  built or record, is never a person's own, and neither is the server's record of a
+  site (a call's rows, an access-code visit). The SQL half and the row gate read one
+  lowered expression, so a page is never cut after it was fetched
+  (`TestTheBoundarySqlMatchesTheRowGate`, `TestAPageOfAKindWithAClientsRowsComesBackFull`,
+  `TestTheLoweredBoundaryHasTheStatedShape`).
+- **Writes are judged twice.** The stored row is asked the read's question in the
+  write guard ahead of its escapes, and a Viewer changes nothing in the account but
+  their own rows; the row about to be stored is held to accounts the caller is in at
+  Member or above. Internal origin lifts neither (`TestAPrimaryPersonCannotEditAClientsRowThroughTheClusterOwnerEscape`,
+  `TestAPrimaryPersonCannotCreateARowInAClientAccountTheyAreNotIn`,
+  `TestAViewerOfAClientAccountCannotChangeAnyOfItsRows`).
+- **Inside a client account a primary person has the role it gave them** and their
+  primary rank adds nothing; outside it they are barred from every decision about it
+  (`TestAPrimaryPersonOutsideIsBarredFromEveryDecisionOfThatAccount`,
+  `TestThePrimaryOwnerAddedAsAViewerCannotWriteInThatAccount`). The account's app list
+  and their app assignment do not bind them, which is the limit the owner is asked
+  about (`TestAPlacedPrimaryDeveloperOpensWhatTheirClusterRoleHolds`).
+- **The unattended mark belongs to one borrow.** It records who the actor is when it is
+  set and holds only while that person is still the actor, so the borrow comes first
+  and the mark wraps it (`TestTheMarkHoldsOnlyForThePersonItWasSetFor`). A request
+  resolves one account scope per mark (`TestAMarkAddedInsideARequestIsSeenByItsScope`).
+  Each component borrows and marks in one unexported function, and the build check
+  lists each function, its file, the number of its call sites and why it marks
+  (`unattended_callers_test.go`; `component/auth/unattended.go` says what the mark is).
+  Work one person asked for for themselves is not marked, on purpose.
+- **The account a mark names is the server's own word**: read off a row in the same
+  call, signed into a link the server made, or read by the engine itself when only an
+  id is in hand (`RecordedAccountOfRow`, one row; `TestRecordedAccountOfRowIsTheEnginesOwnRead`).
+- **An open stream learns of a removal from rows**, read again at most every two
+  seconds while events arrive, on every replica; the gate that hands rows to an
+  authored automation keeps its answers for the same window. An epoch held in one
+  node's memory was rejected, because a removal made on another replica would not
+  reach it (`TestAStreamStopsDeliveringAClientsRowsWhenThePersonIsRemovedOnAnotherReplica`,
+  `TestAStreamReadsMembershipAtMostOncePerWindow`, `TestBeingAddedOpensTheGateOnAnotherReplica`).
+- **`MyAccess` says who is primary staff.** `primary_staff` is set for a person the
+  boundary judges; `every_account` is the cluster acting for itself and never a person;
+  `account_ids` is a primary person's allowed set (`TestMyAccessNamesAPrimaryPersonsAccounts`,
+  `TestMyAccessReportsEveryAccountForTheClusterItself`).
+
+**What it costs, not measured at production's size.** Production's database is short
+of CPU, so measure statements and time per read for a judged caller, before and
+after, on a database shaped like production's, before the release.
+
+- A judged person's request reads where they are placed (their user row, every account
+  row, their own memberships and the groups those name), cache hits included; off
+  their own session it also reads their stored role. Measured on the test cast, for one
+  read: 7 statements from the cache and 13 fresh for a borrowed primary developer
+  reading every site, and 3 and 4 for a primary developer in their own session reading
+  notes or agents, where a client's own member pays 1 and 2.
+- A judged person's decision about a client account loads that account's state over
+  one directory read per request: 12 statements naming an identity concept for one
+  read of every site, whether they are in one client account or three
+  (`TestAPrimaryPersonInThreeAccountsReadsNoMoreThanInOne`).
+- A judged stream reads where its person is placed once per two-seconds window while
+  events arrive: 3 or 4 statements. A client's own member's stream reads nothing new
+  (`TestAStreamOfSomebodyTheBoundaryNeverJudgesIsNotTouched`).
+- The trigger gate reads, per judged owner and window, their stored role, where they
+  are placed, and an automation's account only when it is needed.
+- A share, and every open or save of a shared file, reads both rows' accounts, then
+  each recipient's stored role, and where a primary recipient is placed.
+- Every write onto an existing row of a kind that records an account reads the stored
+  row once more for the guard.
+- Client approval holds the account authority lock, which every identity write waits
+  on, for one identity load, the account rows and its writes.
+- A row move holds the same lock for its whole length, up to 500 rows, and asks about
+  the destination again on another connection of the pool.
+
+**Rolling it out.** See [Rolling this out](../../public/operate/auth/access-model.md#rolling-this-out)
+in the access model.
+
+Found on the way, for the owner to decide:
+
+- The whole-user row transfer (`transferRowOwnership`) reported an organization's
+  rows as moved while the engine put the old owner back
+  (`TestTheWholeUserTransfersWriteLeavesAnAccountSitesOwner` shows the write). The
+  second half stops the claim: the transfer reads each row back and lists one it
+  did not move, with its reason (`TestARowTheEngineKeptIsReportedAsNotMoved`). It
+  still stops part way on an organization's row that has no account
+  (`organization_required`), and before anything moves when the leaver owns an
+  account (`account_owner_transfer_required`), both as before.
 
 ## The five questions put to the owner
 
