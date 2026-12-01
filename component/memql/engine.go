@@ -2289,6 +2289,10 @@ func (e *MemQLEngine) run(ctx context.Context, markStarted func()) error {
 	// Scoped to the engine lifecycle context, like its siblings above.
 	e.StartProvidersReloadSubscriber(ctx)
 
+	// Account switching (Task 1.6): a switch announced by any node drops this
+	// node's memo of the session's account (session_account_announce.go).
+	e.StartSessionAccountSubscriber(ctx)
+
 	// Design 2026-11-21 (A5): this process is the one that signs in to a
 	// vendor, so it is the one that records its sign-ins where
 	// `memql provider-auth check` reads them, and it signs in now, once, so

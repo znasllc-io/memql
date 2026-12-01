@@ -126,6 +126,12 @@ func (e *MemQLEngine) accountSwitchBuiltin(ctx context.Context, args map[string]
 		}
 		return nil, err
 	}
+	// ANNOUNCE FIRST, record after: the row is committed, and the record is
+	// best effort. The announcement drops this node's memo and, through the
+	// broadcast rule, every other node's, and closes the session's streams
+	// (session_account_announce.go).
+	e.ForgetSessionAccount(sid)
+	e.PublishSessionAccountChanged(sid, user)
 	e.recordSwitch(ctx, user, sid, from, to)
 	return accountBuiltinRow("account-switch:"+sid, map[string]any{"accountId": to.Account, "setBy": to.SetBy})
 }

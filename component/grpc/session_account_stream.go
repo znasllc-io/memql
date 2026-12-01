@@ -92,6 +92,12 @@ type streamSessionAccount struct {
 	value   auth.SessionAccount
 	bound   bool
 	retryAt time.Time
+	// readAt is when the row was last read successfully; the backstop reads
+	// again no sooner than sessionAccountRetryEvery after it
+	// (checkSessionAccountLocked). registered is the session id this stream is
+	// listed under in the service's registry (session_account_close.go).
+	readAt     time.Time
+	registered string
 }
 
 // ownSessionID is the `sid` of a person's own signed-in session, or "" when ctx
@@ -130,12 +136,17 @@ func (s *streamSession) doorAccountFromStream(src sessionAccountSource) string {
 // and session given ("" sid binds nothing) and reads the row. Caller holds
 // accessMu.
 func (s *streamSession) resetSessionAccountLocked(ac *auth.AccessContext, sid string) {
-	s.sessionAcct = streamSessionAccount{}
+	registered := s.sessionAcct.registered
+	s.sessionAcct = streamSessionAccount{registered: registered}
 	if ac == nil || sid == "" {
+		s.registerSessionStreamLocked("")
 		return
 	}
 	s.sessionAcct.sid = memqlengine.BareShortId(sid)
 	s.sessionAcct.userID = memqlengine.BareShortId(ac.UserId)
+	// Listed before the read: a stream whose read failed still acts for the
+	// session and must close when it is announced.
+	s.registerSessionStreamLocked(s.sessionAcct.sid)
 	s.readSessionAccountLocked()
 }
 
@@ -158,7 +169,49 @@ func (s *streamSession) readSessionAccountLocked() {
 		}
 		return
 	}
-	sa.value, sa.bound, sa.retryAt = got, true, time.Time{}
+	sa.value, sa.bound, sa.retryAt, sa.readAt = got, true, time.Time{}, time.Now()
+}
+
+// checkSessionAccountLocked is THE BACKSTOP for a missed announcement: for a
+// stream that is being used (a request context is being built, an event is
+// being fanned out), it reads the row again when two seconds passed since the
+// last read, and ends the stream when the session's account changed
+// (session_account_close.go). A failed read keeps what the stream holds and is
+// tried again no sooner than two seconds later. Caller holds accessMu; returns
+// whether the stream was ended.
+func (s *streamSession) checkSessionAccountLocked() bool {
+	sa := &s.sessionAcct
+	if sa.sid == "" || !sa.bound || time.Since(sa.readAt) < sessionAccountRetryEvery {
+		return false
+	}
+	src := s.service.sessionAccounts()
+	if src == nil {
+		return false
+	}
+	got, err := src.SessionAccountFor(s.stream.Context(), sa.sid, sa.userID, s.doorAccountFromStream(src))
+	if err != nil {
+		sa.readAt = time.Now()
+		return false
+	}
+	sa.readAt = time.Now()
+	if got.Account == sa.value.Account {
+		sa.value = got
+		return false
+	}
+	// Keep the old answer bound for the requests already past this point; the
+	// stream ends and the next one binds the new account. No further reads:
+	// the stream is closing, and one verdict is all it needs.
+	sa.readAt = time.Now().Add(time.Hour)
+	s.endForAccountSwitch("backstop")
+	return true
+}
+
+// checkSessionAccount is checkSessionAccountLocked for a caller that does not
+// hold accessMu (the event fan-out).
+func (s *streamSession) checkSessionAccount() {
+	s.accessMu.Lock()
+	s.checkSessionAccountLocked()
+	s.accessMu.Unlock()
 }
 
 // bindCaller is THE ONE PLACE a request context on this stream gets its actor
@@ -185,6 +238,8 @@ func (s *streamSession) bindSessionAccountOf(ctx context.Context, ac *auth.Acces
 	sa := &s.sessionAcct
 	if s.access == ac && sa.sid != "" && !sa.bound && !time.Now().Before(sa.retryAt) {
 		s.readSessionAccountLocked()
+	} else if s.access == ac {
+		s.checkSessionAccountLocked()
 	}
 	value, bound := sa.value, s.access == ac && sa.sid != "" && sa.bound
 	s.accessMu.Unlock()

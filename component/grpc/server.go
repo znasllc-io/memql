@@ -402,6 +402,8 @@ func (s *Server) prepareForRun(ctx context.Context) (context.Context, context.Ca
 		standingInterval:       s.standingInterval,
 	}
 	memqlv1.RegisterMemqlServiceServer(s.grpcServer, svc)
+	// A switch announced anywhere closes the session's streams held here.
+	svc.startSessionAccountAnnouncements(ctx)
 	if s.serviceRef != nil {
 		s.serviceRef.svc = svc
 	}
@@ -691,6 +693,10 @@ type service struct {
 	// one to answer without a database.
 	sessionAccountSource sessionAccountSource
 
+	// sessionStreams holds this node's open streams by session id, so an
+	// announced switch can close them (session_account_close.go).
+	sessionStreams sessionStreamRegistry
+
 	// standingInterval is how often an open stream re-checks that its
 	// credential still stands (stream_standing.go); zero means
 	// DefaultStandingRecheckInterval. The check itself is the verifier's.
@@ -805,6 +811,7 @@ func (s *service) Stream(stream memqlv1.MemqlService_StreamServer) error {
 
 	defer func() {
 		healthsrv.StreamClosed()
+		session.leaveSessionStreams()
 		session.shutdown()
 		// Emit session closed event
 		s.publishSessionEvent(events.TopicSessionClosed, events.KindSessionClosed, identity)
@@ -867,8 +874,9 @@ func (s *service) Stream(stream memqlv1.MemqlService_StreamServer) error {
 		case err := <-session.standingLost:
 			// The credential this stream runs on no longer stands. The status
 			// is what the client is told; it answers Unauthenticated by
-			// refreshing its token and dialing again.
-			return err
+			// refreshing its token and dialing again. An account switch ends
+			// it too, as Aborted `account_switched` (session_account_close.go).
+			return session.finishWithVerdict(err)
 		}
 	}
 }
@@ -1085,6 +1093,9 @@ type streamSession struct {
 	// (session_account_stream.go), resolved with `access` and swapped with it
 	// by a rotation, under the same lock.
 	sessionAcct streamSessionAccount
+	// sessionAcctClosed is set at the stream's end, so a late rebinding
+	// registers nowhere (session_account_close.go). Guarded by accessMu.
+	sessionAcctClosed bool
 
 	// rankCtx carries this stream's RESOLVED-ONCE rank scope for the
 	// subscription row gate (epic memql#4832). Guarded by accessMu because it
@@ -1238,6 +1249,11 @@ func (s *streamSession) forwardEvents() {
 
 // handleBusEvent converts an events.Event to a proto EventNotification and sends it.
 func (s *streamSession) handleBusEvent(event events.Event) {
+	// A stream that events keep arriving on is a busy one: the backstop for a
+	// missed account-switch announcement (session_account_stream.go). The
+	// check is bounded to one read per two seconds and reads nothing while no
+	// event arrives.
+	s.checkSessionAccount()
 	if s.logger != nil {
 		s.logger.Debug("handleBusEvent received", "topic", event.Topic, "kind", event.Kind.String())
 	}
@@ -1965,7 +1981,7 @@ func (s *streamSession) handleRotateAuth(envelope *memqlv1.MemqlClientMessage, m
 		// ensureAccess and fall through to the claims-derived form.
 		s.access = auth.FallbackFromClaims(vc.ClaimsMap)
 		s.accessLoaded = true
-		s.sessionAcct = streamSessionAccount{}
+		s.resetSessionAccountLocked(nil, "")
 	}
 
 	// THE RANK SCOPE GOES WITH THE CREDENTIAL (epic memql#4832).
