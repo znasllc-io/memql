@@ -81,14 +81,18 @@ func (a *App) transportBase() {
 	// out of the portal's reach entirely, since the portal is served by the
 	// bff and dials the origin that served it.
 	if a.engine != nil {
+		// One store for the access-request review and the role-test service,
+		// which takes the concrete type (adminops.Service.AccessRequests is
+		// an interface only so a unit test can fill it).
+		accessRequests := &identity.Store{Engine: a.engine, Logger: a.Logger, DirectDB: func() *sql.DB {
+			if db := a.directDBGetter()(); db != nil {
+				return db.DB
+			}
+			return nil
+		}}
 		identityAdmin, err := adminops.New(&adminops.Service{
-			Engine: a.engine,
-			AccessRequests: &identity.Store{Engine: a.engine, Logger: a.Logger, DirectDB: func() *sql.DB {
-				if db := a.directDBGetter()(); db != nil {
-					return db.DB
-				}
-				return nil
-			}},
+			Engine:         a.engine,
+			AccessRequests: accessRequests,
 			// Same two-sink logger the identity binary builds for its own
 			// audit trail: the slog stream for the operator tailing logs, and
 			// the engine sink so the event lands on v1:identity:auditEvent
@@ -117,7 +121,7 @@ func (a *App) transportBase() {
 		if err != nil {
 			a.fatal("identity admin: build failed", "error", err)
 		}
-		identityAdmin.RoleTests = &roletest.Service{Store: identityAdmin.AccessRequests, Audit: identityAdmin.Audit}
+		identityAdmin.RoleTests = &roletest.Service{Store: accessRequests, Audit: identityAdmin.Audit}
 		if a.identityVerifier != nil {
 			a.identityVerifier.SetRoleTestVerifier(identityAdmin.RoleTests)
 		}

@@ -34,6 +34,8 @@ export interface AccountAccess {
   seesPeople?: boolean;
   /** The reader may hand the account to a new owner. */
   canTransfer?: boolean;
+  /** The reader is the primary owner, who alone may invite a new owner into a client account (Task C3's rule). */
+  canReplaceOwner?: boolean;
 }
 
 export function accountAccessCall(name: "accountAccess" | "accountAccessUpdate", args: Record<string, unknown>): string {

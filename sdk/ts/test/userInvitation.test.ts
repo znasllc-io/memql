@@ -45,3 +45,32 @@ test("an invitation that names no account sends what it sent before", async () =
   await client.issueUserInvitation("kit@example.test");
   assert.deepEqual(sent(), { email: "kit@example.test", role: "", ttlSeconds: 0 });
 });
+
+// Approving an access request names the account and role the same way (Task E3).
+function reviewRecorder(): { client: IdentityAdminClient; sent: () => Record<string, unknown> } {
+  let last: ClientMessage | undefined;
+  const dispatcher = {
+    sendAndWait: async (message: ClientMessage) => {
+      last = message;
+      return { identityAdminResult: { ok: true, invitationUrl: "https://identity.test/invitation?code=x", auditEventId: "audit-1" } };
+    },
+  } as unknown as Dispatcher;
+  const sent = () => {
+    const request = last && "identityAdmin" in last ? last.identityAdmin : null;
+    assert.ok(request && "reviewAccessRequest" in request, "no review was sent");
+    return request.reviewAccessRequest as unknown as Record<string, unknown>;
+  };
+  return { client: new IdentityAdminClient(dispatcher), sent };
+}
+
+test("an approval names its account and the role in it when given one", async () => {
+  const { client, sent } = reviewRecorder();
+  await client.reviewAccessRequest("req-1", "approve", "", "ok", {}, { accountId: "acme", accountRole: "member" });
+  assert.deepEqual(sent(), { requestId: "req-1", decision: "approve", role: "", note: "ok", accountId: "acme", accountRole: "member" });
+});
+
+test("a review that names no account sends what it sent before", async () => {
+  const { client, sent } = reviewRecorder();
+  await client.reviewAccessRequest("req-1", "reject", "", "no");
+  assert.deepEqual(sent(), { requestId: "req-1", decision: "reject", role: "", note: "no" });
+});

@@ -3367,6 +3367,8 @@ message ReviewAccessRequestRequest {
   string decision = 2; // approve | reject
   string role = 3; // empty uses the internal-domain default
   string note = 4; // required when rejecting
+  string account_id = 5; // approve: the account the person joins (with account_role, both or neither)
+  string account_role = 6; // approve: the role it gives them there
 }
 
 // IdentityAdminResult is the reply to IdentityAdminMsg.

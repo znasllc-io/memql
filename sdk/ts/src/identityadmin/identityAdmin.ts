@@ -202,10 +202,17 @@ export class IdentityAdminClient {
     return { ...result, token: raw.roleTestToken ?? "", sessions: raw.roleTestSessions ?? [], roles };
   }
 
-  /** Review a pending request through the server's serialized, audited gate. */
-  async reviewAccessRequest(requestId: string, decision: "approve" | "reject", role = "", note = "", opts: IdentityAdminCallOptions = {}): Promise<AdminWriteResult & { url: string; emailSent: boolean; emailError: string }> {
+  /**
+   * Review a pending request through the server's serialized, audited gate.
+   *
+   * `account` names the account an approval places the person in and the role
+   * it gives them there (InvitationAccount), judged exactly as an invitation's
+   * is. It goes last so every existing call compiles unchanged; omit it and the
+   * request is the one this call always sent. A rejection needs none.
+   */
+  async reviewAccessRequest(requestId: string, decision: "approve" | "reject", role = "", note = "", opts: IdentityAdminCallOptions = {}, account?: InvitationAccount): Promise<AdminWriteResult & { url: string; emailSent: boolean; emailError: string }> {
     requireArg("reviewing an access request", "requestId", requestId);
-    const { result, raw } = await this.callRaw("reviewing an access request", { reviewAccessRequest: { requestId, decision, role, note } }, opts);
+    const { result, raw } = await this.callRaw("reviewing an access request", { reviewAccessRequest: { requestId, decision, role, note, ...(account ? { accountId: account.accountId, accountRole: account.accountRole } : {}) } }, opts);
     return { ...result, url: raw.invitationUrl ?? "", emailSent: raw.invitationEmailSent === true, emailError: raw.invitationEmailError ?? "" };
   }
   constructor(private readonly dispatcher: Dispatcher) {

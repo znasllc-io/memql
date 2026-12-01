@@ -5,7 +5,11 @@ import { useOsConnection } from "../../live/connection";
 import { usePagedCollection } from "../../live/useLiveCollection";
 import { LiveList } from "../../live/LiveList";
 import { ActionBar } from "../../kit/ActionBar";
-import { Button, Caption, CopyValue, Field, Head, Input, Notice, RecordRow, Select, roleRungOf } from "../../kit";
+import { Button, Caption, CopyValue, Field, Head, Input, Notice, RecordRow, Select, accountRoleChoices, roleRungOf } from "../../kit";
+import { roleDisplayName } from "../../kit/RankMark";
+import { AccountPicker } from "../accounts/AccountPicker";
+import { useAccountOptionsFeed } from "../accounts/tie";
+import { useAccountAccess, type AccountAccess } from "../accounts/useAccountAccess";
 
 import type { RoleCatalog } from "./useRoles";
 import { rungRefusal, rungSentence, type AssignContext } from "./assign";
@@ -15,6 +19,24 @@ import { Refine } from "../../kit";
 import { useDebouncedValue } from "../../logs/useDebouncedValue";
 
 const CONCEPT = "v1:identity:accessRequest";
+// The account ladder, as AccountAccessEditor reads it.
+const ACCOUNT_RANK: Record<string, number> = { owner: 400, developer: 300, admin: 200, member: 100, viewer: 50 };
+
+/**
+ * The roles the reviewer may give in this account: the ones Task C3's
+ * IssueUserInvitation will accept from them, read from the roster it consumes
+ * (`actorRole`, `canReplaceOwner`) so this screen offers what the engine will
+ * take and the engine remains the check. Admin and above in the account give
+ * the roles strictly below their own; Owner is given only by the primary owner
+ * and only into a client account.
+ */
+export function rolesTheReviewerMayGive(access: AccountAccess | null): string[] {
+  if (!access) return [];
+  const own = ACCOUNT_RANK[access.actorRole] ?? 0;
+  const below = own >= ACCOUNT_RANK.admin! ? accountRoleChoices.map(c => c.value).filter(role => (ACCOUNT_RANK[role] ?? 0) < own) : [];
+  return access.canReplaceOwner && !access.primary ? ["owner", ...below] : below;
+}
+
 const text = (row: Row, key: string) => typeof row[key] === "string" ? row[key] as string : "";
 
 export function AccessRequestsSection({ catalog, viewerRole, canReview }: { catalog: RoleCatalog; viewerRole: string; canReview: boolean }) {
@@ -37,15 +59,25 @@ export function AccessRequestsSection({ catalog, viewerRole, canReview }: { cata
     targetIsOwner: false, targetAccountIds: [] };
   const [selected, select] = useState<Row | null>(null);
   const [role, setRole] = useState("");
+  const [accountId, setAccountId] = useState("");
+  const [accountRole, setAccountRole] = useState("");
+  const accounts = useAccountOptionsFeed(Boolean(selected)).accounts;
+  const accountAccess = useAccountAccess(accountId).value;
+  const givable = useMemo(() => rolesTheReviewerMayGive(accountAccess), [accountAccess]);
+  // A choice the chosen account no longer offers is not a choice.
+  const chosenRole = givable.includes(accountRole) ? accountRole : "";
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [result, setResult] = useState<Awaited<ReturnType<IdentityAdminClient["reviewAccessRequest"]>> | null>(null);
   const review = async (decision: "approve" | "reject") => {
-    if (!selected || !client || !canReview || busy) return;
+    if (!selected || !client || !canReview || busy || (decision === "approve" && !(accountId && chosenRole))) return;
     setBusy(true); setError("");
     try {
-      setResult(await client.reviewAccessRequest(text(selected, "id"), decision, role, note));
+      // A rejection names no account; an approval names the one chosen and its role.
+      setResult(decision === "approve"
+        ? await client.reviewAccessRequest(text(selected, "id"), decision, role, note, {}, { accountId, accountRole: chosenRole })
+        : await client.reviewAccessRequest(text(selected, "id"), decision, role, note));
       requests.reseed();
     } catch (err) { setError(err instanceof Error ? err.message : String(err)); }
     finally { setBusy(false); }
@@ -64,6 +96,13 @@ export function AccessRequestsSection({ catalog, viewerRole, canReview }: { cata
           <option value="">Use internal team defaults</option>
           {catalog.roles.map(rung => <option key={rung.slug} value={rung.slug} disabled={Boolean(rungRefusal(rung, assignContext))} title={rungSentence(rungRefusal(rung, assignContext))}>{rung.name}</option>)}
         </Select></Field>
+        <Field label="Account to join"><AccountPicker id="access-request-account" label="Account to join" required requiredLabel="Choose an account" accounts={accounts}
+          value={accountId} onChange={next => { setAccountId(next); setAccountRole(""); }} /></Field>
+        {accountId && accountAccess && givable.length === 0 ? <Notice tone="info" sentence="You cannot invite anyone into this account." /> : null}
+        {accountId && givable.length > 0 ? <Field label="Role in the account"><Select id="access-request-account-role" label="Role in the account" value={chosenRole} onChange={setAccountRole}>
+          <option value="" disabled>Choose a role</option>
+          {givable.map(value => <option key={value} value={value}>{roleDisplayName(value)}</option>)}
+        </Select></Field> : null}
         <Field label="Review note"><Input id="access-request-note" label="Review note" value={note} onChange={setNote} placeholder="Required when rejecting" /></Field>
       </>}
       {!client ? <Notice tone="warn" sentence="Reconnect to review this request." /> : null}
@@ -72,7 +111,7 @@ export function AccessRequestsSection({ catalog, viewerRole, canReview }: { cata
     <ActionBar state={busy ? "Saving review" : result ? "Reviewed" : "Awaiting review"} tone={busy ? "busy" : "none"}
       acts={busy ? [] : [{ label: "Back", text: true, onAct: () => select(null) }, ...(result || !client || !canReview ? [] : [
         ...(note.trim() ? [{ label: "Reject", text: true, onAct: () => { void review("reject"); } }] : []),
-        { label: "Approve and invite", tone: "primary" as const, onAct: () => { void review("approve"); } },
+        ...(accountId && chosenRole ? [{ label: "Approve and invite", tone: "primary" as const, onAct: () => { void review("approve"); } }] : []),
       ])]} />
   </div>;
   return <div className="os-settings">
@@ -84,7 +123,7 @@ export function AccessRequestsSection({ catalog, viewerRole, canReview }: { cata
       label="Pending access requests" emptyText={needle ? "No access requests match." : "No access requests waiting for review."}
       renderRow={(row, tick) => <RecordRow name={text(row, "name") || text(row, "email")} secondary={text(row, "name") ? text(row, "email") : undefined}
         state="Pending" stateExtra={tick === "added" ? <span className="os-livelist-tick">new</span> : null}
-        onOpen={() => { select(row); setRole(""); setNote(""); setError(""); setResult(null); }} />} />
+        onOpen={() => { select(row); setRole(""); setAccountId(""); setAccountRole(""); setNote(""); setError(""); setResult(null); }} />} />
     <LoadMore feed={requests} />
   </div>;
 }
