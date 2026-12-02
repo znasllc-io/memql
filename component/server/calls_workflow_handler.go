@@ -12,8 +12,20 @@ type CallsWorkflowService interface {
 	Invite(context.Context, calls.Session, calls.InviteRequest) (calls.InviteResult, error)
 }
 
+// CallsPrivateRoomService is the calls service's saved private rooms: a Callkey's own
+// signed-in session lists, saves and removes them (integrations/calls private_rooms.go).
+// Optional, as the resource watch is: an embedder without it answers the one 404.
+type CallsPrivateRoomService interface {
+	PrivateRoom(context.Context, calls.SiteRef, string, calls.PrivateRoomRequest) (calls.PrivateRoomResult, error)
+}
+
 // One narrow product route serves both human capabilities; it never dispatches
 // arbitrary engine actions. Machine credentials are accepted only on /agent.
+//
+// A PRIVATE ROOM REQUEST IS THE ROUTE'S FIFTH TYPED REQUEST, and not a new route (design
+// record memql-callkey 2026-12-01-private-rooms, "Routes and contracts"): exactly one of
+// the five is present in a body, the strict decoder refuses any other field, and the
+// service decides who may act. It rides the route's existing cap and its session check.
 func (h *callsHandler) serveWorkflow(w http.ResponseWriter, r *http.Request, c callsCall) {
 	svc, ok := h.svc.(CallsWorkflowService)
 	if !ok {
@@ -27,9 +39,10 @@ func (h *callsHandler) serveWorkflow(w http.ResponseWriter, r *http.Request, c c
 		ResourceWatch *struct {
 			Cursor string `json:"cursor"`
 		} `json:"resourceWatch,omitempty"`
-		Invitation *calls.InviteRequest   `json:"invitation,omitempty"`
-		Workflow   *calls.WorkflowRequest `json:"workflow,omitempty"`
-		Resource   *calls.ResourceRequest `json:"resource,omitempty"`
+		Invitation  *calls.InviteRequest      `json:"invitation,omitempty"`
+		Workflow    *calls.WorkflowRequest    `json:"workflow,omitempty"`
+		Resource    *calls.ResourceRequest    `json:"resource,omitempty"`
+		PrivateRoom *calls.PrivateRoomRequest `json:"privateRoom,omitempty"`
 	}
 	if !h.decode(w, r, c, &req) {
 		return
@@ -45,6 +58,9 @@ func (h *callsHandler) serveWorkflow(w http.ResponseWriter, r *http.Request, c c
 		count++
 	}
 	if req.ResourceWatch != nil {
+		count++
+	}
+	if req.PrivateRoom != nil {
 		count++
 	}
 	if count != 1 {
@@ -65,6 +81,13 @@ func (h *callsHandler) serveWorkflow(w http.ResponseWriter, r *http.Request, c c
 			return
 		}
 		result, err = watcher.WatchResources(r.Context(), c.session(), req.ResourceWatch.Cursor)
+	} else if req.PrivateRoom != nil {
+		rooms, available := h.svc.(CallsPrivateRoomService)
+		if !available {
+			h.refuse(w, c, errCallsNotHere, calls.JoinResult{})
+			return
+		}
+		result, err = rooms.PrivateRoom(r.Context(), c.site, c.cookie.token, *req.PrivateRoom)
 	} else if req.Invitation != nil {
 		result, err = svc.Invite(r.Context(), c.session(), *req.Invitation)
 	} else if req.Workflow != nil {

@@ -48,8 +48,11 @@ var stayingKinds = map[string]string{
 	"v1:calls:resourceState":      "signin",
 	"v1:calls:familyState":        "signin",
 	"v1:calls:bookingPage":        "signin",
-	"v1:calls:commerceState":      "signin",
-	"v1:calls:delegationState":    "signin",
+	// A saved private room names sources of this cluster's own library and is found by ids
+	// derived on this site; it stays with the Callkey's sign-in authority.
+	"v1:calls:privateRoom":     "signin",
+	"v1:calls:commerceState":   "signin",
+	"v1:calls:delegationState": "signin",
 	// Local simulated credit is bound to the originating key/site, never portable value.
 	"v1:calls:simulatedWalletEntry": "signin",
 	"v1:platform:siteAccessSession": "signin",

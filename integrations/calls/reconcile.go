@@ -254,9 +254,11 @@ func (s *Service) reconcileRoom(ctx context.Context, server MediaServer, backend
 		return s.closeFamily(ctx, hint, "family_supervision_ended")
 	}
 	switch plan.end {
-	case callrules.EndReasonHostLeft:
+	case callrules.EndReasonHostLeft, callrules.EndReasonOwnerLeft:
 		// People are in the call: its media room goes first, and a deletion that fails
-		// writes nothing, so the next pass tries again (host.go's file note).
+		// writes nothing, so the next pass tries again (host.go's file note). A private
+		// call whose last owner seat the pass just closed ends the same way, owner_left:
+		// a camera may still be connected, and endIfDue decides again from fresh rows.
 		if err := bounded(ctx, func(ctx context.Context) error { return backend.DeleteRoom(ctx, hint.MediaRoom) }); err != nil {
 			return err
 		}
@@ -413,6 +415,12 @@ func (s *Service) reconcileGatedObserved(ctx context.Context, server MediaServer
 	}
 	for _, participant := range present {
 		if !inCall[participant.Identity] {
+			// The one exemption is the processing worker's sampler under a live lease. IN A
+			// PRIVATE CALL NOTHING WITHOUT A SEAT STAYS (the record's never table, row 19):
+			// processingSampler answers no for one whatever its journal holds, because a
+			// private call is never eligible for processing (processingRoomEligible), and
+			// that one rule is what this pass, the media server's events and the signalling
+			// guard all ask.
 			sampler, e := s.processingSampler(fresh, *room, participant.Identity)
 			if e != nil {
 				return reconcilePlan{}, e
@@ -447,6 +455,21 @@ func (s *Service) reconcileGatedObserved(ctx context.Context, server MediaServer
 		if v, err = s.viewAgain(fresh, v); err != nil {
 			return reconcilePlan{}, err
 		}
+	}
+
+	// A PRIVATE CALL HAS NO STEP 4 AND ITS OWN STEP 5 (private_visit.go's file note). It
+	// is open only while an owner seat is in it or still waits for a media seat: nothing
+	// counts down, nobody takes it over, and a camera's seat does not keep it open, which
+	// the empty rule below would let it do. The seats this pass closed in step 1 are
+	// already written, a dropped connection only after it stayed gone for a pass
+	// lifetime, so this is the existing reconcile rule applied to an owner seat. The end
+	// is written in the second gated phase, after the media room is deleted outside the
+	// gates (reconcileRoom, endIfDue), because a camera may still be connected.
+	if v.room.private() {
+		if !v.privateOwnerPresent(now) {
+			plan.end = callrules.EndReasonOwnerLeft
+		}
+		return plan, nil
 	}
 
 	// 4. The host.
@@ -551,6 +574,15 @@ func (s *Service) endIfDue(ctx context.Context, hint roomRow) (bool, error) {
 	v, err := s.viewRoom(fresh, *room)
 	if err != nil {
 		return false, err
+	}
+	// A private call's second phase asks its one question again, from the rows as they
+	// stand: an owner who came back between the two phases keeps the call, and finds the
+	// media room opened again by the next pass they ask for (service.go ensureMediaRoom).
+	if room.private() {
+		if v.privateOwnerPresent(now) {
+			return false, nil
+		}
+		return true, s.endRows(fresh, v, callrules.EndReasonOwnerLeft, now)
 	}
 	empty, err := s.endsEmpty(fresh, v, now)
 	if err != nil {

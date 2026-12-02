@@ -90,6 +90,12 @@ func (s *Service) Account(ctx context.Context, site callrules.SiteRef, token str
 		}
 		return s.accountCommerce(ctx, site, token, req)
 	}
+	// A quote that names a private room names it IN PLACE OF a configuration, and is
+	// judged by its own rule before the general one, so that naming both is told apart
+	// from a malformed request (private_visit.go quotePrivateRoom).
+	if req.Action == "quote_call" && req.PrivateRoomID != "" {
+		return s.quotePrivateRoom(ctx, site, token, req)
+	}
 	if !validAccountRequest(req) {
 		return callrules.AccountResult{}, callrules.ErrInvalid
 	}
@@ -141,7 +147,8 @@ func (s *Service) Account(ctx context.Context, site callrules.SiteRef, token str
 }
 
 func validAccountRequest(r callrules.AccountRequest) bool {
-	if r.OperationID != "" || r.Outcome != "" || r.TesterCode != "" || r.AdultDeclared || r.TermsAccepted || r.SaveMethod {
+	// Only quote_call names a private room, and Account answers that before it gets here.
+	if r.OperationID != "" || r.Outcome != "" || r.TesterCode != "" || r.AdultDeclared || r.TermsAccepted || r.SaveMethod || r.PrivateRoomID != "" {
 		return false
 	}
 	if r.Action == "quote_call" {
@@ -185,7 +192,9 @@ func (s *Service) accountBase(ctx context.Context, site callrules.SiteRef) (call
 	// Design 2026-11-29-transcripts section 1: transcription is offered exactly
 	// where Insights is and the site's processing switch is on.
 	return callrules.AccountResult{Capabilities: callrules.AccountCapabilities{Reports: reportCapabilities(policy), FamilyMode: s.familyCapability(), Insights: insights, Transcription: insights && policy.ProcessingEnabled,
-		Resources: policy.SimulatedFunding && policy.CallConfiguration && s.commerceConfig().admission(s.now()) == nil, Passkeys: true, RequirePasskeys: policy.RequirePasskeys, Payments: false, SimulatedFunding: policy.SimulatedFunding, CallConfiguration: policy.SimulatedFunding && policy.CallConfiguration, UsagePreview: policy.SimulatedFunding && policy.UsagePreview}, Credentials: []callrules.AccountCredential{}}, err
+		// A visit is a configured call, so private rooms are offered only where those are.
+		PrivateRooms: policy.PrivateRooms && policy.SimulatedFunding && policy.CallConfiguration,
+		Resources:    policy.SimulatedFunding && policy.CallConfiguration && s.commerceConfig().admission(s.now()) == nil, Passkeys: true, RequirePasskeys: policy.RequirePasskeys, Payments: false, SimulatedFunding: policy.SimulatedFunding, CallConfiguration: policy.SimulatedFunding && policy.CallConfiguration, UsagePreview: policy.SimulatedFunding && policy.UsagePreview}, Credentials: []callrules.AccountCredential{}}, err
 }
 func (s *Service) accountSnapshot(ctx context.Context, site callrules.SiteRef, token string) (callrules.AccountResult, error) {
 	out, err := s.accountBase(ctx, site)

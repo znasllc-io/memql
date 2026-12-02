@@ -926,6 +926,9 @@ type CallsPolicySetArgs struct {
 	// Operator opt-in for trusted processing in consented, configured Insights calls; no family processing.
 	ProcessingEnabled    int
 	ProcessingEnabledSet bool // set true to send an explicit zero; nonzero values are always sent
+	// Operator opt-in for private rooms, saved monitoring rooms only their own signed-in Callkey enters: 0 disabled by default, 1 enabled. Needs simulatedFunding and callConfiguration. Turn it on only once every replica runs a version that knows private rooms.
+	PrivateRooms    int
+	PrivateRoomsSet bool // set true to send an explicit zero; nonzero values are always sent
 	// Operator opt-in for configured local simulated prepaid rooms. Requires simulatedFunding; never real payment authority.
 	CallConfiguration    int
 	CallConfigurationSet bool // set true to send an explicit zero; nonzero values are always sent
@@ -1005,6 +1008,13 @@ func CallsPolicySetBuild(args CallsPolicySetArgs) string {
 		}
 		b.WriteString("processingEnabled: ")
 		b.WriteString(fmt.Sprintf("%v", args.ProcessingEnabled))
+	}
+	if args.PrivateRoomsSet || args.PrivateRooms != 0 {
+		if b.Len() > 23 {
+			b.WriteString(", ")
+		}
+		b.WriteString("privateRooms: ")
+		b.WriteString(fmt.Sprintf("%v", args.PrivateRooms))
 	}
 	if args.CallConfigurationSet || args.CallConfiguration != 0 {
 		if b.Len() > 23 {

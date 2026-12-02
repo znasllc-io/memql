@@ -20,6 +20,13 @@ func agentGuestRoomAllowed(d *delegationRow, r *roomRow, now time.Time) error {
 	if r == nil || !r.open() {
 		return callrules.ErrNotFound
 	}
+	// NO GUEST AGENT ASKS TO JOIN A PRIVATE CALL. It has no guest link for a request or a
+	// join to present, so no link ever finds one; this refuses by the call's own mode as
+	// well, with the miss a link that opens nothing gets, before a review request could be
+	// recorded for a host who would then be asked about it (private_visit.go's file note).
+	if r.private() {
+		return callrules.ErrNotFound
+	}
 	if !r.bounded() {
 		return accountRefusal("agent_guest_requires_configured_call")
 	}

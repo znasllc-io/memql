@@ -279,6 +279,8 @@ func (s *Service) participantGated(ctx context.Context, hint roomRow, ev mediaEv
 		return "", meterErr
 	}
 	room = &metered
+	// A private call exempts no identity without a seat: processingSampler answers no
+	// for one (reconcile.go's step 2 says why).
 	if seat == nil && room.open() {
 		sampler, e := s.processingSampler(fresh, *room, ev.Identity)
 		if e != nil {
@@ -446,6 +448,19 @@ func (s *Service) roomFinished(ctx context.Context, hint roomRow) (string, error
 	v, err := s.viewRoom(fresh, *room)
 	if err != nil {
 		return "", err
+	}
+	// A private call follows its own rule here too: the media server closing the room
+	// ends it only when no owner seat is in it by the rows' account, and then owner_left.
+	// An owner seat the rows still hold, a dropped connection for one, keeps the call, and
+	// the next pass that seat asks for opens the media room again.
+	if room.private() {
+		if v.privateOwnerPresent(now) {
+			return outcomeIgnored, nil
+		}
+		if err := s.endRows(fresh, v, callrules.EndReasonOwnerLeft, now); err != nil {
+			return "", err
+		}
+		return outcomeEnded, nil
 	}
 	ends, err := s.endsEmpty(fresh, v, now)
 	if err != nil || !ends {

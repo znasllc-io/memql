@@ -111,6 +111,16 @@ func (s *Service) Resource(ctx context.Context, site callrules.SiteRef, token st
 	if err = s.resourceDelegationAllowed(fresh, h, req, host.room); err != nil {
 		return empty, err
 	}
+	// IN A PRIVATE CALL A CAMERA IS STARTED ONLY BY THE ROOM'S OWN SIGNED-IN CALLKEY, FROM
+	// AN OWNER SEAT, AND ONLY WHEN IT IS ONE OF THE ROOM'S SAVED CAMERAS (private_visit.go
+	// privateSourceAllowed). startResource asks this where the seat is written; it is asked
+	// here as well because a switch stops the camera that is live before it starts the
+	// next one, and a switch the rule refuses must stop nothing.
+	if (req.Action == "start" || req.Action == "switch") && host.room.private() {
+		if err = s.privateSourceAllowed(fresh, h, host.room, req.ResourceID); err != nil {
+			return empty, err
+		}
+	}
 	source := resourceSource(d, req.ResourceID)
 	switch req.Action {
 	case "list", "status":
@@ -283,6 +293,16 @@ func (s *Service) resourceStartChecks(ctx context.Context, h keyHolder, d *resou
 
 func (s *Service) startResource(ctx context.Context, h keyHolder, d *resourceRow, room roomRow, req callrules.ResourceRequest) (callrules.ResourceResult, error) {
 	var empty callrules.ResourceResult
+	// A SOURCE'S SEAT IS THE THIRD PLACE A SEAT IS WRITTEN, so a private call asks its
+	// seat rule here, before DecideJoin and before the lease or the seat is written
+	// (callrules.DecidePrivateSeat, through privateSourceAllowed). Both callers hold the
+	// Callkey's, the room's and the server's gates and pass rows read fresh under them:
+	// the direct start, and a switch's continuation after the old lease is revoked.
+	if room.private() {
+		if err := s.privateSourceAllowed(ctx, h, room, req.ResourceID); err != nil {
+			return empty, err
+		}
+	}
 	source, prior, err := s.resourceStartChecks(ctx, h, d, room, req)
 	if err != nil {
 		return empty, err

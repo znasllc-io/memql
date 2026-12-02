@@ -38,6 +38,9 @@ type AccountRequest struct {
 	AmountCents      int64                 `json:"amountCents,omitempty"`
 	Plan             string                `json:"plan,omitempty"`
 	IdempotencyKey   string                `json:"idempotencyKey,omitempty"`
+	// PrivateRoomID names a saved private room on quote_call, in place of a
+	// configuration: the engine works the visit's configuration out from the room.
+	PrivateRoomID string `json:"privateRoomId,omitempty"`
 }
 
 // A missing field preserves the current preference. An empty name clears it.
@@ -53,7 +56,10 @@ type AccountCapabilities struct {
 	Resources  bool               `json:"resources"`
 	Insights   bool               `json:"insights"`
 	// Transcription: Insights is offered and the site's processing switch is on.
-	Transcription     bool `json:"transcription"`
+	Transcription bool `json:"transcription"`
+	// PrivateRooms: the site's privateRooms switch is on and configured calls are
+	// offered, so a signed-in Callkey can save a private room and open a visit of it.
+	PrivateRooms      bool `json:"privateRooms"`
 	CallConfiguration bool `json:"callConfiguration"`
 	Passkeys          bool `json:"passkeys"`
 	RequirePasskeys   bool `json:"requirePasskeys"`

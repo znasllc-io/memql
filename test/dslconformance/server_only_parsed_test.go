@@ -268,6 +268,12 @@ func TestServerOnlyParsedSetMatchesTheTree(t *testing.T) {
 		// is shared by its host accounts and cannot distinguish their booking pages.
 		{Path: "calls/queries.memql", Name: "callsBookingPageById"}:   true,
 		{Path: "calls/mutations.memql", Name: "saveCallsBookingPage"}: true,
+		// A saved private room is its Callkey holder's, and every Callkey of a site writes
+		// as the one site owner, so the row's owner cannot tell one holder's rooms from
+		// another's. The native check is a person's own signed-in session of the room's
+		// Callkey (integrations/calls private_rooms.go), which no caller term can express.
+		{Path: "calls/queries.memql", Name: "callsPrivateRoomById"}:   true,
+		{Path: "calls/mutations.memql", Name: "saveCallsPrivateRoom"}: true,
 		// A borrowed owner is not an occupied room host or delegated source owner.
 		// Native checks bind runs, private instructions and media lease secrets to
 		// the current site/session/grant; caller row ownership alone cannot do so.

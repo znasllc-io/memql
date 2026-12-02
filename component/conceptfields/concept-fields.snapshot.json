@@ -1223,6 +1223,7 @@
         "maxUpcomingScheduled",
         "ownerUserId",
         "passTtl",
+        "privateRooms",
         "processingEnabled",
         "queueEntryTtl",
         "queuePoll",
@@ -1239,6 +1240,36 @@
         "ownerUserId",
         "siteId"
       ]
+    },
+    {
+      "concept": "v1:calls:privateRoom",
+      "file": "calls/concepts.memql",
+      "fields": [
+        "accountId",
+        "keyId",
+        "kind",
+        "ownerUserId",
+        "siteId",
+        "stateData",
+        "status"
+      ],
+      "required": [
+        "keyId",
+        "kind",
+        "ownerUserId",
+        "siteId",
+        "stateData"
+      ],
+      "enums": {
+        "kind": [
+          "index",
+          "room"
+        ],
+        "status": [
+          "active",
+          "removed"
+        ]
+      }
     },
     {
       "concept": "v1:calls:processingRate",
@@ -1438,6 +1469,7 @@
         "openedAt",
         "originalHostKind",
         "ownerUserId",
+        "privateRoomId",
         "scheduledCallId",
         "shareSeatId",
         "shareStartedAt",

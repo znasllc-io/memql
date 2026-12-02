@@ -25,9 +25,13 @@ const (
 // Policy carries every limit the rules consult. It is a value, not a global,
 // so a deployment can override it and a test can pin it.
 type Policy struct {
-	ReportsEnabled       bool
-	ReportMetadataDays   int
-	ProcessingEnabled    bool
+	ReportsEnabled     bool
+	ReportMetadataDays int
+	ProcessingEnabled  bool
+	// PrivateRooms is the deployable's switch for private rooms (private_room.go). Off by
+	// default: an operator turns it on once every replica runs a version that knows the
+	// closures, because an older replica would treat a private call as a locked one.
+	PrivateRooms         bool
 	RequirePasskeys      bool
 	SimulatedFunding     bool
 	UsagePreview         bool
@@ -179,13 +183,16 @@ type Confirmation struct {
 	Transcript        string `json:"transcript,omitempty"`
 }
 
-// JoinBody names a call by one invitation, an account-owned history entry, or
-// the session's current seat. HistoryID is a lookup, never a bearer capability.
+// JoinBody names a call by one invitation, an account-owned history entry, a saved
+// private room, or the session's current seat. HistoryID and PrivateRoomID are lookups,
+// never bearer capabilities: a private room's open visit is joined by its owner's own
+// signed-in session and by nothing else (private_room.go).
 type JoinBody struct {
 	FamilyInvitationID                string
 	Family                            bool
 	FamilyToken                       string
 	Token, HostToken, HistoryID, Name string
+	PrivateRoomID                     string
 	Confirm                           Confirmation
 }
 
@@ -209,12 +216,18 @@ type StartResult struct {
 
 // StartBody is what a host starts a call with: the host's display name and
 // the confirmation every seat records.
+//
+// PrivateRoomID names the saved private room a visit is opened from, with the quote made
+// for it (private_room.go). Its JSON name is fixed and it is omitted when empty, for
+// Confirmation.Transcript's reason: a configured start's request digest
+// (configuredRequestDigest) is unchanged for every start that names no room.
 type StartBody struct {
 	QuoteID        string
 	IdempotencyKey string
 	Title          string
 	Name           string
 	Confirm        Confirmation
+	PrivateRoomID  string `json:"privateRoomId,omitempty"`
 }
 
 // ScheduleRequest books a call: when it starts, how many minutes it is booked

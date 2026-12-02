@@ -139,12 +139,13 @@ mutation room createCallsRoom {
     scheduledCallId  string
     guestDigest  string @maxLength(64) @pattern("^[0-9a-f]{64}$")
     hostDigest  string @maxLength(64) @pattern("^[0-9a-f]{64}$")
+    privateRoomId  string
     openedAt  datetime
     joinWindowStartedAt  datetime
     joinWindowCount  int
   }
   insert {
-    accept { originalHostKind, messageProtocol, usageConfig, usageOperation, usageDigest, usageReservedCents, usageMeter, usageCostCents, fundingMode, fundingPassId, fundingStartedAt, fundingDeadline, fundingMaxPeople, historyPending, title, siteId, deployable, keyId, mediaServerId, mediaRoom, locked, hostSeatId, scheduledCallId, guestDigest, hostDigest, openedAt, joinWindowStartedAt, joinWindowCount }
+    accept { originalHostKind, messageProtocol, usageConfig, usageOperation, usageDigest, usageReservedCents, usageMeter, usageCostCents, fundingMode, fundingPassId, fundingStartedAt, fundingDeadline, fundingMaxPeople, historyPending, title, siteId, deployable, keyId, mediaServerId, mediaRoom, locked, hostSeatId, scheduledCallId, guestDigest, hostDigest, privateRoomId, openedAt, joinWindowStartedAt, joinWindowCount }
     stamp {
       id: args.roomId
       ownerUserId: actor.userId
@@ -444,6 +445,7 @@ mutation policy createCallsPolicy {
     reportsEnabled int
     reportMetadataDays int
     processingEnabled int
+    privateRooms int
   callConfiguration int
     usagePreview int
     simulatedFunding int
@@ -461,7 +463,7 @@ mutation policy createCallsPolicy {
     queuePoll  int
   }
   insert {
-    accept { siteId, reportsEnabled, reportMetadataDays, processingEnabled, callConfiguration, usagePreview, simulatedFunding, requirePasskeys, maxPeople, maxAgents, roomJoinsPerMinute, maxUpcomingScheduled, guestInactiveDays, maxScheduledMinutes, hostLeftGrace, passTtl, scheduleHorizon, queueEntryTtl, queuePoll }
+    accept { siteId, reportsEnabled, reportMetadataDays, processingEnabled, privateRooms, callConfiguration, usagePreview, simulatedFunding, requirePasskeys, maxPeople, maxAgents, roomJoinsPerMinute, maxUpcomingScheduled, guestInactiveDays, maxScheduledMinutes, hostLeftGrace, passTtl, scheduleHorizon, queueEntryTtl, queuePoll }
     stamp {
       id: args.policyId
       ownerUserId: actor.userId
@@ -479,6 +481,7 @@ mutation policy updateCallsPolicy {
     reportsEnabled int
     reportMetadataDays int
     processingEnabled int
+    privateRooms int
   callConfiguration int
     usagePreview int
     simulatedFunding int
@@ -496,7 +499,7 @@ mutation policy updateCallsPolicy {
     queuePoll  int
   }
   update {
-    accept { reportsEnabled, reportMetadataDays, processingEnabled, callConfiguration, usagePreview, simulatedFunding, requirePasskeys, maxPeople, maxAgents, roomJoinsPerMinute, maxUpcomingScheduled, guestInactiveDays, maxScheduledMinutes, hostLeftGrace, passTtl, scheduleHorizon, queueEntryTtl, queuePoll }
+    accept { reportsEnabled, reportMetadataDays, processingEnabled, privateRooms, callConfiguration, usagePreview, simulatedFunding, requirePasskeys, maxPeople, maxAgents, roomJoinsPerMinute, maxUpcomingScheduled, guestInactiveDays, maxScheduledMinutes, hostLeftGrace, passTtl, scheduleHorizon, queueEntryTtl, queuePoll }
     stamp {
       id: args.policyId
       createdAt: args.versionTime ?? now
@@ -1274,5 +1277,25 @@ mutation bookingPage saveCallsBookingPage {
  insert {
   accept { siteId, keyId, settingsData }
   stamp { id: args.pageId, ownerUserId: actor.userId, createdAt: args.versionTime }
+ }
+}
+
+
+/// Fenced native write of one saved private room, or of a Callkey's list of them: a whole new version each time, as the other native journals are written. actor.userId scoping is not the fix: only a person's own signed-in Callkey session, checked natively, reaches this construct, and what @serverOnly withholds is the WIRE.
+@actor
+@serverOnly
+mutation privateRoom saveCallsPrivateRoom {
+ args {
+  rowId string!
+  versionTime datetime!
+  siteId string!
+  keyId string!
+  kind string!
+  status string!
+  stateData string!
+ }
+ insert {
+  accept { siteId, keyId, kind, status, stateData }
+  stamp { id: args.rowId, ownerUserId: actor.userId, createdAt: args.versionTime }
  }
 }

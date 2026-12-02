@@ -19,6 +19,10 @@ type CallConfiguration struct {
 }
 type CallQuote struct {
 	CallConfiguration
+	// PrivateRoomID names the saved private room a quote was made for, and is absent on
+	// every other quote. Such a quote starts a visit of that room and nothing else: it
+	// books nothing and no agent starts with it.
+	PrivateRoomID             string    `json:"privateRoomId,omitempty"`
 	QuoteID                   string    `json:"quoteId"`
 	RateMicroDollarsPerMinute int64     `json:"rateMicroDollarsPerMinute"`
 	MaxCostCents              int64     `json:"maxCostCents"`

@@ -1245,3 +1245,15 @@ query scheduledCall callsPendingCalendarDeliveries {
   paginate 20
   shape callsScheduledCallFull
 }
+
+
+/// One saved private room, or a Callkey's list of them, by id. actor.userId scoping is not the fix: the native private room authority and internal origin are mandatory, and a room's own key is checked against the session that asks.
+@serverOnly
+@actor
+@cache(0)
+query privateRoom callsPrivateRoomById {
+ args { id string! }
+ filter row => row.id == args.id && (row.ownerUserId == actor.userId || actor.isClusterOwner == true)
+ paginate 1
+ shape callsPrivateRoomFull
+}

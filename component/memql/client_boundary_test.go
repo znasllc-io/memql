@@ -236,7 +236,7 @@ func TestTheRowsThatFollowAnOrganizationRowAreClassified(t *testing.T) {
 		"agentAdmissionState", "agentPortrait", "bookingPage", "commerceState", "credential",
 		"delegationState", "familyState", "history", "historyReceipt", "historySync",
 		"invitationBudget", "invitationLink", "invitationReceipt", "key", "mediaSignalState",
-		"messageReceipt", "observationState", "policy", "processingRate", "processingReceipt",
+		"messageReceipt", "observationState", "policy", "privateRoom", "processingRate", "processingReceipt",
 		"processingState", "queueEntry", "reportAccessAudit", "reportCase", "resourceState",
 		"room", "scheduledCall", "seat", "session", "simulatedWalletEntry", "transcriptDelivery",
 		"transcriptSegment", "transcriptState", "workflowQuestion", "workflowState",

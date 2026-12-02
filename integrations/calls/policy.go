@@ -60,6 +60,15 @@ var policyFields = []policyField{
 		}
 		return 0
 	}, func(p *callrules.Policy, v int) { p.ProcessingEnabled = v == 1 }},
+	// privateRooms is a deployable's switch for private rooms (private_rooms.go): off until
+	// an operator turns it on, which is what keeps a replica that predates them from ever
+	// meeting a private call (design record 2026-12-01-private-rooms, never table row 18).
+	{"privateRooms", false, 0, 1, func(p callrules.Policy) int {
+		if p.PrivateRooms {
+			return 1
+		}
+		return 0
+	}, func(p *callrules.Policy, v int) { p.PrivateRooms = v == 1 }},
 	{"guestInactiveDays", false, 30, 365, func(p callrules.Policy) int { return p.GuestInactiveDays }, func(p *callrules.Policy, v int) { p.GuestInactiveDays = v }},
 	{"callConfiguration", false, 0, 1, func(p callrules.Policy) int {
 		if p.CallConfiguration {

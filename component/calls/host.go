@@ -107,6 +107,9 @@ type SeatCall struct {
 	// transcript (TranscriptCallStatus); nil in a call that is not transcribed, and for a
 	// seat with no Callkey, which has no history entry to name.
 	Transcript *TranscriptCallStatus
+	// PrivateRoom is what a seat in a private call is told about its room
+	// (PrivateRoomCall); nil in every other call.
+	PrivateRoom *PrivateRoomCall
 }
 
 // The host controls (design section 7.7, "Host controls"). Each is stable: a client

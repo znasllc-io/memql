@@ -345,6 +345,9 @@ A call's room records why it ended (`endReason`):
 - **`allowance_exhausted`**: a simulated-funded room reached its persisted time
   ceiling. The original sponsor stays fixed; an unrelated key holder does not
   automatically take over that room or reset its allowance.
+- **`owner_left`**: a [private room](#private-rooms)'s visit, when its last owner seat
+  left. It ends at once, with no grace and no countdown
+  ([How a visit ends](#how-a-visit-ends)).
 
 **A booked call is its host's until its booked end.** A host who opens it early to check
 it and leaves is counted from the booked start, so the call never ends before it begins.
@@ -568,6 +571,7 @@ deployable's rows belong to the deployable's owner.
 | `v1:calls:invitationReceipt` | call and normalized recipient, identified by keyed digest: send state and message fingerprint; or one part of a transcript email (call, Callkey and part): send state and a fingerprint of the part's identity, never of its words, deleted with the transcript 30 days after the call; no raw address, link or words |
 | `v1:calls:invitationBudget` | site and kind of mail: minute/day attempt counters, one row for invitations and booking confirmations, one for transcript emails |
 | `v1:calls:invitationLink` | room that has recovered invitations: guest alias digest and immutable site/owner/room binding; no raw token |
+| `v1:calls:privateRoom` | saved [private room](#private-rooms): its name, camera ids, visit length and revision, no secret; and one row per Callkey listing its rooms. A visit's `v1:calls:room` row names its saved room (`privateRoomId`) |
 
 The key pepper and the media server's two key pairs are sealed global secrets
 (`calls.key-pepper`, `calls.media.bootstrap`, `calls.media.webhook`). Captured invitation
@@ -738,11 +742,11 @@ all, so a page must not assume a JSON body on a `5xx`.
 |---|---|---|
 | `POST /unlock` | `{"key"}` | the key's session, and sets the cookie |
 | `GET /session` | nothing | what the cookie holds; to a seat in an open call, whether it hosts it and, while the countdown runs, when the call ends; to a host, the roster too |
-| `POST /start` | `{"name", "confirm", "title"?}` | `{"call": {"id", "guestToken", "hostToken"}, "join"}` |
+| `POST /start` | `{"name", "confirm", "title"?}`; for a [private room](#private-rooms), `{"privateRoomId", "quoteId", "idempotencyKey", "name", "confirm"}` | `{"call": {"id", "guestToken", "hostToken"}, "join"}`; a private room's visit answers `{"call": {"id"}, "join"}` and no token |
 | `POST /schedule` | `{"start", "minutes", "title"}` | the booking: `id`, `start`, `end`, `title`, `guestToken`, `hostToken`, `guestLink`, `hostLink`, `ics` |
 | `POST /reschedule` | `{"id", "start", "minutes", "title"}` | the booking, with new links |
 | `POST /cancel` | `{"id"}` | `204` |
-| `POST /join` | one of `{"token"}`, `{"hostToken"}` or authenticated `{"historyId"}`, with `"name"` and `"confirm"`; none, to rejoin on the session's current seat | a join, and the cookie of a new session |
+| `POST /join` | one of `{"token"}`, `{"hostToken"}`, authenticated `{"historyId"}` or authenticated `{"privateRoomId"}` (the owner's other device, [private rooms](#private-rooms)), with `"name"` and `"confirm"`; none, to rejoin on the session's current seat | a join, and the cookie of a new session |
 | `GET /queue` | nothing | a join: a waiter's poll, or a fresh pass for a seat already in |
 | `POST /host` | `{"action", "seat"}` | `204` |
 | `POST /leave` | `{}` (legacy), or `{ "leaveToken", "idempotencyKey", "mode"? }` | `204`: leave this admission; host mode optionally commits the room policy |
@@ -810,6 +814,8 @@ switch on:
 | 413, 415 | `too_large`, `not_json` | a body over the route's cap, a POST that is not JSON |
 | 429 | `limited` | the room's join attempts for this minute, or one of the edge's budgets, with when to ask again |
 | 502 | `failed` | anything else, which the bff logs with the route and the deployable |
+
+A private room adds reasons of its own, listed in [its refusals](#refusals).
 
 The bff serves the routes at `/calls/*` and answers only what the edge forwards: the edge
 stamps the deployable and its owner, and the bff reads the deployable again under that
@@ -1551,6 +1557,9 @@ reaches it.
 ## Known limits
 
 - One media server per installation, and calls are not moved between servers.
+- Private rooms are built for their owner alone, in the engine: no room code, no guest,
+  no agent entry, no camera kept online from elsewhere, and no client page yet
+  ([Known limits of this step](#known-limits-of-this-step)).
 - No operation drains or removes a media server. A media server's row has a state
   (`active`, `draining`, `removed`), but only the boot that records the server writes it,
   as `active`, so a server leaves service by being [drained](#draining-a-server) by hand. A
@@ -2497,6 +2506,336 @@ hourly passes; a pass that outlasts its 30-second cursor claim can overlap anoth
 which the room gate makes harmless, and the slower pass's cursor save then changes nothing,
 because its claim's generation no longer matches: the cursor stays where the other pass left
 it, and nothing reports the lost save.
+
+## Private rooms
+
+A private room is a saved room that only its owner enters: a name, up to eight cameras
+from the Callkey's own source library, and how long a visit lasts. It has no link, nobody
+waits to be let in, and it is open only while its owner is in it. The design record is
+`docs/design/2026-12-01-private-rooms.md` in the Callkey client repository.
+
+This section describes the record's **first build step, in the engine: the room for its
+owner alone**. The record's later steps are not built. There is **no room code and no
+guest, no connector that keeps a camera online from somewhere else, no renewal of a
+camera's lease, no agent entry and no still-image connection**, and no client page sends
+these bodies yet.
+
+### Turning private rooms on
+
+Off on every deployable until an operator turns the switch on:
+
+```
+builtin callsPolicySet(siteId: "<deployable>", privateRooms: 1)
+```
+
+- A visit of a private room is a [configured metered call](#configured-metered-simulation),
+  so a deployable also needs `simulatedFunding: 1` and `callConfiguration: 1`. The account
+  snapshot offers private rooms as `capabilities.privateRooms`, true only when all three
+  switches are on.
+- **Turn the switch on only once every replica runs a version that has private rooms**
+  (see [Rolling updates and rolling back](#rolling-updates-and-rolling-back)).
+- With the switch off no room is listed, saved, removed or quoted
+  (`403` `private_rooms_disabled`, the same answer whoever asks), and no visit is opened
+  or newly entered. A visit that is open when the switch is turned off stays open with
+  every closure below, since they read the call's own mark; the owner seat already in it
+  still reconnects, no other device enters, and it ends by its own rule
+  (`TestPrivateRow18OffUntilTurnedOn`).
+
+### A saved room
+
+A saved room is a definition and nothing else. It holds no media room, no seat and no
+reserve, so it costs nothing while it is closed. Only **a person's own account session
+of the Callkey** reads or changes it: a Passkey sign-in or the linked MemQL account.
+A typed key's session, a link's session and a request made through an agent's grant are
+refused: `403` `passkey_required`, or the refusal such a session already gets, since a
+Callkey that has a Passkey honours no session without one.
+
+The requests ride `POST /_memql/calls/workflows`, as one more typed request beside
+`workflow`, `resource`, `resourceWatch` and `invitation`. A body holds exactly one of
+them, needs the session cookie, and is read under the route's 128 KiB cap.
+
+| Request | Does |
+|---|---|
+| `{"privateRoom": {"action": "list"}}` | answers the Callkey's rooms |
+| `{"privateRoom": {"action": "save", "requestId": "<id>", "room": {...}}}` | makes a room |
+| `{"privateRoom": {"action": "save", "id": "<room>", "expectedRevision": 2, "room": {...}}}` | changes a room |
+| `{"privateRoom": {"action": "remove", "id": "<room>", "expectedRevision": 2}}` | removes a room |
+
+`room` is `{"name", "cameras", "visitMinutes", "access", "insights"}`:
+
+- **`name`**: 1 to 64 characters once trimmed, with no control character. It is the
+  title of the room's visits.
+- **`cameras`**: at most eight ids of sources in the Callkey's own library
+  ([resource publication](#skills-workflow-controls-and-resource-publication)), each
+  named once, in the order the owner wants them listed. A source that is not in the
+  library is refused (`private_room_camera`). A camera is named by its id and nothing
+  else: no camera address, password or pull URL is taken here or anywhere.
+- **`visitMinutes`**: 10, or a multiple of 15 up to 1440; 60 when absent.
+- **`access`**: `owner`, the only value there is in this step, and what an absent value
+  means.
+- **`insights`**: guided skills (Insights) in the room's visits; off unless set.
+
+A Callkey keeps at most eight rooms (`private_room_limit`). A new room carries a
+`requestId` (16 to 128 letters, digits, `_` or `-`): the same request sent again
+answers the room it made and makes no second one, and the same id for a different
+definition is refused (`private_room_request_conflict`). A change or a removal carries
+the revision it read (`private_room_revision_conflict` when the room has changed since).
+**A room is not changed or removed while a visit of it is open** (`private_room_open`):
+close it first.
+
+Every request answers the Callkey's rooms, in the order they were made, and the limits:
+
+```json
+{
+  "rooms": [{
+    "id": "0123456789abcdef0123456789abcdef",
+    "name": "Garage",
+    "cameras": [{"id": "<source id>", "label": "Front door", "kind": "camera", "revision": 1, "status": "registered"}],
+    "visitMinutes": 60,
+    "access": "owner",
+    "insights": false,
+    "revision": 1,
+    "open": true,
+    "callId": "<call id>",
+    "updatedAt": "2026-12-01T12:00:00Z"
+  }],
+  "limits": {"maxRooms": 8, "maxCameras": 8, "ownerSeats": 2, "defaultVisitMinutes": 60, "verificationSeconds": 300}
+}
+```
+
+`cameras` are the room's saved cameras that are in the library now, each as a resource
+list answers it (the example leaves fields out), with its lease state when it is live. A
+camera whose source has since left the library is not listed and not counted. `open`
+says that a visit of the room is open now, and `callId` names its call, so another
+device joins it instead of opening a second one.
+
+### Entering: a visit
+
+Entering a room opens a **visit**: a configured metered call with its own quote,
+reserve, meter, hard end, settlement and history entry
+([configured metered simulation](#configured-metered-simulation)). Its room row names
+the saved room (`v1:calls:room.privateRoomId`), written when the call is created and
+changed by no update. Every rule below reads that mark.
+
+**The engine works a visit's configuration out from the saved room, and a request
+cannot widen it.** Two seats for the owner; one more seat, and resource sharing, when
+the room has at least one camera that is in the library; Insights only when the room
+says so; never transcription and never family mode.
+
+1. **Quote.** `POST /account` with `{"action": "quote_call", "accountId", "privateRoomId"}`
+   and nothing else. A quote that names a room and any part of a configuration is refused
+   (`400` `private_room_configuration`). The reply is the account snapshot with a `quote`
+   that carries `privateRoomId` beside the usual fields. At the preview rates an hour of a
+   room with no camera reserves 30 cents and an hour of a room with cameras 60 cents. A
+   room with cameras needs what every source needs, credit and the passed age check. A
+   private quote starts a visit and nothing else: it books nothing, and no ordinary start
+   takes it.
+2. **Start.** `POST /start` with
+   `{"privateRoomId", "quoteId", "idempotencyKey", "name", "confirm"}` and no `title`.
+   The answer is `{"call": {"id"}, "join"}`: the call's id and what became of the owner's
+   seat, and **no token**, because the call has no link. The start works the
+   configuration out again under the Callkey's gates and refuses a quote made before the
+   room last changed (`409` `quote_expired`), and an ordinary quote or another room's
+   (`400` `invalid_quote`). The same `idempotencyKey` sent again answers the same call. A
+   Callkey has one open call, so a second start while a visit is open is refused
+   (`409` `key_in_call`): the owner's other device joins the open visit instead.
+3. **The owner's other device.** `POST /join` with `{"privateRoomId", "name", "confirm"}`
+   and the session cookie, in place of `token`, `hostToken` and `historyId`. It joins the
+   visit that is open, as a second owner seat; with no visit open it is refused
+   (`409` `room_closed`) and the page opens one. A reconnect is this same body, or the
+   ordinary rejoin on the session's seat.
+4. **Cameras.** The existing `resource` request starts, switches and stops a source from
+   an owner seat (`"action": "start" | "switch" | "stop"`). In a private call only the
+   room's saved cameras are started (`409` `private_room_camera` for any other source),
+   one is live at a time, and a switch to a source the room does not name is refused
+   before the camera that is live is stopped. A camera's seat hosts nothing.
+5. **What a seat is told.** `GET /session` adds `privateRoom` for a seat in a private
+   call: `{"id", "name", "access", "cameras"?, "liveCameraId"?, "liveCameraLabel"?}`.
+   The camera list is an owner seat's, each camera as the library lists it; a stream key
+   is answered only by the start or the switch that made it.
+
+### Who may take a seat
+
+One rule decides it (`DecidePrivateSeat`, `component/calls/private_room.go`). The three
+places that write a seat ask it before anything else is decided, from rows read fresh
+under the call's gates: the opening of a visit (`openRoom`), a join (`joinGated`) and
+the start of a source (`startResource`). It admits only:
+
+- **A person's own account session of the room's own Callkey.** Opening a visit, and
+  joining one from another device, also need a Passkey check within the last five
+  minutes (`403` `verification_required`): the session's own last check, which a sign-in
+  is and which `verify_begin` / `verify_finish` on the account route renew. A reconnect
+  on the seat the session already holds needs none. The owner holds at most two seats
+  (`409` `room_full` for a third device).
+- **A camera of the room**: a source lease on one of the room's saved cameras, started
+  from an owner seat in the call by that owner's own session.
+
+Everybody else is refused before a seat, a session or a guest Callkey is written and
+before the join attempt is counted, with the `404` a link that opens nothing gets and
+no reason. Only the room's own signed-in Callkey is ever told a reason.
+
+### What a private call never does
+
+Each closure is the service's, not the page's: a page that does not offer something is
+not what refuses it (`TestPrivateRow17APageThatOnlyHidesAButton`).
+
+| A private call | How it is held |
+|---|---|
+| has no link | A visit is created with no guest or host link and its row stores no digest of one. A start answers no token. Every token of a link's shape finds nothing. Link recovery (`invitation_link`) and an email invitation (`invite`) are refused `403` `private_room`. |
+| lets nobody wait to be let in | Nothing but the rule writes a seat, so a newcomer gets not even a waiting one. The call is stored locked and refuses `unlock` and `admit` (`403` `private_room`). The media server's own line, when it has no seat free, still applies to the owner. |
+| never changes host | Every owner seat hosts and no other seat does. The hand-over to another key holder never runs. |
+| is open only while its owner is in it | See [How a visit ends](#how-a-visit-ends). |
+| is not booked | A private quote is refused by `schedule` and `reschedule` (`403` `private_room`), so there is no booking, no booking page and no calendar file. |
+| is rejoined from history only by its own Callkey | The owning Callkey's history entry joins an open visit as any other join of the owner does, under the rule. Nothing is recovered from the entry. |
+| has no transcript and no processing | Its configuration never carries transcription, `processing_consent` is refused (`403` `private_room`), and it is never eligible for a processing lease, so the worker's sampler is never let in or exempted. |
+| keeps no identity without a seat | The reconcile pass and the media server's own events disconnect any identity that holds no seat, with no exemption. |
+| admits no agent | A request made through an agent's grant takes no seat, opens no visit and manages no room, and a guest agent's request to join is the one `404`. |
+
+### How a visit ends
+
+- **`owner_left`.** When the last owner seat leaves, the call ends at once: no host-left
+  countdown, no `keep_running`, no wrap-up (a leave that names a `mode` is refused
+  `403` `private_room`; an owner's leave needs none), and a camera's seat never keeps it
+  open. The camera's lease is revoked, the media room deleted and the usage settled.
+- **A dropped connection is not a leave.** As in every call, the reconcile pass closes a
+  seat whose connection has stayed gone for one pass lifetime (`passTtl`, 120 seconds),
+  and the visit ends then, with its media room deleted first because a camera may still
+  be connected.
+- **An owner still waiting for a media seat keeps the visit open.** One who stops
+  asking gives the place up when its hold runs out (`queueEntryTtl`), and the next
+  reconcile pass ends the visit, `owner_left`. Nothing counts down in a private call: no
+  host-left time is recorded, and one already on the row starts no countdown.
+- **The media server closing the room** (`room_finished`) ends the visit only when no
+  owner seat is in it, and then `owner_left`.
+- **At its length.** A visit ends at the length the room names, as every configured
+  call ends at its deadline. Entering again is a new visit with a new call.
+- A sign-out is refused while its session is seated, and a revoked Passkey ends every
+  session it opened and their seats, so the visit ends if those were its last owner
+  seats.
+
+### Refusals
+
+The private room reasons, beside the ones every route already answers. Anybody who is
+not the room's own signed-in Callkey gets `404` `not_found` in place of every row here
+except the first.
+
+| Status | `reason` | When |
+|---|---|---|
+| 403 | `private_rooms_disabled` | the deployable's switch is off |
+| 403 | `passkey_required` | a room request or a private quote from a session that is not a person's own account session |
+| 403 | `verification_required` | opening a visit, or joining from another device, with a Passkey check older than five minutes |
+| 403 | `private_room` | an act a private call never takes: `invitation_link`, `invite`, `unlock`, `admit`, `processing_consent`, a leave that names a `mode`, a booking with a private quote, an ordinary start with a private quote |
+| 400 | `private_room_configuration` | a quote that names a room and a configuration |
+| 400 | `invalid_quote` | a start with an ordinary quote, or another room's |
+| 409 | `quote_expired` | a start with a quote older than the room's last change, or an expired one |
+| 409 | `key_in_call` | a start while the Callkey already has a call open, a visit included |
+| 409 | `room_closed` | a join by room when no visit of it is open |
+| 409 | `room_full` | a third owner seat |
+| 409 | `private_room_camera` | a save that names a source the library does not have; a start or a switch of a source the room does not name |
+| 409 | `private_room_limit` | a ninth room |
+| 409 | `private_room_revision_conflict` | a change or a removal that read an older revision |
+| 409 | `private_room_request_conflict` | a `requestId` already used for another room |
+| 409 | `private_room_open` | a change or a removal while a visit of the room is open |
+| 409 | `private_room_unavailable` | a saved room's row cannot be read as one |
+
+### What is stored, and on which replica
+
+`v1:calls:privateRoom` is server-written and unreadable by any client, like every calls
+row. One row per saved room holds its definition (name, camera ids, visit length,
+access, the Insights switch, a revision) and no secret; one row per Callkey lists its
+rooms in the order they were made. Both ids are derived, a room's from the deployable,
+the Callkey and the request that made it and the list's from the deployable and the
+Callkey, so every read is by id: this step adds no lookup key and no index. A removed
+room keeps its row, marked removed, so its id is never given to another room. The rows
+follow their deployable's account and stay on the installation in an account export.
+
+Nothing about a private room is kept in a replica's memory. Who is asking, the saved
+room, the call's seats and its queue entries are read fresh under the gates each
+decision already takes. A save, a removal, the opening of a visit and a source's start
+meet at the Callkey's account and key gates, so a room cannot change between a visit's
+quote and its opening without the opening seeing it; a join, a leave and an end meet at
+the call's room gate. A room saved on one replica is opened on another, and a seat taken
+on one is counted by a join on the other.
+
+### Rolling updates and rolling back
+
+Private rooms are off until the switch is turned on, and that is what keeps a replica
+that predates them from meeting a private call. **Not verified against an older
+replica:** the points below are read from the code, and no test runs two versions side
+by side.
+
+- An older bff refuses any body that names a private room, since request decoding is
+  strict (`400` `invalid`), and it does not know a call's mark: it would treat an open
+  visit as an ordinary locked call that has no links.
+- An older engine refuses to update a row that carries a field its schema does not
+  declare. A visit's room row carries `privateRoomId`, and a policy row whose switch
+  was ever set carries `privateRooms`.
+- Before rolling back to a version without private rooms, turn the switch off and let
+  the open visits end. Expect `callsPolicySet` to fail on the older version for a
+  deployable whose policy row carries `privateRooms`.
+
+### Regression tests
+
+- **The rule and the configuration**, as pure functions
+  (`component/calls/private_room_test.go`): `TestDecidePrivateSeat`,
+  `TestDecidePrivateSeatTellsAStrangerOneThing`, `TestPrivateRoomVerified`,
+  `TestNormalPrivateRoomSpec`, `TestValidPrivateVisitMinutes`,
+  `TestPrivateVisitConfiguration`, `TestCurrentPrivateRoomLimits`.
+- **The saved room and its visits**, against the database on two service instances
+  (`integrations/calls/private_rooms_db_test.go`):
+  `TestPrivateRoomsAreSavedListedAndRemoved`,
+  `TestACallkeyKeepsAtMostEightPrivateRooms`,
+  `TestPrivateRoomRequestsAreHeldToTheirShape`,
+  `TestAVisitIsConfiguredFromItsSavedRoom`,
+  `TestAStartOfAVisitIsAnsweredOnceAndReplayed`,
+  `TestTheOwnersSecondDeviceJoinsByTheRoom`, `TestAVisitEndsWhenItsOwnerLeaves`,
+  `TestADroppedConnectionEndsAVisitByTheReconcileRule`,
+  `TestNothingCountsDownInAPrivateCall`,
+  `TestTheMediaServerClosingAPrivateRoomEndsItOnlyWithoutItsOwner`,
+  `TestAVisitSettlesItsMinutesAndCarriesTheFractionToTheNext`,
+  `TestOnlyTheRoomsCamerasGoLive`, `TestAPrivateRoomAdmitsNoAgentYet`.
+- **What must never happen**, one test per row of the record's table that this step
+  covers, each on two service instances so that a decision made on one holds on the
+  other (`integrations/calls/private_never_db_test.go`):
+  `TestPrivateRow01NoLinkOfTheVisit`,
+  `TestPrivateRow02ALinkOfAnotherCallOrAnEarlierVisit`, `TestPrivateRow03Knocking`,
+  `TestPrivateRow04NoHostLinkCoHostOrHandOver`,
+  `TestPrivateRow05NoBookingNoBookingPageNoCalendarFile`,
+  `TestPrivateRow06SomebodysHistoryEntry`,
+  `TestPrivateRow07AStaleOrCopiedCallkeySession`,
+  `TestPrivateRow08OtherSessionsOfTheSameCallkey`, `TestPrivateRow09AStaleMediaPass`,
+  `TestPrivateRow15TheProcessingWorker`, `TestPrivateRow16AnOperator`,
+  `TestPrivateRow17APageThatOnlyHidesAButton`, `TestPrivateRow18OffUntilTurnedOn`,
+  `TestPrivateRow19AnIdentityThatHoldsNoSeat`, and
+  `TestTheThreeSeatWritersAskThePrivateSeatRule`. Rows 10 to 14 belong to the steps
+  that are not built.
+- **A gate on the source** (`integrations/calls/private_seat_writers_test.go`):
+  `TestOnlyThreePlacesWriteASeatAndEachAsksThePrivateRuleFirst` fails the build when a
+  fourth function writes a seat row, or when one of the three stops asking the rule
+  before the admission decision. Its file note says what a new seat writer owes.
+- **The routes** (`component/server/calls_private_room_handler_test.go`): the changed
+  bodies, their caps, the session each needs, the status of each refusal, and
+  `TestNoAnswerForAPrivateCallCarriesALinkToken`.
+
+### Known limits of this step
+
+- Nothing but the owner enters: no room code, no guest and no agent. An agent's grant
+  cannot name a room, and the UTCP manual is unchanged.
+- A camera's stream key is answered only to the owner's session that starts it, so
+  whatever sends the picture is given it by the owner each time: nothing keeps a camera
+  online from somewhere else. Its lease lasts 15 minutes like every source's and nothing
+  renews it, so the owner starts it again. One camera is live in a room at a time.
+- A room is not changed or removed while a visit of it is open.
+- A source can be removed from the library while a room still names it. The room then
+  lists and counts one camera fewer, and a visit that was already open keeps the seat it
+  reserved.
+- A Callkey has one open call, so the owner hosts nothing else while a visit is open.
+- A pass cannot be revoked. Removal is the signalling guard's refusal at the next
+  connection and the reconcile pass within 30 seconds, not an instant cut.
+- It is not end-to-end encrypted: video and sound pass through the media server, as
+  every call's do.
+- What these tests do not establish: a real camera, a real media server, a client page,
+  and two engine versions running side by side.
 
 ## Purchase-first adult verification and provider test modes
 

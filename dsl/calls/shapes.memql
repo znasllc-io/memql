@@ -104,6 +104,7 @@ shape room callsRoomFull {
   joinWindowCount
   shareSeatId
   shareStartedAt
+  privateRoomId
   accountId
   title
 }
@@ -221,6 +222,7 @@ shape policy callsPolicyFull {
   reportsEnabled
   reportMetadataDays
   processingEnabled
+  privateRooms
   callConfiguration
   usagePreview
   simulatedFunding
@@ -645,4 +647,19 @@ shape bookingPage callsBookingPageFull {
  siteId
  keyId
  settingsData
+}
+
+
+/// Native-only projection of a saved private room, or of a Callkey's list of them.
+@row
+shape privateRoom callsPrivateRoomFull {
+ row.id
+ row.createdAt
+ kind
+ status
+ siteId
+ ownerUserId
+ keyId
+ stateData
+ accountId
 }
