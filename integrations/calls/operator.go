@@ -459,11 +459,11 @@ func (i *Integration) handleReservationBackfill(ctx context.Context, _ map[strin
 	if ac, ok := auth.AccessFromContext(ctx); !ok || ac == nil || !ac.IsClusterOwner() {
 		return nil, refuse("Reserving the upcoming bookings touches every deployable, so only a cluster owner can do it.")
 	}
-	reserved, left, err := i.service.reservationBackfill(ctx)
+	reserved, leftCount, left, err := i.service.reservationBackfill(ctx)
 	if err != nil {
 		return nil, i.failed("reservationBackfill", "", err)
 	}
-	return i.node("reservationBackfill", map[string]any{"reserved": reserved, "left": left})
+	return i.node("reservationBackfill", map[string]any{"reserved": reserved, "leftCount": leftCount, "left": left})
 }
 
 // ---------------------------------------------------------------------------

@@ -120,12 +120,12 @@ builtin callsMediaServers { }
 /// made before reservations existed holds nothing; this sets its maximum cost aside (usageReservedCents) when the
 /// payer's balance, less open rooms and the other bookings already reserved, covers it, soonest booking first. A booking
 /// the balance does not cover is left exactly as it is (it is checked when it opens, as before) and is WRITTEN NOWHERE,
-/// so the answer is its only record: {reserved, left: [{bookingId, siteId, keyId, startsAt, reserveCents,
-/// availableCents}]}. Running it again reserves what has since become affordable and changes nothing else.
+/// so the answer is its only record: {reserved, leftCount, left: [{bookingId, siteId, keyId, startsAt, reserveCents,
+/// availableCents}]} (left names the first 100). Running it again reserves what has since become affordable and changes nothing else.
 @sdk
 @executor("integration.calls.reservationBackfill")
 @requiresCapability("execute", "app:deployables/calls")
-@description("Reserve the maximum cost of every upcoming configured booking that has none, where the payer's available balance covers it, soonest first. A cluster owner's act, refused inside a run. Returns {reserved, left: [{bookingId, siteId, keyId, startsAt, reserveCents, availableCents}]}: the bookings the balance did not cover, which are left as they were.")
+@description("Reserve the maximum cost of every upcoming configured booking that has none, where the payer's available balance covers it, soonest first. A cluster owner's act, refused inside a run. Returns {reserved, leftCount, left: [{bookingId, siteId, keyId, startsAt, reserveCents, availableCents}]} (left names the first 100): the bookings the balance did not cover, which are left as they were.")
 builtin callsReservationBackfill { }
 
 /// Repair every open call against what its media server shows: the reconcileCalls automation's act.

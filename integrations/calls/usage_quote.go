@@ -133,7 +133,7 @@ func configuredLinks(pepper []byte, operation string) callrules.CallLinks {
 	return callrules.CallLinks{ID: operation, GuestToken: token("configured-guest"), HostToken: token("configured-host")}
 }
 
-func (s *Service) configuredFunding(ctx context.Context, site callrules.SiteRef, keyID string, c callrules.CallConfiguration, now time.Time) (roomFunding, callrules.KeyAllowance, error) {
+func (s *Service) configuredFunding(ctx context.Context, site callrules.SiteRef, keyID, scheduledCallID string, c callrules.CallConfiguration, now time.Time) (roomFunding, callrules.KeyAllowance, error) {
 	if err := s.familyConfigurationAllowed(ctx, site, keyID, c); err != nil {
 		return roomFunding{}, callrules.KeyAllowance{}, err
 	}
@@ -164,7 +164,16 @@ func (s *Service) configuredFunding(ctx context.Context, site callrules.SiteRef,
 		return roomFunding{}, callrules.KeyAllowance{}, callrules.Refuse(callrules.ErrConflict, callrules.ReasonKeyInCall, "one funded key covers one open room")
 	}
 	reserve := callrules.PreviewReservation(c)
-	if wallet.BalanceCents < reserve {
+	// The room's reserve is set aside from the AVAILABLE balance (paid reservations,
+	// booking_reserve.go), not the balance: an ad hoc call must not take money upcoming
+	// bookings hold, or the booking would fail at its own opening. A booked opening
+	// leaves out its own booking's reserve, which this room's replaces. The caller
+	// holds the payer's account gate.
+	available, err := s.availableExcept(ctx, site, keyID, scheduledCallID)
+	if err != nil {
+		return roomFunding{}, callrules.KeyAllowance{}, err
+	}
+	if available < reserve {
 		return roomFunding{}, callrules.KeyAllowance{}, fundingConflict("insufficient_balance")
 	}
 	deadline := now.Add(time.Duration(c.DurationMinutes) * time.Minute)

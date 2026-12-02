@@ -647,7 +647,7 @@ builtin callsMediaServers()
 - **`callsReservationBackfill`** is the one-time rollout of paid reservations (see the
   reserve rules under the wallet). A cluster owner's act, refused inside a run: it sets
   aside the maximum cost of each upcoming configured booking that has none, where the
-  payer's available balance covers it, and returns `{reserved, left: [{bookingId, siteId,
+  payer's available balance covers it, and returns `{reserved, leftCount, left: [{bookingId, siteId,
   keyId, startsAt, reserveCents, availableCents}]}`.
 
 | Limit | Default | Bounds |
@@ -1964,14 +1964,18 @@ never counted twice), a cancellation returns it, and an unopened booking returns
 moment its end passes, with no sweep and no second write. Every booking, move and open
 decides under the payer's account gate and the cluster-wide admission gate, so a
 booking on one replica and a settlement on another never interleave. A booking page's
-host pays, and a type the host's available balance does not cover lists no slots and
-answers `host_not_taking_bookings` (never a balance). A delegated booking draws on the
-delegating account and counts against its grant's limits. The room checks the balance
-again when it opens. Its stored quote version remains authoritative after the short
+host pays, and a type the host's available balance does not cover lists no slots, and a
+visitor's book or move that it cannot cover answers `host_not_taking_bookings` (never
+`insufficient_balance` or a balance). A delegated booking draws on the
+delegating account and counts against its grant's limits. The room checks again when it opens, against the AVAILABLE balance: an ad hoc call
+cannot take money an upcoming booking holds, and a booked opening leaves out its own
+booking's reserve, which its room's replaces. Availability is read as a stable snapshot
+(the wallet read again after the rooms and receipts, retried while it moved), because a
+settlement takes neither the account gate nor the cluster gate. Its stored quote version remains authoritative after the short
 confirmation token expires. Bookings made before reservations existed hold nothing until
 a cluster owner runs `callsReservationBackfill()`, which reserves each upcoming
 configured booking the available balance covers, soonest first, and answers
-`{reserved, left}`: the bookings it could not cover are left as they were (checked when
+`{reserved, leftCount, left}` (`left` names the first 100): the bookings it could not cover are left as they were (checked when
 they open) and are written nowhere, so the answer is their only record.
 
 `balanceCents` is total unspent simulated credit; `reservedCents` covers open rooms and

@@ -359,13 +359,24 @@ func (s *Service) checkpointUsage(ctx context.Context, hint roomRow) {
 // released hold. Reservation-only writes have a linearization point at the room
 // scan and do not require a wallet mutation.
 func (s *Service) usageWalletSnapshot(ctx context.Context, owner, siteAccount, site, key string) (*simulationWalletEntry, int64, int64, error) {
+	return s.usageWalletSnapshotExcept(ctx, owner, siteAccount, site, key, "")
+}
+
+// usageWalletSnapshotExcept is usageWalletSnapshot leaving out the reserve of the
+// booking named except. Every decision that reads availability goes through it
+// (availableExcept): a settlement takes neither the account gate nor the commerce gate,
+// so a decision that read the wallet before a debit and the room receipts after it would
+// count the settled room's reserve as released and book against money just charged. The
+// wallet is read again after the rooms and receipts and the read retried while it moved
+// (bounded; it fails the decision rather than guessing).
+func (s *Service) usageWalletSnapshotExcept(ctx context.Context, owner, siteAccount, site, key, except string) (*simulationWalletEntry, int64, int64, error) {
 	fresh := memql.ContextWithFreshRead(ctx)
 	for range 3 {
 		before, err := s.simulatedWallet(fresh, owner, siteAccount, site, key)
 		if err != nil {
 			return nil, 0, 0, err
 		}
-		available, reserved, amountErr := s.usageWalletAmounts(fresh, owner, siteAccount, site, key, "", before)
+		available, reserved, amountErr := s.usageWalletAmounts(fresh, owner, siteAccount, site, key, except, before)
 		after, err := s.simulatedWallet(fresh, owner, siteAccount, site, key)
 		if err != nil {
 			return nil, 0, 0, err

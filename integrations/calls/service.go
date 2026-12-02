@@ -629,7 +629,7 @@ func (s *Service) openRoom(ctx context.Context, site callrules.SiteRef, server M
 	var allowance callrules.KeyAllowance
 	var err error
 	if o.configuration != nil {
-		funding, allowance, err = s.configuredFunding(ctx, site, o.keyID, *o.configuration, now)
+		funding, allowance, err = s.configuredFunding(ctx, site, o.keyID, o.scheduledCallID, *o.configuration, now)
 		funding.UsageOperation, funding.UsageDigest = o.usageOperation, o.usageDigest
 	} else {
 		funding, allowance, err = s.fundingForOpening(ctx, site, o.keyID, now)

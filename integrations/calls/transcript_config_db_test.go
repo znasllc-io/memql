@@ -154,11 +154,11 @@ func TestFamilyCallRefusesTranscription(t *testing.T) {
 	require.Equal(t, "family_features_unavailable", callrules.ReasonOf(err), "the family rule, asked before transcription_requires_insights")
 	// The opening path asks the same family rule as it asks for Insights.
 	cfg := callrules.CallConfiguration{ParticipationMode: familyMode, ParticipantLimit: 4, DurationMinutes: 60, RateVersion: callrules.GuidanceRateVersion, Insights: true, Transcription: true}
-	_, _, err = cw.svc.configuredFunding(ctx, cw.ref, k.result.Account.AccountID, cfg, cw.clock.Now())
+	_, _, err = cw.svc.configuredFunding(ctx, cw.ref, k.result.Account.AccountID, "", cfg, cw.clock.Now())
 	require.Equal(t, "family_features_unavailable", callrules.ReasonOf(err))
 	cfg.Insights = false
 	cfg.RateVersion = callrules.PreviewRateVersion
-	_, _, err = cw.svc.configuredFunding(ctx, cw.ref, k.result.Account.AccountID, cfg, cw.clock.Now())
+	_, _, err = cw.svc.configuredFunding(ctx, cw.ref, k.result.Account.AccountID, "", cfg, cw.clock.Now())
 	require.Equal(t, "family_features_unavailable", callrules.ReasonOf(err))
 }
 

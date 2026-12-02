@@ -97,14 +97,13 @@ func (s *Service) availableCents(ctx context.Context, site callrules.SiteRef, ke
 
 // availableExcept is availableCents without the reserve of the booking named except.
 func (s *Service) availableExcept(ctx context.Context, site callrules.SiteRef, keyID, except string) (int64, error) {
-	fresh := memql.ContextWithFreshRead(ctx)
-	wallet, err := s.simulatedWallet(fresh, site.OwnerUserID, site.AccountID, site.SiteID, keyID)
-	if err != nil {
-		return 0, err
-	}
-	available, _, err := s.usageWalletAmounts(fresh, site.OwnerUserID, site.AccountID, site.SiteID, keyID, except, wallet)
+	_, available, _, err := s.usageWalletSnapshotExcept(ctx, site.OwnerUserID, site.AccountID, site.SiteID, keyID, except)
 	return available, err
 }
+
+// reservationLeftListLimit bounds the bookings the answer names; leftCount says how many
+// were left in all, soonest first, so a longer list is a re-run after the first are dealt with.
+const reservationLeftListLimit = 100
 
 // reservationLeft is a booking the backfill could not cover, as the answer names it.
 type reservationLeft struct {
@@ -125,15 +124,15 @@ type reservationLeft struct {
 // is decided under its own gates (the payer's account gate, its booking gate and
 // commerceGlobalGate), rereading the booking and the balance fresh inside them, so a
 // booking cancelled, opened or moved meanwhile is skipped and the reserve it would have
-// taken is never counted twice. It returns the number reserved and the bookings left.
-func (s *Service) reservationBackfill(ctx context.Context) (int, []reservationLeft, error) {
+// taken is never counted twice. It walks every page until the cursor ends (nothing is silently skipped), and returns the number reserved, the number left and the first reservationLeftListLimit of them.
+func (s *Service) reservationBackfill(ctx context.Context) (reserved, leftCount int, left []reservationLeft, err error) {
 	var pending []bookingRow
 	owners := map[string]callrules.SiteRef{}
 	cursor := ""
-	for page := 0; page < 400; page++ {
+	for {
 		rows, next, err := s.store.lifecyclePage(ctx, "callsBookingsWithoutReserve", cursor, 50)
 		if err != nil {
-			return 0, nil, err
+			return 0, 0, nil, err
 		}
 		for _, r := range rows {
 			b := bookingFromRow(r)
@@ -154,21 +153,23 @@ func (s *Service) reservationBackfill(ctx context.Context) (int, []reservationLe
 		}
 		return pending[a].ID < pending[b].ID
 	})
-	reserved := 0
-	left := []reservationLeft{}
+	left = []reservationLeft{}
 	for _, b := range pending {
 		done, miss, err := s.backfillOne(ctx, owners[b.ID], b)
 		if err != nil {
-			return reserved, left, err
+			return reserved, leftCount, left, err
 		}
 		if done {
 			reserved++
 		}
 		if miss != nil {
-			left = append(left, *miss)
+			leftCount++
+			if len(left) < reservationLeftListLimit {
+				left = append(left, *miss)
+			}
 		}
 	}
-	return reserved, left, nil
+	return reserved, leftCount, left, nil
 }
 
 // backfillOne decides one booking of the backfill under its gates: reserved (true), left

@@ -203,6 +203,16 @@ func pageCallConfiguration(offer callrules.BookingType, minutes int) callrules.C
 	return cfg
 }
 
+// hostNotTakingBookings is what a visitor to a booking page is told when the host's
+// funding cannot carry a booking (the host pays, booking_reserve.go): never "insufficient
+// balance", which would tell a stranger about the host's money. Every other error passes.
+func hostNotTakingBookings(err error) error {
+	if err != nil && callrules.ReasonOf(err) == "insufficient_balance" {
+		return fundingConflict("host_not_taking_bookings")
+	}
+	return err
+}
+
 func pageTime(t time.Time) string { return t.UTC().Format(time.RFC3339) }
 func pageManageToken(pepper []byte, site, id string) string {
 	return id + "." + callrules.HistoryDigest(pepper, "booking-page-manage", site, id)
@@ -373,7 +383,7 @@ func (s *Service) guestBookingPage(ctx context.Context, site callrules.SiteRef, 
 	}
 	policy, err := s.publicBookingPayer(ctx, site, key)
 	if err != nil {
-		return out, err
+		return out, hostNotTakingBookings(err)
 	}
 	settings := page.Settings
 	if req.Action == "page" {
@@ -471,7 +481,7 @@ func (s *Service) guestBookingPage(ctx context.Context, site callrules.SiteRef, 
 		return out, fundingConflict("slot_unavailable")
 	}
 	if err != nil {
-		return out, err
+		return out, hostNotTakingBookings(err)
 	}
 	changed = true
 	return s.pageConfirmation(ctx, site, pepper, *b, meta)

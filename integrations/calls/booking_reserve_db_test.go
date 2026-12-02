@@ -440,3 +440,183 @@ func lowerBalanceTo(t *testing.T, cw *callWorld, keyID string, cents int64) {
 	entry := simulationWalletEntry{ID: callrules.HistoryDigest(nil, "test-lower", keyID, fmt.Sprint(cents))[:32], SiteID: cw.site, KeyID: keyID, Kind: "settlement", RequestDigest: callrules.HistoryDigest(nil, "test-lower-request", keyID), Version: memql.VersionTimeAfter(wallet.Version, cw.clock.Now()), BalanceCents: cents, DebitedCents: wallet.BalanceCents - cents, Pass: wallet.Pass, UsageRemainderUnits: wallet.UsageRemainderUnits}
 	require.NoError(t, cw.svc.store.createSimulatedWalletEntry(ctx, cw.owner, "", entry))
 }
+
+// settleBetweenReads runs hook once, at the first room scan after a wallet read: the
+// moment between availability's wallet read and its room and receipt scan.
+type settleBetweenReads struct {
+	Engine
+	mu          sync.Mutex
+	walletReads int
+	fired       bool
+	hook        func()
+}
+
+func (e *settleBetweenReads) Execute(ctx context.Context, query string) (any, error) {
+	e.mu.Lock()
+	run := false
+	switch {
+	case strings.Contains(query, "callsSimulatedWalletLatest("):
+		e.walletReads++
+	case strings.Contains(query, "callsOpenRoomsForKey(") && e.walletReads > 0 && !e.fired:
+		e.fired, run = true, true
+	}
+	e.mu.Unlock()
+	if run {
+		e.hook()
+	}
+	return e.Engine.Execute(ctx, query)
+}
+
+// TestAvailabilityRereadsTheWalletAfterASettlement: a settlement takes no account gate, so
+// a booking that read the wallet, then found the room's receipt, would count the room's
+// reserve as released and book against money just charged. Balance 40, a room reserving
+// 30 that really costs 30: once it settles only 10 is available, and a booking of 30
+// racing it is refused.
+func TestAvailabilityRereadsTheWalletAfterASettlement(t *testing.T) {
+	cw, k, host := reserveWorld(t, "reserve-stable", 40)
+	if cw == nil {
+		return
+	}
+	ctx := context.Background()
+	key := k.result.Account.KeyID
+	q := meteredQuote(t, cw, k, 2, 60)
+	start, err := cw.svc.Start(ctx, host, callrules.StartBody{Name: "Host", Confirm: confirmed, QuoteID: q.QuoteID, IdempotencyKey: "stable-room-start-0001"})
+	require.NoError(t, err)
+	guest, _, err := cw.join(start.Call.GuestToken, "Guest")
+	require.NoError(t, err)
+	cw.clock.Advance(time.Second)
+	for _, p := range []struct{ id, sid string }{{start.Join.Identity, "stable-host"}, {guest.Identity, "stable-guest"}} {
+		require.NoError(t, applyJoined(cw, start.Call.ID, p.id, p.sid))
+	}
+	cw.clock.Advance(60 * time.Minute)
+	for _, p := range []struct{ id, sid string }{{start.Join.Identity, "stable-host"}, {guest.Identity, "stable-guest"}} {
+		_, err = cw.svc.applyMediaEvent(ctx, mediaEvent{Kind: eventParticipantLeft, Room: start.Call.ID, Identity: p.id, ParticipantSID: p.sid, At: cw.clock.Now()})
+		require.NoError(t, err)
+	}
+	bookQuote := meteredQuote(t, cw, k, 2, 60)
+
+	replica := *allowanceReplica(t, cw)
+	store := *replica.store
+	hooked := &settleBetweenReads{Engine: store.engine}
+	hooked.hook = func() {
+		rooms, err := cw.svc.store.openRoomsForKey(memql.ContextWithFreshRead(ctx), cw.owner, "", key)
+		require.NoError(t, err)
+		require.Len(t, rooms, 1)
+		cost, err := cw.svc.settleUsage(memql.ContextWithFreshRead(ctx), rooms[0], cw.clock.Now())
+		require.NoError(t, err)
+		require.Greater(t, *cost, int64(10), "the room must cost more than the balance left free")
+	}
+	store.engine = hooked
+	replica.store = &store
+	_, err = replica.Schedule(ctx, host, callrules.ScheduleRequest{Start: cw.clock.Now().Add(3 * time.Hour), Minutes: 60, QuoteID: bookQuote.QuoteID, IdempotencyKey: "stable-booking-00001", Title: "Stale"})
+	require.True(t, hooked.fired, "the settlement did not land between the wallet read and the room scan")
+	require.Equal(t, "insufficient_balance", callrules.ReasonOf(err), "booked against money just charged: %v", err)
+	require.Empty(t, cw.rowsOf(scheduledCallConcept))
+}
+
+// TestOpeningIsCheckedAgainstTheBookingsReserves: an ad hoc call needs the AVAILABLE
+// balance to cover its reserve, so it cannot take money an upcoming booking holds; a
+// booked opening leaves out its own booking's reserve (and only that) when it checks.
+func TestOpeningIsCheckedAgainstTheBookingsReserves(t *testing.T) {
+	cw, k, host := reserveWorld(t, "reserve-adhoc", 100)
+	if cw == nil {
+		return
+	}
+	ctx := context.Background()
+	big, err := reserveBook(t, cw, cw.svc, k, host, 100, 10, 5, "adhoc")
+	require.NoError(t, err)
+	require.Equal(t, amounts{100, 96, 4}, accountAmounts(t, cw, host))
+	q := meteredQuote(t, cw, k, 2, 60)
+	body := callrules.StartBody{Name: "Host", Confirm: confirmed, QuoteID: q.QuoteID, IdempotencyKey: "adhoc-start-000000001"}
+	_, err = cw.svc.Start(ctx, host, body)
+	require.Equal(t, "insufficient_balance", callrules.ReasonOf(err), "an ad hoc call took money a booking holds: %v", err)
+	open, err := cw.svc.store.openRoomsForKey(memql.ContextWithFreshRead(ctx), cw.owner, "", k.result.Account.KeyID)
+	require.NoError(t, err)
+	require.Empty(t, open)
+	// Cancelled, the booking holds nothing and the same call opens.
+	require.NoError(t, cw.svc.Cancel(ctx, host, big.ID))
+	_, err = cw.svc.Start(ctx, host, body)
+	require.NoError(t, err)
+
+}
+
+// TestBookedOpeningLeavesOutItsOwnReserve: balance 40 and its own 30 held leaves 10, yet
+// the booking opens, because its room's reserve replaces its booking's.
+func TestBookedOpeningLeavesOutItsOwnReserve(t *testing.T) {
+	ctx := context.Background()
+	cw2, k2, host2 := reserveWorld(t, "reserve-booked-open", 40)
+	if cw2 == nil {
+		return
+	}
+	booked, err := reserveBook(t, cw2, cw2.svc, k2, host2, 2, 60, 1, "own")
+	require.NoError(t, err)
+	cw2.advanceTo(booked.Start)
+	_, _, err = cw2.svc.Join(ctx, cw2.ref, &host2, callrules.JoinBody{HostToken: booked.HostToken, Name: "Host", Confirm: confirmed})
+	require.NoError(t, err)
+	require.Equal(t, amounts{40, 30, 10}, accountAmounts(t, cw2, host2))
+
+}
+
+// TestBookedOpeningRefusedWhenTheBalanceFellBelowItsReserve: the balance fell below the
+// room's reserve since the booking, so it does not open.
+func TestBookedOpeningRefusedWhenTheBalanceFellBelowItsReserve(t *testing.T) {
+	ctx := context.Background()
+	cw3, k3, host3 := reserveWorld(t, "reserve-booked-short", 40)
+	if cw3 == nil {
+		return
+	}
+	short, err := reserveBook(t, cw3, cw3.svc, k3, host3, 2, 60, 1, "short")
+	require.NoError(t, err)
+	lowerBalanceTo(t, cw3, k3.result.Account.KeyID, 20)
+	cw3.advanceTo(short.Start)
+	_, _, err = cw3.svc.Join(ctx, cw3.ref, &host3, callrules.JoinBody{HostToken: short.HostToken, Name: "Host", Confirm: confirmed})
+	require.Equal(t, "insufficient_balance", callrules.ReasonOf(err), "%v", err)
+}
+
+// TestGuestBookingPageHostPaysAndNeverShowsTheBalance: the host's reserve grows with a
+// guest's booking, a guest move replaces it (not adds), and a booking the host cannot
+// cover answers host_not_taking_bookings, with no balance in it.
+func TestGuestBookingPageHostPaysAndNeverShowsTheBalance(t *testing.T) {
+	cw, k, _ := commerceFixture(t, "reserve-guest-page")
+	if cw == nil {
+		return
+	}
+	ctx := context.Background()
+	token := k.result.Session.Token
+	key := k.result.Account.AccountID
+	template := callrules.BookingPageSettings{Title: "Studio", Published: true, TimeZone: "UTC",
+		Types: []callrules.BookingType{{ID: "intro", Title: "Intro", Format: "one-on-one", Durations: []int{30}}}}
+	for day := range 7 {
+		template.Hours = append(template.Hours, callrules.BookingHours{Weekday: day, Start: "08:00", End: "18:00"})
+	}
+	commerceVerified(t, cw, k)
+	host, err := cw.svc.BookingPage(ctx, cw.ref, token, callrules.BookingPageRequest{Action: "publish", AccountID: key, Settings: &template})
+	require.NoError(t, err)
+	pageID := host.Settings.PageID
+	slots, err := cw.svc.BookingPage(ctx, cw.ref, "", callrules.BookingPageRequest{Action: "slots", PageID: pageID, TypeID: "intro", DurationMinutes: 30})
+	require.NoError(t, err)
+	require.Greater(t, len(slots.Slots), 6)
+	reserved := func() int64 { return *commerceDoSnapshot(t, cw, k).Account.ReservedCents }
+	base := reserved()
+
+	booked, err := cw.svc.BookingPage(ctx, cw.ref, "", callrules.BookingPageRequest{Action: "book", PageID: pageID, TypeID: "intro", Start: slots.Slots[0], DurationMinutes: 30, InviteeName: "Taylor", TimeZone: "UTC", RequestID: "b99816da-9c52-4b59-85e1-68bc127e497a"})
+	require.NoError(t, err)
+	require.Equal(t, base+15, reserved(), "the host pays for a guest's booking")
+	moved, err := cw.svc.BookingPage(ctx, cw.ref, "", callrules.BookingPageRequest{Action: "move", ManageToken: booked.Booking.ManageToken, Start: slots.Slots[3], TimeZone: "UTC", RequestID: "290edeba-595e-4480-9dce-d6365c0556f3"})
+	require.NoError(t, err)
+	require.NotEqual(t, booked.Booking.Start, moved.Booking.Start)
+	require.Equal(t, base+15, reserved(), "a guest move replaces the reserve")
+
+	// The host's funds fall to exactly what is held: a further booking is not covered.
+	lowerBalanceTo(t, cw, k.result.Account.KeyID, base+15)
+	for _, req := range []callrules.BookingPageRequest{
+		{Action: "slots", PageID: pageID, TypeID: "intro", DurationMinutes: 30},
+		{Action: "book", PageID: pageID, TypeID: "intro", Start: slots.Slots[6], DurationMinutes: 30, InviteeName: "Sam", TimeZone: "UTC", RequestID: "6ca42130-c4ef-478b-b81a-b7a247b2c505"},
+	} {
+		_, err = cw.svc.BookingPage(ctx, cw.ref, "", req)
+		require.Equal(t, "host_not_taking_bookings", callrules.ReasonOf(err), "%s: %v", req.Action, err)
+		require.NotContains(t, strings.ToLower(err.Error()), "balance")
+		require.NotContains(t, err.Error(), fmt.Sprint(base+15))
+	}
+	require.Equal(t, base+15, reserved())
+}

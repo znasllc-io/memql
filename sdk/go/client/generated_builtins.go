@@ -1341,7 +1341,7 @@ func CallsReportReviewBuild(args CallsReportReviewArgs) string {
 }
 
 // CallsReservationBackfill -- Give every upcoming configured booking a reserve where its payer's available balance covers it (rollout of paid reservations, design 2026-11-30-calls-capacity.md "Paid reservations").
-// THE CLUSTER OWNER'S, ONE-TIME ACT. Refused for anyone but a cluster owner and for any call inside a run. A booking made before reservations existed holds nothing; this sets its maximum cost aside (usageReservedCents) when the payer's balance, less open rooms and the other bookings already reserved, covers it, soonest booking first. A booking the balance does not cover is left exactly as it is (it is checked when it opens, as before) and is WRITTEN NOWHERE, so the answer is its only record: {reserved, left: [{bookingId, siteId, keyId, startsAt, reserveCents, availableCents}]}. Running it again reserves what has since become affordable and changes nothing else.
+// THE CLUSTER OWNER'S, ONE-TIME ACT. Refused for anyone but a cluster owner and for any call inside a run. A booking made before reservations existed holds nothing; this sets its maximum cost aside (usageReservedCents) when the payer's balance, less open rooms and the other bookings already reserved, covers it, soonest booking first. A booking the balance does not cover is left exactly as it is (it is checked when it opens, as before) and is WRITTEN NOWHERE, so the answer is its only record: {reserved, leftCount, left: [{bookingId, siteId, keyId, startsAt, reserveCents, availableCents}]} (left names the first 100). Running it again reserves what has since become affordable and changes nothing else.
 type CallsReservationBackfillArgs struct {
 }
 
