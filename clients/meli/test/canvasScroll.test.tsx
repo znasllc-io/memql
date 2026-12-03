@@ -78,6 +78,27 @@ describe("Meli canvas scrolling", () => {
     vi.unstubAllGlobals();
   });
 
+  it("wraps the full work title above its subtitle on a narrow phone", () => {
+    vi.stubGlobal("innerWidth", 320);
+    const ink = vi.fn();
+    const context = new Proxy(
+      { fillText: ink, measureText: (s: string) => ({ width: s.length * 9 }) },
+      { get: (target, key) => Reflect.get(target, key) ?? (() => {}) },
+    );
+    vi.mocked(HTMLCanvasElement.prototype.getContext).mockImplementation(
+      (() => context) as unknown as typeof HTMLCanvasElement.prototype.getContext,
+    );
+    const heading = "Check the operating system on the Fleet machine";
+    render(<Canvas view={{ key: "work", heading, wrapHeading: true, subtitle: "Completed" }} />);
+    const output = ink.mock.calls.map(([text, , y]) => ({ text, y }));
+    const first = output.findIndex(({ text }) => heading.startsWith(text) && text.startsWith("Check"));
+    const sub = output.findIndex(({ text }) => text === "Completed");
+    const title = output.slice(first, sub);
+    expect(title.length).toBeGreaterThan(1);
+    expect(title.map(({ text }) => text).join(" ")).toBe(heading);
+    expect(title.at(-1)!.y).toBeLessThan(output[sub]!.y);
+  });
+
   it("reveals a work reference only on request and never renders the diagnostic", () => {
     Object.defineProperties(HTMLDialogElement.prototype, {
       showModal: {

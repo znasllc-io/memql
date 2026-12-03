@@ -12,6 +12,7 @@ function harness() {
   const asks: {
     requestId: string;
     conversationId: string;
+    provider?: string;
     messages: { content: string }[];
   }[] = [];
   const executed: { name: string; text: string }[] = [];
@@ -49,8 +50,8 @@ function harness() {
   const session = new ConversationSession(
     new MeliClient(connection as unknown as Connection),
   );
-  async function open(prompt: string) {
-    expect(session.send(prompt, "Fleet")).toBe(true);
+  async function open(prompt: string, provider?: string) {
+    expect(session.send(prompt, "Fleet", undefined, undefined, provider)).toBe(true);
     await vi.waitFor(() =>
       expect(asks.at(-1)?.messages[0]?.content).toBe(prompt),
     );
@@ -82,6 +83,17 @@ function harness() {
   };
 }
 describe("Meli's signed-in goal protocol", () => {
+  it("pins a Fleet app for one request and returns to automatic routing", async () => {
+    const h = harness();
+    const selected = await h.open("Count my machines", "app:codex");
+    expect(selected.request.provider).toBe("app:codex");
+    selected.frame({ aiChatResult: { message: { content: "Done." } } });
+    await h.idle();
+    const next = await h.open("Check the platform");
+    expect(next.request.provider).toBeUndefined();
+    next.frame({ aiChatResult: { message: { content: "Done." } } });
+    await h.idle();
+  });
   it("opens a saved work row returned by id and sends terminal-only replies and follow-ups to that same conversation", async () => {
     const h = harness();
     await h.session.openWork("v1:work:run:abc");
