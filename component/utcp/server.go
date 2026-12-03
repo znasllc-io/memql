@@ -83,6 +83,9 @@ func (s *Server) definitions(ctx context.Context, selected ...string) ([]map[str
 		return delegatedUTCPTools(ctx, eng, s.cfg.AppSessionId)
 	}
 	tools := listUTCPTools(ctx, eng, s.cfg.ActingRole, s.cfg.Tier, "", selected...)
+	if lib, ok := s.engine.(artifactCollectionEngine); ok && (len(selected) == 0 || selected[0] == artifactPageTool) && lib.PersonalAppCapable(ctx, "files") {
+		tools = append([]map[string]any{artifactPageDefinition(lib.OrganizationCapable(ctx, "", auth.VerbRead, "app:pipelines"))}, tools...)
+	}
 	if s.autoRunner != nil {
 		tools = append(tools, s.autoRunner.PromotedAutomationTools()...)
 	}
@@ -122,11 +125,19 @@ func (s *Server) Manual(ctx context.Context, base string) (map[string]any, error
 		if kind == "" {
 			kind = "builtin"
 		}
+		outputs := d["outputSchema"]
+		if outputs == nil {
+			outputs = map[string]any{}
+		}
+		tags := []string{"app:" + app, "kind:" + kind}
+		if collection, ok := d["collection"].(string); ok {
+			tags = append(tags, "collection:"+collection)
+		}
 		tools = append(tools, map[string]any{
 			"name": name, "description": d["description"],
 			"inputs":             map[string]any{"type": "object", "properties": map[string]any{"request": schema}, "required": []string{"request"}, "additionalProperties": false},
-			"outputs":            map[string]any{},
-			"tags":               []string{"app:" + app, "kind:" + kind},
+			"outputs":            outputs,
+			"tags":               tags,
 			"x_memql":            map[string]any{"app": app, "kind": kind, "qualified": qualified, "label": name},
 			"tool_call_template": map[string]any{"call_template_type": "http", "url": base + UTCPPath + "/tools/" + url.PathEscape(name), "http_method": "POST", "content_type": "application/json", "body_field": "request", "auth": map[string]any{"auth_type": "api_key", "api_key": "Bearer ${MEMQL_TOKEN}", "var_name": "Authorization", "location": "header"}},
 		})
@@ -208,9 +219,17 @@ func (s *Server) Call(ctx context.Context, name string, args map[string]any) (va
 				return
 			}
 		}
+		if name == artifactPageTool && definition["collection"] == "artifacts" && s.cfg.AppSessionId == "" {
+			page, err := s.engine.(artifactCollectionEngine).ReadArtifactCollection(ctx, args)
+			if errors.Is(err, memql.ErrArtifactCollectionAccess) {
+				err = &callError{http.StatusForbidden, err.Error()}
+			}
+			done <- response{page, err}
+			return
+		}
 		if src, ok := definition["target"].(string); ok && s.cfg.AppSessionId == "" {
-			ctx = memql.WithStrictUnknownArgs(memql.WithUTCPToolExecution(memql.WithUTCPHumanCaller(ctx, s.cfg.ActingRole)))
-			result := runNamedConstructDirect(ctx, asEngine(s.engine), definition["kind"].(string), src, args)
+			callCtx := memql.WithStrictUnknownArgs(memql.WithUTCPToolExecution(memql.WithUTCPHumanCaller(ctx, s.cfg.ActingRole)))
+			result := runNamedConstructDirect(callCtx, asEngine(s.engine), definition["kind"].(string), src, args)
 			value, err := nativeResult(result)
 			done <- response{value, err}
 			return

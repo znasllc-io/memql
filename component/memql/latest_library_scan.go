@@ -41,9 +41,13 @@ func (e *MemQLEngine) latestLibraryScan(ctx context.Context, expr ExpressionNode
 		return nil
 	}
 	return func(limit int) *bun.SelectQuery {
+		// The full predicate repeats owner alongside per-row authorization. If
+		// PostgreSQL estimates those joined conditions as independent filters,
+		// it sorts the entire owner's history before LIMIT. Keep the indexed
+		// owner equality visible, and evaluate the complete policy per candidate.
 		q := e.database().NewSelect().Model((*memorynodes.MemoryNode)(nil)).
 			Where("mn.concept = ? AND (mn.payload->>'ownerUserId') = ?", concept, owner).
-			Where(filter.sql, filter.args...)
+			Where("EXISTS (SELECT 1 WHERE ("+filter.sql+") OFFSET 0)", filter.args...)
 		newer := e.database().NewSelect().TableExpr(`"MemoryNodes" AS later`).ColumnExpr("1").
 			Where(`later.concept = ? AND later.id = mn.id AND later."createdAt" > mn."createdAt"`, concept)
 		if timestamp != nil {
@@ -64,7 +68,8 @@ func (e *MemQLEngine) latestLibraryScan(ctx context.Context, expr ExpressionNode
 		}
 		// Both ordering columns are NOT NULL; their default NULL ordering
 		// matches forward and backward scans of the same page index.
-		for _, order := range combinedFilterOrderExprs(sorter) {
+		// Time and ID uniquely order this candidate set.
+		for _, order := range combinedFilterOrderExprs(sorter)[:2] {
 			q = q.OrderExpr(strings.ReplaceAll(order, ` NULLS LAST`, ``))
 		}
 		return q.Limit(int64(limit))
