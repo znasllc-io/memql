@@ -329,7 +329,7 @@ export function Result({
     explain("");
     try {
       await request(
-        "/contour/scenes/" + saved.key + "/feedback",
+        "/meli/scenes/" + saved.key + "/feedback",
         "POST",
         {
           scene: spec,

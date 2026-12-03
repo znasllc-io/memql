@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { toolsOf } from "../contour/scene";
+import { toolsOf } from "../src/scene";
 import {
   declaration,
   discoverBrowse,
@@ -9,7 +9,7 @@ import {
   pageArgs,
   readCommand,
   validatedPage,
-} from "../contour/collection";
+} from "../src/collection";
 import {
   Receipt,
   flattenGroups,
@@ -17,7 +17,7 @@ import {
   receiptLayout,
   receiptRange,
   sectionGroups,
-} from "../contour/receipt";
+} from "../src/receipt";
 const native = toolsOf({
   tools: [
     {

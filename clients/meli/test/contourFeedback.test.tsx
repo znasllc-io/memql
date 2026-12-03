@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import { webcrypto } from "node:crypto";
-import { Result } from "../contour/Result";
-import type { CanvasView } from "../contour/Canvas";
+import { Result } from "../src/Result";
+import type { CanvasView } from "../src/Canvas";
 let rendered: CanvasView;
-vi.mock("../contour/Canvas", () => ({
+vi.mock("../src/Canvas", () => ({
   Canvas: ({ view }: { view: CanvasView }) => {
     rendered = view;
     return null;
@@ -14,10 +14,10 @@ afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
 });
-import { checkedScene, compose, contentOf } from "../contour/scene";
-import { groupRows, relationship } from "../contour/relationships";
-import { revise, sceneEquals } from "../contour/visualFeedback";
-import { diagramGeometry } from "../contour/diagram";
+import { checkedScene, compose, contentOf } from "../src/scene";
+import { groupRows, relationship } from "../src/relationships";
+import { revise, sceneEquals } from "../src/visualFeedback";
+import { diagramGeometry } from "../src/diagram";
 
 const people = contentOf({
   name: "Northwind",

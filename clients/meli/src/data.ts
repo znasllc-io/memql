@@ -1,4 +1,4 @@
-import type { OsAuthSource } from "../src/auth/source";
+import type { CredentialSource } from "./runtime/identity";
 import {
   checkedScene,
   compose,
@@ -8,7 +8,7 @@ import {
   type Data,
   record,
 } from "./scene";
-export function api(source: OsAuthSource) {
+export function api(source: CredentialSource) {
   return async (
     path: string,
     method = "GET",
@@ -16,6 +16,8 @@ export function api(source: OsAuthSource) {
     signal?: AbortSignal,
   ): Promise<unknown> => {
     let bearer = await source.bearer();
+    if (!bearer)
+      throw Error("Your session has changed. Reconnect to continue.");
     const request = () =>
       fetch(path, {
         method,
@@ -57,7 +59,7 @@ export async function fetchScene(
   signal: AbortSignal,
 ): Promise<{ key: string; spec: Scene | null; rejected: Scene[] }> {
   const key = await shapeHash(scope, schema, content),
-    path = "/contour/scenes/" + key;
+    path = "/meli/scenes/" + key;
   const data = await request(path, "GET", undefined, signal);
   const rejected =
     record(data) && Array.isArray(data.rejected)

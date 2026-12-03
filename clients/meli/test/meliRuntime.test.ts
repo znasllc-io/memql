@@ -1,0 +1,176 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { api } from "../src/data";
+import { catalog, ScopedIdentity } from "../src/runtime/access";
+import {
+  approvalFromRow,
+  approvalIsPending,
+  bindCall,
+  runFromRow,
+  sameRow,
+} from "../src/runtime/client";
+import { Identity, settings } from "../src/runtime/identity";
+import { readHistory } from "../src/runtime/history";
+
+const appScope = {
+  userId: "v1:identity:user:one",
+  apps: [{ id: "fleet", name: "Fleet" }],
+  readable: ["app:fleet"],
+  accessKey: "grants1",
+};
+const json = (value: unknown) =>
+  new Response(JSON.stringify(value), {
+    headers: { "Content-Type": "application/json" },
+  });
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  localStorage.clear();
+  history.replaceState(null, "", "/");
+});
+
+describe("Meli's authenticated transport", () => {
+  it("requires cluster-verified actor identity and declared app access", () => {
+    expect(catalog(appScope)).toEqual(appScope);
+    for (const changes of [
+      { userId: "" },
+      { accessKey: "" },
+      { readable: [3] },
+      { apps: [{ name: "Fleet" }] },
+    ])
+      expect(() => catalog({ ...appScope, ...changes })).toThrow();
+    expect(sameRow("one", appScope.userId)).toBe(true);
+    expect(sameRow("v1:unrelated:tool:one", appScope.userId)).toBe(false);
+  });
+  it("admits a refreshed token only while the server still reports the same principal and grants", async () => {
+    const identity = new Identity(),
+      refresh = vi.spyOn(identity, "refresh").mockResolvedValue("renewed");
+    const changed = vi.fn(),
+      scoped = new ScopedIdentity(identity, appScope, "initial", changed);
+    const read = vi
+      .fn()
+      .mockResolvedValueOnce(json(appScope))
+      .mockResolvedValueOnce(json({ ...appScope, accessKey: "changed" }));
+    vi.stubGlobal("fetch", read);
+    expect(await scoped.refresh()).toBe("renewed");
+    expect(read.mock.calls[0][1].headers.Authorization).toBe("Bearer renewed");
+    expect(await scoped.bearer()).toBe("renewed");
+    refresh.mockResolvedValue("different");
+    expect(await scoped.refresh()).toBeNull();
+    expect(changed).toHaveBeenCalledTimes(1);
+    scoped.close();
+    expect(await scoped.bearer()).toBeNull();
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+  it("makes no work or data request after the scoped credential expires", async () => {
+    const read = vi.fn();
+    vi.stubGlobal("fetch", read);
+    await expect(
+      api({ bearer: async () => null, refresh: async () => null })("/utcp"),
+    ).rejects.toThrow(/session/);
+    expect(read).not.toHaveBeenCalled();
+  });
+  it("consumes independent PKCE pending records exactly once across tabs", async () => {
+    const state = "a".repeat(43),
+      other = "b".repeat(43),
+      verifier = "v".repeat(64);
+    Object.defineProperty(navigator, "locks", {
+      configurable: true,
+      value: { request: (_key: string, callback: () => unknown) => callback() },
+    });
+    for (const item of [state, other])
+      localStorage.setItem(
+        "meli.oauth.pending." + item,
+        JSON.stringify({ state: item, verifier, at: Date.now() }),
+      );
+    const read = vi.fn().mockResolvedValue(json({}));
+    vi.stubGlobal("fetch", read);
+    const callback = "/auth/callback?code=issued&state=" + state;
+    history.replaceState(null, "", callback);
+    await new Identity().complete();
+    expect(location.pathname).toBe("/");
+    expect(localStorage.getItem("meli.oauth.pending." + state)).toBeNull();
+    expect(localStorage.getItem("meli.oauth.pending." + other)).toBeTruthy();
+    expect(JSON.parse(read.mock.calls[0][1].body)).toMatchObject({
+      client_id: "memql-meli",
+      code_verifier: verifier,
+      redirect_uri: location.origin + "/auth/callback",
+    });
+    history.replaceState(null, "", callback);
+    await expect(new Identity().complete()).rejects.toThrow(/expired/);
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+  it("restricts identity and data endpoint configuration to the dedicated registration and same-origin socket", async () => {
+    const base = {
+      identityUrl: "https://identity.memql.localhost",
+      oauthClientId: "memql-meli",
+      wsUrl: "/memql/ws",
+    };
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    fetch.mockResolvedValueOnce(json(base));
+    expect(await settings()).toEqual({
+      identityUrl: base.identityUrl,
+      wsUrl: base.wsUrl,
+    });
+    for (const changes of [
+      { oauthClientId: "memql-os" },
+      { wsUrl: "wss://elsewhere.local/memql/ws" },
+      { identityUrl: "http://identity.memql.localhost" },
+    ]) {
+      fetch.mockResolvedValueOnce(json({ ...base, ...changes }));
+      await expect(settings()).rejects.toThrow();
+    }
+  });
+});
+describe("Meli's named operations and account history", () => {
+  it("keeps approval and title semantics on stored data", () => {
+    expect(approvalIsPending(approvalFromRow({ status: "waiting" }))).toBe(
+      true,
+    );
+    expect(
+      approvalIsPending(
+        approvalFromRow({ status: "pending", decision: "approved" }),
+      ),
+    ).toBe(false);
+    expect(
+      runFromRow({ title: "Latest", workTitle: "Earlier" }).workTitle,
+    ).toBe("Latest");
+    expect(
+      runFromRow({ classification: { workTitle: "Original" } }).workTitle,
+    ).toBe("Original");
+    expect(
+      bindCall("transcript", { conversationId: 'conversation "A"' }),
+    ).toEqual({
+      name: "askConversationSnapshot",
+      text: 'builtin askConversationSnapshot(conversationId: "conversation \\"A\\"")',
+    });
+  });
+  it("reads actual calendar buckets and distinct read-only activities without inventing personal sessions", () => {
+    const raw = {
+      buckets: [{ key: "2026", count: 11683, status: 2 }],
+      rows: [],
+      cursor: "",
+    };
+    expect(readHistory(raw)).toEqual(raw);
+    const history = readHistory({
+      buckets: [],
+      rows: [
+        {
+          id: "v1:nexus:workRun:w",
+          kind: "platform",
+          name: "Scheduled retention",
+          date: "2026-12-03T08:00:00Z",
+          context: "Cluster activity",
+          state: "completed",
+        },
+      ],
+      cursor: "next25",
+    });
+    expect(history.rows[0]).toMatchObject({ kind: "platform", status: 0 });
+    expect(history.rows[0].run).toBeUndefined();
+    expect(history.rows[0].session).toBeUndefined();
+    expect(() =>
+      readHistory({ ...raw, buckets: [{ key: "2026", count: -1, status: 2 }] }),
+    ).toThrow();
+  });
+});

@@ -1,12 +1,12 @@
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { Collection, type ReadInput } from "../contour/CollectionSession";
-import { declaration, initialBrowse } from "../contour/collection";
-import { Receipt } from "../contour/receipt";
-import type { CanvasView } from "../contour/Canvas";
-import type { Tool } from "../contour/scene";
+import { Collection, type ReadInput } from "../src/CollectionSession";
+import { declaration, initialBrowse } from "../src/collection";
+import { Receipt } from "../src/receipt";
+import type { CanvasView } from "../src/Canvas";
+import type { Tool } from "../src/scene";
 let surface: CanvasView;
-vi.mock("../contour/Canvas", () => ({
+vi.mock("../src/Canvas", () => ({
   Canvas: ({ view }: { view: CanvasView }) => {
     surface = view;
     return null;

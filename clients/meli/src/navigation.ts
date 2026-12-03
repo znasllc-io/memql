@@ -1,8 +1,10 @@
+import type { Activity } from "./runtime/history";
 import { useEffect, useRef, useState } from "react";
 import type { Browse } from "./collection";
 import type { Data } from "./scene";
 
 export type Place = { receiptId?: string } & (
+  | { type: "activity"; row: Activity }
   | { type: "time"; path: string[]; byHour?: boolean }
   | {
       type: "session";

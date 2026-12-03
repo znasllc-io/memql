@@ -72,11 +72,11 @@ body,
   max-height: 65dvh;
   padding: 1.2rem;
   overflow: auto;
-  border: 1px solid #9aafa1;
+  border: 1px solid #ada79c;
   border-radius: 16px;
-  background: #f5f5ed;
-  color: #18352c;
-  box-shadow: 0 12px 48px #0c241927;
+  background: #f5f2e9;
+  color: #292722;
+  box-shadow: 0 12px 48px #29272227;
 }
 .native-dialog label,
 .native-dialog small {
@@ -95,4 +95,66 @@ body,
 .native-dialog button,
 .review-layer button {
   cursor: pointer;
+}
+
+.review-layer {
+  font:
+    1rem/1.5 system-ui,
+    sans-serif;
+  box-sizing: border-box;
+}
+.review-layer h2,
+.review-layer h3,
+.review-layer p {
+  margin: 0.5em 0;
+}
+.review-layer button,
+.review-layer textarea {
+  font: inherit;
+  color: inherit;
+}
+.review-layer button {
+  background: transparent;
+  border: 1px solid #938d83;
+  border-radius: 0.65rem;
+  padding: 0.45rem 0.85rem;
+  min-height: 44px;
+}
+.review-layer button[aria-pressed="true"] {
+  background: #353942;
+  color: #fff;
+}
+.review-layer button:focus-visible,
+.review-layer textarea:focus-visible {
+  outline: 2px solid #3f59a0;
+  outline-offset: 3px;
+}
+.meli-plan-destructive,
+.meli-error {
+  color: #963c28;
+}
+.meli-plan-actions,
+.meli-question-options,
+.meli-question-input {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.65rem;
+  margin: 0.75rem 0;
+}
+.meli-question-input textarea {
+  min-width: 0;
+  flex: 1 1 14rem;
+  padding: 0.5rem;
+}
+.meli-layouts button {
+  max-width: 13rem;
+}
+.meli-layout-mat {
+  display: block;
+}
+.meli-layout-mat img {
+  max-width: 100%;
+  height: 5rem;
+  object-fit: contain;
 }

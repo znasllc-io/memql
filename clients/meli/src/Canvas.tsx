@@ -448,13 +448,13 @@ export function Canvas({ view }: { view: CanvasView }) {
     const short = h < 620,
       trailY = short ? 84 : small ? 94 : 107;
     const bodyEdge = short ? 62 : small ? 68 : 76;
-    const offset = view.hive ? 0 : introScroll;
+    const headerScroll = view.hive ? 0 : introScroll;
     c.save();
     c.beginPath();
     c.rect(0, bodyEdge, w, Math.max(1, h - bodyEdge));
     c.clip();
-    c.translate(0, -offset);
-    chromeOffset = offset;
+    c.translate(0, -headerScroll);
+    chromeOffset = headerScroll;
     chromeClip = bodyEdge;
     let trailX = margin;
     if (view.back) {
@@ -542,7 +542,7 @@ export function Canvas({ view }: { view: CanvasView }) {
           x = margin;
           y += 37;
         }
-        if (a.label === "Actions") actionsAt = { x, y: y + 33 - offset };
+        if (a.label === "Actions") actionsAt = { x, y: y + 33 - headerScroll };
         pill(x, y, bw, 30, panel, line);
         text(
           a.label,
@@ -561,7 +561,7 @@ export function Canvas({ view }: { view: CanvasView }) {
     c.restore();
     chromeOffset = 0;
     chromeClip = 0;
-    top -= offset;
+    top -= headerScroll;
     introLimit.current = view.hive ? 0 : introSize;
     if (introScroll > introLimit.current) setIntroScroll(introLimit.current);
     const bottom = h - (hasComposer ? 91 : 44) - (view.message ? 23 : 0);

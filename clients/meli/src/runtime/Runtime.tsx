@@ -1,0 +1,275 @@
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import {
+  Connection,
+  type AccessSummary,
+} from "@znasllc-io/memql-sdk-core/transport";
+import { Canvas } from "../Canvas";
+import { productName } from "../identity";
+import {
+  Identity,
+  authorize,
+  settings,
+  sessionChangeKey,
+  type Settings,
+} from "./identity";
+import { MeliClient, sameRow } from "./client";
+import { ScopedIdentity, readCatalog, type Scope } from "./access";
+interface Runtime {
+  identity: ScopedIdentity;
+  config: Settings;
+  client: MeliClient;
+  access: AccessSummary;
+  scope: Scope;
+}
+const Current = createContext<Runtime | null>(null);
+export function useRuntime() {
+  const v = useContext(Current);
+  if (!v) throw Error("Meli needs a signed-in workspace.");
+  return v;
+}
+export function RuntimeProvider({ children }: { children: ReactNode }) {
+  const [identity] = useState(() => new Identity()),
+    [v, set] = useState<Runtime | null>(null),
+    [cfg, configure] = useState<Settings | null>(null),
+    [status, phase] = useState("Connecting to your cluster…"),
+    [signedOut, out] = useState(false),
+    [attempt, retry] = useState(0);
+  useEffect(() => {
+    let live = true,
+      connection: Connection | undefined,
+      bound: ScopedIdentity | undefined,
+      last: Scope | undefined,
+      loading = false;
+    const ctrl = new AbortController();
+    function drop() {
+      bound?.close();
+      connection?.close();
+      connection = undefined;
+      bound = undefined;
+      last = undefined;
+      if (live) set(null);
+    }
+    function restart() {
+      if (!live) return;
+      drop();
+      retry((n) => n + 1);
+    }
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === sessionChangeKey || event.key === null) restart();
+    };
+    const load = async () => {
+      if (loading || !live) return;
+      loading = true;
+      try {
+        const config = await settings();
+        if (!live) return;
+        configure(config);
+        await identity.complete();
+        const token = await identity.refresh();
+        if (!live) return;
+        if (!token) {
+          drop();
+          out(true);
+          phase("Sign in to your workspace.");
+          return;
+        }
+        const scope = await readCatalog(identity, ctrl.signal);
+        if (!live) return;
+        if (
+          last &&
+          (!sameRow(last.userId, scope.userId) ||
+            last.accessKey !== scope.accessKey)
+        )
+          drop();
+        for (let pass = 0; pass < 2; pass++) {
+          if (!connection) {
+            const credentials = new ScopedIdentity(
+              identity,
+              scope,
+              token,
+              restart,
+            );
+            const socket = await Connection.dial({
+              endpoint: config.wsUrl,
+              clientId: "memql-meli",
+              sdkName: "meli",
+              auth: { bearer: token, onTokenExpired: credentials.refresh },
+              reconnect: { enabled: true },
+            });
+            if (!live) {
+              credentials.close();
+              socket.close();
+              return;
+            }
+            bound = credentials;
+            connection = socket;
+          }
+          const access = await connection.query.getMyAccess({
+            signal: ctrl.signal,
+          });
+          if (!live) return;
+          if (!access?.userId || !sameRow(scope.userId, access.userId)) {
+            drop();
+            continue;
+          }
+          const client = new MeliClient(connection),
+            credential = bound!;
+          last = scope;
+          out(false);
+          set((old) =>
+            old &&
+            old.client.connection === connection &&
+            old.access.userId === access.userId &&
+            old.access.role === access.role &&
+            JSON.stringify(old.access.accountIds) ===
+              JSON.stringify(access.accountIds) &&
+            JSON.stringify(old.scope) === JSON.stringify(scope)
+              ? old
+              : { identity: credential, config, client, scope, access },
+          );
+          return;
+        }
+        throw Error(
+          "Your cluster and identity sessions changed. Reconnect to continue.",
+        );
+      } catch (e) {
+        if (live) {
+          drop();
+          out(true);
+          phase(e instanceof Error ? e.message : String(e));
+        }
+      } finally {
+        loading = false;
+      }
+    };
+    const refresh = () => void load();
+    refresh();
+    const interval = setInterval(() => {
+      if (!document.hidden) refresh();
+    }, 60000);
+    window.addEventListener("focus", refresh);
+    window.addEventListener("storage", onStorage);
+    return () => {
+      live = false;
+      ctrl.abort();
+      clearInterval(interval);
+      drop();
+      window.removeEventListener("focus", refresh);
+      window.removeEventListener("storage", onStorage);
+    };
+  }, [identity, attempt]);
+  const actions = [
+    ...(signedOut && cfg
+      ? [
+          {
+            label: "Sign in",
+            invoke: () => void authorize(cfg).catch((e) => phase(String(e))),
+          },
+        ]
+      : []),
+    { label: "Reconnect", invoke: () => retry((n) => n + 1) },
+  ];
+  return v ? (
+    <Current.Provider value={v}>{children}</Current.Provider>
+  ) : (
+    <Canvas
+      view={{
+        heading: productName,
+        key: "identity",
+        subtitle: status,
+        actions,
+      }}
+    />
+  );
+}
+export function useFeed(
+  operation: "runs" | "approvals" | "pipelines" | "pipeline",
+  enabled: boolean,
+  id = "",
+) {
+  const { client, scope } = useRuntime();
+  const [state, set] = useState<{
+    rows: Record<string, unknown>[];
+    cursor: string;
+    error: string;
+    state: string;
+  }>({ rows: [], cursor: "", error: "", state: "seeding" });
+  const pending = useRef<AbortController | null>(null);
+  const read = useMemo(
+    () =>
+      async (cursor = "") => {
+        if (!enabled || pending.current) return;
+        const c = new AbortController();
+        pending.current = c;
+        try {
+          const result =
+            operation === "pipeline"
+              ? await client.read(
+                  "pipeline",
+                  { runId: id },
+                  { signal: c.signal },
+                )
+              : await client.read(
+                  operation,
+                  {},
+                  { signal: c.signal, ...(cursor ? { cursor } : {}) },
+                );
+          if (!c.signal.aborted)
+            set((old) => ({
+              rows: cursor
+                ? [
+                    ...new Map(
+                      [...old.rows, ...result.rows].map((r) => [r.id, r]),
+                    ).values(),
+                  ]
+                : result.rows,
+              cursor: result.cursor === cursor ? "" : result.cursor,
+              state: "live",
+              error: "",
+            }));
+        } catch (e) {
+          if (!c.signal.aborted)
+            set({
+              rows: [],
+              cursor: "",
+              state: "error",
+              error: e instanceof Error ? e.message : String(e),
+            });
+        } finally {
+          if (pending.current === c) pending.current = null;
+        }
+      },
+    [client, operation, enabled, id, scope.accessKey],
+  );
+  useEffect(() => {
+    set({
+      rows: [],
+      cursor: "",
+      state: enabled ? "seeding" : "live",
+      error: "",
+    });
+    if (!enabled) return;
+    void read();
+    const timer = setInterval(() => {
+      if (!document.hidden) void read();
+    }, 20000);
+    return () => {
+      clearInterval(timer);
+      pending.current?.abort();
+      pending.current = null;
+    };
+  }, [read, enabled]);
+  return {
+    snapshot: state,
+    hasMore: !!state.cursor,
+    loadMore: () => (state.cursor ? read(state.cursor) : undefined),
+  };
+}

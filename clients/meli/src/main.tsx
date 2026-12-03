@@ -1,3 +1,5 @@
+import type { HistoryCache } from "./runtime/history";
+import { History } from "./runtime/history";
 import { createRoot } from "react-dom/client";
 import {
   useEffect,
@@ -6,42 +8,18 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { AuthProvider, useAuth } from "../src/auth/AuthProvider";
-import { AuthSourceProvider } from "../src/auth/context";
-import { IdentityScreen } from "../src/auth/IdentityScreen";
-import { OsConnectionProvider, useOsConnection } from "../src/live/connection";
-import { useResolvedAccess } from "../src/modules/profile/useResolvedAccess";
-import { useRoleLadder } from "../src/modules/profile/useRoleLadder";
-import { useEffectiveAccess } from "../src/modules/profile/useEffectiveAccess";
-import { SessionProvider, useSession } from "../src/chrome/access";
-import { effectiveAccessScope } from "../src/system/roles";
-import { listedAppsFor, accessAdmits } from "../src/system/registry";
-import { OS_REGISTRY } from "../src/apps/registry";
-import { useRuns, useApprovals } from "../src/apps/nexus/useNexus";
+import { RuntimeProvider, useRuntime, useFeed } from "./runtime/Runtime";
 import {
+  runFromRow,
   approvalFromRow,
   approvalIsPending,
-  runFromRow,
   sameRow,
-} from "../src/apps/nexus/rows";
-import {
-  GoalPlanReview,
-  isGoalExecutionApproval,
-} from "../src/apps/nexus/GoalPlanReview";
-import {
-  usePipelineRun,
-  usePipelineRuns,
-} from "../src/apps/deployables/pipelines/feeds";
-import { runFromRow as pipelineFromRow } from "../src/apps/deployables/pipelines/rows";
-import {
-  ConversationSession,
-  type AskActivity,
-} from "../src/ask/conversationSession";
-import { AskQuestion } from "../src/ask/AskQuestion";
-import { SdkAskTransport } from "../src/ask/sdkTransport";
-import { SdkTranscriber } from "../src/ask/sdkVoice";
-import { openMicrophone } from "../src/ask/micCapture";
-import { useVoice } from "../src/ask/useVoice";
+  pipelineFromRow,
+} from "./runtime/client";
+import { GoalPlanReview, isGoalExecutionApproval } from "./runtime/Review";
+import { AskQuestion } from "./runtime/Question";
+import { ConversationSession, type AskActivity } from "./runtime/conversation";
+import { useVoice } from "./runtime/voice";
 import { Canvas, type CanvasView, type Entry } from "./Canvas";
 import { api } from "./data";
 import { Collection, type ReadInput } from "./CollectionSession";
@@ -63,10 +41,6 @@ import { Operation } from "./Operation";
 import { Result } from "./Result";
 import { record, title, toolsOf, type Data, type Tool } from "./scene";
 import {
-  intervals,
-  showsSessions,
-  workDetail,
-  timeLabel,
   today,
   useJourney,
   statusOf,
@@ -75,109 +49,39 @@ import {
 } from "./navigation";
 import { productName } from "./identity";
 import { useStageInvestigations } from "./investigations";
-import "../src/styles/index.css";
+
 import "./style.css";
 
 document.title = productName + " · MemQL";
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 function Boot() {
-  const { status, authSource, entry, signIn } = useAuth();
-  const [error, setError] = useState("");
-  if (
-    status !== "unavailable" &&
-    entry &&
-    !(status === "signed-in" && entry.startsWith("/me"))
-  )
-    return <IdentityScreen initialPath={entry} />;
-  if (status === "unclaimed") return <IdentityScreen initialPath="/setup" />;
-  if (status !== "signed-in")
-    return (
-      <Canvas
-        view={{
-          key: status,
-          heading: productName,
-          trail: "MemQL",
-          subtitle:
-            status === "loading"
-              ? "Connecting to your cluster…"
-              : status === "unavailable"
-                ? "Cluster identity is unavailable."
-                : "Sign in to your workspace.",
-          actions:
-            status === "signed-out"
-              ? [
-                  {
-                    label: "Sign in",
-                    invoke: () =>
-                      void signIn().catch((e) => setError(message(e))),
-                  },
-                ]
-              : status === "unavailable"
-                ? [{ label: "Reconnect", invoke: () => location.reload() }]
-                : [],
-          message: error,
-        }}
-      />
-    );
+  const { access, scope } = useRuntime();
   return (
-    <AuthSourceProvider source={authSource}>
-      <OsConnectionProvider authSource={authSource} enabled>
-        <Identify />
-      </OsConnectionProvider>
-    </AuthSourceProvider>
-  );
-}
-function Identify() {
-  const { config, signOut } = useAuth(),
-    access = useResolvedAccess(null),
-    ladderLoaded = useRoleLadder(),
-    accessEpoch = useEffectiveAccess();
-  if (!access?.userId)
-    return (
-      <Canvas
-        view={{
-          key: "loading",
-          heading: "Opening workspace",
-          subtitle: "Resolving your cluster access…",
-          actions: [{ label: "Sign out", invoke: () => void signOut() }],
-        }}
-      />
-    );
-  return (
-    <SessionProvider
-      value={{ access, config, signOut, ladderLoaded, accessEpoch }}
-    >
-      <Workspace
-        key={JSON.stringify([
-          access.userId,
-          access.role,
-          [...(access.accountIds ?? [])].sort(),
-          effectiveAccessScope(),
-        ])}
-      />
-    </SessionProvider>
+    <Workspace
+      key={JSON.stringify([
+        access.userId,
+        access.role,
+        access.accountIds,
+        scope.accessKey,
+      ])}
+    />
   );
 }
 function Workspace() {
-  const { authSource, signOut } = useAuth(),
-    { access, accessEpoch } = useSession(),
-    connection = useOsConnection();
-  const request = useMemo(() => api(authSource), [authSource]),
-    connectionRef = useRef(connection);
-  connectionRef.current = connection;
-  const [session] = useState(
-    () =>
-      new ConversationSession(
-        new SdkAskTransport(() => connectionRef.current?.dispatcher ?? null),
-      ),
-  );
+  const { identity: authSource, scope, access, client } = useRuntime();
+  const accessEpoch = scope.accessKey,
+    connection = client.connection,
+    request = useMemo(() => api(authSource), [authSource]);
+  const [session] = useState(() => new ConversationSession(client));
   const state = useSyncExternalStore(session.subscribe, session.getSnapshot),
-    historyAllowed = accessAdmits("app:ask"),
-    workAllowed = historyAllowed || accessAdmits("app:nexus");
-  const runs = useRuns(workAllowed),
-    approvals = useApprovals(workAllowed),
-    pipelines = usePipelineRuns(accessAdmits("app:pipelines"));
-  const appManifests = useMemo(() => listedAppsFor(OS_REGISTRY), [accessEpoch]);
+    historyAllowed = scope.readable.includes("app:ask"),
+    workAllowed = historyAllowed || scope.readable.includes("app:nexus");
+  const runs = useFeed("runs", workAllowed),
+    approvals = useFeed("approvals", workAllowed),
+    pipelines = useFeed("pipelines", scope.readable.includes("app:pipelines"));
+  const appManifests = scope.apps,
+    signOut = () => authSource.logout();
+  const historyCache = useMemo<HistoryCache>(() => new Map(), [accessEpoch]);
   const [manual, setManual] = useState<Tool[]>([]),
     [manualError, setManualError] = useState(""),
     [note, setNote] = useState(""),
@@ -354,9 +258,11 @@ function Workspace() {
     place.type === "session" && place.subject?.startsWith("pipeline/")
       ? place.subject.slice(9)
       : "";
-  const fromList = pipelineRows.find((p) => p.id === sourceId);
-  const selectedPipeline = usePipelineRun(
-    sourceId && !fromList ? sourceId : "",
+  const fromList = pipelineRows.find((p) => sameRow(p.id, sourceId));
+  const selectedPipeline = useFeed(
+    "pipeline",
+    !!sourceId && !fromList && scope.readable.includes("app:pipelines"),
+    sourceId,
   );
   const subject =
     fromList ||
@@ -408,7 +314,7 @@ function Workspace() {
         "reportPipelineStageInvestigation"
     ) {
       const origin = current.current;
-      request("/contour/investigations", "POST", {
+      request("/meli/investigations", "POST", {
         decision: "source",
         runId: row.run,
       })
@@ -584,24 +490,8 @@ function Workspace() {
     else
       activeSubmission.current = session.getSnapshot().turns.at(-1)?.id ?? "";
   }
-  const voicePorts = useMemo(
-    () => ({
-      openMicrophone: () => openMicrophone(),
-      transcriber: new SdkTranscriber(
-        () => connectionRef.current?.dispatcher ?? null,
-      ),
-    }),
-    [],
-  );
-  const [transcript, setTranscript] = useState("");
-  const voice = useVoice(voicePorts, {
-    onTranscript: setTranscript,
-    onUtterance: (t) => {
-      setTranscript("");
-      if (t.trim()) input(t.trim());
-    },
-    onActivity: session.recordDictation,
-  });
+  const voice = useVoice(client, input),
+    transcript = voice.partial;
   async function operate(tool: Tool, args: Data, proposal?: unknown) {
     const permitted = manual.find(
       (t) => t.name === tool.name && t.app === tool.app && t.kind === tool.kind,
@@ -790,8 +680,7 @@ function Workspace() {
                 ? "Speak to agent"
                 : "Finish speaking",
             invoke: () => {
-              voice.controls.press();
-              voice.controls.release();
+              void voice.toggle();
             },
           }
         : undefined,
@@ -1045,118 +934,60 @@ function Workspace() {
       />
     );
   }
-  if (place.type === "time") {
-    const leaves = showsSessions(place.path, place.byHour);
-    const buckets = intervals(work, place.path, place.byHour);
-    const items = buckets.map((bucket) => {
-      const { key, rows, status } = bucket;
-      const interval = [...place.path, key];
-      const statusLabel = ["Complete", "In progress", "Needs attention"][
-        status
-      ];
-      return {
-        key: leaves ? key : interval.join("/"),
-        title: leaves ? rows[0]!.name : timeLabel(interval, false),
-        detail: leaves
-          ? workDetail(rows[0]!)
-          : [
-              rows.length + (rows.length === 1 ? " work item" : " work items"),
-              statusLabel,
-            ]
-              .filter(Boolean)
-              .join(" · "),
-        status,
-        weight: rows.length,
-        members: rows.map((r) => ({ id: r.id, status: r.status })),
-        action: () => {
-          if (leaves) openWork(rows[0]!);
-          else push({ type: "time", path: interval });
-        },
-      };
-    });
-    const count = buckets.reduce((n, b) => n + b.rows.length, 0),
-      loading =
-        (historyAllowed && state.historyLoading) ||
-        runs.snapshot.state === "seeding";
+  if (place.type === "time")
+    return (
+      <History
+        key={place.path.join("/") + "/" + !!place.byHour}
+        request={request}
+        cache={historyCache}
+        place={place}
+        view={base}
+        push={push}
+        open={(row) => {
+          if (
+            row.kind === "worker" ||
+            row.kind === "platform" ||
+            (!row.run && !row.session && row.kind !== "pipeline")
+          )
+            push({ type: "activity", row });
+          else if (row.kind === "pipeline")
+            push({
+              type: "session",
+              context: "pipelines",
+              subject: "pipeline/" + row.id,
+              run: row.run,
+            });
+          else openWork(row);
+        }}
+      />
+    );
+  if (place.type === "activity")
     return (
       <Canvas
         view={{
           ...base,
-          key:
-            "hive:" +
-            (place.path.join("/") || "account") +
-            (place.byHour ? ":hours" : ":work"),
-          heading: timeLabel(place.path),
-          trail: [
-            "Account",
-            ...place.path.map((_, i) =>
-              timeLabel(place.path.slice(0, i + 1), false),
-            ),
-          ].join("   ›   "),
-          subtitle: loading
-            ? "Loading work…"
-            : count
-              ? count + (count === 1 ? " work item" : " work items")
-              : "No work in this interval",
-          hive: true,
-          entries: items,
-          actions: [
-            ...(place.path.length === 3 && count > 0
-              ? [
-                  {
-                    label: place.byHour ? "Day sessions" : "By hour",
-                    invoke: () =>
-                      push({
-                        type: "time",
-                        path: place.path,
-                        byHour: !place.byHour,
-                      }),
-                  },
-                ]
-              : []),
-            ...(place.path.join("/") !== today().join("/")
-              ? [
-                  {
-                    label: "Today",
-                    invoke: () => push({ type: "time", path: today() }),
-                  },
-                ]
-              : []),
-            ...(place.path.length
-              ? [
-                  {
-                    label: "All work",
-                    invoke: () => push({ type: "time", path: [] }),
-                  },
-                ]
-              : []),
-            { label: "Apps", invoke: () => push({ type: "apps" }) },
-            ...(state.historyHasMore
-              ? [
-                  {
-                    label: "Load older sessions",
-                    invoke: () => void session.loadMoreHistory(),
-                  },
-                ]
-              : []),
-            ...(pipelines.hasMore
-              ? [
-                  {
-                    label: "Load older pipeline runs",
-                    invoke: () => void pipelines.loadMore(),
-                  },
-                ]
-              : []),
+          heading: place.row.name,
+          trail: place.row.context,
+          entries: [
+            {
+              title:
+                place.row.kind === "platform"
+                  ? "Scheduled cluster activity"
+                  : "Recorded " + title(place.row.kind) + " activity",
+              kind: "section",
+            },
+            {
+              title: "Time",
+              detail: new Date(place.row.date).toLocaleString(),
+            },
+            { title: "Status", detail: place.row.state || "Recorded" },
+            { title: "Record", detail: place.row.id },
           ],
-          message:
-            base.message ||
-            state.historyError ||
-            runs.snapshot.error ||
-            pipelines.snapshot.error,
+          ask: undefined,
+          voice: undefined,
         }}
       />
     );
-  }
   if (place.type === "notifications") {
     const entries: Entry[] = [];
     if (decisions.length)
@@ -1332,7 +1163,7 @@ function Workspace() {
   );
 }
 createRoot(document.getElementById("root")!).render(
-  <AuthProvider>
+  <RuntimeProvider>
     <Boot />
-  </AuthProvider>,
+  </RuntimeProvider>,
 );

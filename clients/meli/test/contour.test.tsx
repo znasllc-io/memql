@@ -1,4 +1,4 @@
-import { requestedStage } from "../contour/investigations";
+import { requestedStage } from "../src/investigations";
 import { describe, expect, it, vi } from "vitest";
 import {
   checkedScene,
@@ -6,9 +6,9 @@ import {
   contentOf,
   shapeHash,
   toolsOf,
-} from "../contour/scene";
-import { Journey, datePath, intervals, showsSessions, statusOf, workDetail } from "../contour/navigation";
-import { fetchScene } from "../contour/data";
+} from "../src/scene";
+import { Journey, datePath, intervals, showsSessions, statusOf, workDetail } from "../src/navigation";
+import { fetchScene } from "../src/data";
 import { webcrypto } from "node:crypto";
 
 describe("runtime-generated canvas", () => {
@@ -194,21 +194,3 @@ describe("stage requests", () => {
   });
 });
 
-import {
-  effectiveAccessScope,
-  setEffectiveCapabilities,
-  clearEffectiveCapabilities,
-} from "../src/system/roles";
-it("preserves a session across equal grant rereads and clears it after an organization grant changes", () => {
-  try {
-    const a = { verb: "read", resource: "app:test", effect: "allow" as const };
-    setEffectiveCapabilities([a], [{ ...a, accountId: "one" }]);
-    const initial = effectiveAccessScope();
-    setEffectiveCapabilities([a], [{ ...a, accountId: "one" }]);
-    expect(effectiveAccessScope()).toBe(initial);
-    setEffectiveCapabilities([a], [{ ...a, accountId: "two" }]);
-    expect(effectiveAccessScope()).not.toBe(initial);
-  } finally {
-    clearEffectiveCapabilities();
-  }
-});

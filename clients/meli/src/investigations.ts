@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { RunRow } from "../src/apps/deployables/pipelines/rows";
+import type { Pipeline as RunRow } from "./runtime/client";
 import type { Entry } from "./Canvas";
 import type { Request } from "./data";
 import { record } from "./scene";
@@ -100,7 +100,7 @@ export function useStageInvestigations(
               stage,
               parse(
                 await request(
-                  "/contour/investigations",
+                  "/meli/investigations",
                   "POST",
                   { runId: id, stage, decision: "state" },
                   abort.signal,
@@ -130,7 +130,7 @@ export function useStageInvestigations(
     const token = active.current;
     try {
       const receipt = parse(
-        await request("/contour/investigations", "POST", {
+        await request("/meli/investigations", "POST", {
           runId: id,
           stage,
           decision,
