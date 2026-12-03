@@ -1314,6 +1314,20 @@ pipeline:
             dockerfile: deploy/toolchain-image/Dockerfile
             target: verified
 
+    # Contour ships with the engine release and has its own browser image.
+    - name: client-images
+      on: [release]
+      steps:
+        - name: canvas
+          placement: cluster
+          caches: []
+          cpuMilli: 2000
+          memoryMiB: 4096
+          timeout: 30m
+          imageBuild:
+            context: .
+            dockerfile: deploy/canvas/Dockerfile
+
     - name: images
       on: [release]
       steps:

@@ -1,8 +1,9 @@
 ---
 title: UTCP discovery and direct execution
 audience: internal
-status: current
+status: stable
 area: design
+sinceVersion: 0.33.0
 owner: znas
 ---
 

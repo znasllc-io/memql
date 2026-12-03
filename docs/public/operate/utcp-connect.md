@@ -1,8 +1,9 @@
 ---
 title: Connect a UTCP client
 audience: public
-status: current
+status: stable
 area: operate
+sinceVersion: 0.33.0
 owner: znas
 ---
 

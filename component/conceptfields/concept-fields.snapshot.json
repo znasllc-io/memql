@@ -5221,9 +5221,9 @@
           "bff",
           "edge",
           "identity",
-          "utcp",
           "os",
           "planner",
+          "utcp",
           "workbench"
         ]
       }
@@ -11110,7 +11110,6 @@
         "heartbeatAt",
         "inputArtifactIds",
         "kind",
-        "utcpEndpoint",
         "ownerUserId",
         "producedArtifactIds",
         "prompt",
@@ -11128,6 +11127,7 @@
         "transcriptFileId",
         "transcriptTruncated",
         "usage",
+        "utcpEndpoint",
         "workerId",
         "workspace"
       ],
