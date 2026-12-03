@@ -28,7 +28,7 @@ spec:
               valueFrom: {configMapKeyRef: {name: memql-domain, key: MEMQL_DOMAIN}}
           volumeMounts: [{name: identity-ca, mountPath: /etc/memql/cacerts, readOnly: true}]
           ports: [{name: web, containerPort: 8080}]
-          readinessProbe: {httpGet: {path: /index.html, port: web}}
+          readinessProbe: {httpGet: {path: /, port: web}}
           livenessProbe: {httpGet: {path: /healthz, port: web}}
           resources: {requests: {cpu: 10m, memory: 16Mi}, limits: {memory: 128Mi}}
 ---

@@ -8,7 +8,9 @@
 	header X-Content-Type-Options nosniff
 	header /assets/* Cache-Control "public, max-age=31536000, immutable"
 	header / Cache-Control "no-cache"
-	respond /healthz 200
+	handle /healthz {
+		respond 200
+	}
 
 	handle /runtime-config.json {
 		header Content-Type application/json
@@ -21,7 +23,7 @@
 		rewrite * /index.html
 		file_server
 	}
-	@identity path /oauth/token /auth/refresh /auth/logout /auth/webauthn/goal-plan/* /auth/webauthn/goal-grant/*
+	@identity path /oauth/token /auth/refresh /auth/logout /auth/webauthn/goal-plan/*
 	handle @identity {
 		reverse_proxy https://identity:8085 {
 			header_up Host meli.{$MEMQL_DOMAIN}
@@ -34,12 +36,14 @@
 	@utcp path /utcp /utcp/* /meli/* /.well-known/oauth-protected-resource
 	handle @utcp {
 		reverse_proxy utcp:8090 {
+			header_up -Cookie
 			header_up Host meli.{$MEMQL_DOMAIN}
 			header_up X-Forwarded-Proto https
 		}
 	}
 	handle /memql/ws {
 		reverse_proxy bff-http:8085 {
+			header_up -Cookie
 			header_up X-Forwarded-Proto https
 		}
 	}
