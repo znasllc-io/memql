@@ -44,6 +44,21 @@ import { openMicrophone } from "../src/ask/micCapture";
 import { useVoice } from "../src/ask/useVoice";
 import { Canvas, type CanvasView, type Entry } from "./Canvas";
 import { api } from "./data";
+import { Collection, type ReadInput } from "./CollectionSession";
+import {
+  declaration,
+  discoverBrowse,
+  initialBrowse,
+  localSpec,
+  readCommand,
+} from "./collection";
+import {
+  Receipt,
+  sectionGroups,
+  flattenGroups,
+  type ReceiptGroup,
+} from "./receipt";
+import { contentOf, fieldsOf, rowLabel } from "./scene";
 import { Operation } from "./Operation";
 import { Result } from "./Result";
 import { record, title, toolsOf, type Data, type Tool } from "./scene";
@@ -175,6 +190,42 @@ function Workspace() {
     current = useRef(place);
   current.current = place;
   const activeSubmission = useRef("");
+  const stores = useMemo(
+    () => new Map<string, Receipt>(),
+    [accessEpoch, request],
+  );
+  const receiptAliases = useRef(new Map<string, string>());
+  const reader = useRef<ReadInput | null>(null);
+  const receiptId =
+    place.receiptId ??
+    (place.type === "session"
+      ? (receiptAliases.current.get(place.id ?? "") ??
+        place.id ??
+        "session/" + journey.index)
+      : "browse/" + journey.index);
+
+  function getReceipt(id = receiptId) {
+    let r = stores.get(id);
+    if (!r) {
+      r = new Receipt();
+      stores.set(id, r);
+    }
+    return r;
+  }
+  if (
+    place.type === "session" &&
+    state.selectedId &&
+    !state.loading &&
+    (!place.id || place.id === state.selectedId)
+  ) {
+    receiptAliases.current.set(state.selectedId, receiptId);
+    getReceipt().conversationId = state.selectedId;
+  }
+  const allowedReads = new Set(
+    manual.filter((t) => t.kind === "query").map((t) => t.app + "/" + t.name),
+  );
+  for (const r of stores.values()) r.prune(allowedReads);
+
   const newSessionIds = useRef(new WeakMap<object, string>()),
     handled = useRef(new Set<string>());
   useEffect(() => {
@@ -268,13 +319,19 @@ function Workspace() {
   const context =
     place.type === "context" ||
     place.type === "operation" ||
+    place.type === "collection" ||
     place.type === "result"
       ? place.app
       : place.type === "session"
         ? agentApp || place.context
         : undefined;
   function push(next: Place) {
-    journey.push(next);
+    if (
+      !next.receiptId &&
+      ["context", "apps", "operation", "result"].includes(next.type)
+    )
+      journey.push({ ...next, receiptId });
+    else journey.push(next);
   }
   function fresh(app?: string) {
     session.newConversation();
@@ -338,9 +395,10 @@ function Workspace() {
       date: s.createdAt ?? "",
       status: -1,
       state: "",
-      context: s.id === state.selectedId && agentApp
-        ? allApps.get(agentApp) ?? "Ask"
-        : "Ask",
+      context:
+        s.id === state.selectedId && agentApp
+          ? (allApps.get(agentApp) ?? "Ask")
+          : "Ask",
     })),
   ];
   function openWork(row: Work) {
@@ -384,7 +442,76 @@ function Workspace() {
     }
     push({ type: "session", id: row.session, run: row.run });
   }
-  function ask(words: string) {
+  function browseTool(tool: Tool, args: Data = {}, started = false) {
+    const spec = declaration(tool);
+    if (!spec) return false;
+    if (
+      !manual.some(
+        (t) =>
+          t.app === tool.app &&
+          t.name === tool.name &&
+          t.collection === tool.collection,
+      )
+    )
+      return false;
+    const browse = initialBrowse(spec, args);
+    browse.started = started;
+    push({
+      type: "collection",
+      receiptId,
+      app: tool.app,
+      tool: tool.name,
+      name: spec.name,
+      browse,
+    });
+    return true;
+  }
+  function findBrowse(words: string) {
+    const match = discoverBrowse(words, manual, context);
+    if (
+      !match ||
+      (place.type === "collection" &&
+        place.tool === match.tool.name &&
+        !place.local)
+    )
+      return false;
+    const spec = declaration(match.tool)!;
+    const pipeline = spec.filters.source && /\bpipelines?\b/i.test(words);
+    return browseTool(
+      match.tool,
+      {
+        ...(match.sort ? { sort: match.sort } : {}),
+        ...(pipeline ? { source: "pipeline" } : {}),
+      },
+      !!match.sort,
+    );
+  }
+  function input(words: string) {
+    if (reader.current?.place === current.current) {
+      reader.current.submit(words);
+      return;
+    }
+    if (findBrowse(words)) return;
+    const previous =
+      place.type === "session" ? getReceipt().lastPlace : undefined;
+    if (previous && allowedReads.has(previous.app + "/" + previous.tool)) {
+      const tool = manual.find(
+        (t) => t.app === previous.app && t.name === previous.tool,
+      );
+      const spec = previous.local
+        ? localSpec(previous.name, previous.local.rows, previous.local.schema)
+        : tool && declaration(tool);
+      if (spec) {
+        const cmd = readCommand(words, spec);
+        if (cmd.type !== "error" && cmd.type !== "goal") {
+          push({ ...previous, initialWords: words });
+          return;
+        }
+      }
+    }
+    void ask(words);
+  }
+  async function ask(words: string) {
     if (!historyAllowed || !connection) {
       setNote("The agent is unavailable for this account.");
       return;
@@ -421,9 +548,36 @@ function Workspace() {
             ? { id: place.data.id }
             : {}),
         });
+    if (place.type === "collection") {
+      const shown = getReceipt().sections.at(-1);
+      prompt +=
+        "\n\nSelected record context: " +
+        JSON.stringify({
+          app: place.app,
+          collection: place.name,
+          tool: place.tool,
+          ...(shown?.type === "batch"
+            ? {
+                filters: shown.browse.filters,
+                sort: shown.browse.sort,
+                ids: shown.page.rows
+                  .map((r) => r.id)
+                  .filter((id) => typeof id === "string"),
+              }
+            : shown?.type === "detail"
+              ? { recordId: shown.record.id, label: shown.label }
+              : {}),
+          ...(activeTurn?.goalId ? { goalId: activeTurn.goalId } : {}),
+        });
+    }
     if (place.type !== "session") {
-      if (!state.selectedId) session.newConversation();
-      push({ type: "session", id: state.selectedId ?? undefined, context });
+      const linked = getReceipt().conversationId;
+      if (!linked) session.newConversation();
+      else if (linked !== state.selectedId) {
+        await session.select(linked);
+        if (session.getSnapshot().selectedId !== linked) return;
+      }
+      push({ type: "session", id: linked, context, receiptId });
     }
     if (!session.send(prompt, context ?? null))
       setNote("The agent could not start this request.");
@@ -444,7 +598,7 @@ function Workspace() {
     onTranscript: setTranscript,
     onUtterance: (t) => {
       setTranscript("");
-      if (t.trim()) ask(t.trim());
+      if (t.trim()) input(t.trim());
     },
     onActivity: session.recordDictation,
   });
@@ -453,6 +607,7 @@ function Workspace() {
       (t) => t.name === tool.name && t.app === tool.app && t.kind === tool.kind,
     );
     if (!permitted) throw Error("This operation is no longer available.");
+    if (browseTool(tool, args, true)) return;
     if (tool.kind !== "query") {
       ask(
         "Plan " +
@@ -476,7 +631,45 @@ function Workspace() {
         args,
         abort.signal,
       );
-      if (alive.current && origin === current.current && !abort.signal.aborted)
+      if (
+        alive.current &&
+        origin === current.current &&
+        !abort.signal.aborted
+      ) {
+        const model = contentOf(result, tool.output);
+        const name = model.relation?.field ?? title(tool.name);
+        if (
+          model.many &&
+          (model.rows.length > 10 || getReceipt().sections.length > 0)
+        ) {
+          const spec = localSpec(name, model.rows, tool.output);
+          push({
+            type: "collection",
+            receiptId,
+            app: tool.app,
+            tool: tool.name,
+            name,
+            browse: {
+              ...initialBrowse(spec),
+              started: model.rows.length <= 10,
+            },
+            local: {
+              rows: model.rows,
+              schema: tool.output,
+              path: "root/" + crypto.randomUUID(),
+            },
+          });
+          return;
+        }
+        if (getReceipt().sections.length && !model.many && model.rows[0]) {
+          appendDetail(
+            model.rows[0],
+            rowLabel(model.rows[0], model.fields),
+            tool.app,
+            tool.name,
+          );
+          return;
+        }
         push({
           type: "result",
           app: tool.app,
@@ -486,6 +679,7 @@ function Workspace() {
           label: title(tool.name),
           path: "root",
         });
+      }
     } catch (e) {
       if (!abort.signal.aborted && alive.current) setNote(message(e));
     } finally {
@@ -560,7 +754,8 @@ function Workspace() {
     trail: context
       ? (allApps.get(context) ?? title(context)) + "   /   Session"
       : "MemQL workspace",
-    ask: historyAllowed ? ask : undefined,
+    ask:
+      historyAllowed || manual.some((t) => !!t.collection) ? input : undefined,
     locked: !connection || state.busy || state.loading || !!state.openingId,
     viewNotifications: notif,
     badge: newEvents,
@@ -588,7 +783,7 @@ function Workspace() {
       { label: "Sign out", invoke: () => void signOut() },
     ],
     voice:
-      voice && historyAllowed
+      voice && (historyAllowed || place.type === "collection")
         ? {
             label:
               voice.state.phase === "idle"
@@ -609,6 +804,135 @@ function Workspace() {
           ? "Listening · tap the microphone to send"
           : ""),
   };
+  function appendDetail(row: Data, label: string, app: string, tool: string) {
+    if (!allowedReads.has(app + "/" + tool)) return;
+    const receipt = getReceipt();
+    receipt.add({
+      type: "detail",
+      label,
+      record: row,
+      app,
+      tool,
+      fields: fieldsOf(row),
+    });
+    push({
+      type: "collection",
+      app,
+      tool,
+      receiptId,
+      name: label,
+      detailOnly: true,
+      browse: {
+        started: false,
+        cursor: "",
+        prior: [],
+        sort: "",
+        filters: {},
+        fields: [],
+      },
+      local: { rows: [], schema: {}, path: "detail" },
+    });
+  }
+  function related(
+    rows: Data[],
+    name: string,
+    app: string,
+    tool: string,
+    path: string,
+  ) {
+    if (allowedReads.has(app + "/" + tool))
+      push({
+        type: "collection",
+        app,
+        tool,
+        receiptId,
+        name,
+        browse: initialBrowse(localSpec(name, rows, {})),
+        local: { rows, schema: {}, path },
+      });
+  }
+  const turnsForReceipt =
+    place.type === "session" ||
+    (getReceipt().conversationId === state.selectedId && !!state.selectedId)
+      ? state.turns
+      : [];
+  const exchanges: ReceiptGroup[] = turnsForReceipt.map((t) => {
+    const rows: Entry[] = [];
+    if (t.prompt)
+      rows.push({
+        title: t.prompt
+          .split("\n\nSelected pipeline run: ")[0]!
+          .split("\n\nSelected record context: ")[0]!,
+        detail: "You",
+        kind: "utterance",
+      });
+    if (t.answer || t.error || t.acknowledgement)
+      rows.push({
+        title: t.answer || t.error || t.acknowledgement || "",
+        detail: productName,
+        kind: "answer",
+      });
+    if (!t.answer && t.workTitle)
+      rows.push({ title: t.workTitle, detail: t.workStatus || t.state });
+    for (const a of t.activity.filter(
+      (a) =>
+        a.kind === "action" &&
+        a.name &&
+        (appFor(a.app) || manual.some((t) => a.name === t.name)),
+    ))
+      rows.push({
+        title: title(a.name!),
+        detail: [a.app, a.phase].filter(Boolean).join(" · "),
+        action: () => activity(a),
+      });
+    return {
+      key: "turn-" + t.id,
+      at: Date.parse(t.startedAt) || 0,
+      label: t.workTitle || "Exchange",
+      entries: rows,
+    };
+  });
+  if (place.type === "collection") {
+    const tool = manual.find(
+      (t) => t.name === place.tool && t.app === place.app && t.kind === "query",
+    );
+    if (!tool || (!place.local && !declaration(tool)))
+      return (
+        <Canvas
+          view={{
+            ...base,
+            heading: "Access changed",
+            subtitle: "This collection is no longer available.",
+          }}
+        />
+      );
+    return (
+      <Collection
+        key={
+          accessEpoch +
+          "/" +
+          receiptId +
+          "/" +
+          tool.name +
+          "/" +
+          (place.local?.path ?? "")
+        }
+        place={place}
+        tool={tool}
+        receipt={getReceipt()}
+        exchanges={exchanges}
+        request={request}
+        view={base}
+        open={push}
+        goal={ask}
+        switchCollection={findBrowse}
+        register={(h) => {
+          reader.current = h;
+          if (h) getReceipt().lastPlace = place;
+        }}
+      />
+    );
+  }
   if (place.type === "result") {
     if (
       !allApps.has(place.app) ||
@@ -629,7 +953,23 @@ function Workspace() {
         place={place}
         request={request}
         view={base}
-        open={push}
+        open={(next) => {
+          if (
+            next.type === "result" &&
+            (getReceipt().lastPlace || getReceipt().conversationId)
+          ) {
+            const data = contentOf(next.data, next.schema);
+            if (data.many) {
+              related(data.rows, next.label, next.app, next.tool, next.path);
+              return;
+            }
+            if (data.rows[0]) {
+              appendDetail(data.rows[0], next.label, next.app, next.tool);
+              return;
+            }
+          }
+          push(next);
+        }}
       />
     );
   }
@@ -695,7 +1035,10 @@ function Workspace() {
           entries: tools.map((t) => ({
             title: title(t.name),
             detail: t.description || title(t.kind),
-            action: () => push({ type: "operation", app: t.app, tool: t.name }),
+            action: () => {
+              if (!browseTool(t))
+                push({ type: "operation", app: t.app, tool: t.name });
+            },
           })),
           message: note || manualError,
         }}
@@ -708,7 +1051,9 @@ function Workspace() {
     const items = buckets.map((bucket) => {
       const { key, rows, status } = bucket;
       const interval = [...place.path, key];
-      const statusLabel = ["Complete", "In progress", "Needs attention"][status];
+      const statusLabel = ["Complete", "In progress", "Needs attention"][
+        status
+      ];
       return {
         key: leaves ? key : interval.join("/"),
         title: leaves ? rows[0]!.name : timeLabel(interval, false),
@@ -717,7 +1062,9 @@ function Workspace() {
           : [
               rows.length + (rows.length === 1 ? " work item" : " work items"),
               statusLabel,
-            ].filter(Boolean).join(" · "),
+            ]
+              .filter(Boolean)
+              .join(" · "),
         status,
         weight: rows.length,
         members: rows.map((r) => ({ id: r.id, status: r.status })),
@@ -735,11 +1082,17 @@ function Workspace() {
       <Canvas
         view={{
           ...base,
-          key: "hive:" + (place.path.join("/") || "account") + (place.byHour ? ":hours" : ":work"),
+          key:
+            "hive:" +
+            (place.path.join("/") || "account") +
+            (place.byHour ? ":hours" : ":work"),
           heading: timeLabel(place.path),
-          trail: ["Account", ...place.path.map((_, i) =>
-            timeLabel(place.path.slice(0, i + 1), false),
-          )].join("   ›   "),
+          trail: [
+            "Account",
+            ...place.path.map((_, i) =>
+              timeLabel(place.path.slice(0, i + 1), false),
+            ),
+          ].join("   ›   "),
           subtitle: loading
             ? "Loading work…"
             : count
@@ -749,18 +1102,33 @@ function Workspace() {
           entries: items,
           actions: [
             ...(place.path.length === 3 && count > 0
-              ? [{
-                  label: place.byHour ? "Day sessions" : "By hour",
-                  invoke: () => push({
-                    type: "time", path: place.path, byHour: !place.byHour,
-                  }),
-                }]
+              ? [
+                  {
+                    label: place.byHour ? "Day sessions" : "By hour",
+                    invoke: () =>
+                      push({
+                        type: "time",
+                        path: place.path,
+                        byHour: !place.byHour,
+                      }),
+                  },
+                ]
               : []),
             ...(place.path.join("/") !== today().join("/")
-              ? [{ label: "Today", invoke: () => push({ type: "time", path: today() }) }]
+              ? [
+                  {
+                    label: "Today",
+                    invoke: () => push({ type: "time", path: today() }),
+                  },
+                ]
               : []),
             ...(place.path.length
-              ? [{ label: "All work", invoke: () => push({ type: "time", path: [] }) }]
+              ? [
+                  {
+                    label: "All work",
+                    invoke: () => push({ type: "time", path: [] }),
+                  },
+                ]
               : []),
             { label: "Apps", invoke: () => push({ type: "apps" }) },
             ...(state.historyHasMore
@@ -889,35 +1257,18 @@ function Workspace() {
       });
   }
   entries.push(...investigation.entries);
-  for (const t of state.turns) {
-    if (t.prompt)
-      entries.push({
-        title: t.prompt
-          .split("\n\nSelected pipeline run: ")[0]!
-          .split("\n\nSelected record context: ")[0]!,
-        detail: "You",
-        kind: "utterance",
-      });
-    if (t.answer || t.error || t.acknowledgement)
-      entries.push({
-        title: t.answer || t.error || t.acknowledgement || "",
-        detail: productName,
-        kind: "answer",
-      });
-    if (!t.answer && t.workTitle)
-      entries.push({ title: t.workTitle, detail: t.workStatus || t.state });
-    for (const a of t.activity.filter(
-      (a) =>
-        a.kind === "action" &&
-        a.name &&
-        (appFor(a.app) || manual.some((t) => a.name === t.name)),
-    ))
-      entries.push({
-        title: title(a.name!),
-        detail: [a.app, a.phase].filter(Boolean).join(" · "),
-        action: () => activity(a),
-      });
-  }
+  const groups = [
+    ...sectionGroups(getReceipt(), appendDetail, related),
+    ...exchanges,
+  ].sort((a, b) => a.at - b.at);
+  if (entries.length)
+    groups.unshift({
+      key: "context",
+      at: 0,
+      label: subject?.title || "Session context",
+      entries: entries.splice(0),
+    });
+  entries.push(...flattenGroups(groups));
   const ids = [place.run, ...state.turns.map((t) => t.runId)].filter(
     (s): s is string => !!s,
   );
@@ -930,6 +1281,9 @@ function Workspace() {
       <Canvas
         view={{
           ...base,
+          receipt: groups.length
+            ? { anchor: groups.at(-1)!.key, passive: true }
+            : undefined,
           heading:
             subject?.title ||
             state.conversations.find((c) => c.id === state.selectedId)?.title ||

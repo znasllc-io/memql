@@ -13,6 +13,7 @@ import {
   pickHive,
   type ProjectedCell,
 } from "./hiveGeometry.js";
+import { receiptLayout, receiptRange, nearestGroup } from "./receipt";
 import { fitHive, hiveAngle } from "./hiveViewport";
 import { drawDiagram, diagramGeometry, type Diagram } from "./diagram";
 import { drawProductMark, productName } from "./identity";
@@ -20,13 +21,17 @@ export interface Action {
   label: string;
   invoke: () => void;
   glyph?: string;
+  circle?: boolean;
+  currentStep?: boolean;
+  expanded?: boolean;
   disabled?: boolean;
 }
 export interface Entry extends Partial<Terrain> {
   title: string;
   detail?: string;
   action?: () => void;
-  kind?: "utterance" | "answer" | "section";
+  kind?: "utterance" | "answer" | "section" | "divider";
+  anchor?: string;
   diagram?: Diagram;
   gapBefore?: number;
   compact?: boolean;
@@ -40,6 +45,8 @@ export interface CanvasView {
   trail?: string;
   entries?: Entry[];
   hive?: boolean;
+  receipt?: { anchor: string; passive?: boolean };
+  actionMenu?: Action[];
   actions?: Action[];
   menu?: Action[];
   back?: Action;
@@ -47,6 +54,7 @@ export interface CanvasView {
   ask?: (text: string) => void;
   command?: {
     label: string;
+    purpose?: "filter";
     id: number;
     busy: boolean;
     submit: (note: string) => void;
@@ -153,6 +161,7 @@ export function Canvas({ view }: { view: CanvasView }) {
     [scroll, setScroll] = useState(0),
     [offset, setOffset] = useState(0),
     [menu, setMenu] = useState(false),
+    [actionsOpen, setActionsOpen] = useState(false),
     [focused, focus] = useState("");
   const terrain = useMemo(
     () =>
@@ -182,6 +191,36 @@ export function Canvas({ view }: { view: CanvasView }) {
     setAnnotation("");
     if (command) input.current?.focus({ preventScroll: true });
   }, [command?.id]);
+  const receiptIndex = useMemo(() => {
+    if (!view.receipt) return null;
+    const ctx = document.createElement("canvas").getContext("2d");
+    if (ctx)
+      ctx.font = (small ? "15" : "16") + "px Inter, system-ui, sans-serif";
+    return receiptLayout(
+      view.entries ?? [],
+      small,
+      ctx
+        ? (s) => wrapped(ctx, s, Math.min(w - 2 * margin - 36, 950) - 32)
+        : undefined,
+    );
+  }, [view.entries, !!view.receipt, w, small, margin]);
+  const previousReceipt = useRef<{
+    index: ReturnType<typeof receiptLayout>;
+    key: string;
+  } | null>(null);
+  const anchorMemory = useRef("");
+  const [visibleRows, showRows] = useState({ from: 0, to: 0 });
+  useEffect(() => {
+    setActionsOpen(false);
+  }, [view.key]);
+  useEffect(() => {
+    if (!actionsOpen) return;
+    const close = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setActionsOpen(false);
+    };
+    window.addEventListener("keydown", close);
+    return () => window.removeEventListener("keydown", close);
+  }, [actionsOpen]);
   const maxScroll = useRef(0),
     touch = useRef(0),
     wheel = useRef(0),
@@ -201,6 +240,8 @@ export function Canvas({ view }: { view: CanvasView }) {
     init();
     const lost = (e: Event) => {
       e.preventDefault();
+      engine.current?.dispose();
+      engine.current = null;
       setFailure("The graphics device disconnected. Restoring the canvas…");
     };
     node.addEventListener("webglcontextlost", lost);
@@ -226,7 +267,13 @@ export function Canvas({ view }: { view: CanvasView }) {
     x: command ? boxX + chipW + 18 : boxX + 50,
     y: boxY + 2,
     w: command
-      ? Math.max(0, boxW - chipW - 69)
+      ? Math.max(
+          0,
+          boxW -
+            chipW -
+            69 -
+            (command.purpose === "filter" && view.voice ? 43 : 0),
+        )
       : boxW - (view.voice ? 145 : 105),
     h: 40,
   };
@@ -324,7 +371,11 @@ export function Canvas({ view }: { view: CanvasView }) {
       if (focused === a.label) {
         c.strokeStyle = accent;
         c.lineWidth = 2;
-        c.strokeRect(x + 1, y + 1, bw - 2, bh - 2);
+        if (a.circle) {
+          c.beginPath();
+          c.arc(x + bw / 2, y + bh / 2, 9, 0, Math.PI * 2);
+          c.stroke();
+        } else c.strokeRect(x + 1, y + 1, bw - 2, bh - 2);
       }
     }
     function icon(a: Action, x: number, y: number, bw = 40) {
@@ -422,7 +473,19 @@ export function Canvas({ view }: { view: CanvasView }) {
           : small
             ? 77
             : 98);
-    const actions = view.actions ?? [];
+    const actions: Action[] = [
+      ...(view.actions ?? []),
+      ...(view.actionMenu?.length
+        ? [
+            {
+              label: "Actions",
+              expanded: actionsOpen,
+              invoke: () => setActionsOpen((v) => !v),
+            },
+          ]
+        : []),
+    ];
+    let actionsAt = { x: margin, y: top };
     if (actions.length) {
       let x = margin;
       let y = top;
@@ -436,6 +499,7 @@ export function Canvas({ view }: { view: CanvasView }) {
           x = margin;
           y += 37;
         }
+        if (a.label === "Actions") actionsAt = { x, y: y + 33 };
         pill(x, y, bw, 30, panel, line);
         text(
           a.label,
@@ -603,6 +667,184 @@ export function Canvas({ view }: { view: CanvasView }) {
         );
       }
       maxScroll.current = 0;
+    } else if (view.receipt && receiptIndex) {
+      const height = Math.max(1, bottom - top),
+        column = Math.min(w - margin * 2 - 36, 950),
+        groups = receiptIndex.groups;
+      const max = Math.max(
+        0,
+        receiptIndex.height - height,
+        groups.at(-1)?.y ?? 0,
+      );
+      const newAnchor = anchorMemory.current !== view.receipt.anchor;
+      let y = scroll;
+      const old = previousReceipt.current;
+      const restoration =
+        history.state?.receiptKey === view.key &&
+        (!old || old.key !== view.key);
+      const follow =
+        !view.receipt.passive ||
+        !old ||
+        old.key !== view.key ||
+        scroll >= (old.index.groups.at(-1)?.y ?? 0) - 1;
+      if (restoration) y = Number(history.state.receiptY) || 0;
+      else if (newAnchor && follow)
+        y = receiptIndex.anchors.get(view.receipt.anchor) ?? scroll;
+      else if (old && old.index !== receiptIndex && old.key === view.key) {
+        const group = old.index.groups[nearestGroup(old.index.groups, scroll)];
+        if (group && receiptIndex.anchors.has(group.key))
+          y = scroll + (receiptIndex.anchors.get(group.key)! - group.y);
+      }
+      const offset = Math.min(max, Math.max(0, y));
+      previousReceipt.current = { key: view.key, index: receiptIndex };
+      anchorMemory.current = view.receipt.anchor;
+      maxScroll.current = max;
+      if (offset !== scroll) setScroll(offset);
+      if (
+        history.state?.canvas &&
+        (history.state.receiptKey !== view.key ||
+          history.state.receiptY !== offset)
+      )
+        history.replaceState(
+          { ...history.state, receiptKey: view.key, receiptY: offset },
+          "",
+        );
+      const visible = receiptRange(receiptIndex, offset, height);
+      if (visible.from !== visibleRows.from || visible.to !== visibleRows.to)
+        showRows(visible);
+      c.save();
+      c.beginPath();
+      c.rect(margin, top, column, height);
+      c.clip();
+      for (let i = visible.from; i < visible.to; i++) {
+        const row = entries[i]!,
+          y = top + receiptIndex.offsets[i]! - offset;
+        const rh =
+          (receiptIndex.offsets[i + 1] ?? receiptIndex.height) -
+          receiptIndex.offsets[i]!;
+        if (row.kind === "divider") {
+          const middle = margin + column / 2,
+            half = Math.min(column * 0.38, 170);
+          const shade = c.createLinearGradient(
+            middle - half,
+            y,
+            middle + half,
+            y,
+          );
+          shade.addColorStop(0, "transparent");
+          shade.addColorStop(0.5, muted);
+          shade.addColorStop(1, "transparent");
+          c.fillStyle = shade;
+          c.fillRect(middle - half, y + 18, 2 * half, 1);
+          c.beginPath();
+          c.arc(middle, y + 18, 2.5, 0, Math.PI * 2);
+          c.fillStyle = fg;
+          c.fill();
+          continue;
+        }
+        const lines = receiptIndex.lines.get(i);
+        if (lines) {
+          const spacing = small ? 20 : 22;
+          const start = Math.max(0, Math.floor((top - y - 16) / spacing)),
+            end = Math.min(lines.length, Math.ceil((bottom - y) / spacing));
+          for (let n = start; n < end; n++)
+            text(
+              lines[n]!,
+              margin + 4,
+              y + 16 + n * spacing,
+              small ? 15 : 16,
+              fg,
+              460,
+              column - 16,
+            );
+          if (row.detail)
+            text(
+              row.detail,
+              margin + 4,
+              y + rh - 14,
+              12,
+              muted,
+              450,
+              column - 16,
+            );
+          continue;
+        }
+        const section = row.kind === "section";
+        text(
+          row.title,
+          margin + 4,
+          y + (section ? 20 : 17),
+          section ? 13 : small ? 15 : 16,
+          section ? muted : fg,
+          section ? 640 : 520,
+          column - 32,
+        );
+        if (row.detail)
+          text(
+            row.detail,
+            margin + 4,
+            y + rh - 16,
+            small ? 12 : 13,
+            muted,
+            440,
+            column - 33,
+          );
+        if (row.action) {
+          const minY = Math.max(top, y),
+            maxY = Math.min(bottom, y + rh);
+          if (maxY > minY) {
+            text("›", margin + column - 15, y + rh / 2, 16, muted);
+            hit(
+              {
+                label: row.title + " · " + (row.detail ?? "Open"),
+                invoke: row.action,
+              },
+              margin,
+              minY,
+              column,
+              maxY - minY,
+            );
+          }
+        }
+      }
+      c.restore();
+      if (groups.length) {
+        const centerY = (top + bottom) / 2,
+          cx = w - Math.max(16, margin * 0.48),
+          active = nearestGroup(groups, offset + 1);
+        const neighbors = height >= 210 ? 2 : height >= 90 ? 1 : 0,
+          step = Math.min(44, Math.max(27, height / 5));
+        for (let rel = -neighbors; rel <= neighbors; rel++) {
+          const index = active + rel,
+            g = groups[index];
+          if (!g) continue;
+          const yy = centerY + rel * step;
+          c.beginPath();
+          c.arc(cx, yy, rel === 0 ? 4.7 : 3.8, 0, Math.PI * 2);
+          c.strokeStyle = muted;
+          c.fillStyle = fg;
+          c.lineWidth = 1;
+          rel === 0 ? c.fill() : c.stroke();
+          hit(
+            {
+              label:
+                (rel === 0 ? "Current group " : "Go to group ") +
+                (index + 1) +
+                " of " +
+                groups.length +
+                " · " +
+                g.label,
+              circle: true,
+              currentStep: rel === 0,
+              invoke: () => setScroll(g.y),
+            },
+            cx - 15,
+            yy - step / 2,
+            30,
+            step,
+          );
+        }
+      }
     } else {
       const column = Math.min(w - 2 * margin, 950);
       let yy = top - scroll;
@@ -753,11 +995,13 @@ export function Canvas({ view }: { view: CanvasView }) {
           boxX + 3,
           boxY + 2,
         );
-      if (!command && view.voice)
+      if ((!command || command.purpose === "filter") && view.voice)
         icon({ ...view.voice, glyph: "mic" }, boxX + boxW - 90, boxY + 2);
       const a = {
         label: command
-          ? "Submit " + command.label + " feedback"
+          ? command.purpose === "filter"
+            ? "Apply " + command.label + " filter"
+            : "Submit " + command.label + " feedback"
           : "Send request",
         glyph: "send",
         disabled: command ? command.busy : view.locked || !draft.trim(),
@@ -774,6 +1018,49 @@ export function Canvas({ view }: { view: CanvasView }) {
           450,
           askRect.w - 6,
         );
+    }
+    if (actionsOpen && view.actionMenu?.length) {
+      // This transient menu is drawn over the receipt; remove covered row
+      // targets so focus and pointer activation stay in the visible menu.
+      const x = Math.min(
+          actionsAt.x,
+          w - margin - Math.min(252, w - 2 * margin),
+        ),
+        bw = Math.min(252, w - 2 * margin);
+      const opts = view.actionMenu,
+        my = Math.min(actionsAt.y, h - 70 - opts.length * 40),
+        mh = opts.length * 40 + 8;
+      pill(x, my, bw, mh, panel, line);
+      for (let i = hits.length - 1; i >= 0; i--) {
+        const a = hits[i]!;
+        if (a.x < x + bw && a.x + a.w > x && a.y < my + mh && a.y + a.h > my)
+          hits.splice(i, 1);
+      }
+      opts.forEach((a, i) => {
+        const y = my + 4 + i * 40;
+        text(
+          a.label,
+          x + 13,
+          y + 20,
+          13,
+          a.disabled ? muted : fg,
+          500,
+          bw - 26,
+        );
+        hit(
+          {
+            ...a,
+            invoke: () => {
+              setActionsOpen(false);
+              a.invoke();
+            },
+          },
+          x,
+          y,
+          bw,
+          40,
+        );
+      });
     }
     if (menu && view.menu) {
       const bw = Math.min(250, w - 2 * margin),
@@ -825,6 +1112,9 @@ export function Canvas({ view }: { view: CanvasView }) {
     scroll,
     terrain,
     comb,
+    receiptIndex,
+    visibleRows,
+    actionsOpen,
     menu,
     focused,
     night,
@@ -919,7 +1209,10 @@ export function Canvas({ view }: { view: CanvasView }) {
       <div className="sr">
         <h1>{view.heading}</h1>
         <p>{view.trail}</p>
-        {view.entries?.map((e, i) => (
+        {(view.receipt
+          ? view.entries?.slice(visibleRows.from, visibleRows.to)
+          : view.entries
+        )?.map((e, i) => (
           <p key={i}>
             {e.title}. {e.detail}
             {e.diagram
@@ -936,6 +1229,9 @@ export function Canvas({ view }: { view: CanvasView }) {
           className="hit"
           key={a.label + i}
           aria-label={a.label}
+          aria-current={a.currentStep ? "step" : undefined}
+          aria-expanded={a.expanded}
+          aria-haspopup={a.expanded === undefined ? undefined : "menu"}
           title={a.label}
           style={rectStyle(a)}
           disabled={a.disabled}
@@ -959,9 +1255,19 @@ export function Canvas({ view }: { view: CanvasView }) {
           data-command={command ? command.label : undefined}
           onFocus={() => focus("")}
           aria-label={
-            command ? command.label + " feedback note" : "Ask the agent"
+            command
+              ? command.purpose === "filter"
+                ? command.label + " filter value"
+                : command.label + " feedback note"
+              : "Ask the agent"
           }
-          placeholder={command ? "Add a note…" : undefined}
+          placeholder={
+            command
+              ? command.purpose === "filter"
+                ? "Enter value…"
+                : "Add a note…"
+              : undefined
+          }
           readOnly={command?.busy}
           maxLength={command ? 1000 : undefined}
           autoComplete="off"

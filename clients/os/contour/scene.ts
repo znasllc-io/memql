@@ -22,6 +22,7 @@ export const summary = (v: unknown): string =>
         ? `${fieldsOf(v).length} fields`
         : String(v);
 export interface Tool {
+  collection?: string;
   name: string;
   app: string;
   kind: string;
@@ -55,6 +56,9 @@ export function toolsOf(manual: unknown): Tool[] {
         name: t.name,
         app,
         kind,
+        ...(kind === "query" && tag("collection")
+          ? { collection: tag("collection") }
+          : {}),
         description: String(t.description ?? ""),
         input: record(properties.request) ? properties.request : inputs,
         output: record(t.outputs) ? t.outputs : {},

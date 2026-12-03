@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from "react";
+import type { Browse } from "./collection";
 import type { Data } from "./scene";
 
-export type Place =
+export type Place = { receiptId?: string } & (
   | { type: "time"; path: string[]; byHour?: boolean }
   | {
       type: "session";
+      receiptId?: string;
       id?: string;
       run?: string;
       context?: string;
@@ -12,6 +14,17 @@ export type Place =
     }
   | { type: "apps" | "notifications" }
   | { type: "context"; app: string }
+  | {
+      type: "collection";
+      detailOnly?: boolean;
+      initialWords?: string;
+      receiptId: string;
+      app: string;
+      tool: string;
+      name: string;
+      browse: Browse;
+      local?: { rows: Data[]; schema: Data; path: string };
+    }
   | { type: "operation"; app: string; tool: string }
   | {
       type: "result";
@@ -22,7 +35,8 @@ export type Place =
       label: string;
       path: string;
     }
-  | { type: "review"; id: string };
+  | { type: "review"; id: string }
+);
 
 export class Journey {
   readonly entries: Place[];
@@ -93,7 +107,9 @@ export function statusOf(value: string) {
     ? 2
     : /running|pend|queued|active|progress|stream/i.test(value)
       ? 1
-      : /^(success|successful|succeeded|passed|completed|complete|done)$/i.test(value)
+      : /^(success|successful|succeeded|passed|completed|complete|done)$/i.test(
+            value,
+          )
         ? 0
         : -1;
 }
@@ -119,7 +135,8 @@ export function showsSessions(path: string[], byHour = false) {
 
 export function workDetail(row: Work) {
   const time = new Date(row.date).toLocaleTimeString(undefined, {
-    hour: "numeric", minute: "2-digit",
+    hour: "numeric",
+    minute: "2-digit",
   });
   return [row.context, row.state, time].filter(Boolean).join(" · ");
 }
@@ -148,8 +165,7 @@ export function intervals(work: Work[], path: string[], byHour = false) {
       else if (rows.every((r) => r.status === 0)) status = 0;
       return { key, rows, status };
     })
-    .sort((a, b) => leaves
-      ? newestFirst(a.rows[0]!, b.rows[0]!)
-      : b.key.localeCompare(a.key),
+    .sort((a, b) =>
+      leaves ? newestFirst(a.rows[0]!, b.rows[0]!) : b.key.localeCompare(a.key),
     );
 }
