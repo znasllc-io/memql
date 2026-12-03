@@ -128,9 +128,9 @@ func (e *engineExecutor) SiteForCustomDomain(ctx context.Context, hostname strin
 		return nil, nil
 	}
 	site := siteFromRow(srows[0])
-	switch rowString(rows[0], "destination") {
-	case "", "production":
-	case "sandbox":
+	switch frontdoor.WebDestination(rowString(rows[0], "destination")) {
+	case frontdoor.WebServing:
+	case frontdoor.WebSandbox:
 		if !frontdoor.WebSandboxKind(site.Kind) || site.SystemOwned {
 			return nil, nil
 		}

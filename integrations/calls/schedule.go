@@ -1228,11 +1228,11 @@ func (s *Store) publicHost(ctx context.Context, owner, siteAccount, siteID strin
 	if err != nil {
 		return "", err
 	}
-	expected, environment := "", "production"
+	expected, destination := "", frontdoor.WebServing
 	if destinations.Website != "" {
 		switch siteID {
 		case destinations.Sandbox:
-			siteID, expected, environment = destinations.Website, destinations.SandboxHost, "sandbox"
+			siteID, expected, destination = destinations.Website, destinations.SandboxHost, frontdoor.WebSandbox
 		case destinations.Production:
 			siteID, expected = destinations.Website, destinations.ProductionHost
 		}
@@ -1258,13 +1258,13 @@ func (s *Store) publicHost(ctx context.Context, owner, siteAccount, siteID strin
 	var live []string
 	for _, d := range domains {
 		host := linkHost(rowString(d, "hostname"))
-		if (rowString(d, "destination") == "sandbox") == (environment == "sandbox") && rowString(d, "status") == liveDomain && host != "" && memql.BareShortId(rowString(d, "siteId")) == memql.BareShortId(siteID) {
+		if frontdoor.WebDestination(rowString(d, "destination")) == destination && rowString(d, "status") == liveDomain && host != "" && memql.BareShortId(rowString(d, "siteId")) == memql.BareShortId(siteID) {
 			live = append(live, host)
 		}
 	}
 	if expected != "" {
 		canonical := own
-		if environment == "sandbox" {
+		if destination == frontdoor.WebSandbox {
 			canonical = frontdoor.StorefrontTestingHost(own)
 		}
 		if expected == canonical {
@@ -1275,7 +1275,7 @@ func (s *Store) publicHost(ctx context.Context, owner, siteAccount, siteID strin
 				return expected, nil
 			}
 		}
-		return "", fmt.Errorf("the configured %s hostname has no active binding", environment)
+		return "", fmt.Errorf("the configured %s hostname has no active binding", destination)
 	}
 	if len(live) > 0 {
 		sort.Strings(live)

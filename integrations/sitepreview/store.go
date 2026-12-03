@@ -149,12 +149,12 @@ func (s *GraphStore) destinationHosts(ctx context.Context, site Site) (sandbox, 
 		if host == "" {
 			continue
 		}
-		switch rowString(row, "destination") {
-		case "sandbox":
+		switch frontdoor.WebDestination(rowString(row, "destination")) {
+		case frontdoor.WebSandbox:
 			if sandbox == "" || host < sandbox {
 				sandbox = host
 			}
-		case "", "production":
+		case frontdoor.WebServing:
 			if production == "" || host < production {
 				production = host
 			}

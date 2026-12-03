@@ -100,7 +100,9 @@ var noteUUID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][
 // review grant to make delivery retryable without letting a reviewer name an
 // existing note. A note never contains page content, form values or query strings.
 func (e *engineExecutor) SaveReviewNote(ctx context.Context, s *Site, g *PreviewGrant, n reviewNote) error {
-	actor := auth.ContextWithUnattendedAccount(auth.ContextWithUserActor(ctx, s.OwnerUserID), s.AccountID)
+	// A reviewer is a visitor. Scope the fixed write to the resolved site
+	// and apply the site owner's ordinary client-account access checks.
+	actor := auth.ContextWithCallAccount(auth.ContextWithVisitorBorrow(auth.ContextWithUserActor(ctx, s.OwnerUserID)), s.AccountID)
 	key := sha256.Sum256([]byte(s.ID + "\x00" + g.ID + "\x00" + n.ID))
 	body := fmt.Sprintf("%s\n\nPage: %s\nVersion: %s", n.Body, n.Path, s.BundleRef)
 	if n.Element != "" {

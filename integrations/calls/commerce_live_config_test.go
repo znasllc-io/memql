@@ -9,7 +9,7 @@ import (
 )
 
 func TestLiveAdmissionUsesOnlyTheProductionObservation(t *testing.T) {
-	t.Setenv("MEMQL_CALLS_DESTINATIONS", `{"website":"web","sandbox":"web","production":"fresh","sandboxHost":"sandbox.example.com","productionHost":"example.com"}`)
+	t.Setenv("MEMQL_CALLS_DESTINATIONS", `{"websiteSiteId":"web","sandboxSiteId":"web","productionSiteId":"fresh","sandboxHost":"sandbox.example.com","productionHost":"example.com"}`)
 	t.Setenv("MEMQL_CALLS_COMMERCE_MODE", "live")
 	t.Setenv("MEMQL_CALLS_STRIPE_SECRET_KEY", "rk_live_fixture")
 	t.Setenv("MEMQL_CALLS_STRIPE_WEBHOOK_SECRET", "whsec_fixture")

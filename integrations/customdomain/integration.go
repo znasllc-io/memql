@@ -12,6 +12,7 @@ import (
 
 	"github.com/znasllc-io/memql/component/automations/workflowhost"
 	memorynodes "github.com/znasllc-io/memql/component/database/memory-nodes"
+	"github.com/znasllc-io/memql/component/frontdoor"
 	"github.com/znasllc-io/memql/component/memql"
 	"github.com/znasllc-io/memql/core/id"
 )
@@ -228,9 +229,9 @@ func (i *Integration) handleAdd(ctx context.Context, args map[string]any, _ int)
 		return nil, err
 	}
 
-	destination := strings.TrimSpace(asString(args["destination"]))
-	if destination != "" && destination != "production" && destination != "sandbox" {
-		return nil, fmt.Errorf("destination must be sandbox or production")
+	destination := frontdoor.WebDestination(strings.TrimSpace(asString(args["destination"])))
+	if destination != frontdoor.WebServing && destination != frontdoor.WebSandbox {
+		return nil, fmt.Errorf("destination must be sandbox or serving")
 	}
 	binding := Binding{
 		Destination: destination,

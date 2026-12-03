@@ -2480,7 +2480,7 @@ QueryClient.prototype.createGoal = function (this: QueryClient, args: CreateGoal
 
 /** The reachable half of creating a binding: mint the ownership token, prefill the account tie, and write the row. `createCustomDomain` itself is @serverOnly precisely so this is the only way in -- a caller who chooses their own verification token proves nothing by publishing it. */
 export interface CustomDomainAddArgs {
-  /** Sandbox or production, lowercase. Defaults to production. */
+  /** Use sandbox for the review hostname or serving for the production hostname. Existing bindings default to serving. */
   destination?: string;
   /** The v1:platform:site row this domain should serve. */
   siteId: string;
@@ -5593,7 +5593,7 @@ export interface PackageDeployArgs {
   packageId: string;
   /** Pass true to proceed past the confirm gate. Absent or false parks the run with its report and returns. */
   confirm?: boolean;
-  /** Where each deployable goes on its FIRST deploy: an object keyed by deployable name, each value {hostname, accountId, ownDomain}. hostname is the site's own hostname under the cluster domain and is required for a never-deployed app (deployable_binding_missing otherwise); accountId ties the site to the client it is for; ownDomain binds the client's own domain. The pipeline applies the two optional halves itself after the site exists, as the same updateSiteAccount and customDomainAdd calls the page makes, under the caller's actor -- so the existing guards decide, and a refused one lands on the outcome without failing the publish. Chosen once and remembered on the site row. Each value may also carry skip (true leaves that app out of this run, recorded as skipped) and target (memql#5601): 'serving', the default, or 'candidate', which publishes the build as the site's candidateRef -- served only under a preview grant, with bundleRef and the public view untouched -- and needs the preview part. Candidates are for spa and static apps: a shopify_storefront serves one build on Testing and Production and refuses one. A candidate run whose DSL differs from the cluster's is refused, a target chosen when the run opens is kept at the confirm gate unless the confirming call names another, and a target that is not one of the two strings refuses the call. */
+  /** First-deploy settings keyed by deployable name: hostname, accountId, ownDomain and optional skip. Web builds are staged as candidates for sandbox review. Publish the exact staged bundle from Deployables to update production. A sandbox build cannot install changed shared DSL. */
   placements?: Record<string, unknown>;
   /** CONFIRM AN EXISTING RUN rather than starting a new one (memql#4954). A parked run is the one waiting for the person's answer, so the confirm that follows must ADVANCE it: pass the parked run's id with confirm:true and the pipeline resumes that row, re-reading the snapshot it already stored. Without it every call minted a fresh run -- including the confirm -- so confirming left the source with a row at awaiting_confirm nobody would ever answer, the list went on saying a deploy was waiting for a gate already answered, and the retry the person had just read the report for was replaced by a run that fetched the branch again. The run is claimed under the package's one database gate, so two confirmations cannot both start it; a run that is not parked or belongs to another package refuses rather than being quietly resumed. */
   deploymentId?: string;

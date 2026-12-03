@@ -14,9 +14,9 @@ import (
 // separate, draft runtime site then owns fresh production accounts. The edge
 // borrows the website's owner and the BFF independently checks the runtime row.
 type Destinations struct {
-	Website          string `json:"website"`
-	Sandbox          string `json:"sandbox"`
-	Production       string `json:"production"`
+	Website          string `json:"websiteSiteId"`
+	Sandbox          string `json:"sandboxSiteId"`
+	Production       string `json:"productionSiteId"`
 	SandboxHost      string `json:"sandboxHost"`
 	ProductionHost   string `json:"productionHost"`
 	SandboxPasskeyRP string `json:"sandboxPasskeyRP"`

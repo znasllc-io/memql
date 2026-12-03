@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/znasllc-io/memql/component/auth"
 	"github.com/znasllc-io/memql/component/memql"
 )
 
@@ -69,5 +70,20 @@ func TestSandboxShopperFormsRequireAnIndependentStoreSelection(t *testing.T) {
 	site.PreviewStore = site.Store
 	if !previewSite(site, &PreviewGrant{}).ShopperForms {
 		t.Fatal("explicitly selected store should accept sandbox forms")
+	}
+}
+
+func TestReviewerNoteHonorsTheOwnersClientBoundary(t *testing.T) {
+	engine := &fakeEngine{}
+	exec := &engineExecutor{engine: engine}
+	site := &Site{ID: "website", OwnerUserID: "owner", AccountID: "client"}
+	if err := exec.SaveReviewNote(context.Background(), site, &PreviewGrant{ID: "grant"}, reviewNote{ID: "note", Body: "Review this"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, marked := auth.UnattendedAccountFromContext(engine.gotCtx); marked || !auth.BorrowedForVisitor(engine.gotCtx) {
+		t.Fatal("a reviewer's submission must use the visitor authority and the owner's ordinary account boundary")
+	}
+	if account, ok := auth.CallAccountFromContext(engine.gotCtx); !ok || account != "client" {
+		t.Fatalf("note account %q, present %v", account, ok)
 	}
 }

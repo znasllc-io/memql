@@ -6,6 +6,20 @@ import "strings"
 // and certificate as the production hostname. The sibling serves its site's sandbox candidate.
 const StorefrontTestingPrefix = "test--"
 
+// Domain bindings route to a site's serving bundle or its sandbox candidate.
+// Bindings created before destinations have an empty value and serve the live bundle.
+const (
+	WebServing = "serving"
+	WebSandbox = "sandbox"
+)
+
+func WebDestination(value string) string {
+	if value == "" {
+		return WebServing
+	}
+	return value
+}
+
 func WebSandboxKind(kind string) bool {
 	return kind == "spa" || kind == "static" || kind == "shopify_storefront"
 }
