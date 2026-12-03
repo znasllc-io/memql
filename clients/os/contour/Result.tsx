@@ -1,21 +1,223 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { Canvas, type CanvasView, type Entry } from "./Canvas";
 import {
-  checkedScene,
   compose,
   contentOf,
-  fieldsOf,
   record,
   rowLabel,
   summary,
   title,
+  type Content,
   type Data,
+  type Part,
   type Scene,
 } from "./scene";
 import { fetchScene, type Request } from "./data";
+import { groupable, groupRows, relationship } from "./relationships";
+import {
+  feedbackName,
+  revise,
+  sceneEquals,
+  type FeedbackAction,
+} from "./visualFeedback";
 import type { Place } from "./navigation";
 
 type ResultPlace = Extract<Place, { type: "result" }>;
+const PAGE = 20;
+type Drill = (label: string, data: unknown, path: string) => void;
+function sections(
+  model: Content,
+  spec: Scene | null,
+  place: ResultPlace,
+  page: number,
+  setPage: (p: number) => void,
+  drill: Drill,
+): Entry[] {
+  const entries: Entry[] = [],
+    keys = spec?.fields ?? model.fields,
+    groupBy = spec?.layout?.groupBy,
+    compact = spec?.layout?.rowDensity === "compact";
+  const parts: Part[] = spec?.parts?.length
+    ? spec.parts
+    : [{ type: model.many ? "records" : "summary", fields: keys }];
+  const gap = spec?.layout?.sectionGap === "wide" ? 62 : 35;
+  const property = (row: Data, k: string): Entry => ({
+    title: title(k),
+    detail: summary(row[k]),
+    ...(record(row[k]) || Array.isArray(row[k])
+      ? { action: () => drill(title(k), row[k], k) }
+      : {}),
+  });
+  for (const part of parts) {
+    const start = entries.length,
+      fields = part.fields;
+    if (part.type === "diagram") {
+      const graph = relationship(model, fields, groupBy);
+      if (!graph) continue;
+      // Slice before drawing. The record list and its pages keep every member
+      // reachable even when the number of branches exceeds the visual budget.
+      const branches = graph.branches.slice(0, 6);
+      entries.push(
+        {
+          title: graph.field
+            ? "Relationships · " + title(graph.field)
+            : "Relationships",
+          kind: "section",
+        },
+        {
+          title: "Relationship diagram",
+          diagram: {
+            origin: graph.label || place.label,
+            branches: branches.map((b) => ({
+              label: b.label,
+              count: b.records.length,
+              sample: b.samples.join(", "),
+              open: () => drill(b.label, b.records, graph.field || "related"),
+            })),
+          },
+        },
+      );
+      if (graph.branches.length > branches.length)
+        entries.push({
+          title: "Explore all " + graph.branches.length + " groups",
+          action: () =>
+            drill(
+              "Groups",
+              graph.branches.map((b) => ({
+                name: b.label,
+                count: b.records.length,
+                records: b.records,
+              })),
+              "groups",
+            ),
+        });
+    } else if (
+      part.type === "records" ||
+      (part.type === "summary" && model.many)
+    ) {
+      if (!model.many) continue;
+      const groups =
+        groupBy && groupable(model, groupBy)
+          ? groupRows(model.rows, groupBy)
+          : undefined;
+      const flat = groups
+        ? groups.flatMap((group) =>
+            group.records.map((row) => ({ row, group: group.label })),
+          )
+        : model.rows.map((row) => ({ row, group: "" }));
+      const pages = Math.max(1, Math.ceil(flat.length / PAGE)),
+        current = Math.min(page, pages - 1),
+        slice = flat.slice(current * PAGE, (current + 1) * PAGE);
+      entries.push({
+        title:
+          (model.relation ? title(model.relation.field) : "Records") +
+          " · " +
+          model.rows.length,
+        kind: "section",
+      });
+      let lastGroup: string | undefined;
+      for (const [i, { group, row }] of slice.entries()) {
+        if (group && group !== lastGroup) {
+          entries.push({ title: group, kind: "section" });
+          lastGroup = group;
+        }
+        const label = rowLabel(row, fields);
+        const detail = fields
+          .filter((k) => summary(row[k]) !== label && k !== groupBy)
+          .slice(0, 3)
+          .map((k) => title(k) + " · " + summary(row[k]))
+          .join("     ");
+        entries.push({
+          title: fields.length ? label : "Record " + (current * PAGE + i + 1),
+          detail,
+          compact,
+          action: () => drill(label, row, "record"),
+        });
+      }
+      if (pages > 1) {
+        entries.push({
+          title:
+            "Records " +
+            (current * PAGE + 1) +
+            "–" +
+            Math.min(flat.length, (current + 1) * PAGE) +
+            " of " +
+            flat.length,
+          kind: "section",
+        });
+        if (current > 0)
+          entries.push({
+            title: "Previous records",
+            action: () => setPage(current - 1),
+          });
+        if (current + 1 < pages)
+          entries.push({
+            title: "Next records",
+            action: () => setPage(current + 1),
+          });
+      }
+    } else if (part.type === "summary" && model.rows.length === 1) {
+      entries.push(...fields.map((k) => property(model.rows[0]!, k)));
+    } else if (part.type === "metrics") {
+      for (const k of fields) {
+        let count = 0,
+          min = Infinity,
+          max = -Infinity;
+        for (const row of model.rows) {
+          const n = row[k];
+          if (typeof n !== "number" || !Number.isFinite(n)) continue;
+          count++;
+          min = Math.min(min, n);
+          max = Math.max(max, n);
+        }
+        if (count)
+          entries.push({
+            title: title(k),
+            detail:
+              count === 1
+                ? String(min)
+                : min + " – " + max + " · " + count + " values",
+          });
+      }
+    } else if (part.type === "relations") {
+      for (const k of fields) {
+        const related = model.rows.flatMap((row) =>
+          Array.isArray(row[k]) ? row[k] : record(row[k]) ? [row[k]] : [],
+        );
+        if (related.length)
+          entries.push({
+            title: title(k),
+            detail: related.length + " related",
+            action: () => drill(title(k), related, k),
+          });
+      }
+    } else if (part.type === "status") {
+      for (const k of fields) {
+        const counts = new Map<string, number>();
+        for (const row of model.rows) {
+          const name = summary(row[k]);
+          counts.set(name, (counts.get(name) ?? 0) + 1);
+        }
+        for (const [name, count] of counts)
+          entries.push({
+            title: title(k) + " · " + name,
+            detail: String(count),
+          });
+      }
+    }
+    if (start > 0 && entries[start]) entries[start]!.gapBefore = gap;
+  }
+  if (model.relation && Object.keys(model.relation.parent).length > 1) {
+    const { label, parent } = model.relation;
+    entries.push({
+      title: "About " + label,
+      action: () => drill(label, parent, "parent"),
+    });
+  }
+  return entries;
+}
+
 export function Result({
   place,
   request,
@@ -29,191 +231,162 @@ export function Result({
 }) {
   const model = useMemo(() => contentOf(place.data, place.schema), [place]);
   const initial = useMemo(() => compose(model, [], model.proposed), [model]);
-  const [spec, setSpec] = useState(initial),
-    [saved, save] = useState<{ key: string; rejected: Scene[] } | null>(null),
+  const [spec, show] = useState(initial),
+    [saved, save] = useState<{ key: string; rejected: Scene[] } | null>(null);
+  const [page, setPage] = useState(0),
     [note, notify] = useState(""),
-    [busy, setBusy] = useState(false);
+    [problem, explain] = useState(""),
+    [busy, lock] = useState(false);
+  const [command, edit] = useState<{
+    action: FeedbackAction;
+    id: number;
+  } | null>(null);
+  const token = useRef(0),
+    pending = useRef<AbortController | null>(null);
   useEffect(() => {
-    const controller = new AbortController();
-    let active = true;
-    setSpec(initial);
+    const ctrl = new AbortController();
+    show(initial);
     save(null);
+    setPage(0);
     notify("");
-    setBusy(false);
+    explain("");
+    edit(null);
+    lock(false);
     fetchScene(
       request,
       place.tool + "/" + place.path,
       place.schema,
       model,
-      controller.signal,
+      ctrl.signal,
     )
-      .then((s) => {
-        if (active) {
-          setSpec(s.spec);
-          save(s);
+      .then((result) => {
+        if (!ctrl.signal.aborted) {
+          show(result.spec);
+          save(result);
         }
       })
       .catch((e) => {
-        if (active)
+        if (!ctrl.signal.aborted)
           notify(
             "Visual preferences unavailable · " +
-              String(e instanceof Error ? e.message : e),
+              (e instanceof Error ? e.message : String(e)),
           );
       });
     return () => {
-      active = false;
-      controller.abort();
+      ctrl.abort();
+      pending.current?.abort();
+      pending.current = null;
     };
   }, [request, model, place, initial]);
-  async function rate(liked: boolean) {
-    if (!saved || !spec || busy) return;
-    setBusy(true);
-    const path = "/contour/scenes/" + saved.key;
+  function begin(action: FeedbackAction) {
+    if (!spec || !saved || pending.current) return;
+    flushSync(() => {
+      explain("");
+      notify("");
+      edit({ id: ++token.current, action });
+    });
+  }
+  function closeCommand() {
+    if (!command) return;
+    const label = feedbackName[command.action] + " visual";
+    edit(null);
+    explain("");
+    requestAnimationFrame(() => {
+      if (document.querySelector("input[data-command]")) return;
+      document
+        .querySelector<HTMLButtonElement>('button[aria-label="' + label + '"]')
+        ?.focus({ preventScroll: true });
+    });
+  }
+  async function submit(noteText: string) {
+    if (!command || !spec || !saved || pending.current) return;
+    const { action } = command,
+      revision = revise(action, noteText, spec, model, saved.rejected);
+    if (revision.problem) {
+      explain(revision.problem);
+      return;
+    }
+    if (action === "regenerate" && !revision.replacement) {
+      explain(
+        "Every available layout has been tried. Add a grouping or spacing instruction to choose a different layout.",
+      );
+      return;
+    }
+    const ctrl = new AbortController();
+    pending.current = ctrl;
+    lock(true);
+    explain("");
     try {
-      const result = await request(path + "/feedback", "POST", {
-        scene: spec,
-        liked,
-      });
-      const rejected =
-        record(result) && Array.isArray(result.rejected)
-          ? result.rejected.flatMap((s) => checkedScene(s, model.fields) ?? [])
-          : saved.rejected;
-      if (liked) notify("Saved this visual for future results.");
-      else {
-        const next = compose(model, [...rejected, spec]);
-        const stored = next
-          ? await request(path, "PUT", { scene: next })
-          : null;
-        setSpec(
-          (record(stored) && checkedScene(stored.scene, model.fields)) || next,
-        );
-        notify(
-          next
-            ? "Showing a regenerated visual."
-            : "Showing the underlying records.",
-        );
-      }
-      save({
-        key: saved.key,
-        rejected: liked ? rejected : [...rejected, spec],
-      });
-    } catch (e) {
-      notify(String(e instanceof Error ? e.message : e));
-    } finally {
-      setBusy(false);
-    }
-  }
-  const entries: Entry[] = [];
-  function drill(label: string, data: unknown, path: string) {
-    open({ ...place, label, data, schema: {}, path: place.path + "/" + path });
-  }
-  const property = (row: Data, k: string): Entry => ({
-    title: title(k),
-    detail: summary(row[k]),
-    ...(record(row[k]) || Array.isArray(row[k])
-      ? { action: () => drill(title(k), row[k], k) }
-      : {}),
-  });
-  const parts = spec?.parts?.length
-    ? spec.parts
-    : [
+      await request(
+        "/contour/scenes/" + saved.key + "/feedback",
+        "POST",
         {
-          type: model.many ? "records" : "summary",
-          fields: spec?.fields ?? model.fields,
+          scene: spec,
+          action,
+          ...(revision.replacement
+            ? { replacement: revision.replacement }
+            : {}),
         },
-      ];
-  for (const part of parts) {
-    const keys = part.fields;
-    if (part.type === "records" || (model.many && part.type === "summary")) {
-      model.rows.forEach((row, i) => {
-        const label = rowLabel(row, keys),
-          ds = keys
-            .filter((k) => summary(row[k]) !== label)
-            .slice(0, 3)
-            .map((k) => title(k) + " · " + summary(row[k]))
-            .join("     ");
-        entries.push({
-          title: label,
-          detail: ds,
-          action: () => drill(label, row, "record"),
-          weight: fieldsOf(row).length,
-          status: /fail|wait|error/i.test(String(row.status ?? row.state ?? ""))
-            ? 2
-            : 0,
-        });
-        if (!keys.length)
-          entries[entries.length - 1]!.title = "Record " + (i + 1);
-      });
-    } else if (model.rows.length === 1 && part.type === "summary") {
-      entries.push(...keys.map((k) => property(model.rows[0]!, k)));
-    } else if (part.type === "metrics") {
-      for (const k of keys) {
-        const ns = model.rows
-          .map((r) => r[k])
-          .filter(
-            (v): v is number => typeof v === "number" && Number.isFinite(v),
-          );
-        if (ns.length)
-          entries.push({
-            title: title(k),
-            detail:
-              ns.length === 1
-                ? summary(ns[0])
-                : Math.min(...ns) +
-                  " – " +
-                  Math.max(...ns) +
-                  " · " +
-                  ns.length +
-                  " values",
-          });
-      }
-    } else if (part.type === "relations") {
-      for (const k of keys) {
-        const children = model.rows.flatMap((r) =>
-          Array.isArray(r[k]) ? r[k] : record(r[k]) ? [r[k]] : [],
-        );
-        if (children.length)
-          entries.push({
-            title: title(k),
-            detail: children.length + " related",
-            action: () => drill(title(k), children, k),
-          });
-      }
-    } else if (part.type === "status") {
-      for (const k of keys) {
-        const counts = new Map<string, number>();
-        for (const row of model.rows) {
-          const state = summary(row[k]);
-          counts.set(state, (counts.get(state) ?? 0) + 1);
-        }
-        for (const [name, n] of counts)
-          entries.push({ title: title(k) + " · " + name, detail: String(n) });
+        ctrl.signal,
+      );
+      if (ctrl.signal.aborted) return;
+      const rejected =
+        action === "dislike"
+          ? [...saved.rejected, spec]
+          : action === "like"
+            ? saved.rejected.filter((s) => !sceneEquals(s, spec))
+            : saved.rejected;
+      save({ ...saved, rejected });
+      show(revision.replacement ?? (action === "dislike" ? null : spec));
+      setPage(0);
+      closeCommand();
+      notify(
+        action === "like"
+          ? "Visual preference saved."
+          : action === "dislike"
+            ? "Dislike saved."
+            : "New layout saved.",
+      );
+    } catch (e) {
+      if (!ctrl.signal.aborted)
+        explain(e instanceof Error ? e.message : String(e));
+    } finally {
+      if (pending.current === ctrl) {
+        pending.current = null;
+        lock(false);
       }
     }
   }
+  const drill: Drill = (label, data, path) =>
+    open({ ...place, label, data, schema: {}, path: place.path + "/" + path });
+  const entries = sections(model, spec, place, page, setPage, drill);
+  if (problem) entries.unshift({ title: problem, kind: "section" });
   return (
     <Canvas
       view={{
         ...view,
+        key: view.key + "/records/" + page,
         context: spec?.accent,
         heading: place.label,
         subtitle: model.many
           ? model.rows.length + " records"
           : title(place.app),
         entries,
-        actions: [
-          {
-            label: "Keep visual",
-            disabled: !saved || !spec || busy,
-            invoke: () => void rate(true),
-          },
-          {
-            label: "Regenerate",
-            disabled: !saved || !spec || busy,
-            invoke: () => void rate(false),
-          },
-        ],
-        message: note || view.message,
+        actions: (["like", "dislike", "regenerate"] as const).map((action) => ({
+          label: feedbackName[action] + " visual",
+          disabled: !saved || !spec || busy,
+          invoke: () => begin(action),
+        })),
+        command: command
+          ? {
+              id: command.id,
+              label: feedbackName[command.action],
+              busy,
+              submit: (text) => void submit(text),
+              cancel: closeCommand,
+            }
+          : undefined,
+        message: problem || note || view.message,
       }}
     />
   );

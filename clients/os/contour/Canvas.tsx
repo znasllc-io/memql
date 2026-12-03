@@ -6,6 +6,7 @@ import {
   type CSSProperties,
 } from "react";
 import { graphics, type Camera, type Terrain } from "./graphics.js";
+import { drawDiagram, diagramGeometry, type Diagram } from "./diagram";
 import { drawProductMark, productName } from "./identity";
 export interface Action {
   label: string;
@@ -18,6 +19,9 @@ export interface Entry extends Partial<Terrain> {
   detail?: string;
   action?: () => void;
   kind?: "utterance" | "answer" | "section";
+  diagram?: Diagram;
+  gapBefore?: number;
+  compact?: boolean;
   weight?: number;
 }
 export interface CanvasView {
@@ -33,6 +37,13 @@ export interface CanvasView {
   back?: Action;
   message?: string;
   ask?: (text: string) => void;
+  command?: {
+    label: string;
+    id: number;
+    busy: boolean;
+    submit: (note: string) => void;
+    cancel: () => void;
+  };
   draftHint?: string;
   locked?: boolean;
   badge?: number;
@@ -136,6 +147,13 @@ export function Canvas({ view }: { view: CanvasView }) {
     [angle, turn] = useState(-0.12),
     [menu, setMenu] = useState(false),
     [focused, focus] = useState("");
+  const [annotation, setAnnotation] = useState("");
+  const command = view.command,
+    hasComposer = !!(view.ask || command);
+  useLayoutEffect(() => {
+    setAnnotation("");
+    if (command) input.current?.focus({ preventScroll: true });
+  }, [command?.id]);
   const maxScroll = useRef(0),
     touch = useRef(0),
     wheel = useRef(0),
@@ -173,13 +191,22 @@ export function Canvas({ view }: { view: CanvasView }) {
   const boxW = Math.min(w - margin * 2, 620),
     boxX = (w - boxW) / 2,
     boxY = h - 62;
+  const chipW = command
+    ? Math.min(boxW * 0.42, Math.max(63, command.label.length * 8 + 23))
+    : 0;
   const askRect = {
-    x: boxX + 50,
+    x: command ? boxX + chipW + 18 : boxX + 50,
     y: boxY + 2,
-    w: boxW - (view.voice ? 145 : 105),
+    w: command
+      ? Math.max(0, boxW - chipW - 69)
+      : boxW - (view.voice ? 145 : 105),
     h: 40,
   };
   const send = () => {
+    if (command) {
+      if (!command.busy) command.submit(annotation.trim());
+      return;
+    }
     if (!draft.trim() || view.locked || !view.ask) return;
     view.ask(draft.trim());
     write("");
@@ -382,7 +409,7 @@ export function Canvas({ view }: { view: CanvasView }) {
       }
       top = y + 43;
     }
-    const bottom = h - (view.ask ? 91 : 44) - (view.message ? 23 : 0);
+    const bottom = h - (hasComposer ? 91 : 44) - (view.message ? 23 : 0);
     const entries = view.entries ?? [],
       pageSize = small ? 4 : 6,
       from = Math.max(0, Math.min(offset, Math.max(0, entries.length - 1))),
@@ -484,6 +511,47 @@ export function Canvas({ view }: { view: CanvasView }) {
       c.rect(margin, top, column, Math.max(0, bottom - top));
       c.clip();
       for (const [i, e] of entries.entries()) {
+        yy += e.gapBefore ?? 0;
+        if (e.diagram) {
+          const diagram = e.diagram,
+            height = diagramGeometry(column, diagram.branches.length).height;
+          if (yy + height > top && yy < bottom) {
+            const targets: {
+              label: string;
+              invoke: () => void;
+              x: number;
+              y: number;
+              w: number;
+              h: number;
+            }[] = [];
+            c.save();
+            c.translate(margin, yy);
+            drawDiagram(
+              c,
+              diagram,
+              column,
+              { fg, muted, line, panel, accent },
+              (b, x, y, bw, bh) => {
+                targets.push({
+                  label: b.label + " · " + b.count + " related records",
+                  invoke: b.open,
+                  x: x + margin,
+                  y: y + yy,
+                  w: bw,
+                  h: bh,
+                });
+              },
+            );
+            c.restore();
+            for (const t of targets) {
+              const start = Math.max(t.y, top),
+                end = Math.min(t.y + t.h, bottom);
+              if (end > start) hit(t, t.x, start, t.w, end - start);
+            }
+          }
+          yy += height;
+          continue;
+        }
         const isText = e.kind === "answer" || e.kind === "utterance",
           section = e.kind === "section",
           size = section ? 12 : small ? 15 : 17;
@@ -492,8 +560,10 @@ export function Canvas({ view }: { view: CanvasView }) {
         font(13);
         const sub = e.detail ? wrapped(c, e.detail, column - 28) : [];
         const height = Math.max(
-          section ? 35 : 45,
-          lines.length * (size + 6) + sub.length * 19 + (isText ? 22 : 18),
+          section ? 35 : e.compact ? 44 : 52,
+          lines.length * (size + 6) +
+            sub.length * 19 +
+            (e.compact ? 7 : isText ? 22 : 18),
         );
         if (yy + height > top && yy < bottom) {
           let ty = yy + 14;
@@ -549,41 +619,61 @@ export function Canvas({ view }: { view: CanvasView }) {
       text(
         view.message,
         margin,
-        h - (view.ask ? 80 : 28),
+        h - (hasComposer ? 80 : 28),
         12,
         amber,
         500,
         w - margin * 2,
       );
-    if (view.ask) {
+    if (hasComposer) {
       pill(boxX, boxY, boxW, 45, panel, line);
-      icon(
-        {
-          label: "Workspace menu",
-          glyph: "menu",
-          invoke: () => setMenu((v) => !v),
-        },
-        boxX + 3,
-        boxY + 2,
-      );
-      if (view.voice)
+      if (command) {
+        const blueFill = night ? "#233c64" : "#e3edff",
+          blueInk = night ? "#c6dcff" : "#154c9a";
+        pill(boxX + 7, boxY + 7, chipW, 31, blueFill);
+        text(command.label, boxX + 18, boxY + 22, 13, blueInk, 660, chipW - 15);
+        hit(
+          {
+            label: "Cancel " + command.label + " command",
+            invoke: command.cancel,
+            disabled: command.busy,
+          },
+          boxX + 5,
+          boxY + 4,
+          chipW + 3,
+          37,
+        );
+      } else
+        icon(
+          {
+            label: "Workspace menu",
+            glyph: "menu",
+            invoke: () => setMenu((v) => !v),
+          },
+          boxX + 3,
+          boxY + 2,
+        );
+      if (!command && view.voice)
         icon({ ...view.voice, glyph: "mic" }, boxX + boxW - 90, boxY + 2);
       const a = {
-        label: "Send request",
+        label: command
+          ? "Submit " + command.label + " feedback"
+          : "Send request",
         glyph: "send",
-        disabled: view.locked || !draft.trim(),
+        disabled: command ? command.busy : view.locked || !draft.trim(),
         invoke: send,
       };
       icon(a, boxX + boxW - 43, boxY + 2);
-      text(
-        draft || view.draftHint || "Ask " + productName + "…",
-        askRect.x + 4,
-        boxY + 22,
-        15,
-        draft ? fg : muted,
-        450,
-        askRect.w - 6,
-      );
+      if (!command)
+        text(
+          draft || view.draftHint || "Ask " + productName + "…",
+          askRect.x + 4,
+          boxY + 22,
+          15,
+          draft ? fg : muted,
+          450,
+          askRect.w - 6,
+        );
     }
     if (menu && view.menu) {
       const bw = Math.min(250, w - 2 * margin),
@@ -633,6 +723,7 @@ export function Canvas({ view }: { view: CanvasView }) {
   }, [
     view,
     draft,
+    annotation,
     offset,
     scroll,
     angle,
@@ -647,7 +738,7 @@ export function Canvas({ view }: { view: CanvasView }) {
   useEffect(() => {
     const move = (e: KeyboardEvent) => {
       if (
-        (e.target as HTMLElement)?.matches("input,textarea,select,button") ||
+        (e.target as HTMLElement)?.matches("input,textarea,select") ||
         !maxScroll.current
       )
         return;
@@ -699,6 +790,12 @@ export function Canvas({ view }: { view: CanvasView }) {
         {view.entries?.map((e, i) => (
           <p key={i}>
             {e.title}. {e.detail}
+            {e.diagram
+              ? " " +
+                e.diagram.branches
+                  .map((b) => b.label + " " + b.count + " records")
+                  .join(", ")
+              : ""}
           </p>
         ))}
       </div>
@@ -723,16 +820,33 @@ export function Canvas({ view }: { view: CanvasView }) {
           {a.label}
         </button>
       ))}
-      {view.ask && (
+      {hasComposer && (
         <input
           ref={input}
           className="compose"
-          aria-label="Ask the agent"
+          data-command={command ? command.label : undefined}
+          onFocus={() => focus("")}
+          aria-label={
+            command ? command.label + " feedback note" : "Ask the agent"
+          }
+          placeholder={command ? "Add a note…" : undefined}
+          readOnly={command?.busy}
+          maxLength={command ? 1000 : undefined}
           autoComplete="off"
-          style={rectStyle(askRect)}
-          value={draft}
-          onChange={(e) => write(e.target.value)}
+          style={{
+            ...rectStyle(askRect),
+            ...(command ? { color: night ? "#f0ece7" : "#272322" } : {}),
+          }}
+          value={command ? annotation : draft}
+          onChange={(e) =>
+            command ? setAnnotation(e.target.value) : write(e.target.value)
+          }
           onKeyDown={(e) => {
+            if (command && e.key === "Escape") {
+              e.preventDefault();
+              if (!command.busy) command.cancel();
+              return;
+            }
             if (e.key === "Enter" && !e.nativeEvent.isComposing) {
               e.preventDefault();
               send();

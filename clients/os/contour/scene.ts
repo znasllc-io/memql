@@ -1,3 +1,4 @@
+import { relationship } from "./relationships";
 export type Data = Record<string, unknown>;
 export const record = (v: unknown): v is Data =>
   !!v && typeof v === "object" && !Array.isArray(v);
@@ -70,14 +71,21 @@ export const kinds = [
 ] as const;
 const accents = ["fern", "amber", "blue"] as const;
 const partTypes = [
+  "diagram",
   "summary",
   "records",
   "metrics",
   "relations",
   "status",
 ] as const;
-type Part = { type: (typeof partTypes)[number]; fields: string[] };
+export type Part = { type: (typeof partTypes)[number]; fields: string[] };
+export interface Layout {
+  groupBy?: string;
+  sectionGap?: "normal" | "wide";
+  rowDensity?: "normal" | "compact";
+}
 export type Scene = {
+  layout?: Layout;
   version: 1;
   kind: (typeof kinds)[number];
   fields: string[];
@@ -117,17 +125,36 @@ export function checkedScene(value: unknown, keys: string[]): Scene | null {
     )
   )
     return null;
+  const layout = value.layout;
+  if (
+    layout !== undefined &&
+    (!record(layout) ||
+      Object.keys(layout).some(
+        (k) => !["groupBy", "sectionGap", "rowDensity"].includes(k),
+      ) ||
+      (layout.groupBy !== undefined &&
+        (typeof layout.groupBy !== "string" ||
+          !allowed.includes(layout.groupBy))) ||
+      (layout.sectionGap !== undefined &&
+        !oneOf(layout.sectionGap, ["normal", "wide"] as const)) ||
+      (layout.rowDensity !== undefined &&
+        !oneOf(layout.rowDensity, ["normal", "compact"] as const)))
+  )
+    return null;
   return {
     version: 1,
     kind: value.kind,
     accent: value.accent,
     fields: value.fields,
+    ...(record(layout) ? { layout: layout as Layout } : {}),
     ...(Array.isArray(value.parts)
       ? { parts: value.parts.map((p) => ({ type: p.type, fields: p.fields })) }
       : {}),
   };
 }
 export interface Content {
+  categories?: string[];
+  relation?: { field: string; label: string; parent: Data };
   rows: Data[];
   fields: string[];
   types: Record<string, string>;
@@ -141,17 +168,43 @@ export function contentOf(value: unknown, schema: Data = {}): Content {
     (Object.hasOwn(env, "scene") || Object.keys(env).length === 1)
       ? env.data
       : value;
-  const wrapped = record(data)
+  let wrapped = record(data)
     ? ["rows", "items", "records", "results", "nodes"].find((k) =>
         Array.isArray(data[k]),
       )
     : undefined;
+  let relation: Content["relation"];
+  if (!wrapped && record(data)) {
+    const arrays = fieldsOf(data).filter(
+      (k) => Array.isArray(data[k]) && (data[k] as unknown[]).some(record),
+    );
+    if (arrays.length === 1) {
+      const field = arrays[0]!;
+      const others = fieldsOf(data).filter((k) => k !== field);
+      const key = others.find(
+        (k) =>
+          /^(name|title|displayName|label)$/.test(k) &&
+          typeof data[k] === "string",
+      );
+      // Preserve parent identity for relationship reads. A generic record with
+      // several collections stays a detail with independently browsable relations.
+      if (key || others.length === 0) {
+        wrapped = field;
+        relation = {
+          field,
+          label: key ? String(data[key]) : title(field),
+          parent: Object.fromEntries(others.map((k) => [k, data[k]])),
+        };
+      }
+    }
+  }
   const source = wrapped && record(data) ? data[wrapped] : data;
   const rows: Data[] = (
     Array.isArray(source) ? source : source == null ? [] : [source]
   ).map((v) => (record(v) ? v : { value: v }));
   const props = record(schema.properties) ? schema.properties : {};
-  const rowSchema = wrapped && record(props[wrapped]) ? props[wrapped] : schema;
+  const container = wrapped ? props[wrapped] : undefined;
+  const rowSchema = record(container) ? container : schema;
   const itemSchema = record(rowSchema.items) ? rowSchema.items : rowSchema;
   const properties = record(itemSchema.properties) ? itemSchema.properties : {};
   // Shape comes from the declared schema even when there are no rows.
@@ -180,6 +233,11 @@ export function contentOf(value: unknown, schema: Data = {}): Content {
     fields,
     types,
     many: Array.isArray(source),
+    relation,
+    categories: fields.filter((k) => {
+      const def = properties[k];
+      return record(def) && Array.isArray(def.enum);
+    }),
     proposed: env.scene,
   };
 }
@@ -189,9 +247,10 @@ export function compose(
   proposal?: unknown,
 ): Scene | null {
   const { fields, types, many } = content;
-  const denied = new Set(rejected.map((s) => JSON.stringify(s)));
+  const fingerprint = (s: Scene) => JSON.stringify(canonical(s));
+  const denied = new Set(rejected.map(fingerprint));
   const preferred = checkedScene(proposal, fields);
-  if (preferred && !denied.has(JSON.stringify(preferred))) return preferred;
+  if (preferred && !denied.has(fingerprint(preferred))) return preferred;
   const rank = (k: string) =>
     /^(title|name|label|displayName|subject|statement)$/i.test(k)
       ? 0
@@ -206,7 +265,9 @@ export function compose(
           ...ordered.slice(0, Math.floor(i / 3) % ordered.length),
         ]
       : [];
+    const diagram = relationship(content, keys);
     const parts: Part[] = [
+      ...(diagram ? [{ type: "diagram" as const, fields: keys }] : []),
       { type: many ? "records" : "summary", fields: keys },
     ];
     for (const type of ["metrics", "relations", "status"] as const) {
@@ -229,8 +290,9 @@ export function compose(
       fields: keys,
       accent: accents[i % 3]!,
       parts,
+      ...(diagram ? { layout: { sectionGap: "normal" as const } } : {}),
     };
-    if (!denied.has(JSON.stringify(candidate))) return candidate;
+    if (!denied.has(fingerprint(candidate))) return candidate;
   }
   return null;
 }
@@ -250,6 +312,7 @@ export async function shapeHash(scope: string, schema: Data, content: Content) {
     canonical({
       version: 1,
       scope,
+      relationship: content.relation?.field,
       schema,
       many: content.many,
       types: content.types,
