@@ -180,7 +180,8 @@ DEFAULT_APP_NODES=(identity bff utcp agent planner workbench edge)
 # buildable there. Carrier-only node types are accepted too -- see
 # is_valid_node, which consults CARRIER_NODES as well, so a downstream overlay
 # adding one does not need an edit here.
-VALID_NODES=("${ENGINE_NODE_TYPES[@]}" canvas)
+VALID_NODES=("${ENGINE_NODE_TYPES[@]}")
+VALID_NODES+=(canvas)
 
 # Carrier override (resolved from params in main; empty = engine-only).
 CARRIER_REPO=""
