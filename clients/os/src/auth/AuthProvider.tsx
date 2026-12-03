@@ -94,7 +94,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             codeVerifier: pending.verifier,
             redirectUri: redirectUriFor(window.location.origin),
           });
-          if (ok && pending.returnTo === "/canvas/") { window.location.replace("/canvas/"); return; }
           history.replaceState({}, "", "/");
           if (ok) {
             setStatus("signed-in");
@@ -121,7 +120,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const verifier = await generateCodeVerifier();
     const challenge = await challengeFor(verifier);
     const state = generateState();
-    if (!rememberPending(verifier, state, window.location.pathname === "/canvas/" ? "/canvas/" : "/")) throw new Error("Browser sign-in storage is unavailable");
+    if (!rememberPending(verifier, state)) throw new Error("Browser sign-in storage is unavailable");
     const destination = identityLocation(authorizeUrl(config, {
       redirectUri: redirectUriFor(window.location.origin),
       state,
@@ -158,7 +157,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setStatus("unavailable");
       throw error;
     }
-    if (pending.returnTo === "/canvas/") { window.location.replace("/canvas/"); return; }
     history.replaceState({}, "", "/");
     setEntry(null);
     setSessionVersion(version => version + 1);
