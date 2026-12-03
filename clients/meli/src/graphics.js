@@ -273,10 +273,13 @@ void main(){
         (!next.hive && next.terrain !== previousTerrain)
       ) {
         highlighted = 0;
+        const sameMesh = next.hive && next.hive.tiles === previousLayout?.tiles;
         previousLayout = next.hive;
         previousTerrain = next.terrain;
-        surface.upload(next.hive ?? layoutHive(next.terrain));
-        start = performance.now();
+        if (!sameMesh) {
+          surface.upload(next.hive ?? layoutHive(next.terrain));
+          start = performance.now();
+        }
       }
       repaint();
     },

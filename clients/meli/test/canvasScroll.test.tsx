@@ -105,7 +105,8 @@ describe("Meli canvas scrolling", () => {
       />,
     );
     const mesh = screen.getByRole("group", { name: "3D Hive camera" });
-    for (const name of ["Zoom in", "Zoom out"]) {
+    fireEvent.click(screen.getByRole("button", { name: "Hive camera controls" }));
+    for (const name of ["Zoom 3D model in", "Zoom 3D model out"]) {
       const button = screen.getByRole("button", { name });
       const right =
         parseFloat(button.style.left) + parseFloat(button.style.width);

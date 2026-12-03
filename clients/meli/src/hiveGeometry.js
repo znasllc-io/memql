@@ -132,6 +132,43 @@ class Cell {
   }
 }
 
+// A period label can change even though its cells, statuses and borders do
+// not. Keep the geometry in that case, and only update the picking labels.
+export function createHiveLayoutCache() {
+  let lastItems, layout;
+  return function getLayout(items) {
+    if (items === lastItems) return layout;
+    const stable =
+      lastItems &&
+      items.length === lastItems.length &&
+      items.every((item, i) => {
+        const old = lastItems[i];
+        return (
+          item.key === old.key &&
+          item.status === old.status &&
+          item.hiveKind === old.hiveKind &&
+          !!item.outline === !!old.outline &&
+          item.order === old.order &&
+          !!(item.region || item.group) === !!(old.region || old.group) &&
+          (item.region ?? item.group) === (old.region ?? old.group)
+        );
+      });
+    if (!stable) layout = layoutHive(items);
+    else if (items.some((item, i) => item.group !== lastItems[i].group)) {
+      const groups = new Map();
+      const unchanged = items.every((item, i) => {
+        if (item.outline) return true;
+        const key = item.group ?? item.key;
+        if (!groups.has(key)) groups.set(key, groups.size + 1);
+        return groups.get(key) === layout.cells[i].groupIndex;
+      });
+      layout = unchanged ? { ...layout, groups } : layoutHive(items);
+    }
+    lastItems = items;
+    return layout;
+  };
+}
+
 export function layoutHive(buckets) {
   const groups = new Map();
   if (!buckets.length) return { anchors: [], cells: [], tiles: [], groups };

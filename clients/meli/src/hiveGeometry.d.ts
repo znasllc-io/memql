@@ -45,6 +45,7 @@ export interface ProjectedCell {
 }
 export const hiveElevation: number;
 export function layoutHive(buckets: readonly Terrain[]): HiveLayout;
+export function createHiveLayoutCache(): typeof layoutHive;
 export function projectHive(
   hive: HiveLayout,
   camera: Camera,

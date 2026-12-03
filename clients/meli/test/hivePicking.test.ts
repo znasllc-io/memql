@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import {
+  createHiveLayoutCache,
   hiveProjection,
   layoutHive,
   pickHive,
@@ -8,6 +9,34 @@ import {
 } from "../src/hiveGeometry.js";
 import { fitHive } from "../src/hiveViewport";
 import { firstCellOutline } from "../src/emptyHive";
+
+it("reuses the mesh for identical work and relabels equal groups without uploading new tiles", () => {
+  const getLayout = createHiveLayoutCache();
+  const work = ["a", "b", "c"].map((key, order) => ({
+    key,
+    order,
+    region: "2026",
+    group: "2026",
+    status: 1,
+    hiveKind: "cell" as const,
+  }));
+  const overview = getLayout(work);
+  expect(getLayout(work.map((cell) => ({ ...cell })))).toBe(overview);
+  const month = work.map((cell) => ({ ...cell, group: "2026/12" }));
+  const renamed = getLayout(month);
+  expect(renamed.tiles).toBe(overview.tiles);
+  expect(renamed.groups.get("2026/12")).toBe(1);
+  expect(renamed.groups.has("2026")).toBe(false);
+  const split = getLayout(
+    month.map((cell, i) => ({ ...cell, group: i ? "later" : "earlier" })),
+  );
+  expect(split.tiles).not.toBe(renamed.tiles);
+  expect(split.groups.size).toBe(2);
+  const filtered = getLayout(
+    month.map((cell, i) => ({ ...cell, outline: i !== 0 })),
+  );
+  expect(filtered.cells.filter((cell) => !cell.outline)).toHaveLength(1);
+});
 
 it("picks the visible face after orbit and pan using the same depth as the drawn work cells", () => {
   const layout = layoutHive(

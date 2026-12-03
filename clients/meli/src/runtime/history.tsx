@@ -1,6 +1,19 @@
 import { problem, type MeliMessage } from "../problems";
-import { useEffect, useMemo, useRef, useState } from "react";
-import { useCalendar, dayKey, eventTime, type CalendarWork } from "../calendar";
+import {
+  memo,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import {
+  useCalendar,
+  readCalendar,
+  dayKey,
+  eventTime,
+  type CalendarWork,
+} from "../calendar";
 import { datePath } from "../navigation";
 import { Canvas, type CanvasView, type Entry } from "../Canvas";
 import { record } from "../scene";
@@ -16,6 +29,16 @@ import {
   type Work,
 } from "../navigation";
 import type { Request } from "../data";
+import {
+  childPeriod,
+  depthLabels,
+  lineage,
+  period,
+  periodDate,
+  periodKey,
+  periodValue,
+  resolvePeriod,
+} from "./hiveDrill";
 export interface HiveGoal extends Work {
   kind: "goal";
 }
@@ -130,6 +153,16 @@ export interface HistoryCache {
   maps: Map<string, Terrain[]>;
   calendarWindows?: Map<string, CalendarWork[]>;
   overviewUpdated?: number;
+  pageReadAt?: WeakMap<Page, number>;
+  depthLineage?: string[];
+  selection?: { periods: Set<string>; members: Set<string>; until: number };
+}
+
+function rememberPage(cache: HistoryCache, key: string, page: Page) {
+  cache.pages.set(key, page);
+  (cache.pageReadAt ??= new WeakMap()).set(page, Date.now());
+  if (cache.pages.size > 48)
+    cache.pages.delete(cache.pages.keys().next().value!);
 }
 
 function useCellMap(
@@ -239,18 +272,7 @@ function useCellMap(
   };
 }
 
-export function History({
-  place,
-  view,
-  request,
-  push,
-  open,
-  startGoal,
-  hasWorkAccess,
-  calendarAllowed = false,
-  canSchedule = false,
-  cache,
-}: {
+interface HistoryProps {
   place: Extract<Place, { type: "time" }>;
   view: CanvasView;
   request: Request;
@@ -261,7 +283,38 @@ export function History({
   calendarAllowed?: boolean;
   canSchedule?: boolean;
   cache: HistoryCache;
-}) {
+}
+
+export function History(props: HistoryProps) {
+  const [scene, present] = useState<CanvasView>();
+  const { path, week, byHour, allCells } = props.place;
+  return (
+    <>
+      <PeriodData
+        key={JSON.stringify([path, week, !!byHour, !!allCells])}
+        {...props}
+        present={present}
+      />
+      {scene && <Canvas view={scene} />}
+    </>
+  );
+}
+
+// Restart the period's reads when depth changes, while the WebGL context,
+// camera and keyboard focus stay on the same canvas.
+const PeriodData = memo(function PeriodData({
+  place,
+  view,
+  request,
+  push,
+  open,
+  startGoal,
+  hasWorkAccess,
+  calendarAllowed = false,
+  canSchedule = false,
+  cache,
+  present,
+}: HistoryProps & { present: (scene: CanvasView) => void }) {
   const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
   const key = place.path.join("/");
   const byHour = !!place.byHour;
@@ -405,7 +458,7 @@ export function History({
           throw Error("Work history returned an invalid continuation.");
       } while (!cursor && token && rows.size < prior.rows.length);
       const merged = { ...next, rows: [...rows.values()] };
-      cache.pages.set(cacheKey, merged);
+      rememberPage(cache, cacheKey, merged);
       if (
         !key &&
         !merged.cursor &&
@@ -415,8 +468,6 @@ export function History({
         cache.maps.delete("overview");
         cache.overviewUpdated = 0;
       }
-      if (cache.pages.size > 48)
-        cache.pages.delete(cache.pages.keys().next().value!);
       set(merged);
       if (!cursor) {
         if (recheckOverview) cache.overviewUpdated = 0;
@@ -538,6 +589,18 @@ export function History({
     const day = group.split("/")[2]!;
     return week ? group : key + "/W" + weekFor(day);
   }
+  const selection = cache.selection;
+  const pendingMembership =
+    hasWorkAccess &&
+    !error &&
+    !mapError &&
+    !schedule.error &&
+    selection &&
+    Date.now() < selection.until &&
+    selection.periods.has(periodKey(place)) &&
+    (!loaded || (needsMap && !cache.maps.has(cacheKey)))
+      ? selection.members
+      : undefined;
   const visibleCells = useMemo<Terrain[]>(() => {
     const active = new Map<string, Terrain>();
     for (const cell of goalCells) {
@@ -567,7 +630,9 @@ export function History({
           ? !leaves && interactive.group
             ? { group: childGroup(interactive.group) }
             : {}
-          : { outline: true }),
+          : pendingMembership?.has(cell.key)
+            ? {}
+            : { outline: true }),
       });
     }
     for (const row of plannedAll) {
@@ -589,6 +654,7 @@ export function History({
     return items;
   }, [
     overview.cells,
+    pendingMembership,
     hasWorkAccess,
     error,
     mapError,
@@ -604,22 +670,69 @@ export function History({
     () => new Map(visibleCells.map((cell) => [cell.key, cell])),
     [visibleCells],
   );
-  function openSection(group: string) {
-    const path = group.split("/");
-    const last = path.at(-1)!;
-    push(
-      last.startsWith("W")
-        ? { type: "time", path: path.slice(0, -1), week: last.slice(1) }
-        : { type: "time", path },
-    );
+  async function openSection(group: string) {
+    const count = buckets.get(group)?.count;
+    if (!count) return;
+    pick.current?.abort();
+    const c = new AbortController();
+    pick.current = c;
+    failPick("");
+    try {
+      const preview = pendingDepth.current;
+      let destination: string;
+      if (preview?.group === group && preview.count === count) {
+        try {
+          destination = await preview.destination;
+        } catch (e) {
+          // A focus/calendar refresh can replace lookahead underneath a click.
+          // The click still owns its own lifetime and may finish independently.
+          if (c.signal.aborted || !preview.signal.aborted) throw e;
+          destination = await discover(group, count, c.signal);
+        }
+      } else {
+        destination = await discover(group, count, c.signal);
+      }
+      if (!c.signal.aborted && destination) {
+        const next = period(destination);
+        const stops = lineage(next);
+        cache.depthLineage = stops;
+        const members = new Set(
+          visibleCells
+            .filter((cell) => !cell.outline && cell.group === group)
+            .map((cell) => cell.key),
+        );
+        // Paint the already verified group while its destination loads. The
+        // fresh scoped index supplies child assignments and picking targets.
+        cache.selection =
+          members.size === count
+            ? {
+                periods: new Set(stops.slice(stops.indexOf(group))),
+                members,
+                until: Date.now() + 60000,
+              }
+            : undefined;
+        push(next);
+      }
+    } catch (e) {
+      if (!c.signal.aborted)
+        failPick(problem(e, "Meli couldn’t open this Hive period."));
+    } finally {
+      if (pick.current === c) pick.current = null;
+    }
   }
   async function openCell(id: string) {
     pick.current?.abort();
     failPick("");
     const cell = cellsById.get(id);
     if (!cell || cell.outline) return;
+    if (
+      pendingMembership?.has(id) &&
+      !plannedById.has(id) &&
+      !goalCells.some((goal) => goal.key === id)
+    )
+      return;
     if (!leaves) {
-      if (cell.group) openSection(cell.group);
+      if (cell.group) return openSection(cell.group);
       return;
     }
     const meeting = plannedById.get(id);
@@ -658,8 +771,8 @@ export function History({
 
   const buckets = new Map<string, Bucket>();
   function addBucket(part: string, count: number, status: number) {
-    if (week && weekFor(part) !== week) return;
-    const section = childGroup(key ? key + "/" + part : part);
+    const section = childPeriod(place, part);
+    if (!section) return;
     const prior = buckets.get(section);
     if (prior) {
       prior.count += count;
@@ -674,6 +787,172 @@ export function History({
     for (const row of page.buckets) addBucket(row.key, row.count, row.status);
     for (const item of planned)
       addBucket(datePath(new Date(item.date))[place.path.length]!, 1, 3);
+  }
+  const discover = useMemo(
+    () => (group: string, count: number, signal: AbortSignal) => {
+      const months = new Map<string, Promise<readonly CalendarWork[]>>();
+      function calendarFor(target: string) {
+        if (!calendarAllowed) return Promise.resolve([]);
+        if (!target && !horizon.loading && !horizon.error)
+          return Promise.resolve(horizon.rows);
+        if (target === month && !selectedMonth.loading && !selectedMonth.error)
+          return Promise.resolve(selectedMonth.rows);
+        let read = months.get(target);
+        if (!read) {
+          read = readCalendar(request, target, signal);
+          months.set(target, read);
+        }
+        return read;
+      }
+      async function workFor(path: string[]) {
+        if (!hasWorkAccess) return [];
+        const scope = path.join("/");
+        const hours = path.length === 3;
+        const token = JSON.stringify([tz, scope, hours, false]);
+        const previous = cache.pages.get(token);
+        if (
+          previous &&
+          Date.now() - (cache.pageReadAt?.get(previous) ?? 0) < 60000
+        )
+          return previous.buckets;
+        const query = new URLSearchParams({
+          tz,
+          path: scope,
+          byHour: String(hours),
+        });
+        const next = readHistory(
+          await request("/meli/history?" + query, "GET", undefined, signal),
+        );
+        signal.throwIfAborted();
+        rememberPage(cache, token, next);
+        return next.buckets;
+      }
+      return resolvePeriod(group, count, workFor, calendarFor, signal);
+    },
+    [
+      calendarAllowed,
+      hasWorkAccess,
+      request,
+      cache,
+      tz,
+      month,
+      horizon.rows,
+      horizon.loading,
+      horizon.error,
+      selectedMonth.rows,
+      selectedMonth.loading,
+      selectedMonth.error,
+    ],
+  );
+
+  // Learn a sole branch without changing the mounted scene. At a fork we
+  // wait for the user to choose, then inspect only the selected period.
+  let only = buckets.size === 1 ? buckets.values().next().value : undefined;
+  if (
+    !allCells &&
+    leaves &&
+    place.path.length === 3 &&
+    loaded &&
+    !page.cursor
+  ) {
+    const hours = new Set(
+      [...page.rows, ...planned].map((row) =>
+        datePath(new Date(row.date)).join("/"),
+      ),
+    );
+    if (hours.size === 1)
+      only = {
+        key: hours.values().next().value!,
+        count: page.rows.length + planned.length,
+        status: 0,
+      };
+  }
+  const onlyGroup = only?.key,
+    onlyCount = only?.count;
+  const pendingDepth = useRef<{
+    group: string;
+    count: number;
+    destination: Promise<string>;
+    signal: AbortSignal;
+  } | null>(null);
+  const [found, setFound] = useState<{
+    group: string;
+    end: string;
+    count: number;
+    discover: typeof discover;
+    revision: number;
+  }>();
+  const canDiscover = loaded && !error && !schedule.loading && !schedule.error;
+  useEffect(() => {
+    if (!onlyGroup || !onlyCount || !canDiscover) return;
+    const c = new AbortController();
+    const destination = discover(onlyGroup, onlyCount, c.signal);
+    const pending = {
+      group: onlyGroup,
+      count: onlyCount,
+      destination,
+      signal: c.signal,
+    };
+    pendingDepth.current = pending;
+    destination
+      .then((end) => {
+        if (!c.signal.aborted)
+          setFound({
+            group: onlyGroup,
+            count: onlyCount,
+            end,
+            discover,
+            revision,
+          });
+      })
+      .catch(() => {
+        // The known child is still reachable. An explicit click retries discovery.
+        if (pendingDepth.current === pending) pendingDepth.current = null;
+      });
+    return () => {
+      c.abort();
+      if (pendingDepth.current === pending) pendingDepth.current = null;
+    };
+  }, [onlyGroup, onlyCount, canDiscover, discover, revision]);
+  useEffect(
+    () => () => pick.current?.abort(),
+    [cache, key, week, hasWorkAccess, calendarAllowed, request],
+  );
+  const ancestors = lineage(place);
+  const activeDepth = ancestors.length - 1;
+  const remembered = cache.depthLineage;
+  const child = remembered?.[ancestors.length];
+  // Returning to an ancestor preserves the chosen fork. A different branch or
+  // a removed period cannot accidentally inherit someone else's selected date.
+  const validMemory =
+    !!child &&
+    remembered[activeDepth] === ancestors[activeDepth] &&
+    (!loaded ||
+      buckets.has(child) ||
+      (leaves &&
+        place.path.length === 3 &&
+        [...page.rows, ...planned].some(
+          (row) => datePath(new Date(row.date)).join("/") === child,
+        )));
+  const previewEnd =
+    found &&
+    found.group === onlyGroup &&
+    found.count === onlyCount &&
+    found.discover === discover &&
+    found.revision === revision
+      ? found.end
+      : undefined;
+  const stops = validMemory
+    ? remembered
+    : onlyGroup
+      ? lineage(period(previewEnd ?? onlyGroup))
+      : ancestors;
+  function selectDepth(index: number) {
+    const target = stops[index];
+    if (target === undefined || index === activeDepth) return;
+    pick.current?.abort();
+    cache.depthLineage = stops;
+    push(period(target));
   }
   const total = leaves
     ? goalCells.length + planned.length
@@ -737,173 +1016,144 @@ export function History({
     !schedule.error &&
     total === 0;
   const initialHive = !place.path.length && !allCells && !byHour;
-  return (
-    <Canvas
-      view={{
-        ...view,
-        key: "history/" + cacheKey + (week ? "/W" + week : ""),
-        hive: true,
-        emptyHive:
-          initialHive && emptyPeriod ? { start: startGoal } : undefined,
-        hiveMap: { items: visibleCells, open: openCell },
-        back:
-          allCells || place.path.length
-            ? {
-                label: "Zoom out one level",
-                invoke: () =>
-                  push(
-                    allCells
-                      ? { ...place, allCells: false }
-                      : week
-                        ? { type: "time", path: place.path }
-                        : place.path.length === 3
-                          ? {
-                              type: "time",
-                              path: place.path.slice(0, 2),
-                              week: weekFor(place.path[2]!),
-                            }
-                          : {
-                              type: "time",
-                              path: place.path.slice(0, -1),
-                              ...(place.path.length === 4
-                                ? { byHour: true }
-                                : {}),
-                            },
-                  ),
-              }
-            : view.back,
-        heading: headingWeek || timeLabel(place.path),
-        trail: place.path.length
+  useLayoutEffect(() => {
+    present({
+      ...view,
+      key: "history/" + cacheKey + (week ? "/W" + week : ""),
+      hive: true,
+      emptyHive: initialHive && emptyPeriod ? { start: startGoal } : undefined,
+      hiveMap: { items: visibleCells, open: openCell },
+      back: undefined,
+      trail: undefined,
+      hiveHome: undefined,
+      hiveDepth: {
+        stops: stops.map((key, i) => ({
+          label: depthLabels[i]!,
+          value: periodValue(key),
+        })),
+        active: activeDepth,
+        select: selectDepth,
+      },
+      heading: headingWeek || timeLabel(place.path),
+      subtitle: !canViewHive
+        ? "Work history is unavailable for this account."
+        : error || (schedule.error && !total)
+          ? "Work history unavailable"
+          : !loaded || ((!checkedWork || schedule.loading) && !total)
+            ? "Reading work…"
+            : total
+              ? (place.path.length === 4
+                  ? periodDate(place.path) + " · "
+                  : week || place.path.length === 3
+                    ? place.path[0] + " · "
+                    : "") +
+                cellsLabel(
+                  total,
+                  leaves &&
+                    needsMap &&
+                    !cache.maps.has(key ? cacheKey : "overview"),
+                ) +
+                (leaves ? "" : " · " + periodLabels[place.path.length])
+              : place.path.length
+                ? "No work in this period."
+                : "No work cells yet.",
+      entries,
+      actions: [
+        ...(calendarAllowed
           ? [
-              "Hive",
-              ...place.path.flatMap((_, i) =>
-                i === 2
-                  ? [
-                      hiveWeekLabel(
-                        place.path[0]!,
-                        place.path[1]!,
-                        weekFor(place.path[2]!),
-                      ),
-                      timeLabel(place.path.slice(0, i + 1), false),
-                    ]
-                  : [timeLabel(place.path.slice(0, i + 1), false)],
-              ),
-              ...(headingWeek ? [headingWeek] : []),
-            ].join("   ›   ")
-          : undefined,
-        subtitle: !canViewHive
-          ? "Work history is unavailable for this account."
-          : error || (schedule.error && !total)
-            ? "Work history unavailable"
-            : !loaded || ((!checkedWork || schedule.loading) && !total)
-              ? "Reading work…"
-              : total
-                ? cellsLabel(
-                    total,
-                    leaves &&
-                      needsMap &&
-                      !cache.maps.has(key ? cacheKey : "overview"),
-                  ) + (leaves ? "" : " · " + periodLabels[place.path.length])
-                : place.path.length
-                  ? "No work in this period."
-                  : "No work cells yet.",
-        entries,
-        actions: [
-          ...(calendarAllowed
-            ? [
-                {
-                  label: "Work calendar",
-                  invoke: () =>
-                    push({
-                      type: "calendar",
-                      month: month || dayKey(new Date()).slice(0, 7),
-                    }),
+              {
+                label: "Work calendar",
+                invoke: () =>
+                  push({
+                    type: "calendar",
+                    month: month || dayKey(new Date()).slice(0, 7),
+                  }),
+              },
+            ]
+          : []),
+        ...(canSchedule
+          ? [
+              {
+                label: "Schedule work",
+                invoke: () =>
+                  push({
+                    type: "schedule",
+                    day:
+                      place.path.length >= 3
+                        ? place.path.slice(0, 3).join("-")
+                        : undefined,
+                  }),
+              },
+            ]
+          : []),
+        ...(emptyPeriod && startGoal
+          ? [{ label: "Start work", invoke: startGoal }]
+          : []),
+        ...(allCells || (!leaves && !week && total)
+          ? [
+              {
+                label: allCells ? "Calendar combs" : "Show all cells",
+                invoke: () => push({ ...place, allCells: !allCells }),
+              },
+            ]
+          : []),
+        ...(!allCells && place.path.length === 3
+          ? [
+              {
+                label: byHour ? "Day’s work cells" : "By hour",
+                invoke: () => push({ ...place, byHour: !byHour }),
+              },
+            ]
+          : []),
+        ...(key !== today().join("/")
+          ? [
+              {
+                label: "Today",
+                invoke: () => push({ type: "time", path: today() }),
+              },
+            ]
+          : []),
+        { label: "Apps", invoke: () => push({ type: "apps" }) },
+        ...(leaves && planned.length > eventLimit
+          ? [
+              {
+                label: "More calendar work",
+                invoke: () => setEventLimit(eventLimit + 6),
+              },
+            ]
+          : []),
+        ...(page.cursor
+          ? [
+              {
+                label: "Load more work",
+                disabled: busy,
+                invoke: () => void load(page.cursor),
+              },
+            ]
+          : []),
+        ...(error || mapError || schedule.error
+          ? [
+              {
+                label: "Retry",
+                invoke: () => {
+                  schedule.retry();
+                  void load("", true);
                 },
-              ]
-            : []),
-          ...(canSchedule
-            ? [
-                {
-                  label: "Schedule work",
-                  invoke: () =>
-                    push({
-                      type: "schedule",
-                      day:
-                        place.path.length >= 3
-                          ? place.path.slice(0, 3).join("-")
-                          : undefined,
-                    }),
-                },
-              ]
-            : []),
-          ...(emptyPeriod && startGoal
-            ? [{ label: "Start work", invoke: startGoal }]
-            : []),
-          ...(allCells || (!leaves && !week && total)
-            ? [
-                {
-                  label: allCells ? "Calendar combs" : "Show all cells",
-                  invoke: () => push({ ...place, allCells: !allCells }),
-                },
-              ]
-            : []),
-          ...(!allCells && place.path.length === 3
-            ? [
-                {
-                  label: byHour ? "Day’s work cells" : "By hour",
-                  invoke: () => push({ ...place, byHour: !byHour }),
-                },
-              ]
-            : []),
-          ...(key !== today().join("/")
-            ? [
-                {
-                  label: "Today",
-                  invoke: () => push({ type: "time", path: today() }),
-                },
-              ]
-            : []),
-          { label: "Apps", invoke: () => push({ type: "apps" }) },
-          ...(leaves && planned.length > eventLimit
-            ? [
-                {
-                  label: "More calendar work",
-                  invoke: () => setEventLimit(eventLimit + 6),
-                },
-              ]
-            : []),
-          ...(page.cursor
-            ? [
-                {
-                  label: "Load more work",
-                  disabled: busy,
-                  invoke: () => void load(page.cursor),
-                },
-              ]
-            : []),
-          ...(error || mapError || schedule.error
-            ? [
-                {
-                  label: "Retry",
-                  invoke: () => {
-                    schedule.retry();
-                    void load("", true);
-                  },
-                },
-              ]
-            : []),
-        ],
-        message:
-          error ||
-          mapError ||
-          schedule.error ||
-          pickError ||
-          (opening
-            ? "Opening work cell…"
-            : mapping && !map
-              ? "Reading work cell map…"
-              : view.message),
-      }}
-    />
-  );
-}
+              },
+            ]
+          : []),
+      ],
+      message:
+        error ||
+        mapError ||
+        schedule.error ||
+        pickError ||
+        (opening
+          ? "Opening work cell…"
+          : mapping && !map
+            ? "Reading work cell map…"
+            : view.message),
+    });
+  });
+  return null;
+});

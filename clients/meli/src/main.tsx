@@ -1119,7 +1119,6 @@ function Workspace() {
   if (place.type === "time")
     return (
       <History
-        key={JSON.stringify([place.path, place.week, !!place.byHour, !!place.allCells])}
         request={request}
         cache={historyCache}
         hasWorkAccess={workAllowed}

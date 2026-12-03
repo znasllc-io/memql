@@ -120,7 +120,7 @@ describe("goal-level Hive", () => {
       [week, [1, 2, 3], dayPlace, month],
       [dayPlace, [1, 2], undefined, week],
       [hours, [1, 2], hour, week],
-      [hour, [1], undefined, hours],
+      [hour, [1], undefined, dayPlace],
     ];
     for (const [place, indexes, deeper, up] of hierarchy) {
       rerender(element(place));
@@ -135,7 +135,7 @@ describe("goal-level Hive", () => {
       if (place.week) {
         expect(surface.heading).toMatch(/Week of/);
         expect(surface.entries).toHaveLength(2);
-        expect(surface.subtitle).toBe("3 work cells · Daily combs");
+        expect(surface.subtitle).toBe("2026 · 3 work cells · Daily combs");
       }
       if (place === month) {
         expect(surface.subtitle).toBe("4 work cells · Weekly combs");
@@ -150,20 +150,24 @@ describe("goal-level Hive", () => {
         expect(open).not.toHaveBeenCalled();
       }
       if (deeper) {
-        surface.hiveMap!.open(rows[1]!.id);
+        await act(async () => surface.hiveMap!.open(rows[1]!.id));
         expect(push).toHaveBeenLastCalledWith(deeper);
-        surface.entries!.find(
-          (e) => e.key === surface.hiveMap!.items[1]!.group,
-        )!.action!();
+        await act(async () =>
+          surface.entries!.find(
+            (e) => e.key === surface.hiveMap!.items[1]!.group,
+          )!.action!(),
+        );
         expect(push).toHaveBeenLastCalledWith(deeper);
       } else {
-        surface.hiveMap!.open(rows[1]!.id);
+        await act(async () => surface.hiveMap!.open(rows[1]!.id));
         expect(open).toHaveBeenLastCalledWith(
           expect.objectContaining({ id: rows[1]!.id }),
         );
       }
+      expect(surface.back).toBeUndefined();
+      expect(surface.trail).toBeUndefined();
       if (up) {
-        surface.back!.invoke();
+        surface.hiveDepth!.select(surface.hiveDepth!.active - 1);
         expect(push).toHaveBeenLastCalledWith(up);
       }
     }
@@ -172,6 +176,151 @@ describe("goal-level Hive", () => {
       return !p.get("path") && p.get("view") === "cells";
     });
     expect(rootMaps).toHaveLength(1);
+  });
+
+  it("resolves a sole branch without visiting intermediate views and lets the rail revisit every level", async () => {
+    const work = goal(1);
+    const parts = datePath(new Date(work.date));
+    const cache = cached(),
+      push = vi.fn(),
+      open = vi.fn();
+    let deliverHour!: (body: unknown) => void;
+    const pendingHour = new Promise((resolve) => {
+      deliverHour = resolve;
+    });
+    const request = vi.fn(async (url: string) => {
+      const q = new URL(url, "https://meli.test").searchParams;
+      const path = (q.get("path") || "").split("/").filter(Boolean);
+      if (q.get("view") === "cells")
+        return {
+          unit: "goal",
+          cells: [
+            {
+              id: work.id,
+              status: 2,
+              group: parts.slice(0, path.length + 1).join("/"),
+            },
+          ],
+          cursor: "",
+        };
+      if (path.length === 4) return pendingHour;
+      if (path.length === 3 && q.get("byHour") !== "true")
+        return { ...empty, rows: [work] };
+      return {
+        ...empty,
+        buckets: [{ key: parts[path.length], count: 1, status: 2 }],
+      };
+    });
+    const element = (path: string[]) => (
+      <History
+        place={{ type: "time", path }}
+        view={view}
+        hasWorkAccess
+        cache={cache}
+        request={request}
+        push={push}
+        open={open}
+      />
+    );
+    const { rerender } = render(element([]));
+    await waitFor(() =>
+      expect(surface.hiveDepth?.stops.map((s) => s.label)).toEqual([
+        "Hive",
+        "Year",
+        "Month",
+        "Week",
+        "Day",
+        "Hour",
+      ]),
+    );
+    expect(push).not.toHaveBeenCalled();
+    await act(async () => surface.hiveMap!.open(work.id));
+    expect(push.mock.calls).toEqual([[{ type: "time", path: parts }]]);
+    expect(open).not.toHaveBeenCalled();
+    rerender(element(parts));
+    expect(
+      surface.hiveMap?.items.map((cell) => [cell.key, !!cell.outline]),
+    ).toEqual([[work.id, false]]);
+    await act(async () => surface.hiveMap!.open(work.id));
+    expect(open).not.toHaveBeenCalled();
+    expect(
+      request.mock.calls.some(([u]) =>
+        new URL(u, "https://meli.test").searchParams.has("goal"),
+      ),
+    ).toBe(false);
+    await act(async () => deliverHour({ ...empty, rows: [work] }));
+    await waitFor(() => expect(surface.entries?.[0]?.title).toBe(work.name));
+    expect(surface.hiveDepth?.stops[5]?.value).toContain(parts[0]);
+    expect(surface.subtitle).toContain(parts[0]);
+    surface.hiveDepth!.select(0);
+    expect(push).toHaveBeenLastCalledWith({ type: "time", path: [] });
+    rerender(element([]));
+    expect(surface.hiveDepth?.stops).toHaveLength(6);
+    surface.hiveDepth!.select(3);
+    expect(push).toHaveBeenLastCalledWith({
+      type: "time",
+      path: parts.slice(0, 2),
+      week: hiveWeek(parts[0]!, parts[1]!, parts[2]!),
+    });
+    const bucketReads = request.mock.calls
+      .map(([u]) => new URL(u, "https://meli.test").searchParams)
+      .filter(
+        (q) => q.get("path") === parts.slice(0, 2).join("/") && !q.get("view"),
+      );
+    expect(bucketReads).toHaveLength(1);
+  });
+
+  it("keeps the last clicked year when an earlier branch finishes later", async () => {
+    const cache = cached(),
+      push = vi.fn();
+    let finish!: (v: unknown) => void;
+    const slow = new Promise((resolve) => {
+      finish = resolve;
+    });
+    const pair = (keys: string[]) => ({
+      ...empty,
+      buckets: keys.map((key) => ({ key, count: 1, status: 2 })),
+    });
+    const request = vi.fn(async (url: string) => {
+      const q = new URL(url, "https://meli.test").searchParams;
+      if (q.get("view") === "cells")
+        return {
+          unit: "goal",
+          cursor: "",
+          cells: ["2025", "2026"].map((group, i) => ({
+            group,
+            id: goal(i).id,
+            status: 2,
+          })),
+        };
+      if (q.get("path") === "2025") return slow;
+      if (q.get("path") === "2026") return pair(["01", "02"]);
+      return {
+        ...empty,
+        buckets: [
+          { key: "2025", count: 3, status: 2 },
+          { key: "2026", count: 2, status: 2 },
+        ],
+      };
+    });
+    render(
+      <History
+        hasWorkAccess
+        cache={cache}
+        place={{ type: "time", path: [] }}
+        request={request}
+        view={view}
+        push={push}
+        open={vi.fn()}
+      />,
+    );
+    await waitFor(() => expect(surface.hiveMap!.items).toHaveLength(2));
+    await act(async () => {
+      surface.hiveMap!.open(goal(0).id);
+      await surface.hiveMap!.open(goal(1).id);
+      finish(pair(["02", "03"]));
+    });
+    expect(push.mock.calls).toEqual([[{ type: "time", path: ["2026"] }]]);
   });
 
   it("retains the signed-in Hive while a new period loads, then reconciles newly discovered work", async () => {

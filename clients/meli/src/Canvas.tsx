@@ -16,11 +16,12 @@ import {
 } from "./calendar";
 import type { CanvasPosition } from "./navigation";
 import { graphics, type Terrain } from "./graphics.js";
-import { layoutHive, pickHiveAt } from "./hiveGeometry.js";
+import { createHiveLayoutCache, pickHiveAt } from "./hiveGeometry.js";
 import { receiptLayout, receiptRange, nearestGroup } from "./receipt";
 import { fitHive } from "./hiveViewport";
 import { HiveCamera, type Plot, type Point } from "./hiveCamera";
 import { HivePlot } from "./HivePlot";
+import { drawHiveDepth, HiveDepthControl, type HiveDepth } from "./HiveDepth";
 import { drawEmptyHive, firstCellOutline } from "./emptyHive";
 import {
   branchCount,
@@ -63,6 +64,7 @@ export interface CanvasView {
   trail?: string;
   entries?: Entry[];
   hive?: boolean;
+  hiveDepth?: HiveDepth;
   emptyHive?: { start?: () => void };
   hiveMap?: { items: Terrain[]; open: (id: string) => void };
   receipt?: { anchor: string; passive?: boolean };
@@ -200,7 +202,7 @@ const symbols: Record<string, string> = {
   send: "M12 20V4M5 11l7-7 7 7",
   next: "M9 5l7 7-7 7",
   menu: "M4 7h16M4 12h11M4 17h7",
-  camera: "M2 6h20M2 17h20M8 3v6M16 14v6",
+  camera: "M3 7h4l2-3h6l2 3h4v13H3z M16 13a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z",
   orbit: "M3 15C-1 8 17 1 21 8s-13 17-18 7ZM9 12a3 3 0 1 0 6 0a3 3 0 1 0-6 0",
   pan: "M2 12h20M12 2v20M2 12l3-3M2 12l3 3M22 12l-3-3M22 12l-3 3M12 2l-3 3M12 2l3 3M12 22l-3-3M12 22l3-3",
   plus: "M4 12h16M12 4v16",
@@ -304,7 +306,8 @@ function CanvasSurface({
         : []),
     [view.hiveMap?.items, view.hive, view.entries],
   );
-  const comb = useMemo(() => layoutHive(terrain), [terrain]);
+  const [getHiveLayout] = useState(createHiveLayoutCache);
+  const comb = getHiveLayout(terrain);
   const [hiveCamera] = useState(
     () =>
       new HiveCamera((framing, angle, elevation) =>
@@ -315,6 +318,29 @@ function CanvasSurface({
   const [cameraTools, setCameraTools] = useState(false);
   const [panMode, setPanMode] = useState(false);
   const [overFirstCell, setOverFirstCell] = useState(false);
+  const [depthPreview, setDepthPreview] = useState<number | null>(null);
+  const [depthFocused, setDepthFocused] = useState(false);
+  const short = h < 620;
+  const bodyEdge = short ? 62 : small ? 68 : 76;
+  const hiveHeadingY = bodyEdge + (short ? 14 : small ? 18 : 25);
+  const hiveSubtitleY = hiveHeadingY + (short ? 25 : small ? 32 : 43);
+  const depth = view.hiveDepth;
+  const hasHive = !!view.hive && terrain.length > 0;
+  const cameraSpace = hasHive ? 56 : 0;
+  const railBesideHeading = w >= 900 || (short && w >= 600);
+  const railWidth = Math.min(
+    w - margin * 2,
+    40 + 55 * ((depth?.stops.length ?? 1) - 1),
+  );
+  const depthBox: Plot | null =
+    view.hive && depth && depth.stops.length > 1
+      ? {
+          x: railBesideHeading ? w - margin - railWidth - cameraSpace : margin,
+          y: railBesideHeading ? hiveHeadingY - 7 : hiveSubtitleY + 12,
+          w: railWidth,
+          h: 44,
+        }
+      : null;
   function cellAt(point: Point) {
     return pickHiveAt(
       comb,
@@ -580,7 +606,7 @@ function CanvasSurface({
     drawProductMark(c, productMark.x, productMark.y, productMark.size, fg);
     text(productName, small ? 54 : 72, 31, 21, fg, 660);
     const hrx = w - (view.viewNotifications ? 96 : 54);
-    if (view.hiveHome) {
+    if (view.hiveHome && !view.hive) {
       const homeX = hrx - 64;
       pill(homeX, 16, 58, 29, panel, line);
       text("Hive", homeX + 16, 31, 13, fg, 560);
@@ -619,9 +645,7 @@ function CanvasSurface({
     }
     // Global controls occupy the first 52 CSS pixels. The content navigation
     // has its own 44-pixel targets, spacing, and alignment with the document.
-    const short = h < 620,
-      trailY = short ? 84 : small ? 94 : 107;
-    const bodyEdge = short ? 62 : small ? 68 : 76;
+    const trailY = short ? 84 : small ? 94 : 107;
     const headerScroll = view.hive ? 0 : introScroll;
     c.save();
     c.beginPath();
@@ -631,7 +655,7 @@ function CanvasSurface({
     chromeOffset = headerScroll;
     chromeClip = bodyEdge;
     let trailX = margin;
-    if (view.back) {
+    if (view.back && !view.hive) {
       const backText =
         view.back.label === "Zoom out one level" ? "Zoom out" : "Back";
       const backWidth = backText === "Back" ? 69 : 91,
@@ -649,7 +673,7 @@ function CanvasSurface({
       hit(view.back, margin - 3, by, backWidth, 44);
       trailX += backWidth + 11;
     }
-    if (view.trail)
+    if (view.trail && !view.hive)
       text(
         view.trail,
         trailX,
@@ -659,8 +683,21 @@ function CanvasSurface({
         520,
         w - margin - trailX,
       );
-    const headingSize = short ? 24 : small ? 31 : 46;
-    const headingWidth = w - margin * 2;
+    const headingWidth =
+      depthBox && railBesideHeading
+        ? depthBox.x - margin - 24
+        : w - margin * 2 - cameraSpace;
+    let headingSize = short ? 24 : small ? 31 : 46;
+    font(headingSize, 530);
+    if (view.hive && !view.wrapHeading) {
+      const width = c.measureText(view.heading).width;
+      if (width > headingWidth) {
+        headingSize = Math.max(
+          20,
+          Math.floor((headingSize * headingWidth) / width),
+        );
+      }
+    }
     font(headingSize, 530);
     const headingLines = view.wrapHeading
       ? wrapped(c, view.heading, headingWidth)
@@ -671,7 +708,8 @@ function CanvasSurface({
       text(
         line,
         margin,
-        trailY + (short ? 32 : small ? 42 : 53) + i * headingStep,
+        (view.hive ? hiveHeadingY : trailY + (short ? 32 : small ? 42 : 53)) +
+          i * headingStep,
         headingSize,
         fg,
         530,
@@ -682,12 +720,38 @@ function CanvasSurface({
       text(
         view.subtitle,
         margin,
-        trailY + extraHeadingHeight + (short ? 55 : small ? 75 : 96),
+        (view.hive ? hiveSubtitleY : trailY + (short ? 55 : small ? 75 : 96)) +
+          extraHeadingHeight,
         small ? 13 : 15,
         muted,
         450,
-        w - margin * 2,
+        headingWidth,
       );
+    if (depth && depthBox) {
+      drawHiveDepth(c, depthBox, depth, depthPreview, depthFocused, {
+        fg,
+        muted,
+        line,
+        paper: night ? "#100f10" : "#f6f3ed",
+        accent: blue,
+      });
+    }
+    if (hasHive) {
+      const cameraX = w - margin - 44;
+      const cameraY = Math.max(bodyEdge, hiveHeadingY - 20);
+      pill(cameraX, cameraY, 44, 40, panel, line);
+      icon(
+        {
+          label: "Hive camera controls",
+          glyph: "camera",
+          expanded: cameraTools,
+          invoke: () => setCameraTools((v) => !v),
+        },
+        cameraX,
+        cameraY,
+        44,
+      );
+    }
     let top =
       trailY +
       extraHeadingHeight +
@@ -702,6 +766,13 @@ function CanvasSurface({
           : small
             ? 77
             : 98);
+    if (view.hive) {
+      top =
+        (view.subtitle ? hiveSubtitleY : hiveHeadingY) +
+        extraHeadingHeight +
+        (short ? 16 : 22);
+      if (depthBox) top = Math.max(top, depthBox.y + depthBox.h + 4);
+    }
     const introSize = view.hive ? 0 : Math.max(0, top - bodyEdge);
     const actions: Action[] = [
       ...(view.actions ?? []),
@@ -759,7 +830,6 @@ function CanvasSurface({
       if (introScroll > intro) setIntroScroll(intro);
     }
     const entries = view.entries ?? [];
-    const hasHive = !!view.hive && terrain.length > 0;
     let camera = { centerX: w / 2, centerY: (top + bottom) / 2, scale: 1 };
     let bounds: Plot | null = null;
     scrollHive.current = null;
@@ -811,38 +881,28 @@ function CanvasSurface({
       if (graphicHeight > 5) {
         const controls: Action[] = [
           {
-            label: "Zoom out",
+            label: "Zoom 3D model out",
             glyph: "minus",
             invoke: () => hiveCamera.zoom(0.8),
           },
           {
-            label: "Zoom in",
+            label: "Zoom 3D model in",
             glyph: "plus",
             invoke: () => hiveCamera.zoom(1.25),
           },
           {
-            label: "Hive camera controls",
-            glyph: "camera",
-            expanded: cameraTools,
-            invoke: () => setCameraTools((v) => !v),
+            label: panMode ? "Switch to orbit" : "Switch to pan",
+            glyph: panMode ? "orbit" : "pan",
+            invoke: () => setPanMode((v) => !v),
+          },
+          {
+            label: "Fit Hive to view",
+            glyph: "fit",
+            invoke: () => hiveCamera.reset(),
           },
         ];
-        if (cameraTools)
-          controls.splice(
-            2,
-            0,
-            {
-              label: panMode ? "Switch to orbit" : "Switch to pan",
-              glyph: panMode ? "orbit" : "pan",
-              invoke: () => setPanMode((v) => !v),
-            },
-            {
-              label: "Fit Hive to view",
-              glyph: "fit",
-              invoke: () => hiveCamera.reset(),
-            },
-          );
-        const showControls = graphicHeight >= 44 && graphicWidth >= 132;
+        const showControls =
+          cameraTools && graphicHeight >= 44 && graphicWidth >= 132;
         // Reserve a separate band for the camera tools. On a shallow landscape
         // screen move that band to the side so the Hive keeps its full height.
         const shallow = graphicHeight < 100;
@@ -1619,6 +1679,8 @@ function CanvasSurface({
     hiveCamera,
     cameraTools,
     overFirstCell,
+    depthPreview,
+    depthFocused,
     panMode,
     receiptIndex,
     visibleRows,
@@ -1740,6 +1802,15 @@ function CanvasSurface({
       }}
     >
       <canvas ref={canvas} aria-hidden="true" />
+      {depth && depthBox && !failure && (
+        <HiveDepthControl
+          box={depthBox}
+          depth={depth}
+          preview={depthPreview}
+          setPreview={setDepthPreview}
+          setFocus={setDepthFocused}
+        />
+      )}
       {plotBounds && view.hive && !failure && (
         <HivePlot
           key={view.key}
@@ -1767,7 +1838,7 @@ function CanvasSurface({
           </div>
           <div className="sr">
             <h1>{view.heading}</h1>
-            <p>{view.trail}</p>
+            {!view.hive && <p>{view.trail}</p>}
             {(view.receipt
               ? view.entries?.slice(visibleRows.from, visibleRows.to)
               : view.entries

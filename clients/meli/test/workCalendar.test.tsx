@@ -151,8 +151,11 @@ describe("Meli work calendar", () => {
         status: 3,
       },
     ]);
-    surface.hiveMap!.open(event.id);
-    expect(push).toHaveBeenLastCalledWith({ type: "time", path: ["2027"] });
+    await act(async () => surface.hiveMap!.open(event.id));
+    expect(push).toHaveBeenLastCalledWith({
+      type: "time",
+      path: ["2027", "02", "08", "09"],
+    });
     expect(surface.emptyHive).toBeUndefined();
     rerender(
       <History
@@ -173,7 +176,7 @@ describe("Meli work calendar", () => {
       ]),
     );
     expect(surface.subtitle).toBe("1 work cell");
-    surface.hiveMap!.open(event.id);
+    await act(async () => surface.hiveMap!.open(event.id));
     expect(push).toHaveBeenCalledWith({
       type: "event",
       row: expect.objectContaining({ id: event.id }),
@@ -220,13 +223,13 @@ describe("Meli work calendar", () => {
         group: "2027/02/08",
       }),
     );
-    expect(surface.subtitle).toBe("1 work cell · Daily combs");
+    expect(surface.subtitle).toBe("2027 · 1 work cell · Daily combs");
     surface.hiveMap!.open(other.id);
     expect(push).not.toHaveBeenCalled();
-    surface.hiveMap!.open(event.id);
+    await act(async () => surface.hiveMap!.open(event.id));
     expect(push).toHaveBeenCalledWith({
       type: "time",
-      path: ["2027", "02", "08"],
+      path: ["2027", "02", "08", "09"],
     });
   });
   it("keeps suggested notes editable, saves the confirmed appointment once, and acknowledges it only after success", async () => {
