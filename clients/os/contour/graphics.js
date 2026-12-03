@@ -1,3 +1,4 @@
+import { markCompositor, sporadicMark } from "./markMotion.js";
 import { hiveElevation, layoutHive } from "./hiveGeometry.js";
 
 // WebGL draws the paper, work cells and agent. The transparent glyph atlas
@@ -41,11 +42,8 @@ ink+=mix(vec3(-.022,-.022,-.020),vec3(.050,.047,.054),night)*glow;
 ink+=(noise(floor(s*1.7))-.5)*mix(.014,.018,night);
 color=vec4(ink,1.);}`,
   );
-  const blit = program(
-    quadVS,
-    `#version 300 es
-precision mediump float;in vec2 uv;out vec4 c;uniform sampler2D tex;void main(){c=texture(tex,vec2(uv.x,1.-uv.y));}`,
-  );
+  const blit = program(quadVS, markCompositor);
+  const compositor = uniforms(blit, ["canvasSize", "markBox", "markLift"]);
   const tex = gl.createTexture();
   gl.bindTexture(gl.TEXTURE_2D, tex);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
@@ -234,6 +232,11 @@ void main(){
     start = 0;
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
   let state;
+  let markLift = 0;
+  const stopMark = sporadicMark((amount) => {
+    markLift = amount;
+    repaint();
+  }, () => !!state?.productMark && !state.activity);
   let agentStarted = 0;
   function paint(now) {
     frame = 0;
@@ -282,6 +285,10 @@ void main(){
       gl.drawArrays(gl.TRIANGLES, 0, 3);
     }
     gl.useProgram(blit);
+    const mark = state.productMark;
+    gl.uniform2f(compositor.canvasSize, w, h);
+    gl.uniform3f(compositor.markBox, mark?.x ?? 0, mark?.y ?? 0, mark?.size ?? 0);
+    gl.uniform1f(compositor.markLift, state.activity ? 0 : markLift);
     gl.bindTexture(gl.TEXTURE_2D, tex);
     if (changed && glyphs) {
       gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
@@ -319,6 +326,7 @@ void main(){
       repaint();
     },
     dispose() {
+      stopMark();
       cancelAnimationFrame(frame);
       document.removeEventListener("visibilitychange", repaint);
       reduced.removeEventListener("change", repaint);

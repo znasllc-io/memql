@@ -342,7 +342,8 @@ export function Canvas({ view }: { view: CanvasView }) {
       } else text(a.glyph || a.label, x + 6, y + 20, 16);
       hit(a, x, y, bw, 40);
     }
-    drawProductMark(c, small ? 15 : 32, 16, 30, accent);
+    const productMark = { x: small ? 15 : 32, y: 16, size: 30 };
+    drawProductMark(c, productMark.x, productMark.y, productMark.size, accent);
     text(productName, small ? 54 : 72, 31, 21, fg, 660);
     const hrx = w - (view.viewNotifications ? 96 : 54);
     icon(
@@ -800,6 +801,7 @@ export function Canvas({ view }: { view: CanvasView }) {
     font(21, 660);
     engine.current.draw(
       {
+        productMark,
         agentX: (small ? 54 : 72) + c.measureText(productName).width + 35,
         activity: view.activity ?? 0,
         key: view.key,

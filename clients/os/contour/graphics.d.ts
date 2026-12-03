@@ -12,6 +12,7 @@ export interface Terrain {
 }
 export interface Frame {
   agentX: number;
+  productMark?: {x: number; y: number; size: number};
   activity: number;
   key: string;
   width: number;
