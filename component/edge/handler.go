@@ -234,6 +234,10 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, site *Site) stri
 	// service that has no route for it.
 	switch r.URL.Path {
 	case memql.PreviewEnterPath:
+		if !site.StorefrontTesting {
+			http.NotFound(w, r)
+			return pathClassUnserved
+		}
 		h.servePreviewEnter(w, r, site)
 		return pathClassConfig
 	case memql.PreviewLeavePath:
@@ -267,6 +271,9 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, site *Site) stri
 		// serve returns to every caller.
 		markServedUnderPreview(w)
 		site = previewSite(site, grant)
+		if r.URL.Path == "/_memql/sandbox/notes" {
+			return h.serveReviewNote(w, r, site, grant)
+		}
 		// AND THE STATUS SWITCH IS SKIPPED, which is the one place a preview
 		// changes an answer -- a draft deployable is 404 for everybody, and an
 		// authorized operator being served its candidate is exactly what this
@@ -277,9 +284,9 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, site *Site) stri
 	}
 
 	// A testing origin never falls through to Production when access expires.
-	if site.StorefrontTesting {
+	if site.StorefrontTesting && (site.Status == siteStatusLiveValue || site.Status == siteStatusDraftValue) {
 		previewHeaders(w)
-		http.Error(w, "Open this testing website from MemQL OS: Visit → Testing.", http.StatusUnauthorized)
+		http.Error(w, "Open the sandbox from the Visit page in MemQL OS or use a review link.", http.StatusUnauthorized)
 		return pathClassUnserved
 	}
 
@@ -344,6 +351,11 @@ func (h *Handler) serveResolved(w http.ResponseWriter, r *http.Request, site *Si
 	// the runtime document no entry in component/server.EdgePaths(): the edge's
 	// declared surface is "/", and these live under it.
 	switch r.URL.Path {
+	case "/_memql/sandbox/notes":
+		http.NotFound(w, r)
+		return pathClassUnserved
+	case sandboxScriptPath:
+		return serveSandboxScript(w, r, site)
 	case viewScriptPath:
 		return serveViewScript(w, r)
 	case viewPingPath:
@@ -438,6 +450,7 @@ func (h *Handler) serveResolved(w http.ResponseWriter, r *http.Request, site *Si
 		assetPrefix:     assetPrefixFor(site),
 		suppressRefresh: extensionRuntimePath(site) != "" && strings.HasPrefix(r.URL.Path, extensionRuntimePath(site)),
 		viewScript:      carriesViewScript(site),
+		sandbox:         site.StorefrontTesting && !(extensionRuntimePath(site) != "" && strings.HasPrefix(r.URL.Path, extensionRuntimePath(site))),
 	}
 
 	// THE POLICY IS SET AFTER RESOLUTION, NOT BEFORE, and the ordering is
@@ -615,6 +628,9 @@ func (h *Handler) serveFile(w http.ResponseWriter, r *http.Request, fsys fs.FS, 
 	if viewDocument && hasETag {
 		etag = strongETag(etag, "view-v1")
 	}
+	if policy.sandbox && isHTMLDocument(name) && hasETag {
+		etag = strongETag(etag, "sandbox-tools-v1")
+	}
 	compressed := gzipFile(w, r, name)
 	if compressed {
 		w.Header().Set("Content-Encoding", "gzip")
@@ -631,10 +647,13 @@ func (h *Handler) serveFile(w http.ResponseWriter, r *http.Request, fsys fs.FS, 
 		}
 	}
 
-	if refreshDocument || viewDocument {
+	if refreshDocument || viewDocument || (policy.sandbox && isHTMLDocument(name)) {
 		// Both tags at one insertion point, the monitor first, as it has
 		// always been placed.
 		tags := ""
+		if policy.sandbox {
+			tags += `<script src="` + sandboxScriptPath + `" data-memql-version="` + version + `" defer></script>`
+		}
 		if refreshDocument {
 			tags += refreshScriptTag(version)
 		}

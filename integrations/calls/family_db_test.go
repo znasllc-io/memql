@@ -262,7 +262,7 @@ func TestFamilyReconciliationClosesOnPolicyOrConsentCredentialLoss(t *testing.T)
 			case "flag_off":
 				t.Setenv("MEMQL_CALLS_FAMILY_MODE", "")
 			case "expired_envelope":
-				config := cw.svc.commerceConfig()
+				config := cw.svc.commerceConfig("")
 				config.ValidUntil = cw.clock.Now().Add(-time.Second)
 				cw.svc.commerce = func() CommerceConfig { return config }
 			case "consent_passkey_revoked":

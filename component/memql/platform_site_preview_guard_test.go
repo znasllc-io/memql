@@ -71,8 +71,9 @@ func runPreviewGuard(t *testing.T, d previewGuardDelta) error {
 		Role:   auth.RoleOwner,
 	})
 	_, named := d.payload["candidateRef"]
-	return (&MemQLEngine{}).validateSitePreview(ctx, d.payload, named && !d.inheritedCandidate, d.priorExisted, d.priorSystemOwned,
-		d.priorStatus, d.priorKind, d.priorBundleRef, d.priorCandidate, d.priorBindingID, actor)
+	_, bundleNamed := d.payload["bundleRef"]
+	return (&MemQLEngine{}).validateSitePreview(ctx, d.payload, named && bundleNamed && !d.inheritedCandidate, d.priorExisted, d.priorSystemOwned,
+		d.priorStatus, d.priorKind, d.priorCandidate, d.priorBindingID, actor)
 }
 
 // ROLLBACK IS ONE ROW WRITE, UNCHANGED BY THIS EPIC -- stated as something a
@@ -163,41 +164,6 @@ func TestAnOrdinaryWriteIsNotJudgedOnAnInheritedCandidateOrStatus(t *testing.T) 
 		payload:        map[string]any{"id": "s", "status": "live", "title": "Acme"},
 	}); err != nil {
 		t.Fatalf("a write inheriting status=live on a live storefront was refused: %v", err)
-	}
-}
-
-// THE GUARD REFUSES A CANDIDATE THAT IS ALREADY SERVING, and the refusal
-// carries its CODE -- which is what the OS keys its copy on when a refusal
-// reaches the engine anyway, because the readiness answer was stale or because
-// the caller never asked.
-func TestTheGuardRefusesACandidateThatIsAlreadyServing(t *testing.T) {
-	setCandidate := func(serving, candidate string) error {
-		return runPreviewGuard(t, previewGuardDelta{
-			priorExisted:   true,
-			priorStatus:    "draft",
-			priorKind:      "spa",
-			priorBundleRef: serving,
-			payload:        map[string]any{"id": "s", "candidateRef": candidate},
-		})
-	}
-
-	err := setCandidate("blob://sites/s/v/3/", "blob://sites/s/v/3/")
-	if err == nil {
-		t.Fatal("setting the serving version as the candidate was allowed")
-	}
-	if !strings.Contains(err.Error(), PreviewRefusalCandidateIsServing) {
-		t.Errorf("the refusal does not name %q: %v", PreviewRefusalCandidateIsServing, err)
-	}
-
-	// The reachable positive: a DIFFERENT version is accepted on the same path,
-	// so the refusal above is the comparison rather than a path that is closed.
-	if err := setCandidate("blob://sites/s/v/3/", "blob://sites/s/v/4/"); err != nil {
-		t.Fatalf("setting a genuine candidate was refused: %v", err)
-	}
-	// And withdrawing one is always allowed: clearSiteCandidate is the plain
-	// inverse and is how every open preview of a version ends at once.
-	if err := setCandidate("blob://sites/s/v/3/", ""); err != nil {
-		t.Fatalf("withdrawing a candidate was refused: %v", err)
 	}
 }
 
@@ -405,12 +371,6 @@ func TestOnlyThePromotionShapeIsAPromotion(t *testing.T) {
 		"bundleRef moves alone": {"id": "s", "bundleRef": "blob://sites/s/v/4/"},
 		// Withdrawing a candidate: clearSiteCandidate's whole delta.
 		"candidateRef clears alone": {"id": "s", "candidateRef": ""},
-		// A re-publish of the version already serving, alongside a withdrawal.
-		// bundleRef is PRESENT and CLEARED-candidate is present, but the
-		// serving version does not move, so nothing was promoted.
-		"bundleRef restated and candidateRef cleared": {
-			"id": "s", "bundleRef": "blob://sites/s/v/3/", "candidateRef": "",
-		},
 		// Publishing and staging a new candidate in one write: both keys move,
 		// but the candidate is SET rather than cleared.
 		"bundleRef moves and candidateRef is set": {
@@ -648,16 +608,7 @@ func TestAStorefrontCanTestTheSameBuildAgainstItsSandbox(t *testing.T) {
 	}
 }
 
-// A STOREFRONT TAKES NO NEW CANDIDATE BUT ITS SERVING VERSION (memql#5601). A
-// storefront has two destinations over ONE published build -- Production and
-// its test-- Testing alias -- and the edge serves bundleRef on both, so a
-// candidate that is any other version is served by nothing. A candidate
-// publish reaches this guard as setSiteCandidate from three routes, and the CI
-// route writes as a SYSTEM actor, so the refusal is judged before the
-// system-actor exemption: the exemption exists for the seed materializer,
-// which sets no candidate. (The serving version itself stays writable --
-// TestAStorefrontCanTestTheSameBuildAgainstItsSandbox above.)
-func TestAStorefrontIsRefusedANewCandidateByEveryActor(t *testing.T) {
+func TestAStorefrontAcceptsANewSandboxCandidate(t *testing.T) {
 	for _, actor := range []string{"v1:identity:user:operator", "system:edge-publish"} {
 		t.Run(actor, func(t *testing.T) {
 			for _, status := range []string{"draft", "live"} {
@@ -669,11 +620,8 @@ func TestAStorefrontIsRefusedANewCandidateByEveryActor(t *testing.T) {
 					payload:        map[string]any{"id": "s", "candidateRef": "blob://sites/s/v/2/"},
 					actor:          actor,
 				})
-				if err == nil {
-					t.Fatalf("a %s storefront accepted a candidate version from %s", status, actor)
-				}
-				if !strings.Contains(err.Error(), PreviewRefusalStorefrontHasNoCandidate) {
-					t.Errorf("the refusal does not name %q: %v", PreviewRefusalStorefrontHasNoCandidate, err)
+				if err != nil {
+					t.Fatal(err)
 				}
 			}
 		})

@@ -92,6 +92,7 @@ func TestVersionedAssetsDoNotBypassPreviewOrSiteAccess(t *testing.T) {
 	if got := get(t, h, privateURL, nil); got.Code != 404 {
 		t.Fatalf("candidate leaked without grant: %d %q", got.Code, got.Body.String())
 	}
+	site.StorefrontTesting = true
 	req := httptest.NewRequest("GET", privateURL, nil)
 	req.AddCookie(&http.Cookie{Name: memql.PreviewCookieName, Value: token})
 	result := httptest.NewRecorder()
@@ -99,6 +100,7 @@ func TestVersionedAssetsDoNotBypassPreviewOrSiteAccess(t *testing.T) {
 	if result.Code != 200 || result.Body.String() != "private" || !strings.Contains(result.Header().Get("Cache-Control"), "no-store") {
 		t.Fatalf("authorized preview: %d %v %q", result.Code, result.Header(), result.Body.String())
 	}
+	site.StorefrontTesting = false
 	for _, status := range []string{"draft", "disabled", "archived"} {
 		site.Status = status
 		if got := get(t, h, publicURL, nil); got.Code == 200 {

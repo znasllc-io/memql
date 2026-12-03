@@ -45,9 +45,10 @@ type Engine interface {
 // Binding is the projection of one v1:platform:customDomain row the sweep and
 // the add capability work with.
 type Binding struct {
-	ID       string
-	SiteID   string
-	Hostname string
+	Destination string
+	ID          string
+	SiteID      string
+	Hostname    string
 	// FrontedBy is the fronting proxy the hostname is served through, or
 	// empty. Set by the setCustomDomainFront mutation, never by this package;
 	// the sweep only reads it, and it relaxes the pointing check alone
@@ -159,6 +160,10 @@ func (s *Store) Create(ctx context.Context, b Binding) error {
 	q.WriteString(langparser.QuoteString(b.SiteID))
 	q.WriteString(", hostname: ")
 	q.WriteString(langparser.QuoteString(b.Hostname))
+	if b.Destination != "" {
+		q.WriteString(", destination: ")
+		q.WriteString(langparser.QuoteString(b.Destination))
+	}
 	q.WriteString(", token: ")
 	q.WriteString(langparser.QuoteString(b.Token))
 	if strings.TrimSpace(b.AccountID) != "" {
@@ -352,6 +357,7 @@ func bindingFromRow(r map[string]any) Binding {
 		// component already follow.
 		ID:            memql.BareShortId(rowString(r, "id")),
 		SiteID:        memql.BareShortId(rowString(r, "siteId")),
+		Destination:   rowString(r, "destination"),
 		Hostname:      rowString(r, "hostname"),
 		FrontedBy:     rowString(r, "frontedBy"),
 		AccountID:     memql.BareShortId(rowString(r, "accountId")),

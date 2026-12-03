@@ -694,7 +694,7 @@ func TestAPreviewServedRequestIsNotAPageView(t *testing.T) {
 	visitors, countries := visitFakes()
 	log := &captureRecorder{}
 	h := NewHandler(Options{
-		Resolver:    staticResolver{site: site},
+		Resolver:    destinationResolver(site),
 		Opener:      previewBundles(),
 		PreviewExec: exec,
 		RequestLog:  log,
@@ -705,6 +705,8 @@ func TestAPreviewServedRequestIsNotAPageView(t *testing.T) {
 		req := navigate(visitRequest(http.MethodGet, "/", chromeOnWindows))
 		req.Host = site.Hostname
 		if underGrant {
+			req.Host = sandboxRow(site).Hostname
+			req.Header.Set("Origin", "https://"+req.Host)
 			req.AddCookie(&http.Cookie{Name: memql.PreviewCookieName, Value: token})
 		}
 		return req

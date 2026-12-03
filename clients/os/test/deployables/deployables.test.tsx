@@ -434,9 +434,9 @@ describe("the Head's action, by state", () => {
     // A PARKED RUN IS WAITING FOR THE PERSON, so the bar offers the two
     // answers it is waiting for -- Cancel, then Deploy as the primary.
     expect(barState(page)).toBe("Ready to deploy");
-    expect(barActs(page)).toEqual(["Cancel", "Deploy"]);
+    expect(barActs(page)).toEqual(["Cancel", "Deploy to sandbox"]);
     const deploy = headAction(page);
-    expect(deploy?.textContent).toBe("Deploy");
+    expect(deploy?.textContent).toBe("Deploy to sandbox");
     expect(deploy?.disabled).toBe(false);
     expect(deploy?.getAttribute("data-tone")).toBe("primary");
     // The acts joined the bar as the page was read, and a bar that has just changed takes no press for a moment.
@@ -452,7 +452,7 @@ describe("the Head's action, by state", () => {
     // explicit target wins and an omitted one reuses whatever the run recorded
     // when it opened, so a Deploy that left it out could confirm a candidate.
     expect(connection.callsNamed("packageDeploy")).toEqual([
-      'builtin packageDeploy(background: true, packageId: "pkg-acme", confirm: true, placements: {storefront: {target: "serving"}}, deploymentId: "dep-parked")',
+      'builtin packageDeploy(background: true, packageId: "pkg-acme", confirm: true, placements: {storefront: {target: "candidate"}}, deploymentId: "dep-parked")',
     ]);
   });
 
@@ -576,9 +576,7 @@ describe("the Head's action, by state", () => {
     const head = page.querySelector(".os-head") as HTMLElement;
     expect(within(head).queryByRole("button", { name: "Ask about storefront" })).toBeNull();
     expect(within(page).getByRole("navigation", { name: "Breadcrumbs" })).toBeTruthy();
-    const link = within(head).getByRole("link", { name: /Open/ });
-    expect(link.getAttribute("href")).toBe("https://store.memql.example.com/");
-    expect(link.getAttribute("rel")).toContain("noopener");
+    expect(within(head).getByRole("button", { name: /Visit/i })).toBeTruthy();
   });
 
   it("renders a deploy refusal beneath the Head, headline above and the server's sentence beneath", async () => {

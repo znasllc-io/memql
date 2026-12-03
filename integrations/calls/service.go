@@ -472,7 +472,7 @@ func (s *Service) openRefusal(ctx context.Context, site callrules.SiteRef, keyID
 			return callrules.JoinResult{}, err
 		}
 	}
-	if c := s.commerceConfig(); c.enabled() {
+	if c := s.commerceConfig(site.SiteID); c.enabled() {
 		if err := c.admission(s.now()); err != nil {
 			return callrules.JoinResult{}, err
 		}

@@ -90,7 +90,7 @@ func (s *Service) Delegation(ctx context.Context, site callrules.SiteRef, token 
 	}
 	if req.Action == "create" {
 		var customerID, paymentMethodID string
-		if !s.commerceConfig().enabled() {
+		if !s.commerceConfig(site.SiteID).enabled() {
 			release()
 			return out, accountRefusal("commerce_disabled")
 		}
@@ -299,7 +299,7 @@ func (s *Service) Agent(ctx context.Context, site callrules.SiteRef, token strin
 	if err != nil {
 		return nil, err
 	}
-	if !s.commerceConfig().enabled() {
+	if !s.commerceConfig(site.SiteID).enabled() {
 		return nil, accountRefusal("commerce_disabled")
 	}
 	scope := agentRequestScope(req)
@@ -520,7 +520,7 @@ func (s *Service) Agent(ctx context.Context, site callrules.SiteRef, token strin
 	// Funding is a separate fixed mandate; no amount is taken from the agent.
 	// Simulated payments never top up automatically: the start proceeds on the
 	// existing credit and meets the ordinary funding refusal when it is short.
-	if d.State.Request.Topup.Enabled && s.commerceConfig().Mode != providers.Mock {
+	if d.State.Request.Topup.Enabled && s.commerceConfig(site.SiteID).Mode != providers.Mock {
 		a, e := s.accountSnapshot(ctx, site, sess.Token)
 		if e != nil {
 			return nil, e
@@ -699,7 +699,7 @@ func (s *Service) agentTopup(ctx context.Context, site callrules.SiteRef, token 
 	}
 	// While payments are simulated an automatic top-up would be credit nobody
 	// typed a tester code for; refuse before reserving any mandate.
-	if s.commerceConfig().Mode == providers.Mock {
+	if s.commerceConfig(site.SiteID).Mode == providers.Mock {
 		return nil, accountRefusal(callrules.ReasonAutomaticTopupUnavailable)
 	}
 	op, err := s.reserveDelegated(ctx, site, token, req, "topup", d.State.Request.Topup.AmountCents)

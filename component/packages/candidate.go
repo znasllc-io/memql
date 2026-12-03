@@ -127,36 +127,6 @@ func (d *Deps) openRun(ctx context.Context, req *DeployRequest, seed deploymentS
 	return d.Store.openDeployment(ctx, seed)
 }
 
-// refuseUnservedCandidates refuses a run that asks for a candidate where no
-// candidate is served.
-//
-// A STOREFRONT HAS NO CANDIDATE VERSION. It has two destinations over ONE
-// published build: Production at its own hostname and Testing at its test--
-// alias, each against its own store (docs/public/operate/storefront-preview.md).
-// The edge serves bundleRef on both, so a storefront candidate would be
-// served by nothing -- the run would report a publish and the build would be
-// visible nowhere. The engine refuses a storefront candidate that is not the
-// serving version as well (component/memql/platform_site_preview_guard.go);
-// this is the same answer one step earlier, for every storefront candidate
-// placement, before a byte is built or a binding re-pointed.
-//
-// A skipped deployable is not judged: it publishes nothing.
-func refuseUnservedCandidates(rep *Report, placements map[string]Placement) error {
-	if rep == nil {
-		return nil
-	}
-	for _, dep := range rep.Deployables {
-		p := placements[dep.Name]
-		if p.Skip || p.Target != edge.TargetCandidate || dep.Kind != KindStorefront {
-			continue
-		}
-		return fmt.Errorf(
-			"deployable %q is a shopify_storefront, and a storefront has no candidate version: it serves one build on Testing and Production, each against its own store, so a candidate would be served by nothing. Candidates are for spa and static apps; publish the storefront as the serving version, or leave it out of this run",
-			dep.Name)
-	}
-	return nil
-}
-
 // candidatesOnly reports whether a run's publishes were all candidates -- at
 // least one candidate, and no serving version. Such a run changed nothing a
 // visitor is served.
@@ -280,8 +250,7 @@ func (d *Deps) recordDslChanges(ctx context.Context, snapshot *SourceSnapshot, r
 // ASKED AGAIN HERE, after the report's dslChanges was recorded, because the
 // pointer can move between the analysis a person read and the confirm they
 // press. A pointer that cannot be read fails the run with that error. A node
-// with no stager is not judged here: such a run cannot stage at all, and
-// stageAndRoll refuses it before anything is published.
+// without a stager cannot establish compatibility and refuses the candidate.
 func (d *Deps) refuseCandidateDslChange(ctx context.Context, snapshot *SourceSnapshot, rep *Report, placements map[string]Placement) error {
 	if rep == nil || len(rep.DslDomains) == 0 {
 		return nil
@@ -297,7 +266,7 @@ func (d *Deps) refuseCandidateDslChange(ctx context.Context, snapshot *SourceSna
 	}
 	changed, err := d.changedDslDomains(ctx, snapshot, rep)
 	if errors.Is(err, errNoStager) {
-		return nil
+		return refuse(CodeSourceUnreadable, "the sandbox cannot compare package DSL because this cluster has no DSL staging surface")
 	}
 	if err != nil {
 		return err
@@ -306,6 +275,6 @@ func (d *Deps) refuseCandidateDslChange(ctx context.Context, snapshot *SourceSna
 		return nil
 	}
 	return fmt.Errorf(
-		"this run publishes %s as a candidate, and it also carries MemQL DSL that differs from what this cluster runs (%s). Staging that DSL would restart every node onto it while the public keeps the serving build, so a candidate run cannot carry a DSL change. Publish this run to the serving version instead, or deploy the DSL change first -- a run with every app skipped stages and rolls it and publishes nothing -- and then publish the candidate, whose DSL will match",
+		"this run publishes %s as a candidate, and it also carries MemQL DSL that differs from what this cluster runs (%s). Staging that DSL would restart every node onto it while the public keeps the serving build, so a candidate run cannot carry a DSL change. Deploy the DSL change first -- a run with every app skipped stages and rolls it and publishes nothing -- and then publish the candidate, whose DSL will match",
 		strings.Join(candidates, ", "), strings.Join(changed, ", "))
 }

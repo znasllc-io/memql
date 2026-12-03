@@ -1374,7 +1374,7 @@ function withServingTargets(placements: Record<string, Placement>, report: Analy
   const out = { ...placements };
   for (const d of report?.deployables ?? []) {
     if (d.name === "" || d.problem !== undefined || out[d.name] !== undefined) continue;
-    out[d.name] = { hostname: "", accountId: "", ownDomain: "", target: "serving" };
+    out[d.name] = { hostname: "", accountId: "", ownDomain: "", target: "candidate" };
   }
   return out;
 }

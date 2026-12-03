@@ -1197,6 +1197,7 @@ export const BoundConcepts = {
   updateSiteCalls: "v1:platform:site",
   updateSitePreviewBinding: "v1:platform:site",
   updateSiteResolutionTail: "v1:platform:site",
+  updateSiteSandboxSettings: "v1:platform:site",
   updateSiteSettings: "v1:platform:site",
   updateSiteShopperForms: "v1:platform:site",
   updateSiteStatus: "v1:platform:site",

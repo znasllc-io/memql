@@ -247,10 +247,7 @@ func TestSeedStageWithoutOrganizationNotes(t *testing.T) {
 	}
 }
 
-// TestAutoDeploySeedsAsThePackageOwner: an automatic run has nobody at the
-// keyboard, and seeds as the package's owner, whose identity it borrows, with
-// internal origin; the engine judges the organization by the owner's own role.
-func TestAutoDeploySeedsAsThePackageOwner(t *testing.T) {
+func TestAutoDeployDoesNotSeedProductionMail(t *testing.T) {
 	tree := spaOnlyEmailPackage(t)
 	pkg := orgPackage()
 	pkg["autoDeploy"] = true
@@ -271,9 +268,8 @@ func TestAutoDeploySeedsAsThePackageOwner(t *testing.T) {
 	if err != nil || !started {
 		t.Fatalf("the automatic run: %v %v", started, err)
 	}
-	who, ran := h.engine.ranAsFor(seedStatement)
-	if !ran || who.userId != "v1:identity:user:someone" || !who.internal {
-		t.Fatalf("the seed ran as %+v (ran %v), want the package owner with internal origin", who, ran)
+	if _, ran := h.engine.ranAsFor(seedStatement); ran {
+		t.Fatal("a sandbox run changed production email")
 	}
 }
 

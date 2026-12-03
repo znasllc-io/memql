@@ -220,7 +220,7 @@ export function usePreviewWrites(onWritten: () => void): PreviewWrites {
           const first = result.rows()[0];
           return first === undefined ? null : openedPreviewFromRow(first);
         },
-        "The preview is open. The link works once you follow it, and only for you.",
+        "The sandbox link is ready. Anyone with the link can review until it expires.",
       );
       if (value !== null && value !== undefined) setOpened(value);
       return value ?? null;
@@ -267,7 +267,7 @@ export function usePreviewWrites(onWritten: () => void): PreviewWrites {
       (await run(
         "candidate",
         () => connection!.query.clearSiteCandidate({ siteId }),
-        "The candidate is withdrawn, and every preview of it has ended.",
+        "The candidate was withdrawn. The sandbox now uses the published build.",
       )) !== null,
     [connection, run],
   );
@@ -288,8 +288,8 @@ export function usePreviewWrites(onWritten: () => void): PreviewWrites {
         "bind",
         () => connection!.query.updateSitePreviewBinding({ siteId, storeId: storeId.trim() }),
         storeId.trim() === ""
-          ? "No development store is attached. There is nothing to exercise a candidate against."
-          : "Candidates are exercised against that development store.",
+          ? "The sandbox store was disconnected."
+          : "The sandbox now uses that store.",
       )) !== null,
     [connection, run],
   );

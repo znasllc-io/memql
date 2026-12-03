@@ -96,13 +96,7 @@ func TestAPlacementWithNoTargetStillPublishesTheServingVersion(t *testing.T) {
 	}
 }
 
-// A STOREFRONT HAS NO CANDIDATE VERSION. Its Testing destination serves the
-// published build against the testing store (storefront-preview.md), so a
-// storefront candidate would be served by nothing at all. The run is refused
-// before the build, and before any store binding is touched: a re-pointed
-// binding reaches the live site the moment it is written, which is precisely
-// what somebody asking for a candidate asked not to happen.
-func TestAStorefrontCandidateIsRefusedBeforeAnythingIsBuiltOrBound(t *testing.T) {
+func TestAStorefrontCandidatePublishLeavesProductionBindingsAlone(t *testing.T) {
 	h := newHarness(t, spaOnlyPackage(), ownerPackage())
 	_, err := Deploy(context.Background(), h.deps, DeployRequest{
 		PackageId: "v1:platform:package:abc",
@@ -113,15 +107,11 @@ func TestAStorefrontCandidateIsRefusedBeforeAnythingIsBuiltOrBound(t *testing.T)
 			"docs":       {Skip: true},
 		},
 	})
-	if err == nil {
-		t.Fatal("a storefront was published as a candidate")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !strings.Contains(err.Error(), `"storefront"`) || !strings.Contains(err.Error(), "candidate") {
-		t.Errorf("the refusal does not say which app and why: %v", err)
-	}
-	if len(h.builder.built) != 0 || len(h.publisher.published) != 0 || len(h.publisher.bound) != 0 || len(h.publisher.ensured) != 0 {
-		t.Fatalf("the refused run still built %v, published %v, bound %v and created %v",
-			h.builder.built, h.publisher.published, h.publisher.bound, h.publisher.created)
+	if len(h.publisher.targets) != 1 || h.publisher.targets[0] != edge.TargetCandidate || len(h.publisher.bound) != 0 {
+		t.Fatalf("targets %v, bindings %v", h.publisher.targets, h.publisher.bound)
 	}
 }
 
@@ -188,22 +178,24 @@ func TestAWrongTypedTargetRefusesTheCallBeforeARunOpens(t *testing.T) {
 		})
 	}
 
-	t.Run("null is unset and publishes the serving version", func(t *testing.T) {
-		h := newHarness(t, spaOnlyPackage(), ownerPackage())
-		i := NewIntegration(h.engine, discardLogger())
-		i.depsOnce.Do(func() { i.deps = h.deps })
-		if _, err := i.handleDeploy(callerCtx("v1:identity:user:someone"), map[string]any{
-			"packageId": "v1:platform:package:abc",
-			"confirm":   true,
-			"placements": map[string]any{
-				"storefront": map[string]any{"skip": true},
-				"docs":       map[string]any{"hostname": "docs.example.com", "target": nil},
-			},
-		}, 0); err != nil {
-			t.Fatalf("a null target was refused: %v", err)
-		}
-		if got := h.publisher.targets; len(got) != 1 || got[0] != edge.TargetServing {
-			t.Fatalf("a null target published %v, want the serving version", got)
+	t.Run("omitted and legacy serving targets publish to the sandbox", func(t *testing.T) {
+		for _, requested := range []any{nil, "serving"} {
+			h := newHarness(t, spaOnlyPackage(), ownerPackage())
+			i := NewIntegration(h.engine, discardLogger())
+			i.depsOnce.Do(func() { i.deps = h.deps })
+			if _, err := i.handleDeploy(callerCtx("v1:identity:user:someone"), map[string]any{
+				"packageId": "v1:platform:package:abc",
+				"confirm":   true,
+				"placements": map[string]any{
+					"storefront": map[string]any{"skip": true},
+					"docs":       map[string]any{"hostname": "docs.example.com", "target": requested},
+				},
+			}, 0); err != nil {
+				t.Fatalf("a supported web target was refused: %v", err)
+			}
+			if got := h.publisher.targets; len(got) != 1 || got[0] != edge.TargetCandidate {
+				t.Fatalf("requested %v published %v, want a sandbox candidate", requested, got)
+			}
 		}
 	})
 }
@@ -226,7 +218,7 @@ func TestACandidateRunThatWouldChangeTheDslIsRefusedBeforeAnythingRuns(t *testin
 	if err == nil {
 		t.Fatal("a candidate run carrying a DSL change was allowed")
 	}
-	for _, says := range []string{`"docs"`, "acme", "serving version", "every app skipped"} {
+	for _, says := range []string{`"docs"`, "acme", "every app skipped"} {
 		if !strings.Contains(err.Error(), says) {
 			t.Errorf("the refusal does not say %q: %v", says, err)
 		}

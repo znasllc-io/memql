@@ -2230,6 +2230,7 @@ func TestAccessUnderAPreviewGrant(t *testing.T) {
 		h := NewHandler(Options{
 			Resolver: staticResolver{site: accessSite(func(s *Site) {
 				s.Status = status
+				s.StorefrontTesting = true
 				s.BundleRef = "blob://sites/site1/v1/"
 				s.CandidateRef = candidate
 			})},
@@ -2303,8 +2304,8 @@ func TestAccessUnderAPreviewGrant(t *testing.T) {
 	t.Run("draft with no grant is not reachable", func(t *testing.T) {
 		h, up, _ := build(t, "draft")
 
-		if rec := serveAccess(h, unlock("")); rec.Code != http.StatusNotFound {
-			t.Fatalf("status = %d, want 404", rec.Code)
+		if rec := serveAccess(h, unlock("")); rec.Code != http.StatusUnauthorized {
+			t.Fatalf("status = %d, want 401", rec.Code)
 		}
 		if up.count() != 0 {
 			t.Fatal("a draft deployable with no grant forwarded the request to the bff")
@@ -2314,8 +2315,8 @@ func TestAccessUnderAPreviewGrant(t *testing.T) {
 		h, up, exec := build(t, "draft")
 		token := exec.issue(t, PreviewGrant{ID: "g2", SiteID: "some-other-site", CandidateRef: candidate})
 
-		if rec := serveAccess(h, unlock(token)); rec.Code != http.StatusNotFound {
-			t.Fatalf("status = %d, want 404", rec.Code)
+		if rec := serveAccess(h, unlock(token)); rec.Code != http.StatusUnauthorized {
+			t.Fatalf("status = %d, want 401", rec.Code)
 		}
 		if up.count() != 0 {
 			t.Fatal("a grant for another deployable forwarded the request to the bff")

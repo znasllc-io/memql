@@ -3,9 +3,12 @@ package frontdoor
 import "strings"
 
 // StorefrontTestingPrefix reserves a sibling under the same wildcard route
-// and certificate as the production hostname. Testing shares the site's build;
-// it does not create another deployable or another deployment.
+// and certificate as the production hostname. The sibling serves its site's sandbox candidate.
 const StorefrontTestingPrefix = "test--"
+
+func WebSandboxKind(kind string) bool {
+	return kind == "spa" || kind == "static" || kind == "shopify_storefront"
+}
 
 func StorefrontTestingHost(host string) string {
 	host = strings.ToLower(strings.TrimSpace(host))
@@ -17,7 +20,7 @@ func StorefrontTestingHost(host string) string {
 }
 
 // StorefrontProductionHost reverses only the reserved testing alias. The
-// resolver must still require a storefront on the exact canonical hostname;
+// resolver must still require a web deployable on the exact canonical hostname;
 // custom domains and account front doors cannot acquire aliases this way.
 func StorefrontProductionHost(host string) (string, bool) {
 	host = strings.ToLower(strings.TrimSpace(host))

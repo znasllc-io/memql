@@ -171,7 +171,7 @@ func (c *previewCache) shouldTouch(grantID string, last time.Time) bool {
 // candidate, an expired or revoked grant -- means the same thing to the caller:
 // serve the public site, or refuse a private Testing request.
 func (h *Handler) previewGrantFor(r *http.Request, site *Site) *PreviewGrant {
-	if site == nil || h.resolver == nil || (site.Kind == storefrontKind && !site.StorefrontTesting) {
+	if site == nil || h.resolver == nil || !site.StorefrontTesting {
 		return nil
 	}
 	cookie, err := r.Cookie(memql.PreviewCookieName)
@@ -207,14 +207,7 @@ func (h *Handler) previewGrantFor(r *http.Request, site *Site) *PreviewGrant {
 	if grant.SiteID != site.ID {
 		return nil
 	}
-	// Storefront access belongs to the stable testing destination, so a
-	// redeploy updates its design without ending the testing session. Other
-	// deployables keep candidate-scoped previews.
-	if !site.StorefrontTesting && (strings.TrimSpace(grant.CandidateRef) == "" ||
-		strings.TrimSpace(grant.CandidateRef) != strings.TrimSpace(site.CandidateRef)) {
-		return nil
-	}
-
+	// A reviewer session follows the sandbox when its candidate changes.
 	if strings.TrimSpace(grant.RevokedAt) != "" {
 		return nil
 	}
@@ -245,11 +238,15 @@ func previewSite(site *Site, grant *PreviewGrant) *Site {
 		return site
 	}
 	copied := *site
-	if !site.StorefrontTesting {
-		copied.BundleRef = strings.TrimSpace(site.CandidateRef)
+	if candidate := strings.TrimSpace(site.CandidateRef); candidate != "" {
+		copied.BundleRef = candidate
 	}
+	copied.Settings = site.SandboxSettings
 	copied.Store = site.PreviewStore
 	copied.Binding = site.PreviewBinding
+	// A shopper form borrows the site owner to read and write store data.
+	// Only a store explicitly attached to the sandbox supplies that scope.
+	copied.ShopperForms = site.ShopperForms && copied.Store != nil
 	return &copied
 }
 

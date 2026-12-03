@@ -300,7 +300,7 @@ func (s *Service) quotePrivateRoom(ctx context.Context, site callrules.SiteRef, 
 	if err != nil {
 		return none, err
 	}
-	if (c.Insights || c.Resources) && s.commerceConfig().admission(s.now()) != nil {
+	if (c.Insights || c.Resources) && s.commerceConfig(site.SiteID).admission(s.now()) != nil {
 		return none, callrules.Refuse(callrules.ErrInvalid, "insights_unavailable", "Insights guidance requires a fresh funded service envelope")
 	}
 	if err := configuredPolicyAllows(policy, c); err != nil {

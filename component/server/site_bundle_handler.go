@@ -216,8 +216,7 @@ func (h *SiteBundleHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// name `target`. An unknown value is a 400, never the serving version.
 	target, ok := siteBundleTarget(r.URL.Query().Get("target"))
 	if !ok {
-		http.Error(w, fmt.Sprintf("unknown target %q: publish the build as the %q version (the default) or the %q one",
-			r.URL.Query().Get("target"), SiteBundleTargetServing, SiteBundleTargetCandidate), http.StatusBadRequest)
+		http.Error(w, "Upload this build to the sandbox using target=candidate, then promote the reviewed version in MemQL OS.", http.StatusBadRequest)
 		return
 	}
 
@@ -348,9 +347,7 @@ func (h *SiteBundleHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // version, and only the two exact values are anything else.
 func siteBundleTarget(raw string) (string, bool) {
 	switch strings.TrimSpace(raw) {
-	case "", SiteBundleTargetServing:
-		return SiteBundleTargetServing, true
-	case SiteBundleTargetCandidate:
+	case "", SiteBundleTargetCandidate:
 		return SiteBundleTargetCandidate, true
 	}
 	return "", false

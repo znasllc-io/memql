@@ -5589,6 +5589,7 @@
       "file": "platform/concepts.memql",
       "fields": [
         "accountId",
+        "destination",
         "failureDetail",
         "failureReason",
         "frontedBy",
@@ -5608,6 +5609,10 @@
         "token"
       ],
       "enums": {
+        "destination": [
+          "production",
+          "sandbox"
+        ],
         "status": [
           "issuing",
           "live",
@@ -6365,6 +6370,7 @@
         "binding",
         "bundleRef",
         "calls",
+        "candidateArtifactId",
         "candidateRef",
         "deleted",
         "extensionRuntimePath",
@@ -6376,6 +6382,7 @@
         "packageId",
         "previewBinding",
         "resolutionTail",
+        "sandboxSettings",
         "settings",
         "shopperForms",
         "status",

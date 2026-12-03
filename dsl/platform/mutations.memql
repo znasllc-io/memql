@@ -766,6 +766,20 @@ mutation site updateSiteSettings {
   }
 }
 
+/// Replace public runtime values on the private sandbox destination.
+@requiresCapability("execute", "app:deployables/preview")
+mutation site updateSiteSandboxSettings {
+  args {
+    siteId string!
+    settings object!
+  }
+  update {
+    id: args.siteId
+    sandboxSettings: args.settings
+  }
+}
+
+
 /// Replace a storefront's PER-STORE runtime settings (memql#5602): for each store id, the values
 /// that belong to that store rather than to the site -- a Customer Account API client id, a
 /// wholesale adapter. The edge merges the entry of the store the in-force binding names over
@@ -972,9 +986,9 @@ mutation site setSiteCandidate {
     artifactId    string
   }
   update {
-    accept { artifactId }
     stamp {
       id:            args.siteId
+      candidateArtifactId: args.artifactId ?? ""
       candidateRef:  args.candidateRef
     }
   }
@@ -997,7 +1011,8 @@ mutation site clearSiteCandidate {
   }
   update {
     id:            args.siteId
-    candidateRef:  ""
+    candidateArtifactId: ""
+      candidateRef:  ""
   }
 }
 
@@ -1038,6 +1053,7 @@ mutation site promoteSiteCandidate {
     stamp {
       id:            args.siteId
       bundleRef:     args.candidateRef
+      candidateArtifactId: ""
       candidateRef:  ""
     }
   }
@@ -1587,6 +1603,7 @@ mutation packState setPackEnabled {
 @serverOnly
 mutation customDomain createCustomDomain {
   args {
+    destination string
     domainId   string!
     siteId     string!
     hostname   string!  @maxLength(253) @pattern("^[a-z0-9][a-z0-9.-]*[a-z0-9]$")
@@ -1594,7 +1611,7 @@ mutation customDomain createCustomDomain {
     accountId  string
   }
   insert {
-    accept { siteId, hostname, token, accountId }
+    accept { siteId, hostname, token, accountId, destination }
     stamp {
       id:             args.domainId
       status:         "pending_dns"

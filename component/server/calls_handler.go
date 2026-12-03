@@ -487,6 +487,19 @@ func (h *callsHandler) resolveSite(w http.ResponseWriter, r *http.Request, c *ca
 		h.refuse(w, *c, errCallsNotHere, calls.JoinResult{})
 		return false
 	}
+	destinations, scopeErr := calls.InstalledDestinations()
+	if scopeErr != nil {
+		h.refuse(w, *c, errCallsNotHere, calls.JoinResult{})
+		return false
+	}
+	if destinations.Website != "" && !sameBareID(site.ID, destinations.Website) &&
+		(sameBareID(site.ID, destinations.Production) || sameBareID(site.ID, destinations.Sandbox)) {
+		parent, readErr := h.svc.SiteAsOwner(r.Context(), destinations.Website, c.stamp.owner)
+		if readErr != nil || parent == nil || !parent.Calls || !sameBareID(parent.ID, destinations.Website) || !sameBareID(parent.OwnerUserID, site.OwnerUserID) || memql.BareShortId(parent.AccountID) != memql.BareShortId(site.AccountID) {
+			h.refuse(w, *c, errCallsNotHere, calls.JoinResult{})
+			return false
+		}
+	}
 	c.site = calls.SiteRef{
 		SiteID:      memql.BareShortId(site.ID),
 		OwnerUserID: memql.BareShortId(site.OwnerUserID),

@@ -173,7 +173,7 @@ export function ComposeSourceDetailStep({
               says what the chosen one does. */}
           {draft.repoUrl === "" ? null : (
             <>
-              <Field label="When something newer lands">
+              <Field label="Sandbox deployment">
                 <div className="os-choice-row" role="radiogroup" aria-label="Deployment mode">
                   <button type="button" role="radio" className="os-choice" aria-checked={!draft.autoDeploy} onClick={() => onDraft({ autoDeploy: false })}>Manual</button>
                   <button type="button" role="radio" className="os-choice" aria-checked={draft.autoDeploy === true} onClick={() => onDraft({ autoDeploy: true })}>Automatic</button>
@@ -181,8 +181,8 @@ export function ComposeSourceDetailStep({
               </Field>
               <Caption>
                 {draft.autoDeploy
-                  ? "New versions are checked for and deployed automatically. A changed build plan still waits for your review."
-                  : "New versions are checked for automatically. The current one keeps serving until you deploy."}
+                  ? "Pushes to the selected branch update the sandbox. Changes to the build plan require review."
+                  : "Choose when to deploy an update to the sandbox."}
               </Caption>
             </>
           )}

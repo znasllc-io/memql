@@ -469,7 +469,13 @@ func (h *Handler) serveCallsSurface(w http.ResponseWriter, r *http.Request, site
 		return
 	}
 
-	proxy := h.newBFFProxy(site, callsStamp(route, site.ID, owner))
+	destinations, err := callhistory.InstalledDestinations()
+	runtimeID := destinations.Runtime(site.ID, site.StorefrontTesting)
+	if err != nil || runtimeID == "" {
+		writeCallsRefusal(w, callsRefusalNotFound)
+		return
+	}
+	proxy := h.newBFFProxy(site, callsStamp(route, runtimeID, owner))
 	if proxy == nil {
 		writeCallsRefusal(w, callsRefusalNotFound)
 		return

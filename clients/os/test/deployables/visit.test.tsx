@@ -80,12 +80,11 @@ describe("the Visit control", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("keeps ordinary websites as direct links", () => {
+  it("opens the same destination chooser on a static website", async () => {
     const onOpenVisit = vi.fn();
-    render(withSession(<VisitSiteButton site={{ ...site, kind: "static" }} name="Storefront" onOpenVisit={onOpenVisit} />));
-    expect(screen.getByRole("link", { name: "Open Storefront in a new tab" }).getAttribute("href")).toBe(`https://${site.hostname}/`);
-    expect(screen.queryByRole("button", { name: "Visit Storefront" })).toBeNull();
-    expect(onOpenVisit).not.toHaveBeenCalled();
+    render(withSession(<VisitSiteButton site={{ ...site, kind: "static" }} name="Website" onOpenVisit={onOpenVisit} />));
+    await click(screen.getByRole("button", {name:"Visit Website"}));
+    expect(onOpenVisit).toHaveBeenCalledOnce();
   });
 });
 
@@ -157,7 +156,7 @@ describe("storefront visit destinations", () => {
 
   it("does not offer testing without permission or production before publication", () => {
     mount({ can: NO_PARTS, site: { ...site, status: "draft" } });
-    expect(screen.getByText("Testing")).toBeTruthy();
+    expect(screen.getByText("Sandbox")).toBeTruthy();
     expect(screen.getByText("Production")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Open testing website" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Open production website" })).toBeNull();

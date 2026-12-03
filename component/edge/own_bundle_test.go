@@ -225,7 +225,7 @@ func TestAPreviewServesOnlyAVersionOfTheSite(t *testing.T) {
 			exec := newStubPreviewExec()
 			token := exec.issue(t, PreviewGrant{ID: "grant-1", SiteID: "shop-1", CandidateRef: tc.candidateRef})
 			req := httptest.NewRequest(http.MethodGet, "/", nil)
-			req.Host = ownBundleHost
+			req.Host = "test--" + ownBundleHost
 			req.AddCookie(&http.Cookie{Name: memql.PreviewCookieName, Value: token})
 			rec := httptest.NewRecorder()
 			rig.handler(&fakeEngine{rows: []map[string]any{row}}, exec).ServeHTTP(rec, req)

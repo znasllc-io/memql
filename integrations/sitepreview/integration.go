@@ -127,9 +127,13 @@ func (i *Integration) handleOpen(ctx context.Context, args map[string]any, _ int
 			site.Hostname)
 	}
 	storefront := site.Kind == storefrontKind
-	version, hostname := site.CandidateRef, site.Hostname
-	if storefront {
-		version, hostname = site.BundleRef, frontdoor.StorefrontTestingHost(site.Hostname)
+	version := site.sandboxVersion()
+	hostname, _, err := i.store.destinationHosts(ctx, site)
+	if err != nil {
+		return nil, err
+	}
+	if !frontdoor.WebSandboxKind(site.Kind) {
+		return nil, fmt.Errorf("this deployable does not serve a website")
 	}
 	if strings.TrimSpace(version) == "" || hostname == "" {
 		return nil, fmt.Errorf("sitePreviewOpen: publish a build with a valid website address before opening it")
@@ -221,10 +225,16 @@ func (i *Integration) handleReadiness(ctx context.Context, args map[string]any, 
 		return nil, err
 	}
 
-	version, testingURL := site.CandidateRef, ""
-	if storefront {
-		version = site.BundleRef
-		if host := frontdoor.StorefrontTestingHost(site.Hostname); host != "" {
+	version, testingURL, productionURL := site.sandboxVersion(), "", ""
+	if frontdoor.WebSandboxKind(site.Kind) {
+		host, public, err := i.store.destinationHosts(ctx, site)
+		if err != nil {
+			return nil, err
+		}
+		if public != "" {
+			productionURL = "https://" + public + "/"
+		}
+		if host != "" {
 			testingURL = "https://" + host + "/"
 		}
 	}
@@ -273,13 +283,13 @@ func (i *Integration) handleReadiness(ctx context.Context, args map[string]any, 
 		"previewStoreId":                 site.PreviewStoreID,
 		"previewStoreDomain":             preview.Domain,
 		"previewStoreHasStorefrontToken": preview.Readable && preview.HasStorefrontToken,
-		"testingUrl":                     testingURL,
-		"canPreview":                     previewRefusal.Empty() && strings.TrimSpace(version) != "" && !site.SystemOwned && (site.Status == "live" || site.Status == "draft") && (!storefront || testingURL != ""),
-		"canPromote":                     !storefront && promote.Empty(),
-		"canGoLive":                      goLive.Empty(),
-		"previewRefusal":                 refusalPayload(previewRefusal),
-		"promoteRefusal":                 refusalPayload(promote),
-		"goLiveRefusal":                  refusalPayload(goLive),
+		"testingUrl":                     testingURL, "productionUrl": productionURL,
+		"canPreview":     previewRefusal.Empty() && strings.TrimSpace(version) != "" && !site.SystemOwned && (site.Status == "live" || site.Status == "draft") && testingURL != "",
+		"canPromote":     frontdoor.WebSandboxKind(site.Kind) && site.CandidateRef != site.BundleRef && promote.Empty(),
+		"canGoLive":      goLive.Empty(),
+		"previewRefusal": refusalPayload(previewRefusal),
+		"promoteRefusal": refusalPayload(promote),
+		"goLiveRefusal":  refusalPayload(goLive),
 	})
 }
 

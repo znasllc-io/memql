@@ -151,13 +151,13 @@ export function AutoDeploySwitch({ pkg }: { pkg: PackageRow }) {
   return (
     <section className="os-report-part">
       <h4 className="os-report-heading">
-        <Zap size={12} aria-hidden /> Deployment mode
+        <Zap size={12} aria-hidden /> Sandbox deployment
       </h4>
       <fieldset disabled={actions.busy} className="deployable-mode-fieldset">
         <ChoiceStack name={`deployment-mode-${pkg.id}`} label="Deployment mode" voice="prose"
           value={pkg.autoDeploy ? "automatic" : "manual"} onChange={mode => void actions.setAutoDeploy(pkg.id, mode === "automatic")}
-          options={[{ value: "manual", label: "Manual", description: "Check automatically; deploy when you choose." },
-            { value: "automatic", label: "Automatic", description: "Check and deploy automatically when the build plan is unchanged." }]} />
+          options={[{ value: "manual", label: "Manual", description: "Deploy to sandbox when you choose." },
+            { value: "automatic", label: "Automatic", description: "Deploy pushes to sandbox when the build plan is unchanged." }]} />
       </fieldset>
       <Caption>Applies to every app from this source. Automatic includes a waiting update on the next upstream check (within ten minutes). New apps and changed build plans still require review. Manual stops automatic work before publishing starts; publishing already underway finishes.</Caption>
       {actions.refusal ? <ProblemNotice problem={{ ...actions.refusal, fatal: true }} tone="error" /> : null}

@@ -527,13 +527,13 @@ func TestAPingFromAPreviewedPageIsNotAPageView(t *testing.T) {
 	token := exec.issue(t, PreviewGrant{ID: "g-ping", SiteID: site.ID, CandidateRef: candidateRef})
 	log := &captureRecorder{}
 	h := NewHandler(Options{
-		Resolver:    staticResolver{site: site},
+		Resolver:    destinationResolver(site),
 		Opener:      previewBundles(),
 		PreviewExec: exec,
 		RequestLog:  log,
 	})
 
-	page := getWithToken(h, site, "/", token)
+	page := getWithToken(h, sandboxRow(site), "/", token)
 	if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), "the candidate version") {
 		t.Fatalf("the grant was not honoured (%d), so this test would prove nothing: %.200s", page.Code, page.Body.String())
 	}
@@ -547,6 +547,8 @@ func TestAPingFromAPreviewedPageIsNotAPageView(t *testing.T) {
 		req.Host = site.Hostname
 		req.Header.Set("Origin", "https://"+site.Hostname)
 		if underGrant {
+			req.Host = sandboxRow(site).Hostname
+			req.Header.Set("Origin", "https://"+req.Host)
 			req.AddCookie(&http.Cookie{Name: memql.PreviewCookieName, Value: token})
 		}
 		rec := httptest.NewRecorder()
@@ -570,7 +572,7 @@ func TestTheViewScriptKeepsAPreviewPrivate(t *testing.T) {
 	token := exec.issue(t, PreviewGrant{ID: "g-script", SiteID: site.ID, CandidateRef: candidateRef})
 	h := previewHandler(site, exec)
 
-	previewed := getWithToken(h, site, viewScriptPath, token)
+	previewed := getWithToken(h, sandboxRow(site), viewScriptPath, token)
 	if previewed.Code != http.StatusOK || previewed.Body.String() != string(viewScript) {
 		t.Fatalf("under the grant the script answered %d %.80q, want 200 and the script", previewed.Code, previewed.Body.String())
 	}
@@ -688,7 +690,7 @@ func TestSystemOwnedAndDraftDocumentsCarryNoViewScript(t *testing.T) {
 	draft := previewSiteRow(siteStatusDraftValue)
 	exec := newStubPreviewExec()
 	token := exec.issue(t, PreviewGrant{ID: "g-draft", SiteID: draft.ID, CandidateRef: candidateRef})
-	page := getWithToken(previewHandler(draft, exec), draft, "/", token)
+	page := getWithToken(previewHandler(draft, exec), sandboxRow(draft), "/", token)
 	if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), "the candidate version") {
 		t.Fatalf("the grant was not honoured (%d), so this test would prove nothing: %.200s", page.Code, page.Body.String())
 	}

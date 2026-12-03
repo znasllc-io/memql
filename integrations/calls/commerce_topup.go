@@ -15,7 +15,7 @@ func (s *Service) commerceAutoTopup(ctx context.Context, site callrules.SiteRef,
 	if amount < 1000 || amount > 50000 || !fundingOperationID.MatchString(operation) {
 		return callrules.AccountResult{}, callrules.ErrInvalid
 	}
-	c := s.commerceConfig()
+	c := s.commerceConfig(site.SiteID)
 	if !c.enabled() {
 		return callrules.AccountResult{}, accountRefusal("commerce_disabled")
 	}
@@ -68,7 +68,7 @@ func (s *Service) commerceAutoTopup(ctx context.Context, site callrules.SiteRef,
 		}
 		providerID := o.ProviderID
 		unlock()
-		if c.Mode == providers.Sandbox && providerID != "" {
+		if c.Mode.Hosted() && providerID != "" {
 			if err = s.refreshCommerce(ctx, site, account, id, c); err != nil {
 				return callrules.AccountResult{}, err
 			}

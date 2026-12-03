@@ -186,6 +186,7 @@ func TestACandidatePublishLeavesTheServingVersionOnTheRowAndTheEdgeServesBoth(t 
 				req := httptest.NewRequest(http.MethodGet, "/", nil)
 				req.Host = c.host
 				if withGrant {
+					req.Host = "test--" + c.host
 					req.AddCookie(&http.Cookie{Name: memqlengine.PreviewCookieName, Value: token})
 				}
 				rec := httptest.NewRecorder()
@@ -203,17 +204,14 @@ func TestACandidatePublishLeavesTheServingVersionOnTheRowAndTheEdgeServesBoth(t 
 		})
 	}
 
-	// A STOREFRONT IS REFUSED A CANDIDATE BY THE ENGINE ITSELF, from the CI
-	// route's system actor as from a person -- and the row is untouched.
-	if _, err := ci.Publish(context.Background(), shopId, page("a storefront candidate"), edge.TargetCandidate); err == nil ||
-		!strings.Contains(err.Error(), memqlengine.PreviewRefusalStorefrontHasNoCandidate) {
-		t.Fatalf("the CI route published a storefront candidate: %v", err)
+	serving, _ := siteVersions(t, db, shopId)
+	if _, err := ci.Publish(context.Background(), shopId, page("first storefront candidate"), edge.TargetCandidate); err != nil {
+		t.Fatal(err)
 	}
-	if _, err := pub.PublishBundle(ownerCtx, shopId, page("a storefront candidate"), edge.TargetCandidate); err == nil ||
-		!strings.Contains(err.Error(), memqlengine.PreviewRefusalStorefrontHasNoCandidate) {
-		t.Fatalf("the package route published a storefront candidate: %v", err)
+	if _, err := pub.PublishBundle(ownerCtx, shopId, page("next storefront candidate"), edge.TargetCandidate); err != nil {
+		t.Fatal(err)
 	}
-	if _, candidate := siteVersions(t, db, shopId); candidate != "" {
-		t.Fatalf("a refused storefront candidate reached the row: %q", candidate)
+	if current, candidate := siteVersions(t, db, shopId); current != serving || candidate == "" || candidate == serving {
+		t.Fatalf("serving %q, candidate %q", current, candidate)
 	}
 }

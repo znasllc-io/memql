@@ -135,21 +135,7 @@ func (s *store) inboundRequestById(ctx context.Context, id string) (map[string]a
 	return s.queryOne(auth.ContextWithSystemActor(ctx, "packages-webhook"), fmt.Sprintf("query inboundRequestById(requestId: %s)", langparser.QuoteString(id)))
 }
 
-// lastSucceededDeployment is the newest run of this package that actually
-// finished and published to the public, or nil.
-//
-// Folded from the package's own timeline rather than asked for by a query of
-// its own: packageDeployments is already newest-first and bounded at fifty,
-// which is more than enough to find the last success -- and a fifty-run gap
-// with no success in it is a package whose auto-deploy should be parking
-// anyway.
-//
-// A RUN THAT PUBLISHED ONLY CANDIDATES IS SKIPPED (memql#5601). This is the
-// auto-confirm baseline, the plan fingerprint does not carry the target, and
-// an automatic run publishes to the SERVING version -- so a plan somebody
-// approved only as a candidate would otherwise confirm itself to the public
-// on the next push. An outcome list that cannot be read is not skipped: that
-// run is judged as it always was.
+// Automatic runs can only update a sandbox. A successful, approved sandbox plan is a valid baseline for the next push.
 func (s *store) lastSucceededDeployment(ctx context.Context, packageId string) (map[string]any, error) {
 	rows, err := s.deploymentsForPackage(ctx, packageId)
 	if err != nil {
@@ -157,9 +143,6 @@ func (s *store) lastSucceededDeployment(ctx context.Context, packageId string) (
 	}
 	for _, row := range rows {
 		if rowString(row, "status") != "succeeded" {
-			continue
-		}
-		if outcomes, oerr := deployableOutcomes(row); oerr == nil && candidatesOnly(outcomes) {
 			continue
 		}
 		return row, nil

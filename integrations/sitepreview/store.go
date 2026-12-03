@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/znasllc-io/memql/component/auth"
+	"github.com/znasllc-io/memql/component/frontdoor"
 	langparser "github.com/znasllc-io/memql/component/language/parser"
 	"github.com/znasllc-io/memql/component/memql"
 )
@@ -63,6 +64,13 @@ type Site struct {
 }
 
 // HasCandidate reports whether there is a version to exercise.
+func (s Site) sandboxVersion() string {
+	if s.HasCandidate() {
+		return s.CandidateRef
+	}
+	return s.BundleRef
+}
+
 func (s Site) HasCandidate() bool { return strings.TrimSpace(s.CandidateRef) != "" }
 
 // Store is the projection of v1:shopify:store the guard and the probe need.
@@ -117,6 +125,49 @@ type GraphStore struct{ engine Engine }
 
 // NewGraphStore wraps an engine.
 func NewGraphStore(engine Engine) *GraphStore { return &GraphStore{engine: engine} }
+
+// A verified custom domain takes precedence over the generated address. Inspect
+// the inventory only after the caller has been authorized to read the site.
+func (s *GraphStore) destinationHosts(ctx context.Context, site Site) (sandbox, production string, err error) {
+	if !frontdoor.WebSandboxKind(site.Kind) || site.SystemOwned {
+		return "", site.Hostname, nil
+	}
+	const actor = "system:site-preview"
+	claims := map[string]any{"sub": actor, "role": "owner"}
+	read := auth.ContextWithClaims(ctx, claims)
+	read = auth.ContextWithToken(read, auth.BuildTokenInfo(claims))
+	read = auth.ContextWithAccess(read, &auth.AccessContext{UserId: actor, Role: auth.RoleOwner})
+	rows, err := s.rows(read, fmt.Sprintf("query customDomainsForSite(siteId: %s)", langparser.QuoteString(site.ID)))
+	if err != nil {
+		return "", "", err
+	}
+	for _, row := range rows {
+		if memql.BareShortId(rowString(row, "siteId")) != site.ID || rowString(row, "status") != "live" {
+			continue
+		}
+		host := rowString(row, "hostname")
+		if host == "" {
+			continue
+		}
+		switch rowString(row, "destination") {
+		case "sandbox":
+			if sandbox == "" || host < sandbox {
+				sandbox = host
+			}
+		case "", "production":
+			if production == "" || host < production {
+				production = host
+			}
+		}
+	}
+	if sandbox == "" {
+		sandbox = frontdoor.StorefrontTestingHost(site.Hostname)
+	}
+	if production == "" {
+		production = site.Hostname
+	}
+	return sandbox, production, nil
+}
 
 // SiteByID resolves a deployable UNDER THE CALLER. A miss is (Site{}, false,
 // nil): a site this caller cannot read and a site that does not exist are the

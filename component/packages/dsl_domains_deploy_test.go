@@ -114,10 +114,10 @@ func TestARunThatCommitsNothingLeavesTheDomainsAlone(t *testing.T) {
 		// CANCELLED AT THE LAST CHECKPOINT, immediately before the roll: an
 		// automatic run is stopped by switching its source's auto-deploy off,
 		// which the checkpoint reads like a person's Cancel.
-		{"a run cancelled before the roll", func(t *testing.T) *harness {
+		{"an automatic run cancelled during a sandbox build", func(t *testing.T) *harness {
 			pkg := ownerPackage()
 			pkg["autoDeploy"] = true
-			h := newHarness(t, validPackage(), pkg)
+			h := newHarness(t, spaOnlyPackage(), pkg)
 			h.deps.Builder = buildHook{Builder: h.builder, onBuild: func() { pkg["autoDeploy"] = false }}
 			_, err := Deploy(context.Background(), h.deps, DeployRequest{
 				PackageId: "v1:platform:package:abc", Actor: mayDeployDsl(), Automatic: true, Confirmed: true,

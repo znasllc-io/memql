@@ -10,6 +10,10 @@ a single global version number — repos version independently
 (see [VERSIONING.md](VERSIONING.md)) and coherence is maintained by
 explicit pins rather than lockstep.
 
+## Web deployment destinations
+
+Starting with 0.33.0, repository builds, CI bundle uploads and Library zip uploads stage web builds in the sandbox. Publish the reviewed candidate in Deployables to update production. Existing production domains and bundles keep their addresses. Configure sandbox runtime settings separately. Install the engine before publishing a CallKey client that hands simulated provider operations to the sandbox overlay.
+
 ## Fleet pipeline resource contract
 
 The shared-capacity implementation requires

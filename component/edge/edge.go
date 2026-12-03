@@ -127,7 +127,19 @@ func (e *engineExecutor) SiteForCustomDomain(ctx context.Context, hostname strin
 	if len(srows) == 0 {
 		return nil, nil
 	}
-	return siteFromRow(srows[0]), nil
+	site := siteFromRow(srows[0])
+	switch rowString(rows[0], "destination") {
+	case "", "production":
+	case "sandbox":
+		if !frontdoor.WebSandboxKind(site.Kind) || site.SystemOwned {
+			return nil, nil
+		}
+		site.StorefrontTesting = true
+		site.Hostname = hostname
+	default:
+		return nil, nil
+	}
+	return site, nil
 }
 
 // SiteForAccountFrontDoor resolves an `app.<reservedName>` host through a LIVE
@@ -294,11 +306,13 @@ func siteFromRow(r map[string]any) *Site {
 		ShopperForms:         rowBool(r, "shopperForms"),
 		Calls:                rowBool(r, "calls"), // siteFull projects it; absent is off
 		OwnerUserID:          rowString(r, "ownerUserId"),
+		AccountID:            rowString(r, "accountId"),
 		SystemOwned:          rowBool(r, "systemOwned"),
 		Binding:              rowObject(r, "binding"),
 		CandidateRef:         rowString(r, "candidateRef"),
 		PreviewBinding:       rowObject(r, "previewBinding"),
 		Settings:             rowStringMap(r, "settings"),
+		SandboxSettings:      rowStringMap(r, "sandboxSettings"),
 		StoreSettings:        rowStoreSettings(r, "storeSettings"),
 	}
 }

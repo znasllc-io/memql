@@ -228,13 +228,18 @@ func (i *Integration) handleAdd(ctx context.Context, args map[string]any, _ int)
 		return nil, err
 	}
 
+	destination := strings.TrimSpace(asString(args["destination"]))
+	if destination != "" && destination != "production" && destination != "sandbox" {
+		return nil, fmt.Errorf("destination must be sandbox or production")
+	}
 	binding := Binding{
-		ID:        id.NewShortId(),
-		SiteID:    siteID,
-		Hostname:  hostname,
-		Token:     token,
-		AccountID: i.store.SiteAccountID(ctx, siteID),
-		Status:    StatusPendingDNS,
+		Destination: destination,
+		ID:          id.NewShortId(),
+		SiteID:      siteID,
+		Hostname:    hostname,
+		Token:       token,
+		AccountID:   i.store.SiteAccountID(ctx, siteID),
+		Status:      StatusPendingDNS,
 	}
 	if err := i.store.Create(ctx, binding); err != nil {
 		return nil, err

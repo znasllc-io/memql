@@ -2848,14 +2848,11 @@ account; it does not prove which finger was used or that its current holder is
 the originally verified adult. If every credential is lost, a new ID check alone
 does not recover the old account, its credit or its delegations.
 
-The default commerce mode is disabled. `MEMQL_CALLS_COMMERCE_MODE=mock` enables
-server-owned local simulation; `sandbox` enables the explicit Stripe test-key
-and Didit sandbox adapters. Live mode is rejected. Both modes use test credit,
-never a production balance, and the existing site policy must enable simulated
-funding and configured calls. The visitor protocol uses the existing account
-endpoint for `checkout_begin`, `checkout_refresh`, `verification_begin` and
-`verification_refresh`. Local-only outcome operations are rejected in sandbox.
-A browser redirect only resumes the interface: provider reads determine results.
+The default commerce mode is disabled. The operator can map a single website to separate Calls runtime sites with `MEMQL_CALLS_DESTINATIONS`, a JSON object containing `website`, `sandbox`, `production`, `sandboxHost` and `productionHost`. Use bare site IDs. Both runtime sites must belong to the website's owner and account and have Calls enabled. Install the same mapping on the edge and the nodes executing Calls. The host determines the runtime. A direct address for a backing runtime cannot open Calls.
+
+For a site with existing testers, use its original ID for both `website` and `sandbox`. Create a fresh draft Calls runtime site for `production`. Account credentials, sessions, verification evidence, credit, bookings and tester codes stay with their original site. To retain passkey access on a verified subdomain of the historical RP, set `sandboxPasskeyRP` to the former RP ID. Production registers fresh credentials and builds its own payment and verification history.
+
+The mapped sandbox runs its simulation on the server. A tester code for the sandbox site's `calls-testers` gate authorizes a simulated outcome in the sandbox overlay. Set `MEMQL_CALLS_COMMERCE_MODE=live` and install production provider credentials and a current capacity envelope to enable hosted payments and verification for the mapped production site. A browser return resumes the app. Signed events and authoritative provider reads establish the result.
 
 ### What needs the age check
 

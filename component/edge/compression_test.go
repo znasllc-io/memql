@@ -92,6 +92,7 @@ func TestCompressionExcludesPrivateConfigProxyAndBinaryResponses(t *testing.T) {
 	exec := newStubPreviewExec()
 	token := exec.issue(t, PreviewGrant{ID: "grant", SiteID: site.ID, CandidateRef: site.BundleRef})
 	h.previewExec = exec
+	site.StorefrontTesting = true
 	for _, target := range []string{"/", assetPrefixFor(site) + "_astro/app.js"} {
 		req := httptest.NewRequest("GET", target, nil)
 		req.AddCookie(&http.Cookie{Name: memql.PreviewCookieName, Value: token})
@@ -107,6 +108,7 @@ func TestCompressionExcludesPrivateConfigProxyAndBinaryResponses(t *testing.T) {
 		_, _ = io.WriteString(w, "authenticated upstream body")
 	}))
 	defer upstream.Close()
+	site.StorefrontTesting = false
 	site.APIProxy = true
 	h.apiTarget = upstream.URL
 	got := get(t, h, "/_memql/ws", map[string]string{"Accept-Encoding": "gzip"})

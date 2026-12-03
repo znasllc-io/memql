@@ -398,6 +398,9 @@ describe("the promotion", () => {
     // The act joined the bar as the page was read, and a bar that has just changed takes no press for a moment.
     await readTheBar();
     await click(promote);
+    expect(connection.callsNamed("promoteSiteCandidate")).toHaveLength(0);
+    await readTheBar();
+    await click(await screen.findByRole("button", {name:"Publish this build"}));
 
     // THE VERSION IS NAMED ON THE WIRE, which is the whole safety of the
     // mutation: the engine refuses a promotion whose candidate is not the one

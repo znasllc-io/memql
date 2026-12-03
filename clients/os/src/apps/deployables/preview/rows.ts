@@ -160,6 +160,7 @@ export interface PreviewReadiness {
   /** The same answer for the TESTING store, the preview binding's. */
   previewStoreHasStorefrontToken: boolean;
   testingUrl: string;
+  productionUrl?: string;
   canPreview: boolean;
   canPromote: boolean;
   canGoLive: boolean;
@@ -186,6 +187,7 @@ export function readinessFromRow(row: Row): PreviewReadiness {
     previewStoreDomain: rowString(row, "previewStoreDomain"),
     previewStoreHasStorefrontToken: bool("previewStoreHasStorefrontToken"),
     testingUrl: rowString(row, "testingUrl"),
+    productionUrl: rowString(row, "productionUrl"),
     canPreview: bool("canPreview"),
     canPromote: bool("canPromote"),
     canGoLive: bool("canGoLive"),

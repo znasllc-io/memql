@@ -78,11 +78,12 @@ func TestACandidatePublishLeavesTheServingVersionAndThePublicViewAlone(t *testin
 		t.Run(status, func(t *testing.T) {
 			site := &Site{ID: "s1", Hostname: "app.example.com", Kind: "spa", Status: status, BundleRef: serving, CandidateRef: candidate}
 			exec := newStubPreviewExec()
-			h := NewHandler(Options{Resolver: staticResolver{site: site}, Opener: NewBlobOpener(blobs), PreviewExec: exec})
+			h := NewHandler(Options{Resolver: destinationResolver(site), Opener: NewBlobOpener(blobs), PreviewExec: exec})
 			get := func(token string) *httptest.ResponseRecorder {
 				req := httptest.NewRequest(http.MethodGet, "/", nil)
 				req.Host = site.Hostname
 				if token != "" {
+					req.Host = sandboxRow(site).Hostname
 					req.AddCookie(&http.Cookie{Name: memql.PreviewCookieName, Value: token})
 				}
 				rec := httptest.NewRecorder()
@@ -179,16 +180,9 @@ func TestPointVersionStatementNamesOneFieldPerTarget(t *testing.T) {
 	}
 }
 
-// A CANDIDATE CARRIES NO PROVENANCE (memql#5601). setSiteCandidate accepts
-// artifactId, and the site row has one artifactId: the provenance of the
-// bundle it SERVES. A candidate written with one would overwrite that, so the
-// statement refuses it rather than dropping it silently -- a caller passing
-// provenance for a candidate has a bug worth hearing about.
-func TestACandidateStatementRefusesProvenance(t *testing.T) {
-	if q, err := PointVersionStatement("s1", TargetCandidate, "blob://b/", "art-1"); err == nil {
-		t.Fatalf("a candidate statement carried provenance: %q", q)
-	}
-	if _, err := PointVersionStatement("s1", TargetServing, "blob://a/", "art-1"); err != nil {
-		t.Fatalf("the serving version lost its provenance: %v", err)
+func TestACandidateRecordsItsOwnArtifactProvenance(t *testing.T) {
+	q, err := PointVersionStatement("s1", TargetCandidate, "blob://b/", "art-1")
+	if err != nil || q != `mutation setSiteCandidate(siteId: "s1", candidateRef: "blob://b/", artifactId: "art-1")` {
+		t.Fatalf("%q %v", q, err)
 	}
 }

@@ -8509,6 +8509,30 @@ QueryClient.prototype.updateSiteResolutionTail = function (this: QueryClient, ar
   return this.executeNamed("updateSiteResolutionTail", buildUpdateSiteResolutionTail(args), opts);
 };
 
+/** Replace public runtime values on the private sandbox destination. */
+// Bound concept: v1:platform:site (machine-readable: BoundConcepts["updateSiteSandboxSettings"] in generated_concepts.ts).
+export interface UpdateSiteSandboxSettingsArgs {
+  siteId: string;
+  settings: Record<string, unknown>;
+}
+
+export function buildUpdateSiteSandboxSettings(args: UpdateSiteSandboxSettingsArgs): string {
+  const parts: string[] = [];
+  parts.push("siteId: " + renderMemQLValue(args.siteId));
+  parts.push("settings: " + renderMemQLValue(args.settings));
+  return "mutation updateSiteSandboxSettings(" + parts.join(", ") + ")";
+}
+
+declare module "./query.js" {
+  interface QueryClient {
+    updateSiteSandboxSettings(args: UpdateSiteSandboxSettingsArgs, opts?: QueryCallOptions): Promise<Result>;
+  }
+}
+
+QueryClient.prototype.updateSiteSandboxSettings = function (this: QueryClient, args: UpdateSiteSandboxSettingsArgs = {} as UpdateSiteSandboxSettingsArgs, opts?: QueryCallOptions): Promise<Result> {
+  return this.executeNamed("updateSiteSandboxSettings", buildUpdateSiteSandboxSettings(args), opts);
+};
+
 /** Replace a deployable's runtime settings (epic memql#4906, decision P7): the key-values the edge merges into the site's runtime-config document under `settings`, read by the bundle at load.
 A REPLACE, NOT A MERGE, and the whole object is the argument. `settings` is stamped from the required arg rather than accepted, so an empty object is written as an empty object and clearing every setting is expressible -- an accepted optional arg would be dropped from the payload when omitted and the read-merge would re-save whatever was there (updateSiteAccount's reasoning). The editor sends the map it shows, so what a person sees is what the row holds.
 The shape half is here: an object. The half that decides -- every key of the identifier form [A-Za-z][A-Za-z0-9_]{0,63} and not ending in `Ref`, every value a plain string within MEMQL_SITE_SETTINGS_MAX_VALUE_LENGTH, at most MEMQL_SITE_SETTINGS_MAX_KEYS keys, and the systemOwned refusal -- is the Go guard beside the status guard (component/memql/platform_site_settings_guard.go), because a mutation body cannot see an object's keys. NOT A PLACE FOR A SECRET: the document is served to every visitor.

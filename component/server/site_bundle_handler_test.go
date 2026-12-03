@@ -235,8 +235,8 @@ func TestSiteBundleHandler_SuccessfulPublish(t *testing.T) {
 	// NO TARGET IS THE SERVING VERSION, which is what this route published
 	// before the parameter existed (memql#5601) -- every CI job written
 	// against it keeps doing exactly that.
-	if pub.gotTarget != SiteBundleTargetServing {
-		t.Errorf("Publish target = %q, want %q when the request names none", pub.gotTarget, SiteBundleTargetServing)
+	if pub.gotTarget != SiteBundleTargetCandidate {
+		t.Errorf("Publish target = %q, want %q when the request names none", pub.gotTarget, SiteBundleTargetCandidate)
 	}
 }
 

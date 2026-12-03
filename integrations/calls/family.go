@@ -16,11 +16,11 @@ func familyRoom(r roomRow) bool {
 	c, e := decodeUsageConfig(r.UsageConfig)
 	return e == nil && c.ParticipationMode == familyMode
 }
-func (s *Service) familyAvailable() bool {
-	return os.Getenv("MEMQL_CALLS_FAMILY_MODE") == "mock" && s.commerceConfig().Mode == providers.Mock && s.commerceConfig().admission(s.now()) == nil
+func (s *Service) familyAvailable(siteID string) bool {
+	return os.Getenv("MEMQL_CALLS_FAMILY_MODE") == "mock" && s.commerceConfig(siteID).Mode == providers.Mock && s.commerceConfig(siteID).admission(s.now()) == nil
 }
-func (s *Service) familyCapability() string {
-	if s.familyAvailable() {
+func (s *Service) familyCapability(siteID string) string {
+	if s.familyAvailable(siteID) {
 		return "mock"
 	}
 	return ""
@@ -29,7 +29,7 @@ func (s *Service) familyConfigurationAllowed(ctx context.Context, site callrules
 	if c.ParticipationMode != familyMode {
 		return nil
 	}
-	if !s.familyAvailable() {
+	if !s.familyAvailable(site.SiteID) {
 		return accountRefusal("family_unavailable")
 	}
 	if delegatedSeatKind(ctx) != string(callrules.KindPerson) || c.Insights || c.Resources || c.Transcription {
@@ -75,7 +75,7 @@ func (s *Service) familyCurrent(ctx context.Context, site callrules.SiteRef, tok
 	return row, r, nil
 }
 func (s *Service) familyGuardian(ctx context.Context, site callrules.SiteRef, token string, r roomRow, recent bool) (*sessionRow, error) {
-	if !s.familyAvailable() {
+	if !s.familyAvailable(site.SiteID) {
 		return nil, accountRefusal("family_unavailable")
 	}
 	h, e := s.authenticatedKey(ctx, callrules.Session{Site: site, Token: token})
@@ -166,7 +166,7 @@ func (s *Service) Family(ctx context.Context, site callrules.SiteRef, token stri
 	if e != nil {
 		return out, e
 	}
-	if !s.familyAvailable() {
+	if !s.familyAvailable(site.SiteID) {
 		return out, accountRefusal("family_unavailable")
 	}
 	if len(req.InvitationID) > 64 || len(req.InvitationToken) > 64 || len(req.ConsentVersion) > 64 {

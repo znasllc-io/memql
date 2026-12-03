@@ -2480,6 +2480,8 @@ QueryClient.prototype.createGoal = function (this: QueryClient, args: CreateGoal
 
 /** The reachable half of creating a binding: mint the ownership token, prefill the account tie, and write the row. `createCustomDomain` itself is @serverOnly precisely so this is the only way in -- a caller who chooses their own verification token proves nothing by publishing it. */
 export interface CustomDomainAddArgs {
+  /** Sandbox or production, lowercase. Defaults to production. */
+  destination?: string;
   /** The v1:platform:site row this domain should serve. */
   siteId: string;
   /** The client's own fully qualified host, e.g. www.acme.com or acme.com. */
@@ -2488,6 +2490,7 @@ export interface CustomDomainAddArgs {
 
 export function buildCustomDomainAdd(args: CustomDomainAddArgs): string {
   const parts: string[] = [];
+  if (args.destination !== undefined) parts.push("destination: " + renderMemQLValue(args.destination));
   parts.push("siteId: " + renderMemQLValue(args.siteId));
   parts.push("hostname: " + renderMemQLValue(args.hostname));
   return "builtin customDomainAdd(" + parts.join(", ") + ")";

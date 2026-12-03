@@ -30,7 +30,7 @@ func validQuoteRequest(r callrules.AccountRequest) bool {
 	return r.AccountID != "" && len(r.AccountID) <= 128 && r.Key == "" && r.ChallengeID == "" && len(r.Credential) == 0 && r.CredentialID == "" && r.Label == "" && r.AmountCents == 0 && r.Plan == "" && r.IdempotencyKey == "" && r.ParticipantLimit >= 1 && r.ParticipantLimit <= 100 && (r.DurationMinutes == 10 || r.DurationMinutes >= 15 && r.DurationMinutes <= 1440 && r.DurationMinutes%15 == 0)
 }
 func (s *Service) quoteCall(ctx context.Context, site callrules.SiteRef, token string, req callrules.AccountRequest) (callrules.AccountResult, error) {
-	if (req.Insights || req.Resources) && s.commerceConfig().admission(s.now()) != nil {
+	if (req.Insights || req.Resources) && s.commerceConfig(site.SiteID).admission(s.now()) != nil {
 		return callrules.AccountResult{}, callrules.Refuse(callrules.ErrInvalid, "insights_unavailable", "Insights guidance requires a fresh funded service envelope")
 	}
 	h, err := s.fundingHolder(ctx, site, token, req.AccountID)
@@ -188,7 +188,7 @@ func (s *Service) configuredFunding(ctx context.Context, site callrules.SiteRef,
 // Resource capacity is explicitly quoted before any publisher may consume it.
 // Existing rooms and stale operator envelopes cannot acquire this new authority.
 func (s *Service) resourceBudgetAllowed(room roomRow) error {
-	if err := s.commerceConfig().admission(s.now()); err != nil {
+	if err := s.commerceConfig(room.SiteID).admission(s.now()); err != nil {
 		return err
 	}
 	c, err := decodeUsageConfig(room.UsageConfig)

@@ -52,6 +52,7 @@ builtin sitePublishFromArtifact {
 @requiresCapability("execute", "app:deployables/domains")
 @description("Bind a client's own domain to one of this cluster's deployables (epic memql#4805). Mints the ownership token the client publishes at TXT _memql-verify.<hostname>, prefills the account tie from the site when one exists, and lands the row `pending_dns`. Three guards refuse before anything is written: a hostname under the cluster's own domain (that is <slug>.<domain> territory and createSite owns it), a collision with a front-door host or an existing site or binding, and a claim past MEMQL_CUSTOM_DOMAIN_MAX_PER_SITE. Nothing is issued until BOTH DNS checks pass -- Let's Encrypt rate limits are real, and a domain that merely points at this cluster must not be claimable by whoever asks first. Returns {domainId, hostname, siteId, token, status, verifyRecordName, pointsToTarget, pointsToKind}.")
 builtin customDomainAdd {
+  destination string @description("Sandbox or production, lowercase. Defaults to production.")
   siteId    string!  @description("The v1:platform:site row this domain should serve.")
   hostname  string!  @description("The client's own fully qualified host, e.g. www.acme.com or acme.com.")
 }
