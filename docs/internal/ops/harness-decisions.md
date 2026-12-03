@@ -7564,3 +7564,19 @@ the next turn. The user reviews the final result separately.
 The regression suite covers [Ask submission through the actual scoped write](../../../app/work_goal_passkey_ask_db_test.go),
 [registered passkey challenges and concurrent redemption](../../../component/identity/http/goal_plan_db_test.go),
 and [restoring signed model checkpoints across replicas](../../../integrations/work/goal_checkpoint_db_test.go).
+
+### Retry an Ask planning failure on the same goal
+
+On an explicit `retryWorkPlanning(runId, source)`, the server reads the
+owner's original work and locks that goal against acceptance, cancellation and
+another retry. It requires a failed compile on a live Ask admission, no saved
+plan or steps, and no newer or live competing attempt. It derives the new run ID
+from its predecessor, stamps the selected inference source, and preserves the
+goal, frozen Spine, input, destination, and limits. Planner claim and passkey
+review run normally. A lost response or a second click with the same source
+gets the existing receipt. A different source for that same admitted retry
+requires a new decision after the current attempt finishes.
+
+The saved Ask turn follows the retry lineage when read. The source run retains
+its failure for investigation. The [two-replica admission tests](../../../integrations/work/planning_retry_db_test.go)
+cover delivery, authority, and prior execution.

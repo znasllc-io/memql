@@ -188,6 +188,13 @@ func (e *MemQLEngine) refreshAskTranscript(ctx context.Context, transcript *askT
 		if run == nil {
 			return fmt.Errorf("conversation work is unavailable")
 		}
+		turn.CanRetryPlanning = false
+		if run["errorCode"] == "compile_failed" && run["status"] == "failed" {
+			run, err = e.projectAskPlanningRetry(ctx, turn, run, readRun)
+			if err != nil {
+				return err
+			}
+		}
 		turn.WorkStatus, _ = run["status"].(string)
 		waiting, _ := run["waitingOn"].(map[string]any)
 		questions, err := e.workRows(ctx, "workApprovalsForOwnedRun", turn.RunID)

@@ -356,6 +356,7 @@ func (i *Integration) Capabilities() []memql.IntegrationCapability {
 				"noPaidProviders": "bool -- inherited hard ceiling across every model modality",
 			},
 		},
+		{Name: "retryWorkPlanning", Description: "Retry the owner's failed planning attempt on its existing goal, using the source selected by the person.", Handler: i.handleRetryWorkPlanning},
 		{Name: "acceptGoalResults", Description: "Record the owner's acceptance of exact finished goal results and optional feedback, then close the goal. A running job cannot accept itself.", Handler: i.handleAcceptGoalResults},
 
 		{

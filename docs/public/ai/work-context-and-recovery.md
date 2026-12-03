@@ -902,3 +902,10 @@ source recovery, action receipts, final result quality and bounded recovery.
 If a saved reporting retry was recorded but never started, Nexus can offer
 **Resume work** on that same decision. This restores the saved result for review;
 it does not repeat the completed actions or renew expired permissions.
+
+If planning failed before any step ran, Meli offers **Retry planning with Codex**
+on the affected work. The retry starts another planning attempt on the same Hive
+cell, using the original request, inputs and spending limits. Choosing Codex
+changes the inference source for that attempt. The harness presents the new
+plan for its usual approvals before running it. Opening the work again shows
+the latest attempt, and its original failure remains in the work history.

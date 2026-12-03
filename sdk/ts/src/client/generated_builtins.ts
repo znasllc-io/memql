@@ -7713,6 +7713,29 @@ QueryClient.prototype.restoreDocumentVersion = function (this: QueryClient, args
   return this.executeNamed("restoreDocumentVersion", buildRestoreDocumentVersion(args), opts);
 };
 
+/** Retry planning for the owner's existing Ask work after compilation failed before execution. Opens one live attempt on the same goal, preserving the statement, input and budget. The selected source applies only to the new attempt. Repeating the request returns its receipt. */
+export interface RetryWorkPlanningArgs {
+  runId: string;
+  source: string;
+}
+
+export function buildRetryWorkPlanning(args: RetryWorkPlanningArgs): string {
+  const parts: string[] = [];
+  parts.push("runId: " + renderMemQLValue(args.runId));
+  parts.push("source: " + renderMemQLValue(args.source));
+  return "builtin retryWorkPlanning(" + parts.join(", ") + ")";
+}
+
+declare module "./query.js" {
+  interface QueryClient {
+    retryWorkPlanning(args: RetryWorkPlanningArgs, opts?: QueryCallOptions): Promise<Result>;
+  }
+}
+
+QueryClient.prototype.retryWorkPlanning = function (this: QueryClient, args: RetryWorkPlanningArgs = {} as RetryWorkPlanningArgs, opts?: QueryCallOptions): Promise<Result> {
+  return this.executeNamed("retryWorkPlanning", buildRetryWorkPlanning(args), opts);
+};
+
 /** Revoke one of this person's saved computer permissions. In-flight actions may finish; no later dispatch may claim the receipt. */
 export interface RevokeComputerPermissionArgs {
   /** The approval receipt that granted the saved permission. */

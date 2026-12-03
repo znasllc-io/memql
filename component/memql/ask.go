@@ -31,6 +31,7 @@ type AskTurn struct {
 	Activity         []WorkEvent  `json:"activity"`
 	Error            string       `json:"error,omitempty"`
 	ErrorID          string       `json:"errorId,omitempty"`
+	CanRetryPlanning bool         `json:"canRetryPlanning,omitempty"`
 	GoalID           string       `json:"goalId,omitempty"`
 	RunID            string       `json:"runId,omitempty"`
 	Workload         string       `json:"workload,omitempty"`

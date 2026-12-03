@@ -200,7 +200,8 @@ func TestMeliHiveCellIndexAndGoalLookupUseTheSameScope(t *testing.T) {
 	require.NoError(t, err)
 	var fields map[string]any
 	require.NoError(t, json.Unmarshal(wire, &fields))
-	require.Len(t, fields, 2)
+	require.Len(t, fields, 3)
+	require.Equal(t, "2026", fields["group"])
 	require.Equal(t, float64(1), fields["status"])
 	summaries, err := e.QueryMeliHistory(ctx, MeliHistoryQuery{View: "goals", Path: day, Zone: "UTC"})
 	require.NoError(t, err)
@@ -216,6 +217,7 @@ func TestMeliHiveCellIndexAndGoalLookupUseTheSameScope(t *testing.T) {
 	require.Empty(t, next.Cursor)
 	seen := map[string]bool{}
 	for _, cell := range append(p.Cells, next.Cells...) {
+		require.Equal(t, "2026", cell.Group)
 		require.False(t, seen[cell.ID])
 		seen[cell.ID] = true
 	}
@@ -237,4 +239,45 @@ func TestMeliHiveCellIndexAndGoalLookupUseTheSameScope(t *testing.T) {
 	index.View = "goals"
 	_, err = e.QueryMeliHistory(ctx, index)
 	require.ErrorIs(t, err, ErrMeliHistorySelection)
+}
+
+func TestMeliHiveCellGroupUsesTheNextLocalInterval(t *testing.T) {
+	e := boundaryCast(t)
+	ctx := clusterOwnerCtx("primary-owner")
+	for id, at := range map[string]string{
+		"year-before": "2026-01-01 07:59:59+00",
+		"year-after":  "2026-01-01 08:00:00+00",
+		"daylight":    "2026-11-01 08:30:00+00",
+		"standard":    "2026-11-01 09:30:00+00",
+	} {
+		_, err := e.database().ExecContext(ctx, `INSERT INTO "MemoryNodes" (id,concept,"createdAt","createdBy",schema,payload)
+			VALUES (?, 'v1:work:goal', ?::timestamptz, 'fixture','{}',
+					jsonb_build_object('ownerUserId',?::text,'statement',?::text,'origin','user','status','open','requestedVia','ask'))`,
+			"v1:work:goal:"+id, at, userRef("primary-owner"), id)
+		require.NoError(t, err)
+	}
+	groups := func(path, zone string) map[string]string {
+		t.Helper()
+		page, err := e.QueryMeliHistory(ctx, MeliHistoryQuery{Path: path, Zone: zone, View: "cells"})
+		require.NoError(t, err)
+		got := map[string]string{}
+		for _, cell := range page.Cells {
+			got[BareShortId(cell.ID)] = cell.Group
+			wire, err := json.Marshal(cell)
+			require.NoError(t, err)
+			if cell.Group == "" {
+				require.NotContains(t, string(wire), `"group"`)
+			}
+		}
+		return got
+	}
+	const zone = "America/Los_Angeles"
+	require.Equal(t, "2025", groups("", zone)["year-before"])
+	require.Equal(t, "2026", groups("", "UTC")["year-before"])
+	require.Equal(t, "2026", groups("", zone)["year-after"])
+	require.Equal(t, map[string]string{"year-before": "2025/12"}, groups("2025", zone))
+	require.Equal(t, map[string]string{"year-before": "2025/12/31"}, groups("2025/12", zone))
+	require.Equal(t, map[string]string{"year-before": "2025/12/31/23"}, groups("2025/12/31", zone))
+	require.Equal(t, map[string]string{"daylight": "2026/11/01/01", "standard": "2026/11/01/01"}, groups("2026/11/01", zone))
+	require.Equal(t, map[string]string{"daylight": "", "standard": ""}, groups("2026/11/01/01", zone))
 }

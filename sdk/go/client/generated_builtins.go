@@ -10124,6 +10124,32 @@ func RestoreDocumentVersionBuild(args RestoreDocumentVersionArgs) string {
 	return b.String()
 }
 
+// RetryWorkPlanning -- Retry planning for the owner's existing Ask work after compilation failed before execution. Opens one live attempt on the same goal, preserving the statement, input and budget. The selected source applies only to the new attempt. Repeating the request returns its receipt.
+type RetryWorkPlanningArgs struct {
+	RunId  string
+	Source string
+}
+
+// RetryWorkPlanning calls the engine builtin retryWorkPlanning.
+func (qc *QueryClient) RetryWorkPlanning(ctx context.Context, args RetryWorkPlanningArgs) (*Result, error) {
+	call := RetryWorkPlanningBuild(args)
+	return qc.executeNamed(ctx, "retryWorkPlanning", call)
+}
+
+func RetryWorkPlanningBuild(args RetryWorkPlanningArgs) string {
+	var b strings.Builder
+	b.WriteString("builtin retryWorkPlanning(")
+	b.WriteString("runId: ")
+	b.WriteString(quoteMemQL(args.RunId))
+	if b.Len() > 26 {
+		b.WriteString(", ")
+	}
+	b.WriteString("source: ")
+	b.WriteString(quoteMemQL(args.Source))
+	b.WriteString(")")
+	return b.String()
+}
+
 // RevokeComputerPermission -- Revoke one of this person's saved computer permissions. In-flight actions may finish; no later dispatch may claim the receipt.
 type RevokeComputerPermissionArgs struct {
 	// The approval receipt that granted the saved permission.

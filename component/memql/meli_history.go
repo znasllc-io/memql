@@ -36,6 +36,7 @@ type MeliHistoryRow struct {
 	IntakeTitle string    `json:"-"`
 }
 type MeliHiveCell struct {
+	Group  string    `json:"group,omitempty"`
 	ID     string    `json:"id"`
 	Status int       `json:"status"`
 	Date   time.Time `json:"-"` // stable page boundary, omitted from the spatial index
@@ -141,7 +142,11 @@ func (e *MemQLEngine) QueryMeliHistory(ctx context.Context, query MeliHistoryQue
 	var nextDate time.Time
 	if query.View == "cells" {
 		const size = 512
-		err = q.ColumnExpr("h.id,h.status,h.date").Limit(size+1).Scan(ctx, &page.Cells)
+		q = q.ColumnExpr("h.id,h.status,h.date")
+		if depth+1 < len(meliDateFormats) {
+			q = q.ColumnExpr(`to_char(h.date AT TIME ZONE ?,?) AS "group"`, zone, meliDateFormats[depth+1])
+		}
+		err = q.Limit(size+1).Scan(ctx, &page.Cells)
 		if len(page.Cells) > size {
 			page.Cells = page.Cells[:size]
 			nextID, nextDate = page.Cells[size-1].ID, page.Cells[size-1].Date
