@@ -77,7 +77,13 @@ func newStubPreviewExec() *stubPreviewExec {
 
 // issue records a grant for a freshly minted token and returns the plain token,
 // which is the only place a test ever sees one.
-const sandboxTestBrowser = "mql_prv_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+var sandboxTestBrowser = func() string {
+	browser, _, err := memql.MintPreviewToken()
+	if err != nil {
+		panic(err)
+	}
+	return browser
+}()
 
 func addSandboxSession(req *http.Request, ticket string) {
 	req.AddCookie(&http.Cookie{Name: memql.SandboxBrowserCookie, Value: sandboxTestBrowser})
