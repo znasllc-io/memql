@@ -8,6 +8,7 @@ import { record, type Data } from "../scene";
 const operations = {
   history: ["query", "myAskConversationsBrowse"],
   create: ["mutation", "createAskConversation"],
+  schedule: ["mutation", "createCalendarEvent"],
   transcript: ["builtin", "askConversationSnapshot"],
   openWork: ["builtin", "askWorkConversation"],
   decide: ["builtin", "decideApproval"],
@@ -17,6 +18,14 @@ const operations = {
   pipeline: ["query", "pipelineRunForOwner"],
 } as const;
 interface Inputs {
+  schedule: {
+    eventId: string;
+    title: string;
+    startsAt: string;
+    endsAt?: string;
+    location?: string;
+    notes?: string;
+  };
   history: { search?: string };
   create: { requestId: string; title: string };
   transcript: { conversationId: string };
@@ -28,6 +37,7 @@ interface Inputs {
   pipeline: { runId: string };
 }
 const keys: Record<keyof Inputs, readonly string[]> = {
+  schedule: ["eventId", "title", "startsAt", "endsAt", "location", "notes"],
   history: ["search"],
   create: ["requestId", "title"],
   transcript: ["conversationId"],

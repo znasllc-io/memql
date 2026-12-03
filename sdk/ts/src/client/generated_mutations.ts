@@ -1601,6 +1601,7 @@ export interface CreateCalendarEventArgs {
   location?: string;
   notes?: string;
   recurrence?: string;
+  workId?: string;
 }
 
 export function buildCreateCalendarEvent(args: CreateCalendarEventArgs): string {
@@ -1613,6 +1614,7 @@ export function buildCreateCalendarEvent(args: CreateCalendarEventArgs): string 
   if (args.location !== undefined) parts.push("location: " + renderMemQLValue(args.location));
   if (args.notes !== undefined) parts.push("notes: " + renderMemQLValue(args.notes));
   if (args.recurrence !== undefined) parts.push("recurrence: " + renderMemQLValue(args.recurrence));
+  if (args.workId !== undefined) parts.push("workId: " + renderMemQLValue(args.workId));
   return "mutation createCalendarEvent(" + parts.join(", ") + ")";
 }
 

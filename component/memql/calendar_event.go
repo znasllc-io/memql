@@ -52,6 +52,18 @@ func (e *MemQLEngine) validateCalendarEventWrite(ctx context.Context, id string,
 		}
 		return nil
 	}
+	if linked, _ := final["workId"].(string); linked != "" {
+		rule, _ := final["recurrence"].(string)
+		if rule != "" || final["source"] != "native" {
+			return errors.New("only a single native calendar event can schedule existing work")
+		}
+		if payloadFieldChanged(prior, final, "workId") {
+			page, err := e.QueryMeliHistory(ctx, MeliHistoryQuery{Goal: linked})
+			if err != nil || len(page.Rows) != 1 {
+				return errors.New("calendar work must refer to available work")
+			}
+		}
+	}
 	if !payloadFieldChanged(prior, final, "startsAt") && !payloadFieldChanged(prior, final, "endsAt") {
 		return nil
 	}

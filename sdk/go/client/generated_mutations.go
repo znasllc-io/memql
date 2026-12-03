@@ -2558,6 +2558,7 @@ type CreateCalendarEventArgs struct {
 	Location   string
 	Notes      string
 	Recurrence string
+	WorkId     string
 }
 
 // CreateCalendarEvent calls the engine mutation createCalendarEvent.
@@ -2615,6 +2616,13 @@ func CreateCalendarEventBuild(args CreateCalendarEventArgs) string {
 		}
 		b.WriteString("recurrence: ")
 		b.WriteString(quoteMemQL(args.Recurrence))
+	}
+	if args.WorkId != "" {
+		if b.Len() > 29 {
+			b.WriteString(", ")
+		}
+		b.WriteString("workId: ")
+		b.WriteString(quoteMemQL(args.WorkId))
 	}
 	b.WriteString(")")
 	return b.String()

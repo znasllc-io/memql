@@ -304,7 +304,7 @@ function Review({
   }
 
   return (
-    <section aria-label="Goal execution plan">
+    <section aria-label="Work execution plan">
       <div className="meli-plan">
         {!plan && !error && (
           <p role="status">Loading the plan for your review…</p>

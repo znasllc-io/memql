@@ -19,6 +19,7 @@ shape calendarEvent calendarEventFull {
   recurrence
   source
   externalRef
+  workId
   row.createdAt
 }
 

@@ -7,7 +7,14 @@ import {
   shapeHash,
   toolsOf,
 } from "../src/scene";
-import { Journey, datePath, intervals, showsSessions, statusOf, workDetail } from "../src/navigation";
+import {
+  Journey,
+  datePath,
+  intervals,
+  showsWorkCells,
+  statusOf,
+  workDetail,
+} from "../src/navigation";
 import { fetchScene } from "../src/data";
 import { webcrypto } from "node:crypto";
 
@@ -135,29 +142,42 @@ describe("runtime-generated canvas", () => {
   });
   it("opens a day as separate chronological work items and offers hour drill-down", () => {
     const make = (id: string, time: string, status: number, state: string) => ({
-      id, name: id, date: "2026-11-04T" + time, status, state, context: "Pipelines",
+      id,
+      name: id,
+      date: "2026-11-04T" + time,
+      status,
+      state,
+      context: "Pipelines",
     });
     const work = [
       make("earlier", "11:01:00", 0, "succeeded"),
       make("newest", "18:03:00", 2, "failure"),
       make("same-hour", "11:31:00", -1, ""),
-      { ...make("yesterday", "11:00:00", 1, "running"), date: "2026-11-03T11:00:00" },
+      {
+        ...make("yesterday", "11:00:00", 1, "running"),
+        date: "2026-11-03T11:00:00",
+      },
       { ...make("undated", "11:00:00", -1, ""), date: "" },
     ];
     const day = datePath(new Date(work[0]!.date)).slice(0, 3);
     const leafIDs = ["newest", "same-hour", "earlier"];
-    expect(showsSessions(day)).toBe(true);
-    expect(intervals(work, day).map(b => b.key)).toEqual(leafIDs);
-    expect(intervals(work, day).map(b => b.rows.length)).toEqual([1, 1, 1]);
+    expect(showsWorkCells(day)).toBe(true);
+    expect(intervals(work, day).map((b) => b.key)).toEqual(leafIDs);
+    expect(intervals(work, day).map((b) => b.rows.length)).toEqual([1, 1, 1]);
     const buckets = intervals(work, day, true);
-    expect(buckets.map(b => b.key)).toEqual(["18", "11"]);
+    expect(buckets.map((b) => b.key)).toEqual(["18", "11"]);
     expect(buckets[0]?.status).toBe(2);
     expect(buckets[1]?.status).toBe(-1);
-    expect(showsSessions([...day, "11"])).toBe(true);
-    expect(intervals(work, [...day, "11"]).map(b => b.key)).toEqual(leafIDs.slice(1));
+    expect(showsWorkCells([...day, "11"])).toBe(true);
+    expect(intervals(work, [...day, "11"]).map((b) => b.key)).toEqual(
+      leafIDs.slice(1),
+    );
     expect(intervals(work, ["2026", "12"])).toEqual([]);
     expect(intervals(work, [])[0]?.rows).toHaveLength(4);
-    expect(intervals(work, ["2026", "11"]).map(b => b.key)).toEqual(["04", "03"]);
+    expect(intervals(work, ["2026", "11"]).map((b) => b.key)).toEqual([
+      "04",
+      "03",
+    ]);
     expect(workDetail(work[1]!)).toContain("Pipelines · failure · ");
     expect(workDetail(work[2]!)).not.toMatch(/complete|succeeded/i);
     expect(statusOf("")).toBe(-1);
@@ -171,7 +191,11 @@ describe("runtime-generated canvas", () => {
     const hour = journey.push({ type: "time", path: [...day, "11"] });
     journey.push({ type: "session", id: "selected" });
     expect(journey.at(hour)).toEqual({ type: "time", path: [...day, "11"] });
-    expect(journey.at(grouped)).toEqual({ type: "time", path: day, byHour: true });
+    expect(journey.at(grouped)).toEqual({
+      type: "time",
+      path: day,
+      byHour: true,
+    });
     expect(journey.at(sessions)).toEqual({ type: "time", path: day });
     journey.push({ type: "session", id: "other" });
     expect(journey.at(sessions)).toEqual({ type: "time", path: day });
@@ -193,4 +217,3 @@ describe("stage requests", () => {
       expect(requestedStage(words, stages)).toBeNull();
   });
 });
-

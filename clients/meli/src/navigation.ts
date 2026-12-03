@@ -1,19 +1,34 @@
-import type { Activity } from "./runtime/history";
+import type { CalendarWork } from "./calendar";
+import type { HiveGoal } from "./runtime/history";
 import { useEffect, useRef, useState } from "react";
 import type { Browse } from "./collection";
 import type { Data } from "./scene";
 
 export type Place = { receiptId?: string } & (
-  | { type: "activity"; row: Activity }
-  | { type: "time"; path: string[]; byHour?: boolean }
+  | { type: "goal"; row: HiveGoal }
+  | { type: "event"; row: CalendarWork }
+  | { type: "calendar"; month: string; day?: string }
+  | {
+      type: "schedule";
+      suggestionId?: string;
+      notes?: string;
+      day?: string;
+      name?: string;
+      startsAt?: string;
+      endsAt?: string;
+    }
+  | { type: "time"; path: string[]; byHour?: boolean; allCells?: boolean }
   | {
       type: "session";
       receiptId?: string;
       id?: string;
       run?: string;
+      goalId?: string;
+      draftSeed?: string;
       context?: string;
       subject?: string;
     }
+  | { type: "suggestions"; selection?: string }
   | { type: "notifications" }
   | { type: "apps"; page?: number; search?: string; finding?: boolean }
   | {
@@ -49,6 +64,9 @@ export type Place = { receiptId?: string } & (
 );
 
 export interface CanvasPosition {
+  schedule?: import("./WorkCalendar").ScheduleEditor;
+  draftSeeded?: boolean;
+  hiveCamera?: import("./hiveCamera").HivePose;
   hiveRow?: number;
   receipt?: { key: string; intro: number; offset: number };
 }
@@ -63,6 +81,13 @@ export class Journey {
     this.entries.splice(this.index + 1, Infinity, next);
     this.positions.splice(this.index + 1, Infinity, {});
     return ++this.index;
+  }
+  replace(from: Place, next: Place) {
+    const at = this.entries.indexOf(from);
+    if (at < 0) return false;
+    this.entries[at] = next;
+    this.positions[at] = {};
+    return at === this.index;
   }
   at(i: number) {
     if (!Number.isInteger(i) || i < 0 || i >= this.entries.length) return null;
@@ -93,6 +118,9 @@ export function useJourney(start: Place) {
       const step = journey.push(next);
       history.pushState({ canvas: id.current, step }, "");
       set(next);
+    },
+    replace: (from: Place, next: Place) => {
+      if (journey.replace(from, next)) set(next);
     },
     back: () => {
       if (journey.index > 0) history.back();
@@ -131,7 +159,7 @@ export function statusOf(value: string) {
         : -1;
 }
 export function timeLabel(path: string[], full = true) {
-  if (!path.length) return "Your work hive";
+  if (!path.length) return "Your Hive";
   const d = new Date(
     +path[0]!,
     +(path[1] ?? 1) - 1,
@@ -146,7 +174,7 @@ export function timeLabel(path: string[], full = true) {
   ];
   return d.toLocaleString(undefined, formats[path.length - 1]);
 }
-export function showsSessions(path: string[], byHour = false) {
+export function showsWorkCells(path: string[], byHour = false) {
   return path.length >= 4 || (path.length === 3 && !byHour);
 }
 
@@ -155,11 +183,13 @@ export function workDetail(row: Work) {
     hour: "numeric",
     minute: "2-digit",
   });
-  return [row.context, row.state, time].filter(Boolean).join(" · ");
+  return [row.context, row.state.replace(/_/g, " "), time]
+    .filter(Boolean)
+    .join(" · ");
 }
 
 export function intervals(work: Work[], path: string[], byHour = false) {
-  const leaves = showsSessions(path, byHour);
+  const leaves = showsWorkCells(path, byHour);
   const groups = new Map<string, Work[]>();
   for (const row of work) {
     const date = new Date(row.date);

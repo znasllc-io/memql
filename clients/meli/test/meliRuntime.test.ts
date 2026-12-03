@@ -145,30 +145,34 @@ describe("Meli's named operations and account history", () => {
       text: 'builtin askConversationSnapshot(conversationId: "conversation \\"A\\"")',
     });
   });
-  it("reads actual calendar buckets and distinct read-only activities without inventing personal sessions", () => {
+  it("accepts goal-scoped buckets and uses the goal lifecycle classification on every cell", () => {
     const raw = {
-      buckets: [{ key: "2026", count: 11683, status: 2 }],
+      unit: "goal",
+      buckets: [{ key: "2026", count: 2, status: 2 }],
       rows: [],
       cursor: "",
     };
-    expect(readHistory(raw)).toEqual(raw);
-    const history = readHistory({
-      buckets: [],
-      rows: [
-        {
-          id: "v1:nexus:workRun:w",
-          kind: "platform",
-          name: "Scheduled retention",
-          date: "2026-12-03T08:00:00Z",
-          context: "Cluster activity",
-          state: "completed",
-        },
-      ],
-      cursor: "next25",
-    });
-    expect(history.rows[0]).toMatchObject({ kind: "platform", status: 0 });
-    expect(history.rows[0].run).toBeUndefined();
-    expect(history.rows[0].session).toBeUndefined();
+    const goal = {
+      id: "v1:work:goal:abc",
+      kind: "goal",
+      name: "Move the release artifact",
+      date: "2026-12-03T08:00:00Z",
+      context: "Work",
+      state: "ready_for_review",
+      status: 2,
+      run: "v1:work:run:abc",
+    };
+    expect(readHistory(raw).buckets).toEqual(raw.buckets);
+    expect(
+      readHistory({ ...raw, buckets: [], rows: [goal] }).rows[0],
+    ).toMatchObject(goal);
+    expect(() => readHistory({ ...raw, unit: undefined })).toThrow();
+    expect(() =>
+      readHistory({ ...raw, rows: [{ ...goal, kind: "platform" }] }),
+    ).toThrow();
+    expect(() =>
+      readHistory({ ...raw, rows: [{ ...goal, status: 8 }] }),
+    ).toThrow();
     expect(() =>
       readHistory({ ...raw, buckets: [{ key: "2026", count: -1, status: 2 }] }),
     ).toThrow();

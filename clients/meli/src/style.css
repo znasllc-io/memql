@@ -97,6 +97,7 @@ html:has(.contour.night),
 .native-dialog small {
   display: block;
 }
+.native-dialog input,
 .native-dialog textarea,
 .native-dialog select {
   box-sizing: border-box;
@@ -173,3 +174,28 @@ html:has(.contour.night),
   height: 5rem;
   object-fit: contain;
 }
+
+.contour .hive-plot {
+  position: absolute;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+.contour .hive-plot:focus-visible {
+  outline: 2px solid #777b97;
+  outline-offset: -2px;
+  border-radius: 8px;
+}
+
+.meli-graphics-status {
+  box-sizing: border-box;
+  inset: 50% auto auto 50%;
+  width: min(88vw, 31rem);
+  transform: translate(-50%, -50%);
+  margin: 0;
+  padding: 1.6rem;
+  font: 1rem/1.55 system-ui, sans-serif;
+}
+.meli-graphics-status h1 { margin: 0 0 .5rem; font-size: 1.45rem; }
+.meli-graphics-status p { margin: 0; }
+.night .meli-graphics-status { color: #f1ede7; background: #201e20; border-color: #4a443f; }

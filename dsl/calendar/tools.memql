@@ -49,6 +49,7 @@ tool calendarCreate {
   allDay      boolean @description("True for a date-scoped all-day event (no meaningful clock time). Omit to default to false.")
   location    string  @description("Free-form location text.")
   notes       string  @description("Free-form notes / description.")
+  workId      string  @description("Optional canonical ID of existing work when this event schedules that work itself.")
   recurrence  string  @description("Optional RFC-5545 RRULE recurrence rule (e.g. 'FREQ=WEEKLY;BYDAY=TU,TH').")
 }
 

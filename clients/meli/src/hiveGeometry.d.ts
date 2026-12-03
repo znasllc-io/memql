@@ -3,13 +3,16 @@ export type HivePoint = [number, number, number];
 export interface HiveCell {
   bucket: number;
   memberId: string;
+  kind: "comb" | "cell";
   status: number;
+  bounds: number[];
   center: HivePoint;
   top: HivePoint[];
   base: HivePoint[];
   inner: HivePoint[];
 }
 export interface HiveLayout {
+  tiles: { cells: HiveCell[]; bounds: number[]; kind: "comb" | "cell" }[];
   cells: HiveCell[];
   anchors: HivePoint[];
 }
@@ -32,9 +35,28 @@ export function projectHive(
   hive: HiveLayout,
   camera: Camera,
   angle: number,
+  elevation?: number,
 ): { anchors: ProjectedPoint[]; cells: ProjectedCell[] };
 export function pickHive(
   cells: readonly ProjectedCell[],
+  x: number,
+  y: number,
+): ProjectedCell | null;
+
+export function hiveProjection(
+  camera: Camera,
+  angle: number,
+  elevation?: number,
+): (x: number, y: number, z: number) => ProjectedPoint;
+export function projectedBounds(
+  bounds: number[],
+  project: ReturnType<typeof hiveProjection>,
+): { left: number; right: number; top: number; bottom: number };
+export function pickHiveAt(
+  layout: HiveLayout,
+  camera: Camera,
+  angle: number,
+  elevation: number,
   x: number,
   y: number,
 ): ProjectedCell | null;

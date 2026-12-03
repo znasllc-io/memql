@@ -1,6 +1,48 @@
-import { projectHive, type HiveLayout } from "./hiveGeometry.js";
+import {
+  projectHive,
+  hiveProjection,
+  projectedBounds,
+  type HiveLayout,
+} from "./hiveGeometry.js";
 import type { Camera } from "./graphics.js";
 export const hiveAngle = -0.14;
+
+const frames = new WeakMap<
+  HiveLayout,
+  { left: number; right: number; bottom: number; top: number }
+>();
+function boundsOf(layout: HiveLayout) {
+  let saved = frames.get(layout);
+  if (saved) return saved;
+  let left = Infinity,
+    right = -Infinity,
+    top = Infinity,
+    bottom = -Infinity;
+  const camera = { centerX: 0, centerY: 0, scale: 1 };
+  if (layout.cells.length <= 64) {
+    // Tight framing matters when only one comb is on screen.
+    for (const cell of projectHive(layout, camera, hiveAngle).cells) {
+      for (const p of [...cell.polygon, ...cell.base]) {
+        left = Math.min(left, p.x);
+        right = Math.max(right, p.x);
+        top = Math.min(top, p.y);
+        bottom = Math.max(bottom, p.y);
+      }
+    }
+  } else {
+    const project = hiveProjection(camera, hiveAngle);
+    for (const tile of layout.tiles) {
+      const b = projectedBounds(tile.bounds, project);
+      left = Math.min(left, b.left);
+      right = Math.max(right, b.right);
+      top = Math.min(top, b.top);
+      bottom = Math.max(bottom, b.bottom);
+    }
+  }
+  saved = { left, right, top, bottom };
+  frames.set(layout, saved);
+  return saved;
+}
 
 export function fitHive(
   layout: HiveLayout,
@@ -15,24 +57,7 @@ export function fitHive(
     scale: 1,
   };
   if (!layout.cells.length) return centered;
-  const unit = projectHive(
-    layout,
-    { centerX: 0, centerY: 0, scale: 1 },
-    hiveAngle,
-  );
-  let left = Infinity,
-    right = -Infinity,
-    top = Infinity,
-    bottom = -Infinity;
-  for (const cell of unit.cells) {
-    for (const ring of [cell.polygon, cell.base])
-      for (const p of ring) {
-        left = Math.min(left, p.x);
-        right = Math.max(right, p.x);
-        top = Math.min(top, p.y);
-        bottom = Math.max(bottom, p.y);
-      }
-  }
+  const { left, right, top, bottom } = boundsOf(layout);
   const scale = Math.max(
     1,
     Math.min(

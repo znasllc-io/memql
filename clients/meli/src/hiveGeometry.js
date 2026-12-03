@@ -25,111 +25,181 @@ function slotsFor(count, seed) {
       slots.push({ x, y, score });
     }
   }
-  return slots
-    .sort((a, b) => a.score - b.score)
-    .slice(0, count)
-    .sort((a, b) => a.x + 0.16 * a.y - (b.x + 0.16 * b.y) || a.y - b.y);
+  return slots.sort((a, b) => a.score - b.score).slice(0, count);
+}
+
+// Store one instance per goal. Construct its exact rings only when hit testing
+// needs them. The vertex shader uses the same local coordinates and wax warp.
+class Cell {
+  constructor(item, bucket, x, y, radius) {
+    this.bucket = bucket;
+    this.memberId = item.key;
+    this.kind = item.hiveKind;
+    this.status = item.status;
+    this.x = x;
+    this.y = y;
+    this.radius = radius;
+    this.relief = Math.min(1, radius * 18);
+    this.rimZ =
+      (0.06 +
+        0.04 * Math.sin(x * 2.6 + y * 1.3) +
+        0.018 * Math.cos(y * 7) +
+        0.025 * (hash(item.key) % 3)) *
+      this.relief;
+    this.center = this.vertex(0, 0, this.rimZ - 0.06 * this.relief);
+    const [cx, cy, cz] = this.center;
+    // The bounds include the three rings and the maximum slope of the warp.
+    const delta = radius * 0.73,
+      warp = radius * 0.32;
+    const surface = cz - this.rimZ + 0.06 * this.relief;
+    this.bounds = [
+      cx - delta,
+      cy - delta,
+      surface - 0.11 * this.relief - warp,
+      cx + delta,
+      cy + delta,
+      surface + Math.max(0, this.rimZ) + warp,
+    ];
+  }
+  vertex(dx, dy, z) {
+    const x = this.x + dx * this.radius,
+      y = this.y + dy * this.radius;
+    return [
+      x + 0.065 * y + 0.026 * Math.sin(4 * y),
+      y + 0.035 * Math.sin(x * 4) - 0.07 * x,
+      z + 0.21 * Math.cos(x * 1.7) + 0.06 * Math.sin(y * 2.9),
+    ];
+  }
+  ring(radial, z) {
+    const comb = this.kind === "comb",
+      sides = comb ? 12 : 6;
+    return Array.from({ length: sides }, (_, i) => {
+      const a = ((i + 0.5) * Math.PI * 2) / sides;
+      return this.vertex(
+        Math.cos(a) * (comb ? 0.47 : 0.57) * radial,
+        Math.sin(a) * (comb ? 0.36 : 0.57) * radial,
+        z,
+      );
+    });
+  }
+  get top() {
+    return this.ring(0.99, this.rimZ);
+  }
+  get base() {
+    return this.ring(0.99, -0.11 * this.relief);
+  }
+  get inner() {
+    return this.ring(0.76, this.rimZ - 0.06 * this.relief);
+  }
 }
 
 export function layoutHive(buckets) {
-  const rows = [];
-  const anchors = buckets.map(() => [0, 0, 0]);
-  const counts = buckets.map(() => 0);
-  for (let bucket = 0; bucket < buckets.length; bucket++) {
-    const item = buckets[bucket];
-    if (item.members) {
-      for (const member of item.members)
-        rows.push({ bucket, memberId: member.id, status: member.status });
-    } else {
-      // A bucket without per-session data can still represent an aggregate.
-      const count = Number.isFinite(item.weight)
-        ? Math.max(0, Math.floor(item.weight))
-        : 0;
-      for (let i = 0; i < count; i++)
-        rows.push({
-          bucket,
-          memberId: (item.key ?? bucket) + "/" + i,
-          status: item.status,
-        });
-    }
-  }
-  if (!rows.length) return { anchors, cells: [] };
-  const seed = hash(rows.map((row) => row.memberId).join("|")) % 1024;
-  const slots = slotsFor(rows.length, seed);
-  let extent = 0,
+  if (!buckets.length) return { anchors: [], cells: [], tiles: [] };
+  // Appending a page preserves the existing goals' places in the spiral.
+  const slots = slotsFor(buckets.length, hash(buckets[0].key) % 1024);
+  let width = 0,
     height = 0;
-  for (const slot of slots) {
-    extent = Math.max(extent, Math.abs(slot.x) + 0.58);
-    height = Math.max(height, Math.abs(slot.y) + 0.68);
+  for (const { x, y } of slots) {
+    width = Math.max(width, Math.abs(x) + 0.58);
+    height = Math.max(height, Math.abs(y) + 0.68);
   }
-  const radius = Math.min(1.37 / extent, 0.72 / height);
-  const cells = rows.map((row, i) => {
-    const x = slots[i].x * radius,
-      y = slots[i].y * radius;
-    const rimZ =
-      0.06 +
-      0.04 * Math.sin(x * 2.6 + y * 1.3) +
-      0.018 * Math.cos(y * 7) +
-      0.025 * (hash(row.memberId) % 3);
-    function vertex(k, radial, z) {
-      const angle = ((k + 0.5) * Math.PI) / 3;
-      const xx = x + Math.cos(angle) * radius * 0.57 * radial,
-        yy = y + Math.sin(angle) * radius * 0.57 * radial;
-      return [
-        xx + 0.065 * yy + 0.026 * Math.sin(4 * yy),
-        yy + 0.035 * Math.sin(xx * 4) - 0.07 * xx,
-        z + 0.21 * Math.cos(xx * 1.7) + 0.06 * Math.sin(yy * 2.9),
-      ];
+  const radius = Math.min(1.37 / width, 0.72 / height);
+  const tiles = new Map();
+  const cells = buckets.map((item, index) => {
+    const { x, y } = slots[index];
+    const cell = new Cell(item, index, x * radius, y * radius, radius);
+    const key = [item.hiveKind, Math.floor(x / 8), Math.floor(y / 8)].join("/");
+    let tile = tiles.get(key);
+    if (!tile) {
+      tile = { kind: item.hiveKind, cells: [], bounds: cell.bounds.slice() };
+      tiles.set(key, tile);
     }
-    const ring = (radial, z) =>
-      Array.from({ length: 6 }, (_, k) => vertex(k, radial, z));
-    const center = vertex(0, 0, rimZ - 0.06),
-      anchor = vertex(0, 0, rimZ + 0.016);
-    const sum = anchors[row.bucket];
-    for (let axis = 0; axis < 3; axis++) sum[axis] += anchor[axis];
-    counts[row.bucket]++;
-    return {
-      ...row,
-      center,
-      top: ring(0.99, rimZ),
-      base: ring(0.99, -0.11),
-      inner: ring(0.76, rimZ - 0.06),
-    };
+    tile.cells.push(cell);
+    for (let axis = 0; axis < 3; axis++) {
+      tile.bounds[axis] = Math.min(tile.bounds[axis], cell.bounds[axis]);
+      tile.bounds[axis + 3] = Math.max(
+        tile.bounds[axis + 3],
+        cell.bounds[axis + 3],
+      );
+    }
+    return cell;
   });
   return {
     cells,
-    anchors: anchors.map((point, i) => point.map((v) => v / (counts[i] || 1))),
+    anchors: cells.map((cell) => cell.center),
+    tiles: [...tiles.values()],
   };
 }
 
-export function projectHive(hive, camera, angle) {
+export function hiveProjection(camera, angle, elevation = hiveElevation) {
   const ca = Math.cos(angle),
     sa = Math.sin(angle),
-    ce = Math.cos(hiveElevation),
-    se = Math.sin(hiveElevation);
-  function project([px, py, pz]) {
+    ce = Math.cos(elevation),
+    se = Math.sin(elevation);
+  return (px, py, pz) => {
     const x = ca * px + sa * pz,
-      z = -sa * px + ca * pz;
-    const y = ce * py - se * z,
+      z = -sa * px + ca * pz,
+      y = ce * py - se * z,
       depth = se * py + ce * z;
-    const factor = (camera.scale * 4.8) / (4.8 - 0.37 * depth);
-    return {
-      x: camera.centerX + x * factor,
-      y: camera.centerY - y * factor,
-      depth,
-    };
-  }
-  return {
-    anchors: hive.anchors.map(project),
-    cells: hive.cells.map(({ bucket, memberId, top, base, inner, center }) => ({
-      bucket,
-      memberId,
-      polygon: top.map(project),
-      base: base.map(project),
-      inner: inner.map(project),
-      center: project(center),
-    })),
+    const f = (camera.scale * 4.8) / (4.8 - 0.37 * depth);
+    return { x: camera.centerX + x * f, y: camera.centerY - y * f, depth };
   };
+}
+
+export function projectedBounds(bounds, project) {
+  let left = Infinity,
+    right = -Infinity,
+    top = Infinity,
+    bottom = -Infinity;
+  for (let i = 0; i < 8; i++) {
+    const p = project(
+      bounds[i & 1 ? 3 : 0],
+      bounds[i & 2 ? 4 : 1],
+      bounds[i & 4 ? 5 : 2],
+    );
+    left = Math.min(left, p.x);
+    right = Math.max(right, p.x);
+    top = Math.min(top, p.y);
+    bottom = Math.max(bottom, p.y);
+  }
+  return { left, right, top, bottom };
+}
+
+function projectCell(cell, project) {
+  const point = (p) => project(...p);
+  return {
+    bucket: cell.bucket,
+    memberId: cell.memberId,
+    polygon: cell.top.map(point),
+    base: cell.base.map(point),
+    inner: cell.inner.map(point),
+    center: point(cell.center),
+  };
+}
+
+export function projectHive(hive, camera, angle, elevation = hiveElevation) {
+  const project = hiveProjection(camera, angle, elevation);
+  return {
+    anchors: hive.anchors.map((p) => project(...p)),
+    cells: hive.cells.map((cell) => projectCell(cell, project)),
+  };
+}
+
+// Picking queries only the tiles and cell bounds under the pointer. Test the
+// exact front, floor and walls to resolve cells that overlap under an orbit.
+export function pickHiveAt(hive, camera, angle, elevation, x, y) {
+  const project = hiveProjection(camera, angle, elevation);
+  const contains = (bounds) => {
+    const b = projectedBounds(bounds, project);
+    return x >= b.left && x <= b.right && y >= b.top && y <= b.bottom;
+  };
+  const candidates = [];
+  for (const tile of hive.tiles)
+    if (contains(tile.bounds)) {
+      for (const cell of tile.cells)
+        if (contains(cell.bounds)) candidates.push(projectCell(cell, project));
+    }
+  return pickHive(candidates, x, y);
 }
 
 // Triangle barycentrics give the depth of the clicked pixel, including the
@@ -150,8 +220,8 @@ export function pickHive(cells, x, y) {
     const p = cell.polygon,
       b = cell.base,
       rim = cell.inner;
-    for (let i = 0; i < 6; i++) {
-      const next = (i + 1) % 6;
+    for (let i = 0; i < p.length; i++) {
+      const next = (i + 1) % p.length;
       const depth = Math.max(
         triangleDepth(p[i], b[i], b[next], x, y),
         triangleDepth(p[i], b[next], p[next], x, y),

@@ -6,16 +6,20 @@ import {
   useState,
   type CSSProperties,
 } from "react";
+import {
+  dayKey,
+  localDay,
+  monthGridDays,
+  weekLabels,
+  type MonthGrid,
+} from "./calendar";
 import type { CanvasPosition } from "./navigation";
 import { graphics, type Terrain } from "./graphics.js";
-import {
-  layoutHive,
-  projectHive,
-  pickHive,
-  type ProjectedCell,
-} from "./hiveGeometry.js";
+import { layoutHive, pickHiveAt } from "./hiveGeometry.js";
 import { receiptLayout, receiptRange, nearestGroup } from "./receipt";
-import { fitHive, hiveAngle } from "./hiveViewport";
+import { fitHive } from "./hiveViewport";
+import { HiveCamera, type Plot, type Point } from "./hiveCamera";
+import { HivePlot } from "./HivePlot";
 import {
   branchCount,
   drawDiagram,
@@ -40,9 +44,9 @@ export interface Entry extends Partial<Terrain> {
   inset?: number;
   anchor?: string;
   diagram?: Diagram;
+  calendar?: MonthGrid;
   gapBefore?: number;
   compact?: boolean;
-  weight?: number;
 }
 export interface CanvasView {
   key: string;
@@ -53,6 +57,7 @@ export interface CanvasView {
   trail?: string;
   entries?: Entry[];
   hive?: boolean;
+  hiveMap?: { items: Terrain[]; open: (id: string) => void };
   receipt?: { anchor: string; passive?: boolean };
   actionMenu?: Action[];
   actions?: Action[];
@@ -69,6 +74,7 @@ export interface CanvasView {
     cancel: () => void;
   };
   draftHint?: string;
+  draftSeed?: string;
   locked?: boolean;
   badge?: number;
   viewNotifications?: () => void;
@@ -153,6 +159,12 @@ const symbols: Record<string, string> = {
   send: "M12 20V4M5 11l7-7 7 7",
   next: "M9 5l7 7-7 7",
   menu: "M4 7h16M4 12h11M4 17h7",
+  camera: "M2 6h20M2 17h20M8 3v6M16 14v6",
+  orbit: "M3 15C-1 8 17 1 21 8s-13 17-18 7ZM9 12a3 3 0 1 0 6 0a3 3 0 1 0-6 0",
+  pan: "M2 12h20M12 2v20M2 12l3-3M2 12l3 3M22 12l-3-3M22 12l-3 3M12 2l-3 3M12 2l3 3M12 22l-3-3M12 22l3-3",
+  plus: "M4 12h16M12 4v16",
+  minus: "M4 12h16",
+  fit: "M3 9V3h6M15 3h6v6M21 15v6h-6M9 21H3v-6",
   mic: "M9 6a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0ZM5 11a7 7 0 0 0 14 0M12 18v4",
 };
 export function Canvas({ view }: { view: CanvasView }) {
@@ -186,20 +198,44 @@ export function Canvas({ view }: { view: CanvasView }) {
     [menu, setMenu] = useState(false),
     [actionsOpen, setActionsOpen] = useState(false),
     [focused, focus] = useState("");
+  useLayoutEffect(() => {
+    if (view.draftSeed && !view.position?.draftSeeded) {
+      write(view.draftSeed);
+      if (view.position) view.position.draftSeeded = true;
+    }
+  }, [view.key, view.draftSeed, view.position]);
   const terrain = useMemo(
     () =>
-      view.hive
+      view.hiveMap?.items ??
+      (view.hive
         ? (view.entries ?? []).map((e) => ({
-            key: e.key,
-            members: e.members,
-            weight: e.weight ?? 1,
+            key: e.key!,
+            hiveKind: e.hiveKind!,
             status: e.status ?? -1,
           }))
-        : [],
-    [view.hive, view.entries],
+        : []),
+    [view.hiveMap?.items, view.hive, view.entries],
   );
   const comb = useMemo(() => layoutHive(terrain), [terrain]);
-  const projected = useRef<ProjectedCell[]>([]);
+  const [hiveCamera] = useState(
+    () =>
+      new HiveCamera((framing, angle, elevation) =>
+        engine.current?.moveHive(framing, angle, elevation),
+      ),
+  );
+  const [plotBounds, setPlotBounds] = useState<Plot | null>(null);
+  const [cameraTools, setCameraTools] = useState(false);
+  const [panMode, setPanMode] = useState(false);
+  function cellAt(point: Point) {
+    return pickHiveAt(
+      comb,
+      hiveCamera.camera,
+      hiveCamera.pose.angle,
+      hiveCamera.pose.elevation,
+      point.x,
+      point.y,
+    );
+  }
   const scrollHive = useRef<((delta: number) => void) | null>(null);
   const lastPageTurn = useRef(0);
   function showHiveRow(index: number) {
@@ -267,7 +303,8 @@ export function Canvas({ view }: { view: CanvasView }) {
         setFailure("");
         setGpu((n) => n + 1);
       } catch (e) {
-        setFailure(String(e));
+        setFailure("unsupported");
+        console.warn("Meli could not initialize its graphics renderer", e);
       }
     }
     init();
@@ -275,7 +312,7 @@ export function Canvas({ view }: { view: CanvasView }) {
       e.preventDefault();
       engine.current?.dispose();
       engine.current = null;
-      setFailure("The graphics device disconnected. Restoring the canvas…");
+      setFailure("disconnected");
     };
     node.addEventListener("webglcontextlost", lost);
     node.addEventListener("webglcontextrestored", init);
@@ -293,6 +330,7 @@ export function Canvas({ view }: { view: CanvasView }) {
     setOffset(view.hive ? (view.position?.hiveRow ?? 0) : 0);
     swipe.current = null;
     setMenu(false);
+    setCameraTools(false);
   }, [view.key]);
   const boxW = Math.min(w - margin * 2, 620),
     boxX = (w - boxW) / 2,
@@ -326,7 +364,12 @@ export function Canvas({ view }: { view: CanvasView }) {
   useLayoutEffect(() => {
     if (!engine.current || !texture.current || !canvas.current) return;
     const buffer = texture.current,
-      density = Math.min(2, dpr, Math.sqrt(4e6 / (w * h)));
+      density = Math.min(
+        2,
+        dpr,
+        Math.sqrt(4e6 / (w * h)),
+        (engine.current.maxSurfaceSize ?? Infinity) / Math.max(w, h),
+      );
     const pixelWidth = Math.round(w * density),
       pixelHeight = Math.round(h * density);
     // Resizing clears the visible WebGL framebuffer, even at the same size.
@@ -597,9 +640,9 @@ export function Canvas({ view }: { view: CanvasView }) {
       if (introScroll > intro) setIntroScroll(intro);
     }
     const entries = view.entries ?? [];
-    const hasHive = !!view.hive && comb.cells.length > 0;
+    const hasHive = !!view.hive && terrain.length > 0;
     let camera = { centerX: w / 2, centerY: (top + bottom) / 2, scale: 1 };
-    projected.current = [];
+    let bounds: Plot | null = null;
     scrollHive.current = null;
     if (hasHive) {
       const fullWidth = Math.min(w - margin * 2, 1050),
@@ -648,20 +691,62 @@ export function Canvas({ view }: { view: CanvasView }) {
       };
       if (paged) scrollHive.current = changePage;
       if (graphicHeight > 5) {
-        camera = fitHive(
+        bounds = { x: origin, y: top, w: graphicWidth, h: graphicHeight };
+        const fitted = fitHive(
           comb,
           origin + graphicWidth * 0.06,
           top + 7,
           graphicWidth * 0.88,
           Math.max(1, graphicHeight - 16),
         );
-        projected.current = projectHive(comb, camera, hiveAngle).cells;
+        hiveCamera.mount(view.key, bounds, fitted, view.position);
+        camera = hiveCamera.camera;
+        if (graphicHeight >= 44 && graphicWidth >= 44) {
+          const controls: Action[] = [
+            {
+              label: "Hive camera controls",
+              glyph: "camera",
+              expanded: cameraTools,
+              invoke: () => setCameraTools((v) => !v),
+            },
+          ];
+          if (cameraTools)
+            controls.unshift(
+              {
+                label: panMode ? "Switch to orbit" : "Switch to pan",
+                glyph: panMode ? "orbit" : "pan",
+                invoke: () => setPanMode((v) => !v),
+              },
+              {
+                label: "Zoom out",
+                glyph: "minus",
+                invoke: () => hiveCamera.zoom(0.8),
+              },
+              {
+                label: "Zoom in",
+                glyph: "plus",
+                invoke: () => hiveCamera.zoom(1.25),
+              },
+              {
+                label: "Fit Hive to view",
+                glyph: "fit",
+                invoke: () => hiveCamera.reset(),
+              },
+            );
+          const step = Math.min(42, graphicWidth / controls.length);
+          const x = origin + graphicWidth - controls.length * step;
+          pill(x, top, step * controls.length, 40, panel, line);
+          controls.forEach((a, i) => icon(a, x + i * step, top, step));
+        }
       }
       if (graphicHeight > 50) {
         const labels = [
-          ["Complete", muted],
-          ["Active", blue],
+          ["Finished", muted],
+          ["In progress", blue],
           ["Needs attention", amber],
+          ...(terrain.some((t) => t.status === 3)
+            ? [["Planned", night ? "#a5c8bf" : "#426e64"]]
+            : []),
         ];
         let x = origin;
         for (const [label, color] of labels) {
@@ -673,12 +758,26 @@ export function Canvas({ view }: { view: CanvasView }) {
       for (let i = from; i < to; i++) {
         const e = entries[i]!,
           y = listTop + (i - from) * rowHeight,
-          ink = e.status === 2 ? amber : e.status === 1 ? blue : muted;
+          ink =
+            e.status === 2
+              ? amber
+              : e.status === 1
+                ? blue
+                : e.status === 3
+                  ? night
+                    ? "#a5c8bf"
+                    : "#426e64"
+                  : muted;
         c.strokeStyle = ink;
         c.fillStyle = ink;
         c.lineWidth = 1.5;
         c.beginPath();
-        if (e.status === 2) {
+        if (e.status === 3) {
+          c.roundRect(left + 1, y + 12, 10, 9, 2);
+          c.moveTo(left + 1, y + 15);
+          c.lineTo(left + 11, y + 15);
+          c.stroke();
+        } else if (e.status === 2) {
           c.moveTo(left + 6, y + 11);
           c.lineTo(left + 11, y + 16);
           c.lineTo(left + 6, y + 21);
@@ -942,6 +1041,73 @@ export function Canvas({ view }: { view: CanvasView }) {
       c.clip();
       for (const [i, e] of entries.entries()) {
         yy += e.gapBefore ?? 0;
+        if (e.calendar) {
+          const { month, counts, open } = e.calendar;
+          const { days, offset: first } = monthGridDays(month);
+          const cw = Math.min(column / 7, 96),
+            rh = Math.max(44, Math.min(58, cw));
+          const gridWidth = cw * 7,
+            left = margin + (column - gridWidth) / 2;
+          const current = dayKey(new Date());
+          for (const [i, name] of weekLabels.entries())
+            text(
+              name,
+              left + i * cw + 7,
+              yy + 12,
+              small ? 11 : 13,
+              muted,
+              530,
+              cw - 8,
+            );
+          for (const [i, day] of days.entries()) {
+            const index = i + first,
+              x = left + (index % 7) * cw,
+              y = yy + 28 + Math.floor(index / 7) * rh;
+            const start = Math.max(top, y),
+              end = Math.min(bottom, y + rh);
+            if (end <= start) continue;
+            const count = counts.get(day) || 0;
+            if (day === current)
+              pill(x + 1, y + 2, cw - 3, rh - 4, panel, line);
+            text(
+              String(i + 1),
+              x + 7,
+              y + 15,
+              small ? 14 : 16,
+              fg,
+              day === current ? 660 : 480,
+              cw - 8,
+            );
+            if (count) {
+              c.beginPath();
+              c.fillStyle = accent;
+              c.arc(x + 10, y + rh - 13, 2.5, 0, Math.PI * 2);
+              c.fill();
+              text(String(count), x + 18, y + rh - 13, 11, muted, 530, cw - 20);
+            }
+            const label = localDay(day).toLocaleDateString(undefined, {
+              month: "long",
+              day: "numeric",
+              year: "numeric",
+            });
+            hit(
+              {
+                label:
+                  label +
+                  " · " +
+                  count +
+                  (count === 1 ? " work item" : " work items"),
+                invoke: () => open(day),
+              },
+              x,
+              start,
+              cw,
+              end - start,
+            );
+          }
+          yy += 28 + Math.ceil((first + days.length) / 7) * rh + 8;
+          continue;
+        }
         if (e.diagram) {
           const diagram = e.diagram,
             height = diagramGeometry(column, diagram.branches.length).height;
@@ -1188,15 +1354,25 @@ export function Canvas({ view }: { view: CanvasView }) {
         width: w,
         height: h,
         camera,
-        angle: hiveAngle,
+        angle: hiveCamera.pose.angle,
+        elevation: hiveCamera.pose.elevation,
+        hiveBounds: bounds ?? undefined,
         night,
-        terrain: projected.current.length ? terrain : [],
+        terrain: bounds ? terrain : [],
         hive: comb,
         orbit: !entries.length && !view.hive,
       },
       buffer,
     );
     c.restore();
+    setPlotBounds((old) =>
+      old?.x === bounds?.x &&
+      old?.y === bounds?.y &&
+      old?.w === bounds?.w &&
+      old?.h === bounds?.h
+        ? old
+        : bounds,
+    );
     showControls(hits);
   }, [
     view,
@@ -1207,6 +1383,9 @@ export function Canvas({ view }: { view: CanvasView }) {
     introScroll,
     terrain,
     comb,
+    hiveCamera,
+    cameraTools,
+    panMode,
     receiptIndex,
     visibleRows,
     actionsOpen,
@@ -1288,7 +1467,7 @@ export function Canvas({ view }: { view: CanvasView }) {
           e.pointerType === "mouse" ||
           zoomed ||
           (e.target as Element).closest(
-            "input, textarea, select, .device-error",
+            "input, textarea, select, .device-error, .hive-plot",
           )
         ) {
           swipe.current = null;
@@ -1326,110 +1505,125 @@ export function Canvas({ view }: { view: CanvasView }) {
         swipe.current = null;
       }}
     >
-      <canvas
-        ref={canvas}
-        aria-hidden="true"
-        onClick={(e) => {
-          if (drag.current || !projected.current.length) return;
-          const bounds = e.currentTarget.getBoundingClientRect();
-          const cell = pickHive(
-            projected.current,
-            e.clientX - bounds.left,
-            e.clientY - bounds.top,
-          );
-          if (cell) view.entries?.[cell.bucket]?.action?.();
-        }}
-      />
-      <div className="sr" role="status" aria-live="polite">
-        {view.heading}. {view.subtitle}. {view.message}
-      </div>
-      <div className="sr">
-        <h1>{view.heading}</h1>
-        <p>{view.trail}</p>
-        {(view.receipt
-          ? view.entries?.slice(visibleRows.from, visibleRows.to)
-          : view.entries
-        )?.map((e, i) => (
-          <p key={i}>
-            {e.title}. {e.detail}
-            {e.diagram
-              ? " " +
-                e.diagram.branches
-                  .map((b) => b.label + " " + branchCount(e.diagram!, b))
-                  .join(", ")
-              : ""}
-          </p>
-        ))}
-      </div>
-      {controls.map((a, i) => (
-        <button
-          className="hit"
-          key={a.label + i}
-          aria-label={a.label}
-          aria-current={a.currentStep ? "step" : undefined}
-          aria-expanded={a.expanded}
-          aria-haspopup={a.expanded === undefined ? undefined : "menu"}
-          title={a.label}
-          style={rectStyle(a)}
-          disabled={a.disabled}
-          onFocus={() => focus(a.label)}
-          onBlur={() => focus("")}
-          onClick={(e) => {
-            if (e.detail === 0 || !drag.current) a.invoke();
-            drag.current = false;
-          }}
-        >
-          {a.label}
-        </button>
-      ))}
-      {hasComposer && (
-        <input
-          ref={input}
-          className="compose"
-          data-command={command ? command.label : undefined}
-          onFocus={() => focus("")}
-          aria-label={
-            command
-              ? command.purpose === "filter"
-                ? command.label + " filter value"
-                : command.label + " feedback note"
-              : "Ask the agent"
-          }
-          placeholder={
-            command
-              ? command.purpose === "filter"
-                ? "Enter value…"
-                : "Add a note…"
-              : undefined
-          }
-          readOnly={command?.busy}
-          maxLength={command ? 1000 : undefined}
-          autoComplete="off"
-          style={{
-            ...rectStyle(askRect),
-            ...(command ? { color: night ? "#f0ece7" : "#272322" } : {}),
-          }}
-          value={command ? annotation : draft}
-          onChange={(e) =>
-            command ? setAnnotation(e.target.value) : write(e.target.value)
-          }
-          onKeyDown={(e) => {
-            if (command && e.key === "Escape") {
-              e.preventDefault();
-              if (!command.busy) command.cancel();
-              return;
-            }
-            if (e.key === "Enter" && !e.nativeEvent.isComposing) {
-              e.preventDefault();
-              send();
-            }
+      <canvas ref={canvas} aria-hidden="true" />
+      {plotBounds && view.hive && !failure && (
+        <HivePlot
+          key={view.key}
+          plot={plotBounds}
+          camera={hiveCamera}
+          pan={panMode}
+          pick={(point) => !!cellAt(point)}
+          open={(point) => {
+            const cell = cellAt(point);
+            if (!cell) return;
+            if (view.hiveMap) view.hiveMap.open(cell.memberId);
+            else view.entries?.[cell.bucket]?.action?.();
           }}
         />
       )}
+      {!failure && (
+        <>
+          <div className="sr" role="status" aria-live="polite">
+            {view.heading}. {view.subtitle}. {view.message}
+          </div>
+          <div className="sr">
+            <h1>{view.heading}</h1>
+            <p>{view.trail}</p>
+            {(view.receipt
+              ? view.entries?.slice(visibleRows.from, visibleRows.to)
+              : view.entries
+            )?.map((e, i) => (
+              <p key={i}>
+                {e.title}. {e.detail}
+                {e.diagram
+                  ? " " +
+                    e.diagram.branches
+                      .map((b) => b.label + " " + branchCount(e.diagram!, b))
+                      .join(", ")
+                  : ""}
+              </p>
+            ))}
+          </div>
+          {controls.map((a, i) => (
+            <button
+              className="hit"
+              key={a.label + i}
+              aria-label={a.label}
+              aria-current={a.currentStep ? "step" : undefined}
+              aria-expanded={a.expanded}
+              aria-haspopup={a.expanded === undefined ? undefined : "menu"}
+              title={a.label}
+              style={rectStyle(a)}
+              disabled={a.disabled}
+              onFocus={() => focus(a.label)}
+              onBlur={() => focus("")}
+              onClick={(e) => {
+                if (e.detail === 0 || !drag.current) a.invoke();
+                drag.current = false;
+              }}
+            >
+              {a.label}
+            </button>
+          ))}
+          {hasComposer && (
+            <input
+              ref={input}
+              className="compose"
+              data-command={command ? command.label : undefined}
+              onFocus={() => focus("")}
+              aria-label={
+                command
+                  ? command.purpose === "filter"
+                    ? command.label + " filter value"
+                    : command.label + " feedback note"
+                  : "Ask the agent"
+              }
+              placeholder={
+                command
+                  ? command.purpose === "filter"
+                    ? "Enter value…"
+                    : "Add a note…"
+                  : undefined
+              }
+              readOnly={command?.busy}
+              maxLength={command ? 1000 : undefined}
+              autoComplete="off"
+              style={{
+                ...rectStyle(askRect),
+                ...(command ? { color: night ? "#f0ece7" : "#272322" } : {}),
+              }}
+              value={command ? annotation : draft}
+              onChange={(e) =>
+                command ? setAnnotation(e.target.value) : write(e.target.value)
+              }
+              onKeyDown={(e) => {
+                if (command && e.key === "Escape") {
+                  e.preventDefault();
+                  if (!command.busy) command.cancel();
+                  return;
+                }
+                if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                  e.preventDefault();
+                  send();
+                }
+              }}
+            />
+          )}
+        </>
+      )}
       {failure && (
-        <div className="device-error" role="alert">
-          {failure}
-        </div>
+        <section className="device-error meli-graphics-status" role="alert">
+          <h1>
+            {failure === "disconnected"
+              ? "Reconnecting graphics"
+              : "This device can’t display Meli"}
+          </h1>
+          <p>
+            {failure === "disconnected"
+              ? "Meli will restore the canvas when your graphics device reconnects."
+              : "Meli needs WebGL 2 to draw the Hive. Enable graphics acceleration in your browser and reload, or open Meli on another device."}
+          </p>
+        </section>
       )}
     </div>
   );

@@ -20,9 +20,10 @@ mutation calendarEvent createCalendarEvent {
     location     string
     notes        string
     recurrence   string
+    workId       string
   }
   insert {
-    accept { title, startsAt, endsAt, location, notes, recurrence }
+    accept { title, startsAt, endsAt, location, notes, recurrence, workId }
     stamp {
       id:          args.eventId
       ownerUserId: actor.userId

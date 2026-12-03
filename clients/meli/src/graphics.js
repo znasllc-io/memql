@@ -1,4 +1,5 @@
 import { markCompositor, sporadicMark } from "./markMotion.js";
+import { hiveSurface } from "./hiveSurface.js";
 import { hiveElevation, layoutHive } from "./hiveGeometry.js";
 
 // WebGL draws the paper, work cells and agent. The transparent glyph atlas
@@ -9,7 +10,16 @@ export function graphics(canvas) {
     antialias: true,
     powerPreference: "low-power",
   });
-  if (!gl) throw Error("WebGL 2 is unavailable in this browser.");
+  if (!gl || !gl.getContextAttributes()?.depth)
+    throw Error("WebGL 2 with a depth buffer is required.");
+  const dimensions = gl.getParameter(gl.MAX_VIEWPORT_DIMS);
+  const maxSurfaceSize = Math.min(
+    gl.getParameter(gl.MAX_TEXTURE_SIZE),
+    gl.getParameter(gl.MAX_RENDERBUFFER_SIZE),
+    ...dimensions,
+  );
+  if (!(maxSurfaceSize >= 1024))
+    throw Error("A graphics surface of at least 1024 pixels is required.");
   function program(vs, fs) {
     const shader = (type, source) => {
       const sh = gl.createShader(type);
@@ -20,11 +30,15 @@ export function graphics(canvas) {
       return sh;
     };
     const p = gl.createProgram();
-    gl.attachShader(p, shader(gl.VERTEX_SHADER, vs));
-    gl.attachShader(p, shader(gl.FRAGMENT_SHADER, fs));
+    const a = shader(gl.VERTEX_SHADER, vs),
+      b = shader(gl.FRAGMENT_SHADER, fs);
+    gl.attachShader(p, a);
+    gl.attachShader(p, b);
     gl.linkProgram(p);
     if (!gl.getProgramParameter(p, gl.LINK_STATUS))
       throw Error(gl.getProgramInfoLog(p));
+    gl.deleteShader(a);
+    gl.deleteShader(b);
     return p;
   }
   const quadVS = `#version 300 es
@@ -56,111 +70,7 @@ color=vec4(ink,1.);}`,
     );
   }
   const bgU = uniforms(bg, ["size", "center", "scale", "night"]);
-  const histGPU = program(
-    `#version 300 es
-layout(location=0) in vec3 position;layout(location=1) in vec4 tint;uniform vec2 canvasSize,origin;uniform float scale,az,el,lineOffset;out vec4 color;
-void main(){float x=cos(az)*position.x+sin(az)*position.z;float z=-sin(az)*position.x+cos(az)*position.z;float y=cos(el)*position.y-sin(el)*z;float d=sin(el)*position.y+cos(el)*z;float f=4.8/(4.8-.37*d);
-vec2 px=origin+vec2(x,-y)*scale*f;gl_Position=vec4(2.*px.x/canvasSize.x-1.,1.-2.*px.y/canvasSize.y,-d*.23-lineOffset,1.);
-color=tint;}`,
-    `#version 300 es
-precision highp float;in vec4 color;uniform float opacity;out vec4 outColor;void main(){outColor=vec4(color.rgb,color.a*opacity);}`,
-  );
-  const hLoc = Object.fromEntries(
-    ["canvasSize", "origin", "scale", "az", "el", "lineOffset", "opacity"].map(
-      (k) => [k, gl.getUniformLocation(histGPU, k)],
-    ),
-  );
-  function makeHistorySurface() {
-    const vao = gl.createVertexArray(),
-      buffer = gl.createBuffer();
-    gl.bindVertexArray(vao);
-    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
-    gl.enableVertexAttribArray(0);
-    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 28, 0);
-    gl.enableVertexAttribArray(1);
-    gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 28, 12);
-    gl.bindVertexArray(null);
-    return { vao, buffer };
-  }
-  const histSurface = makeHistorySurface();
-  let histRanges = [];
-  function uploadHive(hive, night) {
-    const triangles = [],
-      outlines = [];
-    function triangle(a, b, c, color) {
-      triangles.push(...a, ...color, ...b, ...color, ...c, ...color);
-    }
-    function line(a, b, color) {
-      outlines.push(...a, ...color, ...b, ...color);
-    }
-    const neutral = night ? [0.78, 0.76, 0.7] : [0.22, 0.2, 0.17];
-    const paper = night ? [0.18, 0.17, 0.15] : [0.92, 0.89, 0.83];
-    const active = night ? [0.69, 0.72, 0.82] : [0.28, 0.32, 0.44];
-    const attention = night ? [0.92, 0.6, 0.47] : [0.55, 0.24, 0.17];
-    const blend = (a, b, weight) =>
-      a.map((v, i) => v * (1 - weight) + b[i] * weight);
-    for (const cell of hive.cells) {
-      const { top, base, inner, status, center } = cell;
-      const tint = status === 2 ? attention : status === 1 ? active : neutral;
-      const rim = [...blend(paper, tint, 0.12), 1];
-      const floor = [...blend(paper, tint, status === 2 ? 0.31 : 0.1), 1];
-      for (let k = 0; k < 6; k++) {
-        const next = (k + 1) % 6;
-        const wall = [
-          ...paper.map(
-            (v) => v * (0.76 + 0.16 * Math.cos(k + cell.bucket * 0.25)),
-          ),
-          1,
-        ];
-        triangle(top[k], base[k], base[next], wall);
-        triangle(top[k], base[next], top[next], wall);
-        triangle(top[k], inner[k], inner[next], rim);
-        triangle(top[k], inner[next], top[next], rim);
-        triangle(center, inner[k], inner[next], floor);
-        if ((status !== 2 && status !== -1) || k !== 0)
-          line(top[k], top[next], [...tint, 0.86]);
-        line(inner[k], inner[next], [...tint, status === 2 ? 0.87 : 0.38]);
-      }
-      if (status === 0) {
-        for (let k = 1; k <= 4; k++)
-          line(
-            blend(inner[0], inner[2], k / 5),
-            blend(inner[5], inner[3], k / 5),
-            [...neutral, 0.32],
-          );
-      } else if (status === 1) {
-        line(blend(inner[3], center, 0.28), blend(inner[0], center, 0.28), [
-          ...active,
-          1,
-        ]);
-      }
-    }
-    const data = new Float32Array(triangles.length + outlines.length);
-    data.set(triangles);
-    data.set(outlines, triangles.length);
-    gl.bindBuffer(gl.ARRAY_BUFFER, histSurface.buffer);
-    gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
-    histRanges = [
-      [gl.TRIANGLES, 0, triangles.length / 7],
-      [gl.LINES, triangles.length / 7, outlines.length / 7],
-    ];
-  }
-
-  function drawHive(camera, angle, opacity) {
-    gl.bindVertexArray(histSurface.vao);
-    gl.uniform2f(hLoc.origin, camera.centerX, camera.centerY);
-    gl.uniform1f(hLoc.scale, camera.scale);
-    gl.uniform1f(hLoc.az, angle);
-    gl.uniform1f(hLoc.el, hiveElevation);
-    gl.uniform1f(hLoc.opacity, opacity);
-    gl.clear(gl.DEPTH_BUFFER_BIT);
-    for (const [mode, offset, count] of histRanges) {
-      // Lift the ink a fraction of the cell depth so all strokes remain
-      // visible on the uneven floor without showing through adjacent cells.
-      gl.uniform1f(hLoc.lineOffset, mode === gl.LINES ? 0.003 : 0);
-      if (count) gl.drawArrays(mode, offset, count);
-    }
-  }
+  const surface = hiveSurface(gl, program);
   const agentMark = program(
     quadVS,
     `#version 300 es
@@ -228,15 +138,19 @@ void main(){
   let glyphs = null,
     frame = 0,
     changed = true,
-    previousKey = "",
+    previousLayout = null,
+    previousTerrain = null,
     start = 0;
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
   let state;
   let markLift = 0;
-  const stopMark = sporadicMark((amount) => {
-    markLift = amount;
-    repaint();
-  }, () => !!state?.productMark && !state.activity);
+  const stopMark = sporadicMark(
+    (amount) => {
+      markLift = amount;
+      repaint();
+    },
+    () => !!state?.productMark && !state.activity,
+  );
   let agentStarted = 0;
   function paint(now) {
     frame = 0;
@@ -256,14 +170,31 @@ void main(){
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     let transition = false;
     if (terrain.length) {
-      gl.useProgram(histGPU);
-      gl.uniform2f(hLoc.canvasSize, w, h);
+      const rect = state.hiveBounds ?? { x: 0, y: 0, w, h };
+      const sx = canvas.width / w,
+        sy = canvas.height / h;
+      gl.enable(gl.SCISSOR_TEST);
+      gl.scissor(
+        Math.floor(rect.x * sx),
+        Math.floor((h - rect.y - rect.h) * sy),
+        Math.ceil(rect.w * sx),
+        Math.ceil(rect.h * sy),
+      );
+      gl.clear(gl.DEPTH_BUFFER_BIT);
       gl.enable(gl.DEPTH_TEST);
       gl.depthFunc(gl.LEQUAL);
       gl.enable(gl.POLYGON_OFFSET_FILL);
       gl.polygonOffset(1, 1);
       const progress = reduced.matches ? 1 : Math.min(1, (now - start) / 350);
-      drawHive(state.camera, angle, Math.max(0, progress));
+      surface.draw(
+        state.camera,
+        angle,
+        state.elevation ?? hiveElevation,
+        rect,
+        state,
+        Math.max(0, progress),
+      );
+      gl.disable(gl.SCISSOR_TEST);
       transition = progress < 1;
       gl.disable(gl.POLYGON_OFFSET_FILL);
       gl.disable(gl.DEPTH_TEST);
@@ -287,7 +218,12 @@ void main(){
     gl.useProgram(blit);
     const mark = state.productMark;
     gl.uniform2f(compositor.canvasSize, w, h);
-    gl.uniform3f(compositor.markBox, mark?.x ?? 0, mark?.y ?? 0, mark?.size ?? 0);
+    gl.uniform3f(
+      compositor.markBox,
+      mark?.x ?? 0,
+      mark?.y ?? 0,
+      mark?.size ?? 0,
+    );
     gl.uniform1f(compositor.markLift, state.activity ? 0 : markLift);
     gl.bindTexture(gl.TEXTURE_2D, tex);
     if (changed && glyphs) {
@@ -312,15 +248,24 @@ void main(){
   document.addEventListener("visibilitychange", repaint);
   reduced.addEventListener("change", repaint);
   return {
+    maxSurfaceSize,
+    moveHive(camera, angle, elevation) {
+      if (!state) return;
+      state = { ...state, camera, angle, elevation };
+      repaint();
+    },
     draw(next, glyphCanvas) {
       if (next.activity !== state?.activity) agentStarted = performance.now();
       state = next;
       glyphs = glyphCanvas;
       changed = true;
-      const key = JSON.stringify([next.key, next.night, next.terrain]);
-      if (key !== previousKey) {
-        previousKey = key;
-        uploadHive(next.hive ?? layoutHive(next.terrain), next.night);
+      if (
+        next.hive !== previousLayout ||
+        (!next.hive && next.terrain !== previousTerrain)
+      ) {
+        previousLayout = next.hive;
+        previousTerrain = next.terrain;
+        surface.upload(next.hive ?? layoutHive(next.terrain));
         start = performance.now();
       }
       repaint();
@@ -330,9 +275,8 @@ void main(){
       cancelAnimationFrame(frame);
       document.removeEventListener("visibilitychange", repaint);
       reduced.removeEventListener("change", repaint);
-      for (const p of [bg, blit, histGPU, agentMark]) gl.deleteProgram(p);
-      gl.deleteBuffer(histSurface.buffer);
-      gl.deleteVertexArray(histSurface.vao);
+      for (const p of [bg, blit, agentMark]) gl.deleteProgram(p);
+      surface.dispose();
       gl.deleteTexture(tex);
     },
   };

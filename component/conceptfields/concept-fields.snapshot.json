@@ -731,7 +731,8 @@
         "recurrence",
         "source",
         "startsAt",
-        "title"
+        "title",
+        "workId"
       ],
       "required": [
         "ownerUserId",
@@ -10718,6 +10719,7 @@
         "input",
         "origin",
         "ownerUserId",
+        "parentRunId",
         "requestFingerprint",
         "requestedVia",
         "responsibilityId",

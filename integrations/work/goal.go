@@ -61,6 +61,18 @@ func isTerminalRunStatus(s string) bool {
 	return false
 }
 
+// Only the executing run or the internal caller can name the parent. A
+// user-supplied argument cannot promote or hide a goal in the work history.
+func delegatingRun(ctx context.Context, parent string) string {
+	if parent != "" {
+		return parent
+	}
+	if run, ok := common.RunFromContext(ctx); ok && run.IsRun() {
+		return run.RunId
+	}
+	return ""
+}
+
 // handleCreateGoal opens a goal, opens its first run in `compiling`, and
 // dispatches compile.
 //
@@ -135,7 +147,9 @@ func (i *Integration) handleCreateGoal(ctx context.Context, args map[string]any,
 	if err := i.enrollHumanGoal(ctx, goalId, owner); err != nil {
 		return nil, err
 	}
+	parent := delegatingRun(ctx, "")
 	if err := st.createGoalRow(ctx, goalSeed{
+		ParentRunID:  parent,
 		GoalId:       goalId,
 		Statement:    statement,
 		Origin:       "user",
@@ -158,6 +172,7 @@ func (i *Integration) handleCreateGoal(ctx context.Context, args map[string]any,
 	// path that needs it being the one path that forgets.
 	runCtx := ownerActor(ctx, owner)
 	if err := st.createRunRow(runCtx, runSeed{
+		ParentRunID:        parent,
 		Spine:              spine.Map(),
 		ExecutionAuthority: authority,
 		RunId:              runId,

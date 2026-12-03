@@ -1,5 +1,12 @@
 import type { HistoryCache } from "./runtime/history";
-import { History } from "./runtime/history";
+import {
+  SuggestedWork,
+  suggestionRequestId,
+  useWorkSuggestions,
+} from "./Suggestions";
+import { History, type HiveGoal } from "./runtime/history";
+import { WorkCalendar, CalendarItem, ScheduleWork } from "./WorkCalendar";
+import { dayKey } from "./calendar";
 import { createRoot } from "react-dom/client";
 import {
   useEffect,
@@ -82,7 +89,10 @@ function Workspace() {
     pipelines = useFeed("pipelines", scope.readable.includes("app:pipelines"));
   const appManifests = scope.apps,
     signOut = () => authSource.logout();
-  const historyCache = useMemo<HistoryCache>(() => new Map(), [accessEpoch]);
+  const historyCache = useMemo<HistoryCache>(
+    () => ({ pages: new Map(), maps: new Map() }),
+    [accessEpoch],
+  );
   const [manual, setManual] = useState<Tool[]>([]),
     [manualError, setManualError] = useState(""),
     [note, setNote] = useState(""),
@@ -90,6 +100,11 @@ function Workspace() {
   const [start] = useState<Place>(() => ({ type: "time", path: [] })),
     journey = useJourney(start),
     { place } = journey;
+  const suggestions = useWorkSuggestions(
+    request,
+    historyAllowed &&
+      (place.type === "session" || place.type === "suggestions"),
+  );
   const alive = useRef(true),
     op = useRef<AbortController | null>(null),
     current = useRef(place);
@@ -214,6 +229,20 @@ function Workspace() {
   const allApps = new Map(appManifests.map((a) => [a.id, a.name]));
   for (const t of manual)
     if (!allApps.has(t.app)) allApps.set(t.app, title(t.app));
+  const calendarAllowed = scope.readable.includes("app:calendar");
+  const canSchedule =
+    calendarAllowed &&
+    manual.some(
+      (t) =>
+        t.app === "calendar" &&
+        ((t.name === "createCalendarEvent" && t.kind === "mutation") ||
+          (t.name === "calendarCreate" && t.kind === "tool")),
+    );
+  const openCell = (row: HiveGoal) => {
+    if (historyAllowed && (row.session || row.run))
+      push({ type: "session", id: row.session, run: row.run, goalId: row.id });
+    else push({ type: "goal", row });
+  };
   const appFor = (app?: string) => (app && allApps.has(app) ? app : undefined);
   const activeTurn = state.turns.at(-1),
     agentApp = activeTurn?.activity
@@ -238,9 +267,9 @@ function Workspace() {
       journey.push({ ...next, receiptId });
     else journey.push(next);
   }
-  function fresh(app?: string) {
+  function fresh(app?: string, draftSeed?: string) {
     session.newConversation();
-    push({ type: "session", context: app });
+    push({ type: "session", context: app, draftSeed });
   }
   const ledger = useMemo(
       () => runs.snapshot.rows.map(runFromRow),
@@ -643,6 +672,7 @@ function Workspace() {
     ).length;
   const base: CanvasView = {
     key: place.type + journey.index,
+    draftSeed: place.type === "session" ? place.draftSeed : undefined,
     position: journey.position,
     heading: "",
     activity:
@@ -675,8 +705,28 @@ function Workspace() {
         label: "Today’s work",
         invoke: () => push({ type: "time", path: today() }),
       },
-      { label: "All work", invoke: () => push({ type: "time", path: [] }) },
+      { label: "Your Hive", invoke: () => push({ type: "time", path: [] }) },
+      ...(calendarAllowed
+        ? [
+            {
+              label: "Work calendar",
+              invoke: () =>
+                push({
+                  type: "calendar",
+                  month: dayKey(new Date()).slice(0, 7),
+                }),
+            },
+          ]
+        : []),
       { label: "Available apps", invoke: () => push({ type: "apps" }) },
+      ...(historyAllowed
+        ? [
+            {
+              label: "Suggested work",
+              invoke: () => push({ type: "suggestions" }),
+            },
+          ]
+        : []),
       ...(historyAllowed
         ? [{ label: "Start session", invoke: () => fresh() }]
         : []),
@@ -893,6 +943,41 @@ function Workspace() {
       />
     );
   }
+  if (place.type === "suggestions")
+    return (
+      <SuggestedWork
+        view={base}
+        store={suggestions}
+        selection={place.selection}
+        canWork={historyAllowed && !state.busy}
+        open={(id) => push({ type: "suggestions", selection: id })}
+        schedule={
+          canSchedule
+            ? (s) =>
+                push({
+                  type: "schedule",
+                  name: s.title,
+                  notes: s.prompt,
+                  startsAt: s.suggestedFor,
+                  suggestionId: s.id,
+                })
+            : undefined
+        }
+        start={async (s) => {
+          if (!historyAllowed || session.getSnapshot().busy)
+            throw Error("Wait for the current request to finish.");
+          const id = await suggestionRequestId(s.id);
+          if (current.current !== place || !alive.current) return;
+          session.newConversation();
+          if (
+            !session.send(s.prompt, null, id, () => void suggestions.used(s.id))
+          )
+            throw Error("Meli could not start this work.");
+          activeSubmission.current = id;
+          push({ type: "session", receiptId: "suggestion/" + s.id });
+        }}
+      />
+    );
   if (catalog) {
     const startHere =
       place.type === "context" && historyAllowed && allApps.has(place.app)
@@ -909,54 +994,92 @@ function Workspace() {
       />
     );
   }
+  if (
+    place.type === "calendar" ||
+    place.type === "event" ||
+    place.type === "schedule"
+  ) {
+    if (!calendarAllowed || (place.type === "schedule" && !canSchedule))
+      return (
+        <Canvas
+          view={{
+            ...base,
+            heading: "Calendar unavailable",
+            subtitle: "You do not have access to this calendar action.",
+          }}
+        />
+      );
+    if (place.type === "calendar")
+      return (
+        <WorkCalendar
+          key={place.day || place.month}
+          place={place}
+          view={base}
+          request={request}
+          push={push}
+          canSchedule={canSchedule}
+          hasWork={workAllowed}
+          open={openCell}
+        />
+      );
+    if (place.type === "event")
+      return (
+        <CalendarItem
+          row={place.row}
+          view={base}
+          push={push}
+          request={request}
+          open={workAllowed ? openCell : undefined}
+          startWork={
+            historyAllowed ? (draft) => fresh("calendar", draft) : undefined
+          }
+        />
+      );
+    return (
+      <ScheduleWork
+        key={base.key}
+        place={place}
+        view={base}
+        client={client}
+        onScheduled={suggestions.used}
+        saved={(day) =>
+          journey.replace(place, { type: "calendar", month: day.slice(0, 7), day })
+        }
+      />
+    );
+  }
   if (place.type === "time")
     return (
       <History
-        key={place.path.join("/") + "/" + !!place.byHour}
+        key={JSON.stringify([place.path, !!place.byHour, !!place.allCells])}
         request={request}
         cache={historyCache}
         place={place}
         view={base}
         push={push}
-        open={(row) => {
-          if (
-            row.kind === "worker" ||
-            row.kind === "platform" ||
-            (!row.run && !row.session && row.kind !== "pipeline")
-          )
-            push({ type: "activity", row });
-          else if (row.kind === "pipeline")
-            push({
-              type: "session",
-              context: "pipelines",
-              subject: "pipeline/" + row.id,
-              run: row.run,
-            });
-          else openWork(row);
-        }}
+        startGoal={historyAllowed ? () => fresh() : undefined}
+        calendarAllowed={calendarAllowed}
+        canSchedule={canSchedule}
+        open={openCell}
       />
     );
-  if (place.type === "activity")
+  if (place.type === "goal")
     return (
       <Canvas
         view={{
           ...base,
           heading: place.row.name,
-          trail: place.row.context,
+          trail: "Hive   ›   Work cell",
           entries: [
             {
-              title:
-                place.row.kind === "platform"
-                  ? "Scheduled cluster activity"
-                  : "Recorded " + title(place.row.kind) + " activity",
-              kind: "section",
+              title: "Work status",
+              detail: title(place.row.state) || "Unknown",
+              status: place.row.status,
             },
             {
-              title: "Time",
+              title: "Started",
               detail: new Date(place.row.date).toLocaleString(),
             },
-            { title: "Status", detail: place.row.state || "Recorded" },
-            { title: "Record", detail: place.row.id },
           ],
           ask: undefined,
           voice: undefined,
@@ -1082,13 +1205,21 @@ function Workspace() {
     (a) => ids.some((id) => sameRow(id, a.runId)) && isGoalExecutionApproval(a),
   );
   const question = activeTurn?.question;
+  const goalTurn = place.goalId
+    ? [...state.turns]
+        .reverse()
+        .find((turn) => sameRow(turn.goalId || "", place.goalId!))
+    : undefined;
   return (
     <>
       <Canvas
         view={{
           ...base,
           receipt: groups.length
-            ? { anchor: groups.at(-1)!.key, passive: true }
+            ? {
+                anchor: goalTurn ? "turn-" + goalTurn.id : groups.at(-1)!.key,
+                passive: true,
+              }
             : undefined,
           heading:
             subject?.title ||
@@ -1113,6 +1244,18 @@ function Workspace() {
                   {
                     label: allApps.get(context) ?? title(context),
                     invoke: () => push({ type: "context", app: context }),
+                  },
+                ]
+              : []),
+            ...(suggestions.feed?.enabled &&
+            suggestions.feed.suggestions.length &&
+            !question &&
+            !reviews.length
+              ? [
+                  {
+                    label:
+                      "Suggested work · " + suggestions.feed.suggestions.length,
+                    invoke: () => push({ type: "suggestions" }),
                   },
                 ]
               : []),

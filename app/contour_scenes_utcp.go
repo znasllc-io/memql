@@ -79,6 +79,9 @@ func contourDigest(data []byte) string { sum := sha256.Sum256(data); return hex.
 
 func (a *App) registerMeliRoutes(mux *http.ServeMux) {
 	a.registerMeliHistoryRoutes(mux)
+	mux.HandleFunc("GET /meli/suggestions", a.meliSuggestions)
+	mux.HandleFunc("PATCH /meli/suggestions/preferences", a.meliSuggestions)
+	mux.HandleFunc("POST /meli/suggestions/{id}/{action}", a.meliSuggestions)
 	mux.HandleFunc("GET /meli/apps", a.meliApps)
 	mux.HandleFunc("POST /meli/investigations", a.contourInvestigation)
 	mux.HandleFunc("GET /meli/scenes/{shape}", a.contourSceneRequest)

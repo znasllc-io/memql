@@ -1,0 +1,291 @@
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { webcrypto } from "node:crypto";
+import { History } from "../src/runtime/history";
+import { CalendarItem, WorkCalendar, ScheduleWork } from "../src/WorkCalendar";
+import type { MeliClient } from "../src/runtime/client";
+import type { CanvasView } from "../src/Canvas";
+import { Journey, type Place } from "../src/navigation";
+import {
+  dayKey,
+  eventTouchesDay,
+  localDay,
+  monthGridDays,
+  readCalendar,
+  shiftMonth,
+} from "../src/calendar";
+let surface: CanvasView;
+vi.mock("../src/Canvas", () => ({
+  Canvas: ({ view }: { view: CanvasView }) => {
+    surface = view;
+    return null;
+  },
+}));
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+const base = { key: "test", heading: "" };
+const date = "2027-02-08T09:45:00",
+  end = "2027-02-08T10:45:00";
+const event = {
+  id: "event-a/occurrence",
+  eventId: "event-a",
+  kind: "event" as const,
+  name: "Release review",
+  date: new Date(date).toISOString(),
+  endsAt: new Date(end).toISOString(),
+  state: "scheduled",
+  status: 3,
+  allDay: false,
+  context: "Calendar",
+  location: "Design room",
+  notes: "Check the artifacts",
+};
+const calendar = { unit: "occurrence", rows: [event], cursor: "" };
+const history = { unit: "goal", rows: [], cursor: "", buckets: [] };
+const action = (label: string) =>
+  surface.actions!.find((a) => a.label === label)!;
+describe("Meli work calendar", () => {
+  it("navigates month and day on the canvas and opens a real scheduled cell with its time and notes", async () => {
+    const push = vi.fn(),
+      start = vi.fn();
+    const request = vi.fn(async (path: string) =>
+      path.startsWith("/meli/calendar") ? calendar : history,
+    );
+    const { unmount } = render(
+      <WorkCalendar
+        place={{ type: "calendar", month: "2027-02" }}
+        request={request}
+        view={base}
+        hasWork
+        canSchedule
+        push={push}
+        open={vi.fn()}
+      />,
+    );
+    await waitFor(() =>
+      expect(surface.entries![0]!.calendar!.counts.get("2027-02-08")).toBe(1),
+    );
+    surface.entries![0]!.calendar!.open("2027-02-08");
+    expect(push).toHaveBeenCalledWith({
+      type: "calendar",
+      month: "2027-02",
+      day: "2027-02-08",
+    });
+    action("Next month").invoke();
+    expect(push).toHaveBeenCalledWith({ type: "calendar", month: "2027-03" });
+    unmount();
+    const detail = render(
+      <WorkCalendar
+        place={{ type: "calendar", month: "2027-02", day: "2027-02-08" }}
+        request={request}
+        view={base}
+        hasWork
+        canSchedule
+        push={push}
+        open={vi.fn()}
+      />,
+    );
+    await waitFor(() =>
+      expect(surface.entries?.[0]?.title).toBe("Release review"),
+    );
+    surface.entries![0]!.action!();
+    expect(push).toHaveBeenCalledWith({
+      type: "event",
+      row: expect.objectContaining({ id: event.id }),
+    });
+    detail.unmount();
+    render(
+      <CalendarItem row={event} view={base} push={push} startWork={start} />,
+    );
+    expect(surface.entries).toContainEqual({
+      title: "Notes",
+      detail: event.notes,
+    });
+    action("Start related work").invoke();
+    expect(start).toHaveBeenCalledWith(expect.stringContaining(event.notes));
+  });
+  it("adds upcoming appointments to the Hive without mixing in past events or duplicating work-linked appointments", async () => {
+    const request = vi.fn(async (path: string) =>
+      path.startsWith("/meli/calendar")
+        ? {
+            ...calendar,
+            rows: [
+              event,
+              { ...event, id: "old", state: "past" },
+              { ...event, id: "linked", workId: "v1:work:goal:g" },
+            ],
+          }
+        : history,
+    );
+    const push = vi.fn();
+    render(
+      <History
+        place={{ type: "time", path: [], allCells: true }}
+        request={request}
+        view={base}
+        cache={{ pages: new Map(), maps: new Map() }}
+        open={vi.fn()}
+        push={push}
+        calendarAllowed
+        canSchedule
+      />,
+    );
+    await waitFor(() =>
+      expect(surface.hiveMap?.items).toEqual([
+        { hiveKind: "cell", key: event.id, status: 3 },
+      ]),
+    );
+    expect(surface.subtitle).toBe("1 work cell");
+    surface.hiveMap!.open(event.id);
+    expect(push).toHaveBeenCalledWith({
+      type: "event",
+      row: expect.objectContaining({ id: event.id }),
+    });
+    action("Schedule work").invoke();
+    expect(push).toHaveBeenCalledWith({ type: "schedule", day: undefined });
+  });
+  it("keeps suggested notes editable, saves the confirmed appointment once, and acknowledges it only after success", async () => {
+    vi.stubGlobal("crypto", webcrypto);
+    const read = vi
+      .fn()
+      .mockRejectedValueOnce(Error("offline"))
+      .mockResolvedValueOnce({ rows: [{ id: "event" }] });
+    const saved = vi.fn(),
+      used = vi.fn();
+    render(
+      <ScheduleWork
+        place={{
+          type: "schedule",
+          name: "Review pipeline",
+          notes: "Original notes",
+          suggestionId: "s2",
+          startsAt: new Date(date).toISOString(),
+        }}
+        view={base}
+        client={{ read } as unknown as MeliClient}
+        saved={saved}
+        onScheduled={used}
+      />,
+    );
+    expect(read).not.toHaveBeenCalled();
+    act(() => surface.entries!.find((e) => e.title === "Notes")!.action!());
+    fireEvent.change(screen.getByLabelText("Notes", { selector: "textarea" }), {
+      target: { value: "Review only the failed test" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    await act(async () => action("Save to calendar").invoke());
+    await waitFor(() => expect(surface.message).toBe("offline"));
+    expect(used).not.toHaveBeenCalled();
+    expect(saved).not.toHaveBeenCalled();
+    await act(async () => action("Save to calendar").invoke());
+    await waitFor(() => expect(used).toHaveBeenCalledWith("s2"));
+    expect(saved).toHaveBeenCalledWith("2027-02-08");
+    expect(read.mock.calls[0]).toEqual(read.mock.calls[1]);
+    expect(read.mock.calls[1]![1]).toMatchObject({
+      title: "Review pipeline",
+      notes: "Review only the failed test",
+      startsAt: new Date(date).toISOString(),
+    });
+  });
+  it("restores an ordinary draft on Back and retries an ambiguous save under its original event ID", async () => {
+    const launch: Place = { type: "time", path: [] };
+    const editor: Extract<Place, { type: "schedule" }> = {
+      type: "schedule",
+      startsAt: date,
+    };
+    const trail = new Journey(launch);
+    trail.push(editor);
+    const next: Place = {
+      type: "calendar",
+      month: "2027-02",
+      day: "2027-02-08",
+    };
+    const save = vi.fn(() => trail.replace(editor, next));
+    let fail!: (e: Error) => void;
+    let succeed!: (value: unknown) => void;
+    const read = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise((_, no) => {
+            fail = no;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((yes) => {
+            succeed = yes;
+          }),
+      );
+    const mount = () =>
+      render(
+        <ScheduleWork
+          place={editor}
+          view={{ ...base, position: trail.positions[1] }}
+          saved={save}
+          client={{ read } as unknown as MeliClient}
+        />,
+      );
+    let ui = mount();
+    act(() =>
+      surface.entries!.find((e) => e.title === "Work title")!.action!(),
+    );
+    fireEvent.change(screen.getByRole("textbox", { name: "Work title" }), {
+      target: { value: "Release review" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    act(() => action("Save to calendar").invoke());
+    ui.unmount();
+    trail.at(0);
+    trail.at(1);
+    ui = mount();
+    expect(action("Save to calendar").disabled).toBe(true);
+    act(() => action("Save to calendar").invoke());
+    expect(read).toHaveBeenCalledTimes(1);
+    await act(async () => fail(Error("Connection interrupted")));
+    expect(surface.message).toBe("Connection interrupted");
+    expect(surface.entries!.find((e) => e.title === "Work title")?.detail).toBe(
+      "Release review",
+    );
+    act(() => action("Save to calendar").invoke());
+    expect(read.mock.calls[0]).toEqual(read.mock.calls[1]);
+    ui.unmount();
+    trail.at(0);
+    await act(async () => succeed({ rows: [{ id: "saved" }] }));
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(trail.index).toBe(0);
+    expect(trail.at(1)).toEqual(next);
+    expect(trail.at(0)).toEqual(launch);
+    expect(trail.entries).not.toContain(editor);
+  });
+  it("keeps midnight exclusive and handles leap months and pages containing only unsupported records", async () => {
+    expect(monthGridDays("2028-02").days).toHaveLength(29);
+    expect(shiftMonth("2026-12", 1)).toBe("2027-01");
+    expect(dayKey(localDay("2027-01-07"))).toBe("2027-01-07");
+    expect(
+      eventTouchesDay(
+        { ...event, endsAt: localDay("2027-02-09").toISOString() },
+        "2027-02-09",
+      ),
+    ).toBe(false);
+    const req = vi
+      .fn()
+      .mockResolvedValueOnce({ ...calendar, rows: [], cursor: "p2" })
+      .mockResolvedValueOnce(calendar);
+    const rows = await readCalendar(
+      req,
+      "2027-02",
+      new AbortController().signal,
+    );
+    expect(rows.map((r) => r.id)).toEqual([event.id]);
+  });
+});

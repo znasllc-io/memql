@@ -282,7 +282,12 @@ export class ConversationSession {
   private updateTurn(id: string, f: (t: Turn) => Turn) {
     this.patch({ turns: this.v.turns.map((t) => (t.id === id ? f(t) : t)) });
   }
-  send(prompt: string, context: string | null) {
+  send(
+    prompt: string,
+    context: string | null,
+    requestId: string = crypto.randomUUID(),
+    onReceipt?: () => void,
+  ) {
     if (
       !prompt.trim() ||
       this.v.busy ||
@@ -291,7 +296,6 @@ export class ConversationSession {
       !this.live
     )
       return false;
-    const requestId = crypto.randomUUID();
     this.unconfirmed.add(requestId);
     this.observation?.abort();
     this.observation = undefined;
@@ -313,7 +317,7 @@ export class ConversationSession {
         },
       ],
     });
-    void this.run(prompt, context, requestId, c);
+    void this.run(prompt, context, requestId, c, onReceipt);
     return true;
   }
   private async run(
@@ -321,6 +325,7 @@ export class ConversationSession {
     context: string | null,
     id: string,
     c: AbortController,
+    onReceipt?: () => void,
   ) {
     let conversationId = this.v.selectedId;
     try {
@@ -368,6 +373,10 @@ export class ConversationSession {
               continue;
             const a = activity as unknown as AskActivity;
             const run = a.kind === "run" ? a.arguments : undefined;
+            if (run?.goalId && onReceipt) {
+              onReceipt();
+              onReceipt = undefined;
+            }
             if (
               a.kind === "run" &&
               (run?.background === true ||
@@ -420,7 +429,19 @@ export class ConversationSession {
       if (!c.signal.aborted && this.active === c) {
         this.active = undefined;
         this.patch({ busy: false });
-        if (conversationId) await this.refresh(conversationId);
+        if (conversationId) {
+          await this.refresh(conversationId);
+          if (
+            !this.unconfirmed.has(id) &&
+            this.v.selectedId === conversationId &&
+            this.v.turns.some(
+              (t) =>
+                t.id === id &&
+                !["error", "interrupted", "streaming"].includes(t.state),
+            )
+          )
+            onReceipt?.();
+        }
         void this.historyPage(false);
       }
     }

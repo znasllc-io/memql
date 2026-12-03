@@ -67,6 +67,7 @@ func (i *Integration) openReviewGoal(ctx context.Context, requestKey string, g D
 		return write(writeCtx)
 	}
 	ctx = memql.ContextWithFreshRead(ctx)
+	parent := delegatingRun(ctx, g.ParentRunID)
 	fingerprintInput := map[string]any{
 		"statement": g.Statement, "automation": g.AutomationName, "input": optMap(g.Input),
 		"accounts": optStrings(g.AccountIds), "ceilings": optMap(g.Ceilings),
@@ -120,7 +121,7 @@ func (i *Integration) openReviewGoal(ctx context.Context, requestKey string, g D
 			return receipt, err
 		}
 		if err = commit(func(c context.Context) error {
-			return st.createGoalRow(ownerActor(c, owner), goalSeed{GoalId: receipt.GoalID, Statement: g.Statement, Origin: "user", Input: g.Input,
+			return st.createGoalRow(ownerActor(c, owner), goalSeed{GoalId: receipt.GoalID, ParentRunID: parent, Statement: g.Statement, Origin: "user", Input: g.Input,
 				AccountIds: g.AccountIds, Ceilings: g.Ceilings, RequestedVia: g.RequestedVia, Routing: routing, RequestFingerprint: fingerprint})
 		}); err != nil {
 			return receipt, err
@@ -151,7 +152,7 @@ func (i *Integration) openReviewGoal(ctx context.Context, requestKey string, g D
 			waiting = nil
 		}
 		if err = commit(func(c context.Context) error {
-			return st.createRunRow(ownerActor(c, owner), runSeed{Spine: spine, RunId: receipt.RunID, GoalId: receipt.GoalID, AutomationName: g.AutomationName, ParentRunID: g.ParentRunID,
+			return st.createRunRow(ownerActor(c, owner), runSeed{Spine: spine, RunId: receipt.RunID, GoalId: receipt.GoalID, AutomationName: g.AutomationName, ParentRunID: parent,
 				Input: g.Input, Variables: g.Input, Mode: modeLive, Status: status, NodeId: selfNodeId(), StartedAt: now,
 				OwnerUserId: owner, TriggeredBy: g.TriggeredBy, ExecutionAuthority: authority,
 				WaitingOn: waiting, Routing: routing})

@@ -31,6 +31,7 @@ use router.concepts.{ call }
 @belongsTo(account)
 concept goal {
   ownerUserId       string  @serverSet  @description("v1:identity:user.id of the person this goal belongs to, stamped from the actor; present-and-empty for a cluster-owned goal.")
+  parentRunId       string @description("Run that delegated this work, when the goal was created under its authority.")
   statement         string!  @description("The goal in the person's own words.")
   origin            enum("user", "responsibility", "system")!  @description("Who asked: a person, a standing responsibility, or the platform itself (the Library analysis pass).")
   responsibilityId  string  @description("v1:planner:responsibility.id this goal was created for, when origin is responsibility.")

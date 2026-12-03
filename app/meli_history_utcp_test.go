@@ -25,13 +25,15 @@ func TestMeliHistoryRequiresAnInteractiveVerifiedUser(t *testing.T) {
 		{&verifier.VerifiedClaims{Source: verifier.SourceJWT, Class: "appSession", UserId: "reader", SessionId: "delegated"}, http.StatusForbidden},
 		{&verifier.VerifiedClaims{Source: verifier.SourceJWT, Class: verifier.ClassUser, UserId: "reader", SessionId: "current"}, http.StatusServiceUnavailable},
 	} {
-		r := httptest.NewRequest(http.MethodGet, "/meli/history", nil)
-		if tc.actor != nil {
-			r = r.WithContext(verifier.AttachToContext(context.Background(), tc.actor))
+		for _, route := range []string{"/meli/history", "/meli/calendar"} {
+			r := httptest.NewRequest(http.MethodGet, route, nil)
+			if tc.actor != nil {
+				r = r.WithContext(verifier.AttachToContext(context.Background(), tc.actor))
+			}
+			w := httptest.NewRecorder()
+			mux.ServeHTTP(w, r)
+			require.Equal(t, tc.status, w.Code)
+			require.Contains(t, w.Header().Get("Cache-Control"), "no-store")
 		}
-		w := httptest.NewRecorder()
-		mux.ServeHTTP(w, r)
-		require.Equal(t, tc.status, w.Code)
-		require.Contains(t, w.Header().Get("Cache-Control"), "no-store")
 	}
 }

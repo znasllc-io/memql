@@ -1,9 +1,11 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useCalendar, dayKey, eventTime } from "../calendar";
+import { datePath } from "../navigation";
 import { Canvas, type CanvasView, type Entry } from "../Canvas";
 import { record } from "../scene";
+import type { Terrain } from "../graphics.js";
 import {
-  showsSessions,
-  statusOf,
+  showsWorkCells,
   timeLabel,
   today,
   workDetail,
@@ -11,8 +13,8 @@ import {
   type Work,
 } from "../navigation";
 import type { Request } from "../data";
-export interface Activity extends Work {
-  kind: "ask" | "goal" | "run" | "pipeline" | "worker" | "platform";
+export interface HiveGoal extends Work {
+  kind: "goal";
 }
 interface Bucket {
   key: string;
@@ -21,18 +23,19 @@ interface Bucket {
 }
 interface Page {
   buckets: Bucket[];
-  rows: Activity[];
+  rows: HiveGoal[];
   cursor: string;
 }
 const empty: Page = { buckets: [], rows: [], cursor: "" };
 export function readHistory(v: unknown): Page {
   if (
     !record(v) ||
+    v.unit !== "goal" ||
     !Array.isArray(v.buckets) ||
     !Array.isArray(v.rows) ||
     typeof v.cursor !== "string"
   )
-    throw Error("The cluster returned an invalid history page.");
+    throw Error("The cluster returned an invalid work history page.");
   const buckets = v.buckets.map((b) => {
     if (
       !record(b) ||
@@ -51,54 +54,128 @@ export function readHistory(v: unknown): Page {
       !record(row) ||
       typeof row.id !== "string" ||
       !row.id ||
-      !["ask", "goal", "run", "pipeline", "worker", "platform"].includes(
-        String(row.kind),
-      ) ||
+      row.kind !== "goal" ||
+      typeof row.status !== "number" ||
+      ![-1, 0, 1, 2].includes(row.status) ||
       typeof row.date !== "string" ||
       Number.isNaN(Date.parse(row.date)) ||
       typeof row.name !== "string" ||
       typeof row.context !== "string" ||
       typeof row.state !== "string"
     )
-      throw Error("The cluster returned an invalid activity record.");
+      throw Error("The cluster returned an invalid work cell.");
     return {
       id: row.id,
       name: row.name,
       date: row.date,
       context: row.context,
       state: row.state,
-      status: row.state ? statusOf(row.state) : -1,
-      kind: row.kind as Activity["kind"],
+      status: row.status,
+      kind: "goal" as const,
       run: typeof row.run === "string" ? row.run : undefined,
       session: typeof row.session === "string" ? row.session : undefined,
     };
   });
   return { buckets, rows, cursor: v.cursor };
 }
-export type HistoryCache = Map<string, Page>;
+function cellsLabel(count: number, more = false) {
+  return (
+    count.toLocaleString() +
+    (more ? "+" : "") +
+    (count === 1 && !more ? " work cell" : " work cells")
+  );
+}
+
+function goalMap(v: unknown) {
+  if (
+    !record(v) ||
+    v.unit !== "goal" ||
+    !Array.isArray(v.cells) ||
+    typeof v.cursor !== "string"
+  )
+    throw Error("The cluster returned an invalid work cell map.");
+  const cells: Terrain[] = v.cells.map((cell) => {
+    if (
+      !record(cell) ||
+      typeof cell.id !== "string" ||
+      !cell.id ||
+      typeof cell.status !== "number" ||
+      ![-1, 0, 1, 2].includes(cell.status)
+    )
+      throw Error("The cluster returned an invalid work cell.");
+    return { key: cell.id, status: cell.status, hiveKind: "cell" };
+  });
+  return { cells, cursor: v.cursor };
+}
+
+export interface HistoryCache {
+  pages: Map<string, Page>;
+  maps: Map<string, Terrain[]>;
+}
+
 export function History({
   place,
   view,
   request,
   push,
   open,
+  startGoal,
+  calendarAllowed = false,
+  canSchedule = false,
   cache,
 }: {
   place: Extract<Place, { type: "time" }>;
   view: CanvasView;
   request: Request;
   push: (p: Place) => void;
-  open: (a: Activity) => void;
+  open: (a: HiveGoal) => void;
+  startGoal?: () => void;
+  calendarAllowed?: boolean;
+  canSchedule?: boolean;
   cache: HistoryCache;
 }) {
-  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
-    key = place.path.join("/"),
-    byHour = !!place.byHour;
-  const cacheKey = JSON.stringify([tz, key, byHour]);
-  const [page, set] = useState<Page>(() => cache.get(cacheKey) ?? empty),
-    [error, fail] = useState(""),
-    [busy, lock] = useState(false);
-  const ctrl = useRef<AbortController | null>(null);
+  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+  const key = place.path.join("/");
+  const byHour = !!place.byHour;
+  const allCells = !!place.allCells;
+  const leaves = allCells || showsWorkCells(place.path, byHour);
+  const params = useMemo(
+    () => new URLSearchParams({ tz, path: key, byHour: String(byHour) }),
+    [tz, key, byHour],
+  );
+  const cacheKey = JSON.stringify([tz, key, byHour, allCells]);
+  const month = place.path.length >= 2 ? place.path.slice(0, 2).join("-") : "";
+  const schedule = useCalendar(request, calendarAllowed, month);
+  const planned = useMemo(
+    () =>
+      schedule.rows.filter((row) => {
+        // An appointment linked to existing work supplies its calendar date without
+        // creating a second Hive identity for the same work.
+        if (row.workId || row.state !== "scheduled" || row.status !== 3)
+          return false;
+        const path = datePath(new Date(row.date));
+        return place.path.every((part, i) => path[i] === part);
+      }),
+    [schedule.rows, key],
+  );
+  const plannedById = useMemo(
+    () => new Map(planned.map((e) => [e.id, e])),
+    [planned],
+  );
+
+  const [page, set] = useState<Page>(() => cache.pages.get(cacheKey) ?? empty);
+  const [map, setMap] = useState<Terrain[] | undefined>(() =>
+    cache.maps.get(cacheKey),
+  );
+  const [revision, refreshMap] = useState(0),
+    [mapping, setMapping] = useState(false);
+  const [error, fail] = useState(""),
+    [mapError, failMap] = useState(""),
+    [pickError, failPick] = useState("");
+  const [busy, lock] = useState(false),
+    [opening, setOpening] = useState(false);
+  const ctrl = useRef<AbortController | null>(null),
+    pick = useRef<AbortController | null>(null);
   const load = async (cursor = "") => {
     if (ctrl.current) return;
     const c = new AbortController();
@@ -106,30 +183,42 @@ export function History({
     lock(true);
     fail("");
     try {
-      const q = new URLSearchParams({ tz, path: key, byHour: String(byHour) });
-      if (cursor) q.set("cursor", cursor);
-      const next = readHistory(
-        await request("/meli/history?" + q, "GET", undefined, c.signal),
+      const prior = cache.pages.get(cacheKey) ?? empty;
+      const rows = new Map(
+        (cursor ? prior.rows : []).map((row) => [row.id, row]),
       );
-      if (c.signal.aborted) return;
-      if (cursor === next.cursor && cursor)
-        throw Error("History returned a repeated page.");
-      const prior = cache.get(cacheKey) ?? empty;
-      const merged = cursor
-        ? {
-            ...next,
-            rows: [
-              ...new Map(
-                [...prior.rows, ...next.rows].map((r) => [r.id, r]),
-              ).values(),
-            ],
-          }
-        : next;
-      cache.set(cacheKey, merged);
-      if (cache.size > 48) cache.delete(cache.keys().next().value!);
+      const seen = new Set<string>();
+      let token = cursor,
+        next: Page;
+      // Revisiting a comb refreshes all the detailed rows already revealed.
+      do {
+        seen.add(token);
+        const query = new URLSearchParams(params);
+        if (allCells) query.set("view", "goals");
+        if (token) query.set("cursor", token);
+        next = readHistory(
+          await request("/meli/history?" + query, "GET", undefined, c.signal),
+        );
+        if (c.signal.aborted) return;
+        for (const row of next.rows) rows.set(row.id, row);
+        token = next.cursor;
+        if (token && (seen.has(token) || !next.rows.length))
+          throw Error("Work history returned an invalid continuation.");
+      } while (!cursor && token && rows.size < prior.rows.length);
+      const merged = { ...next, rows: [...rows.values()] };
+      cache.pages.set(cacheKey, merged);
+      if (cache.pages.size > 48)
+        cache.pages.delete(cache.pages.keys().next().value!);
       set(merged);
+      if (!cursor) refreshMap((n) => n + 1);
     } catch (e) {
-      if (!c.signal.aborted) fail(e instanceof Error ? e.message : String(e));
+      if (!c.signal.aborted) {
+        fail(e instanceof Error ? e.message : String(e));
+        cache.pages.delete(cacheKey);
+        cache.maps.delete(cacheKey);
+        set(empty);
+        setMap(undefined);
+      }
     } finally {
       if (ctrl.current === c) {
         ctrl.current = null;
@@ -138,75 +227,278 @@ export function History({
     }
   };
   useEffect(() => {
-    const saved = cache.get(cacheKey);
-    if (saved) set(saved);
-    if (!saved || (!saved.cursor && saved.rows.length <= 25)) void load();
+    void load();
+    const refresh = () => {
+      if (!document.hidden) void load();
+    };
+    const timer = window.setInterval(refresh, 60000);
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refresh);
     return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", refresh);
       ctrl.current?.abort();
       ctrl.current = null;
+      pick.current?.abort();
     };
-  }, [key, byHour, request]);
-  const leaves = showsSessions(place.path, byHour),
-    total = leaves
-      ? page.rows.length
-      : page.buckets.reduce((n, b) => n + b.count, 0);
-  const entries: Entry[] = leaves
-    ? page.rows.map((row) => ({
+  }, [cacheKey, request, cache]);
+
+  const needsMap = leaves && !!page.cursor;
+  useEffect(() => {
+    if (!needsMap) {
+      setMapping(false);
+      failMap("");
+      return;
+    }
+    const c = new AbortController();
+    async function fetchMap() {
+      setMapping(true);
+      failMap("");
+      const query = new URLSearchParams(params);
+      query.set("view", "cells");
+      const cells = new Map<string, Terrain>(),
+        seen = new Set<string>();
+      let nextPublish = 1;
+      try {
+        for (;;) {
+          const batch = goalMap(
+            await request("/meli/history?" + query, "GET", undefined, c.signal),
+          );
+          if (c.signal.aborted) return;
+          for (const cell of batch.cells) cells.set(cell.key, cell);
+          if (!batch.cursor) break;
+          if (!batch.cells.length || seen.has(batch.cursor))
+            throw Error("The work cell map returned an invalid continuation.");
+          seen.add(batch.cursor);
+          query.set("cursor", batch.cursor);
+          // Render a growing map promptly on first load. On refresh keep the
+          // last complete map in place until its replacement is ready.
+          if (!cache.maps.has(cacheKey) && cells.size >= nextPublish) {
+            setMap([...cells.values()]);
+            nextPublish = cells.size * 2;
+          }
+        }
+        const complete = [...cells.values()];
+        cache.maps.delete(cacheKey);
+        cache.maps.set(cacheKey, complete);
+        if (cache.maps.size > 3)
+          cache.maps.delete(cache.maps.keys().next().value!);
+        setMap(complete);
+      } catch (e) {
+        if (!c.signal.aborted) {
+          cache.maps.delete(cacheKey);
+          setMap(undefined);
+          failMap(e instanceof Error ? e.message : String(e));
+        }
+      } finally {
+        if (!c.signal.aborted) setMapping(false);
+      }
+    }
+    void fetchMap();
+    return () => c.abort();
+  }, [needsMap, revision, request, cache, cacheKey, params]);
+
+  const rowsById = useMemo(
+    () => new Map(page.rows.map((r) => [r.id, r])),
+    [page.rows],
+  );
+  const rowCells = useMemo<Terrain[]>(
+    () =>
+      page.rows.map((row) => ({
         key: row.id,
-        title: row.name,
-        detail: workDetail(row),
-        weight: 1,
+        hiveKind: "cell",
         status: row.status,
-        members: [{ id: row.id, status: row.status }],
-        action: () => open(row),
-      }))
-    : page.buckets.map((bucket) => {
-        const path = [...place.path, bucket.key];
-        return {
-          key: path.join("/"),
-          title: timeLabel(path, false),
-          detail:
-            bucket.count +
-            " " +
-            (bucket.count === 1 ? "activity" : "activities") +
-            (bucket.status === 2 ? " · Needs attention" : ""),
-          status: bucket.status,
-          // Aggregate cells represent intervals. Retain the exact count in the row while bounding rendering cost independently of archive size.
-          weight: Math.max(
-            1,
-            Math.round((200 * bucket.count) / Math.max(total, 200)),
-          ),
-          action: () => push({ type: "time", path }),
-        };
-      });
+      })),
+    [page.rows],
+  );
+  const goalCells = needsMap && map ? map : rowCells;
+  const visibleCells = useMemo<Terrain[]>(
+    () =>
+      planned.length
+        ? [
+            ...goalCells,
+            ...planned.map((e) => ({
+              key: e.id,
+              status: 3,
+              hiveKind: "cell" as const,
+            })),
+          ]
+        : goalCells,
+    [goalCells, planned],
+  );
+  async function openCell(id: string) {
+    pick.current?.abort();
+    failPick("");
+    const meeting = plannedById.get(id);
+    if (meeting) {
+      push({ type: "event", row: meeting });
+      return;
+    }
+    const row = rowsById.get(id);
+    if (row) {
+      open(row);
+      return;
+    }
+    const c = new AbortController();
+    pick.current = c;
+    setOpening(true);
+    try {
+      const query = new URLSearchParams(params);
+      query.set("goal", id);
+      const result = readHistory(
+        await request("/meli/history?" + query, "GET", undefined, c.signal),
+      );
+      if (c.signal.aborted) return;
+      if (result.rows.length !== 1 || result.rows[0]!.id !== id)
+        throw Error("This work cell is no longer available.");
+      open(result.rows[0]!);
+    } catch (e) {
+      if (!c.signal.aborted)
+        failPick(e instanceof Error ? e.message : String(e));
+    } finally {
+      if (pick.current === c) {
+        pick.current = null;
+        setOpening(false);
+      }
+    }
+  }
+
+  const buckets = new Map(page.buckets.map((row) => [row.key, { ...row }]));
+  if (!leaves)
+    for (const item of planned) {
+      const period = datePath(new Date(item.date))[place.path.length]!;
+      const row = buckets.get(period);
+      if (row) {
+        row.count++;
+        if (row.status < 1) row.status = 3;
+      } else buckets.set(period, { key: period, count: 1, status: 3 });
+    }
+  const total = leaves
+    ? visibleCells.length
+    : [...buckets.values()].reduce((n, b) => n + b.count, 0);
+  const [eventLimit, setEventLimit] = useState(6);
+  const goalEntries = page.rows.map((row) => ({
+    key: row.id,
+    title: row.name,
+    detail: workDetail(row),
+    hiveKind: "cell" as const,
+    status: row.status,
+    action: () => open(row),
+  }));
+  const eventEntries = planned.slice(0, eventLimit).map((row) => ({
+    key: row.id,
+    title: row.name,
+    detail: "Planned · " + eventTime(row),
+    hiveKind: "cell" as const,
+    status: 3,
+    action: () => push({ type: "event", row }),
+  }));
+  const entries: Entry[] = leaves
+    ? [...eventEntries, ...goalEntries]
+    : [...buckets.values()]
+        .sort((a, b) => b.key.localeCompare(a.key))
+        .map((bucket) => {
+          const path = [...place.path, bucket.key];
+          return {
+            key: path.join("/"),
+            title: timeLabel(path, false),
+            detail:
+              cellsLabel(bucket.count) +
+              (bucket.status === 2
+                ? " · Needs attention"
+                : bucket.status === 3
+                  ? " · Planned"
+                  : ""),
+            status: bucket.status,
+            hiveKind: "comb",
+            action: () => push({ type: "time", path }),
+          };
+        });
+  const periodLabels = [
+    "Yearly combs",
+    "Monthly combs",
+    "Daily combs",
+    "Hourly combs",
+  ];
+  const loaded = cache.pages.has(cacheKey);
   return (
     <Canvas
       view={{
         ...view,
-        key: "history/" + key + (byHour ? "/hours" : "/work"),
+        key: "history/" + cacheKey,
         hive: true,
+        hiveMap: leaves ? { items: visibleCells, open: openCell } : undefined,
         heading: timeLabel(place.path),
-        trail: [
-          "Account",
-          ...place.path.map((_, i) =>
-            timeLabel(place.path.slice(0, i + 1), false),
-          ),
-        ].join("   ›   "),
+        trail: place.path.length
+          ? [
+              "Hive",
+              ...place.path.map((_, i) =>
+                timeLabel(place.path.slice(0, i + 1), false),
+              ),
+            ].join("   ›   ")
+          : undefined,
         subtitle: error
-          ? "History unavailable"
-          : busy && !total
-            ? "Reading activity…"
+          ? "Work history unavailable"
+          : !loaded || (schedule.loading && !total)
+            ? "Reading work…"
             : total
-              ? total +
-                (page.cursor ? "+" : "") +
-                (total === 1 ? " activity" : " activities")
-              : "No activity in this interval",
+              ? cellsLabel(total, needsMap && !cache.maps.has(cacheKey)) +
+                (leaves ? "" : " · " + periodLabels[place.path.length])
+              : place.path.length
+                ? "No work in this period."
+                : startGoal
+                  ? "Start work to add your first work cell."
+                  : "No work cells yet.",
         entries,
         actions: [
-          ...(place.path.length === 3
+          ...(calendarAllowed
             ? [
                 {
-                  label: byHour ? "Day sessions" : "By hour",
+                  label: "Work calendar",
+                  invoke: () =>
+                    push({
+                      type: "calendar",
+                      month: month || dayKey(new Date()).slice(0, 7),
+                    }),
+                },
+              ]
+            : []),
+          ...(canSchedule
+            ? [
+                {
+                  label: "Schedule work",
+                  invoke: () =>
+                    push({
+                      type: "schedule",
+                      day:
+                        place.path.length >= 3
+                          ? place.path.slice(0, 3).join("-")
+                          : undefined,
+                    }),
+                },
+              ]
+            : []),
+          ...(!error &&
+          !schedule.loading &&
+          !schedule.error &&
+          loaded &&
+          !total &&
+          startGoal
+            ? [{ label: "Start work", invoke: startGoal }]
+            : []),
+          ...(allCells || (!leaves && total)
+            ? [
+                {
+                  label: allCells ? "Calendar combs" : "Show all cells",
+                  invoke: () => push({ ...place, allCells: !allCells }),
+                },
+              ]
+            : []),
+          ...(!allCells && place.path.length === 3
+            ? [
+                {
+                  label: byHour ? "Day’s work cells" : "By hour",
                   invoke: () => push({ ...place, byHour: !byHour }),
                 },
               ]
@@ -222,24 +514,51 @@ export function History({
           ...(place.path.length
             ? [
                 {
-                  label: "All work",
+                  label: "Your Hive",
                   invoke: () => push({ type: "time", path: [] }),
                 },
               ]
             : []),
           { label: "Apps", invoke: () => push({ type: "apps" }) },
+          ...(leaves && planned.length > eventLimit
+            ? [
+                {
+                  label: "More calendar work",
+                  invoke: () => setEventLimit(eventLimit + 6),
+                },
+              ]
+            : []),
           ...(page.cursor
             ? [
                 {
-                  label: "Load older activity",
+                  label: "Load more work",
                   disabled: busy,
                   invoke: () => void load(page.cursor),
                 },
               ]
             : []),
-          ...(error ? [{ label: "Retry", invoke: () => void load() }] : []),
+          ...(error || mapError || schedule.error
+            ? [
+                {
+                  label: "Retry",
+                  invoke: () => {
+                    schedule.retry();
+                    void load();
+                  },
+                },
+              ]
+            : []),
         ],
-        message: error || view.message,
+        message:
+          error ||
+          mapError ||
+          schedule.error ||
+          pickError ||
+          (opening
+            ? "Opening work cell…"
+            : mapping && !map
+              ? "Reading work cell map…"
+              : view.message),
       }}
     />
   );
