@@ -140,9 +140,8 @@ export interface ActsInput {
     hasCandidate: boolean;
     canPromote: boolean;
     /**
-     * Whether the engine would take this deployable live (Connect Shopify,
-     * D5): a storefront with no store, or a store with no Storefront token,
-     * or a development store, is refused -- and the refusal is below.
+     * Whether the engine would take this deployable live. A storefront can
+     * open for design review with no store or a readable development store.
      */
     canGoLive: boolean;
     goLiveRefusal: PreviewRefusal;

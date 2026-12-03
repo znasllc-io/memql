@@ -312,7 +312,7 @@ become available after a store is connected through the Store, the first of the
 connections on the deployable's page.
 The Store slot says what Shopify setup remains in words ("Not connected",
 "Setup needed"), independently of Live status.
-A bound development store or unreadable store still refuses publication.
+Both destinations can use the same development store during client review. A connected store must be readable by the person publishing the site.
 GitHub accounts and organization access are managed in Settings; the repository
 wizard selects that saved access, with an accent text action back to Settings.
 
