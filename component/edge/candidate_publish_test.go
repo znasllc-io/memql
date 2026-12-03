@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"github.com/znasllc-io/memql/component/auth"
-	"github.com/znasllc-io/memql/component/memql"
 )
 
 // A version can be published as the CANDIDATE (memql#5601). Every publish
@@ -84,7 +83,7 @@ func TestACandidatePublishLeavesTheServingVersionAndThePublicViewAlone(t *testin
 				req.Host = site.Hostname
 				if token != "" {
 					req.Host = sandboxRow(site).Hostname
-					req.AddCookie(&http.Cookie{Name: memql.PreviewCookieName, Value: token})
+					addSandboxSession(req, token)
 				}
 				rec := httptest.NewRecorder()
 				h.ServeHTTP(rec, req)
@@ -103,7 +102,7 @@ func TestACandidatePublishLeavesTheServingVersionAndThePublicViewAlone(t *testin
 				}
 			}
 
-			token := exec.issue(t, PreviewGrant{ID: "g-" + status, SiteID: site.ID, CandidateRef: candidate})
+			token := exec.issueFor(t, sandboxRow(site).Hostname, PreviewGrant{ID: "g-" + status, SiteID: site.ID, CandidateRef: candidate})
 			previewed := get(token)
 			if previewed.Code != http.StatusOK || !strings.Contains(previewed.Body.String(), "version N+1") {
 				t.Fatalf("a preview grant was served %d %q, want the candidate N+1", previewed.Code, previewed.Body.String())

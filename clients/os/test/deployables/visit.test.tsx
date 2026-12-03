@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const h = vi.hoisted(() => ({ connection: null as unknown }));
@@ -10,7 +10,7 @@ import { VisitSiteButton } from "../../src/apps/deployables/page/VisitSiteButton
 import { ALL_PARTS, NO_PARTS } from "../../src/apps/deployables/parts";
 import { readinessFromRow } from "../../src/apps/deployables/preview/rows";
 import { siteFromRow } from "../../src/apps/deployables/rows";
-import { SHOP, OPENED_PREVIEW, click, fakeConnection, previewReadinessRow, withSession } from "./harness";
+import { SHOP, click, fakeConnection, previewReadinessRow, withSession } from "./harness";
 
 const SHOP_ROW = { ...SHOP, previewBinding: { storeId: "store-example-dev" } };
 const site = siteFromRow(SHOP_ROW);
@@ -22,18 +22,12 @@ const READY_ROW = previewReadinessRow({
 });
 const ready = readinessFromRow(READY_ROW);
 
-function mount(over: Partial<Parameters<typeof VisitPage>[0]> = {}, previewOpenError?: string) {
-  const connection = fakeConnection({ previewOpenError });
+function mount(over: Partial<Parameters<typeof VisitPage>[0]> = {}) {
+  const connection = fakeConnection({});
   h.connection = connection;
   const onOpenStore = vi.fn();
   render(withSession(<VisitPage site={site} can={ALL_PARTS} readiness={ready} readinessError="" onWritten={vi.fn()} onOpenStore={onOpenStore} {...over} />));
   return { connection, onOpenStore };
-}
-
-function newTab() {
-  const tab = { opener: {}, closed: false, location: { replace: vi.fn() }, close: vi.fn() };
-  vi.spyOn(window, "open").mockReturnValue(tab as unknown as Window);
-  return tab;
 }
 
 /** The trail a page's Head names, crumb by crumb. */
@@ -97,12 +91,11 @@ describe("storefront visit destinations", () => {
     expect(open).not.toHaveBeenCalled();
   });
 
-  it("opens an existing testing version through its grant without changing the candidate or store", async () => {
-    const tab = newTab();
+  it("opens an existing testing version at the stable sandbox URL without changing the candidate or store", async () => {
+    const open = vi.spyOn(window, "open").mockReturnValue(null);
     const { connection } = mount();
     await click(screen.getByRole("button", { name: "Open testing website" }));
-    await waitFor(() => expect(tab.location.replace).toHaveBeenCalledWith(OPENED_PREVIEW.url));
-    expect(tab.opener).toBeNull();
+    expect(open).toHaveBeenCalledWith(ready.testingUrl, "_blank", "noopener,noreferrer");
     expect(connection.callsNamed("setSiteCandidate")).toHaveLength(0);
     expect(connection.callsNamed("updateSiteStoreBinding")).toHaveLength(0);
     expect(connection.callsNamed("promoteSiteCandidate")).toHaveLength(0);
@@ -111,12 +104,12 @@ describe("storefront visit destinations", () => {
   });
 
   it("starts testing the published build when only a sandbox has been assigned", async () => {
-    const tab = newTab();
+    const open = vi.spyOn(window, "open").mockReturnValue(null);
     const { connection } = mount({ readiness: { ...ready, hasCandidate: false, candidateRef: "", canPreview: true } });
     await click(screen.getByRole("button", { name: "Open testing website" }));
-    await waitFor(() => expect(tab.location.replace).toHaveBeenCalled());
+    expect(open).toHaveBeenCalledWith(ready.testingUrl, "_blank", "noopener,noreferrer");
     expect(connection.callsNamed("setSiteCandidate")).toHaveLength(0);
-    expect(connection.callsNamed("sitePreviewOpen")).toHaveLength(1);
+    expect(connection.callsNamed("sitePreviewOpen")).toHaveLength(0);
   });
 
   it("opens Production directly and makes no cluster write", async () => {
@@ -128,29 +121,13 @@ describe("storefront visit destinations", () => {
     expect(connection.callsNamed("setSiteCandidate")).toHaveLength(0);
   });
 
-  it("keeps a testing link when the browser blocks the new tab", async () => {
-    vi.spyOn(window, "open").mockReturnValue(null);
-    mount();
-    await click(screen.getByRole("button", { name: "Open testing website" }));
-    expect((await screen.findByRole("link", { name: "Open testing website" })).getAttribute("href")).toBe(OPENED_PREVIEW.url);
-  });
-
-  it("shows a refused preview and closes the empty tab without navigating to production", async () => {
-    const tab = newTab();
-    mount({}, "The sandbox is unavailable");
-    await click(screen.getByRole("button", { name: "Open testing website" }));
-    expect(await screen.findByText("The sandbox is unavailable")).toBeTruthy();
-    expect(tab.close).toHaveBeenCalled();
-    expect(tab.location.replace).not.toHaveBeenCalled();
-  });
-
   it("opens an unconnected Testing website as design preview without asking for a version or store", async () => {
-    const tab = newTab();
+    const open = vi.spyOn(window, "open").mockReturnValue(null);
     const { connection } = mount({ readiness: { ...ready, previewStoreId: "", previewStoreDomain: "", hasCandidate: false, candidateRef: "" } });
     expect(screen.getByRole("button", { name: "Open testing website" }).textContent).toContain("Design preview");
     await click(screen.getByRole("button", { name: "Open testing website" }));
-    await waitFor(() => expect(tab.location.replace).toHaveBeenCalled());
-    expect(connection.callsNamed("sitePreviewOpen")).toHaveLength(1);
+    expect(open).toHaveBeenCalledWith(ready.testingUrl, "_blank", "noopener,noreferrer");
+    expect(connection.callsNamed("sitePreviewOpen")).toHaveLength(0);
     expect(connection.callsNamed("setSiteCandidate")).toHaveLength(0);
   });
 

@@ -194,18 +194,17 @@ export function PreviewSection({
 
       {writes.opened !== null ? (
         <div className="preview-link">
-          <Subhead>Your preview link</Subhead>
-          <Caption>{storeView ? <>Private preview · {writes.opened.ttlMinutes} minutes.</> : <>
-            It opens {shortRef(writes.opened.candidateRef)} at {writes.opened.hostname}, for you and for
-            nobody else, for the next {writes.opened.ttlMinutes} minutes. It is shown once — the cluster
-            keeps only a digest of it, so it cannot be read back.
-          </>}</Caption>
+          <Subhead>Sandbox address</Subhead>
+          <Caption>
+            This sandbox opens {shortRef(writes.opened.candidateRef)} at {writes.opened.hostname}.
+            Sign in as an owner or developer of its account.
+          </Caption>
           <div className="preview-link-row">
             <a className="preview-link-open" href={writes.opened.url} target="_blank" rel="noreferrer">
               <ExternalLink size={14} aria-hidden />
               Open the preview
             </a>
-            <CopyValue value={writes.opened.url} label="preview link" />
+            <CopyValue value={writes.opened.url} label="sandbox address" />
           </div>
         </div>
       ) : null}
@@ -577,8 +576,7 @@ function OpenPreviews({
         ))}
       </ul>
       <Caption>
-        A preview link works on {hostname} and for the person it was opened for. Ending one stops it
-        working for anybody holding it.
+        Only owners and developers of this site’s account can open {hostname}. Ending a session closes that browser’s access.
       </Caption>
     </div>
   );

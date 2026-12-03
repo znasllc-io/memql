@@ -10,7 +10,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/znasllc-io/memql/component/memql"
 )
 
 func TestPublicStaticGzipNegotiatesRepresentationValidators(t *testing.T) {
@@ -90,12 +89,12 @@ func TestCompressionExcludesPrivateConfigProxyAndBinaryResponses(t *testing.T) {
 	site.Kind = "spa"
 	site.CandidateRef = site.BundleRef
 	exec := newStubPreviewExec()
-	token := exec.issue(t, PreviewGrant{ID: "grant", SiteID: site.ID, CandidateRef: site.BundleRef})
+	token := exec.issueFor(t, site.Hostname, PreviewGrant{ID: "grant", SiteID: site.ID, CandidateRef: site.BundleRef})
 	h.previewExec = exec
 	site.StorefrontTesting = true
 	for _, target := range []string{"/", assetPrefixFor(site) + "_astro/app.js"} {
 		req := httptest.NewRequest("GET", target, nil)
-		req.AddCookie(&http.Cookie{Name: memql.PreviewCookieName, Value: token})
+		addSandboxSession(req, token)
 		req.Header.Set("Accept-Encoding", "gzip")
 		got := httptest.NewRecorder()
 		h.ServeHTTP(got, req)

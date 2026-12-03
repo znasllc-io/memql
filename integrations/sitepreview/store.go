@@ -85,15 +85,17 @@ type Store struct {
 
 // Grant is one v1:platform:sitePreviewGrant row.
 type Grant struct {
-	ID             string
-	SiteID         string
-	OwnerUserID    string
-	CandidateRef   string
-	PreviewStoreID string
-	IssuedAt       time.Time
-	ExpiresAt      time.Time
-	RevokedAt      string
-	LastSeenAt     string
+	IdentitySessionID string
+	IdentityEpoch     int64
+	ID                string
+	SiteID            string
+	OwnerUserID       string
+	CandidateRef      string
+	PreviewStoreID    string
+	IssuedAt          time.Time
+	ExpiresAt         time.Time
+	RevokedAt         string
+	LastSeenAt        string
 }
 
 // Observation is one v1:platform:sitePreviewObservation row.
@@ -129,14 +131,14 @@ func NewGraphStore(engine Engine) *GraphStore { return &GraphStore{engine: engin
 // A verified custom domain takes precedence over the generated address. Inspect
 // the inventory only after the caller has been authorized to read the site.
 func (s *GraphStore) destinationHosts(ctx context.Context, site Site) (sandbox, production string, err error) {
+	return s.destinationHostsFor(ctx, site, "")
+}
+
+func (s *GraphStore) destinationHostsFor(ctx context.Context, site Site, requested string) (sandbox, production string, err error) {
 	if !frontdoor.WebSandboxKind(site.Kind) || site.SystemOwned {
 		return "", site.Hostname, nil
 	}
-	const actor = "system:site-preview"
-	claims := map[string]any{"sub": actor, "role": "owner"}
-	read := auth.ContextWithClaims(ctx, claims)
-	read = auth.ContextWithToken(read, auth.BuildTokenInfo(claims))
-	read = auth.ContextWithAccess(read, &auth.AccessContext{UserId: actor, Role: auth.RoleOwner})
+	read := sandboxConfigurationContext(ctx)
 	rows, err := s.rows(read, fmt.Sprintf("query customDomainsForSite(siteId: %s)", langparser.QuoteString(site.ID)))
 	if err != nil {
 		return "", "", err
@@ -151,7 +153,7 @@ func (s *GraphStore) destinationHosts(ctx context.Context, site Site) (sandbox, 
 		}
 		switch frontdoor.WebDestination(rowString(row, "destination")) {
 		case frontdoor.WebSandbox:
-			if sandbox == "" || host < sandbox {
+			if (requested == "" || requested == host) && (sandbox == "" || host < sandbox) {
 				sandbox = host
 			}
 		case frontdoor.WebServing:
@@ -245,6 +247,9 @@ func (s *GraphStore) CreateGrant(ctx context.Context, g Grant, tokenDigest strin
 	q.WriteString(langparser.QuoteString(g.SiteID))
 	q.WriteString(", tokenHash: ")
 	q.WriteString(langparser.QuoteString(tokenDigest))
+	if g.IdentitySessionID != "" {
+		fmt.Fprintf(&q, ", identitySessionId: %s, identityEpoch: %d", langparser.QuoteString(g.IdentitySessionID), g.IdentityEpoch)
+	}
 	q.WriteString(", candidateRef: ")
 	q.WriteString(langparser.QuoteString(g.CandidateRef))
 	q.WriteString(", previewStoreId: ")
@@ -399,4 +404,13 @@ func objectString(m map[string]any, field, key string) string {
 		return v
 	}
 	return ""
+}
+
+func sandboxConfigurationContext(ctx context.Context) context.Context {
+	const actor = "system:site-preview"
+	claims := map[string]any{"sub": actor, "role": "owner"}
+	read := auth.ContextWithClaims(ctx, claims)
+	read = auth.ContextWithToken(read, auth.BuildTokenInfo(claims))
+	read = auth.ContextWithAccess(read, &auth.AccessContext{UserId: actor, Role: auth.RoleOwner})
+	return read
 }

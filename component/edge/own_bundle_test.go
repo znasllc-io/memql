@@ -14,7 +14,6 @@ import (
 	"testing/fstest"
 	"time"
 
-	"github.com/znasllc-io/memql/component/memql"
 )
 
 // own_bundle_test.go -- a site is served its own bundle, through the whole read:
@@ -223,10 +222,10 @@ func TestAPreviewServesOnlyAVersionOfTheSite(t *testing.T) {
 			row := ownBundleRow("v1:platform:site:shop-1", "blob://sites/v1:platform:site:shop-1/v0123456789ab/")
 			row["candidateRef"] = tc.candidateRef
 			exec := newStubPreviewExec()
-			token := exec.issue(t, PreviewGrant{ID: "grant-1", SiteID: "shop-1", CandidateRef: tc.candidateRef})
+			token := exec.issueFor(t, "test--"+ownBundleHost, PreviewGrant{ID: "grant-1", SiteID: "shop-1", CandidateRef: tc.candidateRef})
 			req := httptest.NewRequest(http.MethodGet, "/", nil)
 			req.Host = "test--" + ownBundleHost
-			req.AddCookie(&http.Cookie{Name: memql.PreviewCookieName, Value: token})
+			addSandboxSession(req, token)
 			rec := httptest.NewRecorder()
 			rig.handler(&fakeEngine{rows: []map[string]any{row}}, exec).ServeHTTP(rec, req)
 			if !strings.Contains(rec.Body.String(), tc.want) || strings.Contains(rec.Body.String(), tc.not) {

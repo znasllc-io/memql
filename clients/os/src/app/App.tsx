@@ -1,3 +1,6 @@
+import { SandboxEntry } from "../auth/SandboxEntry";
+import type { SandboxRequest } from "../auth/sandboxRequest";
+import { OsConnectionProvider } from "../live/connection";
 import { EntryPending, useEntryTransition } from "../kit/EntryPending";
 import { BootCurtain, bootFinished, bootReached } from "../kit/BootCurtain";
 import { useEffect, useState } from "react";
@@ -8,11 +11,11 @@ import { Shell } from "../chrome/Shell";
 import { layoutFromWindow, type ChromeLayout } from "./layout";
 import { IdentityScreen } from "../auth/IdentityScreen";
 
-export function App() {
+export function App({ sandboxRequest = null }: { sandboxRequest?: SandboxRequest | null } = {}) {
   return (
     <>
       <AuthProvider>
-        <OsBoot />
+        <OsBoot sandboxRequest={sandboxRequest} />
       </AuthProvider>
       <BootCurtain />
     </>
@@ -25,7 +28,7 @@ function BootDone() {
   return null;
 }
 
-function OsBoot() {
+function OsBoot({ sandboxRequest }: { sandboxRequest: SandboxRequest | null }) {
   const { status, signIn, signOut, config, authSource, entry } = useAuth();
   const [layout, setLayout] = useState<ChromeLayout>(() => layoutFromWindow(window));
   const entryTransition = useEntryTransition(status === "loading");
@@ -56,7 +59,13 @@ function OsBoot() {
   if (status !== "unavailable" && entry && !(status === "signed-in" && entry.startsWith("/me"))) return <><BootDone /><IdentityScreen initialPath={entry} /></>;
   if (status === "unclaimed") return <><BootDone /><IdentityScreen initialPath="/setup" /></>;
   if (status === "signed-out" || status === "unavailable") {
-    return <><BootDone /><SignIn status={status} onSignIn={signIn} /></>;
+    return <><BootDone /><SignIn status={status} onSignIn={signIn} sandbox={Boolean(sandboxRequest)} /></>;
   }
+  if (sandboxRequest) return <>
+    <BootDone />
+    <OsConnectionProvider authSource={authSource} enabled>
+      <SandboxEntry request={sandboxRequest} />
+    </OsConnectionProvider>
+  </>;
   return <Shell layout={layout} onSignOut={signOut} config={config} authSource={authSource} />;
 }

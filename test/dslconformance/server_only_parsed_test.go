@@ -1120,15 +1120,18 @@ func TestServerOnlyParsedSetMatchesTheTree(t *testing.T) {
 		// is a read nobody judged. Every client-callable read and write on access
 		// codes is a builtin (siteAccessCodesForSite among them), and these are
 		// the rows beneath them.
-		{Path: "platform/mutations.memql", Name: "createSiteAccessCode"}:         true,
-		{Path: "platform/mutations.memql", Name: "rotateSiteAccessCode"}:         true,
-		{Path: "platform/mutations.memql", Name: "setSiteAccessCodeExpiry"}:      true,
-		{Path: "platform/mutations.memql", Name: "removeSiteAccessCode"}:         true,
-		{Path: "platform/mutations.memql", Name: "createSiteAccessSession"}:      true,
-		{Path: "platform/mutations.memql", Name: "endSiteAccessSession"}:         true,
-		{Path: "platform/queries.memql", Name: "siteAccessCodeById"}:             true,
-		{Path: "platform/queries.memql", Name: "siteAccessCodeRowsForSite"}:      true,
-		{Path: "platform/queries.memql", Name: "siteAccessCodeByHash"}:           true,
+		{Path: "platform/mutations.memql", Name: "createSiteAccessCode"}:    true,
+		{Path: "platform/mutations.memql", Name: "rotateSiteAccessCode"}:    true,
+		{Path: "platform/mutations.memql", Name: "setSiteAccessCodeExpiry"}: true,
+		{Path: "platform/mutations.memql", Name: "removeSiteAccessCode"}:    true,
+		{Path: "platform/mutations.memql", Name: "createSiteAccessSession"}: true,
+		{Path: "platform/mutations.memql", Name: "endSiteAccessSession"}:    true,
+		{Path: "platform/queries.memql", Name: "siteAccessCodeById"}:        true,
+		{Path: "platform/queries.memql", Name: "siteAccessCodeRowsForSite"}: true,
+		{Path: "platform/queries.memql", Name: "siteAccessCodeByHash"}:      true,
+		// The sandbox edge needs the originating identity session before a visitor's
+		// actor exists, so logout revokes the session on the custom website as well.
+		{Path: "platform/queries.memql", Name: "siteSandboxSessionByDigest"}:     true,
 		{Path: "platform/queries.memql", Name: "siteAccessSessionByToken"}:       true,
 		{Path: "platform/queries.memql", Name: "siteAccessSessionLatestForCode"}: true,
 		// A workflow has no person to read as, and only a deploy may name who answers for it.

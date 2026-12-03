@@ -238,7 +238,7 @@ flow ([front-door.md](front-door.md)).
 
 ### Publishing the candidate version instead
 
-In Deployables, a package build for a website, SPA or Shopify storefront publishes to its sandbox. The sandbox has a stable generated hostname. Open **Visit → Sandbox** from a draft or live website, or use **Copy review link** to give someone time-limited access. The link grants access to that site's sandbox. It follows the site when its candidate changes until expiry or revocation. Treat the link as a credential.
+In Deployables, a package build for a website, SPA or Shopify storefront publishes to its sandbox. The sandbox has a stable generated hostname. Open **Visit → Sandbox** or visit its HTTPS address directly. Sign in with MemQL OS as an owner or developer of the deployable’s account. Each browser gets its own short-lived session, and the edge checks current account membership on each request. Sharing the address lets another account member sign in.
 
 **Manual** lets the operator choose when a new revision reaches the sandbox. **Automatic** sends pushes on the tracked branch to the sandbox when the plan matches its last successful deployment. A changed plan waits for review. A sandbox build cannot apply new cluster-wide DSL or replace production email configuration. Install changed DSL independently before preparing its web build.
 

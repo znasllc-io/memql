@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"github.com/znasllc-io/memql/component/auth"
-	"github.com/znasllc-io/memql/component/memql"
 )
 
 type noteSink struct {
@@ -47,7 +46,7 @@ func TestSandboxReviewNotesUseTheVersionOnScreen(t *testing.T) {
 			req.Host = test.host
 			req.Header.Set("Origin", "https://"+test.origin)
 			req.Header.Set("Content-Type", "application/json")
-			req.AddCookie(&http.Cookie{Name: memql.PreviewCookieName, Value: test.cookie})
+			addSandboxSession(req, test.cookie)
 			rec := httptest.NewRecorder()
 			h.ServeHTTP(rec, req)
 			if rec.Code != test.code {

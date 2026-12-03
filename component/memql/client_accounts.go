@@ -178,25 +178,10 @@ func (e *MemQLEngine) readClientAccountRoles(ctx context.Context, userID string)
 		}
 	}
 
-	// staged-data: MUST-NOT-GATE -- membership is authorization evidence, for
-	// the reason activeGroupIdsForUserChecked records: hiding a staged
-	// membership removes a place the account gave, which presents as "I
-	// cannot see my client's work" and reads as a membership problem.
-	//
-	// ONLY THIS PERSON'S ROWS, in either spelling of their id. The filter
-	// runs before the newest-version collapse, which is safe because the
-	// store refuses a change of userId on an existing membership
-	// (account_membership_immutable, account_authority_store.go): every
-	// version of a row names the same person, so a row is kept or dropped
-	// whole.
-	var memberRows []memorynodes.MemoryNode
-	if err := db.NewSelect().Model(&memberRows).DistinctOn("id").
-		Where("concept = ?", conceptIdentityGroupMembership).
-		Where("payload->>'userId' IN (?)", bun.In([]string{userID, conceptIdentityUser + ":" + userID})).
-		OrderExpr(`id ASC, "createdAt" DESC`).Scan(ctx); err != nil {
+	members, err := authorityMembershipsForUser(ctx, db, userID)
+	if err != nil {
 		return nil, err
 	}
-	members := authorityRowsByBareID(memberRows)
 	placed := map[string]auth.AccountRole{}
 	asked := map[string]bool{}
 	for _, row := range members {
@@ -253,6 +238,28 @@ func (e *MemQLEngine) readClientAccountRoles(ctx context.Context, userID string)
 // group and its memberships the ids start "acct-", so the row kept is the
 // canonical spelling; the engine stores only that spelling, so it is the
 // newer of the two unless a bare row was inserted around the engine after it.
+func authorityMembershipsForUser(ctx context.Context, db bun.IDB, userID string) (map[string]memorynodes.MemoryNode, error) {
+	// staged-data: MUST-NOT-GATE -- membership is authorization evidence, for
+	// the reason activeGroupIdsForUserChecked records: hiding a staged
+	// membership removes a place the account gave, which presents as "I
+	// cannot see my client's work" and reads as a membership problem.
+	//
+	// ONLY THIS PERSON'S ROWS, in either spelling of their id. The filter
+	// runs before the newest-version collapse, which is safe because the
+	// store refuses a change of userId on an existing membership
+	// (account_membership_immutable, account_authority_store.go): every
+	// version of a row names the same person, so a row is kept or dropped
+	// whole.
+	var memberRows []memorynodes.MemoryNode
+	if err := db.NewSelect().Model(&memberRows).DistinctOn("id").
+		Where("concept = ?", conceptIdentityGroupMembership).
+		Where("payload->>'userId' IN (?)", bun.In([]string{userID, conceptIdentityUser + ":" + userID})).
+		OrderExpr(`id ASC, "createdAt" DESC`).Scan(ctx); err != nil {
+		return nil, err
+	}
+	return authorityRowsByBareID(memberRows), nil
+}
+
 func authorityRowsByBareID(rows []memorynodes.MemoryNode) map[string]memorynodes.MemoryNode {
 	byID := make(map[string]memorynodes.MemoryNode, len(rows))
 	for _, row := range rows {

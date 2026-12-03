@@ -7,20 +7,27 @@ import { Button } from "../kit/controls";
 export function SignIn({
   status,
   onSignIn,
+  sandbox = false,
 }: {
   status: "signed-out" | "unavailable";
   onSignIn: () => Promise<void>;
+  sandbox?: boolean;
 }) {
   const supportedBrowser = canCoordinateIdentityRefresh();
   const started = useRef(false);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
-    if (status !== "signed-out" || !supportedBrowser || started.current) return;
+    if (sandbox || status !== "signed-out" || !supportedBrowser || started.current) return;
     started.current = true;
     void onSignIn().catch(() => setFailed(true));
-  }, [status, supportedBrowser, onSignIn]);
+  }, [sandbox, status, supportedBrowser, onSignIn]);
 
-  const entryTransition = useEntryTransition(supportedBrowser && status === "signed-out" && !failed);
+  const entryTransition = useEntryTransition(!sandbox && supportedBrowser && status === "signed-out" && !failed);
+  if (sandbox && status === "signed-out" && supportedBrowser && !failed) return (
+    <IdentityFrame title="Sandbox access denied" lead="Sign in as an owner or developer of this deployable’s account.">
+      <Button tone="primary" onClick={() => void onSignIn().catch(() => setFailed(true))}>Sign in</Button>
+    </IdentityFrame>
+  );
   if (entryTransition.show) return <EntryPending label="Opening sign-in" leaving={entryTransition.leaving} />;
 
   return (

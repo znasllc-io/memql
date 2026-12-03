@@ -1143,13 +1143,15 @@ mutation sitePreviewGrant createSitePreviewGrant {
     grantId         string!
     siteId          string!
     tokenHash       string!  @maxLength(64) @pattern("^[0-9a-f]{64}$")
+    identitySessionId string
+    identityEpoch     int
     candidateRef    string!
     previewStoreId  string
     issuedAt        datetime!
     expiresAt       datetime!
   }
   insert {
-    accept { siteId, tokenHash, candidateRef, previewStoreId, issuedAt, expiresAt }
+    accept { siteId, identitySessionId, identityEpoch, tokenHash, candidateRef, previewStoreId, issuedAt, expiresAt }
     stamp {
       id:           args.grantId
       ownerUserId:  actor.userId

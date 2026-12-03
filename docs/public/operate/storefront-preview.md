@@ -28,7 +28,7 @@ own Shopify store. Merchants authorize the stores they control through
 2. Select a connected store independently for **Testing** and **Production**.
 3. Choose **Visit → Sandbox** or **Visit → Production**.
 
-MemQL issues a site-scoped review session when you open the sandbox. **Copy review link** shares temporary access. Sandbox responses use private caching and discourage indexing. Production reads its own store on every request. Choose **Publish this build** to promote the exact reviewed bundle.
+Open the sandbox address and sign in with MemQL OS. Owners and developers of the storefront’s account receive a browser session for that hostname. Sandbox responses use private caching and discourage indexing. Production reads its own store on every request. Choose **Publish this build** to promote the exact reviewed bundle.
 
 ## Declare the stores in a package
 

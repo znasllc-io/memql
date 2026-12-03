@@ -9046,11 +9046,7 @@ QueryClient.prototype.sitePreviewNoteOrder = function (this: QueryClient, args: 
   return this.executeNamed("sitePreviewNoteOrder", buildSitePreviewNoteOrder(args), opts);
 };
 
-/** Open a short-lived preview of a deployable's candidate version, on the deployable's OWN origin (issue memql#5545).
-THE URL COMES BACK ONCE. The token exists in this reply, in the operator's address bar for one navigation, and as a cookie thereafter; only its SHA-256 is stored, so nothing can ever read it back -- not an operator, not a support session, not a backup.
-THE ORIGIN IS THE DEPLOYABLE'S OWN, and that is a requirement rather than a convenience: a storefront's cookies, its cart and Shopify's checkout return all assume that origin, so a preview served from anywhere else would fail in ways that say nothing about the candidate.
-FOUR GATES RUN BEFORE ANYTHING IS MINTED, in the order a person would ask them: is there a deployable I can see, is it one this applies to (a systemOwned site is exempt from the whole axis), is there a candidate to preview, and is there a DEVELOPMENT store to preview it against. The last is the second direction of the go-live guard, and the failure it prevents is silent: a preview pointed at the live store looks exactly like a preview until a test payment lands in the merchant's real orders.
-Returns {grantId, siteId, hostname, candidateRef, previewStoreId, previewStoreDomain, expiresAt, ttlMinutes, url}. */
+/** Prepare a sandbox observation and return its stable address. Each visiting browser signs in through MemQL OS with the owning account. */
 export interface SitePreviewOpenArgs {
   /** The deployable to preview. */
   siteId: string;
@@ -9169,6 +9165,31 @@ declare module "./query.js" {
 
 QueryClient.prototype.siteRestore = function (this: QueryClient, args: SiteRestoreArgs = {} as SiteRestoreArgs, opts?: QueryCallOptions): Promise<Result> {
   return this.executeNamed("siteRestore", buildSiteRestore(args), opts);
+};
+
+/** Sign in to a sandbox using the current browser challenge and the person's account role. */
+export interface SiteSandboxAuthorizeBrowserArgs {
+  siteId: string;
+  hostname: string;
+  challenge: string;
+}
+
+export function buildSiteSandboxAuthorizeBrowser(args: SiteSandboxAuthorizeBrowserArgs): string {
+  const parts: string[] = [];
+  parts.push("siteId: " + renderMemQLValue(args.siteId));
+  parts.push("hostname: " + renderMemQLValue(args.hostname));
+  parts.push("challenge: " + renderMemQLValue(args.challenge));
+  return "builtin siteSandboxAuthorizeBrowser(" + parts.join(", ") + ")";
+}
+
+declare module "./query.js" {
+  interface QueryClient {
+    siteSandboxAuthorizeBrowser(args: SiteSandboxAuthorizeBrowserArgs, opts?: QueryCallOptions): Promise<Result>;
+  }
+}
+
+QueryClient.prototype.siteSandboxAuthorizeBrowser = function (this: QueryClient, args: SiteSandboxAuthorizeBrowserArgs = {} as SiteSandboxAuthorizeBrowserArgs, opts?: QueryCallOptions): Promise<Result> {
+  return this.executeNamed("siteSandboxAuthorizeBrowser", buildSiteSandboxAuthorizeBrowser(args), opts);
 };
 
 /** The website statistics a deployable's Statistics page and the Deployables Overview's Websites section read (the 2026-11-08 statistics design, section 7). Gated by the SITE, as siteTrafficInWindow is: a named deployable the caller may not read is dropped, an empty list means every deployable they may read, and naming an organization only narrows that -- so a client's member who names another client's deployable or organization gets the answer a deployable with no traffic gets, and learns nothing. */

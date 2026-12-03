@@ -13,7 +13,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/znasllc-io/memql/component/memql"
 )
 
 // requestlog_test.go -- the edge's per-request record (epic memql#4906).
@@ -707,7 +706,7 @@ func TestAPreviewServedRequestIsNotAPageView(t *testing.T) {
 		if underGrant {
 			req.Host = sandboxRow(site).Hostname
 			req.Header.Set("Origin", "https://"+req.Host)
-			req.AddCookie(&http.Cookie{Name: memql.PreviewCookieName, Value: token})
+			addSandboxSession(req, token)
 		}
 		return req
 	}

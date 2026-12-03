@@ -2,6 +2,7 @@ import { captureShopifyInstallation } from "./modules/connections/shopifyInstall
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 
+import { readSandboxRequest } from "./auth/sandboxRequest";
 import { App } from "./app/App";
 import { DesktopOnly, isPhoneOrTablet } from "./chrome/DesktopOnly";
 import { applyStoredTheme } from "./app/theme";
@@ -21,7 +22,8 @@ applyRememberedThemePack();
 // is in chrome/DesktopOnly.tsx). Decided before the captures below, so the
 // address stays whole for "Copy this link", and instead of App, so sign-in
 // never starts.
-const desktopOnly = isPhoneOrTablet(navigator, window.matchMedia?.bind(window));
+const sandboxRequest = readSandboxRequest(window);
+const desktopOnly = !sandboxRequest && isPhoneOrTablet(navigator, window.matchMedia?.bind(window));
 
 if (!desktopOnly) {
   // The GitHub-connect return, read and scrubbed BEFORE anything renders (epic
@@ -57,6 +59,6 @@ if (container === null) {
 
 createRoot(container).render(
   <StrictMode>
-    {desktopOnly ? <DesktopOnly /> : <App />}
+    {desktopOnly ? <DesktopOnly /> : <App sandboxRequest={sandboxRequest} />}
   </StrictMode>,
 );

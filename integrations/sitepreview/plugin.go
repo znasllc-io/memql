@@ -43,6 +43,13 @@ func (a engineAdapter) Execute(ctx context.Context, query string) (any, error) {
 	return a.engine.Execute(ctx, query)
 }
 
+func (a engineAdapter) SiteSandboxMember(ctx context.Context, siteID, userID string) bool {
+	checker, ok := a.engine.(interface {
+		SiteSandboxMember(context.Context, string, string) bool
+	})
+	return ok && checker.SiteSandboxMember(ctx, siteID, userID)
+}
+
 // Config is the one value this package takes from the environment.
 type Config struct {
 	// GrantTTL is how long a minted preview lasts, already clamped.

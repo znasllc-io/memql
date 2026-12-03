@@ -65,9 +65,10 @@ func previewBundles() refOpener {
 // presented the wrong cookie would miss here for the same reason a browser
 // would.
 type stubPreviewExec struct {
-	mu       sync.Mutex
-	byDigest map[string]*PreviewGrant
-	touched  []string
+	memberRemoved bool
+	mu            sync.Mutex
+	byDigest      map[string]*PreviewGrant
+	touched       []string
 }
 
 func newStubPreviewExec() *stubPreviewExec {
@@ -76,9 +77,25 @@ func newStubPreviewExec() *stubPreviewExec {
 
 // issue records a grant for a freshly minted token and returns the plain token,
 // which is the only place a test ever sees one.
+const sandboxTestBrowser = "mql_prv_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+
+func addSandboxSession(req *http.Request, ticket string) {
+	req.AddCookie(&http.Cookie{Name: memql.SandboxBrowserCookie, Value: sandboxTestBrowser})
+	req.AddCookie(&http.Cookie{Name: memql.PreviewCookieName, Value: ticket})
+}
+
+func (s *stubPreviewExec) SandboxSessionActive(_ context.Context, _, user, session string, _ int64) bool {
+	return !s.memberRemoved && user == "sandbox-member" && session == "sandbox-sign-in"
+}
+
 func (s *stubPreviewExec) issue(t *testing.T, grant PreviewGrant) string {
 	t.Helper()
-	token, digest, err := memql.MintPreviewToken()
+	return s.issueFor(t, sandboxRow(previewSiteRow("live")).Hostname, grant)
+}
+
+func (s *stubPreviewExec) issueFor(t *testing.T, host string, grant PreviewGrant) string {
+	t.Helper()
+	token, _, err := memql.MintPreviewToken()
 	if err != nil {
 		t.Fatalf("mint preview token: %v", err)
 	}
@@ -87,7 +104,12 @@ func (s *stubPreviewExec) issue(t *testing.T, grant PreviewGrant) string {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if grant.OwnerUserID == "" {
+		grant.OwnerUserID = "sandbox-member"
+		grant.IdentitySessionID = "sandbox-sign-in"
+	}
 	g := grant
+	digest := memql.SandboxGrantDigest(host, grant.SiteID, memql.PreviewTokenDigest(sandboxTestBrowser), token)
 	s.byDigest[digest] = &g
 	return token
 }
@@ -166,7 +188,9 @@ func getWithToken(h *Handler, site *Site, path, token string) *httptest.Response
 	req := httptest.NewRequest(http.MethodGet, path, nil)
 	req.Host = site.Hostname
 	if token != "" {
-		req.AddCookie(&http.Cookie{Name: memql.PreviewCookieName, Value: token})
+		addSandboxSession(req, token)
+	} else if req.URL.Path == memql.PreviewEnterPath {
+		req.AddCookie(&http.Cookie{Name: memql.SandboxBrowserCookie, Value: sandboxTestBrowser})
 	}
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
@@ -350,11 +374,12 @@ func TestAGrantWithNoExpiryIsExpired(t *testing.T) {
 
 	// Bypassing issue()'s default, which fills an expiry in: the point here is
 	// the zero value.
-	token, digest, err := memql.MintPreviewToken()
+	token, _, err := memql.MintPreviewToken()
 	if err != nil {
 		t.Fatalf("mint: %v", err)
 	}
-	exec.byDigest[digest] = &PreviewGrant{ID: "g", SiteID: site.ID, CandidateRef: candidateRef}
+	digest := memql.SandboxGrantDigest(sandboxRow(site).Hostname, site.ID, memql.PreviewTokenDigest(sandboxTestBrowser), token)
+	exec.byDigest[digest] = &PreviewGrant{ID: "g", OwnerUserID: "sandbox-member", SiteID: site.ID, CandidateRef: candidateRef}
 
 	if got := getWithToken(h, sandboxRow(site), "/", token); got.Code != http.StatusUnauthorized {
 		t.Errorf("a grant with a zero expiry returned %d", got.Code)

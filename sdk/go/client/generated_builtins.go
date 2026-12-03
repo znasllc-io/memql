@@ -11761,11 +11761,7 @@ func SitePreviewNoteOrderBuild(args SitePreviewNoteOrderArgs) string {
 	return b.String()
 }
 
-// SitePreviewOpen -- Open a short-lived preview of a deployable's candidate version, on the deployable's OWN origin (issue memql#5545).
-// THE URL COMES BACK ONCE. The token exists in this reply, in the operator's address bar for one navigation, and as a cookie thereafter; only its SHA-256 is stored, so nothing can ever read it back -- not an operator, not a support session, not a backup.
-// THE ORIGIN IS THE DEPLOYABLE'S OWN, and that is a requirement rather than a convenience: a storefront's cookies, its cart and Shopify's checkout return all assume that origin, so a preview served from anywhere else would fail in ways that say nothing about the candidate.
-// FOUR GATES RUN BEFORE ANYTHING IS MINTED, in the order a person would ask them: is there a deployable I can see, is it one this applies to (a systemOwned site is exempt from the whole axis), is there a candidate to preview, and is there a DEVELOPMENT store to preview it against. The last is the second direction of the go-live guard, and the failure it prevents is silent: a preview pointed at the live store looks exactly like a preview until a test payment lands in the merchant's real orders.
-// Returns {grantId, siteId, hostname, candidateRef, previewStoreId, previewStoreDomain, expiresAt, ttlMinutes, url}.
+// SitePreviewOpen -- Prepare a sandbox observation and return its stable address. Each visiting browser signs in through MemQL OS with the owning account.
 type SitePreviewOpenArgs struct {
 	// The deployable to preview.
 	SiteId string
@@ -11881,6 +11877,38 @@ func SiteRestoreBuild(args SiteRestoreArgs) string {
 	b.WriteString("builtin siteRestore(")
 	b.WriteString("siteId: ")
 	b.WriteString(quoteMemQL(args.SiteId))
+	b.WriteString(")")
+	return b.String()
+}
+
+// SiteSandboxAuthorizeBrowser -- Sign in to a sandbox using the current browser challenge and the person's account role.
+type SiteSandboxAuthorizeBrowserArgs struct {
+	SiteId    string
+	Hostname  string
+	Challenge string
+}
+
+// SiteSandboxAuthorizeBrowser calls the engine builtin siteSandboxAuthorizeBrowser.
+func (qc *QueryClient) SiteSandboxAuthorizeBrowser(ctx context.Context, args SiteSandboxAuthorizeBrowserArgs) (*Result, error) {
+	call := SiteSandboxAuthorizeBrowserBuild(args)
+	return qc.executeNamed(ctx, "siteSandboxAuthorizeBrowser", call)
+}
+
+func SiteSandboxAuthorizeBrowserBuild(args SiteSandboxAuthorizeBrowserArgs) string {
+	var b strings.Builder
+	b.WriteString("builtin siteSandboxAuthorizeBrowser(")
+	b.WriteString("siteId: ")
+	b.WriteString(quoteMemQL(args.SiteId))
+	if b.Len() > 36 {
+		b.WriteString(", ")
+	}
+	b.WriteString("hostname: ")
+	b.WriteString(quoteMemQL(args.Hostname))
+	if b.Len() > 36 {
+		b.WriteString(", ")
+	}
+	b.WriteString("challenge: ")
+	b.WriteString(quoteMemQL(args.Challenge))
 	b.WriteString(")")
 	return b.String()
 }

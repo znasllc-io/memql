@@ -420,6 +420,21 @@ query sitePreviewGrant sitePreviewGrantByToken {
   shape   sitePreviewGrantFull
 }
 
+/// Resolve the sandbox browser’s source identity session at the edge. This runs before the
+/// request has an authenticated actor.userId. Only the edge needs the identity session and epoch
+/// to enforce sign-out. The operator-facing grant queries expose the review history.
+@unbounded("preview grant by token digest -- bounded to a single row; the digest is the credential and two rows cannot share one")
+@actor
+@serverOnly
+query sitePreviewGrant siteSandboxSessionByDigest {
+  args {
+    tokenHash  string!
+  }
+  filter  row => row.tokenHash == args.tokenHash
+              && (row.ownerUserId == actor.userId || actor.isClusterOwner == true)
+  shape   sitePreviewGrantSession
+}
+
 /// Resolve one preview by its own row id -- what the probe and the OS's detail read resolve their
 /// target through, so the gate a probe runs behind admits the same people the list does.
 @unbounded("preview grant by id -- bounded to a single row (id is the row's own primary key)")

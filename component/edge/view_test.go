@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/znasllc-io/memql/component/edge/visit"
-	"github.com/znasllc-io/memql/component/memql"
 )
 
 // view_test.go -- the page-change ping and the script that sends it (the
@@ -549,7 +548,7 @@ func TestAPingFromAPreviewedPageIsNotAPageView(t *testing.T) {
 		if underGrant {
 			req.Host = sandboxRow(site).Hostname
 			req.Header.Set("Origin", "https://"+req.Host)
-			req.AddCookie(&http.Cookie{Name: memql.PreviewCookieName, Value: token})
+			addSandboxSession(req, token)
 		}
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)

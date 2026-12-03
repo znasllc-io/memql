@@ -2130,7 +2130,7 @@ export const OPENED_PREVIEW: Row = {
   previewStoreDomain: "example-dev.myshopify.com",
   expiresAt: "2099-01-01T00:00:00Z",
   ttlMinutes: 30,
-  url: "https://shop.memql.example.com/_memql/preview?grant=mql_prv_TEST",
+  url: "https://test--shop.memql.example.com/",
 } as unknown as Row;
 
 /**

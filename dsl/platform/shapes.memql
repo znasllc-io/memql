@@ -444,6 +444,20 @@ shape sitePreviewGrant sitePreviewGrantFull {
   row.createdAt
 }
 
+/// Only the edge reads the source sign-in session when authorizing this browser.
+@row
+shape sitePreviewGrant sitePreviewGrantSession {
+  row.id
+  siteId
+  ownerUserId
+  identitySessionId
+  identityEpoch
+  candidateRef
+  expiresAt
+  revokedAt
+  lastSeenAt
+}
+
 /// One of the four things the engine can observe of a preview.
 @row
 shape sitePreviewObservation sitePreviewObservationFull {

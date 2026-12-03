@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/znasllc-io/memql/component/memql"
 )
 
 func publishedFixture(t *testing.T, bundle Bundle) (*Site, *Handler) {
@@ -83,7 +82,7 @@ func TestVersionedAssetsDoNotBypassPreviewOrSiteAccess(t *testing.T) {
 	private := "blob://sites/shop/v222222222222/"
 	site := &Site{ID: "shop", Hostname: "shop.example.test", Status: "live", Kind: "spa", BundleRef: public, CandidateRef: private}
 	exec := newStubPreviewExec()
-	token := exec.issue(t, PreviewGrant{ID: "grant", SiteID: "shop", CandidateRef: private})
+	token := exec.issueFor(t, site.Hostname, PreviewGrant{ID: "grant", SiteID: "shop", CandidateRef: private})
 	h := NewHandler(Options{Resolver: staticResolver{site}, PreviewExec: exec, Opener: refOpener{
 		public: {"_astro/app.js": "public"}, private: {"_astro/app.js": "private"},
 	}})
@@ -94,7 +93,7 @@ func TestVersionedAssetsDoNotBypassPreviewOrSiteAccess(t *testing.T) {
 	}
 	site.StorefrontTesting = true
 	req := httptest.NewRequest("GET", privateURL, nil)
-	req.AddCookie(&http.Cookie{Name: memql.PreviewCookieName, Value: token})
+	addSandboxSession(req, token)
 	result := httptest.NewRecorder()
 	h.ServeHTTP(result, req)
 	if result.Code != 200 || result.Body.String() != "private" || !strings.Contains(result.Header().Get("Cache-Control"), "no-store") {

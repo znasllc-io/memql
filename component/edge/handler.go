@@ -270,6 +270,11 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, site *Site) stri
 		// Marked on the writer, as a ping's path is, rather than widening what
 		// serve returns to every caller.
 		markServedUnderPreview(w)
+		// Keep the sandbox credentials at the edge, including on proxied API requests.
+		r = r.Clone(r.Context())
+		accessSetCookies(r.Header, accessCookiePairs(r.Header.Values("Cookie"), func(name string) bool {
+			return name != memql.PreviewCookieName && name != memql.SandboxBrowserCookie && name != sandboxReturnCookie
+		}))
 		site = previewSite(site, grant)
 		if r.URL.Path == "/_memql/sandbox/notes" {
 			return h.serveReviewNote(w, r, site, grant)
@@ -285,8 +290,7 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, site *Site) stri
 
 	// A testing origin never falls through to Production when access expires.
 	if site.StorefrontTesting && (site.Status == siteStatusLiveValue || site.Status == siteStatusDraftValue) {
-		previewHeaders(w)
-		http.Error(w, "Open the sandbox from the Visit page in MemQL OS or use a review link.", http.StatusUnauthorized)
+		h.sandboxSignIn(w, r, site)
 		return pathClassUnserved
 	}
 
