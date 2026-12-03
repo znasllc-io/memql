@@ -1,11 +1,19 @@
 import {
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type CSSProperties,
 } from "react";
-import { graphics, type Camera, type Terrain } from "./graphics.js";
+import { graphics, type Terrain } from "./graphics.js";
+import {
+  layoutHive,
+  projectHive,
+  pickHive,
+  type ProjectedCell,
+} from "./hiveGeometry.js";
+import { fitHive, hiveAngle } from "./hiveViewport";
 import { drawDiagram, diagramGeometry, type Diagram } from "./diagram";
 import { drawProductMark, productName } from "./identity";
 export interface Action {
@@ -31,7 +39,7 @@ export interface CanvasView {
   subtitle?: string;
   trail?: string;
   entries?: Entry[];
-  terrain?: boolean;
+  hive?: boolean;
   actions?: Action[];
   menu?: Action[];
   back?: Action;
@@ -144,9 +152,29 @@ export function Canvas({ view }: { view: CanvasView }) {
   const [draft, write] = useState(""),
     [scroll, setScroll] = useState(0),
     [offset, setOffset] = useState(0),
-    [angle, turn] = useState(-0.12),
     [menu, setMenu] = useState(false),
     [focused, focus] = useState("");
+  const terrain = useMemo(
+    () =>
+      view.hive
+        ? (view.entries ?? []).map((e) => ({
+            key: e.key,
+            members: e.members,
+            weight: e.weight ?? 1,
+            status: e.status ?? -1,
+          }))
+        : [],
+    [view.hive, view.entries],
+  );
+  const comb = useMemo(() => layoutHive(terrain), [terrain]);
+  const projected = useRef<ProjectedCell[]>([]);
+  const scrollHive = useRef<((delta: number) => void) | null>(null);
+  const lastPageTurn = useRef(0);
+  function showHiveRow(index: number) {
+    if (history.state?.canvas)
+      history.replaceState({ ...history.state, memqlHiveRow: index }, "");
+    setOffset(index);
+  }
   const [annotation, setAnnotation] = useState("");
   const command = view.command,
     hasComposer = !!(view.ask || command);
@@ -185,7 +213,7 @@ export function Canvas({ view }: { view: CanvasView }) {
   }, []);
   useLayoutEffect(() => {
     setScroll(0);
-    setOffset(0);
+    setOffset(view.hive ? (history.state?.memqlHiveRow ?? 0) : 0);
     setMenu(false);
   }, [view.key]);
   const boxW = Math.min(w - margin * 2, 620),
@@ -348,7 +376,8 @@ export function Canvas({ view }: { view: CanvasView }) {
         pill(w - 23, 15, 7, 7, accent);
       }
     }
-    const trailY = small ? 76 : 89;
+    const short = !!view.hive && h < 620;
+    const trailY = short ? 57 : small ? 76 : 89;
     if (view.back)
       icon({ ...view.back, glyph: "back" }, margin - 9, trailY - 20, 34);
     text(
@@ -363,8 +392,8 @@ export function Canvas({ view }: { view: CanvasView }) {
     text(
       view.heading,
       margin,
-      trailY + (small ? 42 : 53),
-      small ? 31 : 46,
+      trailY + (short ? 27 : small ? 42 : 53),
+      short ? 24 : small ? 31 : 46,
       fg,
       530,
       w - margin * 2,
@@ -373,13 +402,25 @@ export function Canvas({ view }: { view: CanvasView }) {
       text(
         view.subtitle,
         margin,
-        trailY + (small ? 75 : 96),
+        trailY + (short ? 51 : small ? 75 : 96),
         small ? 13 : 15,
         muted,
         450,
         w - margin * 2,
       );
-    let top = trailY + (view.subtitle ? (small ? 99 : 123) : small ? 77 : 98);
+    let top =
+      trailY +
+      (short
+        ? view.subtitle
+          ? 66
+          : 44
+        : view.subtitle
+          ? small
+            ? 99
+            : 123
+          : small
+            ? 77
+            : 98);
     const actions = view.actions ?? [];
     if (actions.length) {
       let x = margin;
@@ -410,96 +451,154 @@ export function Canvas({ view }: { view: CanvasView }) {
       top = y + 43;
     }
     const bottom = h - (hasComposer ? 91 : 44) - (view.message ? 23 : 0);
-    const entries = view.entries ?? [],
-      pageSize = small ? 4 : 6,
-      from = Math.max(0, Math.min(offset, Math.max(0, entries.length - 1))),
-      visible = entries.slice(from, from + pageSize);
-    const terrain = !!view.terrain && visible.length > 0 && bottom - top > 100;
-    const camera: Camera = {
-      centerX: w / 2,
-      centerY: (top + bottom) / 2 + 8,
-      scale: Math.max(
-        25,
-        Math.min((w - 2 * margin) / 3.1, (bottom - top - 35) / 1.35),
-      ),
-    };
-    if (terrain) {
-      const weights = visible.map((e) => e.weight ?? 1),
-        max = Math.max(1, ...weights);
-      visible.forEach((e, i) => {
-        const n = visible.length,
-          step = n > 1 ? 2.05 / (n - 1) : 1,
-          width = Math.min(0.66, Math.max(0.135, step * 0.53)),
-          depth = n === 1 ? 0.76 : 0.5;
-        const px = (n === 1 ? 0 : -1.025 + step * i) + width * 0.13,
-          pz = (n === 1 ? 0 : 0.28 * Math.sin(i * 1.7 + 0.3)) + depth * 0.17,
-          py = 0.02 + 0.34 * Math.sqrt((e.weight ?? 1) / max);
-        const xv = Math.cos(angle) * px + Math.sin(angle) * pz,
-          zv = -Math.sin(angle) * px + Math.cos(angle) * pz,
-          d = Math.sin(0.52) * py + Math.cos(0.52) * zv,
-          f = 4.8 / (4.8 - 0.37 * d);
-        const xx = w / 2 + xv * f * camera.scale,
-          yy =
-            camera.centerY -
-            (Math.cos(0.52) * py - Math.sin(0.52) * zv) * f * camera.scale -
-            18;
-        font(11, 550);
-        const bw = Math.max(
-          34,
+    const entries = view.entries ?? [];
+    const hasHive = !!view.hive && comb.cells.length > 0;
+    let camera = { centerX: w / 2, centerY: (top + bottom) / 2, scale: 1 };
+    projected.current = [];
+    scrollHive.current = null;
+    if (hasHive) {
+      const fullWidth = Math.min(w - margin * 2, 1050),
+        origin = (w - fullWidth) / 2;
+      // In landscape the keyboard and fixed chrome can leave only one row of
+      // height. Give the mesh and the row list their own columns in that case.
+      const landscape = h < 540 && w >= 530 && w > h * 1.25;
+      const graphicWidth = landscape ? fullWidth * 0.42 : fullWidth;
+      const left = landscape ? origin + graphicWidth + 18 : origin,
+        column = landscape ? fullWidth - graphicWidth - 18 : fullWidth;
+      const available = Math.max(0, bottom - top),
+        rowHeight = short ? 44 : small ? 52 : 56;
+      const pageFooter = entries.length > 1 ? 38 : 0;
+      const graphicHeight = landscape
+        ? Math.max(0, available - 22)
+        : Math.max(
+            0,
+            Math.min(
+              short ? 150 : 310,
+              available * 0.44,
+              available - rowHeight - pageFooter - 25,
+            ),
+          );
+      const listTop = landscape
+        ? top
+        : top + graphicHeight + (graphicHeight > 50 ? 24 : 6);
+      const capacity = Math.max(1, Math.floor((bottom - listTop) / rowHeight));
+      const paged = entries.length > capacity;
+      const perPage = paged
+        ? Math.max(1, Math.floor((bottom - listTop - 38) / rowHeight))
+        : capacity;
+      const from = Math.min(
+        Math.floor(offset / perPage) * perPage,
+        Math.floor((entries.length - 1) / perPage) * perPage,
+      );
+      const to = Math.min(from + perPage, entries.length);
+      const changePage = (delta: number) => {
+        const next = Math.max(
+          0,
           Math.min(
-            Math.min(small ? 78 : 170, (w - margin * 2) / n),
-            c.measureText(e.title).width + 18,
+            Math.floor((entries.length - 1) / perPage) * perPage,
+            from + Math.sign(delta) * perPage,
           ),
         );
-        pill(xx - bw / 2, yy - 12, bw, 23, panel, line);
-        text(e.title, xx - bw / 2 + 8, yy, 11, fg, 550, bw - 14);
-        if (e.action)
-          hit(
-            {
-              label: e.title + " · " + (e.detail ?? "Explore"),
-              invoke: e.action,
-            },
-            xx - Math.max(44, bw) / 2,
-            yy - 14,
-            Math.max(44, bw),
-            Math.max(45, Math.min(110, camera.scale * 0.46)),
+        if (next !== from) showHiveRow(next);
+      };
+      if (paged) scrollHive.current = changePage;
+      if (graphicHeight > 5) {
+        camera = fitHive(
+          comb,
+          origin + graphicWidth * 0.06,
+          top + 7,
+          graphicWidth * 0.88,
+          Math.max(1, graphicHeight - 16),
+        );
+        projected.current = projectHive(comb, camera, hiveAngle).cells;
+      }
+      if (graphicHeight > 50) {
+        const labels = [
+          ["Complete", muted],
+          ["Active", blue],
+          ["Needs attention", amber],
+        ];
+        let x = origin;
+        for (const [label, color] of labels) {
+          text(label!, x, top + graphicHeight + 8, 11, color!, 510);
+          font(11, 510);
+          x += c.measureText(label!).width + 20;
+        }
+      }
+      for (let i = from; i < to; i++) {
+        const e = entries[i]!,
+          y = listTop + (i - from) * rowHeight,
+          ink = e.status === 2 ? amber : e.status === 1 ? blue : muted;
+        rule(left, y, left + column);
+        c.strokeStyle = ink;
+        c.fillStyle = ink;
+        c.lineWidth = 1.5;
+        c.beginPath();
+        if (e.status === 2) {
+          c.moveTo(left + 6, y + 11);
+          c.lineTo(left + 11, y + 16);
+          c.lineTo(left + 6, y + 21);
+          c.lineTo(left + 1, y + 16);
+          c.closePath();
+          c.stroke();
+        } else {
+          c.arc(left + 6, y + 16, 3.5, e.status === 1 ? 0.6 : 0, Math.PI * 2);
+          if (e.status === 0) c.fill();
+          else c.stroke();
+        }
+        text(e.title, left + 22, y + 16, small ? 14 : 16, fg, 540, column - 50);
+        if (e.detail)
+          text(
+            e.detail,
+            left + 22,
+            y + rowHeight - 13,
+            small ? 11 : 12,
+            muted,
+            450,
+            column - 50,
           );
-      });
-      text(
-        "●  Complete    ◉  In progress    ◆  Needs attention",
-        margin,
-        bottom - 16,
-        small ? 10 : 12,
-        muted,
-        480,
-        w - margin * 2 - 65,
-      );
-      const rotation = () => turn((a) => a + 0.24);
-      icon(
-        { label: "Rotate terrain", glyph: "↻", invoke: rotation },
-        w - margin - 34,
-        bottom - 38,
-      );
-      if (entries.length > pageSize) {
-        icon(
-          {
-            label: "Earlier terrain",
-            glyph: "back",
-            disabled: from === 0,
-            invoke: () => setOffset(Math.max(0, from - pageSize)),
-          },
-          w - margin - 114,
-          bottom - 38,
+        if (e.action) {
+          text("›", left + column - 14, y + rowHeight / 2, 18, muted);
+          hit(
+            { label: e.title + " · " + (e.detail || "Open"), invoke: e.action },
+            left,
+            y,
+            column,
+            rowHeight,
+          );
+        }
+      }
+      if (paged) {
+        const y = Math.min(bottom - 38, listTop + (to - from) * rowHeight);
+        text(
+          from + 1 + "–" + to + " of " + entries.length,
+          left + 2,
+          y + 19,
+          12,
+          muted,
+          490,
         );
         icon(
           {
-            label: "More terrain",
-            glyph: "next",
-            disabled: from + pageSize >= entries.length,
-            invoke: () => setOffset(from + pageSize),
+            label: "Previous work items",
+            glyph: "back",
+            disabled: from === 0,
+            invoke: () => changePage(-1),
           },
-          w - margin - 74,
-          bottom - 38,
+          left + column - 88,
+          y,
+          42,
+        );
+        icon(
+          {
+            label: "Next work items",
+            glyph: "next",
+            disabled: to === entries.length,
+            invoke: () => changePage(1),
+          },
+          left + column - 42,
+          y,
+          42,
         );
       }
       maxScroll.current = 0;
@@ -707,15 +806,11 @@ export function Canvas({ view }: { view: CanvasView }) {
         width: w,
         height: h,
         camera,
-        angle,
+        angle: hiveAngle,
         night,
-        terrain: terrain
-          ? visible.map((v) => ({
-              weight: v.weight ?? 1,
-              status: v.status ?? 0,
-            }))
-          : [],
-        orbit: !entries.length && !terrain,
+        terrain: projected.current.length ? terrain : [],
+        hive: comb,
+        orbit: !entries.length && !view.hive,
       },
       buffer,
     );
@@ -726,7 +821,8 @@ export function Canvas({ view }: { view: CanvasView }) {
     annotation,
     offset,
     scroll,
-    angle,
+    terrain,
+    comb,
     menu,
     focused,
     night,
@@ -739,7 +835,7 @@ export function Canvas({ view }: { view: CanvasView }) {
     const move = (e: KeyboardEvent) => {
       if (
         (e.target as HTMLElement)?.matches("input,textarea,select") ||
-        !maxScroll.current
+        (!maxScroll.current && !scrollHive.current)
       )
         return;
       const by = {
@@ -750,7 +846,8 @@ export function Canvas({ view }: { view: CanvasView }) {
       }[e.key];
       if (by) {
         e.preventDefault();
-        setScroll((y) => Math.max(0, Math.min(maxScroll.current, y + by)));
+        if (scrollHive.current) scrollHive.current(by);
+        else setScroll((y) => Math.max(0, Math.min(maxScroll.current, y + by)));
       }
     };
     window.addEventListener("keydown", move);
@@ -761,6 +858,16 @@ export function Canvas({ view }: { view: CanvasView }) {
       className={"contour" + (night ? " night" : "")}
       style={{ height: h }}
       onWheel={(e) => {
+        if (scrollHive.current) {
+          if (
+            Math.abs(e.deltaY) > 3 &&
+            performance.now() - lastPageTurn.current > 170
+          ) {
+            scrollHive.current(e.deltaY);
+            lastPageTurn.current = performance.now();
+          }
+          return;
+        }
         setScroll((y) =>
           Math.max(0, Math.min(maxScroll.current, y + e.deltaY)),
         );
@@ -769,6 +876,13 @@ export function Canvas({ view }: { view: CanvasView }) {
         touch.current = e.touches[0]?.clientY ?? 0;
         wheel.current = scroll;
         drag.current = false;
+      }}
+      onTouchEnd={(e) => {
+        if (drag.current && scrollHive.current) {
+          const y = e.changedTouches[0]?.clientY ?? touch.current;
+          if (Math.abs(touch.current - y) > 25)
+            scrollHive.current(touch.current - y);
+        }
       }}
       onTouchMove={(e) => {
         const dy = touch.current - (e.touches[0]?.clientY ?? 0);
@@ -780,7 +894,23 @@ export function Canvas({ view }: { view: CanvasView }) {
         }
       }}
     >
-      <canvas ref={canvas} aria-hidden="true" />
+      <canvas
+        ref={canvas}
+        aria-hidden="true"
+        onPointerDown={() => {
+          drag.current = false;
+        }}
+        onClick={(e) => {
+          if (drag.current || !projected.current.length) return;
+          const bounds = e.currentTarget.getBoundingClientRect();
+          const cell = pickHive(
+            projected.current,
+            e.clientX - bounds.left,
+            e.clientY - bounds.top,
+          );
+          if (cell) view.entries?.[cell.bucket]?.action?.();
+        }}
+      />
       <div className="sr" role="status" aria-live="polite">
         {view.heading}. {view.subtitle}. {view.message}
       </div>
