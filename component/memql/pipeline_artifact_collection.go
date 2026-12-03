@@ -13,6 +13,9 @@ import (
 	langparser "github.com/znasllc-io/memql/component/language/parser"
 )
 
+// staged-data: GATE -- withhold all results when any source concept is staged;
+// compile each participating source under the caller’s staged scope.
+//
 // ReadPipelineArtifactCollection pages current Library entries backed by a
 // runner's ready upload and its current work-step declaration. Logs also have
 // upload receipts, but occupy logFileId rather than artifactFileIds.
