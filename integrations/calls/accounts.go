@@ -39,6 +39,9 @@ func (s *Service) Account(ctx context.Context, site callrules.SiteRef, token str
 		return s.accountSnapshot(ctx, site, token)
 	}
 	req := *request
+	if strings.HasPrefix(req.Action, "report_address_") {
+		return s.reportAddressAction(ctx, site, token, req)
+	}
 	if !strings.HasPrefix(req.Action, "platform_") && (req.Grant != "" || req.ExchangeVerifier != "" || req.SelectionID != "") {
 		return callrules.AccountResult{}, callrules.ErrInvalid
 	}
@@ -193,6 +196,7 @@ func (s *Service) accountBase(ctx context.Context, site callrules.SiteRef) (call
 	return callrules.AccountResult{Capabilities: callrules.AccountCapabilities{Reports: reportCapabilities(policy), FamilyMode: s.familyCapability(site.SiteID), Insights: insights, Transcription: insights && policy.ProcessingEnabled,
 		// A visit is a configured call, so private rooms are offered only where those are.
 		PrivateRooms: policy.PrivateRooms && policy.SimulatedFunding && policy.CallConfiguration,
+		CameraWatch:  policy.CameraWatch,
 		Resources:    policy.SimulatedFunding && policy.CallConfiguration && s.commerceConfig(site.SiteID).admission(s.now()) == nil, Passkeys: true, RequirePasskeys: policy.RequirePasskeys, Payments: false, SimulatedFunding: policy.SimulatedFunding, CallConfiguration: policy.SimulatedFunding && policy.CallConfiguration, UsagePreview: policy.SimulatedFunding && policy.UsagePreview}, Credentials: []callrules.AccountCredential{}}, err
 }
 func (s *Service) accountSnapshot(ctx context.Context, site callrules.SiteRef, token string) (callrules.AccountResult, error) {
@@ -273,6 +277,16 @@ func (s *Service) accountSnapshot(ctx context.Context, site callrules.SiteRef, t
 	if key.Kind == "guest" {
 		zero := int64(0)
 		out.Account.BalanceCents = &zero
+	}
+	report, err := s.store.cameraReport(ctx, site.OwnerUserID, site.AccountID, site.SiteID, key.ID)
+	if err != nil {
+		return out, err
+	}
+	if report != nil {
+		out.ReportAddress = &callrules.CameraReportAddress{Masked: report.State.Masked, Status: report.State.Status, Pending: report.State.PendingSecret != ""}
+		if out.ReportAddress.Masked == "" && report.State.PendingMasked != "" {
+			out.ReportAddress.Masked = report.State.PendingMasked
+		}
 	}
 	if err := s.fundingSnapshot(ctx, site, &out, key); err != nil {
 		return out, err

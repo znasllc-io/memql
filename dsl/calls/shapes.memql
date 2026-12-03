@@ -118,6 +118,9 @@ shape seat callsSeatFull {
   departureKeepRunning
   departureWrapUpAt
   historyPending
+  privateCodeGeneration
+  stillsOnly
+  toolCallAt
   row.id
   row.createdAt
   siteId
@@ -223,6 +226,7 @@ shape policy callsPolicyFull {
   reportMetadataDays
   processingEnabled
   privateRooms
+  cameraWatch
   callConfiguration
   usagePreview
   simulatedFunding
@@ -249,6 +253,8 @@ shape policy callsPolicyFull {
 shape invitationReceipt callsInvitationFull {
   row.id
   row.createdAt
+  ownerUserId
+  accountId
   siteId
   roomId
   status
@@ -657,6 +663,30 @@ shape privateRoom callsPrivateRoomFull {
  row.createdAt
  kind
  status
+ siteId
+ ownerUserId
+ keyId
+ stateData
+ codeDigest
+ accountId
+}
+
+/// The camera-viewing lifecycle row as the native calls service reads it.
+@row
+shape cameraViewing callsCameraViewingFull {
+ row.id
+ row.createdAt
+ siteId
+ ownerUserId
+ keyId
+ stateData
+ accountId
+}
+
+@row
+shape cameraReportAddress callsCameraReportAddressFull {
+ row.id
+ row.createdAt
  siteId
  ownerUserId
  keyId

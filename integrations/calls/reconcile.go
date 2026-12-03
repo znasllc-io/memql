@@ -355,6 +355,21 @@ func (s *Service) reconcileGatedObserved(ctx context.Context, server MediaServer
 		if !seat.occupying() {
 			continue
 		}
+		if seat.StillsOnly {
+			current, err := s.stillsSeatCurrent(fresh, *room, seat, now)
+			if err != nil {
+				return reconcilePlan{}, err
+			}
+			stale := seat.ToolCallAt.IsZero() || now.Sub(seat.ToolCallAt) >= v.policy.PassTTL
+			if stale || !current {
+				if err := s.store.updateSeat(fresh, owner, siteAccount, seat, map[string]any{"status": seatLeft, "leftAt": now}, memql.VersionTimeAfter(seat.Version, now)); err != nil {
+					return reconcilePlan{}, err
+				}
+				wrote = true
+				tally.closed++
+			}
+			continue
+		}
 		if shown[seat.Identity] {
 			fields := map[string]any{}
 			if seat.Status == seatAdmitted {
@@ -421,6 +436,13 @@ func (s *Service) reconcileGatedObserved(ctx context.Context, server MediaServer
 			// private call is never eligible for processing (processingRoomEligible), and
 			// that one rule is what this pass, the media server's events and the signalling
 			// guard all ask.
+			capture, e := s.cameraCaptureCurrent(fresh, *room, participant.Identity)
+			if e != nil {
+				return reconcilePlan{}, e
+			}
+			if capture {
+				continue
+			}
 			sampler, e := s.processingSampler(fresh, *room, participant.Identity)
 			if e != nil {
 				return reconcilePlan{}, e
@@ -467,7 +489,17 @@ func (s *Service) reconcileGatedObserved(ctx context.Context, server MediaServer
 	// gates (reconcileRoom, endIfDue), because a camera may still be connected.
 	if v.room.private() {
 		if !v.privateOwnerPresent(now) {
-			plan.end = callrules.EndReasonOwnerLeft
+			continues, err := s.privateWatchContinues(fresh, v.room, now)
+			if err != nil {
+				return reconcilePlan{}, err
+			}
+			if continues {
+				if err := s.revokePrivateCodeGuests(fresh, v.room, now); err != nil {
+					return reconcilePlan{}, err
+				}
+			} else {
+				plan.end = callrules.EndReasonOwnerLeft
+			}
 		}
 		return plan, nil
 	}

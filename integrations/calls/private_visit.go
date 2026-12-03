@@ -15,7 +15,7 @@ import (
 
 // private_visit.go -- A PRIVATE ROOM'S VISIT: the call a saved private room opens, who may
 // take a seat in it, and how it ends. Design record: memql-callkey
-// docs/design/2026-12-01-private-rooms.md, build step 1 (the room for its owner alone).
+// docs/design/2026-12-01-private-rooms.md, including its code, approved-agent and watch rules.
 // The saved room is private_rooms.go's; the rule that decides a seat is the pure
 // module's (component/calls private_room.go, DecidePrivateSeat).
 //
@@ -29,8 +29,9 @@ import (
 // that cannot be decoded can never make a private call read as an ordinary one.
 //
 // THE ENGINE WORKS A VISIT'S CONFIGURATION OUT FROM THE SAVED ROOM, AND A REQUEST CANNOT
-// WIDEN IT (callrules.PrivateVisitConfiguration): two seats for the owner, one for the
-// live camera and resource sharing when the room has cameras, Insights only when the
+// WIDEN IT (callrules.PrivateVisitConfiguration): two owner seats, one exact-room agent,
+// one live camera and the chosen code-guest places; resource sharing when the room has
+// cameras, Insights only when the
 // owner turned it on for the room, never transcription, never family mode. The quote
 // names the room in place of a configuration and seals what the engine worked out with
 // the room's revision; the start works it out again, under the Callkey's gates, and
@@ -58,24 +59,25 @@ import (
 //     (host.go setLock, admit), which is what an older replica that does not know the
 //     mark would still honour (the record's never table, row 18). The media server's own
 //     line, when it has no seat free, still applies to the owner.
-//   - HOSTING NEVER MOVES. Every owner seat is a host seat and no other seat is (joinGated
-//     sets it), so there is no co-host; the hand-over to another key holder never runs
-//     (host.go keyHolderIn, handOver).
-//   - OPEN ONLY WHILE ITS OWNER IS IN IT. When the last owner seat leaves, the call ends
-//     at once with end reason owner_left (privateOwnerPresent; service.go leaveGatedOptions):
-//     no host-left grace, no keep-running and no wrap-up (departure.go refuses both
-//     modes), and a camera's seat never keeps it open. A dropped connection is not a
-//     leave: the reconcile pass closes a seat whose connection has stayed gone for one
-//     pass lifetime, as it does in every call, and the visit ends then (reconcile.go).
+//   - HOSTING NEVER MOVES TO ANOTHER CALLKEY. Every human owner seat hosts. A room-approved
+//     agent is non-hosting beside the owner and hosts only its unattended watch. No co-host
+//     or hand-over to another key holder runs (host.go keyHolderIn, handOver).
+//   - OWNER ABSENCE ENDS THE VISIT, EXCEPT THE APPROVED WATCH. The last human owner leaving
+//     ends it owner_left unless privateWatchContinues finds the exact active hosting viewing.
+//     That exception removes code guests; a camera, guest or agent without it keeps nothing
+//     open. No grace, keep-running or wrap-up applies. A dropped owner connection is first
+//     reconciled under the ordinary absence lifetime before the same decision runs.
 //   - NO BOOKING. A private quote starts a visit and nothing else: readCallQuote refuses
-//     it, so schedule, reschedule and an agent's start cannot use one (usage_quote.go).
+//     it for schedule/reschedule. Only its exact approved watch agent's private start may
+//     use it, within the grant's limits (private_agent_opening.go).
 //   - HISTORY. The owning Callkey's history entry rejoins an open visit as any other join
 //     of the owner does, under the rule; nothing is recovered from the entry (service.go
 //     Join). No other Callkey has an entry to ask with, and the rule would refuse it.
 //   - NO TRANSCRIPT AND NO PROCESSING. The configuration never carries transcription, the
 //     call refuses processing_consent, and it is never eligible for a processing lease
-//     (processing.go), so the worker's sampler is never let in and the reconcile pass
-//     disconnects every identity that holds no seat, with no exemption.
+//     (processing.go), so the worker's sampler is never let in. The reconcile pass removes
+//     ordinary identities without seats; only the exact current viewing's short hidden
+//     capture connection is exempt, and only while its authority and binding remain live.
 //   - OFF UNTIL TURNED ON. A deployable's privateRooms policy switch is off by default;
 //     without it no room is saved, quoted, opened or newly entered (privateRoomHolder,
 //     privateSeatAllowed). A visit already open keeps every closure whatever the switch
@@ -105,10 +107,11 @@ func privateSeatRefusal(reason string) error {
 	return fmt.Errorf("%w: nothing here opens for this request", callrules.ErrNotFound)
 }
 
-// privateOwnerSeat reports whether a seat is one of the owner's: in a private call every
-// person seat the rule admits is written as a host seat, and nothing else is (a camera's
-// seat is written by startResource and hosts nothing).
-func privateOwnerSeat(seat seatRow) bool { return seat.Host }
+// privateOwnerSeat distinguishes the person's seats from a hosting watch agent.
+// The agent may host its approved unattended viewing, but is never owner presence.
+func privateOwnerSeat(seat seatRow) bool {
+	return seat.Host && seat.Kind == string(callrules.KindPerson)
+}
 
 // privateOwnerPresent reports whether an owner seat is in the call, or still waits for a
 // media seat with a live place in the server's line. It is what keeps a private call
@@ -126,6 +129,30 @@ func (v roomView) privateOwnerPresent(now time.Time) bool {
 // fresh under the call's gates. roomID is the call, or "" for the opening of a visit,
 // which has no seats yet. held is the session presented, as the caller read it under
 // the gates, or nil.
+func (s *Service) privateAgentAllowed(ctx context.Context, site callrules.SiteRef, keyID, roomID string, now time.Time) (bool, error) {
+	grantID, delegated := ctx.Value(agentCallContext{}).(string)
+	accepted, ok := ctx.Value(agentAcceptedContext{}).(callrules.AgentAcceptance)
+	if !delegated || !ok {
+		return false, nil
+	}
+	grant, err := s.store.delegation(ctx, site.OwnerUserID, site.AccountID, grantID)
+	if err != nil || grant == nil || grant.KeyID != keyID || grant.SiteID != site.SiteID || !grant.State.RevokedAt.IsZero() || !now.Before(grant.State.Request.ExpiresAt) {
+		return false, err
+	}
+	if err := checkAgentAcceptance(grant, &accepted); err != nil {
+		return false, nil
+	}
+	room, err := s.store.roomByID(ctx, site.OwnerUserID, site.AccountID, roomID)
+	if err != nil || room == nil || room.PrivateRoomID == "" {
+		return false, err
+	}
+	saved, err := s.store.privateRoom(ctx, site.OwnerUserID, site.AccountID, site.SiteID, room.PrivateRoomID)
+	if err != nil || !saved.active() || saved.KeyID != keyID {
+		return false, err
+	}
+	return slices.Contains(grant.State.Request.PrivateRoomIDs, saved.ID), nil
+}
+
 func (s *Service) privateSeatAllowed(ctx context.Context, site callrules.SiteRef, keyID, roomID string, held *sessionRow, byLink bool, now time.Time) error {
 	ask := callrules.PrivateSeatAsk{ByLink: byLink, Delegated: ctx.Value(agentCallContext{}) != nil, Now: now}
 	if held != nil {
@@ -143,6 +170,11 @@ func (s *Service) privateSeatAllowed(ctx context.Context, site callrules.SiteRef
 		if err != nil {
 			return err
 		}
+		ask.PrivateAgent, err = s.privateAgentAllowed(ctx, site, keyID, roomID, now)
+		if err != nil {
+			return err
+		}
+		ask.OwnerPresent = v.privateOwnerPresent(now)
 		for _, seat := range v.seats {
 			if !privateOwnerSeat(seat) {
 				continue
@@ -190,7 +222,11 @@ func (s *Service) privateOpeningAllowed(ctx context.Context, site callrules.Site
 		// opener hosting it. An opening shaped any other way is not one this file made.
 		return privateSeatRefusal(callrules.PrivateSeatNotFound)
 	}
-	if err := s.privateSeatAllowed(ctx, site, o.keyID, "", held, false, now); err != nil {
+	if ctx.Value(agentCallContext{}) != nil {
+		if err := s.privateAgentOpeningAllowed(ctx, site, o.keyID, o.privateRoomID, now); err != nil {
+			return err
+		}
+	} else if err := s.privateSeatAllowed(ctx, site, o.keyID, "", held, false, now); err != nil {
 		return err
 	}
 	_, configured, err := s.privateVisitConfiguration(ctx, site, o.keyID, o.privateRoomID)
@@ -207,6 +243,9 @@ func (s *Service) privateOpeningAllowed(ctx context.Context, site callrules.Site
 // the join attempt is counted and before anything is written). held is the session the
 // join presented, read again here, fresh, under the gates.
 func (s *Service) privateJoinAllowed(ctx context.Context, site callrules.SiteRef, room roomRow, held *sessionRow, ask joinAsk, now time.Time) error {
+	if ask.roomCode != "" {
+		return s.privateCodeJoinAllowed(ctx, site, room, held, ask, now)
+	}
 	var current *sessionRow
 	if held != nil {
 		var err error
@@ -238,6 +277,11 @@ func (s *Service) privateSourceAllowed(ctx context.Context, h keyHolder, room ro
 		return err
 	}
 	ask.Camera = saved.active() && saved.KeyID == room.KeyID && slices.Contains(saved.State.Cameras, resourceID)
+	if allowed, err := s.privateAgentSourceAllowed(ctx, h, room, resourceID); err != nil {
+		return err
+	} else if allowed {
+		return nil
+	}
 	if admit, reason := callrules.DecidePrivateSeat(ask); !admit {
 		return privateSeatRefusal(reason)
 	}
@@ -267,7 +311,7 @@ func (s *Service) privateVisitConfiguration(ctx context.Context, site callrules.
 		}
 		cameras = len(privateRoomCameras(saved, library))
 	}
-	return saved, callrules.PrivateVisitConfiguration(cameras, saved.State.VisitMinutes, saved.State.Insights), nil
+	return saved, callrules.PrivateVisitConfiguration(cameras, saved.State.VisitMinutes, saved.State.Insights, saved.State.GuestLimit), nil
 }
 
 // quotePrivateRoom is the account route's quote_call for a saved private room: the
@@ -384,7 +428,11 @@ func (s *Service) startPrivate(ctx context.Context, sess callrules.Session, body
 	if err != nil {
 		return none, err
 	}
-	if err := s.privateSeatAllowed(fresh, h.site, h.row.KeyID, "", current, false, s.now()); err != nil {
+	if ctx.Value(agentCallContext{}) != nil {
+		if err := s.privateAgentOpeningAllowed(fresh, h.site, h.row.KeyID, body.PrivateRoomID, s.now()); err != nil {
+			return none, err
+		}
+	} else if err := s.privateSeatAllowed(fresh, h.site, h.row.KeyID, "", current, false, s.now()); err != nil {
 		return none, err
 	}
 	quote, err := s.readPrivateQuote(h, body.QuoteID)
@@ -423,7 +471,7 @@ func (s *Service) startPrivate(ctx context.Context, sess callrules.Session, body
 		}
 		return callrules.StartResult{Join: refused}, err
 	}
-	policy.MaxPeople, policy.MaxAgents = c.ParticipantLimit, 0
+	policy.MaxPeople, policy.MaxAgents = c.ParticipantLimit, callrules.PrivateRoomAgentSeats
 	placed, refused, err := s.placeNamedRoom(ctx, policy, operation)
 	if err != nil {
 		return callrules.StartResult{Join: refused}, err
@@ -468,7 +516,10 @@ func (s *Service) privateStartAnswer(ctx context.Context, sess callrules.Session
 		return callrules.StartResult{}, fundingConflict("call_already_started")
 	}
 	join, err := s.Queue(ctx, sess)
-	return callrules.StartResult{Call: callrules.CallLinks{ID: r.ID}, Join: join}, err
+	if err != nil {
+		return callrules.StartResult{}, fmt.Errorf("calls: answer the private visit's admission: %w", err)
+	}
+	return callrules.StartResult{Call: callrules.CallLinks{ID: r.ID}, Join: join}, nil
 }
 
 // ---------------------------------------------------------------------------
@@ -485,6 +536,34 @@ func (s *Service) privateStartAnswer(ctx context.Context, sess callrules.Session
 // looked at, so the route is no oracle for which room ids exist or are open. The owner
 // is told what is true: private rooms are off here, or no visit of the room is open
 // (room_closed), in which case their page opens one.
+// joinPrivateAgent enters an owner-open visit by its per-room approval. There is
+// deliberately no guest-link review; the accepted room grant is the admission review.
+func (s *Service) joinPrivateAgent(ctx context.Context, site callrules.SiteRef, d *delegationRow, sess callrules.Session, req callrules.AgentRequest, pepper []byte) (any, error) {
+	if !privateRoomIDShape.MatchString(req.PrivateRoomID) || req.CallID != "" || !reflect.DeepEqual(req, callrules.AgentRequest{Action: req.Action, PrivateRoomID: req.PrivateRoomID, Name: req.Name, IdempotencyKey: req.IdempotencyKey, Acceptance: req.Acceptance}) {
+		return nil, callrules.ErrInvalid
+	}
+	saved, err := s.store.privateRoom(memql.ContextWithFreshRead(ctx), site.OwnerUserID, site.AccountID, site.SiteID, req.PrivateRoomID)
+	if err != nil || !saved.active() || saved.KeyID != d.KeyID || !slices.Contains(d.State.Request.PrivateRoomIDs, saved.ID) {
+		return nil, callrules.ErrNotFound
+	}
+	open, err := s.privateVisitOpen(memql.ContextWithFreshRead(ctx), site, saved.KeyID, saved.ID)
+	if err != nil || open == nil {
+		return nil, callrules.ErrNotFound
+	}
+	grant := d.State.Request
+	name := strings.TrimSpace(req.Name)
+	if name == "" {
+		name = grant.Label
+	}
+	confirm := callrules.Confirmation{Adult: true, NoMinors: grant.Participation == "adults_only", Terms: grant.Terms, Participation: grant.Participation, AuthorityAccepted: grant.AuthorityAccepted, Transcript: grant.TranscriptNotice}
+	held, _, err := s.session(ctx, site, sess.Token, s.now())
+	if err != nil {
+		return nil, err
+	}
+	result, _, err := s.joinRoom(ctx, site, *open, &sess, held, joinAsk{name: name, confirm: confirm, pepper: pepper, token: sess.Token, stillsOnly: d.State.Request.StillsOnly})
+	return result, err
+}
+
 func (s *Service) joinPrivate(ctx context.Context, site callrules.SiteRef, sess *callrules.Session, body callrules.JoinBody, name string, confirm callrules.Confirmation) (callrules.JoinResult, callrules.Session, error) {
 	none := callrules.Session{}
 	if strings.TrimSpace(body.Token) != "" || strings.TrimSpace(body.HostToken) != "" || body.HistoryID != "" {
@@ -535,13 +614,16 @@ func (s *Service) joinPrivate(ctx context.Context, site callrules.SiteRef, sess 
 // added to the library since cannot be started in it. A saved room that can no longer be
 // read leaves the call's own title as the name and lists nothing, since a read that
 // writes nothing must not fail a page's poll over a row the call no longer needs.
-func (s *Service) privateRoomCall(ctx context.Context, room roomRow, seat seatRow) *callrules.PrivateRoomCall {
+func (s *Service) privateRoomCall(ctx context.Context, room roomRow, seat seatRow, seats []seatRow) *callrules.PrivateRoomCall {
 	out := &callrules.PrivateRoomCall{ID: room.PrivateRoomID, Name: callTitle(room.Title, room.OpenedAt), Access: callrules.PrivateAccessOwner}
 	saved, err := s.store.privateRoom(ctx, room.OwnerUserID, room.AccountID, room.SiteID, room.PrivateRoomID)
 	if err != nil || saved == nil || saved.KeyID != room.KeyID {
 		return out
 	}
-	out.Name, out.Access = saved.State.Name, saved.State.Access
+	out.Name, out.Access, out.Revision = saved.State.Name, saved.State.Access, saved.State.Revision
+	if privateOwnerSeat(seat) && saved.CodeDigest != "" {
+		out.Code = privateRoomCodeInfo(saved, seats)
+	}
 	config, err := decodeUsageConfig(room.UsageConfig)
 	if err != nil || !config.Resources || len(saved.State.Cameras) == 0 {
 		return out

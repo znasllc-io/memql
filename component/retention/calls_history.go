@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"time"
 
+	callrules "github.com/znasllc-io/memql/component/calls"
 	memorynodes "github.com/znasllc-io/memql/component/database/memory-nodes"
 	"github.com/znasllc-io/memql/component/memql"
 )
@@ -15,8 +16,9 @@ import (
 const callsHistoryConcept = "v1:calls:history"
 const callsHistoryReceiptConcept = "v1:calls:historyReceipt"
 
-// sweepCallHistory physically removes every version of expired PRIVATE history,
-// never room, seat, wallet, safety or account records. Generic @retention cannot
+// sweepCallHistory physically removes every version of expired PRIVATE history
+// and, atomically, its bound viewing metadata and clock. Room, seat, wallet, safety
+// and account records are otherwise untouched. Generic @retention cannot
 // express a user-confirmed per-row deadline. The minimal keyed receipt survives
 // so bounded backfill cannot recreate what the person chose to remove.
 //
@@ -71,6 +73,8 @@ type historyRetentionPayload struct {
 	OwnerUserID string `json:"ownerUserId"`
 	ArchivedAt  string `json:"archivedAt"`
 	PurgeAt     string `json:"purgeAt"`
+	SourceKind  string `json:"sourceKind"`
+	SourceID    string `json:"sourceId"`
 }
 
 // staged-data: MUST-NOT-GATE -- expiry must see every history version and its
@@ -121,7 +125,12 @@ func (s *Sweeper) purgeCallHistoryEntry(ctx context.Context, id string, now time
 	// Snapshot predicate plus the shared gate protects both a replica racing this
 	// pass and a version written after the snapshot. No caller-controlled SQL is
 	// interpolated; concept names and all row values are bound parameters.
-	result, err := s.DB.NewDelete().TableExpr(`"MemoryNodes" AS old`).Where("old.concept=? AND old.id=?", callsHistoryConcept, id).
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	result, err := tx.NewDelete().TableExpr(`"MemoryNodes" AS old`).Where("old.concept=? AND old.id=?", callsHistoryConcept, id).
 		Where(`NOT EXISTS (SELECT 1 FROM "MemoryNodes" newer WHERE newer.concept=old.concept AND newer.id=old.id AND newer."createdAt">?)`, row.CreatedAt).
 		Where(`EXISTS (SELECT 1 FROM "MemoryNodes" exact WHERE exact.concept=old.concept AND exact.id=old.id AND exact."createdAt"=? AND exact.payload=?::jsonb)`, row.CreatedAt, string(row.Payload)).Exec(ctx)
 	if err != nil {
@@ -129,6 +138,18 @@ func (s *Sweeper) purgeCallHistoryEntry(ctx context.Context, id string, now time
 	}
 	n, err := result.RowsAffected()
 	if err != nil {
+		return 0, err
+	}
+	if n > 0 && payload.SourceKind == "room" && payload.SourceID != "" {
+		viewingID := callrules.HistoryDigest(nil, "camera-viewing", payload.SiteID, payload.SourceID)[:32]
+		if _, err := tx.NewDelete().TableExpr(`"MemoryNodes"`).Where("concept=? AND id=?", "v1:calls:cameraViewing", "v1:calls:cameraViewing:"+viewingID).Exec(ctx); err != nil {
+			return 0, err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM calls_camera_viewing_clock WHERE viewing_id=?`, viewingID); err != nil {
+			return 0, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
 		return 0, err
 	}
 	// At most one entry's versions. This is a count, not an external numeric payload.

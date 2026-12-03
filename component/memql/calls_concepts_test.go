@@ -19,6 +19,7 @@ import (
 var callsConcepts = []string{
 	"v1:calls:agentAdmissionState", "v1:calls:agentPortrait",
 	"v1:calls:bookingPage",
+	"v1:calls:cameraReportAddress", "v1:calls:cameraViewing",
 	"v1:calls:commerceState",
 	"v1:calls:credential", "v1:calls:delegationState", "v1:calls:familyState", "v1:calls:history", "v1:calls:historyReceipt", "v1:calls:historySync",
 	"v1:calls:invitationBudget", "v1:calls:invitationLink", "v1:calls:invitationReceipt",
@@ -123,6 +124,7 @@ func TestCallsHotReadsHaveLookupIndexes(t *testing.T) {
 		{"v1:calls:room", "keyId"}, {"v1:calls:scheduledCall", "keyId"},
 		{"v1:calls:room", "mediaServerId"},
 		{"v1:calls:key", "digest"}, {"v1:calls:session", "tokenDigest"},
+		{"v1:calls:privateRoom", "codeDigest"},
 		{"v1:calls:room", "guestDigest"}, {"v1:calls:room", "hostDigest"},
 		{"v1:calls:scheduledCall", "guestDigest"}, {"v1:calls:scheduledCall", "hostDigest"},
 	} {

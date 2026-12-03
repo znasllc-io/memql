@@ -408,19 +408,19 @@ func TestAVisitIsConfiguredFromItsSavedRoom(t *testing.T) {
 	plain, watched := pw.saved("Study"), pw.saved("Garage", front.ID)
 	account := pw.k.result.Account.AccountID
 
-	// A room with no cameras: two owner seats and nothing else. $0.15 an hour for one
-	// owner, so a full hour of both seats reserves 30 cents.
+	// A room with no cameras: two owner seats and the one approved-agent place. The
+	// full three-place hour reserves 45 cents; actual use still meters connected seats.
 	quote, err := pw.quote(pw.svc, pw.first, plain.ID)
 	require.NoError(t, err)
-	require.Equal(t, callrules.CallConfiguration{ParticipantLimit: 2, DurationMinutes: 60, RateVersion: callrules.PreviewRateVersion}, quote.CallConfiguration)
+	require.Equal(t, callrules.CallConfiguration{ParticipantLimit: 3, DurationMinutes: 60, RateVersion: callrules.PreviewRateVersion}, quote.CallConfiguration)
 	require.Equal(t, plain.ID, quote.PrivateRoomID)
-	require.EqualValues(t, 30, quote.MaxCostCents)
+	require.EqualValues(t, 45, quote.MaxCostCents)
 	// A room with cameras: one more seat for the live camera, and resource sharing. The
-	// record's reserve for a one-hour visit is $0.60.
+	// The two owners, approved-agent place and camera reserve 75 cents for an hour.
 	quote, err = pw.quote(pw.replica, pw.first, watched.ID)
 	require.NoError(t, err)
-	require.Equal(t, callrules.CallConfiguration{ParticipantLimit: 3, DurationMinutes: 60, Resources: true, RateVersion: callrules.GuidanceRateVersion}, quote.CallConfiguration)
-	require.EqualValues(t, 60, quote.MaxCostCents)
+	require.Equal(t, callrules.CallConfiguration{ParticipantLimit: 4, DurationMinutes: 60, Resources: true, RateVersion: callrules.GuidanceRateVersion}, quote.CallConfiguration)
+	require.EqualValues(t, 75, quote.MaxCostCents)
 	require.False(t, quote.Transcription)
 
 	// A QUOTE NAMES THE ROOM IN PLACE OF A CONFIGURATION. Anything beside the room is
@@ -485,12 +485,12 @@ func TestAVisitIsConfiguredFromItsSavedRoom(t *testing.T) {
 	require.Equal(t, "Garage", room["title"])
 	config, err := decodeUsageConfig(rowString(room, "usageConfig"))
 	require.NoError(t, err)
-	require.Equal(t, callrules.CallConfiguration{ParticipantLimit: 3, DurationMinutes: 30, Resources: true, RateVersion: callrules.GuidanceRateVersion}, config)
-	require.EqualValues(t, 30, rowInt(room, "usageReservedCents"), "half an hour of a room with cameras reserves half of $0.60")
-	require.Equal(t, pw.clock.Now().Add(30*time.Minute), rowTime(room, "fundingDeadline"), "the visit does not end at the length its room names")
+	require.Equal(t, callrules.CallConfiguration{ParticipantLimit: 4, DurationMinutes: 30, Resources: true, RateVersion: callrules.GuidanceRateVersion}, config)
+	require.EqualValues(t, 38, rowInt(room, "usageReservedCents"), "half an hour of the four-place room reserves 37.5 cents, rounded up")
+	require.Equal(t, pw.clock.Now().Add(30*time.Minute), rowTime(room, "fundingDeadline"), "the visit ends at the length its room names")
 	account1, err := pw.replica.Account(ctx, pw.ref, pw.first.Token, nil)
 	require.NoError(t, err)
-	require.EqualValues(t, 30, *account1.Account.ReservedCents)
+	require.EqualValues(t, 38, *account1.Account.ReservedCents)
 	// One visit of a room, and one open call of the Callkey, at a time.
 	second, err := pw.enter(pw.replica, pw.signIn(), watched.ID)
 	require.ErrorIs(t, err, callrules.ErrConflict, "a second visit opened while the first was open")
@@ -896,7 +896,7 @@ func TestAVisitSettlesItsMinutesAndCarriesTheFractionToTheNext(t *testing.T) {
 		require.Equal(t, callrules.OutcomeAdmit, start.Join.Outcome)
 		account, err := closes.Account(ctx, pw.ref, sess.Token, nil)
 		require.NoError(t, err)
-		require.EqualValues(t, 30, *account.Account.ReservedCents, "an hour of both owner seats is what a visit of this room reserves")
+		require.EqualValues(t, 45, *account.Account.ReservedCents, "an hour of both owner seats and the approved-agent place is what this room reserves")
 		pw.clock.Advance(time.Second)
 		outcome, err := opens.applyMediaEvent(ctx, mediaEvent{Kind: eventParticipantJoined, Room: start.Call.ID, Identity: start.Join.Identity, ParticipantSID: sid, At: pw.clock.Now()})
 		require.NoError(t, err)
@@ -1023,36 +1023,64 @@ func TestOnlyTheRoomsCamerasGoLive(t *testing.T) {
 	}(), "a session with no seat in the call changed its camera")
 }
 
-// TestAPrivateRoomAdmitsNoAgentYet: an approved agent is the record's step 4. Until it
-// is built a request that arrives through an agent grant takes no seat, opens no visit
-// and manages no room, though the grant's session carries the owner's own credential.
-func TestAPrivateRoomAdmitsNoAgentYet(t *testing.T) {
-	pw := newPrivateWorld(t, "private-no-agent", true)
+// A saved-room approval is the agent's complete door review. It admits no other
+// Callkey's agent, does not host beside its owner, and cannot open the room alone.
+func TestAPrivateRoomAdmitsOnlyItsApprovedAgent(t *testing.T) {
+	pw := newPrivateWorld(t, "private-approved-agent", true)
 	if pw == nil {
 		return
 	}
+	ctx := context.Background()
 	room := pw.saved("Garage")
-	// What an agent's request looks like to the service: the grant on the context.
-	delegated := context.WithValue(context.Background(), agentCallContext{}, "a-grant-of-this-callkey")
-	_, err := pw.replica.PrivateRoom(delegated, pw.ref, pw.first.Token, callrules.PrivateRoomRequest{Action: callrules.PrivateRoomList})
-	require.ErrorIs(t, err, callrules.ErrForbidden, "an agent listed the owner's private rooms")
-	quote, err := pw.quote(pw.svc, pw.first, room.ID)
+	started, owner := pw.entered(room.ID)
+	approval := delegationTestRequest(pw.callWorld)
+	approval.Label = "Scout"
+	approval.Scopes = []string{"join", "message"}
+	approval.PrivateRoomIDs = []string{room.ID}
+	approval.MaxParticipants = 8
+	credential, grantID := delegationTestGrant(t, pw.callWorld, pw.k, approval)
+	answer, err := delegationTestAgent(t, pw.callWorld, pw.replica, ctx, pw.ref, credential, callrules.AgentRequest{Action: "join", PrivateRoomID: room.ID, Name: "Scout", IdempotencyKey: "private-agent-join-0001"})
 	require.NoError(t, err)
-	before := pw.snapshot()
-	_, err = pw.replica.Start(delegated, pw.first, callrules.StartBody{Name: "Agent", Confirm: confirmed, QuoteID: quote.QuoteID, IdempotencyKey: pw.next("visit"), PrivateRoomID: room.ID})
-	require.Error(t, err, "an agent opened a private room")
-	require.Equal(t, before, pw.snapshot(), "an agent's refused start wrote something")
-	// The owner opens it; the agent's join by the room is a miss, and takes nothing.
-	start, _ := pw.entered(room.ID)
-	second := pw.signIn()
-	before = pw.snapshot()
-	_, _, err = pw.replica.Join(delegated, pw.ref, &second, callrules.JoinBody{PrivateRoomID: room.ID, Name: "Agent", Confirm: confirmed})
-	requireNothingHere(t, err, "an agent's join of a private room")
-	require.Equal(t, before, pw.snapshot())
-	require.Len(t, pw.seatsIn(start.Call.ID), 1)
-	// A guest agent's request names a call by its guest link, and a private call's mode
-	// refuses one even if a row somehow answered a link (agentGuestRoomAllowed).
-	visit, err := pw.calls.store.roomByID(memql.ContextWithFreshRead(context.Background()), pw.owner, "", start.Call.ID)
+	joined := answer.(callrules.JoinResult)
+	require.Equal(t, callrules.OutcomeAdmit, joined.Outcome)
+	require.False(t, joined.Host, "an agent does not host while its owner is present")
+	require.Empty(t, pw.rowsOf(agentAdmissionConcept), "the per-room approval created a second door review")
+	var agent *seatRow
+	seats, err := pw.svc.store.seatsForRoom(ctx, pw.owner, "", started.Call.ID)
 	require.NoError(t, err)
-	require.ErrorIs(t, agentGuestRoomAllowed(&delegationRow{}, visit, pw.clock.Now()), callrules.ErrNotFound)
+	for i := range seats {
+		if seats[i].Identity == joined.Identity {
+			agent = &seats[i]
+		}
+	}
+	require.NotNil(t, agent)
+	require.Equal(t, string(callrules.KindAgent), agent.Kind)
+	require.False(t, agent.Host)
+	presentation := parseAgentPresentation(agent.AgentData)
+	require.Equal(t, approval.Purpose, presentation.Purpose)
+
+	unapproved := approval
+	unapproved.PrivateRoomIDs = nil
+	otherCredential, _ := delegationTestGrant(t, pw.callWorld, pw.k, unapproved)
+	_, err = delegationTestAgent(t, pw.callWorld, pw.svc, ctx, pw.ref, otherCredential, callrules.AgentRequest{Action: "join", PrivateRoomID: room.ID, Name: "Unapproved", IdempotencyKey: "private-agent-join-0002"})
+	requireNothingHere(t, err, "the same Callkey's agent without this room")
+	neighbour := pw.verifiedNeighbour()
+	foreign := delegationTestRequest(pw.callWorld)
+	foreign.Scopes = []string{"join"}
+	otherRoom, err := pw.svc.PrivateRoom(ctx, pw.ref, neighbour.result.Session.Token, callrules.PrivateRoomRequest{Action: callrules.PrivateRoomSave, RequestID: pw.next("foreign-room"), Room: &callrules.PrivateRoomSpec{Name: "Other room"}})
+	require.NoError(t, err)
+	foreign.PrivateRoomIDs = []string{otherRoom.Rooms[0].ID}
+	foreignCredential, _ := delegationTestGrant(t, pw.callWorld, neighbour, foreign)
+	_, err = delegationTestAgent(t, pw.callWorld, pw.replica, ctx, pw.ref, foreignCredential, callrules.AgentRequest{Action: "join", PrivateRoomID: room.ID, Name: "Foreign", IdempotencyKey: "private-agent-join-0003"})
+	requireNothingHere(t, err, "another Callkey's agent naming this room")
+
+	pw.media.setPresent(started.Call.ID, MediaParticipant{Identity: started.Join.Identity, SID: "PA_owner"}, MediaParticipant{Identity: joined.Identity, SID: "PA_agent"})
+	_, err = pw.svc.Delegation(ctx, pw.ref, pw.first.Token, &callrules.DelegationRequest{Action: "revoke", GrantID: grantID})
+	require.NoError(t, err)
+	require.NoError(t, pw.replica.Reconcile(ctx))
+	require.NotEqual(t, seatAdmitted, pw.row(seatConcept, agent.ID)["status"], "revocation left the agent occupying its seat")
+	require.Contains(t, pw.media.removals(), fakeMediaRemoval{Server: BootstrapMediaServerID, Room: started.Call.ID, Identity: joined.Identity})
+	require.NoError(t, pw.svc.Leave(ctx, owner))
+	_, err = delegationTestAgent(t, pw.callWorld, pw.replica, ctx, pw.ref, credential, callrules.AgentRequest{Action: "join", PrivateRoomID: room.ID, Name: "Scout", IdempotencyKey: "private-agent-join-0004"})
+	require.Error(t, err, "a revoked agent opened or re-entered a closed room")
 }

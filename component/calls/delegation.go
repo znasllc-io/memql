@@ -40,6 +40,7 @@ type DelegationRequest struct {
 	SkillVersions        []SkillVersionAuthority `json:"skillVersions,omitempty"`
 	ResourceIDs          []string                `json:"resourceIds,omitempty"`
 	RoomIDs              []string                `json:"roomIds,omitempty"`
+	PrivateRoomIDs       []string                `json:"privateRoomIds,omitempty"`
 	Terms                string                  `json:"terms"`
 	Participation        string                  `json:"participation"`
 	AuthorityAccepted    bool                    `json:"authorityAccepted"`
@@ -63,6 +64,11 @@ type DelegationRequest struct {
 	// named (integrations/calls proposals.go). Optional; omitted when empty, so
 	// a grant without it keeps its approval digest.
 	TranscriptNotice string `json:"transcriptNotice,omitempty"`
+	FramePaceSeconds int    `json:"framePaceSeconds,omitempty"`
+	FrameRecipient   string `json:"frameRecipient,omitempty"`
+	FrameDeclaration string `json:"frameDeclaration,omitempty"`
+	StillsOnly       bool   `json:"stillsOnly,omitempty"`
+	NotifyAlerts     bool   `json:"notifyAlerts,omitempty"`
 }
 
 type DelegationInfo struct {
@@ -93,6 +99,9 @@ type AgentRequest struct {
 	Spotlight         *SpotlightRequest         `json:"spotlight,omitempty"`
 	Report            *ReportRequest            `json:"report,omitempty"`
 	Processing        *ProcessingConsentRequest `json:"processing,omitempty"`
+	Viewing           *CameraViewRequest        `json:"viewing,omitempty"`
+	Frame             *CameraFrameRequest       `json:"frame,omitempty"`
+	Notify            *CameraNotifyRequest      `json:"notify,omitempty"`
 	PortraitID        string                    `json:"portraitId,omitempty"`
 	PortraitData      string                    `json:"portraitData,omitempty"`
 	Acceptance        *AgentAcceptance          `json:"acceptance,omitempty"`
@@ -103,6 +112,8 @@ type AgentRequest struct {
 	ProposalID        string                    `json:"proposalId,omitempty"`
 	Workflow          *WorkflowRequest          `json:"workflow,omitempty"`
 	Resource          *ResourceRequest          `json:"resource,omitempty"`
+	PrivateRoomID     string                    `json:"privateRoomId,omitempty"`
+	ResourceID        string                    `json:"resourceId,omitempty"`
 	Action            string                    `json:"action"`
 	IdempotencyKey    string                    `json:"idempotencyKey,omitempty"`
 	ParticipantLimit  int                       `json:"participantLimit,omitempty"`
@@ -134,7 +145,7 @@ type AgentRequest struct {
 // own. transcripts (decision 3 of the transcripts design) lets the agent read the
 // transcript of a call one of its grant's seats was admitted to, after the transcript
 // closes; no other scope implies it.
-var DelegationScopes = []string{"read", "join", "host", "schedule", "control", "topup", "skills_read", "skills_write", "skills_control", "resources_read", "resources_publish", "resources_control", "invite", "portraits_write", "processing", "report", "message", "questions", "observations", "transcripts"}
+var DelegationScopes = []string{"read", "join", "host", "schedule", "control", "topup", "skills_read", "skills_write", "skills_control", "resources_read", "resources_publish", "resources_control", "invite", "portraits_write", "processing", "report", "message", "questions", "observations", "transcripts", "frames", "notify"}
 
 func ValidDelegation(r DelegationRequest, now time.Time) bool {
 	if r.PortraitData != "" || !ValidPortraitReference(r.PortraitID, r.PortraitDigest) {
@@ -179,10 +190,10 @@ func ValidDelegation(r DelegationRequest, now time.Time) bool {
 	if !r.ScheduleStart.IsZero() && (!seen["schedule"] || r.MaxCalls != 1 || !r.ScheduleStart.After(now) || r.ScheduleStart.Add(time.Duration(r.MaxDurationMinutes)*time.Minute).After(r.ExpiresAt)) {
 		return false
 	}
-	if len(r.SkillVersions) > 32 || len(r.ResourceIDs) > 32 || len(r.RoomIDs) > 32 {
+	if len(r.SkillVersions) > 32 || len(r.ResourceIDs) > 32 || len(r.RoomIDs) > 32 || len(r.PrivateRoomIDs) > MaxPrivateRooms {
 		return false
 	}
-	for _, ids := range [][]string{r.ResourceIDs, r.RoomIDs} {
+	for _, ids := range [][]string{r.ResourceIDs, r.RoomIDs, r.PrivateRoomIDs} {
 		seenIDs := map[string]bool{}
 		for _, id := range ids {
 			if !ValidWorkflowID(id) || seenIDs[id] {
@@ -200,9 +211,9 @@ func ValidDelegation(r DelegationRequest, now time.Time) bool {
 	}
 	t := r.Topup
 	if !t.Enabled {
-		return !seen["topup"] && t.AmountCents == 0 && t.ThresholdCents == 0 && t.PerChargeLimitCents == 0 && t.PeriodLimitCents == 0 && t.LifetimeLimitCents == 0
+		return CameraWatchShape(r) && !seen["topup"] && t.AmountCents == 0 && t.ThresholdCents == 0 && t.PerChargeLimitCents == 0 && t.PeriodLimitCents == 0 && t.LifetimeLimitCents == 0
 	}
-	return seen["topup"] && t.AmountCents >= 1000 && t.AmountCents <= 50000 && t.ThresholdCents >= 0 && t.ThresholdCents <= 50000-t.AmountCents && t.PerChargeLimitCents >= t.AmountCents && t.PerChargeLimitCents <= 50000 && t.PeriodLimitCents >= t.PerChargeLimitCents && t.PeriodLimitCents <= 10000000 && t.LifetimeLimitCents >= t.PeriodLimitCents && t.LifetimeLimitCents <= 10000000
+	return CameraWatchShape(r) && seen["topup"] && t.AmountCents >= 1000 && t.AmountCents <= 50000 && t.ThresholdCents >= 0 && t.ThresholdCents <= 50000-t.AmountCents && t.PerChargeLimitCents >= t.AmountCents && t.PerChargeLimitCents <= 50000 && t.PeriodLimitCents >= t.PerChargeLimitCents && t.PeriodLimitCents <= 10000000 && t.LifetimeLimitCents >= t.PeriodLimitCents && t.LifetimeLimitCents <= 10000000
 }
 
 // Older persisted invite grants remain readable/revocable, but an empty recipient

@@ -483,6 +483,9 @@ type seatRow struct {
 	DepartureKeepRunning                                                 bool
 	DepartureWrapUpAt                                                    time.Time
 	HistoryPending                                                       bool
+	StillsOnly                                                           bool
+	ToolCallAt                                                           time.Time
+	PrivateCodeGeneration                                                int
 	ID, RoomID, Identity, Kind, DisplayName, Status, TermsVersion, KeyID string
 	CredentialID                                                         string
 	Participation                                                        string
@@ -513,34 +516,37 @@ func (r seatRow) passesLock() bool { return r.Host || !r.LetInAt.IsZero() }
 
 func seatFromRow(r map[string]any) seatRow {
 	return seatRow{
-		MessageIdentity:      rowString(r, "messageIdentity"),
-		AgentData:            rowString(r, "agentData"),
-		DepartureReceipt:     rowString(r, "departureReceipt"),
-		DepartureKeepRunning: rowBool(r, "departureKeepRunning"),
-		DepartureWrapUpAt:    rowTime(r, "departureWrapUpAt"),
-		HistoryPending:       rowBool(r, "historyPending"),
-		ID:                   memql.BareShortId(rowString(r, "id")),
-		RoomID:               memql.BareShortId(rowString(r, "roomId")),
-		Identity:             rowString(r, "identity"),
-		CredentialID:         rowString(r, "credentialId"),
-		Kind:                 rowString(r, "kind"),
-		DisplayName:          rowString(r, "displayName"),
-		Status:               rowString(r, "status"),
-		TermsVersion:         rowString(r, "termsVersion"),
-		TranscriptNotice:     rowString(r, "transcriptNotice"),
-		KeyID:                memql.BareShortId(rowString(r, "keyId")),
-		Host:                 rowBool(r, "host"),
-		ConfirmAdult:         rowBool(r, "confirmAdult"),
-		ConfirmNoMinors:      rowBool(r, "confirmNoMinors"),
-		Participation:        rowString(r, "participation"),
-		AuthorityAccepted:    rowBool(r, "authorityAccepted"),
-		JoinedAt:             rowTime(r, "joinedAt"),
-		LeftAt:               rowTime(r, "leftAt"),
-		LastSeenAt:           rowTime(r, "lastSeenAt"),
-		AbsentSince:          rowTime(r, "absentSince"),
-		LetInAt:              rowTime(r, "letInAt"),
-		WaitingSince:         rowTime(r, "waitingSince"),
-		Version:              rowTime(r, "createdAt"),
+		MessageIdentity:       rowString(r, "messageIdentity"),
+		AgentData:             rowString(r, "agentData"),
+		DepartureReceipt:      rowString(r, "departureReceipt"),
+		DepartureKeepRunning:  rowBool(r, "departureKeepRunning"),
+		DepartureWrapUpAt:     rowTime(r, "departureWrapUpAt"),
+		HistoryPending:        rowBool(r, "historyPending"),
+		PrivateCodeGeneration: rowInt(r, "privateCodeGeneration"),
+		StillsOnly:            rowBool(r, "stillsOnly"),
+		ToolCallAt:            rowTime(r, "toolCallAt"),
+		ID:                    memql.BareShortId(rowString(r, "id")),
+		RoomID:                memql.BareShortId(rowString(r, "roomId")),
+		Identity:              rowString(r, "identity"),
+		CredentialID:          rowString(r, "credentialId"),
+		Kind:                  rowString(r, "kind"),
+		DisplayName:           rowString(r, "displayName"),
+		Status:                rowString(r, "status"),
+		TermsVersion:          rowString(r, "termsVersion"),
+		TranscriptNotice:      rowString(r, "transcriptNotice"),
+		KeyID:                 memql.BareShortId(rowString(r, "keyId")),
+		Host:                  rowBool(r, "host"),
+		ConfirmAdult:          rowBool(r, "confirmAdult"),
+		ConfirmNoMinors:       rowBool(r, "confirmNoMinors"),
+		Participation:         rowString(r, "participation"),
+		AuthorityAccepted:     rowBool(r, "authorityAccepted"),
+		JoinedAt:              rowTime(r, "joinedAt"),
+		LeftAt:                rowTime(r, "leftAt"),
+		LastSeenAt:            rowTime(r, "lastSeenAt"),
+		AbsentSince:           rowTime(r, "absentSince"),
+		LetInAt:               rowTime(r, "letInAt"),
+		WaitingSince:          rowTime(r, "waitingSince"),
+		Version:               rowTime(r, "createdAt"),
 	}
 }
 
@@ -576,6 +582,9 @@ func (s *Store) seatsForRoom(ctx context.Context, owner, siteAccount, roomID str
 type newSeat struct {
 	ID, SiteID, RoomID, Identity, Kind, DisplayName, Status, KeyID string
 	CredentialID                                                   string
+	PrivateCodeGeneration                                          int
+	StillsOnly                                                     bool
+	ToolCallAt                                                     time.Time
 	Host                                                           bool
 	Confirm                                                        callrules.Confirmation
 	JoinedAt                                                       time.Time
@@ -583,21 +592,24 @@ type newSeat struct {
 
 func (s *Store) createSeat(ctx context.Context, owner, siteAccount string, n newSeat, versionTime time.Time) error {
 	args := map[string]any{
-		"historyPending":    n.KeyID != "" && !n.JoinedAt.IsZero(),
-		"seatId":            n.ID,
-		"siteId":            n.SiteID,
-		"roomId":            n.RoomID,
-		"identity":          n.Identity,
-		"kind":              n.Kind,
-		"displayName":       n.DisplayName,
-		"host":              n.Host,
-		"status":            n.Status,
-		"confirmAdult":      n.Confirm.Adult,
-		"confirmNoMinors":   n.Confirm.NoMinors,
-		"participation":     n.Confirm.Participation,
-		"authorityAccepted": n.Confirm.AuthorityAccepted,
-		"termsVersion":      n.Confirm.Terms,
-		"versionTime":       versionStamp(versionTime),
+		"historyPending":        n.KeyID != "" && !n.JoinedAt.IsZero(),
+		"privateCodeGeneration": n.PrivateCodeGeneration,
+		"stillsOnly":            n.StillsOnly,
+		"toolCallAt":            versionStamp(n.ToolCallAt),
+		"seatId":                n.ID,
+		"siteId":                n.SiteID,
+		"roomId":                n.RoomID,
+		"identity":              n.Identity,
+		"kind":                  n.Kind,
+		"displayName":           n.DisplayName,
+		"host":                  n.Host,
+		"status":                n.Status,
+		"confirmAdult":          n.Confirm.Adult,
+		"confirmNoMinors":       n.Confirm.NoMinors,
+		"participation":         n.Confirm.Participation,
+		"authorityAccepted":     n.Confirm.AuthorityAccepted,
+		"termsVersion":          n.Confirm.Terms,
+		"versionTime":           versionStamp(versionTime),
 	}
 	if data := agentPresentation(ctx); data != "" && n.Kind == string(callrules.KindAgent) {
 		args["agentData"] = data

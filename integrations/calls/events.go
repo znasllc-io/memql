@@ -199,6 +199,22 @@ func parseMediaEvent(body []byte) (mediaEvent, error) {
 	return out, nil
 }
 
+// DropCameraCaptureWebhook recognizes only the short hidden connection's join
+// and leave. The inbound receiver asks after authenticating the media server;
+// malformed, ordinary and other event kinds remain ordinary staged deliveries.
+func DropCameraCaptureWebhook(body []byte) bool {
+	ev, err := parseMediaEvent(body)
+	if err != nil || ev.Kind != eventParticipantJoined && ev.Kind != eventParticipantLeft || ev.ID == "" || ev.Room == "" || len(ev.Identity) != len("still-")+callrules.MediaIdentityBytes*8/5 || !strings.HasPrefix(ev.Identity, "still-") {
+		return false
+	}
+	for _, char := range strings.TrimPrefix(ev.Identity, "still-") {
+		if !strings.ContainsRune("abcdefghijklmnopqrstuvwxyz234567", char) {
+			return false
+		}
+	}
+	return true
+}
+
 // shareSources is the track sources a screen share publishes: exactly the ones the
 // stop_share control acts on (calls.HostActionSources), so a takeover stops what the host
 // would.

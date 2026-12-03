@@ -169,6 +169,7 @@ type Service struct {
 	media            func(MediaServer, MediaCredential) (MediaBackend, error)
 	logger           *slog.Logger
 	invitationSender func() email.Sender
+	captureCamera    func(context.Context, roomRow, resourceLease, bool) ([]byte, error)
 }
 
 // ---------------------------------------------------------------------------
@@ -836,6 +837,9 @@ func (s *Service) Join(ctx context.Context, site callrules.SiteRef, sess *callru
 	if err != nil {
 		return callrules.JoinResult{}, none, err
 	}
+	if body.RoomCode != "" {
+		return s.joinPrivateCode(ctx, site, sess, body, name, confirm)
+	}
 	// A JOIN THAT NAMES A SAVED PRIVATE ROOM is its owner's other device, and names no
 	// link and no history entry (private_visit.go joinPrivate).
 	if body.PrivateRoomID != "" {
@@ -1057,6 +1061,9 @@ type joinAsk struct {
 	// Recovery carries only an account-scoped lookup. Recheck it after acquiring
 	// the admission gates; a projection's remembered role is never authority.
 	historyID, historyKeyID string
+	roomCode                string
+	codeGeneration          int
+	stillsOnly              bool
 }
 
 // errLinkOpensNoRoom is a link that finds no room on the deployable: no call of this
@@ -1157,7 +1164,7 @@ func (s *Service) joinGated(ctx context.Context, site callrules.SiteRef, room ro
 		if err := s.privateJoinAllowed(fresh, site, *current, held, ask, now); err != nil {
 			return refuseJoin(callrules.ReasonOf(err)), held.stateOf(ask.token, site), seatRow{}, err
 		}
-		ask.asHost = true
+		ask.asHost = ask.roomCode == "" && ctx.Value(agentCallContext{}) == nil
 	}
 	if _, err := s.departureDeadline(fresh, *current, now); err != nil {
 		return refuseJoin(callrules.ReasonOf(err)), held.stateOf(ask.token, site), seatRow{}, err
@@ -1310,7 +1317,7 @@ func (s *Service) joinGated(ctx context.Context, site callrules.SiteRef, room ro
 	host := ask.asHost || (reentry && seat.Host)
 	// A seat a host admitted passes the lock on its way back in as a host does
 	// (seatRow.passesLock); it is not a host for anything else.
-	passes := host || (reentry && seat.passesLock())
+	passes := host || ask.roomCode != "" || current.private() && ctx.Value(agentCallContext{}) != nil || (reentry && seat.passesLock())
 	arrives := arrival(now, live, behindLocks)
 	entry := callrules.QueueEntry{ID: id.NewShortId(), Class: load.classFor(*current), EnqueuedAt: arrives, LastPollAt: arrives}
 	position := placeInLine(live, entry)
@@ -1322,6 +1329,10 @@ func (s *Service) joinGated(ctx context.Context, site callrules.SiteRef, room ro
 	taken := seatRow{
 		ID: id.NewShortId(), RoomID: current.ID, Kind: delegatedSeatKind(ctx),
 		DisplayName: ask.name, Status: seatWaiting, Host: host, KeyID: held.keyHeld(), CredentialID: held.credentialHeld(),
+		PrivateCodeGeneration: ask.codeGeneration, StillsOnly: ask.stillsOnly,
+	}
+	if taken.StillsOnly {
+		taken.ToolCallAt = now
 	}
 	if reentry {
 		taken.ID, taken.KeyID, taken.LetInAt = seat.ID, seat.KeyID, seat.LetInAt
@@ -1346,7 +1357,7 @@ func (s *Service) joinGated(ctx context.Context, site callrules.SiteRef, room ro
 	}
 	taken.KeyID = out.KeyID
 	if reentry {
-		fields := map[string]any{"status": taken.Status, "host": taken.Host, "identity": taken.Identity, "lastSeenAt": "", "absentSince": ""}
+		fields := map[string]any{"status": taken.Status, "host": taken.Host, "identity": taken.Identity, "lastSeenAt": "", "absentSince": "", "privateCodeGeneration": taken.PrivateCodeGeneration, "stillsOnly": taken.StillsOnly, "toolCallAt": taken.ToolCallAt}
 		if !joinedAt.IsZero() {
 			fields["joinedAt"] = joinedAt
 		}
@@ -1361,7 +1372,7 @@ func (s *Service) joinGated(ctx context.Context, site callrules.SiteRef, room ro
 	} else if err := s.store.createSeat(fresh, owner, siteAccount, newSeat{
 		ID: taken.ID, SiteID: site.SiteID, RoomID: current.ID, Identity: taken.Identity, Kind: taken.Kind,
 		DisplayName: taken.DisplayName, Status: taken.Status, Host: taken.Host, Confirm: ask.confirm, JoinedAt: joinedAt,
-		KeyID: taken.KeyID, CredentialID: taken.CredentialID,
+		KeyID: taken.KeyID, CredentialID: taken.CredentialID, PrivateCodeGeneration: taken.PrivateCodeGeneration, StillsOnly: taken.StillsOnly, ToolCallAt: taken.ToolCallAt,
 	}, now); err != nil {
 		return callrules.JoinResult{}, out, seatRow{}, err
 	}
@@ -1990,6 +2001,16 @@ func (s *Service) leaveGatedOptions(ctx context.Context, owner, siteAccount stri
 		if v.privateOwnerPresent(now) {
 			return seat, false, nil
 		}
+		continues, err := s.privateWatchContinues(fresh, *current, now)
+		if err != nil {
+			return seat, false, err
+		}
+		if continues {
+			if err := s.revokePrivateCodeGuests(fresh, *current, now); err != nil {
+				return seat, false, err
+			}
+			return seat, false, nil
+		}
 		if err := s.endRows(fresh, v, callrules.EndReasonOwnerLeft, now); err != nil {
 			return seat, false, err
 		}
@@ -2191,7 +2212,23 @@ func (s *Service) credential(ctx context.Context, server MediaServer) (MediaCred
 // admitted is an admission's reply: the server's public address, a pass for the seat's
 // identity in the call's media room, and the pass's lifetime.
 func admitted(server MediaServer, credential MediaCredential, mediaRoom string, seat seatRow, policy callrules.Policy, relay bool, proof string) (callrules.JoinResult, error) {
-	pass, err := mintPass(credential.Key, credential.Secret, callrules.SeatKind(seat.Kind), mediaRoom, seat.Identity, seat.DisplayName, map[string]string{mediaAdmissionAttribute: proof}, policy.PassTTL, !relay)
+	var pass string
+	var err error
+	if seat.StillsOnly {
+		return callrules.JoinResult{Outcome: callrules.OutcomeAdmit, Identity: seat.Identity, Host: seat.Host, ExpiresIn: policy.PassTTL}, nil
+	}
+	if seat.PrivateCodeGeneration > 0 {
+		grant, grantErr := callrules.GrantFor(callrules.SeatKind(seat.Kind))
+		if grantErr != nil {
+			return callrules.JoinResult{}, grantErr
+		}
+		grant.Sources = []string{"microphone"}
+		grant.CanPublish = true
+		grant.CanPublishData = grant.CanPublishData && !relay
+		pass, err = mintPassWithSpec(credential.Key, credential.Secret, callrules.SeatKind(seat.Kind), mediaRoom, seat.Identity, seat.DisplayName, map[string]string{mediaAdmissionAttribute: proof}, policy.PassTTL, grant)
+	} else {
+		pass, err = mintPass(credential.Key, credential.Secret, callrules.SeatKind(seat.Kind), mediaRoom, seat.Identity, seat.DisplayName, map[string]string{mediaAdmissionAttribute: proof}, policy.PassTTL, !relay)
+	}
 	if err != nil {
 		return callrules.JoinResult{}, err
 	}

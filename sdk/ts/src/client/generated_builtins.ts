@@ -785,6 +785,8 @@ export interface CallsPolicySetArgs {
   processingEnabled?: number;
   /** Operator opt-in for private rooms, saved monitoring rooms only their own signed-in Callkey enters: 0 disabled by default, 1 enabled. Needs simulatedFunding and callConfiguration. Turn it on only once every replica runs a version that knows private rooms. */
   privateRooms?: number;
+  /** Operator opt-in for approved camera stills and owner-addressed watch reports: 0 disabled by default, 1 enabled. Never enables family capture or processing. */
+  cameraWatch?: number;
   /** Operator opt-in for configured local simulated prepaid rooms. Requires simulatedFunding; never real payment authority. */
   callConfiguration?: number;
   /** Operator-only opt-in for bounded local usage preview. Requires simulatedFunding. Never charges usage or enables real payments. */
@@ -824,6 +826,7 @@ export function buildCallsPolicySet(args: CallsPolicySetArgs): string {
   if (args.reportMetadataDays !== undefined) parts.push("reportMetadataDays: " + renderMemQLValue(args.reportMetadataDays));
   if (args.processingEnabled !== undefined) parts.push("processingEnabled: " + renderMemQLValue(args.processingEnabled));
   if (args.privateRooms !== undefined) parts.push("privateRooms: " + renderMemQLValue(args.privateRooms));
+  if (args.cameraWatch !== undefined) parts.push("cameraWatch: " + renderMemQLValue(args.cameraWatch));
   if (args.callConfiguration !== undefined) parts.push("callConfiguration: " + renderMemQLValue(args.callConfiguration));
   if (args.usagePreview !== undefined) parts.push("usagePreview: " + renderMemQLValue(args.usagePreview));
   if (args.simulatedFunding !== undefined) parts.push("simulatedFunding: " + renderMemQLValue(args.simulatedFunding));

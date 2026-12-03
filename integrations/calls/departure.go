@@ -124,9 +124,9 @@ func (s *Service) departureFields(ctx context.Context, room roomRow, seat seatRo
 	if !room.open() || session.SeatID != seat.ID || session.RoomID != room.ID || seat.RoomID != room.ID || !seat.occupying() || !seat.JoinedAt.Equal(d.token.JoinedAt) || !seat.LeftAt.Equal(d.token.LeftAt) || seat.DepartureReceipt != d.token.Receipt {
 		return nil, false, departureConflict()
 	}
-	// A PRIVATE CALL OFFERS NO CHOICE OF HOW IT CONTINUES: it is open only while its owner
-	// is in it (private_visit.go's file note), so keep-running and wrap-up are refused, and
-	// an owner's bound leave carries no mode, where any other host's must.
+	// A private call offers no departure-mode choice. Owner absence ends it unless the
+	// exact approved hosting watch continues (private_agent_opening.go); keep-running and
+	// wrap-up never select or extend that exception.
 	if room.private() && d.request.Mode != "" {
 		return nil, false, privateRefusal()
 	}

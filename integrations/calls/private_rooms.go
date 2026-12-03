@@ -15,9 +15,9 @@ import (
 )
 
 // private_rooms.go -- a Callkey's SAVED PRIVATE ROOMS: the rows, and the three acts its
-// owner makes on them through the workflows route (list, save, remove). Design record:
-// memql-callkey docs/design/2026-12-01-private-rooms.md, build step 1 (the room for its
-// owner alone). The rules are the pure module's (component/calls private_room.go); what a
+// owner makes on them through the workflows route (list, save, remove and code actions).
+// Design record: memql-callkey docs/design/2026-12-01-private-rooms.md. The rules are the
+// pure module's (component/calls private_room.go); what a
 // saved room opens, and every closure of the call it opens, is private_visit.go's.
 //
 // # What a saved room is
@@ -28,11 +28,12 @@ import (
 // costs nothing while it is closed. Entering it opens a visit, an ordinary configured call
 // (private_visit.go).
 //
-// # Two kinds of row, and every read by id
+// # Two kinds of row, with code lookup by digest
 //
 // One v1:calls:privateRoom row per saved room (kind room), and one per Callkey that lists
-// its rooms in the order they were made (kind index). BOTH IDS ARE DERIVED, so nothing
-// finds a room by a payload field and this step adds no lookup key and no index to
+// its rooms in the order they were made (kind index). Both ids are derived. Room-code
+// lookup alone uses the digest's shared lookup key 33, never a new MemoryNodes index;
+// every other read is by id. No lookup changes
 // "MemoryNodes": the index row's from the site and the key (privateRoomIndexID), a room's
 // from the site, the key and the request that created it (privateRoomID).
 //
@@ -94,12 +95,16 @@ type privateRoomState struct {
 	VisitMinutes         int
 	Access               string
 	Insights             bool
+	CodeHint             string
+	CodeExpiresAt        time.Time
+	CodeGeneration       int
+	GuestLimit           int
 	Revision             int
 	CreatedAt, UpdatedAt time.Time
 }
 
 func (v privateRoomState) spec() callrules.PrivateRoomSpec {
-	return callrules.PrivateRoomSpec{Name: v.Name, Cameras: slices.Clone(v.Cameras), VisitMinutes: v.VisitMinutes, Access: v.Access, Insights: v.Insights}
+	return callrules.PrivateRoomSpec{Name: v.Name, Cameras: slices.Clone(v.Cameras), VisitMinutes: v.VisitMinutes, Access: callrules.PrivateAccessOwner, Insights: v.Insights}
 }
 
 // privateRoomRow is one saved room. Its ids are BARE.
@@ -107,9 +112,10 @@ type privateRoomRow struct {
 	ID, SiteID, KeyID, Status string
 	// AccountID is the account the row records (its site's), or, for a row not written
 	// yet, the account its writer was handed: what every borrow for it is marked with.
-	AccountID string
-	Version   time.Time
-	State     privateRoomState
+	AccountID  string
+	Version    time.Time
+	CodeDigest string
+	State      privateRoomState
 }
 
 // active is the concept's rule: an absent status reads as active.
@@ -150,10 +156,10 @@ func (s *Store) privateRoomRowByID(ctx context.Context, owner, siteAccount, rowI
 
 // writePrivateRoomRow is the one write: a whole new version of a row of either kind,
 // fenced on the version it was decided from, or on the row's absence when prior is zero.
-func (s *Store) writePrivateRoomRow(ctx context.Context, owner, siteAccount, rowID, siteID, keyID, kind, status, stateData string, prior, version time.Time) error {
+func (s *Store) writePrivateRoomRow(ctx context.Context, owner, siteAccount, rowID, siteID, keyID, kind, status, stateData, codeDigest string, prior, version time.Time) error {
 	call, err := langparser.RenderCall("saveCallsPrivateRoom", map[string]any{
 		"rowId": rowID, "versionTime": versionStamp(version), "siteId": siteID, "keyId": keyID,
-		"kind": kind, "status": status, "stateData": stateData,
+		"kind": kind, "status": status, "stateData": stateData, "codeDigest": codeDigest,
 	})
 	fence := absent(privateRoomConcept, rowID)
 	if !prior.IsZero() {
@@ -185,7 +191,7 @@ func (s *Store) privateRoom(ctx context.Context, owner, siteAccount, siteID, roo
 	}
 	d := &privateRoomRow{
 		ID: memql.BareShortId(rowString(r, "id")), SiteID: memql.BareShortId(rowString(r, "siteId")), KeyID: memql.BareShortId(rowString(r, "keyId")),
-		Status: rowString(r, "status"), AccountID: memql.BareShortId(rowString(r, "accountId")), Version: rowTime(r, "createdAt"),
+		Status: rowString(r, "status"), AccountID: memql.BareShortId(rowString(r, "accountId")), Version: rowTime(r, "createdAt"), CodeDigest: rowString(r, "codeDigest"),
 	}
 	data := rowString(r, "stateData")
 	if len(data) > 16384 || json.Unmarshal([]byte(data), &d.State) != nil || d.ID != roomID || d.SiteID != siteID || d.KeyID == "" ||
@@ -193,6 +199,11 @@ func (s *Store) privateRoom(ctx context.Context, owner, siteAccount, siteID, roo
 		return nil, privateRoomUnavailable()
 	}
 	if _, ok := callrules.NormalPrivateRoomSpec(d.State.spec()); !ok {
+		return nil, privateRoomUnavailable()
+	}
+	code := d.CodeDigest != "" && d.State.Access == callrules.PrivateAccessCode && d.State.CodeGeneration > 0 && !d.State.CodeExpiresAt.IsZero() && d.State.GuestLimit >= 1 && d.State.GuestLimit <= callrules.MaxPrivateRoomGuests
+	ownerOnly := d.CodeDigest == "" && d.State.Access == callrules.PrivateAccessOwner && d.State.CodeGeneration == 0 && d.State.CodeExpiresAt.IsZero() && d.State.GuestLimit == 0 && d.State.CodeHint == ""
+	if !code && !ownerOnly {
 		return nil, privateRoomUnavailable()
 	}
 	return d, nil
@@ -205,7 +216,7 @@ func (s *Store) savePrivateRoom(ctx context.Context, d *privateRoomRow, now time
 		return privateRoomUnavailable()
 	}
 	version := memql.VersionTimeAfter(d.Version, now)
-	if err := s.writePrivateRoomRow(ctx, d.State.OwnerUserID, d.AccountID, d.ID, d.SiteID, d.KeyID, privateRoomKindRoom, d.Status, string(data), d.Version, version); err != nil {
+	if err := s.writePrivateRoomRow(ctx, d.State.OwnerUserID, d.AccountID, d.ID, d.SiteID, d.KeyID, privateRoomKindRoom, d.Status, string(data), d.CodeDigest, d.Version, version); err != nil {
 		return err
 	}
 	d.Version = version
@@ -253,7 +264,7 @@ func (s *Store) savePrivateRoomIndex(ctx context.Context, d *privateRoomIndex, n
 		return privateRoomUnavailable()
 	}
 	version := memql.VersionTimeAfter(d.Version, now)
-	if err := s.writePrivateRoomRow(ctx, d.OwnerUserID, d.AccountID, d.ID, d.SiteID, d.KeyID, privateRoomKindIndex, privateRoomActive, string(data), d.Version, version); err != nil {
+	if err := s.writePrivateRoomRow(ctx, d.OwnerUserID, d.AccountID, d.ID, d.SiteID, d.KeyID, privateRoomKindIndex, privateRoomActive, string(data), "", d.Version, version); err != nil {
 		return err
 	}
 	d.Version = version
@@ -360,7 +371,11 @@ func (s *Service) PrivateRoom(ctx context.Context, site callrules.SiteRef, token
 			return empty, callrules.ErrInvalid
 		}
 	case callrules.PrivateRoomRemove:
-		if req.Room != nil || req.RequestID != "" || !privateRoomIDShape.MatchString(req.ID) || req.ExpectedRevision < 1 {
+		if req.Room != nil || req.RequestID != "" || !privateRoomIDShape.MatchString(req.ID) || req.ExpectedRevision < 1 || req.GuestLimit != 0 || req.Expiry != "" {
+			return empty, callrules.ErrInvalid
+		}
+	case callrules.PrivateRoomCodeCreate, callrules.PrivateRoomCodeReplace, callrules.PrivateRoomCodeExpiry, callrules.PrivateRoomCodeDisable:
+		if !validPrivateCodeRequest(req) {
 			return empty, callrules.ErrInvalid
 		}
 	default:
@@ -393,6 +408,9 @@ func (s *Service) PrivateRoom(ctx context.Context, site callrules.SiteRef, token
 	}
 	keyID := h.row.KeyID
 	now := s.now()
+	if req.Action == callrules.PrivateRoomCodeCreate || req.Action == callrules.PrivateRoomCodeReplace || req.Action == callrules.PrivateRoomCodeExpiry || req.Action == callrules.PrivateRoomCodeDisable {
+		return s.changePrivateRoomCode(fresh, h, req)
+	}
 	if req.Action == callrules.PrivateRoomSave && req.ID == "" {
 		if err := s.createPrivateRoom(fresh, h, privateRoomID(site.SiteID, keyID, req.RequestID), spec, now); err != nil {
 			return empty, err
@@ -432,7 +450,7 @@ func (s *Service) PrivateRoom(ctx context.Context, site callrules.SiteRef, token
 	if err := s.privateRoomCamerasKnown(fresh, h, spec.Cameras); err != nil {
 		return empty, err
 	}
-	room.State.Name, room.State.Cameras, room.State.VisitMinutes, room.State.Access, room.State.Insights = spec.Name, spec.Cameras, spec.VisitMinutes, spec.Access, spec.Insights
+	room.State.Name, room.State.Cameras, room.State.VisitMinutes, room.State.Insights = spec.Name, spec.Cameras, spec.VisitMinutes, spec.Insights
 	room.State.Revision, room.State.UpdatedAt = room.State.Revision+1, now
 	if err := s.store.savePrivateRoom(fresh, room, now); err != nil {
 		return empty, err
@@ -572,7 +590,17 @@ func (s *Service) privateRoomAnswer(ctx context.Context, h keyHolder) (callrules
 		for _, call := range open {
 			if call.PrivateRoomID == room.ID && call.SiteID == site.SiteID {
 				info.Open, info.CallID = true, call.ID
+				if room.CodeDigest != "" {
+					seats, err := s.store.seatsForRoom(ctx, site.OwnerUserID, site.AccountID, call.ID)
+					if err != nil {
+						return out, err
+					}
+					info.Code = privateRoomCodeInfo(room, seats)
+				}
 			}
+		}
+		if room.CodeDigest != "" && info.Code == nil {
+			info.Code = privateRoomCodeInfo(room, nil)
 		}
 		out.Rooms = append(out.Rooms, info)
 	}

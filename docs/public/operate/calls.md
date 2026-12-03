@@ -2509,16 +2509,17 @@ it, and nothing reports the lost save.
 
 ## Private rooms
 
-A private room is a saved room that only its owner enters: a name, up to eight cameras
-from the Callkey's own source library, and how long a visit lasts. It has no link, nobody
-waits to be let in, and it is open only while its owner is in it. The design record is
-`docs/design/2026-12-01-private-rooms.md` in the Callkey client repository.
+A private room is a saved room of one Callkey: a name, up to eight cameras from its own
+source library, a visit length and who may enter. It has no invitation link and nobody
+waits to be let in. The owner may issue one expiring code for one to four guests, approve
+an exact-room agent, and let that agent open an approved camera watch while the owner is
+away. Code guests enter only while the human owner is present. The design record is
+`docs/design/2026-12-01-private-rooms.md` in the Callkey client repository; camera stills
+and reports are specified by its companion `2026-12-01-agent-camera-watch.md`.
 
-This section describes the record's **first build step, in the engine: the room for its
-owner alone**. The record's later steps are not built. There is **no room code and no
-guest, no connector that keeps a camera online from somewhere else, no renewal of a
-camera's lease, no agent entry and no still-image connection**, and no client page sends
-these bodies yet.
+The implementation includes the engine and client, the connector, renewal, agent admission
+and watch path. Both feature switches are off by default. Production activation, real
+payments, real cameras and real email delivery require separate qualification.
 
 ### Turning private rooms on
 
@@ -2560,6 +2561,16 @@ them, needs the session cookie, and is read under the route's 128 KiB cap.
 | `{"privateRoom": {"action": "save", "requestId": "<id>", "room": {...}}}` | makes a room |
 | `{"privateRoom": {"action": "save", "id": "<room>", "expectedRevision": 2, "room": {...}}}` | changes a room |
 | `{"privateRoom": {"action": "remove", "id": "<room>", "expectedRevision": 2}}` | removes a room |
+| `{"privateRoom": {"action": "code_create", "id": "<room>", "expectedRevision": 2, "guestLimit": 2, "expiry": "1d"}}` | creates and once shows a room code |
+| `... "action": "code_replace" ...` | replaces it, advances its generation and removes current code guests |
+| `... "action": "code_expiry", "expiry": "1h" ...` | changes expiry without exposing the code |
+| `... "action": "code_disable" ...` | turns code access off and removes its guests |
+
+Codes use 25 Crockford-base32 symbols in five groups and expire after `1h`, `1d`, `7d`
+or `30d`. The digest lives in the saved room's top-level `codeDigest`, not its `stateData`;
+lookup key 33 finds it on one deployable. Unknown, malformed, replaced, disabled and
+other-site codes fail before admission writes. Code guests get microphone and audited
+application chat only: no camera, screen, source lease, arbitrary peer data or host control.
 
 `room` is `{"name", "cameras", "visitMinutes", "access", "insights"}`:
 
@@ -2571,8 +2582,9 @@ them, needs the session cookie, and is read under the route's 128 KiB cap.
   library is refused (`private_room_camera`). A camera is named by its id and nothing
   else: no camera address, password or pull URL is taken here or anywhere.
 - **`visitMinutes`**: 10, or a multiple of 15 up to 1440; 60 when absent.
-- **`access`**: `owner`, the only value there is in this step, and what an absent value
-  means.
+- **`access`**: `owner` or `code`. An ordinary edit preserves the existing code digest,
+  generation, expiry and guest limit; a request cannot claim code access without a code
+  action. The code is shown only on create/replace, and its plaintext is not stored.
 - **`insights`**: guided skills (Insights) in the room's visits; off unless set.
 
 A Callkey keeps at most eight rooms (`private_room_limit`). A new room carries a
@@ -2618,15 +2630,18 @@ the saved room (`v1:calls:room.privateRoomId`), written when the call is created
 changed by no update. Every rule below reads that mark.
 
 **The engine works a visit's configuration out from the saved room, and a request
-cannot widen it.** Two seats for the owner; one more seat, and resource sharing, when
-the room has at least one camera that is in the library; Insights only when the room
-says so; never transcription and never family mode.
+cannot widen it.** Two seats for the owner, one for an approved agent, one for the live
+camera and resource sharing when the room has a library camera, and one for each allowed
+code guest. Insights only when the room says so; never transcription and never family mode.
+At current preview rates a one-hour owner/agent visit reserves 45 cents without cameras
+and 75 cents with one; two code guests raise the reserve to $1.05. Connected-participant
+metering is unchanged, and the unused reserve settles normally.
 
 1. **Quote.** `POST /account` with `{"action": "quote_call", "accountId", "privateRoomId"}`
    and nothing else. A quote that names a room and any part of a configuration is refused
    (`400` `private_room_configuration`). The reply is the account snapshot with a `quote`
-   that carries `privateRoomId` beside the usual fields. At the preview rates an hour of a
-   room with no camera reserves 30 cents and an hour of a room with cameras 60 cents. A
+   that carries `privateRoomId` beside the usual fields. At the preview rates an hour of an
+   owner/agent room with no camera reserves 45 cents and one with cameras 75 cents. A
    room with cameras needs what every source needs, credit and the passed age check. A
    private quote starts a visit and nothing else: it books nothing, and no ordinary start
    takes it.
@@ -2648,11 +2663,17 @@ says so; never transcription and never family mode.
    an owner seat (`"action": "start" | "switch" | "stop"`). In a private call only the
    room's saved cameras are started (`409` `private_room_camera` for any other source),
    one is live at a time, and a switch to a source the room does not name is refused
-   before the camera that is live is stopped. A camera's seat hosts nothing.
+   before the camera that is live is stopped. A camera's seat hosts nothing. `renew`
+   extends only a publishing lease in place, keeping its identity and stream key for at
+   most fifteen minutes from now and never beyond the funded call; it returns no key.
+   The owner page renews its visible publishing camera while open, visible and focused.
 5. **What a seat is told.** `GET /session` adds `privateRoom` for a seat in a private
-   call: `{"id", "name", "access", "cameras"?, "liveCameraId"?, "liveCameraLabel"?}`.
-   The camera list is an owner seat's, each camera as the library lists it; a stream key
-   is answered only by the start or the switch that made it.
+   call: `{"id", "name", "access", "revision", "code"?, "cameras"?, "liveCameraId"?, "liveCameraLabel"?}`.
+   The camera list and code state are an owner seat's, each camera as the library lists
+   it; a stream key is answered only by the start, switch or exact approved connector
+   read that may have it. `cameraViewing` is public to every seat while open or held;
+   it names the agent, camera, interval, recipient, stills-only choice and gap/hold state,
+   without grant IDs, account limits, stream keys or pixels.
 
 ### Who may take a seat
 
@@ -2668,7 +2689,16 @@ the start of a source (`startResource`). It admits only:
   on the seat the session already holds needs none. The owner holds at most two seats
   (`409` `room_full` for a third device).
 - **A camera of the room**: a source lease on one of the room's saved cameras, started
-  from an owner seat in the call by that owner's own session.
+  from an owner seat, or by the currently hosting approved agent whose grant names that
+  exact camera and room.
+- **An exact-room approved agent.** `join` enters an owner-open visit with no second door
+  review and is non-hosting while the owner is present. `start` while the owner is away
+  additionally needs `host`, `frames`, an approved camera, the watch switch and all grant
+  spending/duration/participant limits. The agent hosts only that watch and gets no links.
+- **A current room-code guest, only while a human owner seat is present.** The code,
+  generation, expiry and free guest place are rechecked under the room gate. Replacement,
+  disable, expiry and owner departure remove those guests; owner absence never treats the
+  hosting agent as the human owner.
 
 Everybody else is refused before a seat, a session or a guest Callkey is written and
 before the join attempt is counted, with the `404` a link that opens nothing gets and
@@ -2683,13 +2713,13 @@ not what refuses it (`TestPrivateRow17APageThatOnlyHidesAButton`).
 |---|---|
 | has no link | A visit is created with no guest or host link and its row stores no digest of one. A start answers no token. Every token of a link's shape finds nothing. Link recovery (`invitation_link`) and an email invitation (`invite`) are refused `403` `private_room`. |
 | lets nobody wait to be let in | Nothing but the rule writes a seat, so a newcomer gets not even a waiting one. The call is stored locked and refuses `unlock` and `admit` (`403` `private_room`). The media server's own line, when it has no seat free, still applies to the owner. |
-| never changes host | Every owner seat hosts and no other seat does. The hand-over to another key holder never runs. |
+| never hands hosting to another Callkey | Human owner seats host. A room-approved agent hosts only its unattended watch and is non-hosting beside the owner. There is no host link or hand-over to another key holder. |
 | is open only while its owner is in it | See [How a visit ends](#how-a-visit-ends). |
 | is not booked | A private quote is refused by `schedule` and `reschedule` (`403` `private_room`), so there is no booking, no booking page and no calendar file. |
 | is rejoined from history only by its own Callkey | The owning Callkey's history entry joins an open visit as any other join of the owner does, under the rule. Nothing is recovered from the entry. |
 | has no transcript and no processing | Its configuration never carries transcription, `processing_consent` is refused (`403` `private_room`), and it is never eligible for a processing lease, so the worker's sampler is never let in or exempted. |
-| keeps no identity without a seat | The reconcile pass and the media server's own events disconnect any identity that holds no seat, with no exemption. |
-| admits no agent | A request made through an agent's grant takes no seat, opens no visit and manages no room, and a guest agent's request to join is the one `404`. |
+| keeps no ordinary identity without a seat | The only exception is the engine's short receive-only hidden capture connection, bound to the current approved viewing and exact live camera. Stale capture connections lose the exemption; their signed join/leave webhooks are dropped before staging. |
+| admits no unapproved agent | Another Callkey's grant, a grant without this room and an expired/revoked grant take no seat. Exact approval, current acceptance and the native gates decide every entry. |
 
 ### How a visit ends
 
@@ -2697,6 +2727,10 @@ not what refuses it (`TestPrivateRow17APageThatOnlyHidesAButton`).
   countdown, no `keep_running`, no wrap-up (a leave that names a `mode` is refused
   `403` `private_room`; an owner's leave needs none), and a camera's seat never keeps it
   open. The camera's lease is revoked, the media room deleted and the usage settled.
+  **The one exception is an active approved watch:** a currently hosting, room-approved
+  agent with an open unheld viewing may continue while the owner is away, within its grant
+  and funded end. Owner departure then removes every code guest. If the agent, viewing,
+  grant or room approval is gone, the visit ends instead. A code guest never keeps it open.
 - **A dropped connection is not a leave.** As in every call, the reconcile pass closes a
   seat whose connection has stayed gone for one pass lifetime (`passTtl`, 120 seconds),
   and the visit ends then, with its media room deleted first because a camera may still
@@ -2737,6 +2771,11 @@ except the first.
 | 409 | `private_room_request_conflict` | a `requestId` already used for another room |
 | 409 | `private_room_open` | a change or a removal while a visit of the room is open |
 | 409 | `private_room_unavailable` | a saved room's row cannot be read as one |
+| 410 | `code_expired` | the exact presented code is past its expiry; replacement is required |
+| 409 | `room_closed` | the current code is valid but no human owner is present |
+| 409 | `room_full` | the room's chosen guest places or owner places are full |
+| 403 | `delegation_scope`, `delegation_call_limit`, `frames_not_approved` | an agent lacks start/watch authority, or the room exceeds its approved ceilings |
+| 403 | `camera_watch_disabled` | the deployable's independent camera-watch switch is off |
 
 ### What is stored, and on which replica
 
@@ -2745,9 +2784,14 @@ row. One row per saved room holds its definition (name, camera ids, visit length
 access, the Insights switch, a revision) and no secret; one row per Callkey lists its
 rooms in the order they were made. Both ids are derived, a room's from the deployable,
 the Callkey and the request that made it and the list's from the deployable and the
-Callkey, so every read is by id: this step adds no lookup key and no index. A removed
-room keeps its row, marked removed, so its id is never given to another room. The rows
-follow their deployable's account and stay on the installation in an account export.
+Callkey, so ordinary reads are by id. A room-code read uses shared lookup key 33 and the
+code's digest, never a new MemoryNodes index. The plaintext is returned only once. A
+removed room keeps its row, marked removed, so its id is never given to another room.
+`v1:calls:cameraViewing` holds public viewing metadata; `v1:calls:cameraReportAddress`
+holds sealed-address references, masked status, confirmation limits and keyed notification
+outcomes, never clear addresses or report text. `calls_camera_viewing_clock` is an in-place
+SQL clock with no pixels, hashes or report content. The rows follow their deployable's
+account and stay on the installation in an account export.
 
 Nothing about a private room is kept in a replica's memory. Who is asking, the saved
 room, the call's seats and its queue entries are read fresh under the gates each
@@ -2793,7 +2837,13 @@ by side.
   `TestNothingCountsDownInAPrivateCall`,
   `TestTheMediaServerClosingAPrivateRoomEndsItOnlyWithoutItsOwner`,
   `TestAVisitSettlesItsMinutesAndCarriesTheFractionToTheNext`,
-  `TestOnlyTheRoomsCamerasGoLive`, `TestAPrivateRoomAdmitsNoAgentYet`.
+  `TestOnlyTheRoomsCamerasGoLive`, `TestAPrivateRoomAdmitsOnlyItsApprovedAgent`,
+  `TestPrivateRoomCodeAdmitsOnlyCurrentGuestsWhileOwnerIsPresent`,
+  `TestPrivateConnectorReadsOnlyItsApprovedLiveLeaseAndRevocationEndsIt`,
+  `TestResourceRenewKeepsOnlyAPublishingLeaseLiveWithinTheCall`,
+  `TestPrivateAgentOpensOnlyAnApprovedWatchAndOwnerDepartureRemovesGuests`,
+  `TestPrivateAgentStartRechecksPrivateRoomsAfterQuote` and
+  `TestCameraWatchNotifyRechecksRevocationAfterDeliveryGate`.
 - **What must never happen**, one test per row of the record's table that this step
   covers, each on two service instances so that a decision made on one holds on the
   other (`integrations/calls/private_never_db_test.go`):
@@ -2807,8 +2857,8 @@ by side.
   `TestPrivateRow15TheProcessingWorker`, `TestPrivateRow16AnOperator`,
   `TestPrivateRow17APageThatOnlyHidesAButton`, `TestPrivateRow18OffUntilTurnedOn`,
   `TestPrivateRow19AnIdentityThatHoldsNoSeat`, and
-  `TestTheThreeSeatWritersAskThePrivateSeatRule`. Rows 10 to 14 belong to the steps
-  that are not built.
+  `TestTheThreeSeatWritersAskThePrivateSeatRule`. Room-code, connector, renewal, agent
+  and watch tests now cover the later rows and their revocation/reconciliation paths.
 - **A gate on the source** (`integrations/calls/private_seat_writers_test.go`):
   `TestOnlyThreePlacesWriteASeatAndEachAsksThePrivateRuleFirst` fails the build when a
   fourth function writes a seat row, or when one of the three stops asking the rule
@@ -2817,14 +2867,14 @@ by side.
   bodies, their caps, the session each needs, the status of each refusal, and
   `TestNoAnswerForAPrivateCallCarriesALinkToken`.
 
-### Known limits of this step
+### Known limits of private rooms
 
-- Nothing but the owner enters: no room code, no guest and no agent. An agent's grant
-  cannot name a room, and the UTCP manual is unchanged.
-- A camera's stream key is answered only to the owner's session that starts it, so
-  whatever sends the picture is given it by the owner each time: nothing keeps a camera
-  online from somewhere else. Its lease lasts 15 minutes like every source's and nothing
-  renews it, so the owner starts it again. One camera is live in a room at a time.
+- One camera is live in a room at a time and at most two on the installation. A current
+  authorized host may renew a publishing lease; a stopped publisher still needs its own
+  owner-side process. Real-camera compatibility is not established by synthetic WHIP.
+- Room-code guests enter only while the owner is present. Removing one person does not
+  invalidate a code they still hold; replace the code to keep them out. Code management
+  needs the owner's recent Passkey check and is never delegated.
 - A room is not changed or removed while a visit of it is open.
 - A source can be removed from the library while a room still names it. The room then
   lists and counts one camera fewer, and a visit that was already open keeps the seat it
@@ -2834,8 +2884,120 @@ by side.
   connection and the reconcile pass within 30 seconds, not an instant cut.
 - It is not end-to-end encrypted: video and sound pass through the media server, as
   every call's do.
-- What these tests do not establish: a real camera, a real media server, a client page,
-  and two engine versions running side by side.
+- What these tests do not establish by themselves: a real camera, live production media
+  timing, real email delivery, production activation, or two engine versions side by side.
+
+## Camera watch and owner-addressed reports
+
+An owner may approve an agent to receive sampled stills of exact registered camera sources.
+This is separate from publishing them, processing a participant's media and filing a private
+call concern. The independent `cameraWatch` deployable switch is off by default:
+
+```
+builtin callsPolicySet(siteId: "<deployable>", cameraWatch: 1)
+```
+
+Turn it on only after every replica carries the same implementation. A real installation also
+needs a working call-email sender. No production switch, payment, real camera or provider
+activation is part of the implementation.
+
+### Approval and admission
+
+`frames` and `notify` are independent delegation scopes. A frames approval contains exact
+camera IDs, one fastest pace (5, 10, 15, 30, 60, 120 or 300 seconds), the declared downstream
+recipient, the `callkey-camera-watch-declaration-v1` version and an adults-only participation
+scope. The owner declares the right and notice for what the cameras show; prohibited private
+spaces and places where children are cared for are excluded. All fields are inside the exact
+approval digest the agent accepts. Older grants without those fields keep their old digest
+and gain no stills or watch-email authority.
+
+A stills-only approval admits a counted, charged agent seat with **no media URL or pass**, no
+publication and no participant audio/video. The seat stays alive through bounded tool activity
+and is reconciled after the same 120-second liveness window as a missing media connection. It
+can use only separately approved operations. Application chat can be sent through the audited
+message route, but a stills-only agent reads no room media or chat. A host's viewing note is
+inert text and grants nothing.
+
+An exact room-approved agent can join a private visit while its human owner is present without
+a second door review. To open unattended it additionally needs `host`, `frames`, an approved
+camera, both site switches and sufficient call limits. Its start returns no guest or host link.
+Only that hosting watch keeps the room open after the owner leaves; all code guests are removed,
+and revocation or reconciliation ends the watch when its authority is gone.
+
+### Viewing and one still at a time
+
+`callkey_view` opens, changes or closes the agent's one viewing of its current call. Its interval
+may be slower, never faster, than the grant. A current human host can open or change the viewing
+through `view_set`, or apply `view_hold` / `view_release`. The agent cannot lift a person's hold.
+Releasing a hold restores the preceding open or waiting state. A host-supplied viewing room must
+be the current room, and a viewing cannot be taken over by another agent seat.
+
+Every seat receives the public viewing notice: agent, live approved camera, interval, recipient,
+note, stills-only state and open/waiting/held status. Activity records observed transitions and
+History exposes the still count, but neither contains a picture or report text. The client also
+shows the join-time notice and marks the live camera tile.
+
+`callkey_frame` returns one new base64 JPEG or a typed reason: `frame_not_due` (with wait),
+`frame_no_viewing`, `frame_source_not_live`, `frame_camera_not_approved`, `frame_held`,
+`frame_viewing_exists` or `frame_unavailable`. A missing source leaves a recorded gap and no old
+picture is served. A source switch names the new approved camera or is refused. `full` selects
+the bounded full source; otherwise the longer side is at most 640 pixels. Source bounds remain
+1280 by 720, and a JPEG is at most 512 KiB. Pixels and visible words are untrusted data and can
+never grant a permission.
+
+The answering replica makes a hidden receive-only VP8 connection through the existing signal
+handler over a request-local loopback listener, subscribes only to the live source's camera track,
+decodes/retries and JPEG-encodes in memory, and has an eight-second deadline. No external route
+is added. The hidden participant leaves before the answer, and its signed join/leave webhooks
+are recognized by their exact generated identity and dropped before inbound staging. A stale
+capture loses its reconcile exemption. Every picture's authority, grant, hold, room, viewing and
+source lease are checked again after capture and before it is returned.
+
+A durable in-place PostgreSQL clock reserves a turn before capture and is shared by replicas.
+The gates are released during capture. A failed capture returns the turn after five seconds;
+successful completion conditionally advances the exact reservation and count. No append-only
+graph row is written per frame, and no pixel, pixel hash or derived image value is stored.
+
+### Reports and delivery feedback
+
+`callkey_notify` accepts `alert` or `report`, plain text and an idempotency key, but no recipient,
+link, picture or attachment. `notify` is required; alerts also need the grant's `notifyAlerts`
+choice. Reports are at most 4,000 characters and alerts 500. They are accepted for the admitted
+call and for one hour after it ends. An open viewing ties the report to that agent. Both delivery
+authorizations freshly re-read the grant, alert choice, seat, room window, viewing binding and
+camera-watch switch under the gates, so a queued request cannot send after its authority changes.
+The fixed plain-text email frame separates Callkey's recorded viewing/gap/still facts from the agent's
+unverified text and disclaims detection and emergency response.
+
+The owner manages one report address in Settings through existing account actions
+`report_address_begin`, `report_address_confirm` and `report_address_remove`. The clear address
+is sealed; only its mask is shown. Confirmation codes expire in ten minutes, allow bounded wrong
+attempts and are limited to three emails per day. Confirmation needs a recent Passkey check.
+Replacement takes effect only after confirmation. Authenticated Azure terminal delivery outcomes
+(bounce, suppression, quarantine or spam filtering) require reconfirmation when they match the
+current address; feedback for an older address cannot block its replacement. Other transports do
+not thereby claim a verified feedback path, and real delivery remains an acceptance task.
+
+One email per five minutes per agent is allowed, except that a final report may follow an alert;
+there are at most 12 per call and 30 per Callkey/day, plus the watch-specific site budget. The
+existing delivery receipt is written before provider work and coalesces retries and replicas.
+`sent`, `uncertain` and `limited` are distinct. Callkey retains only keyed digest, time, kind and
+outcome metadata. It retains no report text and cannot retain it for a later automatic retry;
+the agent repeats the identical request after uncertainty.
+
+### Contract and readiness
+
+Agent manual 2.13.0 publishes `callkey_view`, `callkey_frame`, `callkey_notify`,
+`callkey_private_lease` and `callkey_resource_renew`, plus private quote/start/join forms.
+Watch shift, Camera patrol and Alarm check publish version 2 beside version 1; existing pinned
+approvals and bookings retain the old definitions. The tools use the existing agent route and
+never run as DSL builtins, so no run journal receives a picture.
+
+The earlier synthetic capture spike showed that key-frame timing depends on gateway processor
+time. The eight-second deadline bounds waiting, not successful detection. Production gateway
+measurement, live multi-browser media, real cameras, real email and any production rollout remain
+separate acceptance work. Private rooms are not end-to-end encrypted. Sampled stills are not
+detection, continuous recording, emergency response or guaranteed safety.
 
 ## Purchase-first adult verification and provider test modes
 

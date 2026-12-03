@@ -33,7 +33,7 @@ func resourceAnswer(d *resourceRow) callrules.ResourceResult {
 	for i := range out.Resources {
 		v := &out.Resources[i]
 		v.Status = "registered"
-		v.RoomID, v.LeaseID, v.ExpiresAt = "", "", nil
+		v.RoomID, v.LeaseID, v.Identity, v.ExpiresAt = "", "", "", nil
 		for _, l := range d.State.Leases {
 			if l.ResourceID == v.ID && l.StoppedReason != "" {
 				v.LastReason = l.StoppedReason
@@ -43,7 +43,7 @@ func resourceAnswer(d *resourceRow) callrules.ResourceResult {
 					v.LastReason = ""
 				}
 				v.Status = l.Status
-				v.RoomID, v.LeaseID = l.RoomID, l.ID
+				v.RoomID, v.LeaseID, v.Identity = l.RoomID, l.ID, l.Identity
 				expires := l.ExpiresAt
 				v.ExpiresAt = &expires
 			}
@@ -67,7 +67,7 @@ func (s *Service) Resource(ctx context.Context, site callrules.SiteRef, token st
 		return empty, err
 	}
 	site = h.site
-	publishing := req.Action == "start" || req.Action == "switch" || req.Action == "stop"
+	publishing := req.Action == "start" || req.Action == "switch" || req.Action == "stop" || req.Action == "renew"
 	var host acting
 	gateKeys := []string{accountGate(h.row.KeyID), keyGate(h.row.KeyID)}
 	if publishing {
@@ -162,6 +162,8 @@ func (s *Service) Resource(ctx context.Context, site callrules.SiteRef, token st
 		} else {
 			d.State.Sources = slices.DeleteFunc(d.State.Sources, func(v callrules.ResourceInfo) bool { return v.ID == req.ResourceID })
 		}
+	case "renew":
+		return s.renewResource(fresh, h, d, host.room, req)
 	case "stop":
 		if source == nil {
 			return empty, callrules.ErrNotFound
@@ -235,6 +237,45 @@ func (s *Service) Resource(ctx context.Context, site callrules.SiteRef, token st
 		return empty, err
 	}
 	return resourceAnswer(d), nil
+}
+
+// renewResource extends this exact publishing lease, keeping its ingress and stream key.
+// The caller has already passed the same host and delegated control checks as stop/switch.
+func (s *Service) renewResource(ctx context.Context, h keyHolder, d *resourceRow, room roomRow, req callrules.ResourceRequest) (callrules.ResourceResult, error) {
+	empty := callrules.ResourceResult{}
+	source := resourceSource(d, req.ResourceID)
+	if source == nil {
+		return empty, callrules.ErrNotFound
+	}
+	if source.Revision != req.ExpectedRevision {
+		return empty, resourceRefusal("resource_revision_conflict")
+	}
+	now := s.now()
+	if err := fundingRoomAllowed(room, now); err != nil {
+		return empty, err
+	}
+	for i := range d.State.Leases {
+		lease := &d.State.Leases[i]
+		if lease.ResourceID != source.ID || lease.RoomID != room.ID || !lease.active() {
+			continue
+		}
+		if !now.Before(lease.ExpiresAt) {
+			return empty, resourceRefusal("resource_lease_ended")
+		}
+		if lease.Status != "publishing" || lease.IngressID == "" {
+			return empty, resourceRefusal("resource_not_publishing")
+		}
+		expires := now.Add(callrules.ResourceLeaseLifetime)
+		if !room.FundingDeadline.IsZero() && room.FundingDeadline.Before(expires) {
+			expires = room.FundingDeadline
+		}
+		lease.ExpiresAt, lease.RenewedAt = expires, now
+		if err := s.store.saveResourceState(ctx, d, now); err != nil {
+			return empty, err
+		}
+		return resourceAnswer(d), nil
+	}
+	return empty, resourceRefusal("resource_lease_ended")
 }
 
 func (s *Service) resourceStartChecks(ctx context.Context, h keyHolder, d *resourceRow, room roomRow, req callrules.ResourceRequest) (*callrules.ResourceInfo, int, error) {
@@ -639,6 +680,15 @@ func (s *Service) reconcileResource(ctx context.Context, snapshot *resourceRow, 
 					stop = true
 				}
 			}
+			if l.ConnectorGrantID != "" {
+				grant, e := s.store.delegation(fresh, d.State.OwnerUserID, d.AccountID, l.ConnectorGrantID)
+				if e != nil {
+					return e
+				}
+				if grant == nil || !grant.State.RevokedAt.IsZero() || !now.Before(grant.State.Request.ExpiresAt) || !privateConnectorAllows(grant, l.ResourceID, *room) {
+					stop = true
+				}
+			}
 			if l.GrantID != "" {
 				grant, e := s.store.delegation(fresh, d.State.OwnerUserID, d.AccountID, l.GrantID)
 				if e != nil {
@@ -733,6 +783,9 @@ func (s *Service) reconcileResource(ctx context.Context, snapshot *resourceRow, 
 func resourceGrantAllows(grant *delegationRow, resource string, room roomRow) bool {
 	if !slices.Contains(grant.State.Request.Scopes, "resources_publish") || !slices.Contains(grant.State.Request.ResourceIDs, resource) || grant.KeyID != room.KeyID || grant.SiteID != room.SiteID {
 		return false
+	}
+	if len(grant.State.Request.PrivateRoomIDs) > 0 {
+		return slices.Contains(grant.State.Request.PrivateRoomIDs, room.PrivateRoomID) && (len(grant.State.Request.RoomIDs) == 0 || slices.Contains(grant.State.Request.RoomIDs, room.ID))
 	}
 	if len(grant.State.Request.RoomIDs) > 0 {
 		return slices.Contains(grant.State.Request.RoomIDs, room.ID)

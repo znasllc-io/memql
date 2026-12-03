@@ -826,6 +826,40 @@
       ]
     },
     {
+      "concept": "v1:calls:cameraReportAddress",
+      "file": "calls/concepts.memql",
+      "fields": [
+        "accountId",
+        "keyId",
+        "ownerUserId",
+        "siteId",
+        "stateData"
+      ],
+      "required": [
+        "keyId",
+        "ownerUserId",
+        "siteId",
+        "stateData"
+      ]
+    },
+    {
+      "concept": "v1:calls:cameraViewing",
+      "file": "calls/concepts.memql",
+      "fields": [
+        "accountId",
+        "keyId",
+        "ownerUserId",
+        "siteId",
+        "stateData"
+      ],
+      "required": [
+        "keyId",
+        "ownerUserId",
+        "siteId",
+        "stateData"
+      ]
+    },
+    {
       "concept": "v1:calls:commerceState",
       "file": "calls/concepts.memql",
       "fields": [
@@ -1215,6 +1249,7 @@
       "fields": [
         "accountId",
         "callConfiguration",
+        "cameraWatch",
         "guestInactiveDays",
         "hostLeftGrace",
         "maxAgents",
@@ -1246,6 +1281,7 @@
       "file": "calls/concepts.memql",
       "fields": [
         "accountId",
+        "codeDigest",
         "keyId",
         "kind",
         "ownerUserId",
@@ -1572,10 +1608,13 @@
         "messageIdentity",
         "ownerUserId",
         "participation",
+        "privateCodeGeneration",
         "roomId",
         "siteId",
         "status",
+        "stillsOnly",
         "termsVersion",
+        "toolCallAt",
         "transcriptNotice",
         "waitingSince"
       ],

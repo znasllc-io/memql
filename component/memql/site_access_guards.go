@@ -122,6 +122,8 @@ var clientUnreadableConcepts = map[string]string{
 	"v1:calls:familyState":          callsClientUnreadableReason,
 	"v1:calls:bookingPage":          callsClientUnreadableReason,
 	"v1:calls:privateRoom":          callsClientUnreadableReason,
+	"v1:calls:cameraViewing":        callsClientUnreadableReason,
+	"v1:calls:cameraReportAddress":  callsClientUnreadableReason,
 	"v1:calls:commerceState":        callsClientUnreadableReason,
 	"v1:calls:simulatedWalletEntry": callsClientUnreadableReason,
 	"v1:calls:credential":           callsClientUnreadableReason,

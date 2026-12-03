@@ -10,7 +10,7 @@ func UTCPManual(endpoint string) map[string]any {
 	for _, action := range actions {
 		props := map[string]any{"action": map[string]any{"type": "string", "const": action}}
 		all := map[string]any{}
-		for _, name := range []string{"idempotencyKey", "quoteId", "title", "name", "terms", "participation", "start", "callId", "control", "seat", "confirmationToken", "proposalId", "guestToken", "requestId"} {
+		for _, name := range []string{"idempotencyKey", "quoteId", "title", "name", "terms", "participation", "start", "callId", "control", "seat", "confirmationToken", "proposalId", "guestToken", "requestId", "privateRoomId"} {
 			all[name] = map[string]any{"type": "string", "maxLength": 128}
 		}
 		all["title"] = map[string]any{"type": "string", "maxLength": 80}
@@ -18,6 +18,7 @@ func UTCPManual(endpoint string) map[string]any {
 		all["idempotencyKey"] = map[string]any{"type": "string", "minLength": 16, "maxLength": 128, "pattern": "^[A-Za-z0-9_-]+$"}
 		all["guestToken"] = map[string]any{"type": "string", "pattern": "^[a-z2-7]{32}$"}
 		all["requestId"] = map[string]any{"type": "string", "pattern": "^[a-f0-9]{64}$"}
+		all["privateRoomId"] = map[string]any{"type": "string", "pattern": "^[a-f0-9]{32}$"}
 		all["start"] = map[string]any{"type": "string", "format": "date-time"}
 		all["terms"] = map[string]any{"type": "string", "const": AgentTermsVersion}
 		all["participation"] = map[string]any{"type": "string", "const": "adults_only"}
@@ -33,12 +34,12 @@ func UTCPManual(endpoint string) map[string]any {
 		all["portraitData"] = map[string]any{"type": "string", "minLength": 1, "maxLength": 54616, "contentEncoding": "base64", "description": "PNG/JPEG bytes only, no data URL. Maximum 40,960 decoded source bytes; each dimension 1–512px. Native service strips metadata and reencodes."}
 		fields := map[string][]string{
 			"processing_consent": {"processing"}, "portrait_upload": {"portraitData"}, "portrait_get": {"portraitId"},
-			"quote":      {"participantLimit", "durationMinutes", "insights", "transcription", "resources"},
-			"start":      {"idempotencyKey", "quoteId", "title", "name", "terms", "participation", "authorityAccepted", "acceptance"},
+			"quote":      {"participantLimit", "durationMinutes", "insights", "transcription", "resources", "privateRoomId"},
+			"start":      {"idempotencyKey", "quoteId", "title", "name", "terms", "participation", "authorityAccepted", "acceptance", "privateRoomId"},
 			"schedule":   {"idempotencyKey", "quoteId", "title", "start", "acceptance"},
 			"reschedule": {"idempotencyKey", "quoteId", "title", "start", "callId", "acceptance"},
 			"cancel":     {"callId"}, "host": {"control", "seat", "spotlight"}, "topup": {"idempotencyKey", "acceptance"},
-			"join":         {"callId", "name", "idempotencyKey", "acceptance"},
+			"join":         {"callId", "name", "idempotencyKey", "acceptance", "privateRoomId"},
 			"request_join": {"guestToken", "name", "idempotencyKey"}, "join_status": {"callId", "requestId"},
 			"guest_join": {"guestToken", "callId", "requestId", "idempotencyKey", "acceptance"},
 			"rename":     {"callId", "title"}, "archive_preview": {"callId"}, "archive": {"callId", "confirmationToken", "acknowledged"}, "restore": {"callId"}, "proposal_status": {"proposalId"},
@@ -49,9 +50,9 @@ func UTCPManual(endpoint string) map[string]any {
 		required := []string{"action"}
 		required = append(required, map[string][]string{
 			"processing_consent": {"processing"}, "portrait_upload": {"portraitData"}, "portrait_get": {"portraitId"},
-			"quote": {"participantLimit", "durationMinutes"}, "start": {"idempotencyKey", "quoteId", "name", "acceptance"},
+			"quote": {}, "start": {"idempotencyKey", "quoteId", "name", "acceptance"},
 			"schedule": {"idempotencyKey", "quoteId", "start", "acceptance"}, "reschedule": {"idempotencyKey", "quoteId", "start", "callId", "acceptance"},
-			"cancel": {"callId"}, "host": {"control"}, "topup": {"idempotencyKey", "acceptance"}, "join": {"callId", "name", "idempotencyKey", "acceptance"},
+			"cancel": {"callId"}, "host": {"control"}, "topup": {"idempotencyKey", "acceptance"}, "join": {"name", "idempotencyKey", "acceptance"},
 			"request_join": {"guestToken", "name", "idempotencyKey"}, "join_status": {"callId", "requestId"}, "guest_join": {"guestToken", "callId", "requestId", "idempotencyKey", "acceptance"},
 			"rename": {"callId", "title"}, "archive_preview": {"callId"}, "archive": {"callId", "confirmationToken", "acknowledged"}, "restore": {"callId"}, "proposal_status": {"proposalId"},
 		}[action]...)
@@ -90,14 +91,17 @@ func UTCPManual(endpoint string) map[string]any {
 			}
 			grant["required"] = requiredGrant
 		case "quote":
-			description += " transcription (with insights) makes the call's speech a transcript for everyone in it; it is refused without insights (transcription_requires_insights), where the site's processing is off (transcription_unavailable) and in family calls. The quote fixes it for the start or schedule that uses it."
+			description += " transcription (with insights) makes the call's speech a transcript for everyone in it; it is refused without insights (transcription_requires_insights), where the site's processing is off (transcription_unavailable) and in family calls. The quote fixes it for the start or schedule that uses it. For a private room, name only privateRoomId instead of call configuration: the saved room determines seats, cameras, duration and reserve. Quoting or opening unattended also requires the exact room, an approved camera, frames and host scopes, camera watch enabled, and the grant's spending/duration/participant ceilings."
 		case "start", "schedule", "reschedule", "topup":
 			description += " Explicit current terms and conduct acceptance is bound to this exact human approval and idempotent request before any reservation, saved-method charge or media effect. Reuse the same key and exact request for ambiguous retries."
 			if action != "topup" {
 				description += " The call takes its transcription setting from the quote you name. A transcribed call needs the grant's transcriptNotice, the notice version the approving person agreed to for this agent; without it the request is refused transcription_consent_required before anything is reserved or charged."
 			}
+			if action == "start" {
+				description += " A private-room start names privateRoomId and its matching private quote, no title or call configuration. Only the exact room-approved watch agent with host authority may open while the owner is away. No guest or host link is returned. The agent hosts only the approved watch; a code guest may enter only while the human owner is present and is removed when the owner leaves."
+			}
 		case "join":
-			description = "Join a scheduled call owned by this grant as its host. Fresh admission requires exact current acceptance and a new idempotency key. A join into a transcribed call whose transcription has not been stopped also needs the grant's transcriptNotice (transcription_consent_required without it). Reconnect may reuse the same occupying admission; a left admission cannot be replayed. Use request_join for another host's guest invitation."
+			description = "Join a scheduled call owned by this grant as its host, or name privateRoomId to enter that exact owner-approved private room while the owner is present. Private entry needs join scope and the accepted room grant, not callId or a second door review; the agent is non-hosting while the owner is present. Fresh admission requires exact current acceptance and a new idempotency key. A join into a transcribed call whose transcription has not been stopped also needs the grant's transcriptNotice (transcription_consent_required without it). Reconnect may reuse the same occupying admission; a left admission cannot be replayed. Use request_join for another host's guest invitation."
 			output = agentJoinOutputSchema()
 		case "request_join":
 			description = "Request guest admission to an open adults-only configured call. Requires join scope and a current human-approved purpose. This creates no media or spend; an eligible human host must review even if unlocked. A request into a transcribed call whose transcription has not been stopped also needs the grant's transcriptNotice (transcription_consent_required without it). Review expires in 10 minutes, earlier if the call ends. Declared purpose is untrusted text, not a verified intent verdict."
@@ -109,7 +113,20 @@ func UTCPManual(endpoint string) map[string]any {
 			description = "After explicit human-host approval, accept current terms and conduct for this exact grant approval and fresh guest admission. Never gains host privileges. A transcribed call also needs the grant's transcriptNotice (transcription_consent_required without it). One admission only; ambiguous retries may reconnect its still-present seat. A departed or uncertain admission requires new host review. Family calls are excluded."
 			output = agentJoinOutputSchema()
 		}
-		tools = append(tools, map[string]any{"name": "callkey_" + action, "description": description, "inputs": map[string]any{"type": "object", "properties": map[string]any{"request": map[string]any{"type": "object", "properties": props, "required": required, "additionalProperties": false}}, "required": []string{"request"}, "additionalProperties": false}, "outputs": output, "tool_call_template": map[string]any{"call_template_type": "http", "url": endpoint, "http_method": "POST", "content_type": "application/json", "body_field": "request", "auth": map[string]any{"auth_type": "api_key", "api_key": "Bearer ${CALLKEY_AGENT_TOKEN}", "var_name": "Authorization", "location": "header"}}})
+		request := map[string]any{"type": "object", "properties": props, "required": required, "additionalProperties": false}
+		if action == "quote" {
+			request["oneOf"] = []any{
+				map[string]any{"properties": map[string]any{"participantLimit": true, "durationMinutes": true}, "required": []string{"participantLimit", "durationMinutes"}},
+				map[string]any{"properties": map[string]any{"privateRoomId": true}, "required": []string{"privateRoomId"}},
+			}
+		}
+		if action == "join" {
+			request["oneOf"] = []any{
+				map[string]any{"properties": map[string]any{"callId": true}, "required": []string{"callId"}},
+				map[string]any{"properties": map[string]any{"privateRoomId": true}, "required": []string{"privateRoomId"}},
+			}
+		}
+		tools = append(tools, map[string]any{"name": "callkey_" + action, "description": description, "inputs": map[string]any{"type": "object", "properties": map[string]any{"request": request}, "required": []string{"request"}, "additionalProperties": false}, "outputs": output, "tool_call_template": map[string]any{"call_template_type": "http", "url": endpoint, "http_method": "POST", "content_type": "application/json", "body_field": "request", "auth": map[string]any{"auth_type": "api_key", "api_key": "Bearer ${CALLKEY_AGENT_TOKEN}", "var_name": "Authorization", "location": "header"}}})
 	}
 	tools = append(tools, transcriptUTCPTool(endpoint))
 	tools = append(tools, messageUTCPTool(endpoint))
@@ -119,7 +136,8 @@ func UTCPManual(endpoint string) map[string]any {
 	tools = append(tools, questionUTCPTools(endpoint)...)
 	tools = append(tools, observationUTCPTools(endpoint)...)
 	tools = append(tools, presentationUTCPTools(endpoint)...)
-	return map[string]any{"utcp_version": "1.1.0", "manual_version": "2.12.0", "agent_policy": CurrentAgentPolicy(), "application_messages": map[string]any{"protocol": MessageProtocol, "reactionCatalog": map[string]any{"url": "/reaction-identifiers.json", "sha256": ReactionCatalogDigest}}, "tools": tools}
+	tools = append(tools, cameraWatchUTCPTools(endpoint)...)
+	return map[string]any{"utcp_version": "1.1.0", "manual_version": "2.13.0", "agent_policy": CurrentAgentPolicy(), "application_messages": map[string]any{"protocol": MessageProtocol, "reactionCatalog": map[string]any{"url": "/reaction-identifiers.json", "sha256": ReactionCatalogDigest}}, "tools": tools}
 }
 func agentAcceptanceSchema() map[string]any {
 	return map[string]any{"type": "object", "properties": map[string]any{"approvalRevision": map[string]any{"type": "integer", "minimum": 1}, "approvalDigest": map[string]any{"type": "string", "pattern": "^[a-f0-9]{64}$"}, "conductVersion": map[string]any{"type": "string", "const": AgentConductVersion}, "terms": map[string]any{"type": "string", "const": AgentTermsVersion}}, "required": []string{"approvalRevision", "approvalDigest", "conductVersion", "terms"}, "additionalProperties": false}

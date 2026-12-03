@@ -233,7 +233,7 @@ func TestTheRowsThatFollowAnOrganizationRowAreClassified(t *testing.T) {
 	}
 	records := map[string]bool{"v1:platform:siteAccessSession": true}
 	for _, kind := range []string{
-		"agentAdmissionState", "agentPortrait", "bookingPage", "commerceState", "credential",
+		"agentAdmissionState", "agentPortrait", "bookingPage", "cameraReportAddress", "cameraViewing", "commerceState", "credential",
 		"delegationState", "familyState", "history", "historyReceipt", "historySync",
 		"invitationBudget", "invitationLink", "invitationReceipt", "key", "mediaSignalState",
 		"messageReceipt", "observationState", "policy", "privateRoom", "processingRate", "processingReceipt",

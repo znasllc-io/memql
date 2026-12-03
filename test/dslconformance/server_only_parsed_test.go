@@ -274,6 +274,14 @@ func TestServerOnlyParsedSetMatchesTheTree(t *testing.T) {
 		// Callkey (integrations/calls private_rooms.go), which no caller term can express.
 		{Path: "calls/queries.memql", Name: "callsPrivateRoomById"}:   true,
 		{Path: "calls/mutations.memql", Name: "saveCallsPrivateRoom"}: true,
+		// Room-code digests, camera-viewing bindings and report destinations are native
+		// capabilities of one Callkey. Every holder borrows the same site owner, so only
+		// the checked code, key, session, room, seat and grant can authorize these rows.
+		{Path: "calls/queries.memql", Name: "callsPrivateRoomByCodeDigest"}:   true,
+		{Path: "calls/queries.memql", Name: "callsCameraViewingById"}:         true,
+		{Path: "calls/queries.memql", Name: "callsCameraReportAddressById"}:   true,
+		{Path: "calls/mutations.memql", Name: "saveCallsCameraViewing"}:       true,
+		{Path: "calls/mutations.memql", Name: "saveCallsCameraReportAddress"}: true,
 		// A borrowed owner is not an occupied room host or delegated source owner.
 		// Native checks bind runs, private instructions and media lease secrets to
 		// the current site/session/grant; caller row ownership alone cannot do so.

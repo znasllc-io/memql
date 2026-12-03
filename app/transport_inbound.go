@@ -284,5 +284,6 @@ func liveKitWebhookPolicy(cred calls.MediaCredential) inbound.SourceConfig {
 		Scheme:          inbound.SchemeJWTHS256BodySHA256,
 		SignatureHeader: "Authorization",
 		JWTIssuer:       cred.Key,
+		DiscardBody:     calls.DropCameraCaptureWebhook,
 	}
 }

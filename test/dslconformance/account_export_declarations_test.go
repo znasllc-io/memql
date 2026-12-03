@@ -53,6 +53,10 @@ var stayingKinds = map[string]string{
 	"v1:calls:privateRoom":     "signin",
 	"v1:calls:commerceState":   "signin",
 	"v1:calls:delegationState": "signin",
+	// Viewing clocks, approval bindings and sealed-address references are valid only
+	// beside this installation's current rooms, grants, secrets and sign-in authority.
+	"v1:calls:cameraViewing":       "signin",
+	"v1:calls:cameraReportAddress": "signin",
 	// Local simulated credit is bound to the originating key/site, never portable value.
 	"v1:calls:simulatedWalletEntry": "signin",
 	"v1:platform:siteAccessSession": "signin",

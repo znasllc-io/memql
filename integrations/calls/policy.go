@@ -69,6 +69,12 @@ var policyFields = []policyField{
 		}
 		return 0
 	}, func(p *callrules.Policy, v int) { p.PrivateRooms = v == 1 }},
+	{"cameraWatch", false, 0, 1, func(p callrules.Policy) int {
+		if p.CameraWatch {
+			return 1
+		}
+		return 0
+	}, func(p *callrules.Policy, v int) { p.CameraWatch = v == 1 }},
 	{"guestInactiveDays", false, 30, 365, func(p callrules.Policy) int { return p.GuestInactiveDays }, func(p *callrules.Policy, v int) { p.GuestInactiveDays = v }},
 	{"callConfiguration", false, 0, 1, func(p callrules.Policy) int {
 		if p.CallConfiguration {

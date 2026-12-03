@@ -9,8 +9,8 @@ import (
 
 // private_room.go -- the pure rules of a PRIVATE ROOM: a saved monitoring room of one
 // Callkey, and the calls it opens (design record memql-callkey
-// docs/design/2026-12-01-private-rooms.md, approved 1 December 2026; this is its build
-// step 1, the room for its owner alone). The calls service reads the rows these decide
+// docs/design/2026-12-01-private-rooms.md, approved 1 December 2026, with its room-code,
+// approved-agent and watch extensions). The calls service reads the rows these decide
 // from and writes what they decided (integrations/calls private_rooms.go and
 // private_visit.go).
 //
@@ -34,8 +34,8 @@ import (
 //  2. A CAMERA OF THE ROOM: a source lease on one of the room's saved cameras, started
 //     by a session that passes 1 and holds an owner seat in the call now.
 //
-// The room code, the connector and an approved agent are the record's later steps and
-// are not here: until they are built DecidePrivateSeat admits nobody else.
+// Room-code and connector checks read live saved-room and lease rows in the service;
+// an approved agent is admitted only when the exact room grant was checked there too.
 //
 // # What a refusal says, and to whom
 //
@@ -60,6 +60,8 @@ const (
 	// computer. A visit's participant limit reserves exactly these, and one more for the
 	// live camera when the room has cameras.
 	PrivateRoomOwnerSeats = 2
+	// PrivateRoomAgentSeats reserves the one approved agent a private visit may admit.
+	PrivateRoomAgentSeats = 1
 	// PrivateRoomDefaultMinutes is how long a visit lasts unless the owner chose otherwise.
 	PrivateRoomDefaultMinutes = 60
 	// PrivateRoomVerificationAge is how old the session's last Passkey check may be when a
@@ -67,9 +69,31 @@ const (
 	PrivateRoomVerificationAge = 5 * time.Minute
 )
 
-// PrivateAccessOwner is the one access a saved room has in step 1: only its owner
-// enters. The room code adds a second value with the record's step 2.
+// PrivateAccessOwner admits only the owner. PrivateAccessCode additionally admits
+// guests presenting the room's current code while the owner is present.
 const PrivateAccessOwner = "owner"
+const PrivateAccessCode = "code"
+
+const (
+	MaxPrivateRoomGuests     = 4
+	DefaultPrivateRoomGuests = 2
+)
+
+// PrivateRoomCodeLifetime maps the four expiry choices the owner approved.
+func PrivateRoomCodeLifetime(value string) (time.Duration, bool) {
+	switch value {
+	case "1h":
+		return time.Hour, true
+	case "1d":
+		return 24 * time.Hour, true
+	case "7d":
+		return 7 * 24 * time.Hour, true
+	case "30d":
+		return 30 * 24 * time.Hour, true
+	default:
+		return 0, false
+	}
+}
 
 // EndReasonOwnerLeft: the last owner seat of a private call left it. The call ends at
 // once, with no host-left grace, no keep-running choice and no wrap-up, and a camera's
@@ -126,6 +150,9 @@ type PrivateSeatAsk struct {
 	// ByLink: the request presented a link. A private call has none, so a link that names
 	// one cannot be this call's.
 	ByLink bool
+	// PrivateAgent is the room's own Callkey grant whose approval names this saved room.
+	// OwnerPresent is required for ordinary entry; unattended watch opening is a separate rule.
+	PrivateAgent, OwnerPresent bool
 	// Reconnect: the session already holds a seat of this call that is in it or waits
 	// for a media seat. Nothing new is admitted, so neither the Passkey check nor the
 	// owner seats are asked.
@@ -149,7 +176,16 @@ type PrivateSeatAsk struct {
 // to a stranger. A reconnect comes before the Passkey check and the seat count, because
 // a dropped connection must never become a Passkey prompt or a full room.
 func DecidePrivateSeat(ask PrivateSeatAsk) (bool, string) {
-	if ask.ByLink || ask.Delegated || !ask.OwnSession {
+	if ask.ByLink {
+		return false, PrivateSeatNotFound
+	}
+	if ask.PrivateAgent {
+		if !ask.Source && ask.OwnerPresent {
+			return true, ""
+		}
+		return false, PrivateSeatNotFound
+	}
+	if ask.Delegated || !ask.OwnSession {
 		return false, PrivateSeatNotFound
 	}
 	if ask.Source {
@@ -245,8 +281,13 @@ func ValidPrivateVisitMinutes(minutes int) bool {
 // A REQUEST CANNOT WIDEN IT. The quote seals this value, the start works it out again
 // under the gates and requires the two equal, and the room keeps it for its whole life,
 // as every configured call does.
-func PrivateVisitConfiguration(cameras, visitMinutes int, insights bool) CallConfiguration {
-	c := CallConfiguration{ParticipantLimit: PrivateRoomOwnerSeats, DurationMinutes: visitMinutes, Insights: insights, RateVersion: PreviewRateVersion}
+func PrivateVisitConfiguration(cameras, visitMinutes int, insights bool, extraSeats ...int) CallConfiguration {
+	c := CallConfiguration{ParticipantLimit: PrivateRoomOwnerSeats + PrivateRoomAgentSeats, DurationMinutes: visitMinutes, Insights: insights, RateVersion: PreviewRateVersion}
+	for _, seats := range extraSeats {
+		if seats > 0 {
+			c.ParticipantLimit += seats
+		}
+	}
 	if cameras > 0 {
 		c.ParticipantLimit++
 		c.Resources = true
@@ -268,30 +309,45 @@ type PrivateRoomRequest struct {
 	ExpectedRevision int              `json:"expectedRevision,omitempty"`
 	RequestID        string           `json:"requestId,omitempty"`
 	Room             *PrivateRoomSpec `json:"room,omitempty"`
+	GuestLimit       int              `json:"guestLimit,omitempty"`
+	Expiry           string           `json:"expiry,omitempty"`
 }
 
 // The private room actions.
 const (
-	PrivateRoomList   = "list"
-	PrivateRoomSave   = "save"
-	PrivateRoomRemove = "remove"
+	PrivateRoomList        = "list"
+	PrivateRoomSave        = "save"
+	PrivateRoomRemove      = "remove"
+	PrivateRoomCodeCreate  = "code_create"
+	PrivateRoomCodeReplace = "code_replace"
+	PrivateRoomCodeExpiry  = "code_expiry"
+	PrivateRoomCodeDisable = "code_disable"
 )
 
 // PrivateRoomInfo is one saved room as its owner reads it. Cameras are the room's saved
 // cameras that are sources of the library now, in the room's order, each as the library
 // lists it. Open is whether a visit of the room is open now, and CallID that visit's
 // call, so the owner's other device joins it rather than opening another.
+type PrivateRoomCodeInfo struct {
+	LastFour   string    `json:"lastFour"`
+	ExpiresAt  time.Time `json:"expiresAt"`
+	GuestLimit int       `json:"guestLimit"`
+	Generation int       `json:"generation"`
+	Guests     int       `json:"guests"`
+}
+
 type PrivateRoomInfo struct {
-	ID           string         `json:"id"`
-	Name         string         `json:"name"`
-	Cameras      []ResourceInfo `json:"cameras"`
-	VisitMinutes int            `json:"visitMinutes"`
-	Access       string         `json:"access"`
-	Insights     bool           `json:"insights"`
-	Revision     int            `json:"revision"`
-	Open         bool           `json:"open"`
-	CallID       string         `json:"callId,omitempty"`
-	UpdatedAt    time.Time      `json:"updatedAt"`
+	ID           string               `json:"id"`
+	Name         string               `json:"name"`
+	Cameras      []ResourceInfo       `json:"cameras"`
+	VisitMinutes int                  `json:"visitMinutes"`
+	Access       string               `json:"access"`
+	Insights     bool                 `json:"insights"`
+	Code         *PrivateRoomCodeInfo `json:"code,omitempty"`
+	Revision     int                  `json:"revision"`
+	Open         bool                 `json:"open"`
+	CallID       string               `json:"callId,omitempty"`
+	UpdatedAt    time.Time            `json:"updatedAt"`
 }
 
 // PrivateRoomLimits is what a client needs to offer the editor without a list of its own.
@@ -308,6 +364,7 @@ type PrivateRoomLimits struct {
 type PrivateRoomResult struct {
 	Rooms  []PrivateRoomInfo `json:"rooms"`
 	Limits PrivateRoomLimits `json:"limits"`
+	Code   string            `json:"code,omitempty"`
 }
 
 // CurrentPrivateRoomLimits is the limits as this engine holds them.
@@ -324,10 +381,12 @@ func CurrentPrivateRoomLimits() PrivateRoomLimits {
 // the one that holds a lease in this call now. A seat that is not the owner's is told
 // the name and the live camera's label, and no list to choose from.
 type PrivateRoomCall struct {
-	ID              string         `json:"id"`
-	Name            string         `json:"name"`
-	Access          string         `json:"access"`
-	Cameras         []ResourceInfo `json:"cameras,omitempty"`
-	LiveCameraID    string         `json:"liveCameraId,omitempty"`
-	LiveCameraLabel string         `json:"liveCameraLabel,omitempty"`
+	ID              string               `json:"id"`
+	Name            string               `json:"name"`
+	Access          string               `json:"access"`
+	Revision        int                  `json:"revision,omitempty"`
+	Code            *PrivateRoomCodeInfo `json:"code,omitempty"`
+	Cameras         []ResourceInfo       `json:"cameras,omitempty"`
+	LiveCameraID    string               `json:"liveCameraId,omitempty"`
+	LiveCameraLabel string               `json:"liveCameraLabel,omitempty"`
 }

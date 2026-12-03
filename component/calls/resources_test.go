@@ -21,7 +21,7 @@ func TestResourceScopesDefaultDeny(t *testing.T) {
 	if ResourceScope("send_device_command") != "" {
 		t.Fatal("device commands acquired publication authority")
 	}
-	if ResourceScope("start") != "resources_publish" || ResourceScope("stop") != "resources_control" || ResourceScope("list") != "resources_read" {
+	if ResourceScope("start") != "resources_publish" || ResourceScope("stop") != "resources_control" || ResourceScope("renew") != "resources_control" || ResourceScope("list") != "resources_read" {
 		t.Fatal("resource authority drift")
 	}
 }

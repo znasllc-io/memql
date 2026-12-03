@@ -61,9 +61,13 @@ func TestDecidePrivateSeat(t *testing.T) {
 		// Row 8: a typed raw key, a guest session, a host-link session: not an own account session.
 		{"row 8: a session that is not the Callkey's own account session", PrivateSeatAsk{VerifiedAt: fresh, Now: now}, false, PrivateSeatNotFound},
 		{"row 8: such a session cannot reconnect either", PrivateSeatAsk{Reconnect: true, Now: now}, false, PrivateSeatNotFound},
-		// Row 13, as far as step 1 goes: no agent, the owner's own included.
+		// A delegated credential alone is never the per-room approval.
 		{"row 13: an agent's delegated request, though it carries the owner's credential", with(owner, func(a *PrivateSeatAsk) { a.Delegated = true }), false, PrivateSeatNotFound},
 		{"row 13: an agent cannot start a camera", with(camera, func(a *PrivateSeatAsk) { a.Delegated = true }), false, PrivateSeatNotFound},
+		{"an approved private agent enters beside its owner", PrivateSeatAsk{PrivateAgent: true, OwnerPresent: true, Now: now}, true, ""},
+		{"a private agent cannot enter while its owner is absent", PrivateSeatAsk{PrivateAgent: true, Now: now}, false, PrivateSeatNotFound},
+		{"a private agent does not choose a camera beside its owner", PrivateSeatAsk{Source: true, PrivateAgent: true, OwnerPresent: true, Camera: true, OwnerSeated: true, Now: now}, false, PrivateSeatNotFound},
+		{"a private agent cannot arrive through a link", PrivateSeatAsk{PrivateAgent: true, OwnerPresent: true, ByLink: true, Now: now}, false, PrivateSeatNotFound},
 		// The owner's own limits.
 		{"a third owner seat", with(owner, func(a *PrivateSeatAsk) { a.OwnerSeats = PrivateRoomOwnerSeats }), false, "room_full"},
 		{"the Passkey is asked before the seat count", with(owner, func(a *PrivateSeatAsk) { a.VerifiedAt, a.OwnerSeats = stale, PrivateRoomOwnerSeats }), false, ReasonVerificationRequired},
@@ -155,22 +159,21 @@ func TestNormalPrivateRoomSpec(t *testing.T) {
 		nine[i] = "cam-" + string(rune('a'+i))
 	}
 	refused := map[string]PrivateRoomSpec{
-		"no name":                 {Name: "   "},
-		"a name too long":         {Name: strings.Repeat("n", MaxPrivateRoomNameRunes+1)},
-		"a control character":     {Name: "Garage\nDoor"},
-		"a name that is not text": {Name: "Garage\xff"},
-		"nine cameras":            {Name: "Garage", Cameras: nine},
-		"a camera named twice":    {Name: "Garage", Cameras: []string{"cam-a", "cam-a"}},
-		"an empty camera id":      {Name: "Garage", Cameras: []string{""}},
-		"a padded camera id":      {Name: "Garage", Cameras: []string{" cam-a"}},
-		"a camera id too long":    {Name: "Garage", Cameras: []string{strings.Repeat("c", 129)}},
-		"a visit of 20 minutes":   {Name: "Garage", VisitMinutes: 20},
-		"a visit of 5 minutes":    {Name: "Garage", VisitMinutes: 5},
-		"a visit past a day":      {Name: "Garage", VisitMinutes: 1455},
-		"a negative visit":        {Name: "Garage", VisitMinutes: -15},
-		// The room code is the record's step 2. Until it is built no saved room says so.
-		"access by code":       {Name: "Garage", Access: "code"},
-		"an access nobody has": {Name: "Garage", Access: "anyone"},
+		"no name":                           {Name: "   "},
+		"a name too long":                   {Name: strings.Repeat("n", MaxPrivateRoomNameRunes+1)},
+		"a control character":               {Name: "Garage\nDoor"},
+		"a name that is not text":           {Name: "Garage\xff"},
+		"nine cameras":                      {Name: "Garage", Cameras: nine},
+		"a camera named twice":              {Name: "Garage", Cameras: []string{"cam-a", "cam-a"}},
+		"an empty camera id":                {Name: "Garage", Cameras: []string{""}},
+		"a padded camera id":                {Name: "Garage", Cameras: []string{" cam-a"}},
+		"a camera id too long":              {Name: "Garage", Cameras: []string{strings.Repeat("c", 129)}},
+		"a visit of 20 minutes":             {Name: "Garage", VisitMinutes: 20},
+		"a visit of 5 minutes":              {Name: "Garage", VisitMinutes: 5},
+		"a visit past a day":                {Name: "Garage", VisitMinutes: 1455},
+		"a negative visit":                  {Name: "Garage", VisitMinutes: -15},
+		"an access nobody has":              {Name: "Garage", Access: "anyone"},
+		"code access without a code action": {Name: "Shared", Access: PrivateAccessCode},
 	}
 	for name, spec := range refused {
 		if _, ok := NormalPrivateRoomSpec(spec); ok {
@@ -208,16 +211,16 @@ func TestPrivateVisitConfiguration(t *testing.T) {
 		reserveCents      int64
 		ratePerMinuteFull int64
 	}{
-		{"no cameras", 0, 60, false,
-			CallConfiguration{ParticipantLimit: 2, DurationMinutes: 60, RateVersion: PreviewRateVersion}, 30, 5000},
-		{"with cameras, one hour: the record's $0.60", 2, 60, false,
-			CallConfiguration{ParticipantLimit: 3, DurationMinutes: 60, Resources: true, RateVersion: GuidanceRateVersion}, 60, 10000},
-		{"with cameras, a day: the record's $14.40", 8, 1440, false,
-			CallConfiguration{ParticipantLimit: 3, DurationMinutes: 1440, Resources: true, RateVersion: GuidanceRateVersion}, 1440, 10000},
+		{"no cameras, including the approved-agent place", 0, 60, false,
+			CallConfiguration{ParticipantLimit: 3, DurationMinutes: 60, RateVersion: PreviewRateVersion}, 45, 7500},
+		{"with cameras and the approved-agent place", 2, 60, false,
+			CallConfiguration{ParticipantLimit: 4, DurationMinutes: 60, Resources: true, RateVersion: GuidanceRateVersion}, 75, 12500},
+		{"with cameras, a day and the approved-agent place", 8, 1440, false,
+			CallConfiguration{ParticipantLimit: 4, DurationMinutes: 1440, Resources: true, RateVersion: GuidanceRateVersion}, 1800, 12500},
 		{"guided skills on, no cameras", 0, 30, true,
-			CallConfiguration{ParticipantLimit: 2, DurationMinutes: 30, Insights: true, RateVersion: GuidanceRateVersion}, 27, 8750},
+			CallConfiguration{ParticipantLimit: 3, DurationMinutes: 30, Insights: true, RateVersion: GuidanceRateVersion}, 40, 13125},
 		{"one camera is one camera seat, as eight are", 1, 10, false,
-			CallConfiguration{ParticipantLimit: 3, DurationMinutes: 10, Resources: true, RateVersion: GuidanceRateVersion}, 10, 10000},
+			CallConfiguration{ParticipantLimit: 4, DurationMinutes: 10, Resources: true, RateVersion: GuidanceRateVersion}, 13, 12500},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

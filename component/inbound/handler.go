@@ -218,6 +218,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "signature verification failed", http.StatusUnauthorized)
 		return
 	}
+	if src.DiscardBody != nil && src.DiscardBody(body) {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
 
 	dedupeKey, err := dedupeKeyFor(src, r.Header, body)
 	if err != nil {

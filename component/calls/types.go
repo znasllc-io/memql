@@ -31,7 +31,10 @@ type Policy struct {
 	// PrivateRooms is the deployable's switch for private rooms (private_room.go). Off by
 	// default: an operator turns it on once every replica runs a version that knows the
 	// closures, because an older replica would treat a private call as a locked one.
-	PrivateRooms         bool
+	PrivateRooms bool
+	// CameraWatch enables approved camera stills and owner-addressed watch reports.
+	// It is off by default and independent of processing and family calls.
+	CameraWatch          bool
 	RequirePasskeys      bool
 	SimulatedFunding     bool
 	UsagePreview         bool
@@ -193,6 +196,7 @@ type JoinBody struct {
 	FamilyToken                       string
 	Token, HostToken, HistoryID, Name string
 	PrivateRoomID                     string
+	RoomCode                          string
 	Confirm                           Confirmation
 }
 

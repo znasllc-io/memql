@@ -41,6 +41,8 @@ type AccountRequest struct {
 	// PrivateRoomID names a saved private room on quote_call, in place of a
 	// configuration: the engine works the visit's configuration out from the room.
 	PrivateRoomID string `json:"privateRoomId,omitempty"`
+	Email         string `json:"email,omitempty"`
+	Code          string `json:"code,omitempty"`
 }
 
 // A missing field preserves the current preference. An empty name clears it.
@@ -60,6 +62,7 @@ type AccountCapabilities struct {
 	// PrivateRooms: the site's privateRooms switch is on and configured calls are
 	// offered, so a signed-in Callkey can save a private room and open a visit of it.
 	PrivateRooms      bool `json:"privateRooms"`
+	CameraWatch       bool `json:"cameraWatch"`
 	CallConfiguration bool `json:"callConfiguration"`
 	Passkeys          bool `json:"passkeys"`
 	RequirePasskeys   bool `json:"requirePasskeys"`
@@ -133,25 +136,26 @@ type LinkedAccount struct {
 }
 
 type AccountResult struct {
-	RequestID        string              `json:"requestId,omitempty"`
-	ExchangeVerifier string              `json:"exchangeVerifier,omitempty"`
-	OSURL            string              `json:"osUrl,omitempty"`
-	SelectionID      string              `json:"selectionId,omitempty"`
-	LinkedAccounts   []LinkedAccount     `json:"linkedAccounts,omitempty"`
-	Report           *ReportResult       `json:"report,omitempty"`
-	Lifecycle        *AccountLifecycle   `json:"lifecycle,omitempty"`
-	Quote            *CallQuote          `json:"quote,omitempty"`
-	Authenticated    bool                `json:"authenticated"`
-	Capabilities     AccountCapabilities `json:"capabilities"`
-	Account          *AccountInfo        `json:"account,omitempty"`
-	Credentials      []AccountCredential `json:"credentials"`
-	Key              string              `json:"key,omitempty"`
-	ChallengeID      string              `json:"challengeId,omitempty"`
-	ExpiresAt        *time.Time          `json:"expiresAt,omitempty"`
-	CreationOptions  json.RawMessage     `json:"creationOptions,omitempty"`
-	RequestOptions   json.RawMessage     `json:"requestOptions,omitempty"`
-	Session          *Session            `json:"-"`
-	ClearSession     bool                `json:"-"`
-	Receipt          *FundingReceipt     `json:"receipt,omitempty"`
-	Replayed         bool                `json:"replayed"`
+	RequestID        string               `json:"requestId,omitempty"`
+	ExchangeVerifier string               `json:"exchangeVerifier,omitempty"`
+	OSURL            string               `json:"osUrl,omitempty"`
+	SelectionID      string               `json:"selectionId,omitempty"`
+	LinkedAccounts   []LinkedAccount      `json:"linkedAccounts,omitempty"`
+	Report           *ReportResult        `json:"report,omitempty"`
+	Lifecycle        *AccountLifecycle    `json:"lifecycle,omitempty"`
+	Quote            *CallQuote           `json:"quote,omitempty"`
+	Authenticated    bool                 `json:"authenticated"`
+	Capabilities     AccountCapabilities  `json:"capabilities"`
+	Account          *AccountInfo         `json:"account,omitempty"`
+	Credentials      []AccountCredential  `json:"credentials"`
+	Key              string               `json:"key,omitempty"`
+	ChallengeID      string               `json:"challengeId,omitempty"`
+	ExpiresAt        *time.Time           `json:"expiresAt,omitempty"`
+	CreationOptions  json.RawMessage      `json:"creationOptions,omitempty"`
+	RequestOptions   json.RawMessage      `json:"requestOptions,omitempty"`
+	Session          *Session             `json:"-"`
+	ClearSession     bool                 `json:"-"`
+	Receipt          *FundingReceipt      `json:"receipt,omitempty"`
+	Replayed         bool                 `json:"replayed"`
+	ReportAddress    *CameraReportAddress `json:"reportAddress,omitempty"`
 }

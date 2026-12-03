@@ -190,6 +190,9 @@ concept seat {
   messageIdentity string @maxLength(128)
 	agentData string @description("Server-written public agent purpose, approved policy version and approval revision for this admission. No credentials or private spending limits.")
   historyPending bool @description("Atomically marks source changes not yet durably projected into private history; only a version-fenced successful projection clears it.")
+  privateCodeGeneration int @description("Generation of the saved private room's code that admitted this guest; zero for every other seat.")
+  stillsOnly bool @description("An approved agent seat with no media pass; bounded tool calls, not media presence, keep it alive.")
+  toolCallAt datetime @description("Last accepted tool call of a stills-only seat, refreshed at most about once a minute.")
   siteId  string!  @description("The v1:platform:site (deployable) this row belongs to.")
   ownerUserId  string!  @description("The v1:identity:user who owns the site -- the row-authz key. STAMPED from the actor the write runs as and never an argument: the calls integration writes as the site's owner (borrowed authority), so this is the site's owner and never a visitor.")
   roomId  string!  @description("The v1:calls:room this seat is in.")
@@ -328,6 +331,7 @@ concept policy {
   reportMetadataDays int @description("Required explicit report metadata expiry in whole days, from 1 to 365; not a legal retention policy.")
   processingEnabled int @description("Operator opt-in for trusted processing in consented, configured Insights calls; no family processing.")
   privateRooms int @description("Operator opt-in for private rooms: saved monitoring rooms only their own signed-in Callkey enters. 0/absent disables them. A visit is a configured call, so it also needs simulatedFunding and callConfiguration. Turn it on only once every replica runs a version that knows private rooms: an older one treats a private call as an ordinary locked call.")
+  cameraWatch int @description("Operator opt-in for approved camera stills and owner-addressed watch reports; 0/absent disables them. Independent of processing and family calls.")
   callConfiguration int @description("Operator opt-in for configured local simulated prepaid rooms. Requires simulatedFunding; never real payment authority.")
   usagePreview int @description("Operator-only opt-in for bounded local usage preview. Requires simulatedFunding. Never charges usage or enables real payments.")
   simulatedFunding int @description("Operator-only opt-in for local simulated wallet funding and hosting passes. 0/absent disables it. Never enables real payments.")
@@ -903,7 +907,7 @@ concept bookingPage {
 /// name, its cameras in order (ids of sources in the Callkey's own library), how long a visit lasts and who
 /// may enter, in `stateData`, at an id derived from the site, the key and the request that created it. `kind`
 /// index is the Callkey's list of its saved rooms, in the order they were made, at an id derived from the site
-/// and the key. EVERY READ IS BY ID, so nothing finds a room by a payload field and no lookup key is needed.
+/// and the key. Rooms are read by id, or by the shared lookup table's codeDigest key when a guest presents a code.
 /// A saved room holds no media room, no seat and no reserve: entering it opens a visit, an ordinary
 /// v1:calls:room whose `privateRoomId` names this row. A removed room keeps its row, so its id is never given
 /// to another room. Server-written and client-unreadable.
@@ -918,6 +922,39 @@ concept privateRoom {
  ownerUserId string!
  keyId string!
  stateData string! @maxLength(16384)
+ codeDigest string @maxLength(64) @description("Digest of the room's current access code, projected only inside the calls service; never the plain code.")
+ accountId string
+ @relationship(type="references", as="forSite", field="siteId", target=site, direction="outgoing")
+ @relationship(type="references", as="forKey", field="keyId", target=key, direction="outgoing")
+}
+
+/// One approved agent's camera viewing in one call. Lifecycle facts only: no still,
+/// pixel-derived value, report text or recipient address is stored in this row.
+// @no-displayCard: operational viewing state has no standalone human identity; Callkey's fixed viewing notice is the documented rendering.
+@serverWritten
+@rowAuthz(owner="ownerUserId", clusterOwner)
+@belongsTo(account, via="siteId", stays="signin")
+concept cameraViewing {
+ siteId string!
+ ownerUserId string!
+ keyId string!
+ stateData string! @maxLength(16384)
+ accountId string
+ @relationship(type="references", as="forSite", field="siteId", target=site, direction="outgoing")
+ @relationship(type="references", as="forKey", field="keyId", target=key, direction="outgoing")
+}
+
+/// A Callkey's masked report-address and notification budget metadata. The address
+/// itself is sealed under the installation key and never appears in stateData.
+// @no-displayCard: report destinations and delivery budgets belong only to Callkey Settings, not generic administrative record cards.
+@serverWritten
+@rowAuthz(owner="ownerUserId", clusterOwner)
+@belongsTo(account, via="siteId", stays="signin")
+concept cameraReportAddress {
+ siteId string!
+ ownerUserId string!
+ keyId string!
+ stateData string! @maxLength(65536)
  accountId string
  @relationship(type="references", as="forSite", field="siteId", target=site, direction="outgoing")
  @relationship(type="references", as="forKey", field="keyId", target=key, direction="outgoing")

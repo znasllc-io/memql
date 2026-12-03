@@ -193,6 +193,12 @@ func (s *Service) Host(ctx context.Context, sess callrules.Session, req callrule
 	}
 	ctx = context.WithValue(ctx, agentScopeContext{}, "control")
 	action := strings.TrimSpace(req.Action)
+	if action == callrules.HostViewSet || action == callrules.HostViewHold || action == callrules.HostViewRelease {
+		return s.hostCameraViewing(ctx, sess, req)
+	}
+	if req.Viewing != nil {
+		return callrules.ErrInvalid
+	}
 	if action == "spotlight" {
 		return s.setSpotlight(ctx, sess, req)
 	}
@@ -450,7 +456,14 @@ func (s *Service) SessionCall(ctx context.Context, sess callrules.Session) (call
 	// which one is live (private_visit.go privateRoomCall). A waiting seat is told the
 	// name too, as it is told the call's title.
 	if room.private() {
-		out.PrivateRoom = s.privateRoomCall(fresh, *room, *seat)
+		out.PrivateRoom = s.privateRoomCall(fresh, *room, *seat, v.seats)
+	}
+	viewing, err := s.store.cameraViewing(fresh, owner, siteAccount, room.SiteID, room.ID)
+	if err != nil {
+		return none, err
+	}
+	if viewing != nil && viewing.State.State != "closed" {
+		out.CameraViewing = &viewing.State.CameraViewing
 	}
 	if seat.Host && seat.occupying() {
 		out.Host = true

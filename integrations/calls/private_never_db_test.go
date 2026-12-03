@@ -22,11 +22,10 @@ import (
 // service instances (private_rooms_db_test.go's privateWorld), so a decision made on one
 // replica holds on the other.
 //
-// THIS STEP COVERS ROWS 1 TO 9 AND 15 TO 19. Rows 10 to 12 are the room code's (the
-// record's step 2), row 13 an approved agent's (step 4; that no agent enters at all yet
-// is TestAPrivateRoomAdmitsNoAgentYet) and row 14 the connector's (step 3). Row 19's
-// exception, the engine's short still connection, belongs to the camera watch record and
-// is not built: here no identity without a seat is let into a private room at all.
+// The room-code, connector and approved-agent rows also have focused real-database
+// tests in private_code_db_test.go, private_connector_db_test.go and the watch tests.
+// Row 19's narrow hidden-capture exception is covered there; ordinary identities without
+// seats are still disconnected here.
 //
 // A REFUSED REQUEST WRITES NOTHING, and most tests say so with a snapshot of the site's
 // calls rows taken before the attempts and compared after (privateWorld.snapshot): no
@@ -690,7 +689,7 @@ func TestPrivateRow09AStaleMediaPass(t *testing.T) {
 	require.NotEqual(t, first.Join.Identity, second.Join.Identity)
 	held, ok := pw.media.holding(server, second.Call.ID)
 	require.True(t, ok, "the new visit has no media room of its own")
-	require.EqualValues(t, 3, held.Max, "two owner seats and the sampler's place, which a private call never fills")
+	require.EqualValues(t, 5, held.Max, "three configured places, the agent ceiling and the hidden-connection margin")
 	for where, svc := range pw.instances() {
 		_, err := svc.BeginMediaSignal(ctx, first.Join.Pass)
 		require.Error(t, err, "the earlier visit's pass opened a connection into the next visit on %s", where)

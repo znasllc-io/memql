@@ -55,8 +55,8 @@ import (
 // participant that may only receive, subscribe to the live source's video track and
 // nothing else, take the next VP8 key frame, decode it in memory, encode a JPEG and
 // leave. The owner approved that "after a local proof". This file is that proof and
-// nothing more. It adds no agent tool, permission, schema or production code path, and
-// the rule in media.go that media never passes through MemQL is unchanged by it. Its
+// nothing more. The approved implementation now lives in camera_capture.go; this proof
+// remains opt-in and does not establish production or real-camera behavior. Its
 // result is in memql-callkey docs/evidence/2026-12-01-still-capture-spike.json.
 //
 // WHAT IT RUNS AGAINST. A local media server only, in disposable rooms it creates
