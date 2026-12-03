@@ -7486,3 +7486,52 @@ timeouts are unchanged. A temporary fixture delaying the real import by 1.5
 seconds reproduced the original failure and passed after the correction; the
 fixture is retained with validation evidence, not in the test suite. Native
 checks remain required before releasing these changes.
+
+## Passkey-reviewed goal work on an enrolled computer (2026-12-03)
+
+Ask and OS goals can reuse the owner's current signed plan for an exact machine
+operation. Fleet resolves one enrollment and records both its registration ID and
+machine ID in the review. A matching operation can resolve Auto placement. An
+explicit Workbench choice still requires approval to move the work. A different
+machine, changed write content or wider path requires a revised plan. The
+dispatcher keeps the normal caller and tool authorization and safety checks.
+After waiting for capacity, the replica holding the stream checks the owner's
+current kill switch, the live enrollment, the action's capability and the
+current plan or session decision. Cockpit independently verifies its enrollment,
+the arguments, local consent and filesystem or command restrictions.
+
+A directory read can cover the stated subtree. An exact write or supported
+single-file removal reserves the reviewed change once across replicas. A proven
+pre-execution refusal releases that attempt. An ambiguous result keeps the
+reservation for inspection. Opaque commands retain the existing exact command,
+working directory and timeout approval. Interactive desktop, HTTP and file-write
+sessions still need an expiring session grant for this run, agent, current
+review and machine. Native approvals apply to that goal only. The separate UI
+prototype's recurring pipeline repair is a local simulation.
+
+The PostgreSQL checks in `TestGoalMachineClaims_DB` cover changed arguments,
+re-enrollment, concurrent claims, cancellation-safe release and separately
+approved commands and sessions. `TestGoalMachineAdmissionChecksLiveReceiver`
+checks receiver-side refusal. The Cockpit worker tools and transfer suites
+exercise the device policy, filesystem behavior and existing transfer flow.
+
+### Human goal admission and continuation
+
+Ask and Nexus share the same Work decision. The execution node inspects the
+compiled automation and records the plan revision, concrete effects, and
+destructive changes it can identify before dispatch. A tool with a newly
+resolved effect can park the run for a revised plan. The identity service ties
+the registered passkey assertion to the signed-in owner, exact review, plan
+hash, and acknowledgement. Work consumes the one-use proof in the transaction
+that records the decision and any first-use acknowledgement. A retry can
+reconcile the graph projection from that durable decision.
+
+A step that parked before its first side effect can resume its exact named
+call. A model step that already completed tools restores its saved receipts and
+the unexecuted call IDs. The receiving replica checks the run, step, current
+plan, and rerun request before resuming. This keeps completed work visible to
+the next turn. The user reviews the final result separately.
+
+The regression suite covers [Ask submission through the actual scoped write](../../../app/work_goal_passkey_ask_db_test.go),
+[registered passkey challenges and concurrent redemption](../../../component/identity/http/goal_plan_db_test.go),
+and [restoring signed model checkpoints across replicas](../../../integrations/work/goal_checkpoint_db_test.go).

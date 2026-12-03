@@ -18,41 +18,41 @@ import (
 // An approval is made by the current OS user on the first-party shell. A
 // general access token, including one delegated to an app, cannot stand in
 // for the browser session or the purpose-bound passkey assertion.
-func (s *Server) callkeyActor(w http.ResponseWriter, r *http.Request) string {
+func (s *Server) browserPasskeyActor(w http.ResponseWriter, r *http.Request) *identity.AccessTokenClaims {
 	w.Header().Set("Cache-Control", "no-store")
 	if !s.requireSecureRequest(w, r) {
-		return ""
+		return nil
 	}
 	if !slices.Contains(s.passkeyUIOrigins(), r.Header.Get("Origin")) {
-		s.writeJSONError(w, http.StatusForbidden, "origin_refused", "Open Calendar in MemQL OS.")
-		return ""
+		s.writeJSONError(w, http.StatusForbidden, "origin_refused", "Open this request in MemQL OS.")
+		return nil
 	}
 	if s.Store == nil || s.Issuer == nil {
 		s.writeJSONError(w, http.StatusServiceUnavailable, "unavailable", "Identity is unavailable.")
-		return ""
+		return nil
 	}
 	if allowed, after := passkeyLoginLimiter(s).Allow(clientIP(r)); !allowed {
 		w.Header().Set("Retry-After", strconv.Itoa(after))
 		s.writeJSONError(w, http.StatusTooManyRequests, "rate_limited", "Please try again later.")
-		return ""
+		return nil
 	}
 	claims, ok := s.requireBearer(w, r)
 	if !ok {
-		return ""
+		return nil
 	}
 	if (claims.Class != "" && claims.Class != identity.ClassUser) || auth.IsRoleTestUser(claims.Subject) || !s.browserSessionMatches(r.WithContext(memql.ContextWithFreshRead(r.Context())), claims.SessionId, claims.Subject) {
 		s.writeJSONError(w, http.StatusForbidden, "session_required", "Sign in to MemQL OS with your own account.")
-		return ""
+		return nil
 	}
 	user, err := s.Store.LookupUserById(memql.ContextWithFreshRead(r.Context()), claims.Subject)
 	if err != nil || user == nil || !user.Active || user.RevocationEpoch != claims.RevocationEpoch {
 		s.writeJSONError(w, http.StatusForbidden, "account_unavailable", "Sign in to an active MemQL account.")
-		return ""
+		return nil
 	}
-	return claims.Subject
+	return claims
 }
 
-func callkeyBody(w http.ResponseWriter, r *http.Request, target any) bool {
+func readPasskeyBody(w http.ResponseWriter, r *http.Request, target any) bool {
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxPasskeyLoginBody)).Decode(target); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"message": "The request could not be read."})
 		return false
@@ -60,7 +60,7 @@ func callkeyBody(w http.ResponseWriter, r *http.Request, target any) bool {
 	return true
 }
 
-func (s *Server) callkeyCeremony(w http.ResponseWriter) *webauthn.Ceremony {
+func (s *Server) requirePasskeyCeremony(w http.ResponseWriter) *webauthn.Ceremony {
 	c, err := s.webauthnCeremony()
 	if err != nil {
 		s.writeJSONError(w, http.StatusServiceUnavailable, "unavailable", "The MemQL passkey service is unavailable.")
@@ -70,18 +70,19 @@ func (s *Server) callkeyCeremony(w http.ResponseWriter) *webauthn.Ceremony {
 }
 
 func (s *Server) handleCallkeyBegin(w http.ResponseWriter, r *http.Request) {
-	user := s.callkeyActor(w, r)
-	if user == "" {
+	actor := s.browserPasskeyActor(w, r)
+	if actor == nil {
 		return
 	}
-	c := s.callkeyCeremony(w)
+	user := actor.Subject
+	c := s.requirePasskeyCeremony(w)
 	if c == nil {
 		return
 	}
 	var body struct {
 		RequestID string `json:"requestId"`
 	}
-	if !callkeyBody(w, r, &body) {
+	if !readPasskeyBody(w, r, &body) {
 		return
 	}
 	ch, h, err := c.BeginCallkeyApproval(body.RequestID, user)
@@ -94,16 +95,17 @@ func (s *Server) handleCallkeyBegin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleCallkeyFinish(w http.ResponseWriter, r *http.Request) {
-	user := s.callkeyActor(w, r)
-	if user == "" {
+	actor := s.browserPasskeyActor(w, r)
+	if actor == nil {
 		return
 	}
-	c := s.callkeyCeremony(w)
+	user := actor.Subject
+	c := s.requirePasskeyCeremony(w)
 	if c == nil {
 		return
 	}
 	var body WebAuthnLoginFinishRequest
-	if !callkeyBody(w, r, &body) {
+	if !readPasskeyBody(w, r, &body) {
 		return
 	}
 	store := &webauthn.Store{Engine: s.Store.Engine, Logger: s.Logger}
@@ -139,10 +141,11 @@ func (s *Server) callkeyLinks(w http.ResponseWriter) *callkeylinks.PlatformLinks
 }
 
 func (s *Server) handleCallkeyLinks(w http.ResponseWriter, r *http.Request) {
-	user := s.callkeyActor(w, r)
-	if user == "" {
+	actor := s.browserPasskeyActor(w, r)
+	if actor == nil {
 		return
 	}
+	user := actor.Subject
 	store := s.callkeyLinks(w)
 	if store == nil {
 		return
@@ -159,10 +162,11 @@ func (s *Server) handleCallkeyLinks(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleCallkeyUnlink(w http.ResponseWriter, r *http.Request) {
-	user := s.callkeyActor(w, r)
-	if user == "" {
+	actor := s.browserPasskeyActor(w, r)
+	if actor == nil {
 		return
 	}
+	user := actor.Subject
 	store := s.callkeyLinks(w)
 	if store == nil {
 		return
@@ -170,7 +174,7 @@ func (s *Server) handleCallkeyUnlink(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		ID string `json:"id"`
 	}
-	if !callkeyBody(w, r, &body) {
+	if !readPasskeyBody(w, r, &body) {
 		return
 	}
 	if body.ID == "" || len(body.ID) > 128 {

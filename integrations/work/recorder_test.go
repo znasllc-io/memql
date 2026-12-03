@@ -3,6 +3,7 @@ package work
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -270,6 +271,17 @@ func newTestIntegration(t *testing.T) (*Integration, *recordingEngine) {
 	t.Helper()
 	eng := newRecordingEngine()
 	i := New(eng, testLogger())
+	admitted := map[string]string{}
+	var intakeMu sync.Mutex
+	i.enrollHumanGoal = func(ctx context.Context, goal, owner string) error {
+		intakeMu.Lock()
+		defer intakeMu.Unlock()
+		if stored, ok := admitted[goal]; ok && stored != owner {
+			return fmt.Errorf("goal owner changed")
+		}
+		admitted[goal] = owner
+		return nil
+	}
 	i.SetNow(func() time.Time { return testNow })
 	var decisionMu sync.Mutex
 	i.decisionGate = func(context.Context, ...string) (func(), error) { decisionMu.Lock(); return decisionMu.Unlock, nil }

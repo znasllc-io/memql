@@ -3,7 +3,9 @@
 package tools
 
 import (
+	"crypto/rand"
 	"os"
+	"path/filepath"
 	"strings"
 
 	permission "github.com/znasllc-io/memql/core/computerpermission"
@@ -64,4 +66,61 @@ func permissionEntryMetadata(directory *os.File, name string) (int64, os.FileMod
 		mode |= os.ModeSticky
 	}
 	return st.Size, mode, nil
+}
+
+// Replace the directory entry atomically. Following or truncating an existing
+// inode would let a hard link modify an unreviewed file. Hold the real parent
+// throughout and only replace a regular, writable file. No parent is created.
+func writeReviewedFile(p string, data []byte) error {
+	parent := filepath.Dir(p)
+	var dir *os.File
+	var err error
+	if parent == "/" {
+		dir, err = os.Open("/")
+	} else {
+		dir, err = openPermissionPath(parent, true)
+	}
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	fd := int(dir.Fd())
+	name := filepath.Base(p)
+	mode := os.FileMode(0600)
+	old, err := unix.Openat(fd, name, unix.O_WRONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if err == nil {
+		f := os.NewFile(uintptr(old), name)
+		info, statErr := f.Stat()
+		f.Close()
+		if statErr != nil {
+			return statErr
+		}
+		if !info.Mode().IsRegular() {
+			return os.ErrPermission
+		}
+		mode = info.Mode().Perm()
+	} else if err != unix.ENOENT {
+		return err
+	}
+	tmp := ".memql-write-" + rand.Text()
+	out, err := unix.Openat(fd, tmp, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0600)
+	if err != nil {
+		return err
+	}
+	defer unix.Unlinkat(fd, tmp, 0)
+	f := os.NewFile(uintptr(out), tmp)
+	if _, err = f.Write(data); err == nil {
+		err = f.Chmod(mode)
+	}
+	if err == nil {
+		err = f.Sync()
+	}
+	closeErr := f.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return unix.Renameat(fd, tmp, fd, name)
 }

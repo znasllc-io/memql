@@ -20,6 +20,17 @@ import (
 )
 
 func (e *MemQLEngine) executeMutation(ctx context.Context, mutation MutationNode) (*ExecuteResult, error) {
+	if !mutation.FromTemplate && dynamicGoalAction(ctx) {
+		// A literal write has no named operation. Bind the resolved payload and
+		// native mutation semantics before executing the ordinary row checks.
+		effect, err := rawGoalMutationEffect(mutation)
+		if err != nil {
+			return nil, err
+		}
+		if err = e.reviewResolvedGoalEffect(ctx, effect); err != nil {
+			return nil, err
+		}
+	}
 	switch mutation.Kind {
 	case ast.MutationKindUpdate:
 		return e.executeUpdate(ctx, mutation)
@@ -986,7 +997,7 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 	// two edits racing would let the later commit restore what the earlier
 	// changed, so it is fenced too (account_calendar.go).
 	// A sandbox build and a production promotion may update the same site concurrently.
-	if (len(rowVersionFences(ctx)) > 0 || conceptMeta.Name == "v1:knowledge:documentChunk" || conceptMeta.Name == "v1:identity:user" || memorynodes.HasLiveness(conceptMeta.Name) || conceptMeta.Name == inboundRequestConcept || conceptMeta.Name == siteAccessCodeConcept || conceptMeta.Name == accountCalendarConcept || conceptMeta.Name == conceptPlatformSite) && id != "" {
+	if (len(rowVersionFences(ctx)) > 0 || conceptMeta.Name == "v1:knowledge:documentChunk" || conceptMeta.Name == "v1:identity:user" || memorynodes.HasLiveness(conceptMeta.Name) || conceptMeta.Name == inboundRequestConcept || conceptMeta.Name == siteAccessCodeConcept || conceptMeta.Name == accountCalendarConcept || conceptMeta.Name == workGoalConcept || conceptMeta.Name == conceptPlatformSite) && id != "" {
 		var err error
 		ctx, err = e.fenceWriteTarget(ctx, conceptMeta.Name, id)
 		if err != nil {
@@ -1421,6 +1432,11 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 	// writer, a raw insert onto an existing id and internal origin included.
 	if conceptMeta.Name == accountCalendarConcept {
 		if err := e.validateAccountCalendarEvent(ctx, organizationPrior, payload); err != nil {
+			return nil, meta, err
+		}
+	}
+	if conceptMeta.Name == workGoalConcept {
+		if err := validateWorkGoalWrite(ctx, organizationPrior, payload); err != nil {
 			return nil, meta, err
 		}
 	}

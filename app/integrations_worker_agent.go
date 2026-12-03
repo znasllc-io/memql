@@ -81,6 +81,7 @@ func (a *App) setupWorkerService() {
 	if work := a.lookupWorkIntegration(); work != nil {
 		integration.ScopeRequester = work.AskComputerScope
 		dispatcher.SetComputerPermissions(work)
+		work.SetGoalMachinePreparer(dispatcher.PrepareGoalMachineEffect)
 	}
 	if err := a.engine.RegisterIntegration(integration); err != nil {
 		a.fatal("worker integration: register failed", "error", err)

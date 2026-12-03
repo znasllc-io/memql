@@ -97,7 +97,7 @@ func TestComputerPermissionDBFullApprovalAndForwardedListing(t *testing.T) {
 			}
 			goal, run := id.NewShortId(), id.NewShortId()
 			write := auth.ContextWithInternalOrigin(person)
-			execute(engines[0], write, "mutation", "createWorkGoal", map[string]any{"goalId": goal, "statement": "List selected computer home", "origin": "user", "requestedVia": "ask"})
+			execute(engines[0], write, "mutation", "createWorkGoal", map[string]any{"goalId": goal, "statement": "List selected computer home", "origin": "responsibility", "requestedVia": "responsibility"})
 			execute(engines[0], write, "mutation", "createWorkRun", map[string]any{"runId": run, "goalId": goal, "automationName": "permission-test", "templateFingerprint": "fixture", "mode": "live", "status": "running", "startedAt": time.Now().UTC().Format(time.RFC3339Nano)})
 			rc := common.RunContext{RunId: run, GoalId: goal, OwnerUserId: owner, StepKey: "read"}
 			ctx := common.ContextWithRun(person, rc)

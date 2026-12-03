@@ -106,3 +106,22 @@ it.each(["ready", "cancelled", "different-answer", "different-failure", "running
   await act(async () => { await result.current.decide("format", "answered", result.current.approvalResumes.format!.feedbackAnswer, undefined, true); });
   expect(conn.query.decideApproval).toHaveBeenCalledWith({ approvalId: "format", decision: "answered", answer: { value: "retry" } });
 });
+
+it("recovers an approved goal plan after a reload only for the same parked run and saved digest", async () => {
+  const connection = fakeConnection();
+  h.connection = connection;
+  const approval = approvalRow({id: "plan", runId: "run", kind: "planReview", decision: "approved", artifactHash: "digest",
+    subject: {reviewType: "goal-execution"}, answer: {planDigest: "digest"}});
+  const currentApproval = vi.fn(async () => rowsResult([approval]));
+  Object.assign(connection.query, {workApprovalForOwner: currentApproval,
+    workRunForOwner: vi.fn(async () => rowsResult([runRow({id: "run", status: "waiting", waitingOn: {kind: "approval", subject: "plan"}})]))});
+  const { result } = renderHook(() => useDecideApproval());
+  currentApproval.mockResolvedValueOnce(rowsResult([{...approval, answer: {planDigest: "old"}}]));
+  await act(async () => { await result.current.readApprovalResume("plan"); });
+  expect(result.current.approvalResumes.plan).toBeUndefined();
+  await act(async () => { await result.current.readApprovalResume("plan"); });
+  expect(result.current.approvalResumes.plan?.goalDigest).toBe("digest");
+  await act(async () => { await result.current.decide("plan", "approved", {planDigest: "digest"}); });
+  expect(connection.query.decideApproval).toHaveBeenCalledWith({approvalId: "plan", decision: "approved", answer:{planDigest:"digest"}});
+  expect(result.current.approvalResumes.plan).toBeUndefined();
+});

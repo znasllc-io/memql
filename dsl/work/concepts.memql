@@ -54,6 +54,7 @@ concept goal {
 /// Created the moment the run starts so every later write has a home. The node and heartbeat
 /// fields follow the deployment-run pattern (exactly-once per replica, the abandoned sweep in A2).
 @rowAuthz(owner="ownerUserId", clusterOwner)
+@serverWritten
 @displayCard(primary="automationName", secondary="status", tertiary="goalId", status="status")
 @belongsTo(account, via="goalId")
 concept run {

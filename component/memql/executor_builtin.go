@@ -285,6 +285,20 @@ func (e *MemQLEngine) evaluateBuiltinFunctionExpression(ctx context.Context, exp
 	if !ok || handler == nil {
 		return nil, fmt.Errorf("unknown builtin executor %q", expr.Executor)
 	}
+	if dynamicGoalAction(ctx) {
+		if !goalBuiltinDelegatesOrReads(expr.Executor) {
+			_, key, err := e.resolveBuiltinConstruct(expr)
+			if err != nil {
+				return nil, err
+			}
+			if err := e.reviewDynamicGoalAction(ctx, "builtin", key, expr.Args); err != nil {
+				return nil, err
+			}
+		}
+		// The reviewed or explicitly delegated native call owns its internal writes. Any subsequent
+		// model-directed tool or workExecute call marks the boundary again.
+		ctx = context.WithValue(ctx, dynamicGoalActionKey{}, false)
+	}
 	nodes, err := handler(ctx, expr.Args, target)
 	if err != nil {
 		return nodes, err

@@ -116,6 +116,9 @@ func (i *Integration) openReviewGoal(ctx context.Context, requestKey string, g D
 		}
 	}
 	if goal == nil {
+		if err = i.enrollHumanGoal(ctx, receipt.GoalID, owner); err != nil {
+			return receipt, err
+		}
 		if err = commit(func(c context.Context) error {
 			return st.createGoalRow(ownerActor(c, owner), goalSeed{GoalId: receipt.GoalID, Statement: g.Statement, Origin: "user", Input: g.Input,
 				AccountIds: g.AccountIds, Ceilings: g.Ceilings, RequestedVia: g.RequestedVia, Routing: routing, RequestFingerprint: fingerprint})

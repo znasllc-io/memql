@@ -132,6 +132,9 @@ func (i *Integration) handleCreateGoal(ctx context.Context, args map[string]any,
 	// createWorkGoal stamps ownerUserId from actor.userId (the field is
 	// @serverSet), so the owner reaches the row through the actor and
 	// through nothing else -- there is no argument to forge.
+	if err := i.enrollHumanGoal(ctx, goalId, owner); err != nil {
+		return nil, err
+	}
 	if err := st.createGoalRow(ctx, goalSeed{
 		GoalId:       goalId,
 		Statement:    statement,

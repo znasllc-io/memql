@@ -3,6 +3,8 @@ package steps
 import (
 	"context"
 	"fmt"
+	"github.com/znasllc-io/memql/component/memql"
+	"strings"
 	"time"
 
 	"github.com/znasllc-io/memql/component/actions"
@@ -87,7 +89,9 @@ func (e *ActionExecutor) Execute(ctx context.Context, step *automations.Step, st
 	if authored := e.resolveAuthored(ref); authored != nil {
 		res, aerr := e.executeAuthored(ctx, stepCtx, authored, ref, input, step.Action.Surface)
 		if aerr != nil {
-			return fail(fmt.Sprintf("action %q failed: %v", step.Action.Ref, aerr))
+			result.Status, result.Error, result.CompletedAt = "failed", aerr.Error(), time.Now()
+			result.Duration = result.CompletedAt.Sub(result.StartedAt)
+			return result, fmt.Errorf("action %q failed: %w", step.Action.Ref, aerr)
 		}
 		result.Status = "success"
 		result.Result = res
@@ -96,6 +100,9 @@ func (e *ActionExecutor) Execute(ctx context.Context, step *automations.Step, st
 		return result, nil
 	}
 
+	if memql.UnderReviewedGoalExecution(ctx) {
+		return fail("a recorded action without a resolved, owner-authorized capability cannot execute in a reviewed goal")
+	}
 	// REPLAY-CAPTURE path (action library, #1758): replay the stored capability
 	// calls from the graph. Requires the engine.
 	if stepCtx.Engine == nil {
@@ -169,6 +176,21 @@ func (e *ActionExecutor) executeAuthored(ctx context.Context, stepCtx *Context, 
 		return nil, err
 	}
 
+	if memql.UnderReviewedGoalExecution(ctx) && e.Dispatcher == nil {
+		// The ambient shell, local filesystem and HTTP dispatchers run as
+		// the agent process. An action declaration grants no rights there.
+		if !strings.HasPrefix(a.Capability, "integration.") {
+			return nil, fmt.Errorf("action %s needs an owner-scoped connector or enrolled machine", a.Capability)
+		}
+		// The engine resolves the actual tool and checks its concrete effects.
+		if stepCtx == nil || stepCtx.Engine == nil {
+			return nil, fmt.Errorf("reviewed connector requires the owner-scoped engine")
+		}
+		if err := stepCtx.Engine.PreflightGoalTool(ctx, a.Capability, "action:"+pin.Format(ref), rendered); err != nil {
+			return nil, err
+		}
+		ctx = memql.AuthoredGoalFunctionContext(ctx)
+	}
 	disp := e.Dispatcher
 	if disp == nil {
 		var engine engineToolInvoker
@@ -422,4 +444,23 @@ func parseActionLiteralCalls(arr []any) []bind.Call {
 		out = append(out, call)
 	}
 	return out
+}
+
+// GoalActionCapability resolves and renders the installed action without invoking
+// it. Graph replay and agent-local actions have no implicit owner permissions.
+func GoalActionCapability(name string, args map[string]any) (string, map[string]any, error) {
+	ref, err := pin.Parse(name)
+	if err != nil {
+		return "", nil, err
+	}
+	a := (&ActionExecutor{}).resolveAuthored(ref)
+	if a == nil || !a.Enabled || !strings.HasPrefix(a.Capability, "integration.") {
+		return "", nil, nil
+	}
+	bound, err := actions.Bind(a, args)
+	if err != nil {
+		return "", nil, err
+	}
+	rendered, err := actions.Render(a, bound)
+	return a.Capability, rendered, err
 }

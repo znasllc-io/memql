@@ -57,6 +57,22 @@ func (i *Integration) handleDecideApproval(ctx context.Context, args map[string]
 	if i.decisionGate == nil {
 		return nil, fmt.Errorf("work: approval coordination is unavailable")
 	}
+	// Goal-plan decisions and revisions share one run lock across replicas.
+	// Resolve the caller-owned pointer before taking it; decideGoalPlan then
+	// revalidates the native artifact, generation and graph wait under the lock.
+	if decision == "approved" || decision == "rejected" {
+		candidate, lookupErr := one(i.store().query(memql.ContextWithFreshRead(ctx), "query "+call("workApprovalForOwner", map[string]any{"approvalId": approvalId})))
+		if lookupErr != nil {
+			return nil, lookupErr
+		}
+		if rowString(candidate, "kind") == work.ApprovalKindPlanReview && rowString(rowMap(candidate, "subject"), "reviewType") == work.GoalExecutionReview {
+			result, err := i.decideGoalPlan(ctx, ac.UserId, approvalId, decision, candidate, argMap(args, "answer"))
+			if err != nil {
+				return nil, err
+			}
+			return i.resultNode(result), nil
+		}
+	}
 	var release func()
 	var verifyPermissionDecision func(context.Context) error
 	_, typedPermission := argMap(args, "answer")["permissionMode"]
@@ -164,6 +180,9 @@ func (i *Integration) handleDecideApproval(ctx context.Context, args map[string]
 	}
 
 	kind := rowString(approval, "kind")
+	if kind == work.ApprovalKindPlanReview && rowString(rowMap(approval, "subject"), "reviewType") == work.GoalExecutionReview {
+		return nil, fmt.Errorf("work: reopen the current plan and choose approve or decline")
+	}
 	if kind == work.ApprovalKindRoutingReview {
 		// Its own path end to end (routing_review.go): it parks no run, takes
 		// no answer, and an approval CHANGES ROUTING before it is recorded.

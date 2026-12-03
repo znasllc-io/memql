@@ -31,7 +31,7 @@ func (c *Ceremony) issueCallkey(tag string, h CallkeyHandoff) (string, error) {
 	if !h.Deadline.After(s.now()) {
 		return "", ErrChallengeExpired
 	}
-	handle, _, err := s.put("", tag, &gowebauthn.SessionData{}, OAuthContext{}, &h)
+	handle, _, err := s.put(ChallengeEntry{Ceremony: tag, Session: &gowebauthn.SessionData{}, Callkey: &h})
 	return handle, err
 }
 
@@ -57,17 +57,17 @@ func (c *Ceremony) BeginCallkeyApproval(requestID, userID string) (*LoginChallen
 	if err != nil {
 		return nil, h, err
 	}
-	userID = callkeySubject(userID)
+	userID = platformSubject(userID)
 	if userID == "" {
 		return nil, h, ErrChallengeUserMismatch
 	}
 	h.UserID = userID
-	challenge, err := c.beginAssertion("callkey.approval", userID, OAuthContext{}, &h)
+	challenge, err := c.beginAssertion(ChallengeEntry{Ceremony: "callkey.approval", UserId: userID, Callkey: &h})
 	return challenge, h, err
 }
 
 // Compare only the two canonical representations that platform identity accepts.
-func callkeySubject(id string) string {
+func platformSubject(id string) string {
 	bare := strings.TrimPrefix(id, "v1:identity:user:")
 	if strings.Contains(bare, ":") || strings.TrimSpace(bare) != bare {
 		return ""
@@ -81,7 +81,7 @@ func (c *Ceremony) FinishCallkeyApproval(challengeID, userID string, body io.Rea
 		return nil, CallkeyHandoff{}, err
 	}
 	h := entry.Callkey
-	userID = callkeySubject(userID)
+	userID = platformSubject(userID)
 	if h == nil || userID == "" || h.UserID != userID || entry.UserId != userID || resolve == nil {
 		return nil, CallkeyHandoff{}, ErrChallengeUserMismatch
 	}
@@ -92,7 +92,7 @@ func (c *Ceremony) FinishCallkeyApproval(challengeID, userID string, body io.Rea
 	if err != nil {
 		return nil, *h, err
 	}
-	if callkeySubject(proof.Row.UserId) != userID {
+	if platformSubject(proof.Row.UserId) != userID {
 		return nil, *h, ErrChallengeUserMismatch
 	}
 	return proof, *h, nil

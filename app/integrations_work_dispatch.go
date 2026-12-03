@@ -91,6 +91,7 @@ func (a *App) wireWorkRunDispatcher() {
 	exec.SetSymptomClassifier(&workSymptomClassifier{engine: a.engine})
 
 	d := &workRunDispatcher{app: a, exec: exec}
+	work.SetGoalTemplateInspector(a.inspectGoalTemplate)
 	work.SetDispatcher(d)
 	work.SetRunClaimer(a.clusterGuard.StrictClaimer())
 
@@ -226,13 +227,33 @@ func (d *workRunDispatcher) Dispatch(ctx context.Context, req workspine.Dispatch
 		return
 	}
 
+	// Revalidate this exact in-memory template after the executable is loaded.
+	if journal.GoalId != "" {
+		work := d.app.lookupWorkIntegration()
+		if work == nil {
+			return
+		}
+		ready, human, err := work.PrepareGoalDispatch(ctx, journal.OwnerUserId, journal.RunId, func(ctx context.Context, _, _ string, row map[string]any) (string, []workstate.GoalPlanStep, bool, error) {
+			return d.app.describeGoalTemplate(ctx, template, row)
+		})
+		if err != nil || !ready {
+			if err != nil {
+				log.Warn("work: goal plan admission refused", "run", journal.RunId, "error", err)
+			}
+			return
+		}
+		if human {
+			ctx = memql.WithReviewedGoalExecution(ctx)
+		}
+	}
+
 	auto := template.automation
 	executor := d.exec
 	if journal.TriggeredBy == "approval-discussion" {
 		executor = automations.NewExecutor(automations.ExecutorOptions{Logger: log, Engine: d.app.engine, EventBus: d.app.eventBus, StepRegistry: d.app.stepRegistry, TerminalFailures: true})
 		defer executor.Close()
 	}
-	if template.registry != nil || template.prepared != nil {
+	if template.registry != nil || template.prepared != nil || memql.UnderReviewedGoalExecution(ctx) && journal.TriggeredBy != "approval-discussion" {
 		if template.registry != nil {
 			ctx = memql.ContextWithAuthoredExecution(ctx, journal.OwnerUserId, template.registry)
 		}

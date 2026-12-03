@@ -31,7 +31,8 @@ var (
 
 // ChallengeEntry is one in-flight ceremony.
 type ChallengeEntry struct {
-	Callkey *CallkeyHandoff `json:",omitempty"`
+	Callkey  *CallkeyHandoff  `json:",omitempty"`
+	GoalPlan *GoalPlanBinding `json:",omitempty"`
 	// UserId is the v1:identity:user the challenge was minted for. For
 	// registration this is the authenticated caller; the login ceremony
 	// (memql#3407) mints discoverable challenges with an empty UserId,
@@ -110,11 +111,11 @@ func (s *ChallengeStore) TTL() time.Duration { return s.ttl }
 // oauth is the login ceremony's relying-party context; registration
 // passes the zero value.
 func (s *ChallengeStore) Put(userId, ceremony string, session *gowebauthn.SessionData, oauth OAuthContext) (string, time.Time, error) {
-	return s.put(userId, ceremony, session, oauth, nil)
+	return s.put(ChallengeEntry{UserId: userId, Ceremony: ceremony, Session: session, OAuth: oauth})
 }
 
-func (s *ChallengeStore) put(userId, ceremony string, session *gowebauthn.SessionData, oauth OAuthContext, handoff *CallkeyHandoff) (string, time.Time, error) {
-	if session == nil {
+func (s *ChallengeStore) put(entry ChallengeEntry) (string, time.Time, error) {
+	if entry.Session == nil {
 		return "", time.Time{}, errors.New("webauthn: challenge store: session required")
 	}
 	buf := make([]byte, 32)
@@ -125,15 +126,9 @@ func (s *ChallengeStore) put(userId, ceremony string, session *gowebauthn.Sessio
 	now := s.now().UTC()
 	expiresAt := now.Add(s.ttl)
 
-	entry := &ChallengeEntry{
-		UserId:    strings.TrimSpace(userId),
-		Callkey:   handoff,
-		Ceremony:  ceremony,
-		Session:   session,
-		OAuth:     oauth,
-		ExpiresAt: expiresAt,
-	}
-	if err := s.backend.Put(s.key(handle), entry, now); err != nil {
+	entry.UserId = strings.TrimSpace(entry.UserId)
+	entry.ExpiresAt = expiresAt
+	if err := s.backend.Put(s.key(handle), &entry, now); err != nil {
 		return "", time.Time{}, err
 	}
 	return handle, expiresAt, nil

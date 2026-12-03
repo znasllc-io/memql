@@ -26,6 +26,7 @@ import (
 
 // MemQLEngine is the default implementation of the MemQLEngine interface.
 type MemQLEngine struct {
+	goalEffectReviewer goalEffectReviewer
 	// accessAppReadsForTest answers desktop access's app reads without a
 	// database (desktop_access.go). Nil in production.
 	accessAppReadsForTest *accessAppReads
@@ -1798,6 +1799,16 @@ func (e *MemQLEngine) executeMutationFunctionCall(ctx context.Context, call *Fun
 	validator := &functionValidator{}
 	if err := validator.validateFunctionArgs(fn, args); err != nil {
 		return nil, err
+	}
+
+	if dynamicGoalAction(ctx) {
+		effect, err := GoalMutationEffect(fn, args)
+		if err != nil {
+			return nil, err
+		}
+		if err = e.reviewResolvedGoalEffect(ctx, effect); err != nil {
+			return nil, err
+		}
 	}
 
 	mutation, err := e.renderMutationTemplate(ctx, fn.MutationTemplate, args)

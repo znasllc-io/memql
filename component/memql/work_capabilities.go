@@ -3,6 +3,7 @@ package memql
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"github.com/znasllc-io/memql/component/auth"
 	memorynodes "github.com/znasllc-io/memql/component/database/memory-nodes"
 	"github.com/znasllc-io/memql/component/language/parser"
+	"github.com/znasllc-io/memql/component/work"
 	"github.com/znasllc-io/memql/core/common"
 	"github.com/znasllc-io/memql/core/id"
 )
@@ -300,7 +302,7 @@ func (e *MemQLEngine) workExecuteBuiltin(ctx context.Context, args map[string]an
 	if err := e.RecordWorkProgress(ctx, event); err != nil {
 		return nil, fmt.Errorf("could not record action before execution: %w", err)
 	}
-	result, err := e.Execute(ctx, call)
+	result, err := e.Execute(withDynamicGoalAction(ctx), call)
 	if err == nil && strings.HasPrefix(fn.Name, "agentworkerDispatch") {
 		for _, row := range MaterializeRows(result.OutputPayload()) {
 			if ok, present := row["ok"].(bool); present && !ok {
@@ -310,13 +312,19 @@ func (e *MemQLEngine) workExecuteBuiltin(ctx context.Context, args map[string]an
 		}
 	}
 	event.Phase = "completed"
-	if err != nil {
+	var wait *work.HumanWait
+	if errors.As(err, &wait) {
+		event.Phase = "waiting"
+	} else if err != nil {
 		event.Phase = "failed"
 		event.Error = err.Error()
 	}
 	receiptCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	if recordErr := e.RecordWorkProgress(receiptCtx, event); recordErr != nil {
+		if wait != nil {
+			return nil, errors.Join(wait, recordErr)
+		}
 		return nil, fmt.Errorf("action result could not be recorded; check current state before retrying: %w", recordErr)
 	}
 	if err != nil {

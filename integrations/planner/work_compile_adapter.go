@@ -148,6 +148,20 @@ func (c *WorkCompiler) Compile(ctx context.Context, req workintegration.CompileR
 		"automationName": out.AutomationName,
 		"classification": map[string]any{"workload": out.Workload, "workTitle": out.WorkTitle, "acknowledgement": out.Acknowledgement, "capabilitySearch": out.CapabilitySearch},
 	}
+	if len(out.PlannedOperations) > 0 {
+		proposals := make([]any, 0, len(out.PlannedOperations))
+		for _, p := range out.PlannedOperations {
+			ids := map[string]any{}
+			for k, v := range p.Identifiers {
+				ids[k] = v
+			}
+			proposals = append(proposals, map[string]any{"operation": p.Operation, "target": p.Target, "identifiers": ids})
+		}
+		args["classification"].(map[string]any)["plannedOperations"] = proposals
+	}
+	if out.Reply && out.TemplateVersion != "" && len(out.PlannedOperations) == 0 {
+		args["classification"].(map[string]any)["conversationOnly"] = true
+	}
 	if out.Acknowledgement != "" {
 		args["classification"].(map[string]any)["acknowledgedAt"] = time.Now().UTC().Format(time.RFC3339Nano)
 	}

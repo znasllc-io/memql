@@ -40,7 +40,10 @@ func loadRepositoryWorkTemplate(ctx context.Context, engine *memql.MemQLEngine, 
 			if err != nil {
 				return nil, err
 			}
-			return engine.Execute(c, call)
+			if err := engine.PreflightGoalFunction(c, name, "function:"+name, args); err != nil {
+				return nil, err
+			}
+			return engine.Execute(memql.AuthoredGoalFunctionContext(c), call)
 		}
 	}
 	prepared, err := workflowhost.PrepareSnapshot(snapshot, snapshot.Contract, workflowhost.Options{AmbientEngine: engine, Logger: engine.Logger, Operations: operations})

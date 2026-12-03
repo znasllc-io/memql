@@ -10,6 +10,25 @@ description: How long-running work retains evidence, compacts active context, an
 
 # Work context and recovery
 
+## Approving work in Ask and Nexus
+
+Open the plan from the goal in Ask or the approval in Nexus. On first use,
+acknowledge that the harness can exercise the access your account already has.
+Read the planned steps and effects, including any file removal, replacement, or
+access change. Confirm the plan with a passkey registered to your account.
+
+The approval belongs to that account, run, and version of the plan. Covered
+actions can proceed together. When a tool resolves a materially different
+operation, target, or input, the harness parks the run and shows the revised
+plan. A later replica checks the same durable grant. Revoked access, a stopped
+goal, and machine-local restrictions still take effect. An opaque command or a
+desktop session can require an additional machine decision because its effects
+extend beyond the file operations in the plan.
+
+The harness can still ask for missing information during execution. When the
+work finishes, the owner can review the result, give feedback, or accept it.
+
+
 When optional [pipeline security scans](../operate/pipelines.md#remediation-goals-from-retained-security-reports)
 are enabled, a new finding creates a remediation goal with its repository,
 scan commit and retained evidence. Repeated scans reuse that goal and preserve

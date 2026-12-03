@@ -44,6 +44,7 @@ func (a *App) wireWorkerForwarding(identity *node.Identity, peers *node.PeerMana
 	if work := a.lookupWorkIntegration(); work != nil {
 		integration.ScopeRequester = work.AskComputerScope
 		dispatcher.SetComputerPermissions(work)
+		work.SetGoalMachinePreparer(dispatcher.PrepareGoalMachineEffect)
 	}
 	if err := a.engine.RegisterIntegration(integration); err != nil {
 		a.fatal("MCP worker integration: register failed", "error", err)

@@ -9,6 +9,7 @@ import (
 	"github.com/znasllc-io/memql/component/automations"
 	"github.com/znasllc-io/memql/component/events"
 	"github.com/znasllc-io/memql/component/memql"
+	workstate "github.com/znasllc-io/memql/component/work"
 	work "github.com/znasllc-io/memql/integrations/work"
 )
 
@@ -117,6 +118,9 @@ func (d *workRunDispatcher) wakeSettledHumanWait(ctx context.Context, req work.D
 }
 
 func humanResumeReceiptReady(journal *automations.RunJournal) bool {
+	if workstate.IsGoalStartApproval(memql.BareShortId(journal.HumanResumeId)) {
+		return !journal.HasRunningStep
+	}
 	if journal.OutcomeRecovery && journal.HumanResumeId != "" && journal.StepStates[journal.FailedStep].Status == "failed" {
 		// Reporting recovery reuses the completed execution and its consumed
 		// formatting allowance. Requiring a higher version would strand this

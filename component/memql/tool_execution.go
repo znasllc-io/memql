@@ -635,6 +635,7 @@ func (e *MemQLEngine) ExecuteTool(ctx context.Context, tool *Tool, args map[stri
 		}, nil
 	}
 
+	ctx = withDynamicGoalAction(ctx)
 	handler := tool.Handler
 
 	// Safety classifier (memql#229). Runs AFTER args are schema-valid
@@ -731,53 +732,6 @@ func (e *MemQLEngine) ExecuteTool(ctx context.Context, tool *Tool, args map[stri
 
 // executeWebhook performs an HTTP request for a webhook-type tool handler.
 func (e *MemQLEngine) executeWebhook(ctx context.Context, toolName string, handler *ToolHandler, args map[string]any) (*ToolCallResult, error) {
-	if strings.TrimSpace(handler.URL) == "" {
-		return nil, fmt.Errorf("webhook handler for tool %q has no URL", toolName)
-	}
-
-	// The url is an expression over args (webhookURL, tool_handler_v1.go):
-	// a caller's value is a value joined into the address, never text
-	// spliced into it. The host is validated on what it rendered.
-	resolvedURL, err := handler.webhookURL(ctx, args)
-	if err != nil {
-		return nil, fmt.Errorf("webhook tool %q: %w", toolName, err)
-	}
-
-	// Validate host against allowlist.
-	if err := e.validateWebhookHost(resolvedURL); err != nil {
-		return nil, fmt.Errorf("webhook tool %q: %w", toolName, err)
-	}
-
-	method := strings.TrimSpace(handler.Method)
-	if method == "" {
-		method = "POST"
-	}
-
-	// Build request body.
-	var bodyReader io.Reader
-	if method == "POST" || method == "PUT" || method == "PATCH" {
-		var bodyData any
-		if handler.Body != nil {
-			// An explicit body template: its string leaves are expressions
-			// over args (webhookBody, tool_handler_v1.go).
-			rendered, err := webhookBody(ctx, handler.Body, args)
-			if err != nil {
-				return nil, fmt.Errorf("webhook tool %q: %w", toolName, err)
-			}
-			bodyData = rendered
-		} else if args != nil {
-			// No explicit body template: send all args as the request body.
-			bodyData = args
-		}
-		if bodyData != nil {
-			bodyBytes, err := json.Marshal(bodyData)
-			if err != nil {
-				return nil, fmt.Errorf("webhook tool %q: marshal body: %w", toolName, err)
-			}
-			bodyReader = bytes.NewReader(bodyBytes)
-		}
-	}
-
 	// Create request with timeout context.
 	timeout := time.Duration(e.config.WebhookTimeoutSeconds) * time.Second
 	if timeout <= 0 {
@@ -786,21 +740,28 @@ func (e *MemQLEngine) executeWebhook(ctx context.Context, toolName string, handl
 	timeoutCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	req, err := http.NewRequestWithContext(timeoutCtx, method, resolvedURL, bodyReader)
+	req, effectArgs, err := prepareGoalWebhook(timeoutCtx, toolName, handler, args)
 	if err != nil {
-		return nil, fmt.Errorf("webhook tool %q: create request: %w", toolName, err)
+		return nil, err
 	}
-
-	// Set headers.
-	if bodyReader != nil {
-		req.Header.Set("Content-Type", "application/json")
+	if err := e.validateWebhookHost(req.URL.String()); err != nil {
+		return nil, fmt.Errorf("webhook tool %q: %w", toolName, err)
 	}
-	for k, v := range handler.Headers {
-		req.Header.Set(k, v)
+	// Bind the rendered destination, headers and complete body. A reviewed
+	// call cannot be redirected by changing its template or its arguments.
+	if err := e.reviewDynamicGoalAction(ctx, "webhook", toolName, effectArgs); err != nil {
+		return nil, err
 	}
-
 	// Execute request.
-	resp, err := webhookHTTPClient.Do(req)
+	client := webhookHTTPClient
+	if dynamicGoalAction(ctx) {
+		// Redirects can change the reviewed host, method and body. Resolve a new
+		// endpoint through its own reviewed invocation before sending it anything.
+		scoped := *client
+		scoped.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		client = &scoped
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return &ToolCallResult{
 			Content: []ToolResultContent{{Type: "text", Text: fmt.Sprintf("webhook request failed: %v", err)}},
@@ -808,6 +769,9 @@ func (e *MemQLEngine) executeWebhook(ctx context.Context, toolName string, handl
 		}, nil
 	}
 	defer resp.Body.Close()
+	if dynamicGoalAction(ctx) && resp.StatusCode >= 300 && resp.StatusCode < 400 && resp.Header.Get("Location") != "" {
+		return &ToolCallResult{Content: []ToolResultContent{{Type: "text", Text: "Webhook redirected outside the exact reviewed request. Review the final endpoint before continuing."}}, IsError: true}, nil
+	}
 
 	// Read response (cap at 1MB to prevent memory issues).
 	const maxResponseSize = 1 << 20
@@ -830,6 +794,68 @@ func (e *MemQLEngine) executeWebhook(ctx context.Context, toolName string, handl
 	return &ToolCallResult{
 		Content: []ToolResultContent{{Type: "text", Text: text}},
 	}, nil
+}
+
+// prepareGoalWebhook renders the same request for review and execution. It performs no network I/O.
+func prepareGoalWebhook(ctx context.Context, toolName string, handler *ToolHandler, args map[string]any) (*http.Request, map[string]any, error) {
+	if strings.TrimSpace(handler.URL) == "" {
+		return nil, nil, fmt.Errorf("webhook handler for tool %q has no URL", toolName)
+	}
+
+	// The url is an expression over args (webhookURL, tool_handler_v1.go):
+	// a caller's value is a value joined into the address, never text
+	// spliced into it. The host is validated on what it rendered.
+	resolvedURL, err := handler.webhookURL(ctx, args)
+	if err != nil {
+		return nil, nil, fmt.Errorf("webhook tool %q: %w", toolName, err)
+	}
+
+	method := strings.TrimSpace(handler.Method)
+	if method == "" {
+		method = "POST"
+	}
+
+	// Build request body.
+	var bodyReader io.Reader
+	var boundBody json.RawMessage
+	if method == "POST" || method == "PUT" || method == "PATCH" {
+		var bodyData any
+		if handler.Body != nil {
+			// An explicit body template: its string leaves are expressions
+			// over args (webhookBody, tool_handler_v1.go).
+			rendered, err := webhookBody(ctx, handler.Body, args)
+			if err != nil {
+				return nil, nil, fmt.Errorf("webhook tool %q: %w", toolName, err)
+			}
+			bodyData = rendered
+		} else if args != nil {
+			// No explicit body template: send all args as the request body.
+			bodyData = args
+		}
+		if bodyData != nil {
+			bodyBytes, err := json.Marshal(bodyData)
+			if err != nil {
+				return nil, nil, fmt.Errorf("webhook tool %q: marshal body: %w", toolName, err)
+			}
+			boundBody = bodyBytes
+			bodyReader = bytes.NewReader(bodyBytes)
+		}
+	}
+
+	req, err := http.NewRequestWithContext(ctx, method, resolvedURL, bodyReader)
+	if err != nil {
+		return nil, nil, fmt.Errorf("webhook tool %q: create request: %w", toolName, err)
+	}
+
+	// Set headers.
+	if bodyReader != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	for k, v := range handler.Headers {
+		req.Header.Set(k, v)
+	}
+
+	return req, map[string]any{"url": req.URL.String(), "host": req.URL.Hostname(), "method": method, "headers": req.Header, "body": boundBody}, nil
 }
 
 // validateWebhookHost gates the webhook URL's host. An explicit allowlist is

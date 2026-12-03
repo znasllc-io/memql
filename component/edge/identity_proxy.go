@@ -64,7 +64,8 @@ func isIdentityPasskeyRequest(r *http.Request) bool {
 		return false
 	}
 	switch r.URL.Path {
-	case "/auth/webauthn/callkey/begin", "/auth/webauthn/callkey/finish", "/auth/webauthn/callkey/unlink",
+	case "/auth/webauthn/goal-plan/review", "/auth/webauthn/goal-plan/begin", "/auth/webauthn/goal-plan/finish",
+		"/auth/webauthn/callkey/begin", "/auth/webauthn/callkey/finish", "/auth/webauthn/callkey/unlink",
 		"/auth/webauthn/login/begin", "/auth/webauthn/login/finish",
 		"/auth/webauthn/register/begin", "/auth/webauthn/register/finish":
 		return true

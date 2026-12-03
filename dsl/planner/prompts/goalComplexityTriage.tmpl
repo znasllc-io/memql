@@ -8,6 +8,7 @@ Output ONLY a JSON object -- no markdown fences, no prose:
   "workload": "quick" | "lookup" | "research" | "project",
   "acknowledgement": "<one brief, request-specific sentence about the next work, or empty for a quick reply>",
   "capabilitySearch": "<short action and object for the next required capability, or empty when none is needed>",
+  "plannedOperations": [{"operation": "readFile" | "listDirectory" | "inspectPath" | "deleteFile" | "mutation" | "builtin", "target": "<exact absolute path or verified qualified function name>", "identifiers": {"<id argument>": "<exact record id>"}}],
   "workTitle": "<short task name, at most 80 characters>",
   "complexity": "trivial" | "moderate" | "complex",
   "reasoning": "<one short sentence>",
@@ -34,6 +35,8 @@ Output ONLY a JSON object -- no markdown fences, no prose:
 ```
 
 `sectionable` / `assembly` / `sections` are OPTIONAL -- include them ONLY when the deliverable decomposes into sections (see SECTIONABLE below). Omit them, or set `sectionable: false` with `sections: []`, otherwise.
+
+For the person's plan review, include a plannedOperations entry for each requested file read, listing, metadata inspection or individual deletion whose exact absolute path is already known. A file entry has no identifiers. Include a named mutation or builtin only when the supplied catalog evidence specifies its qualified name and every required argument is an exact record identifier already given by the person or resolved in the supplied context. Never invent an ID, path, function or device. Keep credentials, arbitrary commands, file contents, patterns and inferred arguments out of this field. Return [] when no exact operation is known. An answer that only discusses, explains or drafts an action has no plannedOperations.
 
 For every conversational reply, use this order: identify the decision or question
 being asked now; inspect the recorded sources; name a concrete missing fact only

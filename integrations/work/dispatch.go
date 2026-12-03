@@ -793,6 +793,9 @@ func (i *Integration) OpenDirectGoal(ctx context.Context, g DirectGoal) (goalId,
 	if err != nil {
 		return "", "", err
 	}
+	if err := i.enrollHumanGoal(ctx, goalId, owner); err != nil {
+		return "", "", err
+	}
 	if err := st.createGoalRow(scoped, goalSeed{
 		GoalId:       goalId,
 		Statement:    statement,

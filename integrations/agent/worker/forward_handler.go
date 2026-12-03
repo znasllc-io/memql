@@ -176,12 +176,6 @@ func (h *ForwardHandler) HandleForwardedRequest(
 	}
 
 	registrationId := req.GetRegistrationId()
-	if req.GetPurpose() == "" && req.GetRunId() != "" && h.destination != nil {
-		if err := h.destination.CheckExecutionDestination(cctx, req.GetRunId(), "computer"); err != nil {
-			h.sendRefusal(send, requestId, "execution_destination_requires_permission", err.Error())
-			return
-		}
-	}
 	if err := h.verifyDispatchRegistration(cctx, owner, registrationId, req.GetPurpose()); err != nil {
 		h.sendRefusal(send, requestId, "registration_refused", err.Error())
 		return
@@ -250,13 +244,6 @@ func (h *ForwardHandler) HandleForwardedRequest(
 	}
 	defer w.Release(capability)
 	// Capacity may have waited while the person revoked or cancelled this goal.
-	if req.GetPurpose() == "" && req.GetRunId() != "" && h.destination != nil {
-		if err := h.destination.CheckExecutionDestination(dispatchCtx, req.GetRunId(), "computer"); err != nil {
-			h.sendRefusal(send, requestId, "execution_destination_requires_permission", err.Error())
-			return
-		}
-	}
-
 	dispatchRequest := Request{
 		workbenchGeneration: req.GetWorkbenchGeneration(),
 		Tool:                req.GetTool(),
@@ -269,8 +256,24 @@ func (h *ForwardHandler) HandleForwardedRequest(
 		StepId:              req.GetStepId(),
 		CorrelationId:       req.GetCorrelationId(),
 	}
+	if req.GetPurpose() == "" && req.GetRunId() != "" && h.destination != nil {
+		if err := checkMachineDestination(dispatchCtx, h.destination, dispatchRequest, w.RegistrationId, w.LabelsSnapshot()["machineId"]); err != nil {
+			h.sendRefusal(send, requestId, "execution_destination_requires_permission", err.Error())
+			return
+		}
+	}
 	if id := req.GetComputerPermissionId(); id != "" {
 		dispatchRequest.computerPermission = &permission.Grant{ID: id}
+	}
+	if err := dispatchCtx.Err(); err != nil {
+		h.sendRefusal(send, requestId, ForwardCallerCancelled, err.Error())
+		return
+	}
+	if err := checkGoalMachineAdmission(dispatchCtx, h.permissions, h.store, dispatchRequest, w, capability); err != nil {
+		h.sendRefusal(send, requestId, "goal_machine_review_required", err.Error())
+		return
+	}
+	if dispatchRequest.computerPermission != nil {
 		constraint, err := claimComputerPermission(dispatchCtx, h.permissions, dispatchRequest, w)
 		if err != nil {
 			h.sendRefusal(send, requestId, "computer_permission_refused", err.Error())
@@ -295,6 +298,9 @@ func (h *ForwardHandler) HandleForwardedRequest(
 	// Nothing has been sent to the machine yet, so that is a refusal before
 	// start, not an exec for nobody.
 	if err := dispatchCtx.Err(); err != nil {
+		if releaseErr := releaseUnsentGoalClaim(dispatchCtx, h.permissions, dispatchRequest); releaseErr != nil {
+			h.logger.Error("could not release unsent goal action", "error", releaseErr)
+		}
 		h.sendRefusal(send, requestId, ForwardCallerCancelled,
 			"the caller gave up before the dispatch reached the machine: "+err.Error())
 		return
@@ -307,6 +313,9 @@ func (h *ForwardHandler) HandleForwardedRequest(
 		h.relayChunk(send, requestId, chunk)
 	})
 	out := translateResult(envelope.GetCallId(), res, err)
+	if releaseErr := releaseRefusedGoalClaim(dispatchCtx, h.permissions, dispatchRequest, out, err); releaseErr != nil {
+		h.logger.Error("could not release refused goal action", "error", releaseErr)
+	}
 	if out.OK {
 		activity.end("succeeded")
 	} else if dispatchCtx.Err() != nil {
@@ -344,14 +353,18 @@ func (h *ForwardHandler) verifyRegistration(ctx context.Context, ownerUserId, re
 }
 
 func (h *ForwardHandler) ownedRegistration(ctx context.Context, ownerUserId, registrationId string) (Candidate, error) {
-	if h.store == nil {
+	return ownedMachineRegistration(ctx, h.store, ownerUserId, registrationId)
+}
+
+func ownedMachineRegistration(ctx context.Context, store FleetStore, ownerUserId, registrationId string) (Candidate, error) {
+	if store == nil {
 		// No fleet store on this replica. The registry check below still
 		// establishes ownership from the live stream, but revocation would go
 		// unchecked -- so refuse rather than dispatch on a weaker check than
 		// the one this function exists to perform.
 		return Candidate{}, errNoFleetStore
 	}
-	machines, err := h.store.WorkersForOwner(ctx, ownerUserId)
+	machines, err := store.WorkersForOwner(ctx, ownerUserId)
 	if err != nil {
 		return Candidate{}, err
 	}

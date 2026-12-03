@@ -44,6 +44,10 @@ func (e *MemQLEngine) RegisterIntegration(provider IntegrationProvider) error {
 		return err
 	}
 
+	if reviewer, ok := provider.(goalEffectReviewer); ok && provider.IntegrationName() == "work" {
+		e.goalEffectReviewer = reviewer
+	}
+
 	// Ensure the builtin executor handler map is initialized.
 	if e.builtinExecutorHandlers == nil {
 		if err := e.initBuiltinExecutorHandlers(); err != nil {
