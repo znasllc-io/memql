@@ -338,3 +338,9 @@ description = "All-zero browser proof used only by the edge unit test in e6dc883
 targetRules = ["memql-credential-token"]
 regexTarget = "secret"
 regexes = ["^mql_prv_A{43}$"]
+
+[[allowlists]]
+description = "Camera-watch request-validation operation id in dda18a146, not a credential. The test generates replacement ids; this exact historical fixture remains value-keyed so history scans clear without exempting its file or any real token."
+targetRules = ["generic-api-key"]
+regexTarget = "secret"
+regexes = ['''^notify-operation-0001$''']

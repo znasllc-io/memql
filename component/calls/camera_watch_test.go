@@ -60,11 +60,11 @@ func TestCameraWatchRequestsAreClosedAndBounded(t *testing.T) {
 		}
 	}
 	for _, kind := range []string{"alert", "report"} {
-		if !ValidCameraNotifyRequest(CameraNotifyRequest{RoomID: "call", Kind: kind, Text: "A bounded finding", IdempotencyKey: "notify-operation-0001"}) {
+		if !ValidCameraNotifyRequest(CameraNotifyRequest{RoomID: "call", Kind: kind, Text: "A bounded finding", IdempotencyKey: strings.Repeat("x", 16)}) {
 			t.Errorf("a valid %s was refused", kind)
 		}
 	}
-	for _, request := range []CameraNotifyRequest{{RoomID: "call", Kind: "report", Text: "https://example.test", IdempotencyKey: "notify-operation-0001"}, {RoomID: "call", Kind: "alert", Text: strings.Repeat("a", 501), IdempotencyKey: "notify-operation-0001"}, {RoomID: "call", Kind: "report", Text: strings.Repeat("a", 4001), IdempotencyKey: "notify-operation-0001"}, {RoomID: "call", Kind: "other", Text: "text", IdempotencyKey: "notify-operation-0001"}} {
+	for _, request := range []CameraNotifyRequest{{RoomID: "call", Kind: "report", Text: "https://example.test", IdempotencyKey: strings.Repeat("x", 16)}, {RoomID: "call", Kind: "alert", Text: strings.Repeat("a", 501), IdempotencyKey: strings.Repeat("x", 16)}, {RoomID: "call", Kind: "report", Text: strings.Repeat("a", 4001), IdempotencyKey: strings.Repeat("x", 16)}, {RoomID: "call", Kind: "other", Text: "text", IdempotencyKey: strings.Repeat("x", 16)}} {
 		if ValidCameraNotifyRequest(request) {
 			t.Errorf("invalid notification was accepted: %+v", request)
 		}

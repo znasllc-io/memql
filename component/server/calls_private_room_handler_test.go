@@ -466,7 +466,8 @@ func TestAPrivateQuoteNamesItsRoom(t *testing.T) {
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &reply))
 	require.JSONEq(t, `"`+privateTestRoom+`"`, string(reply.Quote["privateRoomId"]))
 	require.JSONEq(t, `"quote-1"`, string(reply.Quote["quoteId"]))
-	require.JSONEq(t, `3`, string(reply.Quote["participantLimit"]))
+	// Two owner devices, the approved agent and the live camera each hold a place.
+	require.JSONEq(t, `4`, string(reply.Quote["participantLimit"]))
 	require.JSONEq(t, `true`, string(reply.Quote["resources"]))
 	// Never transcription: the configuration is the engine's, and the wire leaves an
 	// absent mode out.
