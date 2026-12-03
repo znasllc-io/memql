@@ -120,6 +120,7 @@ export function History({
   push,
   open,
   startGoal,
+  hasWorkAccess,
   calendarAllowed = false,
   canSchedule = false,
   cache,
@@ -130,6 +131,7 @@ export function History({
   push: (p: Place) => void;
   open: (a: HiveGoal) => void;
   startGoal?: () => void;
+  hasWorkAccess: boolean;
   calendarAllowed?: boolean;
   canSchedule?: boolean;
   cache: HistoryCache;
@@ -177,7 +179,7 @@ export function History({
   const ctrl = useRef<AbortController | null>(null),
     pick = useRef<AbortController | null>(null);
   const load = async (cursor = "") => {
-    if (ctrl.current) return;
+    if (!hasWorkAccess || ctrl.current) return;
     const c = new AbortController();
     ctrl.current = c;
     lock(true);
@@ -227,6 +229,7 @@ export function History({
     }
   };
   useEffect(() => {
+    if (!hasWorkAccess) return;
     void load();
     const refresh = () => {
       if (!document.hidden) void load();
@@ -242,7 +245,7 @@ export function History({
       ctrl.current = null;
       pick.current?.abort();
     };
-  }, [cacheKey, request, cache]);
+  }, [cacheKey, request, cache, hasWorkAccess]);
 
   const needsMap = leaves && !!page.cursor;
   useEffect(() => {
@@ -421,13 +424,27 @@ export function History({
     "Daily combs",
     "Hourly combs",
   ];
-  const loaded = cache.pages.has(cacheKey);
+  const canViewHive = hasWorkAccess || calendarAllowed;
+  const loaded = !hasWorkAccess || cache.pages.has(cacheKey);
+  // A cached empty result can predate work started in the previous session.
+  const checkedWork = !hasWorkAccess || revision > 0;
+  const emptyPeriod =
+    canViewHive &&
+    loaded &&
+    checkedWork &&
+    !error &&
+    !schedule.loading &&
+    !schedule.error &&
+    total === 0;
+  const initialHive = !place.path.length && !allCells && !byHour;
   return (
     <Canvas
       view={{
         ...view,
         key: "history/" + cacheKey,
         hive: true,
+        emptyHive:
+          initialHive && emptyPeriod ? { start: startGoal } : undefined,
         hiveMap: leaves ? { items: visibleCells, open: openCell } : undefined,
         heading: timeLabel(place.path),
         trail: place.path.length
@@ -438,17 +455,17 @@ export function History({
               ),
             ].join("   ›   ")
           : undefined,
-        subtitle: error
-          ? "Work history unavailable"
-          : !loaded || (schedule.loading && !total)
-            ? "Reading work…"
-            : total
-              ? cellsLabel(total, needsMap && !cache.maps.has(cacheKey)) +
-                (leaves ? "" : " · " + periodLabels[place.path.length])
-              : place.path.length
-                ? "No work in this period."
-                : startGoal
-                  ? "Start work to add your first work cell."
+        subtitle: !canViewHive
+          ? "Work history is unavailable for this account."
+          : error || (schedule.error && !total)
+            ? "Work history unavailable"
+            : !loaded || ((!checkedWork || schedule.loading) && !total)
+              ? "Reading work…"
+              : total
+                ? cellsLabel(total, needsMap && !cache.maps.has(cacheKey)) +
+                  (leaves ? "" : " · " + periodLabels[place.path.length])
+                : place.path.length
+                  ? "No work in this period."
                   : "No work cells yet.",
         entries,
         actions: [
@@ -479,12 +496,7 @@ export function History({
                 },
               ]
             : []),
-          ...(!error &&
-          !schedule.loading &&
-          !schedule.error &&
-          loaded &&
-          !total &&
-          startGoal
+          ...(emptyPeriod && startGoal
             ? [{ label: "Start work", invoke: startGoal }]
             : []),
           ...(allCells || (!leaves && total)

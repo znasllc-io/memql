@@ -20,6 +20,13 @@ export interface Frame {
   angle: number;
   elevation?: number;
   hiveBounds?: { x: number; y: number; w: number; h: number };
+  emptyInk?: {
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+    emphasized: boolean;
+  };
   night: boolean;
   terrain: Terrain[];
   hive?: HiveLayout;

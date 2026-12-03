@@ -20,6 +20,7 @@ import { receiptLayout, receiptRange, nearestGroup } from "./receipt";
 import { fitHive } from "./hiveViewport";
 import { HiveCamera, type Plot, type Point } from "./hiveCamera";
 import { HivePlot } from "./HivePlot";
+import { drawEmptyHive } from "./emptyHive";
 import {
   branchCount,
   drawDiagram,
@@ -57,6 +58,7 @@ export interface CanvasView {
   trail?: string;
   entries?: Entry[];
   hive?: boolean;
+  emptyHive?: { start?: () => void };
   hiveMap?: { items: Terrain[]; open: (id: string) => void };
   receipt?: { anchor: string; passive?: boolean };
   actionMenu?: Action[];
@@ -75,6 +77,7 @@ export interface CanvasView {
   };
   draftHint?: string;
   draftSeed?: string;
+  focusComposer?: boolean;
   locked?: boolean;
   badge?: number;
   viewNotifications?: () => void;
@@ -82,7 +85,8 @@ export interface CanvasView {
   voice?: Action;
 }
 type Rect = { x: number; y: number; w: number; h: number };
-type Hit = Action & Rect;
+type Hit = Action & Rect & { emptyHive?: boolean };
+const firstSessionLabel = "Start your first session";
 const rectStyle = (r: Rect): CSSProperties => ({
   left: r.x,
   top: r.y,
@@ -226,6 +230,7 @@ export function Canvas({ view }: { view: CanvasView }) {
   const [plotBounds, setPlotBounds] = useState<Plot | null>(null);
   const [cameraTools, setCameraTools] = useState(false);
   const [panMode, setPanMode] = useState(false);
+  const [overEmptyHive, setOverEmptyHive] = useState(false);
   function cellAt(point: Point) {
     return pickHiveAt(
       comb,
@@ -331,6 +336,7 @@ export function Canvas({ view }: { view: CanvasView }) {
     swipe.current = null;
     setMenu(false);
     setCameraTools(false);
+    setOverEmptyHive(false);
   }, [view.key]);
   const boxW = Math.min(w - margin * 2, 620),
     boxX = (w - boxW) / 2,
@@ -643,6 +649,7 @@ export function Canvas({ view }: { view: CanvasView }) {
     const hasHive = !!view.hive && terrain.length > 0;
     let camera = { centerX: w / 2, centerY: (top + bottom) / 2, scale: 1 };
     let bounds: Plot | null = null;
+    let emptyInk: (Rect & { emphasized: boolean }) | undefined;
     scrollHive.current = null;
     if (hasHive) {
       const fullWidth = Math.min(w - margin * 2, 1050),
@@ -846,6 +853,83 @@ export function Canvas({ view }: { view: CanvasView }) {
       }
       introLimit.current = 0;
       maxScroll.current = 0;
+    } else if (view.emptyHive) {
+      introLimit.current = 0;
+      maxScroll.current = 0;
+      const available = bottom - top;
+      if (available >= 48) {
+        const start = view.emptyHive.start;
+        const emphasized =
+          !!start &&
+          !menu &&
+          !actionsOpen &&
+          (overEmptyHive || focused === firstSessionLabel);
+        const captionH = start ? 35 : 0;
+        const artH = Math.min(
+          280,
+          (w - margin * 2) / 1.45,
+          Math.max(0, available - captionH - 6),
+        );
+        const artW = Math.min(w - margin * 2, 456, artH * 1.72);
+        const groupH = artH + captionH;
+        const x = (w - artW) / 2,
+          y = top + (available - groupH) / 2;
+        if (artH >= 24) {
+          c.save();
+          c.translate(x, y);
+          drawEmptyHive(c, artW, artH, night, emphasized ? 1 : 0);
+          c.restore();
+          if (!menu && !actionsOpen)
+            emptyInk = { x, y, w: artW, h: artH, emphasized };
+        }
+        if (start) {
+          const labelY = y + artH + captionH / 2;
+          const size = small ? 13 : 14;
+          font(size, 540);
+          const labelW = c.measureText(firstSessionLabel).width;
+          const labelX = (w - labelW - 22) / 2;
+          text(
+            firstSessionLabel,
+            labelX,
+            labelY,
+            size,
+            emphasized ? fg : muted,
+            540,
+          );
+          c.save();
+          c.strokeStyle = emphasized ? fg : muted;
+          c.lineWidth = 1.4;
+          c.lineCap = "round";
+          c.lineJoin = "round";
+          c.translate(labelX + labelW + (emphasized ? 12 : 9), labelY);
+          c.beginPath();
+          c.moveTo(0, 0);
+          c.lineTo(10, 0);
+          c.moveTo(6, -4);
+          c.lineTo(10, 0);
+          c.lineTo(6, 4);
+          c.stroke();
+          c.restore();
+          if (focused === firstSessionLabel) {
+            c.strokeStyle = blue;
+            c.lineWidth = 1.5;
+            c.beginPath();
+            c.roundRect(labelX - 10, labelY - 15, labelW + 44, 30, 15);
+            c.stroke();
+          }
+          const hitW = Math.max(artW, labelW + 44);
+          if (!actionsOpen && !menu)
+            hits.push({
+              label: firstSessionLabel,
+              invoke: start,
+              emptyHive: true,
+              x: (w - hitW) / 2,
+              y,
+              w: hitW,
+              h: groupH,
+            });
+        }
+      }
     } else if (view.receipt && receiptIndex) {
       const height = Math.max(1, bottom - top),
         column = Math.min(w - margin * 2 - 36, 950),
@@ -1357,6 +1441,7 @@ export function Canvas({ view }: { view: CanvasView }) {
         angle: hiveCamera.pose.angle,
         elevation: hiveCamera.pose.elevation,
         hiveBounds: bounds ?? undefined,
+        emptyInk,
         night,
         terrain: bounds ? terrain : [],
         hive: comb,
@@ -1385,6 +1470,7 @@ export function Canvas({ view }: { view: CanvasView }) {
     comb,
     hiveCamera,
     cameraTools,
+    overEmptyHive,
     panMode,
     receiptIndex,
     visibleRows,
@@ -1555,6 +1641,16 @@ export function Canvas({ view }: { view: CanvasView }) {
               title={a.label}
               style={rectStyle(a)}
               disabled={a.disabled}
+              onPointerEnter={
+                a.emptyHive
+                  ? (e) => {
+                      if (e.pointerType !== "touch") setOverEmptyHive(true);
+                    }
+                  : undefined
+              }
+              onPointerLeave={
+                a.emptyHive ? () => setOverEmptyHive(false) : undefined
+              }
               onFocus={() => focus(a.label)}
               onBlur={() => focus("")}
               onClick={(e) => {
@@ -1568,6 +1664,7 @@ export function Canvas({ view }: { view: CanvasView }) {
           {hasComposer && (
             <input
               ref={input}
+              autoFocus={view.focusComposer}
               className="compose"
               data-command={command ? command.label : undefined}
               onFocus={() => focus("")}

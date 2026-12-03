@@ -57,7 +57,13 @@ ink+=(noise(floor(s*1.7))-.5)*mix(.014,.018,night);
 color=vec4(ink,1.);}`,
   );
   const blit = program(quadVS, markCompositor);
-  const compositor = uniforms(blit, ["canvasSize", "markBox", "markLift"]);
+  const compositor = uniforms(blit, [
+    "canvasSize",
+    "markBox",
+    "markLift",
+    "emptyBox",
+    "emptyLift",
+  ]);
   const tex = gl.createTexture();
   gl.bindTexture(gl.TEXTURE_2D, tex);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
@@ -143,7 +149,9 @@ void main(){
     start = 0;
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
   let state;
-  let markLift = 0;
+  let markLift = 0,
+    emptyLift = 0,
+    lastPaint = 0;
   const stopMark = sporadicMark(
     (amount) => {
       markLift = amount;
@@ -225,6 +233,27 @@ void main(){
       mark?.size ?? 0,
     );
     gl.uniform1f(compositor.markLift, state.activity ? 0 : markLift);
+    const ink = state.emptyInk;
+    const target = ink?.emphasized ? 1 : 0;
+    if (!ink || reduced.matches) emptyLift = 0;
+    else {
+      const dt = Math.min(50, Math.max(0, now - lastPaint));
+      emptyLift += (target - emptyLift) * (1 - Math.exp(-dt / 75));
+      if (Math.abs(target - emptyLift) < 0.004) emptyLift = target;
+      transition ||= emptyLift !== target;
+    }
+    lastPaint = now;
+    gl.uniform4f(
+      compositor.emptyBox,
+      ink?.x ?? 0,
+      ink?.y ?? 0,
+      ink?.w ?? 0,
+      ink?.h ?? 0,
+    );
+    gl.uniform1f(
+      compositor.emptyLift,
+      reduced.matches ? 0 : emptyLift + 0.22 * markLift,
+    );
     gl.bindTexture(gl.TEXTURE_2D, tex);
     if (changed && glyphs) {
       gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);

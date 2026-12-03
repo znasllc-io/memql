@@ -267,9 +267,14 @@ function Workspace() {
       journey.push({ ...next, receiptId });
     else journey.push(next);
   }
-  function fresh(app?: string, draftSeed?: string) {
+  function fresh(
+    options: Pick<
+      Extract<Place, { type: "session" }>,
+      "context" | "draftSeed" | "focusComposer"
+    > = {},
+  ) {
     session.newConversation();
-    push({ type: "session", context: app, draftSeed });
+    push({ type: "session", ...options });
   }
   const ledger = useMemo(
       () => runs.snapshot.rows.map(runFromRow),
@@ -673,6 +678,8 @@ function Workspace() {
   const base: CanvasView = {
     key: place.type + journey.index,
     draftSeed: place.type === "session" ? place.draftSeed : undefined,
+    focusComposer:
+      place.type === "session" && place.focusComposer && !state.turns.length,
     position: journey.position,
     heading: "",
     activity:
@@ -981,7 +988,12 @@ function Workspace() {
   if (catalog) {
     const startHere =
       place.type === "context" && historyAllowed && allApps.has(place.app)
-        ? [{ label: "Start session here", invoke: () => fresh(place.app) }]
+        ? [
+            {
+              label: "Start session here",
+              invoke: () => fresh({ context: place.app }),
+            },
+          ]
         : [];
     return (
       <Canvas
@@ -1031,7 +1043,9 @@ function Workspace() {
           request={request}
           open={workAllowed ? openCell : undefined}
           startWork={
-            historyAllowed ? (draft) => fresh("calendar", draft) : undefined
+            historyAllowed
+              ? (draft) => fresh({ context: "calendar", draftSeed: draft })
+              : undefined
           }
         />
       );
@@ -1043,7 +1057,11 @@ function Workspace() {
         client={client}
         onScheduled={suggestions.used}
         saved={(day) =>
-          journey.replace(place, { type: "calendar", month: day.slice(0, 7), day })
+          journey.replace(place, {
+            type: "calendar",
+            month: day.slice(0, 7),
+            day,
+          })
         }
       />
     );
@@ -1054,10 +1072,13 @@ function Workspace() {
         key={JSON.stringify([place.path, !!place.byHour, !!place.allCells])}
         request={request}
         cache={historyCache}
+        hasWorkAccess={workAllowed}
         place={place}
         view={base}
         push={push}
-        startGoal={historyAllowed ? () => fresh() : undefined}
+        startGoal={
+          historyAllowed ? () => fresh({ focusComposer: true }) : undefined
+        }
         calendarAllowed={calendarAllowed}
         canSchedule={canSchedule}
         open={openCell}

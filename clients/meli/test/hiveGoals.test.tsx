@@ -45,6 +45,7 @@ describe("goal-level Hive", () => {
     }));
     const { unmount } = render(
       <History
+        hasWorkAccess
         place={{ type: "time", path: [] }}
         view={view}
         request={request}
@@ -55,6 +56,7 @@ describe("goal-level Hive", () => {
       />,
     );
     await waitFor(() => expect(surface.entries).toHaveLength(1));
+    expect(surface.emptyHive).toBeUndefined();
     const period = surface.entries![0]!;
     expect(period.detail).toContain((12001).toLocaleString() + " work cells");
     expect(period.hiveKind).toBe("comb");
@@ -69,6 +71,7 @@ describe("goal-level Hive", () => {
     unmount();
     render(
       <History
+        hasWorkAccess
         place={{ type: "time", path: [] }}
         view={view}
         request={async () => empty}
@@ -78,11 +81,151 @@ describe("goal-level Hive", () => {
         startGoal={startGoal}
       />,
     );
-    await waitFor(() => expect(surface.subtitle).toContain("first work cell"));
+    await waitFor(() => expect(surface.subtitle).toBe("No work cells yet."));
     expect(surface.entries).toEqual([]);
-    surface.actions!.find((a) => a.label === "Start work")!.invoke();
+    expect(surface.actions!.find((a) => a.label === "Start work")?.invoke).toBe(
+      startGoal,
+    );
+    expect(startGoal).not.toHaveBeenCalled();
+    surface.emptyHive!.start!();
     expect(startGoal).toHaveBeenCalledOnce();
   });
+
+  it("waits for both sources and replaces the empty illustration when work arrives", async () => {
+    const calendar = { unit: "occurrence", rows: [], cursor: "" };
+    let releaseCalendar!: (value: typeof calendar) => void;
+    const pendingCalendar = new Promise<typeof calendar>((resolve) => {
+      releaseCalendar = resolve;
+    });
+    const request = vi.fn(async (path: string) =>
+      path.startsWith("/meli/calendar") ? pendingCalendar : empty,
+    );
+    const cache = cached();
+    render(
+      <History
+        hasWorkAccess
+        calendarAllowed
+        place={{ type: "time", path: [] }}
+        view={view}
+        request={request}
+        cache={cache}
+        push={vi.fn()}
+        open={vi.fn()}
+      />,
+    );
+    await waitFor(() => expect(cache.pages.size).toBe(1));
+    expect(surface.emptyHive).toBeUndefined();
+    expect(surface.subtitle).toBe("Reading work…");
+    await act(async () => releaseCalendar(calendar));
+    expect(surface.emptyHive).toBeDefined();
+    expect(surface.emptyHive!.start).toBeUndefined();
+    request.mockImplementation(async (path) =>
+      path.startsWith("/meli/calendar")
+        ? calendar
+        : { ...empty, buckets: [{ key: "2026", count: 1, status: 1 }] },
+    );
+    act(() => window.dispatchEvent(new Event("focus")));
+    await waitFor(() => expect(surface.entries?.[0]?.hiveKind).toBe("comb"));
+    expect(surface.emptyHive).toBeUndefined();
+  });
+
+  it.each([
+    {
+      name: "history fails",
+      path: [],
+      calendarAllowed: false,
+      historyOkay: false,
+      calendarOkay: true,
+      allCells: false,
+    },
+    {
+      name: "calendar fails",
+      path: [],
+      calendarAllowed: true,
+      historyOkay: true,
+      calendarOkay: false,
+      allCells: false,
+    },
+    {
+      name: "a day is empty",
+      path: day,
+      calendarAllowed: false,
+      historyOkay: true,
+      calendarOkay: true,
+      allCells: false,
+    },
+    {
+      name: "the all-cells view is empty",
+      path: [],
+      calendarAllowed: false,
+      historyOkay: true,
+      calendarOkay: true,
+      allCells: true,
+    },
+  ])(
+    "omits the first-session illustration when $name",
+    async ({ path, calendarAllowed, historyOkay, calendarOkay, allCells }) => {
+      const request = vi.fn(async (url: string) => {
+        if (url.startsWith("/meli/calendar") && calendarOkay)
+          return { unit: "occurrence", rows: [], cursor: "" };
+        if (url.startsWith("/meli/history") && historyOkay) return empty;
+        throw new Error("Unavailable");
+      });
+      render(
+        <History
+          hasWorkAccess
+          calendarAllowed={calendarAllowed}
+          place={{ type: "time", path, allCells }}
+          view={view}
+          request={request}
+          cache={cached()}
+          push={vi.fn()}
+          open={vi.fn()}
+          startGoal={vi.fn()}
+        />,
+      );
+      await waitFor(() => expect(surface.subtitle).not.toBe("Reading work…"));
+      expect(surface.emptyHive).toBeUndefined();
+      if (!historyOkay || !calendarOkay)
+        expect(surface.subtitle).toBe("Work history unavailable");
+    },
+  );
+
+  it.each([true, false])(
+    "handles calendar-only access (%s) without inventing access to work",
+    async (calendarAllowed) => {
+      const request = vi.fn(async () => ({
+        unit: "occurrence",
+        rows: [],
+        cursor: "",
+      }));
+      render(
+        <History
+          hasWorkAccess={false}
+          calendarAllowed={calendarAllowed}
+          place={{ type: "time", path: [] }}
+          view={view}
+          request={request}
+          cache={cached()}
+          push={vi.fn()}
+          open={vi.fn()}
+        />,
+      );
+      if (calendarAllowed) {
+        await waitFor(() => expect(surface.emptyHive).toBeDefined());
+        expect(surface.emptyHive!.start).toBeUndefined();
+      } else {
+        expect(surface.emptyHive).toBeUndefined();
+        expect(surface.subtitle).toBe(
+          "Work history is unavailable for this account.",
+        );
+      }
+      expect(surface.actions?.some((a) => a.label === "Start work")).toBe(
+        false,
+      );
+      expect(request.mock.calls).toHaveLength(calendarAllowed ? 1 : 0);
+    },
+  );
 
   it("maps every durable goal in a large Hive and opens a goal beyond the summary page", async () => {
     const total = 12037,
@@ -118,6 +261,7 @@ describe("goal-level Hive", () => {
     };
     render(
       <History
+        hasWorkAccess
         place={place}
         view={view}
         request={request}
@@ -156,6 +300,7 @@ describe("goal-level Hive", () => {
       request = vi.fn(async () => ({ ...empty, rows: [row] }));
     render(
       <History
+        hasWorkAccess
         place={{ type: "time", path: day }}
         view={view}
         request={request}

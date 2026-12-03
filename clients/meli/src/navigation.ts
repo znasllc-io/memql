@@ -25,6 +25,7 @@ export type Place = { receiptId?: string } & (
       run?: string;
       goalId?: string;
       draftSeed?: string;
+      focusComposer?: boolean;
       context?: string;
       subject?: string;
     }

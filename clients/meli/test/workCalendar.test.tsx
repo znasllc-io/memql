@@ -127,16 +127,26 @@ describe("Meli work calendar", () => {
         : history,
     );
     const push = vi.fn();
-    render(
+    const props = {
+      hasWorkAccess: true,
+      request,
+      view: base,
+      cache: { pages: new Map(), maps: new Map() },
+      open: vi.fn(),
+      push,
+      calendarAllowed: true,
+      canSchedule: true,
+    };
+    const { rerender } = render(
+      <History {...props} key="root" place={{ type: "time", path: [] }} />,
+    );
+    await waitFor(() => expect(surface.entries?.[0]?.key).toBe("2027"));
+    expect(surface.emptyHive).toBeUndefined();
+    rerender(
       <History
+        {...props}
+        key="cells"
         place={{ type: "time", path: [], allCells: true }}
-        request={request}
-        view={base}
-        cache={{ pages: new Map(), maps: new Map() }}
-        open={vi.fn()}
-        push={push}
-        calendarAllowed
-        canSchedule
       />,
     );
     await waitFor(() =>
