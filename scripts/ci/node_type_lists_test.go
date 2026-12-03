@@ -255,6 +255,7 @@ var engineImageRe = regexp.MustCompile(`(?m)^\s*image:\s*\S*?memql-([a-z0-9]+):`
 // whole file exists to catch, and admitting one here would be turning the guard
 // off from the inside.
 var nonNodeEngineImages = map[string]string{
+	"canvas": "Contour browser client served by Caddy, built from deploy/canvas/Dockerfile",
 	// The generic engine image, referenced by the dsl-packages component's
 	// init container (`/app/memql dsl-fetch`). It runs a SUBCOMMAND, not a
 	// node, so it names no node type by design.

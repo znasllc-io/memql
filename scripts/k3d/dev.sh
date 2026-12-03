@@ -172,7 +172,7 @@ IMAGE_SOURCE=""
 
 # App node types buildable from this repo's Dockerfile. The default `make dev`
 # set matches the Deployments in deploy/k8s/overlays/local.
-DEFAULT_APP_NODES=(identity bff utcp agent planner workbench edge canvas)
+DEFAULT_APP_NODES=(identity bff utcp agent planner workbench edge)
 
 # Every node type this script can address. DERIVED from the shared build-args
 # library rather than restated (memql#5057): this list and that one disagreeing
@@ -1220,7 +1220,7 @@ function main() {
     if [ -n "${nodes_arg}" ]; then
         IFS=',' read -ra nodes_to_build <<< "${nodes_arg}"
     else
-        nodes_to_build=("${DEFAULT_APP_NODES[@]}")
+        nodes_to_build=("${DEFAULT_APP_NODES[@]}" canvas)
         for cn in "${CARRIER_NODES[@]+"${CARRIER_NODES[@]}"}"; do
             local seen=false
             for n in "${nodes_to_build[@]}"; do
