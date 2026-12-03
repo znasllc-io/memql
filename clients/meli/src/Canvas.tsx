@@ -20,7 +20,7 @@ import { receiptLayout, receiptRange, nearestGroup } from "./receipt";
 import { fitHive } from "./hiveViewport";
 import { HiveCamera, type Plot, type Point } from "./hiveCamera";
 import { HivePlot } from "./HivePlot";
-import { drawEmptyHive } from "./emptyHive";
+import { drawEmptyHive, firstCellOutline } from "./emptyHive";
 import {
   branchCount,
   drawDiagram,
@@ -85,14 +85,41 @@ export interface CanvasView {
   voice?: Action;
 }
 type Rect = { x: number; y: number; w: number; h: number };
-type Hit = Action & Rect & { emptyHive?: boolean };
-const firstSessionLabel = "Start your first session";
+type Hit = Action & Rect & { firstCell?: { clipPath: string; caption: Rect } };
+const firstWorkLabel = "Start your first work item";
 const rectStyle = (r: Rect): CSSProperties => ({
   left: r.x,
   top: r.y,
   width: r.w,
   height: r.h,
 });
+function firstWorkHit(
+  outline: Point[],
+  origin: Point,
+  caption: Rect,
+  start: () => void,
+): Hit {
+  const action = { label: firstWorkLabel, invoke: start };
+  if (!outline.length) return { ...action, ...caption };
+  const xs = outline.map((p) => p.x),
+    ys = outline.map((p) => p.y);
+  const left = Math.min(...xs),
+    top = Math.min(...ys);
+  const x = origin.x + left,
+    y = origin.y + top;
+  const vertices = outline.map((p) => `${p.x - left}px ${p.y - top}px`);
+  return {
+    ...action,
+    x,
+    y,
+    w: Math.max(...xs) - left,
+    h: Math.max(...ys) - top,
+    firstCell: {
+      clipPath: `polygon(${vertices.join(", ")})`,
+      caption: { ...caption, x: caption.x - x, y: caption.y - y },
+    },
+  };
+}
 function useSize() {
   const [size, set] = useState(() => ({
     w: innerWidth,
@@ -230,7 +257,7 @@ export function Canvas({ view }: { view: CanvasView }) {
   const [plotBounds, setPlotBounds] = useState<Plot | null>(null);
   const [cameraTools, setCameraTools] = useState(false);
   const [panMode, setPanMode] = useState(false);
-  const [overEmptyHive, setOverEmptyHive] = useState(false);
+  const [overFirstCell, setOverFirstCell] = useState(false);
   function cellAt(point: Point) {
     return pickHiveAt(
       comb,
@@ -336,7 +363,7 @@ export function Canvas({ view }: { view: CanvasView }) {
     swipe.current = null;
     setMenu(false);
     setCameraTools(false);
-    setOverEmptyHive(false);
+    setOverFirstCell(false);
   }, [view.key]);
   const boxW = Math.min(w - margin * 2, 620),
     boxX = (w - boxW) / 2,
@@ -649,7 +676,6 @@ export function Canvas({ view }: { view: CanvasView }) {
     const hasHive = !!view.hive && terrain.length > 0;
     let camera = { centerX: w / 2, centerY: (top + bottom) / 2, scale: 1 };
     let bounds: Plot | null = null;
-    let emptyInk: (Rect & { emphasized: boolean }) | undefined;
     scrollHive.current = null;
     if (hasHive) {
       const fullWidth = Math.min(w - margin * 2, 1050),
@@ -863,33 +889,38 @@ export function Canvas({ view }: { view: CanvasView }) {
           !!start &&
           !menu &&
           !actionsOpen &&
-          (overEmptyHive || focused === firstSessionLabel);
+          (overFirstCell || focused === firstWorkLabel);
         const captionH = start ? 35 : 0;
         const artH = Math.min(
           280,
           (w - margin * 2) / 1.45,
           Math.max(0, available - captionH - 6),
         );
-        const artW = Math.min(w - margin * 2, 456, artH * 1.72);
+        const artW = Math.min(w - margin * 2, 524, artH * 1.95);
         const groupH = artH + captionH;
         const x = (w - artW) / 2,
           y = top + (available - groupH) / 2;
         if (artH >= 24) {
           c.save();
           c.translate(x, y);
-          drawEmptyHive(c, artW, artH, night, emphasized ? 1 : 0);
+          drawEmptyHive(
+            c,
+            artW,
+            artH,
+            night,
+            emphasized,
+            window.matchMedia("(prefers-reduced-motion: reduce)").matches,
+          );
           c.restore();
-          if (!menu && !actionsOpen)
-            emptyInk = { x, y, w: artW, h: artH, emphasized };
         }
         if (start) {
           const labelY = y + artH + captionH / 2;
           const size = small ? 13 : 14;
           font(size, 540);
-          const labelW = c.measureText(firstSessionLabel).width;
+          const labelW = c.measureText(firstWorkLabel).width;
           const labelX = (w - labelW - 22) / 2;
           text(
-            firstSessionLabel,
+            firstWorkLabel,
             labelX,
             labelY,
             size,
@@ -910,24 +941,29 @@ export function Canvas({ view }: { view: CanvasView }) {
           c.lineTo(6, 4);
           c.stroke();
           c.restore();
-          if (focused === firstSessionLabel) {
+          if (focused === firstWorkLabel) {
             c.strokeStyle = blue;
             c.lineWidth = 1.5;
             c.beginPath();
             c.roundRect(labelX - 10, labelY - 15, labelW + 44, 30, 15);
             c.stroke();
           }
-          const hitW = Math.max(artW, labelW + 44);
-          if (!actionsOpen && !menu)
-            hits.push({
-              label: firstSessionLabel,
-              invoke: start,
-              emptyHive: true,
-              x: (w - hitW) / 2,
-              y,
-              w: hitW,
-              h: groupH,
-            });
+          if (!actionsOpen && !menu) {
+            const caption = {
+              x: labelX - 11,
+              y: labelY - 22,
+              w: labelW + 44,
+              h: 44,
+            };
+            hits.push(
+              firstWorkHit(
+                artH >= 24 ? firstCellOutline(artW, artH) : [],
+                { x, y },
+                caption,
+                start,
+              ),
+            );
+          }
         }
       }
     } else if (view.receipt && receiptIndex) {
@@ -1441,7 +1477,6 @@ export function Canvas({ view }: { view: CanvasView }) {
         angle: hiveCamera.pose.angle,
         elevation: hiveCamera.pose.elevation,
         hiveBounds: bounds ?? undefined,
-        emptyInk,
         night,
         terrain: bounds ? terrain : [],
         hive: comb,
@@ -1470,7 +1505,7 @@ export function Canvas({ view }: { view: CanvasView }) {
     comb,
     hiveCamera,
     cameraTools,
-    overEmptyHive,
+    overFirstCell,
     panMode,
     receiptIndex,
     visibleRows,
@@ -1632,7 +1667,7 @@ export function Canvas({ view }: { view: CanvasView }) {
           </div>
           {controls.map((a, i) => (
             <button
-              className="hit"
+              className={a.firstCell ? "hit first-cell-hit" : "hit"}
               key={a.label + i}
               aria-label={a.label}
               aria-current={a.currentStep ? "step" : undefined}
@@ -1642,14 +1677,14 @@ export function Canvas({ view }: { view: CanvasView }) {
               style={rectStyle(a)}
               disabled={a.disabled}
               onPointerEnter={
-                a.emptyHive
+                a.firstCell
                   ? (e) => {
-                      if (e.pointerType !== "touch") setOverEmptyHive(true);
+                      if (e.pointerType !== "touch") setOverFirstCell(true);
                     }
                   : undefined
               }
               onPointerLeave={
-                a.emptyHive ? () => setOverEmptyHive(false) : undefined
+                a.firstCell ? () => setOverFirstCell(false) : undefined
               }
               onFocus={() => focus(a.label)}
               onBlur={() => focus("")}
@@ -1658,7 +1693,22 @@ export function Canvas({ view }: { view: CanvasView }) {
                 drag.current = false;
               }}
             >
-              {a.label}
+              {a.firstCell ? (
+                <>
+                  <span
+                    aria-hidden="true"
+                    className="first-cell-shape"
+                    style={{ clipPath: a.firstCell.clipPath }}
+                  />
+                  <span
+                    aria-hidden="true"
+                    className="first-cell-caption"
+                    style={rectStyle(a.firstCell.caption)}
+                  />
+                </>
+              ) : (
+                a.label
+              )}
             </button>
           ))}
           {hasComposer && (

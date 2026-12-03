@@ -64,8 +64,6 @@ uniform sampler2D tex;
 uniform vec2 canvasSize;
 uniform vec3 markBox;
 uniform float markLift;
-uniform vec4 emptyBox;
-uniform float emptyLift;
 void main() {
   vec2 sampleUV = vec2(uv.x, 1. - uv.y);
   if (markLift > 0. && markBox.z > 0.) {
@@ -74,13 +72,6 @@ void main() {
     vec2 distanceToTip = (local - pivot) * vec2(.85, 1.4);
     float reach = 1. - smoothstep(1., 16., length(distanceToTip));
     sampleUV -= vec2(-3., -4.5) * (markBox.z / 96.) * reach * markLift / canvasSize;
-  }
-  if (emptyLift > 0. && emptyBox.w > 0.) {
-    vec2 local = (sampleUV * canvasSize - emptyBox.xy) / emptyBox.zw;
-    // Keep the edge and caption stationary while the engraved hive lifts into the light.
-    float edge = min(min(local.x, 1.-local.x), min(local.y, 1.-local.y));
-    float weight = smoothstep(0., .16, edge) * clamp(1. - local.y, 0., 1.);
-    sampleUV -= vec2(.008, -.022) * emptyBox.zw * weight * emptyLift / canvasSize;
   }
   c = texture(tex, sampleUV);
 }`;

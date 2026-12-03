@@ -7,6 +7,7 @@ import {
   projectHive,
 } from "../src/hiveGeometry.js";
 import { fitHive } from "../src/hiveViewport";
+import { firstCellOutline } from "../src/emptyHive";
 
 it("picks the visible face after orbit and pan using the same depth as the drawn work cells", () => {
   const layout = layoutHive(
@@ -55,4 +56,35 @@ it("indexes every actual work cell in a large Hive", () => {
   expect(pickHiveAt(layout, camera, 0, 0, p.x, p.y)?.memberId).toBe(
     last.memberId,
   );
+});
+
+it("limits the empty Hive's touch target to the solid cell on desktop and phone", () => {
+  for (const [w, h] of [
+    [524, 280],
+    [352, 242],
+    [282, 194],
+  ] as const) {
+    const outline = firstCellOutline(w, h);
+    const xs = outline.map((p) => p.x),
+      ys = outline.map((p) => p.y);
+    const left = Math.min(...xs),
+      top = Math.min(...ys);
+    const width = Math.max(...xs) - left,
+      height = Math.max(...ys) - top;
+    expect(width).toBeGreaterThanOrEqual(44);
+    expect(height).toBeGreaterThanOrEqual(44);
+    expect(width).toBeLessThan(w / 3);
+    expect(height).toBeLessThan(h / 2);
+
+    // The convex silhouette contains the art's center and excludes its own
+    // bounding-box corner, where a rectangular button would receive stray hits.
+    function contains(x: number, y: number) {
+      return outline.every((p, i) => {
+        const q = outline[(i + 1) % outline.length]!;
+        return (q.x - p.x) * (y - p.y) >= (q.y - p.y) * (x - p.x);
+      });
+    }
+    expect(contains(w / 2, h / 2)).toBe(true);
+    expect(contains(left + 1, top + 1)).toBe(false);
+  }
 });

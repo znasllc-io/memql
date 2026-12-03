@@ -332,7 +332,7 @@ function Workspace() {
     ...state.conversations.map((s) => ({
       id: s.id,
       session: s.id,
-      name: s.title || "Session",
+      name: s.title || "Work",
       date: s.createdAt ?? "",
       status: -1,
       state: "",
@@ -466,7 +466,11 @@ function Workspace() {
       return;
     }
     if (state.busy || state.loading || state.openingId) {
-      setNote("Wait for this session to finish opening.");
+      setNote(
+        state.busy
+          ? "Wait for the current request to finish."
+          : "Opening work…",
+      );
       return;
     }
     if (subject && investigation.accept(words)) return;
@@ -735,7 +739,7 @@ function Workspace() {
           ]
         : []),
       ...(historyAllowed
-        ? [{ label: "Start session", invoke: () => fresh() }]
+        ? [{ label: "Start work", invoke: () => fresh() }]
         : []),
       { label: "Sign out", invoke: () => void signOut() },
     ],
@@ -990,7 +994,7 @@ function Workspace() {
       place.type === "context" && historyAllowed && allApps.has(place.app)
         ? [
             {
-              label: "Start session here",
+              label: "Start work here",
               invoke: () => fresh({ context: place.app }),
             },
           ]
@@ -1215,7 +1219,7 @@ function Workspace() {
     groups.unshift({
       key: "context",
       at: 0,
-      label: subject?.title || "Session context",
+      label: subject?.title || "Work context",
       entries: entries.splice(0),
     });
   entries.push(...flattenGroups(groups));
@@ -1231,6 +1235,16 @@ function Workspace() {
         .reverse()
         .find((turn) => sameRow(turn.goalId || "", place.goalId!))
     : undefined;
+  const savedTitle = state.conversations.find(
+    (c) => c.id === state.selectedId,
+  )?.title;
+  const hasWork = !!(
+    place.id ||
+    place.run ||
+    place.goalId ||
+    state.selectedId ||
+    activeTurn
+  );
   return (
     <>
       <Canvas
@@ -1244,16 +1258,18 @@ function Workspace() {
             : undefined,
           heading:
             subject?.title ||
-            state.conversations.find((c) => c.id === state.selectedId)?.title ||
-            "Session",
+            savedTitle ||
+            goalTurn?.workTitle ||
+            activeTurn?.workTitle ||
+            (hasWork ? "Work" : "New work"),
           subtitle:
             state.loading || state.openingId
-              ? "Opening session…"
+              ? "Opening work…"
               : context
                 ? (allApps.get(context) ?? title(context))
                 : activeTurn
                   ? title(activeTurn.state)
-                  : "What would you like to do?",
+                  : "What would you like Meli to do?",
           entries,
           actions: [
             ...reviews.map((a) => ({

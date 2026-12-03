@@ -56,6 +56,20 @@ html:has(.contour.night),
   cursor: pointer;
   font-size: 0;
 }
+/* One keyboard action with two visible pointer targets: the hexagon and its caption. */
+.contour .first-cell-hit {
+  overflow: visible;
+  pointer-events: none;
+}
+.first-cell-shape,
+.first-cell-caption {
+  position: absolute;
+  display: block;
+  pointer-events: auto;
+}
+.first-cell-shape {
+  inset: 0;
+}
 .contour .hit:disabled {
   cursor: default;
 }
