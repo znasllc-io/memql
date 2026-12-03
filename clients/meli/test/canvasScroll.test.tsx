@@ -1,0 +1,156 @@
+import { act, cleanup, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { Canvas, type CanvasView } from "../src/Canvas";
+import type { CanvasPosition } from "../src/navigation";
+
+vi.mock("../src/graphics.js", () => ({
+  graphics: () => ({ draw() {}, dispose() {} }),
+}));
+
+function session(count: number): CanvasView {
+  return {
+    key: "session",
+    heading: "Your work",
+    position: {},
+    receipt: { anchor: "work" },
+    entries: [
+      { title: "Work", kind: "section", anchor: "work" },
+      ...Array.from({ length: count }, (_, i) => ({
+        title: "Record " + (i + 1),
+        action: vi.fn(),
+      })),
+    ],
+    ask: vi.fn(),
+  };
+}
+
+function offset(position: CanvasPosition) {
+  const saved = position.receipt!;
+  return saved.intro + saved.offset;
+}
+
+function wheel(target: Element, deltaY: number, options: WheelEventInit = {}) {
+  const event = new WheelEvent("wheel", {
+    bubbles: true,
+    cancelable: true,
+    deltaY,
+    ...options,
+  });
+  target.dispatchEvent(event);
+  return event;
+}
+
+function pointer(target: Element, type: string, y: number) {
+  const event = new Event(type, { bubbles: true });
+  Object.assign(event, {
+    pointerId: 11,
+    pointerType: "touch",
+    isPrimary: true,
+    clientX: 100,
+    clientY: y,
+  });
+  act(() => target.dispatchEvent(event));
+}
+
+describe("Meli canvas scrolling", () => {
+  beforeEach(() => {
+    vi.stubGlobal("Path2D", class {});
+    const noop = () => {};
+    const ctx = new Proxy(
+      { measureText: (s: string) => ({ width: s.length * 8 }) },
+      { get: (target, key) => Reflect.get(target, key) ?? noop },
+    );
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(
+      (() => ctx) as typeof HTMLCanvasElement.prototype.getContext,
+    );
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it("owns wheel input over text and controls, clamps both ends, and keeps the framebuffer throughout a scroll", () => {
+    const view = session(100);
+    const { container, unmount } = render(<Canvas view={view} />);
+    const position = view.position!;
+    const canvas = container.querySelector("canvas")!;
+    const dimensions = new MutationObserver(() => {});
+    dimensions.observe(canvas, {
+      attributes: true,
+      attributeFilter: ["width", "height"],
+    });
+    const writes = vi.spyOn(history, "replaceState");
+    const first = screen.getByRole("button", { name: "Record 1 · Open" });
+    act(() => {
+      expect(wheel(first, -800).defaultPrevented).toBe(true);
+      expect(offset(position)).toBe(0);
+      for (let i = 0; i < 25; i++) wheel(first, 2, { deltaMode: 1 });
+    });
+    expect(offset(position)).toBe(800);
+    act(() => {
+      wheel(canvas, 1e6);
+    });
+    const end = offset(position);
+    expect(end).toBeGreaterThan(800);
+    act(() => {
+      expect(wheel(canvas, 500).defaultPrevented).toBe(true);
+    });
+    expect(offset(position)).toBe(end);
+    act(() => {
+      expect(wheel(canvas, 100, { ctrlKey: true }).defaultPrevented).toBe(
+        false,
+      );
+      document.body.dispatchEvent(
+        new KeyboardEvent("keydown", { bubbles: true, key: "PageUp" }),
+      );
+    });
+    const readerPosition = offset(position);
+    expect(readerPosition).toBeLessThan(end);
+    expect(dimensions.takeRecords()).toEqual([]);
+    dimensions.disconnect();
+    expect(writes).not.toHaveBeenCalled();
+    unmount();
+    render(<Canvas view={view} />);
+    expect(offset(position)).toBe(readerPosition);
+  });
+
+  it("moves only the receipt on a one-finger swipe starting on an action, and ignores text editing keys", () => {
+    const view = session(80);
+    const { container } = render(<Canvas view={view} />);
+    const surface = container.querySelector(".contour")! as HTMLElement;
+    surface.setPointerCapture = vi.fn();
+    const first = screen.getByRole("button", { name: "Record 1 · Open" });
+    pointer(first, "pointerdown", 570);
+    pointer(first, "pointermove", 550);
+    expect(surface.setPointerCapture).toHaveBeenCalledWith(11);
+    pointer(surface, "pointermove", 150);
+    pointer(surface, "pointerup", 150);
+    expect(offset(view.position!)).toBe(420);
+    const input = screen.getByRole("textbox");
+    act(() =>
+      input.dispatchEvent(
+        new KeyboardEvent("keydown", { bubbles: true, key: "Home" }),
+      ),
+    );
+    expect(offset(view.position!)).toBe(420);
+    act(() =>
+      document.body.dispatchEvent(
+        new KeyboardEvent("keydown", { bubbles: true, key: "Home" }),
+      ),
+    );
+    expect(offset(view.position!)).toBe(0);
+    expect(view.entries![1]!.action).not.toHaveBeenCalled();
+  });
+
+  it("absorbs boundary gestures on a short canvas without hiding its heading", () => {
+    const view = session(2);
+    const { container } = render(<Canvas view={view} />);
+    const canvas = container.querySelector("canvas")!;
+    act(() => {
+      expect(wheel(canvas, 2000).defaultPrevented).toBe(true);
+    });
+    expect(offset(view.position!)).toBe(0);
+  });
+});

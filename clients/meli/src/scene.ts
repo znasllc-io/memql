@@ -22,6 +22,7 @@ export const summary = (v: unknown): string =>
         ? `${fieldsOf(v).length} fields`
         : String(v);
 export interface Tool {
+  subject?: string;
   collection?: string;
   name: string;
   app: string;
@@ -51,9 +52,14 @@ export function toolsOf(manual: unknown): Tool[] {
     if (!app || !kind || kind === "builtin") return [];
     const inputs = record(t.inputs) ? t.inputs : {},
       properties = record(inputs.properties) ? inputs.properties : {};
+    const namespace =
+      typeof meta.qualified === "string" && meta.qualified.includes(".")
+        ? meta.qualified.slice(0, meta.qualified.lastIndexOf("."))
+        : "";
     return [
       {
         name: t.name,
+        ...(namespace ? { subject: namespace.split("/")[0] } : {}),
         app,
         kind,
         ...(kind === "query" && tag("collection")

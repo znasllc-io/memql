@@ -14,8 +14,16 @@ export type Place = { receiptId?: string } & (
       context?: string;
       subject?: string;
     }
-  | { type: "apps" | "notifications" }
-  | { type: "context"; app: string }
+  | { type: "notifications" }
+  | { type: "apps"; page?: number; search?: string; finding?: boolean }
+  | {
+      type: "context";
+      app: string;
+      topic?: string;
+      page?: number;
+      search?: string;
+      finding?: boolean;
+    }
   | {
       type: "collection";
       detailOnly?: boolean;
@@ -40,14 +48,20 @@ export type Place = { receiptId?: string } & (
   | { type: "review"; id: string }
 );
 
+export interface CanvasPosition {
+  hiveRow?: number;
+  receipt?: { key: string; intro: number; offset: number };
+}
 export class Journey {
   readonly entries: Place[];
+  readonly positions: CanvasPosition[] = [{}];
   index = 0;
   constructor(start: Place) {
     this.entries = [start];
   }
   push(next: Place) {
     this.entries.splice(this.index + 1, Infinity, next);
+    this.positions.splice(this.index + 1, Infinity, {});
     return ++this.index;
   }
   at(i: number) {
@@ -74,6 +88,7 @@ export function useJourney(start: Place) {
   return {
     place,
     canGoBack: journey.index > 0,
+    position: journey.positions[journey.index]!,
     push: (next: Place) => {
       const step = journey.push(next);
       history.pushState({ canvas: id.current, step }, "");

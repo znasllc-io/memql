@@ -38,6 +38,7 @@ import {
 } from "./receipt";
 import { contentOf, fieldsOf, rowLabel } from "./scene";
 import { Operation } from "./Operation";
+import { buildCatalog } from "./catalog";
 import { Result } from "./Result";
 import { record, title, toolsOf, type Data, type Tool } from "./scene";
 import {
@@ -392,7 +393,15 @@ function Workspace() {
       !!match.sort,
     );
   }
+  const catalog =
+    place.type === "apps" || place.type === "context"
+      ? buildCatalog(place, allApps, manual, push, (tool) => {
+          if (!browseTool(tool))
+            push({ type: "operation", app: tool.app, tool: tool.name });
+        })
+      : undefined;
   function input(words: string) {
+    if (catalog?.input(words)) return;
     if (reader.current?.place === current.current) {
       reader.current.submit(words);
       return;
@@ -634,6 +643,7 @@ function Workspace() {
     ).length;
   const base: CanvasView = {
     key: place.type + journey.index,
+    position: journey.position,
     heading: "",
     activity:
       voice?.state.phase === "listening" || state.busy || reading
@@ -883,53 +893,18 @@ function Workspace() {
       />
     );
   }
-  if (place.type === "apps")
+  if (catalog) {
+    const startHere =
+      place.type === "context" && historyAllowed && allApps.has(place.app)
+        ? [{ label: "Start session here", invoke: () => fresh(place.app) }]
+        : [];
     return (
       <Canvas
         view={{
           ...base,
-          heading: "Available apps",
-          subtitle: allApps.size + " contexts",
-          entries: [...allApps]
-            .sort(([, a], [, b]) => a.localeCompare(b))
-            .map(([app, name]) => ({
-              title: name,
-              action: () => push({ type: "context", app }),
-            })),
-          message: note || manualError,
-        }}
-      />
-    );
-  if (place.type === "context") {
-    const tools = manual.filter((t) => t.app === place.app),
-      name = allApps.get(place.app);
-    return (
-      <Canvas
-        view={{
-          ...base,
-          heading: name ?? "Access changed",
-          subtitle: name
-            ? tools.length + " discoverable operations"
-            : "This context is no longer available.",
-          ask: name ? base.ask : undefined,
-          actions:
-            historyAllowed && name
-              ? [
-                  {
-                    label: "Start session here",
-                    invoke: () => fresh(place.app),
-                  },
-                ]
-              : [],
-          entries: tools.map((t) => ({
-            title: title(t.name),
-            detail: t.description || title(t.kind),
-            action: () => {
-              if (!browseTool(t))
-                push({ type: "operation", app: t.app, tool: t.name });
-            },
-          })),
-          message: note || manualError,
+          ...catalog.view,
+          actions: [...(catalog.view.actions ?? []), ...startHere],
+          message: base.message || manualError,
         }}
       />
     );

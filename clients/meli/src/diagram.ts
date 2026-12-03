@@ -6,7 +6,16 @@ export interface DiagramBranch {
 }
 export interface Diagram {
   origin: string;
+  unit?: "operation";
   branches: DiagramBranch[];
+}
+export function branchCount(diagram: Diagram, branch: DiagramBranch) {
+  return (
+    branch.count +
+    " " +
+    (diagram.unit ?? "record") +
+    (branch.count === 1 ? "" : "s")
+  );
 }
 type Ink = {
   fg: string;
@@ -113,9 +122,7 @@ export function drawDiagram(
     ctx.stroke();
     text(branch.label, r.x + 11, r.y + r.h * 0.35, r.w - 23, 13, 600, ink.fg);
     text(
-      branch.count +
-        " " +
-        (branch.count === 1 ? "record" : "records") +
+      branchCount(diagram, branch) +
         (branch.sample ? " · " + branch.sample : ""),
       r.x + 11,
       r.y + r.h * 0.73,

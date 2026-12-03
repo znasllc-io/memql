@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Canvas, type CanvasView } from "./Canvas";
+import { operationMode, operationPurpose } from "./catalog";
 import { fieldsOf, record, title, type Data, type Tool } from "./scene";
 
 function parsed(raw: string, schema: Data): unknown {
@@ -78,7 +79,7 @@ export function Operation({
         view={{
           ...view,
           heading: title(tool.name),
-          subtitle: tool.description || title(tool.app),
+          subtitle: operationPurpose(tool),
           entries: shown.map((k) => ({
             title: title(k) + (required.includes(k) ? " · required" : ""),
             detail: values[k] || "Set value",
@@ -86,8 +87,7 @@ export function Operation({
           })),
           actions: [
             {
-              label:
-                tool.kind === "query" ? "Read from cluster" : "Plan with agent",
+              label: operationMode(tool),
               disabled: busy,
               invoke: () => void send(),
             },

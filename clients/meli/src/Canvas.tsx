@@ -6,6 +6,7 @@ import {
   useState,
   type CSSProperties,
 } from "react";
+import type { CanvasPosition } from "./navigation";
 import { graphics, type Terrain } from "./graphics.js";
 import {
   layoutHive,
@@ -15,7 +16,12 @@ import {
 } from "./hiveGeometry.js";
 import { receiptLayout, receiptRange, nearestGroup } from "./receipt";
 import { fitHive, hiveAngle } from "./hiveViewport";
-import { drawDiagram, diagramGeometry, type Diagram } from "./diagram";
+import {
+  branchCount,
+  drawDiagram,
+  diagramGeometry,
+  type Diagram,
+} from "./diagram";
 import { drawProductMark, productName } from "./identity";
 export interface Action {
   label: string;
@@ -40,6 +46,7 @@ export interface Entry extends Partial<Terrain> {
 }
 export interface CanvasView {
   key: string;
+  position?: CanvasPosition;
   heading: string;
   activity?: number;
   subtitle?: string;
@@ -80,21 +87,26 @@ function useSize() {
   const [size, set] = useState(() => ({
     w: innerWidth,
     h: innerHeight,
+    zoomed: false,
     dpr: devicePixelRatio,
   }));
   useLayoutEffect(() => {
+    const viewport = window.visualViewport;
     const resize = () =>
       set({
         w: innerWidth,
-        h: window.visualViewport?.height ?? innerHeight,
+        h: viewport
+          ? Math.round(viewport.height * viewport.scale)
+          : innerHeight,
+        zoomed: (viewport?.scale ?? 1) > 1,
         dpr: devicePixelRatio,
       });
     resize();
     window.addEventListener("resize", resize);
-    visualViewport?.addEventListener("resize", resize);
+    viewport?.addEventListener("resize", resize);
     return () => {
       window.removeEventListener("resize", resize);
-      visualViewport?.removeEventListener("resize", resize);
+      viewport?.removeEventListener("resize", resize);
     };
   }, []);
   return size;
@@ -107,12 +119,21 @@ function wrapped(
   const result: string[] = [];
   for (const paragraph of value.split(/\r?\n/)) {
     let line = "";
-    for (const word of paragraph.split(/\s+/)) {
-      const next = line ? line + " " + word : word;
-      if (line && ctx.measureText(next).width > width) {
+    for (const word of paragraph.trim().split(/\s+/)) {
+      if (line) {
+        const next = line + " " + word;
+        if (ctx.measureText(next).width <= width) {
+          line = next;
+          continue;
+        }
         result.push(line);
         line = "";
       }
+      if (ctx.measureText(word).width <= width) {
+        line = word;
+        continue;
+      }
+      // Long identifiers and text without spaces still wrap at the canvas edge.
       for (const c of word) {
         if (line && ctx.measureText(line + c).width > width) {
           result.push(line);
@@ -120,9 +141,8 @@ function wrapped(
         }
         line += c;
       }
-      line += " ";
     }
-    result.push(line.trimEnd());
+    result.push(line);
   }
   return result;
 }
@@ -136,11 +156,12 @@ const symbols: Record<string, string> = {
   mic: "M9 6a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0ZM5 11a7 7 0 0 0 14 0M12 18v4",
 };
 export function Canvas({ view }: { view: CanvasView }) {
-  const canvas = useRef<HTMLCanvasElement>(null),
+  const surface = useRef<HTMLDivElement>(null),
+    canvas = useRef<HTMLCanvasElement>(null),
     engine = useRef<ReturnType<typeof graphics> | null>(null),
     texture = useRef<HTMLCanvasElement | null>(null),
     input = useRef<HTMLInputElement>(null);
-  const { w, h, dpr } = useSize();
+  const { w, h, dpr, zoomed } = useSize();
   const small = w < 720,
     margin = small ? 19 : Math.max(45, Math.min(90, w * 0.07));
   const [gpu, setGpu] = useState(0),
@@ -182,8 +203,7 @@ export function Canvas({ view }: { view: CanvasView }) {
   const scrollHive = useRef<((delta: number) => void) | null>(null);
   const lastPageTurn = useRef(0);
   function showHiveRow(index: number) {
-    if (history.state?.canvas)
-      history.replaceState({ ...history.state, memqlHiveRow: index }, "");
+    if (view.position) view.position.hiveRow = index;
     setOffset(index);
   }
   const [annotation, setAnnotation] = useState("");
@@ -227,13 +247,14 @@ export function Canvas({ view }: { view: CanvasView }) {
     scrollPosition = useRef(0);
   scrollPosition.current = introScroll + scroll;
   const maxScroll = useRef(0),
-    touch = useRef(0),
-    wheel = useRef(0),
+    swipe = useRef<{ id: number; x: number; y: number; origin: number } | null>(
+      null,
+    ),
     drag = useRef(false);
   function moveDocument(target: number) {
-    if (!maxScroll.current && !scrollPosition.current) return;
     const intro = introLimit.current;
     const total = Math.max(0, Math.min(target, intro + maxScroll.current));
+    scrollPosition.current = total;
     setIntroScroll(Math.min(total, intro));
     setScroll(Math.max(0, total - intro));
   }
@@ -265,13 +286,12 @@ export function Canvas({ view }: { view: CanvasView }) {
     };
   }, []);
   useLayoutEffect(() => {
-    setScroll(0);
-    setIntroScroll(
-      history.state?.receiptKey === view.key
-        ? Number(history.state.receiptIntro) || 0
-        : 0,
-    );
-    setOffset(view.hive ? (history.state?.memqlHiveRow ?? 0) : 0);
+    previousReceipt.current = null;
+    const saved = view.position?.receipt;
+    setScroll(saved?.key === view.key ? saved.offset : 0);
+    setIntroScroll(saved?.key === view.key ? saved.intro : 0);
+    setOffset(view.hive ? (view.position?.hiveRow ?? 0) : 0);
+    swipe.current = null;
     setMenu(false);
   }, [view.key]);
   const boxW = Math.min(w - margin * 2, 620),
@@ -307,12 +327,17 @@ export function Canvas({ view }: { view: CanvasView }) {
     if (!engine.current || !texture.current || !canvas.current) return;
     const buffer = texture.current,
       density = Math.min(2, dpr, Math.sqrt(4e6 / (w * h)));
-    canvas.current.width = Math.round(w * density);
-    canvas.current.height = Math.round(h * density);
-    buffer.width = canvas.current.width;
-    buffer.height = canvas.current.height;
+    const pixelWidth = Math.round(w * density),
+      pixelHeight = Math.round(h * density);
+    // Resizing clears the visible WebGL framebuffer, even at the same size.
+    for (const surface of [canvas.current, buffer]) {
+      if (surface.width !== pixelWidth) surface.width = pixelWidth;
+      if (surface.height !== pixelHeight) surface.height = pixelHeight;
+    }
     const c = buffer.getContext("2d")!;
-    c.scale(density, density);
+    c.save();
+    c.clearRect(0, 0, pixelWidth, pixelHeight);
+    c.setTransform(density, 0, 0, density, 0, 0);
     const fg = night ? "#f1ede7" : "#272322",
       muted = night ? "#bcb7b0" : "#615d57",
       line = night ? "#4a443f" : "#cec7bc",
@@ -515,7 +540,7 @@ export function Canvas({ view }: { view: CanvasView }) {
           : small
             ? 77
             : 98);
-    const introSize = Math.max(0, top - bodyEdge);
+    const introSize = view.hive ? 0 : Math.max(0, top - bodyEdge);
     const actions: Action[] = [
       ...(view.actions ?? []),
       ...(view.actionMenu?.length
@@ -562,9 +587,15 @@ export function Canvas({ view }: { view: CanvasView }) {
     chromeOffset = 0;
     chromeClip = 0;
     top -= headerScroll;
-    introLimit.current = view.hive ? 0 : introSize;
-    if (introScroll > introLimit.current) setIntroScroll(introLimit.current);
     const bottom = h - (hasComposer ? 91 : 44) - (view.message ? 23 : 0);
+    // Measure from the expanded header so the end stays put throughout a swipe.
+    function fitScroll(contentHeight: number, lastAnchor = 0) {
+      const overflow = Math.max(0, top + headerScroll + contentHeight - bottom);
+      const intro = lastAnchor > 0 ? introSize : Math.min(introSize, overflow);
+      introLimit.current = intro;
+      maxScroll.current = Math.max(0, overflow - intro, lastAnchor);
+      if (introScroll > intro) setIntroScroll(intro);
+    }
     const entries = view.entries ?? [];
     const hasHive = !!view.hive && comb.cells.length > 0;
     let camera = { centerX: w / 2, centerY: (top + bottom) / 2, scale: 1 };
@@ -714,28 +745,26 @@ export function Canvas({ view }: { view: CanvasView }) {
           42,
         );
       }
+      introLimit.current = 0;
       maxScroll.current = 0;
     } else if (view.receipt && receiptIndex) {
       const height = Math.max(1, bottom - top),
         column = Math.min(w - margin * 2 - 36, 950),
         groups = receiptIndex.groups;
-      const max = Math.max(
-        0,
-        receiptIndex.height - height,
-        groups.at(-1)?.y ?? 0,
-      );
-      const newAnchor = anchorMemory.current !== view.receipt.anchor;
-      let y = scroll;
+      fitScroll(receiptIndex.height, groups.at(-1)?.y);
       const old = previousReceipt.current;
-      const restoration =
-        history.state?.receiptKey === view.key &&
-        (!old || old.key !== view.key);
+      const changedView = !old || old.key !== view.key;
+      const newAnchor =
+        changedView || anchorMemory.current !== view.receipt.anchor;
+      const saved = view.position?.receipt;
+      const restoration = saved?.key === view.key && changedView;
+      let y = changedView ? 0 : scroll;
       const follow =
         !view.receipt.passive ||
         !old ||
         old.key !== view.key ||
         scroll >= (old.index.groups.at(-1)?.y ?? 0) - 1;
-      if (restoration) y = Number(history.state.receiptY) || 0;
+      if (restoration) y = saved.offset;
       if (
         newAnchor &&
         follow &&
@@ -745,32 +774,26 @@ export function Canvas({ view }: { view: CanvasView }) {
       )
         setIntroScroll(introSize);
       if (!restoration && newAnchor && follow)
-        y = receiptIndex.anchors.get(view.receipt.anchor) ?? scroll;
+        y = receiptIndex.anchors.get(view.receipt.anchor) ?? y;
       else if (old && old.index !== receiptIndex && old.key === view.key) {
         const group = old.index.groups[nearestGroup(old.index.groups, scroll)];
         if (group && receiptIndex.anchors.has(group.key))
           y = scroll + (receiptIndex.anchors.get(group.key)! - group.y);
       }
-      const offset = Math.min(max, Math.max(0, y));
+      const offset = Math.min(maxScroll.current, Math.max(0, y));
       previousReceipt.current = { key: view.key, index: receiptIndex };
       anchorMemory.current = view.receipt.anchor;
-      maxScroll.current = max;
       if (offset !== scroll) setScroll(offset);
-      if (
-        history.state?.canvas &&
-        (history.state.receiptKey !== view.key ||
-          history.state.receiptY !== offset ||
-          history.state.receiptIntro !== introScroll)
-      )
-        history.replaceState(
-          {
-            ...history.state,
-            receiptKey: view.key,
-            receiptY: offset,
-            receiptIntro: introScroll,
-          },
-          "",
-        );
+      // Browser history tracks the journey step. Saving every wheel tick via
+      // replaceState can exhaust the browser's History API rate limit.
+      if (view.position)
+        view.position.receipt = {
+          key: view.key,
+          offset,
+          intro: restoration
+            ? saved.intro
+            : Math.min(introScroll, introLimit.current),
+        };
       const visible = receiptRange(receiptIndex, offset, height);
       if (visible.from !== visibleRows.from || visible.to !== visibleRows.to)
         showRows(visible);
@@ -940,7 +963,7 @@ export function Canvas({ view }: { view: CanvasView }) {
               { fg, muted, line, panel, accent },
               (b, x, y, bw, bh) => {
                 targets.push({
-                  label: b.label + " · " + b.count + " related records",
+                  label: b.label + " · " + branchCount(diagram, b),
                   invoke: b.open,
                   x: x + margin,
                   y: y + yy,
@@ -1018,7 +1041,7 @@ export function Canvas({ view }: { view: CanvasView }) {
         yy += height;
       }
       c.restore();
-      maxScroll.current = Math.max(0, yy + scroll - bottom);
+      fitScroll(yy + scroll - top);
       if (scroll > maxScroll.current) setScroll(maxScroll.current);
       if (maxScroll.current > 0) {
         const n = scroll / maxScroll.current;
@@ -1173,6 +1196,7 @@ export function Canvas({ view }: { view: CanvasView }) {
       },
       buffer,
     );
+    c.restore();
     showControls(hits);
   }, [
     view,
@@ -1194,11 +1218,40 @@ export function Canvas({ view }: { view: CanvasView }) {
     dpr,
     gpu,
   ]);
+  useLayoutEffect(() => {
+    const node = surface.current!;
+    // React delegates wheel listeners passively. The canvas must claim the
+    // wheel even at its boundaries, including when it has nothing to scroll.
+    const wheel = (e: WheelEvent) => {
+      if (e.ctrlKey || (e.target as Element).closest(".device-error")) return;
+      if (e.cancelable) e.preventDefault();
+      const unit =
+        e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? node.clientHeight : 1;
+      const delta = e.deltaY * unit;
+      if (scrollHive.current) {
+        if (
+          Math.abs(delta) > 3 &&
+          performance.now() - lastPageTurn.current > 170
+        ) {
+          scrollHive.current(delta);
+          lastPageTurn.current = performance.now();
+        }
+      } else moveDocument(scrollPosition.current + delta);
+    };
+    node.addEventListener("wheel", wheel, { passive: false });
+    return () => node.removeEventListener("wheel", wheel);
+  }, []);
   useEffect(() => {
     const move = (e: KeyboardEvent) => {
+      const target = e.target;
+      if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey) return;
       if (
-        (e.target as HTMLElement)?.matches("input,textarea,select") ||
-        (!maxScroll.current && !introLimit.current && !scrollHive.current)
+        target instanceof HTMLElement &&
+        target !== document.body &&
+        target !== document.documentElement &&
+        (!surface.current?.contains(target) ||
+          target.isContentEditable ||
+          target.closest("input, textarea, select, .device-error"))
       )
         return;
       if (!scrollHive.current && (e.key === "Home" || e.key === "End")) {
@@ -1223,47 +1276,59 @@ export function Canvas({ view }: { view: CanvasView }) {
   }, [h]);
   return (
     <div
-      className={"contour" + (night ? " night" : "")}
+      ref={surface}
+      className={
+        "contour" + (night ? " night" : "") + (zoomed ? " zoomed" : "")
+      }
       style={{ height: h }}
-      onWheel={(e) => {
-        if (scrollHive.current) {
-          if (
-            Math.abs(e.deltaY) > 3 &&
-            performance.now() - lastPageTurn.current > 170
-          ) {
-            scrollHive.current(e.deltaY);
-            lastPageTurn.current = performance.now();
-          }
+      onPointerDownCapture={(e) => {
+        drag.current = false;
+        if (
+          !e.isPrimary ||
+          e.pointerType === "mouse" ||
+          zoomed ||
+          (e.target as Element).closest(
+            "input, textarea, select, .device-error",
+          )
+        ) {
+          swipe.current = null;
           return;
         }
-        moveDocument(scrollPosition.current + e.deltaY);
+        swipe.current = {
+          id: e.pointerId,
+          x: e.clientX,
+          y: e.clientY,
+          origin: scrollPosition.current,
+        };
       }}
-      onTouchStart={(e) => {
-        touch.current = e.touches[0]?.clientY ?? 0;
-        wheel.current = scrollPosition.current;
-        drag.current = false;
-      }}
-      onTouchEnd={(e) => {
-        if (drag.current && scrollHive.current) {
-          const y = e.changedTouches[0]?.clientY ?? touch.current;
-          if (Math.abs(touch.current - y) > 25)
-            scrollHive.current(touch.current - y);
-        }
-      }}
-      onTouchMove={(e) => {
-        const dy = touch.current - (e.touches[0]?.clientY ?? 0);
-        if (Math.abs(dy) > 8) {
+      onPointerMove={(e) => {
+        const start = swipe.current;
+        if (!start || start.id !== e.pointerId) return;
+        const dy = start.y - e.clientY;
+        if (!drag.current) {
+          if (Math.abs(dy) <= Math.max(8, Math.abs(start.x - e.clientX)))
+            return;
+          // A moving row may leave the canvas and unmount its hit target.
+          // Capture only after a swipe is established so taps still activate it.
+          e.currentTarget.setPointerCapture(e.pointerId);
           drag.current = true;
-          moveDocument(wheel.current + dy);
         }
+        if (!scrollHive.current) moveDocument(start.origin + dy);
+      }}
+      onPointerUp={(e) => {
+        const start = swipe.current;
+        if (start?.id !== e.pointerId) return;
+        const dy = start.y - e.clientY;
+        if (drag.current && Math.abs(dy) > 25) scrollHive.current?.(dy);
+        swipe.current = null;
+      }}
+      onPointerCancel={() => {
+        swipe.current = null;
       }}
     >
       <canvas
         ref={canvas}
         aria-hidden="true"
-        onPointerDown={() => {
-          drag.current = false;
-        }}
         onClick={(e) => {
           if (drag.current || !projected.current.length) return;
           const bounds = e.currentTarget.getBoundingClientRect();
@@ -1290,7 +1355,7 @@ export function Canvas({ view }: { view: CanvasView }) {
             {e.diagram
               ? " " +
                 e.diagram.branches
-                  .map((b) => b.label + " " + b.count + " records")
+                  .map((b) => b.label + " " + branchCount(e.diagram!, b))
                   .join(", ")
               : ""}
           </p>
@@ -1309,11 +1374,8 @@ export function Canvas({ view }: { view: CanvasView }) {
           disabled={a.disabled}
           onFocus={() => focus(a.label)}
           onBlur={() => focus("")}
-          onClick={() => {
-            if (!drag.current) a.invoke();
-            drag.current = false;
-          }}
-          onPointerDown={() => {
+          onClick={(e) => {
+            if (e.detail === 0 || !drag.current) a.invoke();
             drag.current = false;
           }}
         >
