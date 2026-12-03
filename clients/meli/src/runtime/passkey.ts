@@ -1,5 +1,6 @@
+import { InputHint } from "../problems";
 import type { Settings } from "./identity";
-export class PasskeyWindowNeeded extends Error {
+export class PasskeyWindowNeeded extends InputHint {
   constructor() {
     super("This browser asks for the passkey in a separate window.");
     this.name = "PasskeyWindowNeeded";
@@ -111,7 +112,9 @@ export function openPasskeyWindow(config: Settings): PasskeyPrompt {
   const ask = (kind: "create" | "get", options: Record<string, unknown>) =>
     new Promise<unknown>((resolve, reject) => {
       if (!popup) {
-        reject(new Error("Allow pop-up windows for MemQL OS, then try again."));
+        reject(
+          new InputHint("Allow pop-up windows for MemQL OS, then try again."),
+        );
         return;
       }
       const settle = (done: () => void) => {

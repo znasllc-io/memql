@@ -1,3 +1,4 @@
+import { InputHint } from "../problems";
 import { record } from "../scene";
 export interface CredentialSource {
   bearer(): Promise<string | null>;
@@ -121,7 +122,7 @@ export class Identity implements CredentialSource {
       saved.state !== query.get("state") ||
       !validAt(saved.at)
     )
-      throw Error("The sign-in request expired. Start sign-in again.");
+      throw new InputHint("The sign-in request expired. Start sign-in again.");
     const response = await fetch("/oauth/token", {
       method: "POST",
       credentials: "same-origin",

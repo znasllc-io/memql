@@ -1,3 +1,10 @@
+import {
+  MeliFailure,
+  InputHint,
+  problem,
+  messageText,
+  type MeliMessage,
+} from "./problems";
 import type { HistoryCache } from "./runtime/history";
 import {
   SuggestedWork,
@@ -61,7 +68,8 @@ import { useStageInvestigations } from "./investigations";
 import "./style.css";
 
 document.title = productName + " · MemQL";
-const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
+const message = (e: unknown) =>
+  problem(e, "Meli couldn’t complete this request.");
 function Boot() {
   const { access, scope } = useRuntime();
   return (
@@ -88,18 +96,30 @@ function Workspace() {
     approvals = useFeed("approvals", workAllowed),
     pipelines = useFeed("pipelines", scope.readable.includes("app:pipelines"));
   const appManifests = scope.apps,
-    signOut = () => authSource.logout();
+    signOut = () =>
+      authSource
+        .logout()
+        .catch((e) =>
+          setNote(problem(e, "Meli couldn’t confirm sign-out. Try again.")),
+        );
   const historyCache = useMemo<HistoryCache>(
     () => ({ pages: new Map(), maps: new Map() }),
     [accessEpoch],
   );
   const [manual, setManual] = useState<Tool[]>([]),
-    [manualError, setManualError] = useState(""),
-    [note, setNote] = useState(""),
+    [manualError, setManualError] = useState<MeliMessage>(""),
+    [note, setNote] = useState<MeliMessage>(""),
     [reading, setReading] = useState(false);
   const [start] = useState<Place>(() => ({ type: "time", path: [] })),
     journey = useJourney(start),
     { place } = journey;
+  const inference = useFeed("inference", historyAllowed && place.type === "session");
+  const facts = inference.snapshot.rows[0];
+  const fleetApps = facts?.appEligible === true && Array.isArray(facts.runnableApps)
+    ? facts.runnableApps.filter((id): id is "codex" | "claude-code" => id === "codex" || id === "claude-code")
+    : [];
+  const [route, setRoute] = useState<{ place: Place; app: string }>();
+  const selectedApp = route?.place === place ? route.app : "";
   const suggestions = useWorkSuggestions(
     request,
     historyAllowed &&
@@ -532,10 +552,12 @@ function Workspace() {
       }
       push({ type: "session", id: linked, context, receiptId });
     }
-    if (!session.send(prompt, context ?? null))
+    if (!session.send(prompt, context ?? null, undefined, undefined, selectedApp ? "app:" + selectedApp : undefined))
       setNote("The agent could not start this request.");
-    else
+    else {
       activeSubmission.current = session.getSnapshot().turns.at(-1)?.id ?? "";
+      setRoute(undefined);
+    }
   }
   const voice = useVoice(client, input),
     transcript = voice.partial;
@@ -712,6 +734,20 @@ function Workspace() {
           }
         : undefined,
     menu: [
+      ...(place.type === "session" ? fleetApps.map((app) => {
+        const name = app === "codex" ? "Codex" : "Claude Code";
+        return {
+          label: "Use " + name + " for next request",
+          invoke: () => {
+            setRoute({ place, app });
+            setNote(name + " will handle your next request through Fleet.");
+          },
+        };
+      }) : []),
+      ...(selectedApp ? [{
+        label: "Use automatic routing",
+        invoke: () => { setRoute(undefined); setNote(""); },
+      }] : []),
       {
         label: "Today’s work",
         invoke: () => push({ type: "time", path: today() }),
@@ -828,7 +864,10 @@ function Workspace() {
       });
     if (t.answer || t.error || t.acknowledgement)
       rows.push({
-        title: t.answer || t.error || t.acknowledgement || "",
+        title: t.error
+          ? messageText(t.error)
+          : t.answer || t.acknowledgement || "",
+        failure: t.error instanceof MeliFailure ? t.error : undefined,
         detail: productName,
         kind: "answer",
       });
@@ -976,7 +1015,7 @@ function Workspace() {
         }
         start={async (s) => {
           if (!historyAllowed || session.getSnapshot().busy)
-            throw Error("Wait for the current request to finish.");
+            throw new InputHint("Wait for the current request to finish.");
           const id = await suggestionRequestId(s.id);
           if (current.current !== place || !alive.current) return;
           session.newConversation();
@@ -1094,6 +1133,7 @@ function Workspace() {
         view={{
           ...base,
           heading: place.row.name,
+          wrapHeading: true,
           trail: "Hive   ›   Work cell",
           entries: [
             {
@@ -1256,11 +1296,12 @@ function Workspace() {
                 passive: true,
               }
             : undefined,
+          wrapHeading: true,
           heading:
-            subject?.title ||
-            savedTitle ||
             goalTurn?.workTitle ||
             activeTurn?.workTitle ||
+            subject?.title ||
+            savedTitle ||
             (hasWork ? "Work" : "New work"),
           subtitle:
             state.loading || state.openingId

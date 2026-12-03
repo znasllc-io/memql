@@ -69,6 +69,29 @@ describe("Meli's authenticated transport", () => {
     ).rejects.toThrow(/session/);
     expect(read).not.toHaveBeenCalled();
   });
+  it("keeps a REST support reference without copying the server's diagnostic", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            error_id: "ERR-a123ef",
+            error: "operator trace from private-device",
+            message: "operator trace",
+          }),
+          { status: 500 },
+        ),
+      ),
+    );
+    const request = api({
+      bearer: async () => "test",
+      refresh: async () => null,
+    });
+    await expect(request("/meli/history")).rejects.toMatchObject({
+      message: "The request failed.",
+      errorId: "ERR-a123ef",
+    });
+  });
   it("consumes independent PKCE pending records exactly once across tabs", async () => {
     const state = "a".repeat(43),
       other = "b".repeat(43),

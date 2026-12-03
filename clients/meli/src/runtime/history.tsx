@@ -1,3 +1,4 @@
+import { problem, type MeliMessage } from "../problems";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useCalendar, dayKey, eventTime } from "../calendar";
 import { datePath } from "../navigation";
@@ -171,9 +172,9 @@ export function History({
   );
   const [revision, refreshMap] = useState(0),
     [mapping, setMapping] = useState(false);
-  const [error, fail] = useState(""),
-    [mapError, failMap] = useState(""),
-    [pickError, failPick] = useState("");
+  const [error, fail] = useState<MeliMessage>(""),
+    [mapError, failMap] = useState<MeliMessage>(""),
+    [pickError, failPick] = useState<MeliMessage>("");
   const [busy, lock] = useState(false),
     [opening, setOpening] = useState(false);
   const ctrl = useRef<AbortController | null>(null),
@@ -215,7 +216,7 @@ export function History({
       if (!cursor) refreshMap((n) => n + 1);
     } catch (e) {
       if (!c.signal.aborted) {
-        fail(e instanceof Error ? e.message : String(e));
+        fail(problem(e, "Meli couldn’t load your work history."));
         cache.pages.delete(cacheKey);
         cache.maps.delete(cacheKey);
         set(empty);
@@ -292,7 +293,7 @@ export function History({
         if (!c.signal.aborted) {
           cache.maps.delete(cacheKey);
           setMap(undefined);
-          failMap(e instanceof Error ? e.message : String(e));
+          failMap(problem(e, "Meli couldn’t load your Hive."));
         }
       } finally {
         if (!c.signal.aborted) setMapping(false);
@@ -358,7 +359,7 @@ export function History({
       open(result.rows[0]!);
     } catch (e) {
       if (!c.signal.aborted)
-        failPick(e instanceof Error ? e.message : String(e));
+        failPick(problem(e, "Meli couldn’t open this work cell."));
     } finally {
       if (pick.current === c) {
         pick.current = null;

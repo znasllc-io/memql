@@ -1,3 +1,4 @@
+import { problem, type MeliMessage, InputHint } from "./problems";
 import { useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { Canvas, type CanvasView, type Entry } from "./Canvas";
 import {
@@ -47,7 +48,7 @@ export function WorkCalendar({
   const [state, set] = useState<{
     work: HiveGoal[];
     counts: Map<string, number>;
-    error: string;
+    error: MeliMessage;
     cursor: string;
   }>({ work: [], counts: new Map(), error: "", cursor: "" });
   const [busy, lock] = useState(false);
@@ -89,7 +90,7 @@ export function WorkCalendar({
         set({
           work: [],
           counts: new Map(),
-          error: e instanceof Error ? e.message : String(e),
+          error: problem(e, "Meli couldn’t load your work calendar."),
           cursor: "",
         });
     } finally {
@@ -281,7 +282,7 @@ export function CalendarItem({
 }) {
   const day = dayKey(new Date(row.date));
   const current = useRef<AbortController | null>(null),
-    [error, fail] = useState("");
+    [error, fail] = useState<MeliMessage>("");
   useEffect(() => () => current.current?.abort(), [row.workId]);
   async function openLinked() {
     if (!row.workId || !request || !open || current.current) return;
@@ -298,10 +299,12 @@ export function CalendarItem({
       );
       if (c.signal.aborted) return;
       const linked = result.rows.find((r) => r.id === row.workId);
-      if (!linked) throw Error("The linked work is no longer available.");
+      if (!linked)
+        throw new InputHint("The linked work is no longer available.");
       open(linked);
     } catch (e) {
-      if (!c.signal.aborted) fail(e instanceof Error ? e.message : String(e));
+      if (!c.signal.aborted)
+        fail(problem(e, "Meli couldn’t open the linked work."));
     } finally {
       if (current.current === c) current.current = null;
     }
@@ -368,7 +371,7 @@ export function scheduledInstant(value: string) {
     !Number.isFinite(+date) ||
     localInput(date) !== value
   )
-    throw Error("Choose a valid local date and time.");
+    throw new InputHint("Choose a valid local date and time.");
   return date.toISOString();
 }
 type Field = "name" | "start" | "end" | "location" | "notes";
@@ -376,7 +379,7 @@ export interface ScheduleEditor {
   id: string;
   draft: Record<Field, string>;
   sending: boolean;
-  error: string;
+  error: MeliMessage;
   notify?: () => void;
 }
 const labels: Record<Field, string> = {
@@ -446,11 +449,11 @@ export function ScheduleWork({
     editor.error = "";
     try {
       const name = draft.name.trim();
-      if (!name) throw Error("Enter a work title.");
+      if (!name) throw new InputHint("Enter a work title.");
       const startsAt = scheduledInstant(draft.start),
         endsAt = draft.end ? scheduledInstant(draft.end) : undefined;
       if (endsAt && Date.parse(endsAt) <= Date.parse(startsAt))
-        throw Error("The end must follow the start.");
+        throw new InputHint("The end must follow the start.");
       editor.sending = true;
       editor.notify?.();
       const result = await client.read("schedule", {
@@ -468,7 +471,10 @@ export function ScheduleWork({
       if (place.suggestionId) onScheduled?.(place.suggestionId);
       saved(draft.start.slice(0, 10));
     } catch (e) {
-      editor.error = e instanceof Error ? e.message : String(e);
+      editor.error = problem(
+        e,
+        "Meli couldn’t confirm that your work was scheduled. Check the calendar before trying again.",
+      );
     } finally {
       editor.sending = false;
       editor.notify?.();

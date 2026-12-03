@@ -129,12 +129,15 @@ func TestMeliHistoryFollowsTheGoalAcrossItsRunsAndVersions(t *testing.T) {
 	goal("change", "Review requested repository change", "user", "pipeline", "open", owner, start, nil)
 	run("proposal", "change", "waiting", owner, start, map[string]any{"triggeredBy": "repository-change", "waitingOn": map[string]any{"kind": "approval"}})
 	require.Equal(t, "awaiting_approval", goals()["change"].State)
-	goal("queued", "Accepted before execution", "user", "nexus", "open", owner, start, nil)
+	goal("queued", "Create a work item named Fleet inventory check. Report which machines are online.", "user", "nexus", "open", owner, start, nil)
 	goal("standing", "Recurring goal", "responsibility", "responsibility", "active", owner, start, nil)
 	goal("approved", "Training", "user", "api", "active", owner, start, nil)
 	run("training", "approved", "running", owner, start, map[string]any{"triggeredBy": "user.approved"})
 	goal("legacy", "Retained goal", "", "", "open", "primary-owner", start, nil)
 	require.Equal(t, "", goals()["queued"].Run)
+	require.Equal(t, "Fleet inventory check", goals()["queued"].Name)
+	run("inventory", "queued", "failed", owner, start, nil)
+	require.Equal(t, "Fleet inventory check", goals()["queued"].Name)
 	require.Len(t, goals(), 6)
 
 	for i := 0; i < 23; i++ {

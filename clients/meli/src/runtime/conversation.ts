@@ -2,7 +2,16 @@ import { aiChatStream } from "@znasllc-io/memql-sdk-core/ai";
 import { isTransportInterruption } from "@znasllc-io/memql-sdk-core/transport";
 import { record, type Data } from "../scene";
 import { MeliClient, str, sameRow } from "./client";
+import {
+  MeliFailure,
+  InputHint,
+  problem,
+  supportId,
+  workFailure,
+  type MeliMessage,
+} from "../problems";
 export interface AskActivity {
+  errorId?: string;
   id: string;
   kind: string;
   phase: string;
@@ -32,7 +41,7 @@ export interface Turn {
   activity: AskActivity[];
   goalId?: string;
   runId?: string;
-  error?: string;
+  error?: MeliMessage;
   question?: Question;
   workStatus?: string;
   workTitle?: string;
@@ -52,10 +61,10 @@ interface State {
   openingId: string;
   historyHasMore: boolean;
   historyLoading: boolean;
-  historyError: string;
-  error: string;
-  selectionError: string;
-  snapshotError: string;
+  historyError: MeliMessage;
+  error: MeliMessage;
+  selectionError: MeliMessage;
+  snapshotError: MeliMessage;
 }
 const initial = (): State => ({
   selectedId: null,
@@ -71,23 +80,93 @@ const initial = (): State => ({
   selectionError: "",
   snapshotError: "",
 });
-const problem = (e: unknown) => (e instanceof Error ? e.message : String(e));
+const interruptedMessage =
+  "The connection was interrupted. Checking your saved work.";
+const loadingProblem = (e: unknown) =>
+  problem(e, "Meli couldn’t open this work.");
+function isFailed(value: unknown) {
+  return value === "error" || value === "failed";
+}
+function readActivity(value: unknown): AskActivity | undefined {
+  if (
+    !record(value) ||
+    typeof value.id !== "string" ||
+    typeof value.kind !== "string" ||
+    typeof value.phase !== "string"
+  )
+    return;
+  const { id, kind, phase } = value;
+  if (kind === "run" && phase === "waiting" && record(value.arguments)) {
+    const { runId, goalId, workTitle, workStatus, background } =
+      value.arguments;
+    return {
+      id,
+      kind,
+      phase,
+      arguments: { runId, goalId, workTitle, workStatus, background },
+    };
+  }
+  if (
+    isFailed(phase) ||
+    phase === "cancelled" ||
+    value.error ||
+    supportId(value)
+  ) {
+    // Older journals kept diagnostics in names, text and tool arguments. A
+    // failed observation has no action to replay from a conversation.
+    return { id, kind, phase, errorId: supportId(value) };
+  }
+  return {
+    id,
+    kind,
+    phase,
+    name: str(value, "name"),
+    app: str(value, "app"),
+    navigate: value.navigate === true,
+    arguments: record(value.arguments) ? value.arguments : undefined,
+  };
+}
 function readTurn(raw: unknown): Turn | null {
   if (!record(raw) || typeof raw.id !== "string") return null;
+  const activity = (Array.isArray(raw.activity) ? raw.activity : []).flatMap(
+    (value) => readActivity(value) ?? [],
+  );
+  const interrupted = raw.state === "interrupted";
+  const failed =
+    isFailed(raw.state) ||
+    isFailed(raw.workStatus) ||
+    raw.workStatus === "cancelled" ||
+    raw.state === "cancelled" ||
+    !!raw.error;
+  const terminal = activity
+    .slice()
+    .reverse()
+    .find(
+      (a) => a.kind === "run" && (isFailed(a.phase) || a.phase === "cancelled"),
+    );
+  const failure = failed
+    ? new MeliFailure(
+        raw.workStatus === "cancelled" || raw.state === "cancelled"
+          ? "This work was cancelled."
+          : workFailure,
+        supportId(raw) ? raw : terminal,
+      )
+    : undefined;
   return {
-    ...raw,
+    goalId: str(raw, "goalId") || undefined,
+    runId: str(raw, "runId") || undefined,
+    workTitle: str(raw, "workTitle") || undefined,
+    workStatus: str(raw, "workStatus") || undefined,
+    error: interrupted ? interruptedMessage : failure,
+    acknowledgement:
+      failed || interrupted ? undefined : str(raw, "acknowledgement"),
+    question: failed ? undefined : raw.question,
     id: raw.id,
     startedAt: str(raw, "startedAt"),
     prompt: str(raw, "prompt"),
-    state: str(raw, "state"),
-    answer: str(raw, "answer"),
-    activity: (Array.isArray(raw.activity) ? raw.activity : []).filter(
-      (a): a is AskActivity =>
-        record(a) &&
-        typeof a.id === "string" &&
-        typeof a.kind === "string" &&
-        typeof a.phase === "string",
-    ),
+    state: failed && !interrupted ? "error" : str(raw, "state"),
+    answer: failed || interrupted ? "" : str(raw, "answer"),
+    activity,
   } as Turn;
 }
 export class ConversationSession {
@@ -173,7 +252,10 @@ export class ConversationSession {
         historyError: "",
       });
     } catch (e) {
-      if (!c.signal.aborted) this.patch({ historyError: problem(e) });
+      if (!c.signal.aborted)
+        this.patch({
+          historyError: problem(e, "Meli couldn’t load your work history."),
+        });
     } finally {
       this.readingHistory = false;
       this.patch({ historyLoading: false });
@@ -215,8 +297,15 @@ export class ConversationSession {
       const saved = snapshot.turns.flatMap((t) => readTurn(t) ?? []);
       const ids = new Set(saved.map((turn) => turn.id));
       const turns = saved.map((turn) => {
-        if (!this.unconfirmed.has(turn.id)) return turn;
         const local = this.v.turns.find((t) => t.id === turn.id);
+        if (
+          turn.error instanceof MeliFailure &&
+          !turn.error.errorId &&
+          local?.error instanceof MeliFailure &&
+          local.error.errorId
+        )
+          turn = { ...turn, error: local.error };
+        if (!this.unconfirmed.has(turn.id)) return turn;
         if (turn.state === "streaming" && local && local.state !== "streaming")
           return local;
         if (
@@ -245,8 +334,8 @@ export class ConversationSession {
       if (!c.signal.aborted && rev === this.generation)
         this.patch(
           opening
-            ? { selectionError: problem(e) }
-            : { snapshotError: problem(e) },
+            ? { selectionError: loadingProblem(e) }
+            : { snapshotError: loadingProblem(e) },
         );
     } finally {
       if (this.observation === c) {
@@ -275,7 +364,7 @@ export class ConversationSession {
         this.patch({
           loading: false,
           openingId: "",
-          selectionError: problem(e),
+          selectionError: loadingProblem(e),
         });
     }
   };
@@ -287,6 +376,7 @@ export class ConversationSession {
     context: string | null,
     requestId: string = crypto.randomUUID(),
     onReceipt?: () => void,
+    provider?: string,
   ) {
     if (
       !prompt.trim() ||
@@ -317,7 +407,7 @@ export class ConversationSession {
         },
       ],
     });
-    void this.run(prompt, context, requestId, c, onReceipt);
+    void this.run(prompt, context, requestId, c, onReceipt, provider);
     return true;
   }
   private async run(
@@ -326,8 +416,10 @@ export class ConversationSession {
     id: string,
     c: AbortController,
     onReceipt?: () => void,
+    provider?: string,
   ) {
     let conversationId = this.v.selectedId;
+    let terminalFailure: MeliFailure | undefined;
     try {
       if (!conversationId) {
         const { rows } = await this.client.read(
@@ -350,6 +442,7 @@ export class ConversationSession {
           requestId: id,
           pageContext: context ?? "",
           executionDestination: "auto",
+          ...(provider ? { provider } : {}),
         },
       );
       let text = "",
@@ -359,19 +452,30 @@ export class ConversationSession {
         (async () => {
           for await (const delta of stream.deltas) {
             if (c.signal.aborted) return;
-            if (delta.textDelta) {
+            if (delta.textDelta && !terminalFailure) {
               text += delta.textDelta;
               this.updateTurn(id, (t) => ({ ...t, answer: text }));
             }
-            const activity = delta.metadata?.ask;
+            const a = readActivity(delta.metadata?.ask);
+            if (!a) continue;
             if (
-              !record(activity) ||
-              typeof activity.id !== "string" ||
-              typeof activity.kind !== "string" ||
-              typeof activity.phase !== "string"
-            )
-              continue;
-            const a = activity as unknown as AskActivity;
+              a.kind === "run" &&
+              (isFailed(a.phase) || a.phase === "cancelled")
+            ) {
+              terminalFailure = new MeliFailure(
+                a.phase === "cancelled"
+                  ? "This work was cancelled."
+                  : workFailure,
+                a,
+              );
+              this.updateTurn(id, (t) => ({
+                ...t,
+                answer: "",
+                acknowledgement: undefined,
+                state: "error",
+                error: terminalFailure,
+              }));
+            }
             const run = a.kind === "run" ? a.arguments : undefined;
             if (run?.goalId && onReceipt) {
               onReceipt();
@@ -403,9 +507,12 @@ export class ConversationSession {
         })(),
       ]);
       if (c.signal.aborted) return;
+      if (terminalFailure) throw terminalFailure;
       const answer = text.trim() ? text : (terminal.message?.content ?? "");
       if (!answer.trim() && !backgroundState)
-        throw Error("MemQL finished without an answer.");
+        throw new MeliFailure(
+          "Meli finished without an answer. Try asking again.",
+        );
       this.updateTurn(id, (t) => ({
         ...t,
         answer,
@@ -414,15 +521,18 @@ export class ConversationSession {
       }));
     } catch (e) {
       if (!c.signal.aborted) {
-        const interrupted = isTransportInterruption(e);
+        const interrupted = !terminalFailure && isTransportInterruption(e);
         const text = interrupted
-          ? "Connection interrupted. Checking the saved turn."
-          : problem(e);
-        this.patch({ error: text });
+          ? interruptedMessage
+          : supportId(e)
+            ? problem(e, workFailure)
+            : (terminalFailure ?? problem(e, workFailure));
         this.updateTurn(id, (t) => ({
           ...t,
           state: interrupted ? "interrupted" : "error",
           error: text,
+          answer: "",
+          acknowledgement: undefined,
         }));
       }
     } finally {
@@ -458,8 +568,14 @@ export class ConversationSession {
       !sameRow(str(row, "approvalId"), q.id) ||
       row.decision !== "answered"
     )
-      throw Error("The cluster did not confirm the answer.");
-    if (row.resumeError) throw Error(str(row, "resumeError"));
+      throw new InputHint(
+        "Meli couldn’t confirm your answer. Check your work before trying again.",
+      );
+    if (row.resumeError)
+      throw new MeliFailure(
+        "Your answer was saved. Meli couldn’t resume this work.",
+        row,
+      );
     if (this.v.selectedId) await this.refresh(this.v.selectedId);
   };
 }

@@ -146,7 +146,7 @@ func (c *WorkCompiler) Compile(ctx context.Context, req workintegration.CompileR
 		"goalSignature":  out.Signature,
 		"status":         "running",
 		"automationName": out.AutomationName,
-		"classification": map[string]any{"workload": out.Workload, "workTitle": out.WorkTitle, "acknowledgement": out.Acknowledgement, "capabilitySearch": out.CapabilitySearch},
+		"classification": map[string]any{"workload": out.Workload, "workTitle": work.DisplayTitle(req.Statement, "", out.WorkTitle), "acknowledgement": out.Acknowledgement, "capabilitySearch": out.CapabilitySearch},
 	}
 	if len(out.PlannedOperations) > 0 {
 		proposals := make([]any, 0, len(out.PlannedOperations))

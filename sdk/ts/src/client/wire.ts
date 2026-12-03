@@ -644,7 +644,14 @@ export interface QueryResultPayload {
 
 export interface QueryErrorPayload {
   requestId: string;
-  error?: { code?: string; message?: string };
+  error?: { code?: string; message?: string; metadata?: Record<string, string> };
+}
+
+/** Keep the public support reference attached to the same error for all callers. */
+export function queryFailure(operation: string, payload: QueryErrorPayload): Error & { errorId?: string } {
+  const failure = new Error(`${operation}: ${payload.error?.message ?? "(no message)"}`);
+  const errorId = payload.error?.metadata?.errorId;
+  return errorId ? Object.assign(failure, { errorId }) : failure;
 }
 
 export interface EventPayload {

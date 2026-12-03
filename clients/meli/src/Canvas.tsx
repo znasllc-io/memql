@@ -28,6 +28,8 @@ import {
   type Diagram,
 } from "./diagram";
 import { drawProductMark, productName } from "./identity";
+import { ErrorDetails } from "./ErrorDetails";
+import { MeliFailure, type MeliMessage } from "./problems";
 export interface Action {
   label: string;
   invoke: () => void;
@@ -39,6 +41,7 @@ export interface Action {
 }
 export interface Entry extends Partial<Terrain> {
   title: string;
+  failure?: MeliFailure;
   detail?: string;
   action?: () => void;
   kind?: "utterance" | "answer" | "section" | "group" | "divider";
@@ -53,6 +56,7 @@ export interface CanvasView {
   key: string;
   position?: CanvasPosition;
   heading: string;
+  wrapHeading?: boolean;
   activity?: number;
   subtitle?: string;
   trail?: string;
@@ -65,7 +69,7 @@ export interface CanvasView {
   actions?: Action[];
   menu?: Action[];
   back?: Action;
-  message?: string;
+  message?: MeliMessage;
   ask?: (text: string) => void;
   command?: {
     label: string;
@@ -199,6 +203,52 @@ const symbols: Record<string, string> = {
   mic: "M9 6a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0ZM5 11a7 7 0 0 0 14 0M12 18v4",
 };
 export function Canvas({ view }: { view: CanvasView }) {
+  const [details, show] = useState<{ key: string; failure: MeliFailure }>();
+  const open = (failure: MeliFailure) => show({ key: view.key, failure });
+  const notice = view.message instanceof MeliFailure ? view.message : undefined;
+  const entries = view.entries?.some((entry) => entry.failure)
+    ? view.entries.flatMap((entry) => {
+        const failure = entry.failure;
+        return failure
+          ? [
+              entry,
+              {
+                title: "Error details",
+                action: () => open(failure),
+                compact: true,
+              },
+            ]
+          : [entry];
+      })
+    : view.entries;
+  return (
+    <>
+      <CanvasSurface
+        view={{
+          ...view,
+          entries,
+          message:
+            typeof view.message === "string" ? view.message : notice?.message,
+          actions: notice
+            ? [
+                ...(view.actions ?? []),
+                { label: "Error details", invoke: () => open(notice) },
+              ]
+            : view.actions,
+        }}
+      />
+      {details?.key === view.key && (
+        <ErrorDetails failure={details.failure} close={() => show(undefined)} />
+      )}
+    </>
+  );
+}
+
+function CanvasSurface({
+  view,
+}: {
+  view: Omit<CanvasView, "message"> & { message?: string };
+}) {
   const surface = useRef<HTMLDivElement>(null),
     canvas = useRef<HTMLCanvasElement>(null),
     engine = useRef<ReturnType<typeof graphics> | null>(null),
@@ -584,20 +634,30 @@ export function Canvas({ view }: { view: CanvasView }) {
         520,
         w - margin - trailX,
       );
-    text(
-      view.heading,
-      margin,
-      trailY + (short ? 32 : small ? 42 : 53),
-      short ? 24 : small ? 31 : 46,
-      fg,
-      530,
-      w - margin * 2,
-    );
+    const headingSize = short ? 24 : small ? 31 : 46;
+    const headingWidth = w - margin * 2;
+    font(headingSize, 530);
+    const headingLines = view.wrapHeading
+      ? wrapped(c, view.heading, headingWidth)
+      : [view.heading];
+    const headingStep = headingSize + 4;
+    const extraHeadingHeight = (headingLines.length - 1) * headingStep;
+    headingLines.forEach((line, i) => {
+      text(
+        line,
+        margin,
+        trailY + (short ? 32 : small ? 42 : 53) + i * headingStep,
+        headingSize,
+        fg,
+        530,
+        headingWidth,
+      );
+    });
     if (view.subtitle)
       text(
         view.subtitle,
         margin,
-        trailY + (short ? 55 : small ? 75 : 96),
+        trailY + extraHeadingHeight + (short ? 55 : small ? 75 : 96),
         small ? 13 : 15,
         muted,
         450,
@@ -605,6 +665,7 @@ export function Canvas({ view }: { view: CanvasView }) {
       );
     let top =
       trailY +
+      extraHeadingHeight +
       (short
         ? view.subtitle
           ? 66

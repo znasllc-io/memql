@@ -1,3 +1,4 @@
+import { problem, type MeliMessage } from "./problems";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Canvas, type CanvasView, type Entry, type Action } from "./Canvas";
 import {
@@ -69,7 +70,7 @@ export function Collection({
   const [page, setPage] = useState<BrowsePage | null>(() =>
       initialBatch?.type === "batch" ? initialBatch.page : null,
     ),
-    [error, fail] = useState(""),
+    [error, fail] = useState<MeliMessage>(""),
     [message, notify] = useState(""),
     [picker, setPicker] = useState<Picker>(null),
     [busy, lock] = useState(false);
@@ -141,7 +142,7 @@ export function Collection({
       adopt(next);
     } catch (e) {
       if (!ctrl.signal.aborted)
-        fail(e instanceof Error ? e.message : String(e));
+        fail(problem(e, "Meli couldn’t load these records."));
     } finally {
       if (active.current === ctrl) {
         active.current = null;

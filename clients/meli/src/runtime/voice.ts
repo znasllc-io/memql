@@ -1,3 +1,4 @@
+import { problem, type MeliMessage } from "../problems";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   openMicrophone,
@@ -10,7 +11,7 @@ export function useVoice(client: MeliClient, send: (s: string) => void) {
       "idle" | "starting" | "listening" | "transcribing"
     >("idle"),
     [partial, setPartial] = useState(""),
-    [error, report] = useState("");
+    [error, report] = useState<MeliMessage>("");
   const notify = useRef(send);
   notify.current = send;
   const active = useRef<{
@@ -62,7 +63,12 @@ export function useVoice(client: MeliClient, send: (s: string) => void) {
         notify.current(final.text.trim());
     } catch (e) {
       if (!s.c.signal.aborted)
-        report(e instanceof Error ? e.message : String(e));
+        report(
+          problem(
+            e,
+            "Meli couldn’t hear your message. Check your microphone and try again.",
+          ),
+        );
     } finally {
       await s.mic?.stop();
       if (active.current === s) {

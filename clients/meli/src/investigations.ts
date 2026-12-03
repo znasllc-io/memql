@@ -1,3 +1,4 @@
+import { problem, type MeliMessage } from "./problems";
 import { useEffect, useRef, useState } from "react";
 import type { Pipeline as RunRow } from "./runtime/client";
 import type { Entry } from "./Canvas";
@@ -80,7 +81,7 @@ export function useStageInvestigations(
         : [],
     );
   const [state, set] = useState<Record<string, Receipt>>({}),
-    [error, report] = useState(""),
+    [error, report] = useState<MeliMessage>(""),
     [busy, lock] = useState("");
   const active = useRef(0),
     pending = useRef(false);
@@ -115,7 +116,7 @@ export function useStageInvestigations(
         })
         .catch((e) => {
           if (active.current === token && !abort.signal.aborted)
-            report(e instanceof Error ? e.message : String(e));
+            report(problem(e, "Meli couldn’t load this investigation."));
         });
     return () => {
       active.current++;
@@ -140,7 +141,7 @@ export function useStageInvestigations(
         set((prev) => ({ ...prev, [stage]: receipt }));
     } catch (e) {
       if (active.current === token)
-        report(e instanceof Error ? e.message : String(e));
+        report(problem(e, "Meli couldn’t confirm the investigation request."));
     } finally {
       if (active.current === token) {
         pending.current = false;

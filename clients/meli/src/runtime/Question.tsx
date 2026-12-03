@@ -1,3 +1,5 @@
+import { ErrorNotice } from "../ErrorDetails";
+import { problem, type MeliMessage } from "../problems";
 import { useState, type FormEvent } from "react";
 
 import type { Question } from "./conversation";
@@ -28,7 +30,7 @@ export function AskQuestion({
   const [text, setText] = useState("");
   const [selected, setSelected] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<MeliMessage>("");
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (busy || (!question.resumeAnswer && !text.trim() && !selected.length))
@@ -45,7 +47,7 @@ export function AskQuestion({
     try {
       await onAnswer(answer);
     } catch (error) {
-      setError(error instanceof Error ? error.message : String(error));
+      setError(problem(error, "Meli couldn’t confirm your answer."));
     } finally {
       setBusy(false);
     }
@@ -141,11 +143,7 @@ export function AskQuestion({
           Send
         </button>
       </div>
-      {error ? (
-        <p role="alert" className="meli-error">
-          {error}
-        </p>
-      ) : null}
+      {error ? <ErrorNotice value={error} /> : null}
     </form>
   );
 }

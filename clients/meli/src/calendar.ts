@@ -1,3 +1,4 @@
+import { problem, type MeliMessage } from "./problems";
 import { useEffect, useState } from "react";
 import type { Request } from "./data";
 import { record } from "./scene";
@@ -135,7 +136,7 @@ export function useCalendar(request: Request, enabled: boolean, month: string) {
   const [data, set] = useState<{
     month: string;
     rows: CalendarWork[];
-    error: string;
+    error: MeliMessage;
   } | null>(null);
   const [revision, refresh] = useState(0);
   useEffect(() => {
@@ -156,7 +157,7 @@ export function useCalendar(request: Request, enabled: boolean, month: string) {
           set({
             month,
             rows: blank,
-            error: e instanceof Error ? e.message : String(e),
+            error: problem(e, "Meli couldn’t load your calendar."),
           });
       } finally {
         running = false;

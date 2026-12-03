@@ -1,3 +1,4 @@
+import { problem, type MeliMessage } from "./problems";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { Canvas, type CanvasView, type Entry } from "./Canvas";
@@ -245,8 +246,8 @@ export function Result({
   const [spec, show] = useState(initial),
     [saved, save] = useState<{ key: string; rejected: Scene[] } | null>(null);
   const [page, setPage] = useState(0),
-    [note, notify] = useState(""),
-    [problem, explain] = useState(""),
+    [note, notify] = useState<MeliMessage>(""),
+    [failure, explain] = useState<MeliMessage>(""),
     [busy, lock] = useState(false);
   const [command, edit] = useState<{
     action: FeedbackAction;
@@ -278,10 +279,7 @@ export function Result({
       })
       .catch((e) => {
         if (!ctrl.signal.aborted)
-          notify(
-            "Visual preferences unavailable · " +
-              (e instanceof Error ? e.message : String(e)),
-          );
+          notify(problem(e, "Meli couldn’t load your visual preferences."));
       });
     return () => {
       ctrl.abort();
@@ -360,7 +358,7 @@ export function Result({
       );
     } catch (e) {
       if (!ctrl.signal.aborted)
-        explain(e instanceof Error ? e.message : String(e));
+        explain(problem(e, "Meli couldn’t save your visual preference."));
     } finally {
       if (pending.current === ctrl) {
         pending.current = null;
@@ -371,7 +369,8 @@ export function Result({
   const drill: Drill = (label, data, path) =>
     open({ ...place, label, data, schema: {}, path: place.path + "/" + path });
   const entries = sections(model, spec, place, page, setPage, drill);
-  if (problem) entries.unshift({ title: problem, kind: "section" });
+  if (typeof failure === "string" && failure)
+    entries.unshift({ title: failure, kind: "section" });
   return (
     <Canvas
       view={{
@@ -396,7 +395,7 @@ export function Result({
               cancel: closeCommand,
             }
           : undefined,
-        message: problem || note || view.message,
+        message: failure || note || view.message,
       }}
     />
   );

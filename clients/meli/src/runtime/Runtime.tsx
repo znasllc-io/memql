@@ -1,3 +1,4 @@
+import { problem, type MeliMessage } from "../problems";
 import {
   createContext,
   useContext,
@@ -39,7 +40,7 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
   const [identity] = useState(() => new Identity()),
     [v, set] = useState<Runtime | null>(null),
     [cfg, configure] = useState<Settings | null>(null),
-    [status, phase] = useState("Connecting to your cluster…"),
+    [status, phase] = useState<MeliMessage>("Connecting to your cluster…"),
     [signedOut, out] = useState(false),
     [attempt, retry] = useState(0);
   useEffect(() => {
@@ -144,7 +145,7 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
         if (live) {
           drop();
           out(true);
-          phase(e instanceof Error ? e.message : String(e));
+          phase(problem(e, "Meli couldn’t connect to your workspace."));
         }
       } finally {
         loading = false;
@@ -171,7 +172,10 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
       ? [
           {
             label: "Sign in",
-            invoke: () => void authorize(cfg).catch((e) => phase(String(e))),
+            invoke: () =>
+              void authorize(cfg).catch((e) =>
+                phase(problem(e, "Meli couldn’t start sign-in.")),
+              ),
           },
         ]
       : []),
@@ -184,14 +188,15 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
       view={{
         heading: productName,
         key: "identity",
-        subtitle: status,
+        subtitle: typeof status === "string" ? status : undefined,
+        message: typeof status === "string" ? undefined : status,
         actions,
       }}
     />
   );
 }
 export function useFeed(
-  operation: "runs" | "approvals" | "pipelines" | "pipeline",
+  operation: "runs" | "approvals" | "pipelines" | "pipeline" | "inference",
   enabled: boolean,
   id = "",
 ) {
@@ -199,7 +204,7 @@ export function useFeed(
   const [state, set] = useState<{
     rows: Record<string, unknown>[];
     cursor: string;
-    error: string;
+    error: MeliMessage;
     state: string;
   }>({ rows: [], cursor: "", error: "", state: "seeding" });
   const pending = useRef<AbortController | null>(null);
@@ -241,7 +246,7 @@ export function useFeed(
               rows: [],
               cursor: "",
               state: "error",
-              error: e instanceof Error ? e.message : String(e),
+              error: problem(e, "Meli couldn’t load these updates."),
             });
         } finally {
           if (pending.current === c) pending.current = null;

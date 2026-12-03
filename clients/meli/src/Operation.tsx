@@ -1,3 +1,4 @@
+import { InputHint, problem, type MeliMessage } from "./problems";
 import { useState } from "react";
 import { Canvas, type CanvasView } from "./Canvas";
 import { operationMode, operationPurpose } from "./catalog";
@@ -13,20 +14,20 @@ function parsed(raw: string, schema: Data): unknown {
       !Number.isFinite(n) ||
       (schema.type === "integer" && !Number.isInteger(n))
     )
-      throw Error("Enter a valid " + schema.type + ".");
+      throw new InputHint("Enter a valid " + schema.type + ".");
     return n;
   }
   if (schema.type === "boolean") {
     if (raw === "true") return true;
     if (raw === "false") return false;
-    throw Error("Choose true or false.");
+    throw new InputHint("Choose true or false.");
   }
   const value: unknown = JSON.parse(raw);
   if (
     (schema.type === "array" && !Array.isArray(value)) ||
     (schema.type === "object" && !record(value))
   )
-    throw Error("Enter a JSON " + schema.type + ".");
+    throw new InputHint("Enter a JSON " + schema.type + ".");
   return value;
 }
 export function Operation({
@@ -44,7 +45,7 @@ export function Operation({
   const [values, set] = useState<Record<string, string>>({}),
     [editing, edit] = useState<string | null>(null),
     [busy, lock] = useState(false),
-    [error, report] = useState("");
+    [error, report] = useState<MeliMessage>("");
   const free = !keys.length && tool.input.additionalProperties !== false;
   const shown = free ? ["request"] : keys;
   async function send() {
@@ -55,18 +56,23 @@ export function Operation({
         const raw = values[k],
           field = props[k];
         if (!raw?.trim()) {
-          if (required.includes(k)) throw Error(title(k) + " is required.");
+          if (required.includes(k))
+            throw new InputHint(title(k) + " is required.");
           continue;
         }
         args[k] = parsed(raw, record(field) ? field : {});
       }
       const raw = free && values.request ? JSON.parse(values.request) : args;
-      if (!record(raw)) throw Error("Arguments must be a JSON object.");
+      if (!record(raw)) throw new InputHint("Arguments must be a JSON object.");
       lock(true);
       report("");
       await submit(raw);
     } catch (e) {
-      report(e instanceof Error ? e.message : String(e));
+      report(
+        e instanceof SyntaxError
+          ? "Enter valid JSON and try again."
+          : problem(e, "Meli couldn’t complete this operation."),
+      );
     } finally {
       lock(false);
     }

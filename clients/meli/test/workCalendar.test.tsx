@@ -193,7 +193,11 @@ describe("Meli work calendar", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "Done" }));
     await act(async () => action("Save to calendar").invoke());
-    await waitFor(() => expect(surface.message).toBe("offline"));
+    await waitFor(() =>
+      expect(surface.message).toMatchObject({
+        message: expect.stringContaining("Check the calendar"),
+      }),
+    );
     expect(used).not.toHaveBeenCalled();
     expect(saved).not.toHaveBeenCalled();
     await act(async () => action("Save to calendar").invoke());
@@ -262,7 +266,9 @@ describe("Meli work calendar", () => {
     act(() => action("Save to calendar").invoke());
     expect(read).toHaveBeenCalledTimes(1);
     await act(async () => fail(Error("Connection interrupted")));
-    expect(surface.message).toBe("Connection interrupted");
+    expect(surface.message).toMatchObject({
+      message: expect.stringContaining("Check the calendar"),
+    });
     expect(surface.entries!.find((e) => e.title === "Work title")?.detail).toBe(
       "Release review",
     );

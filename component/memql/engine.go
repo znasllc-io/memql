@@ -26,6 +26,7 @@ import (
 
 // MemQLEngine is the default implementation of the MemQLEngine interface.
 type MemQLEngine struct {
+	askFailureLogs     askFailureLogCache
 	goalEffectReviewer goalEffectReviewer
 	// accessAppReadsForTest answers desktop access's app reads without a
 	// database (desktop_access.go). Nil in production.

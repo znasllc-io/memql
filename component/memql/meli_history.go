@@ -12,6 +12,7 @@ import (
 
 	"github.com/uptrace/bun"
 	"github.com/znasllc-io/memql/component/auth"
+	"github.com/znasllc-io/memql/component/work"
 )
 
 var ErrMeliHistoryAccess = errors.New("history is unavailable to this actor")
@@ -23,14 +24,16 @@ type MeliHistoryBucket struct {
 	Status int    `json:"status"`
 }
 type MeliHistoryRow struct {
-	ID      string    `json:"id"`
-	Kind    string    `json:"kind"`
-	Name    string    `json:"name"`
-	Date    time.Time `json:"date"`
-	State   string    `json:"state"`
-	Status  int       `json:"status"`
-	Context string    `json:"context"`
-	Run     string    `json:"run,omitempty"`
+	ID          string    `json:"id"`
+	Kind        string    `json:"kind"`
+	Name        string    `json:"name"`
+	Date        time.Time `json:"date"`
+	State       string    `json:"state"`
+	Status      int       `json:"status"`
+	Context     string    `json:"context"`
+	Run         string    `json:"run,omitempty"`
+	Statement   string    `json:"-"`
+	IntakeTitle string    `json:"-"`
 }
 type MeliHiveCell struct {
 	ID     string    `json:"id"`
@@ -154,6 +157,11 @@ func (e *MemQLEngine) QueryMeliHistory(ctx context.Context, query MeliHistoryQue
 	if err != nil {
 		return page, err
 	}
+	for i := range page.Rows {
+		row := &page.Rows[i]
+		row.Name = work.DisplayTitle(row.Statement, row.Name, row.IntakeTitle)
+		row.Statement, row.IntakeTitle = "", ""
+	}
 	if nextID != "" {
 		data, err := json.Marshal(meliHistoryCursor{Actor: ac.UserId, Zone: zone, Path: path, ID: nextID, Date: nextDate, Unit: page.Unit, View: query.View})
 		if err != nil {
@@ -226,7 +234,7 @@ func (e *MemQLEngine) meliGoalHistory(ctx context.Context, actor, selected strin
 		ColumnExpr(`f.goal_id,f.is_goal,f.id,f.opened,f.date,f.statement,f.lifecycle,f.accepted,f.via,
 			CASE WHEN NOT is_goal THEN payload->>'status' END AS state,
 			payload#>>'{waitingOn,kind}' AS waiting,
-			coalesce(nullif(payload->>'title',''),nullif(payload#>>'{classification,workTitle}','')) AS title,
+			payload->>'title' AS title,payload#>>'{classification,workTitle}' AS intake_title,
 			coalesce(payload->>'mode','live') AS mode,
 			NOT is_goal
 			AND coalesce(nullif(payload->>'parentRunId',''),nullif(payload#>>'{input,parentRunId}',''),'')=''
@@ -245,7 +253,8 @@ func (e *MemQLEngine) meliGoalHistory(ctx context.Context, actor, selected strin
 			     WHEN c.state IN ('running','compiling','waiting','active','pending','queued') THEN 1 ELSE 2 END,
 			c.opened DESC,c.id DESC`)
 	facts := db.NewSelect().TableExpr("(?) c", chosen).Where("c.admitted").
-		ColumnExpr(`c.goal_id AS id,'goal' AS kind,left(coalesce(c.title,nullif(c.statement,''),'Work'),300) AS name,
+		ColumnExpr(`c.goal_id AS id,'goal' AS kind,coalesce(c.title,'') AS name,
+			coalesce(c.intake_title,'') AS intake_title,left(coalesce(c.statement,''),1024) AS statement,
 			c.date,'Work' AS context,CASE WHEN c.is_goal THEN '' ELSE c.id END AS run,
 			CASE WHEN c.lifecycle='closed' THEN CASE WHEN nullif(c.accepted,'') IS NOT NULL THEN 'accepted' ELSE 'closed' END
 			     WHEN c.state='succeeded' THEN 'ready_for_review'

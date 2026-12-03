@@ -79,7 +79,7 @@ func followWorkRun(ctx context.Context, runID string, read workRowReader, onText
 		run := runs[0]
 		outcome, _ := run["classification"].(map[string]any)
 		workload, _ := outcome["workload"].(string)
-		title, _ := outcome["workTitle"].(string)
+		title := runTitle(run)
 		ack, _ := outcome["acknowledgement"].(string)
 		status, _ := run["status"].(string)
 		pending := &workPending{Title: title, Workload: workload, Acknowledgement: ack, Status: status}
@@ -108,7 +108,7 @@ func followWorkRun(ctx context.Context, runID string, read workRowReader, onText
 		completedResponse := ""
 		streamingReply := ""
 		for _, p := range progress {
-			event := p.event
+			event := askPublicActivity(p.event, runID)
 			if event.Kind == "reply" {
 				if event.Phase != "paused" {
 					streamingReply = event.Text
@@ -178,16 +178,17 @@ func followWorkRun(ctx context.Context, runID string, read workRowReader, onText
 			if message == "" {
 				message = "work " + fmt.Sprint(run["status"])
 			}
+			failure := askPublicFailure(runID, status, fmt.Errorf("%s", message))
 			if onEvent != nil {
 				phase := "failed"
 				if run["status"] == "cancelled" {
 					phase = "cancelled"
 				}
-				if err := onEvent(WorkEvent{ID: "work:" + runID, Kind: "run", Phase: phase, Name: "Request", Error: message}); err != nil {
+				if err := onEvent(WorkEvent{ID: "work:" + runID, Kind: "run", Phase: phase, Name: "Request", Error: failure.Error(), ErrorID: failure.ErrorID}); err != nil {
 					return answer, err
 				}
 			}
-			return answer, fmt.Errorf("%s", message)
+			return answer, failure
 		}
 		mode, _ := ctx.Value(workFollowModeKey{}).(string)
 		// Elapsed time says nothing about intent. A cold classifier must not

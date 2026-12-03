@@ -51,6 +51,18 @@ UI tests. Fixture and isolated-database coverage do not establish a completed
 production scan. See [native security checks](native-security-checks.md) and
 [pipeline operations](../../public/operate/pipelines.md#remediation-goals-from-retained-security-reports).
 
+## Displaying work before classification
+
+A goal can fail compilation before a classifier returns a title. The Hive
+derives its label from the admitted goal and selected run. Ask projects the
+same precedence from the run and the turn that opened it, using the routed
+segment for a split request. A later rename wins, followed by an explicit
+work name in the opening request, the classified title and a bounded opening
+action. This uses existing owner-scoped reads and never schedules inference
+or retries work to recover a label. The full request remains available in the
+turn. See `TestDisplayTitle`, `TestAskTurnWorkTitleProjectsTheSavedGoal` and
+`TestMeliHistoryFollowsTheGoalAcrossItsRunsAndVersions`.
+
 ## Delegation and return
 
 Cockpit fetches the delegated UTCP manual before it starts a tool-using

@@ -1,6 +1,13 @@
-import { act, cleanup, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Canvas, type CanvasView } from "../src/Canvas";
+import { MeliFailure, problem } from "../src/problems";
 import type { CanvasPosition } from "../src/navigation";
 
 vi.mock("../src/graphics.js", () => ({
@@ -71,6 +78,51 @@ describe("Meli canvas scrolling", () => {
     vi.unstubAllGlobals();
   });
 
+  it("reveals a work reference only on request and never renders the diagnostic", () => {
+    Object.defineProperties(HTMLDialogElement.prototype, {
+      showModal: {
+        configurable: true,
+        value() {
+          this.setAttribute("open", "");
+        },
+      },
+      close: {
+        configurable: true,
+        value() {
+          this.removeAttribute("open");
+        },
+      },
+    });
+    const error = Object.assign(
+      new Error("internal machine address: private.example"),
+      { errorId: "ERR-0ab12c" },
+    );
+    const failure = problem(
+      error,
+      "Meli couldn’t finish this work.",
+    ) as MeliFailure;
+    render(
+      <Canvas
+        view={{
+          key: "work",
+          heading: "Work",
+          entries: [{ title: failure.message, failure }],
+        }}
+      />,
+    );
+    const control = screen.getByRole("button", { name: /Error details/ });
+    expect(document.body.textContent).not.toMatch(/private.example|ERR-0ab12c/);
+    act(() => control.focus());
+    fireEvent.click(control);
+    expect(screen.getByRole("dialog").textContent).toContain(
+      "Contact Meli support",
+    );
+    expect(screen.getByRole("dialog").textContent).toContain("ERR-0ab12c");
+    expect(document.body.innerHTML).not.toContain("private.example");
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(control);
+  });
   it("owns wheel input over text and controls, clamps both ends, and keeps the framebuffer throughout a scroll", () => {
     const view = session(100);
     const { container, unmount } = render(<Canvas view={view} />);

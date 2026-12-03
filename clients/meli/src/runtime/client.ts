@@ -6,6 +6,7 @@ import {
 } from "@znasllc-io/memql-sdk-core/transport";
 import { record, type Data } from "../scene";
 const operations = {
+  inference: ["builtin", "inferenceStatus"],
   history: ["query", "myAskConversationsBrowse"],
   create: ["mutation", "createAskConversation"],
   schedule: ["mutation", "createCalendarEvent"],
@@ -18,6 +19,7 @@ const operations = {
   pipeline: ["query", "pipelineRunForOwner"],
 } as const;
 interface Inputs {
+  inference: Record<string, never>;
   schedule: {
     eventId: string;
     title: string;
@@ -37,6 +39,7 @@ interface Inputs {
   pipeline: { runId: string };
 }
 const keys: Record<keyof Inputs, readonly string[]> = {
+  inference: [],
   schedule: ["eventId", "title", "startsAt", "endsAt", "location", "notes"],
   history: ["search"],
   create: ["requestId", "title"],

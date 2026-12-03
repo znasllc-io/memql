@@ -12,6 +12,7 @@ import (
 
 	"github.com/znasllc-io/memql/component/auth"
 	"github.com/znasllc-io/memql/component/language/parser"
+	"github.com/znasllc-io/memql/component/work"
 	"github.com/znasllc-io/memql/core/airoute"
 	"github.com/znasllc-io/memql/core/id"
 )
@@ -29,6 +30,7 @@ type AskTurn struct {
 	EndedAt          *time.Time   `json:"endedAt,omitempty"`
 	Activity         []WorkEvent  `json:"activity"`
 	Error            string       `json:"error,omitempty"`
+	ErrorID          string       `json:"errorId,omitempty"`
 	GoalID           string       `json:"goalId,omitempty"`
 	RunID            string       `json:"runId,omitempty"`
 	Workload         string       `json:"workload,omitempty"`
@@ -188,8 +190,7 @@ func (e *MemQLEngine) RunAsk(ctx context.Context, conversationID, turnID, prompt
 	}
 	title, _ := row["title"].(string)
 	if len(transcript.Turns) == 0 {
-		runes := []rune(strings.Join(strings.Fields(prompt), " "))
-		title = string(runes[:min(80, len(runes))])
+		title = work.DisplayTitle(prompt, "", "")
 	}
 	history := askConversationMessages(transcript.Turns)
 	fresh := resumeIndex < 0
@@ -209,7 +210,7 @@ func (e *MemQLEngine) RunAsk(ctx context.Context, conversationID, turnID, prompt
 		}
 		return e.askSaveTurn(saveCtx, conversationID, *turn)
 	}
-	turn.State, turn.Error, turn.Answer = "streaming", "", ""
+	turn.State, turn.Error, turn.ErrorID, turn.Answer = "streaming", "", "", ""
 	if err = e.askSave(ctx, conversationID, title, transcript); err != nil {
 		return "", err
 	}
@@ -230,6 +231,7 @@ func (e *MemQLEngine) RunAsk(ctx context.Context, conversationID, turnID, prompt
 		if event.Kind == "model" && event.Phase == "running" && event.Call != nil {
 			event.ExpectedMS, event.EstimateSource = askExpectedFor(timingHistory, *event.Call)
 		}
+		event = askPublicActivity(event, turn.failureKey(conversationID))
 		turn.Activity = append(turn.Activity, event)
 		if err := saveTurn(ctx); err != nil {
 			return err
@@ -251,7 +253,13 @@ func (e *MemQLEngine) RunAsk(ctx context.Context, conversationID, turnID, prompt
 			if ctx.Err() != nil {
 				turn.State = "interrupted"
 			}
-			turn.Error = err.Error()
+			if turn.State == "interrupted" {
+				turn.Error = "Connection interrupted."
+			} else {
+				failure := askPublicFailure(turn.failureKey(conversationID), "", err)
+				e.logAskFailure(ctx, failure, conversationID, turnID, turn.RunID)
+				turn.Error, turn.ErrorID, err = failure.Error(), failure.ErrorID, failure
+			}
 		}
 		// Persist cancellation too, but do not give any model/tool a detached context.
 		saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
@@ -358,13 +366,17 @@ func (e *MemQLEngine) RunAsk(ctx context.Context, conversationID, turnID, prompt
 		if turn.GoalID == "" || turn.RunID == "" {
 			return "", fmt.Errorf("work intake returned no run identity")
 		}
+		turn.WorkTitle = work.DisplayTitle(statement, "", "")
 		if err = e.askSave(ctx, conversationID, title, transcript); err != nil {
 			return "", err
 		}
 	}
+	if turn.WorkTitle == "" {
+		turn.WorkTitle = work.DisplayTitle(askTurnRequest(*turn), "", "")
+	}
 	release()
 	locked = false
-	if err = emit(WorkEvent{ID: "work:" + turn.RunID, Kind: "run", Phase: "running", Name: turn.RunID, Arguments: map[string]any{"goalId": turn.GoalID, "runId": turn.RunID}}); err != nil {
+	if err = emit(WorkEvent{ID: "work:" + turn.RunID, Kind: "run", Phase: "running", Name: turn.WorkTitle, Arguments: map[string]any{"goalId": turn.GoalID, "runId": turn.RunID, "workTitle": turn.WorkTitle}}); err != nil {
 		return "", err
 	}
 	answer, err = e.followWorkRun(context.WithValue(ctx, workFollowModeKey{}, followBackground), turn.RunID, func(text string) {
@@ -379,7 +391,10 @@ func (e *MemQLEngine) RunAsk(ctx context.Context, conversationID, turnID, prompt
 	if errors.As(err, &pending) {
 		turn.State, turn.EndedAt, turn.Error = "queued", nil, ""
 		turn.Background = true
-		turn.WorkTitle, turn.Workload = pending.Title, pending.Workload
+		if pending.Title != "" {
+			turn.WorkTitle = pending.Title
+		}
+		turn.Workload = pending.Workload
 		turn.WorkStatus, turn.AcknowledgedAt = pending.Status, pending.AcknowledgedAt
 		if pending.Waiting {
 			turn.State = "waiting"
@@ -479,6 +494,25 @@ func (e *MemQLEngine) askRead(ctx context.Context, conversationID string) (map[s
 	return rows[0], nil
 }
 
+// The conversation follows its first work item only when its title is one the
+// intake produced. Older servers used the first 80 characters of the prompt.
+func askConversationTitle(saved string, transcript askTranscript) string {
+	if len(transcript.Turns) == 0 || transcript.Turns[0].RunID == "" {
+		return saved
+	}
+	first := transcript.Turns[0]
+	prompt := []rune(strings.Join(strings.Fields(first.Prompt), " "))
+	legacy := string(prompt[:min(80, len(prompt))])
+	defaultTitle := work.DisplayTitle(first.Prompt, "", "")
+	if saved == defaultTitle || saved == legacy {
+		if first.WorkTitle != "" {
+			return first.WorkTitle
+		}
+		return work.DisplayTitle(askTurnRequest(first), "", "")
+	}
+	return saved
+}
+
 func (e *MemQLEngine) askSave(ctx context.Context, conversationID, title string, transcript askTranscript) error {
 	// Writers hold the conversation lock. Read the persisted version freshly:
 	// another replica's clock may be ahead, so wall time alone cannot order it.
@@ -498,7 +532,7 @@ func (e *MemQLEngine) askSave(ctx context.Context, conversationID, title string,
 	if err = json.Unmarshal(raw, &document); err != nil {
 		return err
 	}
-	call, err := parser.RenderCall("saveAskConversation", map[string]any{"id": conversationID, "title": title, "transcript": document, "versionTime": version.Format(time.RFC3339Nano)})
+	call, err := parser.RenderCall("saveAskConversation", map[string]any{"id": conversationID, "title": askConversationTitle(title, transcript), "transcript": document, "versionTime": version.Format(time.RFC3339Nano)})
 	if err != nil {
 		return err
 	}

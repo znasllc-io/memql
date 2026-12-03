@@ -10,6 +10,16 @@ description: How long-running work retains evidence, compacts active context, an
 
 # Work context and recovery
 
+## Work titles
+
+Ask and the Meli Hive can show a title as soon as you start work. For example,
+“Create a work item named Fleet inventory check. Count the online machines.”
+appears as **Fleet inventory check**. The harness uses an explicit name first,
+then the title from intake classification, then a short description from the
+opening request. A later rename takes precedence. The fallback works for
+older work and for requests that stopped before classification. It uses the
+original request without an additional model call.
+
 ## Approving work in Ask and Nexus
 
 Open the plan from the goal in Ask or the approval in Nexus. On first use,

@@ -9,6 +9,7 @@ import type { Dispatcher } from "../client/dispatcher.js";
 import { newShortId } from "../client/id.js";
 import {
   readServerPayload,
+  queryFailure,
   type ServerMessage,
   type AiChatMessageWire,
   type AiStreamChunkPayload,
@@ -100,7 +101,7 @@ export async function aiChat(
 
   const payload = readServerPayload(reply);
   if (payload?.kind === "queryError") {
-    throw new Error(`aiChat: ${payload.value.error?.message ?? "(no message)"}`);
+    throw queryFailure("aiChat", payload.value);
   }
   if (payload?.kind !== "aiChatResult") {
     throw new Error("aiChat: unexpected reply envelope");
@@ -173,7 +174,7 @@ export function aiChatStream(
       return;
     }
     if (payload?.kind === "queryError") {
-      closeStream(new Error(`aiChatStream: ${payload.value.error?.message ?? "(no message)"}`));
+      closeStream(queryFailure("aiChatStream", payload.value));
       return;
     }
   });

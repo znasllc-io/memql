@@ -1,3 +1,5 @@
+import { ErrorNotice } from "../ErrorDetails";
+import { InputHint, MeliFailure, problem, type MeliMessage } from "../problems";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRuntime } from "./Runtime";
 import { assertionPrompt, type PasskeyPrompt } from "./passkey";
@@ -65,12 +67,10 @@ function isPlan(value: unknown): value is Plan {
   );
 }
 
-function problem(error: unknown): string {
+function reviewProblem(error: unknown): MeliMessage {
   if (error instanceof DOMException && error.name === "NotAllowedError")
     return "Passkey approval was cancelled. You can try again.";
-  return error instanceof Error
-    ? error.message
-    : "Could not complete this review. Try again.";
+  return problem(error, "Meli couldn’t complete this review. Try again.");
 }
 
 // Replacing an artifact, actor or run discards its draft, in-flight assertion and unsent proof.
@@ -111,7 +111,7 @@ function Review({
   const [plan, setPlan] = useState<Plan>();
   const [needsAcknowledgement, setNeedsAcknowledgement] = useState(false);
   const [acknowledged, setAcknowledged] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<MeliMessage>("");
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState("");
   const [attempt, setAttempt] = useState(0);
@@ -130,7 +130,7 @@ function Review({
   const post = useCallback(
     async (endpoint: string, body: object, signal: AbortSignal) => {
       const token = await auth.bearer();
-      if (!token) throw new Error("Sign in again to review this plan.");
+      if (!token) throw new InputHint("Sign in again to review this plan.");
       const response = await fetch("/auth/webauthn/goal-plan/" + endpoint, {
         method: "POST",
         credentials: "same-origin",
@@ -145,11 +145,7 @@ function Review({
       });
       const data: unknown = await response.json();
       if (!response.ok || !object(data))
-        throw new Error(
-          object(data) && typeof data.message === "string"
-            ? data.message
-            : "The current plan could not be verified.",
-        );
+        throw new MeliFailure("Meli couldn’t verify the current plan.", data);
       return data;
     },
     [auth],
@@ -166,9 +162,9 @@ function Review({
         !sameRow(data.plan.runId, runId) ||
         !sameRow(data.plan.ownerUserId, owner)
       )
-        throw new Error("This review changed. Open its current plan.");
+        throw new InputHint("This review changed. Open its current plan.");
       if (data.needsAcknowledgement && !data.plan.firstUseDisclosure?.trim()) {
-        throw new Error(
+        throw new InputHint(
           "The first-use access disclosure is missing. Reload the plan before approving.",
         );
       }
@@ -189,7 +185,7 @@ function Review({
         }
       })
       .catch((err) => {
-        if (!lifecycle.signal.aborted) setError(problem(err));
+        if (!lifecycle.signal.aborted) setError(reviewProblem(err));
       });
     return () => {
       lifecycle.abort();
@@ -232,7 +228,9 @@ function Review({
             !object(begin.requestOptions) ||
             !object(begin.requestOptions.publicKey)
           )
-            throw new Error("The passkey challenge did not match this plan.");
+            throw new InputHint(
+              "The passkey challenge did not match this plan.",
+            );
           signal.throwIfAborted();
           const credential = await prompt.current.get(
             begin.requestOptions.publicKey,
@@ -243,7 +241,9 @@ function Review({
             signal,
           );
           if (typeof finish.proof !== "string" || !finish.proof)
-            throw new Error("The passkey check did not return an approval.");
+            throw new InputHint(
+              "The passkey check did not return an approval.",
+            );
           signal.throwIfAborted();
           proof.current = { value: finish.proof, acknowledged, at: Date.now() };
         }
@@ -268,7 +268,7 @@ function Review({
         receipt.decision !== decision ||
         (decision === "approved" && typeof receipt.runResumed !== "boolean")
       )
-        throw new Error(
+        throw new InputHint(
           "The cluster could not confirm your decision. Try again.",
         );
       if (!signal.aborted) {
@@ -293,7 +293,7 @@ function Review({
         if (proof.current && Date.now() - proof.current.at >= 300000)
           proof.current = null;
         setRetryDecision(!!proof.current);
-        setError(problem(err));
+        setError(reviewProblem(err));
       }
     } finally {
       prompt.current?.close();
@@ -396,7 +396,7 @@ function Review({
             )}
           </>
         )}
-        {error && <p role="alert">{error}</p>}
+        {error && <ErrorNotice value={error} />}
         {!plan && error && (
           <button onClick={() => setAttempt((n) => n + 1)}>Reload plan</button>
         )}

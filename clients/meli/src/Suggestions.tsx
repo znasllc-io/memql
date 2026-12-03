@@ -1,3 +1,4 @@
+import { problem, type MeliMessage } from "./problems";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Canvas, type CanvasView } from "./Canvas";
 import type { Request } from "./data";
@@ -75,7 +76,7 @@ export async function suggestionRequestId(id: string) {
 
 export function useWorkSuggestions(request: Request, active: boolean) {
   const [feed, setFeed] = useState<SuggestionFeed | null>(null);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<MeliMessage>("");
   const [pending, lock] = useState(false);
   const [refresh, rerun] = useState(0);
   const cache = useRef<SuggestionFeed | null>(null);
@@ -124,7 +125,7 @@ export function useWorkSuggestions(request: Request, active: boolean) {
         schedule(Math.max(60000, Date.parse(next.nextCheckAt) - Date.now()));
       } catch (e) {
         if (!ctrl.signal.aborted && revision === generation.current) {
-          setError(e instanceof Error ? e.message : String(e));
+          setError(problem(e, "Meli couldn’t load your suggestions."));
           schedule(60000);
         }
       } finally {
@@ -178,7 +179,8 @@ export function useWorkSuggestions(request: Request, active: boolean) {
         }
         setError("");
       } catch (e) {
-        if (alive.current) setError(e instanceof Error ? e.message : String(e));
+        if (alive.current)
+          setError(problem(e, "Meli couldn’t save your preference."));
       } finally {
         mutations.current--;
         if (alive.current && !mutations.current) {
@@ -222,7 +224,7 @@ export function SuggestedWork({
   const item = store.feed?.suggestions.find((s) => s.id === selection);
   const [starting, setStarting] = useState(false),
     startingRef = useRef(false);
-  const [error, report] = useState("");
+  const [error, report] = useState<MeliMessage>("");
   async function work(s: WorkSuggestion) {
     if (startingRef.current) return;
     startingRef.current = true;
@@ -231,7 +233,7 @@ export function SuggestedWork({
     try {
       await start(s);
     } catch (e) {
-      report(e instanceof Error ? e.message : String(e));
+      report(problem(e, "Meli couldn’t start this work."));
     } finally {
       startingRef.current = false;
       setStarting(false);

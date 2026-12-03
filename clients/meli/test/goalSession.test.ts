@@ -170,6 +170,127 @@ describe("Meli's signed-in goal protocol", () => {
       h.session.answerQuestion(q, { text: "Staging" }),
     ).rejects.toThrow("confirm");
   });
+  it("discards a failed stream’s partial answer and offers the run’s server reference", async () => {
+    const h = harness(),
+      turn = await h.open("Check the work");
+    turn.frame({ aiChunk: { textDelta: "Unfinished reply" } });
+    turn.frame({
+      aiChunk: {
+        metadata: {
+          ask: {
+            id: "terminal",
+            kind: "run",
+            phase: "failed",
+            errorId: "ERR-dcba98",
+            name: "sensitive diagnostic",
+            arguments: { error: "sensitive diagnostic" },
+          },
+        },
+      },
+    });
+    await vi.waitFor(() =>
+      expect(h.session.getSnapshot().turns[0]?.state).toBe("error"),
+    );
+    turn.frame({
+      queryError: { error: { message: "sensitive diagnostic ERR-abcdef" } },
+    });
+    await h.idle();
+    const snapshot = h.session.getSnapshot().turns[0]!;
+    expect(snapshot).toMatchObject({
+      state: "error",
+      answer: "",
+      error: {
+        message: "Meli couldn’t finish this work.",
+        errorId: "ERR-dcba98",
+      },
+    });
+    expect(JSON.stringify(snapshot)).not.toMatch(
+      /sensitive diagnostic|Unfinished reply|ERR-abcdef/,
+    );
+  });
+  it("uses the structured stream reference and keeps it while an older snapshot catches up", async () => {
+    const h = harness(),
+      turn = await h.open("Check the clock");
+    h.setTurns([
+      {
+        id: turn.request.requestId,
+        state: "error",
+        error: "operator diagnostics",
+      },
+    ]);
+    turn.frame({
+      queryError: {
+        error: {
+          message: "operator diagnostics with misleading ERR-123abc",
+          metadata: { errorId: "ERR-fdec01" },
+        },
+      },
+    });
+    await h.idle();
+    expect(h.session.getSnapshot().turns[0]?.error).toMatchObject({
+      message: "Meli couldn’t finish this work.",
+      errorId: "ERR-fdec01",
+    });
+    expect(JSON.stringify(h.session.getSnapshot())).not.toMatch(
+      /operator diagnostics|ERR-123abc/,
+    );
+  });
+  it("opens legacy failed work without replaying diagnostic text; successful answers stay intact", async () => {
+    const h = harness();
+    h.setTurns([
+      {
+        id: "failed",
+        state: "done",
+        workStatus: "failed",
+        prompt: "Explain the failure",
+        error: "private diagnostic ERR-badcab",
+        answer: "private diagnostic",
+        acknowledgement: "private diagnostic",
+        activity: [
+          {
+            id: "bad",
+            kind: "action",
+            phase: "failed",
+            name: "private diagnostic",
+            errorId: "ERR-badcab injected",
+            arguments: { text: "private diagnostic" },
+          },
+        ],
+      },
+      {
+        id: "current",
+        state: "error",
+        errorId: "ERR-00cafe",
+        error: "private diagnostic",
+      },
+      {
+        id: "next",
+        state: "done",
+        answer: "Tests passed on the next run.",
+        activity: [
+          {
+            id: "retry",
+            kind: "model",
+            phase: "failed",
+            error: "private diagnostic",
+          },
+        ],
+      },
+    ]);
+    await h.session.select("ask-1");
+    const [old, current, next] = h.session.getSnapshot().turns;
+    expect(old).toMatchObject({
+      state: "error",
+      answer: "",
+      error: { errorId: undefined },
+    });
+    expect(current?.error).toMatchObject({ errorId: "ERR-00cafe" });
+    expect(next?.answer).toBe("Tests passed on the next run.");
+    expect(next?.error).toBeUndefined();
+    expect(JSON.stringify(h.session.getSnapshot())).not.toMatch(
+      /private diagnostic|ERR-badcab/,
+    );
+  });
   it("reports unexplained empty replies and prevents a failed work selection from starting unrelated work", async () => {
     const h = harness(),
       turn = await h.open("Explain");
@@ -177,7 +298,7 @@ describe("Meli's signed-in goal protocol", () => {
     await h.idle();
     expect(h.session.getSnapshot().turns[0]).toMatchObject({
       state: "error",
-      error: "MemQL finished without an answer.",
+      error: { message: "Meli finished without an answer. Try asking again." },
     });
     h.setReceipt({});
     await h.session.openWork("unavailable");

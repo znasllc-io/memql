@@ -1,3 +1,4 @@
+import { MeliFailure, InputHint, supportId } from "./problems";
 import type { CredentialSource } from "./runtime/identity";
 import {
   checkedScene,
@@ -17,7 +18,7 @@ export function api(source: CredentialSource) {
   ): Promise<unknown> => {
     let bearer = await source.bearer();
     if (!bearer)
-      throw Error("Your session has changed. Reconnect to continue.");
+      throw new InputHint("Your session has changed. Reconnect to continue.");
     const request = () =>
       fetch(path, {
         method,
@@ -38,13 +39,13 @@ export function api(source: CredentialSource) {
     }
     if (!response.ok) {
       const data = await response.json().catch(() => null);
-      const msg =
-        record(data) && typeof data.message === "string"
-          ? data.message
-          : record(data) && typeof data.error === "string"
-            ? data.error
-            : response.statusText;
-      throw Error(msg || "Request failed (" + response.status + ")");
+      if (response.status === 401)
+        throw new MeliFailure("Sign in again to continue.", data);
+      if (response.status === 403)
+        throw new MeliFailure("You don’t have access to this action.", data);
+      throw Object.assign(new Error("The request failed."), {
+        errorId: supportId(data),
+      });
     }
     if (response.status === 204) return null;
     return response.json();
