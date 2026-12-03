@@ -49,6 +49,8 @@ import { Result } from "./Result";
 import { record, title, toolsOf, type Data, type Tool } from "./scene";
 import {
   intervals,
+  showsSessions,
+  workDetail,
   timeLabel,
   today,
   useJourney,
@@ -165,7 +167,7 @@ function Workspace() {
     [manualError, setManualError] = useState(""),
     [note, setNote] = useState(""),
     [reading, setReading] = useState(false);
-  const [start] = useState<Place>(() => ({ type: "time", path: today() })),
+  const [start] = useState<Place>(() => ({ type: "time", path: [] })),
     journey = useJourney(start),
     { place } = journey;
   const alive = useRef(true),
@@ -313,6 +315,7 @@ function Workspace() {
       date: p.queuedAt || p.startedAt,
       status: statusOf(p.conclusion || p.status),
       state: p.conclusion || p.status,
+      context: "Pipelines",
     })),
     ...ledger
       .map((r) => ({
@@ -322,6 +325,7 @@ function Workspace() {
         date: r.createdAt || r.startedAt,
         status: statusOf(r.status),
         state: r.status,
+        context: "Work",
       }))
       .filter(
         (r) =>
@@ -332,8 +336,11 @@ function Workspace() {
       session: s.id,
       name: s.title || "Session",
       date: s.createdAt ?? "",
-      status: 0,
-      state: "Session",
+      status: -1,
+      state: "",
+      context: s.id === state.selectedId && agentApp
+        ? allApps.get(agentApp) ?? "Ask"
+        : "Ask",
     })),
   ];
   function openWork(row: Work) {
@@ -696,26 +703,31 @@ function Workspace() {
     );
   }
   if (place.type === "time") {
-    const buckets = intervals(work, place.path);
-    const items = buckets.map((b) => ({
-      title:
-        place.path.length < 4
-          ? timeLabel([...place.path, b.key], false)
-          : b.rows[0]!.name,
-      detail:
-        b.rows.length +
-        " · " +
-        ["Complete", "In progress", "Needs attention"][b.status],
-      status: b.status,
-      weight: b.rows.length,
-      action: () => {
-        if (place.path.length < 4)
-          push({ type: "time", path: [...place.path, b.key] });
-        else openWork(b.rows[0]!);
-      },
-    }));
-    const first = buckets.flatMap((b) => b.rows).find((r) => r.status === 2),
-      count = buckets.reduce((n, b) => n + b.rows.length, 0),
+    const leaves = showsSessions(place.path, place.byHour);
+    const buckets = intervals(work, place.path, place.byHour);
+    const items = buckets.map((bucket) => {
+      const { key, rows, status } = bucket;
+      const interval = [...place.path, key];
+      const statusLabel = ["Complete", "In progress", "Needs attention"][status];
+      return {
+        key: leaves ? key : interval.join("/"),
+        title: leaves ? rows[0]!.name : timeLabel(interval, false),
+        detail: leaves
+          ? workDetail(rows[0]!)
+          : [
+              rows.length + (rows.length === 1 ? " work item" : " work items"),
+              statusLabel,
+            ].filter(Boolean).join(" · "),
+        status,
+        weight: rows.length,
+        members: rows.map((r) => ({ id: r.id, status: r.status })),
+        action: () => {
+          if (leaves) openWork(rows[0]!);
+          else push({ type: "time", path: interval });
+        },
+      };
+    });
+    const count = buckets.reduce((n, b) => n + b.rows.length, 0),
       loading =
         (historyAllowed && state.historyLoading) ||
         runs.snapshot.state === "seeding";
@@ -723,23 +735,33 @@ function Workspace() {
       <Canvas
         view={{
           ...base,
+          key: "hive:" + (place.path.join("/") || "account") + (place.byHour ? ":hours" : ":work"),
           heading: timeLabel(place.path),
-          trail: ["Account", ...place.path].join("   ›   "),
+          trail: ["Account", ...place.path.map((_, i) =>
+            timeLabel(place.path.slice(0, i + 1), false),
+          )].join("   ›   "),
           subtitle: loading
             ? "Loading work…"
             : count
-              ? count + " work items"
+              ? count + (count === 1 ? " work item" : " work items")
               : "No work in this interval",
-          terrain: true,
+          hive: true,
           entries: items,
           actions: [
-            ...(first
-              ? [{ label: "◆  " + first.name, invoke: () => openWork(first) }]
+            ...(place.path.length === 3 && count > 0
+              ? [{
+                  label: place.byHour ? "Day sessions" : "By hour",
+                  invoke: () => push({
+                    type: "time", path: place.path, byHour: !place.byHour,
+                  }),
+                }]
               : []),
-            {
-              label: "All work",
-              invoke: () => push({ type: "time", path: [] }),
-            },
+            ...(place.path.join("/") !== today().join("/")
+              ? [{ label: "Today", invoke: () => push({ type: "time", path: today() }) }]
+              : []),
+            ...(place.path.length
+              ? [{ label: "All work", invoke: () => push({ type: "time", path: [] }) }]
+              : []),
             { label: "Apps", invoke: () => push({ type: "apps" }) },
             ...(state.historyHasMore
               ? [

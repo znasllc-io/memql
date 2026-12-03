@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { Data } from "./scene";
 
 export type Place =
-  | { type: "time"; path: string[] }
+  | { type: "time"; path: string[]; byHour?: boolean }
   | {
       type: "session";
       id?: string;
@@ -86,16 +86,19 @@ export interface Work {
   date: string;
   status: number;
   state: string;
+  context?: string;
 }
 export function statusOf(value: string) {
   return /fail|error|wait|block|feedback|abandon/i.test(value)
     ? 2
     : /running|pend|queued|active|progress|stream/i.test(value)
       ? 1
-      : 0;
+      : /^(success|successful|succeeded|passed|completed|complete|done)$/i.test(value)
+        ? 0
+        : -1;
 }
 export function timeLabel(path: string[], full = true) {
-  if (!path.length) return "All work";
+  if (!path.length) return "Your work hive";
   const d = new Date(
     +path[0]!,
     +(path[1] ?? 1) - 1,
@@ -110,27 +113,43 @@ export function timeLabel(path: string[], full = true) {
   ];
   return d.toLocaleString(undefined, formats[path.length - 1]);
 }
-export function intervals(work: Work[], path: string[]) {
+export function showsSessions(path: string[], byHour = false) {
+  return path.length >= 4 || (path.length === 3 && !byHour);
+}
+
+export function workDetail(row: Work) {
+  const time = new Date(row.date).toLocaleTimeString(undefined, {
+    hour: "numeric", minute: "2-digit",
+  });
+  return [row.context, row.state, time].filter(Boolean).join(" · ");
+}
+
+export function intervals(work: Work[], path: string[], byHour = false) {
+  const leaves = showsSessions(path, byHour);
   const groups = new Map<string, Work[]>();
   for (const row of work) {
     const date = new Date(row.date);
     if (!Number.isFinite(date.getTime())) continue;
     const parts = datePath(date);
     if (!path.every((s, i) => parts[i] === s)) continue;
-    const key = parts[path.length] ?? row.id;
+    const key = leaves ? row.id : parts[path.length]!;
     const rows = groups.get(key) ?? [];
     rows.push(row);
     groups.set(key, rows);
   }
+  const newestFirst = (a: Work, b: Work) =>
+    Date.parse(b.date) - Date.parse(a.date) || a.id.localeCompare(b.id);
   return [...groups]
-    .sort(([a, ar], [b, br]) =>
-      path.length === 4
-        ? ar[0]!.date.localeCompare(br[0]!.date)
-        : a.localeCompare(b),
-    )
-    .map(([key, rows]) => ({
-      key,
-      rows,
-      status: Math.max(...rows.map((r) => r.status)),
-    }));
+    .map(([key, rows]) => {
+      rows.sort(newestFirst);
+      let status = -1;
+      if (rows.some((r) => r.status === 2)) status = 2;
+      else if (rows.some((r) => r.status === 1)) status = 1;
+      else if (rows.every((r) => r.status === 0)) status = 0;
+      return { key, rows, status };
+    })
+    .sort((a, b) => leaves
+      ? newestFirst(a.rows[0]!, b.rows[0]!)
+      : b.key.localeCompare(a.key),
+    );
 }
