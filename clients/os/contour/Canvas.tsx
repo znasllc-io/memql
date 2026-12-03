@@ -30,7 +30,8 @@ export interface Entry extends Partial<Terrain> {
   title: string;
   detail?: string;
   action?: () => void;
-  kind?: "utterance" | "answer" | "section" | "divider";
+  kind?: "utterance" | "answer" | "section" | "group" | "divider";
+  inset?: number;
   anchor?: string;
   diagram?: Diagram;
   gapBefore?: number;
@@ -159,6 +160,7 @@ export function Canvas({ view }: { view: CanvasView }) {
   });
   const [draft, write] = useState(""),
     [scroll, setScroll] = useState(0),
+    [introScroll, setIntroScroll] = useState(0),
     [offset, setOffset] = useState(0),
     [menu, setMenu] = useState(false),
     [actionsOpen, setActionsOpen] = useState(false),
@@ -221,10 +223,20 @@ export function Canvas({ view }: { view: CanvasView }) {
     window.addEventListener("keydown", close);
     return () => window.removeEventListener("keydown", close);
   }, [actionsOpen]);
+  const introLimit = useRef(0),
+    scrollPosition = useRef(0);
+  scrollPosition.current = introScroll + scroll;
   const maxScroll = useRef(0),
     touch = useRef(0),
     wheel = useRef(0),
     drag = useRef(false);
+  function moveDocument(target: number) {
+    if (!maxScroll.current && !scrollPosition.current) return;
+    const intro = introLimit.current;
+    const total = Math.max(0, Math.min(target, intro + maxScroll.current));
+    setIntroScroll(Math.min(total, intro));
+    setScroll(Math.max(0, total - intro));
+  }
   useLayoutEffect(() => {
     const node = canvas.current!;
     function init() {
@@ -254,6 +266,11 @@ export function Canvas({ view }: { view: CanvasView }) {
   }, []);
   useLayoutEffect(() => {
     setScroll(0);
+    setIntroScroll(
+      history.state?.receiptKey === view.key
+        ? Number(history.state.receiptIntro) || 0
+        : 0,
+    );
     setOffset(view.hive ? (history.state?.memqlHiveRow ?? 0) : 0);
     setMenu(false);
   }, [view.key]);
@@ -359,15 +376,13 @@ export function Canvas({ view }: { view: CanvasView }) {
         c.stroke();
       }
     }
-    function rule(x: number, y: number, end: number) {
-      c.strokeStyle = line;
-      c.beginPath();
-      c.moveTo(x, y);
-      c.lineTo(end, y);
-      c.stroke();
-    }
+    let chromeOffset = 0,
+      chromeClip = 0;
     function hit(a: Action, x: number, y: number, bw: number, bh: number) {
-      hits.push({ ...a, x, y, w: bw, h: bh });
+      const start = Math.max(chromeClip, y - chromeOffset),
+        end = y - chromeOffset + bh;
+      if (end <= start) return;
+      hits.push({ ...a, x, y: start, w: bw, h: end - start });
       if (focused === a.label) {
         c.strokeStyle = accent;
         c.lineWidth = 2;
@@ -394,7 +409,7 @@ export function Canvas({ view }: { view: CanvasView }) {
       hit(a, x, y, bw, 40);
     }
     const productMark = { x: small ? 15 : 32, y: 16, size: 30 };
-    drawProductMark(c, productMark.x, productMark.y, productMark.size, accent);
+    drawProductMark(c, productMark.x, productMark.y, productMark.size, fg);
     text(productName, small ? 54 : 72, 31, 21, fg, 660);
     const hrx = w - (view.viewNotifications ? 96 : 54);
     icon(
@@ -428,23 +443,50 @@ export function Canvas({ view }: { view: CanvasView }) {
         pill(w - 23, 15, 7, 7, accent);
       }
     }
-    const short = !!view.hive && h < 620;
-    const trailY = short ? 57 : small ? 76 : 89;
-    if (view.back)
-      icon({ ...view.back, glyph: "back" }, margin - 9, trailY - 20, 34);
-    text(
-      view.trail || "Workspace",
-      margin + (view.back ? 29 : 0),
-      trailY,
-      12,
-      muted,
-      480,
-      w - margin * 2 - 35,
-    );
+    // Global controls occupy the first 52 CSS pixels. The content navigation
+    // has its own 44-pixel targets, spacing, and alignment with the document.
+    const short = h < 620,
+      trailY = short ? 84 : small ? 94 : 107;
+    const bodyEdge = short ? 62 : small ? 68 : 76;
+    const offset = view.hive ? 0 : introScroll;
+    c.save();
+    c.beginPath();
+    c.rect(0, bodyEdge, w, Math.max(1, h - bodyEdge));
+    c.clip();
+    c.translate(0, -offset);
+    chromeOffset = offset;
+    chromeClip = bodyEdge;
+    let trailX = margin;
+    if (view.back) {
+      const backWidth = 69,
+        by = trailY - 22;
+      c.save();
+      c.translate(margin + 1, trailY - 8);
+      c.scale(0.69, 0.69);
+      c.strokeStyle = muted;
+      c.lineWidth = 1.8;
+      c.lineCap = "round";
+      c.lineJoin = "round";
+      c.stroke(new Path2D(symbols.back));
+      c.restore();
+      text("Back", margin + 22, trailY, 13, fg, 550, backWidth - 22);
+      hit(view.back, margin - 3, by, backWidth, 44);
+      trailX += backWidth + 11;
+    }
+    if (view.trail)
+      text(
+        view.trail,
+        trailX,
+        trailY,
+        short ? 12 : 13,
+        muted,
+        520,
+        w - margin - trailX,
+      );
     text(
       view.heading,
       margin,
-      trailY + (short ? 27 : small ? 42 : 53),
+      trailY + (short ? 32 : small ? 42 : 53),
       short ? 24 : small ? 31 : 46,
       fg,
       530,
@@ -454,7 +496,7 @@ export function Canvas({ view }: { view: CanvasView }) {
       text(
         view.subtitle,
         margin,
-        trailY + (short ? 51 : small ? 75 : 96),
+        trailY + (short ? 55 : small ? 75 : 96),
         small ? 13 : 15,
         muted,
         450,
@@ -473,6 +515,7 @@ export function Canvas({ view }: { view: CanvasView }) {
           : small
             ? 77
             : 98);
+    const introSize = Math.max(0, top - bodyEdge);
     const actions: Action[] = [
       ...(view.actions ?? []),
       ...(view.actionMenu?.length
@@ -499,7 +542,7 @@ export function Canvas({ view }: { view: CanvasView }) {
           x = margin;
           y += 37;
         }
-        if (a.label === "Actions") actionsAt = { x, y: y + 33 };
+        if (a.label === "Actions") actionsAt = { x, y: y + 33 - offset };
         pill(x, y, bw, 30, panel, line);
         text(
           a.label,
@@ -515,6 +558,12 @@ export function Canvas({ view }: { view: CanvasView }) {
       }
       top = y + 43;
     }
+    c.restore();
+    chromeOffset = 0;
+    chromeClip = 0;
+    top -= offset;
+    introLimit.current = view.hive ? 0 : introSize;
+    if (introScroll > introLimit.current) setIntroScroll(introLimit.current);
     const bottom = h - (hasComposer ? 91 : 44) - (view.message ? 23 : 0);
     const entries = view.entries ?? [];
     const hasHive = !!view.hive && comb.cells.length > 0;
@@ -594,7 +643,6 @@ export function Canvas({ view }: { view: CanvasView }) {
         const e = entries[i]!,
           y = listTop + (i - from) * rowHeight,
           ink = e.status === 2 ? amber : e.status === 1 ? blue : muted;
-        rule(left, y, left + column);
         c.strokeStyle = ink;
         c.fillStyle = ink;
         c.lineWidth = 1.5;
@@ -688,7 +736,15 @@ export function Canvas({ view }: { view: CanvasView }) {
         old.key !== view.key ||
         scroll >= (old.index.groups.at(-1)?.y ?? 0) - 1;
       if (restoration) y = Number(history.state.receiptY) || 0;
-      else if (newAnchor && follow)
+      if (
+        newAnchor &&
+        follow &&
+        !restoration &&
+        (receiptIndex.anchors.get(view.receipt.anchor) ?? 0) > 0 &&
+        introScroll !== introSize
+      )
+        setIntroScroll(introSize);
+      if (!restoration && newAnchor && follow)
         y = receiptIndex.anchors.get(view.receipt.anchor) ?? scroll;
       else if (old && old.index !== receiptIndex && old.key === view.key) {
         const group = old.index.groups[nearestGroup(old.index.groups, scroll)];
@@ -703,10 +759,16 @@ export function Canvas({ view }: { view: CanvasView }) {
       if (
         history.state?.canvas &&
         (history.state.receiptKey !== view.key ||
-          history.state.receiptY !== offset)
+          history.state.receiptY !== offset ||
+          history.state.receiptIntro !== introScroll)
       )
         history.replaceState(
-          { ...history.state, receiptKey: view.key, receiptY: offset },
+          {
+            ...history.state,
+            receiptKey: view.key,
+            receiptY: offset,
+            receiptIntro: introScroll,
+          },
           "",
         );
       const visible = receiptRange(receiptIndex, offset, height);
@@ -836,7 +898,10 @@ export function Canvas({ view }: { view: CanvasView }) {
                 g.label,
               circle: true,
               currentStep: rel === 0,
-              invoke: () => setScroll(g.y),
+              invoke: () => {
+                setIntroScroll(index === 0 ? 0 : introLimit.current);
+                setScroll(g.y);
+              },
             },
             cx - 15,
             yy - step / 2,
@@ -896,34 +961,40 @@ export function Canvas({ view }: { view: CanvasView }) {
         }
         const isText = e.kind === "answer" || e.kind === "utterance",
           section = e.kind === "section",
-          size = section ? 12 : small ? 15 : 17;
-        font(size, section ? 610 : 480);
-        const lines = wrapped(c, e.title, column - (e.action ? 35 : 14));
+          group = e.kind === "group",
+          inset = e.inset ?? 0,
+          size = group ? (small ? 16 : 18) : section ? 12 : small ? 15 : 17;
+        font(size, group ? 650 : section ? 610 : 500);
+        const lines = wrapped(
+          c,
+          e.title,
+          column - inset - (e.action ? 35 : 14),
+        );
         font(13);
-        const sub = e.detail ? wrapped(c, e.detail, column - 28) : [];
+        const sub = e.detail ? wrapped(c, e.detail, column - inset - 28) : [];
         const height = Math.max(
-          section ? 35 : e.compact ? 44 : 52,
+          group ? 42 : section ? 35 : e.compact ? 46 : 58,
           lines.length * (size + 6) +
             sub.length * 19 +
-            (e.compact ? 7 : isText ? 22 : 18),
+            (e.compact ? 8 : isText ? 22 : 21),
         );
         if (yy + height > top && yy < bottom) {
           let ty = yy + 14;
           for (const s of lines) {
             text(
               s,
-              margin + 4,
+              margin + 4 + inset,
               ty,
               size,
               section ? accent : fg,
-              section ? 630 : 480,
+              group ? 650 : section ? 630 : 500,
             );
             ty += size + 6;
           }
           for (const s of sub) {
             text(
               s,
-              margin + 4,
+              margin + 4 + inset,
               ty,
               13,
               e.status === 2 ? amber : e.status === 1 ? blue : muted,
@@ -943,7 +1014,6 @@ export function Canvas({ view }: { view: CanvasView }) {
                 end - start,
               );
           }
-          if (!section) rule(margin, yy + height - 2, margin + column);
         }
         yy += height;
       }
@@ -1110,6 +1180,7 @@ export function Canvas({ view }: { view: CanvasView }) {
     annotation,
     offset,
     scroll,
+    introScroll,
     terrain,
     comb,
     receiptIndex,
@@ -1127,9 +1198,14 @@ export function Canvas({ view }: { view: CanvasView }) {
     const move = (e: KeyboardEvent) => {
       if (
         (e.target as HTMLElement)?.matches("input,textarea,select") ||
-        (!maxScroll.current && !scrollHive.current)
+        (!maxScroll.current && !introLimit.current && !scrollHive.current)
       )
         return;
+      if (!scrollHive.current && (e.key === "Home" || e.key === "End")) {
+        e.preventDefault();
+        moveDocument(e.key === "Home" ? 0 : Infinity);
+        return;
+      }
       const by = {
         ArrowDown: 50,
         ArrowUp: -50,
@@ -1139,7 +1215,7 @@ export function Canvas({ view }: { view: CanvasView }) {
       if (by) {
         e.preventDefault();
         if (scrollHive.current) scrollHive.current(by);
-        else setScroll((y) => Math.max(0, Math.min(maxScroll.current, y + by)));
+        else moveDocument(scrollPosition.current + by);
       }
     };
     window.addEventListener("keydown", move);
@@ -1160,13 +1236,11 @@ export function Canvas({ view }: { view: CanvasView }) {
           }
           return;
         }
-        setScroll((y) =>
-          Math.max(0, Math.min(maxScroll.current, y + e.deltaY)),
-        );
+        moveDocument(scrollPosition.current + e.deltaY);
       }}
       onTouchStart={(e) => {
         touch.current = e.touches[0]?.clientY ?? 0;
-        wheel.current = scroll;
+        wheel.current = scrollPosition.current;
         drag.current = false;
       }}
       onTouchEnd={(e) => {
@@ -1180,9 +1254,7 @@ export function Canvas({ view }: { view: CanvasView }) {
         const dy = touch.current - (e.touches[0]?.clientY ?? 0);
         if (Math.abs(dy) > 8) {
           drag.current = true;
-          setScroll(
-            Math.max(0, Math.min(maxScroll.current, wheel.current + dy)),
-          );
+          moveDocument(wheel.current + dy);
         }
       }}
     >

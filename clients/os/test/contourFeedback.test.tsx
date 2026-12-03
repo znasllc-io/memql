@@ -131,6 +131,21 @@ describe("composed relationships and submitted visual preferences", () => {
     )!;
     expect(compose(people, [saved], shown)).not.toEqual(shown);
   });
+  it.each([
+    "too many horizontal dividers",
+    "use fewer lines",
+    "no horizontal separators",
+    "remove the row rules",
+    "less lines",
+  ])("remembers a preference for whitespace: %s", (note) => {
+    const revised = revise("regenerate", note, shown, people, []);
+    expect(revised.replacement?.layout).toMatchObject({
+      sectionGap: "wide",
+      rowDensity: "normal",
+    });
+    expect(revised.replacement?.parts).toEqual(shown.parts);
+    expect(revised.replacement?.accent).toBe(shown.accent);
+  });
   it.each([275, 350, 520, 720, 950])(
     "keeps six branch targets usable within %i CSS pixels",
     (width) => {

@@ -135,7 +135,25 @@ export function revise(
     .split(/[,;.\n]+|\s+(?:and(?: then)?|with)\s+/)
     .map(normalize)
     .filter(Boolean);
+  let prefersWhitespace = false;
   for (const clause of clauses) {
+    const separator =
+      /\b(?:dividers?|separators?|horizontal (?:rules?|lines?)|row (?:rules?|lines?)|lines?)\b/.test(
+        clause,
+      );
+    if (
+      separator &&
+      /\b(?:too many|too much|fewer|less|no|without|remove|reduce|hide|get rid of|drop|lose)\b/.test(
+        clause,
+      )
+    ) {
+      // Rows are separated typographically throughout the canvas. Preserve
+      // the preference in the existing constrained grammar for saved scenes.
+      prefersWhitespace = true;
+      next.layout!.sectionGap = "wide";
+      next.layout!.rowDensity = "normal";
+      continue;
+    }
     const group =
       /^(?:group|cluster|organize|group the (?:records|rows|list|people)) by (.+)$/.exec(
         clause,
@@ -246,6 +264,11 @@ export function revise(
     };
   if (sceneEquals(checked, current)) {
     if (action === "like") return {};
+    if (prefersWhitespace)
+      return {
+        problem:
+          "This visual already uses whitespace between rows and generous spacing between groups.",
+      };
     return {
       problem:
         "The current layout already uses these choices. Change a grouping, the order, or the spacing.",

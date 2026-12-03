@@ -119,7 +119,16 @@ function sections(
       let lastGroup: string | undefined;
       for (const [i, { group, row }] of slice.entries()) {
         if (group && group !== lastGroup) {
-          entries.push({ title: group, kind: "section" });
+          entries.push({
+            title: group,
+            kind: "group",
+            gapBefore:
+              lastGroup === undefined
+                ? 8
+                : spec?.layout?.sectionGap === "wide"
+                  ? 30
+                  : 20,
+          });
           lastGroup = group;
         }
         const label = rowLabel(row, fields);
@@ -132,6 +141,8 @@ function sections(
           title: fields.length ? label : "Record " + (current * PAGE + i + 1),
           detail,
           compact,
+          inset: group ? 14 : 0,
+          gapBefore: spec?.layout?.sectionGap === "wide" && !compact ? 8 : 0,
           action: () => drill(label, row, "record"),
         });
       }
@@ -368,9 +379,8 @@ export function Result({
         key: view.key + "/records/" + page,
         context: spec?.accent,
         heading: place.label,
-        subtitle: model.many
-          ? model.rows.length + " records"
-          : title(place.app),
+        trail: view.trail ?? title(place.app),
+        subtitle: model.many ? model.rows.length + " records" : undefined,
         entries,
         actions: (["like", "dislike", "regenerate"] as const).map((action) => ({
           label: feedbackName[action] + " visual",

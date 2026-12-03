@@ -386,7 +386,7 @@ export function Collection({
     menu: Action[] = [],
     entries: Entry[] = [];
   const queryFilter = (key: string) => command({ type: "filter", key });
-  let subtitle = title(place.app) + " · Session";
+
   const groups = sectionGroups(receipt, detail, (rows, name, app, tool, path) =>
     open({
       type: "collection",
@@ -541,7 +541,8 @@ export function Collection({
               : "section-" + anchor,
         },
         heading: title(place.name),
-        subtitle,
+        trail: view.trail ?? title(place.app),
+        subtitle: undefined,
         actionMenu: menu,
         actions: actionsList,
         entries,

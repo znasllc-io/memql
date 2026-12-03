@@ -752,7 +752,7 @@ function Workspace() {
           ? 2
           : 0,
     trail: context
-      ? (allApps.get(context) ?? title(context)) + "   /   Session"
+      ? (allApps.get(context) ?? title(context))
       : "MemQL workspace",
     ask:
       historyAllowed || manual.some((t) => !!t.collection) ? input : undefined,
