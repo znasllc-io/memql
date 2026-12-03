@@ -19,7 +19,7 @@ import (
 )
 
 // The deploy pass reads the engine's deployment SHAPE: deploy/k8s/base, which
-// every overlay composes, plus the engine-bff component, which engine-only
+// every overlay composes, plus the Meli web-client component and the engine-bff component, which engine-only
 // overlays add (the bff lives in a component so a product cluster can bring
 // its own). Values an overlay changes -- replicas, images, domains -- are not
 // the shape and are not recorded.
@@ -31,12 +31,12 @@ import (
 // `memql error-pages` on the edge image -- which never joins the mesh and so has
 // no role to run: it is recorded as a Deployment carrying a `subcommand`
 // attribute and no runs_on edge. Giving the error pages MEMQL_NODE_TYPE=edge to
-// satisfy the pass would put a second edge in the graph. A Deployment that
-// names neither is still refused: nothing then says what it runs.
+// satisfy the pass would put a second edge in the graph. A Deployment may also explicitly identify its web client in the pod labels.
+// This serves a browser bundle and has no engine role.
 //
 // The error pages themselves are NOT in the graph. They live in
 // deploy/k8s/components/error-pages, which only the ingress-nginx overlays
-// (cloud, cloud-entry) compose, and this pass reads base and engine-bff alone,
+// (cloud, cloud-entry) compose, and this pass reads the common client and engine components,
 // the shape every engine overlay shares. The rule above stands for any base
 // Deployment that runs a subcommand.
 //
@@ -50,6 +50,7 @@ import (
 // override, a nested component) rather than silently reading around it.
 var (
 	deployBase      = filepath.Join("deploy", "k8s", "base")
+	deployMeli      = filepath.Join("deploy", "k8s", "components", "meli")
 	deployEngineBFF = filepath.Join("deploy", "k8s", "components", "engine-bff")
 )
 
@@ -207,7 +208,7 @@ func portList(name string, port int) string { return name + ":" + strconv.Itoa(p
 
 func deployPass(b *builder, root string) error {
 	var docs []k8sDoc
-	for _, dir := range []string{deployBase, deployEngineBFF} {
+	for _, dir := range []string{deployBase, deployEngineBFF, deployMeli} {
 		d, err := readResources(root, dir)
 		if err != nil {
 			return err
@@ -297,12 +298,20 @@ func deployPass(b *builder, root string) error {
 	}
 	for _, dep := range deps {
 		sort.Strings(dep.ports)
-		b.node(model.DeploymentID(dep.name), model.PlatformDeployment, dep.name, map[string]string{
+		attrs := map[string]string{
 			"ports":      strings.Join(dep.ports, ","),
 			"nodeType":   dep.nodeType,
 			"subcommand": dep.subcommand,
-		})
-		if dep.nodeType == "" && dep.subcommand == "" {
+		}
+		if dep.labels["app.kubernetes.io/component"] == "web-client" {
+			client := dep.labels["app.kubernetes.io/name"]
+			if client == "" || dep.nodeType != "" || dep.subcommand != "" {
+				return fmt.Errorf("web client Deployment %s must identify its app and run independently of the engine", dep.name)
+			}
+			attrs["client"] = client
+		}
+		b.node(model.DeploymentID(dep.name), model.PlatformDeployment, dep.name, attrs)
+		if dep.nodeType == "" && dep.subcommand == "" && attrs["client"] == "" {
 			return fmt.Errorf("Deployment %s sets no MEMQL_NODE_TYPE and runs no engine subcommand, so nothing says what it runs", dep.name)
 		}
 		if dep.nodeType != "" && dep.subcommand != "" {

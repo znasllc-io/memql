@@ -9,7 +9,7 @@ spec:
     matchLabels: {app.kubernetes.io/name: meli}
   template:
     metadata:
-      labels: {app.kubernetes.io/name: meli, app.kubernetes.io/part-of: memql}
+      labels: {app.kubernetes.io/name: meli, app.kubernetes.io/part-of: memql, app.kubernetes.io/component: web-client}
     spec:
       automountServiceAccountToken: false
       securityContext: {runAsNonRoot: true, runAsUser: 10001, seccompProfile: {type: RuntimeDefault}}

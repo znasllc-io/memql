@@ -304,6 +304,19 @@ spec:
 		base.WriteString("---\n")
 	}
 	base.WriteString(extra)
+	writeFile(t, filepath.Join(root, deployMeli, "kustomization.yaml"), "resources:\n  - meli.yaml\n")
+	writeFile(t, filepath.Join(root, deployMeli, "meli.yaml"), `kind: Deployment
+metadata: {name: meli}
+spec:
+  template:
+    metadata:
+      labels: {app.kubernetes.io/component: web-client, app.kubernetes.io/name: meli}
+---
+kind: Service
+metadata: {name: meli}
+spec:
+  selector: {app.kubernetes.io/name: meli}
+`)
 	writeFile(t, filepath.Join(root, deployBase, "kustomization.yaml"), "resources:\n  - all.yaml\n")
 	writeFile(t, filepath.Join(root, deployBase, "all.yaml"), base.String())
 	return root

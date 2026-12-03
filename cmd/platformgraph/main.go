@@ -19,7 +19,7 @@
 //	nodes        the roles (component/node/roles.go), mesh or not, and the
 //	             packages each role's binary links (`go list -deps -tags <type>`,
 //	             pinned to linux/amd64 with cgo off, the image's build)
-//	deploy       deploy/k8s/base plus components/engine-bff: Deployments,
+//	deploy       deploy/k8s/base plus the engine-bff and Meli components: Deployments,
 //	             Services, ports, runs_on, selects, dials, connects_to
 //	services     the proto descriptors: gRPC services, their RPCs, and serves
 //	             edges from each role to the servers its build constructs
