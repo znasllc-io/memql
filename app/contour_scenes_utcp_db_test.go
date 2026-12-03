@@ -37,10 +37,10 @@ func TestContourSceneIsolationAndFeedback(t *testing.T) {
 	handle := bun.NewDB(pool, pgdialect.New())
 	app := newAppWithDB(handle, nil)
 	mux := http.NewServeMux()
-	app.registerContourSceneRoutes(mux)
+	app.registerMeliRoutes(mux)
 	owner := fmt.Sprintf("scene-test-%d", time.Now().UnixNano())
 	defer pool.Exec("DELETE FROM memql_contour_scenes WHERE owner_id=$1", owner)
-	key := "/contour/scenes/" + strings.Repeat("a", 64)
+	key := "/meli/scenes/" + strings.Repeat("a", 64)
 	claims := verifier.VerifiedClaims{UserId: owner, SessionId: "interactive", Class: verifier.ClassUser, Source: verifier.SourceJWT}
 	scene := `"scene":{"version":1,"kind":"collection","fields":["name"],"accent":"fern","parts":[{"type":"records","fields":["name"]}]}`
 	req := func(method, path, body string, actor verifier.VerifiedClaims, expect int) map[string]any {

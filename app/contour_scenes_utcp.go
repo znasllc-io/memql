@@ -77,11 +77,13 @@ func (s contourScene) valid() bool {
 
 func contourDigest(data []byte) string { sum := sha256.Sum256(data); return hex.EncodeToString(sum[:]) }
 
-func (a *App) registerContourSceneRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("POST /contour/investigations", a.contourInvestigation)
-	mux.HandleFunc("GET /contour/scenes/{shape}", a.contourSceneRequest)
-	mux.HandleFunc("PUT /contour/scenes/{shape}", a.contourSceneRequest)
-	mux.HandleFunc("POST /contour/scenes/{shape}/feedback", a.contourSceneRequest)
+func (a *App) registerMeliRoutes(mux *http.ServeMux) {
+	a.registerMeliHistoryRoutes(mux)
+	mux.HandleFunc("GET /meli/apps", a.meliApps)
+	mux.HandleFunc("POST /meli/investigations", a.contourInvestigation)
+	mux.HandleFunc("GET /meli/scenes/{shape}", a.contourSceneRequest)
+	mux.HandleFunc("PUT /meli/scenes/{shape}", a.contourSceneRequest)
+	mux.HandleFunc("POST /meli/scenes/{shape}/feedback", a.contourSceneRequest)
 }
 
 func (a *App) contourSceneRequest(w http.ResponseWriter, r *http.Request) {

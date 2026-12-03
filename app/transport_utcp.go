@@ -70,7 +70,7 @@ func (a *App) transportUTCP() {
 		NewServer:        newServer,
 		PublicURL:        strings.TrimSpace(os.Getenv("MEMQL_UTCP_PUBLIC_URL")),
 		AuthServerURL:    authServerURL,
-		AdditionalRoutes: a.registerContourSceneRoutes,
+		AdditionalRoutes: a.registerMeliRoutes,
 	})
 	if err != nil {
 		// Default-deny: with no verifier wired (or any other misconfig) we
