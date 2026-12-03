@@ -1,6 +1,7 @@
 package calls
 
 import (
+	"encoding/json"
 	"os"
 	"strconv"
 	"strings"
@@ -65,8 +66,18 @@ func (s *Service) commerceConfig(siteID string) CommerceConfig {
 		c.Invalid = true
 		return c
 	}
+	// The sandbox limits may describe fictitious funds. A live provider must
+	// only admit new commitments against the separately installed observation.
+	setting := func(name string) string { return os.Getenv("MEMQL_CALLS_COMMERCE_" + name) }
+	if mode == providers.Live {
+		var observation map[string]string
+		if err := json.Unmarshal([]byte(os.Getenv("MEMQL_CALLS_COMMERCE_LIVE_ENVELOPE")), &observation); err != nil {
+			c.Invalid = true
+		}
+		setting = func(name string) string { return observation[name] }
+	}
 	parse := func(name string) int64 {
-		n, err := strconv.ParseInt(os.Getenv("MEMQL_CALLS_COMMERCE_"+name), 10, 64)
+		n, err := strconv.ParseInt(setting(name), 10, 64)
 		if err != nil || n < 0 || n > 1000000000 {
 			c.Invalid = true
 		}
@@ -85,7 +96,7 @@ func (s *Service) commerceConfig(siteID string) CommerceConfig {
 	c.MaxVerificationAttempts = int(parse("MAX_VERIFICATION_ATTEMPTS"))
 	c.MaxOpenCalls = int(parse("MAX_OPEN_CALLS"))
 	c.MaxParticipants = int(parse("MAX_PARTICIPANTS"))
-	c.ValidUntil, err = time.Parse(time.RFC3339, os.Getenv("MEMQL_CALLS_COMMERCE_VALID_UNTIL"))
+	c.ValidUntil, err = time.Parse(time.RFC3339, setting("VALID_UNTIL"))
 	if err != nil {
 		c.Invalid = true
 	}

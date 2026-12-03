@@ -3034,8 +3034,13 @@ establish parenthood, school permissions or child consent.
 ### Admission configuration
 
 Every new paid effect requires the operator's current financial/capacity
-observation. Set the following `MEMQL_CALLS_COMMERCE_` variables on the server,
-or supply `Service.SetCommerceConfig` from an installed operator controller:
+observation. In mock and provider sandbox modes, set the following
+`MEMQL_CALLS_COMMERCE_` variables on the server. For live mode, supply all the
+suffixes in this table as keys of one JSON object in
+`MEMQL_CALLS_COMMERCE_LIVE_ENVELOPE`, with string values (including the cents
+and counts). The server reads this observation exclusively for the production
+site. Missing or stale production values close new live effects. An installed
+operator controller can also supply `Service.SetCommerceConfig`.
 
 | Suffix | Meaning |
 | --- | --- |

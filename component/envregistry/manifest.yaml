@@ -1787,6 +1787,11 @@ variables:
     scope: node
     optional: true
     description: "Commerce mode. Live requires an explicit production runtime mapping. The mapped sandbox always uses server-owned simulation."
+  - name: MEMQL_CALLS_COMMERCE_LIVE_ENVELOPE
+    component: calls
+    scope: node
+    optional: true
+    description: "Production financial and capacity observation as a JSON object. Each key is an admission variable suffix including VALID_UNTIL, and each value is a string. Missing or stale values close new live effects."
   - name: MEMQL_CALLS_COMMERCE_VALID_UNTIL
     component: calls
     scope: node
