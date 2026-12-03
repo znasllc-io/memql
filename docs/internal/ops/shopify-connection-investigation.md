@@ -529,7 +529,9 @@ storefront's actual API use is from memql-fylo `clients/storefront` at main
 | Inventory and location mirror | `read_inventory`, `read_locations` | yes | optional: no storefront call needs them | none |
 | Order synchronization, last 60 days | `read_orders` | yes | optional: decide (Q10) | protected customer data, Level 1; Level 2 for names, emails, phones and addresses [S10] |
 | Orders older than 60 days | `read_all_orders` | no | not requested | Shopify approval, plus requirement 3.2.x scrutiny [S9] [S11] |
-| Customer records mirror | `read_customers` | no (full mirror only) | not part of storefront setup | protected customer data |
+| Customer records mirror | `read_customers` | yes, since `6d64350fd` | optional: the commerce set | protected customer data |
+| Wholesale pack's customer tag, and creating a customer | `write_customers` | yes, since `6d64350fd` | optional: asked for so a store approves once rather than twice | protected customer data |
+| Discounts and returns mirror | `read_discounts`, `read_returns` | yes, since `6d64350fd` | optional: the commerce set | none stated |
 | Publishing products to the app | `read_publications`, `write_publications` [S23] | no | not requested; the merchant manages availability (Q3) | none |
 | Compliance webhooks, `app/uninstalled` | none stated; declared in the app configuration | n/a | required | none |
 | Webhook topics of the mirror | follow each topic's scope [S34] | all 163 topics registered | must follow the grant (G3) | as the topic's scope |
@@ -748,7 +750,7 @@ embedded = false
 
 [access_scopes]
 # Shopify managed installation: these scopes are requested when a store installs the app.
-scopes = "unauthenticated_read_product_listings,unauthenticated_read_checkouts,unauthenticated_write_checkouts,unauthenticated_read_customers,unauthenticated_read_selling_plans,write_products,read_inventory,read_locations,read_orders"
+scopes = "unauthenticated_read_product_listings,unauthenticated_read_checkouts,unauthenticated_write_checkouts,unauthenticated_read_customers,unauthenticated_read_selling_plans,write_products,read_inventory,read_locations,read_orders,read_customers,write_customers,read_discounts,read_returns"
 use_legacy_install_flow = false
 
 [auth]
