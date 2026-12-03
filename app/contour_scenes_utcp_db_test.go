@@ -81,6 +81,20 @@ func TestContourSceneIsolationAndFeedback(t *testing.T) {
 	if state["scene"] != nil || len(state["rejected"].([]any)) != 1 {
 		t.Fatalf("stale registration replaced feedback: %v", state)
 	}
+	// A previously liked view can be replaced independently of its like.
+	replacement := `{"version":1,"kind":"collection","fields":["name"],"accent":"fern","parts":[{"type":"diagram","fields":["name"]}],"layout":{"groupBy":"name","sectionGap":"wide","rowDensity":"compact"}}`
+	req("POST", key+"/feedback", "{"+scene+`,"action":"like"}`, claims, 204)
+	req("POST", key+"/feedback", "{"+scene+`,"action":"regenerate","replacement":`+replacement+"}", claims, 204)
+	current := req("GET", key, "", claims, 200)["scene"].(map[string]any)
+	if current["layout"].(map[string]any)["sectionGap"] != "wide" {
+		t.Fatalf("regeneration did not select layout: %v", current)
+	}
+	req("POST", key+"/feedback", `{"scene":`+replacement+`,"action":"dislike","replacement":`+strings.TrimPrefix(scene, `"scene":`)+"}", claims, 204)
+	req("POST", key+"/feedback", "{"+scene+`,"action":"regenerate","replacement":`+replacement+"}", claims, 409)
+	if result := req("GET", key, "", claims, 200); len(result["rejected"].([]any)) != 1 || result["scene"].(map[string]any)["layout"] != nil {
+		t.Fatalf("failed feedback changed saved state: %v", result)
+	}
+	req("POST", key+"/feedback", "{"+scene+`,"action":"regenerate","replacement":`+strings.Replace(replacement, `"groupBy":"name"`, `"groupBy":"unknown"`, 1)+"}", claims, 400)
 	req("PUT", key, strings.ReplaceAll("{"+scene+"}", "name", "credential"), claims, 400)
 	other = claims
 	other.Class = verifier.ClassAppSession
