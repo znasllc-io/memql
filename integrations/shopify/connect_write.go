@@ -221,9 +221,16 @@ func (c *Connector) writeConnect(ctx context.Context, state *componentIdentity.G
 	// counts toward the shop's limit of 100 and only Shopify can delete one.
 	// It is also replaced, without asking Shopify, when this grant holds a
 	// Storefront scope the store's last recorded grant lacked
-	// (storefrontScopesWidened): the kept token would serve without it.
+	// (storefrontScopesWidened): the kept token would serve without it. And
+	// when an earlier Connect's mint failed (storefrontTokenOwedKey): step 12
+	// had already recorded the wider grant, so the widening is no longer
+	// visible and only that record says the kept token lacks it.
 	storefrontRef := prior.StorefrontTokenRef
-	if storefrontRef != "" && storefrontScopesWidened(prior.ScopesGranted, scopes) {
+	owed := prior.Health[storefrontTokenOwedKey] != nil
+	if storefrontRef != "" && owed {
+		c.logger.Info("shopify: Connect retries the Storefront token an earlier Connect could not mint", "store", storeID)
+		storefrontRef = ""
+	} else if storefrontRef != "" && storefrontScopesWidened(prior.ScopesGranted, scopes) {
 		c.logger.Info("shopify: Connect was granted a Storefront scope the store's token predates and mints another", "store", storeID)
 		storefrontRef = ""
 	} else if storefrontRef != "" && !c.storefrontTokenUsable(opCtx, storeID, state.ShopDomain, prior, storefrontRef) {
@@ -233,9 +240,17 @@ func (c *Connector) writeConnect(ctx context.Context, state *componentIdentity.G
 	if storefrontRef == "" {
 		ref, ok := c.mintStorefrontToken(opCtx, storeID, state.ShopDomain, grant.AccessToken, person)
 		if !ok {
+			if err := c.recordStoreHealthKey(ctx, storeID, storefrontTokenOwedKey, grantAt.UTC().Format(time.RFC3339), nil); err != nil {
+				c.logger.Warn("shopify: Connect could not record the Storefront token it still owes; Connect again keeps the old token", "store", storeID, "class", errorClass(err))
+			}
 			return connectReasonStorefrontTokenFailed, result
 		}
 		storefrontRef = ref
+		if owed {
+			if err := c.recordStoreHealthKeys(ctx, storeID, nil, []string{storefrontTokenOwedKey}, nil); err != nil {
+				c.logger.Warn("shopify: Connect minted the Storefront token it owed and could not clear the record; the next Connect mints once more", "store", storeID, "class", errorClass(err))
+			}
+		}
 	}
 
 	// 14.
@@ -586,10 +601,9 @@ func (c *Connector) storefrontTokenUsable(ctx context.Context, storeID, shop str
 // nothing about what the token lacks (a store connected before grants were
 // recorded, or one an operator seeded), and keeps its token.
 //
-// Known limit: the comparison is with the RECORDED grant, which step 12 has
-// already widened by the time a mint can fail. A mint refused here leaves the
-// old token serving (the store keeps working, without the new scope), and a
-// later Connect no longer sees a widening, so it keeps that token too.
+// The comparison is with the RECORDED grant, which step 12 has already widened
+// by the time a mint can fail, so a failed mint is remembered separately
+// (storefrontTokenOwedKey) for the next Connect to retry.
 func storefrontScopesWidened(prior, granted []string) bool {
 	if len(prior) == 0 {
 		return false
@@ -602,6 +616,12 @@ func storefrontScopesWidened(prior, granted []string) bool {
 	}
 	return false
 }
+
+// storefrontTokenOwedKey is the store health key step 13 writes when its mint
+// fails, holding when the grant was recorded, and removes once a later Connect
+// mints. While it stands, Connect replaces the kept token without asking
+// Shopify: the old token serves, but without what the recorded grant added.
+const storefrontTokenOwedKey = "storefrontTokenOwedAt"
 
 // mintStorefrontToken is step 13: mint, seal, and point the store at it
 // straight away. The token is never logged; a failure after the mint is, because

@@ -633,6 +633,49 @@ func TestAReconnectMintsATokenOnlyForAWiderStorefrontGrant(t *testing.T) {
 	}
 }
 
+// A MINT THAT FAILED IS OWED UNTIL ONE SUCCEEDS. Step 12 records the wider
+// grant before step 13 mints, so a mint Shopify refused used to leave nothing
+// that differed next time: a later Connect compared the grant with itself,
+// kept the old token (without the selling plans) and reported success, while
+// MemQL OS had told the person to connect again to retry. The failure is now
+// recorded on the store's health, and the next Connect mints and clears it.
+func TestAFailedStorefrontMintIsRetriedByTheNextConnect(t *testing.T) {
+	const owed = `"storefrontTokenOwedAt"`
+	h := reconnectHarness(t, map[string]any{"scopesGranted": toAny(without(ConnectScopes(), sellingPlansScope))})
+	h.admin.httpStatus("ShopifyStorefrontTokenCreate", http.StatusForbidden)
+	if got := h.write(credentialSourceCurrent); got != connectReasonStorefrontTokenFailed {
+		t.Fatalf("result = %q, want %q", got, connectReasonStorefrontTokenFailed)
+	}
+	if h.statementIndex("recordStoreHealth", owed) < 0 {
+		t.Fatal("the failed mint was not recorded on the store's health")
+	}
+
+	// Connect again: the row now holds the wider grant and what the failure
+	// recorded, and Shopify answers.
+	h = reconnectHarness(t, map[string]any{
+		"scopesGranted": toAny(ConnectScopes()),
+		"health":        map[string]any{"storefrontTokenOwedAt": "2026-12-03T12:00:00Z"},
+	})
+	if got := h.write(credentialSourceCurrent); got != connectResultReconnected {
+		t.Fatalf("result = %q, want reconnected", got)
+	}
+	if n := h.admin.countOp("ShopifyStorefrontTokenCreate"); n != 1 {
+		t.Fatalf("minted %d tokens for a store owed one, want 1", n)
+	}
+	if h.sealedValue(t, storeSecretName(connectStoreID, suffixStorefrontToken)) != writeMintedToken {
+		t.Error("the store's Storefront token is not the minted one")
+	}
+	// Every other health write carries what this test's row holds; only the
+	// clear leaves the key out.
+	cleared := false
+	for _, c := range h.engine.callsNamed("recordStoreHealth") {
+		cleared = cleared || !strings.Contains(c.query, owed)
+	}
+	if !cleared {
+		t.Error("the mint succeeded and the store is still recorded as owed a token")
+	}
+}
+
 // A VERIFIED REINSTALL CLEARS THE DISCONNECTION (memql#5638, G1 and G4). The
 // shop's staff approved the app again and the store holds a fresh grant, so
 // what the uninstall recorded is cleared once that grant is on the row, and

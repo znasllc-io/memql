@@ -220,8 +220,10 @@ later one `unauthenticated_read_selling_plans`. Then:
    check, or from that backfill. A new Storefront scope gets a new Storefront
    token: the callback mints one, because the store's old token was minted
    without it, and seals it under the store's own name. If that mint fails
-   the old token keeps serving, without the new scope, and connecting again
-   does not retry it.
+   the old token keeps serving, without the new scope, the callback answers
+   that catalog access needs attention, and the store's health records the
+   token as owed (`storefrontTokenOwedAt`). Connecting again mints it and
+   clears the record.
 
 ---
 
