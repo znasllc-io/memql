@@ -559,3 +559,21 @@ func (f *fakeRegistrationStore) UpdatePermissions(_ context.Context, _, _ string
 	f.permissionUpdates = append(f.permissionUpdates, p)
 	return nil
 }
+
+func TestRegistrationPublishesTheReportedAppCapabilitiesToTheLiveWorker(t *testing.T) {
+	store := &fakeRegistrationStore{}
+	srv := newUpsertTestServer(store, time.Now())
+	register := registerMsg([]string{CapabilityHeadless}, "")
+	register.AppDescriptors = []*memqlv1.AppDescriptor{
+		{Id: AppIdCodex, Harness: HarnessCodexAppServer, InferenceOnly: true, StructuredResult: true},
+	}
+	session, err := srv.admitRegistration(t.Context(), newFakeCockpitStream(), upsertTestIdentity(), register, "127.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.close(nil)
+	descriptor, ok := session.worker.AppDescriptor(AppIdCodex)
+	if !ok || !descriptor.InferenceOnly || !descriptor.StructuredResult || descriptor != store.created[0].AppDescriptors[0] {
+		t.Fatalf("descriptor on live worker disagrees with registered capability: %+v", descriptor)
+	}
+}
