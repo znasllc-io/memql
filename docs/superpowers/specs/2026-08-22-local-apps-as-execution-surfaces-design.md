@@ -1,5 +1,7 @@
 # Local apps as execution surfaces -- Claude Code and Codex on a cockpit machine, with MemQL's tools over MCP
 
+Historical design. The current protocol and worker behavior are documented in [UTCP connection](../../public/operate/utcp-connect.md) and [local Apps](../../public/operate/local-apps.md).
+
 **Date:** 2026-08-22
 **Status:** approved in the 2026-08-22 backlog brainstorm (sub-project H of nine)
 **Owner:** `component/worker` (the protocol), `component/planner` (the executor seam), `integrations/agent/worker`, `dsl/worker`, `dsl/router`, `clients/portal`; the cockpit half in the `memql-cockpit` repository

@@ -9830,7 +9830,7 @@ func RefreshWorkerRegistrationBuild(args RefreshWorkerRegistrationArgs) string {
 	return b.String()
 }
 
-// RegisterSurface -- Register a v1:actions:surface (workbench / computer-use:<machineId> / mcp:<server>) with its served capabilities + availability + failover priority. ownerUserId stamped from actor.userId (owned tier). #1737.
+// RegisterSurface -- Register a v1:actions:surface (workbench / computer-use:<machineId> / utcp:<server>) with its served capabilities + availability + failover priority. ownerUserId stamped from actor.userId (owned tier). #1737.
 //
 // Bound concept: v1:actions:surface (machine-readable: BoundConcepts["registerSurface"] in generated_concepts.go).
 type RegisterSurfaceArgs struct {

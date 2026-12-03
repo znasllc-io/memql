@@ -68,9 +68,9 @@ const (
 	// appTakeoverMaxInputs bounds what is delivered to another machine. The rest stay
 	// in the Library, and the brief says how many.
 	appTakeoverMaxInputs = 64
-	// appMCPActionPrefix starts the step id of a call the MCP node recorded. The machine
+	// appUTCPActionPrefix starts the step id of a call the UTCP node recorded. The machine
 	// never saw those calls, so they are not what its count of actions counts.
-	appMCPActionPrefix = "mcp-"
+	appUTCPActionPrefix = "utcp-"
 	// observationKindToolResult is the observation kind a recorded action is written as.
 	observationKindToolResult = "tool_result"
 )
@@ -83,7 +83,7 @@ type AppWorkAction struct {
 	ExitCode *int
 	IsError  bool
 	Error    string
-	// FromMachine is false for a call the MCP node recorded on another replica.
+	// FromMachine is false for a call the UTCP node recorded on another replica.
 	FromMachine bool
 }
 
@@ -263,7 +263,7 @@ func AppTakeoverInputs(stops []*AppStoppedMidWork, machine string) []string {
 
 // ReadAppWorkJournal reads what a session's recording run says happened, as its owner
 // and past this node's result cache: a replica is reading rows that the machine's holder
-// and, for MCP calls, a different node wrote moments ago.
+// and, for UTCP calls, a different node wrote moments ago.
 func ReadAppWorkJournal(ctx context.Context, exec interface {
 	Execute(context.Context, string) (*ExecuteResult, error)
 }, owner, runId string) ([]AppWorkAction, error) {
@@ -294,7 +294,7 @@ func appWorkJournalFromRows(rows []map[string]any) []AppWorkAction {
 			Tool:        tool,
 			Args:        appWorkArgs(data["args"]),
 			Error:       mapString(data, "error"),
-			FromMachine: !strings.HasPrefix(mapString(data, "appActionId"), appMCPActionPrefix),
+			FromMachine: !strings.HasPrefix(mapString(data, "appActionId"), appUTCPActionPrefix),
 		}
 		action.IsError, _ = data["isError"].(bool)
 		if seq, ok := data["seq"].(float64); ok {
@@ -328,7 +328,7 @@ func appWorkArgs(raw any) string {
 }
 
 // appWorkActionsFromMachine counts the actions the machine reported, which is what its
-// RecordedActions is a count of. The MCP node's own steps are extra, and counting them
+// RecordedActions is a count of. The UTCP node's own steps are extra, and counting them
 // could hide a lost one.
 func appWorkActionsFromMachine(journal []AppWorkAction) int {
 	n := 0

@@ -39,10 +39,6 @@
 # still checked normally.
 # shellcheck disable=SC2034
 
-# GitHub MCP server (remote, HTTP transport).
-AGENTS_MCP_NAME="github"
-AGENTS_MCP_URL="https://api.githubcopilot.com/mcp/"
-
 # Plugin marketplaces: SOURCE is what `marketplace add` takes, NAME is what the
 # marketplace declares in its manifest and what `marketplace list` reports back.
 # They are NOT interchangeable -- the source is a repo slug, the name comes from
@@ -67,7 +63,7 @@ AGENTS_CCPM_LINK="$HOME/.claude/skills/ccpm"
 AGENTS_CCPM_TARGET="$AGENTS_CCPM_SRC/skill/ccpm"
 
 # Files that must never reach a commit.
-AGENTS_GITIGNORE_ENTRIES=".env .mcp.json"
+AGENTS_GITIGNORE_ENTRIES=".env"
 
 # ---------------------------------------------------------------------------
 # Status output
@@ -185,16 +181,6 @@ function json_has_value() {
 # ---------------------------------------------------------------------------
 # State probes -- READ-ONLY. Never mutate. 0 = present, 1 = absent.
 # ---------------------------------------------------------------------------
-
-# probe_mcp tests a single MCP server by name.
-#
-# Deliberately `mcp get` and not `mcp list`: list health-checks EVERY configured
-# server over the network, so it is slow and its exit status reflects unrelated
-# servers. `mcp get <name>` exits 0 when the server is configured and 1 when it
-# is not, which is precisely the question.
-function probe_mcp() {
-    claude mcp get "$1" >/dev/null 2>&1
-}
 
 function probe_marketplace() {
     local name="$1" json

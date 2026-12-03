@@ -13,7 +13,7 @@ component/grpc/voice_agent_handlers.go
 component/language/annotations/registry.go
 component/language/compiler/automation_generator.go
 component/language/parser/parser.go
-component/mcp/tool_surface.go
+component/utcp/tool_surface.go
 component/memql/baseparser/accessor.go
 component/memql/client_tool_invoker.go
 component/memql/cognition_participant_validation.go

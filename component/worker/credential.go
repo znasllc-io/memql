@@ -10,12 +10,12 @@ import (
 	"time"
 )
 
-// credential.go mints the per-run MCP back-channel bearer
+// credential.go mints the per-run UTCP back-channel bearer
 // (memql#4360).
 //
 // WHAT THIS CREDENTIAL IS. A class="service_account" JWT whose `sub`
 // is the OWNING USER's id. That subject choice is the whole security
-// story of D1: the delegated app reads over MCP as that user, so row
+// story of D1: the delegated app reads over UTCP as that user, so row
 // authz applies to it exactly as it does to their browser -- it sees
 // what they could see and nothing more. The service-account
 // interceptor pins the surface to read/query and stamps role=system
@@ -31,7 +31,7 @@ import (
 // implying a revoke exists:
 //
 //   - the lifetime is short and hard-capped at the identity service;
-//   - the cockpit deletes the MCP configuration file at session end,
+//   - the cockpit deletes the UTCP configuration file at session end,
 //     which is where the bearer actually lives;
 //   - a run that outlives its credential is handed a REPLACEMENT
 //     rather than a longer-lived bearer up front, so the window any
@@ -69,7 +69,7 @@ func (c Credential) Expired(now time.Time) bool {
 
 // RenewBefore is how long before expiry a live session is handed a
 // replacement. Generous on purpose: a renewal that lands after the
-// bearer died shows up as the app's MCP calls failing mid-run, which
+// bearer died shows up as the app's UTCP calls failing mid-run, which
 // is far harder to read than an early renewal is to pay for.
 const RenewBefore = 10 * time.Minute
 

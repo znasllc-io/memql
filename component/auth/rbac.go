@@ -22,7 +22,7 @@ type (
 const (
 	RoleOwner Role = "owner"
 	RoleAdmin Role = "admin"
-	// RoleDeveloper is engineering power, not admin power (MCP epic #1529,
+	// RoleDeveloper is engineering power, not admin power (UTCP epic #1529,
 	// Phase 2 #1532): it can author constructs + run inline DSL + write data,
 	// but CANNOT manage users/identities (that stays admin/owner). owner is a
 	// superset of developer; admin gains neither authoring nor inline.
@@ -284,7 +284,7 @@ func CanWrite(u UserContext) bool {
 	return roleHasCapability(u.Role, "create", "data")
 }
 
-// CanAuthor reports whether the user may author DSL constructs (the MCP
+// CanAuthor reports whether the user may author DSL constructs (the UTCP
 // `define` op, Tier 2). Engineering power: owner or developer only -- admin
 // does NOT gain authoring (#1529 §4). E1.5: == the create-on-construct
 // capability.
@@ -292,7 +292,7 @@ func CanAuthor(u UserContext) bool {
 	return roleHasCapability(u.Role, "create", "construct")
 }
 
-// CanRunInline reports whether the user may run ad-hoc inline DSL (the MCP
+// CanRunInline reports whether the user may run ad-hoc inline DSL (the UTCP
 // `query` op + inline definitions, Tier 3). owner or developer only. E1.5: ==
 // the execute-on-construct capability.
 func CanRunInline(u UserContext) bool {

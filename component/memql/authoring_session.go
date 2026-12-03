@@ -1,11 +1,11 @@
 package memql
 
-// authoring_session.go -- session-scoped authoring for the MCP `define` tool
-// (MCP epic memql#1529, Phase 3 #1533; design mcp-server.md §3 Tier 2, §5).
+// authoring_session.go -- session-scoped authoring for the UTCP `define` tool
+// (UTCP epic memql#1529, Phase 3 #1533; design utcp-server.md §3 Tier 2, §5).
 //
 // The durable authoring pipeline (authoring_activation_engine.go and friends)
 // persists a v1:authoring:bundle to the graph and activates it under an owner's
-// envelope -- a heavyweight, reviewable, owner-gated path. MCP Tier 2 wants the
+// envelope -- a heavyweight, reviewable, owner-gated path. UTCP Tier 2 wants the
 // LIGHT counterpart: a developer submits a `.memql` bundle, it is validated and
 // made callable BY NAME for the duration of their session, and nothing touches
 // the shared/durable schema until a separate owner-gated promotion (§5).
@@ -26,7 +26,7 @@ package memql
 //     core construct (the one-way precedence the authoring resolver guarantees).
 //
 // Owner-gated PROMOTION into the durable schema is the separate path
-// (ActivateApprovedBundle); it is wired from the MCP server, not here.
+// (ActivateApprovedBundle); it is wired from the UTCP server, not here.
 
 import (
 	"context"
@@ -200,7 +200,7 @@ func ValidateBundle(bundleSource, origin string) SandboxReport {
 
 // AuthorSessionBundle validates a `.memql` bundle and registers its constructs
 // into the caller-supplied, owner-scoped session registry, NON-DURABLY. It is
-// the engine-free core of the MCP `define` op: split -> Gate-1 validate ->
+// the engine-free core of the UTCP `define` op: split -> Gate-1 validate ->
 // compile function-family constructs -> register. owner is the caller's userId;
 // every construct is keyed to it so one session can never resolve another's.
 //
@@ -583,7 +583,7 @@ func expandSpecReferencesWithOverlay(expr ExpressionNode, overlay map[string]*Sp
 
 // ExecuteAuthored runs a query with the owner's session-authored functions
 // resolvable by name (core-first). It is the execution counterpart to
-// AuthorSessionBundle: the MCP run_query / run_mutation path calls it so a
+// AuthorSessionBundle: the UTCP run_query / run_mutation path calls it so a
 // just-defined construct is callable within the session. The run is stamped
 // with the owner's authz envelope (writer) when ctx carries none, so authored
 // constructs execute under the author's identity -- the per-row authz model
@@ -621,10 +621,10 @@ func (e *MemQLEngine) ExecuteAuthored(ctx context.Context, query, owner string, 
 }
 
 // ExecuteInline runs ad-hoc inline MemQL query text in the most-flexible mode
-// (MCP Tier-3 #1535): it resolves the owner's session-authored constructs by
+// (UTCP Tier-3 #1535): it resolves the owner's session-authored constructs by
 // name (core-first, like ExecuteAuthored) AND lifts the inline-shape
 // pre-rejection (`name := expr`, trailing `@timestamp`/`@latest`). It is the
-// engine entrypoint behind the MCP `query` tool; the server gates it to the
+// engine entrypoint behind the UTCP `query` tool; the server gates it to the
 // inline tier + owner/developer BEFORE calling, so this never relaxes the parser
 // for a non-inline caller. The run is stamped with the owner's writer envelope
 // when ctx carries none.
@@ -668,7 +668,7 @@ func ensureAuthorEnvelope(ctx context.Context, owner string) context.Context {
 // the engine's DURABLE, SHARED registries -- the same registries the sealed core
 // constructs live in -- so it becomes a first-class construct callable by every
 // session for the lifetime of the process. This is the owner-gated promotion
-// (design §5); the MCP server enforces the owner role + authoring tier before
+// (design §5); the UTCP server enforces the owner role + authoring tier before
 // calling it.
 //
 // CORE-FIRST is preserved: a construct whose name a sealed core construct
@@ -686,7 +686,7 @@ func ensureAuthorEnvelope(ctx context.Context, owner string) context.Context {
 // classified (memql#3757) and a breaking change is REFUSED. This entry point
 // takes the strict posture -- no override, and the classified diff discarded --
 // which is the right default for every caller that does not say otherwise (the
-// MCP promote tool reaches the engine through here). The two callers that need
+// UTCP promote tool reaches the engine through here). The two callers that need
 // something else say so explicitly through promoteAuthoredConstructWithGate: the
 // durable wire promote, which can carry an operator's override, and the two
 // REPLAY paths, which must not re-decide a decision already taken.
@@ -817,7 +817,7 @@ func (e *MemQLEngine) promoteAuthoredConstructWithGate(ctx context.Context, gate
 // a previously AUTHOR-PROMOTED construct from the engine's DURABLE, SHARED
 // registries so it is no longer callable by any session for the lifetime of the
 // process (memql#2163). It is the in-process half of the durable DEMOTE; the
-// MCP / gRPC server enforces the owner role before calling it.
+// UTCP / gRPC server enforces the owner role before calling it.
 //
 // SAFETY-CRITICAL: it removes ONLY a construct that was promoted via the
 // authored path. It checks e.promotedAuthored for the (kind:name) key; if the

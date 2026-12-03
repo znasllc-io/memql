@@ -405,10 +405,7 @@ func truncate(s string, n int) string {
 // exactly as an unrecognised app id leaves the entry unlabelled.
 //
 // The word is reported per MACHINE, never inferred from the app id: the
-// cockpit picks codex-app-server only when the binary answers
-// `codex app-server --help`, and falls back to codex-mcp otherwise. Two
-// machines can therefore report different harnesses for the same app, which
-// is a fact about those machines rather than a disagreement.
+// cockpit advertises Codex only when its native app server is available.
 const (
 	// HarnessClaudeHeadless is one `claude -p` process per turn, resumed by
 	// session ref, streaming JSON events.
@@ -416,9 +413,6 @@ const (
 	// HarnessCodexAppServer is `codex app-server`: a JSON-RPC protocol with
 	// thread continuation, structured events and usage.
 	HarnessCodexAppServer = "codex-app-server"
-	// HarnessCodexMCP is `codex mcp-server`'s two tools, the fallback where
-	// the app-server is not available.
-	HarnessCodexMCP = "codex-mcp"
 )
 
 // AppDescriptor is HOW one app on a machine is driven, as that machine
@@ -441,7 +435,7 @@ type AppDescriptor struct {
 // IsKnownHarness reports whether h is a protocol this engine understands.
 func IsKnownHarness(h string) bool {
 	switch strings.TrimSpace(h) {
-	case HarnessClaudeHeadless, HarnessCodexAppServer, HarnessCodexMCP:
+	case HarnessClaudeHeadless, HarnessCodexAppServer:
 		return true
 	}
 	return false
@@ -449,7 +443,7 @@ func IsKnownHarness(h string) bool {
 
 // KnownHarnesses returns the closed harness set, sorted.
 func KnownHarnesses() []string {
-	return []string{HarnessClaudeHeadless, HarnessCodexAppServer, HarnessCodexMCP}
+	return []string{HarnessClaudeHeadless, HarnessCodexAppServer}
 }
 
 // Valid reports whether this descriptor is one the engine can act on: a known

@@ -208,7 +208,7 @@ require (
 	github.com/znasllc-io/memql/component/language/annotations v0.0.0
 	github.com/znasllc-io/memql/component/language/ast v0.0.0
 	github.com/znasllc-io/memql/component/language/dslclause v0.0.0
-	github.com/znasllc-io/memql/component/mcp v0.0.0
+	github.com/znasllc-io/memql/component/utcp v0.0.0
 	github.com/znasllc-io/memql/component/memql v0.0.0
 	github.com/znasllc-io/memql/component/metadata v0.0.0
 	github.com/znasllc-io/memql/component/metrics v0.0.0
@@ -340,7 +340,7 @@ replace github.com/znasllc-io/memql/component/work => ./component/work
 
 replace github.com/znasllc-io/memql/component/worker => ./component/worker
 
-replace github.com/znasllc-io/memql/component/mcp => ./component/mcp
+replace github.com/znasllc-io/memql/component/utcp => ./component/utcp
 
 replace github.com/znasllc-io/memql/component/outbound => ./component/outbound
 

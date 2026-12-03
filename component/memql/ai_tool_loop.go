@@ -16,7 +16,7 @@ import (
 
 // InvokeAIChatWithTools renders the prompt template and runs a bounded tool-calling loop
 // using the resolved provider for the prompt. This is intended for interactive agents
-// (e.g., cognition) where the model may need to call MCP tools/functions on demand.
+// (e.g., cognition) where the model may need to call UTCP tools/functions on demand.
 //
 // If the resolved provider does not support tool calling, this falls back to InvokeAI().
 func (e *MemQLEngine) InvokeAIChatWithTools(ctx context.Context, templateId string, data map[string]any) (string, error) {

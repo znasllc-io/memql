@@ -8,7 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// run3_tool_handlers_test.go guards the tool-surface half of the run-3 MCP QA
+// run3_tool_handlers_test.go guards the tool-surface half of the run-3 UTCP QA
 // fixes (memql#1672): the create tools that used $args string interpolation
 // (which rendered an omitted optional as the literal string "null"/"false")
 // are now typed function handlers that pass the structural args map straight to

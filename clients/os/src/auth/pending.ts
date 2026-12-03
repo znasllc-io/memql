@@ -104,11 +104,11 @@ export function safeReturnTo(value: unknown): string {
 }
 
 /** AuthProvider helper: write verifier+state before the identity redirect. */
-export function rememberPending(verifier: string, state: string): boolean {
+export function rememberPending(verifier: string, state: string, returnTo = DEFAULT_RETURN_TO): boolean {
   return savePending({
     state,
     verifier,
-    returnTo: DEFAULT_RETURN_TO,
+    returnTo: safeReturnTo(returnTo),
     createdAt: Date.now(),
   });
 }

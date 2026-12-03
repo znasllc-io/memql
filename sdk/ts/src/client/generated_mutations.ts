@@ -5275,7 +5275,7 @@ QueryClient.prototype.refreshWorkerRegistration = function (this: QueryClient, a
   return this.executeNamed("refreshWorkerRegistration", buildRefreshWorkerRegistration(args), opts);
 };
 
-/** Register a v1:actions:surface (workbench / computer-use:<machineId> / mcp:<server>) with its served capabilities + availability + failover priority. ownerUserId stamped from actor.userId (owned tier). #1737. */
+/** Register a v1:actions:surface (workbench / computer-use:<machineId> / utcp:<server>) with its served capabilities + availability + failover priority. ownerUserId stamped from actor.userId (owned tier). #1737. */
 // Bound concept: v1:actions:surface (machine-readable: BoundConcepts["registerSurface"] in generated_concepts.ts).
 export interface RegisterSurfaceArgs {
   surfaceId?: string;

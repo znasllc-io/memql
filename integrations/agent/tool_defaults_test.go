@@ -89,8 +89,8 @@ func autoInjectedFieldsByTool(t *testing.T) map[string][]string {
 // stampedByTheirRun are the tools no agent turn stamps, with what does. Each is
 // given only to one kind of run, which hands it whole to an app session and
 // stamps its @autoInjected fields itself, on the handover
-// (common.DelegatedTools.Defaults), where the MCP door puts them back after the
-// anti-forgery strip (component/mcp/delegated_tools.go). Offered on an agent
+// (common.DelegatedTools.Defaults), where the UTCP door puts them back after the
+// anti-forgery strip (component/utcp/delegated_tools.go). Offered on an agent
 // turn instead, the fields are stripped and the tool refuses, which is what
 // they are for: they act only for the run that stamped them.
 //

@@ -119,7 +119,7 @@ tool ensureAgent {
 /// Validate a request.
 @handler(type="function", name="validate")
 @allowedRoles("owner", "admin", "developer", "writer")
-@mcp
+@utcp
 tool validateRequest {
 }
 
@@ -143,7 +143,7 @@ tool mixedTool {
 	}
 	for _, want := range []string{
 		"@requiresAgentRole(\"assistant\")\ntool ensureAgent",
-		"@requiresRank(\"writer\")\n@mcp\ntool validateRequest",
+		"@requiresRank(\"writer\")\n@utcp\ntool validateRequest",
 		// Left as written.
 		"@allowedRoles(\"assistant\", \"system-planner\")\ntool discoverCapabilities",
 		"@allowedRoles(\"assistant\", \"owner\")\ntool mixedTool",

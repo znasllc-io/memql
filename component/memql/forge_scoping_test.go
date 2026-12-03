@@ -17,7 +17,7 @@ import (
 //     right concept (v1:forge:project) -- the slug->id resolver Claude uses
 //     to go from a human project name to a projectId.
 //
-//  2. forgeResolveProject is present in the tool registry, is @mcp-tagged,
+//  2. forgeResolveProject is present in the tool registry, is @utcp-tagged,
 //     and its handler references projectBySlug (wired correctly).
 //
 //  3. projectRequests is bound to v1:forge:request -- confirming the
@@ -108,13 +108,13 @@ func TestForgeProjectScopingAndPartitionIsolation(t *testing.T) {
 
 	// --- 3. forgeResolveProject tool ----------------------------------------
 	//
-	// Must be present, @mcp-tagged, and wired to projectBySlug.
+	// Must be present, @utcp-tagged, and wired to projectBySlug.
 	resolverTool, err := toolReg.Get("forgeResolveProject")
 	if err != nil || resolverTool == nil {
-		t.Fatalf("forgeResolveProject missing from tool registry (err=%v) -- the MCP slug resolver is required for #1792", err)
+		t.Fatalf("forgeResolveProject missing from tool registry (err=%v) -- the UTCP slug resolver is required for #1792", err)
 	}
-	if !resolverTool.MCPExposed {
-		t.Error("forgeResolveProject is not @mcp-tagged -- it would be invisible to Claude via the MCP connector")
+	if !resolverTool.UTCPExposed {
+		t.Error("forgeResolveProject is not @utcp-tagged -- it would be invisible to Claude via the UTCP connector")
 	}
 	if resolverTool.Handler == nil {
 		t.Fatal("forgeResolveProject.Handler is nil -- no handler wired")
@@ -124,6 +124,6 @@ func TestForgeProjectScopingAndPartitionIsolation(t *testing.T) {
 	}
 	// slug must appear in the JSON input schema.
 	if !strings.Contains(string(resolverTool.InputSchema), "slug") {
-		t.Error("forgeResolveProject InputSchema does not contain 'slug' -- the resolver arg is absent from the MCP tool schema")
+		t.Error("forgeResolveProject InputSchema does not contain 'slug' -- the resolver arg is absent from the UTCP tool schema")
 	}
 }

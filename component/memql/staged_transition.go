@@ -162,7 +162,7 @@ package memql
 //
 // enginePromoteRehydrateStore.LoadPromotedBundles prefix-matches the
 // durable-promote bundle prefix against node.GetId(), which over the in-process
-// Execute path is the CANONICAL id (v1:authoring:bundle:mcp-promote-...), so it
+// Execute path is the CANONICAL id (v1:authoring:bundle:utcp-promote-...), so it
 // matches nothing and returns zero bundles. That is a pre-existing defect, older
 // than this epic, filed as memql#4036 and deliberately NOT fixed here -- it
 // changes boot behaviour well beyond this issue.

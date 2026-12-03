@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-// registerFunctionTools generates MCP tools for enabled, non-internal functions and
+// registerFunctionTools generates UTCP tools for enabled, non-internal functions and
 // registers them into the provided ToolRegistry.
 //
 // Behavior:
@@ -31,8 +31,8 @@ func registerFunctionTools(logger *slog.Logger, functions *FunctionRegistry, too
 		if !fn.Enabled {
 			continue
 		}
-		// Builtins are deliberately excluded: the MCP connector surface is
-		// a curated @mcp opt-in on TOOLS. With the Enabled flag honest
+		// Builtins are deliberately excluded: the UTCP connector surface is
+		// a curated @utcp opt-in on TOOLS. With the Enabled flag honest
 		// (#2608), 74 builtins would otherwise flood the generated surface
 		// as an accident of the flag flip.
 		if fn.Type == FunctionTypeBuiltin {

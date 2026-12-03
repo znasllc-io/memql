@@ -147,7 +147,7 @@ func TestServerOnlyCORSGrantMutationRefusesClientOrigin(t *testing.T) {
 	call := &FunctionCallExpression{
 		Name: name,
 		Args: map[string]any{
-			"clientId":        "mcp_selfregistered",
+			"clientId":        "utcp_selfregistered",
 			"corsOriginsJSON": `["https://evil.example"]`,
 		},
 	}

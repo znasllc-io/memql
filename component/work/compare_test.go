@@ -203,7 +203,7 @@ func TestCompareRefusesAnErrorWhereTheRecordingsHadNone(t *testing.T) {
 func notFound() StepObservation { return StepObservation{IsError: boolp(true), ResultType: "string"} }
 
 // The other direction. A step every recording saw FAIL is a step whose failure
-// is part of the procedure, and for an mcp or fetch step the error flag and
+// is part of the procedure, and for an utcp or fetch step the error flag and
 // the result type are all a replay can report. A replay in which the lookup
 // SUCCEEDED has not done what the recordings did: the steps after it would
 // run on a state no recording saw.

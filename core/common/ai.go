@@ -97,7 +97,7 @@ type ChatStructuredUsageProvider interface {
 }
 
 // ToolDefinition is a minimal tool schema used for tool-calling providers.
-// It intentionally mirrors the MCP surface: name + description + JSON Schema input.
+// It intentionally mirrors the UTCP surface: name + description + JSON Schema input.
 type ToolDefinition struct {
 	Name        string
 	Description string

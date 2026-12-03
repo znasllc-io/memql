@@ -22,9 +22,9 @@ package scan
 // # Why go/parser and not go/types
 //
 // Type checking needs a buildable configuration per build tag, and this
-// module has eight (bff, edge, mcp, identity, voice, agent, planner,
+// module has eight (bff, edge, utcp, identity, voice, agent, planner,
 // workbench). Plain parsing reads every file regardless of tags, which
-// is what the registry needs: a var read only under //go:build mcp still
+// is what the registry needs: a var read only under //go:build utcp still
 // has to be registered. A type-checked scan would have to be run eight
 // times and would still miss any combination nobody thought to add.
 //

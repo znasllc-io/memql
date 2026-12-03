@@ -17,7 +17,7 @@
 //
 // The decision is made on the request's Host and nothing else.
 //
-//   - The platform's own hosts (api, identity, mcp, os and vscode under the
+//   - The platform's own hosts (api, identity, utcp, os and vscode under the
 //     domain) get the configured installation name. An absent name gets the
 //     neutral page; only an explicit MemQL name selects the MemQL mark and face.
 //   - Every other host gets a neutral page with no MemQL mark, name, link,
@@ -129,7 +129,7 @@ func (k Kind) String() string {
 }
 
 // ClassifyHost answers KindPlatform for the hosts the front door serves the
-// platform itself at under domain (api, identity, mcp, os, vscode), and KindSite
+// platform itself at under domain (api, identity, utcp, os, vscode), and KindSite
 // for everything else: the bare domain, other subdomains, any other domain, a
 // host nested one label deeper, an address, and every host at all when domain is
 // empty.

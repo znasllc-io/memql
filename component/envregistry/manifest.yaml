@@ -2319,7 +2319,7 @@ variables:
     scope: node
     default: "false"
     optional: true
-    description: "Gates the RFC 7591 dynamic client registration endpoint that lets unknown OAuth clients self-register. DEFAULTS OFF (memql#3719): POST /register is an unauthenticated write endpoint, and under one-cluster-per-customer most clusters route no mcp.<domain> and have no consumer for it. Set true on clusters exposing an MCP surface; the mcp node warns at boot when it serves the remote protocol head without this."
+    description: "Gates the RFC 7591 dynamic client registration endpoint that lets unknown OAuth clients self-register. DEFAULTS OFF (memql#3719): POST /register is an unauthenticated write endpoint, and under one-cluster-per-customer most clusters route no utcp.<domain> and have no consumer for it. Enable when third-party OAuth clients need to register themselves. First-party editors use preconfigured clients."
 
   # ---------------------------------------------------------------------------
   # THE TWO PLAINTEXT ESCAPE HATCHES (memql#3834)
@@ -3342,59 +3342,40 @@ variables:
     optional: true
     description: "DANGEROUS, dev-only. Set to exactly \"1\" and the worker's TLS handshake skips BOTH hostname pinning and chain validation, which is what otherwise stops a handshake against an attacker endpoint holding a valid-but-different certificate from succeeding. The worker carries a long-lived worker token and executes commands on the user's machine, so this is the highest-consequence verification switch in the tree. Every use emits a WARN so an accidental production toggle surfaces in the log shipper. Use MEMQL_WORKER_CA_CERT_FILE for a private CA instead."
 
-  # --- mcp ---
+  # --- utcp ---
 
-  - name: MEMQL_MCP_AUTH_SERVER_URL
-    component: mcp
+  - name: MEMQL_UTCP_AUTH_SERVER_URL
+    component: utcp
     scope: node
     optional: true
-    description: "Public OAuth authorization-server issuer advertised by the MCP HTTP head's Protected Resource Metadata; falls back to MEMQL_IDENTITY_VERIFIER_EXPECTED_ISSUER when unset."
+    description: "Public OAuth authorization-server issuer advertised by the UTCP HTTP head's Protected Resource Metadata; falls back to MEMQL_IDENTITY_VERIFIER_EXPECTED_ISSUER when unset."
 
-  - name: MEMQL_MCP_HTTP_ADDR
-    component: mcp
+  - name: MEMQL_UTCP_HTTP_ADDR
+    component: utcp
     scope: node
     default: ":8090"
     optional: true
-    description: "Bind address for the MCP Streamable HTTP transport listener."
+    description: "Bind address for the UTCP HTTP listener."
 
-  - name: MEMQL_MCP_MODE
-    component: mcp
+  - name: MEMQL_UTCP_MODE
+    component: utcp
     scope: node
     default: "authoring"
     optional: true
-    description: "MCP capability tier (Gate A), one of sealed, authoring, or inline."
+    description: "UTCP capability tier (Gate A), one of sealed, authoring, or inline."
 
-  - name: MEMQL_MCP_PUBLIC_URL
-    component: mcp
+  - name: MEMQL_UTCP_PUBLIC_URL
+    component: utcp
     scope: node
     optional: true
-    description: "Public URL of the MCP resource advertised in OAuth discovery metadata and the 401 WWW-Authenticate hint. Derived from MEMQL_DOMAIN (as https://mcp.<domain>) when unset, set-if-absent, same mechanism as the identity URLs; empty when neither is set."
+    description: "Public URL of the UTCP resource advertised in OAuth discovery metadata and the 401 WWW-Authenticate hint. Derived from MEMQL_DOMAIN (as https://utcp.<domain>) when unset, set-if-absent, same mechanism as the identity URLs; empty when neither is set."
 
-  - name: MEMQL_MCP_ROLE
-    component: mcp
-    scope: node
-    optional: true
-    description: "Cluster role of the person the MCP session acts as, for the per-construct gate (Gate B) and a reflected tool's @requiresRank floor; empty takes the role from the caller's verified token on HTTP, and on stdio leaves the session with no role, which clears no rank floor."
-
-  - name: MEMQL_MCP_TOOL_TIMEOUT
-    component: mcp
+  - name: MEMQL_UTCP_TOOL_TIMEOUT
+    component: utcp
     scope: node
     default: "30s"
     optional: true
-    description: "Per-tools/call engine execution deadline as a Go duration; unset or invalid falls back to the default."
-
-  - name: MEMQL_MCP_TRANSPORT
-    component: mcp
-    scope: node
-    default: "stdio"
-    optional: true
-    description: "MCP transport selector, stdio for a local subprocess or http for the network listener."
-
-  - name: MEMQL_MCP_USER
-    component: mcp
-    scope: node
-    optional: true
-    description: "The person the MCP session acts as: the identity a reflected tool call runs under and the owner session-authored constructs are scoped to. Empty takes the user from the caller's token on HTTP. A stdio session needs it to run a reflected DSL tool: with no identity, tools/list offers none and tools/call refuses every one (memql#5438)."
+    description: "Per-tool engine execution deadline as a Go duration; unset or invalid falls back to the default."
 
   # --- observability ---
 
@@ -3939,7 +3920,7 @@ modules:
     lanes:
       - name: default
         configurableFrom: deployment
-        slots: [MEMQL_MCP_PUBLIC_URL, MEMQL_NODE_BOOTSTRAP_TOKEN, MEMQL_IDENTITY_VERIFIER_BASE_URL]
+        slots: [MEMQL_UTCP_PUBLIC_URL, MEMQL_NODE_BOOTSTRAP_TOKEN, MEMQL_IDENTITY_VERIFIER_BASE_URL]
   # Optional and dismissable (pipelines program design record, D15): nothing needs a
   # pipeline, so the first-run wizard does not walk it and a person may answer "Not now".
   # Hosted by the agent, where the pipeline driver runs. Until the pipelines integration

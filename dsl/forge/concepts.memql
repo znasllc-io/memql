@@ -1,6 +1,6 @@
 // concepts.memql
 //
-// The `forge` namespace -- the company-operating-system bundle: the MCP
+// The `forge` namespace -- the company-operating-system bundle: the UTCP
 // surface a team talks to (through Claude) to run development AND people-ops
 // across MULTIPLE projects/clients, with every request flowing through a
 // role-gated approval pipeline and living forever in the time-series graph.
@@ -92,7 +92,7 @@ concept project {
 // moving through a role-gated approval pipeline. Bug/feature today; HR types
 // (timeOff/checkIn) layer on as just new `type` + pipeline config later.
 // ---------------------------------------------------------------------------
-/// A request a team member submits through Claude -> the forge MCP surface: a bug, feature, or
+/// A request a team member submits through a UTCP client: a bug, feature, or
 /// (later) HR action. Routed by submitterRole through the approval pipeline (submitted ->
 /// needs_validation -> validated -> needs_approval -> approved -> queued). Partition-scoped so
 /// validators/approvers can read it. Every transition is recorded as a v1:forge:requestEvent for a

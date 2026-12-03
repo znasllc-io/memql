@@ -9,7 +9,7 @@
 // minted id into clusters.yaml. That failed on every cluster in its DEFAULT
 // posture, because MEMQL_IDENTITY_OAUTH_DCR_ENABLED defaults to FALSE
 // (memql#3719): /register is an unauthenticated write whose client_name is
-// chosen by the caller, so only clusters that expose MCP to third-party
+// chosen by the caller, so only clusters that expose UTCP to third-party
 // connectors turn it on. Both grants dead-ended -- the browser flow at
 // `https://identity.<domain>/register returned 403: registration_disabled`,
 // and the device fallback at /device/code, which refuses an unregistered

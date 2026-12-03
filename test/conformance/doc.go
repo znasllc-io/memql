@@ -1,12 +1,12 @@
-// Package conformance is the automated MCP conformance suite (memql#1715),
+// Package conformance is the automated UTCP conformance suite (memql#1715),
 // the capstone regression gate for epic #1704.
 //
-// It enumerates the MCP tool surface from the same unified schema source the
+// It enumerates the UTCP tool surface from the same unified schema source the
 // connector consumes (#1713), drives run_query / run_mutation / run_automation
 // against a freshly-seeded engine, and asserts the per-dimension contracts the
 // epic's ten fixes established:
 //
-//   - single MCP schema source of truth, no dropped args (#1713)
+//   - single UTCP schema source of truth, no dropped args (#1713)
 //   - canonical array envelope for 0 / 1 / many query results (#1710)
 //   - partial-update-preserves-siblings for non-create mutations (#1709)
 //   - inclusion/exclusion correctness for filtered queries (#1708)

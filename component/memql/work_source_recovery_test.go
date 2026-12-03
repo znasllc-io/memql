@@ -12,12 +12,12 @@ import (
 	"github.com/znasllc-io/memql/core/common"
 )
 
-func recoveryTestCheckpoint(t *testing.T, callID string, page map[string]any, mcp bool) map[string]any {
+func recoveryTestCheckpoint(t *testing.T, callID string, page map[string]any, utcp bool) map[string]any {
 	t.Helper()
 	args, _ := json.Marshal(map[string]any{"sourceRunId": page["sourceRunId"], "checkpoint": page["checkpoint"], "messageIndex": 1})
 	payload := map[string]any{"matches": []any{page}}
 	var content []byte
-	if mcp {
+	if utcp {
 		value, _ := json.Marshal(map[string]any{"data": []any{map[string]any{"history": map[string]any{"id": "history", "payload": payload}}}})
 		content, _ = json.Marshal(map[string]any{"content": []any{map[string]any{"type": "text", "text": string(value)}}})
 	} else {

@@ -1,45 +1,10 @@
-// Package appsession runs the engine's app sessions on this machine:
-// AppSessionStart / Chunk / Control / End over the worker stream, with
-// the run, open and attach kinds (memql-cockpit#347).
-//
-// WHY A SESSION AND NOT A ToolDispatch. A dispatch carries ONE timeout
-// and returns ONE result. A headless `claude -p` can run for an hour and
-// emits output the whole way, so the shape has to be a stream: start,
-// chunks while it works, control from the server, one end.
-//
-// A SESSION IS A SEQUENCE OF TURNS (memql-cockpit#386, design D2/D7).
-// The run and attach kinds no longer fork an argv and read the terminal;
-// they drive the app through its OWN protocol, via
-// internal/worker/harness, and a `message` control starts the next turn
-// in the conversation the previous one opened. That is what makes a
-// follow-up a continuation rather than a stranger, and what turns three
-// guesses -- what the app said, what it spent, which session to resume --
-// into three facts. The `open` kind is untouched: handing an app to a
-// human is not a harness turn.
-//
-// Three invariants run through the file, each because getting it wrong is
-// silently destructive rather than loudly broken:
-//
-//   - `seq` is monotonic per session and is NEVER renumbered, including
-//     on a retried send. The engine drops out-of-order and duplicate
-//     chunks rather than appending them, because a transcript is a record
-//     and interleaving a replayed chunk corrupts it in a way no later
-//     reader can detect.
-//
-//   - `usage.known=false` when the app reported nothing. The engine
-//     records that as billing "unknown", which is the honest answer; an
-//     estimate would be recorded as measured, in a ledger somebody bills
-//     from.
-//
-//   - the MCP configuration file is deleted on EVERY exit path. It holds
-//     a bearer that cannot be revoked, so deletion is the control rather
-//     than the tidy-up. See mcpconfig.go.
 package appsession
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/znasllc-io/memql/cockpit/internal/worker/utcp"
 	"log/slog"
 	"net/http"
 	"os"
@@ -162,10 +127,7 @@ type SessionReadiness interface {
 
 // Options configures a Manager.
 type Options struct {
-	Logger *slog.Logger
-	// StateDir is the worker's state directory. The MCP write ledger
-	// lives under it, which is what lets a restart sweep what a crash
-	// left behind.
+	Logger   *slog.Logger
 	StateDir string
 	// ClusterURL is the worker's cluster_url; the Library origin is
 	// derived from it.
@@ -279,7 +241,7 @@ func NewManager(opts Options) *Manager {
 	if swept := Sweep(opts.StateDir); swept > 0 {
 		// Worth a line at boot: it means a previous process died with a
 		// live session, and a bearer sat on disk until now.
-		logger.Warn("swept MCP configuration files left by a previous cockpit process",
+		logger.Warn("swept provider configuration files left by a previous cockpit process",
 			"files", swept)
 	}
 	return m
@@ -299,12 +261,13 @@ func (m *Manager) Start(ctx context.Context, sender Sender, start *memqlv1.AppSe
 
 	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	s := &session{
-		id:      id,
-		start:   start,
-		sender:  sender,
-		manager: m,
-		logger:  m.logger.With("session_id", id, "app", start.GetApp(), "kind", start.GetKind()),
-		cancel:  cancel,
+		id:         id,
+		credential: start.GetCredential(),
+		start:      start,
+		sender:     sender,
+		manager:    m,
+		logger:     m.logger.With("session_id", id, "app", start.GetApp(), "kind", start.GetKind()),
+		cancel:     cancel,
 		// From the first moment, so a session refused before it reaches
 		// the app still redacts the End it sends and the log line that
 		// says why.
@@ -401,6 +364,8 @@ func (m *Manager) forget(id string) {
 
 // session is one live app session.
 type session struct {
+	credential string // Latest delegated credential, protected by mu.
+
 	id      string
 	start   *memqlv1.AppSessionStart
 	sender  Sender
@@ -426,7 +391,8 @@ type session struct {
 	redact *redactor
 
 	mu            sync.Mutex
-	mcp           *mcpConfig
+	tools         *utcp.Client
+	provider      *providerConfig
 	library       *Library
 	child         *child
 	cancelReason_ string
@@ -487,9 +453,6 @@ func (s *session) run(ctx context.Context) {
 	}
 	defer func() {
 		if rec := recover(); rec != nil {
-			// A panic here must still delete the MCP config and still
-			// close the session, or the caller waits forever on a run
-			// that is already gone.
 			s.logger.Error("app session panicked", "panic", rec)
 			s.teardown()
 			s.keepWorkspace("the session panicked before its outputs were pushed")
@@ -548,30 +511,33 @@ func (s *session) execute(ctx context.Context) (int, error) {
 		return -1, err
 	}
 
-	var tools []string
-	if !s.start.GetInferenceOnly() {
-		tools, err = preflightMCP(ctx, s.manager.opts.HTTPClient, s.start.GetMcpEndpoint(), s.start.GetCredential())
-	}
-	if err != nil {
-		if cancelled := s.contextFailure(ctx); cancelled != nil {
-			return -1, cancelled
+	var manual *utcp.Client
+	if !s.start.GetInferenceOnly() && s.start.GetKind() != KindOpen {
+		s.mu.Lock()
+		token := s.credential
+		s.mu.Unlock()
+		manual, err = utcp.Discover(ctx, s.manager.opts.HTTPClient, s.start.GetUtcpEndpoint(), token)
+		if err != nil {
+			if stopped := s.contextFailure(ctx); stopped != nil {
+				return -1, stopped
+			}
+			return -1, err
 		}
-		return -1, err
 	}
-	// The MCP configuration first: an app that starts without it reaches
-	// nothing over MCP and reports that as "MemQL's tools are broken".
 	resumeRef := ""
 	if s.start.GetKind() == KindAttach {
 		resumeRef = s.start.GetAppSessionRef()
 	}
-	mcp, err := writeMCPConfig(spec.ID, workspace, s.start.GetMcpEndpoint(),
-		s.start.GetCredential(), s.id, s.manager.opts.StateDir, sessionMCPSettings{ResumeRef: resumeRef, Tools: tools, DenyPaths: s.denyPaths(), InferenceOnly: s.start.GetInferenceOnly()})
+	provider, err := writeProviderConfig(spec.ID, workspace, s.id, s.manager.opts.StateDir, providerSettings{ResumeRef: resumeRef, DenyPaths: s.denyPaths()})
 	if err != nil {
 		return -1, err
 	}
-	config, backup := mcp.paths()
+	config, backup := provider.paths()
 	s.mu.Lock()
-	s.mcp = mcp
+	if manual != nil {
+		manual.Renew(s.credential)
+	}
+	s.tools, s.provider = manual, provider
 	// What the recording may read back from this workspace: never the
 	// session's own scaffolding, which from here on holds the bearer.
 	s.policy = newContentPolicy(workspace, s.redact, filepath.Join(workspace, sessionScaffoldDir), config, backup)
@@ -586,6 +552,7 @@ func (s *session) execute(ctx context.Context) (int, error) {
 	}
 	library := NewLibrary(base, s.start.GetCredential(), s.manager.opts.HTTPClient)
 	s.mu.Lock()
+	library.SetCredential(s.credential)
 	s.library = library
 	s.mu.Unlock()
 
@@ -644,22 +611,6 @@ func (s *session) execute(ctx context.Context) (int, error) {
 	}
 }
 
-// resolveApp checks the app is one this machine will run, and settles
-// WHICH HARNESS drives it here.
-//
-// The harness comes from the Detector's ResolveSpec rather than from the
-// static apps.SpecFor, and that is the whole point: SpecFor carries the
-// FLOOR, the protocol that works on every machine with the binary at
-// all, so trusting it would drive every Codex in the fleet through
-// `codex mcp-server` -- losing usage numbers and structured answers on
-// every machine whose Codex has the app-server. ResolveSpec is also the
-// same answer the registration advertised, so the engine cannot route a
-// protocol here that the session then declines to speak.
-//
-// The order of the three refusals is deliberate: the closed set first
-// (it names the app), then policy (a refusal the operator owns, and no
-// reason to fork a probe for an app this machine will not run), then
-// PATH.
 func (s *session) resolveApp(ctx context.Context) (apps.Spec, error) {
 	id := strings.TrimSpace(s.start.GetApp())
 	if !apps.IsKnownID(id) {
@@ -681,6 +632,9 @@ func (s *session) resolveApp(ctx context.Context) (apps.Spec, error) {
 		// this is the second. Name it, because a LaunchAgent's PATH is
 		// not the operator's shell PATH and that is the usual cause.
 		return apps.Spec{}, fmt.Errorf("app session: %q is allowed here but is not on this worker's PATH", id)
+	}
+	if spec.Harness == "" && s.start.GetKind() != KindOpen {
+		return apps.Spec{}, fmt.Errorf("%s needs a version with the app-server command", id)
 	}
 	return spec, nil
 }
@@ -737,13 +691,6 @@ func (s *session) resolveLevel(spec apps.Spec) (levelPlan, error) {
 	knobs, err := harness.ResolveSessionKnobs(level, table, requested)
 	if err == nil {
 		err = harness.CheckKnobs(spec.Harness, knobs)
-	}
-	// An attach resumes a session rather than starting one, and the Codex
-	// MCP fallback cannot configure a session it resumes. The harness
-	// refuses that too, in Start; asking here is what makes the refusal
-	// come before the bearer and the inputs.
-	if err == nil && s.start.GetKind() == KindAttach {
-		err = harness.CheckResume(spec.Harness, knobs)
 	}
 	if err != nil {
 		return levelPlan{}, fmt.Errorf("app session: %s cannot run at level %q: %w", spec.ID, level, err)
@@ -883,18 +830,12 @@ func (s *session) runTurns(ctx context.Context, spec apps.Spec, workspace, resum
 		return -1, fmt.Errorf("app session: %s: %w", spec.ID, err)
 	}
 
-	// Codex's MCP configuration travels as CODEX_HOME in the
-	// ENVIRONMENT; Claude Code's travels as the --mcp-config PATH. Both
-	// come from the one mcpConfig this session wrote, and both are set
-	// here for whichever harness is driving: getting this wrong is
-	// silent, because an app with no MemQL server configured runs
-	// perfectly well and simply cannot reach a single tool.
 	hspec := harness.Spec{
 		InferenceOnly:  s.start.GetInferenceOnly(),
 		Binary:         spec.Binary,
 		Workspace:      workspace,
-		Env:            s.mcpEnv(),
-		MCPConfigPath:  s.mcpConfigPath(),
+		Env:            s.providerEnv(),
+		Tools:          s.tools,
 		ResponseSchema: startResponseSchema(s.start),
 		ResumeRef:      resumeRef,
 		Level:          plan.level,
@@ -939,7 +880,7 @@ func (s *session) runTurns(ctx context.Context, spec apps.Spec, workspace, resum
 		if err != nil {
 			s.recordStop(res)
 		}
-		if refErr := s.mcp.rememberProviderRef(res.AppSessionRef); refErr != nil {
+		if refErr := s.provider.rememberProviderRef(res.AppSessionRef); refErr != nil {
 			return res.ExitCode, errors.Join(err, refErr)
 		}
 		// The app's REAL status, unnormalised. A harness whose process
@@ -1081,34 +1022,14 @@ func (s *session) denyPaths() []string {
 	return append([]string(nil), s.deny...)
 }
 
-// mcpEnv is the environment the app must run with -- CODEX_HOME for
+// providerEnv is the environment the app must run with -- CODEX_HOME for
 // Codex, nothing for Claude Code.
-func (s *session) mcpEnv() []string {
+func (s *session) providerEnv() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.mcp.Env()
+	return s.provider.Env()
 }
 
-// mcpConfigPath is the file writeMCPConfig laid the bearer down in.
-//
-// It takes the config's OWN lock rather than reading the field directly.
-// Today configPath is written once, before the config is published to
-// the session, so a bare read would be safe -- and would stop being safe
-// the day a layout writes it twice, in a way no test would show.
-func (s *session) mcpConfigPath() string {
-	s.mu.Lock()
-	mcp := s.mcp
-	s.mu.Unlock()
-	if mcp == nil {
-		return ""
-	}
-	mcp.mu.Lock()
-	defer mcp.mu.Unlock()
-	return mcp.configPath
-}
-
-// pump starts the stdout and stderr readers and returns a channel closed
-// when both have drained to EOF.
 func (s *session) pump(c *child, onStdout, onStderr func(string, []byte) error) <-chan struct{} {
 	var wg sync.WaitGroup
 	wg.Add(2)
@@ -1146,7 +1067,7 @@ func (s *session) runOpen(ctx context.Context, spec apps.Spec, workspace string)
 	if openCommand == nil {
 		openCommand = platformOpenCommand
 	}
-	c, note, err := launchOpen(ctx, spec, workspace, s.start.GetPrompt(), s.mcpEnv(), s.mcpConfigPath(), exitFile, openCommand)
+	c, note, err := launchOpen(ctx, spec, workspace, s.start.GetPrompt(), s.providerEnv(), exitFile, openCommand)
 	if err != nil {
 		// Immediately, with a reason, and with no fallback to headless:
 		// the user asked to drive it themselves.
@@ -1199,46 +1120,38 @@ func (s *session) cancelReason(reason string) {
 	}
 }
 
-// renew swaps the bearer in the MCP configuration file and in the
-// Library client.
 func (s *session) renew(credential string) {
 	if strings.TrimSpace(credential) == "" {
 		s.logger.Warn("renew_credential carried no credential; ignoring")
 		return
 	}
 	s.mu.Lock()
-	mcp, library := s.mcp, s.library
+	s.credential = credential
+	if s.tools != nil {
+		s.tools.Renew(credential)
+	}
+	if s.library != nil {
+		s.library.SetCredential(credential)
+	}
 	s.mu.Unlock()
 
 	// Redact the NEW one too, and keep redacting the old: a chunk
 	// already buffered may still carry it.
 	s.redact.add(credential)
-	if library != nil {
-		library.SetCredential(credential)
-	}
-	if mcp != nil {
-		if err := mcp.Renew(credential); err != nil {
-			// Never log the credential, only the failure.
-			s.logger.Error("app session credential renewal failed", "error", err)
-			return
-		}
-	}
 	s.logger.Info("app session credential renewed in place")
 }
 
-// teardown deletes the MCP configuration and stops the process. Every
-// exit path passes through here, including the panic recovery.
 func (s *session) teardown() {
 	s.mu.Lock()
-	mcp, c, transcript := s.mcp, s.child, s.transcript
-	s.mcp = nil
+	provider, c, transcript := s.provider, s.child, s.transcript
+	s.provider, s.tools, s.credential = nil, nil, ""
 	s.mu.Unlock()
 
 	if c != nil {
 		c.terminate()
 	}
-	if mcp != nil {
-		mcp.Remove()
+	if provider != nil {
+		provider.Remove()
 	}
 	if transcript != nil {
 		_ = transcript.Sync()

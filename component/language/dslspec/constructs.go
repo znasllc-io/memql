@@ -167,7 +167,7 @@ func constructCatalog() []Construct {
 		{
 			Keyword:            "action",
 			Category:           CategoryDeclarative,
-			Doc:                "Authored external-side-effect primitive (behavioral-constructs ADR §2.3, construct-invocation ADR Decision 3): performs exactly ONE external capability (shell.* / fs.* / http.* / integration.* / mcp.*) on a surface and never touches the graph. Body is an `args { }` schema plus a SINGLE `capability <verb>(...)` call -- no body{}, no return; the @sideEffect class lives on the capability, not the action. Invoked from an automation as `action <name>(args...)`; replays token-free (fingerprint-verified) on identical input.",
+			Doc:                "Authored external-side-effect primitive (behavioral-constructs ADR §2.3, construct-invocation ADR Decision 3): performs exactly ONE external capability (shell.* / fs.* / http.* / integration.* / utcp.*) on a surface and never touches the graph. Body is an `args { }` schema plus a SINGLE `capability <verb>(...)` call -- no body{}, no return; the @sideEffect class lives on the capability, not the action. Invoked from an automation as `action <name>(args...)`; replays token-free (fingerprint-verified) on identical input.",
 			AnnotationReceiver: "Action",
 			ConceptInSignature: false,
 			Signature:          `<name>`,
@@ -176,7 +176,7 @@ func constructCatalog() []Construct {
 		{
 			Keyword:            "capability",
 			Category:           CategoryDeclarative,
-			Doc:                "Surface-backed external capability verb (construct-invocation ADR Decision 4): declared like a typed, side-effect-classified builtin with NO body. Namespaced/dotted name (fs.* / shell.* / http.* / integration.* / mcp.*). @sideEffect(\"read\"|\"write\"|\"exec\") -- the UNSPOOFABLE risk class -- lives HERE, not on the action that invokes it (ADR §7). Imported at the verb level (`use capabilities.<ns>.{ verb }`) and called via `capability verb(args)`. Body: an optional args{} input schema.",
+			Doc:                "Surface-backed external capability verb (construct-invocation ADR Decision 4): declared like a typed, side-effect-classified builtin with NO body. Namespaced/dotted name (fs.* / shell.* / http.* / integration.* / utcp.*). @sideEffect(\"read\"|\"write\"|\"exec\") -- the UNSPOOFABLE risk class -- lives HERE, not on the action that invokes it (ADR §7). Imported at the verb level (`use capabilities.<ns>.{ verb }`) and called via `capability verb(args)`. Body: an optional args{} input schema.",
 			AnnotationReceiver: "Capability",
 			ConceptInSignature: false,
 			Signature:          `<dotted-name>`,

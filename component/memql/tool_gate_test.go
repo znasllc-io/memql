@@ -21,10 +21,10 @@ func agentFor(agentRole, personRole string) context.Context {
 	return WithActingAgentRole(ctx, agentRole)
 }
 
-// personOverMCP is an authenticated person calling over MCP.
-func personOverMCP(role string) context.Context {
+// personOverUTCP is an authenticated person calling over UTCP.
+func personOverUTCP(role string) context.Context {
 	ctx := auth.ContextWithAccess(context.Background(), &auth.AccessContext{UserId: "v1:identity:user:u1", Role: auth.Role(role)})
-	return WithMCPHumanCaller(ctx, role)
+	return WithUTCPHumanCaller(ctx, role)
 }
 
 func TestToolCallerFromContextNamesTheTwoKinds(t *testing.T) {
@@ -36,11 +36,11 @@ func TestToolCallerFromContextNamesTheTwoKinds(t *testing.T) {
 		{"nothing stamped", context.Background(), ToolCaller{}},
 		{"an agent", WithActingAgentRole(context.Background(), "assistant"),
 			ToolCaller{Kind: ToolCallerAgent, AgentRole: "assistant", LegacyRole: "assistant"}},
-		{"a person over MCP", WithMCPHumanCaller(context.Background(), "owner"),
-			ToolCaller{Kind: ToolCallerMCPHuman, LegacyRole: "owner"}},
-		// An agent loop started inside an MCP call stamps its own agent, and
+		{"a person over UTCP", WithUTCPHumanCaller(context.Background(), "owner"),
+			ToolCaller{Kind: ToolCallerUTCPHuman, LegacyRole: "owner"}},
+		// An agent loop started inside an UTCP call stamps its own agent, and
 		// it is that agent calling.
-		{"an agent inside an MCP call", WithActingAgentRole(WithMCPHumanCaller(context.Background(), "owner"), "specialist"),
+		{"an agent inside an UTCP call", WithActingAgentRole(WithUTCPHumanCaller(context.Background(), "owner"), "specialist"),
 			ToolCaller{Kind: ToolCallerAgent, AgentRole: "specialist", LegacyRole: "specialist"}},
 		{"an empty agent role is no agent", WithActingAgentRole(context.Background(), "  "), ToolCaller{}},
 	}
@@ -53,7 +53,7 @@ func TestToolCallerFromContextNamesTheTwoKinds(t *testing.T) {
 
 // TestToolCallRefusalAppliesEachGateToItsOwnAxis is the matrix: which agent is
 // calling decides @requiresAgentRole, the person the call is for decides
-// @requiresRank, and a person over MCP is never an agent kind.
+// @requiresRank, and a person over UTCP is never an agent kind.
 func TestToolCallRefusalAppliesEachGateToItsOwnAxis(t *testing.T) {
 	eng := newQuietEngine(t)
 	assistantOnly := &Tool{Name: "delegateGoal", RequiresAgentRole: []string{"assistant"}}
@@ -72,26 +72,26 @@ func TestToolCallRefusalAppliesEachGateToItsOwnAxis(t *testing.T) {
 		{"assistant calls an assistant tool", agentFor("assistant", "reader"), assistantOnly, ""},
 		{"specialist calls an assistant tool", agentFor("specialist", "owner"), assistantOnly, `not allowed for caller role "specialist"`},
 		{"specialist calls an any-agent tool", agentFor("specialist", "reader"), anyAgent, ""},
-		{"a person over MCP is not an agent kind", personOverMCP("owner"), anyAgent, "a person calling over MCP is not an agent"},
-		// The old MCP surface stamped a person's role as the acting agent's, so
+		{"a person over UTCP is not an agent kind", personOverUTCP("owner"), anyAgent, "a person calling over UTCP is not an agent"},
+		// The old UTCP surface stamped a person's role as the acting agent's, so
 		// a role string that happened to read "assistant" passed an
 		// assistant-only gate. A person is not an agent however it is spelled.
-		{"a person whose role string reads like an agent kind", personOverMCP("assistant"), assistantOnly, "a person calling over MCP is not an agent"},
+		{"a person whose role string reads like an agent kind", personOverUTCP("assistant"), assistantOnly, "a person calling over UTCP is not an agent"},
 
 		// @requiresRank: the PERSON the call is for, whoever is calling.
-		{"owner over MCP clears a writer floor", personOverMCP("owner"), writerFloor, ""},
-		{"writer over MCP clears a writer floor", personOverMCP("writer"), writerFloor, ""},
-		{"reader over MCP is below a writer floor", personOverMCP("reader"), writerFloor, `requires the "writer" role or above`},
+		{"owner over UTCP clears a writer floor", personOverUTCP("owner"), writerFloor, ""},
+		{"writer over UTCP clears a writer floor", personOverUTCP("writer"), writerFloor, ""},
+		{"reader over UTCP is below a writer floor", personOverUTCP("reader"), writerFloor, `requires the "writer" role or above`},
 		{"an agent acting for a writer is below a developer floor", agentFor("assistant", "writer"), developerFloor, `requires the "developer" role or above`},
 		{"an agent acting for a developer clears it", agentFor("assistant", "developer"), developerFloor, ""},
 		{"an agent's own kind does not rank", WithActingAgentRole(context.Background(), "assistant"), writerFloor, "carries no caller identity"},
 
 		// The caller-kind rule itself.
 		{"an agent calls an ungated tool", agentFor("specialist", "reader"), ungated, ""},
-		{"a person over MCP calls an ungated tool", personOverMCP("reader"), ungated, ""},
+		{"a person over UTCP calls an ungated tool", personOverUTCP("reader"), ungated, ""},
 		{"nobody is calling", context.Background(), ungated, "tools are agent-only"},
-		{"a person over MCP with no identity", WithMCPHumanCaller(context.Background(), "owner"), ungated, "no authenticated identity"},
-		{"an anonymous actor is no identity", WithMCPHumanCaller(auth.ContextWithAccess(context.Background(), auth.AnonymousActor()), "reader"), ungated, "no authenticated identity"},
+		{"a person over UTCP with no identity", WithUTCPHumanCaller(context.Background(), "owner"), ungated, "no authenticated identity"},
+		{"an anonymous actor is no identity", WithUTCPHumanCaller(auth.ContextWithAccess(context.Background(), auth.AnonymousActor()), "reader"), ungated, "no authenticated identity"},
 	}
 	for _, tc := range cases {
 		err := eng.ToolCallRefusal(tc.ctx, tc.tool)
@@ -115,7 +115,7 @@ func TestToolCallRefusalAppliesEachGateToItsOwnAxis(t *testing.T) {
 
 // TestDeprecatedAllowedRolesKeepsItsBehaviourInItsWindow: @allowedRoles still
 // compares ONE string -- the agent's role for an agent, the person's cluster
-// role over MCP -- so the tools that used it keep working until they migrate.
+// role over UTCP -- so the tools that used it keep working until they migrate.
 func TestDeprecatedAllowedRolesKeepsItsBehaviourInItsWindow(t *testing.T) {
 	eng := newQuietEngine(t)
 	agentKinds := &Tool{Name: "agentKinds", AllowedRoles: []string{"assistant"}}
@@ -130,15 +130,15 @@ func TestDeprecatedAllowedRolesKeepsItsBehaviourInItsWindow(t *testing.T) {
 	}{
 		{"assistant agent, agent-kind list", agentFor("assistant", "reader"), agentKinds, true},
 		{"specialist agent, agent-kind list", agentFor("specialist", "reader"), agentKinds, false},
-		{"owner over MCP, human-role list", personOverMCP("owner"), humanRoles, true},
-		{"writer over MCP, human-role list", personOverMCP("writer"), humanRoles, false},
+		{"owner over UTCP, human-role list", personOverUTCP("owner"), humanRoles, true},
+		{"writer over UTCP, human-role list", personOverUTCP("writer"), humanRoles, false},
 		// The list is compared as a string, which is why the form is leaving:
 		// a person whose role were spelled "assistant" would pass it.
 		{"an agent kind in a human-role list", agentFor("assistant", "owner"), humanRoles, false},
 		// A person with NO role was refused outright before (the surface
 		// stamped nothing), so the "" -> specialist default must not admit
 		// them now.
-		{"a person over MCP with no role", personOverMCP(""), specialistDefault, false},
+		{"a person over UTCP with no role", personOverUTCP(""), specialistDefault, false},
 	} {
 		err := eng.ToolCallRefusal(tc.ctx, tc.tool)
 		if (err == nil) != tc.admit {
@@ -165,15 +165,15 @@ func TestAToolIsListedExactlyWhenItIsCallable(t *testing.T) {
 		"assistant for reader":  agentFor("assistant", "reader"),
 		"specialist for owner":  agentFor("specialist", "owner"),
 		"specialist for writer": agentFor("specialist", "writer"),
-		"owner over MCP":        personOverMCP("owner"),
-		"writer over MCP":       personOverMCP("writer"),
-		"reader over MCP":       personOverMCP("reader"),
-		"assistant over MCP (a person whose role string is an agent kind)": personOverMCP("assistant"),
-		// A person over MCP with NO identity is refused every call, so they
+		"owner over UTCP":        personOverUTCP("owner"),
+		"writer over UTCP":       personOverUTCP("writer"),
+		"reader over UTCP":       personOverUTCP("reader"),
+		"assistant over UTCP (a person whose role string is an agent kind)": personOverUTCP("assistant"),
+		// A person over UTCP with NO identity is refused every call, so they
 		// are offered no tool either -- the ungated one included (memql#5438).
-		"a person over MCP with no identity":  WithMCPHumanCaller(context.Background(), "owner"),
-		"an anonymous person over MCP":        WithMCPHumanCaller(auth.ContextWithAccess(context.Background(), auth.AnonymousActor()), "reader"),
-		"a person over MCP with a blank user": WithMCPHumanCaller(auth.ContextWithAccess(context.Background(), &auth.AccessContext{Role: auth.RoleOwner}), "owner"),
+		"a person over UTCP with no identity":  WithUTCPHumanCaller(context.Background(), "owner"),
+		"an anonymous person over UTCP":        WithUTCPHumanCaller(auth.ContextWithAccess(context.Background(), auth.AnonymousActor()), "reader"),
+		"a person over UTCP with a blank user": WithUTCPHumanCaller(auth.ContextWithAccess(context.Background(), &auth.AccessContext{Role: auth.RoleOwner}), "owner"),
 	}
 	for name, ctx := range callers {
 		for _, tool := range tools {
@@ -187,7 +187,7 @@ func TestAToolIsListedExactlyWhenItIsCallable(t *testing.T) {
 }
 
 // TestExecuteToolEnforcesTheGatesBeforeAnyHandler: the gate is ExecuteTool's,
-// so every path that calls a tool -- an agent loop, CallToolMsg, MCP
+// so every path that calls a tool -- an agent loop, CallToolMsg, UTCP
 // tools/call, the engine's own tool loop -- is held to it. The tool has no
 // handler, so an admitted call answers "no handler" and a refused one never
 // gets that far.
@@ -195,9 +195,9 @@ func TestExecuteToolEnforcesTheGatesBeforeAnyHandler(t *testing.T) {
 	eng := newQuietEngine(t)
 	tool := &Tool{Name: "assistantOnlyNoHandler", RequiresAgentRole: []string{"assistant"}}
 
-	if _, err := eng.ExecuteTool(personOverMCP("owner"), tool, nil); err == nil ||
-		!strings.Contains(err.Error(), "a person calling over MCP is not an agent") {
-		t.Fatalf("a person over MCP reached an agent-kind tool: %v", err)
+	if _, err := eng.ExecuteTool(personOverUTCP("owner"), tool, nil); err == nil ||
+		!strings.Contains(err.Error(), "a person calling over UTCP is not an agent") {
+		t.Fatalf("a person over UTCP reached an agent-kind tool: %v", err)
 	}
 	if _, err := eng.ExecuteTool(agentFor("specialist", "owner"), tool, nil); err == nil {
 		t.Fatal("a specialist reached an assistant-only tool")
@@ -217,11 +217,11 @@ func TestExecuteToolEnforcesTheGatesBeforeAnyHandler(t *testing.T) {
 func TestAnUnresolvableToolFloorRefusesEveryone(t *testing.T) {
 	eng := newQuietEngine(t)
 	tool := &Tool{Name: "typoFloor", RequiresRank: "superuser"}
-	err := eng.ToolCallRefusal(personOverMCP("owner"), tool)
+	err := eng.ToolCallRefusal(personOverUTCP("owner"), tool)
 	if err == nil || !strings.Contains(err.Error(), "names no role") {
 		t.Fatalf("an unresolvable floor admitted the owner: %v", err)
 	}
-	if eng.ToolListed(personOverMCP("owner"), tool) {
+	if eng.ToolListed(personOverUTCP("owner"), tool) {
 		t.Fatal("an unresolvable floor listed the tool")
 	}
 }
@@ -231,7 +231,7 @@ func TestAnUnresolvableToolFloorRefusesEveryone(t *testing.T) {
 // refuseBelowRequiredRank's error, which must survive the wrap.
 func TestToolGateRefusalsAreNotSentinelErrors(t *testing.T) {
 	eng := newQuietEngine(t)
-	err := eng.ToolCallRefusal(personOverMCP("reader"), &Tool{Name: "x", RequiresRank: "admin"})
+	err := eng.ToolCallRefusal(personOverUTCP("reader"), &Tool{Name: "x", RequiresRank: "admin"})
 	if err == nil || errors.Unwrap(err) == nil {
 		t.Fatalf("the rank refusal should wrap the floor's own refusal, got %v", err)
 	}

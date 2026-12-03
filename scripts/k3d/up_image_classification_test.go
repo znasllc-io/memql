@@ -46,7 +46,7 @@ var engineNodeImages = map[string]bool{
 	"memql-agent":     true,
 	"memql-planner":   true,
 	"memql-workbench": true,
-	"memql-mcp":       true,
+	"memql-utcp":       true,
 	"memql-edge":      true,
 }
 

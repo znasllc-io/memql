@@ -49,10 +49,10 @@ numbers an entry / client install actually wants:
 |---|---|---|
 | Database | `cnpg-db/presets/top` | `cnpg-db/presets/entry` (1 instance, 32+32 GiB) |
 | Mesh replicas | 2 | 1 |
-| MCP | 2 | replicas 0 |
+| UTCP | 2 | replicas 0 |
 
-`mcp` is first-class replicas 0, with no pin at all -- not an all-zeros
-MCP digest, which was a fail-closed placeholder for a running pin.
+`utcp` is first-class replicas 0, with no pin at all -- not an all-zeros
+UTCP digest, which was a fail-closed placeholder for a running pin.
 
 ## Domain and hosts
 
@@ -74,10 +74,10 @@ company apex at AKS.** The cluster domain is the install's
 | sites (os) | `os.$MEMQL_DOMAIN` | the platform's own site; its own exact rule and SAN (memql#4224) |
 | sites (wildcard) | `*.$MEMQL_DOMAIN` | every other site; certified by `memql-wildcard-tls` over DNS-01 (memql#4347) |
 | sites (apex) | `$MEMQL_DOMAIN` | same edge Service |
-| mcp | `mcp.$MEMQL_DOMAIN` | exists in the generator; **leave it dark** |
+| utcp | `utcp.$MEMQL_DOMAIN` | exists in the generator; **leave it dark** |
 
-The MCP host is part of the closed role set. The overlay already sets
-`mcp` replicas to 0. Do not publish it, do not send clients there.
+The UTCP host is part of the closed role set. The overlay already sets
+`utcp` replicas to 0. Do not publish it, do not send clients there.
 
 ## DNS and certificates
 
@@ -99,7 +99,7 @@ because that is how the DNS-01 challenge is answered.
 
 | Certificate | Issuer | Names |
 |---|---|---|
-| `memql-front-door-tls` | `letsencrypt-prod` (HTTP-01) | `api.`, `identity.`, `mcp.`, `os.`, the apex |
+| `memql-front-door-tls` | `letsencrypt-prod` (HTTP-01) | `api.`, `identity.`, `utcp.`, `os.`, the apex |
 | `memql-wildcard-tls` | `letsencrypt-dns01` (DNS-01, Azure DNS) | `*.$MEMQL_DOMAIN`, the apex |
 
 - **Do not add a `*.$MEMQL_DOMAIN` dnsName to `memql-front-door-tls`.** ACME
@@ -222,13 +222,13 @@ with the committed default. Install-time patches repoint every host
 the generator emitted, plus the `memql-domain` ConfigMap:
 
 - Certificate `memql-front-door-tls` `spec.dnsNames` → `api.$MEMQL_DOMAIN`,
-  `identity.$MEMQL_DOMAIN`, `mcp.$MEMQL_DOMAIN`, `os.$MEMQL_DOMAIN`,
+  `identity.$MEMQL_DOMAIN`, `utcp.$MEMQL_DOMAIN`, `os.$MEMQL_DOMAIN`,
   `$MEMQL_DOMAIN` -- five entries in that order (`/spec/dnsNames/0` ..
   `/spec/dnsNames/4`), never a wildcard
 - Ingress `api-front-door` and `api-front-door-grpc` → `api.$MEMQL_DOMAIN`
   (`/spec/rules/0/host` and `/spec/tls/0/hosts/0`)
 - Ingress `identity-front-door` → `identity.$MEMQL_DOMAIN` (same two pointers)
-- Ingress `mcp-front-door` → `mcp.$MEMQL_DOMAIN` (same two pointers; dark,
+- Ingress `utcp-front-door` → `utcp.$MEMQL_DOMAIN` (same two pointers; dark,
   still patch the name so it cannot drift)
 - Ingress `os-front-door` → `os.$MEMQL_DOMAIN` (same two pointers)
 - Ingress `edge-front-door` → `/spec/rules/0/host` = `*.$MEMQL_DOMAIN`,
@@ -287,7 +287,7 @@ kustomize refuses a sibling path (load restrictor).
    was about, on every exact host:
 
 ```bash
-for h in identity api os mcp; do
+for h in identity api os utcp; do
   openssl s_client -servername "$h.$MEMQL_DOMAIN" -connect "$h.$MEMQL_DOMAIN:443" </dev/null 2>/dev/null \
     | openssl x509 -noout -issuer -subject
 done
@@ -315,7 +315,7 @@ scripts/install/verify-frontdoor.sh --hosts api.$MEMQL_DOMAIN,identity.$MEMQL_DO
 ```
 
 That script establishes dns / tls / grpc / precedence for `api.` and
-`identity.` only. `mcp.` is inconclusive by design (it does not serve
+`identity.` only. `utcp.` is inconclusive by design (it does not serve
 `/healthz` on the front-door port). The OS shell and the apex are served by
 the edge by design -- the shell's exact rule and the apex rule point at
 the same Service the wildcard does -- so there is no exact-host

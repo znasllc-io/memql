@@ -11,7 +11,7 @@ import (
 )
 
 func TestReconcilerMeshAbsenceRequiresDirectDiscoveryAuthority(t *testing.T) {
-	for _, role := range []string{"bff", "agent", "planner", "identity", "workbench", "edge", "mcp", " AGENT ", "unknown"} {
+	for _, role := range []string{"bff", "agent", "planner", "identity", "workbench", "edge", "utcp", " AGENT ", "unknown"} {
 		for _, superseded := range []bool{false, true} {
 			name := role
 			if superseded {

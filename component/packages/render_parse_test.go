@@ -283,7 +283,7 @@ func argNames(fn *memqlengine.Function) string {
 
 // TestRenderedArgumentsAreDeclared is the half resolution does NOT cover.
 // validateFunctionArgs iterates DECLARED fields and rejectUnknownArgs is gated
-// behind the MCP boundary, so an argument this package invents is silently
+// behind the UTCP boundary, so an argument this package invents is silently
 // DROPPED rather than refused -- which is how revokeAuthSession came to be
 // called with seven arguments against a two-argument declaration for its whole
 // life (memql#4258).
@@ -326,7 +326,7 @@ func TestRenderedArgumentsAreDeclared(t *testing.T) {
 			checked++
 			if !declared[arg] {
 				t.Errorf("%s is called with %q, which it does not declare. It is not refused -- "+
-					"rejectUnknownArgs is gated behind the MCP boundary -- so the value is "+
+					"rejectUnknownArgs is gated behind the UTCP boundary -- so the value is "+
 					"silently discarded and the row never receives it (memql#3626, memql#4258).",
 					name, arg)
 			}

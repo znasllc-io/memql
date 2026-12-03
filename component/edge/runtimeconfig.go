@@ -78,7 +78,7 @@ type RuntimeConfig struct {
 	// server-side on whatever stream it dials.
 	AuthEnabled bool `json:"authEnabled"`
 	// Domain is the cluster's configured MEMQL_DOMAIN -- the value every
-	// role host (api., identity., mcp.) is derived from (memql#3767). Served
+	// role host (api., identity., utcp.) is derived from (memql#3767). Served
 	// so a client can compose an address that names THIS cluster (the
 	// portal's "open in VS Code" link carries it as the cluster key) without
 	// reverse-engineering it from identityUrl. Empty, never omitted, when

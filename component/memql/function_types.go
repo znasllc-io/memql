@@ -218,11 +218,11 @@ type Function struct {
 	// Audit indicates all calls should be logged (mutations only)
 	Audit bool
 
-	// MCPPromoted indicates the construct carries @mcp: it is promoted into its
-	// own first-class MCP tool (queries / mutations) rather than only being
+	// UTCPPromoted indicates the construct carries @utcp: it is promoted into its
+	// own first-class UTCP tool (queries / mutations) rather than only being
 	// reachable through the generic run_query / run_mutation dispatchers.
 	// (epic memql#1529 Phase 4 #1534)
-	MCPPromoted bool
+	UTCPPromoted bool
 
 	// LatestMode marks a query whose `asOf latest` clause reads the live
 	// tip of the append-only stream, so its result is CLOCK-DEPENDENT
@@ -288,7 +288,7 @@ func (f *Function) clone() *Function {
 		// is the exact failure this seam was built to end.
 		ShopperFormExtension: f.ShopperFormExtension,
 		CacheTTL:             f.CacheTTL,
-		MCPPromoted:          f.MCPPromoted,
+		UTCPPromoted:          f.UTCPPromoted,
 		LatestMode:           f.LatestMode,
 		// LISTED BECAUSE THE REGISTRY HANDS OUT CLONES, as the notes above
 		// say: a gate that parsed, validated and then vanished from the

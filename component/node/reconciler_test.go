@@ -270,7 +270,7 @@ func TestBareNodeID(t *testing.T) {
 // agents outside that view. Exercise the production factory and retirement
 // path, with a BFF control that must still retire a truly absent node.
 func TestTopologyReconcilerAuthorityRequiresFullBFFView(t *testing.T) {
-	for _, role := range []NodeType{NodeTypeIdentity, NodeTypeAgent, NodeTypePlanner, NodeTypeWorkbench, NodeTypeMCP, NodeTypeEdge, "", NodeTypeBFF} {
+	for _, role := range []NodeType{NodeTypeIdentity, NodeTypeAgent, NodeTypePlanner, NodeTypeWorkbench, NodeTypeUTCP, NodeTypeEdge, "", NodeTypeBFF} {
 		t.Run(string(role), func(t *testing.T) {
 			clock := time.Date(2026, 9, 9, 5, 28, 0, 0, time.UTC)
 			self := &Identity{ID: "authority", Type: role}

@@ -178,7 +178,7 @@ func TestDeviceApproval_RefusesUnknownRole(t *testing.T) {
 func TestDeviceApproval_NonFlooredClientIsUnaffected(t *testing.T) {
 	// A statically-configured or self-registered client -- anything that is
 	// not a built-in declaring a floor -- keeps behaving exactly as before.
-	s, adapter, audit, token := newRoleFloorDeviceServer(t, "mcp_abc123", "reader")
+	s, adapter, audit, token := newRoleFloorDeviceServer(t, "utcp_abc123", "reader")
 	rec := approveRoleFloorDevice(s, token)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200; body=%s", rec.Code, rec.Body.String())

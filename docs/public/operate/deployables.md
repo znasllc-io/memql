@@ -584,7 +584,7 @@ derivation the OS host uses).
 - It must not be reserved.
 
 **The reserved set is derived, not listed.** It is `frontdoor.Roles()` (`api`,
-`identity`, `mcp`) plus `frontdoor.PlatformSites()` (`os`, `vscode`), plus the
+`identity`, `utcp`) plus `frontdoor.PlatformSites()` (`os`, `vscode`), plus the
 six held labels in `squatReservedSiteLabels`
 (`component/memql/platform_site_hostname_policy.go`). Deriving it means a new
 role or platform site can never become claimable by forgetting to add it here.

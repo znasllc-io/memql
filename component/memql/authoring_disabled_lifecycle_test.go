@@ -24,7 +24,7 @@ import (
 
 const sessionDisabledSpecSrc = `@disabled
 @description("session spec, deliberately disabled")
-spec actorEnvelope mcpDisabledSpec = actor => actor.role == "admin"`
+spec actorEnvelope utcpDisabledSpec = actor => actor.role == "admin"`
 
 const sessionDisabledCapSrc = `@disabled
 @sideEffect("read")
@@ -44,7 +44,7 @@ func TestPromoteAuthoredConstruct_DisabledSpec_ActionableMessage(t *testing.T) {
 	if _, err := AuthorSessionBundle(reg, "owner-1", sessionDisabledSpecSrc, "authoring/concepts.memql"); err != nil {
 		t.Fatalf("author @disabled session spec (Gate-1 must pass an intentional disable): %v", err)
 	}
-	c, ok := reg.Lookup("owner-1", "spec", "mcpDisabledSpec")
+	c, ok := reg.Lookup("owner-1", "spec", "utcpDisabledSpec")
 	if !ok {
 		t.Fatal("@disabled session spec not registered as session metadata")
 	}
@@ -59,7 +59,7 @@ func TestPromoteAuthoredConstruct_DisabledSpec_ActionableMessage(t *testing.T) {
 	if strings.Contains(err.Error(), "not compiled") {
 		t.Errorf("refusal claims a compile failure for an intentional disable: %v", err)
 	}
-	if _, ok := e.specs.Lookup("mcpDisabledSpec"); ok {
+	if _, ok := e.specs.Lookup("utcpDisabledSpec"); ok {
 		t.Error("a refused promote must register nothing")
 	}
 }
@@ -73,7 +73,7 @@ func TestPromoteConstructDurable_DisabledSpec_NothingPersisted(t *testing.T) {
 	if _, err := AuthorSessionBundle(reg, "owner-1", sessionDisabledSpecSrc, "authoring/concepts.memql"); err != nil {
 		t.Fatalf("author @disabled session spec: %v", err)
 	}
-	c, _ := reg.Lookup("owner-1", "spec", "mcpDisabledSpec")
+	c, _ := reg.Lookup("owner-1", "spec", "utcpDisabledSpec")
 
 	store := &fakePromoteStore{}
 	err := e.promoteConstructDurableWithStore(context.Background(), store, nil, "owner-1", c)
@@ -119,7 +119,7 @@ func TestRehydrate_DisabledStoredSpec_SkipsWithoutQuarantine(t *testing.T) {
 		constructs: map[string][]AuthoringConstructRow{
 			durablePromoteBundlePrefix + "b1": {{
 				Id: "c1", OwnerUserId: "owner-1", BundleId: durablePromoteBundlePrefix + "b1",
-				Kind: "spec", Name: "mcpDisabledSpec", Source: sessionDisabledSpecSrc,
+				Kind: "spec", Name: "utcpDisabledSpec", Source: sessionDisabledSpecSrc,
 			}},
 		},
 	}
@@ -140,10 +140,10 @@ func TestRehydrate_DisabledStoredSpec_SkipsWithoutQuarantine(t *testing.T) {
 	if len(e.loadReport.Quarantined) != 0 {
 		t.Errorf("intentional disable leaked into the quarantine channel: %+v", e.loadReport.Quarantined)
 	}
-	if !e.specs.IsDisabled("mcpDisabledSpec") {
+	if !e.specs.IsDisabled("utcpDisabledSpec") {
 		t.Error("re-hydration must reserve the @disabled name (resurrection guard)")
 	}
-	if _, ok := e.specs.Lookup("mcpDisabledSpec"); ok {
+	if _, ok := e.specs.Lookup("utcpDisabledSpec"); ok {
 		t.Error("a @disabled row must not register into the shared registry")
 	}
 }
@@ -175,7 +175,7 @@ func TestSandboxCompile_DisabledCapability_NamesTheState(t *testing.T) {
 }
 
 const sessionCorrectedSpecSrc = `@description("session spec, re-enabled")
-spec actorEnvelope mcpDisabledSpec = actor => actor.role == "admin"`
+spec actorEnvelope utcpDisabledSpec = actor => actor.role == "admin"`
 
 // TestRehydrateBundle_DisabledStoredSpec_SkipsWithoutFailed: the LIVE
 // propagation walk (the authoring.promote broadcast path peer replicas run)
@@ -191,7 +191,7 @@ func TestRehydrateBundle_DisabledStoredSpec_SkipsWithoutFailed(t *testing.T) {
 		constructs: map[string][]AuthoringConstructRow{
 			bundleId: {{
 				Id: "c1", OwnerUserId: "owner-1", BundleId: bundleId,
-				Kind: "spec", Name: "mcpDisabledSpec", Source: sessionDisabledSpecSrc,
+				Kind: "spec", Name: "utcpDisabledSpec", Source: sessionDisabledSpecSrc,
 			}},
 		},
 	}
@@ -209,7 +209,7 @@ func TestRehydrateBundle_DisabledStoredSpec_SkipsWithoutFailed(t *testing.T) {
 	if len(e.loadReport.Quarantined) != 0 {
 		t.Errorf("intentional disable leaked into the quarantine channel: %+v", e.loadReport.Quarantined)
 	}
-	if !e.specs.IsDisabled("mcpDisabledSpec") {
+	if !e.specs.IsDisabled("utcpDisabledSpec") {
 		t.Error("propagation walk must reserve the @disabled name")
 	}
 }
@@ -227,7 +227,7 @@ func TestRehydrate_DisabledName_ReenableByCorrectedPromote(t *testing.T) {
 		constructs: map[string][]AuthoringConstructRow{
 			durablePromoteBundlePrefix + "b1": {{
 				Id: "c1", OwnerUserId: "owner-1", BundleId: durablePromoteBundlePrefix + "b1",
-				Kind: "spec", Name: "mcpDisabledSpec", Source: sessionDisabledSpecSrc,
+				Kind: "spec", Name: "utcpDisabledSpec", Source: sessionDisabledSpecSrc,
 			}},
 		},
 	}
@@ -239,14 +239,14 @@ func TestRehydrate_DisabledName_ReenableByCorrectedPromote(t *testing.T) {
 	if _, err := AuthorSessionBundle(reg, "owner-1", sessionCorrectedSpecSrc, "authoring/concepts.memql"); err != nil {
 		t.Fatalf("author corrected session spec: %v", err)
 	}
-	c, _ := reg.Lookup("owner-1", "spec", "mcpDisabledSpec")
+	c, _ := reg.Lookup("owner-1", "spec", "utcpDisabledSpec")
 	if err := e.PromoteAuthoredConstruct(context.Background(), c); err != nil {
 		t.Fatalf("promoting the corrected (enabled) source must lift the authored @disabled reservation, got: %v", err)
 	}
-	if _, ok := e.specs.Lookup("mcpDisabledSpec"); !ok {
+	if _, ok := e.specs.Lookup("utcpDisabledSpec"); !ok {
 		t.Error("corrected spec not registered after re-enable")
 	}
-	if e.specs.IsDisabled("mcpDisabledSpec") {
+	if e.specs.IsDisabled("utcpDisabledSpec") {
 		t.Error("reservation must be lifted by the corrected promote")
 	}
 }
@@ -262,7 +262,7 @@ func TestRehydrate_DisabledName_RetireByDemote(t *testing.T) {
 		constructs: map[string][]AuthoringConstructRow{
 			durablePromoteBundlePrefix + "b1": {{
 				Id: "c1", OwnerUserId: "owner-1", BundleId: durablePromoteBundlePrefix + "b1",
-				Kind: "spec", Name: "mcpDisabledSpec", Source: sessionDisabledSpecSrc,
+				Kind: "spec", Name: "utcpDisabledSpec", Source: sessionDisabledSpecSrc,
 			}},
 		},
 	}
@@ -270,13 +270,13 @@ func TestRehydrate_DisabledName_RetireByDemote(t *testing.T) {
 		t.Fatalf("re-hydrate: %v", err)
 	}
 
-	if err := e.DemoteAuthoredConstruct(context.Background(), "spec", "mcpDisabledSpec"); err != nil {
+	if err := e.DemoteAuthoredConstruct(context.Background(), "spec", "utcpDisabledSpec"); err != nil {
 		t.Fatalf("demoting the authored @disabled reservation must succeed (the retire path), got: %v", err)
 	}
-	if e.specs.IsDisabled("mcpDisabledSpec") {
+	if e.specs.IsDisabled("utcpDisabledSpec") {
 		t.Error("demote must release the @disabled reservation")
 	}
-	if err := e.DemoteAuthoredConstruct(context.Background(), "spec", "mcpDisabledSpec"); err == nil {
+	if err := e.DemoteAuthoredConstruct(context.Background(), "spec", "utcpDisabledSpec"); err == nil {
 		t.Error("second demote must error: the name is no longer author-owned")
 	}
 }
@@ -305,7 +305,7 @@ func TestPromoteAuthoredConstruct_CoreDisabledName_StillRefused(t *testing.T) {
 func TestRehydrate_DisabledRow_DoesNotPoisonActiveCoreSpec(t *testing.T) {
 	e := &MemQLEngine{specs: newSpecRegistry(), shapes: coreShapesForTest(t)}
 	e.loadReport = newLoadReport()
-	if err := e.specs.Upsert("mcpDisabledSpec", &Spec{Name: "mcpDisabledSpec", ExprSource: "core"}); err != nil {
+	if err := e.specs.Upsert("utcpDisabledSpec", &Spec{Name: "utcpDisabledSpec", ExprSource: "core"}); err != nil {
 		t.Fatalf("seed core spec: %v", err)
 	}
 	store := &fakeRehydrateStore{
@@ -313,7 +313,7 @@ func TestRehydrate_DisabledRow_DoesNotPoisonActiveCoreSpec(t *testing.T) {
 		constructs: map[string][]AuthoringConstructRow{
 			durablePromoteBundlePrefix + "b1": {{
 				Id: "c1", OwnerUserId: "owner-1", BundleId: durablePromoteBundlePrefix + "b1",
-				Kind: "spec", Name: "mcpDisabledSpec", Source: sessionDisabledSpecSrc,
+				Kind: "spec", Name: "utcpDisabledSpec", Source: sessionDisabledSpecSrc,
 			}},
 		},
 	}
@@ -324,16 +324,16 @@ func TestRehydrate_DisabledRow_DoesNotPoisonActiveCoreSpec(t *testing.T) {
 	if len(res.Failed) != 0 || res.SkippedDisabled != 1 {
 		t.Errorf("result = %+v, want skippedDisabled=1 failed=[]", res)
 	}
-	if e.specs.IsDisabled("mcpDisabledSpec") {
+	if e.specs.IsDisabled("utcpDisabledSpec") {
 		t.Error("a stale @disabled authored row disabled a LIVE core spec")
 	}
-	if got, ok := e.specs.Lookup("mcpDisabledSpec"); !ok || got.ExprSource != "core" {
+	if got, ok := e.specs.Lookup("utcpDisabledSpec"); !ok || got.ExprSource != "core" {
 		t.Error("core spec no longer intact after re-hydrating the stale row")
 	}
-	if err := e.DemoteAuthoredConstruct(context.Background(), "spec", "mcpDisabledSpec"); err == nil {
+	if err := e.DemoteAuthoredConstruct(context.Background(), "spec", "utcpDisabledSpec"); err == nil {
 		t.Fatal("the stale row must not plant a marker that lets demote remove a core spec")
 	}
-	if _, ok := e.specs.Lookup("mcpDisabledSpec"); !ok {
+	if _, ok := e.specs.Lookup("utcpDisabledSpec"); !ok {
 		t.Error("core spec was removed")
 	}
 }
@@ -345,13 +345,13 @@ func TestRehydrate_DisabledRow_DoesNotPoisonActiveCoreSpec(t *testing.T) {
 func TestRehydrate_DisabledRow_DoesNotLiftCoreReservation(t *testing.T) {
 	e := &MemQLEngine{specs: newSpecRegistry(), shapes: coreShapesForTest(t)}
 	e.loadReport = newLoadReport()
-	e.specs.MarkDisabled("mcpDisabledSpec")
+	e.specs.MarkDisabled("utcpDisabledSpec")
 	store := &fakeRehydrateStore{
 		bundles: []AuthoringBundleRow{{Id: durablePromoteBundlePrefix + "b1", OwnerUserId: "owner-1", Status: BundleActive}},
 		constructs: map[string][]AuthoringConstructRow{
 			durablePromoteBundlePrefix + "b1": {{
 				Id: "c1", OwnerUserId: "owner-1", BundleId: durablePromoteBundlePrefix + "b1",
-				Kind: "spec", Name: "mcpDisabledSpec", Source: sessionDisabledSpecSrc,
+				Kind: "spec", Name: "utcpDisabledSpec", Source: sessionDisabledSpecSrc,
 			}},
 		},
 	}
@@ -363,12 +363,12 @@ func TestRehydrate_DisabledRow_DoesNotLiftCoreReservation(t *testing.T) {
 	if _, err := AuthorSessionBundle(reg, "owner-1", sessionCorrectedSpecSrc, "authoring/concepts.memql"); err != nil {
 		t.Fatalf("author corrected session spec: %v", err)
 	}
-	c, _ := reg.Lookup("owner-1", "spec", "mcpDisabledSpec")
+	c, _ := reg.Lookup("owner-1", "spec", "utcpDisabledSpec")
 	err := e.PromoteAuthoredConstruct(context.Background(), c)
 	if err == nil || !strings.Contains(err.Error(), "@disabled core construct owns that name") {
 		t.Fatalf("the core reservation must survive a rehydrated authored row of the same name, got: %v", err)
 	}
-	if !e.specs.IsDisabled("mcpDisabledSpec") {
+	if !e.specs.IsDisabled("utcpDisabledSpec") {
 		t.Error("core reservation was lifted")
 	}
 }
@@ -387,7 +387,7 @@ func TestRehydrate_ReenabledSpec_SurvivesRefire(t *testing.T) {
 		constructs: map[string][]AuthoringConstructRow{
 			bundleId: {{
 				Id: "c1", OwnerUserId: "owner-1", BundleId: bundleId,
-				Kind: "spec", Name: "mcpDisabledSpec", Source: sessionDisabledSpecSrc,
+				Kind: "spec", Name: "utcpDisabledSpec", Source: sessionDisabledSpecSrc,
 			}},
 		},
 	}
@@ -399,7 +399,7 @@ func TestRehydrate_ReenabledSpec_SurvivesRefire(t *testing.T) {
 	if _, err := AuthorSessionBundle(reg, "owner-1", sessionCorrectedSpecSrc, "authoring/concepts.memql"); err != nil {
 		t.Fatalf("author corrected session spec: %v", err)
 	}
-	c, _ := reg.Lookup("owner-1", "spec", "mcpDisabledSpec")
+	c, _ := reg.Lookup("owner-1", "spec", "utcpDisabledSpec")
 	if err := e.PromoteAuthoredConstruct(context.Background(), c); err != nil {
 		t.Fatalf("re-enable promote: %v", err)
 	}
@@ -412,10 +412,10 @@ func TestRehydrate_ReenabledSpec_SurvivesRefire(t *testing.T) {
 	if len(res.Failed) != 0 {
 		t.Errorf("re-fire result = %+v, want no failures", res)
 	}
-	if e.specs.IsDisabled("mcpDisabledSpec") {
+	if e.specs.IsDisabled("utcpDisabledSpec") {
 		t.Error("the stale @disabled row re-disabled the live re-enabled spec")
 	}
-	if _, ok := e.specs.Lookup("mcpDisabledSpec"); !ok {
+	if _, ok := e.specs.Lookup("utcpDisabledSpec"); !ok {
 		t.Error("re-enabled spec lost after re-fire")
 	}
 }

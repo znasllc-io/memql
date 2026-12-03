@@ -1,0 +1,98 @@
+html,
+body,
+#root {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+}
+.contour {
+  position: relative;
+  width: 100%;
+  overflow: hidden;
+  isolation: isolate;
+  background: #f4f4ef;
+  touch-action: none;
+}
+.contour.night {
+  background: #0b1718;
+}
+.contour canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+.contour .hit,
+.contour .compose {
+  position: absolute;
+  display: block;
+  border: 0;
+  appearance: none;
+  border-radius: 0;
+  box-shadow: none;
+  margin: 0;
+  padding: 0;
+  font: inherit;
+  background: transparent;
+  color: transparent;
+  outline: 0;
+}
+.contour .hit {
+  cursor: pointer;
+  font-size: 0;
+}
+.contour .hit:disabled {
+  cursor: default;
+}
+.contour .compose {
+  caret-color: #567d66;
+  font-size: 16px;
+  user-select: text;
+  touch-action: auto;
+}
+.contour .compose::selection {
+  background: #a1ceba88;
+}
+.sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  clip-path: inset(50%);
+  overflow: hidden;
+  white-space: nowrap;
+}
+.native-dialog,
+.review-layer,
+.device-error {
+  position: fixed;
+  inset: auto 0 max(4rem, 10vh);
+  margin: auto;
+  width: min(90%, 40rem);
+  max-height: 65dvh;
+  padding: 1.2rem;
+  overflow: auto;
+  border: 1px solid #9aafa1;
+  border-radius: 16px;
+  background: #f5f5ed;
+  color: #18352c;
+  box-shadow: 0 12px 48px #0c241927;
+}
+.native-dialog label,
+.native-dialog small {
+  display: block;
+}
+.native-dialog textarea,
+.native-dialog select {
+  box-sizing: border-box;
+  width: 100%;
+  margin: 0.75rem 0;
+  padding: 0.5rem;
+}
+.native-dialog textarea {
+  min-height: 6rem;
+}
+.native-dialog button,
+.review-layer button {
+  cursor: pointer;
+}

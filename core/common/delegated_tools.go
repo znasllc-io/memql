@@ -3,7 +3,7 @@ package common
 import "context"
 
 // DelegatedTools is the server-created scope of an app session. It travels
-// through the session row so another MCP replica can enforce the same tool
+// through the session row so another UTCP replica can enforce the same tool
 // contract. It must never be accepted from a client or reconstructed from prose.
 const DelegatedResponseTool = "respondToUser"
 

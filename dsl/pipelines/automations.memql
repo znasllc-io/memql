@@ -359,3 +359,11 @@ automation pipelineComputePlacementPolicy {
   args { repository string! pipelineId string! ownerUserId string! event string! }
   return {fleetWaitSeconds: 0, cloudFallback: false, retries: {sameMachine: 2, delaysSeconds: [30, 120], otherMachines: true}}
 }
+
+/// The pipeline driver has already read the actor's failed stage and captured
+/// its executor receipts. This template can report that evidence only.
+@template
+automation reportPipelineStageInvestigation {
+  args { pipelineId string! runId string! stage string! finding string! }
+  return { pipelineId: args.pipelineId, runId: args.runId, stage: args.stage, summary: args.finding }
+}

@@ -30,7 +30,7 @@
 # --app-name/--overlay-path/--repo-url (#2204). Clients (the Cockpit, SDKs)
 # connect to the product-neutral `bff` node -- the client edge -- on demand with:
 #   kubectl port-forward -n memql svc/bff 50051:50051
-# (the `mcp` node is the MCP-protocol head; it also serves gRPC on :50051.)
+# (the `utcp` node is the UTCP-protocol head; it also serves gRPC on :50051.)
 #
 # MemQL OS is served by the edge node at https://os.memql.localhost/.
 # Its bundle is baked into the edge image; `make dev NODE=edge` rebuilds it.
@@ -931,7 +931,7 @@ function retired_engine_deployments() {
             base="${base%:*}"
             [[ "$base" == memql-* ]] || continue
             node="${base#memql-}"
-            if ! engine_is_node_type "$node"; then
+            if [[ "$node" != canvas ]] && ! engine_is_node_type "$node"; then
                 printf '%s\n' "$name"
                 break
             fi
@@ -1342,9 +1342,9 @@ function kustomize_image_overrides() {
 # has to be in the render.
 #
 # THE LIST IS HAND-KEPT, AND IT DRIFTED (memql#6205). It named api, identity and
-# voice; os, mcp, vscode and the edge sites front door joined the overlay and
+# voice; os, utcp, vscode and the edge sites front door joined the overlay and
 # never joined this list, so a custom-domain cluster derived every issuer and
-# CORS origin from its domain while MemQL OS, MCP, the VS Code page and every
+# CORS origin from its domain while MemQL OS, UTCP, the VS Code page and every
 # hosted site stayed routed at memql.localhost only. A new front door needs its
 # entry here; TestKustomizeHostOverridesCoverEveryLocalFrontDoor reads every host
 # the overlay commits at the default domain and fails on one this leaves behind,
@@ -1397,14 +1397,14 @@ function kustomize_host_overrides() {
               value: HostSNI(\`turn.${DOMAIN}\`)
         - target:
             kind: Ingress
-            name: mcp-front-door
+            name: utcp-front-door
           patch: |-
             - op: replace
               path: /spec/rules/0/host
-              value: mcp.${DOMAIN}
+              value: utcp.${DOMAIN}
             - op: replace
               path: /spec/tls/0/hosts/0
-              value: mcp.${DOMAIN}
+              value: utcp.${DOMAIN}
         - target:
             kind: Ingress
             name: os-front-door
@@ -1967,7 +1967,7 @@ function print_summary() {
         echo ""
         echo "  Client edge (Cockpit / SDKs), on demand:"
         echo "    kubectl port-forward -n ${NAMESPACE} svc/bff 50051:50051"
-        echo "    (mcp is the MCP-protocol head; also serves gRPC on :50051)"
+        echo "    (utcp is the UTCP-protocol head; also serves gRPC on :50051)"
         echo ""
         echo "  Next steps:"
         echo "    1. Watch ArgoCD sync:  kubectl get apps -n argocd -w"

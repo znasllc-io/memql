@@ -287,7 +287,7 @@ func projectWorkCheckpointSources(checkpoints []map[string]any, runID string, re
 }
 
 // Decode JSON transport layers losslessly, not arbitrary nested data strings.
-// textJSON is the parsed text of an MCP text block; all other envelope fields,
+// textJSON is the parsed text of an UTCP text block; all other envelope fields,
 // errors, truncation flags and numeric values remain intact. Exact history pages
 // continue to expose the original serialized message, not this compact preview.
 func workSourcePreviewValue(text string) any {

@@ -115,7 +115,7 @@ func (l *Loader) LoadFromTree(tree fs.FS) ([]*Automation, error) {
 	if len(problems) > 0 {
 		if !memql.DSLAllowSkips() {
 			// "load refused", not "boot refused": this error also surfaces at
-			// runtime through LoadByName -> MCP run_automation, where the
+			// runtime through LoadByName -> UTCP run_automation, where the
 			// process is already up and "boot" would be the wrong noun.
 			return out, fmt.Errorf("strict automation load refused: %d automation load problem(s) in the unified DSL tree; set %s=1 to load anyway (operator break-glass -- compile failures omit automations; uncovered cycles remain enabled).\n%s",
 				len(problems), memql.AllowSkipsEnvVar, formatAutomationProblems(problems))

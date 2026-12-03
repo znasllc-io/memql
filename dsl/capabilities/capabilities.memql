@@ -7,7 +7,7 @@
 // and NO body. It is declared like a typed builtin: `@sideEffect` -- the
 // UNSPOOFABLE risk class (ADR §7) -- lives HERE, on the capability, not on the
 // action that invokes it. The implementation is supplied by the runtime surface
-// (fs / shell / http / integration / mcp), so there is no DSL body.
+// (fs / shell / http / integration / utcp), so there is no DSL body.
 //
 // SOURCE OF TRUTH + RECONCILIATION (Story 8 B). This catalog is the DSL-side
 // source of truth for action->capability calls, and is reconciled against the
@@ -29,12 +29,12 @@
 // against (component/actions.DeclToAction): every @required arg present, no
 // unknown args for a CLOSED capability, types compatible.
 //
-// OPEN vs CLOSED capabilities. `shell.*` and `mcp.*` are PASS-THROUGH / open:
+// OPEN vs CLOSED capabilities. `shell.*` and `utcp.*` are PASS-THROUGH / open:
 // their per-call argument surface varies and is validated DOWNSTREAM, not by
 // the static schema -- `shell.script` selects an ALLOWLISTED named capability
 // script (the I14 contract, #2221) by its reserved `script` arg, and every
 // other arg is a structured param the script validates via its own
-// `--print-spec` envelope (never a `sh -c` string); an `mcp.<tool>` call
+// `--print-spec` envelope (never a `sh -c` string); an `utcp.<tool>` call
 // carries the tool's own JSON-schema'd args. For an open capability the catalog
 // still enforces the declared @required args but tolerates extras. `fs.*` /
 // `http.*` / `integration.*` are CLOSED/typed: an undeclared arg is rejected.

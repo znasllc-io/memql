@@ -918,7 +918,7 @@ func (r *Router) walkChain(
 			// driving and an app is an agent that drives itself, so the app
 			// cannot serve the TURN -- it takes the whole STEP instead, which
 			// is the `session` door. It still reaches MemQL's tools through
-			// MCP, in the other direction.
+			// UTCP, in the other direction.
 			//
 			// The decision lives in session_door.go because providerLookup has
 			// to reach the same answer when the fallback wrapper re-resolves

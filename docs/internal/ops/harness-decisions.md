@@ -53,6 +53,24 @@ production scan. See [native security checks](native-security-checks.md) and
 
 ## Delegation and return
 
+Cockpit fetches the delegated UTCP manual before it starts a tool-using
+provider. Discovery and every direct HTTP call use the session's current bearer.
+The engine rechecks the actor, goal, captured capabilities and run lifecycle
+on every request. A malformed manual, missing session tool or foreign call URL
+fails preflight. Model-only runs skip the manual. An interactive local app
+opens under the operator's account; supervised runs and attachments mediate
+tool calls through the worker.
+
+Codex uses app-server dynamic tools. Claude Code returns a tool request to the
+worker and resumes with the native result. Both paths keep credentials in
+worker memory, preserve mixed text/image responses and record the tool target
+and argument digest. A Claude tool continuation adds a provider invocation
+whose usage counts toward that turn. The worker bounds these continuations
+and stops on cancellation or a rejected native call. A new passkey-approved
+plan or a changed role is enforced at the engine, independently of a provider's
+cached descriptions. See the [provider protocol tests](../../../cockpit/internal/worker/harness/utcp_test.go)
+and [HTTP client checks](../../../cockpit/internal/worker/utcp/client_test.go).
+
 A delegated App can finish its operations but return an invalid terminal
 envelope. Both native lanes now retain that return before a separate format-only
 conversion. `agentWorkOutcomeRecovery` permits one attempt; the private reply
@@ -521,7 +539,7 @@ do not prove that a model will emit the requested automation correctly.
 | Decision | Reason and resulting path | Implementation |
 | --- | --- | --- |
 | Select a model and execution route | Use the current policy and requested reasoning level. An Apps route does not grant tools, host access or ownership. Missing app-session wiring is a platform fault, not permission to open another machine. | [App session provider](../../../component/memql/app_session_provider.go) |
-| Admit a delegated tool call | Recheck current ownership, agent role, captured tool ceiling, expiry and run lifecycle. Reject cancelled, superseded or foreign work. Shared storage allows the receiving replica to make the same decision. | [MCP transport](../../../app/transport_mcp.go), [scope mutation guard](../../../component/memql/app_session_scope_guard.go) |
+| Admit a delegated tool call | Recheck current ownership, agent role, captured tool ceiling, expiry and run lifecycle. Reject cancelled, superseded or foreign work. Shared storage allows the receiving replica to make the same decision. | [UTCP transport](../../../app/transport_utcp.go), [scope mutation guard](../../../component/memql/app_session_scope_guard.go) |
 | Pause for information or access | Persist native context and exact server-observed public tool results before creating the request. Incomplete receipts or exceeded scan/byte bounds stop the pause path. App prose cannot certify an effect or reconstruct a continuation. | [Delegated source receipts](../../../component/memql/work_delegated_sources.go), [continuations](../../../component/memql/work_continuation.go) |
 | Return after a native wait | Inspect the native control plane, including an answer that arrived before the app finished. Yield the old invocation without creating a second question or overwriting the resume. The adapter must expose this check to the agent loop. | [Human wait handling](../../../integrations/agent/human_wait.go), [production adapter](../../../app/adapters.go) |
 | Rehydrate after an approval | Carry the exact new decision, then restore the required native checkpoint. Do not append the original conversation's source inventory to each approval: it is already represented in saved work, and repeated copies trigger unnecessary summaries. Fresh executions without a required checkpoint still receive that inventory. | [Work context](../../../integrations/agents/work_context.go), [continuation validation](../../../component/memql/work_continuation.go) |
@@ -666,8 +684,7 @@ A worker denial or partial failure stays failed in both execution paths.
 The dispatch builtin returns its receipt alongside a typed error, so a native
 automation cannot journal the effect as completed. The canonical `workerHost`
 and `workerComputer` tool handlers recognize only a receipt bound to that exact
-tool and carry its immutable bytes through the ordinary result codec with MCP
-`isError=true`. The cognition adapter classifies the reported failure as
+tool and carry its immutable bytes through the ordinary result codec as a failed operation. UTCP reports the failure with an HTTP error. The cognition adapter classifies the reported failure as
 non-retryable and retains its output. A generic transport error, an unrelated
 tool, or a payload outside the declared worker result contract does not take
 this path. Missing or invalid receipt evidence cannot authorize another dispatch.
@@ -682,12 +699,12 @@ of that last test does not establish its execution result.
 
 ### Native screenshots through Apps
 
-After the existing tool and computer permission checks succeed, the MCP
+After the existing tool and computer permission checks succeed, the UTCP
 presentation adapter recognizes a successful `workerComputer` screenshot
-receipt and supplies its exact PNG or JPEG bytes as MCP image content. A
+receipt and supplies its exact PNG or JPEG bytes as UTCP image content. A
 base64 string inside text is not a visual observation. Metadata, including the
 worker receipt and coordinate scale, stays in a text block; an image-content
-index, size and SHA-256 replace the duplicated base64 field. Both ordinary MCP
+index, size and SHA-256 replace the duplicated base64 field. Both ordinary UTCP
 and delegated Apps calls use this path. Delegated source recording saves the
 exact image-bearing result returned to the app, so resume evidence agrees with
 what was delivered rather than the old text-only representation.
@@ -699,7 +716,7 @@ format and dimensions, and never fetches a URL or changes the pixels. Invalid
 or oversized images retain their original text receipt with an explicit image
 delivery failure. Capture is not retried and `isError` is not set for this
 presentation failure: the underlying operation already happened. Failed
-captures, unrelated tools and already structured MCP content pass through.
+captures, unrelated tools and already structured UTCP content pass through.
 No permission, owner, goal lifetime or native capture policy changes here.
 
 The existing journal receipt-size limit still applies; the adapter does not
@@ -707,7 +724,7 @@ turn an oversized receipt into a Library artifact or relax retention bounds.
 Image delivery, persistent artifact readback and inspection of the intended
 interface are separate claims. A visible desktop screenshot of another app is
 not a valid UI baseline. Test coverage in
-`component/mcp/computer_images_test.go` checks both MCP paths, exact delegated
+`component/utcp/computer_images_test.go` checks both UTCP paths, exact delegated
 recording, unchanged bytes, malformed/corrupt/oversized pixels and unaffected
 tool results. Tests exercise both raw worker graphs and the engine's actual
 single-text-block `ToolCallResult` envelope, preserving outer metadata without
@@ -730,7 +747,7 @@ the input or fall back to an incomplete argv prompt.
 Only the harness owns this finite pipe. The engine cannot write interactive
 input into a running App. Follow-ups are still separate authorized turns,
 resuming the recorded session ID. Model/effort, response schema, tool grants,
-workspace and MCP boundaries stay in their existing flags. A missing pipe,
+workspace and UTCP boundaries stay in their existing flags. A missing pipe,
 short write, write error or failed close terminates the supervised process group
 and fails the turn even if a result event claims success. Cancellation stops the
 same group, unblocking a pending writer; the process is reaped and no prompt is
@@ -758,7 +775,7 @@ installed Claude version's model response or successful review of a live PR.
 | Reuse existing research | Prefer relevant authorized originals when freshness and applicability are established; refresh only missing evidence when economical. This is shared guidance, not a guarantee of identical model choices or a grant of cross-goal access. | [Work reply guidance](../../../dsl/agents/prompts/workAgentReply.tmpl) |
 | Distinguish an original from a preview | Project paired executed source calls/results. Exclude generated prose, secrets, pending calls and retrieval wrappers; keep the complete journal separately. Preserve historical indexes when projection rules change. | [Source projection](../../../component/memql/work_source_context.go), [history retrieval](../../../component/memql/work_history_sources.go) |
 | Search older receipts efficiently | Scan at most eight four-row pages per call, stopping on matches or a useful directory. Keep the last cursor for older records. This reduces empty model round trips without making scans or response size grow with the full journal. | [History retrieval](../../../component/memql/work_history_sources.go) |
-| Read a saved file | Resolve Library bytes through the configured storage integration and recheck owner, revision and content constraints. Metadata or a blob reference alone is not evidence that content was read. | [MCP bootstrap](../../../app/transport_mcp.go), [Library integration](../../../integrations/library) |
+| Read a saved file | Resolve Library bytes through the configured storage integration and recheck owner, revision and content constraints. Metadata or a blob reference alone is not evidence that content was read. | [UTCP bootstrap](../../../app/transport_utcp.go), [Library integration](../../../integrations/library) |
 | Retain versus reuse a working resource | Save useful deliverables and bounded supporting evidence with provenance. Keep checkouts and dependency caches as working resources; do not archive an entire repository by default. Preserve explicit omission/error records when a file cannot be retained. | Shared work guidance and the companion worker's artifact collector |
 
 Exact source history selects the current owned run or an earlier run in its
@@ -823,7 +840,7 @@ requested App; an override to another source and mixed-source replay histories
 keep their existing placement. Auto and policy-chain routes retain ordinary
 arbitration. This change does not migrate an active session or solve a later step
 that changes sources, a stream that moves after preparation, or an unavailable
-MCP service. Those remain execution-time refusals with the existing journal and
+UTCP service. Those remain execution-time refusals with the existing journal and
 recovery controls.
 
 A stale Apps run can be recovered even when the maintenance leader executes no
@@ -855,7 +872,7 @@ orderings against PostgreSQL; the companion stale-state test covers old claims,
 changed answers, cancellation and reruns. `TestRunRecoveryHintSurvivesRouteGapWithoutBecomingAGraphWrite`
 exercises the existing durable delivery hop. App doors and the eventual model
 invocation are fixtures in the dispatch test; these checks do not claim a live
-computer session, MCP readiness or production rollout was verified.
+computer session, UTCP readiness or production rollout was verified.
 
 The maintenance leader can be the identity node, which is not a mesh node type
 (2026-11-29). The cluster phase installed the run claimer, the recovery
@@ -1118,14 +1135,14 @@ losing the credit. The textual source signal deliberately excludes opaque exec
 output, polling and work notes; it does not certify task relevance or correctness.
 Other effects need their own verified native evidence or scoped owner feedback.
 
-Native agent and Apps/MCP source receipts use the same bounded source-content
+Native agent and Apps/UTCP source receipts use the same bounded source-content
 parser. The delegated recorder derives its protected digest only from a registered
 query's executed result, never from model arguments or submitted prose. It keeps
 the existing exact source exchange for recovery. Failed results, work journals,
 opaque commands and equivalent source facts cannot supply another credit.
 `TestDelegatedSourceReadsRenewProgressAcrossReplicas` executes a museum-note read,
 records it through the delegated path and renews on a peer; unchanged, failed and
-argument-forged results refuse renewal. The MCP adapter's existing receipt test
+argument-forged results refuse renewal. The UTCP adapter's existing receipt test
 covers dispatch forwarding into this recorder.
 
 The provider boundary reserves actual attempts, including owned embeddings and
@@ -1810,7 +1827,7 @@ did not reach the Library, because a takeover carries on from what was left. Tes
 `TestAppStoppedMidWorkTakesTheMachinesWordAndACompleteRecord`.
 
 **What establishes what happened** (`completeStop`). The journal: the actions the machine
-reported, and the MemQL tool calls the MCP node recorded, read from the rows on whichever
+reported, and the MemQL tool calls the UTCP node recorded, read from the rows on whichever
 replica holds the session. A recording write that fails is logged and swallowed, so a
 journal holding fewer of the machine's actions than it reported takes the takeover back.
 The app's own words travel too, marked as its account and not evidence, as the existing
@@ -1944,7 +1961,7 @@ already runs the app with no tools. The destination refusal is waived for such
 a turn only when the goal is Auto (owner decision: an explicit Workbench goal
 keeps its refusal), and only on a machine whose app descriptor declares
 `inferenceOnly` (`worker.proto`, set by the Cockpit for `claude-headless` and
-`codex-app-server`, never `codex-mcp`; absent reads false). The agent's local
+`codex-app-server`; absent reads false). The agent's local
 selection, its forward and the holder all judge the machine; the holder uses
 its live descriptor; an agent that does not hold the stream reads the claim off
 the registration row through `workerservice.AppDescriptorFromMap`, the one
@@ -4317,7 +4334,7 @@ workflow is in
   (`releaseProducer`). Rejected: reusing any artifact-free step by normalizing its
   environment, because a step that receives `MEMQL_EVENT` may branch on it, as the
   vulnerability scans do. So `go-checks` (reads `MEMQL_BASE_SHA`), `fuzz`,
-  `mcp-conformance` and the two Cockpit lanes keep running.
+  `utcp-conformance` and the two Cockpit lanes keep running.
 - **Where the pass ran (the owner's decision, 2026-11-06).** A verification step
   may be `pool`. A pass one of the owner's machines produced counts for every
   reuse but a release's: `pipelines.InspectReusedReleaseReceipt`, which both the
@@ -6049,7 +6066,7 @@ separate verification against the selected deployment.
   `e680ccf`: 60 s for Fleet capacity, then cloud fallback, default retries). Then
   `memql-package.yaml` marked 23 steps `pool`: `go-checks`, both vulnerability
   scans, both gitleaks steps, `fuzz`, `os-checks`, the editor and Linux editor-host
-  lanes, `mcp-conformance`, `proving`, `gate-inputs`, the ruleset audits, the CodeQL
+  lanes, `utcp-conformance`, `proving`, `gate-inputs`, the ruleset audits, the CodeQL
   analyses and the SBOM. The order matters: under a policy without the role a
   `pool` step is Fleet-only and never falls back.
 - *What stays `cluster`, and why.* Release output (images, release files, Cockpit

@@ -59,7 +59,7 @@ use (
 	./component/language/annotations
 	./component/language/ast
 	./component/language/dslclause
-	./component/mcp
+	./component/utcp
 	./component/memql
 	./component/metadata
 	./component/metrics

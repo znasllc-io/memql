@@ -32,7 +32,7 @@ func TestObservationContractRequiresExactBoundedDisclosure(t *testing.T) {
 
 func TestObservationManualKeepsScopeSeparateFromMediaAuthority(t *testing.T) {
 	manual := UTCPManual("https://example.test/_memql/calls/agent")
-	if manual["manual_version"] != "2.13.0" || CurrentAgentPolicy().Media.Subscribe != "room_media" {
+	if manual["manual_version"] != "2.14.0" || CurrentAgentPolicy().Media.Subscribe != "room_media" {
 		t.Fatal("additive version or existing media policy changed")
 	}
 	count := 0

@@ -49,7 +49,7 @@ export const SLUG_PATTERN = /^[a-z0-9-]{3,40}$/;
 export const RESERVED_LABELS: readonly string[] = [
   "api",
   "identity",
-  "mcp",
+  "utcp",
   "os",
   "vscode",
   "portal",

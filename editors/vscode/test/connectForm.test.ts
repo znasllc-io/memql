@@ -324,7 +324,7 @@ test("pasting the API host into the domain box is named, not composed", () => {
 // The whole front-door role set, not just `api.` -- they are all hosts MemQL
 // derives from the domain and reserves, so none of them is a domain.
 test("every front-door host label is caught", () => {
-  for (const label of ["api", "identity", "mcp", "portal"]) {
+  for (const label of ["api", "identity", "utcp", "portal"]) {
     assert.notEqual(
       connectDomainProblem(`${label}.example.com`),
       undefined,

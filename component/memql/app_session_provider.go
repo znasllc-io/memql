@@ -13,7 +13,7 @@ package memql
 // door is a signed-in Claude Code, "the app cannot serve this turn" meant the
 // router passed the door over and Ask stayed dark. The right answer is that the
 // app does not serve the TURN; it takes the whole STEP. The step goes over
-// intact -- prompt, inputs, workspace, MCP endpoint, limits, response schema --
+// intact -- prompt, inputs, workspace, UTCP endpoint, limits, response schema --
 // the app drives its own loop. Operational tool calls execute there; only its
 // terminal respondToUser signal returns for the parent's existing completion
 // and question validation, without executing those operational calls again.
@@ -82,7 +82,7 @@ type AppSessionHandover struct {
 	Prompt string
 	// Tools are the tools the turn offered, carried so the delegate can tell
 	// the app what MemQL can do. They never become a tool loop on this side --
-	// the app reaches these over MCP, in the other direction.
+	// the app reaches these over UTCP, in the other direction.
 	Tools     []common.ToolDefinition
 	ToolScope *common.DelegatedTools
 	// ResponseSchema is the output contract the call declared, when it
@@ -357,7 +357,7 @@ func (p *sessionProvider) run(
 
 // CallChatWithTools implements common.ToolCallingChatAIProvider.
 //
-// The app executes operational calls over MCP. Only its terminal response is
+// The app executes operational calls over UTCP. Only its terminal response is
 // returned to the parent loop for validation; completed actions are not replayed.
 func (p *sessionProvider) CallChatWithTools(
 	ctx context.Context,

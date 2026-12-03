@@ -100,7 +100,7 @@ package dslconformance
 //   - the projection question is not asked at all, and it turns out to be the
 //     sharper one. `searchUsers` binds `userFull` behind a single
 //     `when(args.active)` guard, which is DROPPED when the arg is absent, so
-//     it returns EVERY user in the cluster and is exposed to agents as an MCP
+//     it returns EVERY user in the cluster and is exposed to agents as an UTCP
 //     tool. Three siblings (activeUsers, usersScheduledForDeletion,
 //     usersInDeletionCooldown) also bind userFull ungated, though none is a
 //     tool and each keeps a real predicate. That is memql#2883, and no gate

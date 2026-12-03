@@ -514,7 +514,7 @@ Not yet, so do not assume it:
 | memql#3984 (partial) | The **repack blind spot** is closed for `integration.chat.recentChat` (memql#4029) and `PluginContext.AdmitSourceRow` is the door any other direct reader uses, but the wider inventory of hand-rolled `MemoryNodes` reads is still open |
 | memql#3984 | The **direct-SQL reads**. A read issued inside a Go executor never passes through a plan, so neither the injected predicate nor the row gate sees it |
 
-There is also no editor action, no MCP tool and no wire message that stages a
+There is also no editor action, no UTCP tool and no wire message that stages a
 concept's data. The mutation exists and the durable promote path takes the
 intent; nothing operator-facing passes it.
 

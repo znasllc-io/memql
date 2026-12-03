@@ -38,7 +38,7 @@ Related: [environment-parity.md](environment-parity.md) ·
 |---|---|---|---|
 | `api.<domain>` | `svc/bff:50051` **and** `svc/bff-http:8085`, plus `svc/agent:50051` for the worker stream | h2c (gRPC) + http | `memql-front-door-tls` |
 | `identity.<domain>` | `svc/identity:8085` | https | `memql-front-door-tls` |
-| `mcp.<domain>` | `svc/mcp:8090` | http | `memql-front-door-tls` |
+| `utcp.<domain>` | `svc/utcp:8090` | http | `memql-front-door-tls` |
 | `os.<domain>` | `svc/edge:8085` | http | `memql-front-door-tls` |
 | `vscode.<domain>` | `svc/edge:8085` | http | `memql-front-door-tls` |
 | `*.<domain>` | `svc/edge:8085` | http | `memql-wildcard-tls` — see below |
@@ -64,7 +64,7 @@ it was hand-edited to exact names, the edge Ingress whose `tls.hosts` still
 said `*.<domain>` made ingress-nginx serve its self-signed default for
 `os.<domain>` (Safari: "This Connection Is Not Private"). So the front-door
 certificate `memql-front-door-tls` names **exact hosts only** — `api.`,
-`identity.`, `mcp.`, `os.`, `vscode.` and the apex — and every Ingress lists under
+`identity.`, `utcp.`, `os.`, `vscode.` and the apex — and every Ingress lists under
 `tls` exactly the hosts the certificate it points at can cover.
 
 ### The wildcard has a certificate now, and it is a second one
@@ -80,7 +80,7 @@ reaches Key Vault — and one `Certificate` for `*.<domain>` **plus the apex**.
 | | `memql-front-door-tls` | `memql-wildcard-tls` |
 |---|---|---|
 | Issuer | `letsencrypt-prod` (HTTP-01) | `letsencrypt-dns01` (DNS-01, Azure DNS) |
-| Names | `api.`, `identity.`, `mcp.`, `os.`, `vscode.`, the apex | `*.<domain>`, the apex |
+| Names | `api.`, `identity.`, `utcp.`, `os.`, `vscode.`, the apex | `*.<domain>`, the apex |
 | Declared in | `front-door.generated.yaml` (generated) | `dns01-wildcard-tls.yaml` (hand-authored) |
 | Terminates | every role host, the platform sites, the apex | the `*.<domain>` rule on `edge-front-door` |
 
@@ -159,11 +159,11 @@ proxy speaks https to it and skips verification on that hop — the hop stays
 inside the cluster network. See
 [auth/identity-service.md](auth/identity-service.md).
 
-**`mcp.<domain>`** is the MCP Streamable HTTP protocol head. It gets a host of
+**`utcp.<domain>`** is the native UTCP manual and HTTP tool endpoint. It gets a host of
 its own rather than a path under `api.` for the same per-Service reason below,
-and it is not proxied through the edge either: MCP clients configure a URL,
+and it is not proxied through the edge either: UTCP clients configure a URL,
 they are not browsers, and an extra hop on a tool-calling path buys nothing.
-See [mcp-connect.md](mcp-connect.md).
+See [utcp-connect.md](utcp-connect.md).
 
 **`os.<domain>`, `vscode.<domain>`, `*.<domain>` and the apex** all point at
 the `edge` node, which resolves the request `Host` header against a
@@ -211,7 +211,7 @@ nothing more about sites than the rule that routes them.
 
 ### Exact-versus-wildcard precedence is declared, not inherited
 
-`*.<domain>` also matches `api.<domain>`, `identity.<domain>`, `mcp.<domain>`,
+`*.<domain>` also matches `api.<domain>`, `identity.<domain>`, `utcp.<domain>`,
 `os.<domain>` and `vscode.<domain>`. So whether the named hosts keep their own
 backends is not a detail — it is a **load-bearing assumption of the seven-host
 design**, and it is worth knowing the state of it. (For the platform sites the
@@ -246,7 +246,7 @@ be the same wrong answer everywhere.
 
 **So precedence is declared, not inherited -- but not the way it first shipped
 (memql#3714, revised memql#3810).** `api-front-door.yaml`, `front-door.yaml`
-(identity) and `mcp-front-door.yaml` originally each carried an explicit
+(identity) and `utcp-front-door.yaml` originally each carried an explicit
 `traefik.ingress.kubernetes.io/router.priority: "100"` — comfortably above the
 wildcard's computed default. That broke the API: the annotation is
 **Ingress-level**, so the single value applied to every router that Ingress
@@ -258,7 +258,7 @@ and every HTTP path on `api.<domain>` answered `415 Unsupported Media Type`
 with `Content-Type: application/grpc`.
 
 The fix moved the declaration to the other side of the relationship instead of
-removing it: **`api-front-door.yaml`, `front-door.yaml`, `mcp-front-door.yaml`
+removing it: **`api-front-door.yaml`, `front-door.yaml`, `utcp-front-door.yaml`
 and `os-front-door.yaml` carry NO `router.priority` annotation at all**
 (each file says so explicitly, in a comment naming memql#3810). Precedence over
 the wildcard is still declared — it has to be, or the wildcard genuinely does
@@ -281,7 +281,7 @@ controller's ranking is, and do not trust a heuristic the spec does not
 guarantee.
 
 **Checked by `scripts/install/verify-frontdoor.sh`'s `precedence` check**,
-reported per host for `api.` and `identity.` only — never `mcp.`, whose Ingress
+reported per host for `api.` and `identity.` only — never `utcp.`, whose Ingress
 routes `:8090` while the `/healthz` the check reads is on `:8085`, so it can
 report no better than inconclusive for that host. Before `svc/edge` existed, a
 run could not establish the property at all: with the backend Service absent,
@@ -317,7 +317,7 @@ That single fact shapes the whole front door:
   `svc/bff:50051` for gRPC, and the declared HTTP path set to
   `svc/bff-http:8085` -- plus the one gRPC rule that is not the bff's, in the
   next section.
-- It is why MCP is a **host** rather than a path: `svc/mcp` is a different
+- It is why UTCP is a **host** rather than a path: `svc/utcp` is a different
   Service on a different port speaking plain HTTP.
 - It is why the HTTP path set has to be **complete** — which is the next
   section, and the reason it is generated.
@@ -376,8 +376,7 @@ keepalive the SDK dial and agent `grpc.NewServer` share.
 Stickiness: agent runs **2 replicas**. Without affinity a reconnect after drain
 can land on the other pod and flap `connectedNodeId`. The Ingress uses
 `upstream-hash-by: $binary_remote_addr`; the `agent` Service also sets
-`sessionAffinity: ClientIP` (gRPC-go has no cookie jar; MCP's cookie affinity
-remains the HTTP prior art).
+`sessionAffinity: ClientIP` for the worker stream. UTCP discovery and calls are stateless HTTP requests.
 
 **Azure Load Balancer idle (DevOps):** Standard LB / public IP defaults idle
 timeout to **4 minutes**. Raise the frontend TCP idle timeout to ≥30 minutes on
@@ -842,7 +841,7 @@ been discarded is the state this is designed to end.
 ### What it deliberately does not do
 
 An identity provider per account; per-account branding on the identity
-service's own pages; a `mcp.<reservedName>` host (the MCP endpoint is a
+service's own pages; a `utcp.<reservedName>` host (the UTCP endpoint is a
 cluster fact a machine is configured with once); a certificate-renewal watcher
 of its own — cert-manager owns renewal; and, as for custom domains, self-serve
 binding and local-cluster ACME. A local cluster gets the same typed
@@ -878,7 +877,7 @@ domain except the Ingress hosts, which carry a committed default.
 The domain reaches every side through ONE derivation: `cmd/frontdoorhosts`
 composes the Ingress hosts and certificate SANs from it,
 `component/envregistry/domain.go` composes the issuer, CORS origins, redirect
-URIs and MCP public URL from it, and `component/memql`'s SeedMaterializer
+URIs and UTCP public URL from it, and `component/memql`'s SeedMaterializer
 composes each platform site row's hostname from it — all through
 `component/frontdoor`. Two copies of that rule would be two copies that can
 disagree, and the disagreement is an issuer nothing is served at, or a
@@ -905,7 +904,7 @@ is the port-forward-as-architecture anti-pattern
 
 ## When a front door has no ready endpoints
 
-Every front-door Ingress whose proxy speaks plain HTTP, bar `mcp-front-door`,
+Every front-door Ingress whose proxy speaks plain HTTP, bar `utcp-front-door`,
 carries `nginx.ingress.kubernetes.io/default-backend: error-pages`. When the
 Service **that Ingress routes to** has no ready endpoints -- and only then --
 ingress-nginx answers with `memql error-pages` instead of its own bare `503`; a
@@ -928,10 +927,10 @@ fallback's TLS listener on 8443. Its certificate is generated in memory. These
 identity locations already disable upstream certificate verification. The probe
 port is exposed by neither Service: public `/healthz` still answers 503.
 The gRPC Ingresses remain excluded because their clients cannot read a page.
-`mcp-front-door` does not carry it either, by choice rather than protocol: mcp is
+`utcp-front-door` does not carry it either, by choice rather than protocol: utcp is
 disabled by default (`cloud-entry` renders it at 0 replicas), so the page's
 "being updated, back in a few minutes" would be permanent and false there, and
-MCP is a machine surface. `mcp.` keeps ingress-nginx's answer. A local cluster
+UTCP is a machine surface. `utcp.` keeps ingress-nginx's answer. A local cluster
 (traefik) has neither the pods nor the fallback: traefik ignores the annotation
 and the local overlay renders no `error-pages` objects, so a local Service with
 no ready endpoints gets traefik's own answer. The Service is looked up in the

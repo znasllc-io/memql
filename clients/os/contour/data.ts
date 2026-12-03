@@ -1,0 +1,76 @@
+import type { OsAuthSource } from "../src/auth/source";
+import {
+  checkedScene,
+  compose,
+  shapeHash,
+  type Scene,
+  type Content,
+  type Data,
+  record,
+} from "./scene";
+export function api(source: OsAuthSource) {
+  return async (
+    path: string,
+    method = "GET",
+    body?: unknown,
+    signal?: AbortSignal,
+  ): Promise<unknown> => {
+    let bearer = await source.bearer();
+    const request = () =>
+      fetch(path, {
+        method,
+        signal,
+        credentials: "same-origin",
+        redirect: "error",
+        headers: {
+          Accept: "application/json",
+          ...(bearer ? { Authorization: "Bearer " + bearer } : {}),
+          ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+        },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
+    let response = await request();
+    if (response.status === 401) {
+      bearer = await source.refresh();
+      if (bearer) response = await request();
+    }
+    if (!response.ok) {
+      const data = await response.json().catch(() => null);
+      const msg =
+        record(data) && typeof data.message === "string"
+          ? data.message
+          : record(data) && typeof data.error === "string"
+            ? data.error
+            : response.statusText;
+      throw Error(msg || "Request failed (" + response.status + ")");
+    }
+    if (response.status === 204) return null;
+    return response.json();
+  };
+}
+export type Request = ReturnType<typeof api>;
+export async function fetchScene(
+  request: Request,
+  scope: string,
+  schema: Data,
+  content: Content,
+  signal: AbortSignal,
+): Promise<{ key: string; spec: Scene | null; rejected: Scene[] }> {
+  const key = await shapeHash(scope, schema, content),
+    path = "/contour/scenes/" + key;
+  const data = await request(path, "GET", undefined, signal);
+  const rejected =
+    record(data) && Array.isArray(data.rejected)
+      ? data.rejected.flatMap((s) => checkedScene(s, content.fields) ?? [])
+      : [];
+  const cached = record(data) ? checkedScene(data.scene, content.fields) : null;
+  if (cached) return { key, spec: cached, rejected };
+  const spec = compose(content, rejected, content.proposed);
+  if (!spec) return { key, spec: null, rejected };
+  const saved = await request(path, "PUT", { scene: spec }, signal);
+  return {
+    key,
+    spec: (record(saved) && checkedScene(saved.scene, content.fields)) || spec,
+    rejected,
+  };
+}

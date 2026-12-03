@@ -58,7 +58,7 @@ tool liveProbeTool {
 
 // Review finding on #2606: the ToolRegistry has a SECOND writer.
 // registerFunctionTools runs after LoadUnifiedTools in boot order
-// (engine_bootstrap.go) and auto-generates an MCP tool for every enabled,
+// (engine_bootstrap.go) and auto-generates an UTCP tool for every enabled,
 // non-internal function unless the name is occupied. A @disabled DSL tool
 // must keep its name occupied, or the generated variant resurrects the tool
 // WITHOUT the DSL tool's governance (@allowedRoles empty = fail-open

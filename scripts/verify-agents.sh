@@ -24,7 +24,7 @@ function show_help() {
     cat <<'EOF'
 Usage: scripts/verify-agents.sh
 
-Read-only status check for the agent stack (GitHub MCP server, Superpowers
+Read-only status check for the agent stack (Superpowers
 plugin, CCPM skill). Installs nothing. Exits 1 if anything is missing.
 
 Run `make setup-agents` to install what this reports as missing.
@@ -34,22 +34,6 @@ EOF
 function check_tools() {
     section "Preflight"
     require_tools claude gh git
-}
-
-function check_credentials() {
-    section "Credentials"
-
-    # A WARN, not a FAIL: `claude mcp add` stored its own copy of the token when
-    # the server was configured, so the MCP server keeps working whether or not
-    # GITHUB_PAT is exported in this shell. It is only needed to run setup.
-    if [ -n "${GITHUB_PAT:-}" ]; then
-        status PASS "GITHUB_PAT set in environment ($(describe_secret "$GITHUB_PAT"))"
-    elif [ -f "$REPO_ROOT/.env" ] \
-        && grep -qE '^[[:space:]]*(export[[:space:]]+)?GITHUB_PAT=' "$REPO_ROOT/.env"; then
-        status PASS "GITHUB_PAT present in .env"
-    else
-        status WARN "GITHUB_PAT not set (only needed to run setup-agents)"
-    fi
 }
 
 function check_gitignore() {
@@ -70,18 +54,6 @@ function check_gitignore() {
         fi
     done
     return "$rc"
-}
-
-function check_mcp() {
-    section "GitHub MCP server"
-
-    if probe_mcp "$AGENTS_MCP_NAME"; then
-        status PASS "MCP server '$AGENTS_MCP_NAME' configured"
-        return 0
-    fi
-    status FAIL "MCP server '$AGENTS_MCP_NAME' not configured"
-    note "Fix: make setup-agents"
-    return 1
 }
 
 function check_marketplaces() {
@@ -166,9 +138,7 @@ function main() {
     fi
 
     local rc=0
-    check_credentials
     check_gitignore    || rc=1
-    check_mcp          || rc=1
     check_marketplaces || rc=1
     check_plugins      || rc=1
     check_ccpm         || rc=1

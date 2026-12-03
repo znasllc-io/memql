@@ -11,7 +11,7 @@ type Step struct {
 	Key   string
 	Seq   int
 	// StepType is what the step IS. For a recorded app session it is the
-	// action -- exec, fs_write, fs_read, fetch, mcp, app_answer. For a
+	// action -- exec, fs_write, fs_read, fetch, utcp, app_answer. For a
 	// compiled statement it is the statement type, and `automation` is the
 	// one D24's second corpus level cares about.
 	StepType string

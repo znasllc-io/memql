@@ -238,8 +238,8 @@ func ConceptFromCacheInvalidateTopic(topic string) (string, bool) {
 
 // TopicAuthoringPromoteForBundle returns the dedicated authoring-promote topic
 // for the given bundle id (issue znasllc-io/memql-cockpit#232). Example:
-// TopicAuthoringPromoteForBundle("mcp-promote-abc") returns
-// "authoring.promote.mcp-promote-abc". This is the separate broadcast channel
+// TopicAuthoringPromoteForBundle("utcp-promote-abc") returns
+// "authoring.promote.utcp-promote-abc". This is the separate broadcast channel
 // ONLY the authoring-promote subscriber consumes; a single
 // `authoring.promote.*` routing rule forwards it to every node, so a durable
 // promote re-hydrates the bundle on every replica with no per-construct routing

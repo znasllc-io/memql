@@ -53,7 +53,7 @@ func TestEveryFilterBucketPathExists(t *testing.T) {
 			// not to exist yet: the `go` bucket legitimately watches `go.work`
 			// and `go.work.sum` before the module split creates them, and that
 			// is the correct way to write "react if this appears". Only a
-			// pattern with a glob after its prefix (`component/mcp/**`) is
+			// pattern with a glob after its prefix (`component/utcp/**`) is
 			// asserting that a directory exists to be globbed.
 			if prefix == strings.TrimPrefix(pattern, "!") {
 				continue

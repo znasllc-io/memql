@@ -34,7 +34,7 @@ type ActionExecutor struct {
 
 	// Dispatcher is the capability backend for authored actions. When nil a
 	// default dispatcher bound to the step's engine is built per run (shell.* /
-	// fs.* / http.* run locally; integration.* / mcp.* resolve to engine
+	// fs.* / http.* run locally; integration.* / utcp.* resolve to engine
 	// tools). Tests inject a fake dispatcher here.
 	Dispatcher CapabilityDispatcher
 }
@@ -160,7 +160,7 @@ func (e *ActionExecutor) executeAuthored(ctx context.Context, stepCtx *Context, 
 	// OUTSIDE the target cluster) > availability failover. An explicit binding
 	// that cannot be honored is an authoring error and fails loud; otherwise
 	// resolution is best-effort (the dispatch backend is surface-agnostic
-	// today, so an unresolved surface still runs -- e.g. a carrier-only mcp.*
+	// today, so an unresolved surface still runs -- e.g. a carrier-only utcp.*
 	// capability with no engine builtin).
 	surface, serr := resolveActionSurface(a, explicitSurface)
 	if serr != nil {

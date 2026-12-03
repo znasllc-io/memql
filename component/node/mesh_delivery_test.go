@@ -23,12 +23,12 @@ import (
 // agent and planner. They were not quiet; they were deaf. A forward went only
 // along a node's OUTBOUND dials, nothing ever pushed an event down a stream a
 // node had ACCEPTED, so a node nobody dials heard nothing -- and "nobody dials
-// it" described the product bff, the edge and mcp in the cloud's own topology.
+// it" described the product bff, the edge and utcp in the cloud's own topology.
 //
 // This drives the REAL transport over loopback -- NodeServer streams,
 // ParentConnector and WorkerDialer dials, one PeerManager and EventBridge per
 // replica -- in that topology, plus the two shapes a TTL of three could not
-// reach: an edge on each engine bff (four hops apart) and an mcp whose
+// reach: an edge on each engine bff (four hops apart) and an utcp whose
 // discovered parent is an edge (five from the far edge). Every replica
 // originates one broadcast, and every participant must hear every one of them
 // EXACTLY ONCE, while identity hears none.
@@ -136,7 +136,7 @@ func (m *wireMesh) parent(child, parent string) {
 
 // cloudTopology is the dial graph memql#5316's analysis measured in the cloud
 // (section 1.3), every parent dial landing on bff-a, plus the edge-on-bff-b
-// and mcp-on-an-edge shapes that put participants four and five hops apart.
+// and utcp-on-an-edge shapes that put participants four and five hops apart.
 func (m *wireMesh) cloudTopology() {
 	m.node("bff-a", NodeTypeBFF)
 	m.node("bff-b", NodeTypeBFF)
@@ -147,7 +147,7 @@ func (m *wireMesh) cloudTopology() {
 	m.node("workbench-a", NodeTypeWorkbench)
 	m.node("edge-a", NodeTypeEdge)
 	m.node("edge-b", NodeTypeEdge)
-	m.node("mcp-a", NodeTypeMCP)
+	m.node("utcp-a", NodeTypeUTCP)
 	m.node("identity-a", NodeTypeIdentity)
 
 	for _, bff := range []string{"bff-a", "bff-b", "bff-product-a"} {
@@ -162,7 +162,7 @@ func (m *wireMesh) cloudTopology() {
 	m.parent("workbench-a", "bff-a")
 	m.parent("edge-a", "bff-a")
 	m.parent("edge-b", "bff-b")
-	m.parent("mcp-a", "edge-b")
+	m.parent("utcp-a", "edge-b")
 }
 
 // start serves every node, then opens every dial. Servers first, so a dial

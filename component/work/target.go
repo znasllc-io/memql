@@ -52,7 +52,7 @@ var ErrMachineLocalOnWorkbench = errors.New("work: a machine-local procedure can
 // action may write a filesystem: a write, and a command, which may write
 // anything. A read writes nothing, so it is no side effect, and the guidance a
 // divergence hands the app does not tell it a read cannot be repeated. A fetch
-// is External. An MCP call back into MemQL runs in the cluster, and what it
+// is External. An UTCP call back into MemQL runs in the cluster, and what it
 // writes is the named tool's business, which the dispatcher knows and this
 // function does not. A tool this package cannot name stays on the machine the
 // recording ran on, the one place it is known to work.
@@ -63,7 +63,7 @@ func ActionFootprint(tool, cwd string, paths []string) Footprint {
 		fp.Files = true
 	case StepTypeFetch:
 		fp.External = true
-	case StepTypeFSRead, StepTypeMCP, StepTypeAppAnswer:
+	case StepTypeFSRead, StepTypeUTCP, StepTypeAppAnswer:
 	default:
 		fp.Machine = true
 	}

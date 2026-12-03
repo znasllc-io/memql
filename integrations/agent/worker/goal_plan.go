@@ -188,38 +188,6 @@ func checkGoalMachineAdmission(ctx context.Context, a permission.Authority, stor
 	return nil
 }
 
-func (i *Integration) goalMachineReviewResult(ctx context.Context, req Request, operation map[string]any, target string, labels map[string]string) ([]memorynodes.MemoryNode, error) {
-	grant, err := i.dispatcher.permissions.Find(ctx, permissionRequest(req))
-	status, id := "approved", ""
-	if err != nil {
-		id, err = i.dispatcher.reviewMissingMachineEffect(ctx, err, req, operation)
-		if err != nil {
-			return nil, err
-		}
-		status = "awaiting_user"
-	} else if grant != nil {
-		id = grant.ID
-	} else {
-		return nil, fmt.Errorf("the signed plan changed; retry this machine request")
-	}
-	if status == "approved" && i.dispatcher.destination != nil {
-		err := checkMachineDestination(ctx, i.dispatcher.destination, req, grant.Scope.RegistrationID, grant.Scope.MachineID)
-		var dest *memql.ExecutionDestinationRequired
-		if errors.As(err, &dest) {
-			// The owner explicitly selected another destination. Preserve that
-			// decision until they approve moving this goal to the reviewed machine.
-			subject := map[string]any{"agentId": req.AgentId, "summary": fmt.Sprintf("Move this work from %s to %s for the reviewed %s action.", dest.From, grant.Scope.MachineLabel, req.Action), "executionDestination": dest.Subject(), "goalPlanApprovalId": grant.ID}
-			id, err = i.ScopeRequester(ctx, req.OwnerUserId, req.RunId, subject)
-			if err != nil {
-				return nil, err
-			}
-			status = "awaiting_user"
-		} else if err != nil {
-			return nil, err
-		}
-	}
-	return goalMachineStatusResult(status, id, req.RunId, target, labels), nil
-}
 func goalMachineStatusResult(status, id, run, target string, labels map[string]string) []memorynodes.MemoryNode {
 	payload, _ := json.Marshal(map[string]any{"status": status, "approvalId": id, "runId": run, "target": target, "requireLabels": labels})
 	return []memorynodes.MemoryNode{{ID: "goal-machine-review:" + id, Concept: "integration:worker:scopeElevation", Type: memorynodes.NodeTypeObject, CreatedAt: time.Now().UTC(), Payload: payload}}

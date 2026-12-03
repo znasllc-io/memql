@@ -159,7 +159,7 @@ func RequireScope(ctx context.Context, scope string) (string, error) {
 // ActorFromToken extracts the actor identifier from a TokenInfo.
 func ActorFromToken(token *TokenInfo) string {
 	if token == nil {
-		return "mcp"
+		return "utcp"
 	}
 
 	identity := buildIdentityFromTokenInfo(token)
@@ -170,7 +170,7 @@ func ActorFromToken(token *TokenInfo) string {
 		return identity.Subject
 	}
 
-	return "mcp"
+	return "utcp"
 }
 
 // ActorFromContext extracts the authenticated actor identifier from the context.

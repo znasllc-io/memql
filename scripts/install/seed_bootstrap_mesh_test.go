@@ -159,7 +159,7 @@ func sbNewMeshWorld(t *testing.T) sbMeshWorld {
 	// cognition and voice together. It moves to the retired group below rather
 	// than being deleted, because a cluster being upgraded FROM an older
 	// release still has one.
-	for _, d := range []string{"identity", "bff", "edge", "agent", "planner", "workbench", "mcp"} {
+	for _, d := range []string{"identity", "bff", "edge", "agent", "planner", "workbench", "utcp"} {
 		fmt.Fprintf(&deploys, "%s 1 memql-secrets memql-bootstrap\n", d)
 		fmt.Fprintf(&pods, "%s-old-0 %s true\n", d, d)
 		fmt.Fprintf(&images, "%s acrmemql.azurecr.io/memql-%s:0.9.9\n", d, d)
@@ -285,7 +285,7 @@ func TestSeedBootstrapRestartsTheNodesThatReadTheSecret(t *testing.T) {
 	rolled := w.rolled(t)
 	// Every consumer THIS TREE BUILDS, and only those. identity is the one that
 	// creates the owner; the rest need the AI provider key in the same Secret.
-	for _, want := range []string{"identity", "bff", "edge", "agent", "planner", "workbench", "mcp"} {
+	for _, want := range []string{"identity", "bff", "edge", "agent", "planner", "workbench", "utcp"} {
 		if !containsString(rolled, want) {
 			t.Errorf("%s consumes the bootstrap Secret and was not restarted, so it is still running\n"+
 				"without the values -- which is the whole defect (rolled: %v)", want, rolled)
@@ -363,7 +363,7 @@ func TestSeedBootstrapStillRollsTheNodeTypesThisTreeBuilds(t *testing.T) {
 		t.Fatalf("exit %d: %s", code, stderr)
 	}
 	rolled := w.rolled(t)
-	for _, want := range []string{"identity", "bff", "edge", "agent", "planner", "workbench", "mcp"} {
+	for _, want := range []string{"identity", "bff", "edge", "agent", "planner", "workbench", "utcp"} {
 		if !containsString(rolled, want) {
 			t.Errorf("%s is in ENGINE_NODE_TYPES and was not rolled (rolled: %v)", want, rolled)
 		}

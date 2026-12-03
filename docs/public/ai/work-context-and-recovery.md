@@ -766,7 +766,7 @@ prove that the bytes are readable. A checkout or dependency cache is a working
 resource, not an automatic archival artifact; reuse it only when safe and worth
 the cost. Resource reuse does not replay effects or inherit expired permissions.
 
-When Apps calls the native computer screenshot tool through MCP, a validated
+When Apps calls the native computer screenshot tool through UTCP, a validated
 PNG or JPEG is delivered as image content, with its original metadata and a
 content hash beside it. The delegated journal records that same response.
 Base64 text alone does not establish that the model received a viewable image.

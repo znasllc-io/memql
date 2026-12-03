@@ -199,7 +199,7 @@ func TestExecuteQueryGate_UnknownRoleIsReader(t *testing.T) {
 // The ruling put the check at the HANDLER layer precisely so there is no
 // system bypass list to maintain: every non-user actor in the task's inventory
 // (node bootstrap, the authoring promote/demote/rearm paths, the authored
-// scheduler, the planner reactive loop, the MCP automation runner) reaches the
+// scheduler, the planner reactive loop, the UTCP automation runner) reaches the
 // engine IN-PROCESS via Engine.Execute and never sends an ExecuteQueryMsg. The
 // assertion that keeps that true is this one: the gate has exactly one call
 // site in the whole repository, and it is the gRPC ExecuteQuery handler.

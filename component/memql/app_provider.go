@@ -7,7 +7,7 @@ package memql
 // THE INVERSION IS THE POINT. Everywhere else in this tree MemQL is the agent
 // and a model is its provider. Here the app is the agent -- it has its own
 // loop, its own tools, its own judgement -- and MemQL is the thing it calls
-// back into over MCP. So this provider serves the surfaces where MemQL hands
+// back into over UTCP. So this provider serves the surfaces where MemQL hands
 // over a prompt and takes back an answer (chat, and structured chat where the
 // harness supports a response schema) and DELIBERATELY NOT MemQL's own
 // tool-calling turns: a tool-calling turn is MemQL driving, and driving an app
@@ -141,7 +141,7 @@ type AppMachine struct {
 	DisplayName    string
 	Online         bool
 	// Harness is how this machine drives the app ("claude-headless",
-	// "codex-app-server", "codex-mcp"), empty when the cockpit reported no
+	// "codex-app-server"), empty when the cockpit reported no
 	// descriptor.
 	Harness string
 	// StructuredResult and FollowUps come from the machine's descriptor.
@@ -1054,7 +1054,7 @@ func (p *appProvider) CallVision(ctx context.Context, prompt string, images []co
 // enforced by the router: resolveChain skips a chain entry that does not
 // implement the modality it needs, so a tool turn walks past every app door
 // without a special case. See the file header for why -- the app is the agent
-// on this path, and MemQL is its tool provider over MCP.
+// on this path, and MemQL is its tool provider over UTCP.
 var (
 	_ AIProvider                    = (*appProvider)(nil)
 	_ common.ChatAIProvider         = (*appProvider)(nil)

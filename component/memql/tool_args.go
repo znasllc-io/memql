@@ -18,14 +18,14 @@ import (
 // forged value past the central validator just because the
 // runtime forgot to stamp the default.
 //
-// MCP exception (memql#1684): when ctx carries WithMCPToolExecution
+// UTCP exception (memql#1684): when ctx carries WithUTCPToolExecution
 // and the server has NO default for an auto-injected field, the
-// caller-supplied value is preserved instead of dropped. Over MCP
+// caller-supplied value is preserved instead of dropped. Over UTCP
 // the caller is the authenticated user (not an LLM), so a
 // caller-supplied partitionId on tools like recentChat is a legitimate
 // input. The security invariant is maintained: when a server
-// default IS available it still wins regardless of MCP context,
-// so the MCP path cannot escalate beyond what the server would
+// default IS available it still wins regardless of UTCP context,
+// so the UTCP path cannot escalate beyond what the server would
 // otherwise stamp.
 //
 // For all other fields the legacy "fill-if-missing" semantic
@@ -72,19 +72,19 @@ func applyToolDefaults(ctx context.Context, tool *Tool, args map[string]any, def
 	}
 
 	// Pass 1: auto-injected fields -- server default wins, or drop.
-	// MCP exception: when no server default is available AND the call
-	// originated from the MCP connector, preserve the caller-supplied
+	// UTCP exception: when no server default is available AND the call
+	// originated from the UTCP connector, preserve the caller-supplied
 	// value instead of dropping it (memql#1684).
-	isMCP := mcpToolExecution(ctx)
+	isUTCP := utcpToolExecution(ctx)
 	for field := range autoInjected {
 		if v, ok := defaults[field]; ok {
-			// Server default always wins, even on the MCP path.
+			// Server default always wins, even on the UTCP path.
 			args[field] = v
-		} else if !isMCP {
+		} else if !isUTCP {
 			// Agent runtime: drop LLM-supplied value (security).
 			delete(args, field)
 		}
-		// else MCP + no server default: preserve caller-supplied value.
+		// else UTCP + no server default: preserve caller-supplied value.
 	}
 
 	// Pass 2: every other server-context default -- fill-if-missing.

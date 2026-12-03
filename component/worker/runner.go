@@ -51,8 +51,8 @@ type SessionRunner struct {
 	Store   AppSessionStore
 	Minter  CredentialMinter
 	Auditor Auditor
-	// MCPEndpoint is the streamable-HTTP MCP URL handed to the app.
-	MCPEndpoint string
+	// UTCPEndpoint is the UTCP HTTP manual URL handed to the app.
+	UTCPEndpoint string
 	// Recorder turns the session's action events into rows of the work spine
 	// (epic memql#5396). NIL IS A WORKING SESSION: a node without it runs the
 	// session and records nothing, which is what it did before the recording
@@ -363,7 +363,7 @@ func (r *SessionRunner) Run(ctx context.Context, w *Worker, spec RunSpec, progre
 	}
 	// A missing minter REFUSES the run rather than starting one with a
 	// blank bearer. An app with no credential can reach nothing over
-	// MCP and would report that as "MemQL's tools are broken", which
+	// UTCP and would report that as "MemQL's tools are broken", which
 	// sends the reader looking in entirely the wrong place.
 	if r.Minter == nil {
 		return RunResult{}, fmt.Errorf("worker: no credential minter configured; an app session cannot be given a back-channel")
@@ -378,7 +378,7 @@ func (r *SessionRunner) Run(ctx context.Context, w *Worker, spec RunSpec, progre
 	}
 
 	// Opened BEFORE the session row so the row can name the run it records
-	// into: the MCP node reads that field off the row to write an `mcp` step
+	// into: the UTCP node reads that field off the row to write an `utcp` step
 	// into the same run, and a row written without it would leave an app's
 	// own calls back into MemQL unrecorded for the life of the session.
 	recording := newSessionRecording(ctx, r, spec)
@@ -401,7 +401,7 @@ func (r *SessionRunner) Run(ctx context.Context, w *Worker, spec RunSpec, progre
 		Billing:             BillingUnknown,
 		CredentialRef:       cred.IdentityId,
 		CredentialExpiresAt: cred.ExpiresAt,
-		MCPEndpoint:         r.MCPEndpoint,
+		UTCPEndpoint:         r.UTCPEndpoint,
 		ResponseSchema:      spec.ResponseSchema,
 		StartedAt:           startedAt,
 	}
@@ -414,7 +414,7 @@ func (r *SessionRunner) Run(ctx context.Context, w *Worker, spec RunSpec, progre
 		"app":                 spec.App,
 		"kind":                spec.Kind,
 		"workspace":           spec.Workspace,
-		"mcpEndpoint":         r.MCPEndpoint,
+		"utcpEndpoint":         r.UTCPEndpoint,
 		"credentialExpiresAt": cred.ExpiresAt.Format(time.RFC3339),
 		"inputArtifactIds":    spec.Inputs,
 	})
@@ -433,7 +433,7 @@ func (r *SessionRunner) Run(ctx context.Context, w *Worker, spec RunSpec, progre
 		Inputs:         spec.Inputs,
 		Workspace:      spec.Workspace,
 		Credential:     cred.Token,
-		MCPEndpoint:    r.MCPEndpoint,
+		UTCPEndpoint:    r.UTCPEndpoint,
 		ResponseSchema: spec.ResponseSchema,
 		// The level the CALL declared (design D8). The cockpit translates it
 		// into this app's own knobs; the engine never names a model here.
@@ -573,7 +573,7 @@ func (r *SessionRunner) Run(ctx context.Context, w *Worker, spec RunSpec, progre
 		Effort:              outcome.Effort,
 		StopReason:          outcome.StopReason,
 	}
-	// MCP submit writes on another replica; the cockpit's final wire event
+	// UTCP submit writes on another replica; the cockpit's final wire event
 	// need not contain it. Read that answer before closing the recording so a
 	// needs_input terminal reaches the parent instead of becoming free text.
 	if r.Store != nil && !spec.InferenceOnly && status == AppSessionStatusEnded && (len(result.Result) == 0 || spec.ToolScope != nil) {
@@ -718,7 +718,7 @@ func (r *SessionRunner) finishRow(ctx context.Context, row AppSessionRow, result
 	row.ProducedArtifactIds = result.ProducedArtifactIds
 	// Written only when the END carried one. A session that ended with
 	// nothing leaves the row's existing value alone, so a `submit` the app
-	// made over MCP mid-run survives the end that followed it.
+	// made over UTCP mid-run survives the end that followed it.
 	row.Result = result.Result
 	row.AppSessionRef = result.AppSessionRef
 	row.ErrorMessage = result.ErrorMessage
@@ -786,7 +786,7 @@ func (r *SessionRunner) startRenewal(ctx context.Context, handle *AppSessionHand
 						"session_id", spec.SessionId, "error", err)
 				}
 				// Back off and retry rather than giving up: the run is
-				// still going, and the alternative is the app's MCP
+				// still going, and the alternative is the app's UTCP
 				// calls failing silently once the old bearer expires.
 				select {
 				case <-stop:

@@ -214,7 +214,7 @@ From `go list -json ./...` over 182 packages, aggregated to area level:
   `liveknowledge`.
 - `component/grpc/gen` is L0 with **21 importers** — the most widely shared
   artifact in the tree.
-- `component/mcp` is imported by **nothing**. `component/grpc` (excluding
+- `component/utcp` is imported by **nothing**. `component/grpc` (excluding
   `gen`) is imported only by `app`. `component/server` by `app` and
   `component/grpc`.
 - `component/node` is imported by `app`, `component/grpc`, and three
@@ -233,7 +233,7 @@ From `go list -json ./...` over 182 packages, aggregated to area level:
 | `engine` | `component/memql`, `language`, `database`, `actions`, `harness`, `dsl` | **Independent** |
 | `platform` | `component/node`, `identity` | Lockstep |
 | `integrations` | `integrations/*` | Lockstep |
-| `server-grpc` / `server-http` / `server-mcp` | `component/grpc`, `component/server`, `component/mcp` | Lockstep |
+| `server-grpc` / `server-http` / `server-utcp` | `component/grpc`, `component/server`, `component/utcp` | Lockstep |
 | `app` | `app/`, `main.go`, `cmd/*` | Not published |
 
 Dependency direction is strictly downward:
@@ -258,7 +258,7 @@ matches. Read as tiers:
 | `base` | `core`, `component/{architecture,auth,bus,config,envregistry,events,fileprocessor,healing,metadata,metrics,observe,planner,provenance,safety,secret}`, `component/language/{annotations,ast,dslclause}`, `docs` |
 | `engine` | `component/{language,database,harness,actions,memql}`, `dsl` |
 | `platform` | `component/{identity,node}`, `integrations/{email,openai,stt}` |
-| between platform and the servers | `component/{deploycontrol,router,service,worker,mcp,outbound,automations}`, `component/identity/admin`, `integrations` |
+| between platform and the servers | `component/{deploycontrol,router,service,worker,utcp,outbound,automations}`, `component/identity/admin`, `integrations` |
 | servers | `component/{server,grpc,inbound}` |
 | `app` | the root module: `app/`, `main.go`, `cmd/*`, `sdk/`, `scripts/`, `test/`, `examples/` |
 
@@ -271,7 +271,7 @@ they sit in:
   `engine` + `base`, so nothing follows them down. The `integrations` module
   covers `integrations/*` MINUS these three -- a nested `go.mod` carves its
   subtree out of its parent, which is exactly the mechanism wanted here.
-- **`component/mcp` and `component/inbound` are imported by nothing.** They are
+- **`component/utcp` and `component/inbound` are imported by nothing.** They are
   modules anyway: the boundary is what stops a future import from pointing the
   wrong way, and a directory with no importers is the cheapest place to hold
   the line.
@@ -409,7 +409,7 @@ including the downstream closure required by D2 invariant 2.
 | `integrations` | `integrations/**` | integrations, app |
 | `server-grpc` | `component/grpc/**` (excl. `gen`) | server-grpc, app |
 | `server-http` | `component/server/**` | server-http, app |
-| `server-mcp` | `component/mcp/**` | server-mcp, app |
+| `server-utcp` | `component/utcp/**` | server-utcp, app |
 | `app` | `app/**`, `cmd/**`, `main.go` | app |
 | `gates` | `**/*.md`, `**/*.memql`, `scripts/**`, the two manifests, `component/architecture/embedded/**` | gate-input lane (unchanged) |
 | `sdkts` / `vscode` | unchanged | unchanged |
@@ -848,7 +848,7 @@ Findings this produced, all reproducible:
 - 182 packages across 113 internal areas.
 - One 6-area SCC (the engine tangle), resolved by the Phase 4 moves.
 - `component/grpc/gen`: L0, 0 internal deps, 21 importers.
-- `component/mcp`: 0 importers. `component/grpc` (excl. `gen`): `app` only.
+- `component/utcp`: 0 importers. `component/grpc` (excl. `gen`): `app` only.
 - `component/node`: `app`, `component/grpc`, and 3 integrations — mesh
   substrate, not a protocol server.
 - `component/memql` imports `integrations/audio` (1 file) and `docs` (the

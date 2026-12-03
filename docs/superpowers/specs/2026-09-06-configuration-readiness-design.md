@@ -1,5 +1,7 @@
 # Configuration readiness -- the platform knows what is set up, and the OS says so
 
+Historical design. The current protocol and worker behavior are documented in [UTCP connection](../../public/operate/utcp-connect.md) and [local Apps](../../public/operate/local-apps.md).
+
 - **Date:** 2026-09-06
 - **Status:** approved in the 2026-09-06 brainstorm. The eight forks below
   (D1-D8) were put to the owner as selectable options and each was answered;

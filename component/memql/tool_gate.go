@@ -5,20 +5,20 @@ package memql
 // # Two axes, two gates
 //
 // A tool can be reached by two kinds of caller (ToolCaller, tool_context.go):
-// an AGENT's tool loop, and a PERSON calling over MCP. Each kind carries a
+// an AGENT's tool loop, and a PERSON calling over UTCP. Each kind carries a
 // different question, and a tool answers each with its own annotation:
 //
 //   - @requiresAgentRole("assistant", ...) asks WHICH AGENT is calling: the
-//     acting agent's v1:agents:agent.role. A person over MCP is not an agent
+//     acting agent's v1:agents:agent.role. A person over UTCP is not an agent
 //     kind, so a tool carrying it is neither listed nor callable for them.
 //   - @requiresRank("<role>") asks how senior the PERSON the call is for is:
-//     the authenticated user over MCP, or the user an agent acts for. It is
+//     the authenticated user over UTCP, or the user an agent acts for. It is
 //     resolved through the same ladder (rankLadder) as a query's floor, so a
 //     custom role is admitted by its rank.
 //
 // Both replace @allowedRoles, which compared ONE role string whose meaning
 // depended on the path a call arrived by -- the agent's role in an agent loop,
-// the person's cluster role over MCP -- so one list gated agent kinds on some
+// the person's cluster role over UTCP -- so one list gated agent kinds on some
 // tools and human roles on others. It is DEPRECATED (component/language/
 // deprecation, rule deprecated_allowed_roles) and keeps exactly that behaviour
 // while its window runs: callerRefusal applies it to ToolCaller.LegacyRole.
@@ -35,7 +35,7 @@ package memql
 // # Listed and callable are one decision, asked twice
 //
 // ToolListed and ToolCallRefusal share every gate, so a caller is never shown
-// a tool it cannot call nor refused one it was shown -- a person over MCP with
+// a tool it cannot call nor refused one it was shown -- a person over UTCP with
 // no authenticated identity included, who is offered no tool because they may
 // call none. The one difference is a caller that is NEITHER kind: a call from
 // one is refused, while a listing is a description, and the gRPC ListTools
@@ -45,9 +45,9 @@ package memql
 //
 // ExecuteTool (tool_execution.go) asks toolCallRefusal before a handler runs,
 // and every surface that calls a tool reaches it: an agent's loop, the gRPC
-// CallToolMsg handler (which asks first to answer cleanly), the MCP tools/call
+// CallToolMsg handler (which asks first to answer cleanly), the UTCP tools/call
 // dispatcher and the engine's own tool loop. The listing surfaces -- gRPC
-// ListToolsMsg and MCP tools/list -- ask ToolListed.
+// ListToolsMsg and UTCP tools/list -- ask ToolListed.
 
 import (
 	"context"
@@ -71,10 +71,10 @@ func (t *Tool) callerRefusal(c ToolCaller) error {
 	// The deprecated @allowedRoles, kept exactly as it behaved: one string,
 	// "" read as "specialist" (the Agent.role default). One edge is closed
 	// rather than kept: a PERSON with no role was never admitted by this
-	// gate -- the MCP surface stamped nothing for an empty role and the call
+	// gate -- the UTCP surface stamped nothing for an empty role and the call
 	// was refused outright -- so "" must not become "specialist" for them.
 	if len(t.AllowedRoles) > 0 {
-		if c.Kind == ToolCallerMCPHuman && strings.TrimSpace(c.LegacyRole) == "" {
+		if c.Kind == ToolCallerUTCPHuman && strings.TrimSpace(c.LegacyRole) == "" {
 			return fmt.Errorf("tool %q is not allowed for caller role %q", t.Name, c.LegacyRole)
 		}
 		if !t.IsAllowedForRole(c.LegacyRole) {
@@ -97,23 +97,23 @@ func (t *Tool) callerRefusal(c ToolCaller) error {
 // notAnAgentPhrase says why a caller that is not an agent is refused by an
 // agent-kind gate.
 func notAnAgentPhrase(c ToolCaller) string {
-	if c.Kind == ToolCallerMCPHuman {
-		return "a person calling over MCP is not an agent"
+	if c.Kind == ToolCallerUTCPHuman {
+		return "a person calling over UTCP is not an agent"
 	}
 	return "this call carries no acting agent"
 }
 
 // ToolListed reports whether the caller on ctx may be offered t: a person
-// over MCP must be authenticated, then its agent-kind gate, the deprecated
+// over UTCP must be authenticated, then its agent-kind gate, the deprecated
 // @allowedRoles, and its rank floor against the person the call would be for.
 // It is ToolCallRefusal less one rule: a caller that is neither an agent nor a
-// person over MCP is described the tool set (see the file comment).
+// person over UTCP is described the tool set (see the file comment).
 func (e *MemQLEngine) ToolListed(ctx context.Context, t *Tool) bool {
 	if t == nil {
 		return false
 	}
 	caller := ToolCallerFromContext(ctx)
-	if caller.Kind == ToolCallerMCPHuman && mcpCallerUnidentified(ctx) {
+	if caller.Kind == ToolCallerUTCPHuman && utcpCallerUnidentified(ctx) {
 		return false
 	}
 	if t.callerRefusal(caller) != nil {
@@ -122,13 +122,13 @@ func (e *MemQLEngine) ToolListed(ctx context.Context, t *Tool) bool {
 	return e.toolRankRefusal(ctx, t) == nil
 }
 
-// mcpCallerUnidentified reports whether a person over MCP has no authenticated
+// utcpCallerUnidentified reports whether a person over UTCP has no authenticated
 // identity on ctx. The HTTP head verifies a bearer before a session exists; a
-// stdio session is a person only once MEMQL_MCP_USER names one. A session with
+// verified credential must name a person. A session with
 // no identity has nobody for @requiresRank to judge and nobody for the
 // handler's writes to belong to, so it may call no tool -- and, listing and
 // calling being one decision, is offered none.
-func mcpCallerUnidentified(ctx context.Context) bool {
+func utcpCallerUnidentified(ctx context.Context) bool {
 	ac, ok := auth.AccessFromContext(ctx)
 	return !ok || ac == nil || strings.TrimSpace(ac.UserId) == "" || ac.IsAnonymousActor()
 }
@@ -143,16 +143,16 @@ func (e *MemQLEngine) ToolCallRefusal(ctx context.Context, t *Tool) error {
 	caller := ToolCallerFromContext(ctx)
 	switch caller.Kind {
 	case ToolCallerAgent:
-	case ToolCallerMCPHuman:
-		// "An AUTHENTICATED person over MCP" (mcpCallerUnidentified).
-		if mcpCallerUnidentified(ctx) {
-			return fmt.Errorf("tool %q: tools are agent-only outside an authenticated MCP session, and this MCP session has no authenticated identity (a stdio session names one with MEMQL_MCP_USER)", t.Name)
+	case ToolCallerUTCPHuman:
+		// "An AUTHENTICATED person over UTCP" (utcpCallerUnidentified).
+		if utcpCallerUnidentified(ctx) {
+			return fmt.Errorf("tool %q: tools are agent-only outside an authenticated UTCP session, and this UTCP session has no authenticated identity", t.Name)
 		}
 	default:
 		// The rule used to be "agent-only"; it is now "an agent, or an
-		// authenticated person over MCP". "agent-only" stays in the text
+		// authenticated person over UTCP". "agent-only" stays in the text
 		// because it is what ClassifyToolError reads as a permission refusal.
-		return fmt.Errorf("tool %q: tools are agent-only -- called by an agent or by an authenticated person over MCP, and this call carries neither an acting agent nor an MCP caller. Use queries, mutations, or integration capabilities for non-agent paths", t.Name)
+		return fmt.Errorf("tool %q: tools are agent-only -- called by an agent or by an authenticated person over UTCP, and this call carries neither an acting agent nor an UTCP caller. Use queries, mutations, or integration capabilities for non-agent paths", t.Name)
 	}
 	if err := t.callerRefusal(caller); err != nil {
 		return err

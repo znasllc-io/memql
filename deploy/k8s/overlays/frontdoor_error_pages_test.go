@@ -59,12 +59,12 @@ var errorPagesOverlays = []string{cloudOverlay, entryOverlay}
 // errorPagesExcluded are the front-door Ingresses that must NOT name the error
 // pages, and why.
 //
-// gRPC cannot consume a page. MCP may intentionally have no replicas.
+// gRPC cannot consume a page. UTCP may intentionally have no replicas.
 var errorPagesExcluded = []struct{ name, protocol, reason string }{
 	{name: "api-front-door-grpc", protocol: "GRPC"},
-	{name: "mcp-front-door", reason: "mcp is disabled by default -- cloud-entry renders it at 0 replicas -- so on every entry " +
+	{name: "utcp-front-door", reason: "utcp is disabled by default -- cloud-entry renders it at 0 replicas -- so on every entry " +
 		"installation the page would answer \"MemQL is being updated, back in a few minutes\" with Retry-After 120 for " +
-		"good, which is false; and MCP is a machine surface, whose clients read the status, not a page"},
+		"good, which is false; and UTCP is a machine surface, whose clients read the status, not a page"},
 }
 
 // excludedWhy says why an excluded Ingress must not name the error pages.
@@ -164,7 +164,7 @@ func ingressesIn(t *testing.T, stream string) []annotatedIngress {
 
 // assertErrorPagesBackends applies the rule to the front-door Ingresses of one
 // stream: every one whose proxy speaks plain HTTP names the error pages, but
-// mcp-front-door (errorPagesExcluded), every other one does not, and none of
+// utcp-front-door (errorPagesExcluded), every other one does not, and none of
 // them replaces the application's own error responses.
 //
 // Scoped to the generator's closed set (frontDoorIngressNames) rather than to

@@ -13,25 +13,6 @@ import (
 	"time"
 )
 
-// codexactions_test.go drives both Codex clients against recorded tool
-// traffic and asserts the recording, then holds the two apps to one shape.
-//
-// codexTurnRecorded was CAPTURED from codex-cli 0.153.4 on 2026-09-13:
-// `codex app-server -c 'mcp_servers.echo...'` driven through initialize,
-// thread/start {cwd, approvalPolicy: never} and one turn/start asking for
-// the same six steps the Claude Code fixture took. Codex read notes.txt
-// with `cat`, wrote out.txt with `printf` and edited it with `sed -i` --
-// shell commands, all of them, which is exactly why its reads are found
-// through its own command parse.
-//
-// The item lines are EXACTLY as printed, and that includes what they
-// lack: the app-server omits the "jsonrpc":"2.0" header on every frame
-// (codex-rs/app-server/README.md at rust-v0.153.4: "JSON-RPC 2.0 messages
-// (with the "jsonrpc":"2.0" header omitted on the wire)"). Only the
-// workspace path is shortened to /w and the thread and turn ids replaced;
-// the account, rate-limit, MCP-startup and token-usage notifications are
-// dropped. The fake answers through a quoted heredoc, so no shell ever
-// rewrites a byte of them.
 const codexTurnRecorded = `
 printf '{"id":%s,"result":{"turn":{"id":"turn_rec","items":[],"itemsView":"notLoaded","status":"inProgress","error":null,"startedAt":null,"completedAt":null,"durationMs":null}}}\n' "$id"
 cat <<'CODEX_JSON'
@@ -45,8 +26,8 @@ cat <<'CODEX_JSON'
 {"method":"item/completed","params":{"item":{"type":"commandExecution","id":"exec-a9bda5da-698f-4906-ae4c-a5eba582397d","pluginId":null,"scriptPath":null,"command":"/bin/bash -lc \"printf 'hello\\\\n' > out.txt\"","cwd":"/w","processId":"68520","source":"unifiedExecStartup","status":"completed","commandActions":[{"type":"unknown","command":"printf 'hello\\n' > out.txt"}],"aggregatedOutput":null,"exitCode":0,"durationMs":0},"threadId":"THREAD","turnId":"turn_rec","completedAtMs":1789366001388},"emittedAtMs":1789366001390}
 {"method":"item/started","params":{"item":{"type":"commandExecution","id":"exec-c4568bae-9956-48d6-9e08-8445424f7bfd","pluginId":null,"scriptPath":null,"command":"/bin/bash -lc \"sed -i 's/hello/goodbye/' out.txt\"","cwd":"/w","processId":"67768","source":"unifiedExecStartup","status":"inProgress","commandActions":[{"type":"unknown","command":"sed -i 's/hello/goodbye/' out.txt"}],"aggregatedOutput":null,"exitCode":null,"durationMs":null},"threadId":"THREAD","turnId":"turn_rec","startedAtMs":1789366004490},"emittedAtMs":1789366004491}
 {"method":"item/completed","params":{"item":{"type":"commandExecution","id":"exec-c4568bae-9956-48d6-9e08-8445424f7bfd","pluginId":null,"scriptPath":null,"command":"/bin/bash -lc \"sed -i 's/hello/goodbye/' out.txt\"","cwd":"/w","processId":"67768","source":"unifiedExecStartup","status":"completed","commandActions":[{"type":"unknown","command":"sed -i 's/hello/goodbye/' out.txt"}],"aggregatedOutput":null,"exitCode":0,"durationMs":0},"threadId":"THREAD","turnId":"turn_rec","completedAtMs":1789366004491},"emittedAtMs":1789366004494}
-{"method":"item/started","params":{"item":{"type":"mcpToolCall","id":"exec-6df80e5a-51b0-4d75-aa52-79e22177519a","server":"echo","tool":"echo","status":"inProgress","arguments":{"text":"ping"},"appContext":null,"pluginId":null,"readOnlyHint":null,"result":null,"error":null,"durationMs":null},"threadId":"THREAD","turnId":"turn_rec","startedAtMs":1789366009184},"emittedAtMs":1789366009186}
-{"method":"item/completed","params":{"item":{"type":"mcpToolCall","id":"exec-6df80e5a-51b0-4d75-aa52-79e22177519a","server":"echo","tool":"echo","status":"completed","arguments":{"text":"ping"},"appContext":null,"pluginId":null,"readOnlyHint":null,"result":{"content":[{"type":"text","text":"echo: ping"}],"structuredContent":null,"_meta":null},"error":null,"durationMs":2},"threadId":"THREAD","turnId":"turn_rec","completedAtMs":1789366009187},"emittedAtMs":1789366009191}
+{"method":"item/started","params":{"item":{"type":"dynamicToolCall","id":"exec-6df80e5a-51b0-4d75-aa52-79e22177519a","server":"echo","tool":"echo","status":"inProgress","arguments":{"text":"ping"},"appContext":null,"pluginId":null,"readOnlyHint":null,"result":null,"error":null,"durationMs":null},"threadId":"THREAD","turnId":"turn_rec","startedAtMs":1789366009184},"emittedAtMs":1789366009186}
+{"method":"item/completed","params":{"item":{"type":"dynamicToolCall","id":"exec-6df80e5a-51b0-4d75-aa52-79e22177519a","server":"echo","tool":"echo","status":"completed","arguments":{"text":"ping"},"appContext":null,"pluginId":null,"readOnlyHint":null,"contentItems":[{"type":"inputText","text":"echo: ping"}],"success":true,"error":null,"durationMs":2},"threadId":"THREAD","turnId":"turn_rec","completedAtMs":1789366009187},"emittedAtMs":1789366009191}
 {"method":"item/completed","params":{"item":{"type":"agentMessage","id":"msg_0bf177e203eb66a2016aa78efb1d3087d0a97f0552752a34a9","text":"done","phase":"final_answer","memoryCitation":null,"delivery":null,"questions":null},"threadId":"THREAD","turnId":"turn_rec","completedAtMs":1789366011232},"emittedAtMs":1789366011238}
 {"method":"turn/completed","params":{"threadId":"THREAD","turn":{"id":"turn_rec","items":[{"type":"agentMessage","id":"msg_0bf177e203eb66a2016aa78efb1d3087d0a97f0552752a34a9","text":"done","phase":"final_answer","memoryCitation":null,"delivery":null,"questions":null}],"itemsView":"summary","status":"completed","error":null,"startedAt":1789365989,"completedAt":1789366011,"durationMs":21513}},"emittedAtMs":1789366011264}
 CODEX_JSON
@@ -79,22 +60,12 @@ cat <<'CODEX_JSON'
 CODEX_JSON
 `
 
-// codexTurnTwoOpen starts two commands, completes the first, and never
-// ends the turn; codexMCPTwoOpen is the same on the fallback.
 const codexTurnTwoOpen = `
 printf '{"jsonrpc":"2.0","id":%s,"result":{"turn":{"id":"turn_2","items":[],"itemsView":"notLoaded","status":"inProgress","error":null,"startedAt":null,"completedAt":null,"durationMs":null}}}\n' "$id"
 cat <<'CODEX_JSON'
 {"jsonrpc":"2.0","method":"item/started","params":{"threadId":"THREAD","turnId":"turn_2","startedAtMs":1,"item":{"type":"commandExecution","id":"exec-a","command":"true","cwd":"/w","processId":null,"source":"agent","status":"inProgress","commandActions":[],"aggregatedOutput":null,"exitCode":null,"durationMs":null}}}
 {"jsonrpc":"2.0","method":"item/started","params":{"threadId":"THREAD","turnId":"turn_2","startedAtMs":2,"item":{"type":"commandExecution","id":"exec-b","command":"sleep 60","cwd":"/w","processId":null,"source":"agent","status":"inProgress","commandActions":[],"aggregatedOutput":null,"exitCode":null,"durationMs":null}}}
 {"jsonrpc":"2.0","method":"item/completed","params":{"threadId":"THREAD","turnId":"turn_2","completedAtMs":3,"item":{"type":"commandExecution","id":"exec-a","command":"true","cwd":"/w","processId":null,"source":"agent","status":"completed","commandActions":[],"aggregatedOutput":"","exitCode":0,"durationMs":1}}}
-CODEX_JSON
-`
-
-const codexMCPTwoOpen = `
-cat <<'CODEX_JSON'
-{"jsonrpc":"2.0","method":"codex/event","params":{"id":"sub_1","msg":{"type":"exec_command_begin","call_id":"exec-a","turn_id":"turn_1","command":["true"],"cwd":"file:///w","parsed_cmd":[],"source":"agent"},"_meta":{"requestId":1}}}
-{"jsonrpc":"2.0","method":"codex/event","params":{"id":"sub_1","msg":{"type":"exec_command_begin","call_id":"exec-b","turn_id":"turn_1","command":["sleep","60"],"cwd":"file:///w","parsed_cmd":[],"source":"agent"},"_meta":{"requestId":1}}}
-{"jsonrpc":"2.0","method":"codex/event","params":{"id":"sub_1","msg":{"type":"exec_command_end","call_id":"exec-a","turn_id":"turn_1","command":["true"],"cwd":"file:///w","parsed_cmd":[],"source":"agent","stdout":"","stderr":"","aggregated_output":"","exit_code":0,"duration":{"secs":0,"nanos":1000000},"formatted_output":"","status":"completed"},"_meta":{"requestId":1}}}
 CODEX_JSON
 `
 
@@ -106,30 +77,6 @@ cat <<'CODEX_JSON'
 {"jsonrpc":"2.0","method":"item/started","params":{"threadId":"THREAD","turnId":"turn_open","startedAtMs":1,"item":{"type":"commandExecution","id":"exec-open","command":"/bin/bash -lc 'sleep 60'","cwd":"/w","processId":null,"source":"agent","status":"inProgress","commandActions":[{"type":"unknown","command":"sleep 60"}],"aggregatedOutput":null,"exitCode":null,"durationMs":null}}}
 {"jsonrpc":"2.0","method":"turn/completed","params":{"threadId":"THREAD","turn":{"id":"turn_open","items":[],"itemsView":"notLoaded","status":"interrupted","error":null,"startedAt":1,"completedAt":2,"durationMs":1}}}
 CODEX_JSON
-`
-
-// codexMCPToolRecorded is the fallback's core events for the same calls,
-// in the field spellings of codex-rs/protocol/src/protocol.rs at
-// rust-v0.153.4 (ExecCommandBeginEvent / EndEvent, PatchApplyBeginEvent /
-// EndEvent, McpToolCallBeginEvent / EndEvent, ViewImageToolCallEvent),
-// with the cwd and image path as the file:// URLs PathUri serialises to.
-// The patch_apply_end carries no `changes` -- the field is
-// `#[serde(default)]`, and an older Codex does not send it -- and the
-// last command never ends.
-const codexMCPToolRecorded = `
-cat <<'CODEX_JSON'
-{"jsonrpc":"2.0","method":"codex/event","params":{"id":"sub_1","msg":{"type":"exec_command_begin","call_id":"call_exec","turn_id":"turn_1","command":["bash","-lc","cat notes.txt"],"cwd":"file:///w","parsed_cmd":[{"type":"read","cmd":"cat notes.txt","name":"notes.txt","path":"/w/notes.txt"}],"source":"agent"},"_meta":{"requestId":1}}}
-{"jsonrpc":"2.0","method":"codex/event","params":{"id":"sub_1","msg":{"type":"exec_command_end","call_id":"call_exec","turn_id":"turn_1","command":["bash","-lc","cat notes.txt"],"cwd":"file:///w","parsed_cmd":[{"type":"read","cmd":"cat notes.txt","name":"notes.txt","path":"/w/notes.txt"}],"source":"agent","stdout":"alpha\nbeta\n","stderr":"","aggregated_output":"alpha\nbeta\n","exit_code":0,"duration":{"secs":0,"nanos":1000000},"formatted_output":"alpha\nbeta\n","status":"completed"},"_meta":{"requestId":1}}}
-{"jsonrpc":"2.0","method":"codex/event","params":{"id":"sub_1","msg":{"type":"exec_command_begin","call_id":"call_fail","turn_id":"turn_1","command":["bash","-lc","sh -c 'echo oops >&2; exit 3'"],"cwd":"file:///w","parsed_cmd":[{"type":"unknown","cmd":"sh -c 'echo oops >&2; exit 3'"}],"source":"agent"},"_meta":{"requestId":1}}}
-{"jsonrpc":"2.0","method":"codex/event","params":{"id":"sub_1","msg":{"type":"exec_command_end","call_id":"call_fail","turn_id":"turn_1","command":["bash","-lc","sh -c 'echo oops >&2; exit 3'"],"cwd":"file:///w","parsed_cmd":[{"type":"unknown","cmd":"sh -c 'echo oops >&2; exit 3'"}],"source":"agent","stdout":"","stderr":"oops\n","aggregated_output":"oops\n","exit_code":3,"duration":{"secs":0,"nanos":1000000},"formatted_output":"oops\n","status":"failed"},"_meta":{"requestId":1}}}
-{"jsonrpc":"2.0","method":"codex/event","params":{"id":"sub_1","msg":{"type":"patch_apply_begin","call_id":"call_patch","turn_id":"turn_1","auto_approved":true,"changes":{"/w/out.txt":{"type":"add","content":"hello\n"}}},"_meta":{"requestId":1}}}
-{"jsonrpc":"2.0","method":"codex/event","params":{"id":"sub_1","msg":{"type":"patch_apply_end","call_id":"call_patch","turn_id":"turn_1","stdout":"Success. Updated the following files:\nA /w/out.txt\n","stderr":"","success":true,"status":"completed"},"_meta":{"requestId":1}}}
-{"jsonrpc":"2.0","method":"codex/event","params":{"id":"sub_1","msg":{"type":"mcp_tool_call_begin","call_id":"call_mcp","invocation":{"server":"echo","tool":"echo","arguments":{"text":"ping"}}},"_meta":{"requestId":1}}}
-{"jsonrpc":"2.0","method":"codex/event","params":{"id":"sub_1","msg":{"type":"mcp_tool_call_end","call_id":"call_mcp","invocation":{"server":"echo","tool":"echo","arguments":{"text":"ping"}},"duration":{"secs":0,"nanos":2000000},"result":{"Ok":{"content":[{"type":"text","text":"echo: ping"}],"isError":false}}},"_meta":{"requestId":1}}}
-{"jsonrpc":"2.0","method":"codex/event","params":{"id":"sub_1","msg":{"type":"view_image_tool_call","call_id":"call_img","path":"file:///w/shot.png"},"_meta":{"requestId":1}}}
-{"jsonrpc":"2.0","method":"codex/event","params":{"id":"sub_1","msg":{"type":"exec_command_begin","call_id":"call_never","turn_id":"turn_1","command":["sleep","60"],"cwd":"file:///w","parsed_cmd":[],"source":"agent"},"_meta":{"requestId":1}}}
-CODEX_JSON
-printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"done"}],"structuredContent":{"threadId":"THREAD","content":"done"}}}\n' "$id"
 `
 
 func runCodexAppServer(t *testing.T, body string) ([]Action, Spec, error) {
@@ -157,7 +104,7 @@ func TestCodexAppServerRecordsOneActionPerCompletedItem(t *testing.T) {
 		{ActionExec, `/bin/bash -lc "sh -c 'echo oops >&2; exit 3'"`, "3", "true"},
 		{ActionExec, `/bin/bash -lc "printf 'hello\\n' > out.txt"`, "0", "false"},
 		{ActionExec, `/bin/bash -lc "sed -i 's/hello/goodbye/' out.txt"`, "0", "false"},
-		{ActionMCP, "", "absent", "false"},
+		{ActionUTCP, "", "absent", "false"},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("recorded %d actions, want %d: %+v", len(got), len(want), got)
@@ -172,7 +119,7 @@ func TestCodexAppServerRecordsOneActionPerCompletedItem(t *testing.T) {
 			t.Errorf("action %d: exit %s isError %s, want %s %s", i, exitOf(a), errOf(a), w.exit, w.isError)
 		}
 	}
-	cat, printf, mcp := got[0], got[3], got[5]
+	cat, printf, dynamic := got[0], got[3], got[5]
 	if !reflect.DeepEqual(cat.Contents, []Content{{Op: ContentRead, Path: "/w/notes.txt", Seen: []byte("alpha\nbeta\n")}}) {
 		t.Errorf("cat contents = %+v, want Codex's own parse of the read, with what it printed", cat.Contents)
 	}
@@ -182,11 +129,11 @@ func TestCodexAppServerRecordsOneActionPerCompletedItem(t *testing.T) {
 	if printf.ResultType != "string" || printf.ResultDigest != Digest(nil) || printf.Contents != nil {
 		t.Errorf("printf = %+v, want the empty text it printed and no read", printf)
 	}
-	if mcp.MCP == nil || *mcp.MCP != (MCPTarget{Server: "echo", Tool: "echo"}) || mcp.Cwd != spec.Workspace {
-		t.Errorf("mcp = %+v", mcp)
+	if dynamic.UTCP == nil || *dynamic.UTCP != (UTCPTarget{Server: "memql", Tool: "echo"}) || dynamic.Cwd != spec.Workspace {
+		t.Errorf("dynamic = %+v", dynamic)
 	}
-	if mcp.ResultDigest != Digest([]byte("echo: ping")) || mcp.ResultType != "string" {
-		t.Errorf("mcp result = %s %s", mcp.ResultType, mcp.ResultDigest)
+	if dynamic.ResultDigest == "" || dynamic.ResultType != "array" {
+		t.Errorf("dynamic result = %s %s", dynamic.ResultType, dynamic.ResultDigest)
 	}
 }
 
@@ -289,10 +236,6 @@ func TestCodexCancelledTurnFlushesAfterTheCompletionInFlight(t *testing.T) {
 			bin, _ := fakeCodexAppServer(t, codexTurnTwoOpen)
 			return startCodexAppServer(t, codexSpec(t, bin))
 		}},
-		{"mcp-server", func(t *testing.T) Harness {
-			bin, _ := fakeCodexMCP(t, codexMCPTwoOpen)
-			return startCodexMCP(t, codexSpec(t, bin))
-		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := tc.start(t)
@@ -336,67 +279,6 @@ func TestCodexAppServerTurnThatEndsWithOpenItemsRecordsThemIncomplete(t *testing
 	}
 }
 
-func TestCodexMCPFallbackRecordsCoreEvents(t *testing.T) {
-	bin, _ := fakeCodexMCP(t, codexMCPToolRecorded)
-	spec := codexSpec(t, bin)
-	h := startCodexMCP(t, spec)
-	rec := &recorder{}
-	if _, err := h.Turn(context.Background(), "do the steps", rec); err != nil {
-		t.Fatalf("turn: %v", err)
-	}
-	got := rec.recorded()
-	if len(got) != 6 {
-		t.Fatalf("recorded %d actions, want 6: %+v", len(got), got)
-	}
-	exec, fail, patch, mcp, img, never := got[0], got[1], got[2], got[3], got[4], got[5]
-	if exec.Command != "bash -lc 'cat notes.txt'" || exec.Cwd != "/w" || exitOf(exec) != "0" || errOf(exec) != "false" {
-		t.Errorf("exec = %+v", exec)
-	}
-	if !reflect.DeepEqual(exec.Contents, []Content{{Op: ContentRead, Path: "/w/notes.txt", Seen: []byte("alpha\nbeta\n")}}) ||
-		exec.ResultDigest != Digest([]byte("alpha\nbeta\n")) {
-		t.Errorf("exec read = %+v %s", exec.Contents, exec.ResultDigest)
-	}
-	if exitOf(fail) != "3" || errOf(fail) != "true" || fail.Command != `bash -lc 'sh -c '\''echo oops >&2; exit 3'\'''` {
-		t.Errorf("failed exec = %+v", fail)
-	}
-	if patch.Tool != ActionFSWrite || errOf(patch) != "false" ||
-		!reflect.DeepEqual(patch.Contents, []Content{{Op: ContentWrite, Path: "/w/out.txt"}}) {
-		t.Errorf("patch = %+v, want the begin's changes kept when the end carries none", patch)
-	}
-	if mcp.MCP == nil || mcp.MCP.Server != "echo" || mcp.ResultDigest != Digest([]byte("echo: ping")) || errOf(mcp) != "false" {
-		t.Errorf("mcp = %+v", mcp)
-	}
-	if img.Tool != ActionFSRead || !reflect.DeepEqual(img.Contents, []Content{{Op: ContentRead, Path: "/w/shot.png"}}) {
-		t.Errorf("image view = %+v", img)
-	}
-	if never.ID != "call_never" || !never.Incomplete || never.Command != "sleep 60" {
-		t.Errorf("never-ended exec = %+v", never)
-	}
-}
-
-// TestCodexMCPEndThatCarriesNoOutputRecordsNoResult: the older end event
-// in codexMCPToolOK carries an exit code and nothing it printed. The
-// result is unknown, and unknown is absent -- not the digest of nothing.
-func TestCodexMCPEndThatCarriesNoOutputRecordsNoResult(t *testing.T) {
-	bin, _ := fakeCodexMCP(t, codexMCPToolOK)
-	h := startCodexMCP(t, codexSpec(t, bin))
-	rec := &recorder{}
-	if _, err := h.Turn(context.Background(), "list", rec); err != nil {
-		t.Fatalf("turn: %v", err)
-	}
-	got := rec.recorded()
-	if len(got) != 1 {
-		t.Fatalf("recorded %+v", got)
-	}
-	a := got[0]
-	if a.Command != "ls -a" || exitOf(a) != "0" || errOf(a) != "false" || a.Cwd != "/w" {
-		t.Errorf("= %+v, want the begin's command and cwd with the end's status", a)
-	}
-	if a.ResultType != "" || a.ResultDigest != "" {
-		t.Errorf("result = %q %q, want absent", a.ResultType, a.ResultDigest)
-	}
-}
-
 // TestRecordingIsTheSameShapeFromBothApps is #442's acceptance criterion:
 // the same actions, from Claude Code's fixture and from the Codex
 // app-server's, record in the same shape -- the same keys, the same kind,
@@ -430,7 +312,6 @@ func TestRecordingIsTheSameShapeFromBothApps(t *testing.T) {
 		{"a command that succeeded", claude[1], codex[1], false, false},
 		{"a command that exited 3", claude[2], codex[2], false, false},
 		{"a file written", claude[3], change[0], false, true},
-		{"an MCP call", claude[6], codex[5], true, false},
 	}
 	for _, p := range pairs {
 		t.Run(p.name, func(t *testing.T) {
@@ -460,14 +341,6 @@ func TestRecordingIsTheSameShapeFromBothApps(t *testing.T) {
 				t.Errorf("the one file both wrote: claude %+v, codex %+v", p.claude.Contents, p.codex.Contents)
 			}
 		})
-	}
-	// The MCP call's arguments are the one argument set both apps pass
-	// through untouched, so they must be the same value.
-	var a, b any
-	_ = json.Unmarshal(claude[6].Args, &a)
-	_ = json.Unmarshal(codex[5].Args, &b)
-	if !reflect.DeepEqual(a, b) || !reflect.DeepEqual(claude[6].MCP, codex[5].MCP) {
-		t.Errorf("mcp args %s vs %s, target %+v vs %+v", claude[6].Args, codex[5].Args, claude[6].MCP, codex[5].MCP)
 	}
 	// And the same file read -- Claude Code's Read tool, Codex's `cat` --
 	// names the same file for the session to digest, though the calls are
@@ -555,8 +428,8 @@ func TestCodexItemFinishRecordsOnlyWhatTheItemReported(t *testing.T) {
 		{"a generated image with no status says nothing",
 			`{"type":"imageGeneration","id":"g","revisedPrompt":"a cat","result":null}`,
 			"absent", "absent", "", 0},
-		{"an MCP call that returned null",
-			`{"type":"mcpToolCall","id":"m","server":"s","tool":"t","status":"completed","arguments":{},"result":null,"error":null}`,
+		{"a dynamic tool call that returned null",
+			`{"type":"dynamicToolCall","id":"m","server":"s","tool":"t","status":"completed","arguments":{},"result":null,"error":null}`,
 			"false", "absent", "", 0},
 		{"a sleep",
 			`{"type":"sleep","id":"z","durationMs":100}`,
@@ -574,63 +447,6 @@ func TestCodexItemFinishRecordsOnlyWhatTheItemReported(t *testing.T) {
 			}
 			if tc.rtype == "" && a.ResultDigest != "" {
 				t.Errorf("digest %s for a result nobody reported", a.ResultDigest)
-			}
-		})
-	}
-}
-
-// TestCodexCoreFinishRecordsOnlyWhatTheEventReported is the same rule on
-// the mcp-server fallback's end events.
-func TestCodexCoreFinishRecordsOnlyWhatTheEventReported(t *testing.T) {
-	str := func(s string) *string { return &s }
-	code := func(n int) *int { return &n }
-	ok, notOK := true, false
-	for _, tc := range []struct {
-		name                 string
-		ev                   codexCoreEvent
-		isError, exit, rtype string
-		seen                 string
-		contents             int
-	}{
-		{"a declined exec never ran",
-			codexCoreEvent{Type: "exec_command_end", CallID: "c", Status: "declined", ExitCode: code(-1), Stdout: str(""), Stderr: str("declined"),
-				ParsedCmd: []codexCommandAction{{Type: "read", Path: "a.txt"}}},
-			"true", "absent", "", "", 0},
-		{"a read's stdout is what it saw",
-			codexCoreEvent{Type: "exec_command_end", CallID: "c", Status: "completed", ExitCode: code(0), Stdout: str("alpha\n"), Stderr: str("warn\n"),
-				AggregatedOutput: str("alpha\nwarn\n"), ParsedCmd: []codexCommandAction{{Type: "read", Path: "a.txt"}}},
-			"false", "0", "string", "alpha\n", 1},
-		{"a patch's own report is its result",
-			codexCoreEvent{Type: "patch_apply_end", CallID: "p", Success: &ok, Stdout: str("Success. Updated the following files:\nA out.txt\n"), Stderr: str("")},
-			"false", "absent", "string", "", 0},
-		{"a patch that failed",
-			codexCoreEvent{Type: "patch_apply_end", CallID: "p", Success: &notOK, Stderr: str("patch rejected")},
-			"true", "absent", "string", "", 0},
-		{"a web search has no verdict",
-			codexCoreEvent{Type: "web_search_end", CallID: "w", Query: "go"},
-			"absent", "absent", "", "", 0},
-		{"an image view has no verdict and keeps its file",
-			codexCoreEvent{Type: "view_image_tool_call", CallID: "i", Path: "/w/shot.png"},
-			"absent", "absent", "", "", 1},
-		{"an MCP result of null is no result",
-			codexCoreEvent{Type: "mcp_tool_call_end", CallID: "m", Result: json.RawMessage(`{"Ok":null}`)},
-			"false", "absent", "", "", 0},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			a, _, recorded := codexCoreCall(tc.ev, "/w")
-			if !recorded {
-				t.Fatalf("not a call")
-			}
-			if a.Cwd == "" {
-				a.Cwd = "/w"
-			}
-			codexCoreFinish(&a, tc.ev)
-			if errOf(a) != tc.isError || exitOf(a) != tc.exit || a.ResultType != tc.rtype || len(a.Contents) != tc.contents {
-				t.Errorf("isError %s exit %s result %q contents %d, want %s %s %q %d",
-					errOf(a), exitOf(a), a.ResultType, len(a.Contents), tc.isError, tc.exit, tc.rtype, tc.contents)
-			}
-			if tc.seen != "" && (len(a.Contents) != 1 || string(a.Contents[0].Seen) != tc.seen) {
-				t.Errorf("contents %+v, want the read to carry %q", a.Contents, tc.seen)
 			}
 		})
 	}

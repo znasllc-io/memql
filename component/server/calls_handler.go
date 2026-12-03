@@ -171,6 +171,7 @@ const (
 	callsOpWorkflows     = "workflows"
 	callsOpAgent         = "agent"
 	callsOpUTCP          = "utcp"
+	callsOpAgentPolicy   = "agentPolicy"
 	callsOpStripeWebhook = "stripe-webhook"
 	callsOpDiditWebhook  = "didit-webhook"
 	callsOpFamily        = "family"
@@ -208,6 +209,7 @@ var callsRoutes = []callsRoute{
 	{http.MethodPost, memql.CallsDelegationPath, callsOpDelegation, memql.CallsDelegationBodyBytes},
 	{http.MethodPost, memql.CallsAgentPath, callsOpAgent, memql.CallsWorkflowBodyBytes},
 	{http.MethodGet, memql.CallsUTCPPath, callsOpUTCP, memql.CallsSmallBodyBytes},
+	{http.MethodGet, memql.CallsAgentPolicyPath, callsOpAgentPolicy, memql.CallsSmallBodyBytes},
 	{http.MethodPost, memql.CallsStripeWebhookPath, callsOpStripeWebhook, memql.CallsProviderBodyBytes},
 	{http.MethodPost, memql.CallsDiditWebhookPath, callsOpDiditWebhook, memql.CallsProviderBodyBytes},
 	{http.MethodGet, memql.CallsHistoryPath, callsOpHistory, memql.CallsSmallBodyBytes},
@@ -315,7 +317,7 @@ func (h *callsHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.serveBookingPage(w, r, c)
 	case callsOpWorkflows:
 		h.serveWorkflow(w, r, c)
-	case callsOpDelegation, callsOpAgent, callsOpUTCP:
+	case callsOpDelegation, callsOpAgent, callsOpUTCP, callsOpAgentPolicy:
 		h.serveDelegated(w, r, c)
 	case callsOpStripeWebhook, callsOpDiditWebhook:
 		h.serveCommerceWebhook(w, r, c)

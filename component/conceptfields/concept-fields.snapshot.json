@@ -141,7 +141,7 @@
         "kind": [
           "cockpit-runner",
           "computer-use",
-          "mcp",
+          "utcp",
           "workbench"
         ],
         "status": [
@@ -5221,7 +5221,7 @@
           "bff",
           "edge",
           "identity",
-          "mcp",
+          "utcp",
           "os",
           "planner",
           "workbench"
@@ -11110,7 +11110,7 @@
         "heartbeatAt",
         "inputArtifactIds",
         "kind",
-        "mcpEndpoint",
+        "utcpEndpoint",
         "ownerUserId",
         "producedArtifactIds",
         "prompt",

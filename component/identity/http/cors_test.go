@@ -523,7 +523,7 @@ func TestWildcardDoesNotGrantCredentialedAccess(t *testing.T) {
 		// refuse it. Injected directly into the fixture graph for that reason --
 		// the point is what the READ does with a value the write would reject.
 		eng := newCORSGraphEngine()
-		eng.rows["mcp_legacy"] = `["*"]`
+		eng.rows["utcp_legacy"] = `["*"]`
 		srv := newCORSTestServer(eng, "https://identity.example.test")
 
 		assertOriginRefused(t, srv, "https://evil.example",
@@ -549,7 +549,7 @@ func TestWildcardDoesNotGrantCredentialedAccess(t *testing.T) {
 // seconds is a test people delete.
 func TestGrantedOriginReadIsBoundedByTheTTLWindow(t *testing.T) {
 	eng := newCORSGraphEngine()
-	eng.rows["mcp_customer"] = `["https://shop.customer.test"]`
+	eng.rows["utcp_customer"] = `["https://shop.customer.test"]`
 
 	clock := time.Unix(1_700_000_000, 0).UTC()
 	srv := &Server{

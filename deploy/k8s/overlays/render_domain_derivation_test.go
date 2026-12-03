@@ -54,7 +54,7 @@ var instanceOverlays = []string{"cloud", "cloud-entry", "local"}
 // statement of intent that the derivation obeys, so a pinned value is the
 // derivation not running.
 //
-// MEMQL_MCP_PUBLIC_URL is derived too but is pinned nowhere in deploy/, so it
+// MEMQL_UTCP_PUBLIC_URL is derived too but is pinned nowhere in deploy/, so it
 // has never been part of this failure. It is listed anyway: if a future base
 // pins it, that pin is the same defect and should fail here rather than ship.
 var derivedEnvVars = []string{
@@ -64,7 +64,7 @@ var derivedEnvVars = []string{
 	"MEMQL_DISCOVERY_GRPC_ENDPOINT",
 	"MEMQL_IDENTITY_CORS_ALLOWED_ORIGINS",
 	"MEMQL_IDENTITY_REGISTERED_CLIENTS",
-	"MEMQL_MCP_PUBLIC_URL",
+	"MEMQL_UTCP_PUBLIC_URL",
 }
 
 // domainConfigMap is the one ConfigMap an instance overlay mounts to state its

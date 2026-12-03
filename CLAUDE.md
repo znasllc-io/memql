@@ -470,7 +470,7 @@ go build -tags planner .         # planner
 go build -tags edge .            # edge       (serves hosted sites, the OS shell among them)
 ```
 
-The seven node types are identity, bff, agent, planner, workbench, mcp, edge.
+The seven node types are identity, bff, agent, planner, workbench, utcp, edge.
 **BFF** is the backend for frontend; **Agent** runs task execution, AI work,
 tool calling and streaming transcription; **Planner** plans and orchestrates;
 **Edge** serves this cluster's hosted web surfaces (every hosted SPA and MemQL
@@ -656,7 +656,7 @@ individually; a new one needs the same approval.
 | **Deployable access codes** | `POST /access/unlock`, `GET /access/session`, `POST /access/leave`, `POST /access/call`, `POST /access/guest` (bff only) | A visitor holding a code an operator minted, with no MemQL identity (owner-approved 2026-10-29; `docs/superpowers/specs/2026-10-29-deployable-access-codes-design.md`), or, on the guest route, any visitor to a deployable whose operator turned guest access on (owner-approved 2026-11-08; `docs/superpowers/specs/2026-11-08-deployable-guest-access-design.md`). A browser has no identity to open a stream with and only an HTTP response can set an `HttpOnly` cookie, so the other party dictates the wire. Reached ONLY through the edge's five exact method and path pairs `/_memql/access*` on a deployable's own origin (`POST /_memql/access`, `GET /_memql/access`, `POST /_memql/access/leave`, `POST /_memql/access/call`, `POST /_memql/access/guest`), answered whatever the site's `apiProxy` says. The edge owns the content-type and `Origin` checks, the size caps (1 KiB, 64 KiB for a call), the per-replica rate limits (keyed on the right-most `X-Forwarded-For`, so they bound load and not guessing) and the stamp (site, owner: stripped on every path, then set). `HandlerAuthorizedPaths()` + `SelfAuthenticatedPaths()` + **`servedButNotExternallyRouted`**, so the edge is the only way in. The stamp is a POINTER: the bff reads the site's row and requires its own owner to equal it, and nothing is read until a credential of the right shape has found a row by its digest, so a stranger costs no read. The guest route is the one exception: it has no credential to check first, so every guest open costs one read by the site's guest digest, and its own edge buckets are what bound that (G-D7). The session cookie is `__Host-memql_access`, so a sibling site cannot plant one and it has `Path=/`: the edge removes it from everything it forwards but these five routes, and forwards no other credential on them. **A session is not a credential**: no JWT, no actor, no stream; it is read from the database on every request and nothing in the decision is cached. A call runs only a construct declared `@accessGate` for the code's gate, under the site owner's borrowed authority and NEVER internal origin, after reading the site and its package under that owner, which is what closes a site whose owner left its organization, with the reserved arguments (`siteId`, `accessCodeId`, `accessGate`, `accessSubject`, on a mutation only `accessCodeLabel`, the operator's name for the code, and `accessGuest`, a bool true for a guest's session and false for a code's) stamped last. Only a person mints a code, in Deployables (`execute app:deployables/access`) and never inside a run; it is shown once and stored as a digest. **A guest pass** is a code's row marked `guest` with no secret (its digest is of `guest:` and the site's id, which no typed code produces): the guest route opens a session on it for anybody who asks, so a deployable with none answers `closed` and DSL never opens anything to the internet. Only an operator creates one, in Deployables with `execute app:deployables/access` (a run may remove one, never create or re-time one), at most one stands per deployable, and the guest route draws on edge buckets of its own (10 a minute per site and address, 60 per site) so guests and unlock never spend each other's budget. Everything that ends a code ends guest access. All guests share one partition. [site-access-codes.md](docs/public/operate/site-access-codes.md) |
 | **Page-change ping** | `GET /_memql/view.js`, `POST /_memql/view` (served by the edge on a deployable's own origin) | Owner-approved 2026-11-08, from the website statistics design. A browser beacon is a plain POST and cannot open a stream. The edge inserts the script into every HTML document of a live, non-system deployable, where it reports a single-page app's in-app page changes and never the first load (the navigation already counted it), reads no cookie and stores nothing in the browser, and neither route is forwarded to the bff. A ping is a page view only from the site's own origin (`Origin` naming its host, or `Sec-Fetch-Site: same-origin` when `Origin` is absent or the `null` a no-referrer page sends), naming a path in at most 1 KiB and within 120 a minute per address per replica, and every outcome answers `204` so the route discloses nothing ([deployables.md](docs/public/operate/deployables.md#statistics-and-health)) |
 | **Calls surface** | `POST /calls/unlock`, `GET /calls/session`, `POST /calls/start`, `POST /calls/schedule`, `POST /calls/reschedule`, `POST /calls/cancel`, `POST /calls/join`, `GET /calls/queue`, `POST /calls/host`, `POST /calls/leave` (bff only) | Owner-approved 2026-11-17. A person starting, joining or hosting a call holds a key, a call's link or the session one opened, and no MemQL identity; only an HTTP response can set an `HttpOnly` cookie. Reached ONLY through the edge at `/_memql/calls/<route>` on a deployable whose calls switch is on; the edge owns the switch, the size caps (1 KiB, 4 KiB for schedule and reschedule), the rate limits and the stamp (site, owner: stripped, then set). `HandlerAuthorizedPaths()` + `SelfAuthenticatedPaths()` + **`servedButNotExternallyRouted`**. The stamp is a POINTER: the bff reads the site again under the stamped owner, requires the row's owner to equal it and its switch to be on (else 404), and hands the calls service only that row's site. Nothing is read until a key, a link or a session cookie of an issuable shape is presented. **Sessions are per seat** (a key's after unlock, a seat's after a first join by link) in `__Host-memql_calls`; a session is no MemQL identity. The edge refuses a POST that is not JSON or names another origin, and serves a calls site's pages a policy that admits the camera, the media servers (`MEMQL_CALLS_MEDIA_HOST_SUFFIX`) and compiling WebAssembly (`'wasm-unsafe-eval'`, for background blur). Keys, tokens, links and passes are never logged. [calls.md](docs/public/operate/calls.md) |
-| **Calls agents, family consent and provider callbacks** | `POST /calls/family`, `POST /calls/workflows`, `GET+POST /calls/delegation`, `GET /calls/utcp.json`, `POST /calls/agent`, `POST /calls/stripe-webhook`, `POST /calls/didit-webhook` (bff only) | Owner-approved 2026-11-20: typed human skill/resource workflows and UTCP over minimal HTTPS, no MCP; the workflow/agent body cap is 128 KiB with native graph and grant limits; Stripe and Didit require signed HTTP callbacks. Only the exact edge routes under `/_memql/calls/` reach them. Human passkey sessions approve/revoke grants; the agent route accepts a separate bounded bearer, never a human cookie or arbitrary engine call. The edge strips incoming private credential stamps and forwards Authorization only as the internal agent credential on that route. The public manual contains no credentials. Provider routes preserve capped raw bodies for signature verification before authoritative reconciliation. Native account/global gates enforce paid-before-verification, reusable adult proof, separate usage/top-up caps and revocation. The explicit local-only family simulation binds child consent to a guardian and child browser, and terminates on supervision loss. No live provider mode. [Calls lifecycle and agent contract](docs/public/operate/calls.md#agent-authority-and-utcp) |
+| **Calls agents, family consent and provider callbacks** | `POST /calls/family`, `POST /calls/workflows`, `GET+POST /calls/delegation`, `GET /calls/utcp.json`, `POST /calls/agent`, `POST /calls/stripe-webhook`, `POST /calls/didit-webhook` (bff only) | Owner-approved 2026-11-20: typed human skill/resource workflows and UTCP over minimal HTTPS, no UTCP; the workflow/agent body cap is 128 KiB with native graph and grant limits; Stripe and Didit require signed HTTP callbacks. Only the exact edge routes under `/_memql/calls/` reach them. Human passkey sessions approve/revoke grants; the agent route accepts a separate bounded bearer, never a human cookie or arbitrary engine call. The edge strips incoming private credential stamps and forwards Authorization only as the internal agent credential on that route. The public manual contains no credentials. Provider routes preserve capped raw bodies for signature verification before authoritative reconciliation. Native account/global gates enforce paid-before-verification, reusable adult proof, separate usage/top-up caps and revocation. The explicit local-only family simulation binds child consent to a guardian and child browser, and terminates on supervision loss. No live provider mode. [Calls lifecycle and agent contract](docs/public/operate/calls.md#agent-authority-and-utcp) |
 | **Calls media signalling** | `GET /media/rtc`, `/media/rtc/validate`, `/media/rtc/v1`, `/media/rtc/v1/validate` (bff only) | Native media JWT and admission proof authorize each connection, reconnect, validation and forwarded signalling frame. A fixed registry supplies the upstream; no caller destination, generic proxy or device access. Pending handshakes remain fenced until definitive provider evidence; confirmed connections renew bounded native authority leases. The local media edge exposes only these LiveKit protocol paths through this guard and independently authenticates its private upstream hop. RTP stays direct. `HandlerAuthorizedPaths()` + `SelfAuthenticatedPaths()`; the provider protocol dictates HTTP/WebSocket. User-authorized local token reentry closure, 2026-11-26. |
 
 ### The front door's HOST set is generated too (memql#3767)
@@ -668,7 +668,7 @@ sites (`frontdoor.PlatformSites()`: the OS shell and the VS Code landing page):
 |---|---|
 | api | `api.<domain>` |
 | identity | `identity.<domain>` |
-| mcp | `mcp.<domain>` |
+| utcp | `utcp.<domain>` |
 | sites | `os.<domain>` and `vscode.<domain>` (exact rule each), `*.<domain>`, plus the apex |
 
 **A platform site is a seeded `v1:platform:site` row, not a role** (memql#5518):
@@ -900,7 +900,7 @@ as `"errorId":"ERR-..."`.
 
 **`cockpit-app` is the seam's first and only inhabitant** (epic memql#4358):
 Claude Code or Codex, headless, on a machine the USER owns, through the worker
-stream, with MemQL's tools reachable over MCP.
+stream, with MemQL's tools reachable over UTCP.
 
 - **The seam:** `component/planner`'s `RegisterContainerExecutor(name, exec)`.
   Lookup keys on the part BEFORE the colon, so `cockpit-app:claude-code`
@@ -921,9 +921,9 @@ stream, with MemQL's tools reachable over MCP.
 Delegating a task to an app the user already pays for, on a machine they own.
 Full record: [local-apps.md](docs/public/operate/local-apps.md).
 
-**Transport is the worker stream; MCP is the back-channel.** The stream the
+**Transport is the worker stream; UTCP is the back-channel.** The stream the
 cockpit opened outward IS the tunnel; each run gets a per-run credential and
-the `mcp.<domain>` endpoint.
+the `utcp.<domain>` endpoint.
 
 - **The runnable app set is CLOSED in the engine** (`claude-code`, `codex`);
   unknown ids are stored on the registration and produce no routing label.
@@ -950,7 +950,7 @@ the `mcp.<domain>` endpoint.
   machine class whose subject is a person, admitted to the Library's byte
   routes as that user; `POST /sites/{id}/bundles` still names
   `service_account`, so an app session cannot publish a site. NOT revocable
-  (DB-free JWKS verify); the short lifetime, the cockpit deleting the MCP
+  (DB-free JWKS verify); the short lifetime, the cockpit deleting the UTCP
   config at end, and renewal-in-place stand in.
 - **Subscription spend is counted and does not burn the dollar ceiling**
   (`v1:router:call.billing` + `executionSurface`): the DOLLAR ceiling EXCLUDES
@@ -1083,7 +1083,7 @@ private key. `MEMQL_IDENTITY_VERIFIER_BASE_URL` configures the verifier,
   be active with the token's `revocation_epoch` not behind the row's
   `revocationEpoch`. The check is installed ONCE, on the `Verifier`
   (`app.adoptVerifier`, `verifier.SessionStanding`), so stream open, in-stream
-  rotation, the HTTP middleware and the MCP endpoint cannot skip it, and **a
+  rotation, the HTTP middleware and the UTCP endpoint cannot skip it, and **a
   verifier with none refuses every person**. Rows that say no answer
   `Unauthenticated` / 401; rows that cannot be read answer `Unavailable` / 503
   and never admit. An open stream is re-checked every five minutes and ended
@@ -1349,7 +1349,7 @@ what the SURFACE REPORTED, EMPTY when it said nothing (epic memql#5391, D9).
 **A tool-needing call resolved to an `app:` door becomes a SESSION** (epic
 memql#5391, D7), `door`'s fourth value beside `local` / `app` / `federation`:
 the app takes the whole STEP, drives its own loop, reaches MemQL's tools over
-MCP and answers once with no tool calls. The step records a `childRunId`; a
+UTCP and answers once with no tool calls. The step records a `childRunId`; a
 call carrying NO step is refused at resolution; a session winner's chain is
 itself alone, so a failed session parks rather than becoming a silent paid
 call. Every artifact a session produces is stamped `producedBy`

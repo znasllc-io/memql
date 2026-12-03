@@ -25,7 +25,7 @@ func TestStepTypeForToolCoversTheNormalizedNames(t *testing.T) {
 		"read":       "fs_read",
 		"fetch":      "fetch",
 		"web_fetch":  "fetch",
-		"mcp":        "mcp",
+		"utcp":       "utcp",
 		"app_answer": "app_answer",
 		"":           "exec",
 		"whatever":   "exec",
@@ -48,15 +48,10 @@ func TestAMultiEditIsAWriteLikeTheEditItIs(t *testing.T) {
 	}
 }
 
-// TestAnMCPToolNameIsRecognisedByItsPrefix. Claude Code spells a MemQL tool
-// call `mcp__memql__runQuery` and Codex reports an `mcp_tool_call`; both are
-// the same act and both must record as `mcp`, or the engine's own MCP
-// recording and the harness's event would disagree about what the app did.
-func TestAnMCPToolNameIsRecognisedByItsPrefix(t *testing.T) {
-	for _, tool := range []string{"mcp__memql__runQuery", "mcp_tool_call", "MCP__x"} {
-		if got := StepTypeForTool(tool); got != "mcp" {
-			t.Errorf("StepTypeForTool(%q) = %q, want mcp", tool, got)
-		}
+func TestUTCPActionKeepsItsNativeTarget(t *testing.T) {
+	event, ok := DecodeSessionEvent([]byte(`{"kind":"action","id":"1","seq":1,"tool":"utcp","appTool":"dynamicToolCall","utcp":{"server":"memql","tool":"next_task"},"args":{}}`))
+	if !ok || StepTypeForTool(event.Action.Tool) != StepTypeUTCP || event.Action.UTCP == nil || event.Action.UTCP.Tool != "next_task" || event.Action.AppTool != "dynamicToolCall" {
+		t.Fatal(event)
 	}
 }
 

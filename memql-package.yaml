@@ -282,7 +282,7 @@ pipeline:
             bash scripts/identity/build-css.sh
             go build -tags identity github.com/znasllc-io/memql/...
             go vet -tags identity github.com/znasllc-io/memql/...
-        - name: build-mcp
+        - name: build-utcp
           verification: true
           placement: pool
           memoryMiB: 4096
@@ -291,8 +291,8 @@ pipeline:
             set -eu
             export GOFLAGS=-p=1 GOMEMLIMIT=512MiB GOGC=50
             bash scripts/identity/build-css.sh
-            go build -tags mcp github.com/znasllc-io/memql/...
-            go vet -tags mcp github.com/znasllc-io/memql/...
+            go build -tags utcp github.com/znasllc-io/memql/...
+            go vet -tags utcp github.com/znasllc-io/memql/...
         - name: build-agent
           verification: true
           placement: pool
@@ -773,7 +773,7 @@ pipeline:
             scripts/ci/retry.sh -- make viewkit-install
             make viewkit-typecheck
             make viewkit-test
-        - name: mcp-conformance
+        - name: utcp-conformance
           placement: pool
           memoryMiB: 4096
           services: [postgres]
@@ -879,7 +879,7 @@ pipeline:
             export GOFLAGS=-p=1 GOMEMLIMIT=512MiB GOGC=50
             bash scripts/identity/build-css.sh
             go test -tags identity -timeout=300s ./app/ ./component/node/
-        - name: test-mcp
+        - name: test-utcp
           verification: true
           placement: pool
           memoryMiB: 4096
@@ -888,7 +888,7 @@ pipeline:
             set -eu
             export GOFLAGS=-p=1 GOMEMLIMIT=512MiB GOGC=50
             bash scripts/identity/build-css.sh
-            go test -tags mcp -timeout=300s ./app/ ./component/mcp/ ./component/node/
+            go test -tags utcp -timeout=300s ./app/ ./component/utcp/ ./component/node/
         - name: test-planner
           verification: true
           placement: pool
@@ -1406,7 +1406,7 @@ pipeline:
               GOFLAGS: -p=2
               GOMEMLIMIT: 1GiB
               GOGC: "75"
-        - name: mcp
+        - name: utcp
           placement: cluster
           caches: []
           cpuMilli: 3000
@@ -1417,7 +1417,7 @@ pipeline:
             dockerfile: Dockerfile
             target: runtime
             args:
-              BUILD_TAGS: mcp
+              BUILD_TAGS: utcp
               SPA_DIST_STAGE: spa-skip
               GOFLAGS: -p=2
               GOMEMLIMIT: 1GiB

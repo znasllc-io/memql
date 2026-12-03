@@ -35,7 +35,7 @@ import (
 //
 //   ARGUMENTS ARE DECLARED -- resolution is NOT argument checking, and
 //   assuming it is leaves half the bug uncovered. validateFunctionArgs
-//   iterates DECLARED fields and rejectUnknownArgs is gated behind the MCP
+//   iterates DECLARED fields and rejectUnknownArgs is gated behind the UTCP
 //   boundary, so an argument this package invents is silently DROPPED rather
 //   than refused. That is how revokeAuthSession came to be called with seven
 //   arguments against a two-argument declaration for its whole life.
@@ -207,7 +207,7 @@ func TestEveryRenderedArgumentIsDeclared(t *testing.T) {
 			}
 			t.Errorf("%s: this package passes %q, which the mutation does not declare. "+
 				"It is NOT refused -- validateFunctionArgs iterates declared fields and "+
-				"rejectUnknownArgs is gated behind the MCP boundary -- so the value is "+
+				"rejectUnknownArgs is gated behind the UTCP boundary -- so the value is "+
 				"silently discarded and the row never receives it (memql#3626, memql#4258).",
 				site.fn, name)
 		}

@@ -69,11 +69,11 @@ func TestAppSessionRowPersistsAndReadsBack(t *testing.T) {
 	require.Equal(t, "unknown", p["billing"], "billing is unknown until the app reports usage")
 
 	require.Equal(t, "v1:work:run:rec-4360", p["sessionRunId"],
-		"the row must name the run its actions are recorded into: the MCP node is a different "+
-			"replica and this field is how it finds the run to write an `mcp` step into")
+		"the row must name the run its actions are recorded into: the UTCP node is a different "+
+			"replica and this field is how it finds the run to write an `utcp` step into")
 
 	// The progress write, which the runner calls as actions arrive and which
-	// is ALSO the seq allocator the MCP node reads (epic memql#5396). It
+	// is ALSO the seq allocator the UTCP node reads (epic memql#5396). It
 	// replaced appendAppSessionTranscript.
 	runMutation(t, ctx, eng, "recordAppSessionProgress", map[string]any{
 		"sessionId": sessionID, "recordedSteps": 4, "droppedActions": 1, "status": "running",
@@ -139,7 +139,7 @@ func TestAppSessionRowPersistsAndReadsBack(t *testing.T) {
 
 	// THE SHAPED READ POPULATES THE BUNDLE AS WELL AS THE OUTPUT ROWS, and
 	// that is measured here rather than assumed because two readers of this
-	// one query take different halves: component/mcp's next_task walks
+	// one query take different halves: component/utcp's next_task walks
 	// res.Bundle.Nodes and component/worker's ClaimRecordingSlot does too,
 	// while integrations/work reads OutputPayload. If a shaped read ever
 	// nilled the bundle, the allocator would find no session and every

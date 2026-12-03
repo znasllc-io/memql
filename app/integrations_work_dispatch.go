@@ -36,7 +36,7 @@ import (
 type workRunDispatcher struct {
 	app *App
 	// exec is DEDICATED to run dispatch rather than shared with the
-	// scheduler's, matching the MCP runner's reasoning: it shares the engine,
+	// scheduler's, matching the UTCP runner's reasoning: it shares the engine,
 	// event bus and step registry, so steps behave identically, but it holds
 	// no ClusterGuard of its own. The claim for a run is held by
 	// integrations/work on the RUN ID; the executor's guard keys on the

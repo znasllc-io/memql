@@ -36,7 +36,7 @@ package conformance
 //     `attachmentIds: [0="...", 1="..."]`. Fix: render contiguous 0-based args
 //     positionally; emit named args in stable key order.
 //
-// This dimension drives the genuine connector surface (real MCP tools/call over
+// This dimension drives the genuine connector surface (native UTCP HTTP invocation over
 // a fully-loaded engine) for the forge tools, and asserts NO arg-resolution
 // failure leaks. It FAILS on the pre-#1840 paths and PASSES once they are threaded.
 //
@@ -160,7 +160,7 @@ func runForgeLogicArgResolution(t *testing.T, e *Env) {
 
 // runForgeAttachHardening drives the #1848 acceptance criteria against the SAME
 // seeded request the #1840 dimension already attached one id to. It runs the
-// real forgeAttachToRequest MCP tool (-> attachToRequest -> append +
+// real forgeAttachToRequest UTCP tool (-> attachToRequest -> append +
 // attachToRequest), keyed on the SHORT request id the caller passes,
 // and asserts the canonical-id read-merge-append behaves:
 //

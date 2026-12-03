@@ -19,7 +19,7 @@ package memql
 //     in the unit suite parses these strings.
 //   - AN ARGUMENT THE CONSTRUCT DOES NOT DECLARE is SILENTLY DISCARDED.
 //     validateFunctionArgs iterates the DECLARED fields, and rejectUnknownArgs
-//     is gated behind the MCP boundary, so a caller that invents a name gets no
+//     is gated behind the UTCP boundary, so a caller that invents a name gets no
 //     error and no write. That is how `workersForOwnerWithStatus(ownerUserId:)`
 //     would have kept "working" after the query lost its argument: same string,
 //     no complaint, no filter.
@@ -129,7 +129,7 @@ func fleetCallSites() []struct {
 		}, "component/worker/store.go UpdateApps"},
 		{"createAppSession", []string{
 			"sessionId", "workerId", "app", "kind", "runId", "stepId", "sessionRunId",
-			"workspace", "prompt", "inputArtifactIds", "mcpEndpoint", "credentialRef",
+			"workspace", "prompt", "inputArtifactIds", "utcpEndpoint", "credentialRef",
 			"credentialExpiresAt", "startedAt",
 		}, "component/worker/appsession_store.go CreateAppSession"},
 		{"recordAppSessionProgress", []string{
@@ -212,7 +212,7 @@ func TestFleetCallSitesResolveAndDeclareTheirArguments(t *testing.T) {
 				continue
 			}
 			t.Errorf("%s (%s): the caller passes %q, which the construct does not declare. "+
-				"It is NOT refused -- rejectUnknownArgs is gated behind the MCP boundary -- so "+
+				"It is NOT refused -- rejectUnknownArgs is gated behind the UTCP boundary -- so "+
 				"the value is silently discarded and the row never receives it (memql#3626).",
 				site.fn, site.where, name)
 		}

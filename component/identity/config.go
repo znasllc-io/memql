@@ -578,9 +578,9 @@ type Config struct {
 	// registration_disabled and persists nothing.
 	//
 	// DEFAULTS TO FALSE (memql#3719, owner decision). The capability is
-	// real and wanted where an MCP surface exists; the DEFAULT was wrong.
+	// real and wanted where an UTCP surface exists; the DEFAULT was wrong.
 	// Under one-cluster-per-customer (#3700 D1) most clusters never route
-	// mcp.<domain> and have no DCR consumer at all, so leaving it on means
+	// utcp.<domain> and have no DCR consumer at all, so leaving it on means
 	// carrying a permanent UNAUTHENTICATED WRITE endpoint for nothing:
 	// unbounded v1:identity:oauthClient row creation by anyone who can
 	// reach identity, plus the classic OAuth phishing surface (an attacker
@@ -599,14 +599,14 @@ type Config struct {
 	// completing the flow with NO HUMAN PRESENT. Approval-gated DCR is DCR
 	// that does not function. So it is binary per cluster.
 	//
-	// Nor can it be DERIVED. Defaulting it on iff the cluster routes an MCP
+	// Nor can it be DERIVED. Defaulting it on iff the cluster routes an UTCP
 	// host would be one fact in one place, the pattern MEMQL_DOMAIN
-	// established -- but MEMQL_MCP_PUBLIC_URL is itself derived from
+	// established -- but MEMQL_UTCP_PUBLIC_URL is itself derived from
 	// MEMQL_DOMAIN since #3704, so it is set on every cluster whether or
 	// not an ingress routes it, and cannot be the signal. Identity would
 	// have to see a routing fact it has no access to.
 	//
-	// Clusters that expose MCP turn it on explicitly. The mcp node warns
+	// Clusters that expose UTCP turn it on explicitly. The utcp node warns
 	// loudly at boot when it is serving the protocol head with DCR
 	// disabled, because the failure mode of forgetting is "claude.ai cannot
 	// add the connector" -- a confusing symptom at exactly the moment

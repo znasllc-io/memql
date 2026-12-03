@@ -25,7 +25,7 @@ import (
 // the check with it, and assert nothing.
 var nodes = []string{
 	"identity", "bff", "agent", "planner",
-	"workbench", "mcp", "edge",
+	"workbench", "utcp", "edge",
 }
 
 // render builds this overlay with whichever renderer the machine has.

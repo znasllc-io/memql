@@ -71,7 +71,7 @@ Captured live during this spike:
   connects direct.
 - **All nodes run the hardcoded pool defaults** (confirmed via
   `kubectl`): `MAX_OPEN_CONNS` unset → **10**, `MAX_IDLE_CONNS` unset →
-  **3**, across bff/cognition/agent/planner/identity/mcp/voice/workbench.
+  **3**, across bff/cognition/agent/planner/identity/utcp/voice/workbench.
 - **Fleet is bigger than the budgeted 17 pods:**
   - **bff = 4 pods** — two ReplicaSets (`699fcb6477` ×2 + `9c5b87cc5`
     ×2). The blue-green **old color never scaled down** (still up 13h

@@ -30,7 +30,7 @@
 # ------------------------------------
 # By default every app node type builds from THIS repo's Dockerfile
 # (--build-arg BUILD_TAGS=<type>) and is tagged memql-<type>:local:
-#     identity  bff  mcp  agent  planner  workbench  edge
+#     identity  bff  utcp  agent  planner  workbench  edge
 #
 # A downstream product repo that ships its own DSL/integrations on top of
 # the engine (a "carrier" image) reuses this script and overrides a subset
@@ -105,7 +105,7 @@
 # -----
 #   make dev                          # rebuild + restart all app nodes
 #   make dev NODE=agent               # rebuild + restart one node
-#   make dev NODE=mcp,agent           # comma-separated list
+#   make dev NODE=utcp,agent           # comma-separated list
 #   make dev PULL_INFRA=1            # pull + re-import infra images
 #
 # This is a CAPABILITY SCRIPT: non-interactive, structured params in, a single
@@ -172,7 +172,7 @@ IMAGE_SOURCE=""
 
 # App node types buildable from this repo's Dockerfile. The default `make dev`
 # set matches the Deployments in deploy/k8s/overlays/local.
-DEFAULT_APP_NODES=(identity bff mcp agent planner workbench edge)
+DEFAULT_APP_NODES=(identity bff utcp agent planner workbench edge canvas)
 
 # Every node type this script can address. DERIVED from the shared build-args
 # library rather than restated (memql#5057): this list and that one disagreeing
@@ -180,7 +180,7 @@ DEFAULT_APP_NODES=(identity bff mcp agent planner workbench edge)
 # buildable there. Carrier-only node types are accepted too -- see
 # is_valid_node, which consults CARRIER_NODES as well, so a downstream overlay
 # adding one does not need an edit here.
-VALID_NODES=("${ENGINE_NODE_TYPES[@]}")
+VALID_NODES=("${ENGINE_NODE_TYPES[@]}" canvas)
 
 # Carrier override (resolved from params in main; empty = engine-only).
 CARRIER_REPO=""
@@ -536,6 +536,11 @@ function build_node() {
 
     if is_carrier_node "$node"; then
         build_carrier_node "$node"
+    elif [[ "$node" == canvas ]]; then
+        build_local_image --label "io.memql.local-build.cluster=${CLUSTER_NAME}" \
+            --label "io.memql.local-build.node-type=canvas" \
+            --tag "$(image_name_for_node canvas)" --file "${REPO_ROOT}/deploy/canvas/Dockerfile" "${REPO_ROOT}" >&2 \
+            || cap_fail 5 "building the canvas image failed"
     else
         build_engine_node "$node"
     fi
@@ -616,7 +621,9 @@ function clean_owned_image_cache() {
 function install_node() {
     local node="$1"
 
-    import_image "$(image_name_for_node "$node")" "${2:-}" engine
+    local integrity=engine
+    if [[ "$node" == canvas ]]; then integrity=metadata; fi
+    import_image "$(image_name_for_node "$node")" "${2:-}" "$integrity"
     IMPORTED_NODES+=("$node")
     # Under --image-source=checkout the Application's node overrides are dropped
     # once every image is imported, and the sync that follows rolls the pods --

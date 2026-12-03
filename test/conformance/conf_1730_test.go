@@ -106,11 +106,11 @@ func TestConf1730UserCountReturnsNumericAggregate(t *testing.T) {
 			activeRowCount, groundTruth)
 	}
 
-	// memql#2883, the conformance half: run_query IS the MCP client surface,
+	// memql#2883, the conformance half: run_query IS the UTCP client surface,
 	// so a @serverOnly construct reaching it would be exactly the leak the
 	// gate exists to close.
 	if out, isErr := e.toolCall(t, "run_query", map[string]any{"name": "activeUsers", "args": map[string]any{}}); !isErr {
-		t.Fatalf("#2883: run_query activeUsers must be REFUSED on the MCP client surface, got: %v", out)
+		t.Fatalf("#2883: run_query activeUsers must be REFUSED on the UTCP client surface, got: %v", out)
 	} else if !strings.Contains(fmt.Sprint(out), "server-only") {
 		t.Fatalf("#2883: run_query activeUsers was refused for the wrong reason: %v", out)
 	}

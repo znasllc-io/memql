@@ -159,7 +159,7 @@ the variables for the second.
 | GitHub App | The deployment, on the identity node | `MEMQL_GITHUB_APP_ID`, `MEMQL_GITHUB_APP_SLUG`, `MEMQL_GITHUB_APP_CLIENT_ID`, `MEMQL_GITHUB_APP_CLIENT_SECRET`, `MEMQL_GITHUB_APP_PRIVATE_KEY_B64`, `MEMQL_GITHUB_APP_WEBHOOK_SECRET` |
 | Campaign sending | The deployment, on the bff | `MEMQL_CAMPAIGNS_UNSUBSCRIBE_SECRET`, `MEMQL_CAMPAIGNS_UNSUBSCRIBE_BASE_URL` |
 | Workbenches | The deployment, on the agent | `MEMQL_WORKBENCH_REMOTE`, `MEMQL_WORKER_PEERS` |
-| Local apps | The deployment, on the agent | `MEMQL_MCP_PUBLIC_URL`, `MEMQL_NODE_BOOTSTRAP_TOKEN`, `MEMQL_IDENTITY_VERIFIER_BASE_URL` |
+| Local apps | The deployment, on the agent | `MEMQL_UTCP_PUBLIC_URL`, `MEMQL_NODE_BOOTSTRAP_TOKEN`, `MEMQL_IDENTITY_VERIFIER_BASE_URL` |
 | Pipelines (optional) | The OS, at Settings -> Pipelines (cluster owners); a pipeline itself is connected from its source's page | The GitHub App holding checks write, one connected repository, and a pipeline runner on the agent ([Pipelines](pipelines.md)) |
 
 A module is **configured** when any one of its lanes is complete -- lanes are

@@ -45,7 +45,7 @@ A cluster runs:
 - **One** `identity` binary -- holds the signing key on disk,
   publishes JWKS, mints + verifies tokens.
 - **Many** other binaries (bff / agent / planner / workbench /
-  mcp) -- pull the public JWKS and verify incoming JWTs
+  utcp) -- pull the public JWKS and verify incoming JWTs
   locally. They never see the private key.
 
 CLI clients (`memql-cockpit`, custom tooling) authenticate against
@@ -146,7 +146,7 @@ Identity-tagged binary:
 | `MEMQL_IDENTITY_INTERNAL_DEFAULT_ROLE`   | recommended               | `owner` / `admin` / `developer` / `writer` / `reader`. Default `writer`.                |
 | `MEMQL_IDENTITY_BRAND_NAME`              | recommended               | Subject prefix on outbound emails + admin UI title.                                    |
 
-Other nodes (bff / agent / planner / workbench / mcp):
+Other nodes (bff / agent / planner / workbench / utcp):
 The edge node is the one exception -- it is not an auth boundary
 (`verifierRequired=false`, `app/auth_mode_edge.go`) and installs no
 verifier at all.
@@ -215,18 +215,17 @@ unauthenticated** -- the endpoint exists so that clients nobody pre-configured
 (claude.ai's "add custom connector", say) can self-register.
 
 **It is DISABLED by default** (`MEMQL_IDENTITY_OAUTH_DCR_ENABLED`, memql#3719).
-Enable it only on clusters that expose an MCP surface; everywhere else it is an
-unauthenticated write endpoint with no consumer. When off, `POST /register`
+Enable it when third-party OAuth clients need to register themselves. When off, `POST /register`
 answers `403 registration_disabled` and persists nothing.
 
 **First-party editors never use this endpoint.** The MemQL VS Code extension is
 carried as a compiled-in client on every identity node, so it signs in with DCR
 off and nothing configured -- enabling DCR neither helps nor hinders it. Turning
-this on is a decision about third-party MCP connectors and nothing else. See
+this on is a decision about third-party UTCP connectors and nothing else. See
 [Connecting an Editor](connecting-editors.md).
 
 The reasoning, since "disabled by default" otherwise reads as mere caution:
-under one-cluster-per-customer most clusters route no `mcp.<domain>` at all, and
+under one-cluster-per-customer most clusters route no `utcp.<domain>` at all, and
 their OAuth clients -- the OS shell, the Cockpit, the customer's own SPAs -- are
 known in advance and registerable through `MEMQL_IDENTITY_REGISTERED_CLIENTS`.
 Left on, the endpoint lets anyone who can reach identity create unbounded
@@ -240,7 +239,7 @@ an admin bless it before it grants anything, which is what memql#3716 does for
 CORS -- cannot work here, because the entire point of DCR is completing the flow
 with **no human present**. So it is one binary per cluster.
 
-Enable it on the identity node. The **mcp node warns at boot** when it serves
+Enable it on the identity node. The **utcp node warns at boot** when it serves
 the remote protocol head and cannot see the flag enabled, because the failure
 mode of forgetting is not an error anyone sees -- it is "claude.ai cannot add
 the connector", from a 403 the operator never reads.

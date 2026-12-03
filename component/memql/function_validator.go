@@ -91,7 +91,7 @@ func newFunctionValidatorWithAmbient(functions map[string]*Function, specs *Spec
 // rejectUnknownArgs returns an error naming the first caller-supplied
 // argument that the function's args { ... } block does not declare, unless
 // the function explicitly opted into open args via @additionalProperties(true).
-// Used by the strict MCP mutation-call path (memql#1633) to turn a silent
+// Used by the strict UTCP mutation-call path (memql#1633) to turn a silent
 // arg-drop into a loud failure. A function with no declared args schema is
 // treated as open (nothing to validate against).
 func rejectUnknownArgs(fn *Function, args map[string]any) error {

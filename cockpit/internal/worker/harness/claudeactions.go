@@ -17,12 +17,6 @@ import (
 // 2026-09-13 (claudeactions_test.go carries the lines). The pair is
 // joined by id, and a call becomes an Action only when its result arrives.
 
-// claudeToolKinds classifies Claude Code's own tool names.
-//
-// A name missing here is `other`, the fail-closed reading: 2.1.270
-// already ships tools that schedule cron jobs, send push notifications
-// and trigger remote agents, and a later release will ship more. MCP
-// tools are told apart by their prefix instead (claudeKind).
 var claudeToolKinds = map[string]string{
 	"Bash": ActionExec,
 
@@ -62,38 +56,12 @@ var claudeToolKinds = map[string]string{
 	"StructuredOutput": ActionAgent,
 }
 
-// claudeMCPPrefix starts the name of every MCP tool Claude Code exposes:
-// mcp__<server>__<tool>.
-const claudeMCPPrefix = "mcp__"
-
 // claudeKind classifies one tool name.
 func claudeKind(name string) string {
-	if strings.HasPrefix(name, claudeMCPPrefix) {
-		return ActionMCP
-	}
 	if kind, ok := claudeToolKinds[name]; ok {
 		return kind
 	}
 	return ActionOther
-}
-
-// claudeMCPTarget splits mcp__<server>__<tool>.
-//
-// Claude Code joins the two with a double underscore after rewriting the
-// server's name into the characters it allows, so a server whose own name
-// holds one cannot be split back unambiguously. The first "__" after the
-// prefix ends the server, which is right for every name without one; a
-// name that does not split at all names no target rather than a wrong one.
-func claudeMCPTarget(name string) *MCPTarget {
-	rest, ok := strings.CutPrefix(name, claudeMCPPrefix)
-	if !ok {
-		return nil
-	}
-	server, tool, ok := strings.Cut(rest, "__")
-	if !ok || server == "" || tool == "" {
-		return nil
-	}
-	return &MCPTarget{Server: server, Tool: tool}
 }
 
 // claudeToolInput is the part of a tool's input the recording reads.
@@ -123,8 +91,6 @@ func claudeCall(id, name string, input json.RawMessage, parent, cwd string) Acti
 		a.Command = in.Command
 	case ActionFetch:
 		a.URL, a.Query = in.URL, in.Query
-	case ActionMCP:
-		a.MCP = claudeMCPTarget(name)
 	}
 	// Only the whole-file tools name a file whose content is the point of
 	// the call.

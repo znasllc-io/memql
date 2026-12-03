@@ -243,7 +243,7 @@ If it does not answer `OK`, a restart alone is not enough -- reissue the leaf fi
 ```bash
 kubectl -n memql delete secret identity-tls     # cert-manager remints from the current CA
 kubectl -n memql rollout restart deploy/identity
-kubectl -n memql rollout restart deploy/bff deploy/agent deploy/planner deploy/workbench deploy/mcp deploy/edge
+kubectl -n memql rollout restart deploy/bff deploy/agent deploy/planner deploy/workbench deploy/utcp deploy/edge
 ```
 
 ## Verifying, and the trap in verifying

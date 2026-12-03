@@ -53,7 +53,7 @@ const ingressClass = "nginx"
 // ingress-nginx preserves the location protocol when swapping backends. The TLS
 // listener has an in-memory certificate; identity already disables upstream
 // verification. GRPC remains excluded because a gRPC client cannot read a page.
-// mcp-front-door remains excluded because it can be intentionally disabled.
+// utcp-front-door remains excluded because it can be intentionally disabled.
 //
 // ENTERING OR LEAVING THE FALLBACK COSTS A FULL NGINX RELOAD: ingress-nginx's
 // Location.Equal compares the location's Backend, which the swap changes, so a
@@ -97,7 +97,7 @@ func manifest(overlay, domain, pathBlock string) string {
 	b.WriteString(apiIngress(domain, pathBlock))
 	b.WriteString(apiGRPCIngress(domain))
 	b.WriteString(identityIngress(domain))
-	b.WriteString(mcpIngress(domain))
+	b.WriteString(utcpIngress(domain))
 	for _, site := range frontdoor.PlatformSites() {
 		b.WriteString(platformSiteIngress(site, domain))
 	}
@@ -153,12 +153,12 @@ func header(overlay, domain string) string {
 		"# before its domain is set fails visibly rather than half-working.\n" +
 		"#\n" +
 		"# THE ERROR PAGES. Every Ingress below whose proxy speaks plain HTTP to its backend, bar\n" +
-		"# mcp-front-door, carries " + defaultBackendAnnotation + ": " + errorPagesService + ",\n" +
+		"# utcp-front-door, carries " + defaultBackendAnnotation + ": " + errorPagesService + ",\n" +
 		"# so that when the Service it routes to has no ready endpoints ingress-nginx answers with the\n" +
 		"# maintenance page (`memql error-pages`, deploy/k8s/components/error-pages) instead of its own\n" +
 		"# bare 503. Identity uses error-pages-tls because its backend protocol is HTTPS.\n" +
 		"# api-front-door-grpc remains excluded: a gRPC client cannot read a page.\n" +
-		"# mcp-front-door remains excluded because it can be intentionally disabled. Nothing sets\n" +
+		"# utcp-front-door remains excluded because it can be intentionally disabled. Nothing sets\n" +
 		"# custom-http-errors, which would replace the application's own error responses.\n" +
 		"# cmd/frontdoorhosts/manifest.go has the reasoning and\n" +
 		"# deploy/k8s/overlays/frontdoor_error_pages_test.go holds the rule.\n" +
@@ -323,10 +323,8 @@ func apiGRPCIngress(domain string) string {
 		"    nginx.ingress.kubernetes.io/proxy-send-timeout: \"14400\"\n" +
 		"    # STICKY TO THE HOLDER POD. Agent runs 2 replicas; without affinity a\n" +
 		"    # reconnect after drain can land on the other pod and flap\n" +
-		"    # connectedNodeId. Cookie stickiness is the MCP prior art\n" +
-		"    # (deploy/k8s/base/mcp.yaml); for gRPC we also pin the agent Service\n" +
-		"    # with ClientIP sessionAffinity. upstream-hash-by remote address is\n" +
-		"    # belt-and-suspenders for clients that do not echo cookies.\n" +
+		"    # connectedNodeId. Pin the gRPC agent Service by ClientIP and the\n" +
+		"    # ingress upstream by client address for the lifetime of the stream.\n" +
 		"    nginx.ingress.kubernetes.io/upstream-hash-by: \"$binary_remote_addr\"\n" +
 		"    # AZURE LOAD BALANCER IDLE (DevOps). Public IP / Standard LB defaults\n" +
 		"    # idle timeout to 4 minutes. Raise the frontend idle timeout to >=\n" +
@@ -375,23 +373,23 @@ func identityIngress(domain string) string {
 		pathRule("/", "identity", 8085)
 }
 
-func mcpIngress(domain string) string {
-	host := frontdoor.RoleHost(frontdoor.RoleMCP, domain)
+func utcpIngress(domain string) string {
+	host := frontdoor.RoleHost(frontdoor.RoleUTCP, domain)
 
 	return "---\n" +
-		"# The MCP Streamable HTTP protocol head.\n" +
+		"# The UTCP HTTP protocol head.\n" +
 		"#\n" +
 		"# Its own host rather than a path under the api host, for the constraint that shapes\n" +
-		"# this whole file: the mcp node is a different Service on a different port (8090)\n" +
+		"# this whole file: the utcp node is a different Service on a different port (8090)\n" +
 		"# speaking plain HTTP, and backend protocol is not a per-path setting. Not proxied\n" +
-		"# through the edge either -- MCP clients configure a URL, they are not browsers, and an\n" +
+		"# through the edge either -- UTCP clients configure a URL, they are not browsers, and an\n" +
 		"# extra hop on a tool-calling path buys nothing.\n" +
 		"#\n" +
-		"# NO default-backend (see the top of this file): entry installs run mcp at 0 replicas; MCP is for machines.\n" +
+		"# NO default-backend (see the top of this file): entry installs run utcp at 0 replicas; UTCP is for machines.\n" +
 		"apiVersion: networking.k8s.io/v1\n" +
 		"kind: Ingress\n" +
 		"metadata:\n" +
-		"  name: mcp-front-door\n" +
+		"  name: utcp-front-door\n" +
 		"  namespace: memql\n" +
 		"spec:\n" +
 		"  ingressClassName: " + ingressClass + "\n" +
@@ -400,7 +398,7 @@ func mcpIngress(domain string) string {
 		"    - host: " + host + "\n" +
 		"      http:\n" +
 		"        paths:\n" +
-		pathRule("/", "mcp", 8090)
+		pathRule("/", "utcp", 8090)
 }
 
 // platformSiteIngress is one platform site's own exact-host rule: the OS shell

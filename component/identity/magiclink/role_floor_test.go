@@ -226,7 +226,7 @@ func TestMagicLinkFinish_AdmitsProductivityRoles(t *testing.T) {
 
 func TestMagicLinkFinish_NonFlooredClientIsUnaffected(t *testing.T) {
 	// The floor is a property of the built-in editor client, not of OAuth. A
-	// reader signing into the portal or an MCP connector must be unaffected.
+	// reader signing into the portal or an UTCP connector must be unaffected.
 	v, eng, audit := newFloorVerifier("reader")
 
 	// A statically-configured relying party instead of the editor.

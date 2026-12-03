@@ -56,7 +56,7 @@ func everyFieldTemplate() Template {
 	return Template{
 		Steps: []TemplateStep{
 			{Tool: "exec", Args: Obj(map[string]*Node{"command": argv, "cwd": rooted})},
-			{Tool: "mcp", Args: Obj(map[string]*Node{"payload": doc, "target": rel, "empty": Obj(nil), "none": Arr()})},
+			{Tool: "utcp", Args: Obj(map[string]*Node{"payload": doc, "target": rel, "empty": Obj(nil), "none": Arr()})},
 		},
 		Holes: []Hole{
 			{Id: "s0.command.1", StepIndex: 0, Path: []string{"command", "1"}, Type: "string", Class: HoleFree, Evidence: 2,

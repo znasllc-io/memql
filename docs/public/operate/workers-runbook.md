@@ -437,7 +437,7 @@ The user approves or denies the elevation.
 A worker is not only a tool surface. If the machine has **Claude Code** or
 **Codex** installed and signed in, the planner can hand it a whole Task and let
 that app do the work — on the user's own subscription, with MemQL's tools
-reachable from inside the app over MCP. Full record:
+reachable from inside the app over UTCP. Full record:
 [local-apps.md](local-apps.md). The parts an operator of *this* runbook needs:
 
 **The cockpit reports its apps on `Register` and every `Heartbeat`**, and the

@@ -12,7 +12,7 @@ package http
 //   - REJECT a wrong / missing verifier.
 //
 // It mirrors the staging connector flow: a DCR client
-// (mcp_..., redirect https://claude.ai/api/mcp/auth_callback) exchanges a
+// (utcp_..., redirect https://claude.ai/api/utcp/auth_callback) exchanges a
 // PKCE-bound code that the SSO mint produced.
 
 import (
@@ -34,8 +34,8 @@ import (
 const (
 	ssoVerifier      = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
 	ssoChallenge     = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
-	ssoDCRClientId   = "mcp_968c8934-abcd-4321-efgh-0123456789ab"
-	ssoDCRRedirect   = "https://claude.ai/api/mcp/auth_callback"
+	ssoDCRClientId   = "utcp_968c8934-abcd-4321-efgh-0123456789ab"
+	ssoDCRRedirect   = "https://claude.ai/api/utcp/auth_callback"
 	ssoAuthCodePlain = "SSO-PLAIN-CODE"
 )
 

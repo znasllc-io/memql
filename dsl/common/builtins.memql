@@ -493,14 +493,14 @@ builtin sttTranscribe {
 
 // ---- queries/v1/common/builtin/builtinTools.memql ----
 
-// builtinTools - List MCP Tools
+// builtinTools - List UTCP Tools
 // ================================
 //
-// Returns MCP-compatible tool definitions with name,
+// Returns UTCP-compatible tool definitions with name,
 // description, and inputSchema. Use help(name) for handler details.
 
 @executor("tools")
-@description("Returns MCP-compatible tool definitions with name, description, and inputSchema. Use help(name) for handler details.")
+@description("Returns UTCP-compatible tool definitions with name, description, and inputSchema. Use help(name) for handler details.")
 builtin tools {
 }
 

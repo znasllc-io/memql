@@ -164,16 +164,16 @@ readonly MODULE_PATH="github.com/znasllc-io/memql"
 #
 # `test/conformance` is deliberately ABSENT, and memql#5386 re-confirmed it
 # rather than changing it. The tree's db-gated cases -- the differential lane
-# above all -- run in the SEPARATE mcp-conformance job, which brings up the same
+# above all -- run in the SEPARATE utcp-conformance job, which brings up the same
 # TimescaleDB service container and is one of ci-required's needs; scripts/cidb
 # exempts the tree by name for that reason (dsnliteral_test.go). Adding it here
 # would move it out of go-checks and into db-tests WITHOUT taking it out of
-# mcp-conformance, so the ten-minute suite would run twice on every PR for no
+# utcp-conformance, so the ten-minute suite would run twice on every PR for no
 # property that is not already held.
 #
 # What holds the property instead is executable, not this comment:
 # scripts/ci/differential_lane_required_test.go asserts that the
-# mcp-conformance job sets MEMQL_DIFFERENTIAL_REQUIRED=1 AND that the job is in
+# utcp-conformance job sets MEMQL_DIFFERENTIAL_REQUIRED=1 AND that the job is in
 # ci-required's needs. Both facts fail open on their own, which is why both are
 # gated.
 # `packs` -- the storefront packs, the first pack tree in the DEFAULT BUILD
@@ -611,7 +611,7 @@ readonly KNOWN_GO_MOD_DIRS=(
 	"component/language/annotations"
 	"component/language/ast"
 	"component/language/dslclause"
-	"component/mcp"
+	"component/utcp"
 	"component/memql"
 	"component/metadata"
 	"component/metrics"
@@ -890,7 +890,7 @@ verify_no_unknown_modules() {
 #	go.mod at cmd/            exit 0, complement 154   (-16)
 #	go.mod at sdk/go          exit 0, complement 163   (-7)
 #	go.mod at cmd/memql-lsp   exit 0, complement 167   (-3)
-#	go.mod at component/mcp   exit 0, complement 169   (-1)
+#	go.mod at component/utcp   exit 0, complement 169   (-1)
 #
 # 21 of 170 packages must vanish before a floor of 150 fires. The LARGEST
 # silent truncation this repo can produce is 19. So the floor catches NONE of

@@ -46,7 +46,7 @@ import (
 //
 // The topology is the cloud's, cut to the replicas that matter: two bffs that
 // dial the agent and identity, the agent and the edge parented on the engine
-// bff, and an mcp whose discovered parent is the edge.
+// bff, and an utcp whose discovered parent is the edge.
 
 // TestTheMeshCarriesReadinessAndSiteInvalidationToEveryNode is the half that
 // needs no database.
@@ -130,7 +130,7 @@ func TestTheMeshCarriesAProvidersReloadToEveryNode(t *testing.T) {
 	m := newConsumerMesh(t)
 	const requestID = "apply-mesh-e2e"
 	receivers := map[string]*recordingHandler{}
-	for _, id := range []string{"bff-product-a", "edge-a", "mcp-a"} {
+	for _, id := range []string{"bff-product-a", "edge-a", "utcp-a"} {
 		e, err := memql.New(db)
 		if err != nil {
 			t.Fatal(err)
@@ -185,7 +185,7 @@ func newConsumerMesh(t *testing.T) *consumerMesh {
 	}{
 		{"bff-a", node.NodeTypeBFF}, {"bff-product-a", node.NodeTypeBFF},
 		{"agent-a", node.NodeTypeAgent}, {"edge-a", node.NodeTypeEdge},
-		{"mcp-a", node.NodeTypeMCP}, {"identity-a", node.NodeTypeIdentity},
+		{"utcp-a", node.NodeTypeUTCP}, {"identity-a", node.NodeTypeIdentity},
 	} {
 		m.add(t, spec.id, spec.nt)
 	}
@@ -193,11 +193,11 @@ func newConsumerMesh(t *testing.T) *consumerMesh {
 	m.dial(t, "bff-product-a", "agent-a", "identity-a")
 	m.parent(t, "agent-a", "bff-a")
 	m.parent(t, "edge-a", "bff-a")
-	m.parent(t, "mcp-a", "edge-a")
+	m.parent(t, "utcp-a", "edge-a")
 	m.awaitLinks(t, [][2]string{
 		{"bff-a", "agent-a"}, {"bff-a", "identity-a"},
 		{"bff-product-a", "agent-a"}, {"bff-product-a", "identity-a"},
-		{"agent-a", "bff-a"}, {"edge-a", "bff-a"}, {"mcp-a", "edge-a"},
+		{"agent-a", "bff-a"}, {"edge-a", "bff-a"}, {"utcp-a", "edge-a"},
 	})
 	return m
 }

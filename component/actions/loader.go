@@ -79,7 +79,7 @@ func declToActionWithCatalog(d *ast.ActionDecl, origin string, capImports map[st
 
 	// The capability's namespace must be in the vocabulary (ADR Decision 4).
 	if !capability.ValidNamespace(a.Capability) {
-		return nil, fmt.Errorf("action %q (%s): capability %q is not in the namespace vocabulary -- one of fs.* / shell.* / http.* / integration.* / mcp.*", d.Name, origin, a.Capability)
+		return nil, fmt.Errorf("action %q (%s): capability %q is not in the namespace vocabulary -- one of fs.* / shell.* / http.* / integration.* / utcp.*", d.Name, origin, a.Capability)
 	}
 	// The AUTHORITATIVE sideEffectClass lives on the CAPABILITY (ADR §7 /
 	// Decision 3): an action carries no @sideEffect; its risk class is derived

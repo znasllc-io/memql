@@ -40,7 +40,7 @@ patches:
   - path: patches/envfrom.yaml
     target:
       kind: Deployment
-      name: "^(identity|bff|agent|planner|workbench|mcp|edge)$"
+      name: "^(identity|bff|agent|planner|workbench|utcp|edge)$"
 
   # --- Half two: remove the pins that would beat it. -----------------------
   #
@@ -131,17 +131,17 @@ patches:
                 env:
                   - name: MEMQL_IDENTITY_VERIFIER_EXPECTED_ISSUER
                     $patch: delete
-  - target: { kind: Deployment, name: mcp }
+  - target: { kind: Deployment, name: utcp }
     patch: |
       apiVersion: apps/v1
       kind: Deployment
       metadata:
-        name: mcp
+        name: utcp
       spec:
         template:
           spec:
             containers:
-              - name: mcp
+              - name: utcp
                 env:
                   - name: MEMQL_IDENTITY_VERIFIER_EXPECTED_ISSUER
                     $patch: delete

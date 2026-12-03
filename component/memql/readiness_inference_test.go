@@ -47,7 +47,7 @@ func TestEveryNodeTypeProducesTheSameInferenceReport(t *testing.T) {
 		LastSeenAt:      inferenceNow,
 	})
 	// The seven node types (root CLAUDE.md, Distributed Node Architecture).
-	types := []string{"identity", "bff", "agent", "planner", "workbench", "mcp", "edge"}
+	types := []string{"identity", "bff", "agent", "planner", "workbench", "utcp", "edge"}
 	var first readiness.NodeReport
 	for i, nodeType := range types {
 		got := evaluateModule(context.Background(), r, aiModule(), "node-"+nodeType, nodeType, inferenceNow)

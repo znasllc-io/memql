@@ -92,9 +92,9 @@ func TestSetCORSOriginsRefusesMalformedOrigins(t *testing.T) {
 		{"empty", "   "},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			svc, eng, audit := newCORSGrantService(t, "mcp_customer")
+			svc, eng, audit := newCORSGrantService(t, "utcp_customer")
 
-			res := svc.SetOAuthClientCORSOrigins(ctxAs("owner"), "mcp_customer",
+			res := svc.SetOAuthClientCORSOrigins(ctxAs("owner"), "utcp_customer",
 				[]string{"https://good.customer.test", tc.entry})
 
 			if res.OK {
@@ -127,9 +127,9 @@ func TestSetCORSOriginsRefusesMalformedOrigins(t *testing.T) {
 // stored form is what a browser sends -- scheme and host lowercased, port kept --
 // so an entry an operator typed in mixed case still matches.
 func TestSetCORSOriginsCanonicalisesAndDeduplicates(t *testing.T) {
-	svc, eng, audit := newCORSGrantService(t, "mcp_customer")
+	svc, eng, audit := newCORSGrantService(t, "utcp_customer")
 
-	res := svc.SetOAuthClientCORSOrigins(ctxAs("admin"), "mcp_customer", []string{
+	res := svc.SetOAuthClientCORSOrigins(ctxAs("admin"), "utcp_customer", []string{
 		"HTTPS://Shop.Customer.Test",
 		"  https://shop.customer.test  ",
 		"https://shop.customer.test:8443",
@@ -190,9 +190,9 @@ func TestSetCORSOriginsCanonicalisesAndDeduplicates(t *testing.T) {
 // comment claiming more than it delivers. "" returns the row to the state it had
 // before it was ever granted.
 func TestSetCORSOriginsRevokeWritesEmptyNotAnEmptyArray(t *testing.T) {
-	svc, eng, _ := newCORSGrantService(t, "mcp_customer")
+	svc, eng, _ := newCORSGrantService(t, "utcp_customer")
 
-	res := svc.SetOAuthClientCORSOrigins(ctxAs("owner"), "mcp_customer", nil)
+	res := svc.SetOAuthClientCORSOrigins(ctxAs("owner"), "utcp_customer", nil)
 	if !res.OK {
 		t.Fatalf("revoke failed: code=%d %s", res.Code, res.ErrorMessage)
 	}
@@ -234,7 +234,7 @@ func TestSetCORSOriginsReportsAReadFailureAsInternalNotNotFound(t *testing.T) {
 		t.Fatalf("New: %v", err)
 	}
 
-	res := svc.SetOAuthClientCORSOrigins(ctxAs("owner"), "mcp_customer",
+	res := svc.SetOAuthClientCORSOrigins(ctxAs("owner"), "utcp_customer",
 		[]string{"https://shop.customer.test"})
 
 	if res.OK {
@@ -275,9 +275,9 @@ func TestSetCORSOriginsReportsAReadFailureAsInternalNotNotFound(t *testing.T) {
 // Behavioural at the Engine seam rather than a source scan, for the reasons
 // TestAdmittedWritesStampInternalOrigin records at length.
 func TestSetCORSOriginsStampsInternalOrigin(t *testing.T) {
-	svc, eng, _ := newCORSGrantService(t, "mcp_customer")
+	svc, eng, _ := newCORSGrantService(t, "utcp_customer")
 
-	res := svc.SetOAuthClientCORSOrigins(ctxAs("owner"), "mcp_customer",
+	res := svc.SetOAuthClientCORSOrigins(ctxAs("owner"), "utcp_customer",
 		[]string{"https://shop.customer.test"})
 	if !res.OK {
 		t.Fatalf("grant failed against the stub engine: code=%d %s", res.Code, res.ErrorMessage)
@@ -314,11 +314,11 @@ func TestSetCORSOriginsStampsInternalOrigin(t *testing.T) {
 // leave an allowance attached to nothing: an origin the operator believes is
 // granted, on no client, absent from the list they would check it against.
 func TestSetCORSOriginsRefusesAnUnknownClient(t *testing.T) {
-	// The engine answers the lookup for "mcp_customer" only, so any other id
+	// The engine answers the lookup for "utcp_customer" only, so any other id
 	// resolves to no row.
-	svc, eng, _ := newCORSGrantService(t, "mcp_customer")
+	svc, eng, _ := newCORSGrantService(t, "utcp_customer")
 
-	res := svc.SetOAuthClientCORSOrigins(ctxAs("owner"), "mcp_typo",
+	res := svc.SetOAuthClientCORSOrigins(ctxAs("owner"), "utcp_typo",
 		[]string{"https://shop.customer.test"})
 	if res.OK {
 		t.Fatal("an allowance was granted for a client that does not exist")
@@ -342,7 +342,7 @@ func TestSetCORSOriginsRefusesAnUnknownClient(t *testing.T) {
 // INVALID_ARGUMENT rather than a NOT_FOUND, so an operator can tell "you did not
 // name a client" apart from "that client does not exist".
 func TestSetCORSOriginsRefusesAnEmptyClientId(t *testing.T) {
-	svc, eng, _ := newCORSGrantService(t, "mcp_customer")
+	svc, eng, _ := newCORSGrantService(t, "utcp_customer")
 
 	res := svc.SetOAuthClientCORSOrigins(ctxAs("owner"), "   ", []string{"https://shop.customer.test"})
 	if res.OK {
@@ -362,7 +362,7 @@ func TestSetCORSOriginsRefusesAnEmptyClientId(t *testing.T) {
 // changed without recording what -- which on a trust decision is the half an
 // operator comes back for.
 func TestSetCORSOriginsRecordsWhatWasRevoked(t *testing.T) {
-	eng := &corsClientEngine{clientId: "mcp_customer"}
+	eng := &corsClientEngine{clientId: "utcp_customer"}
 	audit := &capturingAudit{}
 	svc, err := New(&Service{Engine: eng, Audit: audit})
 	if err != nil {
@@ -373,7 +373,7 @@ func TestSetCORSOriginsRecordsWhatWasRevoked(t *testing.T) {
 	eng.calls = nil
 	svc.Engine = &corsClientEngineWithGrant{corsClientEngine: eng, grant: `["https://shop.customer.test"]`}
 
-	res := svc.SetOAuthClientCORSOrigins(ctxAs("owner"), "mcp_customer", nil)
+	res := svc.SetOAuthClientCORSOrigins(ctxAs("owner"), "utcp_customer", nil)
 	if !res.OK {
 		t.Fatalf("revoke failed: code=%d %s", res.Code, res.ErrorMessage)
 	}

@@ -699,7 +699,7 @@ For the identity binary (`-tags identity`):
 | `MEMQL_DISCOVERY_CLIENT_ID`                     | the first registered client | The OAuth `client_id` published as `clientId` in the same document.                                              |
 | `MEMQL_DISCOVERY_CLUSTER_NAME`                  | the identity host        | The human-readable default name published as `clusterName` in the same document.                                     |
 
-For every other binary (bff/agent/planner/workbench/mcp) --
+For every other binary (bff/agent/planner/workbench/utcp) --
 every node type except identity itself (the JWKS authority, which does not
 verify against itself) and edge (not an auth boundary; it serves public
 bytes to anonymous site visitors):
@@ -1089,7 +1089,7 @@ Both are bootstrap envelope vars -- they have to be in the env
 before the gRPC server starts.
 
 `deploy/k8s/overlays/local` (over `deploy/k8s/base`) has full worked
-examples -- the engine mesh (mcp + agent + planner + workbench),
+examples -- the engine mesh (utcp + agent + planner + workbench),
 identity, and the local infra
 (Postgres + Azurite). The product `bff` head and SPA live in the
 downstream product pack's overlay, not here.
@@ -1156,7 +1156,7 @@ rather than the place to put new config.
 | `component/config/config.go`                                                  | One-stop list of bootstrap env-var reads.                                      |
 | `component/database/database.go`                                              | Database-tier env reads (DSN + tuning).                                        |
 | `component/identity/config.go`                                                | Identity service env reads (the binary itself).                                |
-| `component/identity/verifier/config.go`                                       | Per-node verifier env reads (bff/agent/planner/workbench/mcp).                 |
+| `component/identity/verifier/config.go`                                       | Per-node verifier env reads (bff/agent/planner/workbench/utcp).                 |
 | `component/node/identity.go`                                                  | Node-identity env reads.                                                       |
 | `component/server/memqlws/env.go`                                             | WebSocket tuning env reads.                                                    |
 | [`deploy/k8s/overlays/local`](../../../deploy/k8s/overlays/local)               | Worked example of every required bootstrap env var for the local cluster.       |

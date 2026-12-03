@@ -176,7 +176,7 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		responseTypes = []string{"code"}
 	}
 
-	clientId, err := identity.NewRandomId("mcp_")
+	clientId, err := identity.NewRandomId("utcp_")
 	if err != nil {
 		eid := generateErrorId()
 		if s.Logger != nil {

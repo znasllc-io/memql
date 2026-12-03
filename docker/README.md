@@ -16,7 +16,7 @@ and the quick start in [CLAUDE.md](../CLAUDE.md) (`make up` / `make dev` /
 
 ## The engine image is not here
 
-Every node type (identity / bff / agent / planner / workbench / mcp / edge)
+Every node type (identity / bff / agent / planner / workbench / utcp / edge)
 builds from the repository's root [`Dockerfile`](../Dockerfile), selected by
 `--build-arg BUILD_TAGS=<type>` and a target stage
 (`scripts/lib/engine_build_args.sh` maps one to the other):

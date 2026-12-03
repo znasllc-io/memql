@@ -81,12 +81,12 @@ func TestSession_FingerprintIsTheFirstEvent(t *testing.T) {
 		}, harness.HarnessClaudeHeadless},
 		{"a codex that dies at its handshake", apps.IDCodex, func(s *memqlv1.AppSessionStart) {
 			s.App = apps.IDCodex
-		}, harness.HarnessCodexMCP},
+		}, harness.HarnessCodexAppServer},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.app == apps.IDCodex {
-				fakeApp(t, "codex", "exit 9\n")
+				fakeApp(t, "codex", "if [ \"$2\" = --help ]; then exit 0; fi\nexit 9\n")
 			} else {
 				fakeApp(t, "claude", quietClaude)
 			}
@@ -118,8 +118,6 @@ func TestSession_FingerprintIsTheFirstEvent(t *testing.T) {
 			if fp.Cwd != h.workspace || !strings.HasPrefix(fp.CwdDigest, harness.DigestPrefix) {
 				t.Errorf("cwd = %q digest %q", fp.Cwd, fp.CwdDigest)
 			}
-			// README.md alone: the cockpit's .mcp.json and .memql-session
-			// are the session's, not the workspace's.
 			if fp.CwdEntries == nil || *fp.CwdEntries != 1 {
 				t.Errorf("cwdEntries = %v, want 1", fp.CwdEntries)
 			}
@@ -183,7 +181,7 @@ while [ $i -lt 40 ]; do
 done
 printf '%%s\n' '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_w","name":"Write","input":{"file_path":"'"$PWD"'/out.txt","content":"goodbye"}}]},"parent_tool_use_id":null,"session_id":"app-rec"}'
 printf '%%s\n' '{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_w","type":"tool_result","content":"File created successfully"}]},"parent_tool_use_id":null,"session_id":"app-rec"}'
-printf '%%s\n' '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_cfg","name":"Read","input":{"file_path":"'"$memql_test_config"'"}}]},"parent_tool_use_id":null,"session_id":"app-rec"}'
+printf '%%s\n' '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_cfg","name":"Read","input":{"file_path":"'"$PWD/.memql-session/session-state"'"}}]},"parent_tool_use_id":null,"session_id":"app-rec"}'
 printf '%%s\n' '{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_cfg","type":"tool_result","content":"(the configuration)"}]},"parent_tool_use_id":null,"session_id":"app-rec"}'
 printf '%%s\n' '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_out","name":"Read","input":{"file_path":"%s"}}]},"parent_tool_use_id":null,"session_id":"app-rec"}'
 printf '%%s\n' '{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_out","type":"tool_result","content":"(elsewhere)"}]},"parent_tool_use_id":null,"session_id":"app-rec"}'

@@ -140,7 +140,7 @@ ways to get one:
 
 - **Dynamic registration** — `POST /register` on the identity host, RFC 7591,
   **disabled by default** (`MEMQL_IDENTITY_OAUTH_DCR_ENABLED`, memql#3719); set
-  it true on clusters that expose an MCP surface, and it answers
+  it true when third-party OAuth clients need to register themselves, and it answers
   `403 registration_disabled` until you do. Returns a public `client_id` with no
   secret, which is why PKCE is mandatory. This is for THIRD-PARTY connectors:
   first-party editors never use it, being compiled into every identity node

@@ -21,8 +21,8 @@ package dslimports
 //     `capability integration.github.tagRelease` in
 //     capabilities/capabilities.memql), and every imported symbol must be
 //     declared in that file. Open capability namespaces whose verbs are
-//     runtime-dynamic (`mcp.*`) are exempt from the symbol check -- boot
-//     binds capability imports textually, and mcp verbs are never declared.
+//     runtime-dynamic (`utcp.*`) are exempt from the symbol check -- boot
+//     binds capability imports textually, and utcp verbs are never declared.
 //  2. SIGNATURE CONCEPTS -- the two-identifier signature binding
 //     (`query <Concept> <name>`, `mutation <Concept> <name>`,
 //     `shape <Concept> <name>`, `seed <Concept> <name>`; mirrors the boot
@@ -115,10 +115,10 @@ var rowIntrinsics = map[string]bool{
 
 // openCapabilityNamespaces are capability-name prefixes whose verbs are
 // runtime-dynamic and never declared in the capability catalog (an
-// `mcp.<tool>` verb comes from the MCP server's own tool list). Symbol
+// `utcp.<tool>` verb comes from the UTCP server's own tool list). Symbol
 // checks against the consolidated capabilities file skip these.
 var openCapabilityNamespaces = map[string]bool{
-	"mcp": true,
+	"utcp": true,
 }
 
 // signatureConceptRe mirrors the boot loader's extraction

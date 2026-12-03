@@ -351,10 +351,10 @@ const token = await createWorkerToken(conn.dispatcher, { name: "macbook" });
 await revokeWorkerToken(conn.dispatcher, token.identityId);
 ```
 
-### Tools (MCP)
+### Tools (native connection)
 
 `listTools` / `callTool` enumerate and invoke server-side tools (the
-MCP request/reply pair). Every tool carries a server-side handler;
+native request/reply pair). Every tool carries a server-side handler;
 there is no inbound half, because client-executed tools ran in the
 connected browser over the client-tool relay, which went with the
 conversational product (epic memql#4988).
@@ -391,7 +391,7 @@ else applyResult(r.content);
   account tokens, badges.
 - `./identityadmin` -- the owner/admin identity operations.
 - `./ai` -- `aiChat`, `aiChatStream`, `aiSuggest` and their types.
-- `./tools` -- `listTools` / `callTool` (MCP outbound).
+- `./tools` -- `listTools` / `callTool` (native outbound).
 - `./voice` -- `pushToTalk` and its types (streaming transcription).
 - `./authoring`, `./constructs`, `./automation`, `./deploy`, `./pack`
   -- the authoring, construct-registry, automation, deploy-control and

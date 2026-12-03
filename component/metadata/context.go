@@ -46,7 +46,7 @@ type SourceMeta struct {
 	Component      string // "engine", "cognition", "integration"
 	AutomationName string // Name of the automation (if triggered by one)
 	FunctionName   string // Name of the function (if triggered by one)
-	ToolName       string // Name of the MCP tool (if triggered by one)
+	ToolName       string // Name of the UTCP tool (if triggered by one)
 	Trigger        string // Event topic that triggered the automation
 }
 

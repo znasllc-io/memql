@@ -84,13 +84,13 @@ var dsnLiteralExemptions = map[string]string{
 	//
 	// The reason is that an import of dbtest from a _test.go file is this
 	// package's DEFINITION of db-gated (doc.go, "Why the import, not the
-	// filename"). test/conformance runs in the separate mcp-conformance lane
+	// filename"). test/conformance runs in the separate utcp-conformance lane
 	// with its own Postgres service and its own HasDB gating -- it never uses
 	// dbtest.Unreachable. Importing dbtest would make the gate's central
 	// heuristic wrong for this package and eventually demand a second,
 	// selfPkg-shaped hardcoded exemption. Planting that to save one string is
 	// a bad trade.
-	"test/conformance/harness_test.go": "runs in the separate mcp-conformance lane; importing dbtest " +
+	"test/conformance/harness_test.go": "runs in the separate utcp-conformance lane; importing dbtest " +
 		"would make it db-gated by this package's own definition and demand a second selfPkg-shaped exemption",
 
 	// Not a DSN anything connects to: it is a line inside a YAML fixture

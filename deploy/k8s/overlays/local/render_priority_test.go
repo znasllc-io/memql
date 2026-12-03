@@ -8,7 +8,7 @@ import (
 // render_priority_test.go -- memql#3810.
 //
 // THE REGRESSION. `traefik.ingress.kubernetes.io/router.priority: "100"` was
-// added to api-front-door, front-door (identity) and mcp-front-door to make the
+// added to api-front-door, front-door (identity) and utcp-front-door to make the
 // three exact hosts outrank the `*.memql.localhost` wildcard, whose HostRegexp
 // rule is LONGER than theirs and would otherwise win on traefik's default
 // priority (= compiled rule length). That purpose was real and the fix worked
@@ -33,7 +33,7 @@ import (
 // the opposite direction. #3703 fixed a path having NO rule; this was a path
 // having a rule that lost.
 //
-// Only api. broke, and the reason is the shape of the check: identity. and mcp.
+// Only api. broke, and the reason is the shape of the check: identity. and utcp.
 // declare a single path each, so a uniform priority costs them nothing. That is
 // also why verify-frontdoor.sh's `precedence` PASSED for identity. and went
 // INCONCLUSIVE for api. -- and the inconclusive verdict, with its reason
@@ -113,7 +113,7 @@ func TestWildcardFrontDoorDeclaresItselfLowest(t *testing.T) {
 	if wildcard.priority == "" {
 		t.Errorf("the wildcard Ingress %q declares no router.priority.\n"+
 			"Its HostRegexp rule is LONGER than the exact hosts' rules, so on traefik's "+
-			"default (priority = rule length) the wildcard can outrank api./identity./mcp. "+
+			"default (priority = rule length) the wildcard can outrank api./identity./utcp. "+
 			"and the whole API is served by the site edge. Something has to declare the "+
 			"ranking; the wildcard declaring itself lowest is the form that does not disturb "+
 			"any exact host's own path ordering (memql#3810).", wildcard.name)

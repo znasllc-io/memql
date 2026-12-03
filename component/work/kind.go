@@ -137,8 +137,8 @@ const (
 	StepTypeFSRead = "fs_read"
 	// StepTypeFetch is a URL the app fetched.
 	StepTypeFetch = "fetch"
-	// StepTypeMCP is a MemQL tool the app called back over MCP.
-	StepTypeMCP = "mcp"
+	// StepTypeUTCP is a MemQL tool the app called back over UTCP.
+	StepTypeUTCP = "utcp"
 	// StepTypeAppAnswer is the structured answer the session closed with.
 	StepTypeAppAnswer = "app_answer"
 )
@@ -176,10 +176,10 @@ func DeriveKind(stepType, target string, reg Registry) (Kind, error) {
 	switch stepType {
 	case "function", "action", "forEach", "parallel", "block", "event", "expression", "return":
 		return KindDeterministic, nil
-	case StepTypeExec, StepTypeFSWrite, StepTypeFSRead, StepTypeFetch, StepTypeMCP:
+	case StepTypeExec, StepTypeFSWrite, StepTypeFSRead, StepTypeFetch, StepTypeUTCP:
 		// An app session's actions (epic memql#5396, design D2). A shell
 		// command, a file read or write, a fetch and a call back into
-		// MemQL over MCP reach no prompt, which is the definition -- and
+		// MemQL over UTCP reach no prompt, which is the definition -- and
 		// it is what makes a recurring sequence of them replayable
 		// without a model later.
 		return KindDeterministic, nil

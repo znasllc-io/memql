@@ -615,7 +615,7 @@ func TestEveryToolReportsTheErrorFlag(t *testing.T) {
 		"fs_write": {"file_path": "b.txt", "content": "y"},
 		"fs_read":  {"file_path": "a.txt"},
 		"fetch":    {"url": "https://example.com/"},
-		"mcp":      {"tool": "librarySearch", "arguments": map[string]any{"q": "x"}},
+		"utcp":      {"tool": "librarySearch", "arguments": map[string]any{"q": "x"}},
 	} {
 		res, err := d.Dispatch(context.Background(), workbenchStep(tool, args))
 		if err != nil {
@@ -627,15 +627,15 @@ func TestEveryToolReportsTheErrorFlag(t *testing.T) {
 	}
 }
 
-// An `mcp` step is a call back into MemQL, run as the app's call ran: a
-// PERSON over MCP -- the owner, holding the role the app session's credential
+// An `utcp` step is a call back into MemQL, run as the app's call ran: a
+// PERSON over UTCP -- the owner, holding the role the app session's credential
 // held, which is none -- never an agent (memql#5438), with the server's owner
 // and agent winning over any recorded ones as arguments -- and typed by the
-// MCP recorder's own rule.
-func TestAnMCPQueryRunsAsTheOwnerOverMCPAndIsTypedAsItWasRecorded(t *testing.T) {
+// UTCP recorder's own rule.
+func TestAnUTCPQueryRunsAsTheOwnerOverUTCPAndIsTypedAsItWasRecorded(t *testing.T) {
 	tools := &fakeProcedureTools{kinds: map[string]string{"librarySearch": "query"},
 		result: `{"content":[{"type":"text","text":"42"}],"isError":false}`}
-	req := workbenchStep("mcp", map[string]any{"tool": "librarySearch", "arguments": map[string]any{"q": "budget", "ownerUserId": "v1:identity:user:somebody-else"}})
+	req := workbenchStep("utcp", map[string]any{"tool": "librarySearch", "arguments": map[string]any{"q": "budget", "ownerUserId": "v1:identity:user:somebody-else"}})
 	req.Sandbox = true
 	res, err := newTestWorkbenchDispatcher(newFakeWorkbench(), tools).Dispatch(context.Background(), req)
 	if err != nil {
@@ -648,8 +648,8 @@ func TestAnMCPQueryRunsAsTheOwnerOverMCPAndIsTypedAsItWasRecorded(t *testing.T) 
 	if access, ok := auth.AccessFromContext(ctx); !ok || access.UserId != "v1:identity:user:owner" || access.Role != "" || access.RoleStandIn {
 		t.Fatalf("the call did not run as the recording's actor -- the owner, holding no role: %+v", access)
 	}
-	if caller := memql.ToolCallerFromContext(ctx); caller.Kind != memql.ToolCallerMCPHuman || caller.LegacyRole != "" {
-		t.Fatalf("the call ran as %+v, want a person over MCP holding no role", caller)
+	if caller := memql.ToolCallerFromContext(ctx); caller.Kind != memql.ToolCallerUTCPHuman || caller.LegacyRole != "" {
+		t.Fatalf("the call ran as %+v, want a person over UTCP holding no role", caller)
 	}
 	if memql.ActingAgentRoleFromContext(ctx) != "" || memql.ActingAgentIdFromContext(ctx) != "" {
 		t.Fatalf("the call carries an acting agent %q / %q; the recording was a person's", memql.ActingAgentRoleFromContext(ctx), memql.ActingAgentIdFromContext(ctx))
@@ -657,7 +657,7 @@ func TestAnMCPQueryRunsAsTheOwnerOverMCPAndIsTypedAsItWasRecorded(t *testing.T) 
 	if defaults := common.ToolDefaultsFromContext(ctx); defaults["ownerUserId"] != "v1:identity:user:owner" || defaults["agentId"] != testReasoningAgent.Id {
 		t.Fatalf("tool defaults = %+v, want the server's owner and agent to win over recorded ones", defaults)
 	}
-	// "42" is text to the MCP recorder -- it is not component/work's number.
+	// "42" is text to the UTCP recorder -- it is not component/work's number.
 	if o := res.Observation; o.IsError == nil || *o.IsError || o.ResultType != "string" {
 		t.Fatalf("observation = %+v", o)
 	}
@@ -666,19 +666,19 @@ func TestAnMCPQueryRunsAsTheOwnerOverMCPAndIsTypedAsItWasRecorded(t *testing.T) 
 	}
 }
 
-// A REPLAYED MCP STEP ONLY READS, IN EVERY MODE. The recorded call ran under
+// A REPLAYED UTCP STEP ONLY READS, IN EVERY MODE. The recorded call ran under
 // the app session's credential, which is pinned to the read/query surface; the
 // replay acts as the owner, with a borrowed actor that is not. So a tool whose
 // handler could write -- a mutation, a logic, a builtin, an automation, a
 // webhook, or one whose handler cannot be read -- is refused before it runs,
 // naming it, on a trusted replay exactly as in a shadow. The step did not run,
 // so the refusal is a Go error.
-func TestAReplayedMCPToolThatCouldWriteIsRefusedInEveryMode(t *testing.T) {
+func TestAReplayedUTCPToolThatCouldWriteIsRefusedInEveryMode(t *testing.T) {
 	for _, mode := range []string{"shadow", "trusted"} {
 		for _, kind := range []string{"mutation", "logic", "builtin", "automation", "webhook", "unknown"} {
 			tools := &fakeProcedureTools{kinds: map[string]string{"saveNote": kind},
 				result: `{"content":[{"type":"text","text":"{\"id\":\"n1\"}"}],"isError":false}`}
-			req := workbenchStep("mcp", map[string]any{"tool": "saveNote", "arguments": map[string]any{"text": "x"}})
+			req := workbenchStep("utcp", map[string]any{"tool": "saveNote", "arguments": map[string]any{"text": "x"}})
 			req.Sandbox = mode == "shadow"
 			_, err := newTestWorkbenchDispatcher(newFakeWorkbench(), tools).Dispatch(context.Background(), req)
 			if err == nil || !strings.Contains(err.Error(), `"saveNote"`) || !strings.Contains(err.Error(), kind) {
@@ -693,11 +693,11 @@ func TestAReplayedMCPToolThatCouldWriteIsRefusedInEveryMode(t *testing.T) {
 
 // And a tool that reads runs outside a shadow too -- delivering nothing, which
 // is what a read is.
-func TestATrustedReplayRunsAnMCPToolThatReads(t *testing.T) {
+func TestATrustedReplayRunsAnUTCPToolThatReads(t *testing.T) {
 	tools := &fakeProcedureTools{kinds: map[string]string{"librarySearch": "query"},
 		result: `{"content":[{"type":"text","text":"[]"}],"isError":false}`}
 	res, err := newTestWorkbenchDispatcher(newFakeWorkbench(), tools).Dispatch(context.Background(),
-		workbenchStep("mcp", map[string]any{"tool": "librarySearch", "arguments": map[string]any{"q": "x"}}))
+		workbenchStep("utcp", map[string]any{"tool": "librarySearch", "arguments": map[string]any{"q": "x"}}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -706,7 +706,7 @@ func TestATrustedReplayRunsAnMCPToolThatReads(t *testing.T) {
 	}
 }
 
-func TestAnMCPStepThatNamesNoMemQLToolIsRefused(t *testing.T) {
+func TestAnUTCPStepThatNamesNoMemQLToolIsRefused(t *testing.T) {
 	tools := &fakeProcedureTools{kinds: map[string]string{"librarySearch": "query"}}
 	for name, args := range map[string]map[string]any{
 		"no tool":        {"arguments": map[string]any{}},
@@ -714,16 +714,16 @@ func TestAnMCPStepThatNamesNoMemQLToolIsRefused(t *testing.T) {
 		"not registered": {"tool": "runQuery"},
 		"bad arguments":  {"tool": "librarySearch", "arguments": "q=x"},
 	} {
-		if _, err := newTestWorkbenchDispatcher(newFakeWorkbench(), tools).Dispatch(context.Background(), workbenchStep("mcp", args)); err == nil {
+		if _, err := newTestWorkbenchDispatcher(newFakeWorkbench(), tools).Dispatch(context.Background(), workbenchStep("utcp", args)); err == nil {
 			t.Errorf("%s was run", name)
 		}
 	}
 	if tools.calls != 0 {
-		t.Fatalf("a refused mcp step was executed")
+		t.Fatalf("a refused utcp step was executed")
 	}
 	tools.result = `{"content":[{"type":"text","text":"[]"}],"isError":false}`
 	if _, err := newTestWorkbenchDispatcher(newFakeWorkbench(), tools).Dispatch(context.Background(),
-		workbenchStep("mcp", map[string]any{"server": "memql", "tool": "librarySearch"})); err != nil {
+		workbenchStep("utcp", map[string]any{"server": "memql", "tool": "librarySearch"})); err != nil {
 		t.Fatalf("the memql server spelled out = %v", err)
 	}
 }
@@ -763,6 +763,6 @@ func testTheEngineToolRegistryClassifiesShippedTools(t *testing.T, engine *memql
 		t.Fatal("no shipped tool classifies as anything but a query, so the refusal a shadow applies is untested against the real registry")
 	}
 	if _, ok := tools.kindOf("runQuery"); ok {
-		t.Fatal("runQuery is an MCP meta-tool, not a registered MemQL tool")
+		t.Fatal("runQuery is an UTCP meta-tool, not a registered MemQL tool")
 	}
 }

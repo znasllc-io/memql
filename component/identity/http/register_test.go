@@ -99,7 +99,7 @@ func postRegister(t *testing.T, s *Server, jsonBody string) *httptest.ResponseRe
 
 func TestHandleRegister_Valid(t *testing.T) {
 	s, _ := newRegisterTestServer(true)
-	rec := postRegister(t, s, `{"client_name":"Claude","redirect_uris":["https://claude.ai/api/mcp/auth_callback"]}`)
+	rec := postRegister(t, s, `{"client_name":"Claude","redirect_uris":["https://claude.ai/api/utcp/auth_callback"]}`)
 
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("status = %d, want 201; body=%s", rec.Code, rec.Body.String())
@@ -108,8 +108,8 @@ func TestHandleRegister_Valid(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("decode response: %v; body=%s", err, rec.Body.String())
 	}
-	if !strings.HasPrefix(resp.ClientId, "mcp_") {
-		t.Fatalf("client_id = %q, want mcp_ prefix", resp.ClientId)
+	if !strings.HasPrefix(resp.ClientId, "utcp_") {
+		t.Fatalf("client_id = %q, want utcp_ prefix", resp.ClientId)
 	}
 	if resp.TokenEndpointAuthMethod != "none" {
 		t.Fatalf("token_endpoint_auth_method = %q, want none", resp.TokenEndpointAuthMethod)
@@ -123,7 +123,7 @@ func TestHandleRegister_Valid(t *testing.T) {
 	if identity.ResolveClient(context.Background(), s.Cfg, s.Store, resp.ClientId) == nil {
 		t.Fatalf("registered client_id %q does not resolve", resp.ClientId)
 	}
-	if !identity.ClientAllowsRedirectURI(context.Background(), s.Cfg, s.Store, resp.ClientId, "https://claude.ai/api/mcp/auth_callback") {
+	if !identity.ClientAllowsRedirectURI(context.Background(), s.Cfg, s.Store, resp.ClientId, "https://claude.ai/api/utcp/auth_callback") {
 		t.Fatalf("registered redirect_uri should be allowed for %q", resp.ClientId)
 	}
 }
@@ -171,7 +171,7 @@ func TestHandleRegister_NonPublicAuthMethodRejected(t *testing.T) {
 
 func TestHandleRegister_Disabled(t *testing.T) {
 	s, eng := newRegisterTestServer(false)
-	rec := postRegister(t, s, `{"redirect_uris":["https://claude.ai/api/mcp/auth_callback"]}`)
+	rec := postRegister(t, s, `{"redirect_uris":["https://claude.ai/api/utcp/auth_callback"]}`)
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("status = %d, want 403", rec.Code)
 	}

@@ -10,7 +10,7 @@ metadata:
 data:
   # A process opens up to 8 (this pool) + 4 (direct) + 1 (migration) + 4 (write
   # gate) = 17 connections. The 7 nodes (identity, bff, agent, planner, workbench,
-  # mcp, edge) at 1 replica each hold 119, 153 while bff rolls; at 2 replicas each
+  # utcp, edge) at 1 replica each hold 119, 153 while bff rolls; at 2 replicas each
   # (`make scale N=2`) 238, 289 while bff rolls. All inside the 390 usable of
   # max_connections 400 (10 reserved); the connection gate, run on this overlay
   # rendered at two replicas, is render_connections_test.go.

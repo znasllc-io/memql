@@ -112,7 +112,7 @@ var embedInventory = map[string]int{
 	// the point (memql#4268). +6 over that: app.css, favicon.svg, 5 fonts, less
 	// the one the old pin was already missing.
 	"github.com/znasllc-io/memql/component/identity/web": 23, // +1 passkey-window.js, measured with go list (2026-10-21). static/* (incl. generated app.css, favicon.svg, fonts/, check-email.js -- memql#4302, github-app-setup.js) + legal/*.md
-	"github.com/znasllc-io/memql/component/mcp":          1,  // icon.svg
+	"github.com/znasllc-io/memql/component/utcp":          1,  // icon.svg
 	"github.com/znasllc-io/memql/docs":                   1,  // public/language/memql.md
 	// Measured 466 after adding the private revision execution recipe and ports.
 	// +1: versioned research procedure lesson; measured at 497 by go list and the CI inventory gate.

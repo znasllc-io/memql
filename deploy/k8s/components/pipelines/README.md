@@ -200,7 +200,7 @@ which is in `integrations/pipelinesteps/kube.go`:
 | `secrets` | create, get, list, patch, delete, deletecollection | one Secret per Job: the clone token and the step's resolved secrets; listed (by label, metadata alone) by the sweep that deletes a Secret no Job ever came to own |
 
 It is bound only to **`memql-engine-workbench`**, the workbench's dedicated
-ServiceAccount. Edge, BFF, agent, planner, MCP and identity do not receive the
+ServiceAccount. Edge, BFF, agent, planner, UTCP and identity do not receive the
 pipeline Job or Secret grant. The Role remains namespace-scoped; neither
 engine identity receives a ClusterRoleBinding. Custom-domain and package-roll
 Roles explicitly retain both engine identities for those existing operations.

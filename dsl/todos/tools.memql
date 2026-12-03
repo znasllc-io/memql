@@ -12,7 +12,7 @@
 /// items; omit it to list all. Read-only.
 @handler(type="query", query="query todos(done: args.done)")
 @executionTime("fast")
-@mcp
+@utcp
 tool todosList {
   done  boolean  @description("Filter by completion: true for completed to-dos, false for open ones. Omit to list everything.")
 }
@@ -22,7 +22,7 @@ tool todosList {
 /// are optional.
 @handler(type="function", name="createTodo")
 @executionTime("fast")
-@mcp
+@utcp
 tool todosCreate {
   todoId                  string! @description("Fresh unique id for the new to-do, e.g. a UUID. The caller mints it so it can reference the created row immediately.")
   title                   string! @description("Short description of the task.")
@@ -36,7 +36,7 @@ tool todosCreate {
 /// server-side.
 @handler(type="query", query="mutation completeTodo(todoId: args.todoId, payload: args.payload)")
 @executionTime("fast")
-@mcp
+@utcp
 tool todosComplete {
   todoId   string! @description("Id of the to-do to complete / re-open.")
   payload  object! @description("Full updated to-do payload (title, done, dueAt, priority, sourceResponsibilityId). Set done=true to complete, false to re-open.")
@@ -46,7 +46,7 @@ tool todosComplete {
 /// current row plus the changed fields. Owned: ownership is re-enforced server-side.
 @handler(type="query", query="mutation updateTodo(todoId: args.todoId, payload: args.payload)")
 @executionTime("fast")
-@mcp
+@utcp
 tool todosUpdate {
   todoId   string! @description("Id of the to-do to update.")
   payload  object! @description("Full merged to-do payload with the changed fields applied (title, done, dueAt, priority, sourceResponsibilityId).")

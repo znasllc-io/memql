@@ -87,7 +87,7 @@ type AppSessionRequest struct {
 	Inputs        []string
 	Workspace     string
 	Credential    string
-	MCPEndpoint   string
+	UTCPEndpoint   string
 	RunId         string
 	StepId        string
 	AppSessionRef string
@@ -236,7 +236,7 @@ func (h *AppSessionHandle) Cancel(reason string) error {
 	})
 }
 
-// RenewCredential replaces the bearer the app uses against the MCP
+// RenewCredential replaces the bearer the app uses against the UTCP
 // endpoint, for a run that outlives its first credential.
 func (h *AppSessionHandle) RenewCredential(credential string) error {
 	if h == nil {

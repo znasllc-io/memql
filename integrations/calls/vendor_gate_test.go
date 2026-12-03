@@ -156,7 +156,7 @@ var vendorDeniedIdentifiers = map[string]string{
 	"TranscribeAudio":          "transcribes speech",
 	"SpeakAudio":               "speaks text",
 	"RunAsk":                   "runs an Ask conversation with a model",
-	"MCPGetPrompt":             "renders a prompt for an MCP client",
+	"UTCPGetPrompt":             "renders a prompt for an UTCP client",
 	// I-1 of the final fix review: the registry on the plug-in context, the engine's speech,
 	// statement and logic entry points it did not name, and the registry's type.
 	"Providers":           "the provider registry (PluginContext.Providers, MemQLEngine.Providers), which hands out every model",

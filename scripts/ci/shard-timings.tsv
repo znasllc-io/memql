@@ -148,7 +148,7 @@ go	component/actions/capability	0.40
 go	examples/shopifypack	0.34
 go	component/actions	0.30
 go	component/emailrules	0.29
-go	component/mcp	0.27
+go	component/utcp	0.27
 go	component/pipelines	0.27
 go	component/procedure	0.23
 go	component/releasecatalog	0.23

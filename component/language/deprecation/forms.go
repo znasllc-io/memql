@@ -50,7 +50,7 @@ const ArrayType = "deprecated_array_type"
 
 // AllowedRoles is the rule of `@allowedRoles(...)`, the tool gate that
 // compared ONE role string whose meaning depended on the caller -- an agent's
-// role in its tool loop, a person's cluster role over MCP (memql#5438). Its two
+// role in its tool loop, a person's cluster role over UTCP (memql#5438). Its two
 // halves are @requiresAgentRole (which agent is calling) and @requiresRank (the
 // rank of the person the call is for). A constant for ArrayType's reason.
 const AllowedRoles = "deprecated_allowed_roles"

@@ -137,7 +137,13 @@ func UTCPManual(endpoint string) map[string]any {
 	tools = append(tools, observationUTCPTools(endpoint)...)
 	tools = append(tools, presentationUTCPTools(endpoint)...)
 	tools = append(tools, cameraWatchUTCPTools(endpoint)...)
-	return map[string]any{"utcp_version": "1.1.0", "manual_version": "2.13.0", "agent_policy": CurrentAgentPolicy(), "application_messages": map[string]any{"protocol": MessageProtocol, "reactionCatalog": map[string]any{"url": "/reaction-identifiers.json", "sha256": ReactionCatalogDigest}}, "tools": tools}
+	return map[string]any{"utcp_version": "1.1.0", "manual_version": "2.14.0", "tools": tools}
+}
+
+// AgentPolicyDocument publishes conduct and messaging metadata independently of
+// the UTCP wire schema, which only admits versions and tool definitions.
+func AgentPolicyDocument() map[string]any {
+	return map[string]any{"agent_policy": CurrentAgentPolicy(), "application_messages": map[string]any{"protocol": MessageProtocol, "reactionCatalog": map[string]any{"url": "/reaction-identifiers.json", "sha256": ReactionCatalogDigest}}}
 }
 func agentAcceptanceSchema() map[string]any {
 	return map[string]any{"type": "object", "properties": map[string]any{"approvalRevision": map[string]any{"type": "integer", "minimum": 1}, "approvalDigest": map[string]any{"type": "string", "pattern": "^[a-f0-9]{64}$"}, "conductVersion": map[string]any{"type": "string", "const": AgentConductVersion}, "terms": map[string]any{"type": "string", "const": AgentTermsVersion}}, "required": []string{"approvalRevision", "approvalDigest", "conductVersion", "terms"}, "additionalProperties": false}

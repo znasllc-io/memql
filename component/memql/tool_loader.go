@@ -2,6 +2,7 @@ package memql
 
 import (
 	"encoding/json"
+	"github.com/znasllc-io/memql/core/dslfs"
 	"log/slog"
 )
 
@@ -17,15 +18,15 @@ func loadToolRegistry(logger *slog.Logger) (*ToolRegistry, error) {
 	return newToolRegistry(), nil
 }
 
-// ToolDefinitionToMCP converts an internal Tool to MCP-compatible format.
+// ToolDefinitionToUTCP converts an internal Tool to UTCP-compatible format.
 // This is used when returning tools via the ListTools gRPC call.
-func ToolDefinitionToMCP(tool *Tool) map[string]any {
+func ToolDefinitionToUTCP(tool *Tool) map[string]any {
 	if tool == nil {
 		return nil
 	}
 
-	mcp := map[string]any{
-		"name":        tool.Name,
+	utcp := map[string]any{
+		"name": tool.Name, "kind": "tool", "qualified": QualifyConstruct(ConstructNamespaceForOrigin(tool.Origin), tool.Name), "app": dslfs.RootDomainFromFilePath(tool.Origin),
 		"description": tool.Description,
 	}
 
@@ -33,23 +34,23 @@ func ToolDefinitionToMCP(tool *Tool) map[string]any {
 	if len(tool.InputSchema) > 0 {
 		var schema map[string]any
 		if err := json.Unmarshal(tool.InputSchema, &schema); err == nil {
-			mcp["inputSchema"] = schema
+			utcp["inputSchema"] = schema
 		}
 	}
 
-	return mcp
+	return utcp
 }
 
-// ToolListToMCP converts a list of tools to MCP-compatible format.
-func ToolListToMCP(tools []*Tool) []map[string]any {
+// ToolListToUTCP converts a list of tools to UTCP-compatible format.
+func ToolListToUTCP(tools []*Tool) []map[string]any {
 	if len(tools) == 0 {
 		return nil
 	}
 
 	result := make([]map[string]any, 0, len(tools))
 	for _, tool := range tools {
-		if mcp := ToolDefinitionToMCP(tool); mcp != nil {
-			result = append(result, mcp)
+		if utcp := ToolDefinitionToUTCP(tool); utcp != nil {
+			result = append(result, utcp)
 		}
 	}
 

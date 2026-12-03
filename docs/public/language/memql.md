@@ -22,7 +22,7 @@ MemQL is the query and mutation language that powers the memory engine. It provi
 MemQL is written in one place and carried in another, and this guide covers both:
 
 1. **DSL constructs** — concepts, shapes, specs, traits, queries, mutations, logic, builtins, providers, prompts, tools, automations, and policies authored in `.memql` files under `dsl/<namespace>/`. These are loaded at engine startup and are the canonical way to define reusable behavior. Every expression in them is written in the one language [Expressions](#expressions) describes.
-2. **The internal query form** — the string passed to `engine.Execute(ctx, query)` (or over gRPC / the WebSocket bridge / MCP): a call to a named query or mutation, a filter string, an `insert(...)` literal, or an introspection meta-command. It is a wire contract an SDK speaks, it keeps its own grammar, and it is not an authoring surface. See [The internal query form](#the-internal-query-form).
+2. **The internal query form** — the string passed to `engine.Execute(ctx, query)` (or over gRPC / the WebSocket bridge / UTCP): a call to a named query or mutation, a filter string, an `insert(...)` literal, or an introspection meta-command. It is a wire contract an SDK speaks, it keeps its own grammar, and it is not an authoring surface. See [The internal query form](#the-internal-query-form).
 
 Anything that needs a projection (shape), a reusable predicate (spec), or AI involvement is defined in the DSL and *called* from the internal form — a client names a query and passes its arguments rather than composing a filter.
 
@@ -173,7 +173,7 @@ memqlmigrate --rewrite=allowed-roles -w dsl/
 
 `@allowedRoles(...)` is the one form whose replacement depends on what it
 names (memql#5438). It compared a single role string that meant the acting
-agent's role in an agent's tool loop and the person's cluster role over MCP,
+agent's role in an agent's tool loop and the person's cluster role over UTCP,
 so a list was one of two things, and each now has its own annotation: a list
 of agent roles becomes `@requiresAgentRole(...)` with the same values, and a
 list of person roles that forms a floor becomes `@requiresRank("<its lowest
@@ -185,7 +185,7 @@ rung -- and says why on stderr.
 on stderr for every one it makes.** In an agent's tool loop `@allowedRoles`
 compared the AGENT's own role (`assistant`, `specialist`), which no person
 role matches, so a list of person roles refused every agent and only a person
-over MCP could pass it. `@requiresRank` judges the person a call is for, so
+over UTCP could pass it. `@requiresRank` judges the person a call is for, so
 after the rewrite **an agent acting for somebody at or above the floor can
 call the tool** -- and so can a person holding a custom role ranked at or above
 it, which a list of slugs could not name. Both are deliberate (the design
@@ -1354,7 +1354,7 @@ tree, err := memEngine.Execute(ctx, `
 `)
 ```
 
-### Via MCP `memql`
+### Direct HTTP body for the UTCP `memql` tool
 
 ```json
 {
@@ -1419,7 +1419,7 @@ Configuration variables (prefixed with `MEMQL_WS_`) let you tune the gateway:
 ## The internal query form
 
 The string a client sends to `Execute` -- over gRPC, the WebSocket bridge or
-the MCP `memql` tool -- is the internal query form: a call to a named query or
+the UTCP `memql` tool -- is the internal query form: a call to a named query or
 mutation (`artifactsInFolder(folderId: "f-1")`), a filter string, an `insert(...)`
 literal, or an introspection meta-command. SDKs build it, row authorization
 injects predicates into it, and the struct-form rewriter generates it from each
@@ -2362,7 +2362,7 @@ query node nodesAt {        // asOf <ts> -> deterministic, no marker
 - `asOf <explicit timestamp>` reads immutable historical state — deterministic, so it needs no marker.
 - **A caller-chosen instant is spelled `args.<name> ?? latest`** (memql#2992). A declared query can offer one; the fallback is required, so the bare `asOf args.at` is rejected at parse with a message naming the fix (memql#3028). See the caller-instant example above. *This bullet used to say the timestamp had to be a literal and that `args.X` was rejected outright — true before #2992, and stale since; it quoted an error string the parser no longer emits.*
 
-  To read at a caller-supplied instant *without* declaring the argument, wrap the query in a **runtime query string** composed by the caller (Go/SDK/MCP) — not in `.memql`, where `asOf` is a query-only clause and a body using it is rejected:
+  To read at a caller-supplied instant *without* declaring the argument, wrap the query in a **runtime query string** composed by the caller (Go/SDK/UTCP) — not in `.memql`, where `asOf` is a query-only clause and a body using it is rejected:
 
   ```
   asOf(deploymentById(deploymentId:"d-abc"), "2026-07-28T12:00:00Z")
@@ -2474,7 +2474,7 @@ construct kind (`concept`, `query`, `mutation`, `logic`, `automation`,
 
 - **Attachment**: the block attaches to the immediately following
   declaration. Annotations between the block and the declaration are
-  transparent (`///` above `@mcp` above `query x` documents `query x`), as
+  transparent (`///` above `@utcp` above `query x` documents `query x`), as
   are ordinary `//` comments. A **blank line breaks attachment**; a detached
   block is an ordinary comment -- ignored, never an error. Exactly three
   slashes: `////` divider art is not a doc comment.
@@ -2492,7 +2492,7 @@ hint-severity `description-length` diagnostic over the target, #2703). It
 **wins** over `@description` whenever both are present (never
 concatenated), and `@description` remains the fallback, so
 annotation-only files behave exactly as before. This feeds every
-description surface: `functions()`/`tools` discovery, MCP tool
+description surface: `functions()`/`tools` discovery, UTCP tool
 descriptors and input schemas (args-field `///` docs appear as
 `properties.<name>.description`), the promote-time catalog embedding,
 SDK-generated Go/TS docs (construct and arg), and sense hover.
@@ -2763,7 +2763,7 @@ A dry-run preview executes a builtin only when its executor is classified as a m
 
 A dry run is asked for in one of two ways, and they differ in what runs and so in who it runs as. Asked for **by name**, with no text, it runs the tree's own copy of the automation, the copy a live run executes. That run acts as the caller when the request carries a caller's identity, and otherwise as the actor a live run gives the automation, which for one of the engine's own maintenance automations is the cluster's maintenance principal. Asked for **with a text**, it compiles that text and runs it as its caller, or as the ordinary automation actor when the request carries no identity. A supplied text never runs with the engine's authority, whatever name it gives its automation, because an automation's principal follows where it was loaded from and never its name. A name the tree does not hold, and a `@disabled` automation, are refused. Either way the steps run with client origin, so a `@serverOnly` construct refuses the preview as it refuses a run a caller starts by name.
 
-The report says who ran: `ranAs` is the acting user id. When the engine's own automation of that name acts under the maintenance principal and the run did not hold it, `authority` says what ran, as whom, and that the engine's own run acts with the engine's authority and this one did not, so a run that found nothing to do because of who it ran as is not read as a clean run with nothing to do. The MCP `run_automation` dry run asks by name; `run_inline_automation` supplies a text.
+The report says who ran: `ranAs` is the acting user id. When the engine's own automation of that name acts under the maintenance principal and the run did not hold it, `authority` says what ran, as whom, and that the engine's own run acts with the engine's authority and this one did not, so a run that found nothing to do because of who it ran as is not read as a clean run with nothing to do. The UTCP `run_automation` dry run asks by name; `run_inline_automation` supplies a text.
 
 A statement's value depends on its kind:
 
@@ -2926,12 +2926,12 @@ tool notifyOnCall {
 
 ### Who may call a tool
 
-A tool is called by an **agent**, in its tool loop, or by an authenticated **person** over the MCP connector, and it can gate each on its own axis (memql#5438):
+A tool is called by an **agent**, in its tool loop, or by an authenticated **person** over the UTCP connector, and it can gate each on its own axis (memql#5438):
 
-- `@requiresAgentRole("assistant", ...)` gates WHICH AGENT is calling: the acting agent's role, one of the `v1:agents:agent` concept's own `role` values (`assistant`, `specialist`), checked against that declaration when the tree loads. A person over MCP is not an agent, so a tool carrying it is neither listed nor callable for them.
-- `@requiresRank("<role>")` gates the PERSON the call is for -- the authenticated user over MCP, or the user an agent acts for -- on the same ladder a query, a mutation or a logic floor uses: that role or one ranked above it, a custom role included, validated against the ladder at load.
+- `@requiresAgentRole("assistant", ...)` gates WHICH AGENT is calling: the acting agent's role, one of the `v1:agents:agent` concept's own `role` values (`assistant`, `specialist`), checked against that declaration when the tree loads. A person over UTCP is not an agent, so a tool carrying it is neither listed nor callable for them.
+- `@requiresRank("<role>")` gates the PERSON the call is for -- the authenticated user over UTCP, or the user an agent acts for -- on the same ladder a query, a mutation or a logic floor uses: that role or one ranked above it, a custom role included, validated against the ladder at load.
 
-A tool with neither is callable by every agent and by an authenticated person over MCP; one with both requires both. A tool is listed to a caller exactly when a call from them would be admitted -- an MCP session with no authenticated identity (stdio without `MEMQL_MCP_USER`) is offered none, because it may call none.
+A tool with neither is callable by every agent and by an authenticated person over UTCP; one with both requires both. A tool is listed to a caller exactly when a call from them would be admitted -- discovery and invocation over HTTP both require an authenticated bearer.
 
 **The person is judged at the rank they hold.** An agent often acts under a stand-in role -- borrowed authority, or background work that carries no captured interactive grant, both of which assert `writer` whatever the person holds -- and a floor is never judged against that: the person's role is read from the principal table for the call, so an agent acting for a `reader` does not clear a `writer` floor and one acting for an `admin` clears an `admin` floor. A person the table does not resolve holds no role and clears no floor.
 
@@ -3241,7 +3241,7 @@ Each entry includes only `name`, `description`, and `kind`. Use `help(name)` to 
 
 ### `tools()`
 
-Returns MCP-compatible tool definitions for AI model integration. Each entry includes `name`, `description`, and `inputSchema`:
+Returns engine tool definitions for AI model integration. Each entry includes `name`, `description`, and `inputSchema`:
 
 ```json
 {

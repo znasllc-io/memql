@@ -72,8 +72,8 @@ func TestBindRefusesADifferentShape(t *testing.T) {
 // has no one string to bind, and a caller that received its JSON would send
 // that text where the recording sent a structure.
 func TestBindNeverBindsAHoleToASubtree(t *testing.T) {
-	tmpl := Template{Steps: []TemplateStep{{Tool: "mcp", Args: Obj(map[string]*Node{"q": HoleNode("s0.q", "mixed")})}}}
-	a := Action{Tool: "mcp", Args: Obj(map[string]*Node{"q": Obj(map[string]*Node{"k": Lit("v")})})}
+	tmpl := Template{Steps: []TemplateStep{{Tool: "utcp", Args: Obj(map[string]*Node{"q": HoleNode("s0.q", "mixed")})}}}
+	a := Action{Tool: "utcp", Args: Obj(map[string]*Node{"q": Obj(map[string]*Node{"k": Lit("v")})})}
 	if _, ok := Bind(tmpl, 0, a); ok {
 		t.Fatal("a hole must not bind to an object")
 	}
@@ -242,7 +242,7 @@ func TestMaterializeWritesBackEveryByteOfAPath(t *testing.T) {
 // 12345678901234567890 into a different id.
 func TestMaterializeReEncodesJSON(t *testing.T) {
 	doc := `{"b": 2, "a": [1, "x > y", null, true], "id": 12345678901234567890, "nested": "{\"k\":1}"}`
-	a := Canonicalize([]Step{{StepType: "mcp", Consumed: true, Input: map[string]any{"payload": doc}}})[0]
+	a := Canonicalize([]Step{{StepType: "utcp", Consumed: true, Input: map[string]any{"payload": doc}}})[0]
 	v, err := Materialize(a.Args, nil)
 	if err != nil {
 		t.Fatalf("Materialize: %v", err)
@@ -310,7 +310,7 @@ func TestMaterializeRefusesAnUnboundHoleNamingIt(t *testing.T) {
 // schema was satisfied by the recording, so a number goes back as a number, a
 // bool as a bool and a null as a null.
 func TestMaterializeTypesANumberLiteral(t *testing.T) {
-	a := Canonicalize([]Step{{StepType: "mcp", Consumed: true, Input: map[string]any{
+	a := Canonicalize([]Step{{StepType: "utcp", Consumed: true, Input: map[string]any{
 		"retries": 3.0, "ratio": 0.25, "verbose": true, "name": "x", "cursor": nil,
 	}}})[0]
 	v, err := Materialize(a.Args, nil)

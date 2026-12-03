@@ -438,7 +438,7 @@ ends stale tokens and not the session.
 | `MemqlService.Stream` | when the stream opens |
 | An open stream | at every in-stream token rotation, for the token being rotated in; and on a timer, every five minutes, for the token the stream runs on (see [Stream lifecycle](#stream-lifecycle)) |
 | The bff's HTTP routes: the WebSocket upgrade, `POST /memql/query`, the Library's byte routes, the account export download | on every request the verifier accepts |
-| The MCP endpoint | on every request |
+| The UTCP endpoint | on every request |
 | On the identity node: the `/me/*` handlers that need a signed-in person, the cards `/me/` and `/me/settings` draw from the caller's own row, the single sign-on fast path at `/authorize` and `/login`, the device approval page (`/device`), and the bearer routes that turn a token into something longer-lived: `POST /auth/badge/grant`, `POST /pair/codes` and passkey registration by bearer (`POST /auth/webauthn/register/*`) | on every request; identity verifies its own tokens and asks the same question with the claims it verified |
 
 **Which credentials.** Only a person's own session: a JWT of class `user`. The
@@ -482,7 +482,7 @@ and asks it. A verifier with no check installed refuses every person rather
 than skipping the check. It used to be optional per surface: an interceptor
 that compared the counter existed, as a variant no node installed, and the
 session check was a separate middleware that the bff's two surfaces had and
-the MCP endpoint and in-stream rotation did not.
+the UTCP endpoint and in-stream rotation did not.
 
 **What it costs.** Two reads of one row each, both by id, on every verified
 request and stream open, and for each open stream every five minutes. A read
@@ -779,7 +779,7 @@ carries the same one
 | Where the token is presented | When the revocation takes effect |
 |---|---|
 | A new stream, on any node | at once |
-| An HTTP request to the bff or the MCP endpoint | at once |
+| An HTTP request to the bff or the UTCP endpoint | at once |
 | An in-stream rotation onto a token of the session | at once; the stream is then ended if it runs on that session too |
 | A stream that is already open, on any node | at its next check: five minutes at most |
 | The stream the revocation was sent on | at once, after the reply |
@@ -856,7 +856,7 @@ they suspend.
 | Two full nodes: a change through one ends a live stream on the other | `app/session_standing_replicas_db_test.go` |
 | In-stream rotation, the timer, and the stream loop that can end a stream | `component/grpc/stream_standing_test.go` |
 | The three sign-out messages, end to end | `component/grpc/revoke_handlers_db_test.go` |
-| The MCP endpoint | `component/mcp/http_standing_test.go` |
+| The UTCP endpoint | `component/utcp/http_standing_test.go` |
 | Identity's own pages and badge grants | `component/identity/web/session_standing_test.go`, `component/identity/http/badge_grant_test.go` |
 | Device approval, pairing codes and passkey registration, and that no route of either package verifies a token without asking | `component/identity/web/device_standing_test.go`, `component/identity/http/routes_standing_test.go` |
 | A live cluster (not run in CI; needs a throwaway session) | `test/clustere2e/session_revocation_test.go` |

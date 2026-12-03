@@ -9,7 +9,7 @@
 //	shell.*        process execution
 //	http.*         outbound HTTP
 //	integration.*  a named integration backend (integration.<domain>.<fn>)
-//	mcp.*          an MCP tool invocation
+//	utcp.*          an UTCP tool invocation
 //
 // Each capability carries a coarse sideEffectClass -- read / write / exec.
 // CRUCIALLY the class is declared HERE, on the capability, NOT on the action:
@@ -61,7 +61,7 @@ var Namespaces = map[string]bool{
 	"shell":       true,
 	"http":        true,
 	"integration": true,
-	"mcp":         true,
+	"utcp":         true,
 }
 
 // Namespace returns the capability's leading namespace segment (the text before
@@ -197,8 +197,8 @@ func CapabilityClass(capability string) (class string, known bool) {
 	switch ns {
 	case "shell":
 		return ClassExec, true
-	case "mcp":
-		// Invoking an MCP tool is an external invocation.
+	case "utcp":
+		// Invoking an UTCP tool is an external invocation.
 		return ClassExec, true
 	case "fs":
 		verb := strings.ToLower(rest)

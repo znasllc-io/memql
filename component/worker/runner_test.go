@@ -32,7 +32,7 @@ func (s *recordingAppSessionStore) ReadSubmittedAppSessionResult(context.Context
 	return s.submitted, s.readErr
 }
 
-func TestRunnerReturnsTheMCPSubmissionWhenTheWorkerEndsWithoutIt(t *testing.T) {
+func TestRunnerReturnsTheUTCPSubmissionWhenTheWorkerEndsWithoutIt(t *testing.T) {
 	for _, status := range []string{"complete", "needs_input", "failed"} {
 		t.Run(status, func(t *testing.T) {
 			runner, session, store, _ := newRunnerFixture(t, SubscriptionPresent)
@@ -46,7 +46,7 @@ func TestRunnerReturnsTheMCPSubmissionWhenTheWorkerEndsWithoutIt(t *testing.T) {
 			}()
 			result, err := runner.Run(context.Background(), session.worker, runSpec(), nil)
 			if err != nil || string(result.Result) != string(submitted) || string(store.terminal()[0].Result) != string(submitted) {
-				t.Fatalf("MCP terminal lost at session return: result=%s err=%v", result.Result, err)
+				t.Fatalf("UTCP terminal lost at session return: result=%s err=%v", result.Result, err)
 			}
 		})
 	}
@@ -187,7 +187,7 @@ func newRunnerFixture(t *testing.T, subscription string) (*SessionRunner, *strea
 		Store:       store,
 		Minter:      &stubMinter{},
 		Auditor:     auditor,
-		MCPEndpoint: "https://mcp.example.com/mcp",
+		UTCPEndpoint: "https://utcp.example.com/utcp",
 	}
 	return runner, session, store, auditor
 }
@@ -257,7 +257,7 @@ func TestRunnerRecordsSubscriptionBilling(t *testing.T) {
 	if len(store.created) != 1 {
 		t.Fatalf("expected the row to be created before the run, got %d", len(store.created))
 	}
-	if store.created[0].CredentialRef == "" || store.created[0].MCPEndpoint == "" {
+	if store.created[0].CredentialRef == "" || store.created[0].UTCPEndpoint == "" {
 		t.Fatalf("the back-channel was not recorded on the row: %+v", store.created[0])
 	}
 	terminal := store.terminal()
@@ -306,7 +306,7 @@ func TestRunnerNeverInfersBilling(t *testing.T) {
 }
 
 // TestRunnerRefusesWithoutAMinter: an app with no back-channel bearer
-// can reach nothing over MCP and would report that as "MemQL's tools
+// can reach nothing over UTCP and would report that as "MemQL's tools
 // are broken", sending the reader to entirely the wrong place. So the
 // run is REFUSED with a named reason instead of started blank.
 func TestRunnerRefusesWithoutAMinter(t *testing.T) {
@@ -603,7 +603,7 @@ func newStampingFixture(t *testing.T) (*SessionRunner, *streamSession, *stamping
 		Store:       store,
 		Minter:      &stubMinter{},
 		Auditor:     &recordingAuditor{},
-		MCPEndpoint: "https://mcp.example.com/mcp",
+		UTCPEndpoint: "https://utcp.example.com/utcp",
 	}, session, store
 }
 

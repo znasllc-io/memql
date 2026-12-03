@@ -408,7 +408,7 @@ func (e *MemQLEngine) knownResources(_ context.Context) []string {
 
 // vocabularyHas is a membership test over a sorted diagnostic list. Named for
 // what it tests rather than `contains`, which this package already uses for a
-// different question in the MCP read path.
+// different question in the UTCP read path.
 func vocabularyHas(vocabulary []string, value string) bool {
 	for _, s := range vocabulary {
 		if s == value {

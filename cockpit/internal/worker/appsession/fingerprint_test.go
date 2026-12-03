@@ -63,9 +63,6 @@ func TestListWorkspaceLeavesTheSessionOut(t *testing.T) {
 	writeFile(t, pristine, ".mcp.json", "the person's own")
 	writeFile(t, pristine, "app.go", "package app")
 
-	// The same workspace as a Claude Code session sees it: the person's
-	// .mcp.json moved aside, the cockpit's written in its place, and the
-	// session directory beside them.
 	writeFile(t, session, ".mcp.json"+backupSuffix, "the person's own")
 	writeFile(t, session, ".mcp.json", "the cockpit's, with the bearer")
 	writeFile(t, session, "app.go", "package app")

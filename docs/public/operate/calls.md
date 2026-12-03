@@ -76,7 +76,7 @@ positive integer `sequence`, and one closed variant: `kind:"chat"` with plain `t
 list of `signals` and an optional `target` ([signals](#signals-and-who-may-lower-them)).
 Chat allows 2000 UTF-16 units / 8000 UTF-8 bytes; controls except tab/newline are refused.
 The immutable reaction catalog is available at `/reaction-identifiers.json`; its
-SHA-256 is advertised in both UTCP `application_messages` and session capabilities.
+SHA-256 is advertised in `application_messages` at `/_memql/calls/agent-policy.json` and in session capabilities.
 There are no arbitrary topics, recipients, claimed sender names, or message history API.
 
 An admission has one shared sequence across these variants. Use exactly
@@ -3330,7 +3330,7 @@ discover named operations at `GET /_memql/calls/utcp.json` and call the single
 `POST /_memql/calls/agent` endpoint. This follows the
 [UTCP HTTP call-template contract](https://www.utcp.io/protocols/http): UTCP
 describes the narrow HTTPS surface; it does not replace its transport or security.
-No MCP server, arbitrary URL proxy, generic graph query or shell tool is exposed.
+Read `GET /_memql/calls/agent-policy.json` for the admission policy and application-message catalog. Both discovery documents use the CallKey origin.
 `start` and `join` return a short-lived media pass. An agent runtime connects to
 the existing LiveKit/WebRTC media service with it; UTCP controls the call but does
 not transport its audio/video or supply an AI voice/video participant.

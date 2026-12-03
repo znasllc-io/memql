@@ -216,7 +216,7 @@ func TestAStructuredTurnNeedsAHarnessThatCanAnswerOne(t *testing.T) {
 	// the WILDCARD, which is where the choice between apps is made.
 	prose := runnableDoor(appIdCodex)
 	prose.Machines[0].StructuredResult = false
-	prose.Machines[0].Harness = "codex-mcp"
+	prose.Machines[0].Harness = "codex-app-server"
 	r2 := newProviderRegistry()
 	r2.SetAppInference(&stubApps{doors: []AppDoor{prose}})
 	entry2, _ := r2.EntryForUser(userCtx("alice"), "alice", AppWildcard)
@@ -236,7 +236,7 @@ func TestAStructuredTurnNeedsAHarnessThatCanAnswerOne(t *testing.T) {
 
 // THE INVERSION, asserted (design D3). An app door does NOT serve MemQL's own
 // tool-calling turns: the app is the agent there and MemQL is its tool
-// provider over MCP. The router skips a chain entry that lacks the modality,
+// provider over UTCP. The router skips a chain entry that lacks the modality,
 // so the absence is what makes a tool turn walk past every app door.
 func TestAnAppDoorDoesNotServeMemqlsOwnToolCallingTurns(t *testing.T) {
 	r := newProviderRegistry()
@@ -246,7 +246,7 @@ func TestAnAppDoorDoesNotServeMemqlsOwnToolCallingTurns(t *testing.T) {
 	if _, ok := entry.Client.(common.ToolCallingChatAIProvider); ok {
 		t.Error("an app door must not implement the tool-calling surface: driving an app that is " +
 			"itself driving produces two agents fighting over one conversation. MemQL reaches an " +
-			"app's tools through MCP, in the other direction.")
+			"app's tools through UTCP, in the other direction.")
 	}
 	if _, ok := entry.Client.(common.ChatStreamWithToolsProvider); ok {
 		t.Error("nor the streaming tool surface, for the same reason")

@@ -162,7 +162,7 @@ func (s *Service) RegisterRoutes(mux *http.ServeMux) {
 	// The preflight a cross-origin fetch sends first (memql#4624). Without it
 	// a webview never reaches the GET.
 	mux.Handle("OPTIONS /.well-known/memql-config.json", DiscoveryHandler(s.cfg, os.Getenv))
-	// RFC 8414 Authorization Server Metadata -- lets an MCP custom
+	// RFC 8414 Authorization Server Metadata -- lets an UTCP custom
 	// connector (and other OAuth clients) discover the authorize/token/
 	// registration endpoints + JWKS feed from a single well-known URL.
 	mux.Handle("GET /.well-known/oauth-authorization-server", OAuthServerMetadataHandler(s.cfg))

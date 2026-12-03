@@ -51,7 +51,7 @@ Every product built on MemQL follows the same constellation (see
 
 | Source | Role |
 |---|---|
-| `znasllc-io/memql` (this repo) | The engine + node-type binaries (bff / voice / cognition / agent / planner / workbench / mcp / identity) and the wire protocol. **Upstream.** |
+| `znasllc-io/memql` (this repo) | The engine + node-type binaries (bff / voice / cognition / agent / planner / workbench / utcp / identity) and the wire protocol. **Upstream.** |
 | the product's **carrier** repo | Imports MemQL's Go packages, registers its DSL subtree + product integrations through the plugin-SDK seams, and builds the deployable backend (carrier) images. Owns the product's deploy/release estate. |
 | the product's **frontend** repo | The SPA and its client-side deploy config. |
 | `cockpit/` in `znasllc-io/memql` | The **fleet worker CLI** (display name "MemQL Cockpit"), installed as the `memql` command; the worker run-mode binary. A gRPC client with independent release artifacts. |

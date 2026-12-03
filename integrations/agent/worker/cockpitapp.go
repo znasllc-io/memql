@@ -287,7 +287,7 @@ func (e *CockpitAppExecutor) runAdmitted(ctx context.Context, req planner.Execut
 			"model":  result.Model,
 			"effort": result.Effort,
 			// The structured answer, when the harness produced one -- from
-			// the session's end or from a `submit` the app made over MCP.
+			// the session's end or from a `submit` the app made over UTCP.
 			// ABSENT rather than empty when there is none: a caller that
 			// parses this can tell "no structured answer" from "an empty
 			// one", and those are different outcomes.

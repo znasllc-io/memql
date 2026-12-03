@@ -208,7 +208,7 @@ sentence explaining it already lived.
 
 The `mesh-*` views are Cluster > Mesh (epic memql#5338) over a sixteen-pod
 cloud-shaped cluster. `mesh-island` is the one that matters: a product bff and
-an edge that have heard nothing in three hours, a planner gone quiet, an mcp
+an edge that have heard nothing in three hours, a planner gone quiet, an utcp
 on an older release that has not reported, and identity sending only -- every
 state the section distinguishes, on one page. The `mesh-node-*` views are the
 node page in each reading, including a bff's full patch bay (take it narrow as

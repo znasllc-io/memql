@@ -207,7 +207,7 @@ func (d *Detector) Detect(ctx context.Context, allow []string) []Info {
 			Version:          Truncate(d.version(ctx, spec, path)),
 			SignedIn:         state.signedIn,
 			Subscription:     NormalizeSubscription(state.subscription),
-			Allowed:          allowed[spec.ID],
+			Allowed:          allowed[spec.ID] && resolved.Harness != "",
 			Harness:          resolved.Harness,
 			StructuredResult: resolved.StructuredResult,
 			FollowUps:        resolved.FollowUps,
@@ -301,22 +301,14 @@ func (d *Detector) Version(ctx context.Context, id string) string {
 	return Truncate(d.version(ctx, spec, path))
 }
 
-// resolveHarness returns spec with its harness fields settled for the
-// binary at path.
-//
-// A probe that fails for ANY reason -- no such subcommand, a timeout, a
-// binary that will not execute -- leaves the floor in place. The two
-// directions of that error do not cost the same: driving an
-// app-server-capable Codex through the mcp-server tools loses usage
-// numbers and structured answers, while driving an old Codex through a
-// protocol it does not have kills the session at Start, after the engine
-// has already committed a turn to this machine.
 func (d *Detector) resolveHarness(ctx context.Context, spec Spec, path string) Spec {
 	upgraded, probe, ok := spec.harnessUpgrade()
 	if !ok {
 		return spec
 	}
 	if !d.harnessUpgraded(ctx, spec.ID, path, probe) {
+		spec.Harness = ""
+		spec.StructuredResult, spec.FollowUps, spec.InferenceOnly = false, false, false
 		return spec
 	}
 	return upgraded

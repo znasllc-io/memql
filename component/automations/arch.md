@@ -471,7 +471,7 @@ header, `steps.<id>` reads, `forEach`, `publishEvent(...)`, `partition=` on
 | **Other** |
 | | `@template` | none | A work-spine template, invoked by the run that names it; carries no `@trigger` |
 
-Automations also accept `@actor` (declares the body reads `actor.*`) and `@mcp`.
+Automations also accept `@actor` (declares the body reads `actor.*`) and `@utcp`.
 
 **Note:** Automations are **enabled by default** (#2604, the uniform lifecycle ruling); `@enabled` is an accepted no-op and `@disabled` is the off-switch. Seven annotations once tolerated on automations -- `@deprecated`, `@version`, `@timeout`, `@retry`, `@audit`, `@async`, `@rateLimit` -- are **not** valid: the automation runtime never honored them, and they have been refused since #2712. `@timeout`, `@retry`, `@audit` and `@async` are retired, and the refusal names their history (the first three were removed from the function allow-lists in #989); the [Retired](../../docs/public/language/attribute-matrix.md#retired) table of the attribute matrix lists them, with `@schedule` (retired for `@trigger(schedule=...)`, memql#5370). `@rateLimit` is valid only on tools and `@version` only on seeds and concepts, so both are refused here as misplaced, and `@deprecated` is refused as unknown. A retry is written on the call it retries, `retry(n)`.
 

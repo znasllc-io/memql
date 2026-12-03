@@ -39,7 +39,7 @@ surface; that boundary is enforced by `clients_allowlist_test.go`
 (memql#3326), not by convention.
 
 The engine ships **every** node type (identity, bff, agent, planner,
-workbench, mcp, edge) as a **product-agnostic image** from this
+workbench, utcp, edge) as a **product-agnostic image** from this
 repo's Dockerfile; nothing product-specific is compiled in. Product DSL is
 delivered at **runtime**: the data-only bundle image is run as an
 init-container -- the `deploy/k8s/components/dsl-bundle` kustomize component --
@@ -67,7 +67,7 @@ product.
 ## What `make up` does here (engine-only)
 
 In this repo, `make up` brings up a fully-running **engine** cluster: every
-app node type (identity, bff, mcp, agent, planner, workbench, edge)
+app node type (identity, bff, utcp, agent, planner, workbench, edge)
 builds from this repo's Dockerfile as a product-agnostic image tagged
 `memql-<type>:local`. No product bundle is mounted, so each node runs only
 the engine's own embedded DSL tree. Point the same image at a product's

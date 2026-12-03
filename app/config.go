@@ -212,7 +212,7 @@ func (a *App) configAndAuth() {
 // THE ONE PLACE THAT CHECK IS WIRED, and it is wired on the verifier rather
 // than on any surface. Everything on this node that accepts a person's token
 // is handed this same object -- the stream chain (verifiedStreamChain), the
-// HTTP middleware (identityHTTPMiddleware), the MCP endpoint (transportMCP)
+// HTTP middleware (identityHTTPMiddleware), the UTCP endpoint (transportUTCP)
 // and in-stream rotation (grpcServer.SetVerifier) -- and each asks it. That
 // is the fix for how the check went missing: an interceptor that compared the
 // revocation counter existed, as a variant no node installed, and the session

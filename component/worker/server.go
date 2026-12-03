@@ -1851,7 +1851,7 @@ func (s *streamSession) openAppSession(ctx context.Context, req AppSessionReques
 		Inputs:        req.Inputs,
 		Workspace:     req.Workspace,
 		Credential:    req.Credential,
-		McpEndpoint:   req.MCPEndpoint,
+		UtcpEndpoint:   req.UTCPEndpoint,
 		Limits:        req.Limits.toProto(),
 		RunId:         req.RunId,
 		StepId:        req.StepId,

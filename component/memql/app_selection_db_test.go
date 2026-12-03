@@ -430,7 +430,7 @@ func TestAppSelectionDBPrefersTheMachineHoldingTheWork(t *testing.T) {
 }
 
 // The journal is what a takeover presents as fact. Its rows are written on the replica
-// holding the session and, for MCP calls, on the MCP node, so the read must answer on
+// holding the session and, for UTCP calls, on the UTCP node, so the read must answer on
 // any replica at once, and only for their owner.
 func TestAppWorkJournalDBReadsWhatAnotherReplicaWrote(t *testing.T) {
 	eng, db, _ := sharedReadMergeEngine(t)
@@ -465,7 +465,7 @@ func TestAppWorkJournalDBReadsWhatAnotherReplicaWrote(t *testing.T) {
 	require.Empty(t, journal)
 
 	record(eng, "one", "exec", "toolu_1", 1)
-	record(peer, "two", "mcp", "mcp-createThing-2", 2)
+	record(peer, "two", "utcp", "utcp-createThing-2", 2)
 	record(eng, "three", "fs_write", "toolu_2", 3)
 	journal, err = ReadAppWorkJournal(context.Background(), peer, owner, runId)
 	require.NoError(t, err)
@@ -473,7 +473,7 @@ func TestAppWorkJournalDBReadsWhatAnotherReplicaWrote(t *testing.T) {
 	require.Equal(t, "exec", journal[0].Tool)
 	require.Equal(t, "fs_write", journal[2].Tool)
 	require.True(t, AppJournalComplete(journal, 2))
-	require.False(t, AppJournalComplete(journal, 3), "the MCP node's step hid a lost action")
+	require.False(t, AppJournalComplete(journal, 3), "the UTCP node's step hid a lost action")
 
 	stranger, err := ReadAppWorkJournal(context.Background(), peer, "v1:identity:user:"+key+"-other", runId)
 	require.NoError(t, err)

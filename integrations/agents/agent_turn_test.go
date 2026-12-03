@@ -96,7 +96,7 @@ func TestRunAgentTurn_ReturnsTheReply(t *testing.T) {
 }
 
 // A CAPABILITY THAT RESOLVES IS NOT A CAPABILITY THAT WORKS. integrations/agents
-// is a CORE plug-in -- it loads on identity, edge, mcp and every other node
+// is a CORE plug-in -- it loads on identity, edge, utcp and every other node
 // type, none of which has an agent runtime. The refusal has to NAME that,
 // because an empty reply is indistinguishable from an agent that had nothing
 // to say.

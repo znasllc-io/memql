@@ -137,7 +137,7 @@ func indexOf(s, sub string) int {
 
 // TestParseArgsBlockField_NumericBounds covers @minimum / @maximum (memql#4522).
 //
-// The fields, the runtime check, the tool JSON-schema emitter and the MCP
+// The fields, the runtime check, the tool JSON-schema emitter and the UTCP
 // promoter all carried Minimum/Maximum already; the modern `args { }` block was
 // the one surface that could not SET them, so a bound an author wanted had to
 // become a Go seam or go unenforced.

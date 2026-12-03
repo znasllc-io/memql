@@ -36,9 +36,9 @@ func allChecks() []check {
 	}
 }
 
-// TestMCPConformance is THE gate. It builds the rig once and drives every
+// TestUTCPConformance is THE gate. It builds the rig once and drives every
 // dimension, emitting the pass-rate line CI publishes per build.
-func TestMCPConformance(t *testing.T) {
+func TestUTCPConformance(t *testing.T) {
 	e := newEnv(t)
 	checks := allChecks()
 
@@ -75,16 +75,16 @@ func TestMCPConformance(t *testing.T) {
 	}
 }
 
-// TestConformanceCoverageReport enumerates the FULL MCP tool surface and reports
+// TestConformanceCoverageReport enumerates the FULL UTCP tool surface and reports
 // which dimensions cover it, so coverage gaps are explicit rather than implied.
 // It never fails the build (coverage is informational); it documents the surface
 // the gate runs against and the lifecycle gap to close in follow-ups.
 func TestConformanceCoverageReport(t *testing.T) {
 	e := newEnv(t)
 
-	// The full @mcp-promoted function surface (every one is covered by the
+	// The full @utcp-promoted function surface (every one is covered by the
 	// single-schema-source dimension #1713).
-	promoted := e.Eng.MCPPromotedFunctionTools()
+	promoted := e.Eng.UTCPPromotedFunctionTools()
 	names := make([]string, 0, len(promoted))
 	for _, m := range promoted {
 		if n, _ := m["name"].(string); n != "" {
@@ -96,9 +96,9 @@ func TestConformanceCoverageReport(t *testing.T) {
 	// The connector tool surface (tools/list) -- meta-tools + reflected + promoted.
 	surface := e.listTools(t)
 
-	t.Logf("=== MCP CONFORMANCE COVERAGE REPORT (memql#1715) ===")
+	t.Logf("=== UTCP CONFORMANCE COVERAGE REPORT (memql#1715) ===")
 	t.Logf("tools/list surface: %d tools", len(surface))
-	t.Logf("@mcp-promoted functions: %d (ALL covered by the #1713 single-schema-source dimension)", len(names))
+	t.Logf("@utcp-promoted functions: %d (ALL covered by the #1713 single-schema-source dimension)", len(names))
 	t.Logf("contract dimensions covered: #1713 #1712 #1707 #1705 #1710 #1709 #1708 #1711 #1706 + lifecycle CRUD")
 	t.Logf("lifecycle CRUD (create->read->update->delete, >=2 inputs) currently exercised on: v1:data:record (representative)")
 	t.Logf("COVERAGE GAP (follow-up): per-tool CRUD currently covers the record family + (via partial-update/pii dims) user/node/document/identity;")

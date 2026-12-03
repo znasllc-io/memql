@@ -35,7 +35,7 @@ func dispatchDurablePromote(s *streamSession, sources string) error {
 
 // The durable-promote gate rejects every NON-OWNER role (developer / admin /
 // writer / reader) with PermissionDenied -- even developer, who CAN author +
-// session-define but may NOT make a construct durable. This matches the MCP
+// session-define but may NOT make a construct durable. This matches the UTCP
 // promote owner-only gate (roleCanPromote).
 func TestDurablePromote_RejectsNonOwner(t *testing.T) {
 	for _, role := range []auth.Role{auth.RoleDeveloper, auth.RoleAdmin, auth.RoleWriter, auth.RoleReader} {

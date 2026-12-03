@@ -146,7 +146,7 @@ func toolDeclToTool(decl *ast.ToolDecl, origin string) ([]*Tool, error) {
 		Description:        languageParser.EffectiveDescription(decl.DocComment, decl.Description),
 		InputSchema:        json.RawMessage(schemaJSON),
 		AutoInjectedFields: autoInjected,
-		MCPExposed:         decl.MCPExposed,
+		UTCPExposed:         decl.UTCPExposed,
 		Origin:             origin,
 	}
 	if len(decl.AllowedRoles) > 0 {

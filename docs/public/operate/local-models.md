@@ -316,7 +316,7 @@ an answer; nothing is billed to MemQL, and the ledger records the call as
 
 **It does not serve MemQL's own tool-calling turns**, and that is the design
 rather than a gap. On a tool turn MemQL is driving, and an app is an agent
-that drives itself: it reaches MemQL's tools through MCP, in the other
+that drives itself: it reaches MemQL's tools through UTCP, in the other
 direction. A tool turn therefore walks past every app door and lands on the
 next entry in the chain.
 

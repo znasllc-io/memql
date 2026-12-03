@@ -199,12 +199,12 @@ var retiredVocabulary = []struct{ pattern, reason, ref string }{
 	// where a pattern spanning both could not see it, so the phrase alone is
 	// matched. Probe: 1 line (identity-service.md), fixed.
 	{`(?i)\bcarrier[- ]repo|\bproduct[- ]pack(['’]s)? repo|\bdeploy estate\b`, "the carrier repo is retired; product DSL ships as a runtime bundle", "memql#2472"},
-	// The node types are agent, bff, edge, identity, mcp, planner and
+	// The node types are agent, bff, edge, identity, utcp, planner and
 	// workbench (app/build_*.go, ENGINE_NODE_TYPES). The pattern matches the
 	// shapes that PRESENT cognition or voice as one -- a build tag, a binary,
 	// a NODE= or MEMQL_NODE_TYPE= value, a member of a node-type list -- and
 	// not the stable pages that record their removal. Probe: 0 lines.
-	{`(?i)-tags[ =]+"?(cognition|voice)\b|\bbin/memql-(cognition|voice)\b|\bNODE(_TYPE)?=(cognition|voice)\b|\bBUILD_TAGS=(cognition|voice)\b|\b(bff|agent|planner|identity|workbench|mcp|edge)\b[\x60*]*\s*(,|/|\||and|or)\s*[\x60*]*(cognition|voice)\b|\b(cognition|voice)\b[\x60*]*\s*(,|/|\||and|or)\s*[\x60*]*(bff|agent|planner|identity|workbench|mcp|edge)\b`, "cognition and voice are not node types", "memql#4988"},
+	{`(?i)-tags[ =]+"?(cognition|voice)\b|\bbin/memql-(cognition|voice)\b|\bNODE(_TYPE)?=(cognition|voice)\b|\bBUILD_TAGS=(cognition|voice)\b|\b(bff|agent|planner|identity|workbench|utcp|edge)\b[\x60*]*\s*(,|/|\||and|or)\s*[\x60*]*(cognition|voice)\b|\b(cognition|voice)\b[\x60*]*\s*(,|/|\||and|or)\s*[\x60*]*(bff|agent|planner|identity|workbench|utcp|edge)\b`, "cognition and voice are not node types", "memql#4988"},
 	// "MemoryNodes" has no partition column; its primary key is
 	// (id, "createdAt") (component/database/memory-nodes/migrations/
 	// 20260324000000_initial_setup.up.sql). Probe: 1 line, a past-tense

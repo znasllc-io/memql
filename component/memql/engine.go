@@ -776,7 +776,7 @@ func (e *MemQLEngine) Execute(ctx context.Context, query string) (*ExecuteResult
 // buildAuthoredSpecOverlay + resolveAuthoredSpecOverlay). Everything else (db,
 // cache, shapes, provenance) is unchanged. Execute delegates with e.functions
 // and a nil specOverlay, so the default path is byte-for-byte the prior
-// behaviour. allowInline (MCP Tier-3 #1535) relaxes the inline-shape
+// behaviour. allowInline (UTCP Tier-3 #1535) relaxes the inline-shape
 // pre-rejection; default false everywhere else.
 func (e *MemQLEngine) executeWith(ctx context.Context, query string, fns *FunctionRegistry, specOverlay map[string]*Spec, allowInline bool) (out *ExecuteResult, err error) {
 	// Remote and authored owned tools reconstruct authority on the serving
@@ -1779,13 +1779,13 @@ func (e *MemQLEngine) executeMutationFunctionCall(ctx context.Context, call *Fun
 		args = make(map[string]any)
 	}
 
-	// Strict unknown-arg rejection at the MCP boundary (memql#1633): a
+	// Strict unknown-arg rejection at the UTCP boundary (memql#1633): a
 	// caller-supplied arg the mutation never declares would otherwise be
 	// silently dropped on the way into the template -- losing valid data
 	// with no signal, and in some cases leaving a @required concept field
 	// unsatisfied. Surface it as an error instead, mirroring the unknown-
 	// tool rejection from memql#1602. Only active when the caller opted in
-	// via WithStrictUnknownArgs (the MCP run_mutation / @mcp path); internal
+	// via WithStrictUnknownArgs (the UTCP run_mutation / @utcp path); internal
 	// callers stay lenient.
 	if strictUnknownArgs(ctx) {
 		if err := rejectUnknownArgs(fn, args); err != nil {

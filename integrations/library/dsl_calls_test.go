@@ -18,7 +18,7 @@ package library
 //
 // The second is not implied by the first, and assuming it was would leave
 // half the bug uncovered: validateFunctionArgs iterates DECLARED fields
-// and rejectUnknownArgs is gated behind the MCP boundary, so an argument
+// and rejectUnknownArgs is gated behind the UTCP boundary, so an argument
 // a Go call site invents is silently DISCARDED rather than refused. The
 // row simply never receives it, and the call site keeps claiming it did.
 
@@ -285,7 +285,7 @@ func TestEmittedArgumentsAreDeclared(t *testing.T) {
 				continue
 			}
 			t.Errorf("%s: this integration passes %q, which the construct does not declare. "+
-				"It is not refused -- rejectUnknownArgs is gated behind the MCP boundary -- so "+
+				"It is not refused -- rejectUnknownArgs is gated behind the UTCP boundary -- so "+
 				"the value is silently discarded and the row never receives it (memql#3626).\n  %s",
 				name, arg, stmt)
 		}

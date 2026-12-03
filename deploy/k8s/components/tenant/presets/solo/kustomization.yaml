@@ -37,7 +37,7 @@ patches:
   - target: { kind: Deployment, name: workbench }
     patch: |
       - { op: replace, path: /spec/replicas, value: 1 }
-  - target: { kind: Deployment, name: mcp }
+  - target: { kind: Deployment, name: utcp }
     patch: |
       - { op: replace, path: /spec/replicas, value: 1 }
   - target: { kind: Deployment, name: edge }

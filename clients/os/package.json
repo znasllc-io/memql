@@ -5,6 +5,7 @@
   "description": "MemQL OS -- the platform's desktop shell. An APPLICATION, not a library.",
   "type": "module",
   "scripts": {
+    "build:contour": "tsc -b && vite build --config vite.contour.config.ts",
     "dev": "vite",
     "build": "tsc -b && vite build",
     "typecheck": "tsc -b && tsc -p tsconfig.test.json --noEmit",

@@ -1,7 +1,7 @@
 // Render gates on the cloud-entry overlay (memql#4203).
 //
 // overlays/cloud stays top + mesh 2. This overlay is the entry / client
-// instance: entry CNPG, mesh 1, mcp held at replicas 0. A second
+// instance: entry CNPG, mesh 1, utcp held at replicas 0. A second
 // Application next to deploy/argocd/apps/memql.yaml would be the staging
 // split epic memql#3943 removed -- ZNAS Argo lives in its own cluster and
 // points at this path.
@@ -30,7 +30,7 @@ var entryMeshOn = []string{
 // entryHeldOff are the Deployments this overlay holds at replicas 0 -- a
 // module that is not enabled on an entry install. Held rather than deleted, so
 // enabling it is a values change on the tenant's own overlay.
-var entryHeldOff = []string{"mcp"}
+var entryHeldOff = []string{"utcp"}
 
 // TestCloudEntryLandsWhollyInOneNamespace is TestTheCloudOverlayLandsWhollyInOneNamespace
 // for the entry overlay: everything in memql, set by the overlay's unsetOnly
@@ -152,7 +152,7 @@ func deploymentsByName(t *testing.T, rendered string) map[string]resource {
 // portal.memql.localhost on an install that set a real domain.
 var entryRematerialize = []string{
 	"identity", "bff", "agent", "planner",
-	"workbench", "mcp", "edge",
+	"workbench", "utcp", "edge",
 }
 
 func TestCloudEntryRematerializingDeploymentsMountMemqlDomain(t *testing.T) {

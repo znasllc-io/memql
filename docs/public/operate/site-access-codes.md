@@ -168,7 +168,7 @@ does that.
 
 The acts are DSL builtins, and the panel is a client of them. Called by a person
 from anywhere else, they pass the same part and the same organization gate, and
-the reply holds the code: an MCP client or a script acting for that person
+the reply holds the code: a UTCP client or a script acting for that person
 receives it, and it reaches whatever that client records.
 
 | Builtin | Reply |

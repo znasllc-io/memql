@@ -191,7 +191,7 @@ Before the `memql` app can sync:
    without one.
 3. **Pin the placeholder values in `deploy/k8s/overlays/cloud`.** One is
    deliberately unroutable rather than plausible-looking, so that reconciling
-   before the cluster exists fails visibly: the `memql-mcp` all-zeros digest.
+   before the cluster exists fails visibly: the `memql-utcp` all-zeros digest.
    Set it from real infrastructure and pin real digests for the rest.
 
 Until those are done the app **fails closed**, which is the intended

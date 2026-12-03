@@ -118,7 +118,7 @@ func TestBuildUpdateNodeHealthCall_MeshReportParses(t *testing.T) {
 // peer-transition write leaves the stored report where it was.
 func TestBuildUpdateNodeHealthCall_MeshAbsences(t *testing.T) {
 	fresh := MeshReport{Receives: true, Since: time.Date(2026, 9, 22, 10, 0, 0, 0, time.UTC)}
-	call, err := buildUpdateNodeHealthCall("mcp-1", "mcp", "a:1", "healthy", "2026-09-22T10:00:30Z", fresh.Wire())
+	call, err := buildUpdateNodeHealthCall("utcp-1", "utcp", "a:1", "healthy", "2026-09-22T10:00:30Z", fresh.Wire())
 	if err != nil {
 		t.Fatal(err)
 	}

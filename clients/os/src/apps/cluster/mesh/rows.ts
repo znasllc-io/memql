@@ -312,14 +312,14 @@ export function stateSentence(node: MeshNode, state: HearingState = hearingState
 
 /** Node types in the order a reader meets them: the front, the workers, the
  *  surfaces at the edge, then identity. An unknown type sorts last, by name. */
-const TYPE_ORDER = ["bff", "agent", "planner", "workbench", "edge", "mcp", "identity"];
+const TYPE_ORDER = ["bff", "agent", "planner", "workbench", "edge", "utcp", "identity"];
 
 export function typeLabel(nodeType: string): string {
   switch (nodeType) {
     case "bff":
       return "BFF";
-    case "mcp":
-      return "MCP";
+    case "utcp":
+      return "UTCP";
     case "":
       return "Unknown type";
     default:

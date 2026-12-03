@@ -7,7 +7,7 @@
 /// rules)
 @handler(type="query", query="builtin help(name: args.name)")
 @executionTime("fast")
-@mcp
+@utcp
 tool describeFunction {
   name  string! @description("The function name to describe (e.g., activeSpaces)")
 }
@@ -30,7 +30,7 @@ tool describeFunction {
 /// Search for users
 @handler(type="query", query="paginate(query searchUsers(active: args.active), args.limit)")
 @executionTime("fast")
-@mcp
+@utcp
 tool searchUsers {
   active  boolean  @description("Filter by active status")
   limit   integer  @default("10") @description("Maximum number of results to return")

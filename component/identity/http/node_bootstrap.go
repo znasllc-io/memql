@@ -490,7 +490,7 @@ func (s *Server) requireSecureBootstrapRequest(w http.ResponseWriter, r *http.Re
 }
 
 // mintAppSessionCredential is the class="app_session" mint path for a
-// delegated app run's MCP back-channel (memql#4360; the class is its own
+// delegated app run's UTCP back-channel (memql#4360; the class is its own
 // since memql#4857).
 //
 // WHAT IS DIFFERENT ABOUT THIS ONE, and why it is gated the way it

@@ -47,7 +47,7 @@ const (
 // would grow with the tree and assert nothing.
 var meshDeployments = []string{
 	"identity", "bff", "agent", "planner",
-	"workbench", "mcp", "edge",
+	"workbench", "utcp", "edge",
 }
 
 // render builds an overlay with whichever renderer the machine has.

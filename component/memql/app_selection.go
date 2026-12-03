@@ -100,7 +100,7 @@ func IsAppQuotaRefusal(message string) bool {
 // TestIsAppAuthRefusalNamesTheMeasuredSentences). Neither app gives a code that
 // reaches this seam, only its sentence, so an unfamiliar sentence reads as an
 // ordinary failure: no failover, and no block. A word like "credential" or
-// "auth" alone is deliberately not a phrase, because MemQL's own MCP back-channel
+// "auth" alone is deliberately not a phrase, because MemQL's own UTCP back-channel
 // credential fails in those words and no sign-in fixes that.
 func IsAppAuthRefusal(message string) bool {
 	message = strings.ToLower(message)

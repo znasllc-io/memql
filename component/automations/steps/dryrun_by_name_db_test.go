@@ -320,7 +320,7 @@ func TestADryRunByNameRunsAtClientOrigin(t *testing.T) {
 	}
 	report, err := runBundleDryRun(ctx, eng, memql.DryRunRequest{
 		AutomationName: dryRunOriginProbe,
-		TriggerEvent:   &memql.DryRunTriggerEvent{Topic: "mcp.run." + dryRunOriginProbe, Kind: "manual", Payload: map[string]any{"from": sentinel}},
+		TriggerEvent:   &memql.DryRunTriggerEvent{Topic: "utcp.run." + dryRunOriginProbe, Kind: "manual", Payload: map[string]any{"from": sentinel}},
 	})
 	if err != nil {
 		t.Fatalf("runBundleDryRun: %v", err)

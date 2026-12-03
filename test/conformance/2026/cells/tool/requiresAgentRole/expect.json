@@ -7,7 +7,7 @@
     {
       "file": "a-list-of-strings.memql",
       "verdict": "load_ok",
-      "note": "Every value of the v1:agents:agent role enum: callable by any agent, and by no person over MCP, who is not an agent kind."
+      "note": "Every value of the v1:agents:agent role enum: callable by any agent, and by no person over UTCP, who is not an agent kind."
     },
     {
       "file": "with-an-unquoted-value.memql",

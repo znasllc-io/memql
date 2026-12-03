@@ -34,9 +34,8 @@ import (
 // in its config.toml and the user's auth.json linked into it.
 const sessionScaffoldDir = ".memql-session"
 
-// mcpTempPrefix starts the name of the temporary file writeFileAtomic puts
-// the bearer in before renaming it over the configuration.
-const mcpTempPrefix = ".memql-mcp-"
+// Exclude temporary credential files left by pre-migration workers.
+const legacyCredentialTempPrefix = ".memql-mcp-"
 
 // The recording's ceilings.
 const (
@@ -179,27 +178,6 @@ func (s *session) contentPolicy() *contentPolicy {
 	return s.policy
 }
 
-// contentPolicy decides which of the files an app names this machine
-// reads back into the recording, and which of those bytes leave it.
-//
-// THE APP NAMES THE PATH, AND THE APP IS DRIVEN BY A PROMPT FROM SOMEWHERE
-// ELSE. So the path is untrusted input, the stance CheckWorkspace takes
-// toward the workspace itself: a file is read only if it resolves --
-// symlinks followed -- to somewhere inside this session's workspace, is
-// not the session's own scaffolding (the MCP configuration carrying the
-// per-run bearer, the transcript, Codex's per-session home with the
-// user's auth.json linked into it), and is a regular file, checked on the
-// OPEN descriptor so a path swapped for a pipe cannot hang the session.
-// Anything else is recorded by its path and the reason, and nothing is
-// read.
-//
-// A READ NEVER SENDS MORE OF A FILE THAN THE APP ALREADY DID. A read's
-// bytes travel only when the app's own result carried them whole (read,
-// below); a write's travel because they are the session's product, as
-// the outputs pushed at its end are. Everything else travels as a digest.
-// What this does NOT claim: an app that wants a file off this machine can
-// print it into its own tool results, which travel verbatim as they
-// always have.
 type contentPolicy struct {
 	root     string
 	excluded []string
@@ -250,8 +228,6 @@ func (p *contentPolicy) resolve(path string) (string, string) {
 			return "", harness.OmittedScaffolding
 		}
 	}
-	// Compared lowercased: on a Mac the filesystem ignores case, and
-	// `.MEMQL-MCP-1` is the same file as `.memql-mcp-1`.
 	base := strings.ToLower(filepath.Base(real))
 	if strings.HasSuffix(base, backupSuffix) {
 		// A configuration the session moved aside is the person's own,
@@ -259,7 +235,7 @@ func (p *contentPolicy) resolve(path string) (string, string) {
 		// the run.
 		return "", harness.OmittedScaffolding
 	}
-	if strings.HasPrefix(base, mcpTempPrefix) {
+	if strings.HasPrefix(base, ".memql-config-") || strings.HasPrefix(base, legacyCredentialTempPrefix) {
 		// The bearer on its way into the configuration.
 		return "", harness.OmittedScaffolding
 	}
@@ -404,20 +380,6 @@ func (p *contentPolicy) readFile(real string) fileRead {
 	return got
 }
 
-// confirm checks the file that OPENED, not the path that was asked for.
-//
-// resolve judged a path, and the open came after it. In between, a
-// directory on the way could have been swapped for a link out of the
-// workspace -- O_NOFOLLOW guards only the last component. So the open
-// descriptor is asked where it is (/proc on Linux); where nothing can
-// say, the path is resolved again and must name the very file already
-// open. Then the file, and every directory between it and the workspace,
-// is compared BY IDENTITY with the session's own files, because a name
-// compare misses a second name for the same file: a hard link to the
-// bearer's configuration, or `.MCP.json` on a filesystem that ignores
-// case -- the default on a Mac.
-//
-// It returns where the open file is, or the reason not to read it.
 func (p *contentPolicy) confirm(f *os.File, info os.FileInfo, real string) (string, string) {
 	where, ok := openedPath(f)
 	if !ok {

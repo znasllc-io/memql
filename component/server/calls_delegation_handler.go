@@ -15,6 +15,7 @@ type CallsDelegationService interface {
 	Delegation(context.Context, calls.SiteRef, string, *calls.DelegationRequest) (calls.DelegationResult, error)
 	Agent(context.Context, calls.SiteRef, string, calls.AgentRequest) (any, error)
 	AgentManual(context.Context, calls.SiteRef) (any, error)
+	AgentPolicy(context.Context, calls.SiteRef) (any, error)
 }
 type CallsCommerceWebhookService interface {
 	CommerceWebhook(context.Context, calls.SiteRef, string, http.Header, []byte) error
@@ -60,11 +61,15 @@ func (h *callsHandler) serveDelegated(w http.ResponseWriter, r *http.Request, c 
 			return
 		}
 		result, err = svc.Agent(r.Context(), c.site, token, req)
-	case callsOpUTCP:
+	case callsOpUTCP, callsOpAgentPolicy:
 		if !h.resolveSite(w, r, &c) {
 			return
 		}
-		result, err = svc.AgentManual(r.Context(), c.site)
+		if c.route.op == callsOpAgentPolicy {
+			result, err = svc.AgentPolicy(r.Context(), c.site)
+		} else {
+			result, err = svc.AgentManual(r.Context(), c.site)
+		}
 	}
 	if err != nil {
 		h.refuse(w, c, err, calls.JoinResult{})

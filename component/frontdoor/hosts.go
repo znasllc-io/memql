@@ -75,12 +75,12 @@ const (
 	RoleAPI Role = "api"
 	// RoleIdentity is the identity service's web + OAuth surface.
 	RoleIdentity Role = "identity"
-	// RoleMCP is the MCP Streamable HTTP protocol head.
-	RoleMCP Role = "mcp"
+	// RoleUTCP is the UTCP HTTP protocol head.
+	RoleUTCP Role = "utcp"
 )
 
 // Roles is the closed role set, in the order the generated manifests emit them.
-func Roles() []Role { return []Role{RoleAPI, RoleIdentity, RoleMCP} }
+func Roles() []Role { return []Role{RoleAPI, RoleIdentity, RoleUTCP} }
 
 // RoleHost is `<role>.<domain>`.
 func RoleHost(role Role, domain string) string { return string(role) + "." + domain }
@@ -112,7 +112,7 @@ const VSCodeSite = "vscode"
 // never a fourth copy of the list.
 //
 // A platform site is NOT a role. A role is a service under its own hostname
-// (api, identity, mcp); a platform site is a v1:platform:site row the edge
+// (api, identity, utcp); a platform site is a v1:platform:site row the edge
 // resolves and serves exactly like a customer's, and what makes it nameable
 // here is only that its name exists before any operator creates a row.
 func PlatformSites() []string { return []string{OsSite, VSCodeSite} }

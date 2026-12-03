@@ -51,7 +51,7 @@ a partial graph. This does not change a DSL construct or client wire contract.
 | **agent** | `agent` | Task execution, AI work, tool calling, streaming transcription |
 | **planner** | `planner` | Task planning and orchestration |
 | **workbench** | `workbench` | Sandboxed per-Plan Linux execution surface |
-| **mcp** | `mcp` | MCP (Model Context Protocol) server -- engine tool surface to external MCP hosts (epic memql#1529) |
+| **utcp** | `utcp` | UTCP (Universal Tool Calling Protocol) server -- engine tool surface to external UTCP hosts (epic memql#1529) |
 | **edge** | `edge` | Serves this cluster's hosted web surfaces (every SPA/website + MemQL OS) by resolving the request `Host` header to a `v1:platform:site` row. Excludes file processing and the agent tool surface (epic memql#3700) |
 
 The `bff` tag and the no-tag default build the same node; `bff` exists so a
@@ -67,32 +67,15 @@ go build -o bin/memql .
 go build -tags agent -o bin/memql-agent .
 go build -tags planner -o bin/memql-planner .
 go build -tags workbench -o bin/memql-workbench .
-go build -tags mcp -o bin/memql-mcp .
+go build -tags utcp -o bin/memql-utcp .
 go build -tags edge -o bin/memql-edge .
 ```
 
 Tags are **mutually exclusive** -- never combine them (e.g., `-tags "bff agent"`).
 
-### MCP node configuration (epic memql#1529)
+### UTCP node configuration
 
-The `mcp` node enforces two orthogonal, server-side authz gates:
-
-- `MEMQL_MCP_MODE` -- the capability tier (Gate A): `sealed` (execute named
-  constructs only), `authoring` (**default** -- adds `define`), or `inline`
-  (adds ad-hoc `query`).
-- `MEMQL_MCP_ROLE` -- the cluster role of the PERSON the session acts as, for
-  the per-construct gate (Gate B): what a reflected tool's `@requiresRank`
-  floor (and the deprecated `@allowedRoles`) judges a call against. On HTTP an
-  empty value takes the role from the caller's verified token; on stdio it
-  means the session holds no role, which clears no rank floor. Authoring
-  (`define`) and inline (`query`) require the `owner` or `developer` role. The
-  `developer` role is engineering power (author / inline / write) but not
-  user-management power.
-- `MEMQL_MCP_USER` -- the PERSON the session acts as. On HTTP an empty value
-  takes the user from the caller's verified token. **A stdio session needs it
-  to run a reflected DSL tool** (memql#5438): a tool is called by an agent or
-  by an authenticated person, so a session with no identity is offered no
-  reflected tool by `tools/list` and refused every one by `tools/call`.
+The authenticated HTTP listener defaults to port 8090. Its manual lists tools for the caller's verified identity and application grants. The deployment tier controls whether the node can execute named constructs, author constructs, or accept inline operations. See [Connect a UTCP client](../operate/utcp-connect.md).
 
 ## Docker
 
@@ -128,7 +111,7 @@ app/
   build_workbench.go            # Build() for workbench
   build_edge.go                 # Build() for edge
   build_identity.go             # Build() for identity
-  build_mcp.go                  # Build() for mcp
+  build_utcp.go                  # Build() for utcp
   config.go                     # Phase 1: config + auth (all nodes)
   database.go                   # Phase 2: database + concepts (all nodes)
   engine.go                     # Phase 3: engine + bus + automations (all nodes)
@@ -150,7 +133,7 @@ app/
   transport_blobstore.go        # Blob-store wiring
   transport_edge.go             # Edge site serving
   transport_inbound.go          # POST /inbound/{source}
-  transport_mcp.go              # MCP server transport
+  transport_utcp.go              # UTCP server transport
   transport_sites.go            # POST /sites/{id}/bundles
   transport_unsubscribe.go      # GET+POST /unsubscribe
   transport_minimal.go          # Minimal (planner)
@@ -235,7 +218,7 @@ build you can reproduce today:
 | (default) | 80,376,923 | |
 | `edge` | 80,551,975 | |
 | `bff` | 80,605,611 | |
-| `mcp` | 80,620,514 | |
+| `utcp` | 80,620,514 | |
 | `cognition` | 80,885,960 | node type since removed |
 | `planner` | 80,927,315 | |
 | `agent` | 81,635,835 | |
@@ -290,14 +273,14 @@ When adding new functionality, consider which node types need it:
 Common tag patterns:
 ```go
 // "default only" must exclude EVERY node tag -- see below.
-//go:build !bff && !agent && !planner && !identity && !workbench && !mcp && !edge
+//go:build !bff && !agent && !planner && !identity && !workbench && !utcp && !edge
 //go:build agent                                          // agent only
 //go:build agent || planner                               // agent + planner
 //go:build !planner                                       // everything but planner
 ```
 
 **The negative form has to name every tag in the set, and the set is
-seven.** `bff`, `agent`, `planner`, `identity`, `workbench`, `mcp`,
+seven.** `bff`, `agent`, `planner`, `identity`, `workbench`, `utcp`,
 `edge` -- a `!`-chain that omits one silently compiles the file into that
 node type as well. The canonical spelling is
 [`app/build_default.go`](../../../app/build_default.go)'s own constraint;

@@ -8,41 +8,6 @@ import (
 	"strings"
 )
 
-// record.go is the RECORDING's wire shape: memql-cockpit#440, the cockpit
-// half of epic B in the engine's
-// docs/superpowers/specs/2026-09-13-app-session-recording-and-learning-program-design.md
-// (decisions D2, D5, D12 and D16).
-//
-// ONE SHAPE, WHICHEVER APP. Every tool call an app completes leaves the
-// session as one `event` chunk carrying an Action, and the session's
-// first event is a Fingerprint. Both are normalised here, on the machine,
-// out of each app's own protocol -- Claude Code's tool_use / tool_result
-// pairs, the Codex app-server's items, the Codex mcp-server's begin / end
-// events -- so the engine never parses a vendor format. A reader that has
-// to know Claude Code calls it `Bash` and Codex calls it
-// `commandExecution` has been handed a parser for two formats nobody
-// promised to keep, which is the thing this package exists to delete.
-//
-// NO PROTO CHANGE. AppSessionChunk already carries `stream` and a
-// monotonic `seq`, and an `event` chunk is DEFINED as a JSON body. The
-// type words below are namespaced for the reason resultEventType's is:
-// the same stream carries the apps' own events verbatim, and Claude
-// Code's last line is literally {"type":"result"}.
-//
-// THE ENGINE PARSES NONE OF THIS YET. Its half (memql#5396) turns these
-// events into work-spine rows; until it lands, an engine at the pin
-// appends every chunk to the session's bounded transcript and maps every
-// event chunk onto a live progress line, which is where these land too.
-// So this file DEFINES the shape rather than transcribing one, the way the
-// model labels' `params` and `quant` were defined here first, and
-// TestActionWireContract pins the names so a rename is a decision.
-//
-// EVERY UNKNOWN STAYS UNKNOWN. A fact the app did not report is ABSENT,
-// never zero: an exit code nobody reported is not 0, a call whose result
-// never arrived did not succeed, and a file this machine would not read
-// has no digest. The engine records an absence as an absence; a zero it
-// would record as a fact.
-
 // The two event types, and the version both shapes carry.
 const (
 	// ActionEventType names an event chunk carrying one Action.
@@ -73,7 +38,7 @@ const (
 	ActionFSRead  = "fs_read"
 	ActionFSWrite = "fs_write"
 	ActionFetch   = "fetch"
-	ActionMCP     = "mcp"
+	ActionUTCP    = "utcp"
 	ActionAgent   = "agent"
 	ActionOther   = "other"
 )
@@ -102,8 +67,8 @@ const (
 	OmittedTooLarge = "too_large"
 	// OmittedOutsideWorkspace: the path leaves the session's workspace.
 	OmittedOutsideWorkspace = "outside_workspace"
-	// OmittedScaffolding: the session's own files -- the MCP
-	// configuration with the per-run bearer in it, the transcript.
+	// OmittedScaffolding: the session's own files, including the transcript
+	// and the provider state directory.
 	OmittedScaffolding = "session_scaffolding"
 	// OmittedNotFound: nothing is at the path.
 	OmittedNotFound = "not_found"
@@ -202,9 +167,8 @@ type Action struct {
 	// a command that moved carries the move in its own text.
 	Cwd string `json:"cwd"`
 	// Command is the command line an exec ran, as one string.
-	Command string `json:"command,omitempty"`
-	// MCP is the server and tool an mcp call reached.
-	MCP *MCPTarget `json:"mcp,omitempty"`
+	Command string      `json:"command,omitempty"`
+	UTCP    *UTCPTarget `json:"utcp,omitempty"`
 	// URL and Query are what a fetch reached for.
 	URL   string `json:"url,omitempty"`
 	Query string `json:"query,omitempty"`
@@ -234,8 +198,8 @@ type Action struct {
 	Incomplete bool `json:"incomplete,omitempty"`
 }
 
-// MCPTarget is where an MCP call went.
-type MCPTarget struct {
+// UTCPTarget is where a UTCP call went.
+type UTCPTarget struct {
 	Server string `json:"server"`
 	Tool   string `json:"tool"`
 }
@@ -372,8 +336,8 @@ var fingerprintCommonVariables = []string{"PATH", "SHELL", "LANG", "LC_ALL", "TZ
 // records for a session driven through harness word.
 //
 // The harness names them because only the harness knows its app. Claude
-// Code reads its settings -- permissions, allowed tools, its own MCP
-// servers -- from CLAUDE_CONFIG_DIR, and ANTHROPIC_MODEL changes which
+// Code reads its provider settings from CLAUDE_CONFIG_DIR, and
+// ANTHROPIC_MODEL changes which
 // model answers. CODEX_HOME is deliberately NOT named: the cockpit points
 // it at a fresh directory for every session, so its digest would differ
 // on every start by construction and match nothing.

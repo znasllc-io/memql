@@ -1,6 +1,6 @@
 // tools.memql
 //
-// The `forge` MCP surface -- the tools a team member's Claude calls to run
+// The `forge` UTCP surface -- the tools a team member calls to run
 // development + people-ops. One tool binds to exactly one handler (a named
 // mutation, or a query/statement). Per-row identity is stamped server-side
 // inside the bound mutation (submitter/validator/approver = actor), so no
@@ -29,7 +29,7 @@
 @handler(type="function", name="createProject")
 @executionTime("fast")
 @requiresRank("writer")
-@mcp
+@utcp
 tool forgeRegisterProject {
   projectId    string! @description("Fresh unique id for the project, e.g. a UUID. The caller mints it so it can reference the row immediately.")
   slug         string! @description("Stable short id, e.g. 'memql' or 'acme-app'.")
@@ -43,7 +43,7 @@ tool forgeRegisterProject {
 @handler(type="query", query="query activeProjects()")
 @executionTime("fast")
 @requiresRank("reader")
-@mcp
+@utcp
 tool forgeActiveProjects {}
 
 /// Resolve a forge project by its human-readable slug (e.g. 'memql', 'acme-app') to the full
@@ -53,7 +53,7 @@ tool forgeActiveProjects {}
 @handler(type="query", query="query projectBySlug(slug: args.slug)")
 @executionTime("fast")
 @requiresRank("reader")
-@mcp
+@utcp
 tool forgeResolveProject {
   slug  string!  @description("The stable short slug of the project, e.g. 'memql' or 'acme-app'.")
 }
@@ -73,7 +73,7 @@ tool forgeResolveProject {
 @handler(type="function", name="createRequest")
 @executionTime("fast")
 @requiresRank("reader")
-@mcp
+@utcp
 tool forgeSubmitRequest {
   requestId  string! @description("Fresh unique id for the request, e.g. a UUID. The caller mints it so it can reference the row immediately.")
   projectId   string! @description("v1:forge:project.id this request targets (from forgeActiveProjects).")
@@ -87,14 +87,14 @@ tool forgeSubmitRequest {
 @handler(type="query", query="query myRequests()")
 @executionTime("fast")
 @requiresRank("reader")
-@mcp
+@utcp
 tool forgeMyRequests {}
 
 /// Get a single forge request by id (full detail).
 @handler(type="query", query="query requestById(requestId: args.requestId)")
 @executionTime("fast")
 @requiresRank("reader")
-@mcp
+@utcp
 tool forgeRequestById {
   requestId  string! @description("Id of the request to fetch.")
 }
@@ -104,7 +104,7 @@ tool forgeRequestById {
 @handler(type="query", query="query requestEvents(requestId: args.requestId)")
 @executionTime("fast")
 @requiresRank("writer")
-@mcp
+@utcp
 tool forgeRequestHistory {
   requestId  string! @description("Id of the request whose history to fetch.")
 }
@@ -116,7 +116,7 @@ tool forgeRequestHistory {
 @handler(type="query", query="query validationQueue()")
 @executionTime("fast")
 @requiresRank("writer")
-@mcp
+@utcp
 tool forgeValidationQueue {}
 
 /// Validate a request (developer action): advances it to 'needs_approval' and stamps the validator
@@ -124,7 +124,7 @@ tool forgeValidationQueue {}
 @handler(type="function", name="validateRequest")
 @executionTime("fast")
 @requiresRank("writer")
-@mcp
+@utcp
 tool forgeValidateRequest {
   requestId  string! @description("Id of the request to validate.")
 }
@@ -133,7 +133,7 @@ tool forgeValidateRequest {
 @handler(type="query", query="query approvalQueue()")
 @executionTime("fast")
 @requiresRank("writer")
-@mcp
+@utcp
 tool forgeApprovalQueue {}
 
 /// Approve a request (owner action): advances it to 'queued' (ready to implement;
@@ -142,7 +142,7 @@ tool forgeApprovalQueue {}
 @handler(type="function", name="approveRequest")
 @executionTime("fast")
 @requiresRank("writer")
-@mcp
+@utcp
 tool forgeApproveRequest {
   requestId  string! @description("Id of the request to approve.")
 }
@@ -152,7 +152,7 @@ tool forgeApproveRequest {
 @handler(type="function", name="requestChanges")
 @executionTime("fast")
 @requiresRank("writer")
-@mcp
+@utcp
 tool forgeRequestChanges {
   requestId   string! @description("Id of the request to send back.")
   resolution  string! @description("Why it's being sent back / what needs to change.")
@@ -168,7 +168,7 @@ tool forgeRequestChanges {
 @handler(type="function", name="recordMentoredEvent")
 @executionTime("fast")
 @requiresRank("reader")
-@mcp
+@utcp
 tool forgeRecordMentoring {
   eventId    string  @description("Fresh unique id for the event, e.g. a UUID. Optional -- the engine mints one if absent.")
   requestId  string! @description("Id of the request that was mentored (from forgeSubmitRequest).")
@@ -184,7 +184,7 @@ tool forgeRecordMentoring {
 @handler(type="function", name="attachToRequest")
 @executionTime("fast")
 @requiresRank("reader")
-@mcp
+@utcp
 tool forgeAttachToRequest {
   requestId     string! @description("Id of the v1:forge:request to attach to.")
   attachmentId  string! @description("Id of the v1:common:attachment to link. The attachment must already be uploaded (POST /spaces/{partitionId}/attachments). Call this tool once per file; each call appends without clobbering.")

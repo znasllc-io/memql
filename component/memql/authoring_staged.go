@@ -192,13 +192,13 @@ func (e *MemQLEngine) stageBundleDurableWithStore(ctx context.Context, store pro
 // counterpart to PromoteConstructDurable, for a caller that already holds a
 // compiled construct rather than a bundle source.
 //
-// The MCP `stage` tool is that caller. It stages a construct the session already
+// The UTCP `stage` tool is that caller. It stages a construct the session already
 // defined, by name, the way `promote` does -- there is no source to re-compile
 // at that point, and re-compiling one would be a second chance for the answer to
 // differ from the one `define` gave.
 //
 // owner is the AUTHENTICATED actor; every staged construct is keyed to it. The
-// gate is the caller's (the MCP stage tool's stageGate -- owner-or-developer,
+// gate is the caller's (the UTCP stage tool's stageGate -- owner-or-developer,
 // matching `define` rather than `promote`).
 func (e *MemQLEngine) StageConstructDurable(ctx context.Context, owner string, c *AuthoredConstruct) error {
 	return e.stageConstructDurableWithStore(ctx, &enginePromoteStore{engine: e}, owner, c)
@@ -581,7 +581,7 @@ func (e *MemQLEngine) demoteStagedConstructWithStore(ctx context.Context, store 
 // lookupStaged resolves a staged construct for an owner, by kind when one is
 // given and by name alone when it is not.
 //
-// The kind is OPTIONAL for the same reason the MCP promote tool's is: a caller
+// The kind is OPTIONAL for the same reason the UTCP promote tool's is: a caller
 // naming a construct in an editor knows its name and may not know which of
 // `query` / `mutation` / `logic` the catalog files it under. An ambiguous
 // name-only lookup takes the first in the registry's stable (kind, name) order

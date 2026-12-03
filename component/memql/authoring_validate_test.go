@@ -21,11 +21,11 @@ func TestValidateBundle_OK(t *testing.T) {
 	for _, d := range report.Diagnostics {
 		names[d.Name] = d
 	}
-	if d, ok := names["mcpWidget"]; !ok || !d.OK {
-		t.Errorf("mcpWidget diagnostic missing or not OK: %+v", d)
+	if d, ok := names["utcpWidget"]; !ok || !d.OK {
+		t.Errorf("utcpWidget diagnostic missing or not OK: %+v", d)
 	}
-	if d, ok := names["mutationCreateMcpWidget"]; !ok || !d.OK {
-		t.Errorf("mutationCreateMcpWidget diagnostic missing or not OK: %+v", d)
+	if d, ok := names["mutationCreateUtcpWidget"]; !ok || !d.OK {
+		t.Errorf("mutationCreateUtcpWidget diagnostic missing or not OK: %+v", d)
 	}
 }
 
@@ -93,7 +93,7 @@ func TestSessionDefine_CallableAndNeverShadowsCore(t *testing.T) {
 
 	// Net-new construct is callable by name via the owner's overlay.
 	overlay := e.buildAuthoredFunctionOverlay("owner-1", nil, reg)
-	if got, _ := overlay.Get("mutationCreateMcpWidget"); got == nil {
+	if got, _ := overlay.Get("mutationCreateUtcpWidget"); got == nil {
 		t.Error("session-defined construct is not callable by name in the owner overlay")
 	}
 
@@ -110,7 +110,7 @@ func TestSessionDefine_CallableAndNeverShadowsCore(t *testing.T) {
 
 	// A different owner never resolves owner-1's session constructs.
 	otherOverlay := e.buildAuthoredFunctionOverlay("owner-2", nil, reg)
-	if got, _ := otherOverlay.Get("mutationCreateMcpWidget"); got != nil {
+	if got, _ := otherOverlay.Get("mutationCreateUtcpWidget"); got != nil {
 		t.Error("another owner must not resolve owner-1's session-defined construct")
 	}
 }

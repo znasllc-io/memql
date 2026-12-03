@@ -107,16 +107,16 @@ func TestDemoteConstructDurable_UnregistersAndRetires(t *testing.T) {
 	store := seedPromotedSpec(t, e, "owner-1")
 
 	// Promoted and callable before the demote.
-	if _, ok := e.specs.Lookup("mcpSessSpec"); !ok {
+	if _, ok := e.specs.Lookup("utcpSessSpec"); !ok {
 		t.Fatal("seed promote did not register the spec")
 	}
 
-	if _, err := e.demoteConstructDurableWithStore(context.Background(), store, "owner-1", "spec", "mcpSessSpec"); err != nil {
+	if _, err := e.demoteConstructDurableWithStore(context.Background(), store, "owner-1", "spec", "utcpSessSpec"); err != nil {
 		t.Fatalf("durable demote: %v", err)
 	}
 
 	// Removed from the shared registry.
-	if _, ok := e.specs.Lookup("mcpSessSpec"); ok {
+	if _, ok := e.specs.Lookup("utcpSessSpec"); ok {
 		t.Error("demoted spec is still in the shared spec registry")
 	}
 	// The persisted construct row was retired, and the now-empty bundle retired.
@@ -138,10 +138,10 @@ func TestDemoteBundleDurable_DemotesNamedConstruct(t *testing.T) {
 	if err != nil {
 		t.Fatalf("durable demote bundle: %v", err)
 	}
-	if !res.OK || len(res.Demoted) != 1 || res.Demoted[0].Name != "mcpSessSpec" {
-		t.Fatalf("expected mcpSessSpec demoted, got OK=%v %+v", res.OK, res.Demoted)
+	if !res.OK || len(res.Demoted) != 1 || res.Demoted[0].Name != "utcpSessSpec" {
+		t.Fatalf("expected utcpSessSpec demoted, got OK=%v %+v", res.OK, res.Demoted)
 	}
-	if _, ok := e.specs.Lookup("mcpSessSpec"); ok {
+	if _, ok := e.specs.Lookup("utcpSessSpec"); ok {
 		t.Error("demoted spec still callable after bundle demote")
 	}
 }
@@ -152,13 +152,13 @@ func TestDemoteConstructDurable_RejectsNonOwner(t *testing.T) {
 	e := &MemQLEngine{specs: newSpecRegistry(), shapes: coreShapesForTest(t)}
 	store := seedPromotedSpec(t, e, "owner-1")
 
-	if _, err := e.demoteConstructDurableWithStore(context.Background(), store, "  ", "spec", "mcpSessSpec"); err == nil {
+	if _, err := e.demoteConstructDurableWithStore(context.Background(), store, "  ", "spec", "utcpSessSpec"); err == nil {
 		t.Fatal("expected an error demoting with no authenticated owner")
 	}
 	if len(store.retiredCs) != 0 || len(store.retiredBs) != 0 {
 		t.Error("a refused demote must retire nothing")
 	}
-	if _, ok := e.specs.Lookup("mcpSessSpec"); !ok {
+	if _, ok := e.specs.Lookup("utcpSessSpec"); !ok {
 		t.Error("a refused demote must leave the construct registered")
 	}
 }
@@ -195,7 +195,7 @@ func TestDemoteConstructDurable_RefusesNonPromotedName(t *testing.T) {
 func TestDemote_RehydrationSkipsRetiredAfterRestart(t *testing.T) {
 	old := &MemQLEngine{specs: newSpecRegistry(), shapes: coreShapesForTest(t)}
 	store := seedPromotedSpec(t, old, "owner-1")
-	if _, err := old.demoteConstructDurableWithStore(context.Background(), store, "owner-1", "spec", "mcpSessSpec"); err != nil {
+	if _, err := old.demoteConstructDurableWithStore(context.Background(), store, "owner-1", "spec", "utcpSessSpec"); err != nil {
 		t.Fatalf("durable demote: %v", err)
 	}
 
@@ -215,7 +215,7 @@ func TestDemote_RehydrationSkipsRetiredAfterRestart(t *testing.T) {
 	if res.Seen != 0 || res.Rehydrated != 0 {
 		t.Fatalf("re-hydration must skip the retired construct; got %+v", res)
 	}
-	if _, ok := fresh.specs.Lookup("mcpSessSpec"); ok {
+	if _, ok := fresh.specs.Lookup("utcpSessSpec"); ok {
 		t.Error("RESTART REGRESSION: a demoted (retired) construct re-registered after restart re-hydration")
 	}
 }

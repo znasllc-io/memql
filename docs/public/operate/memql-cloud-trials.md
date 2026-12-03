@@ -132,7 +132,7 @@ answer changes the plan.
 
 Build tags are **mutually exclusive** by design — `docs/public/build/build-tags.md`
 says so explicitly, and `app/build_default.go` is guarded
-`!agent && !planner && !bff && !identity && !workbench && !mcp && !edge`.
+`!agent && !planner && !bff && !identity && !workbench && !utcp && !edge`.
 There is no `-tags "identity agent"` binary and adding one is not a
 flag, it is an engine change.
 
@@ -147,7 +147,7 @@ flag, it is an engine change.
 |---|---|
 | **identity** | its own tag — and a tenant with no sign-in is not a tenant |
 | **agent** | its own tag — the tool surface, i.e. most of what an agent does |
-| planner, workbench, mcp, edge | their own tags |
+| planner, workbench, utcp, edge | their own tags |
 
 Measured at **76 MB** untagged (the build-tags table's "~25 MB" for bff is
 stale; noted, not fixed here).

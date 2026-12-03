@@ -1,5 +1,7 @@
 # Fleet inference completion, and subscription apps as an inference door -- Design
 
+This historical proposal predates the UTCP migration. Current provider selection, credentials and tool execution are documented in [local Apps](../../local-apps.md).
+
 - **Date:** 2026-09-06
 - **Status:** approved in the 2026-09-06 brainstorm as epic 3 of the inference and setup
   program (`2026-09-06-inference-and-setup-program.md`). The direction (D1-D4) was put to

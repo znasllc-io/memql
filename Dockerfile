@@ -83,7 +83,7 @@ COPY component/language/go.* ./component/language/
 COPY component/language/annotations/go.* ./component/language/annotations/
 COPY component/language/ast/go.* ./component/language/ast/
 COPY component/language/dslclause/go.* ./component/language/dslclause/
-COPY component/mcp/go.* ./component/mcp/
+COPY component/utcp/go.* ./component/utcp/
 COPY component/memql/go.* ./component/memql/
 COPY component/metadata/go.* ./component/metadata/
 COPY component/metrics/go.* ./component/metrics/
@@ -184,7 +184,7 @@ ARG GOGC
 # WHY IT IS NEEDED AT ALL. `app/build_default.go` claims every tag combination
 # the named types do not:
 #
-#   //go:build !agent && !planner && !bff && !identity && !workbench && !mcp && !edge
+#   //go:build !agent && !planner && !bff && !identity && !workbench && !utcp && !edge
 #
 # That is a DENY list of live node types, so retiring one is precisely the edit
 # that widens what `default` absorbs. Deleting `app/build_voice.go` did not make

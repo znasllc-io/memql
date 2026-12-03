@@ -179,9 +179,9 @@ func (a *App) setupCockpitAppExecutor(
 		)
 	}
 
-	mcpEndpoint := strings.TrimRight(os.Getenv("MEMQL_MCP_PUBLIC_URL"), "/")
-	if mcpEndpoint != "" {
-		mcpEndpoint += "/mcp"
+	utcpEndpoint := strings.TrimRight(os.Getenv("MEMQL_UTCP_PUBLIC_URL"), "/")
+	if utcpEndpoint != "" {
+		utcpEndpoint += "/utcp"
 	}
 
 	runner := &worker.SessionRunner{
@@ -190,7 +190,7 @@ func (a *App) setupCockpitAppExecutor(
 		// is the Fleet router's, asked by the executor.
 		Store:       store,
 		Auditor:     auditor,
-		MCPEndpoint: mcpEndpoint,
+		UTCPEndpoint: utcpEndpoint,
 	}
 	if minter != nil {
 		runner.Minter = minter
@@ -224,7 +224,7 @@ func (a *App) setupCockpitAppExecutor(
 		exec.WithLedger(&agentworker.LedgerWriter{Engine: a.engine}),
 	)
 	a.Logger.Info("cockpit-app container executor installed",
-		"mcp_endpoint", mcpEndpoint,
+		"utcp_endpoint", utcpEndpoint,
 		"credential_minter", minter != nil,
 	)
 

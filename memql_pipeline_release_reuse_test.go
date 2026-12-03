@@ -77,7 +77,7 @@ func TestEngineVerificationStepsCompileTheSameForAPullRequestAndARelease(t *test
 	// build has no pull request to stand on, and a scan's report is the release's own.
 	for _, key := range []string{
 		"vulnerabilities.go-vulnerabilities", "vulnerabilities.npm-vulnerabilities", "inventory.sbom",
-		"checks.go-checks", "tests.fuzz", "tests.mcp-conformance", "cockpit.docker-integration", "cockpit.computeruse",
+		"checks.go-checks", "tests.fuzz", "tests.utcp-conformance", "cockpit.docker-integration", "cockpit.computeruse",
 		"tests.os-checks", "images.bff", "cockpit-release.headless", "release-files.packages", "build-tools.toolchain",
 	} {
 		step, ok := fromRelease[key]

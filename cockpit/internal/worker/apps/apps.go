@@ -51,42 +51,13 @@ const (
 	SubscriptionPresent = "present"
 )
 
-// The harness words: which protocol the cockpit drives an app through.
-//
-// They are mirrored by hand from internal/worker/harness rather than
-// imported. This package is the one that puts the word on the wire, and
-// an inventory that only compiles when the process drivers do stops being
-// reportable exactly when something is wrong with them.
-// TestHarnessWordsMirrorTheWire pins the spelling; a rename on one side
-// alone compiles everywhere and fails at the only moment that matters --
-// the session's Start, with "no client for harness <word>".
-//
-// TWO OF THEM ARE CODEX, and that is the reason the engine must READ this
-// word rather than infer it from the app id. A Codex old enough to lack
-// `app-server` is still perfectly drivable through `codex mcp-server`,
-// with a thread id in place of usage; a Codex that has the app-server
-// gives up structured results and real accounting. Nothing off this
-// machine can tell which one is installed here, so a descriptor derived
-// from the id would be right on roughly half the fleet and would fail on
-// the other half only after a turn had been committed to it.
-// The words are ALIASED from internal/worker/harness rather than
-// re-spelled here, and that is the one place this package does not follow
-// its own mirroring convention. Mirroring exists for strings that live in
-// the ENGINE repo, where importing is not possible; harness is in this
-// module, so a copy here would be two definitions that a rename can pull
-// apart in silence -- the detector would report a word, the runner would
-// answer to a different one, and every session for that app would fail at
-// Start with "no client for harness".
+// Harness identifiers are shared with the native provider drivers.
 const (
 	// HarnessClaudeHeadless is `claude -p` with --resume, one process
 	// per turn.
 	HarnessClaudeHeadless = harness.HarnessClaudeHeadless
 	// HarnessCodexAppServer is `codex app-server`, JSON-RPC over stdio.
 	HarnessCodexAppServer = harness.HarnessCodexAppServer
-	// HarnessCodexMCP is `codex mcp-server`, the codex / codex-reply
-	// tool pair over stdio MCP. The fallback, and the floor: a Codex
-	// that cannot be driven this way cannot be driven at all.
-	HarnessCodexMCP = harness.HarnessCodexMCP
 )
 
 // MaxFieldLen bounds each reported string. The engine truncates at 200
@@ -187,15 +158,7 @@ type Spec struct {
 	// answer them the same way, so they move together with the word.
 	StructuredResult bool
 	FollowUps        bool
-	// InferenceOnly reports whether Harness runs the app with NO tools when
-	// AppSessionStart.inference_only is set. It is the harness's answer, like
-	// the two above: Claude Code takes `--tools ""` and the Codex app-server
-	// turns its shell, patch, multi-agent and web-search features off, while
-	// the Codex mcp-server floor has no such switch. The engine admits a
-	// tool-free model turn in a goal set to Auto only on a machine that says
-	// true (spec 2026-10-29, D4), so a false TRUE would let a goal's model
-	// call run commands on the owner's computer.
-	InferenceOnly bool
+	InferenceOnly    bool
 }
 
 // Specs returns the closed set, in stable id order.
@@ -221,18 +184,7 @@ func Specs() []Spec {
 			Binary: "codex",
 			// `codex --version` prints e.g. "codex-cli 0.9.1".
 			VersionArgs: []string{"--version"},
-			// The FLOOR, not the preference. Every Codex has the
-			// mcp-server tool pair; only a recent one has the
-			// app-server, and harnessUpgrade is what finds out.
-			// StructuredResult is false here because the tool pair
-			// returns a transcript rather than an answer against a
-			// schema -- the engine reads the absence as "do not send
-			// this machine a structured call", which is a shut door and
-			// recoverable, where the over-claim is a parse failure it
-			// cannot attribute to anything.
-			Harness:          HarnessCodexMCP,
-			StructuredResult: false,
-			FollowUps:        true,
+			Harness:     HarnessCodexAppServer, StructuredResult: true, FollowUps: true, InferenceOnly: true,
 		},
 	}
 }
@@ -253,10 +205,6 @@ func (s Spec) harnessUpgrade() (upgraded Spec, probe []string, ok bool) {
 		// no such subcommand, and printing its help is the cheapest
 		// question that distinguishes the two Codexes without starting
 		// a session.
-		s.Harness = HarnessCodexAppServer
-		s.StructuredResult = true
-		s.FollowUps = true
-		s.InferenceOnly = true
 		return s, []string{"app-server", "--help"}, true
 	}
 	return s, nil, false
@@ -277,25 +225,6 @@ func IsKnownID(id string) bool {
 	_, ok := SpecFor(strings.TrimSpace(id))
 	return ok
 }
-
-// RunArgs and AttachArgs USED TO BE HERE, and they are gone rather than
-// kept for compatibility (memql-cockpit#386).
-//
-// Every headless argv is now built by the harness that speaks the app's
-// protocol -- internal/worker/harness -- because the argv and the parser
-// that reads what comes back are one decision. Splitting them is what
-// produced the bug this deletion also removes: RunArgs put the prompt
-// straight after `-p`, and Claude Code's `--mcp-config` is VARIADIC, so
-// a prompt following it was swallowed as a second config path; and `-p`
-// is a boolean with the prompt as a trailing positional, so a prompt
-// that began with a dash was read as an unknown option. Claude turns now
-// send the complete prompt over text stdin, with only options in argv.
-// Leaving these behind "in
-// case something calls them" would have left both bugs behind with them,
-// in the copy nobody was maintaining.
-//
-// InteractiveArgs STAYS: the `open` kind hands the app to a HUMAN with
-// the prompt loaded, and that is not a harness turn.
 
 // InteractiveArgs builds the argv that hands the app to a HUMAN with the
 // prompt loaded -- the `open` kind. The workspace is the process's cwd, so

@@ -1437,7 +1437,7 @@ func TestLibraryStoreCallSitesResolveThroughTheRealEngine(t *testing.T) {
 //
 // Resolution does not cover this. eng.Parse binds the name and stops;
 // validateFunctionArgs then iterates the DECLARED fields, and rejectUnknownArgs
-// is gated behind the MCP boundary -- so an argument the store invents is
+// is gated behind the UTCP boundary -- so an argument the store invents is
 // silently DISCARDED, and the failure is not a crash but a row that never
 // received a field the call site believes it wrote (memql#3626, memql#4258).
 //

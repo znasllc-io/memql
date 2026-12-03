@@ -491,7 +491,7 @@ export interface ReadPackFilePayload {
   path: string;
 }
 
-// MCP-shaped tool RPC envelopes. memql#174. ListTools / CallTool are
+// Native tool RPC envelopes. memql#174. ListTools / CallTool are
 // outbound (consumer -> server). There is no inbound half: client-
 // executed tools ran in the connected browser and reached it over the
 // client-tool relay, which went with the conversational product
@@ -1372,7 +1372,7 @@ export interface ReadPackFileResultPayload {
   found?: boolean;
 }
 
-// MCP tool reply envelopes.
+// Native tool reply envelopes.
 
 export interface ToolDefinitionWire {
   name?: string;

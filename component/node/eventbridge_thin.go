@@ -28,10 +28,10 @@ import (
 // vendor answer. The journal recorded it twice in the step row (`result`, and
 // `value`, which a resume rebinds), which made a 1.3 MB event, twice, for each of
 // about ten steps. One such run, measured in production: 1.7 GiB of extra
-// allocation in a minute on an idle mcp replica and 2.4 GiB on a planner, 40
+// allocation in a minute on an idle utcp replica and 2.4 GiB on a planner, 40
 // seconds with both cores of a 2-CPU node pegged, and up to 1.7 GiB less available
 // memory on the node. Three more within three minutes took down the two nodes
-// hosting thirteen of the sixteen replicas, and the first victim named was an mcp
+// hosting thirteen of the sixteen replicas, and the first victim named was an utcp
 // replica nobody had called.
 //
 // The row is not the problem and is not touched: the store keeps it whole, and

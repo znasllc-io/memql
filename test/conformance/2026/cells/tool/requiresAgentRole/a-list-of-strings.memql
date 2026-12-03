@@ -1,4 +1,4 @@
-/// Open a support ticket; offered to every agent, and to no person over MCP.
+/// Open a support ticket; offered to every agent, and to no person over UTCP.
 @handler(type="function", name="openTicketRequiresAgentRole")
 @requiresAgentRole("assistant", "specialist")
 tool openSupportTicketAnyAgent {

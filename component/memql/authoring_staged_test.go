@@ -259,12 +259,12 @@ func TestStagedIsInvisibleToAnotherOwner(t *testing.T) {
 // carrying an active, a staged and a retired row lands each in its own place.
 func TestRehydrateRoutesThreeWays(t *testing.T) {
 	store := &fakeRehydrateStore{
-		bundles: []AuthoringBundleRow{{Id: "mcp-promote-b1", OwnerUserId: "owner-1", Status: BundleActive}},
+		bundles: []AuthoringBundleRow{{Id: "utcp-promote-b1", OwnerUserId: "owner-1", Status: BundleActive}},
 		constructs: map[string][]AuthoringConstructRow{
-			"mcp-promote-b1": {
-				{Id: "c-active", OwnerUserId: "owner-1", BundleId: "mcp-promote-b1", Kind: "query", Name: "activeQ", Status: string(BundleActive)},
-				{Id: "c-staged", OwnerUserId: "owner-1", BundleId: "mcp-promote-b1", Kind: "query", Name: "stagedQ", Status: ConstructStaged},
-				{Id: "c-retired", OwnerUserId: "owner-1", BundleId: "mcp-promote-b1", Kind: "query", Name: "retiredQ", Status: string(BundleRetired)},
+			"utcp-promote-b1": {
+				{Id: "c-active", OwnerUserId: "owner-1", BundleId: "utcp-promote-b1", Kind: "query", Name: "activeQ", Status: string(BundleActive)},
+				{Id: "c-staged", OwnerUserId: "owner-1", BundleId: "utcp-promote-b1", Kind: "query", Name: "stagedQ", Status: ConstructStaged},
+				{Id: "c-retired", OwnerUserId: "owner-1", BundleId: "utcp-promote-b1", Kind: "query", Name: "retiredQ", Status: string(BundleRetired)},
 			},
 		},
 	}

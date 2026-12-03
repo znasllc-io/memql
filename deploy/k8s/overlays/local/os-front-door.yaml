@@ -34,6 +34,15 @@ spec:
     - host: os.memql.localhost
       http:
         paths:
+          - path: /canvas
+            pathType: Prefix
+            backend: {service: {name: canvas, port: {number: 8080}}}
+          - path: /utcp
+            pathType: Prefix
+            backend: {service: {name: utcp, port: {number: 8090}}}
+          - path: /contour
+            pathType: Prefix
+            backend: {service: {name: utcp, port: {number: 8090}}}
           - path: /
             pathType: Prefix
             backend:

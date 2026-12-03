@@ -1,4 +1,4 @@
-// Outbound MCP-shaped tool RPCs: listTools (enumerate) + callTool
+// Outbound native tool RPCs: listTools (enumerate) + callTool
 // (invoke). Mirrors sdk/go/client/tools.go (memql#174). Both are
 // request/reply via sendAndWait correlated by messageId.
 
@@ -13,7 +13,7 @@ import {
 export interface ToolDefinition {
   name: string;
   description: string;
-  inputSchema: string; // JSON Schema (raw string per MCP)
+  inputSchema: string; // JSON Schema (raw string from the native API)
   scopes: string[];
 }
 

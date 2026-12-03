@@ -626,7 +626,7 @@ func TestVerifyFrontDoorGrpcProbeRequiresH2(t *testing.T) {
 //
 // The six-host front door (memql#3700, memql#4224) serves `portal.<domain>`,
 // `*.<domain>` and the apex from the site edge beside the exact api. /
-// identity. / mcp. names, and the wildcard MATCHES those exact names too -- so
+// identity. / utcp. names, and the wildcard MATCHES those exact names too -- so
 // the design rests on an exact host outranking a wildcard (D3). The trap is that the check is trivially satisfiable: with the
 // wildcard's backend Service absent, the ingress controller drops the whole
 // wildcard router, and "api. reached the bff" is then true with no competing
@@ -1013,7 +1013,7 @@ func TestVerifyFrontDoorPrecedenceApexIsRecognisedInAnyPosition(t *testing.T) {
 
 // TestVerifyFrontDoorPrecedenceIsInconclusiveWhenAnExactHostNamesNoNode: the
 // wildcard is live, so precedence IS testable, but this host's backend does not
-// answer /healthz with a MemQL identity (an mcp-style 401 to an unauthenticated
+// answer /healthz with a MemQL identity (an utcp-style 401 to an unauthenticated
 // probe). Which backend served it cannot be established, and a check that
 // cannot see the answer must not guess it.
 func TestVerifyFrontDoorPrecedenceIsInconclusiveWhenAnExactHostNamesNoNode(t *testing.T) {

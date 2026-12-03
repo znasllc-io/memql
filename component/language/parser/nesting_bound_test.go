@@ -87,7 +87,7 @@ func requireNestingRefusal(t *testing.T, err error, subject, remedy string) {
 }
 
 // The internal query form is what an SDK sends to Execute, what the HTTP
-// gateway builds from a POST body and what the MCP `query` argument carries,
+// gateway builds from a POST body and what the UTCP `query` argument carries,
 // and it is read by this grammar. Nesting far past the bound is refused in
 // about the time it takes to lex, which is what "refused while reading rather
 // than after" looks like from outside.

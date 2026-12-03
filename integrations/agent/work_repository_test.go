@@ -58,7 +58,7 @@ func TestOwnedWorkOffersShippedRepositoryToolsWithTheirRoleGates(t *testing.T) {
 				t.Fatalf("%s role %s: %v", name, role, err)
 			}
 		}
-		for _, refused := range []context.Context{ctx, memql.WithActingAgentRole(ctx, "operator"), memql.WithMCPHumanCaller(ctx, "owner")} {
+		for _, refused := range []context.Context{ctx, memql.WithActingAgentRole(ctx, "operator"), memql.WithUTCPHumanCaller(ctx, "owner")} {
 			if err := e.ToolCallRefusal(refused, tool); err == nil {
 				t.Fatalf("%s lost its declared role restriction", name)
 			}

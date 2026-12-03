@@ -62,7 +62,7 @@ builtin procedureMineCorpus {
 @executor("integration.procedure.step")
 builtin procedureStep {
   step  integer!  @description("The step's index into the procedure template's steps, as the lift rendered it.")
-  tool  string!   @description("The action the app took: exec, fs_write, fs_read, fetch or mcp.")
+  tool  string!   @description("The action the app took: exec, fs_write, fs_read, fetch or utcp.")
   args  object    @description("The action's arguments, every hole spelled as the goal input, constant or earlier result it stands for.")
 }
 

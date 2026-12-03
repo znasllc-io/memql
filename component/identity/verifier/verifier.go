@@ -117,7 +117,7 @@ func (v *Verifier) SetRoleTestVerifier(r RoleTestVerifier) { v.roleTests = r }
 //
 // ON THE VERIFIER, so that it is wired ONCE. Every place a node accepts a
 // person's token already holds this object -- the stream interceptor, the
-// HTTP middleware, the MCP endpoint, in-stream rotation -- and each asks it
+// HTTP middleware, the UTCP endpoint, in-stream rotation -- and each asks it
 // through CheckStanding. A check wired per seam is a check one seam can be
 // built without, which is what happened: the variant that compared the
 // revocation counter existed and no node installed it.

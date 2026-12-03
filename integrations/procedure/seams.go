@@ -45,7 +45,7 @@ type DispatchRequest struct {
 	RunId          string
 	StepKey        string
 	IdempotencyKey string
-	// Tool is the recorded action: exec, fs_write, fs_read, fetch, mcp.
+	// Tool is the recorded action: exec, fs_write, fs_read, fetch, utcp.
 	Tool string
 	// Args are the step's arguments in the APP's own spelling (Claude
 	// Code's {command} / {file_path, content} / {file_path, old_string,

@@ -192,7 +192,7 @@ logic listFoldersSorted, line 6: `sort(...)` is not a function or a predicate kn
 
 If you put a directive inside a function body, the entire engine
 refuses to start. The primary node crashes. Agent / planner / workbench
-/ mcp / edge can't attach. Whole cluster bricked.
+/ utcp / edge can't attach. Whole cluster bricked.
 
 **Wrong:**
 
@@ -725,7 +725,7 @@ writer / reader** -- five values, as returned by `AllRoles()` in
 
 `developer` is **live**, not legacy: it is engineering power rather
 than admin power (authoring, inline DSL, deploy / cut-version, but no
-user management -- MCP epic #1529). An earlier revision of this
+user management -- UTCP epic #1529). An earlier revision of this
 section listed it among the retired values; `migrateRole` does not
 touch it.
 
@@ -3615,13 +3615,13 @@ actor themselves.
 
 ### On a tool: two axes, never one list (memql#5438)
 
-A tool is called by an AGENT or by a PERSON over MCP, and asks one question of
+A tool is called by an AGENT or by a PERSON over UTCP, and asks one question of
 each. `@requiresAgentRole("assistant", ...)` asks which agent is calling -- the
 acting agent's `v1:agents:agent.role`, validated at load against that concept's
 own enum, so a roleSlug such as `system-planner` is refused rather than
 admitting no agent. `@requiresRank("<role>")` asks how senior the person the
-call is for is: the user over MCP, or the user an agent acts for. A person over
-MCP is never an agent kind. `@allowedRoles(...)` answered both questions with
+call is for is: the user over UTCP, or the user an agent acts for. A person over
+UTCP is never an agent kind. `@allowedRoles(...)` answered both questions with
 one string whose meaning depended on the path a call arrived by; it is
 deprecated, and `memqlmigrate --rewrite=allowed-roles` carries each list to the
 annotation that says what it meant.

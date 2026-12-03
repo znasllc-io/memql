@@ -735,7 +735,7 @@ func TestSitePublishStatementsResolve(t *testing.T) {
 // TestSitePublishArgumentsAreDeclared is the other direction of memql#3626's
 // "declared and used, in both directions" rule at the Go call boundary.
 // Resolution does not cover it: validateFunctionArgs iterates DECLARED fields
-// and rejectUnknownArgs is gated behind the MCP boundary, so an argument this
+// and rejectUnknownArgs is gated behind the UTCP boundary, so an argument this
 // package invents is silently DISCARDED -- the write believes it wrote a
 // field, the reader believes the same, and the row never receives it.
 func TestSitePublishArgumentsAreDeclared(t *testing.T) {

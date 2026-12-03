@@ -43,7 +43,7 @@ COPY component/language/go.* ./component/language/
 COPY component/language/annotations/go.* ./component/language/annotations/
 COPY component/language/ast/go.* ./component/language/ast/
 COPY component/language/dslclause/go.* ./component/language/dslclause/
-COPY component/mcp/go.* ./component/mcp/
+COPY component/utcp/go.* ./component/utcp/
 COPY component/memql/go.* ./component/memql/
 COPY component/metadata/go.* ./component/metadata/
 COPY component/metrics/go.* ./component/metrics/

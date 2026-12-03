@@ -104,7 +104,7 @@ var validCapabilityNamespaces = map[string]bool{
 	"shell":       true,
 	"http":        true,
 	"integration": true,
-	"mcp":         true,
+	"utcp":         true,
 }
 
 // singular maps a construct-file base name (the `<kind>s` segment) to the
@@ -404,7 +404,7 @@ func ConstructFindings(kind, name, text string, useKinds map[string]string, side
 			// the check -- the loader enforces resolution loudly.
 			verb := caps[0][1]
 			if ns, known := capabilityNamespaces(text)[verb]; known && !validCapabilityNamespaces[ns] {
-				add("action-capability-namespace", fmt.Sprintf("capability %q resolves to namespace %q, not in the vocabulary -- one of fs.* / shell.* / http.* / integration.* / mcp.* (ADR Decision 4)", verb, ns))
+				add("action-capability-namespace", fmt.Sprintf("capability %q resolves to namespace %q, not in the vocabulary -- one of fs.* / shell.* / http.* / integration.* / utcp.* (ADR Decision 4)", verb, ns))
 			}
 		default:
 			add("action-one-capability", fmt.Sprintf("declares %d capability calls -- an action performs exactly one (ADR Decision 3); compose multiples in an automation", len(caps)))

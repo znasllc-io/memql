@@ -112,15 +112,6 @@ func canonicalJSON(v any) ([]byte, error) {
 	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
 }
 
-// blocksValue reduces MCP-style content blocks to what they carry: ONE
-// text block is its text, and anything else stays the blocks.
-//
-// This is what makes one MCP call digest the same from both apps. Claude
-// Code hands the model the server's blocks as the tool result, and the
-// Codex app-server hands back the same blocks inside a result object --
-// recorded from each on 2026-09-13, [{"type":"text","text":"echo: ping"}]
-// both times. Several text blocks are NOT joined: ["a","b"] and ["ab"]
-// are different results, and a join would make them one.
 func blocksValue(v any) any {
 	blocks, ok := v.([]any)
 	if !ok || len(blocks) != 1 {
@@ -132,34 +123,6 @@ func blocksValue(v any) any {
 	}
 	if text, ok := block["text"].(string); ok {
 		return text
-	}
-	return v
-}
-
-// mcpResultValue reduces an MCP CallToolResult to its value.
-//
-// The single text block wins over structuredContent. The MCP
-// specification asks a server that returns structured content to return
-// its serialised JSON as a text block too, and Claude Code shows the
-// model only the blocks -- so preferring the text is what keeps a call
-// through Codex digesting the same as the same call through Claude Code.
-// The structured content stands in only when there is no single text.
-func mcpResultValue(v any) any {
-	obj, ok := v.(map[string]any)
-	if !ok {
-		return blocksValue(v)
-	}
-	content, hasContent := obj["content"]
-	if hasContent {
-		if text, ok := blocksValue(content).(string); ok {
-			return text
-		}
-	}
-	if structured, ok := obj["structuredContent"]; ok && structured != nil {
-		return structured
-	}
-	if hasContent {
-		return content
 	}
 	return v
 }

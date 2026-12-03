@@ -357,7 +357,7 @@ func capturingLogger(buf *bytes.Buffer) *slog.Logger {
 // #2380: a Go emitter passes typed slices; the array contract must admit
 // []string (the cockpit deploy command's engineNodeTypes default).
 func TestArgTypeMatches_TypedStringSlice(t *testing.T) {
-	if !argTypeMatches([]string{"identity", "mcp"}, "array") {
+	if !argTypeMatches([]string{"identity", "utcp"}, "array") {
 		t.Fatal("[]string must satisfy the array contract")
 	}
 }

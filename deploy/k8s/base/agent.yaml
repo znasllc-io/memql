@@ -218,9 +218,8 @@ spec:
   type: ClusterIP
   # Sticky holder for WorkerService streams (2 replicas). Without this a
   # cockpit reconnect after drain/roll can hop the other agent pod and flap
-  # connectedNodeId. ClientIP matches gRPC-go (no cookie jar); MCP's cookie
-  # affinity remains the prior art for HTTP session heads. timeoutSeconds is
-  # hours so a quiet registration keeps its hash between heartbeats.
+  # connectedNodeId. gRPC-go reconnects with the same client address. A long
+  # timeout keeps a quiet registration on the same agent between heartbeats.
   sessionAffinity: ClientIP
   sessionAffinityConfig:
     clientIP:

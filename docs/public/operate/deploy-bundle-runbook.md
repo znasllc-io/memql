@@ -85,7 +85,7 @@ rollback -- ran as the automation's statements, each one a journaled step, and
 the `v1:cluster:deployment` timeline
 in the target database was the record of evidence.
 
-Scope: engine mesh ONLY (identity / agent / planner / workbench / mcp /
+Scope: engine mesh ONLY (identity / agent / planner / workbench / utcp /
 edge). A downstream product stack (carrier bff + SPA) deploys from its own
 repo's release track -- see
 [downstream-stacks.md](downstream-stacks.md).

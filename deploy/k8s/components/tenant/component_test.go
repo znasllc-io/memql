@@ -106,7 +106,7 @@ func renderExample(t *testing.T, name string) (replicas map[string]int, dbInstan
 // count in each preset fails this test instead of silently inheriting base's
 // number into a tier that never priced it.
 var meshNodes = []string{
-	"identity", "bff", "agent", "planner", "workbench", "mcp", "edge",
+	"identity", "bff", "agent", "planner", "workbench", "utcp", "edge",
 }
 
 // TestTierPresetsMatchTheirDocumentedShape asserts the tier table in README.md,

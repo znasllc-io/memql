@@ -5,7 +5,7 @@ export function runtimeConfigPathFor(baseUrl: string): string {
   return mount + CONFIG_FILE;
 }
 
-export const runtimeConfigPath = runtimeConfigPathFor(import.meta.env.BASE_URL);
+export const runtimeConfigPath = runtimeConfigPathFor(import.meta.env.VITE_OS_API_BASE || import.meta.env.BASE_URL);
 
 export interface OsRuntimeConfig {
   identityUrl: string;

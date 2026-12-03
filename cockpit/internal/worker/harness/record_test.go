@@ -45,7 +45,7 @@ func TestActionWireContract(t *testing.T) {
 		ID: "toolu_1", ParentID: "toolu_0", Tool: ActionExec, AppTool: "Bash",
 		Args: json.RawMessage(`{"command":"ls"}`), ArgsDigest: Digest([]byte(`{"command":"ls"}`)),
 		ArgsOmitted: ArgsTooLarge, Cwd: "/w", Command: "ls",
-		MCP: &MCPTarget{Server: "memql", Tool: "query"}, URL: "https://example.com", Query: "q",
+		UTCP: &UTCPTarget{Server: "memql", Tool: "query"}, URL: "https://example.com", Query: "q",
 		ExitCode: &code, IsError: &failed, ResultType: "string", ResultDigest: Digest([]byte("x")),
 		Contents: []Content{{
 			Op: ContentWrite, Path: "/w/a.txt", Digest: Digest([]byte("hello")), Bytes: &size,
@@ -55,8 +55,8 @@ func TestActionWireContract(t *testing.T) {
 	}
 	want := []string{
 		"appTool", "args", "argsDigest", "argsOmitted", "command", "contents", "cwd", "exitCode", "id", "incomplete",
-		"isError", "mcp", "parentId", "query", "resultDigest", "resultType", "seq", "tool",
-		"turn", "type", "url", "v",
+		"isError", "parentId", "query", "resultDigest", "resultType", "seq", "tool",
+		"turn", "type", "url", "utcp", "v",
 	}
 	if got := jsonKeys(t, full); !reflect.DeepEqual(got, want) {
 		t.Errorf("Action keys = %v, want %v", got, want)
@@ -65,8 +65,8 @@ func TestActionWireContract(t *testing.T) {
 		[]string{"bytes", "data", "digest", "encoding", "omitted", "op", "path"}) {
 		t.Errorf("Content keys = %v", got)
 	}
-	if got := jsonKeys(t, *full.MCP); !reflect.DeepEqual(got, []string{"server", "tool"}) {
-		t.Errorf("MCPTarget keys = %v", got)
+	if got := jsonKeys(t, *full.UTCP); !reflect.DeepEqual(got, []string{"server", "tool"}) {
+		t.Errorf("UTCPTarget keys = %v", got)
 	}
 
 	// ABSENT MEANS ABSENT. A call that reported nothing optional carries
@@ -142,7 +142,7 @@ func TestFingerprintVariablesAreNamedByTheHarness(t *testing.T) {
 		}
 		return false
 	}
-	for _, word := range []string{HarnessClaudeHeadless, HarnessCodexAppServer, HarnessCodexMCP, ""} {
+	for _, word := range []string{HarnessClaudeHeadless, HarnessCodexAppServer, ""} {
 		names := FingerprintVariables(word)
 		for _, common := range []string{"PATH", "SHELL", "LANG", "LC_ALL", "TZ"} {
 			if !has(names, common) {
@@ -158,9 +158,9 @@ func TestFingerprintVariablesAreNamedByTheHarness(t *testing.T) {
 	}
 	// A copy every time: a caller that appends must not change the next
 	// session's list.
-	first := FingerprintVariables(HarnessCodexMCP)
+	first := FingerprintVariables(HarnessCodexAppServer)
 	first[0] = "MUTATED"
-	if FingerprintVariables(HarnessCodexMCP)[0] == "MUTATED" {
+	if FingerprintVariables(HarnessCodexAppServer)[0] == "MUTATED" {
 		t.Error("FingerprintVariables returned shared state")
 	}
 }
@@ -212,7 +212,7 @@ func TestRecordingNumbersDenselyAcrossTurnsInCompletionOrder(t *testing.T) {
 	b, okB := r.complete("b", nil)
 	a, okA := r.complete("a", nil)
 	r.startTurn()
-	r.begin(Action{ID: "c", Tool: ActionMCP})
+	r.begin(Action{ID: "c", Tool: ActionUTCP})
 	c, okC := r.complete("c", nil)
 	if !okA || !okB || !okC {
 		t.Fatal("a first completion was refused")
@@ -378,11 +378,11 @@ func TestMergeCallKeepsWhatTheEndLeftOut(t *testing.T) {
 	begun := Action{ID: "p", Tool: ActionFSWrite, AppTool: "patch_apply", Cwd: "/w",
 		Args:     json.RawMessage(`{"changes":{"/w/a":{"type":"add","content":"x"}}}`),
 		Contents: []Content{{Op: ContentWrite, Path: "/w/a"}}, Command: "c", Query: "q", URL: "u",
-		MCP: &MCPTarget{Server: "s", Tool: "t"}, ParentID: "root"}
+		UTCP: &UTCPTarget{Server: "s", Tool: "t"}, ParentID: "root"}
 	ended := Action{ID: "p", Tool: ActionFSWrite, Args: json.RawMessage("null")}
 	got := mergeCall(begun, ended)
 	if string(got.Args) != string(begun.Args) || len(got.Contents) != 1 || got.Cwd != "/w" ||
-		got.Command != "c" || got.Query != "q" || got.URL != "u" || got.MCP == nil ||
+		got.Command != "c" || got.Query != "q" || got.URL != "u" || got.UTCP == nil ||
 		got.ParentID != "root" || got.AppTool != "patch_apply" {
 		t.Errorf("merge lost what only the begin said: %+v", got)
 	}

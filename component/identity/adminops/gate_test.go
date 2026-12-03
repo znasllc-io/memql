@@ -211,14 +211,14 @@ var ownerAdminOperations = []gatedOp{
 	// cannot grant itself credentialed access" is exactly the refusal test
 	// below, driven with every role beneath the floor.
 	{"set_oauth_client_cors_origins", func(s *Service, ctx context.Context) Result {
-		return s.SetOAuthClientCORSOrigins(ctx, "mcp_selfregistered", []string{"https://evil.example"})
+		return s.SetOAuthClientCORSOrigins(ctx, "utcp_selfregistered", []string{"https://evil.example"})
 	}},
 	// The revoke direction is the same method with an empty list, and it is on
 	// the table separately because it audits under a different action name -- so
 	// a gate that held for the grant and leaked on the revoke would be invisible
 	// here otherwise.
 	{"revoke_oauth_client_cors_origins", func(s *Service, ctx context.Context) Result {
-		return s.SetOAuthClientCORSOrigins(ctx, "mcp_selfregistered", nil)
+		return s.SetOAuthClientCORSOrigins(ctx, "utcp_selfregistered", nil)
 	}},
 }
 

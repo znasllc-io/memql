@@ -6,7 +6,7 @@
 # cluster reconciles: same base, same cnpg-db shape, entry sizes, mesh 1.
 # Do not apply overlays/cloud to an entry install's resource group.
 #
-# mcp is first-class replicas 0 -- not an all-zeros digest, which was a
+# utcp is first-class replicas 0 -- not an all-zeros digest, which was a
 # fail-closed placeholder for a running pin.
 #
 # The generated front door lives in THIS directory (memql#4204).
@@ -75,7 +75,7 @@ patches:
           secretName: memql-wildcard-tls
 
   # Replica counts, STATED rather than inherited. Request-serving mesh
-  # nodes are 1; mcp is 0, not a leftover placeholder.
+  # nodes are 1; utcp is 0, not a leftover placeholder.
   - target: { kind: Deployment, name: identity }
     patch: |
       - { op: replace, path: /spec/replicas, value: 1 }
@@ -94,7 +94,7 @@ patches:
   - target: { kind: Deployment, name: edge }
     patch: |
       - { op: replace, path: /spec/replicas, value: 1 }
-  - target: { kind: Deployment, name: mcp }
+  - target: { kind: Deployment, name: utcp }
     patch: |
       - { op: replace, path: /spec/replicas, value: 0 }
 
@@ -121,7 +121,7 @@ patches:
   # is not approached.
   #
   # bff is deliberately absent: components/engine-bff already declares
-  # maxUnavailable 0 / maxSurge 1, and mcp is absent because a rollout of zero
+  # maxUnavailable 0 / maxSurge 1, and utcp is absent because a rollout of zero
   # replicas rolls nothing.
   #
   # THE SECOND HALF IS NOT OPTIONAL. `maxUnavailable: 0` is only honest if a
@@ -315,7 +315,7 @@ patches:
 
 images:
   # Engine pins from v0.19.6 (actions run 32514995614). overlays/cloud
-  # is untouched. MCP is omitted on purpose: replicas 0, so there is
+  # is untouched. UTCP is omitted on purpose: replicas 0, so there is
   # no running pin and no all-zeros digest (memql#4203).
   - name: memql-db
     newName: acrmemql.azurecr.io/memql-db

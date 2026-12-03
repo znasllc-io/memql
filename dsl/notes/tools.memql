@@ -12,7 +12,7 @@
 /// caller's own notes are returned.
 @handler(type="query", query="query notes()")
 @executionTime("fast")
-@mcp
+@utcp
 tool notesList {
   limit  integer  @default("50") @description("Advisory cap on how many notes to consider. The query returns the caller's notes; trim to this many in your reasoning.")
 }
@@ -21,7 +21,7 @@ tool notesList {
 /// fresh unique noteId. title and tags are optional; body is required.
 @handler(type="function", name="createNote")
 @executionTime("fast")
-@mcp
+@utcp
 tool notesCreate {
   noteId  string! @description("Fresh unique id for the new note, e.g. a UUID. The caller mints it so it can reference the created row immediately.")
   title   string    @description("Optional title / heading for the note.")
@@ -34,7 +34,7 @@ tool notesCreate {
 /// re-enforced server-side and updatedAt is re-stamped.
 @handler(type="query", query="mutation updateNote(noteId: args.noteId, payload: args.payload)")
 @executionTime("fast")
-@mcp
+@utcp
 tool notesUpdate {
   noteId   string! @description("Id of the note to update.")
   payload  object! @description("Full merged note payload with the changed fields applied (title, body, tags).")
@@ -45,7 +45,7 @@ tool notesUpdate {
 /// and substring-match the bodies in your reasoning.
 @handler(type="query", query="query notesByTag(tag: args.tag)")
 @executionTime("fast")
-@mcp
+@utcp
 tool notesSearch {
   tag  string! @description("Tag to search for. Returns the caller's notes that carry this tag.")
 }

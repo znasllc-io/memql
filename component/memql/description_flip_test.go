@@ -37,7 +37,7 @@ func loadFlipProbe(t *testing.T, doc, annot string) *Function {
 }
 
 // The engine Function.Description resolves precedence at the loader copy
-// site, so every registry consumer (functions()/tools, MCP descriptors,
+// site, so every registry consumer (functions()/tools, UTCP descriptors,
 // sense hover, function-tools) inherits in one place.
 func TestDescriptionFlip_FunctionPrecedence(t *testing.T) {
 	if fn := loadFlipProbe(t, "Doc channel.", "Annot channel."); fn.Description != "Doc channel." {

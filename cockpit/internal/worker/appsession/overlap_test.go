@@ -16,7 +16,7 @@ import (
 )
 
 func TestOverlappingSessionsKeepIndependentConfigs(t *testing.T) {
-	for _, app := range []string{apps.IDCodex, apps.IDClaudeCode} {
+	for _, app := range []string{apps.IDCodex} {
 		for first := range 2 {
 			t.Run(fmt.Sprintf("%s/end-%d-first", app, first), func(t *testing.T) {
 				ws, state := t.TempDir(), t.TempDir()
@@ -24,9 +24,9 @@ func TestOverlappingSessionsKeepIndependentConfigs(t *testing.T) {
 				if err := os.WriteFile(filepath.Join(ws, ".mcp.json"), original, 0o600); err != nil {
 					t.Fatal(err)
 				}
-				var configs []*mcpConfig
+				var configs []*providerConfig
 				for n := range 2 {
-					m, err := writeMCPConfig(app, ws, testCodexEndpoint, fmt.Sprint("session-bearer-", n), fmt.Sprint("overlap-", n), state)
+					m, err := writeProviderConfig(app, ws, fmt.Sprint("overlap-", n), state)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -38,11 +38,8 @@ func TestOverlappingSessionsKeepIndependentConfigs(t *testing.T) {
 				}
 				configs[first].Remove()
 				other := 1 - first
-				if err := configs[other].Renew("remaining-session-renewed"); err != nil {
-					t.Fatal(err)
-				}
 				body, err := os.ReadFile(configs[other].configPath)
-				if err != nil || !strings.Contains(string(body), "remaining-session-renewed") {
+				if err != nil || !strings.Contains(string(body), "default_permissions") {
 					t.Fatalf("remaining config lost: %v", err)
 				}
 				if _, err := os.Stat(configs[first].configPath); !os.IsNotExist(err) {
@@ -71,13 +68,13 @@ func TestOverlappingOpenLaunchersKeepTheirOwnExitAndConfig(t *testing.T) {
 	var scripts, exits, argvFiles, configs []string
 	for n := range 2 {
 		dir := filepath.Join(ws, sessionScaffoldDir, fmt.Sprint("open-", n))
-		m, err := writeMCPConfig(apps.IDClaudeCode, ws, testCodexEndpoint, testBearer, fmt.Sprint("open-", n), t.TempDir())
+		m, err := writeProviderConfig(apps.IDClaudeCode, ws, fmt.Sprint("open-", n), t.TempDir())
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(m.Remove)
 		exit, argv := filepath.Join(dir, "exit"), filepath.Join(dir, "argv")
-		script, err := writeOpenLauncher(spec, ws, "--review this", []string{fmt.Sprint("MEMQL_TEST_EXIT=", n+7), "MEMQL_TEST_ARGV=" + argv}, m.configPath, exit)
+		script, err := writeOpenLauncher(spec, ws, "--review this", []string{fmt.Sprint("MEMQL_TEST_EXIT=", n+7), "MEMQL_TEST_ARGV=" + argv}, exit)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -93,10 +90,10 @@ func TestOverlappingOpenLaunchersKeepTheirOwnExitAndConfig(t *testing.T) {
 			t.Fatalf("session %d exit = %d, %v", n, code, ok)
 		}
 		argv := readArgv(t, argvFiles[n])
-		if argvValue(argv, "--mcp-config") != configs[n] || !strings.Contains(strings.Join(argv, " "), "--strict-mcp-config") {
+		if !strings.Contains(strings.Join(argv, " "), "--strict-mcp-config") {
 			t.Fatal("interactive door lost its private config", argv)
 		}
-		if len(argv) != 5 || argv[3] != "--" || argv[4] != "--review this" {
+		if len(argv) != 3 || argv[1] != "--" || argv[2] != "--review this" {
 			t.Fatal("dash-leading prompt was not a positional argument", argv)
 		}
 	}

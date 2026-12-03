@@ -28,7 +28,7 @@ package conformance
 // sides (component/memql/expr_stored.go): not equal, not ordered, not a
 // member, not true, and counted by what it holds.
 //
-// REQUIRED since memql#5386: the `mcp-conformance` job sets
+// REQUIRED since memql#5386: the `utcp-conformance` job sets
 // MEMQL_DIFFERENTIAL_REQUIRED=1, and under it EVERY disagreement is a test
 // error -- not just the first, so a divergence's width is readable from one
 // run. Unset (a local run, a developer machine), a disagreement is logged on a
@@ -38,14 +38,14 @@ package conformance
 // refusals -- but the lane counts them, and fails when it compared nothing at
 // all.
 //
-// WHERE IT RUNS. The `mcp-conformance` job of .github/workflows/ci.yml runs
+// WHERE IT RUNS. The `utcp-conformance` job of .github/workflows/ci.yml runs
 // `go test -count=1 -timeout=600s -v ./test/conformance/...` against a
 // TimescaleDB service container with MEMQL_DATABASE_DSN pointing at it, so
 // this lane runs there on every change to the Go tree, the DSL tree or the
 // corpus. That job is one of ci-required's needs, and
 // scripts/ci/differential_lane_required_test.go holds both halves -- the env
 // flag and the membership -- because each fails open on its own. Locally it
-// reaches Postgres the way the MCP dimensions beside it do (tryDB,
+// reaches Postgres the way the UTCP dimensions beside it do (tryDB,
 // harness_test.go); without one it skips, and MEMQL_REQUIRE_DB=1 turns the
 // skip into a failure.
 
@@ -221,7 +221,7 @@ func TestDifferentialLane(t *testing.T) {
 		if os.Getenv("MEMQL_REQUIRE_DB") == "1" {
 			t.Fatal("the differential lane needs Postgres, and MEMQL_REQUIRE_DB=1 makes its absence a failure")
 		}
-		t.Skip("the differential lane needs Postgres (MEMQL_DATABASE_DSN); it runs in the CI mcp-conformance job")
+		t.Skip("the differential lane needs Postgres (MEMQL_DATABASE_DSN); it runs in the CI utcp-conformance job")
 	}
 	lane := fmt.Sprintf("dl%d", time.Now().UnixNano())
 	t.Cleanup(func() {

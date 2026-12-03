@@ -55,11 +55,11 @@ const (
 	// KindAutomationStepFailed is emitted when an automation step fails.
 	KindAutomationStepFailed
 
-	// KindToolCalled is emitted when an MCP tool is invoked.
+	// KindToolCalled is emitted when an UTCP tool is invoked.
 	KindToolCalled
-	// KindToolCompleted is emitted when an MCP tool execution succeeds.
+	// KindToolCompleted is emitted when an UTCP tool execution succeeds.
 	KindToolCompleted
-	// KindToolFailed is emitted when an MCP tool execution fails.
+	// KindToolFailed is emitted when an UTCP tool execution fails.
 	KindToolFailed
 
 	// Cluster node events
@@ -344,7 +344,7 @@ const (
 	// authoring.promote.*, and the same zero automation side effects.
 	TopicProvidersReload = "providers.reload"
 
-	// MCP Tool events
+	// UTCP Tool events
 	TopicToolCalled    = "tool.called"
 	TopicToolCompleted = "tool.completed"
 	TopicToolFailed    = "tool.failed"

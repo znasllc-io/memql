@@ -57,7 +57,7 @@ func TestAuthorize_ValidParams_RendersConsentPage(t *testing.T) {
 		"code_challenge":        validChallenge,
 		"code_challenge_method": "S256",
 		"scope":                 "openid",
-		"resource":              "https://mcp.example.com",
+		"resource":              "https://utcp.example.com",
 	}), nil)
 
 	s.handleAuthorize(rec, req)

@@ -7864,7 +7864,7 @@ func OidcIdentityBySubjectBuild(args OidcIdentityBySubjectArgs) string {
 }
 
 // OpenAppSessions -- Every app session nobody is holding, for the sweep that closes them.
-// TWO CUTOFFS, and they are not the pull sweep's two. A live row is judged by heartbeatAt, which the replica HOLDING the session re-writes every couple of seconds from the drain's flush -- so one stale heartbeat is the evidence that the holder has gone, whatever else still writes the row. The MCP node's step allocation and an app's `submit` write it too, from a different replica, and deliberately leave heartbeatAt alone: an app that keeps calling MemQL after the replica running its session died is exactly the orphan this finds. A registration's hold is NOT a usable signal: after a pod restart the machine re-registers on another replica within seconds, while the session the dead pod was running is orphaned for good.
+// TWO CUTOFFS, and they are not the pull sweep's two. A live row is judged by heartbeatAt, which the replica HOLDING the session re-writes every couple of seconds from the drain's flush -- so one stale heartbeat is the evidence that the holder has gone, whatever else still writes the row. The UTCP node's step allocation and an app's `submit` write it too, from a different replica, and deliberately leave heartbeatAt alone: an app that keeps calling MemQL after the replica running its session died is exactly the orphan this finds. A registration's hold is NOT a usable signal: after a pod restart the machine re-registers on another replica within seconds, while the session the dead pod was running is orphaned for good.
 // startedAt is the BACKSTOP. A session started longer ago than any session may run -- the credential lifetime plus a grace -- is over, whatever its heartbeat says; and it is the only judgment available for a row written before heartbeatAt existed.
 // It reads under `actor.isClusterOwner == true` for the reason openModelPulls states at length -- its only caller is a cron under the cluster's MAINTENANCE PRINCIPAL, and writing the conjunct is what makes the failure loud: strip the principal and this returns zero rows, and the filter says why.
 //
@@ -10200,7 +10200,7 @@ func ScheduledSendJobsBuild(args ScheduledSendJobsArgs) string {
 
 // SearchUsers -- Search users, optionally gated by active status. Omit `active` to list active and deactivated users alike; pass true to return only active users or false for only deactivated ones. Developer-or-above only. Backs the searchUsers tool.
 // memql#2883: the `args.active == nil || ...` guard folds away when the arg is unset (authoring rules), so before this gate `searchUsers()` with no arguments applied no predicate at all and returned every user in the cluster in userFull -- every @pii field plus the cluster-wide auth role. It is also on the agent tool surface (dsl/memql/tools.memql), so a prompt-injected or over-eager agent could pull the whole user table.
-// A ROLE GATE rather than @serverOnly, because unlike its three siblings this one has a genuine client caller: the MCP tool. Gating by origin would delete the tool; gating by role keeps it working for the administrators it was built for.
+// A ROLE GATE rather than @serverOnly, because unlike its three siblings this one has a genuine client caller: the UTCP tool. Gating by origin would delete the tool; gating by role keeps it working for the administrators it was built for.
 // WIDENED FROM owner-or-admin to developer-and-above (memql#4917), which restores what the capability catalog already said: dsl/rbac/seeds.memql grants developer `read` on `principal`, described as "see the user list; no management". The narrower gate contradicted that seed -- and once developers could invite people (auth.CanAdmitPeople) they would have been inviting them into a cluster whose roster they could not see.
 // A FLOOR RATHER THAN A GRANT (epic memql#5166). This is `@requiresRank("developer")` and not `@requiresCapability("read", "principal")`, and the two are genuinely different questions here: the read is bounded by "who works on this cluster", which is a rung, rather than by a permission a role was given. The three credential-adjacent siblings below go the other way, because what excludes a developer from those is a GRANT it does not hold.
 // It replaced the `requiresDeveloperOrAbove` spec, which could not see a custom role at all -- `actor.role == "developer" || actor.role == "admin" || actor.role == "owner"` is false for a rank-350 role a cluster authored for itself, whatever that role holds.
@@ -15938,7 +15938,7 @@ func WorkContinuationForOwnerRunBuild(args WorkContinuationForOwnerRunArgs) stri
 	return b.String()
 }
 
-// WorkDelegatedSourcesForOwnerRun -- Executed app/MCP receipts are source evidence, never resumable agent state.
+// WorkDelegatedSourcesForOwnerRun -- Executed app/UTCP receipts are source evidence, never resumable agent state.
 //
 // Bound concept: v1:work:observation (machine-readable: BoundConcepts["workDelegatedSourcesForOwnerRun"] in generated_concepts.go).
 type WorkDelegatedSourcesForOwnerRunArgs struct {

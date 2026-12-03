@@ -3,7 +3,7 @@ package web
 // Tests for the SSO-aware /authorize path (memql#1556).
 //
 // The real staging failure: a signed-in cluster owner connecting the
-// claude.ai MCP connector hit GET /authorize, which (before the fix) was
+// claude.ai UTCP connector hit GET /authorize, which (before the fix) was
 // the ONLY pre-auth GET surface NOT wrapped with preAuth
 // (redirectIfAuthenticated). So instead of the SSO short-circuit it
 // rendered the email/login form; the owner then went through the

@@ -1630,9 +1630,9 @@ type ActionCallArg struct {
 //
 // A capability is declared like a typed, side-effect-classified builtin
 // with NO body -- it is SURFACE-BACKED: the implementation is supplied
-// by the runtime surface (fs / shell / http / integration / mcp), not
+// by the runtime surface (fs / shell / http / integration / utcp), not
 // the DSL. Its Name is namespaced/dotted (`integration.github.tagRelease`,
-// `fs.readFile`, `shell.script`, `http.get`, `mcp.<tool>`).
+// `fs.readFile`, `shell.script`, `http.get`, `utcp.<tool>`).
 //
 // The `@sideEffect("read"|"write"|"exec")` annotation -- the UNSPOOFABLE
 // side-effect classification -- lives HERE (ADR §7): an authored or
@@ -1969,7 +1969,7 @@ type ToolDecl struct {
 	RequiresAgentRole    []string // @requiresAgentRole("assistant", ...) -- the acting agent's role must be one of these; empty = any caller
 	RequiresRank         string   // @requiresRank("<role>") -- the person the call is for must hold this role or one ranked above it
 	Scopes               []string // @scopes("operator", ...) -- caller must hold a superset
-	MCPExposed           bool     // @mcp flag -- opt this tool into the curated MCP connector surface (memql#1596)
+	UTCPExposed           bool     // @utcp flag -- opt this tool into the curated UTCP connector surface (memql#1596)
 	Disabled             bool     // @disabled flag -- the loader skips registration (#2606)
 
 	// Fields populates the tool's input schema.

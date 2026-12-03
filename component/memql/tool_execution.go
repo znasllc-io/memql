@@ -554,11 +554,11 @@ func formatToolValidationError(toolName string, msg string) error {
 // ExecuteTool executes a tool definition with the provided arguments.
 // This is the shared execution path for internal callers (cognition) and gRPC.
 //
-// Tools are called by an AGENT or by an authenticated PERSON OVER MCP, and
+// Tools are called by an AGENT or by an authenticated PERSON OVER UTCP, and
 // by nothing else (memql#5438). Every entry point that reaches this function
 // MUST say which: an agent's loop stamps the acting agent's role
-// (WithActingAgentRole), the MCP surface stamps the person
-// (WithMCPHumanCaller). Callers that need to do other work at the engine
+// (WithActingAgentRole), the UTCP surface stamps the person
+// (WithUTCPHumanCaller). Callers that need to do other work at the engine
 // layer should use queries, mutations, or integration capabilities directly
 // -- not tools. The boundary keeps "tools" meaningful as the orchestration
 // surface agents reason about, and it is what makes the tool gates
@@ -585,7 +585,7 @@ func (e *MemQLEngine) ExecuteTool(ctx context.Context, tool *Tool, args map[stri
 	args = applyToolDefaults(ctx, tool, args, common.ToolDefaultsFromContext(ctx))
 
 	// Universal caller enforcement (tool_gate.go). The call must come from an
-	// agent or an authenticated person over MCP, and pass the tool's gates:
+	// agent or an authenticated person over UTCP, and pass the tool's gates:
 	// @requiresAgentRole against the acting agent, @requiresRank against the
 	// person the call is for, and the deprecated @allowedRoles against the one
 	// role string it has always compared.
@@ -864,7 +864,7 @@ func prepareGoalWebhook(ctx context.Context, toolName string, handler *ToolHandl
 // targets an internal endpoint (loopback / link-local incl. cloud metadata /
 // private / mDNS) -- even when NO allowlist is configured, so the webhook tool
 // can't be used to pivot to internal services once the engine is network-
-// exposed (the MCP node, memql#1561). With no allowlist, remaining public hosts
+// exposed (the UTCP node, memql#1561). With no allowlist, remaining public hosts
 // are permitted; with an allowlist, a non-allowlisted public host is rejected.
 func (e *MemQLEngine) validateWebhookHost(rawURL string) error {
 	parsed, err := url.Parse(rawURL)

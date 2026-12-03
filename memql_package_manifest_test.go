@@ -361,9 +361,9 @@ func TestEngineManifestCompilesForEveryOpening(t *testing.T) {
 	pullRequestStages := []string{manifestStageChecks, "cockpit", "delivery-artifacts", "vulnerabilities", "secrets-current", manifestStageTests, manifestStageGates, "installer-smoke", "dependency-proposal", "dependency-proposal-write"}
 	every := []string{manifestStepGoChecks, manifestStepPathRouting,
 		manifestStepGoTests, manifestStepDBTests, manifestStepFuzz, manifestStepOSChecks,
-		"sdk-ts-typecheck", "viewkit-checks", "mcp-conformance", "proving"}
+		"sdk-ts-typecheck", "viewkit-checks", "utcp-conformance", "proving"}
 	always := []string{manifestStepGoChecks, manifestStepPathRouting, manifestStepFuzz,
-		"sdk-ts-typecheck", "viewkit-checks", "mcp-conformance", "proving"}
+		"sdk-ts-typecheck", "viewkit-checks", "utcp-conformance", "proving"}
 	openings := []struct {
 		name    string
 		event   pipelines.Event

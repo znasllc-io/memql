@@ -351,8 +351,6 @@ func TestCollectProduced_BoundedArchiveEntries(t *testing.T) {
 	}
 }
 
-// TestCollectProduced_IgnoresSessionScaffolding: the MCP config, the
-// launcher and the transcript are not the run's output.
 func TestCollectProduced_IgnoresSessionScaffolding(t *testing.T) {
 	ws := t.TempDir()
 	before := snapshotWorkspace(ws)
