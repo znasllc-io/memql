@@ -5,6 +5,10 @@ export interface Camera {
   scale: number;
 }
 export interface Terrain {
+  group?: string;
+  region?: string;
+  order?: number;
+  outline?: boolean;
   key: string;
   hiveKind: "cell" | "comb";
   status: number;
@@ -27,6 +31,7 @@ export interface Frame {
 }
 export function graphics(canvas: HTMLCanvasElement): {
   maxSurfaceSize: number;
+  highlightHive(groupIndex: number): void;
   moveHive(camera: Camera, angle: number, elevation: number): void;
   draw(state: Frame, glyphs: HTMLCanvasElement): void;
   dispose(): void;

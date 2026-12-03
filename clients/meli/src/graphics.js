@@ -142,7 +142,8 @@ void main(){
     previousTerrain = null,
     start = 0;
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
-  let state;
+  let state,
+    highlighted = 0;
   let markLift = 0;
   const stopMark = sporadicMark(
     (amount) => {
@@ -185,7 +186,9 @@ void main(){
       gl.depthFunc(gl.LEQUAL);
       gl.enable(gl.POLYGON_OFFSET_FILL);
       gl.polygonOffset(1, 1);
-      const progress = reduced.matches ? 1 : Math.min(1, (now - start) / 350);
+      // Time navigation reuses the same comb. Its outlines and work cells
+      // should already be legible on the first frame of the selected period.
+      const progress = state.hive || reduced.matches ? 1 : Math.min(1, (now - start) / 350);
       surface.draw(
         state.camera,
         angle,
@@ -193,6 +196,7 @@ void main(){
         rect,
         state,
         Math.max(0, progress),
+        highlighted,
       );
       gl.disable(gl.SCISSOR_TEST);
       transition = progress < 1;
@@ -249,6 +253,11 @@ void main(){
   reduced.addEventListener("change", repaint);
   return {
     maxSurfaceSize,
+    highlightHive(groupIndex) {
+      if (highlighted === groupIndex) return;
+      highlighted = groupIndex;
+      repaint();
+    },
     moveHive(camera, angle, elevation) {
       if (!state) return;
       state = { ...state, camera, angle, elevation };
@@ -263,6 +272,7 @@ void main(){
         next.hive !== previousLayout ||
         (!next.hive && next.terrain !== previousTerrain)
       ) {
+        highlighted = 0;
         previousLayout = next.hive;
         previousTerrain = next.terrain;
         surface.upload(next.hive ?? layoutHive(next.terrain));

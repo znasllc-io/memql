@@ -1,5 +1,5 @@
 import {
-  projectHive,
+  hiveElevation,
   hiveProjection,
   projectedBounds,
   type HiveLayout,
@@ -7,39 +7,56 @@ import {
 import type { Camera } from "./graphics.js";
 export const hiveAngle = -0.14;
 
+function emptyBounds() {
+  return { left: Infinity, right: -Infinity, top: Infinity, bottom: -Infinity };
+}
+type Extent = ReturnType<typeof emptyBounds>;
 const frames = new WeakMap<
   HiveLayout,
-  { left: number; right: number; bottom: number; top: number }
+  { angle: number; elevation: number; all: Extent; active: Extent }
 >();
-function boundsOf(layout: HiveLayout) {
+
+function include(
+  bounds: Extent,
+  left: number,
+  right: number,
+  top: number,
+  bottom: number,
+) {
+  bounds.left = Math.min(bounds.left, left);
+  bounds.right = Math.max(bounds.right, right);
+  bounds.top = Math.min(bounds.top, top);
+  bounds.bottom = Math.max(bounds.bottom, bottom);
+}
+
+function boundsOf(layout: HiveLayout, angle: number, elevation: number) {
   let saved = frames.get(layout);
-  if (saved) return saved;
-  let left = Infinity,
-    right = -Infinity,
-    top = Infinity,
-    bottom = -Infinity;
+  if (saved?.angle === angle && saved.elevation === elevation) return saved;
+  const all = emptyBounds(),
+    active = emptyBounds();
   const camera = { centerX: 0, centerY: 0, scale: 1 };
+  const project = hiveProjection(camera, angle, elevation);
   if (layout.cells.length <= 64) {
-    // Tight framing matters when only one comb is on screen.
-    for (const cell of projectHive(layout, camera, hiveAngle).cells) {
-      for (const p of [...cell.polygon, ...cell.base]) {
-        left = Math.min(left, p.x);
-        right = Math.max(right, p.x);
-        top = Math.min(top, p.y);
-        bottom = Math.max(bottom, p.y);
+    for (const cell of layout.cells) {
+      for (const vertex of [...cell.top, ...cell.base]) {
+        const p = project(...vertex);
+        include(all, p.x, p.x, p.y, p.y);
+        if (!cell.outline) include(active, p.x, p.x, p.y, p.y);
       }
     }
   } else {
-    const project = hiveProjection(camera, hiveAngle);
     for (const tile of layout.tiles) {
       const b = projectedBounds(tile.bounds, project);
-      left = Math.min(left, b.left);
-      right = Math.max(right, b.right);
-      top = Math.min(top, b.top);
-      bottom = Math.max(bottom, b.bottom);
+      include(all, b.left, b.right, b.top, b.bottom);
+      if (!tile.outline) include(active, b.left, b.right, b.top, b.bottom);
     }
   }
-  saved = { left, right, top, bottom };
+  saved = {
+    angle,
+    elevation,
+    all,
+    active: Number.isFinite(active.left) ? active : all,
+  };
   frames.set(layout, saved);
   return saved;
 }
@@ -50,6 +67,8 @@ export function fitHive(
   y: number,
   width: number,
   height: number,
+  angle = hiveAngle,
+  elevation = hiveElevation,
 ): Camera {
   const centered = {
     centerX: x + width / 2,
@@ -57,7 +76,10 @@ export function fitHive(
     scale: 1,
   };
   if (!layout.cells.length) return centered;
-  const { left, right, top, bottom } = boundsOf(layout);
+  const {
+    all: { left, right, top, bottom },
+    active,
+  } = boundsOf(layout, angle, elevation);
   const scale = Math.max(
     1,
     Math.min(
@@ -65,9 +87,21 @@ export function fitHive(
       height / Math.max(0.15, bottom - top),
     ),
   );
+  // Use the spare space on either axis to center the selected period while
+  // keeping the outline of the entire account in the viewport.
+  const center = (desired: number, low: number, high: number) =>
+    Math.max(low, Math.min(high, desired));
   return {
-    centerX: centered.centerX - ((left + right) * scale) / 2,
-    centerY: centered.centerY - ((top + bottom) * scale) / 2,
+    centerX: center(
+      centered.centerX - ((active.left + active.right) * scale) / 2,
+      x - left * scale,
+      x + width - right * scale,
+    ),
+    centerY: center(
+      centered.centerY - ((active.top + active.bottom) * scale) / 2,
+      y - top * scale,
+      y + height - bottom * scale,
+    ),
     scale,
   };
 }

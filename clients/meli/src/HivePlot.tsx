@@ -13,12 +13,14 @@ export function HivePlot({
   camera,
   pan,
   pick,
+  clear,
   open,
 }: {
   plot: Plot;
   camera: HiveCamera;
   pan: boolean;
   pick: (p: Point) => boolean;
+  clear: () => void;
   open: (p: Point) => void;
 }) {
   const node = useRef<HTMLDivElement>(null),
@@ -36,6 +38,7 @@ export function HivePlot({
     const wheel = (e: WheelEvent) => {
       e.preventDefault();
       e.stopPropagation();
+      clear();
       const bounds = el.getBoundingClientRect();
       const factor =
         e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? bounds.height : 1;
@@ -63,6 +66,7 @@ export function HivePlot({
     const safariPinch = (event: Event) => {
       event.preventDefault();
       if (contacts.current.size) return;
+      clear();
       const { scale, clientX, clientY } = event as Event & {
         scale: number;
         clientX: number;
@@ -91,7 +95,7 @@ export function HivePlot({
       el.removeEventListener("gesturestart", safariPinch);
       el.removeEventListener("gesturechange", safariPinch);
     };
-  }, [camera, plot]);
+  }, [camera, plot, clear]);
   const end = (e: PointerEvent<HTMLDivElement>, cancel: boolean) => {
     const contactsNow = contacts.current,
       touch = contactsNow.get(e.pointerId);
@@ -106,9 +110,16 @@ export function HivePlot({
       open(point);
     contactsNow.delete(e.pointerId);
     if (!contactsNow.size) {
+      const hover =
+        !cancel &&
+        e.pointerType === "mouse" &&
+        point.x >= plot.x &&
+        point.x <= plot.x + plot.w &&
+        point.y >= plot.y &&
+        point.y <= plot.y + plot.h;
+      if (!hover) clear();
       dragged.current = false;
-      e.currentTarget.style.cursor =
-        e.pointerType === "mouse" && pick(point) ? "pointer" : "grab";
+      e.currentTarget.style.cursor = hover && pick(point) ? "pointer" : "grab";
     }
   };
   return (
@@ -120,9 +131,16 @@ export function HivePlot({
       aria-label="3D Hive camera"
       aria-description="Drag to orbit. Shift-drag or use two fingers to pan. Scroll or pinch to zoom. Use arrow keys to orbit, Shift and arrows to pan, plus and minus to zoom, and Home to fit the Hive."
       style={{ left: plot.x, top: plot.y, width: plot.w, height: plot.h }}
+      onBlur={(e) => {
+        delete e.currentTarget.dataset.pointerFocus;
+        clear();
+      }}
+      onPointerLeave={clear}
       onContextMenu={(e) => e.preventDefault()}
       onPointerDown={(e) => {
         if (e.button < 0 || e.button > 2) return;
+        e.preventDefault();
+        e.currentTarget.dataset.pointerFocus = "true";
         e.currentTarget.focus({ preventScroll: true });
         const point = at(e),
           points = contacts.current;
@@ -132,7 +150,10 @@ export function HivePlot({
           at: point,
           pan: pan || e.shiftKey || e.button !== 0,
         });
-        if (points.size > 1) dragged.current = true;
+        if (points.size > 1) {
+          dragged.current = true;
+          clear();
+        } else if (e.pointerType === "touch") pick(point);
         e.currentTarget.setPointerCapture(e.pointerId);
       }}
       onPointerMove={(e) => {
@@ -145,6 +166,7 @@ export function HivePlot({
           return;
         }
         if (!dragged.current && span(next, contact.origin) < 6) return;
+        if (!dragged.current) clear();
         dragged.current = true;
         e.currentTarget.style.cursor = "grabbing";
         const old = contact.at;
@@ -169,6 +191,7 @@ export function HivePlot({
       onPointerCancel={(e) => end(e, true)}
       onLostPointerCapture={(e) => end(e, true)}
       onKeyDown={(e) => {
+        delete e.currentTarget.dataset.pointerFocus;
         if (e.metaKey || e.ctrlKey || e.altKey) return;
         const step = 26;
         const delta = {
@@ -184,6 +207,7 @@ export function HivePlot({
         else if (e.key === "-" || e.key === "_") camera.zoom(0.8);
         else if (e.key === "Home" || e.key === "0") camera.reset();
         else return;
+        clear();
         e.preventDefault();
         e.stopPropagation();
       }}

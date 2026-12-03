@@ -22,11 +22,49 @@ function slotsFor(count, seed) {
         (1 +
           0.11 * Math.cos(3 * angle + seed) +
           0.07 * Math.sin(2 * angle + seed * 0.04));
-      slots.push({ x, y, score });
+      slots.push({ x, y, col, row, score });
     }
   }
   return slots.sort((a, b) => a.score - b.score).slice(0, count);
 }
+
+// Trace the comb in date order. At each turn the first cell in the new
+// row shares an edge with the last cell in the previous row. A time interval
+// of any length is therefore a connected region on this same irregular comb.
+function chronologicalPath(slots) {
+  const rows = new Map();
+  for (const { row, col } of slots) {
+    const strip = rows.get(row);
+    if (strip) {
+      strip.left = Math.min(strip.left, col);
+      strip.length++;
+    } else rows.set(row, { row, left: col, length: 1 });
+  }
+  let end;
+  const path = [];
+  [...rows.values()]
+    .sort((a, b) => a.row - b.row)
+    .forEach((strip, i) => {
+      const direction = i % 2 ? -1 : 1;
+      let col = direction === 1 ? strip.left : strip.left + strip.length - 1;
+      if (end !== undefined) col = Math.max(end - 1, Math.min(end, col));
+      for (let j = 0; j < strip.length; j++, col += direction) {
+        const row = strip.row;
+        path.push({ col, row, x: col + row / 2, y: (row * Math.sqrt(3)) / 2 });
+      }
+      end = col - direction;
+    });
+  return path;
+}
+
+const hexNeighbors = [
+  [0, 1],
+  [-1, 1],
+  [-1, 0],
+  [0, -1],
+  [1, -1],
+  [1, 0],
+];
 
 // Store one instance per goal. Construct its exact rings only when hit testing
 // needs them. The vertex shader uses the same local coordinates and wax warp.
@@ -35,6 +73,7 @@ class Cell {
     this.bucket = bucket;
     this.memberId = item.key;
     this.kind = item.hiveKind;
+    this.outline = !!item.outline;
     this.status = item.status;
     this.x = x;
     this.y = y;
@@ -94,9 +133,43 @@ class Cell {
 }
 
 export function layoutHive(buckets) {
-  if (!buckets.length) return { anchors: [], cells: [], tiles: [] };
-  // Appending a page preserves the existing goals' places in the spiral.
-  const slots = slotsFor(buckets.length, hash(buckets[0].key) % 1024);
+  const groups = new Map();
+  if (!buckets.length) return { anchors: [], cells: [], tiles: [], groups };
+  const grouped = buckets.some((item) => item.region || item.group);
+  const identity = buckets.reduce(
+    (first, item) => (item.key < first ? item.key : first),
+    buckets[0].key,
+  );
+  let slots = slotsFor(buckets.length, hash(identity) % 1024);
+  const positions = new Array(buckets.length);
+  if (grouped) {
+    // The root index supplies a stable region and chronological order. Focus
+    // changes interaction groups and ink, never the slot assigned to a key.
+    slots = chronologicalPath(slots);
+    const ordered = buckets
+      .map((item, index) => ({
+        index,
+        key: item.key,
+        region: item.region ?? item.group ?? "",
+        order: item.order ?? 0,
+      }))
+      .sort(
+        (a, b) =>
+          a.region.localeCompare(b.region) ||
+          a.order - b.order ||
+          a.key.localeCompare(b.key),
+      );
+    ordered.forEach((item, i) => {
+      positions[item.index] = slots[i];
+    });
+  }
+  const occupied = new Map();
+  buckets.forEach((item, index) => {
+    const group = item.group ?? item.key;
+    if (!item.outline && !groups.has(group)) groups.set(group, groups.size + 1);
+    const { col, row } = grouped ? positions[index] : slots[index];
+    occupied.set(col + "/" + row, item.outline ? 0 : groups.get(group));
+  });
   let width = 0,
     height = 0;
   for (const { x, y } of slots) {
@@ -106,12 +179,29 @@ export function layoutHive(buckets) {
   const radius = Math.min(1.37 / width, 0.72 / height);
   const tiles = new Map();
   const cells = buckets.map((item, index) => {
-    const { x, y } = slots[index];
+    const { x, y, col, row } = grouped ? positions[index] : slots[index];
     const cell = new Cell(item, index, x * radius, y * radius, radius);
-    const key = [item.hiveKind, Math.floor(x / 8), Math.floor(y / 8)].join("/");
+    cell.groupIndex = cell.outline ? 0 : groups.get(item.group ?? item.key);
+    cell.border = 0;
+    if (grouped && !cell.outline) {
+      hexNeighbors.forEach(([dq, dr], side) => {
+        const neighbor = occupied.get(col + dq + "/" + (row + dr));
+        if (neighbor && neighbor !== cell.groupIndex) cell.border |= 1 << side;
+      });
+    }
+    const key = [
+      item.outline ? "outline" : item.hiveKind,
+      Math.floor(x / 8),
+      Math.floor(y / 8),
+    ].join("/");
     let tile = tiles.get(key);
     if (!tile) {
-      tile = { kind: item.hiveKind, cells: [], bounds: cell.bounds.slice() };
+      tile = {
+        kind: item.hiveKind,
+        outline: cell.outline,
+        cells: [],
+        bounds: cell.bounds.slice(),
+      };
       tiles.set(key, tile);
     }
     tile.cells.push(cell);
@@ -126,6 +216,7 @@ export function layoutHive(buckets) {
   });
   return {
     cells,
+    groups,
     anchors: cells.map((cell) => cell.center),
     tiles: [...tiles.values()],
   };
@@ -169,7 +260,9 @@ function projectCell(cell, project) {
   const point = (p) => project(...p);
   return {
     bucket: cell.bucket,
+    outline: cell.outline,
     memberId: cell.memberId,
+    groupIndex: cell.groupIndex,
     polygon: cell.top.map(point),
     base: cell.base.map(point),
     inner: cell.inner.map(point),
@@ -195,7 +288,7 @@ export function pickHiveAt(hive, camera, angle, elevation, x, y) {
   };
   const candidates = [];
   for (const tile of hive.tiles)
-    if (contains(tile.bounds)) {
+    if (!tile.outline && contains(tile.bounds)) {
       for (const cell of tile.cells)
         if (contains(cell.bounds)) candidates.push(projectCell(cell, project));
     }
@@ -217,6 +310,7 @@ export function pickHive(cells, x, y) {
   let selected = null,
     closest = -Infinity;
   for (const cell of cells) {
+    if (cell.outline) continue;
     const p = cell.polygon,
       b = cell.base,
       rim = cell.inner;

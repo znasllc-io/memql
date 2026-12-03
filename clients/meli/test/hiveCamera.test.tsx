@@ -10,6 +10,8 @@ const base = { centerX: 290, centerY: 200, scale: 10 };
 function mount() {
   const paint = vi.fn(),
     open = vi.fn(),
+    pick = vi.fn(() => true),
+    clear = vi.fn(),
     camera = new HiveCamera(paint);
   const position: CanvasPosition = {};
   camera.mount("day", plot, base, position);
@@ -18,7 +20,8 @@ function mount() {
       camera={camera}
       plot={plot}
       pan={false}
-      pick={() => true}
+      pick={pick}
+      clear={clear}
       open={open}
     />,
   );
@@ -26,7 +29,7 @@ function mount() {
   area.setPointerCapture = vi.fn();
   area.getBoundingClientRect = () =>
     ({ left: plot.x, top: plot.y, width: plot.w, height: plot.h }) as DOMRect;
-  return { camera, paint, open, position, area };
+  return { camera, paint, open, position, area, pick, clear };
 }
 function pointer(
   el: Element,
@@ -57,6 +60,8 @@ describe("Hive camera", () => {
     pointer(area, "pointermove", 200, 160);
     expect(area.style.cursor).toBe("pointer");
     pointer(area, "pointerdown", 200, 170);
+    expect(area.dataset.pointerFocus).toBe("true");
+    expect(document.activeElement).toBe(area);
     pointer(area, "pointerup", 201, 171);
     expect(open).toHaveBeenCalledWith({ x: 201, y: 171 });
     const initial = camera.pose;
@@ -77,6 +82,20 @@ describe("Hive camera", () => {
     });
     expect(paint).toHaveBeenCalledTimes(2);
     expect(open).toHaveBeenCalledTimes(1);
+  });
+
+  it("highlights the picked section on hover and touch, and clears it on exit or camera movement", () => {
+    const { area, pick, clear, open } = mount();
+    pointer(area, "pointermove", 155, 141);
+    expect(pick).toHaveBeenLastCalledWith({ x: 155, y: 141 });
+    pointer(area, "pointerout", 20, 20);
+    expect(clear).toHaveBeenCalledTimes(1);
+    pointer(area, "pointerdown", 160, 150, 1, "touch");
+    expect(pick).toHaveBeenLastCalledWith({ x: 160, y: 150 });
+    pointer(area, "pointermove", 195, 168, 1, "touch");
+    expect(clear).toHaveBeenCalledTimes(2);
+    pointer(area, "pointerup", 195, 168, 1, "touch");
+    expect(open).not.toHaveBeenCalled();
   });
 
   it("anchors the wheel and two-finger zoom, translates a touch pair, and never clicks after a pinch or cancellation", () => {
@@ -114,7 +133,10 @@ describe("Hive camera", () => {
 
   it("supports focused keyboard navigation, remembers a goal view and fits it on demand", () => {
     const { camera, area, position } = mount();
+    pointer(area, "pointerdown", 100, 140);
+    pointer(area, "pointercancel", 100, 140);
     fireEvent.keyDown(area, { key: "ArrowRight" });
+    expect(area.dataset.pointerFocus).toBeUndefined();
     fireEvent.keyDown(area, { key: "ArrowDown", shiftKey: true });
     fireEvent.keyDown(area, { key: "+" });
     const edited = camera.pose;

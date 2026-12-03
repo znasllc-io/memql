@@ -141,6 +141,18 @@ describe("Meli work calendar", () => {
       <History {...props} key="root" place={{ type: "time", path: [] }} />,
     );
     await waitFor(() => expect(surface.entries?.[0]?.key).toBe("2027"));
+    expect(surface.hiveMap?.items).toEqual([
+      {
+        hiveKind: "cell",
+        key: event.id,
+        group: "2027",
+        region: "2027",
+        order: 0,
+        status: 3,
+      },
+    ]);
+    surface.hiveMap!.open(event.id);
+    expect(push).toHaveBeenLastCalledWith({ type: "time", path: ["2027"] });
     expect(surface.emptyHive).toBeUndefined();
     rerender(
       <History
@@ -151,7 +163,13 @@ describe("Meli work calendar", () => {
     );
     await waitFor(() =>
       expect(surface.hiveMap?.items).toEqual([
-        { hiveKind: "cell", key: event.id, status: 3 },
+        {
+          hiveKind: "cell",
+          key: event.id,
+          region: "2027",
+          order: 0,
+          status: 3,
+        },
       ]),
     );
     expect(surface.subtitle).toBe("1 work cell");
@@ -162,6 +180,54 @@ describe("Meli work calendar", () => {
     });
     action("Schedule work").invoke();
     expect(push).toHaveBeenCalledWith({ type: "schedule", day: undefined });
+  });
+  it("keeps other scheduled cells as outlines while zooming to a calendar week", async () => {
+    const other = {
+      ...event,
+      id: "next-year",
+      date: new Date(2028, 0, 3, 10).toISOString(),
+    };
+    const request = vi.fn(async (url: string) => {
+      const params = new URL(url, "https://meli.test").searchParams;
+      if (url.startsWith("/meli/calendar"))
+        return {
+          ...calendar,
+          rows: params.has("month") ? [event] : [event, other],
+        };
+      throw new Error("Calendar-only account");
+    });
+    const push = vi.fn();
+    render(
+      <History
+        hasWorkAccess={false}
+        calendarAllowed
+        cache={{ pages: new Map(), maps: new Map() }}
+        request={request}
+        view={base}
+        place={{ type: "time", path: ["2027", "02"], week: "08" }}
+        push={push}
+        open={vi.fn()}
+      />,
+    );
+    await waitFor(() => expect(surface.hiveMap?.items).toHaveLength(2));
+    expect(surface.hiveMap!.items).toContainEqual(
+      expect.objectContaining({ key: other.id, region: "2028", outline: true }),
+    );
+    expect(surface.hiveMap!.items).toContainEqual(
+      expect.objectContaining({
+        key: event.id,
+        region: "2027",
+        group: "2027/02/08",
+      }),
+    );
+    expect(surface.subtitle).toBe("1 work cell · Daily combs");
+    surface.hiveMap!.open(other.id);
+    expect(push).not.toHaveBeenCalled();
+    surface.hiveMap!.open(event.id);
+    expect(push).toHaveBeenCalledWith({
+      type: "time",
+      path: ["2027", "02", "08"],
+    });
   });
   it("keeps suggested notes editable, saves the confirmed appointment once, and acknowledges it only after success", async () => {
     vi.stubGlobal("crypto", webcrypto);

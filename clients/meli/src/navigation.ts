@@ -17,7 +17,13 @@ export type Place = { receiptId?: string } & (
       startsAt?: string;
       endsAt?: string;
     }
-  | { type: "time"; path: string[]; byHour?: boolean; allCells?: boolean }
+  | {
+      type: "time";
+      path: string[];
+      week?: string;
+      byHour?: boolean;
+      allCells?: boolean;
+    }
   | {
       type: "session";
       receiptId?: string;
@@ -79,8 +85,17 @@ export class Journey {
     this.entries = [start];
   }
   push(next: Place) {
+    const pose = this.positions[this.index]?.hiveCamera;
+    const position: CanvasPosition = {};
+    if (
+      pose &&
+      this.entries[this.index]?.type === "time" &&
+      next.type === "time"
+    ) {
+      position.hiveCamera = { ...pose, zoom: 1, panX: 0, panY: 0 };
+    }
     this.entries.splice(this.index + 1, Infinity, next);
-    this.positions.splice(this.index + 1, Infinity, {});
+    this.positions.splice(this.index + 1, Infinity, position);
     return ++this.index;
   }
   replace(from: Place, next: Place) {
@@ -138,6 +153,22 @@ export function datePath(date: Date) {
   ];
 }
 export const today = () => datePath(new Date()).slice(0, 3);
+// A week stays within its month, including the short first and last weeks.
+export function hiveWeek(year: string, month: string, day: string) {
+  const weekday = new Date(+year, +month - 1, +day).getDay();
+  return String(Math.max(1, +day - ((weekday + 6) % 7))).padStart(2, "0");
+}
+export function hiveWeekLabel(year: string, month: string, day: string) {
+  const first = new Date(+year, +month - 1, +day);
+  const lastDay = new Date(+year, +month, 0).getDate();
+  const last = Math.min(lastDay, +day + ((7 - first.getDay()) % 7));
+  const date = (n: number) =>
+    new Date(+year, +month - 1, n).toLocaleDateString(undefined, {
+      month: "short",
+      day: "numeric",
+    });
+  return "Week of " + date(+day) + (last === +day ? "" : " – " + date(last));
+}
 export interface Work {
   id: string;
   session?: string;

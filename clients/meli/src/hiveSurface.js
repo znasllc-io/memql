@@ -1,4 +1,4 @@
-// Shared topology is uploaded once. Each work cell contributes six floats,
+// Shared topology is uploaded once. Each work cell contributes eight floats,
 // irrespective of how many walls, rings and strokes are visible at this zoom.
 import { hiveProjection, projectedBounds } from "./hiveGeometry.js";
 
@@ -6,10 +6,10 @@ const vertexShader = `#version 300 es
 layout(location=0) in vec3 localVertex;
 layout(location=1) in vec3 stroke;
 layout(location=2) in vec4 cell;
-layout(location=3) in vec2 identity;
+layout(location=3) in vec4 identity;
 uniform vec2 size, origin;
 uniform vec4 rotation;
-uniform float scale, night, bias;
+uniform float scale, night, bias, highlighted;
 out vec4 color;
 void main(){
   float status=identity.x, face=stroke.x, side=stroke.y, mask=stroke.z;
@@ -25,11 +25,19 @@ void main(){
   vec3 paper=mix(vec3(.92,.89,.83),vec3(.18,.17,.15),night);
   vec3 ink=status==3.?mix(vec3(.22,.39,.35),vec3(.57,.78,.68),night):status==2.?mix(vec3(.55,.24,.17),vec3(.92,.60,.47),night):
     status==1.?mix(vec3(.28,.32,.44),vec3(.69,.72,.82),night):neutral;
+  if(face==8.) {color=vec4(neutral,mix(.32,.38,night));return;}
   if(face<.5)color=vec4(paper*(.76+.16*cos(side+identity.y*.25)),1.);
   else if(face<1.5)color=vec4(mix(paper,ink,.12),1.);
   else if(face<2.5)color=vec4(mix(paper,ink,status==2.?.31:status==3.?.21:.1),1.);
   else color=vec4(ink,face<3.5?.86:face<4.5?(status==2.?.87:.38):face<5.5?.32:face<6.5?1.:.62);
-  if((mask==1. && status!=0.) || (mask==2. && status!=1.) || (mask==3. && (status==2. || status<0.)) || (mask==4. && status!=3.))color.a=0.;
+  bool border=(face==1. || face==3.) && ((int(identity.w) >> int(side)) & 1)==1;
+  if(border) {color.rgb=mix(color.rgb,neutral,.41);color.a=1.;}
+  if(highlighted>0. && highlighted==identity.z) {
+    vec3 accent=mix(vec3(.15,.33,.53),vec3(.60,.78,.94),night);
+    color.rgb=mix(color.rgb,accent,face<2.5?.43:.70);
+    if(face>=3.)color.a=max(color.a,.77);
+  }
+  if((mask==1. && status!=0.) || (mask==2. && status!=1.) || (mask==3. && !border && (status==2. || status<0.)) || (mask==4. && status!=3.))color.a=0.;
 }`;
 const fragmentShader = `#version 300 es
 precision mediump float;
@@ -55,15 +63,28 @@ function topology(kind, detailed) {
   const face = (a, b, c, m, k) => {
     for (const p of [a, b, c]) vertex(faces, p, m, k);
   };
-  const line = (a, b, m, mask = 0) => {
-    vertex(lines, a, m, 0, mask);
-    vertex(lines, b, m, 0, mask);
+  const line = (a, b, m, mask = 0, side = 0) => {
+    vertex(lines, a, m, side, mask);
+    vertex(lines, b, m, side, mask);
   };
   const top = (i) => point(i, 0.99, 0),
     base = (i) => point(i, 0.99, -1),
     inner = (i) => point(i, 0.76, 1);
+  const mix = (a, b, t) => a.map((v, i) => v + (b[i] - v) * t);
   for (let i = 0; i < sides; i++) {
     const j = (i + 1) % sides;
+    if (kind === "outline") {
+      // Broken strokes belong to other periods. Their interiors stay empty
+      // and take no depth, so they never mask the selected work behind them.
+      const a = top(i),
+        b = top(j);
+      if (i % 2) line(a, b, 8);
+      else {
+        line(a, mix(a, b, 0.42), 8);
+        line(mix(a, b, 0.62), b, 8);
+      }
+      continue;
+    }
     face(top(i), base(i), base(j), 0, i);
     face(top(i), base(j), top(j), 0, i);
     if (detailed) {
@@ -72,8 +93,9 @@ function topology(kind, detailed) {
       face(center, inner(i), inner(j), 2, i);
       line(inner(i), inner(j), 4);
     } else face(center, top(i), top(j), 2, i);
-    line(top(i), top(j), 3, i === 0 ? 3 : 0);
+    line(top(i), top(j), 3, i === 0 ? 3 : 0, i);
   }
+  if (kind === "outline") return { faces, lines };
   if (comb) {
     for (const [i, j] of [
       [1, 4],
@@ -83,7 +105,6 @@ function topology(kind, detailed) {
     ])
       line(inner(i), inner(j), 7);
   } else if (detailed) {
-    const mix = (a, b, t) => a.map((v, i) => v + (b[i] - v) * t);
     for (let k = 1; k <= 4; k++)
       line(
         mix(inner(0), inner(2), k / 5),
@@ -102,9 +123,16 @@ function topology(kind, detailed) {
 export function hiveSurface(gl, program) {
   const shader = program(vertexShader, fragmentShader);
   const u = Object.fromEntries(
-    ["size", "origin", "rotation", "scale", "night", "bias", "opacity"].map(
-      (k) => [k, gl.getUniformLocation(shader, k)],
-    ),
+    [
+      "size",
+      "origin",
+      "rotation",
+      "scale",
+      "night",
+      "bias",
+      "opacity",
+      "highlighted",
+    ].map((k) => [k, gl.getUniformLocation(shader, k)]),
   );
   const vao = gl.createVertexArray(),
     mesh = gl.createBuffer(),
@@ -113,8 +141,8 @@ export function hiveSurface(gl, program) {
   gl.bindBuffer(gl.ARRAY_BUFFER, mesh);
   const vertices = [],
     templates = new Map();
-  for (const kind of ["comb", "cell"]) {
-    for (const detail of [true, false]) {
+  for (const kind of ["comb", "cell", "outline"]) {
+    for (const detail of kind === "outline" ? [false] : [true, false]) {
       const { faces, lines } = topology(kind, detail);
       const first = vertices.length / 6;
       vertices.push(...faces, ...lines);
@@ -138,10 +166,10 @@ export function hiveSurface(gl, program) {
   gl.bindVertexArray(null);
   let tiles = [];
   function upload(layout) {
-    const data = new Float32Array(layout.cells.length * 6);
+    const data = new Float32Array(layout.cells.length * 8);
     let offset = 0;
     tiles = layout.tiles.map((tile) => {
-      const from = offset / 6;
+      const from = offset / 8;
       for (const c of tile.cells) {
         data[offset++] = c.x;
         data[offset++] = c.y;
@@ -149,9 +177,11 @@ export function hiveSurface(gl, program) {
         data[offset++] = c.rimZ;
         data[offset++] = c.status;
         data[offset++] = c.bucket;
+        data[offset++] = c.groupIndex;
+        data[offset++] = c.border;
       }
       return {
-        kind: tile.kind,
+        kind: tile.outline ? "outline" : tile.kind,
         bounds: tile.bounds,
         from,
         count: tile.cells.length,
@@ -161,7 +191,7 @@ export function hiveSurface(gl, program) {
     gl.bindBuffer(gl.ARRAY_BUFFER, instances);
     gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
   }
-  function draw(camera, angle, elevation, rect, state, opacity) {
+  function draw(camera, angle, elevation, rect, state, opacity, highlighted) {
     const { width, height, night } = state;
     gl.useProgram(shader);
     gl.bindVertexArray(vao);
@@ -178,6 +208,7 @@ export function hiveSurface(gl, program) {
     gl.uniform1f(u.scale, camera.scale);
     gl.uniform1f(u.night, night ? 1 : 0);
     gl.uniform1f(u.opacity, opacity);
+    gl.uniform1f(u.highlighted, highlighted);
     const project = hiveProjection(camera, angle, elevation);
     const cx = rect.x + rect.w / 2,
       cy = rect.y + rect.h / 2;
@@ -195,7 +226,8 @@ export function hiveSurface(gl, program) {
       const dy = Math.max(box.top - cy, 0, cy - box.bottom) / rect.h;
       const detail =
         tile.kind === "comb" ||
-        camera.scale * tile.radius >= (dx * dx + dy * dy < 0.12 ? 3.0 : 7.0);
+        (tile.kind !== "outline" &&
+          camera.scale * tile.radius >= (dx * dx + dy * dy < 0.12 ? 3.0 : 7.0));
       const template = templates.get(tile.kind + detail);
       const last = spans.at(-1);
       if (
@@ -211,8 +243,9 @@ export function hiveSurface(gl, program) {
     for (const strokes of [false, true]) {
       gl.uniform1f(u.bias, strokes ? 0.0003 : 0);
       for (const { template, from, count } of spans) {
-        gl.vertexAttribPointer(2, 4, gl.FLOAT, false, 24, from * 24);
-        gl.vertexAttribPointer(3, 2, gl.FLOAT, false, 24, from * 24 + 16);
+        if (!strokes && !template.faces) continue;
+        gl.vertexAttribPointer(2, 4, gl.FLOAT, false, 32, from * 32);
+        gl.vertexAttribPointer(3, 4, gl.FLOAT, false, 32, from * 32 + 16);
         gl.drawArraysInstanced(
           strokes ? gl.LINES : gl.TRIANGLES,
           strokes ? template.first + template.faces : template.first,

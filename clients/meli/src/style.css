@@ -194,8 +194,14 @@ html:has(.contour.night),
   cursor: grab;
   touch-action: none;
   user-select: none;
+  -webkit-user-select: none;
+  outline: none;
 }
-.contour .hive-plot:focus-visible {
+.contour .hive-plot,
+.contour .hit {
+  -webkit-tap-highlight-color: transparent;
+}
+.contour .hive-plot:focus-visible:not([data-pointer-focus]) {
   outline: 2px solid #777b97;
   outline-offset: -2px;
   border-radius: 8px;

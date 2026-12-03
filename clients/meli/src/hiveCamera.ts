@@ -37,6 +37,7 @@ export class HiveCamera {
   private plot: Plot = { x: 0, y: 0, w: 1, h: 1 };
   private place = "";
   private position?: CanvasPosition;
+  private fitPose: HivePose = home;
   pose: HivePose = { ...home };
 
   constructor(
@@ -47,13 +48,26 @@ export class HiveCamera {
     ) => void,
   ) {}
 
-  mount(place: string, plot: Plot, base: Camera, position?: CanvasPosition) {
+  mount(
+    place: string,
+    plot: Plot,
+    base: Camera | ((angle: number, elevation: number) => Camera),
+    position?: CanvasPosition,
+  ) {
     if (this.place !== place || this.position !== position) {
       this.place = place;
       this.position = position;
       this.pose = { ...(position?.hiveCamera ?? home) };
+      this.fitPose = {
+        ...home,
+        angle: this.pose.angle,
+        elevation: this.pose.elevation,
+      };
     }
-    this.base = base;
+    this.base =
+      typeof base === "function"
+        ? base(this.fitPose.angle, this.fitPose.elevation)
+        : base;
     this.plot = plot;
   }
 
@@ -117,6 +131,6 @@ export class HiveCamera {
   }
 
   reset() {
-    this.update({ ...home });
+    this.update({ ...this.fitPose });
   }
 }

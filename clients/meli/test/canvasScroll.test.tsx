@@ -10,8 +10,14 @@ import { Canvas, type CanvasView } from "../src/Canvas";
 import { MeliFailure, problem } from "../src/problems";
 import type { CanvasPosition } from "../src/navigation";
 
+const hiveHighlight = vi.hoisted(() => vi.fn());
 vi.mock("../src/graphics.js", () => ({
-  graphics: () => ({ draw() {}, dispose() {} }),
+  graphics: () => ({
+    draw() {},
+    dispose() {},
+    highlightHive: hiveHighlight,
+    moveHive() {},
+  }),
 }));
 
 function session(count: number): CanvasView {
@@ -76,6 +82,47 @@ describe("Meli canvas scrolling", () => {
     cleanup();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+  });
+
+  it("focuses the matching WebGL region from a period row and keeps zoom buttons outside the mesh", () => {
+    const open = vi.fn();
+    render(
+      <Canvas
+        view={{
+          key: "history",
+          heading: "Your Hive",
+          hive: true,
+          entries: [{ key: "2026/12", title: "December", action: open }],
+          hiveMap: {
+            items: [
+              { key: "w1", group: "2026/11", hiveKind: "cell", status: 1 },
+              { key: "w2", group: "2026/12", hiveKind: "cell", status: 2 },
+              { key: "w3", group: "2026/12", hiveKind: "cell", status: 0 },
+            ],
+            open,
+          },
+        }}
+      />,
+    );
+    const mesh = screen.getByRole("group", { name: "3D Hive camera" });
+    for (const name of ["Zoom in", "Zoom out"]) {
+      const button = screen.getByRole("button", { name });
+      const right =
+        parseFloat(button.style.left) + parseFloat(button.style.width);
+      const bottom =
+        parseFloat(button.style.top) + parseFloat(button.style.height);
+      expect(
+        right <= parseFloat(mesh.style.left) ||
+          bottom <= parseFloat(mesh.style.top) ||
+          parseFloat(button.style.left) >=
+            parseFloat(mesh.style.left) + parseFloat(mesh.style.width),
+      ).toBe(true);
+    }
+    const period = screen.getByRole("button", { name: /December · Open/ });
+    fireEvent.focus(period);
+    expect(hiveHighlight).toHaveBeenLastCalledWith(2);
+    fireEvent.blur(period);
+    expect(hiveHighlight).toHaveBeenLastCalledWith(0);
   });
 
   it("wraps the full work title above its subtitle on a narrow phone", () => {

@@ -720,6 +720,13 @@ function Workspace() {
     ask:
       historyAllowed || manual.some((t) => !!t.collection) ? input : undefined,
     locked: !connection || state.busy || state.loading || !!state.openingId,
+    hiveHome:
+      place.type === "time" && !place.path.length && !place.allCells
+        ? undefined
+        : {
+            label: "Hive overview",
+            invoke: () => push({ type: "time", path: [] }),
+          },
     viewNotifications: notif,
     badge: newEvents,
     back: journey.canGoBack
@@ -1112,7 +1119,7 @@ function Workspace() {
   if (place.type === "time")
     return (
       <History
-        key={JSON.stringify([place.path, !!place.byHour, !!place.allCells])}
+        key={JSON.stringify([place.path, place.week, !!place.byHour, !!place.allCells])}
         request={request}
         cache={historyCache}
         hasWorkAccess={workAllowed}

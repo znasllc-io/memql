@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -84,12 +85,17 @@ export interface CanvasView {
   focusComposer?: boolean;
   locked?: boolean;
   badge?: number;
+  hiveHome?: Action;
   viewNotifications?: () => void;
   context?: string;
   voice?: Action;
 }
 type Rect = { x: number; y: number; w: number; h: number };
-type Hit = Action & Rect & { firstCell?: { clipPath: string; caption: Rect } };
+type Hit = Action &
+  Rect & {
+    hiveGroup?: number;
+    firstCell?: { clipPath: string; caption: Rect };
+  };
 const firstWorkLabel = "Start your first work item";
 const rectStyle = (r: Rect): CSSProperties => ({
   left: r.x,
@@ -291,6 +297,7 @@ function CanvasSurface({
       (view.hive
         ? (view.entries ?? []).map((e) => ({
             key: e.key!,
+            group: e.group,
             hiveKind: e.hiveKind!,
             status: e.status ?? -1,
           }))
@@ -318,6 +325,10 @@ function CanvasSurface({
       point.y,
     );
   }
+  const clearHiveHighlight = useCallback(
+    () => engine.current?.highlightHive(0),
+    [],
+  );
   const scrollHive = useRef<((delta: number) => void) | null>(null);
   const lastPageTurn = useRef(0);
   function showHiveRow(index: number) {
@@ -529,7 +540,13 @@ function CanvasSurface({
     }
     let chromeOffset = 0,
       chromeClip = 0;
-    function hit(a: Action, x: number, y: number, bw: number, bh: number) {
+    function hit(
+      a: Action & { hiveGroup?: number },
+      x: number,
+      y: number,
+      bw: number,
+      bh: number,
+    ) {
       const start = Math.max(chromeClip, y - chromeOffset),
         end = y - chromeOffset + bh;
       if (end <= start) return;
@@ -563,6 +580,12 @@ function CanvasSurface({
     drawProductMark(c, productMark.x, productMark.y, productMark.size, fg);
     text(productName, small ? 54 : 72, 31, 21, fg, 660);
     const hrx = w - (view.viewNotifications ? 96 : 54);
+    if (view.hiveHome) {
+      const homeX = hrx - 64;
+      pill(homeX, 16, 58, 29, panel, line);
+      text("Hive", homeX + 16, 31, 13, fg, 560);
+      hit(view.hiveHome, homeX, 8, 58, 44);
+    }
     icon(
       {
         label: night ? "Light appearance" : "Dark appearance",
@@ -609,7 +632,9 @@ function CanvasSurface({
     chromeClip = bodyEdge;
     let trailX = margin;
     if (view.back) {
-      const backWidth = 69,
+      const backText =
+        view.back.label === "Zoom out one level" ? "Zoom out" : "Back";
+      const backWidth = backText === "Back" ? 69 : 91,
         by = trailY - 22;
       c.save();
       c.translate(margin + 1, trailY - 8);
@@ -620,7 +645,7 @@ function CanvasSurface({
       c.lineJoin = "round";
       c.stroke(new Path2D(symbols.back));
       c.restore();
-      text("Back", margin + 22, trailY, 13, fg, 550, backWidth - 22);
+      text(backText, margin + 22, trailY, 13, fg, 550, backWidth - 22);
       hit(view.back, margin - 3, by, backWidth, 44);
       trailX += backWidth + 11;
     }
@@ -744,7 +769,7 @@ function CanvasSurface({
       // In landscape the keyboard and fixed chrome can leave only one row of
       // height. Give the mesh and the row list their own columns in that case.
       const landscape = h < 540 && w >= 530 && w > h * 1.25;
-      const graphicWidth = landscape ? fullWidth * 0.42 : fullWidth;
+      const graphicWidth = landscape ? fullWidth * 0.5 : fullWidth;
       const left = landscape ? origin + graphicWidth + 18 : origin,
         column = landscape ? fullWidth - graphicWidth - 18 : fullWidth;
       const available = Math.max(0, bottom - top),
@@ -755,9 +780,9 @@ function CanvasSurface({
         : Math.max(
             0,
             Math.min(
-              short ? 150 : 310,
-              available * 0.44,
-              available - rowHeight - pageFooter - 25,
+              short ? 230 : 480,
+              available * (entries.length > 1 ? 0.64 : 0.78),
+              available - (entries.length ? rowHeight + pageFooter : 0) - 25,
             ),
           );
       const listTop = landscape
@@ -768,16 +793,15 @@ function CanvasSurface({
       const perPage = paged
         ? Math.max(1, Math.floor((bottom - listTop - 38) / rowHeight))
         : capacity;
-      const from = Math.min(
-        Math.floor(offset / perPage) * perPage,
-        Math.floor((entries.length - 1) / perPage) * perPage,
-      );
+      const lastPage =
+        Math.max(0, Math.ceil(entries.length / perPage) - 1) * perPage;
+      const from = Math.min(Math.floor(offset / perPage) * perPage, lastPage);
       const to = Math.min(from + perPage, entries.length);
       const changePage = (delta: number) => {
         const next = Math.max(
           0,
           Math.min(
-            Math.floor((entries.length - 1) / perPage) * perPage,
+            lastPage,
             from + Math.sign(delta) * perPage,
           ),
         );
@@ -785,51 +809,75 @@ function CanvasSurface({
       };
       if (paged) scrollHive.current = changePage;
       if (graphicHeight > 5) {
-        bounds = { x: origin, y: top, w: graphicWidth, h: graphicHeight };
-        const fitted = fitHive(
-          comb,
-          origin + graphicWidth * 0.06,
-          top + 7,
-          graphicWidth * 0.88,
-          Math.max(1, graphicHeight - 16),
-        );
-        hiveCamera.mount(view.key, bounds, fitted, view.position);
-        camera = hiveCamera.camera;
-        if (graphicHeight >= 44 && graphicWidth >= 44) {
-          const controls: Action[] = [
+        const controls: Action[] = [
+          {
+            label: "Zoom out",
+            glyph: "minus",
+            invoke: () => hiveCamera.zoom(0.8),
+          },
+          {
+            label: "Zoom in",
+            glyph: "plus",
+            invoke: () => hiveCamera.zoom(1.25),
+          },
+          {
+            label: "Hive camera controls",
+            glyph: "camera",
+            expanded: cameraTools,
+            invoke: () => setCameraTools((v) => !v),
+          },
+        ];
+        if (cameraTools)
+          controls.splice(
+            2,
+            0,
             {
-              label: "Hive camera controls",
-              glyph: "camera",
-              expanded: cameraTools,
-              invoke: () => setCameraTools((v) => !v),
+              label: panMode ? "Switch to orbit" : "Switch to pan",
+              glyph: panMode ? "orbit" : "pan",
+              invoke: () => setPanMode((v) => !v),
             },
-          ];
-          if (cameraTools)
-            controls.unshift(
-              {
-                label: panMode ? "Switch to orbit" : "Switch to pan",
-                glyph: panMode ? "orbit" : "pan",
-                invoke: () => setPanMode((v) => !v),
-              },
-              {
-                label: "Zoom out",
-                glyph: "minus",
-                invoke: () => hiveCamera.zoom(0.8),
-              },
-              {
-                label: "Zoom in",
-                glyph: "plus",
-                invoke: () => hiveCamera.zoom(1.25),
-              },
-              {
-                label: "Fit Hive to view",
-                glyph: "fit",
-                invoke: () => hiveCamera.reset(),
-              },
-            );
-          const step = Math.min(42, graphicWidth / controls.length);
-          const x = origin + graphicWidth - controls.length * step;
-          pill(x, top, step * controls.length, 40, panel, line);
+            {
+              label: "Fit Hive to view",
+              glyph: "fit",
+              invoke: () => hiveCamera.reset(),
+            },
+          );
+        const showControls = graphicHeight >= 44 && graphicWidth >= 132;
+        // Reserve a separate band for the camera tools. On a shallow landscape
+        // screen move that band to the side so the Hive keeps its full height.
+        const shallow = graphicHeight < 100;
+        const step = Math.min(
+          44,
+          (graphicWidth - (shallow ? 44 : 0)) / controls.length,
+        );
+        const toolWidth = showControls ? step * controls.length : 0;
+        const topInset = showControls && !shallow ? 44 : 0;
+        bounds = {
+          x: origin,
+          y: top + topInset,
+          w: graphicWidth - (shallow ? toolWidth : 0),
+          h: graphicHeight - topInset,
+        };
+        const plot = bounds;
+        hiveCamera.mount(
+          view.key,
+          plot,
+          (angle, elevation) =>
+            fitHive(
+              comb,
+              plot.x + plot.w * 0.06,
+              plot.y + 4,
+              plot.w * 0.88,
+              Math.max(1, plot.h - 8),
+              angle,
+              elevation,
+            ),
+          view.position,
+        );
+        camera = hiveCamera.camera;
+        if (showControls) {
+          const x = origin + graphicWidth - toolWidth;
+          pill(x, top, toolWidth, 40, panel, line);
           controls.forEach((a, i) => icon(a, x + i * step, top, step));
         }
       }
@@ -897,7 +945,11 @@ function CanvasSurface({
         if (e.action) {
           text("›", left + column - 14, y + rowHeight / 2, 18, muted);
           hit(
-            { label: e.title + " · " + (e.detail || "Open"), invoke: e.action },
+            {
+              label: e.title + " · " + (e.detail || "Open"),
+              invoke: e.action,
+              hiveGroup: comb.groups.get(e.group ?? e.key ?? ""),
+            },
             left,
             y,
             column,
@@ -1694,7 +1746,12 @@ function CanvasSurface({
           plot={plotBounds}
           camera={hiveCamera}
           pan={panMode}
-          pick={(point) => !!cellAt(point)}
+          clear={clearHiveHighlight}
+          pick={(point) => {
+            const cell = cellAt(point);
+            engine.current?.highlightHive(cell?.groupIndex ?? 0);
+            return !!cell;
+          }}
           open={(point) => {
             const cell = cellAt(point);
             if (!cell) return;
@@ -1737,18 +1794,23 @@ function CanvasSurface({
               title={a.label}
               style={rectStyle(a)}
               disabled={a.disabled}
-              onPointerEnter={
-                a.firstCell
-                  ? (e) => {
-                      if (e.pointerType !== "touch") setOverFirstCell(true);
-                    }
-                  : undefined
-              }
-              onPointerLeave={
-                a.firstCell ? () => setOverFirstCell(false) : undefined
-              }
-              onFocus={() => focus(a.label)}
-              onBlur={() => focus("")}
+              onPointerEnter={(e) => {
+                if (e.pointerType === "touch") return;
+                if (a.firstCell) setOverFirstCell(true);
+                if (a.hiveGroup) engine.current?.highlightHive(a.hiveGroup);
+              }}
+              onPointerLeave={() => {
+                if (a.firstCell) setOverFirstCell(false);
+                if (a.hiveGroup) clearHiveHighlight();
+              }}
+              onFocus={(e) => {
+                if (e.currentTarget.matches(":focus-visible")) focus(a.label);
+                if (a.hiveGroup) engine.current?.highlightHive(a.hiveGroup);
+              }}
+              onBlur={() => {
+                focus("");
+                if (a.hiveGroup) clearHiveHighlight();
+              }}
               onClick={(e) => {
                 if (e.detail === 0 || !drag.current) a.invoke();
                 drag.current = false;

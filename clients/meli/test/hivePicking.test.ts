@@ -58,6 +58,112 @@ it("indexes every actual work cell in a large Hive", () => {
   );
 });
 
+it("forms edge-connected period regions from interleaved work while preserving identity and status", () => {
+  const count = 12288,
+    periods = 31;
+  const items = Array.from({ length: count }, (_, i) => ({
+    key: "work/" + i,
+    group: "2026/12/" + String((i % periods) + 1).padStart(2, "0"),
+    hiveKind: "cell" as const,
+    status: i % 4,
+  }));
+  const layout = layoutHive(items);
+  expect(layout.groups.size).toBe(periods);
+  expect(layout.tiles.length).toBeLessThan(count / 10);
+  const sections = new Map<number, Set<string>>();
+  for (const cell of layout.cells) {
+    const row = Math.round(((cell.y / cell.radius) * 2) / Math.sqrt(3));
+    const col = Math.round(cell.x / cell.radius - row / 2);
+    const group = layout.groups.get(items[cell.bucket]!.group)!;
+    if (!sections.has(group)) sections.set(group, new Set());
+    sections.get(group)!.add(col + "/" + row);
+    if (
+      cell.groupIndex !== group ||
+      cell.memberId !== items[cell.bucket]!.key ||
+      cell.status !== items[cell.bucket]!.status
+    )
+      throw new Error("Work identity changed inside its region");
+  }
+  expect(layout.cells.some((cell) => cell.border !== 0)).toBe(true);
+  const neighbors = [
+    [0, 1],
+    [-1, 1],
+    [-1, 0],
+    [0, -1],
+    [1, -1],
+    [1, 0],
+  ] as const;
+  for (const cells of sections.values()) {
+    const first = cells.values().next().value!;
+    const queue = [first];
+    cells.delete(first);
+    while (queue.length) {
+      const [q, r] = queue.pop()!.split("/").map(Number);
+      for (const [dq, dr] of neighbors) {
+        const key = q! + dq + "/" + (r! + dr);
+        if (cells.delete(key)) queue.push(key);
+      }
+    }
+    expect(cells.size).toBe(0);
+  }
+  const camera = { centerX: 300, centerY: 190, scale: 5100 };
+  for (const index of [31, 1517, 9778]) {
+    const cell = layout.cells[index]!;
+    const p = hiveProjection(camera, 0.1, -0.15)(...cell.center);
+    const picked = pickHiveAt(layout, camera, 0.1, -0.15, p.x, p.y);
+    expect(picked?.memberId).toBe(cell.memberId);
+    expect(picked?.groupIndex).toBe(cell.groupIndex);
+  }
+});
+
+it("preserves the same connected cells and picks only solid work through time focus", () => {
+  const items = Array.from({ length: 156 }, (_, order) => ({
+    key: "work/" + order,
+    hiveKind: "cell" as const,
+    region: order < 100 ? "2026" : "2027",
+    group: order < 100 ? "2026" : "2027",
+    order,
+    status: order % 4,
+  }));
+  const root = layoutHive(items);
+  const focus = layoutHive(
+    items
+      .map((item) => ({
+        ...item,
+        group: item.order < 51 ? "2026/12/01" : "2026/12/02",
+        outline: item.order < 42 || item.order > 60,
+      }))
+      .reverse(),
+  );
+  const original = new Map(root.cells.map((cell) => [cell.memberId, cell]));
+  const camera = { centerX: 300, centerY: 200, scale: 480 };
+  const projection = projectHive(focus, camera, 0, 0);
+  for (const cell of projection.cells) {
+    const drawn = focus.cells[cell.bucket]!;
+    const earlier = original.get(cell.memberId)!;
+    expect(drawn.center).toEqual(earlier.center);
+    expect(drawn.radius).toBe(earlier.radius);
+    const id = drawn.outline ? undefined : cell.memberId;
+    expect(
+      pickHiveAt(focus, camera, 0, 0, cell.center.x, cell.center.y)?.memberId,
+    ).toBe(id);
+    expect(
+      pickHive(projection.cells, cell.center.x, cell.center.y)?.memberId,
+    ).toBe(id);
+  }
+  expect(
+    focus.tiles.every((tile) =>
+      tile.cells.every((cell) => cell.outline === tile.outline),
+    ),
+  ).toBe(true);
+  // Even a selected week crossing a row turn has no disconnected islands.
+  for (let i = 1; i < root.cells.length; i++) {
+    const a = root.cells[i - 1]!,
+      b = root.cells[i]!;
+    expect(Math.hypot(a.x - b.x, a.y - b.y) / a.radius).toBeCloseTo(1);
+  }
+});
+
 it("limits the empty Hive's touch target to the solid cell on desktop and phone", () => {
   for (const [w, h] of [
     [524, 280],
