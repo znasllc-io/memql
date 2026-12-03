@@ -161,6 +161,9 @@ export interface PreviewReadiness {
   previewStoreHasStorefrontToken: boolean;
   testingUrl: string;
   productionUrl?: string;
+  visitOnly: boolean;
+  sandboxMember: boolean;
+  canVisitSandbox: boolean;
   canPreview: boolean;
   canPromote: boolean;
   canGoLive: boolean;
@@ -188,6 +191,9 @@ export function readinessFromRow(row: Row): PreviewReadiness {
     previewStoreHasStorefrontToken: bool("previewStoreHasStorefrontToken"),
     testingUrl: rowString(row, "testingUrl"),
     productionUrl: rowString(row, "productionUrl"),
+    visitOnly: bool("visitOnly"),
+    sandboxMember: bool("sandboxMember"),
+    canVisitSandbox: bool("canVisitSandbox"),
     canPreview: bool("canPreview"),
     canPromote: bool("canPromote"),
     canGoLive: bool("canGoLive"),
@@ -197,7 +203,7 @@ export function readinessFromRow(row: Row): PreviewReadiness {
   };
 }
 
-/** A minted preview: the URL comes back once and is never readable again. */
+/** A sandbox observation and its stable address. */
 export interface OpenedPreview {
   grantId: string;
   hostname: string;

@@ -71,6 +71,10 @@ func (s Site) sandboxVersion() string {
 	return s.BundleRef
 }
 
+func (s Site) sandboxAvailable(address string) bool {
+	return address != "" && strings.TrimSpace(s.sandboxVersion()) != "" && !s.SystemOwned && (s.Status == "draft" || s.Status == "live")
+}
+
 func (s Site) HasCandidate() bool { return strings.TrimSpace(s.CandidateRef) != "" }
 
 // Store is the projection of v1:shopify:store the guard and the probe need.

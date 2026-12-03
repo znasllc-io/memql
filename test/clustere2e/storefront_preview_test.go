@@ -71,25 +71,20 @@ func zipFixtureWithMarker(t *testing.T, marker string) []byte {
 	return buf.Bytes()
 }
 
-// previewGet issues one GET through the edge pod with an explicit Host header,
-// carrying the preview cookie when token is non-empty.
-//
-// THE COOKIE IS SET DIRECTLY rather than by following the preview link, because
-// this test dials the pod over http with a Host header while the link the mint
-// composes is https on the real hostname -- and the Secure cookie the entry
-// point sets would not survive the difference. The entry point's own behaviour
-// is asserted separately below, and in full in the in-process half.
-func previewGet(t *testing.T, port int, hostname, path, token string) (*http.Response, string) {
+// The pod forward uses loopback HTTP. Carry the host-only cookies explicitly
+// and inspect the edge's redirects without following them outside the forward.
+func previewGet(t *testing.T, port int, hostname, path string, cookies ...*http.Cookie) (*http.Response, string) {
 	t.Helper()
 	req, err := http.NewRequest(http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d%s", port, path), nil)
 	if err != nil {
 		t.Fatalf("build request for %s: %v", path, err)
 	}
 	req.Host = hostname
-	if token != "" {
-		req.AddCookie(&http.Cookie{Name: memqlengine.PreviewCookieName, Value: token})
+	for _, cookie := range cookies {
+		req.AddCookie(cookie)
 	}
-	resp, err := http.DefaultClient.Do(req)
+	client := http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := client.Do(req)
 	if err != nil {
 		t.Fatalf("GET %s (Host %s): %v", path, hostname, err)
 	}
@@ -146,23 +141,20 @@ func publishVersion(t *testing.T, ctx context.Context, tok string, qc *memqlclie
 	return ref
 }
 
-// grantTokenFrom pulls the plain token out of the URL sitePreviewOpen returns.
-// It is the ONE time the token is readable; there is no row read that could
-// recover it afterwards, which is the property being relied on here rather than
-// worked around.
+// The authenticated builtin returns the ticket for this browser challenge.
 func grantTokenFrom(t *testing.T, res *memqlclient.Result) (grantID, token string) {
 	t.Helper()
 	row := res.Single()
 	if row == nil {
-		t.Fatal("sitePreviewOpen returned no result row")
+		t.Fatal("sandbox authorization returned no result row")
 	}
 	raw := memqlclient.RowString(row, "url")
 	if raw == "" {
-		t.Fatalf("sitePreviewOpen returned no url: %v", row)
+		t.Fatalf("sandbox authorization returned no URL")
 	}
 	u, err := url.Parse(raw)
 	if err != nil {
-		t.Fatalf("sitePreviewOpen returned an unparseable url %q: %v", raw, err)
+		t.Fatal("sandbox authorization returned an invalid URL")
 	}
 	if u.Scheme != "https" {
 		t.Errorf("the preview link is %s, not https -- a bearer credential must not travel in the clear", u.Scheme)
@@ -172,7 +164,7 @@ func grantTokenFrom(t *testing.T, res *memqlclient.Result) (grantID, token strin
 	}
 	tok := u.Query().Get(memqlengine.PreviewGrantParam)
 	if !memqlengine.WellFormedPreviewToken(tok) {
-		t.Fatalf("the preview link carries %q, which is not a well-formed preview token", tok)
+		t.Fatal("the preview link is missing a valid ticket")
 	}
 	return memqlclient.RowString(row, "grantId"), tok
 }
@@ -240,7 +232,12 @@ func TestStorefrontPreview_TwoDestinationsShareOneBuild(t *testing.T) {
 
 	servingRef := publishVersion(t, ctx, tok, qc, siteID, servingMarker)
 	testingHost := "test--" + hostname
-	opened, err := qc.SitePreviewOpen(ctx, memqlclient.SitePreviewOpenArgs{SiteId: siteID})
+	browser, challenge, err := memqlengine.MintPreviewToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	proof := &http.Cookie{Name: memqlengine.SandboxBrowserCookie, Value: browser}
+	opened, err := qc.SiteSandboxAuthorizeBrowser(ctx, memqlclient.SiteSandboxAuthorizeBrowserArgs{SiteId: siteID, Hostname: testingHost, Challenge: challenge})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -249,13 +246,26 @@ func TestStorefrontPreview_TwoDestinationsShareOneBuild(t *testing.T) {
 	if entry.Host != testingHost {
 		t.Fatalf("wrong testing origin: %s", entry.Host)
 	}
-	if response, _ := previewGet(t, pf.port, hostname, "/", ""); response.StatusCode != http.StatusNotFound {
+	redeem, _ := previewGet(t, pf.port, testingHost, entry.RequestURI(), proof)
+	if redeem.StatusCode != http.StatusSeeOther || redeem.Header.Get("Location") != "/" {
+		t.Fatal("sandbox sign-in did not return to the stable address")
+	}
+	var session *http.Cookie
+	for _, c := range redeem.Cookies() {
+		if c.Name == memqlengine.PreviewCookieName && c.Value == accessToken && c.Secure && c.HttpOnly {
+			session = c
+		}
+	}
+	if session == nil {
+		t.Fatal("sandbox sign-in did not issue its browser session")
+	}
+	if response, _ := previewGet(t, pf.port, hostname, "/"); response.StatusCode != http.StatusNotFound {
 		t.Fatal("draft Production is public")
 	}
-	if response, _ := previewGet(t, pf.port, testingHost, "/runtime-config.json", ""); response.StatusCode != http.StatusUnauthorized {
+	if response, _ := previewGet(t, pf.port, testingHost, "/runtime-config.json"); response.StatusCode != http.StatusUnauthorized {
 		t.Fatal("Testing exposed without access")
 	}
-	if response, body := previewGet(t, pf.port, testingHost, "/", accessToken); response.StatusCode != http.StatusOK || !strings.Contains(body, servingMarker) {
+	if response, body := previewGet(t, pf.port, testingHost, "/", proof, session); response.StatusCode != http.StatusOK || !strings.Contains(body, servingMarker) {
 		t.Fatalf("Testing did not show shared design: %d", response.StatusCode)
 	}
 	if _, err := qc.UpdateSiteStatus(ctx, memqlclient.UpdateSiteStatusArgs{SiteId: siteID, Status: "live"}); err != nil {
@@ -266,7 +276,7 @@ func TestStorefrontPreview_TwoDestinationsShareOneBuild(t *testing.T) {
 		for _, host := range []string{hostname, testingHost} {
 			deadline := time.Now().Add(15 * time.Second)
 			for {
-				response, body := previewGet(t, pf.port, host, "/", accessToken)
+				response, body := previewGet(t, pf.port, host, "/", proof, session)
 				if response.StatusCode == http.StatusOK && strings.Contains(body, marker) {
 					break
 				}
@@ -275,7 +285,7 @@ func TestStorefrontPreview_TwoDestinationsShareOneBuild(t *testing.T) {
 				}
 				time.Sleep(200 * time.Millisecond)
 			}
-			response, cfg := previewGet(t, pf.port, host, "/runtime-config.json", accessToken)
+			response, cfg := previewGet(t, pf.port, host, "/runtime-config.json", proof, session)
 			want, absent := liveStoreHost, devStoreHost
 			if host == testingHost {
 				want, absent = devStoreHost, liveStoreHost
@@ -298,17 +308,16 @@ func TestStorefrontPreview_TwoDestinationsShareOneBuild(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(servingMarker)
-	enter := fmt.Sprintf("%s?%s=%s", memqlengine.PreviewEnterPath, memqlengine.PreviewGrantParam, accessToken)
-	response, _ := previewGet(t, pf.port, testingHost, enter, "")
-	if response.StatusCode != http.StatusSeeOther || response.Header.Get("Location") != "/" {
-		t.Fatal("Testing entry did not land on stable URL")
+	copied, _ := previewGet(t, pf.port, testingHost, entry.RequestURI())
+	if len(copied.Cookies()) != 0 {
+		t.Fatal("a different browser redeemed a copied ticket")
 	}
 	if _, err := qc.RevokeSitePreviewGrant(ctx, memqlclient.RevokeSitePreviewGrantArgs{GrantId: grantID, RevokedAt: time.Now().UTC().Format(time.RFC3339)}); err != nil {
 		t.Fatal(err)
 	}
 	deadline := time.Now().Add(25 * time.Second)
 	for {
-		response, _ := previewGet(t, pf.port, testingHost, "/runtime-config.json", accessToken)
+		response, _ := previewGet(t, pf.port, testingHost, "/runtime-config.json", proof, session)
 		if response.StatusCode == http.StatusUnauthorized {
 			break
 		}

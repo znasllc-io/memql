@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/znasllc-io/memql/component/auth"
 	"github.com/znasllc-io/memql/component/edge"
+	langparser "github.com/znasllc-io/memql/component/language/parser"
 	"github.com/znasllc-io/memql/component/memql"
 )
 
@@ -59,7 +60,7 @@ func TestSandboxBrowserClosesWhenItsMemQLSessionEnds(t *testing.T) {
 	browser, challenge, err := memql.MintPreviewToken()
 	require.NoError(t, err)
 	proof := &http.Cookie{Name: memql.SandboxBrowserCookie, Value: browser}
-	res, err := rig.eng.Execute(ctx, fmt.Sprintf("builtin siteSandboxAuthorizeBrowser(siteId: %q, hostname: %q, challenge: %q)", site, sandbox, challenge))
+	res, err := rig.eng.Execute(ctx, fmt.Sprintf("builtin siteSandboxAuthorizeBrowser(siteId: %s, hostname: %s, challenge: %s)", langparser.QuoteString(site), langparser.QuoteString(sandbox), langparser.QuoteString(challenge)))
 	require.NoError(t, err)
 	rows := memql.MaterializeRows(res)
 	require.Len(t, rows, 1)

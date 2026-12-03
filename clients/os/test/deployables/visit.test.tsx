@@ -18,7 +18,7 @@ const READY_ROW = previewReadinessRow({
   siteId: site.id, bundleRef: site.bundleRef, candidateRef: "blob://sites/site-shop/v2/", hasCandidate: true,
   storeId: "store-example", storeDomain: "example.myshopify.com",
   previewStoreId: "store-example-dev", previewStoreDomain: "example-dev.myshopify.com",
-  testingUrl: `https://test--${site.hostname}/`, canPreview: true, previewRefusal: { code: "", message: "", remedy: "" },
+  testingUrl: `https://test--${site.hostname}/`, sandboxMember: true, canVisitSandbox: true, canPreview: true, previewRefusal: { code: "", message: "", remedy: "" },
 });
 const ready = readinessFromRow(READY_ROW);
 
@@ -112,6 +112,13 @@ describe("storefront visit destinations", () => {
     expect(connection.callsNamed("sitePreviewOpen")).toHaveLength(0);
   });
 
+  it("opens the sandbox for a member without the preview management capability", async () => {
+    const open = vi.spyOn(window, "open").mockReturnValue(null);
+    mount({ can: NO_PARTS });
+    await click(screen.getByRole("button", { name: "Open testing website" }));
+    expect(open).toHaveBeenCalledWith(ready.testingUrl, "_blank", "noopener,noreferrer");
+  });
+
   it("opens Production directly and makes no cluster write", async () => {
     const open = vi.spyOn(window, "open").mockReturnValue(null);
     const { connection } = mount();
@@ -132,7 +139,7 @@ describe("storefront visit destinations", () => {
   });
 
   it("does not offer testing without permission or production before publication", () => {
-    mount({ can: NO_PARTS, site: { ...site, status: "draft" } });
+    mount({ can: ALL_PARTS, readiness: { ...ready, sandboxMember: false, canVisitSandbox: false }, site: { ...site, status: "draft" } });
     expect(screen.getByText("Sandbox")).toBeTruthy();
     expect(screen.getByText("Production")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Open testing website" })).toBeNull();
@@ -141,7 +148,7 @@ describe("storefront visit destinations", () => {
 
   it("says why Testing needs attention, with the way to the store for whoever holds it", async () => {
     const refusal = { code: "no_preview_binding", message: "this storefront has no development store on its preview binding.", remedy: "" };
-    const { onOpenStore } = mount({ readiness: { ...ready, previewRefusal: refusal } });
+    const { onOpenStore } = mount({ readiness: { ...ready, canVisitSandbox: false, previewRefusal: refusal } });
     expect(screen.getByText("Testing needs attention.")).toBeTruthy();
     await click(screen.getByRole("button", { name: "Open store settings" }));
     expect(onOpenStore).toHaveBeenCalledTimes(1);

@@ -6507,6 +6507,8 @@
         "accountId",
         "candidateRef",
         "expiresAt",
+        "identityEpoch",
+        "identitySessionId",
         "issuedAt",
         "lastSeenAt",
         "ownerUserId",

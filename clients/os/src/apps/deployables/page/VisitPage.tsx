@@ -15,11 +15,11 @@ export function VisitPage({ site, can, readiness, readinessError, onWritten, onO
 }) {
   const productionUrl = readiness?.productionUrl || liveUrlFor(site.hostname);
   const version = readiness?.candidateRef || readiness?.bundleRef || "";
-  const storefront = site.kind === "shopify_storefront";
+  const storefront = site.kind === "shopify_storefront" && !readiness?.visitOnly;
 
-  const canTest = can.preview && !site.systemOwned && Boolean(version) && Boolean(readiness?.testingUrl) && readiness?.canPreview === true;
+  const canTest = readiness?.canVisitSandbox === true;
 
-  const testingState = !can.preview ? "Access required" : !readiness ? "Reading" : !version ? "No version yet" : readiness.previewRefusal.code ? "Needs attention" : !storefront ? "Ready" : readiness.previewStoreId ? "Connected" : "Design preview";
+  const testingState = !readiness ? "Reading" : !readiness.sandboxMember ? "Access required" : !readiness.visitOnly && !version && !canTest ? "No version yet" : !canTest ? "Needs attention" : !storefront ? "Ready" : readiness.previewStoreId ? "Connected" : "Design preview";
   const productionState = site.status !== "live" ? "Not published" : !readiness || !storefront ? "Published" : readiness.storeId ? "Published" : "Design preview";
   return <>
     <RecordList as="ul" label="Website destinations">
@@ -30,6 +30,6 @@ export function VisitPage({ site, can, readiness, readinessError, onWritten, onO
     </RecordList>
     {version ? <Caption>Sandbox build {shortRef(version)}</Caption> : null}
     {readinessError ? <Notice tone="error" sentence="Store connections could not be read."><Button onClick={onWritten}>Try again</Button></Notice> : null}
-    {readiness?.previewRefusal.code ? <Notice sentence="Testing needs attention." detail={readiness.previewRefusal.message}>{can.store ? <Button onClick={onOpenStore}>Open store settings</Button> : null}</Notice> : null}
+    {readiness?.sandboxMember && !canTest && readiness.previewRefusal.code ? <Notice sentence="Testing needs attention." detail={readiness.previewRefusal.message}>{can.store ? <Button onClick={onOpenStore}>Open store settings</Button> : null}</Notice> : null}
   </>;
 }

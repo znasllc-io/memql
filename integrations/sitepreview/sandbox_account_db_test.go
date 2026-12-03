@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/znasllc-io/memql/component/auth"
 	"github.com/znasllc-io/memql/component/database/dbtest"
+	langparser "github.com/znasllc-io/memql/component/language/parser"
 	"github.com/znasllc-io/memql/component/memql"
 )
 
@@ -47,7 +48,7 @@ func TestSandboxSignInIssuesABrowserSessionForTheAccountOwner(t *testing.T) {
 	browser, challenge, err := memql.MintPreviewToken()
 	require.NoError(t, err)
 	query := func(hostname, challenge string) string {
-		return fmt.Sprintf("builtin siteSandboxAuthorizeBrowser(siteId: %q, hostname: %q, challenge: %q)", site, hostname, challenge)
+		return fmt.Sprintf("builtin siteSandboxAuthorizeBrowser(siteId: %s, hostname: %s, challenge: %s)", langparser.QuoteString(site), langparser.QuoteString(hostname), langparser.QuoteString(challenge))
 	}
 	sandbox := "test--" + host
 	for _, actor := range []context.Context{staffSession, parityOwner(owner), ctx} {
@@ -58,6 +59,14 @@ func TestSandboxSignInIssuesABrowserSessionForTheAccountOwner(t *testing.T) {
 		_, err = e.Execute(ownerSession, query(input.host, input.challenge))
 		require.Error(t, err)
 	}
+	readiness, err := e.Execute(ownerSession, fmt.Sprintf("builtin sitePreviewReadiness(siteId:%s)", langparser.QuoteString(site)))
+	require.NoError(t, err)
+	access := memql.MaterializeRows(readiness)
+	require.Len(t, access, 1)
+	require.Equal(t, true, access[0]["canVisitSandbox"])
+	require.Equal(t, "https://"+sandbox+"/", access[0]["testingUrl"])
+	require.NotContains(t, access[0], "storeId")
+	require.NotContains(t, access[0], "bundleRef")
 	res, err := e.Execute(ownerSession, query(sandbox, challenge))
 	require.NoError(t, err)
 	rows := memql.MaterializeRows(res)
