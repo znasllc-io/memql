@@ -14,6 +14,7 @@ import (
 
 // AppCatalog is the signed-in person's view of the platform's app manifests.
 type AppCatalog struct {
+	UserID    string       `json:"userId"`
 	Apps      []AppSummary `json:"apps"`
 	Readable  []string     `json:"readable"`
 	AccessKey string       `json:"accessKey"`
@@ -38,7 +39,9 @@ func (e *MemQLEngine) AccessibleApps(ctx context.Context) (AppCatalog, error) {
 	if err := failures.Err(); err != nil {
 		return AppCatalog{}, err
 	}
-	return appCatalogFor(global, organizations), nil
+	catalog := appCatalogFor(global, organizations)
+	catalog.UserID = subject.UserId
+	return catalog, nil
 }
 
 func appCatalogFor(global []auth.Decision, organizations []OrganizationCapability) AppCatalog {
