@@ -95,7 +95,9 @@ func TestWorkDBSubmittedAskGoalRequiresExactApprovedPlan(t *testing.T) {
 	bundle, construct := id.NewShortId(), id.NewShortId()
 	// Supply deterministic planner output. The production template loader must
 	// parse and fingerprint this source before the plan inspector sees a step.
-	source := fmt.Sprintf("@template\nautomation %s {\n created := mutation createAskConversation(requestId: %q, title: %q)\n}", name, targetID, title)
+	call, err := parser.RenderCall("createAskConversation", map[string]any{"requestId": targetID, "title": title})
+	require.NoError(t, err)
+	source := fmt.Sprintf("@template\nautomation %s {\n created := mutation %s\n}", name, call)
 	internal := auth.ContextWithInternalOrigin(ctx)
 	templateMutation(t, e, internal, "createAuthoringBundle", map[string]any{"bundleId": bundle, "title": "Controlled compiler output", "sourceRunId": run})
 	templateMutation(t, e, internal, "createAuthoringConstruct", map[string]any{"constructId": construct, "bundleId": bundle, "kind": "automation", "name": name, "targetNamespace": "work", "source": source})

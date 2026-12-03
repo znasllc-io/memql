@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/uptrace/bun/driver/pgdriver"
+	"github.com/znasllc-io/memql/component/auth"
 	"github.com/znasllc-io/memql/component/database/dbtest"
 	"github.com/znasllc-io/memql/core/id"
 )
@@ -65,7 +66,12 @@ func TestStageInvestigationStandingScope(t *testing.T) {
 	var opened []InvestigationGoal
 	admitted := true
 	lost := true
-	integration := New(Deps{Store: store, Gate: newKeyedGate(t).run, Investigations: &StageInvestigations{Database: func() *sql.DB { return db }, Admits: func(context.Context, string) bool { return admitted }, Open: func(_ context.Context, g InvestigationGoal) (string, string, error) {
+	integration := New(Deps{Store: store, Gate: newKeyedGate(t).run, Investigations: &StageInvestigations{Database: func() *sql.DB { return db }, Admits: func(c context.Context, account string) bool {
+		if _, marked := auth.UnattendedAccountFromContext(c); marked {
+			t.Fatal("investigation borrowed the pipeline row's unattended account")
+		}
+		return admitted && account == pipeline.AccountID
+	}, Open: func(_ context.Context, g InvestigationGoal) (string, string, error) {
 		opened = append(opened, g)
 		if lost {
 			lost = false
@@ -129,7 +135,9 @@ func TestStageInvestigationStandingScope(t *testing.T) {
 	three := add("three")
 	three.FinishedAt = three.FinishedAt.Add(time.Second)
 	for n := 0; n < 2; n++ {
-		if e := reconcileStageInvestigations(ctx, integration.snapshot(), &three); e != nil {
+		// The surrounding driver can already be working the owner's row.
+		marked := auth.ContextWithUnattendedAccount(auth.ContextWithUserActor(ctx, prefix), pipeline.AccountID)
+		if e := reconcileStageInvestigations(marked, integration.snapshot(), &three); e != nil {
 			t.Fatal(e)
 		}
 	}

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/znasllc-io/memql/component/auth"
 	"github.com/znasllc-io/memql/component/memql"
 )
 
@@ -235,7 +236,12 @@ func reconcileStageInvestigations(ctx context.Context, d Deps, r *Run) error {
 	if db == nil {
 		return fmt.Errorf("pipeline investigation storage unavailable")
 	}
-	ownerCtx := ownerContext(ctx, r.OwnerUserID, r.AccountID)
+	if r == nil || strings.TrimSpace(r.OwnerUserID) == "" {
+		return ErrInvestigationScope
+	}
+	// A standing investigation is the owner's instruction. Both the access
+	// decision and evidence read use the person's current client boundary.
+	ownerCtx := auth.ContextWithUserActor(auth.ContextWithoutUnattendedAccount(ctx), r.OwnerUserID)
 	for _, s := range r.Stages {
 		if !failedStage(r, s.Name) {
 			continue
