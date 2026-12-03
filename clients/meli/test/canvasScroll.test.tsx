@@ -84,7 +84,7 @@ describe("Meli canvas scrolling", () => {
     vi.unstubAllGlobals();
   });
 
-  it("focuses the matching WebGL region from a period row and keeps zoom buttons outside the mesh", () => {
+  it("focuses a period from its row and overlays hover tools without moving the mesh", () => {
     const open = vi.fn();
     render(
       <Canvas
@@ -105,25 +105,94 @@ describe("Meli canvas scrolling", () => {
       />,
     );
     const mesh = screen.getByRole("group", { name: "3D Hive camera" });
-    fireEvent.click(screen.getByRole("button", { name: "Hive camera controls" }));
+    expect(
+      screen.queryByRole("button", { name: "Hive camera controls" }),
+    ).toBeNull();
+    const initialBounds = mesh.style.cssText;
+    fireEvent.pointerOver(mesh, { pointerType: "mouse" });
     for (const name of ["Zoom 3D model in", "Zoom 3D model out"]) {
       const button = screen.getByRole("button", { name });
-      const right =
-        parseFloat(button.style.left) + parseFloat(button.style.width);
-      const bottom =
-        parseFloat(button.style.top) + parseFloat(button.style.height);
+      expect(mesh.contains(button)).toBe(true);
+      expect(parseFloat(button.style.left)).toBeGreaterThanOrEqual(0);
       expect(
-        right <= parseFloat(mesh.style.left) ||
-          bottom <= parseFloat(mesh.style.top) ||
-          parseFloat(button.style.left) >=
-            parseFloat(mesh.style.left) + parseFloat(mesh.style.width),
-      ).toBe(true);
+        parseFloat(button.style.left) + parseFloat(button.style.width),
+      ).toBeLessThanOrEqual(parseFloat(mesh.style.width));
     }
+    expect(mesh.style.cssText).toBe(initialBounds);
+    fireEvent.pointerOut(mesh, { pointerType: "mouse" });
+    expect(
+      screen.queryByRole("button", { name: "Zoom 3D model in" }),
+    ).toBeNull();
     const period = screen.getByRole("button", { name: /December · Open/ });
     fireEvent.focus(period);
     expect(hiveHighlight).toHaveBeenLastCalledWith(2);
     fireEvent.blur(period);
     expect(hiveHighlight).toHaveBeenLastCalledWith(0);
+  });
+
+  it("moves between visible Hive work groups without paging the model or the header", () => {
+    const count = 127;
+    const position: CanvasPosition = {};
+    const reveal = vi.fn(
+      async (_from: number, _to: number, _signal: AbortSignal) => {},
+    );
+    const view: CanvasView = {
+      key: "hive-list",
+      heading: "Your Hive",
+      hive: true,
+      position,
+      hiveList: {
+        count,
+        reveal,
+        entry: (i) => ({ title: "Work " + (i + 1), action: vi.fn() }),
+      },
+      hiveMap: {
+        items: [{ key: "w1", hiveKind: "cell", status: 1 }],
+        open: vi.fn(),
+      },
+    };
+    const { container, rerender } = render(<Canvas view={view} />);
+    const marker = screen.getByRole("slider", { name: "Work list position" });
+    expect(
+      screen.queryByRole("button", { name: /Next page|Previous page/i }),
+    ).toBeNull();
+    const firstLabel = marker.getAttribute("aria-valuetext");
+    expect(firstLabel).toMatch(/^1–\d+ of 127$/);
+    const plot = screen.getByRole("group", { name: "3D Hive camera" });
+    const bounds = plot.style.cssText;
+    const canvas = container.querySelector("canvas")!;
+    act(() => {
+      wheel(canvas, 120, { clientX: 30, clientY: 15 });
+      wheel(canvas, 120, {
+        clientX: parseFloat(plot.style.left) + 10,
+        clientY: parseFloat(plot.style.top) + 10,
+      });
+    });
+    expect(marker.getAttribute("aria-valuetext")).toBe(firstLabel);
+    act(() => {
+      wheel(marker, 100);
+      wheel(marker, 100);
+      wheel(marker, 100);
+    });
+    expect(marker.getAttribute("aria-valuenow")).toBe("1");
+    expect(plot.style.cssText).toBe(bounds);
+    fireEvent.keyDown(marker, { key: "End" });
+    expect(marker.getAttribute("aria-valuetext")).toMatch(/127 of 127$/);
+    expect(
+      screen.getByRole("button", { name: "Work 127 · Open" }),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Work 1 · Open" })).toBeNull();
+    const last = reveal.mock.lastCall!;
+    expect(last[1]).toBe(count);
+    fireEvent.keyDown(marker, { key: "Home" });
+    expect(last[2].aborted).toBe(true);
+    expect(marker.getAttribute("aria-valuetext")).toBe(firstLabel);
+    rerender(
+      <Canvas view={{ ...view, hiveList: { ...view.hiveList!, count: 1 } }} />,
+    );
+    expect(
+      screen.queryByRole("slider", { name: "Work list position" }),
+    ).toBeNull();
   });
 
   it("wraps the full work title above its subtitle on a narrow phone", () => {
@@ -134,12 +203,24 @@ describe("Meli canvas scrolling", () => {
       { get: (target, key) => Reflect.get(target, key) ?? (() => {}) },
     );
     vi.mocked(HTMLCanvasElement.prototype.getContext).mockImplementation(
-      (() => context) as unknown as typeof HTMLCanvasElement.prototype.getContext,
+      (() =>
+        context) as unknown as typeof HTMLCanvasElement.prototype.getContext,
     );
     const heading = "Check the operating system on the Fleet machine";
-    render(<Canvas view={{ key: "work", heading, wrapHeading: true, subtitle: "Completed" }} />);
+    render(
+      <Canvas
+        view={{
+          key: "work",
+          heading,
+          wrapHeading: true,
+          subtitle: "Completed",
+        }}
+      />,
+    );
     const output = ink.mock.calls.map(([text, , y]) => ({ text, y }));
-    const first = output.findIndex(({ text }) => heading.startsWith(text) && text.startsWith("Check"));
+    const first = output.findIndex(
+      ({ text }) => heading.startsWith(text) && text.startsWith("Check"),
+    );
     const sub = output.findIndex(({ text }) => text === "Completed");
     const title = output.slice(first, sub);
     expect(title.length).toBeGreaterThan(1);
@@ -147,50 +228,47 @@ describe("Meli canvas scrolling", () => {
     expect(title.at(-1)!.y).toBeLessThan(output[sub]!.y);
   });
 
-  it("reveals a work reference only on request and never renders the diagnostic", () => {
-    Object.defineProperties(HTMLDialogElement.prototype, {
-      showModal: {
-        configurable: true,
-        value() {
-          this.setAttribute("open", "");
-        },
-      },
-      close: {
-        configurable: true,
-        value() {
-          this.removeAttribute("open");
-        },
-      },
-    });
-    const error = Object.assign(
-      new Error("internal machine address: private.example"),
-      { errorId: "ERR-0ab12c" },
-    );
-    const failure = problem(
-      error,
-      "Meli couldn’t finish this work.",
-    ) as MeliFailure;
-    render(
-      <Canvas
-        view={{
-          key: "work",
-          heading: "Work",
-          entries: [{ title: failure.message, failure }],
-        }}
-      />,
-    );
-    const control = screen.getByRole("button", { name: /Error details/ });
+  it("opens a historical failure in Notifications only on request", () => {
+    const internal = Object.assign(new Error("private.example"), { errorId: "ERR-0ab12c" });
+    const failure = problem(internal, "Meli couldn’t finish this work.") as MeliFailure;
+    const inspect = vi.fn(), reportNotice = vi.fn();
+    render(<Canvas view={{
+      key: "work", heading: "Work", viewNotifications: inspect, reportNotice,
+      entries: [{ title: failure.message, failure }],
+    }} />);
+    expect(reportNotice).not.toHaveBeenCalled();
     expect(document.body.textContent).not.toMatch(/private.example|ERR-0ab12c/);
-    act(() => control.focus());
-    fireEvent.click(control);
-    expect(screen.getByRole("dialog").textContent).toContain(
-      "Contact Meli support",
-    );
-    expect(screen.getByRole("dialog").textContent).toContain("ERR-0ab12c");
-    expect(document.body.innerHTML).not.toContain("private.example");
-    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    fireEvent.click(screen.getByRole("button", {name: /View error in Notifications/}));
+    expect(inspect).toHaveBeenCalledWith(failure);
     expect(screen.queryByRole("dialog")).toBeNull();
-    expect(document.activeElement).toBe(control);
+  });
+  it("routes workspace incidents to the bell without a banner, geometry change or global detail action", () => {
+    const reportNotice = vi.fn();
+    const view: CanvasView = {
+      key: "hive",
+      heading: "Your Hive",
+      hive: true,
+      ask: vi.fn(),
+      viewNotifications: vi.fn(),
+      reportNotice,
+      hiveMap: {
+        items: [{ key: "w", hiveKind: "cell", status: 1 }],
+        open: vi.fn(),
+      },
+    };
+    const { rerender } = render(<Canvas view={view} />);
+    const plot = screen.getByRole("group", { name: "3D Hive camera" });
+    const bounds = plot.getAttribute("style");
+    const issue = new MeliFailure("Couldn’t read the Hive.", {
+      error_id: "ERR-0ab12c",
+    });
+    rerender(<Canvas view={{ ...view, message: issue }} />);
+    expect(reportNotice).toHaveBeenCalledWith(issue);
+    expect(document.body.textContent).not.toContain(issue.message);
+    expect(screen.queryByRole("button", { name: /Error details/ })).toBeNull();
+    expect(plot.getAttribute("style")).toBe(bounds);
+    rerender(<Canvas view={view} />);
+    expect(plot.getAttribute("style")).toBe(bounds);
   });
   it("owns wheel input over text and controls, clamps both ends, and keeps the framebuffer throughout a scroll", () => {
     const view = session(100);

@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, type PointerEvent } from "react";
 import { type HiveCamera, type Plot, type Point } from "./hiveCamera";
+import { cameraToolbar } from "./hiveCameraTools";
 
 type Contact = { origin: Point; at: Point; pan: boolean };
 const span = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y);
@@ -15,17 +16,56 @@ export function HivePlot({
   pick,
   clear,
   open,
+  toolsVisible,
+  showTools,
+  focusTool,
+  togglePan,
 }: {
   plot: Plot;
   camera: HiveCamera;
   pan: boolean;
   pick: (p: Point) => boolean;
   clear: () => void;
-  open: (p: Point) => void;
+  open: (p: Point) => boolean | void;
+  toolsVisible: boolean;
+  showTools: (visible: boolean) => void;
+  focusTool: (label: string) => void;
+  togglePan: () => void;
 }) {
   const node = useRef<HTMLDivElement>(null),
     contacts = useRef(new Map<number, Contact>());
   const dragged = useRef(false);
+  const hovering = useRef(false),
+    keyboard = useRef(false);
+  const dismissTimer = useRef<number | undefined>(undefined);
+  const toolbar = toolsVisible ? cameraToolbar(plot, pan) : null;
+  function stopTimer() {
+    window.clearTimeout(dismissTimer.current);
+    dismissTimer.current = undefined;
+  }
+  function touchTools() {
+    stopTimer();
+    showTools(true);
+    dismissTimer.current = window.setTimeout(() => {
+      dismissTimer.current = undefined;
+      showTools(hovering.current || keyboard.current);
+    }, 3000);
+  }
+  useLayoutEffect(() => {
+    const outside = (e: globalThis.PointerEvent) => {
+      if (node.current?.contains(e.target as Node)) return;
+      stopTimer();
+      keyboard.current = false;
+      hovering.current = false;
+      showTools(false);
+    };
+    document.addEventListener("pointerdown", outside, true);
+    return () => {
+      document.removeEventListener("pointerdown", outside, true);
+      stopTimer();
+      showTools(false);
+    };
+  }, [showTools]);
   function at(e: PointerEvent<HTMLDivElement>): Point {
     const bounds = e.currentTarget.getBoundingClientRect();
     return {
@@ -106,10 +146,13 @@ export function HivePlot({
       e.button === 0 &&
       !dragged.current &&
       span(point, touch.origin) < 6
-    )
-      open(point);
+    ) {
+      const opened = open(point);
+      if (e.pointerType === "touch" && opened === false) touchTools();
+    }
     contactsNow.delete(e.pointerId);
     if (!contactsNow.size) {
+      if (!cancel && e.pointerType === "touch" && dragged.current) touchTools();
       const hover =
         !cancel &&
         e.pointerType === "mouse" &&
@@ -118,6 +161,10 @@ export function HivePlot({
         point.y >= plot.y &&
         point.y <= plot.y + plot.h;
       if (!hover) clear();
+      if (e.pointerType === "mouse") {
+        hovering.current = hover;
+        showTools(hover || keyboard.current);
+      }
       dragged.current = false;
       e.currentTarget.style.cursor = hover && pick(point) ? "pointer" : "grab";
     }
@@ -131,16 +178,50 @@ export function HivePlot({
       aria-label="3D Hive camera"
       aria-description="Drag to orbit. Shift-drag or use two fingers to pan. Scroll or pinch to zoom. Use arrow keys to orbit, Shift and arrows to pan, plus and minus to zoom, and Home to fit the Hive."
       style={{ left: plot.x, top: plot.y, width: plot.w, height: plot.h }}
+      onFocus={(e) => {
+        keyboard.current =
+          !e.currentTarget.hasAttribute("data-pointer-focus") &&
+          e.target.matches(":focus-visible");
+        if (keyboard.current) showTools(true);
+        if (e.target instanceof HTMLButtonElement)
+          focusTool(
+            keyboard.current ? (e.target.dataset.cameraTool ?? "") : "",
+          );
+      }}
       onBlur={(e) => {
+        if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
         delete e.currentTarget.dataset.pointerFocus;
+        keyboard.current = false;
+        focusTool("");
+        showTools(hovering.current || dismissTimer.current !== undefined);
         clear();
       }}
-      onPointerLeave={clear}
+      onPointerEnter={(e) => {
+        if (e.pointerType !== "touch") {
+          hovering.current = true;
+          showTools(true);
+        }
+      }}
+      onPointerLeave={(e) => {
+        if (e.pointerType !== "touch") {
+          hovering.current = false;
+          showTools(keyboard.current || dismissTimer.current !== undefined);
+        }
+        clear();
+      }}
       onContextMenu={(e) => e.preventDefault()}
       onPointerDown={(e) => {
         if (e.button < 0 || e.button > 2) return;
-        e.preventDefault();
+        if (e.pointerType === "touch") hovering.current = false;
+        keyboard.current = false;
+        focusTool("");
         e.currentTarget.dataset.pointerFocus = "true";
+        if (e.target !== e.currentTarget) {
+          e.preventDefault();
+          if (e.pointerType === "touch") touchTools();
+          return;
+        }
+        e.preventDefault();
         e.currentTarget.focus({ preventScroll: true });
         const point = at(e),
           points = contacts.current;
@@ -157,6 +238,15 @@ export function HivePlot({
         e.currentTarget.setPointerCapture(e.pointerId);
       }}
       onPointerMove={(e) => {
+        if (e.target !== e.currentTarget) return;
+        if (
+          e.pointerType !== "touch" &&
+          !hovering.current &&
+          !contacts.current.size
+        ) {
+          hovering.current = true;
+          showTools(true);
+        }
         const points = contacts.current,
           contact = points.get(e.pointerId),
           next = at(e);
@@ -192,6 +282,9 @@ export function HivePlot({
       onLostPointerCapture={(e) => end(e, true)}
       onKeyDown={(e) => {
         delete e.currentTarget.dataset.pointerFocus;
+        keyboard.current = true;
+        showTools(true);
+        if (e.target !== e.currentTarget) return;
         if (e.metaKey || e.ctrlKey || e.altKey) return;
         const step = 26;
         const delta = {
@@ -211,6 +304,41 @@ export function HivePlot({
         e.preventDefault();
         e.stopPropagation();
       }}
-    />
+    >
+      {toolbar?.buttons.map((button) => (
+        <button
+          type="button"
+          key={button.id}
+          className="hit"
+          data-camera-tool={button.id}
+          aria-label={button.label}
+          title={button.label}
+          style={{
+            left: button.x - plot.x,
+            top: button.y - plot.y,
+            width: button.w,
+            height: button.h,
+          }}
+          onPointerEnter={clear}
+          onClick={() => {
+            clear();
+            switch (button.id) {
+              case "out":
+                camera.zoom(0.8);
+                break;
+              case "in":
+                camera.zoom(1.25);
+                break;
+              case "pan":
+                togglePan();
+                break;
+              case "fit":
+                camera.reset();
+                break;
+            }
+          }}
+        />
+      ))}
+    </div>
   );
 }

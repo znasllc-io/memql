@@ -16,6 +16,7 @@ import { WorkCalendar, CalendarItem, ScheduleWork } from "./WorkCalendar";
 import { dayKey } from "./calendar";
 import { createRoot } from "react-dom/client";
 import {
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -36,6 +37,7 @@ import { ConversationSession, type AskActivity } from "./runtime/conversation";
 import { useVoice } from "./runtime/voice";
 import { Canvas, type CanvasView, type Entry } from "./Canvas";
 import { api } from "./data";
+import { NoticeInbox, type NoticeArea } from "./notifications";
 import { Collection, type ReadInput } from "./CollectionSession";
 import {
   declaration,
@@ -84,7 +86,7 @@ function Boot() {
   );
 }
 function Workspace() {
-  const { identity: authSource, scope, access, client } = useRuntime();
+  const { identity: authSource, scope, access, client, accessIssue, reconnect } = useRuntime();
   const accessEpoch = scope.accessKey,
     connection = client.connection,
     request = useMemo(() => api(authSource), [authSource]);
@@ -113,6 +115,43 @@ function Workspace() {
   const [start] = useState<Place>(() => ({ type: "time", path: [] })),
     journey = useJourney(start),
     { place } = journey;
+  const inbox = useMemo(() => new NoticeInbox("meli.notices." + JSON.stringify([
+    access.userId, access.role, [...(access.accountIds ?? [])].sort(), accessEpoch,
+  ]), request), [access, accessEpoch, request]);
+  const notices = useSyncExternalStore(inbox.subscribe, inbox.snapshot);
+  useEffect(inbox.start, [inbox]);
+  const [socketInterrupted, setSocketInterrupted] = useState(false);
+  useEffect(() => {
+    let delay: ReturnType<typeof setTimeout> | undefined;
+    let down = false;
+    const off = connection.onStatusChange(({ status }) => {
+      if (status === "connected") {
+        clearTimeout(delay);
+        if (down) inbox.retry();
+        down = false;
+        setSocketInterrupted(false);
+      } else if (!down) {
+        down = true;
+        delay = setTimeout(() => {
+          setSocketInterrupted(true);
+          inbox.record(new MeliFailure("The cluster connection was interrupted."), "workspace", "connection");
+        }, 2000);
+      }
+    });
+    return () => { clearTimeout(delay); off(); };
+  }, [connection, inbox]);
+  useEffect(() => {
+    if (accessIssue) inbox.record(accessIssue, "workspace");
+  }, [inbox, accessIssue]);
+  const area: NoticeArea = place.type === "time" ? "hive"
+    : ["event", "calendar", "schedule"].includes(place.type) ? "calendar"
+    : ["session", "review", "goal", "suggestions"].includes(place.type) ? "work"
+    : place.type === "notifications" ? "notifications" : "apps";
+  const reportNotice = useCallback((failure: MeliFailure) => {
+    if (!failure.errorId && (connection.status !== "connected" || navigator.onLine === false))
+      inbox.record(new MeliFailure("The cluster connection was interrupted."), "workspace", "connection");
+    else inbox.record(failure, area);
+  }, [inbox, area, connection]);
   const inference = useFeed("inference", historyAllowed && place.type === "session");
   const facts = inference.snapshot.rows[0];
   const fleetApps = facts?.appEligible === true && Array.isArray(facts.runnableApps)
@@ -270,6 +309,11 @@ function Workspace() {
       .reverse()
       .map((a) => appFor(a.app))
       .find(Boolean);
+  useEffect(() => {
+    if (activeTurn?.error instanceof MeliFailure &&
+        activeSubmission.current === activeTurn.id)
+      inbox.record(activeTurn.error, "work");
+  }, [activeTurn?.id, activeTurn?.error, inbox]);
   const context =
     place.type === "context" ||
     place.type === "operation" ||
@@ -553,7 +597,7 @@ function Workspace() {
       push({ type: "session", id: linked, context, receiptId });
     }
     if (!session.send(prompt, context ?? null, undefined, undefined, selectedApp ? "app:" + selectedApp : undefined))
-      setNote("The agent could not start this request.");
+      setNote(new MeliFailure("The agent could not start this request."));
     else {
       activeSubmission.current = session.getSnapshot().turns.at(-1)?.id ?? "";
       setRoute(undefined);
@@ -685,15 +729,23 @@ function Workspace() {
       activity(a);
     }
   }, [activeTurn, place, manual, state.loading, state.openingId]);
-  const notif = () => {
+  const notif = (failure?: MeliFailure) => {
+    const notice = failure ? inbox.record(failure, "work") : undefined;
     const at = Date.now();
     markSeen(at);
     try {
       localStorage.setItem(seenKey, String(at));
     } catch {}
-    push({ type: "notifications" });
+    if (place.type !== "notifications" || notice) push({ type: "notifications", notice });
   };
+  useEffect(() => {
+    const last = notices[0]?.at;
+    if (place.type !== "notifications" || !last || last <= seenAt) return;
+    markSeen(last);
+    try { localStorage.setItem(seenKey, String(last)); } catch {}
+  }, [place.type, notices, seenAt, seenKey]);
   const newEvents =
+    notices.filter(n => n.at > seenAt).length +
     decisions.filter((a) => Date.parse(a.requestedAt || a.createdAt) > seenAt)
       .length +
     ledger.filter((r) => r.finishedAt && Date.parse(r.finishedAt) > seenAt)
@@ -728,6 +780,7 @@ function Workspace() {
             invoke: () => push({ type: "time", path: [] }),
           },
     viewNotifications: notif,
+    reportNotice,
     badge: newEvents,
     back: journey.canGoBack
       ? { label: "Back to previous view", invoke: journey.back }
@@ -798,14 +851,10 @@ function Workspace() {
             },
           }
         : undefined,
-    message: reading
-      ? "Reading from cluster…"
-      : note ||
-        voice?.state.problem?.message ||
-        transcript ||
-        (voice?.state.phase === "listening"
-          ? "Listening · tap the microphone to send"
-          : ""),
+    message: note || voice?.state.problem?.message,
+    draftHint: transcript || (voice?.state.phase === "listening"
+      ? "Listening · tap the microphone to send"
+      : undefined),
   };
   function appendDetail(row: Data, label: string, app: string, tool: string) {
     if (!allowedReads.has(app + "/" + tool)) return;
@@ -1159,6 +1208,16 @@ function Workspace() {
     );
   if (place.type === "notifications") {
     const entries: Entry[] = [];
+    if (notices.length) {
+      entries.push({ title: "Workspace notices", kind: "section" });
+      const selected = notices.find(n => n.delivery === place.notice);
+      for (const n of selected ? [selected, ...notices.filter(n => n !== selected)] : notices)
+        entries.push({
+          title: n.message,
+          detail: [title(n.area), new Date(n.at).toLocaleString(), n.errorId ? "Error ID " + n.errorId : "Awaiting support reference"].join(" · "),
+          status: 2,
+        });
+    }
     if (decisions.length)
       entries.push(
         { title: "Awaiting a decision", kind: "section" },
@@ -1197,6 +1256,9 @@ function Workspace() {
         view={{
           ...base,
           heading: "Notifications",
+          actions: socketInterrupted || accessIssue
+            ? [{ label: socketInterrupted ? "Reconnect" : "Retry access check", invoke: reconnect }]
+            : undefined,
           subtitle: entries.length
             ? "Updates from your cluster"
             : "No updates to show",
@@ -1357,6 +1419,7 @@ function Workspace() {
         <div className="review-layer question">
           <AskQuestion
             question={question}
+            reportNotice={reportNotice}
             onAnswer={(answer) => session.answerQuestion(question, answer)}
           />
         </div>

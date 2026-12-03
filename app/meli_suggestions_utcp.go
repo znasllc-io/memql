@@ -77,7 +77,7 @@ func (a *App) meliSuggestions(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, memql.ErrMeliSuggestionUnknown):
 		http.Error(w, "Unknown suggestion", http.StatusNotFound)
 	default:
-		a.Logger.Warn("Could not access work suggestions", "error", err)
-		http.Error(w, "Could not access work suggestions", http.StatusServiceUnavailable)
+
+		a.meliUnavailable(w, r, "Could not access work suggestions", err)
 	}
 }

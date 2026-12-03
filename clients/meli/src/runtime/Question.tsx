@@ -1,5 +1,4 @@
-import { ErrorNotice } from "../ErrorDetails";
-import { problem, type MeliMessage } from "../problems";
+import { MeliFailure, messageText, problem, type MeliMessage } from "../problems";
 import { useState, type FormEvent } from "react";
 
 import type { Question } from "./conversation";
@@ -17,8 +16,10 @@ function wireframeSrc(svg: string) {
 export function AskQuestion({
   question,
   onAnswer,
+  reportNotice,
 }: {
   question: Question;
+  reportNotice?: (failure: MeliFailure) => void;
   onAnswer: (answer: Record<string, unknown>) => Promise<void>;
 }) {
   const resumeLabel =
@@ -47,7 +48,9 @@ export function AskQuestion({
     try {
       await onAnswer(answer);
     } catch (error) {
-      setError(problem(error, "Meli couldn’t confirm your answer."));
+      const failure = problem(error, "Meli couldn’t confirm your answer.");
+      setError(failure);
+      if (failure instanceof MeliFailure) reportNotice?.(failure);
     } finally {
       setBusy(false);
     }
@@ -143,7 +146,7 @@ export function AskQuestion({
           Send
         </button>
       </div>
-      {error ? <ErrorNotice value={error} /> : null}
+      {error ? <p role="alert">{messageText(error)}</p> : null}
     </form>
   );
 }

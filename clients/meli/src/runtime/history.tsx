@@ -1,6 +1,7 @@
-import { problem, type MeliMessage } from "../problems";
+import { problem, temporaryFailure, type MeliMessage } from "../problems";
 import {
   memo,
+  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -14,6 +15,7 @@ import {
   eventTime,
   type CalendarWork,
 } from "../calendar";
+import { hiveRows } from "./hiveRows";
 import { datePath } from "../navigation";
 import { Canvas, type CanvasView, type Entry } from "../Canvas";
 import { record } from "../scene";
@@ -165,6 +167,11 @@ function rememberPage(cache: HistoryCache, key: string, page: Page) {
     cache.pages.delete(cache.pages.keys().next().value!);
 }
 
+function isDenied(error: unknown) {
+  const status = (error as { status?: number } | null)?.status;
+  return status === 401 || status === 403;
+}
+
 function useCellMap(
   request: Request,
   cache: HistoryCache,
@@ -174,6 +181,7 @@ function useCellMap(
   key: string,
   enabled: boolean,
   revision: number,
+  accessLost: (failure: MeliMessage) => void,
   reconcile = false,
 ) {
   const [map, setMap] = useState<Terrain[] | undefined>(() =>
@@ -181,7 +189,9 @@ function useCellMap(
   );
   const [mapping, setMapping] = useState(false);
   const [mapError, failMap] = useState<MeliMessage>("");
+  const [refreshError, failRefresh] = useState<MeliMessage>("");
   useEffect(() => {
+    failRefresh("");
     if (!enabled) {
       setMap(undefined);
       setMapping(false);
@@ -243,9 +253,15 @@ function useCellMap(
         setMap(complete);
       } catch (e) {
         if (!c.signal.aborted) {
-          cache.maps.delete(cacheKey);
-          setMap(undefined);
-          failMap(problem(e, "Meli couldn’t load your Hive."));
+          const failure = problem(e, "Meli couldn’t load your Hive.");
+          if (isDenied(e)) accessLost(failure);
+          if (cache.maps.has(cacheKey) && temporaryFailure(e)) {
+            failRefresh(failure);
+          } else {
+            cache.maps.delete(cacheKey);
+            setMap(undefined);
+            failMap(failure);
+          }
         }
       } finally {
         if (!c.signal.aborted) setMapping(false);
@@ -263,12 +279,14 @@ function useCellMap(
     sectionDepth,
     key,
     reconcile,
+    accessLost,
   ]);
 
   return {
     cells: enabled ? map : undefined,
     loading: enabled && mapping,
     error: enabled ? mapError : "",
+    refreshError: enabled ? refreshError : "",
   };
 }
 
@@ -350,7 +368,7 @@ const PeriodData = memo(function PeriodData({
       [month, selectedMonth],
     ] as const) {
       if (!scope && result === selectedMonth) continue;
-      if (result.error) windows.delete(scope);
+      if (result.error && !result.rows.length) windows.delete(scope);
       else if (!result.loading) windows.set(scope, result.rows);
     }
     if (windows.size > 13) {
@@ -423,41 +441,34 @@ const PeriodData = memo(function PeriodData({
   const page = hasWorkAccess && cache.pages.has(cacheKey) ? storedPage : empty;
   const [revision, refreshMap] = useState(0);
   const [error, fail] = useState<MeliMessage>(""),
-    [pickError, failPick] = useState<MeliMessage>("");
-  const [busy, lock] = useState(false),
-    [opening, setOpening] = useState(false);
+    [refreshError, failRefresh] = useState<MeliMessage>(""),
+    [pickError, failPick] = useState<MeliMessage>(""),
+    [rowError, failRow] = useState<MeliMessage>("");
+  const [opening, setOpening] = useState(false);
   const ctrl = useRef<AbortController | null>(null),
     pick = useRef<AbortController | null>(null);
-  const load = async (cursor = "", recheckOverview = false) => {
+  const accessLost = useCallback((failure: MeliMessage) => {
+    ctrl.current?.abort();
+    pick.current?.abort();
+    cache.pages.clear();
+    cache.maps.clear();
+    cache.selection = undefined;
+    set(empty);
+    fail(failure);
+  }, [cache]);
+  const load = async (recheckOverview = false) => {
     if (!hasWorkAccess || ctrl.current) return;
     const c = new AbortController();
     ctrl.current = c;
-    lock(true);
     fail("");
+    failRefresh("");
     try {
-      const prior = cache.pages.get(cacheKey) ?? empty;
-      const rows = new Map(
-        (cursor ? prior.rows : []).map((row) => [row.id, row]),
+      const query = new URLSearchParams(params);
+      if (allCells) query.set("view", "goals");
+      const merged = readHistory(
+        await request("/meli/history?" + query, "GET", undefined, c.signal),
       );
-      const seen = new Set<string>();
-      let token = cursor,
-        next: Page;
-      // Revisiting a comb refreshes all the detailed rows already revealed.
-      do {
-        seen.add(token);
-        const query = new URLSearchParams(params);
-        if (allCells) query.set("view", "goals");
-        if (token) query.set("cursor", token);
-        next = readHistory(
-          await request("/meli/history?" + query, "GET", undefined, c.signal),
-        );
-        if (c.signal.aborted) return;
-        for (const row of next.rows) rows.set(row.id, row);
-        token = next.cursor;
-        if (token && (seen.has(token) || !next.rows.length))
-          throw Error("Work history returned an invalid continuation.");
-      } while (!cursor && token && rows.size < prior.rows.length);
-      const merged = { ...next, rows: [...rows.values()] };
+      if (c.signal.aborted) return;
       rememberPage(cache, cacheKey, merged);
       if (
         !key &&
@@ -469,13 +480,20 @@ const PeriodData = memo(function PeriodData({
         cache.overviewUpdated = 0;
       }
       set(merged);
-      if (!cursor) {
-        if (recheckOverview) cache.overviewUpdated = 0;
-        refreshMap((n) => n + 1);
-      }
+      if (recheckOverview) cache.overviewUpdated = 0;
+      refreshMap((n) => n + 1);
     } catch (e) {
       if (!c.signal.aborted) {
-        fail(problem(e, "Meli couldn’t load your work history."));
+        const failure = problem(e, "Meli couldn’t load your work history.");
+        if (isDenied(e)) {
+          accessLost(failure);
+          return;
+        }
+        if (cache.pages.has(cacheKey) && temporaryFailure(e)) {
+          failRefresh(failure);
+          return;
+        }
+        fail(failure);
         cache.pages.delete(cacheKey);
         cache.maps.delete(cacheKey);
         set(empty);
@@ -484,7 +502,6 @@ const PeriodData = memo(function PeriodData({
     } finally {
       if (ctrl.current === c) {
         ctrl.current = null;
-        lock(false);
       }
     }
   };
@@ -492,7 +509,7 @@ const PeriodData = memo(function PeriodData({
     if (!hasWorkAccess) return;
     void load();
     const refresh = () => {
-      if (!document.hidden) void load("", true);
+      if (!document.hidden) void load(true);
     };
     const timer = window.setInterval(refresh, 60000);
     window.addEventListener("focus", refresh);
@@ -529,6 +546,7 @@ const PeriodData = memo(function PeriodData({
     key,
     !!key && needsMap,
     revision,
+    accessLost,
   );
   const cachedOverview = cache.maps.get("overview");
   const needsOverview =
@@ -563,15 +581,28 @@ const PeriodData = memo(function PeriodData({
     "",
     needsOverview,
     revision,
+    accessLost,
     reconcile,
   );
   const activeMap = key ? scoped : overview;
   const map = activeMap.cells;
   const mapError = activeMap.error || overview.error;
+  const backgroundFailure = refreshError || activeMap.refreshError || overview.refreshError;
   const mapping = activeMap.loading || overview.loading;
-  const rowsById = useMemo(
-    () => new Map(page.rows.map((r) => [r.id, r])),
-    [page.rows],
+  const summaries = useMemo(
+    () =>
+      hiveRows(page, async (selection, signal) => {
+        const query = new URLSearchParams(params);
+        if ("goal" in selection) query.set("goal", selection.goal);
+        else {
+          if (allCells) query.set("view", "goals");
+          query.set("cursor", selection.cursor);
+        }
+        return readHistory(
+          await request("/meli/history?" + query, "GET", undefined, signal),
+        );
+      }),
+    [page, params, request, allCells, cache],
   );
   const rowCells = useMemo<Terrain[]>(
     () =>
@@ -740,7 +771,7 @@ const PeriodData = memo(function PeriodData({
       push({ type: "event", row: meeting });
       return;
     }
-    const row = rowsById.get(id);
+    const row = summaries.get(id);
     if (row) {
       open(row);
       return;
@@ -749,15 +780,8 @@ const PeriodData = memo(function PeriodData({
     pick.current = c;
     setOpening(true);
     try {
-      const query = new URLSearchParams(params);
-      query.set("goal", id);
-      const result = readHistory(
-        await request("/meli/history?" + query, "GET", undefined, c.signal),
-      );
-      if (c.signal.aborted) return;
-      if (result.rows.length !== 1 || result.rows[0]!.id !== id)
-        throw Error("This work cell is no longer available.");
-      open(result.rows[0]!);
+      const summary = await summaries.byId(id, c.signal);
+      if (!c.signal.aborted) open(summary);
     } catch (e) {
       if (!c.signal.aborted)
         failPick(problem(e, "Meli couldn’t open this work cell."));
@@ -957,25 +981,56 @@ const PeriodData = memo(function PeriodData({
   const total = leaves
     ? goalCells.length + planned.length
     : [...buckets.values()].reduce((n, b) => n + b.count, 0);
-  const [eventLimit, setEventLimit] = useState(6);
-  const goalEntries = page.rows.map((row) => ({
+  const goalEntry = (row: HiveGoal): Entry => ({
     key: row.id,
     title: row.name,
     detail: workDetail(row),
-    hiveKind: "cell" as const,
+    hiveKind: "cell",
     status: row.status,
     action: () => open(row),
-  }));
-  const eventEntries = planned.slice(0, eventLimit).map((row) => ({
+  });
+  const eventEntry = (row: CalendarWork): Entry => ({
     key: row.id,
     title: row.name,
     detail: "Planned · " + eventTime(row),
-    hiveKind: "cell" as const,
+    hiveKind: "cell",
     status: 3,
     action: () => push({ type: "event", row }),
-  }));
+  });
+  const [, summariesChanged] = useState(0);
+  const reveal = useMemo(
+    () => async (from: number, to: number, signal: AbortSignal) => {
+      if (!hasWorkAccess || error || mapError) return;
+      const before = summaries.version;
+      try {
+        await summaries.reveal(
+          goalCells,
+          from - planned.length,
+          to - planned.length,
+          signal,
+        );
+        if (!signal.aborted) failRow("");
+      } catch (e) {
+        if (!signal.aborted)
+          failRow(problem(e, "Meli couldn’t load the selected work rows."));
+        throw e;
+      } finally {
+        if (!signal.aborted && before !== summaries.version)
+          summariesChanged((n) => n + 1);
+      }
+    },
+    [summaries, goalCells, planned.length, hasWorkAccess, error, mapError],
+  );
+  function entryAt(index: number) {
+    if (index < 0) return;
+    const appointment = planned[index];
+    if (appointment) return eventEntry(appointment);
+    const cell = goalCells[index - planned.length];
+    const row = cell && summaries.get(cell.key);
+    return row && goalEntry(row);
+  }
   const entries: Entry[] = leaves
-    ? [...eventEntries, ...goalEntries]
+    ? [...planned.slice(0, 6).map(eventEntry), ...page.rows.map(goalEntry)]
     : [...buckets.values()]
         .sort((a, b) => b.key.localeCompare(a.key))
         .map((bucket) => {
@@ -1023,6 +1078,10 @@ const PeriodData = memo(function PeriodData({
       hive: true,
       emptyHive: initialHive && emptyPeriod ? { start: startGoal } : undefined,
       hiveMap: { items: visibleCells, open: openCell },
+      hiveList:
+        leaves && (!!page.cursor || planned.length > 6)
+          ? { count: total, entry: entryAt, reveal }
+          : undefined,
       back: undefined,
       trail: undefined,
       hiveHome: undefined,
@@ -1114,45 +1173,30 @@ const PeriodData = memo(function PeriodData({
             ]
           : []),
         { label: "Apps", invoke: () => push({ type: "apps" }) },
-        ...(leaves && planned.length > eventLimit
-          ? [
-              {
-                label: "More calendar work",
-                invoke: () => setEventLimit(eventLimit + 6),
-              },
-            ]
-          : []),
-        ...(page.cursor
-          ? [
-              {
-                label: "Load more work",
-                disabled: busy,
-                invoke: () => void load(page.cursor),
-              },
-            ]
-          : []),
         ...(error || mapError || schedule.error
           ? [
               {
                 label: "Retry",
                 invoke: () => {
                   schedule.retry();
-                  void load("", true);
+                  void load(true);
                 },
               },
             ]
           : []),
       ],
+      menu: backgroundFailure
+        ? [{ label: "Retry", invoke: () => void load(true) }, ...(view.menu ?? [])]
+        : view.menu,
+      activity: opening || (mapping && !map) ? 1 : view.activity,
       message:
         error ||
         mapError ||
         schedule.error ||
         pickError ||
-        (opening
-          ? "Opening work cell…"
-          : mapping && !map
-            ? "Reading work cell map…"
-            : view.message),
+        rowError ||
+        backgroundFailure ||
+        view.message,
     });
   });
   return null;

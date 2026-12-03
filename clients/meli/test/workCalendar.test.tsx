@@ -54,6 +54,42 @@ const history = { unit: "goal", rows: [], cursor: "", buckets: [] };
 const action = (label: string) =>
   surface.actions!.find((a) => a.label === label)!;
 describe("Meli work calendar", () => {
+  it("keeps scheduled work through a temporary refresh failure and clears it when access is revoked", async () => {
+    let status = 200;
+    const request = vi.fn(async (path: string) => {
+      if (!path.startsWith("/meli/calendar")) return history;
+      if (status !== 200)
+        throw Object.assign(new Error("Failed to read calendar"), { status });
+      return calendar;
+    });
+    render(
+      <WorkCalendar
+        place={{ type: "calendar", month: "2027-02", day: "2027-02-08" }}
+        request={request}
+        view={base}
+        hasWork
+        push={vi.fn()}
+        open={vi.fn()}
+      />,
+    );
+    const hasEvent = () =>
+      surface.entries?.some((row) => row.title === event.name);
+    await waitFor(() => expect(hasEvent()).toBe(true));
+    status = 503;
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await waitFor(() => expect(action("Retry")).toBeDefined());
+    expect(hasEvent()).toBe(true);
+    status = 403;
+    act(() => action("Retry").invoke());
+    await waitFor(() => expect(hasEvent()).toBe(false));
+    status = 200;
+    act(() => action("Retry").invoke());
+    await waitFor(() => expect(hasEvent()).toBe(true));
+    expect(action("Retry")).toBeUndefined();
+  });
+
   it("navigates month and day on the canvas and opens a real scheduled cell with its time and notes", async () => {
     const push = vi.fn(),
       start = vi.fn();
@@ -113,6 +149,46 @@ describe("Meli work calendar", () => {
     action("Start related work").invoke();
     expect(start).toHaveBeenCalledWith(expect.stringContaining(event.notes));
   });
+  it("makes every scheduled item addressable without expanding the work list", async () => {
+    const rows = Array.from({ length: 36 }, (_, i) => ({
+      ...event,
+      id: "scheduled-" + i,
+      eventId: "event-" + i,
+      name: "Meeting " + i,
+    }));
+    const request = vi.fn(async () => ({ ...calendar, rows }));
+    const push = vi.fn();
+    render(
+      <History
+        place={{ type: "time", path: ["2027", "02", "08"] }}
+        hasWorkAccess={false}
+        calendarAllowed
+        request={request}
+        view={base}
+        cache={{ pages: new Map(), maps: new Map() }}
+        push={push}
+        open={vi.fn()}
+      />,
+    );
+    await waitFor(() => expect(surface.hiveList?.count).toBe(rows.length));
+    expect(surface.entries).toHaveLength(6);
+    expect(
+      surface.actions?.some((action) => action.label === "More calendar work"),
+    ).toBe(false);
+    const far = surface.hiveList!.entry(35)!;
+    expect(far.status).toBe(3);
+    const before = request.mock.calls.length;
+    await act(async () =>
+      surface.hiveList!.reveal(32, 36, new AbortController().signal),
+    );
+    expect(request.mock.calls.length).toBe(before);
+    far.action!();
+    expect(push).toHaveBeenCalledWith({
+      type: "event",
+      row: expect.objectContaining({ name: far.title }),
+    });
+  });
+
   it("adds upcoming appointments to the Hive without mixing in past events or duplicating work-linked appointments", async () => {
     const request = vi.fn(async (path: string) =>
       path.startsWith("/meli/calendar")

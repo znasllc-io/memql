@@ -40,11 +40,12 @@ export function api(source: CredentialSource) {
     if (!response.ok) {
       const data = await response.json().catch(() => null);
       if (response.status === 401)
-        throw new MeliFailure("Sign in again to continue.", data);
+        throw Object.assign(new MeliFailure("Sign in again to continue.", data), { status: response.status });
       if (response.status === 403)
-        throw new MeliFailure("You don’t have access to this action.", data);
+        throw Object.assign(new MeliFailure("You don’t have access to this action.", data), { status: response.status });
       throw Object.assign(new Error("The request failed."), {
         errorId: supportId(data),
+        status: response.status,
       });
     }
     if (response.status === 204) return null;

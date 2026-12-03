@@ -79,6 +79,7 @@ func contourDigest(data []byte) string { sum := sha256.Sum256(data); return hex.
 
 func (a *App) registerMeliRoutes(mux *http.ServeMux) {
 	a.registerMeliHistoryRoutes(mux)
+	mux.Handle("POST /meli/incidents", newMeliIncidentHandler(a.Logger))
 	mux.HandleFunc("GET /meli/suggestions", a.meliSuggestions)
 	mux.HandleFunc("PATCH /meli/suggestions/preferences", a.meliSuggestions)
 	mux.HandleFunc("POST /meli/suggestions/{id}/{action}", a.meliSuggestions)
@@ -127,7 +128,7 @@ func (a *App) contourSceneRequest(w http.ResponseWriter, r *http.Request) {
 	}
 	db := a.db.BunDB()
 	if db == nil {
-		http.Error(w, "Scene store unavailable", http.StatusServiceUnavailable)
+		a.meliUnavailable(w, r, "Scene store unavailable", nil)
 		return
 	}
 	if r.Method == http.MethodGet {
@@ -136,7 +137,7 @@ func (a *App) contourSceneRequest(w http.ResponseWriter, r *http.Request) {
 		rows, err := db.DB.QueryContext(r.Context(), `SELECT descriptor,preference FROM memql_contour_scenes
     WHERE owner_id=$1 AND account_scope=$2 AND schema_hash=$3 ORDER BY selected DESC,preference DESC,updated_at DESC,scene_hash`, claims.UserId, scope, shape)
 		if err != nil {
-			http.Error(w, "Could not read saved views", http.StatusServiceUnavailable)
+			a.meliUnavailable(w, r, "Could not read saved views", err)
 			return
 		}
 		defer rows.Close()
@@ -144,7 +145,7 @@ func (a *App) contourSceneRequest(w http.ResponseWriter, r *http.Request) {
 			var raw json.RawMessage
 			var pref int
 			if err := rows.Scan(&raw, &pref); err != nil {
-				http.Error(w, "Could not read view", http.StatusServiceUnavailable)
+				a.meliUnavailable(w, r, "Could not read view", err)
 				return
 			}
 			if pref < 0 {
@@ -154,7 +155,7 @@ func (a *App) contourSceneRequest(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if err := rows.Err(); err != nil {
-			http.Error(w, "Could not read views", http.StatusServiceUnavailable)
+			a.meliUnavailable(w, r, "Could not read views", err)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -166,7 +167,7 @@ func (a *App) contourSceneRequest(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "That view was previously disliked", http.StatusConflict)
 			return
 		}
-		http.Error(w, "Could not save view", http.StatusServiceUnavailable)
+		a.meliUnavailable(w, r, "Could not save view", err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

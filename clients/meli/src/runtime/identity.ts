@@ -1,4 +1,4 @@
-import { InputHint } from "../problems";
+import { InputHint, MeliFailure } from "../problems";
 import { record } from "../scene";
 export interface CredentialSource {
   bearer(): Promise<string | null>;
@@ -14,7 +14,7 @@ export async function settings(): Promise<Settings> {
     redirect: "error",
   });
   if (!res.ok)
-    throw Error("The cluster has not published Meli’s identity settings.");
+    throw Object.assign(Error("The cluster has not published Meli’s identity settings."), { status: res.status });
   const raw: unknown = await res.json();
   if (
     !record(raw) ||
@@ -160,7 +160,15 @@ export class Identity implements CredentialSource {
           this.until = 0;
           return null;
         }
-        if (!r.ok) throw Error("Cluster identity is temporarily unavailable.");
+        if (!r.ok) {
+          const payload = await r.json().catch(() => null);
+          // The refresh service logs the reference in this exact diagnostic.
+          // Its legacy JSON envelope also contains a separately generated ID.
+          const id = record(payload) && payload.error === "internal_error" &&
+            typeof payload.message === "string" &&
+            /^refresh failed; reference (ERR-[a-f0-9]{6})$/.exec(payload.message)?.[1];
+          throw Object.assign(new MeliFailure("Cluster identity is temporarily unavailable.", id ? { errorId: id } : undefined), { status: r.status });
+        }
         const v: unknown = await r.json();
         if (
           !record(v) ||

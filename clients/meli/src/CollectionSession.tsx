@@ -569,7 +569,7 @@ export function Collection({
             : picker?.type === "fields"
               ? "Enter field names…"
               : "Ask about these " + place.name + "…",
-        message: error || message || (busy ? "Reading records…" : view.message),
+        message: error || message || view.message,
       }}
     />
   );

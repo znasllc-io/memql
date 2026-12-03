@@ -1,4 +1,4 @@
-import { problem, type MeliMessage } from "./problems";
+import { temporaryFailure, problem, type MeliMessage } from "./problems";
 import { useEffect, useState } from "react";
 import type { Request } from "./data";
 import { record } from "./scene";
@@ -134,6 +134,7 @@ export async function readCalendar(
 const blank: CalendarWork[] = [];
 export function useCalendar(request: Request, enabled: boolean, month: string) {
   const [data, set] = useState<{
+    source: Request;
     month: string;
     rows: CalendarWork[];
     error: MeliMessage;
@@ -151,14 +152,20 @@ export function useCalendar(request: Request, enabled: boolean, month: string) {
       running = true;
       try {
         const rows = await readCalendar(request, month, c.signal);
-        if (!c.signal.aborted) set({ month, rows, error: "" });
+        if (!c.signal.aborted) set({ source: request, month, rows, error: "" });
       } catch (e) {
         if (!c.signal.aborted)
-          set({
+          set((previous) => ({
+            source: request,
             month,
-            rows: blank,
+            rows:
+              previous?.source === request &&
+              previous.month === month &&
+              temporaryFailure(e)
+                ? previous.rows
+                : blank,
             error: problem(e, "Meli couldn’t load your calendar."),
-          });
+          }));
       } finally {
         running = false;
       }
@@ -174,7 +181,8 @@ export function useCalendar(request: Request, enabled: boolean, month: string) {
       document.removeEventListener("visibilitychange", load);
     };
   }, [request, month, enabled, revision]);
-  const current = enabled && data?.month === month ? data : null;
+  const current =
+    enabled && data?.source === request && data.month === month ? data : null;
   return {
     rows: current?.rows ?? blank,
     error: current?.error ?? "",

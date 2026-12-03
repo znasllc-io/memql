@@ -1,6 +1,8 @@
 import { act, cleanup, render, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { CanvasView } from "../src/Canvas";
+import { api } from "../src/data";
+import { MeliFailure } from "../src/problems";
 import {
   History,
   type HistoryCache,
@@ -560,9 +562,16 @@ describe("goal-level Hive", () => {
     }));
     const open = vi.fn(),
       push = vi.fn();
+    let failLastRow = true;
     const request = vi.fn(async (path: string) => {
       const query = new URL(path, "https://meli.test").searchParams;
-      if (query.has("goal")) return { ...empty, rows: [goal(total - 1)] };
+      if (query.has("goal")) {
+        if (failLastRow) {
+          failLastRow = false;
+          throw Error("unavailable");
+        }
+        return { ...empty, rows: [goal(total - 1)] };
+      }
       if (query.get("view") === "cells") {
         const start = Number(query.get("cursor"));
         return {
@@ -603,6 +612,28 @@ describe("goal-level Hive", () => {
       status: 2,
       hiveKind: "cell",
     });
+    expect(surface.hiveList!.count).toBe(total);
+    expect(surface.hiveList!.entry(0)?.title).toBe(goal(0).name);
+    expect(surface.hiveList!.entry(total - 1)).toBeUndefined();
+    const reveal = surface.hiveList!.reveal;
+    await act(async () => {
+      await expect(
+        reveal(total - 1, total, new AbortController().signal),
+      ).rejects.toThrow("unavailable");
+    });
+    expect(surface.message).toBeInstanceOf(Error);
+    expect(surface.hiveList!.reveal).toBe(reveal);
+    await act(async () =>
+      reveal(total - 1, total, new AbortController().signal),
+    );
+    expect(surface.message).not.toBeInstanceOf(Error);
+    expect(surface.hiveList!.entry(total - 1)?.title).toBe(
+      goal(total - 1).name,
+    );
+    expect(surface.entries).toHaveLength(25);
+    expect(surface.actions?.some((a) => a.label === "Load more work")).toBe(
+      false,
+    );
     await act(async () => surface.hiveMap!.open(goal(total - 1).id));
     expect(open).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -614,11 +645,91 @@ describe("goal-level Hive", () => {
       request.mock.calls.filter(([path]) =>
         new URL(path, "https://meli.test").searchParams.has("goal"),
       ),
-    ).toHaveLength(1);
+    ).toHaveLength(2);
     expect(surface.subtitle).toBe(total.toLocaleString() + " work cells");
     surface.actions!.find((a) => a.label === "Calendar combs")!.invoke();
     expect(push).toHaveBeenCalledWith({ ...place, allCells: false });
   });
+
+  it.each(["page", "map"])(
+    "keeps verified Hive content on a background %s outage, retries, and clears it on access loss",
+    async (failureTarget) => {
+      let status = 200;
+      let latest = goal(1);
+      const other = goal(2);
+      const fetchMock = vi
+        .spyOn(globalThis, "fetch")
+        .mockImplementation(async (input) => {
+          const query = new URL(String(input), "https://meli.test")
+            .searchParams;
+          const target = query.get("view") === "cells" ? "map" : "page";
+          if (target === failureTarget && status !== 200) {
+            return Response.json({ error_id: "ERR-abcdef" }, { status });
+          }
+          return Response.json(
+            target === "map"
+              ? {
+                  unit: "goal",
+                  cells: [latest, other].map((row) => ({
+                    id: row.id,
+                    status: row.status,
+                    group: "2026",
+                  })),
+                  cursor: "",
+                }
+              : { ...empty, rows: [latest], cursor: "next-summary" },
+          );
+        });
+      onTestFinished(() => fetchMock.mockRestore());
+      const request = api({
+        bearer: async () => "test",
+        refresh: async () => "test",
+      });
+      render(
+        <History
+          hasWorkAccess
+          place={{ type: "time", path: [], allCells: true }}
+          view={view}
+          request={request}
+          cache={cached()}
+          push={vi.fn()}
+          open={vi.fn()}
+        />,
+      );
+      await waitFor(() => expect(surface.hiveMap?.items).toHaveLength(2));
+      expect(surface.entries?.[0]?.title).toBe(latest.name);
+      const initialCells = surface.hiveMap!.items.map((cell) => cell.key);
+      status = 503;
+      act(() => window.dispatchEvent(new Event("focus")));
+      await waitFor(() => expect(surface.message).toBeInstanceOf(MeliFailure));
+      expect(surface.hiveMap!.items.map((cell) => cell.key)).toEqual(
+        initialCells,
+      );
+      expect(surface.entries?.[0]?.title).toBe(latest.name);
+      expect(surface.hiveList?.count).toBe(2);
+      const retry = surface.menu?.find((action) => action.label === "Retry");
+      expect(retry).toBeDefined();
+
+      latest = {
+        ...latest,
+        name: "Updated work",
+        state: "accepted",
+        status: 0,
+      };
+      status = 200;
+      act(() => retry!.invoke());
+      await waitFor(() => expect(surface.hiveMap?.items[0]?.status).toBe(0));
+      expect(surface.entries?.[0]?.title).toBe(latest.name);
+      expect(surface.message).not.toBeInstanceOf(MeliFailure);
+
+      status = 403;
+      act(() => window.dispatchEvent(new Event("focus")));
+      await waitFor(() => expect(surface.message).toBeInstanceOf(MeliFailure));
+      expect(surface.hiveMap?.items).toEqual([]);
+      expect(surface.entries).toEqual([]);
+      expect(surface.hiveList?.count ?? 0).toBe(0);
+    },
+  );
 
   it("uses a current goal's latest state and run when the Hive regains focus", async () => {
     let row = goal(1);

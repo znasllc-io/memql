@@ -1,4 +1,4 @@
-import { problem, type MeliMessage } from "../problems";
+import { MeliFailure, problem, temporaryFailure, type MeliMessage } from "../problems";
 import {
   createContext,
   useContext,
@@ -29,6 +29,8 @@ interface Runtime {
   client: MeliClient;
   access: AccessSummary;
   scope: Scope;
+  accessIssue?: MeliFailure;
+  reconnect: () => void;
 }
 const Current = createContext<Runtime | null>(null);
 export function useRuntime() {
@@ -74,7 +76,10 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
         if (!live) return;
         configure(config);
         await identity.complete();
-        const token = await identity.refresh();
+        // Initial admission (also after an account change) resolves the current
+        // cookie. A live workspace can check standing and scope with its valid
+        // bearer; the server checks both on every catalog read.
+        const token = last ? await identity.bearer() : await identity.refresh();
         if (!live) return;
         if (!token) {
           drop();
@@ -133,8 +138,8 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
             JSON.stringify(old.access.accountIds) ===
               JSON.stringify(access.accountIds) &&
             JSON.stringify(old.scope) === JSON.stringify(scope)
-              ? old
-              : { identity: credential, config, client, scope, access },
+              ? (old.accessIssue ? { ...old, accessIssue: undefined } : old)
+              : { identity: credential, config, client, scope, access, reconnect: () => { connection?.retryNow(); void load(); } },
           );
           return;
         }
@@ -143,6 +148,16 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
         );
       } catch (e) {
         if (live) {
+          if (last && temporaryFailure(e)) {
+            // Socket health comes from the SDK. A failed catalog, identity or
+            // access check says nothing about an otherwise working transport.
+            if (connection?.status === "connected") {
+              const accessIssue = new MeliFailure("Meli couldn’t refresh workspace access.", e);
+              set(old => old && (old.accessIssue && (old.accessIssue.errorId || !accessIssue.errorId)
+                ? old : { ...old, accessIssue }));
+            }
+            return;
+          }
           drop();
           out(true);
           phase(problem(e, "Meli couldn’t connect to your workspace."));
@@ -156,14 +171,25 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
     const interval = setInterval(() => {
       if (!document.hidden) refresh();
     }, 60000);
-    window.addEventListener("focus", refresh);
+    const resume = () => {
+      if (document.hidden) return;
+      if (connection?.status === "reconnecting") connection.retryNow();
+      refresh();
+    };
+    window.addEventListener("online", resume);
+    window.addEventListener("focus", resume);
+    window.addEventListener("pageshow", resume);
+    document.addEventListener("visibilitychange", resume);
     window.addEventListener("storage", onStorage);
     return () => {
       live = false;
       ctrl.abort();
       clearInterval(interval);
       drop();
-      window.removeEventListener("focus", refresh);
+      window.removeEventListener("online", resume);
+      window.removeEventListener("focus", resume);
+      window.removeEventListener("pageshow", resume);
+      document.removeEventListener("visibilitychange", resume);
       window.removeEventListener("storage", onStorage);
     };
   }, [identity, attempt]);
@@ -242,12 +268,11 @@ export function useFeed(
             }));
         } catch (e) {
           if (!c.signal.aborted)
-            set({
-              rows: [],
-              cursor: "",
+            set(old => ({
+              ...old,
               state: "error",
               error: problem(e, "Meli couldn’t load these updates."),
-            });
+            }));
         } finally {
           if (pending.current === c) pending.current = null;
         }

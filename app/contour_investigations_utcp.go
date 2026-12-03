@@ -48,7 +48,7 @@ func (a *App) contourInvestigation(w http.ResponseWriter, r *http.Request) {
 	}
 	pipe := a.lookupPipelinesIntegration()
 	if pipe == nil {
-		http.Error(w, "Pipeline integration is unavailable", http.StatusServiceUnavailable)
+		a.meliUnavailable(w, r, "Pipeline integration is unavailable", nil)
 		return
 	}
 	// Completion notifications carry the work-spine ID. Resolve only the
@@ -56,7 +56,7 @@ func (a *App) contourInvestigation(w http.ResponseWriter, r *http.Request) {
 	if input.Decision == "source" {
 		db := a.BunDB()
 		if db == nil {
-			http.Error(w, "Pipeline storage is unavailable", http.StatusServiceUnavailable)
+			a.meliUnavailable(w, r, "Pipeline storage is unavailable", nil)
 			return
 		}
 		key := memql.BareShortId(input.Run)
@@ -66,7 +66,7 @@ func (a *App) contourInvestigation(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err != nil {
-			http.Error(w, "Pipeline storage is unavailable", http.StatusServiceUnavailable)
+			a.meliUnavailable(w, r, "Pipeline storage is unavailable", err)
 			return
 		}
 		input.Decision = "state"
@@ -81,8 +81,8 @@ func (a *App) contourInvestigation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		a.Logger.Warn("pipeline stage investigation unavailable", "error", err)
-		http.Error(w, "Pipeline investigation is unavailable", http.StatusServiceUnavailable)
+
+		a.meliUnavailable(w, r, "Pipeline investigation is unavailable", err)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")

@@ -25,12 +25,12 @@ func (a *App) meliApps(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if a.engine == nil {
-		http.Error(w, "App catalog unavailable", http.StatusServiceUnavailable)
+		a.meliUnavailable(w, r, "App catalog unavailable", nil)
 		return
 	}
 	catalog, err := a.engine.AccessibleApps(auth.ContextWithAccess(ctx, actor))
 	if err != nil {
-		http.Error(w, "Could not resolve app access", http.StatusServiceUnavailable)
+		a.meliUnavailable(w, r, "Could not resolve app access", err)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")

@@ -1,0 +1,123 @@
+import { useRef, type PointerEvent } from "react";
+import type { Plot } from "./hiveCamera";
+
+const clamp = (value: number, max: number) => Math.min(max, Math.max(0, value));
+
+// The native input supplies focus, pointer capture and assistive input. The
+// WebGL compositor draws the track and previews a drag before it commits.
+export function CanvasRange({
+  box,
+  label,
+  active,
+  max,
+  vertical = false,
+  inset,
+  preview,
+  setPreview,
+  setFocus,
+  onSelect,
+  valueText,
+}: {
+  box: Plot;
+  label: string;
+  active: number;
+  max: number;
+  vertical?: boolean;
+  inset: number;
+  preview: number | null;
+  setPreview: (index: number | null) => void;
+  setFocus: (visible: boolean) => void;
+  onSelect: (index: number) => void;
+  valueText: (index: number) => string;
+}) {
+  const touch = useRef<number | null>(null);
+  const index = clamp(preview ?? active, max);
+  function stopAt(e: PointerEvent<HTMLInputElement>) {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const length = vertical ? rect.height : rect.width;
+    const at = vertical ? e.clientY - rect.top : e.clientX - rect.left;
+    return clamp(
+      Math.round(((at - inset) / Math.max(1, length - 2 * inset)) * max),
+      max,
+    );
+  }
+  function select(next: number) {
+    if (next !== active) onSelect(next);
+  }
+  function cancel() {
+    touch.current = null;
+    setPreview(null);
+  }
+  return (
+    <input
+      type="range"
+      aria-label={label}
+      aria-orientation={vertical ? "vertical" : "horizontal"}
+      aria-valuemin={0}
+      aria-valuemax={max}
+      aria-valuenow={index}
+      aria-valuetext={valueText(index)}
+      min={0}
+      max={max}
+      step={1}
+      value={index}
+      style={{
+        position: "absolute",
+        left: box.x,
+        top: box.y,
+        width: box.w,
+        height: box.h,
+        margin: 0,
+        opacity: 0,
+        cursor: "pointer",
+        touchAction: "none",
+      }}
+      onFocus={(e) => setFocus(e.currentTarget.matches(":focus-visible"))}
+      onBlur={() => {
+        cancel();
+        setFocus(false);
+      }}
+      onPointerDown={(e) => {
+        if (e.button !== 0 || touch.current !== null) return;
+        e.preventDefault();
+        touch.current = e.pointerId;
+        e.currentTarget.focus({ preventScroll: true });
+        e.currentTarget.setPointerCapture(e.pointerId);
+        setFocus(false);
+        setPreview(stopAt(e));
+      }}
+      onPointerMove={(e) => {
+        if (touch.current === e.pointerId) setPreview(stopAt(e));
+      }}
+      onPointerUp={(e) => {
+        if (touch.current !== e.pointerId) return;
+        const next = stopAt(e);
+        cancel();
+        select(next);
+      }}
+      onPointerCancel={cancel}
+      onLostPointerCapture={cancel}
+      onKeyDown={(e) => {
+        if (e.altKey || e.ctrlKey || e.metaKey) return;
+        const next = {
+          ArrowRight: index + 1,
+          ArrowUp: index + (vertical ? -1 : 1),
+          End: max,
+          ArrowLeft: index - 1,
+          ArrowDown: index + (vertical ? 1 : -1),
+          ...(vertical ? { PageDown: index + 1, PageUp: index - 1 } : {}),
+          Home: 0,
+        }[e.key];
+        if (next === undefined) return;
+        e.preventDefault();
+        e.stopPropagation();
+        cancel();
+        setFocus(true);
+        select(clamp(next, max));
+      }}
+      onChange={(e) => {
+        if (touch.current === null) select(e.currentTarget.valueAsNumber);
+      }}
+    />
+  );
+}

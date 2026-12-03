@@ -25,7 +25,7 @@ func (a *App) meliReader(w http.ResponseWriter, r *http.Request) (*auth.AccessCo
 		return nil, false
 	}
 	if a.engine == nil {
-		http.Error(w, "Meli service unavailable", http.StatusServiceUnavailable)
+		a.meliUnavailable(w, r, "Meli service unavailable", nil)
 		return nil, false
 	}
 	ac, ok := auth.AccessFromContext(r.Context())
@@ -52,7 +52,7 @@ func (a *App) meliHistory(w http.ResponseWriter, r *http.Request) {
 		Zone: params.Get("tz"), Path: params.Get("path"), Cursor: params.Get("cursor"),
 		ByHour: params.Get("byHour") == "true", View: params.Get("view"), Goal: params.Get("goal"),
 	})
-	a.writeMeliPage(w, page, err)
+	a.writeMeliPage(w, r, page, err)
 }
 func (a *App) meliCalendar(w http.ResponseWriter, r *http.Request) {
 	ac, ok := a.meliReader(w, r)
@@ -61,9 +61,9 @@ func (a *App) meliCalendar(w http.ResponseWriter, r *http.Request) {
 	}
 	q := r.URL.Query()
 	page, err := a.engine.ReadMeliCalendar(auth.ContextWithAccess(r.Context(), ac), q.Get("month"), q.Get("tz"), q.Get("accountId"), q.Get("cursor"))
-	a.writeMeliPage(w, page, err)
+	a.writeMeliPage(w, r, page, err)
 }
-func (a *App) writeMeliPage(w http.ResponseWriter, page any, err error) {
+func (a *App) writeMeliPage(w http.ResponseWriter, r *http.Request, page any, err error) {
 	if errors.Is(err, memql.ErrCalendarPageChanged) {
 		http.Error(w, err.Error(), http.StatusConflict)
 		return
@@ -77,8 +77,8 @@ func (a *App) writeMeliPage(w http.ResponseWriter, page any, err error) {
 		return
 	}
 	if err != nil {
-		a.Logger.Warn("Meli read failed", "error", err)
-		http.Error(w, "Could not read the selected work", http.StatusServiceUnavailable)
+
+		a.meliUnavailable(w, r, "Could not read the selected work", err)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")

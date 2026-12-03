@@ -18,10 +18,18 @@ import type { CanvasPosition } from "./navigation";
 import { graphics, type Terrain } from "./graphics.js";
 import { createHiveLayoutCache, pickHiveAt } from "./hiveGeometry.js";
 import { receiptLayout, receiptRange, nearestGroup } from "./receipt";
-import { fitHive } from "./hiveViewport";
+import { fitHive, hivePanes } from "./hiveViewport";
 import { HiveCamera, type Plot, type Point } from "./hiveCamera";
 import { HivePlot } from "./HivePlot";
+import { drawCameraToolbar } from "./hiveCameraTools";
 import { drawHiveDepth, HiveDepthControl, type HiveDepth } from "./HiveDepth";
+import { CanvasRange } from "./CanvasRange";
+import {
+  drawWorkPosition,
+  workRailInset,
+  workRangeText,
+  type WorkWindow,
+} from "./workListPosition";
 import { drawEmptyHive, firstCellOutline } from "./emptyHive";
 import {
   branchCount,
@@ -30,7 +38,6 @@ import {
   type Diagram,
 } from "./diagram";
 import { drawProductMark, productName } from "./identity";
-import { ErrorDetails } from "./ErrorDetails";
 import { MeliFailure, type MeliMessage } from "./problems";
 export interface Action {
   label: string;
@@ -67,6 +74,11 @@ export interface CanvasView {
   hiveDepth?: HiveDepth;
   emptyHive?: { start?: () => void };
   hiveMap?: { items: Terrain[]; open: (id: string) => void };
+  hiveList?: {
+    count: number;
+    entry: (index: number) => Entry | undefined;
+    reveal: (from: number, to: number, signal: AbortSignal) => Promise<void>;
+  };
   receipt?: { anchor: string; passive?: boolean };
   actionMenu?: Action[];
   actions?: Action[];
@@ -88,7 +100,8 @@ export interface CanvasView {
   locked?: boolean;
   badge?: number;
   hiveHome?: Action;
-  viewNotifications?: () => void;
+  viewNotifications?: (failure?: MeliFailure) => void;
+  reportNotice?: (failure: MeliFailure) => void;
   context?: string;
   voice?: Action;
 }
@@ -202,27 +215,25 @@ const symbols: Record<string, string> = {
   send: "M12 20V4M5 11l7-7 7 7",
   next: "M9 5l7 7-7 7",
   menu: "M4 7h16M4 12h11M4 17h7",
-  camera: "M3 7h4l2-3h6l2 3h4v13H3z M16 13a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z",
-  orbit: "M3 15C-1 8 17 1 21 8s-13 17-18 7ZM9 12a3 3 0 1 0 6 0a3 3 0 1 0-6 0",
-  pan: "M2 12h20M12 2v20M2 12l3-3M2 12l3 3M22 12l-3-3M22 12l-3 3M12 2l-3 3M12 2l3 3M12 22l-3-3M12 22l3-3",
-  plus: "M4 12h16M12 4v16",
-  minus: "M4 12h16",
-  fit: "M3 9V3h6M15 3h6v6M21 15v6h-6M9 21H3v-6",
   mic: "M9 6a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0ZM5 11a7 7 0 0 0 14 0M12 18v4",
 };
 export function Canvas({ view }: { view: CanvasView }) {
-  const [details, show] = useState<{ key: string; failure: MeliFailure }>();
-  const open = (failure: MeliFailure) => show({ key: view.key, failure });
   const notice = view.message instanceof MeliFailure ? view.message : undefined;
+  const report = view.reportNotice;
+  useEffect(() => {
+    if (notice && report) report(notice);
+  }, [notice, report]);
+  const guidance = typeof view.message === "string" ? view.message : undefined;
+  const blocker = report ? undefined : notice;
   const entries = view.entries?.some((entry) => entry.failure)
     ? view.entries.flatMap((entry) => {
         const failure = entry.failure;
-        return failure
+        return failure && view.viewNotifications
           ? [
               entry,
               {
-                title: "Error details",
-                action: () => open(failure),
+                title: "View error in Notifications",
+                action: () => view.viewNotifications?.(failure),
                 compact: true,
               },
             ]
@@ -230,25 +241,19 @@ export function Canvas({ view }: { view: CanvasView }) {
       })
     : view.entries;
   return (
-    <>
       <CanvasSurface
         view={{
           ...view,
-          entries,
-          message:
-            typeof view.message === "string" ? view.message : notice?.message,
-          actions: notice
-            ? [
-                ...(view.actions ?? []),
-                { label: "Error details", invoke: () => open(notice) },
-              ]
-            : view.actions,
+          entries: blocker?.errorId
+            ? [{ title: "Error ID " + blocker.errorId }, ...(entries ?? [])]
+            : entries,
+          message: guidance,
+          subtitle:
+            blocker?.message || (!view.ask && guidance) || view.subtitle,
+          draftHint: guidance || view.draftHint,
+          actions: view.actions,
         }}
       />
-      {details?.key === view.key && (
-        <ErrorDetails failure={details.failure} close={() => show(undefined)} />
-      )}
-    </>
   );
 }
 
@@ -293,7 +298,7 @@ function CanvasSurface({
       if (view.position) view.position.draftSeeded = true;
     }
   }, [view.key, view.draftSeed, view.position]);
-  const terrain = useMemo(
+  const terrain = useMemo<Terrain[]>(
     () =>
       view.hiveMap?.items ??
       (view.hive
@@ -326,7 +331,6 @@ function CanvasSurface({
   const hiveSubtitleY = hiveHeadingY + (short ? 25 : small ? 32 : 43);
   const depth = view.hiveDepth;
   const hasHive = !!view.hive && terrain.length > 0;
-  const cameraSpace = hasHive ? 56 : 0;
   const railBesideHeading = w >= 900 || (short && w >= 600);
   const railWidth = Math.min(
     w - margin * 2,
@@ -335,7 +339,7 @@ function CanvasSurface({
   const depthBox: Plot | null =
     view.hive && depth && depth.stops.length > 1
       ? {
-          x: railBesideHeading ? w - margin - railWidth - cameraSpace : margin,
+          x: railBesideHeading ? w - margin - railWidth : margin,
           y: railBesideHeading ? hiveHeadingY - 7 : hiveSubtitleY + 12,
           w: railWidth,
           h: 44,
@@ -356,7 +360,33 @@ function CanvasSurface({
     [],
   );
   const scrollHive = useRef<((delta: number) => void) | null>(null);
-  const lastPageTurn = useRef(0);
+  const [workWindow, setWorkWindow] = useState<WorkWindow | null>(null);
+  const [listPreview, setListPreview] = useState<number | null>(null);
+  const [listFocused, setListFocused] = useState(false);
+  const [listAttempt, retryList] = useState(0);
+  const [failedWindow, setFailedWindow] = useState<WorkWindow | null>(null);
+  const reveal = view.hiveList?.reveal;
+  useEffect(() => {
+    if (!workWindow || workWindow.key !== view.key || !reveal) return;
+    const ctrl = new AbortController();
+    setFailedWindow(null);
+    void reveal(workWindow.from, workWindow.to, ctrl.signal).catch(() => {
+      if (!ctrl.signal.aborted) setFailedWindow(workWindow);
+    });
+    return () => ctrl.abort();
+  }, [reveal, workWindow, listAttempt, view.key]);
+  const listBounds = useRef<Plot | null>(null);
+  function overWorkList(clientX: number, clientY: number) {
+    const list = listBounds.current;
+    if (!list || !surface.current) return false;
+    const rect = surface.current.getBoundingClientRect();
+    const x = clientX - rect.left,
+      y = clientY - rect.top;
+    return (
+      x >= list.x && x < list.x + list.w && y >= list.y && y < list.y + list.h
+    );
+  }
+  const listWheel = useRef({ at: -Infinity, distance: 0, turned: false });
   function showHiveRow(index: number) {
     if (view.position) view.position.hiveRow = index;
     setOffset(index);
@@ -447,9 +477,10 @@ function CanvasSurface({
     setScroll(saved?.key === view.key ? saved.offset : 0);
     setIntroScroll(saved?.key === view.key ? saved.intro : 0);
     setOffset(view.hive ? (view.position?.hiveRow ?? 0) : 0);
+    setListPreview(null);
+    setListFocused(false);
     swipe.current = null;
     setMenu(false);
-    setCameraTools(false);
     setOverFirstCell(false);
   }, [view.key]);
   const boxW = Math.min(w - margin * 2, 620),
@@ -684,9 +715,7 @@ function CanvasSurface({
         w - margin - trailX,
       );
     const headingWidth =
-      depthBox && railBesideHeading
-        ? depthBox.x - margin - 24
-        : w - margin * 2 - cameraSpace;
+      depthBox && railBesideHeading ? depthBox.x - margin - 24 : w - margin * 2;
     let headingSize = short ? 24 : small ? 31 : 46;
     font(headingSize, 530);
     if (view.hive && !view.wrapHeading) {
@@ -735,22 +764,6 @@ function CanvasSurface({
         paper: night ? "#100f10" : "#f6f3ed",
         accent: blue,
       });
-    }
-    if (hasHive) {
-      const cameraX = w - margin - 44;
-      const cameraY = Math.max(bodyEdge, hiveHeadingY - 20);
-      pill(cameraX, cameraY, 44, 40, panel, line);
-      icon(
-        {
-          label: "Hive camera controls",
-          glyph: "camera",
-          expanded: cameraTools,
-          invoke: () => setCameraTools((v) => !v),
-        },
-        cameraX,
-        cameraY,
-        44,
-      );
     }
     let top =
       trailY +
@@ -820,7 +833,7 @@ function CanvasSurface({
     chromeOffset = 0;
     chromeClip = 0;
     top -= headerScroll;
-    const bottom = h - (hasComposer ? 91 : 44) - (view.message ? 23 : 0);
+    const bottom = h - (hasComposer ? 91 : 44);
     // Measure from the expanded header so the end stays put throughout a swipe.
     function fitScroll(contentHeight: number, lastAnchor = 0) {
       const overflow = Math.max(0, top + headerScroll + contentHeight - bottom);
@@ -832,144 +845,176 @@ function CanvasSurface({
     const entries = view.entries ?? [];
     let camera = { centerX: w / 2, centerY: (top + bottom) / 2, scale: 1 };
     let bounds: Plot | null = null;
+    let workPage: WorkWindow | null = null;
     scrollHive.current = null;
+    listBounds.current = null;
     if (hasHive) {
-      const fullWidth = Math.min(w - margin * 2, 1050),
-        origin = (w - fullWidth) / 2;
-      // In landscape the keyboard and fixed chrome can leave only one row of
-      // height. Give the mesh and the row list their own columns in that case.
-      const landscape = h < 540 && w >= 530 && w > h * 1.25;
-      const graphicWidth = landscape ? fullWidth * 0.5 : fullWidth;
-      const left = landscape ? origin + graphicWidth + 18 : origin,
-        column = landscape ? fullWidth - graphicWidth - 18 : fullWidth;
-      const available = Math.max(0, bottom - top),
-        rowHeight = short ? 44 : small ? 52 : 56;
-      const pageFooter = entries.length > 1 ? 38 : 0;
-      const graphicHeight = landscape
-        ? Math.max(0, available - 22)
-        : Math.max(
-            0,
-            Math.min(
-              short ? 230 : 480,
-              available * (entries.length > 1 ? 0.64 : 0.78),
-              available - (entries.length ? rowHeight + pageFooter : 0) - 25,
-            ),
-          );
-      const listTop = landscape
-        ? top
-        : top + graphicHeight + (graphicHeight > 50 ? 24 : 6);
-      const capacity = Math.max(1, Math.floor((bottom - listTop) / rowHeight));
-      const paged = entries.length > capacity;
-      const perPage = paged
-        ? Math.max(1, Math.floor((bottom - listTop - 38) / rowHeight))
-        : capacity;
-      const lastPage =
-        Math.max(0, Math.ceil(entries.length / perPage) - 1) * perPage;
+      const count = view.hiveList?.count ?? entries.length;
+      const { list: listPane, model } = hivePanes(
+        w,
+        margin,
+        top,
+        bottom,
+        count,
+      );
+      listBounds.current = listPane;
+      const left = listPane.x,
+        listTop = listPane.y;
+      const narrowRows = listPane.w < 226;
+      const preferredHeight = narrowRows ? (short ? 68 : 78) : short ? 46 : 60;
+      const rowHeight = Math.min(preferredHeight, Math.max(1, listPane.h));
+      const paged = count > Math.max(1, Math.floor(listPane.h / rowHeight));
+      const footer = paged && listPane.h >= rowHeight + 22 ? 22 : 0;
+      const perPage = Math.max(
+        1,
+        Math.floor((listPane.h - footer) / rowHeight),
+      );
+      const rowWidth = listPane.w - (paged ? 23 : 0);
+      const lastPage = Math.max(0, Math.ceil(count / perPage) - 1) * perPage;
       const from = Math.min(Math.floor(offset / perPage) * perPage, lastPage);
-      const to = Math.min(from + perPage, entries.length);
+      const to = Math.min(from + perPage, count);
+      if (count && listPane.h >= 1) {
+        const railHeight = Math.min(
+          listPane.h - footer,
+          Math.min(180, Math.max(52, Math.ceil(count / perPage) * 22)),
+        );
+        const railWidth = Math.min(
+          34,
+          23 + model.x - (listPane.x + listPane.w),
+        );
+        const rail = {
+          x: listPane.x + listPane.w - 23,
+          y: listPane.y + (listPane.h - footer - railHeight) / 2,
+          w: railWidth,
+          h: railHeight,
+        };
+        workPage = { key: view.key, count, perPage, from, to, rail };
+        if (paged && railHeight > 2 * workRailInset) {
+          drawWorkPosition(c, workPage, listPreview, listFocused, line, accent);
+          if (footer)
+            text(
+              workRangeText(
+                Math.min(lastPage / perPage, listPreview ?? from / perPage),
+                perPage,
+                count,
+              ),
+              left,
+              listPane.y + listPane.h - 11,
+              11,
+              muted,
+              490,
+              rowWidth,
+            );
+        }
+      }
       const changePage = (delta: number) => {
         const next = Math.max(
           0,
-          Math.min(
-            lastPage,
-            from + Math.sign(delta) * perPage,
-          ),
+          Math.min(lastPage, from + Math.sign(delta) * perPage),
         );
         if (next !== from) showHiveRow(next);
       };
       if (paged) scrollHive.current = changePage;
-      if (graphicHeight > 5) {
-        const controls: Action[] = [
-          {
-            label: "Zoom 3D model out",
-            glyph: "minus",
-            invoke: () => hiveCamera.zoom(0.8),
-          },
-          {
-            label: "Zoom 3D model in",
-            glyph: "plus",
-            invoke: () => hiveCamera.zoom(1.25),
-          },
-          {
-            label: panMode ? "Switch to orbit" : "Switch to pan",
-            glyph: panMode ? "orbit" : "pan",
-            invoke: () => setPanMode((v) => !v),
-          },
-          {
-            label: "Fit Hive to view",
-            glyph: "fit",
-            invoke: () => hiveCamera.reset(),
-          },
-        ];
-        const showControls =
-          cameraTools && graphicHeight >= 44 && graphicWidth >= 132;
-        // Reserve a separate band for the camera tools. On a shallow landscape
-        // screen move that band to the side so the Hive keeps its full height.
-        const shallow = graphicHeight < 100;
-        const step = Math.min(
-          44,
-          (graphicWidth - (shallow ? 44 : 0)) / controls.length,
-        );
-        const toolWidth = showControls ? step * controls.length : 0;
-        const topInset = showControls && !shallow ? 44 : 0;
-        bounds = {
-          x: origin,
-          y: top + topInset,
-          w: graphicWidth - (shallow ? toolWidth : 0),
-          h: graphicHeight - topInset,
-        };
-        const plot = bounds;
+      const legend = [
+        { status: 0, label: "Finished", color: muted },
+        { status: 1, label: "In progress", color: blue },
+        { status: 2, label: "Needs attention", color: amber },
+        { status: 3, label: "Planned", color: night ? "#a5c8bf" : "#426e64" },
+      ].filter(({ status }) =>
+        terrain.some((cell) => !cell.outline && cell.status === status),
+      );
+      font(11, 510);
+      const lines: {
+        width: number;
+        items: { label: string; color: string; x: number }[];
+      }[] = [];
+      for (const { label, color } of legend) {
+        const labelWidth = c.measureText(label).width;
+        let row = lines.at(-1);
+        if (!row || row.width + 15 + labelWidth > model.w) {
+          row = { width: 0, items: [] };
+          lines.push(row);
+        }
+        const x = row.width + (row.items.length ? 15 : 0);
+        row.items.push({ label, color, x });
+        row.width = x + labelWidth;
+      }
+      const legendHeight = model.h >= 75 ? lines.length * 16 : 0;
+      if (model.h > 5) {
+        const plot = { ...model, h: model.h - legendHeight };
+        bounds = plot;
+        const insetX = Math.min(36, plot.w * 0.04);
+        const insetY = Math.min(24, plot.h * 0.04);
         hiveCamera.mount(
           view.key,
           plot,
           (angle, elevation) =>
             fitHive(
               comb,
-              plot.x + plot.w * 0.06,
-              plot.y + 4,
-              plot.w * 0.88,
-              Math.max(1, plot.h - 8),
+              plot.x + insetX,
+              plot.y + insetY,
+              plot.w - 2 * insetX,
+              plot.h - 2 * insetY,
               angle,
               elevation,
             ),
           view.position,
         );
         camera = hiveCamera.camera;
-        if (showControls) {
-          const x = origin + graphicWidth - toolWidth;
-          pill(x, top, toolWidth, 40, panel, line);
-          controls.forEach((a, i) => icon(a, x + i * step, top, step));
-        }
-      }
-      if (graphicHeight > 50) {
-        const labels = [
-          ["Finished", muted],
-          ["In progress", blue],
-          ["Needs attention", amber],
-          ...(terrain.some((t) => t.status === 3)
-            ? [["Planned", night ? "#a5c8bf" : "#426e64"]]
-            : []),
-        ];
-        let x = origin;
-        for (const [label, color] of labels) {
-          text(label!, x, top + graphicHeight + 8, 11, color!, 510);
-          font(11, 510);
-          x += c.measureText(label!).width + 20;
-        }
+        if (legendHeight)
+          lines.forEach((row, index) => {
+            const origin = model.x + (model.w - row.width) / 2;
+            for (const item of row.items)
+              text(
+                item.label,
+                origin + item.x,
+                plot.y + plot.h + index * 16 + 8,
+                11,
+                item.color,
+                510,
+              );
+          });
       }
       for (let i = from; i < to; i++) {
-        const e = entries[i]!,
-          y = listTop + (i - from) * rowHeight,
-          ink =
-            e.status === 2
-              ? amber
-              : e.status === 1
-                ? blue
-                : e.status === 3
-                  ? night
-                    ? "#a5c8bf"
-                    : "#426e64"
-                  : muted;
+        const e = view.hiveList ? view.hiveList.entry(i) : entries[i];
+        const y = listTop + (i - from) * rowHeight;
+        if (!e) {
+          const failed =
+            failedWindow?.key === view.key &&
+            failedWindow.from === from &&
+            failedWindow.to === to;
+          text(
+            failed ? "Retry loading work" : "Loading work…",
+            left,
+            y + 15,
+            12,
+            muted,
+            480,
+            rowWidth,
+          );
+          if (failed)
+            hit(
+              {
+                label: "Retry loading work " + (i + 1),
+                invoke: () => retryList((n) => n + 1),
+              },
+              left,
+              y,
+              rowWidth,
+              rowHeight,
+            );
+          continue;
+        }
+        const ink =
+          e.status === 2
+            ? amber
+            : e.status === 1
+              ? blue
+              : e.status === 3
+                ? night
+                  ? "#a5c8bf"
+                  : "#426e64"
+                : muted;
         c.strokeStyle = ink;
         c.fillStyle = ink;
         c.lineWidth = 1.5;
@@ -991,19 +1036,69 @@ function CanvasSurface({
           if (e.status === 0) c.fill();
           else c.stroke();
         }
-        text(e.title, left + 22, y + 16, small ? 14 : 16, fg, 540, column - 50);
-        if (e.detail)
+        const titleSize = small ? 14 : 16;
+        const detailSize = small ? 11 : 12;
+        const inset = narrowRows ? 16 : 22;
+        const textWidth = Math.max(1, rowWidth - inset - (narrowRows ? 1 : 24));
+        font(titleSize, 540);
+        const titleLines = narrowRows
+          ? wrapped(c, e.title, textWidth)
+          : [e.title];
+        const titleLead = titleSize + 2;
+        const twoLines = narrowRows && rowHeight >= 58 && titleLines.length > 1;
+        text(
+          twoLines ? titleLines[0]! : e.title,
+          left + inset,
+          y + 16,
+          titleSize,
+          fg,
+          540,
+          textWidth,
+        );
+        if (twoLines)
           text(
-            e.detail,
-            left + 22,
-            y + rowHeight - 13,
-            small ? 11 : 12,
-            muted,
-            450,
-            column - 50,
+            titleLines.slice(1).join(" "),
+            left + inset,
+            y + 16 + titleLead,
+            titleSize,
+            fg,
+            540,
+            textWidth,
           );
+        if (e.detail) {
+          const detailY = y + 16 + (twoLines ? titleLead : 0) + titleLead + 2;
+          if (detailY + detailSize / 2 <= y + rowHeight) {
+            font(detailSize, 450);
+            const detailLines = narrowRows
+              ? wrapped(c, e.detail, textWidth)
+              : [e.detail];
+            const second =
+              detailLines.length > 1 &&
+              detailY + detailSize * 1.5 + 2 <= y + rowHeight - 3;
+            text(
+              second ? detailLines[0]! : e.detail,
+              left + inset,
+              detailY,
+              detailSize,
+              muted,
+              450,
+              textWidth,
+            );
+            if (second)
+              text(
+                detailLines.slice(1).join(" "),
+                left + inset,
+                detailY + detailSize + 2,
+                detailSize,
+                muted,
+                450,
+                textWidth,
+              );
+          }
+        }
         if (e.action) {
-          text("›", left + column - 14, y + rowHeight / 2, 18, muted);
+          if (!narrowRows)
+            text("›", left + rowWidth - 14, y + rowHeight / 2, 18, muted);
           hit(
             {
               label: e.title + " · " + (e.detail || "Open"),
@@ -1012,43 +1107,10 @@ function CanvasSurface({
             },
             left,
             y,
-            column,
+            rowWidth,
             rowHeight,
           );
         }
-      }
-      if (paged) {
-        const y = Math.min(bottom - 38, listTop + (to - from) * rowHeight);
-        text(
-          from + 1 + "–" + to + " of " + entries.length,
-          left + 2,
-          y + 19,
-          12,
-          muted,
-          490,
-        );
-        icon(
-          {
-            label: "Previous work items",
-            glyph: "back",
-            disabled: from === 0,
-            invoke: () => changePage(-1),
-          },
-          left + column - 88,
-          y,
-          42,
-        );
-        icon(
-          {
-            label: "Next work items",
-            glyph: "next",
-            disabled: to === entries.length,
-            invoke: () => changePage(1),
-          },
-          left + column - 42,
-          y,
-          42,
-        );
       }
       introLimit.current = 0;
       maxScroll.current = 0;
@@ -1509,16 +1571,8 @@ function CanvasSurface({
         pill(w - 9, pos, 3, len, line);
       }
     }
-    if (view.message)
-      text(
-        view.message,
-        margin,
-        h - (hasComposer ? 80 : 28),
-        12,
-        amber,
-        500,
-        w - margin * 2,
-      );
+    if (bounds && cameraTools && !menu && !actionsOpen)
+      drawCameraToolbar(c, bounds, panMode, focused, { fg, panel, line });
     if (hasComposer) {
       pill(boxX, boxY, boxW, 45, panel, line);
       if (command) {
@@ -1666,6 +1720,22 @@ function CanvasSurface({
         ? old
         : bounds,
     );
+    const nextPage = workPage;
+    setWorkWindow((old) =>
+      old &&
+      nextPage &&
+      old.key === nextPage.key &&
+      old.from === nextPage.from &&
+      old.to === nextPage.to &&
+      old.count === nextPage.count &&
+      old.perPage === nextPage.perPage &&
+      old.rail.x === nextPage.rail.x &&
+      old.rail.y === nextPage.rail.y &&
+      old.rail.w === nextPage.rail.w &&
+      old.rail.h === nextPage.rail.h
+        ? old
+        : nextPage,
+    );
     showControls(hits);
   }, [
     view,
@@ -1680,6 +1750,9 @@ function CanvasSurface({
     cameraTools,
     overFirstCell,
     depthPreview,
+    listPreview,
+    listFocused,
+    failedWindow,
     depthFocused,
     panMode,
     receiptIndex,
@@ -1704,12 +1777,25 @@ function CanvasSurface({
         e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? node.clientHeight : 1;
       const delta = e.deltaY * unit;
       if (scrollHive.current) {
+        const onMarker = (e.target as Element).closest(
+          'input[aria-orientation="vertical"]',
+        );
+        if (!onMarker && !overWorkList(e.clientX, e.clientY)) return;
+        if (!delta) return;
+        const now = performance.now();
+        const gesture = listWheel.current;
         if (
-          Math.abs(delta) > 3 &&
-          performance.now() - lastPageTurn.current > 170
+          now - gesture.at > 140 ||
+          Math.sign(delta) !== Math.sign(gesture.distance)
         ) {
+          gesture.distance = 0;
+          gesture.turned = false;
+        }
+        gesture.at = now;
+        gesture.distance += delta;
+        if (!gesture.turned && Math.abs(gesture.distance) >= 24) {
           scrollHive.current(delta);
-          lastPageTurn.current = performance.now();
+          gesture.turned = true;
         }
       } else moveDocument(scrollPosition.current + delta);
     };
@@ -1762,6 +1848,7 @@ function CanvasSurface({
           !e.isPrimary ||
           e.pointerType === "mouse" ||
           zoomed ||
+          (scrollHive.current && !overWorkList(e.clientX, e.clientY)) ||
           (e.target as Element).closest(
             "input, textarea, select, .device-error, .hive-plot",
           )
@@ -1802,6 +1889,28 @@ function CanvasSurface({
       }}
     >
       <canvas ref={canvas} aria-hidden="true" />
+      {workWindow &&
+        workWindow.key === view.key &&
+        workWindow.count > workWindow.perPage &&
+        workWindow.rail.h > 2 * workRailInset &&
+        !failure && (
+          <CanvasRange
+            key={view.key}
+            label="Work list position"
+            box={workWindow.rail}
+            active={workWindow.from / workWindow.perPage}
+            max={Math.ceil(workWindow.count / workWindow.perPage) - 1}
+            inset={workRailInset}
+            vertical
+            preview={listPreview}
+            setPreview={setListPreview}
+            setFocus={setListFocused}
+            onSelect={(i) => showHiveRow(i * workWindow.perPage)}
+            valueText={(i) =>
+              workRangeText(i, workWindow.perPage, workWindow.count)
+            }
+          />
+        )}
       {depth && depthBox && !failure && (
         <HiveDepthControl
           box={depthBox}
@@ -1813,10 +1922,13 @@ function CanvasSurface({
       )}
       {plotBounds && view.hive && !failure && (
         <HivePlot
-          key={view.key}
           plot={plotBounds}
           camera={hiveCamera}
           pan={panMode}
+          toolsVisible={cameraTools && !menu && !actionsOpen}
+          showTools={setCameraTools}
+          focusTool={focus}
+          togglePan={() => setPanMode((v) => !v)}
           clear={clearHiveHighlight}
           pick={(point) => {
             const cell = cellAt(point);
@@ -1825,9 +1937,10 @@ function CanvasSurface({
           }}
           open={(point) => {
             const cell = cellAt(point);
-            if (!cell) return;
+            if (!cell) return false;
             if (view.hiveMap) view.hiveMap.open(cell.memberId);
             else view.entries?.[cell.bucket]?.action?.();
+            return true;
           }}
         />
       )}
@@ -1839,9 +1952,19 @@ function CanvasSurface({
           <div className="sr">
             <h1>{view.heading}</h1>
             {!view.hive && <p>{view.trail}</p>}
-            {(view.receipt
-              ? view.entries?.slice(visibleRows.from, visibleRows.to)
-              : view.entries
+            {(view.hive && workWindow?.key === view.key
+              ? Array.from(
+                  { length: workWindow.to - workWindow.from },
+                  (_, i) => {
+                    const index = workWindow.from + i;
+                    return view.hiveList
+                      ? view.hiveList.entry(index)
+                      : view.entries?.[index];
+                  },
+                ).filter((row): row is Entry => !!row)
+              : view.receipt
+                ? view.entries?.slice(visibleRows.from, visibleRows.to)
+                : view.entries
             )?.map((e, i) => (
               <p key={i}>
                 {e.title}. {e.detail}

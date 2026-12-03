@@ -1,4 +1,11 @@
-import { fireEvent, render, screen, cleanup } from "@testing-library/react";
+import { useState } from "react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  cleanup,
+} from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { HiveCamera } from "../src/hiveCamera";
 import { HivePlot } from "../src/HivePlot";
@@ -9,22 +16,31 @@ const base = { centerX: 290, centerY: 200, scale: 10 };
 
 function mount() {
   const paint = vi.fn(),
-    open = vi.fn(),
+    open = vi.fn(() => true),
     pick = vi.fn(() => true),
     clear = vi.fn(),
     camera = new HiveCamera(paint);
   const position: CanvasPosition = {};
   camera.mount("day", plot, base, position);
-  render(
-    <HivePlot
-      camera={camera}
-      plot={plot}
-      pan={false}
-      pick={pick}
-      clear={clear}
-      open={open}
-    />,
-  );
+  function Plot() {
+    const [visible, show] = useState(false);
+    const [pan, setPan] = useState(false);
+    return (
+      <HivePlot
+        camera={camera}
+        plot={plot}
+        pan={pan}
+        toolsVisible={visible}
+        showTools={show}
+        focusTool={() => {}}
+        togglePan={() => setPan((v) => !v)}
+        pick={pick}
+        clear={clear}
+        open={open}
+      />
+    );
+  }
+  render(<Plot />);
   const area = screen.getByRole("group", { name: "3D Hive camera" });
   area.setPointerCapture = vi.fn();
   area.getBoundingClientRect = () =>
@@ -96,6 +112,58 @@ describe("Hive camera", () => {
     expect(clear).toHaveBeenCalledTimes(2);
     pointer(area, "pointerup", 195, 168, 1, "touch");
     expect(open).not.toHaveBeenCalled();
+  });
+
+  it("reveals camera tools in the plot on hover and keeps them available while keyboard focus moves between the buttons", () => {
+    const { area, open, camera } = mount();
+    const zoom = () =>
+      screen.queryByRole("button", { name: "Zoom 3D model in" });
+    expect(zoom()).toBeNull();
+    pointer(area, "pointerover", 80, 120);
+    const button = zoom()!;
+    pointer(button, "pointerdown", 80, 120);
+    pointer(button, "pointerup", 80, 120);
+    fireEvent.click(button);
+    expect(camera.pose.zoom).toBe(1.25);
+    expect(open).not.toHaveBeenCalled();
+    pointer(area, "pointerout", 10, 20);
+    expect(zoom()).toBeNull();
+    act(() => area.focus());
+    fireEvent.keyDown(area, { key: "Tab" });
+    const target = zoom()!;
+    act(() => target.focus());
+    expect(zoom()).toBe(target);
+    act(() => target.blur());
+    expect(zoom()).toBeNull();
+  });
+
+  it("reveals touch tools after a drag or an empty-space tap; cell taps remain immediate, and tools dismiss on timeout or an outside touch", () => {
+    vi.useFakeTimers();
+    try {
+      const { area, open } = mount();
+      const fit = () =>
+        screen.queryByRole("button", { name: "Fit Hive to view" });
+      pointer(area, "pointerdown", 120, 140, 1, "touch");
+      pointer(area, "pointerup", 120, 140, 1, "touch");
+      expect(open).toHaveBeenCalledTimes(1);
+      expect(fit()).toBeNull();
+      pointer(area, "pointerdown", 120, 140, 1, "touch");
+      pointer(area, "pointermove", 160, 140, 1, "touch");
+      expect(fit()).toBeNull();
+      pointer(area, "pointerup", 160, 140, 1, "touch");
+      expect(fit()).not.toBeNull();
+      expect(open).toHaveBeenCalledTimes(1);
+      act(() => vi.advanceTimersByTime(3100));
+      expect(fit()).toBeNull();
+      open.mockReturnValue(false);
+      pointer(area, "pointerdown", 120, 140, 1, "touch");
+      pointer(area, "pointerup", 120, 140, 1, "touch");
+      expect(fit()).not.toBeNull();
+      pointer(document.body, "pointerdown", 20, 20, 1, "touch");
+      expect(fit()).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("anchors the wheel and two-finger zoom, translates a touch pair, and never clicks after a pinch or cancellation", () => {

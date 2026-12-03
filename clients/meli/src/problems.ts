@@ -10,6 +10,16 @@ export function supportId(source: unknown): string | undefined {
   );
 }
 
+export function temporaryFailure(source: unknown): boolean {
+  if (source instanceof TypeError ||
+      (source instanceof DOMException && ["NetworkError", "TimeoutError"].includes(source.name)))
+    return true;
+  if (!source || typeof source !== "object") return false;
+  const failure = source as { status?: number; reason?: unknown };
+  return failure.reason === "transport" ||
+    (typeof failure.status === "number" && (failure.status >= 500 || failure.status === 429));
+}
+
 export class MeliFailure extends Error {
   readonly errorId?: string;
   constructor(message: string, source?: unknown) {

@@ -5,6 +5,7 @@ import {
   type HiveLayout,
 } from "./hiveGeometry.js";
 import type { Camera } from "./graphics.js";
+import type { Plot } from "./hiveCamera";
 export const hiveAngle = -0.14;
 
 function emptyBounds() {
@@ -103,5 +104,32 @@ export function fitHive(
       y + height - bottom * scale,
     ),
     scale,
+  };
+}
+
+export function hivePanes(
+  screenWidth: number,
+  margin: number,
+  top: number,
+  bottom: number,
+  entryCount: number,
+): { list: Plot; model: Plot } {
+  const width = Math.max(0, screenWidth - margin * 2);
+  const height = Math.max(0, bottom - top);
+  // A phone needs enough room to wrap a work title, while a wide desktop
+  // benefits more from extra model space than from a very long text line.
+  const listWidth = entryCount
+    ? Math.round(Math.min(360, width * 0.43, Math.max(158, width * 0.3)))
+    : 0;
+  const gap = entryCount ? Math.min(48, Math.max(10, width * 0.035)) : 0;
+  const modelX = margin + listWidth + gap;
+  return {
+    list: { x: margin, y: top, w: listWidth, h: height },
+    model: {
+      x: modelX,
+      y: top,
+      w: Math.max(0, width - listWidth - gap),
+      h: height,
+    },
   };
 }
