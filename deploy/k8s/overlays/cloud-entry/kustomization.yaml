@@ -6,8 +6,7 @@
 # cluster reconciles: same base, same cnpg-db shape, entry sizes, mesh 1.
 # Do not apply overlays/cloud to an entry install's resource group.
 #
-# utcp is first-class replicas 0 -- not an all-zeros digest, which was a
-# fail-closed placeholder for a running pin.
+# UTCP serves Meli’s authorized tools and runs at one replica.
 #
 # The generated front door lives in THIS directory (memql#4204).
 # cmd/frontdoorhosts writes front-door.generated.yaml here with the
@@ -75,7 +74,7 @@ patches:
           secretName: memql-wildcard-tls
 
   # Replica counts, STATED rather than inherited. Request-serving mesh
-  # nodes are 1; utcp is 0, not a leftover placeholder.
+  # nodes run at one replica.
   - target: { kind: Deployment, name: identity }
     patch: |
       - { op: replace, path: /spec/replicas, value: 1 }
@@ -96,7 +95,7 @@ patches:
       - { op: replace, path: /spec/replicas, value: 1 }
   - target: { kind: Deployment, name: utcp }
     patch: |
-      - { op: replace, path: /spec/replicas, value: 0 }
+      - { op: replace, path: /spec/replicas, value: 1 }
 
   # -------------------------------------------------------------------------
   # EVERY UPGRADE WAS AN OUTAGE, BY CONSTRUCTION (memql#4598).
@@ -121,8 +120,7 @@ patches:
   # is not approached.
   #
   # bff is deliberately absent: components/engine-bff already declares
-  # maxUnavailable 0 / maxSurge 1, and utcp is absent because a rollout of zero
-  # replicas rolls nothing.
+  # maxUnavailable 0 / maxSurge 1.
   #
   # THE SECOND HALF IS NOT OPTIONAL. `maxUnavailable: 0` is only honest if a
   # surge pod can actually be placed, and at 200m x 6 on a two-node 2-vCPU pool
@@ -131,7 +129,7 @@ patches:
   # right-sizing below is what makes room for it. One defect, two patches.
   - target:
       kind: Deployment
-      name: (identity|agent|planner|workbench|edge)
+      name: (identity|agent|planner|workbench|utcp|edge)
     patch: |
       - { op: replace, path: /spec/strategy/rollingUpdate/maxUnavailable, value: 0 }
       - { op: replace, path: /spec/strategy/rollingUpdate/maxSurge, value: 1 }
@@ -155,7 +153,7 @@ patches:
   # overlays/cloud, whose pool is not the constraint.
   - target:
       kind: Deployment
-      name: (identity|agent|planner|workbench|edge)
+      name: (identity|agent|planner|workbench|utcp|edge)
     patch: |
       - op: replace
         path: /spec/template/spec/containers/0/resources/requests
@@ -315,8 +313,7 @@ patches:
 
 images:
   # Engine pins from v0.19.6 (actions run 32514995614). overlays/cloud
-  # is untouched. UTCP is omitted on purpose: replicas 0, so there is
-  # no running pin and no all-zeros digest (memql#4203).
+  # is untouched. The install pins the released UTCP and Meli artifacts.
   - name: memql-db
     newName: acrmemql.azurecr.io/memql-db
     newTag: 16.15-timescaledb-2.29.1
@@ -334,6 +331,7 @@ images:
     digest: sha256:62774e4a756446cb930f9f1cec912ef0806c86d724820a17bbf9f8bdbbef3e8c
 
 components:
+  - ../../components/meli
   - ../../components/engine-bff
   # AFTER engine-bff: domain-derive patches the `bff` Deployment that component
   # adds, and components apply in listed order.

@@ -238,3 +238,13 @@ spec:
     - { name: grpc, port: 50051, targetPort: 50051 }
     # The public ingress (the product UTCP host) targets this port.
     - { name: utcp, port: 8090, targetPort: 8090 }
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: utcp
+  namespace: memql
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels: {app.kubernetes.io/name: utcp}

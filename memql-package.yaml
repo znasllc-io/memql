@@ -1389,11 +1389,11 @@ pipeline:
             dockerfile: deploy/toolchain-image/Dockerfile
             target: verified
 
-    # Contour ships with the engine release and has its own browser image.
+    # Meli ships with the engine release and has its own browser image.
     - name: client-images
       on: [release]
       steps:
-        - name: canvas
+        - name: meli
           placement: cluster
           caches: []
           cpuMilli: 2000
@@ -1401,7 +1401,7 @@ pipeline:
           timeout: 30m
           imageBuild:
             context: .
-            dockerfile: deploy/canvas/Dockerfile
+            dockerfile: deploy/meli/Dockerfile
 
     - name: images
       on: [release]

@@ -11,7 +11,7 @@ import (
 )
 
 func TestOSPasskeyCrossReplicaKeepsRPAndRejectsUntrustedOrigin(t *testing.T) {
-	for _, origin := range []string{"https://os.test", "https://evil.test"} {
+	for _, origin := range []string{"https://os.test", "https://meli.test", "https://evil.test"} {
 		t.Run(origin, func(t *testing.T) {
 			a := newHTTPSoftwareAuthenticator(t)
 			a.origin = origin
@@ -26,7 +26,7 @@ func TestOSPasskeyCrossReplicaKeepsRPAndRejectsUntrustedOrigin(t *testing.T) {
 			rec := drivePasskey(t, second, "/auth/webauthn/login/finish", "", WebAuthnLoginFinishRequest{
 				ChallengeId: begin.ChallengeId, Credential: a.assert(begin.RequestOptions.Response.Challenge.String(), passkeyTestUserId),
 			}, second.handleWebAuthnLoginFinish)
-			if origin == "https://os.test" {
+			if origin == "https://os.test" || origin == "https://meli.test" {
 				require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 			} else {
 				require.NotEqual(t, http.StatusOK, rec.Code)
@@ -45,5 +45,5 @@ func TestRelatedOriginsComeOnlyFromInstallationConfiguration(t *testing.T) {
 	r := httptest.NewRequest("GET", "https://evil.test/.well-known/webauthn", nil)
 	r.Header.Set("Origin", "https://evil.test")
 	s.handleWebAuthnOrigins(w, r)
-	require.Equal(t, `{"origins":["https://os.test"]}`, strings.TrimSpace(w.Body.String()))
+	require.Equal(t, `{"origins":["https://os.test","https://meli.test"]}`, strings.TrimSpace(w.Body.String()))
 }

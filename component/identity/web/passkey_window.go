@@ -4,6 +4,8 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/znasllc-io/memql/component/identity"
+
 	webtempl "github.com/znasllc-io/memql/component/identity/web/templ"
 )
 
@@ -31,11 +33,15 @@ func (s *Server) handlePasskeyWindow(w http.ResponseWriter, r *http.Request) {
 	s.render(w, r, "passkey_window", webtempl.PasskeyWindow(data), data)
 }
 
-// passkeyWindowOpeners are the origins whose requests the window runs: the
-// installed MemQL OS, exactly as nativeUI trusts it.
+// The cluster issuer trusts its installed first-party clients. An account
+// issuer trusts its own app origin only.
 func (s *Server) passkeyWindowOpeners(r *http.Request) []string {
-	if origin := s.nativeOrigin(r); origin != "" {
-		return []string{origin}
+	if r != nil {
+		if doors := identity.Doors(); doors != nil {
+			if _, ok := doors.ReservedNameFor(r.Context(), r.Host); ok {
+				return []string{s.nativeOrigin(r)}
+			}
+		}
 	}
-	return nil
+	return identity.PasskeyClientOrigins(s.Cfg.BaseURL)
 }

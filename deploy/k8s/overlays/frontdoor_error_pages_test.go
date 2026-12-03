@@ -59,12 +59,10 @@ var errorPagesOverlays = []string{cloudOverlay, entryOverlay}
 // errorPagesExcluded are the front-door Ingresses that must NOT name the error
 // pages, and why.
 //
-// gRPC cannot consume a page. UTCP may intentionally have no replicas.
+// gRPC cannot consume a page. UTCP clients consume structured tool results.
 var errorPagesExcluded = []struct{ name, protocol, reason string }{
 	{name: "api-front-door-grpc", protocol: "GRPC"},
-	{name: "utcp-front-door", reason: "utcp is disabled by default -- cloud-entry renders it at 0 replicas -- so on every entry " +
-		"installation the page would answer \"MemQL is being updated, back in a few minutes\" with Retry-After 120 for " +
-		"good, which is false; and UTCP is a machine surface, whose clients read the status, not a page"},
+	{name: "utcp-front-door", reason: "UTCP clients read machine responses and HTTP status codes"},
 }
 
 // excludedWhy says why an excluded Ingress must not name the error pages.

@@ -39,10 +39,10 @@ import (
 // exists because of.
 
 // Images built by the engine release pipeline at the same release version.
-// This includes the Contour browser client built from deploy/canvas/Dockerfile.
+// This includes the Meli browser client built from deploy/meli/Dockerfile.
 var engineReleaseImages = map[string]bool{
 	"memql-bff":       true,
-	"memql-canvas":    true,
+	"memql-meli":    true,
 	"memql-identity":  true,
 	"memql-agent":     true,
 	"memql-planner":   true,

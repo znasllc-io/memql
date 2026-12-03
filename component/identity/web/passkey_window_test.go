@@ -14,7 +14,7 @@ import (
 //
 // The page exists to run a passkey request on identity's OWN origin, so what
 // is pinned is that it stays there (every other identity page goes to OS),
-// that it trusts exactly the installed OS origin to hand it a request, and
+// that it trusts exactly the installed first-party client origins to hand it a request, and
 // that it carries the strict policy and no cached copy.
 
 func passkeyWindowServer() *Server {
@@ -44,8 +44,8 @@ func TestThePasskeyWindowRendersOnIdentitysOwnOrigin(t *testing.T) {
 		t.Errorf("Content-Type = %q", ct)
 	}
 	body := rec.Body.String()
-	if !strings.Contains(body, `data-opener-origins="https://os.lab.example.com"`) {
-		t.Errorf("the window must trust exactly the installed OS origin:\n%s", body)
+	if !strings.Contains(body, `data-opener-origins="https://os.lab.example.com https://meli.lab.example.com"`) {
+		t.Errorf("the window must trust exactly the installed first-party client origins:\n%s", body)
 	}
 	if !strings.Contains(body, "/static/passkey-window.js") {
 		t.Errorf("the window lost its script:\n%s", body)
@@ -78,7 +78,7 @@ func TestThePasskeyWindowIgnoresItsQuery(t *testing.T) {
 	if strings.Contains(asked, "evil.example") || strings.Contains(asked, "Bearer") {
 		t.Errorf("the window echoed its query into the page:\n%s", asked)
 	}
-	if len(plain) == 0 || !strings.Contains(asked, `data-opener-origins="https://os.lab.example.com"`) {
+	if len(plain) == 0 || !strings.Contains(asked, `data-opener-origins="https://os.lab.example.com https://meli.lab.example.com"`) {
 		t.Errorf("a query changed who the window trusts:\n%s", asked)
 	}
 }

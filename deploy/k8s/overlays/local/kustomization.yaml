@@ -77,6 +77,7 @@ resources:
   - front-door.yaml
   - api-front-door.yaml
   - utcp-front-door.yaml
+  - meli-front-door.yaml
   - os-front-door.yaml
   - vscode-front-door.yaml
   - edge-front-door.yaml
@@ -419,8 +420,8 @@ patches:
 # NO @sha256 digest here -- that is intentional and exempted from CI gate.
 # ---------------------------------------------------------------------------
 images:
-  - name: acrmemql.azurecr.io/memql-canvas
-    newName: memql-canvas
+  - name: acrmemql.azurecr.io/memql-meli
+    newName: memql-meli
     newTag: local
   # The database operand image, built by `make db-image` and imported into k3d.
   # The tag MUST start with the PostgreSQL major -- CNPG parses it off
@@ -473,7 +474,7 @@ replacements:
           create: true
 
 components:
-  - ../../components/canvas
+  - ../../components/meli
   # engine/ labels the DSL consumers before these selector-based components.
   - ../../components/dsl-mount
   - ../../components/dsl-packages

@@ -1,0 +1,52 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: meli
+  namespace: memql
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app.kubernetes.io/name: meli}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: meli, app.kubernetes.io/part-of: memql}
+    spec:
+      automountServiceAccountToken: false
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, seccompProfile: {type: RuntimeDefault}}
+      volumes:
+        - name: identity-ca
+          secret:
+            secretName: memql-ca
+            items: [{key: ca.crt, path: ca.crt}]
+      containers:
+        - name: meli
+          image: acrmemql.azurecr.io/memql-meli:local
+          imagePullPolicy: IfNotPresent
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          env:
+            - name: MEMQL_DOMAIN
+              valueFrom: {configMapKeyRef: {name: memql-domain, key: MEMQL_DOMAIN}}
+          volumeMounts: [{name: identity-ca, mountPath: /etc/memql/cacerts, readOnly: true}]
+          ports: [{name: web, containerPort: 8080}]
+          readinessProbe: {httpGet: {path: /index.html, port: web}}
+          livenessProbe: {httpGet: {path: /healthz, port: web}}
+          resources: {requests: {cpu: 10m, memory: 16Mi}, limits: {memory: 128Mi}}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: meli
+  namespace: memql
+spec:
+  selector: {app.kubernetes.io/name: meli}
+  ports: [{name: web, port: 8080, targetPort: web}]
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: meli
+  namespace: memql
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels: {app.kubernetes.io/name: meli}

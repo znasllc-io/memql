@@ -181,7 +181,7 @@ DEFAULT_APP_NODES=(identity bff utcp agent planner workbench edge)
 # is_valid_node, which consults CARRIER_NODES as well, so a downstream overlay
 # adding one does not need an edit here.
 VALID_NODES=("${ENGINE_NODE_TYPES[@]}")
-VALID_NODES+=(canvas)
+VALID_NODES+=(meli)
 
 # Carrier override (resolved from params in main; empty = engine-only).
 CARRIER_REPO=""
@@ -537,11 +537,11 @@ function build_node() {
 
     if is_carrier_node "$node"; then
         build_carrier_node "$node"
-    elif [[ "$node" == canvas ]]; then
+    elif [[ "$node" == meli ]]; then
         build_local_image --label "io.memql.local-build.cluster=${CLUSTER_NAME}" \
-            --label "io.memql.local-build.node-type=canvas" \
-            --tag "$(image_name_for_node canvas)" --file "${REPO_ROOT}/deploy/canvas/Dockerfile" "${REPO_ROOT}" >&2 \
-            || cap_fail 5 "building the canvas image failed"
+            --label "io.memql.local-build.node-type=meli" \
+            --tag "$(image_name_for_node meli)" --file "${REPO_ROOT}/deploy/meli/Dockerfile" "${REPO_ROOT}" >&2 \
+            || cap_fail 5 "building the meli image failed"
     else
         build_engine_node "$node"
     fi
@@ -623,7 +623,7 @@ function install_node() {
     local node="$1"
 
     local integrity=engine
-    if [[ "$node" == canvas ]]; then integrity=metadata; fi
+    if [[ "$node" == meli ]]; then integrity=metadata; fi
     import_image "$(image_name_for_node "$node")" "${2:-}" "$integrity"
     IMPORTED_NODES+=("$node")
     # Under --image-source=checkout the Application's node overrides are dropped
@@ -1221,7 +1221,7 @@ function main() {
     if [ -n "${nodes_arg}" ]; then
         IFS=',' read -ra nodes_to_build <<< "${nodes_arg}"
     else
-        nodes_to_build=("${DEFAULT_APP_NODES[@]}" canvas)
+        nodes_to_build=("${DEFAULT_APP_NODES[@]}" meli)
         for cn in "${CARRIER_NODES[@]+"${CARRIER_NODES[@]}"}"; do
             local seen=false
             for n in "${nodes_to_build[@]}"; do

@@ -74,14 +74,14 @@ func TestEnginePipelineBuildsEveryReleaseImage(t *testing.T) {
 			t.Fatal(refusal)
 		}
 		got := map[string]bool{}
-		canvas := false
+		meli := false
 		for _, step := range plan.Steps() {
-			if step.Key == "client-images.canvas" {
+			if step.Key == "client-images.meli" {
 				build := step.ImageBuild
-				if build == nil || build.Context != "." || build.Dockerfile != "deploy/canvas/Dockerfile" || step.RequiresFleet() || len(step.Secrets) != 0 || !slices.Equal(step.Artifacts, pipelines.ImageBuildArtifacts()) {
-					t.Fatalf("Contour release build lost its web image or retained OCI evidence: %+v", step)
+				if build == nil || build.Context != "." || build.Dockerfile != "deploy/meli/Dockerfile" || step.RequiresFleet() || len(step.Secrets) != 0 || !slices.Equal(step.Artifacts, pipelines.ImageBuildArtifacts()) {
+					t.Fatalf("Meli release build lost its web image or retained OCI evidence: %+v", step)
 				}
-				canvas = true
+				meli = true
 			}
 			if step.ImageBuild == nil || step.Stage != "images" {
 				continue
@@ -114,8 +114,8 @@ func TestEnginePipelineBuildsEveryReleaseImage(t *testing.T) {
 				t.Fatalf("%s lost the compiler bound", step.Key)
 			}
 		}
-		if canvas != (event == pipelines.EventRelease) {
-			t.Fatalf("%s selects Contour release image: %t", event, canvas)
+		if meli != (event == pipelines.EventRelease) {
+			t.Fatalf("%s selects Meli release image: %t", event, meli)
 		}
 		if event == pipelines.EventRelease && len(got) != len(want) {
 			t.Fatalf("release builds %v, node files declare %v", got, want)

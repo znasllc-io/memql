@@ -53,7 +53,7 @@ const ingressClass = "nginx"
 // ingress-nginx preserves the location protocol when swapping backends. The TLS
 // listener has an in-memory certificate; identity already disables upstream
 // verification. GRPC remains excluded because a gRPC client cannot read a page.
-// utcp-front-door remains excluded because it can be intentionally disabled.
+// utcp-front-door remains excluded because its clients consume protocol responses.
 //
 // ENTERING OR LEAVING THE FALLBACK COSTS A FULL NGINX RELOAD: ingress-nginx's
 // Location.Equal compares the location's Backend, which the swap changes, so a
@@ -98,6 +98,7 @@ func manifest(overlay, domain, pathBlock string) string {
 	b.WriteString(apiGRPCIngress(domain))
 	b.WriteString(identityIngress(domain))
 	b.WriteString(utcpIngress(domain))
+	b.WriteString(meliIngress(domain))
 	for _, site := range frontdoor.PlatformSites() {
 		b.WriteString(platformSiteIngress(site, domain))
 	}
@@ -158,7 +159,7 @@ func header(overlay, domain string) string {
 		"# maintenance page (`memql error-pages`, deploy/k8s/components/error-pages) instead of its own\n" +
 		"# bare 503. Identity uses error-pages-tls because its backend protocol is HTTPS.\n" +
 		"# api-front-door-grpc remains excluded: a gRPC client cannot read a page.\n" +
-		"# utcp-front-door remains excluded because it can be intentionally disabled. Nothing sets\n" +
+		"# utcp-front-door remains excluded because its clients consume protocol responses. Nothing sets\n" +
 		"# custom-http-errors, which would replace the application's own error responses.\n" +
 		"# cmd/frontdoorhosts/manifest.go has the reasoning and\n" +
 		"# deploy/k8s/overlays/frontdoor_error_pages_test.go holds the rule.\n" +
@@ -373,6 +374,13 @@ func identityIngress(domain string) string {
 		pathRule("/", "identity", 8085)
 }
 
+func meliIngress(domain string) string {
+	host := frontdoor.RoleHost(frontdoor.RoleMeli, domain)
+	return "---\napiVersion: networking.k8s.io/v1\nkind: Ingress\nmetadata:\n  name: meli-front-door\n  namespace: memql\n  annotations:\n" +
+		errorPagesBackend() + "spec:\n  ingressClassName: " + ingressClass + "\n" +
+		tlsBlock(host) + "  rules:\n    - host: " + host + "\n      http:\n        paths:\n" + pathRule("/", "meli", 8080)
+}
+
 func utcpIngress(domain string) string {
 	host := frontdoor.RoleHost(frontdoor.RoleUTCP, domain)
 
@@ -385,7 +393,7 @@ func utcpIngress(domain string) string {
 		"# through the edge either -- UTCP clients configure a URL, they are not browsers, and an\n" +
 		"# extra hop on a tool-calling path buys nothing.\n" +
 		"#\n" +
-		"# NO default-backend (see the top of this file): entry installs run utcp at 0 replicas; UTCP is for machines.\n" +
+		"# NO default-backend (see the top of this file): UTCP clients read HTTP status codes and protocol responses.\n" +
 		"apiVersion: networking.k8s.io/v1\n" +
 		"kind: Ingress\n" +
 		"metadata:\n" +

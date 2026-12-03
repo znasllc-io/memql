@@ -24,7 +24,7 @@ func (s *Server) browserPasskeyActor(w http.ResponseWriter, r *http.Request) *id
 		return nil
 	}
 	if !slices.Contains(s.passkeyUIOrigins(), r.Header.Get("Origin")) {
-		s.writeJSONError(w, http.StatusForbidden, "origin_refused", "Open this request in MemQL OS.")
+		s.writeJSONError(w, http.StatusForbidden, "origin_refused", "Open this request from your signed-in MemQL client.")
 		return nil
 	}
 	if s.Store == nil || s.Issuer == nil {
@@ -41,7 +41,7 @@ func (s *Server) browserPasskeyActor(w http.ResponseWriter, r *http.Request) *id
 		return nil
 	}
 	if (claims.Class != "" && claims.Class != identity.ClassUser) || auth.IsRoleTestUser(claims.Subject) || !s.browserSessionMatches(r.WithContext(memql.ContextWithFreshRead(r.Context())), claims.SessionId, claims.Subject) {
-		s.writeJSONError(w, http.StatusForbidden, "session_required", "Sign in to MemQL OS with your own account.")
+		s.writeJSONError(w, http.StatusForbidden, "session_required", "Sign in to your MemQL account to approve this request.")
 		return nil
 	}
 	user, err := s.Store.LookupUserById(memql.ContextWithFreshRead(r.Context()), claims.Subject)

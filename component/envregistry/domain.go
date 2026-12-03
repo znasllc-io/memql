@@ -80,6 +80,7 @@ func DomainDerivations(domain string) map[string]string {
 	// (memql#4224). Missing the CORS origin is a silent sign-in death
 	// (memql#3315).
 	osOrigin := "https://" + frontdoor.OsHost(d)
+	meliOrigin := "https://" + frontdoor.RoleHost(frontdoor.RoleMeli, d)
 
 	// The cockpit CLIENT is loopback BY DESIGN (RFC 8252 native-client
 	// redirect), so it carries no domain and is spelled out unchanged. Note
@@ -105,8 +106,9 @@ func DomainDerivations(domain string) map[string]string {
 	clients := fmt.Sprintf(
 		`[{"clientId":"app","redirectURIs":["%s/auth/callback"]},`+
 			`{"clientId":"cockpit","redirectURIs":["http://127.0.0.1/cockpit/callback","http://localhost/cockpit/callback"]},`+
-			`{"clientId":"os","redirectURIs":["%s/auth/callback"]}]`,
-		app, osOrigin)
+			`{"clientId":"os","redirectURIs":["%s/auth/callback"]},`+
+			`{"clientId":"memql-meli","name":"Meli","redirectURIs":["%s/auth/callback"]}]`,
+		app, osOrigin, meliOrigin)
 
 	return map[string]string{
 		"MEMQL_IDENTITY_BASE_URL":                 identity,
@@ -114,7 +116,7 @@ func DomainDerivations(domain string) map[string]string {
 		"MEMQL_IDENTITY_BOOTSTRAP_DOMAIN":         d,
 		"MEMQL_DISCOVERY_GRPC_ENDPOINT":           "api" + suffix + ":443",
 		"MEMQL_CAMPAIGNS_UNSUBSCRIBE_BASE_URL":    api,
-		"MEMQL_IDENTITY_CORS_ALLOWED_ORIGINS":     api + "," + app + "," + osOrigin,
+		"MEMQL_IDENTITY_CORS_ALLOWED_ORIGINS":     api + "," + app + "," + osOrigin + "," + meliOrigin,
 		"MEMQL_IDENTITY_REGISTERED_CLIENTS":       clients,
 		// The UTCP protocol head's own front-door host (memql#3704) -- advertised
 		// in OAuth discovery metadata and the 401 WWW-Authenticate hint
