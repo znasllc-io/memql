@@ -254,4 +254,4 @@ clients/os/local-cockpit-test.json
 .memql-fixture/
 .memql-oci-snapshot-*/
 
-/clients/os/dist-contour/
+/clients/meli/dist/

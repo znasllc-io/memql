@@ -18,11 +18,12 @@ the platform's outward faces and they point in opposite directions:
 MemQL is a platform other people self-host and build surfaces on. The question
 "where does my SPA go, and how does it get served, built, tested and deployed
 alongside the engine?" has to have an answer, and the answer is better as a
-**worked example** than as prose: one real inhabitant, wired end to end, that
+**worked example** than as prose: a real operations console, wired end to end, that
 the `memql-project` template copies.
 
-The engine repo carries one platform surface — [`os/`](os), the MemQL OS shell, which is the operations console. Everything a downstream client needs is visible
-in what it does:
+The platform ships two clients. [Meli](meli) is the agent-operated work canvas at `https://meli.<domain>/`. It builds and deploys independently, with Meli-specific bindings for the shared cluster, identity and UTCP services. Its work history comes from authorized cluster records.
+
+[MemQL OS](os) is the operations console. Its wiring also serves as the downstream example:
 
 - **Its own npm package**, not a workspace member. `clients/os/package.json`
   stands alone and consumes `sdk/ts` + `sdk/ts-viewkit` as `file:`

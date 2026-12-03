@@ -171,12 +171,18 @@ pipeline:
         - integrations/agent/worker/pipeline_purpose.go
         - integrations/library/file_kinds.json
         - Dockerfile
-        - clients/**
+        - clients/os/**
         - sdk/ts/**
         - brand/**
         - scripts/os/**
         - component/memql/os_navigation.json
         - Makefile
+        - memql-package.yaml
+      meli:
+        - clients/meli/**
+        - sdk/ts/**
+        - deploy/meli/**
+        - component/memql/os_navigation.json
         - memql-package.yaml
       editor-site:
         - editors/vscode/site/**
@@ -565,6 +571,18 @@ pipeline:
             make os-typecheck
             make os-test
             make os-build
+        - name: meli-checks
+          placement: pool
+          memoryMiB: 4096
+          when: { bucket: meli }
+          artifacts: [clients/meli/dist]
+          run: |
+            set -eu
+            scripts/ci/retry.sh -- npm ci --prefix sdk/ts --no-audit --no-fund
+            npm run build --prefix sdk/ts
+            scripts/ci/retry.sh -- npm ci --prefix clients/meli --no-audit --no-fund
+            npm test --prefix clients/meli
+            npm run build --prefix clients/meli
         # The fixed rootless builder validates the same Docker stage as CI.
         # Its OCI archive and metadata are retained by the image-build contract.
         - name: os-image

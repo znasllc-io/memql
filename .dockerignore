@@ -27,4 +27,4 @@ editors/browser/public/extensions
 editors/browser/src/bundled-extensions.json
 editors/browser/public/licenses
 
-clients/os/dist-contour
+clients/meli/dist
