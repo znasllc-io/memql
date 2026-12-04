@@ -681,7 +681,6 @@ export function GeneratedUtility({
             }),
         ask: view.ask ? text => visual.ask(text, view.ask) : undefined,
         layoutVersions: visual.layoutVersions,
-        feedbackSlots: visual.actions.length + 1,
         feedbackActions: visual.conversation || visual.progress
           ? []
           : visual.actions.map((a) => ({

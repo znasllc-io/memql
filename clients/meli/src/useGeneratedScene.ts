@@ -333,7 +333,7 @@ export function useGeneratedScene(
     explain("");
     requestAnimationFrame(() => {
       if (document.querySelector("input[data-command]")) return;
-      const control = document.querySelector<HTMLButtonElement>('button[aria-label="' + label + '"]')
+      const control = document.querySelector<HTMLButtonElement>('button[aria-label="' + label + '"]:not(:disabled)')
         ?? document.querySelector<HTMLButtonElement>("[data-feedback-disclosure]");
       control?.focus({ preventScroll: true });
     });

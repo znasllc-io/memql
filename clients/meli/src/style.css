@@ -291,3 +291,126 @@ html:has(.contour.night),
   background: #201e20;
   border-color: #4a443f;
 }
+
+.layout-footer {
+  --footer-ink: #272322;
+  --footer-muted: #615d57;
+  --footer-line: #cec7bc;
+  --footer-panel: #f7f4ec;
+  --footer-focus: #535782;
+  --footer-tint: #edeef5;
+  --footer-duration: 0ms;
+  --footer-easing: cubic-bezier(.22,.75,.26,1);
+  position: absolute;
+  pointer-events: none;
+  font: 560 13px Inter, system-ui, sans-serif;
+  transition: top var(--footer-duration) var(--footer-easing);
+}
+.layout-footer[data-moving] { --footer-duration: var(--footer-motion-duration); }
+.night .layout-footer {
+  --footer-ink: #f1ede7;
+  --footer-muted: #bcb7b0;
+  --footer-line: #4a443f;
+  --footer-panel: #201e20;
+  --footer-focus: #b4b9e0;
+  --footer-tint: #292934;
+}
+.layout-options-pill,
+.layout-footer button,
+.layout-footer-dot { position: absolute; }
+.layout-options-pill {
+  pointer-events: auto;
+  overflow: clip;
+  border-radius: 18px;
+  transition: width var(--footer-duration) var(--footer-easing),
+    height var(--footer-duration) var(--footer-easing);
+}
+.layout-options-pill::before,
+.layout-work-action::before {
+  content: "";
+  position: absolute;
+  inset: 5px 0;
+  border: 1px solid var(--footer-line);
+  border-radius: 16px;
+  background: var(--footer-panel);
+  pointer-events: none;
+}
+.layout-footer button {
+  pointer-events: auto;
+  appearance: none;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  cursor: pointer;
+  border: 0;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  font: inherit;
+  color: var(--footer-ink);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.layout-footer button:disabled { color: var(--footer-muted); cursor: default; }
+.layout-footer button:focus-visible { outline: none; }
+.layout-footer button:focus-visible::after {
+  content: "";
+  position: absolute;
+  inset: 5px 2px;
+  border-radius: 15px;
+  box-shadow: inset 0 0 0 2px var(--footer-focus);
+  pointer-events: none;
+}
+.layout-options-pill button:is([aria-expanded=true], [aria-pressed=true]):enabled {
+  color: var(--footer-focus);
+}
+.layout-options-pill svg { width: 19px; height: 19px; }
+.layout-options-pill path {
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.layout-options-close { opacity: 0; fill: none; }
+.layout-options-pill [aria-expanded=true] .layout-options-dots,
+.layout-options-pill [aria-hidden=true][role=group] { opacity: 0; }
+.layout-options-pill [aria-expanded=true] .layout-options-close { opacity: 1; }
+.layout-options-dots, .layout-options-close, .layout-options-pill [role=group] {
+  transition: opacity var(--footer-duration) var(--footer-easing);
+}
+.layout-footer .layout-work-action,
+.layout-footer-dot {
+  transition: left var(--footer-duration) var(--footer-easing), top var(--footer-duration) var(--footer-easing);
+}
+.layout-work-action[data-emphasis=primary]::before { background: var(--footer-tint); }
+.layout-work-action[data-emphasis=primary]:enabled { color: var(--footer-focus); }
+.layout-work-action { box-sizing: border-box; }
+.layout-work-action span {
+  position: relative;
+  max-width: calc(100% - 14px);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.layout-work-action i, .layout-footer-dot {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--footer-muted);
+}
+.layout-work-action i { position: relative; margin: 0 7px; }
+@media (prefers-reduced-motion: reduce) {
+  .layout-footer[data-moving] { --footer-duration: 0ms; }
+}
+
+/* A software keyboard can leave height for one footer row. Keep the
+   disclosure and ordinary actions fixed while the options scroll by touch. */
+.layout-options-strip {
+  position: absolute;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  touch-action: pan-x pinch-zoom;
+  scrollbar-width: none;
+}
+.layout-options-strip::-webkit-scrollbar { display: none; }

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Action } from "../src/Canvas";
 import { drawWorkControls, layoutWorkControls } from "../src/workControls";
+import { layoutFeedbackFooter } from "../src/workFeedback";
 
 const context = () => ({
   fillStyle: "",
@@ -183,4 +184,47 @@ it("fits a retry label, filled ink dot and live time inside a single 44px action
   expect(label![1] + label![3] / 2).toBeLessThan(x - radius);
   expect(time![1] - time![3] / 2).toBeGreaterThan(x + radius);
   expect(time![1] + time![3] / 2).toBeLessThan(box.x + box.w);
+});
+
+describe("layout options in the work footer", () => {
+  it("reserves one row when the phone keyboard leaves little reading height", () => {
+    const c = context() as unknown as CanvasRenderingContext2D;
+    const layout = layoutFeedbackFooter(c, [cancel, save], 226, 6, true, true);
+    expect(layout.scrollable).toBe(true);
+    expect(layout.height).toBe(53);
+    expect(layout.pill!.w).toBeGreaterThanOrEqual(88);
+    expect(layout.options.map(({ x, y, w, h }) => [x, y, w, h]))
+      .toEqual(Array.from({ length: 6 }, (_, i) => [44 * i, 3, 44, 44]));
+    expect(layout.buttons[0]!.x).toBeGreaterThan(layout.pill!.w);
+    expect(layout.buttons[1]!.x + layout.buttons[1]!.w).toBeLessThanOrEqual(226);
+    expect(layout.dividers).toHaveLength(1);
+  });
+  it.each([226, 286, 800])("fits all six touch targets and the commit pair in %spx", width => {
+    const c = context() as unknown as CanvasRenderingContext2D;
+    const closed = layoutFeedbackFooter(c, [cancel, save], width, 1);
+    const open = layoutFeedbackFooter(c, [cancel, save], width, 6);
+    expect(closed.options).toHaveLength(1);
+    expect(open.options).toHaveLength(6);
+    expect(open.options[0]).toEqual(closed.options[0]);
+    expect(open.buttons.map(b => b.action.label)).toEqual(["Cancel", "Save"]);
+    expect(open.dividers).toHaveLength(1);
+    expect(open.pill!.w).toBeGreaterThan(closed.pill!.w);
+    const targets = [...open.options, ...open.buttons];
+    for (const [i, target] of targets.entries()) {
+      expect(target.w).toBeGreaterThanOrEqual(44);
+      expect(target.h).toBeGreaterThanOrEqual(44);
+      expect(target.x + target.w).toBeLessThanOrEqual(width);
+      expect(target.y + target.h).toBeLessThanOrEqual(open.height);
+      for (const other of targets.slice(i + 1)) {
+        expect(other.x >= target.x + target.w || target.x >= other.x + other.w ||
+          other.y >= target.y + target.h || target.y >= other.y + other.h).toBe(true);
+      }
+    }
+    if (width === 800) {
+      expect(open.buttons[0]!.x - closed.buttons[0]!.x).toBe(5 * 44);
+      expect(open.height).toBe(closed.height);
+    } else {
+      expect(open.height).toBeLessThanOrEqual(105);
+    }
+  });
 });

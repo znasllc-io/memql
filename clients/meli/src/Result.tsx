@@ -309,7 +309,6 @@ export function Result({
         deck: visual.withHistory(deck),
         ask: view.ask ? text => visual.ask(text, view.ask) : undefined,
         layoutVersions: visual.layoutVersions,
-        feedbackSlots: model.rows.length ? visual.actions.length + 1 : 0,
         feedbackActions: !model.rows.length || visual.conversation || visual.progress ? [] : visual.actions,
         command: visual.command,
         message: visual.message || view.message,

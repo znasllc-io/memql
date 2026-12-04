@@ -14,8 +14,8 @@ import {
   type WorkChoices,
   type ChoicesLayout,
 } from "./workChoices";
-import { layoutWorkControls, workControlRowHeight } from "./workControls";
-import { feedbackHeader } from "./workFeedback";
+import { workControlRowHeight } from "./workControls";
+import { layoutFeedbackFooter } from "./workFeedback";
 import { measureConversation, scrollInset, type SegmentLinks, type ConversationPage, type ConversationTurn } from "./conversationLayout";
 export type { ConversationTurn } from "./conversationLayout";
 
@@ -83,14 +83,18 @@ function deckFooter(
   c: CanvasRenderingContext2D,
   deck: ChoiceDeck,
   box: Rect,
+  feedbackCount: number,
+  singleRow: boolean,
 ) {
-  const compact = box.w < 700;
+  const railRight = box.railRight ?? box.x + box.w;
+  const width = Math.max(1, Math.min(box.w, railRight - 44 - 12 - box.x));
   const labels = [...continuationActions(deck.conversation), ...deck.controls];
-  const controls = layoutWorkControls(c, { actions: labels }, box.w, compact);
+  const controls = layoutFeedbackFooter(c, labels, width, deck.conversation || deck.progress ? 0 : feedbackCount,
+    width < 700, singleRow);
   return {
     controls,
     controlsY: box.y + box.h - controls.height,
-    right: box.w,
+    right: width,
   };
 }
 
@@ -98,27 +102,22 @@ const subtitleLeading = 18;
 
 function deckContentBounds(
   c: CanvasRenderingContext2D, box: Rect, width: number, controlsY: number,
-  hasControls: boolean, slots: number, subtitle: string | undefined, wrap: Wrap,
+  hasControls: boolean, subtitle: string | undefined, wrap: Wrap,
 ) {
-  const feedback = feedbackHeader(width, slots);
   const available = controlsY - box.y;
   const gap = collectionSectionGap(available);
-  const headerY = box.y + (slots ? 22 : 12);
-  const beside = !!subtitle && available < 116 && feedback.captionWidth >= 235;
-  const headingWidth = beside ? Math.min(340, Math.floor(feedback.captionWidth * 0.57)) : feedback.captionWidth;
-  const extraRows = feedback.wrapped ? feedback.height - 44 : 0;
+  const headerY = box.y + 12;
+  const beside = !!subtitle && available < 116 && width >= 235;
+  const headingWidth = beside ? Math.min(340, Math.floor(width * 0.57)) : width;
   // A short viewport still needs room for a group caption and a full choice.
   const minimumReadingHeight = 70;
   let textBottom = headerY + 8;
   let notice;
   if (subtitle) {
     const x = beside ? box.x + headingWidth + 12 : box.x;
-    // Beneath a wrapped disclosure, the following lines can use the full
-    // content width, including the space below its 44px hit target.
-    const w = feedback.wrapped && !beside ? width : Math.max(1, feedback.captionWidth - (x - box.x));
-    const y = beside ? headerY : headerY + (feedback.wrapped ? 29 : 22);
-    // Preserve a full row of content when the tray opens on a short phone.
-    const linesThatFit = Math.max(1, 1 + Math.floor((controlsY - y - 9 - extraRows - minimumReadingHeight - 16) / subtitleLeading));
+    const w = Math.max(1, width - (x - box.x));
+    const y = beside ? headerY : headerY + 22;
+    const linesThatFit = Math.max(1, 1 + Math.floor((controlsY - y - 9 - minimumReadingHeight - 16) / subtitleLeading));
     c.save();
     c.font = "450 13px Inter, system-ui, sans-serif";
     const wrapped = wrap(c, subtitle, w);
@@ -132,18 +131,12 @@ function deckContentBounds(
     notice = { x, y, w, text: subtitle, lines, leading: subtitleLeading };
     textBottom = y + Math.max(0, lines.length - 1) * subtitleLeading + 9;
   }
-  const wrappedOffset = extraRows && notice ? Math.max(0, textBottom + 2 - (box.y + 44)) : 0;
-  const buttonsBottom = box.y + feedback.height + wrappedOffset;
-  const headerBottom = Math.max(textBottom, buttonsBottom);
-  // The expanded actions can use the break below the subtitle. Reserve their
-  // space when collapsed too so opening the options leaves the list in place.
-  const afterHeader = Math.max(textBottom + gap, buttonsBottom + 6) - headerBottom;
   const beforeFooter = hasControls ? gap : 8;
-  const availableGaps = Math.max(0, controlsY - headerBottom - minimumReadingHeight);
-  const scale = Math.min(1, availableGaps / (afterHeader + beforeFooter));
+  const availableGaps = Math.max(0, controlsY - textBottom - minimumReadingHeight);
+  const scale = Math.min(1, availableGaps / (gap + beforeFooter));
   return {
-    headerY, headingWidth, notice, wrappedOffset,
-    top: headerBottom + Math.round(afterHeader * scale),
+    headerY, headingWidth, notice,
+    top: textBottom + Math.round(gap * scale),
     bottom: controlsY - Math.floor(beforeFooter * scale),
   };
 }
@@ -153,16 +146,15 @@ function layoutChoicePage(
   deck: ChoiceDeck,
   box: Rect,
   wrap: Wrap,
-  feedbackCount: number,
+  footer: ReturnType<typeof deckFooter>,
   scrolling: boolean,
   cache?: DeckMeasureCache,
 ) {
   const railRight = box.railRight ?? box.x + box.w;
   const markerX = railRight - 22;
-  const contentWidth = Math.max(1, Math.min(box.w, railRight - 44 - 12 - box.x));
-  const footer = deckFooter(c, deck, { ...box, w: contentWidth });
+  const contentWidth = footer.right;
   const header = deckContentBounds(c, box, contentWidth, footer.controlsY,
-    footer.controls.buttons.length > 0, feedbackCount, deck.notice ?? deck.description, wrap);
+    footer.controls.height > 0, deck.notice ?? deck.description, wrap);
   const inset = scrolling ? scrollInset(box.x) : 0;
   const middle = {
     x: box.x + inset,
@@ -305,8 +297,6 @@ function layoutChoicePage(
     layout,
     heading,
     headerY: header.headerY,
-    feedbackY: box.y,
-    feedbackWrappedOffset: header.wrappedOffset,
     headingWidth: header.headingWidth,
     notice: header.notice,
     pageTitle: heading.announcement,
@@ -350,7 +340,7 @@ function fitDeck(
   deck: ChoiceDeck,
   box: Rect,
   wrap: Wrap,
-  feedbackCount: number,
+  footer: ReturnType<typeof deckFooter>,
   scrolling: boolean,
   cache?: DeckMeasureCache,
 ): SectionFrame {
@@ -358,8 +348,8 @@ function fitDeck(
     ? [{ noun: "Conversation", conversation: deck.conversation }]
     : deck.sections;
   if (!sections?.length)
-    return layoutChoicePage(c, deck, box, wrap, feedbackCount, scrolling, cache);
-  const shell = layoutChoicePage(c, deck, box, wrap, feedbackCount, scrolling);
+    return layoutChoicePage(c, deck, box, wrap, footer, scrolling, cache);
+  const shell = layoutChoicePage(c, deck, box, wrap, footer, scrolling);
   const { middle } = shell;
   const starts: number[] = [],
     labels: string[] = [];
@@ -382,7 +372,7 @@ function fitDeck(
         },
         box,
         wrap,
-        feedbackCount,
+        footer,
         scrolling,
         cache,
       );
@@ -508,7 +498,9 @@ export function layoutChoiceDeck(
   wrap: Wrap,
   feedbackCount: number,
   cache?: DeckMeasureCache,
+  singleRow = false,
 ): SectionFrame {
+  const footer = deckFooter(c, deck, box, feedbackCount, singleRow);
   const first = deck.sections?.[0];
   let count = deck.choices.items.length;
   let limit = Math.min(deck.limit || maxUtilityPageSize, maxUtilityPageSize);
@@ -527,11 +519,11 @@ export function layoutChoiceDeck(
       deck,
       box,
       wrap,
-      feedbackCount,
+      footer,
       false,
       cache,
     );
     if (single.starts.length <= 1 && single.layout.height <= single.middle.h) return single;
   }
-  return fitDeck(c, deck, box, wrap, feedbackCount, true, cache);
+  return fitDeck(c, deck, box, wrap, footer, true, cache);
 }

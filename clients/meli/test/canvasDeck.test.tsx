@@ -7,8 +7,10 @@ import {
   render,
   screen,
   within,
+  waitFor,
 } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { canvasRect as rect } from "./canvasRect";
 import { Canvas, type CanvasView } from "../src/Canvas";
 import type { ChoiceDeck } from "../src/choiceDeck";
 import { JourneyRail, singleStop } from "../src/journeyRail";
@@ -103,12 +105,7 @@ const card = (name: string) => screen.getByRole("button", { name });
 const current = () =>
   within(group("Page navigation")).getByRole("button", { current: "page" });
 const frame = () => gpu.draw.mock.lastCall![0].deck!;
-const rect = (a: HTMLElement) => ({
-  x: parseFloat(a.style.left),
-  y: parseFloat(a.style.top),
-  w: parseFloat(a.style.width),
-  h: parseFloat(a.style.height),
-});
+
 
 it.each([
   [320, 568],
@@ -220,7 +217,7 @@ it("keeps further cursor batches in one collection and preserves a separate deta
   expect(slider().getAttribute("aria-valuenow")).toBe("0");
 });
 
-it.each([[380, 680], [1024, 768]])("keeps a generated receipt's first row clear of its collection header at %i×%i", (w, h) => {
+it.each([[380, 680], [1024, 768]])("keeps a generated receipt's footer below its choices at %i×%i", (w, h) => {
   vi.stubGlobal("innerWidth", w);
   vi.stubGlobal("innerHeight", h);
   const item = {id:"one", title:"Workspace settings", detail:"Open your workspace configuration.", action:vi.fn()};
@@ -232,7 +229,7 @@ it.each([[380, 680], [1024, 768]])("keeps a generated receipt's first row clear 
   }}/>);
   const disclosure = rect(card("Layout feedback options"));
   const row = rect(card("Workspace settings"));
-  expect(row.y - (disclosure.y + disclosure.h)).toBeGreaterThanOrEqual(16);
+  expect(disclosure.y - (row.y + row.h)).toBeGreaterThanOrEqual(0);
   expect(row.h).toBeGreaterThanOrEqual(44);
 });
 
@@ -678,17 +675,26 @@ it.each([[360,800], [1280,800]])("restores version history in the current rail g
 });
 
 it.each([[320, 265], [320, 568], [1280, 850]])(
-  "keeps the full-size feedback targets beside the caption and clear of body, gutter and composer at %i×%i",
-  (width, height) => {
+  "keeps the expanded footer reachable below the body and clear of the rail and composer at %i×%i",
+  async (width, height) => {
     vi.stubGlobal("innerWidth", width);
     vi.stubGlobal("innerHeight", height);
+    const ctx = document.createElement("canvas").getContext("2d")!;
+    let headingY = 0;
+    ctx.fillText = (label, _x, y) => {
+      if (label === "Settings") headingY = Math.max(headingY, y);
+    };
     const saved = vi.fn();
     const feedbackActions = ["bookmark", "like", "dislike", "regenerate"].map(glyph => ({ glyph, label: glyph, invoke: saved }));
     function Deck({ pending = false }: { pending?: boolean }) {
       return <Canvas view={{ key: "settings", heading: "Settings", subtitle: "Choose a setting.", ask: vi.fn(),
         actions: [{ label: "Search", invoke: vi.fn() }], hiveHome: { label: "Your Hive", invoke: vi.fn() },
-        feedbackActions: pending ? [] : feedbackActions, feedbackSlots: 5, layoutVersions: [],
+        feedbackActions: pending ? [] : feedbackActions, layoutVersions: [],
         deck: { ...makeDeck(12), noun: "Settings", start: 0, selectStart: vi.fn(),
+          controls: [
+            {label: "Cancel", emphasis: "secondary", invoke: vi.fn()},
+            {label: "Save", emphasis: "primary", disabled: true, invoke: save},
+          ],
           progress: pending ? { id: "layout", state: "loading", message: "Loading layout" } : undefined,
           progressTotal: 12,
         },
@@ -698,28 +704,52 @@ it.each([[320, 265], [320, 568], [1280, 850]])(
     const toggle = card("Layout feedback options"), before = rect(toggle);
     const choices = () => Array.from(document.querySelectorAll<HTMLButtonElement>('[aria-label^="App "]'), e => [e.getAttribute("aria-label"), rect(e)]);
     const initialCards = choices();
+    const firstFooterAction = card("Cancel");
+    const initialCancel = rect(firstFooterAction);
+    const initialSave = rect(card("Save"));
+    expect(before.x + before.w).toBeLessThanOrEqual(Math.min(initialCancel.x, initialSave.x));
     const pageMarker = screen.queryByRole("button", { current: "page" });
     const marked = pageMarker && rect(pageMarker);
     const field = rect(screen.getByRole("textbox", { name: "Ask the agent" }));
     fireEvent.click(toggle);
-    expect(choices()).toEqual(initialCards);
     if (marked) expect(rect(current())).toEqual(marked);
-    expect(rect(toggle)).toEqual(before);
+    expect(rect(toggle).x).toBe(before.x);
     const buttons = [toggle, ...within(group("View feedback")).getAllByRole("button")];
-    const rects = buttons.map(rect);
+    const rects = buttons.flatMap(button => {
+      const bounds = rect(button);
+      expect([bounds.w, bounds.h]).toEqual([44, 44]);
+      const strip = button.closest<HTMLElement>(".layout-options-strip");
+      if (!strip) return [bounds];
+      const viewport = rect(strip);
+      const left = Math.max(viewport.x, bounds.x - strip.scrollLeft);
+      const right = Math.min(viewport.x + viewport.w, bounds.x - strip.scrollLeft + bounds.w);
+      return right > left ? [{...bounds, x: left, w: right - left}] : [];
+    });
     const intersects = (a: ReturnType<typeof rect>, b: ReturnType<typeof rect>) =>
       a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
     for (const [i, target] of rects.entries()) {
-      expect([target.w, target.h]).toEqual([44, 44]);
+      expect(target.y).toBeGreaterThanOrEqual(headingY + 8);
       expect(target.x + target.w).toBeLessThanOrEqual(width - (width < 720 ? 6 : 12) - 44 - 12);
       expect(target.y + target.h).toBeLessThanOrEqual(field.y);
       expect(rects.slice(i + 1).some(other => intersects(other, target))).toBe(false);
       for (const other of document.querySelectorAll<HTMLButtonElement>("[data-work-content]"))
         if (!buttons.includes(other)) expect(intersects(target, rect(other))).toBe(false);
     }
-    expect(rects[1]!.y).toBe(width < 400 ? before.y + 44 : before.y);
+    const footerActions = [rect(firstFooterAction), rect(card("Save"))];
+    expect(card("Save").hasAttribute("disabled")).toBe(true);
+    for (const action of footerActions) {
+      expect(action.y + action.h).toBeLessThanOrEqual(field.y);
+      expect(rects.some(target => intersects(action, target))).toBe(false);
+    }
+    if (width >= 700) {
+      expect(footerActions[0]!.y).toBe(footerActions[1]!.y);
+      expect(choices()).toEqual(initialCards);
+      expect(footerActions[0]!.x).toBeGreaterThan(initialCancel.x);
+      expect(footerActions[1]!.x).toBeGreaterThan(initialSave.x);
+    }
     fireEvent.click(toggle);
-    expect(choices()).toEqual(initialCards);
+    await waitFor(() => expect(choices()).toEqual(initialCards));
+    expect(rect(firstFooterAction)).toEqual(initialCancel);
     mounted.rerender(<Deck pending />);
     expect(screen.queryByRole("button", { name: "Layout feedback options" })).toBeNull();
     if (marked && screen.queryByRole("button", { current: "page" })) expect(rect(current())).toEqual(marked);
@@ -735,12 +765,14 @@ it("keeps exact conversation text available to readers with a left scrollbar and
   const confirm = vi.fn();
   function Conversation() {
     const [start, setStart] = useState(0);
-    return <Canvas view={{ key: "exchange", heading: "Settings", ask: vi.fn(), deck: {
+    return <Canvas view={{ key: "exchange", heading: "Settings", ask: vi.fn(),
+      feedbackActions: [{label: "Like visual", glyph: "like", invoke: vi.fn()}], deck: {
       noun: "Settings", start, selectStart: setStart, conversation: { request, reply },
       choices: { layout: "stack", items: [] }, controls: [{ label: "Generate layout", invoke: confirm }],
     } }} />;
   }
   render(<Conversation />);
+  expect(screen.queryByRole("button", { name: "Layout feedback options" })).toBeNull();
   const conversation = screen.getByRole("region", { name: "Conversation" });
   expect(within(conversation).getAllByRole("heading").map(el => el.textContent)).toEqual(["You", "Meli"]);
   expect(conversation.querySelectorAll("p")[0]!.textContent).toBe(request);

@@ -7,6 +7,7 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { canvasRect } from "./canvasRect";
 import { Canvas, type CanvasView } from "../src/Canvas";
 import { MeliFailure, problem } from "../src/problems";
 import type { CanvasPosition } from "../src/navigation";
@@ -620,11 +621,10 @@ describe("Meli canvas scrolling", () => {
       const regen = within(group).getByRole("button", { name: "regenerate visual" });
       expect(options.getAttribute("style")).toBe(optionsBounds);
       expect(options.getAttribute("aria-controls")).toBe(group.id);
-      expect(parseFloat(options.style.top) + 22).toBe(captionY);
+      expect(canvasRect(options).y).toBeGreaterThan(captionY);
       expect(screen.getByRole("status").textContent).toContain("Choices, 2 total");
       const firstChoice = screen.getByRole("button", { name: "Automatic" });
-      expect(parseFloat(regen.style.top) + 44).toBeLessThanOrEqual(parseFloat(firstChoice.style.top));
-      expect(parseFloat(regen.style.top)).toBe(parseFloat(options.style.top) + (width === 320 ? 44 : 0));
+      expect(canvasRect(firstChoice).y + canvasRect(firstChoice).h).toBeLessThanOrEqual(canvasRect(regen).y);
       expect(save.getAttribute("style")).toBe(savedBounds);
       fireEvent.click(
         within(group).getByRole("button", { name: "regenerate visual" }),
@@ -708,7 +708,7 @@ describe("Meli canvas scrolling", () => {
       expect(offset(view.position!)).toBe(scrolled);
       expect(screen.queryByRole("button", { name: "like" })).toBeNull();
       const bounds = pager.getAttribute("style");
-      const touchY = parseFloat(expand.style.top) + 22;
+      const touchY = canvasRect(expand).y + 22;
       pointer(expand, "pointerdown", touchY);
       pointer(expand, "pointerup", touchY);
       expect(screen.getByRole("button", { name: "Layout feedback options" })).toBe(
@@ -717,7 +717,7 @@ describe("Meli canvas scrolling", () => {
       fireEvent.click(expand, { detail: 1 });
       expect(feedback).not.toHaveBeenCalled();
       const like = screen.getByRole("button", { name: "like" });
-      expect(parseFloat(like.style.top) + 44).toBeLessThanOrEqual(parseFloat(pager.style.top));
+      expect(canvasRect(pager).y + canvasRect(pager).h).toBeLessThanOrEqual(canvasRect(like).y);
       expect(pager.getAttribute("style")).toBe(bounds);
       fireEvent.click(like);
       expect(feedback).toHaveBeenCalledOnce();
@@ -747,7 +747,7 @@ describe("Meli canvas scrolling", () => {
     const group = screen.getByRole("group", { name: "View feedback" });
     expect(surface.querySelector("[title], svg title, [role=tooltip]")).toBeNull();
     const actions = within(group).getAllByRole("button");
-    expect(actions.map(a => a.textContent)).toEqual(["Set as default", "Like visual", "Dislike visual", "Regenerate visual"]);
+    expect(actions.map(a => a.getAttribute("aria-label"))).toEqual(["Set as default", "Like visual", "Dislike visual", "Regenerate visual"]);
     for (const [i, button] of actions.entries()) {
       expect(parseFloat(button.style.width)).toBeGreaterThanOrEqual(44);
       expect(parseFloat(button.style.height)).toBeGreaterThanOrEqual(44);

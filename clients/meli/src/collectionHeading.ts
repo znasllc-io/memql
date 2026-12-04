@@ -71,8 +71,7 @@ export function drawCollectionHeading(
   const detailMetrics = c.measureText(heading.detail);
   const detailWidth = detailMetrics.width;
   c.font = labelFont;
-  // Even beside the options control, keep the count when a recognizable
-  // start of the title and its ellipsis fit alongside it.
+  // Keep the count when a recognizable start of the title and its ellipsis fit.
   const first = Array.from(heading.label)[0] ?? "";
   const minLabel = Math.min(c.measureText(heading.label).width, c.measureText(first + "…").width);
   const showBoth = width >= minLabel + gap + detailWidth;

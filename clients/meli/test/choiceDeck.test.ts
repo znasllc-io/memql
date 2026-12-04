@@ -71,11 +71,14 @@ describe("fitted directory", () => {
           expect(button.h).toBeGreaterThanOrEqual(44);
           if (button.y === cancel.y && button !== cancel && button !== save)
             expect(button.x + button.w).toBeLessThan(dot.x - 2);
-          expect(frame.feedbackY + 44).toBeLessThanOrEqual(frame.controlsY + button.y);
+          for (const option of frame.controls.options) {
+            expect(option.x + option.w <= button.x || option.y + option.h <= button.y ||
+              button.x + button.w <= option.x || button.y + button.h <= option.y).toBe(true);
+          }
         }
         if (filtered && box === compact) {
           expect(frame.middle.h).toBeGreaterThan(44);
-          expect(frame.feedbackY + 88).toBeLessThanOrEqual(frame.middle.y);
+          expect(frame.middle.y + frame.middle.h).toBeLessThan(frame.controlsY);
         }
       }
     },
@@ -89,7 +92,7 @@ describe("fitted directory", () => {
       for (const start of first.starts) {
         const frame = layoutChoiceDeck(c, { ...deck, start }, box, wrap, 3);
         expect(frame.controlsY).toBe(first.controlsY);
-        expect(frame.feedbackY).toBe(first.feedbackY);
+        expect(frame.controls.pill).toEqual(first.controls.pill);
         expect(frame.markerY).toBe(first.markerY);
         const centered = frame.markerY - frame.layout.height / 2;
         expect(frame.contentY).toBe(Math.max(frame.middle.y, Math.min(centered, frame.middle.y + frame.middle.h - frame.layout.height)));
@@ -134,7 +137,7 @@ describe("fitted directory", () => {
         expect(current.layout.captions).toEqual([]);
         if (current.controls.buttons.length === complete.controls.buttons.length)
           expect(current.controlsY).toBe(complete.controlsY);
-        else expect(current.feedbackY).toBe(complete.feedbackY);
+
         expect(current.heading.label).toBe(
           deck.filtered ? "Search results" : "Apps",
         );
@@ -320,7 +323,7 @@ describe("optional generated pager", () => {
       })),
     };
     const source = { ...deck, choices, controls: [{ label: "Clear filter", invoke: vi.fn() }, ...deck.controls] };
-    const single = layoutChoiceDeck(c, source, box, wrap, 3);
+    const single = layoutChoiceDeck(c, source, box, wrap, 1);
     expect(single.starts).toEqual([0]);
     expect(single.layout.cards.map((card) => card.item.id)).toEqual([
       "0",
@@ -339,7 +342,7 @@ describe("optional generated pager", () => {
       },
       box,
       wrap,
-      3,
+      1,
     );
     expect(multiple.starts).toEqual([0, 3]);
     expect(multiple.controls.buttons.map(b => b.action.label)).toEqual(["Clear filter", "Cancel", "Save"]);
@@ -348,7 +351,7 @@ describe("optional generated pager", () => {
       { ...source, sections: [{ noun: "Value", text: "one" }] },
       box,
       wrap,
-      3,
+      1,
     );
     expect(scalar.starts).toEqual([0]);
     expect(scalar.controls.buttons.map((b) => b.action.label)).toEqual([
@@ -415,6 +418,7 @@ it("keeps the full wrapped transcript in one rail stop with fixed actions", () =
     expect(transcript.blocks[0]!.lines.join("")).toBe(request.replace(/[\r\n]/g, ""));
     expect(transcript.blocks[1]!.lines.join("")).toBe(reply.replace(/[\r\n]/g, ""));
     expect(frame.heading.detail).toBe("2 messages");
+    expect(frame.controls.options).toEqual([]);
     expect(frame.controls.buttons.map(b => b.action.label)).toEqual(["Generate layout"]);
   }
   const single = layoutChoiceDeck(c, { ...base, conversation: { request: "Use a list.", reply: "" } }, compact, wrap, 5);
@@ -426,8 +430,8 @@ const phoneWithFooter = { x: 19, y: 178, w: 282, h: 323, railRight: 314 };
 it.each([desktop, phoneWithFooter])("keeps a generated subtitle with its title and separates both ends of the scrollable list", box => {
   const deck = directory(40);
   const subtitle = "I switched to a spacious list grouped by category, with divider lines between rows and wider gaps between sections.";
-  const frame = layoutChoiceDeck(c, { ...deck, notice: subtitle }, box, wrap, 6);
-  const plain = layoutChoiceDeck(c, deck, box, wrap, 6);
+  const frame = layoutChoiceDeck(c, { ...deck, notice: subtitle }, box, wrap, 1);
+  const plain = layoutChoiceDeck(c, deck, box, wrap, 1);
   const notice = frame.notice!;
   expect(notice.lines.join("")).toBe(subtitle);
   expect(notice.lines.length > 1).toBe(box === phoneWithFooter);
@@ -437,7 +441,7 @@ it.each([desktop, phoneWithFooter])("keeps a generated subtitle with its title a
   expect(frame.controlsY - (frame.middle.y + frame.middle.h)).toBeGreaterThanOrEqual(24);
   expect(frame.controlsY).toBe(plain.controlsY);
   expect(frame.markerY).toBe(plain.markerY);
-  if (box === phoneWithFooter) expect(frame.feedbackY + 44 + frame.feedbackWrappedOffset).toBeGreaterThan(lastLine + 6);
+  expect(notice.w).toBe(frame.right);
 });
 
 it("keeps a long reply in the accessible heading when the shortest viewport can only fit a preview", () => {

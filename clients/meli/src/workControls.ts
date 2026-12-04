@@ -19,6 +19,7 @@ export function layoutWorkControls(
   controls: WorkControls,
   width: number,
   compact = false,
+  separateStackedPair = false,
 ) {
   c.save();
   c.font = font;
@@ -65,10 +66,15 @@ export function layoutWorkControls(
     let space = x ? gaps[i]!.width : 0;
     if (x && x + space + required > width) {
       x = 0;
-      y += targetHeight + 2;
+      const stackedPair = separateStackedPair && action.emphasis === "primary" &&
+        controls.actions[i - 1]?.emphasis === "secondary";
+      if (stackedPair) {
+        dividers.push({ x: Math.min(widths[i - 1]!, w) / 2, y: y + targetHeight + 4 });
+      }
+      y += targetHeight + (stackedPair ? 8 : 2);
       // Carry the dot with the pair when wrapping. On very narrow surfaces
       // give the commit buttons the full line.
-      space = separates && groupGap + required <= width ? groupGap : 0;
+      space = separates && required + 6 <= width ? Math.min(groupGap, width - required) : 0;
     }
     if (gaps[i]!.dot && space)
       dividers.push({ x: x + space / 2, y: y + targetHeight / 2 });
