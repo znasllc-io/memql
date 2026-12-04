@@ -118,6 +118,9 @@ func (p *meliLayoutTestProvider) ResolveFor(ctx context.Context, req airoute.Res
 	if req.UserId != p.owner || req.PinnedBy != p.owner || req.ExplicitProvider != "app:codex" || !req.NoPaidProviders || req.Modality != airoute.ModalityStructured || req.Level != airoute.LevelFast || !req.Needs.Structured || req.Needs.MinContextTokens <= 0 {
 		p.t.Fatalf("unexpected inference routing: %+v", req)
 	}
+	if req.Effort != "low" {
+		p.t.Fatalf("layout request must bound the fast profile's effort, got %q", req.Effort)
+	}
 	if p.offline {
 		return memql.ResolvedProvider{}, errors.New("test worker offline")
 	}

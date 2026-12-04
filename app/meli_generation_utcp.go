@@ -103,10 +103,11 @@ func (a *App) meliClaimProblem(w http.ResponseWriter, r *http.Request, err error
 
 func meliLayoutRoute(owner string, minContext int) airoute.ResolveRequest {
 	// Regenerate explicitly requests Codex on the actor’s own subscribed Fleet.
-	// The installed Cockpit maps fast to its supported Codex model and effort.
+	// Use the Fleet’s configured fast model with low reasoning effort for
+	// this bounded visual choice, even if the profile usually thinks longer.
 	// There is no work step, tool delegation, or fallback to a metered provider.
 	return airoute.ResolveRequest{UserId: owner, PinnedBy: owner, ExplicitProvider: "app:codex",
-		NoPaidProviders: true, Level: airoute.LevelFast, Modality: airoute.ModalityStructured,
+		NoPaidProviders: true, Level: airoute.LevelFast, Effort: "low", Modality: airoute.ModalityStructured,
 		Needs: airoute.Needs{Structured: true, MinContextTokens: minContext}, PromptName: "meliSceneRegeneration"}
 }
 
