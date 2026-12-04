@@ -162,6 +162,7 @@ export function GeneratedUtility({
     return { model, ids, rows };
   }, [live, schema, paged, hasControls]);
   const viewScope = "utility/" + scope;
+  const authorityKey = pagination?.trail?.authorityKey;
   const visual = useGeneratedScene(
     request,
     paged ? viewScope + "/deck" : viewScope,
@@ -170,11 +171,23 @@ export function GeneratedUtility({
     {
       choices: true,
       enabled: live.size > 0,
-      capabilities: { pagination: paged, deck: paged, controls: hasControls },
+      capabilities: {
+        pagination: paged,
+        deck: paged,
+        controls: hasControls,
+        viewLabel: view.heading,
+      },
+      historyOwner:
+        pagination?.trail?.groups[pagination.trail.active]?.id ??
+        (pagination?.sourceKey || "original"),
+      authorityKey: JSON.stringify([windowKey, authorityKey]),
+      rememberSearch: !!pagination?.trail,
+      searchTurn: pagination?.trail?.transition?.serial,
+      reportNotice: view.reportNotice,
+      start: pagination?.start,
       previousDeckScope: paged ? viewScope : undefined,
     },
   );
-  const authorityKey = pagination?.trail?.authorityKey;
   const resolvedScene = useRef<
     | {
         scope: string;
@@ -191,7 +204,7 @@ export function GeneratedUtility({
       request,
       schema,
       authority: authorityKey,
-      scene: visual.spec,
+      scene: visual.cached,
     };
   }
   const resolved = resolvedScene.current;
@@ -203,7 +216,9 @@ export function GeneratedUtility({
     resolved.request === request &&
     resolved.schema === schema &&
     resolved.authority === authorityKey
-      ? resolved.scene
+      ? live.size && visual.ready
+        ? visual.spec
+        : resolved.scene
       : visual.spec;
   const fitKey = useMemo(
     () => (paged && scene ? sceneKey(scene) : undefined),
@@ -504,7 +519,7 @@ export function GeneratedUtility({
     }
   }
   renderedChoices.current = deckChoices;
-  const deck: ChoiceDeck | undefined =
+  let deck: ChoiceDeck | undefined =
     pagination && deckChoices
       ? {
           noun: explore ? "Groups" : pagination.noun,
@@ -519,7 +534,7 @@ export function GeneratedUtility({
           fitKey,
           selectStart: pagination.selectStart,
           onPages,
-          notice: visual.guidance || undefined,
+          progressTotal: deckChoices.items.length,
         }
       : undefined;
   if (!deck && batches?.length) {
@@ -550,8 +565,33 @@ export function GeneratedUtility({
   }
   if (!deck && diagram && !diagramFirst) entries.push(diagram);
   if (!deck && !above && actionRow) entries.push(actionRow);
-  if (!deck && visual.guidance)
-    entries.unshift({ title: visual.guidance, kind: "section" });
+  if (!deck && batches && visual.hasRevisions) {
+    // Older receipts start out anchored to batch entries. Once they gain a
+    // layout revision, keep each batch and diagram reachable on the dot rail.
+    const sections: NonNullable<ChoiceDeck["sections"]> = [];
+    let noun = view.heading;
+    for (const entry of entries) {
+      if (entry.kind === "section" && entry.title) noun = entry.title;
+      if (entry.choices)
+        sections.push({ noun: entry.title || noun, choices: entry.choices });
+      if (entry.diagram)
+        sections.push({ noun: entry.title || noun, diagram: entry.diagram });
+    }
+    deck = {
+      noun: view.heading,
+      choices: { layout: "stack", items: [] },
+      sections,
+      controls: [
+        ...(branch
+          ? [{ label: "All choices", invoke: () => setFocus(null) }]
+          : []),
+        ...actions,
+      ],
+      start: visual.page,
+      selectStart: visual.setPage,
+      progressTotal: filteredIds.length,
+    };
+  }
   const command = visual.command ?? view.command;
   return (
     <Canvas
@@ -560,12 +600,14 @@ export function GeneratedUtility({
         headingLayout: "overview",
         key: receiptId ? "utility/" + scope + "/" + receiptId : view.key,
         ...(deck
-          ? { deck, receipt: undefined, entries: [] }
+          ? { deck: visual.withHistory(deck), receipt: undefined, entries: [] }
           : { entries: [...(view.entries ?? []), ...entries] }),
-        feedbackActions: visual.actions.map((a) => ({
-          ...a,
-          disabled: a.disabled || !!view.command,
-        })),
+        feedbackActions: visual.progress
+          ? []
+          : visual.actions.map((a) => ({
+              ...a,
+              disabled: a.disabled || !!view.command,
+            })),
         command,
         message: visual.message || view.message,
       }}

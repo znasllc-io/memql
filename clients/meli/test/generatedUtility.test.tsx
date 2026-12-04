@@ -135,6 +135,191 @@ describe("generated utility views", () => {
       /Same label|Operators|Developers|test-receipt|Unavailable/,
     );
   });
+  it("keeps the original layout reachable while its replacement saves and finishes in the background", async () => {
+    const saved = scenes();
+    let release!: () => void;
+    const writing = new Promise<void>((done) => {
+      release = done;
+    });
+    const request = vi.fn(
+      async (path: string, method = "GET", body?: unknown) => {
+        if (method === "POST") await writing;
+        return saved.request(path, method, body);
+      },
+    );
+    const props = {
+      scope: "settings",
+      items: items(),
+      schema,
+      view: { ...view, heading: "Settings" },
+    };
+    render(<GeneratedUtility {...props} request={request} />);
+    await waitFor(() =>
+      expect(surface.feedbackActions![2]?.disabled).toBe(false),
+    );
+    const original = layout();
+    act(() => surface.feedbackActions![2]!.invoke());
+    const note = "Just select a different view for Settings please";
+    let completion: unknown;
+    act(() => {
+      completion = surface.command!.submit(note);
+    });
+    const turn = surface.deck!.trail!;
+    expect(surface.command).toBeUndefined();
+    expect(surface.deck!.notice).toBeUndefined();
+    expect(surface.deck!.progress).toMatchObject({ state: "loading" });
+    expect(turn.active).toBe(1);
+    expect(turn.groups[1]?.label).toContain(note);
+    expect(
+      request.mock.calls.filter(([, method]) => method === "POST"),
+    ).toHaveLength(1);
+    act(() => turn.groups[0]!.open());
+    expect(surface.deck!.trail!.active).toBe(0);
+    expect(surface.deck!.progress).toBeUndefined();
+    expect(layout()).toBe(original);
+    await act(async () => {
+      release();
+      await completion;
+    });
+    expect(surface.deck!.trail!.active).toBe(0);
+    expect(layout()).toBe(original);
+    act(() => surface.deck!.trail!.groups[1]!.open());
+    expect(surface.deck!.progress).toBeUndefined();
+    expect(surface.deck!.trail!.groups).toHaveLength(2);
+    expect(layout()).not.toBe(original);
+    expect(surface.message).toBeUndefined();
+    expect(JSON.stringify(saved.request.mock.calls)).not.toContain(note);
+  });
+
+  it("keeps an unsuccessful save in its revision and retries it without adding another stop", async () => {
+    const saved = scenes();
+    let fail = true;
+    const request = async (path: string, method = "GET", body?: unknown) => {
+      if (method === "POST" && fail) throw new TypeError("unavailable");
+      return saved.request(path, method, body);
+    };
+    render(
+      <GeneratedUtility
+        scope="settings"
+        items={items()}
+        schema={schema}
+        view={view}
+        request={request}
+      />,
+    );
+    await waitFor(() =>
+      expect(surface.feedbackActions![2]?.disabled).toBe(false),
+    );
+    act(() => surface.feedbackActions![2]!.invoke());
+    await act(async () => surface.command!.submit("use a vertical list"));
+    expect(surface.deck!.progress).toMatchObject({ state: "error" });
+    const id = surface.deck!.progress!.id;
+    expect(surface.deck!.notice).toBeUndefined();
+    expect(surface.deck!.trail!.groups).toHaveLength(2);
+    fail = false;
+    act(() =>
+      surface
+        .deck!.controls.find((action) => action.label === "Try again")!
+        .invoke(),
+    );
+    expect(surface.deck!.progress).toMatchObject({ state: "loading", id });
+    await waitFor(() => expect(surface.deck!.progress).toBeUndefined());
+    expect(layout()).toBe("stack");
+    expect(surface.deck!.trail!.groups).toHaveLength(2);
+  });
+
+  it("completes a layout for one search without replacing a different search the user returned to", async () => {
+    const saved = scenes();
+    let done!: () => void;
+    const writing = new Promise<void>((resolve) => {
+      done = resolve;
+    });
+    const request = async (path: string, method = "GET", body?: unknown) => {
+      if (method === "POST") await writing;
+      return saved.request(path, method, body);
+    };
+    const ui = (active: number) => (
+      <GeneratedUtility
+        scope="settings"
+        items={items()}
+        schema={schema}
+        view={view}
+        request={request}
+        pagination={{
+          noun: "Settings",
+          start: 0,
+          selectStart: vi.fn(),
+          sourceKey: "search-" + active,
+          trail: {
+            active,
+            authorityKey: "local",
+            groups: ["All", "Operators"].map((label, i) => ({
+              id: "search-" + i,
+              label,
+              start: 0,
+              open: vi.fn(),
+            })),
+          },
+        }}
+      />
+    );
+    const { rerender } = render(ui(0));
+    await waitFor(() =>
+      expect(surface.feedbackActions![2]?.disabled).toBe(false),
+    );
+    const original = layout();
+    rerender(ui(1));
+    act(() => surface.feedbackActions![2]!.invoke());
+    let completion: unknown;
+    act(() => {
+      completion = surface.command!.submit("use a list");
+    });
+    rerender(ui(0));
+    expect(surface.deck!.progress).toBeUndefined();
+    await act(async () => {
+      done();
+      await completion;
+    });
+    expect(layout()).toBe(original);
+    expect(surface.deck!.trail!.active).toBe(0);
+    rerender(ui(1));
+    expect(layout()).toBe("stack");
+    expect(surface.deck!.trail!.active).toBe(2);
+  });
+
+  it("fits legacy receipt batches into the revision rail when one is regenerated", async () => {
+    const { request } = scenes();
+    render(
+      <GeneratedUtility
+        scope="legacy"
+        items={items()}
+        schema={schema}
+        view={view}
+        request={request}
+        batches={[
+          { title: "First batch", anchor: "first", ids: ["one", "two"] },
+        ]}
+      />,
+    );
+    await waitFor(() =>
+      expect(surface.feedbackActions![2]?.disabled).toBe(false),
+    );
+    expect(surface.deck).toBeUndefined();
+    act(() => surface.feedbackActions![2]!.invoke());
+    await act(async () => surface.command!.submit("use a list"));
+    const deck = surface.deck!;
+    expect(deck.trail!.groups).toHaveLength(2);
+    expect(deck.sections?.[0]).toMatchObject({
+      noun: "First batch",
+      choices: { layout: "stack" },
+    });
+    act(() => deck.trail!.groups[0]!.open());
+    expect(surface.deck!.sections?.[0]).toMatchObject({
+      noun: "First batch",
+      choices: { layout: "grid" },
+    });
+  });
+
   it("uses an annotated feedback command to regenerate, persists a rejected choice, and restores the replacement", async () => {
     const { request } = scenes(),
       rows = items();
@@ -150,7 +335,7 @@ describe("generated utility views", () => {
     expect(request.mock.calls.some(([, method]) => method === "POST")).toBe(
       false,
     );
-    act(() => surface.command!.submit("group by nonexistent"));
+    await act(async () => surface.command!.submit("group by nonexistent"));
     expect(surface.message).toMatch(/no groupable field/i);
     expect(layout()).toBe("grid");
     await act(async () =>
@@ -215,7 +400,7 @@ describe("generated utility views", () => {
     expect(votes()[0]![2]).toMatchObject({ action: "like" });
     expect(votes()[0]![2]).not.toHaveProperty("replacement");
     begin(1);
-    act(() => surface.command!.submit("use a pie chart"));
+    await act(async () => surface.command!.submit("use a pie chart"));
     expect(surface.command?.label).toBe("Dislike");
     expect(votes()).toHaveLength(1);
     await act(async () => surface.command!.submit("too crowded"));
@@ -233,8 +418,9 @@ describe("generated utility views", () => {
       /easy to scan|too crowded|nice to read/,
     );
     begin(2);
-    act(() => surface.command!.submit("easy to scan"));
-    expect(surface.command?.label).toBe("Regenerate");
+    await act(async () => surface.command!.submit("easy to scan"));
+    expect(surface.command).toBeUndefined();
+    expect(surface.deck?.progress?.state).toBe("error");
     expect(votes()).toHaveLength(3);
   });
   it("keeps declared section labels when only one category is authorized or matched", async () => {
@@ -422,8 +608,16 @@ describe("generated utility views", () => {
     expect(register.mock.calls.at(-1)![0]!("previous", 4)).toBe(true);
     expect(selectStart).toHaveBeenLastCalledWith(16, { origin: 17, limit: 4 });
     act(() => surface.feedbackActions![2]!.invoke());
-    act(() => surface.command!.submit("put actions above the choices"));
-    expect(surface.message).toMatch(/below the choices/);
+    await act(async () =>
+      surface.command!.submit("put actions above the choices"),
+    );
+    expect(surface.deck?.progress?.message).toMatch(/below the choices/);
+    expect(surface.deck?.notice).toBeUndefined();
+    act(() =>
+      surface
+        .deck!.controls.find((a) => a.label === "Revise request")!
+        .invoke(),
+    );
     await act(async () =>
       surface.command!.submit("show 3 per page and show dividers"),
     );
@@ -636,8 +830,8 @@ describe("generated utility views", () => {
       expect(surface.feedbackActions![2]!.disabled).toBe(false),
     );
     act(() => surface.feedbackActions![2]!.invoke());
-    act(() => surface.command!.submit("use a list"));
-    expect(surface.message).toMatch(/previously disliked/);
+    await act(async () => surface.command!.submit("use a list"));
+    expect(surface.deck?.progress?.message).toMatch(/previously disliked/);
     expect(request.mock.calls.some(([, method]) => method === "POST")).toBe(
       false,
     );

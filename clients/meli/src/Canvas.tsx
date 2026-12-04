@@ -35,7 +35,7 @@ import { drawPeriodGrid, type PeriodGrid } from "./periodCalendar";
 import { drawWorkControls, layoutWorkControls, type WorkControls, type WorkControlsLayout } from "./workControls";
 import { drawFeedbackGlyph, feedbackButtons, feedbackHeight } from "./workFeedback";
 import { deckRail, type RailMemory } from "./deckRail";
-import { drawCollectionHeading, type CollectionHeading } from "./collectionHeading";
+import { collectionHeading, drawCollectionHeading, type CollectionHeading } from "./collectionHeading";
 import { paragraphFont, paragraphLeading } from "./paragraphPages";
 import { DeckMeasureCache, layoutChoiceDeck, type ChoiceDeck } from "./choiceDeck";
 import type { DeckFrame } from "./graphics.js";
@@ -524,6 +524,15 @@ function CanvasSurface({
   }, [view.entries, !!view.receipt, w, margin]);
   const railMemory = useRef<RailMemory>({ signature: "", pages: new Map() });
   const focusMarker = useRef<string | null>(null);
+  const progressId = view.deck?.progress?.id;
+  useLayoutEffect(() => {
+    if (progressId && !command && input.current && document.activeElement === input.current) {
+      // Submitting by keyboard reuses the same input for Ask. Dismiss its
+      // keyboard and hand focus to the new revision once its dot is painted.
+      input.current.blur();
+      focusMarker.current = "deck-page/" + progressId + "/0";
+    }
+  }, [progressId, command?.id]);
   useLayoutEffect(() => {
     if (!focusMarker.current || !surface.current) return;
     const current = surface.current.querySelector<HTMLButtonElement>(
@@ -1269,7 +1278,7 @@ function CanvasSurface({
       const railSignature = JSON.stringify([
         view.key,
         deck.trail?.authorityKey,
-        deck.fitKey,
+        deck.trail?.revisionHistoryKey ?? deck.fitKey,
         w,
         h,
         dpr,
@@ -1300,7 +1309,7 @@ function CanvasSurface({
         deck.onPages?.(starts, active);
       }
       setDeckAnnouncement(
-        [deckLayout.current.value.pageTitle, notice?.text]
+        (deck.progress ? [deck.progress.message] : [deckLayout.current.value.pageTitle, notice?.text])
           .filter(Boolean)
           .join(". "),
       );
@@ -1310,15 +1319,13 @@ function CanvasSurface({
       if (introScroll || scroll) moveDocument(0);
       if (!menu && !actionsOpen) {
         deckNavigation.current = { middle: { ...middle, w: box.w }, rail };
-        if (
-          (!view.command || view.command.purpose === "filter") &&
-          middle.h > 0
-        )
+        if (middle.h > 0)
           deckFrame = {
             revision: deckRevision.current.revision,
             page: active,
             box: middle,
             suspended: !!view.command,
+            progress: deck.progress,
             trail:
               scope && deck.trail
                 ? {
@@ -1335,8 +1342,10 @@ function CanvasSurface({
       c.beginPath();
       c.rect(box.x, box.y, box.w, box.h);
       c.clip();
-      drawCollectionHeading(c, heading, box.x, headerY, headingWidth, {fg, muted});
-      if (notice) text(notice.text, notice.x, notice.y, 13, muted, 450, notice.w);
+      const currentHeading = !deck.progress ? heading : deck.progressTotal === undefined ? null :
+        collectionHeading(heading.label, !!deck.filtered, 0, deck.progressTotal, deck.progressTotal);
+      if (currentHeading) drawCollectionHeading(c, currentHeading, box.x, headerY, headingWidth, {fg, muted});
+      if (!deck.progress && notice) text(notice.text, notice.x, notice.y, 13, muted, 450, notice.w);
       c.save();
       c.beginPath();
       c.rect(middle.x, middle.y, middle.w, middle.h);

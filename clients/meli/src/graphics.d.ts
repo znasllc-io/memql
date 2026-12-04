@@ -14,6 +14,7 @@ export interface Terrain {
   status: number;
 }
 export interface DeckFrame {
+  progress?: import("./swarmProgress").VisualProgress;
   revision: number;
   suspended?: boolean;
   trail?: {
@@ -23,6 +24,7 @@ export interface DeckFrame {
     fit?: string;
     turn?: {
       serial: number;
+      visualRevision?: boolean;
       from: string;
       to: string;
       direction: "forward" | "backward";

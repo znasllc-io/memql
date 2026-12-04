@@ -1,4 +1,5 @@
-import { deckDuration, sameDeck, turnDirection } from "./deckMotion.js";
+import { deckDuration, revealsRevision, sameDeck, turnDirection } from "./deckMotion.js";
+import { progressTile } from "./swarmProgress";
 import { markCompositor, sporadicMark } from "./markMotion.js";
 import { hiveSurface } from "./hiveSurface.js";
 import { hiveElevation, layoutHive } from "./hiveGeometry.js";
@@ -162,7 +163,7 @@ void main(){
     },
     () => !!state?.productMark && !state.activity,
   );
-  let agentStarted = 0;
+  let agentStarted = 0, swarmTile, lastSwarmPaint = -Infinity;
   function paint(now) {
     frame = 0;
     if (!state || document.hidden) return;
@@ -243,7 +244,7 @@ void main(){
     if (changed && glyphs) {
       const deck = state.deck;
       const turn = !reduced.matches && turnDirection(paintedDeck, deck);
-      if (turn) {
+      if (turn || (!reduced.matches && revealsRevision(paintedDeck, deck))) {
         // During a turn only, keep the last uploaded sheet on the GPU.
         // A quick second turn can reuse the oldest texture for the new page.
         const nextTex = oldTex ?? atlas();
@@ -251,7 +252,7 @@ void main(){
         tex = nextTex;
         turnAt = now;
         oldBox = paintedDeck.box;
-        direction = turn;
+        direction = turn || 0;
       } else if (!sameDeck(paintedDeck, deck) || deck?.suspended) finishTurn();
       paintedDeck = deck;
       gl.bindTexture(gl.TEXTURE_2D, tex);
@@ -265,7 +266,19 @@ void main(){
         glyphs,
       );
       changed = false;
+      lastSwarmPaint = -Infinity;
     }
+    const progress = state.deck?.progress;
+    if (progress && (lastSwarmPaint === -Infinity || (progress.state === "loading" && !reduced.matches && now - lastSwarmPaint >= 32))) {
+      swarmTile ??= progressTile();
+      const point = swarmTile.paint(progress, state.deck.box,
+        canvas.width / w, canvas.height / h, night, now, reduced.matches);
+      if (point) {
+        gl.bindTexture(gl.TEXTURE_2D, tex);
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, point.x, point.y, gl.RGBA, gl.UNSIGNED_BYTE, swarmTile.image);
+      }
+      lastSwarmPaint = now;
+    } else if (!progress) swarmTile = undefined;
     let phase = -1;
     if (oldTex && !reduced.matches && now - turnAt < deckDuration) {
       phase = Math.min(1, Math.max(0, (now - turnAt) / deckDuration));
@@ -282,7 +295,7 @@ void main(){
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, tex);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
-    if (transition || (state.activity === 1 && !reduced.matches))
+    if (transition || (!reduced.matches && (state.activity === 1 || progress?.state === "loading")))
       frame = requestAnimationFrame(paint);
   }
   function repaint() {
@@ -295,12 +308,16 @@ void main(){
     } else repaint();
   }
   document.addEventListener("visibilitychange", visibilityChanged);
-  reduced.addEventListener("change", repaint);
+  function motionChanged() {
+    lastSwarmPaint = -Infinity;
+    repaint();
+  }
+  reduced.addEventListener("change", motionChanged);
   return {
     maxSurfaceSize,
     isDeckTurning() {
       if (!state?.deck || state.deck.suspended || reduced.matches) return false;
-      return !!turnDirection(paintedDeck, state.deck) ||
+      return !!turnDirection(paintedDeck, state.deck) || revealsRevision(paintedDeck, state.deck) ||
         (sameDeck(paintedDeck, state.deck) && !!oldTex && performance.now() - turnAt < deckDuration);
     },
     highlightHive(groupIndex) {
@@ -341,7 +358,7 @@ void main(){
       stopMark();
       cancelAnimationFrame(frame);
       document.removeEventListener("visibilitychange", visibilityChanged);
-      reduced.removeEventListener("change", repaint);
+      reduced.removeEventListener("change", motionChanged);
       for (const p of [bg, blit, agentMark]) gl.deleteProgram(p);
       surface.dispose();
       finishTurn();

@@ -346,3 +346,46 @@ it("appends a filtered group, restores a specific previous page, and keeps the l
   expect(current().getAttribute("aria-label")).toBe("Current group 1 of 5");
   expect(document.activeElement).toBe(current());
 });
+
+it("announces the visible revision step and keeps its previous-group target available", () => {
+  const prior = vi.fn();
+  const progress = { id: "second", message: "Saving your Settings layout", state: "loading" as const };
+  render(<Canvas view={{
+    key: "settings", heading: "Settings", subtitle: "Workspace preferences", headingLayout: "overview", ask: vi.fn(),
+    deck: {
+      ...makeDeck(0), start: 0, selectStart: vi.fn(), controls: [], noun: "Settings", progress, progressTotal: 4,
+      trail: { authorityKey: "owner", active: 1, groups: [
+        { id: "first", label: "Original settings", start: 0, open: prior },
+        { id: "second", label: "New layout", start: 0, open: vi.fn() },
+      ] },
+    },
+  }} />);
+  expect(screen.getByRole("status").textContent).toContain(progress.message);
+  expect(screen.getByRole("status").textContent).not.toContain("None available");
+  expect(frame().progress).toEqual(progress);
+  fireEvent.click(card("Go to group 1 of 2"));
+  expect(prior).toHaveBeenCalledWith(0);
+});
+
+it("hands keyboard focus from a submitted command to its new progress group", () => {
+  const groups = [
+    { id: "original", label: "All settings", start: 0, open: vi.fn() },
+    { id: "revision", label: "Another layout", start: 0, open: vi.fn() },
+  ];
+  const deck: ChoiceDeck = {
+    ...makeDeck(1), start: 0, selectStart: vi.fn(),
+    trail: { authorityKey: "owner", active: 0, groups: groups.slice(0, 1) },
+  };
+  const view: CanvasView = { key: "settings", heading: "Settings", deck, ask: vi.fn() };
+  const command = { label: "Regenerate", id: 1, busy: false, submit: vi.fn(), cancel: vi.fn() };
+  const ui = render(<Canvas view={{ ...view, command }} />);
+  expect(document.activeElement).toBe(screen.getByRole("textbox"));
+  ui.rerender(<Canvas view={{
+    ...view,
+    deck: {
+      ...deck, trail: { authorityKey: "owner", active: 1, groups },
+      progress: { id: "revision", state: "loading", message: "Saving your layout…" },
+    },
+  }} />);
+  expect(document.activeElement).toBe(card("Current group 2 of 2"));
+});

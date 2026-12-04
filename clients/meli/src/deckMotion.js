@@ -61,7 +61,7 @@ export function turnDirection(a, b) {
     !current.authority ||
     previous.workspace !== current.workspace ||
     previous.authority !== current.authority ||
-    previous.fit !== current.fit ||
+    (!turn.visualRevision && previous.fit !== current.fit) ||
     turn.from !== previous.group ||
     turn.to !== current.group ||
     turn.from === turn.to ||
@@ -69,4 +69,16 @@ export function turnDirection(a, b) {
   )
     return 0;
   return turn.direction === "forward" ? 1 : -1;
+}
+
+
+// A finished revision replaces its own progress group. Keep the old swarm
+// for the fade only inside the same authenticated trail and workspace.
+export function revealsRevision(previous, current) {
+  const from = previous?.trail;
+  const to = current?.trail;
+  return !!previous?.progress && !current?.suspended &&
+    (!current?.progress || previous.progress.state !== current.progress.state) &&
+    !!from?.authority && !!to && from.authority === to.authority &&
+    from.workspace === to.workspace && from.group === to.group;
 }

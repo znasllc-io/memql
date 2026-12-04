@@ -317,8 +317,13 @@ it("queues feedback, preserves canceled and invalid edits, and saves one atomic 
   act(() => rendered.command!.cancel());
   expect(post()).toHaveLength(0);
   act(() => rendered.feedbackActions![2]!.invoke());
-  act(() => rendered.command!.submit("group by missing"));
-  expect(rendered.message).toContain("no groupable");
+  await act(async () => rendered.command!.submit("group by missing"));
+  expect(rendered.deck?.progress?.message).toContain("no groupable");
+  expect(rendered.command).toBeUndefined();
+  expect(rendered.deck?.notice).toBeUndefined();
+  act(() =>
+    rendered.deck!.controls.find((a) => a.label === "Revise request")!.invoke(),
+  );
   expect(post()).toHaveLength(0);
   await act(async () =>
     rendered.command!.submit("group by team, compact rows and show dividers"),

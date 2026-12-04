@@ -22,4 +22,8 @@ Save acts on the staged choice. Cancel discards it and returns to the originatin
 
 Place visual feedback at the lower right of the generated content. Use a heart for Like, a thumbs-down for Dislike and a circular arrow for Regenerate. Draw the three icons directly on the canvas. Reveal them when the user hovers over or focuses the content, and give touch users a way to reveal them with a tap. Reserve their space so revealing feedback keeps the rest of the content still. Each icon needs an accessible name, a keyboard focus indicator and a touch target larger than its ink.
 
+Submitting Regenerate adds a group to the current view and clears the composer. The user can ask Meli to choose an alternative or specify a layout change. Turn the previous content out and center a small, irregular orbit of ink bees above the current status. Draw more bees at the leading edge and let them thin out along the trail. Use the active theme and a stationary swarm for reduced motion. Status text describes the work in progress. Keep the heading and its count in place.
+
+The finished layout replaces the swarm in the same group. Earlier groups remain available while a revision is running and after it finishes. Completing a revision leaves the user on whichever group they are reading. If the request cannot be applied, explain it in the revision group and provide a way to try again. Rebuild earlier layouts from the choices the user can currently access.
+
 Store layout choices with the scene. Keep record values, selected app IDs, permissions and action callbacks with the current view. Validate saved descriptors as well as new layouts against the allowed fields and values.

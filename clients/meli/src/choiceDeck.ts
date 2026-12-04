@@ -1,3 +1,4 @@
+import type { VisualProgress } from "./swarmProgress";
 import type { Action } from "./Canvas";
 import {
   paragraphLines,
@@ -24,10 +25,12 @@ export interface ChoiceDeckTrail {
     open: (start?: number) => void;
   }[];
   authorityKey: string;
+  revisionHistoryKey?: string;
   transition?: {
     serial: number;
     from: string;
     to: string;
+    visualRevision?: boolean;
     direction: "forward" | "backward";
   };
 }
@@ -37,6 +40,8 @@ export type DeckSection =
   | { noun: string; text: string };
 
 export interface ChoiceDeck {
+  progress?: VisualProgress;
+  progressTotal?: number;
   sections?: DeckSection[];
   filtered?: boolean;
   trail?: ChoiceDeckTrail;

@@ -80,8 +80,9 @@ function alternative(
   ];
   const variants: Scene[] = [];
   const add = (s: Scene) => {
-    if (!sceneEquals(current, s) && !rejected.some((r) => sceneEquals(r, s)))
-      variants.push(s);
+    const checked = checkedScene(s, model.fields);
+    if (checked && !sceneEquals(current, checked) && !rejected.some((r) => sceneEquals(r, checked)))
+      variants.push(checked);
   };
   if (choices) {
     const grid = choiceLayout(current) !== "grid";
@@ -144,6 +145,7 @@ function alternative(
   return variants[0];
 }
 export interface UtilityCapabilities {
+  viewLabel?: string;
   deck?: boolean;
   pagination?: boolean;
   controls?: boolean;
@@ -178,6 +180,30 @@ function actionPlacement(clause: string) {
     ? "above"
     : "below";
 }
+// A user can delegate the layout choice. A named subject must still refer
+// to the visible view, and any additional constraints are parsed separately.
+function delegatesLayout(clause: string, viewLabel = ""): boolean {
+  const [request = "", subject] = clause.split(/ (?:for|of) (.+)$/, 2);
+  const label = normalize(viewLabel);
+  if (subject) {
+    const allowed = [
+      "me", "this", "this view", "this screen", "this data", "these results",
+      label, label.replace(/^available /, ""),
+    ];
+    if (!allowed.includes(subject.replace(/^(?:the|my) /, ""))) return false;
+  }
+  const instruction = request
+    .replace(/^(?:(?:just|please) )+/, "")
+    .replace(
+      /^(?:choose|select|pick|try|use|show|give|make|generate|regenerate|create|suggest|offer|switch to)(?: me| us)? /,
+      "",
+    );
+  if (
+    ["something else", "something different", "surprise me", "you choose", "you decide", "you pick"].includes(instruction) ||
+    (subject === "me" && ["choose", "decide", "pick"].includes(instruction))
+  ) return true;
+  return /^(?:(?:an? |the |some )?(?:different|other|alternative|alternate|new)|another) (?:view|layout|arrangement|presentation|visual)$/.test(instruction);
+}
 export function revise(
   action: FeedbackAction,
   raw: string,
@@ -194,16 +220,6 @@ export function revise(
       replacement: alternative(current, model, rejected, choices, capabilities),
     };
   }
-  let next: Scene = {
-    ...current,
-    fields: [...current.fields],
-    parts: [
-      ...(current.parts ?? [
-        { type: model.many ? "records" : "summary", fields: current.fields },
-      ]),
-    ],
-    layout: { ...current.layout },
-  };
   const clauses = trimmed
     .toLowerCase()
     .replace(/(?:^|\s)[-−](?=\d)/g, " negative")
@@ -221,11 +237,29 @@ export function revise(
     .split(/[,;.\n]+|\s+(?:and(?: then)?|with)\s+/)
     .map(normalize)
     .filter(Boolean);
+  const instructions = action === "regenerate"
+    ? clauses.filter((clause) => !delegatesLayout(clause, capabilities.viewLabel))
+    : clauses;
+  const delegated = action === "regenerate" && (!clauses.length || instructions.length < clauses.length);
+  const base = delegated
+    ? alternative(current, model, rejected, choices, capabilities)
+    : current;
+  if (!base || (delegated && !instructions.length)) return { replacement: base };
+  const next: Scene = {
+    ...base,
+    fields: [...base.fields],
+    parts: [
+      ...(base.parts ?? [
+        { type: model.many ? "records" : "summary", fields: base.fields },
+      ]),
+    ],
+    layout: { ...base.layout },
+  };
   let prefersWhitespace = false;
   let remarks = 0;
   let explicitGrid = false;
   let requestedLines = false;
-  for (const clause of clauses) {
+  for (const clause of instructions) {
     if (
       (/\b(?:colors?|colours?|recolou?r|palette|typography|typefaces?|fonts?|text size|font size|text colour|text color)\b/.test(
         clause,

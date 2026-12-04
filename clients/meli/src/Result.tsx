@@ -234,7 +234,12 @@ export function Result({
     place.tool + "/" + place.path,
     place.schema,
     model,
-    { resetOn: place, position: view.position },
+    {
+      resetOn: place,
+      reportNotice: view.reportNotice,
+      position: view.position,
+      capabilities: { viewLabel: place.label },
+    },
   );
   const navigator = useRef(open);
   useLayoutEffect(() => {
@@ -265,7 +270,6 @@ export function Result({
       selectStart: visual.setPage,
       limit: visual.spec?.layout?.pageSize,
       controls: [],
-      notice: visual.guidance,
     }),
     [
       parts,
@@ -274,7 +278,6 @@ export function Result({
       visual.page,
       visual.setPage,
       visual.spec?.layout?.pageSize,
-      visual.guidance,
     ],
   );
   return (
@@ -288,8 +291,8 @@ export function Result({
             (model.rows.length === 1 ? " record" : " records")
           : view.subtitle,
         trail: view.trail ?? title(place.app),
-        deck,
-        feedbackActions: visual.actions,
+        deck: visual.withHistory(deck),
+        feedbackActions: visual.progress ? [] : visual.actions,
         command: visual.command,
         message: visual.message || view.message,
       }}
