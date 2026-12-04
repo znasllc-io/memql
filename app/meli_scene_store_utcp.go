@@ -46,6 +46,32 @@ func readContourPreferences(ctx context.Context, db *sql.DB, owner, scope, shape
 	return prefs, rows.Err()
 }
 
+// This store contains the original scene as well as completed revisions, even
+// after the short-lived inference receipts expire or the browser is reopened.
+func readRecentContourScenes(ctx context.Context, db *sql.DB, owner, scope, shape string) ([]contourScene, error) {
+	rows, err := db.QueryContext(ctx, `SELECT descriptor FROM memql_contour_scenes WHERE `+contourKey+`
+  ORDER BY updated_at DESC,scene_hash LIMIT 16`, owner, scope, shape)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var recent []contourScene
+	for rows.Next() {
+		var raw []byte
+		if err := rows.Scan(&raw); err != nil {
+			return nil, err
+		}
+		var scene contourScene
+		if err := json.Unmarshal(raw, &scene); err != nil {
+			return nil, err
+		}
+		if scene.valid() {
+			recent = append(recent, scene)
+		}
+	}
+	return recent, rows.Err()
+}
+
 const contourDailyLimit = 12
 
 var (

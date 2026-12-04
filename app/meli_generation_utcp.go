@@ -32,6 +32,7 @@ type meliLayoutField struct {
 type meliLayoutContext struct {
 	View         string            `json:"view"`
 	Choices      bool              `json:"choices"`
+	Segmented    bool              `json:"segmented,omitempty"`
 	Many         bool              `json:"many"`
 	Deck         bool              `json:"deck"`
 	Pagination   bool              `json:"pagination"`
@@ -52,6 +53,9 @@ func (q meliGenerationRequest) valid() bool {
 	c := q.Context
 	if !meliDeliveryKey.MatchString(q.RequestID) || q.Provider != "codex" || utf8.RuneCountInString(q.Instruction) > 1000 ||
 		len(c.View) > 256 || len(c.Fields) == 0 || len(c.Fields) > 64 || !q.Scene.valid() {
+		return false
+	}
+	if c.Segmented && (!c.Choices || !c.Many) {
 		return false
 	}
 	if c.Relationship != "" && !validContourFields([]string{c.Relationship}) {
@@ -168,7 +172,12 @@ func (a *App) regenerateMeliScene(w http.ResponseWriter, r *http.Request) {
 		a.meliUnavailable(w, r, "Meli couldn’t read your layout preferences.", err)
 		return
 	}
-	messages, schema := meliLayoutPrompt(q, preferences)
+	recent, err := readRecentContourScenes(ctx, store.DB, owner, scope, shape)
+	if err != nil {
+		a.meliUnavailable(w, r, "Meli couldn’t read your recent layouts.", err)
+		return
+	}
+	messages, schema := meliLayoutPrompt(q, preferences, recent)
 	contextSize := airoute.EstimateMinContextTokens(messages[0].Content+messages[1].Content+string(schema.Schema), 1200)
 	provider, _, err := memql.ResolveAITyped[common.ChatStructuredProvider](ctx, a.engine, meliLayoutRoute(owner, contextSize))
 	if err != nil || provider == nil {

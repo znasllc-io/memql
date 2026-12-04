@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -90,6 +91,71 @@ func TestMeliLayoutValidatesProviderOutput(t *testing.T) {
 	}
 }
 
+func TestMeliLayoutSegmentedApplicability(t *testing.T) {
+	q := settingsGenerationRequest()
+	q.Context.Segmented = true
+	d := settingsLayoutAnswer()
+	d.Parts[0].Type = "segmented"
+	raw, _ := json.Marshal(d)
+	scene, reason, err := meliLayoutFromAnswer(q, string(raw), nil)
+	if err != nil || reason != "" || !scene.valid() {
+		t.Fatalf("segmented Settings layout: %v %q", err, reason)
+	}
+	q.Context.Segmented = false
+	if _, _, err := meliLayoutFromAnswer(q, string(raw), nil); err == nil {
+		t.Fatal("accepted a segmented control for ordinary actions")
+	}
+	q.Context.Segmented = true
+	for name, edit := range map[string]func(*meliLayoutAnswer){
+		"split options": func(d *meliLayoutAnswer) { d.PageSize = 1 },
+		"dividers":      func(d *meliLayoutAnswer) { d.RowDividers = "line" },
+		"extra parts": func(d *meliLayoutAnswer) {
+			d.Parts = append(d.Parts, contourPart{Type: "records", Fields: d.FieldOrder})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			next := d
+			edit(&next)
+			raw, _ := json.Marshal(next)
+			if _, _, err := meliLayoutFromAnswer(q, string(raw), nil); err == nil {
+				t.Fatal("accepted inapplicable segmented descriptor")
+			}
+		})
+	}
+	q.Context.Choices = false
+	if q.valid() {
+		t.Fatal("accepted a segmented capability on a result surface")
+	}
+}
+
+func TestMeliLayoutRecentPresentations(t *testing.T) {
+	q := settingsGenerationRequest()
+	q.Context.Segmented = true
+	grid := q.Scene
+	grid.Parts = []contourPart{{Type: "summary", Fields: q.Scene.Fields}}
+	grid.Layout = &contourLayout{GroupBy: "section"}
+	oldList := q.Scene
+	oldList.Layout = &contourLayout{SectionGap: "normal", RowDensity: "normal", RowDividers: "none", ActionPlacement: "below"}
+	recent := []contourScene{oldList, grid, grid}
+	history, untried := meliRecentLayouts(q, recent)
+	if len(history) != 1 || history[0].Layout.GroupBy != "section" || !slices.Equal(history[0].Sections, []string{"summary"}) || !slices.Equal(untried, []string{"segmented"}) {
+		t.Fatalf("normalized recent designs: %+v, untried=%v", history, untried)
+	}
+	q.Context.Segmented = false
+	if _, options := meliRecentLayouts(q, recent); len(options) != 0 {
+		t.Fatalf("offered a control outside this surface's capabilities: %v", options)
+	}
+	for i := 1; i <= 16; i++ {
+		older := grid
+		older.Layout = &contourLayout{PageSize: &i}
+		recent = append(recent, older)
+	}
+	history, _ = meliRecentLayouts(q, recent)
+	if len(history) != 6 || history[0].Layout.GroupBy != "section" || *history[5].Layout.PageSize != 5 {
+		t.Fatal("recent designs lost their bound or newest-first order")
+	}
+}
+
 func TestMeliLayoutFeedbackBudget(t *testing.T) {
 	prefs := []contourPreference{}
 	current := settingsGenerationRequest().Scene
@@ -111,6 +177,12 @@ type meliLayoutTestProvider struct {
 	resolves int
 	owner    string
 	offline  bool
+	answer   meliLayoutAnswer
+	prompt   struct {
+		Instruction string             `json:"instruction"`
+		Recent      []meliLayoutSketch `json:"recentLayouts"`
+		Untried     []string           `json:"untriedChoiceParts"`
+	}
 }
 
 func (p *meliLayoutTestProvider) ResolveFor(ctx context.Context, req airoute.ResolveRequest) (memql.ResolvedProvider, error) {
@@ -136,10 +208,15 @@ func (p *meliLayoutTestProvider) CallChatStructured(ctx context.Context, message
 		authority.CredentialClass != auth.ForwardedClassUser || authority.AccountId != "my-account" {
 		p.t.Fatalf("remote agent could not verify the signed-in actor and account: %+v, %v", authority, err)
 	}
-	if !schema.Strict || !json.Valid(schema.Schema) || len(messages) != 2 || !strings.Contains(messages[1].Content, "room to breathe") || !strings.Contains(messages[1].Content, "Keep sections recognizable") || strings.Contains(messages[1].Content, p.owner) {
+	if !schema.Strict || !json.Valid(schema.Schema) || len(messages) != 2 || !strings.Contains(string(schema.Schema), `"segmented"`) || !strings.Contains(messages[1].Content, "Keep sections recognizable") || strings.Contains(messages[1].Content, p.owner) {
 		p.t.Fatal("request lost structured schema, original instruction, saved feedback, or included identity")
 	}
-	out, _ := json.Marshal(settingsLayoutAnswer())
+	p.prompt.Recent = nil
+	p.prompt.Untried = nil
+	if err := json.Unmarshal([]byte(messages[1].Content), &p.prompt); err != nil {
+		p.t.Fatal(err)
+	}
+	out, _ := json.Marshal(p.answer)
 	return string(out), nil
 }
 
@@ -158,7 +235,7 @@ func TestMeliLayoutGenerationRoute(t *testing.T) {
 	a := newAppWithDB(bun.NewDB(pool, pgdialect.New()), nil)
 	a.engine = &memql.MemQLEngine{}
 	owner := fmt.Sprintf("layout-test-%d", time.Now().UnixNano())
-	p := &meliLayoutTestProvider{t: t, owner: owner}
+	p := &meliLayoutTestProvider{t: t, owner: owner, answer: settingsLayoutAnswer()}
 	a.engine.SetAIResolver(p)
 	defer pool.Exec("DELETE FROM memql_contour_scenes WHERE owner_id=$1", owner)
 	defer pool.Exec("DELETE FROM memql_meli_scene_generations WHERE owner_id=$1", owner)
@@ -186,6 +263,7 @@ func TestMeliLayoutGenerationRoute(t *testing.T) {
 		return w.Body.Bytes()
 	}
 	q := settingsGenerationRequest()
+	q.Context.Segmented = true
 	post("/feedback", map[string]any{"action": "like", "scene": q.Scene, "reason": "Keep sections recognizable"}, 204)
 	post("/feedback", map[string]any{"action": "star", "scene": q.Scene}, 204)
 	p.offline = true
@@ -205,6 +283,31 @@ func TestMeliLayoutGenerationRoute(t *testing.T) {
 	p.offline = true
 	if got := post("/regenerate", q, 200); !bytes.Equal(got, first) || p.calls != 1 || p.resolves != 2 {
 		t.Fatalf("replay issued an inference: calls=%d resolves=%d", p.calls, p.resolves)
+	}
+	// Even after reopening the app, the original list and newly generated grid
+	// are available to the same user and shape without any client-supplied history.
+	p.offline = false
+	next := q
+	next.Scene = result.Scene
+	next.RequestID = "4644c393-57fa-496b-9b1f-679ef7f81bc8"
+	next.Instruction = "Could I see a different view?"
+	p.answer.Parts[0].Type = "segmented"
+	second := post("/regenerate", next, 200)
+	if p.prompt.Instruction != next.Instruction || len(p.prompt.Recent) != 1 ||
+		!slices.Equal(p.prompt.Recent[0].Sections, []string{"records"}) ||
+		!slices.Equal(p.prompt.Untried, []string{"segmented"}) || p.calls != 2 {
+		t.Fatalf("ordinary request lost the previous list or an untried control: %+v", p.prompt)
+	}
+	if err := json.Unmarshal(second, &result); err != nil || result.Scene.Parts[0].Type != "segmented" {
+		t.Fatalf("wrong second layout: %s", second)
+	}
+	next.Scene = result.Scene
+	next.RequestID = "87f25b1e-6382-47f1-8429-2e13f5bcc1a8"
+	next.Instruction = "Please bring back the grid"
+	p.answer = settingsLayoutAnswer()
+	post("/regenerate", next, 200)
+	if p.calls != 3 || len(p.prompt.Recent) != 2 || len(p.prompt.Untried) != 0 {
+		t.Fatalf("explicit return to an earlier design: calls=%d, prompt=%+v", p.calls, p.prompt)
 	}
 	q.Instruction = "reuse id with a different instruction"
 	post("/regenerate", q, 400)

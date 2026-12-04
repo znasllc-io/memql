@@ -128,6 +128,12 @@ func TestContourSceneIsolationAndFeedback(t *testing.T) {
 	if err != nil || len(private) != 0 {
 		t.Fatalf("scope leaked: %+v %v", private, err)
 	}
+	for _, identity := range [][]string{{owner + "-other", scope, shape}, {owner, "other-account", shape}, {owner, scope, "other-shape"}} {
+		recent, err := readRecentContourScenes(ctx, pool, identity[0], identity[1], identity[2])
+		if err != nil || len(recent) != 0 {
+			t.Fatalf("recent layouts crossed identity or view: %+v %v", recent, err)
+		}
+	}
 	req("POST", key+"/feedback", `{"scene":`+replacement+`,"action":"star"}`, claims, 204)
 	req("POST", key+"/feedback", "{"+scene+`,"action":"unstar"}`, claims, 204)
 	state = req("GET", key, "", claims, 200)

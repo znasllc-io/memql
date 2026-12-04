@@ -70,7 +70,11 @@ func (s contourScene) valid() bool {
 		}
 	}
 	for _, part := range s.Parts {
-		if !slices.Contains([]string{"summary", "records", "metrics", "relations", "status", "diagram"}, part.Type) || !validContourFields(part.Fields) {
+		if !slices.Contains([]string{"summary", "records", "segmented", "metrics", "relations", "status", "diagram"}, part.Type) || !validContourFields(part.Fields) {
+			return false
+		}
+		if part.Type == "segmented" && (len(s.Parts) != 1 || len(part.Fields) == 0 ||
+			(s.Layout != nil && (s.Layout.PageSize != nil || s.Layout.RowDividers == "line"))) {
 			return false
 		}
 		for _, f := range part.Fields {

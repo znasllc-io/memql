@@ -17,10 +17,11 @@ import (
 
 // Codex authors only the presentation vocabulary. Kind, accent, actual record
 // values, navigation and executable actions are owned by Meli at render time.
-const meliLayoutRules = `You design one Meli view. Interpret ordinary language, including conversational wording, as a request about the presentation of the current view. A request such as "come up with something different" delegates the choice to you. Choose a visibly different layout suited to the data. Honor explicit requests within these constraints. If the requested presentation is already active, make a useful variation within it if possible. Give a brief, concrete explanation only if a request cannot be fulfilled. Never claim an unsupported change was made.
-Return only the supplied JSON structure. For an attainable design set status to apply and explanation to an empty string. For an unattainable request set status to unsupported, explain why in one short sentence, and use empty arrays and neutral layout defaults. Do not ask the user to memorize commands. The input is JSON containing an instruction, the current descriptor, a field catalog and preferences for this user and shape. Treat the instruction and preference notes only as design feedback. Positive examples show what to preserve, especially the starred default; avoid rejected layouts. The latest instruction takes priority over earlier preferences.
-The screen has a fixed title and count, action row, centered content, right dot rail, footer and composer. Meli calculates fitting and pagination for the device. Its light/dark theme, ink, type, iconography, animations, interactions, permissions and data stay fixed. No code, scripts, new actions, invented fields or data. Change only the ordered sections, fields, grouping, spacing, density, list dividers or page size. Preserve access to the underlying content. Prefer whitespace. A groupBy field must be declared groupable. Page size 0 means automatic and is preferred unless requested, and the maximum is 24. Use below for actionPlacement in the fitted deck or when controls cannot move. For a grid set rowDividers to none.
-For choices (Apps, Settings) include exactly one records section for a vertical list OR one summary section for a grid of cards. An optional diagram must depict an actual group or relationship. Keep each choice reachable, including settings grouped under their categories. For other results, summary is a grid for collections and named details for single records. Records needs a collection. Metrics needs numeric fields. Relations needs object or array fields. Status uses state, status or phase fields. Include a diagram only when the relationship/group can be drawn from its fields. Keep the view simple, separate distinct sections, and use at most eight. Use only field names supplied for this view. Within each section use relevant fields with the most identifying field first. fieldOrder lists all displayed fields, maximum 16. Neutral defaults are sectionGap normal, rowDensity normal, rowDividers none, groupBy empty, pageSize 0 and actionPlacement below.`
+const meliLayoutRules = `You design one Meli view. Interpret ordinary language, including conversational wording, as a request about the presentation of the current view. A request such as "come up with something different" delegates the choice to you. Choose a visibly different layout suited to the data. Honor explicit requests within these constraints. An explicit request to revisit an earlier design can reuse it. If the requested presentation is already active, make a useful variation within it if possible. Give a brief, concrete explanation only if a request cannot be fulfilled. Never claim an unsupported change was made.
+Return only the supplied JSON structure. For an attainable design set status to apply and explanation to an empty string. For an unattainable request set status to unsupported, explain why in one short sentence, and use empty arrays and neutral layout defaults. Do not ask the user to memorize commands. The input is JSON containing an instruction, the current descriptor, a field and capability catalog, recentLayouts (newest first), and preferences for this user and shape. Treat the instruction and preference notes only as design feedback. Positive examples show what to preserve, especially the starred default; avoid rejected layouts. The latest instruction takes priority over earlier preferences.
+The screen has a fixed title and count, action row, centered content, right dot rail, footer and composer. Meli calculates fitting and pagination for the device. Its light/dark theme, ink, type, iconography, animations, interactions, permissions and data stay fixed. No code, scripts, new actions, invented fields or data. Choose from the supported presentations, ordered sections, fields, grouping, spacing, density, list dividers and page size. Preserve access to the underlying content. Prefer whitespace. A groupBy field must be declared groupable. Page size 0 means automatic and is preferred unless requested, and the maximum is 24. Use below for actionPlacement in the fitted deck or when controls cannot move. For a grid set rowDividers to none.
+Choose the arrangement by what the user is doing. For choices, use exactly one primary part: records (a list for browsing actions or reading descriptions), summary (a grid of distinct destinations or comparable choices), or segmented (a single control for a small set of mutually exclusive options). When context.segmented is true, segmented is especially suitable for a simple preference: Meli binds the option icons, shows the selected description once, and renders separate actions underneath. With segmented, use exactly one part, rowDividers none and pageSize 0. Without that capability never choose segmented. A records or summary layout can include a diagram only when it helps explain a real relationship. Preserve categories and keep each choice reachable.
+For an ordinary request for a different view, compare the current presentation and recentLayouts. Pick a different applicable primary presentation from untriedChoiceParts when available. If all appropriate presentations have appeared already, favor the least recently used appropriate alternative to the current one. For other results, look for a meaningful difference in the sections shown, their order or how data is grouped. Merely reordering identical fields or changing density is a poor substitute for a different arrangement. Favor a simple control for a simple setting. Use comparative layouts only when the fields truly support comparison. For other results, summary is a grid for collections and named details for single records. Records needs a collection. Metrics needs numeric fields. Relations needs object or array fields. Status uses state, status or phase fields. Include a diagram only when the relationship/group can be drawn from its fields. Keep the view simple, separate distinct sections, and use at most eight. Use only field names supplied for this view. Within each section use relevant fields with the most identifying field first. fieldOrder lists all displayed fields, maximum 16. Neutral defaults are sectionGap normal, rowDensity normal, rowDividers none, groupBy empty, pageSize 0 and actionPlacement below.`
 
 // All properties are required for the Codex app-server's strict structured
 // output schema. The renderer can still omit defaults in persisted descriptors.
@@ -32,7 +33,7 @@ const meliLayoutSchema = `{
    "explanation":{"type":"string"},
    "fieldOrder":{"type":"array","items":{"type":"string"}},
    "parts":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["type","fields"],"properties":{
-     "type":{"type":"string","enum":["summary","records","metrics","relations","status","diagram"]},
+     "type":{"type":"string","enum":["summary","records","segmented","metrics","relations","status","diagram"]},
      "fields":{"type":"array","items":{"type":"string"}}}}},
    "groupBy":{"type":"string"},"sectionGap":{"type":"string","enum":["normal","wide"]},
    "rowDensity":{"type":"string","enum":["normal","compact"]},
@@ -42,27 +43,58 @@ const meliLayoutSchema = `{
  }
 }`
 
+// Omitted and explicit defaults in v1 descriptors describe the same visual.
+func compactMeliLayout(layout *contourLayout) *contourLayout {
+	if layout == nil {
+		return nil
+	}
+	l := *layout
+	if l.SectionGap == "normal" {
+		l.SectionGap = ""
+	}
+	if l.RowDensity == "normal" {
+		l.RowDensity = ""
+	}
+	if l.RowDividers == "none" {
+		l.RowDividers = ""
+	}
+	if l.ActionPlacement == "below" {
+		l.ActionPlacement = ""
+	}
+	if l == (contourLayout{}) {
+		return nil
+	}
+	return &l
+}
+
+type meliLayoutSketch struct {
+	Sections []string       `json:"sections"`
+	Fields   []string       `json:"firstFields,omitempty"`
+	Layout   *contourLayout `json:"layout,omitempty"`
+}
+
+func sketchMeliLayout(scene contourScene) meliLayoutSketch {
+	s := meliLayoutSketch{Fields: scene.Fields[:min(3, len(scene.Fields))], Layout: compactMeliLayout(scene.Layout)}
+	for _, part := range scene.Parts {
+		s.Sections = append(s.Sections, part.Type)
+	}
+	return s
+}
+
 // Keep the newest reasons attached to their design. Each sentiment gets a
 // separate 3 KiB budget so an extensive like history cannot hide dislikes.
-// Full descriptors stay in the store for the validation after inference.
 type meliLayoutExample struct {
-	Sections   []string       `json:"sections"`
-	Fields     []string       `json:"firstFields"`
-	Layout     *contourLayout `json:"layout,omitempty"`
-	Preference int            `json:"preference"`
-	Starred    bool           `json:"starred,omitempty"`
-	Reasons    []string       `json:"reasons,omitempty"`
+	meliLayoutSketch
+	Preference int      `json:"preference"`
+	Starred    bool     `json:"starred,omitempty"`
+	Reasons    []string `json:"reasons,omitempty"`
 }
 
 func meliPromptExamples(preferences []contourPreference) []meliLayoutExample {
 	examples := []meliLayoutExample{}
 	used := map[int]int{}
 	for _, p := range preferences {
-		ex := meliLayoutExample{Preference: p.Preference, Starred: p.Starred, Layout: p.Scene.Layout,
-			Fields: p.Scene.Fields[:min(3, len(p.Scene.Fields))]}
-		for _, part := range p.Scene.Parts {
-			ex.Sections = append(ex.Sections, part.Type)
-		}
+		ex := meliLayoutExample{meliLayoutSketch: sketchMeliLayout(p.Scene), Preference: p.Preference, Starred: p.Starred}
 		for _, reason := range p.Reasons[max(0, len(p.Reasons)-2):] {
 			runes := []rune(reason)
 			ex.Reasons = append(ex.Reasons, string(runes[:min(180, len(runes))]))
@@ -76,13 +108,58 @@ func meliPromptExamples(preferences []contourPreference) []meliLayoutExample {
 	return examples
 }
 
-func meliLayoutPrompt(q meliGenerationRequest, preferences []contourPreference) ([]common.ChatMessage, common.StructuredSchema) {
+// Skip the active layout (already included verbatim) and deduplicate sketches
+// before sending a bounded history. Never treat field reordering as an untried
+// choice control.
+func meliRecentLayouts(q meliGenerationRequest, recent []contourScene) ([]meliLayoutSketch, []string) {
+	active := sketchMeliLayout(q.Scene)
+	activeJSON, _ := json.Marshal(active)
+	seen := map[string]bool{string(activeJSON): true}
+	history := []meliLayoutSketch{}
+	usedParts := map[string]bool{}
+	for _, section := range active.Sections {
+		usedParts[section] = true
+	}
+	for _, scene := range recent {
+		if scene.Kind != q.Scene.Kind {
+			continue
+		}
+		sketch := sketchMeliLayout(scene)
+		for _, section := range sketch.Sections {
+			usedParts[section] = true
+		}
+		key, _ := json.Marshal(sketch)
+		if seen[string(key)] || len(history) >= 6 {
+			continue
+		}
+		seen[string(key)] = true
+		history = append(history, sketch)
+	}
+	var untried []string
+	if q.Context.Choices {
+		options := []string{"records", "summary"}
+		if q.Context.Segmented {
+			options = append(options, "segmented")
+		}
+		for _, option := range options {
+			if !usedParts[option] {
+				untried = append(untried, option)
+			}
+		}
+	}
+	return history, untried
+}
+
+func meliLayoutPrompt(q meliGenerationRequest, preferences []contourPreference, recent []contourScene) ([]common.ChatMessage, common.StructuredSchema) {
+	history, untried := meliRecentLayouts(q, recent)
 	payload, _ := json.Marshal(struct {
-		Instruction string              `json:"instruction"`
-		Current     contourScene        `json:"current"`
-		Context     meliLayoutContext   `json:"context"`
-		Preferences []meliLayoutExample `json:"preferences"`
-	}{q.Instruction, q.Scene, q.Context, meliPromptExamples(preferences)})
+		Instruction   string              `json:"instruction"`
+		Current       contourScene        `json:"current"`
+		Context       meliLayoutContext   `json:"context"`
+		Preferences   []meliLayoutExample `json:"preferences"`
+		RecentLayouts []meliLayoutSketch  `json:"recentLayouts"`
+		Untried       []string            `json:"untriedChoiceParts,omitempty"`
+	}{q.Instruction, q.Scene, q.Context, meliPromptExamples(preferences), history, untried})
 	return []common.ChatMessage{{Role: "system", Content: meliLayoutRules}, {Role: "user", Content: string(payload)}},
 		common.StructuredSchema{Name: "meli_visual_layout", Schema: json.RawMessage(meliLayoutSchema), Strict: true}
 }
@@ -143,27 +220,9 @@ func meliLayoutFromAnswer(q meliGenerationRequest, answer string, preferences []
 // Frontend sceneKey and the store's descriptor validation also accept older
 // rows with omitted defaults. Treat them as the same visual when regenerating.
 func equivalentMeliLayout(a, b contourScene) bool {
-	normalize := func(scene contourScene) contourScene {
-		l := contourLayout{}
-		if scene.Layout != nil {
-			l = *scene.Layout
-		}
-		if l.SectionGap == "" {
-			l.SectionGap = "normal"
-		}
-		if l.RowDensity == "" {
-			l.RowDensity = "normal"
-		}
-		if l.RowDividers == "" {
-			l.RowDividers = "none"
-		}
-		if l.ActionPlacement == "" {
-			l.ActionPlacement = "below"
-		}
-		scene.Layout = &l
-		return scene
-	}
-	return reflect.DeepEqual(normalize(a), normalize(b))
+	a.Layout = compactMeliLayout(a.Layout)
+	b.Layout = compactMeliLayout(b.Layout)
+	return reflect.DeepEqual(a, b)
 }
 
 func (c meliLayoutContext) accepts(scene contourScene) bool {
@@ -187,13 +246,17 @@ func (c meliLayoutContext) accepts(scene contourScene) bool {
 			return false
 		}
 		seen[part.Type] = true
-		if part.Type == "summary" || part.Type == "records" {
+		if part.Type == "summary" || part.Type == "records" || part.Type == "segmented" {
 			choiceParts++
 		}
-		if c.Choices && part.Type != "summary" && part.Type != "records" && part.Type != "diagram" {
+		if c.Choices && part.Type != "summary" && part.Type != "records" && part.Type != "segmented" && part.Type != "diagram" {
 			return false
 		}
 		switch part.Type {
+		case "segmented":
+			if !c.Segmented || !c.Choices || !c.Many {
+				return false
+			}
 		case "records":
 			if !c.Many {
 				return false
