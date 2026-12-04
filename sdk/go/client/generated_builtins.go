@@ -4170,7 +4170,7 @@ func EmailStatisticsBuild(args EmailStatisticsArgs) string {
 type FleetAppSignInArgs struct {
 	// v1:worker:registration.id of the machine. Another user's answers exactly as a made-up one does.
 	RegistrationId string
-	// Enum: claude-code | codex
+	// Enum: claude-code | codex | kimi-code
 	App string
 }
 

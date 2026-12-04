@@ -208,7 +208,6 @@ require (
 	github.com/znasllc-io/memql/component/language/annotations v0.0.0
 	github.com/znasllc-io/memql/component/language/ast v0.0.0
 	github.com/znasllc-io/memql/component/language/dslclause v0.0.0
-	github.com/znasllc-io/memql/component/utcp v0.0.0
 	github.com/znasllc-io/memql/component/memql v0.0.0
 	github.com/znasllc-io/memql/component/metadata v0.0.0
 	github.com/znasllc-io/memql/component/metrics v0.0.0
@@ -223,6 +222,7 @@ require (
 	github.com/znasllc-io/memql/component/server v0.0.0
 	github.com/znasllc-io/memql/component/service v0.0.0
 	github.com/znasllc-io/memql/component/skills v0.0.0 // indirect
+	github.com/znasllc-io/memql/component/utcp v0.0.0
 	github.com/znasllc-io/memql/component/work v0.0.0
 	github.com/znasllc-io/memql/component/worker v0.0.0
 	github.com/znasllc-io/memql/component/workjournal v0.0.0

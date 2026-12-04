@@ -3862,7 +3862,9 @@ QueryClient.prototype.disablePackageDeployables = function (this: QueryClient, a
   return this.executeNamed("disablePackageDeployables", buildDisablePackageDeployables(args), opts);
 };
 
-/** Removing a personal selection changes no provider grant or deployed site. */
+/** # Disconnect an external connection
+Remove this saved connection while keeping provider access and deployed sites active.
+Direct action: Disconnect */
 // Bound concept: v1:platform:externalConnection (machine-readable: BoundConcepts["disconnectExternalConnection"] in generated_concepts.ts).
 export interface DisconnectExternalConnectionArgs {
   connectionId: string;

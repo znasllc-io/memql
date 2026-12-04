@@ -38,8 +38,6 @@ cells/automation/loop/an-until-that-is-not-a-lambda.memql
 cells/automation/loop/on-a-scheduled-automation.memql
 cells/automation/loop/permits-a-converging-self-cycle.memql
 cells/automation/loop/with-a-positional-value.memql
-cells/automation/utcp/with-true.memql
-cells/automation/utcp/written-bare.memql
 cells/automation/mode/a-max-of-zero.memql
 cells/automation/mode/a-max-on-single.memql
 cells/automation/mode/a-mode-that-is-not-one.memql
@@ -59,6 +57,8 @@ cells/automation/trigger/with-a-positional-value.memql
 cells/automation/usesDeployerFleet/on-a-before-write-hook.memql
 cells/automation/usesDeployerFleet/with-true.memql
 cells/automation/usesDeployerFleet/written-bare.memql
+cells/automation/utcp/with-true.memql
+cells/automation/utcp/written-bare.memql
 cells/builtin/alias/a-string.memql
 cells/builtin/alias/with-an-unquoted-value.memql
 cells/builtin/args/keyword-arguments.memql
@@ -224,8 +224,6 @@ cells/mutation/description/a-string.memql
 cells/mutation/description/with-no-value.memql
 cells/mutation/disabled/with-true.memql
 cells/mutation/disabled/written-bare.memql
-cells/mutation/utcp/with-true.memql
-cells/mutation/utcp/written-bare.memql
 cells/mutation/mergeFields/a-string-field.memql
 cells/mutation/mergeFields/a-string.memql
 cells/mutation/mergeFields/with-an-unquoted-value.memql
@@ -248,6 +246,8 @@ cells/mutation/serverOnly/written-bare.memql
 cells/mutation/shopperFormExtension/a-string-instead-of-keywords.memql
 cells/mutation/shopperFormExtension/both-keys.memql
 cells/mutation/shopperFormExtension/missing-the-form-key.memql
+cells/mutation/utcp/with-true.memql
+cells/mutation/utcp/written-bare.memql
 cells/policy/description/a-string.memql
 cells/policy/description/with-no-value.memql
 cells/policy/fallback/a-string.memql
@@ -317,8 +317,6 @@ cells/query/description/a-string.memql
 cells/query/description/with-no-value.memql
 cells/query/disabled/with-true.memql
 cells/query/disabled/written-bare.memql
-cells/query/utcp/with-true.memql
-cells/query/utcp/written-bare.memql
 cells/query/public/with-true.memql
 cells/query/public/written-bare.memql
 cells/query/requiresCapability/a-list-of-strings.memql
@@ -332,6 +330,8 @@ cells/query/serverOnly/written-bare.memql
 cells/query/unbounded/a-string.memql
 cells/query/unbounded/paginated-too.memql
 cells/query/unbounded/with-no-value.memql
+cells/query/utcp/with-true.memql
+cells/query/utcp/written-bare.memql
 cells/rule/description/a-string.memql
 cells/rule/description/with-no-value.memql
 cells/rule/disabled/with-true.memql
@@ -397,8 +397,6 @@ cells/tool/handler/builtin-arg-undeclared.memql
 cells/tool/handler/keyword-arguments.memql
 cells/tool/handler/names-nothing.memql
 cells/tool/handler/with-a-positional-value.memql
-cells/tool/utcp/with-true.memql
-cells/tool/utcp/written-bare.memql
 cells/tool/requiresAgentRole/a-list-of-strings.memql
 cells/tool/requiresAgentRole/a-person-role.memql
 cells/tool/requiresAgentRole/a-role-slug.memql
@@ -410,6 +408,8 @@ cells/tool/requiresRank/a-string.memql
 cells/tool/requiresRank/an-agent-role.memql
 cells/tool/requiresRank/an-unknown-role.memql
 cells/tool/requiresRank/with-an-unquoted-value.memql
+cells/tool/utcp/with-true.memql
+cells/tool/utcp/written-bare.memql
 cells/toolField/autoInjected/with-true.memql
 cells/toolField/autoInjected/written-bare.memql
 cells/toolField/default/a-string.memql

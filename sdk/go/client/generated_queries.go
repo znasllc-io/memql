@@ -4601,7 +4601,9 @@ func ExpiredWorkerInvocationsBuild(args ExpiredWorkerInvocationsArgs) string {
 	return b.String()
 }
 
-// ExternalConnectionsMine -- Personal saved connections, including removed rows so reauthorization can restore the same selection. No operator branch borrows somebody's account.
+// ExternalConnectionsMine -- # Your external connections
+// See the services connected to your account.
+// Includes removed connections so reconnecting a service can restore the same selection.
 //
 // Bound concept: v1:platform:externalConnection (machine-readable: BoundConcepts["externalConnectionsMine"] in generated_concepts.go).
 type ExternalConnectionsMineArgs struct {

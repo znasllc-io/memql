@@ -7084,7 +7084,9 @@ func DisablePackageDeployablesBuild(args DisablePackageDeployablesArgs) string {
 	return b.String()
 }
 
-// DisconnectExternalConnection -- Removing a personal selection changes no provider grant or deployed site.
+// DisconnectExternalConnection -- # Disconnect an external connection
+// Remove this saved connection while keeping provider access and deployed sites active.
+// Direct action: Disconnect
 //
 // Bound concept: v1:platform:externalConnection (machine-readable: BoundConcepts["disconnectExternalConnection"] in generated_concepts.go).
 type DisconnectExternalConnectionArgs struct {

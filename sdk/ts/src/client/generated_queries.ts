@@ -4380,7 +4380,9 @@ QueryClient.prototype.expiredWorkerInvocations = function (this: QueryClient, ar
   return this.executeNamed("expiredWorkerInvocations", buildExpiredWorkerInvocations(args), opts);
 };
 
-/** Personal saved connections, including removed rows so reauthorization can restore the same selection. No operator branch borrows somebody's account. */
+/** # Your external connections
+See the services connected to your account.
+Includes removed connections so reconnecting a service can restore the same selection. */
 // Bound concept: v1:platform:externalConnection (machine-readable: BoundConcepts["externalConnectionsMine"] in generated_concepts.ts).
 export interface ExternalConnectionsMineArgs {
 }

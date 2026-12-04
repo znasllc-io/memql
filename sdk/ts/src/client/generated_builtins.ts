@@ -3042,7 +3042,7 @@ QueryClient.prototype.emailStatistics = function (this: QueryClient, args: Email
 export interface FleetAppSignInArgs {
   /** v1:worker:registration.id of the machine. Another user's answers exactly as a made-up one does. */
   registrationId: string;
-  // Enum: claude-code | codex
+  // Enum: claude-code | codex | kimi-code
   app: string;
 }
 
