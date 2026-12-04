@@ -534,6 +534,8 @@ describe("Meli canvas scrolling", () => {
       vi.stubGlobal("matchMedia", () => ({ matches: false }));
       const ctx = document.createElement("canvas").getContext("2d")!;
       ctx.createLinearGradient = () => ({ addColorStop() {} });
+      let captionY = 0;
+      ctx.fillText = (value, _x, y) => { if (value === "Choices") captionY = y; };
       const option = vi.fn(),
         headerToggle = vi.fn(),
         feedback = vi.fn();
@@ -544,6 +546,7 @@ describe("Meli canvas scrolling", () => {
         ask: vi.fn(),
         appearance: { night: true, toggle: headerToggle },
         receipt: { anchor: "options" },
+        feedbackHeading: {label: "Choices", detail: "2 total", announcement: "Choices, 2 total"},
         entries: [
           {
             title: "Appearance",
@@ -603,9 +606,11 @@ describe("Meli canvas scrolling", () => {
       const regen = within(group).getByRole("button", { name: "regenerate visual" });
       expect(options.getAttribute("style")).toBe(optionsBounds);
       expect(options.getAttribute("aria-controls")).toBe(group.id);
-      expect(parseFloat(regen.style.top)).toBeGreaterThanOrEqual(
-        parseFloat(save.style.top) + 44,
-      );
+      expect(parseFloat(options.style.top) + 22).toBe(captionY);
+      expect(screen.getByRole("status").textContent).toContain("Choices, 2 total");
+      const firstChoice = screen.getByRole("button", { name: "Automatic" });
+      expect(parseFloat(regen.style.top) + 44).toBeLessThanOrEqual(parseFloat(firstChoice.style.top));
+      expect(parseFloat(regen.style.top)).toBe(parseFloat(options.style.top) + (width === 320 ? 44 : 0));
       expect(save.getAttribute("style")).toBe(savedBounds);
       fireEvent.click(
         within(group).getByRole("button", { name: "regenerate visual" }),
@@ -668,6 +673,8 @@ describe("Meli canvas scrolling", () => {
         invoke: feedback,
       }));
       render(<Canvas view={view} />);
+      const pinned = screen.getByRole("button", { name: "Layout feedback options" });
+      const pinnedBounds = pinned.getAttribute("style");
       const pager = screen.getByRole("button", { name: "Next 10" });
       expect(pager.style.width).toBe("1px");
       act(() => pager.focus());
@@ -680,7 +687,11 @@ describe("Meli canvas scrolling", () => {
       const expand = screen.getByRole("button", {
         name: "Layout feedback options",
       });
+      expect(expand.getAttribute("style")).toBe(pinnedBounds);
       expect(parseFloat(expand.style.height)).toBe(44);
+      const scrolled = offset(view.position!);
+      act(() => expand.focus());
+      expect(offset(view.position!)).toBe(scrolled);
       expect(screen.queryByRole("button", { name: "like" })).toBeNull();
       const bounds = pager.getAttribute("style");
       const touchY = parseFloat(expand.style.top) + 22;
@@ -692,9 +703,7 @@ describe("Meli canvas scrolling", () => {
       fireEvent.click(expand, { detail: 1 });
       expect(feedback).not.toHaveBeenCalled();
       const like = screen.getByRole("button", { name: "like" });
-      expect(parseFloat(like.style.top)).toBeGreaterThan(
-        parseFloat(pager.style.top),
-      );
+      expect(parseFloat(like.style.top) + 44).toBeLessThanOrEqual(parseFloat(pager.style.top));
       expect(pager.getAttribute("style")).toBe(bounds);
       fireEvent.click(like);
       expect(feedback).toHaveBeenCalledOnce();

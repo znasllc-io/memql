@@ -57,10 +57,10 @@ describe("generated collection headings", () => {
     const [[label, x, y], [count, countX, countY]] = c.fillText.mock.calls;
     expect(label).toMatch(/…$/);
     expect([x, y, count, countY]).toEqual([10, 120, "3 total", 120]);
-    expect(alignments).toEqual(["left", "right"]);
-    expect(countX).toBe(160);
-    expect(countX - c.measureText(count).width).toBeGreaterThan(x + c.measureText(label).width);
-    expect(c.arc).not.toHaveBeenCalled();
+    expect(alignments).toEqual(["left", "left"]);
+    const labelEnd = x + c.measureText(label).width;
+    expect(c.arc.mock.calls[0]![0]).toBe((labelEnd + countX) / 2);
+    expect(countX + c.measureText(count).width).toBeLessThanOrEqual(160);
     expect(c.restore).toHaveBeenCalledOnce();
   });
   it.each([
@@ -83,7 +83,7 @@ describe("generated collection headings", () => {
       countBounds: [4, 5.5],
     },
   ])(
-    "aligns $detail at the right edge and centers its visible ink with $label",
+    "keeps $detail beside $label and aligns the ink dot with both text runs",
     ({ label, detail, titleBounds, countBounds }) => {
       const center = 120;
       const c = {
@@ -110,15 +110,30 @@ describe("generated collection headings", () => {
         300,
         { fg: "ink", muted: "soft" },
       );
-      const [[, x, labelY], [, countRight, detailY]] = c.fillText.mock.calls;
+      const [[, x, labelY], [, countX, detailY]] = c.fillText.mock.calls;
       const target = center + (titleBounds[1]! - titleBounds[0]!) / 2;
       expect([x, labelY]).toEqual([10, center]);
-      expect(countRight).toBe(310);
+      const labelEnd = x + c.measureText(label).width;
+      expect(countX).toBe(labelEnd + 18);
+      expect(c.arc.mock.calls[0]![0]).toBe((labelEnd + countX) / 2);
+      expect(c.arc.mock.calls[0]![1]).toBeCloseTo(target);
       expect(detailY + (countBounds[1]! - countBounds[0]!) / 2).toBeCloseTo(
         target,
       );
     },
   );
+  it("ellipsizes a narrow Settings label while keeping the measured total in the left cluster", () => {
+    const heading = collectionHeading("Settings", false, 0, 4, 4);
+    const c = {
+      save: vi.fn(), restore: vi.fn(), fillText: vi.fn(), beginPath: vi.fn(), arc: vi.fn(), fill: vi.fn(),
+      measureText: (s: string) => ({ width: s.length * 7 }),
+    };
+    drawCollectionHeading(c as unknown as CanvasRenderingContext2D, heading, 8, 50, 90,
+      { fg: "ink", muted: "soft" });
+    expect(c.fillText.mock.calls).toEqual([["Se…", 8, 50], ["4 total", 47, 50]]);
+    expect(heading.announcement).toBe("Settings, 4 total");
+  });
+
   it("gives the title the full width when the count cannot fit and keeps the count announcement", () => {
     const c = {
       save: vi.fn(), restore: vi.fn(), fillText: vi.fn(),
@@ -154,7 +169,7 @@ describe("generated collection headings", () => {
       { fg: "ink", muted: "soft" },
     );
     expect(c.fillText.mock.calls[0]![0]).toMatch(/…$/);
-    expect(c.arc).not.toHaveBeenCalled();
+    expect(c.arc.mock.calls[0]![1]).toBe(119);
     expect(c.fillText.mock.calls[1]![2]).toBe(118);
   });
 });

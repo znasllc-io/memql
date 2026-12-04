@@ -25,6 +25,7 @@ import { choiceLayout, choicePart } from "./visualFeedback";
 import type { DirectoryPageStep, PageRequest } from "./catalog";
 import type { WorkChoice, WorkChoices } from "./workChoices";
 import { maxSegments } from "./segmentedChoices";
+import { collectionHeading } from "./collectionHeading";
 import type { ChoiceDeck, DeckAnchor } from "./choiceDeck";
 
 export function fieldSubtitle(value?: string, required?: boolean, description?: string) {
@@ -645,7 +646,13 @@ export function GeneratedUtility({
         key: receiptId ? "utility/" + scope + "/" + receiptId : view.key,
         ...(deck
           ? { deck: visual.withHistory(deck), receipt: undefined, entries: [] }
-          : { entries: [...(view.entries ?? []), ...entries] }),
+          : {
+              entries: [...(view.entries ?? []), ...entries],
+              feedbackHeading: collectionHeading(
+                view.heading || title(scope), false, 0, filteredIds.length, filteredIds.length,
+              ),
+            }),
+        feedbackSlots: visual.actions.length + 1,
         feedbackActions: visual.progress
           ? []
           : visual.actions.map((a) => ({

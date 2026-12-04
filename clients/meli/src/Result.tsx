@@ -301,6 +301,7 @@ export function Result({
           : view.subtitle,
         trail: view.trail ?? title(place.app),
         deck: visual.withHistory(deck),
+        feedbackSlots: model.rows.length ? visual.actions.length + 1 : 0,
         feedbackActions: !model.rows.length || visual.progress ? [] : visual.actions,
         command: visual.command,
         message: visual.message || view.message,

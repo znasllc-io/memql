@@ -130,7 +130,7 @@ it.each([
       pageCount = Number(
         current().getAttribute("aria-label")!.split(" of ")[1],
       );
-    expect(mark.y + mark.h / 2).toBeCloseTo(before.box.y + before.box.h / 2);
+    expect(mark.y + mark.h / 2).toBeCloseTo(before.rail!.y);
     expect(before.box.w).toBeGreaterThan(w * 0.65);
     expect(rect(card("App 0")).y + rect(card("App 0")).h).toBeLessThanOrEqual(
       saveSpot.y,
@@ -213,7 +213,7 @@ it("fits a section caption and full setting target above the footer on a landsca
   expect(choice.y - body.y).toBeGreaterThanOrEqual(19);
   expect(choice.y + choice.h).toBeLessThanOrEqual(rect(card("Cancel")).y);
   const marker = rect(current());
-  expect(marker.y + marker.h / 2).toBeCloseTo(body.y + body.h / 2);
+  expect(marker.y + marker.h / 2).toBeCloseTo(frame().rail!.y);
 });
 
 it("returns from a generated result through the same rail as its originating work", () => {
@@ -532,3 +532,53 @@ it("edits a field in the composer with its existing value selected, restoring fo
   expect(submit).toHaveBeenCalledExactlyOnceWith("  keep this  ");
   expect((screen.getByRole("textbox", { name: "Ask the agent" }) as HTMLInputElement).value).toBe("original ask");
 });
+
+it.each([[320, 265], [320, 568], [1280, 850]])(
+  "keeps the full-size feedback targets beside the caption and clear of body, gutter and composer at %i×%i",
+  (width, height) => {
+    vi.stubGlobal("innerWidth", width);
+    vi.stubGlobal("innerHeight", height);
+    const saved = vi.fn();
+    const feedbackActions = ["bookmark", "like", "dislike", "regenerate"].map(glyph => ({ glyph, label: glyph, invoke: saved }));
+    function Deck({ pending = false }: { pending?: boolean }) {
+      return <Canvas view={{ key: "settings", heading: "Settings", subtitle: "Choose a setting.", ask: vi.fn(),
+        actions: [{ label: "Search", invoke: vi.fn() }], hiveHome: { label: "Your Hive", invoke: vi.fn() },
+        feedbackActions: pending ? [] : feedbackActions, feedbackSlots: 5,
+        deck: { ...makeDeck(12), noun: "Settings", start: 0, selectStart: vi.fn(),
+          progress: pending ? { id: "layout", state: "loading", message: "Loading layout" } : undefined,
+          progressTotal: 12,
+        },
+      }} />;
+    }
+    const mounted = render(<Deck />);
+    const toggle = card("Layout feedback options"), before = rect(toggle);
+    const choices = () => Array.from(document.querySelectorAll<HTMLButtonElement>('[aria-label^="App "]'), e => [e.getAttribute("aria-label"), rect(e)]);
+    const initialCards = choices();
+    const pageMarker = screen.queryByRole("button", { current: "page" });
+    const marked = pageMarker && rect(pageMarker);
+    const field = rect(screen.getByRole("textbox", { name: "Ask the agent" }));
+    fireEvent.click(toggle);
+    expect(choices()).toEqual(initialCards);
+    if (marked) expect(rect(current())).toEqual(marked);
+    expect(rect(toggle)).toEqual(before);
+    const buttons = [toggle, ...within(group("View feedback")).getAllByRole("button")];
+    const rects = buttons.map(rect);
+    const intersects = (a: ReturnType<typeof rect>, b: ReturnType<typeof rect>) =>
+      a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+    for (const [i, target] of rects.entries()) {
+      expect([target.w, target.h]).toEqual([44, 44]);
+      expect(target.x + target.w).toBeLessThanOrEqual(width - (width < 720 ? 6 : 12) - 44 - 12);
+      expect(target.y + target.h).toBeLessThanOrEqual(field.y);
+      expect(rects.slice(i + 1).some(other => intersects(other, target))).toBe(false);
+      for (const other of document.querySelectorAll<HTMLButtonElement>("[data-work-content]"))
+        if (!buttons.includes(other)) expect(intersects(target, rect(other))).toBe(false);
+    }
+    expect(rects[1]!.y).toBe(width < 400 ? before.y + 44 : before.y);
+    fireEvent.click(toggle);
+    expect(choices()).toEqual(initialCards);
+    mounted.rerender(<Deck pending />);
+    expect(screen.queryByRole("button", { name: "Layout feedback options" })).toBeNull();
+    if (marked && screen.queryByRole("button", { current: "page" })) expect(rect(current())).toEqual(marked);
+    expect(saved).not.toHaveBeenCalled();
+  },
+);

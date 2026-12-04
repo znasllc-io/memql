@@ -41,7 +41,7 @@ function directory(count: number): ChoiceDeck {
 const desktop = { x: 90, y: 244, w: 1260, h: 565 };
 const phone = { x: 19, y: 206, w: 352, h: 547 };
 const compact = { x: 19, y: 178, w: 282, h: 299 };
-const short = { x: 19, y: 178, w: 629, h: 129 };
+const short = { x: 19, y: 159, w: 629, h: 148 };
 
 describe("fitted directory", () => {
   it.each([desktop, phone, compact, short])(
@@ -69,16 +69,12 @@ describe("fitted directory", () => {
           expect(button.h).toBeGreaterThanOrEqual(44);
           if (button.y === cancel.y && button !== cancel && button !== save)
             expect(button.x + button.w).toBeLessThan(dot.x - 2);
-          const feedbackTop = frame.feedbackY + 2;
-          if (frame.controlsY + button.y + button.h > feedbackTop &&
-              frame.controlsY + button.y < feedbackTop + 44)
-            expect(button.x + button.w + 12).toBeLessThanOrEqual(box.w - 3 * 44);
+          expect(frame.feedbackY + 44).toBeLessThanOrEqual(frame.controlsY + button.y);
         }
         if (filtered && box === compact) {
           expect(cancel.y).toBeGreaterThan(buttons[2]!.y);
           expect(frame.middle.h).toBeGreaterThan(44);
-          // The narrow gutter leaves room for feedback below the commit pair.
-          expect(frame.feedbackY).toBeGreaterThanOrEqual(frame.controlsY + save.y + save.h);
+          expect(frame.feedbackY + 88).toBeLessThanOrEqual(frame.middle.y);
         }
       }
     },
@@ -93,7 +89,9 @@ describe("fitted directory", () => {
         const frame = layoutChoiceDeck(c, { ...deck, start }, box, wrap, 3);
         expect(frame.controlsY).toBe(first.controlsY);
         expect(frame.feedbackY).toBe(first.feedbackY);
-        expect(frame.markerY).toBe(frame.contentY + frame.layout.height / 2);
+        expect(frame.markerY).toBe(first.markerY);
+        const centered = frame.markerY - frame.layout.height / 2;
+        expect(frame.contentY).toBe(Math.max(frame.middle.y, Math.min(centered, frame.middle.y + frame.middle.h - frame.layout.height)));
         expect(frame.contentY).toBeGreaterThanOrEqual(frame.middle.y);
         expect(frame.contentY + frame.layout.height).toBeLessThanOrEqual(
           frame.controlsY,
@@ -319,7 +317,7 @@ describe("optional generated pager", () => {
     },
   );
   it("first fits a small directory in the space saved by omitting the arrows", () => {
-    const box = { x: 0, y: 0, w: 338, h: 247 }; // 282px for controls beside the gutter
+    const box = { x: 0, y: 0, w: 338, h: 259 }; // 282px for controls beside the gutter
     const deck = directory(3);
     const choices = {
       layout: "stack" as const,
@@ -329,7 +327,7 @@ describe("optional generated pager", () => {
         selected: false,
       })),
     };
-    const source = { ...deck, choices };
+    const source = { ...deck, choices, controls: [{ label: "Clear filter", invoke: vi.fn() }, ...deck.controls] };
     const single = layoutChoiceDeck(c, source, box, wrap, 3);
     expect(single.starts).toEqual([0]);
     expect(single.layout.cards.map((card) => card.item.id)).toEqual([
@@ -369,6 +367,7 @@ describe("optional generated pager", () => {
     );
     expect(scalar.starts).toEqual([0]);
     expect(scalar.controls.buttons.map((b) => b.action.label)).toEqual([
+      "Clear filter",
       "Cancel",
       "Save",
     ]);

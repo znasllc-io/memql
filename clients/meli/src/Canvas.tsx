@@ -38,7 +38,7 @@ import { CanvasRange } from "./CanvasRange";
 import { drawActionStrip, HiveActionStrip, stripLayout, type HiveToolbar } from "./HiveActionStrip";
 import { drawPeriodGrid, type PeriodGrid } from "./periodCalendar";
 import { drawWorkControls, layoutWorkControls, type WorkControls, type WorkControlsLayout } from "./workControls";
-import { drawFeedbackGlyph, feedbackButtons, feedbackHeight } from "./workFeedback";
+import { drawFeedbackGlyph, feedbackButtons, feedbackHeader } from "./workFeedback";
 import { deckRail, railGeometry, type RailMemory } from "./deckRail";
 import { collectionHeading, drawCollectionHeading, type CollectionHeading } from "./collectionHeading";
 import { paragraphFont, paragraphLeading } from "./paragraphPages";
@@ -116,6 +116,9 @@ export interface CanvasView {
   deck?: ChoiceDeck;
   actionMenu?: Action[];
   feedbackActions?: Action[];
+  feedbackHeading?: CollectionHeading;
+  /** Number of feedback actions plus the disclosure, even while temporarily unavailable. */
+  feedbackSlots?: number;
   appearance?: { night: boolean; toggle: () => void };
   actions?: Action[];
   secondaryActions?: Action[];
@@ -458,6 +461,8 @@ function CanvasSurface({
   const [feedbackOpen, setFeedbackOpen] = useState(false);
   const feedbackId = useId();
   const feedbackAvailable = !!view.feedbackActions?.length;
+  const feedbackSlots = view.feedbackSlots ?? (feedbackAvailable ? view.feedbackActions!.length + 1 : 0);
+  const documentCaption = !view.deck && (!!view.feedbackHeading || feedbackSlots > 0);
   const feedbackOwner = view.deck?.trail?.groups[view.deck.trail.active]?.id;
   useLayoutEffect(() => {
     setFeedbackOpen(false);
@@ -574,15 +579,6 @@ function CanvasSurface({
       if (entry.choices) layouts.set(entry.choices, layoutChoices(ctx, entry, width, wrapped));
     return layouts;
   }, [view.entries, documentWidth]);
-  const feedbackWidth = useMemo(() => {
-    const entries = view.entries ?? [];
-    for (let i = entries.length - 1; i >= 0; i--) {
-      const entry = entries[i]!;
-      if (entry.diagram) break;
-      if (entry.choices) return choiceLayouts.get(entry.choices)?.width;
-    }
-    return undefined;
-  }, [view.entries, choiceLayouts]);
   const controlLayouts = useMemo(() => {
     const layouts = new Map<WorkControls, WorkControlsLayout>();
     if (!view.entries?.some((entry) => entry.controls)) return layouts;
@@ -978,7 +974,7 @@ function CanvasSurface({
     }
     // Global controls occupy the first 52 CSS pixels. The content navigation
     // has its own 44-pixel targets, spacing, and alignment with the document.
-    const headerScroll = hiveShell || view.deck || routeRail ? 0 : introScroll;
+    const headerScroll = hiveShell || view.deck || routeRail || documentCaption ? 0 : introScroll;
     c.save();
     c.beginPath();
     c.rect(0, bodyEdge, w, Math.max(1, h - bodyEdge));
@@ -1062,13 +1058,14 @@ function CanvasSurface({
         edge: night ? "#28252b" : "#e5e0d8",
       });
       c.restore();
+      const subtitleClearance = feedbackSlots && w < 400 && h < 355 ? 9 : 25;
       top = inlineDeckShelf ? Math.max(drawing.clip.y + drawing.clip.h + 4,
-        view.subtitle ? overviewSubtitleY + 25 : 0) : drawing.clip.y + drawing.clip.h + overviewSectionGap;
+        view.subtitle ? overviewSubtitleY + subtitleClearance : 0) : drawing.clip.y + drawing.clip.h + overviewSectionGap;
     }
     c.restore();
     // Utility actions scroll with their heading so the next batch can use the
     // whole content area, including on a short landscape screen.
-    const introSize = hiveShell || routeRail
+    const introSize = hiveShell || routeRail || documentCaption
       ? 0
       : Math.max(0, top - bodyEdge);
     chromeOffset = 0;
@@ -1170,31 +1167,32 @@ function CanvasSurface({
         1,
       );
     }
-    function feedbackFooter(y: number, width: number) {
+    const feedbackCount = feedbackAvailable ? (feedbackOpen ? view.feedbackActions!.length + 1 : 1) : 0;
+    function paintFeedback(y: number, width: number) {
       const actions = view.feedbackActions;
-      if (!actions?.length) return 0;
-      const right = view.deck ? width : feedbackWidth ?? width;
+      if (!actions?.length) return;
       const disclosure: Action = {
         label: "Layout feedback options", glyph: "more", expanded: feedbackOpen,
         invoke: () => setFeedbackOpen(open => !open),
       };
-      const buttons = feedbackButtons(feedbackOpen ? [...actions, disclosure] : [disclosure], margin, y, right);
+      const buttons = feedbackButtons(feedbackOpen ? [...actions, disclosure] : [disclosure], margin, y, width);
       const options = buttons.pop()!;
       // Keep the disclosure in place and first in the tab order. The actions
-      // open to its left, in reading order, and only exist while expanded.
+      // follow in reading order and only exist while expanded.
       for (const { action, x, y: at, w, h } of [options, ...buttons]) {
         const toggle = action === disclosure;
-        if (at + h > top && at < bottom)
-          drawFeedbackGlyph(c, action.glyph ?? "", x + w / 2, at + h / 2,
-            action.disabled ? muted : (action.pressed || (toggle && feedbackOpen)) ? blue : fg,
-            action.pressed);
-        documentHit({
+        const start = Math.max(top, at), end = Math.min(bottom, at + h);
+        if (end <= start) continue;
+        drawFeedbackGlyph(c, action.glyph ?? "", x + w / 2, at + h / 2,
+          action.disabled ? muted : (action.pressed || (toggle && feedbackOpen)) ? blue : fg,
+          action.pressed);
+        // Header controls stay in place when a receipt scrolls or a keyboard user focuses them.
+        hit({
           ...action,
           controlGroup: toggle ? undefined : { key: "visual-feedback", label: "View feedback" },
           identity: toggle ? "feedback-options" : "visual-feedback/" + action.label,
-        }, x, at, w, h);
+        }, x, start, w, end - start);
       }
-      return feedbackHeight;
     }
     function diagramEntry(diagram: Diagram, y: number, column: number) {
       const height = diagramGeometry(column, diagram.branches.length).height;
@@ -1269,6 +1267,14 @@ function CanvasSurface({
     let workPage: WorkWindow | null = null;
     scrollHive.current = null;
     listBounds.current = null;
+    if (documentCaption) {
+      const header = feedbackHeader(documentWidth, feedbackSlots);
+      if (view.feedbackHeading)
+        drawCollectionHeading(c, view.feedbackHeading, margin, top + (feedbackSlots ? 22 : 12),
+          feedbackHeader(documentWidth, feedbackCount).captionWidth, { fg, muted });
+      paintFeedback(top, documentWidth);
+      top += Math.max(32, header.height);
+    }
     if (view.deck) {
       const deck = view.deck;
       const box = {
@@ -1278,7 +1284,7 @@ function CanvasSurface({
         h: Math.max(0, bottom - top),
         railRight: w - (small ? 6 : 12),
       };
-      const count = view.feedbackActions?.length ? view.feedbackActions.length + 1 : 0;
+      const count = feedbackSlots;
       const signature = [box.x, box.y, box.w, box.h, count].join("/");
       if (
         !deckLayout.current ||
@@ -1387,7 +1393,9 @@ function CanvasSurface({
       c.clip();
       const currentHeading = !deck.progress ? heading : deck.progressTotal === undefined ? null :
         collectionHeading(heading.label, !!deck.filtered, 0, deck.progressTotal, deck.progressTotal);
-      if (currentHeading) drawCollectionHeading(c, currentHeading, box.x, headerY, headingWidth, {fg, muted});
+      if (currentHeading) drawCollectionHeading(c, currentHeading, box.x, headerY,
+        notice?.y === headerY ? headingWidth : feedbackHeader(right, feedbackCount).captionWidth, {fg, muted});
+      paintFeedback(feedbackY, right);
       if (!deck.progress && notice) text(notice.text, notice.x, notice.y, 13, muted, 450, notice.w);
       c.save();
       c.beginPath();
@@ -1464,7 +1472,6 @@ function CanvasSurface({
       c.rect(box.x, top, box.w, Math.max(0, bottom - top));
       c.clip();
       paintControls(footer, controlsY, "deck-controls");
-      feedbackFooter(feedbackY, right);
       c.restore();
       top = box.y;
       c.restore();
@@ -1767,11 +1774,7 @@ function CanvasSurface({
       const height = Math.max(1, bottom - top),
         column = documentWidth,
         groups = receiptIndex.groups;
-      fitScroll(
-        receiptIndex.height +
-          (view.feedbackActions?.length ? feedbackHeight : 0),
-        groups.at(-1)?.y,
-      );
+      fitScroll(receiptIndex.height, groups.at(-1)?.y);
       const old = previousReceipt.current;
       const changedView = !old || old.key !== view.key;
       const newAnchor =
@@ -1946,7 +1949,6 @@ function CanvasSurface({
           }
         }
       }
-      feedbackFooter(top + receiptIndex.height - offset, column);
       c.restore();
       inBody = false;
       if (groups.length) {
@@ -2123,7 +2125,6 @@ function CanvasSurface({
         if (e.dividerAfter) rowDivider(yy + height - 1, column, inset);
         yy += height;
       }
-      yy += feedbackFooter(yy, column);
       c.restore();
       fitScroll(yy + scroll - top);
       if (scroll > maxScroll.current) setScroll(maxScroll.current);
@@ -2342,7 +2343,7 @@ function CanvasSurface({
     view, deckDataset,
     strip,
     stripPosition,
-    choiceLayouts, controlLayouts, feedbackWidth, feedbackOpen,
+    choiceLayouts, controlLayouts, feedbackOpen, feedbackSlots, documentCaption,
     draft,
     annotation,
     offset,
@@ -2707,7 +2708,7 @@ function CanvasSurface({
       {!failure && (
         <>
           <div ref={status} className="sr" role="status" aria-live="polite" tabIndex={-1}>
-            {view.heading}. {view.subtitle}. {view.deck && deckAnnouncement}. {view.message}
+            {view.heading}. {view.subtitle}. {view.deck ? deckAnnouncement : view.feedbackHeading?.announcement}. {view.message}
           </div>
           <div className="sr">
             <h1>{view.heading}</h1>

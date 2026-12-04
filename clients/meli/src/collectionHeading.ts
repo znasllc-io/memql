@@ -66,9 +66,11 @@ export function drawCollectionHeading(
   const detailMetrics = c.measureText(heading.detail);
   const detailWidth = detailMetrics.width;
   c.font = labelFont;
-  const showBoth =
-    width >=
-    gap + Math.min(c.measureText(heading.label).width, 48) + detailWidth;
+  // Even beside the options control, keep the count when a recognizable
+  // start of the title and its ellipsis fit alongside it.
+  const first = Array.from(heading.label)[0] ?? "";
+  const minLabel = Math.min(c.measureText(heading.label).width, c.measureText(first + "…").width);
+  const showBoth = width >= minLabel + gap + detailWidth;
   const label = fit(
     c,
     heading.label,
@@ -79,12 +81,15 @@ export function drawCollectionHeading(
   if (showBoth) {
     const labelMetrics = c.measureText(label);
     const inkCenter = centerY + inkCenterOffset(labelMetrics);
+    const labelEnd = x + labelMetrics.width;
     c.fillStyle = ink.muted;
-    c.textAlign = "right";
+    c.beginPath();
+    c.arc(labelEnd + gap / 2, inkCenter, 1.6, 0, Math.PI * 2);
+    c.fill();
     c.font = detailFont;
     c.fillText(
       heading.detail,
-      x + width,
+      labelEnd + gap,
       inkCenter - inkCenterOffset(detailMetrics),
     );
   }

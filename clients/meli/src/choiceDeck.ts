@@ -15,7 +15,7 @@ import {
   type ChoicesLayout,
 } from "./workChoices";
 import { layoutWorkControls, workControlRowHeight } from "./workControls";
-import { feedbackHeight } from "./workFeedback";
+import { feedbackHeader } from "./workFeedback";
 
 export interface DeckAnchor {
   group: string;
@@ -73,7 +73,6 @@ function deckFooter(
   c: CanvasRenderingContext2D,
   deck: ChoiceDeck,
   box: Rect,
-  feedbackCount: number,
   paging: boolean,
 ) {
   const compact = box.w < 700;
@@ -87,24 +86,9 @@ function deckFooter(
     ...deck.controls,
   ];
   const controls = layoutWorkControls(c, { actions: labels }, box.w, compact);
-  // A long contextual row above the feedback icons can use the whole width.
-  // Only controls at their height can obstruct their touch targets.
-  const feedbackH = feedbackCount ? feedbackHeight : 0;
-  const width = Math.max(
-    0,
-    ...controls.buttons
-      .filter((b) => b.y + b.h > controls.height - feedbackH)
-      .map((b) => b.x + b.w),
-  );
-  const stacked = feedbackCount > 0 && width + 12 + feedbackCount * 44 > box.w;
-  const bottom = box.y + box.h;
-  const footerH = stacked
-    ? controls.height + feedbackH
-    : Math.max(controls.height, feedbackH);
   return {
     controls,
-    controlsY: bottom - footerH,
-    feedbackY: bottom - feedbackH,
+    controlsY: box.y + box.h - controls.height,
     right: box.w,
   };
 }
@@ -121,24 +105,26 @@ function layoutChoicePage(
   const railRight = box.railRight ?? box.x + box.w;
   const markerX = railRight - 22;
   const contentWidth = Math.max(1, Math.min(box.w, railRight - 44 - 12 - box.x));
-  const footer = deckFooter(c, deck, { ...box, w: contentWidth }, feedbackCount, paging);
+  const footer = deckFooter(c, deck, { ...box, w: contentWidth }, paging);
+  const feedback = feedbackHeader(contentWidth, feedbackCount);
   const available = footer.controlsY - box.y;
   const tight = available < 116;
-  const noticeBeside = !!deck.notice && tight;
-  const headerY = box.y + 12;
+  const noticeBeside = !!deck.notice && tight && feedback.captionWidth >= 235;
+  const headerY = box.y + (feedbackCount ? 22 : 12);
   const headingWidth = noticeBeside
-    ? Math.min(340, Math.floor(contentWidth * 0.67))
-    : contentWidth;
+    ? Math.min(340, Math.floor(feedback.captionWidth * 0.57))
+    : feedback.captionWidth;
+  const headerHeight = Math.max(tight ? 24 : 32, feedback.height);
   const notice = deck.notice
     ? {
         x: noticeBeside ? box.x + headingWidth + 12 : box.x,
-        y: noticeBeside ? headerY : headerY + 20,
-        w: noticeBeside ? Math.max(1, contentWidth - headingWidth - 12) : contentWidth,
+        y: noticeBeside ? headerY : box.y + headerHeight + 8,
+        w: noticeBeside ? Math.max(1, feedback.captionWidth - headingWidth - 12) : contentWidth,
         text: deck.notice,
       }
     : undefined;
   const middleTop =
-    box.y + (tight ? 24 : 32) + (notice && !noticeBeside ? 20 : 0);
+    box.y + headerHeight + (notice && !noticeBeside ? 20 : 0);
   const middle = {
     x: box.x,
     y: middleTop,
@@ -147,9 +133,7 @@ function layoutChoicePage(
   };
   // The rail belongs to the fixed shell. Its center must survive a wrapped
   // footer, a new contextual action, and the temporary generation footer.
-  // On a phone, the complete pager/commit row and the feedback row stack.
-  // Use their shared footprint even while one of the rows is hidden.
-  const railFooter = workControlRowHeight + (box.w < 400 ? feedbackHeight : 0);
+  const railFooter = workControlRowHeight + (box.w < 400 ? 52 : 0);
   const railHeight = Math.max(0, box.h - railFooter);
   const railTight = railHeight < 116;
   const railTop = Math.min(box.h, railTight ? 24 : 32);
@@ -294,6 +278,7 @@ function layoutChoicePage(
     layout,
     heading,
     headerY,
+    feedbackY: box.y,
     headingWidth,
     notice,
     pageTitle: heading.announcement,

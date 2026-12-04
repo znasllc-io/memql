@@ -1039,6 +1039,7 @@ describe("generated utility views", () => {
       expect(request.mock.calls.filter(([, m]) => m === "PUT")).toHaveLength(1),
     );
     expect(surface.command).toBe(find);
+    expect(surface.feedbackHeading).toMatchObject({ label: "Services", detail: "2 total" });
     expect(surface.feedbackActions?.every((a) => a.disabled)).toBe(true);
     expect(surface.entries?.map((e) => e.anchor ?? e.kind)).toEqual([
       "one",
