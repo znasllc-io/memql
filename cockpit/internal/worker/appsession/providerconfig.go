@@ -94,7 +94,7 @@ func writeProviderConfig(app, workspace, sessionID, stateDir string, settings ..
 
 	var err error
 	switch app {
-	case apps.IDClaudeCode:
+	case apps.IDClaudeCode, apps.IDKimiCode:
 		return m, nil
 	case apps.IDCodex:
 		// Codex starts sandboxed filesystem helpers with its own executable.

@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"github.com/znasllc-io/memql/cockpit/internal/worker/kimi"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -431,6 +432,15 @@ func probeAuth(id, home string) authState {
 	switch id {
 	case IDClaudeCode:
 		return probeClaudeCode(home)
+	case IDKimiCode:
+		cfg, err := kimi.Load(kimi.Home(home), kimi.ProAlias)
+		if err == nil {
+			if obj, ok := readJSONObject(cfg.CredentialPath()); ok {
+				access, _ := obj["access_token"].(string)
+				refresh, _ := obj["refresh_token"].(string)
+				return authState{signedIn: strings.TrimSpace(access) != "" || strings.TrimSpace(refresh) != ""}
+			}
+		}
 	case IDCodex:
 		return probeCodex(home)
 	}

@@ -305,7 +305,7 @@ success. Those are different facts and the surface keeps them apart.
 | A runtime error ("no space left on device") | A pull can fail inside a successful HTTP response; the runtime's own words are carried through. | Fix what the message names, then pull again. |
 | The model does not appear after a success | The machine could not re-advertise, so the cluster has not seen the new label set. | It appears when the machine next reconnects; nothing needs doing. |
 
-### Door 2 — a signed-in Claude Code or Codex on one of your machines
+### Door 2 — a signed-in app on one of your machines
 
 A subscription you already pay for, used as an inference door (epic
 memql#5096). A machine that has the app **allowed** in its own `policy.yaml`
@@ -326,6 +326,11 @@ call to the agent holding it (`AppCallForward`), so planner prompts use app
 Sources too. A tool-needing step is the exception: it is handed over only on
 the replica holding the stream. See
 [local-apps.md](local-apps.md#which-machine-and-on-which-replica).
+
+Kimi Code serves tool-free text and structured requests through
+`app:kimi-code`. To select K3.1 Pro at standard speed, pin
+`app:kimi-code:k3.1-pro`. Sign in with Kimi Code on the enrolled machine
+and allow `kimi-code` in its Fleet policy.
 
 ### Door 3 — Anthropic workload identity federation
 
@@ -374,7 +379,7 @@ Every shipped policy tries the doors in **cost order** (epic memql#5096):
 
 ```
 @primary("fleet:strongest")      a model on hardware you already own. Electricity.
-@fallback("app:*")       a signed-in Claude Code or Codex on one of your
+@fallback("app:*")       a signed-in subscription app on one of your
                          machines. A subscription you already pay for.
 @fallback("streamClaudeSonnet")   … and then the vendor entries, which cost
 @fallback("stream54Pro")          money and are gated by the cost ceiling.

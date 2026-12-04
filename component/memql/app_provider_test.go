@@ -550,6 +550,41 @@ func TestAForwardableMachineOpensTheChatDoorButNotTheSessionDoor(t *testing.T) {
 	}
 }
 
+// Kimi is reachable for an inference turn while a delegated step or a file
+// upload must still be routed to a harness capable of handling it.
+func TestKimiOnlyServesToolFreeInference(t *testing.T) {
+	door := runnableDoor("kimi-code")
+	if !door.Reachable() || !door.SupportsStructured() || door.Runnable() {
+		t.Fatalf("unexpected Kimi door capabilities: %+v", door)
+	}
+	apps := &stubApps{doors: []AppDoor{door}}
+	registry := newProviderRegistry()
+	registry.SetAppInference(apps)
+	for _, name := range []string{"app:kimi-code:k3.1-pro", AppWildcard} {
+		entry, _ := registry.EntryForUser(userCtx("alice"), "alice", name)
+		if !entry.Available || entry.Client.(*appProvider).SupportsVisionInput() {
+			t.Fatalf("%s should serve text and structured turns only", name)
+		}
+	}
+	apps.doors = append(apps.doors, runnableDoor(appIdCodex))
+	entry, _ := registry.EntryForUser(userCtx("alice"), "alice", AppWildcard)
+	if !entry.Client.(*appProvider).SupportsVisionInput() {
+		t.Fatal("a wildcard should still take vision through the available Codex app")
+	}
+	for _, req := range []AppCallRequest{
+		{handover: true},
+		{Images: []common.VisionContent{{}}},
+		{Inputs: []string{"a-file"}},
+	} {
+		if req.AllowsAppTurn(door.AppId) || !req.AllowsAppTurn("codex") {
+			t.Fatalf("unexpected apps for %+v", req)
+		}
+	}
+	if !(AppCallRequest{}).AllowsAppTurn(door.AppId) {
+		t.Fatal("Kimi did not admit a text inference turn")
+	}
+}
+
 // The wildcard's choice between apps is a CHAT-door choice, so it counts a
 // door this node can forward to as open.
 func TestTheWildcardTakesAnAppHeldByAnotherAgent(t *testing.T) {

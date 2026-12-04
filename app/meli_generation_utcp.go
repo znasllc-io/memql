@@ -83,7 +83,7 @@ func (q meliGenerationRequest) digest() string {
 }
 
 func (q meliGenerationRequest) valid() bool {
-	return meliDeliveryKey.MatchString(q.RequestID) && q.Provider == "codex" && validMeliInstruction(q.Instruction) && q.Context.describes(q.Scene)
+	return meliDeliveryKey.MatchString(q.RequestID) && airoute.IsRunnableApp(q.Provider) && validMeliInstruction(q.Instruction) && q.Context.describes(q.Scene)
 }
 
 func (c meliLayoutContext) describes(scene contourScene) bool {
@@ -173,12 +173,15 @@ func (a *App) meliClaimProblem(w http.ResponseWriter, r *http.Request, err error
 	}
 }
 
-func meliLayoutRoute(owner string, minContext int) airoute.ResolveRequest {
-	// Regenerate explicitly requests Codex on the actor’s own subscribed Fleet.
-	// Use the Fleet’s configured fast model with low reasoning effort for
-	// this bounded visual choice, even if the profile usually thinks longer.
-	// There is no work step, tool delegation, or fallback to a metered provider.
-	return airoute.ResolveRequest{UserId: owner, PinnedBy: owner, ExplicitProvider: "app:codex",
+func (q meliGenerationRequest) layoutRoute(owner string, minContext int) airoute.ResolveRequest {
+	// The caller selects a Fleet app, never an arbitrary provider or model.
+	// Pin the standard-speed K3.1 Pro model even if the machine's fast
+	// profile changes. Existing Codex requests retain their original route.
+	source := "app:" + q.Provider
+	if q.Provider == airoute.AppKimiCode {
+		source += ":k3.1-pro"
+	}
+	return airoute.ResolveRequest{RequestId: q.RequestID, UserId: owner, PinnedBy: owner, ExplicitProvider: source,
 		NoPaidProviders: true, Level: airoute.LevelFast, Effort: "low", Modality: airoute.ModalityStructured,
 		Needs: airoute.Needs{Structured: true, MinContextTokens: minContext}, PromptName: "meliSceneRegeneration"}
 }
@@ -213,7 +216,15 @@ func (a *App) generateMeliScene(w http.ResponseWriter, r *http.Request, first bo
 	var q meliGenerationRequest
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<10))
 	decoder.DisallowUnknownFields()
-	if decoder.Decode(&q) != nil || decoder.Decode(new(any)) != io.EOF || !q.valid() {
+	if decoder.Decode(&q) != nil || decoder.Decode(new(any)) != io.EOF {
+		meliGenerationProblem(w, 400, "Invalid layout request.")
+		return
+	}
+	q.Provider = strings.TrimSpace(q.Provider)
+	if q.Provider == "" {
+		q.Provider = airoute.AppKimiCode
+	}
+	if !q.valid() {
 		meliGenerationProblem(w, 400, "Invalid layout request.")
 		return
 	}
@@ -324,9 +335,9 @@ func (a *App) generateMeliScene(w http.ResponseWriter, r *http.Request, first bo
 	q.usage = meliUsageProfile(ctx, store.DB, owner, scope, shape)
 	messages, schema := meliLayoutPrompt(q, preferences, recent)
 	contextSize := airoute.EstimateMinContextTokens(messages[0].Content+messages[1].Content+string(schema.Schema), 1200)
-	provider, _, err := memql.ResolveAITyped[common.ChatStructuredProvider](ctx, a.engine, meliLayoutRoute(owner, contextSize))
+	provider, _, err := memql.ResolveAITyped[common.ChatStructuredProvider](ctx, a.engine, q.layoutRoute(owner, contextSize))
 	if err != nil || provider == nil {
-		a.meliUnavailable(w, r, "Codex is unavailable on your Fleet.", err)
+		a.meliUnavailable(w, r, "The requested app is unavailable on your Fleet.", err)
 		return
 	}
 	cached, reset, err := claimMeliLayout(ctx, store.DB, owner, scope, shape, q.RequestID, digest, first, q.Directory)
@@ -356,12 +367,12 @@ func (a *App) generateMeliScene(w http.ResponseWriter, r *http.Request, first bo
 	defer cancel()
 	answer, err := provider.CallChatStructured(callCtx, messages, schema)
 	if err != nil {
-		a.meliUnavailable(w, r, "Codex couldn’t complete this layout request on your Fleet.", err)
+		a.meliUnavailable(w, r, "The Fleet app couldn’t complete this layout request.", err)
 		return
 	}
 	scene, explanation, err := meliLayoutFromAnswer(q, answer, preferences)
 	if err != nil {
-		server.WriteSafeError(w, r, a.Logger, 502, "meli_layout_invalid", "Codex returned a layout Meli couldn’t display. You can try again.", err)
+		server.WriteSafeError(w, r, a.Logger, 502, "meli_layout_invalid", "The Fleet app returned a layout Meli couldn’t display. You can try again.", err)
 		return
 	}
 	if explanation != "" {

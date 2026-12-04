@@ -31,6 +31,7 @@ import (
 	"github.com/znasllc-io/memql/component/auth"
 	memorynodes "github.com/znasllc-io/memql/component/database/memory-nodes"
 	"github.com/znasllc-io/memql/component/language/parser"
+	"github.com/znasllc-io/memql/core/airoute"
 	"github.com/znasllc-io/memql/core/id"
 )
 
@@ -80,7 +81,7 @@ func (e *MemQLEngine) SetAppSignInRelay(r AppSignInRelay) {
 // replica holds it. Pure, so every refusal a person can meet can be asserted without a
 // fleet. Ownership is already settled: the row came through modelSetupRow.
 func planAppSignIn(row map[string]any, app string) (holder string, err error) {
-	if app != "claude-code" && app != "codex" {
+	if !airoute.IsRunnableApp(app) {
 		return "", modelPullRefusal{Code: "app_unknown", Message: "choose a supported app"}
 	}
 	label := appSignInMachineLabel(row)

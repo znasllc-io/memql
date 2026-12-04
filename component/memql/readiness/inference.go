@@ -5,6 +5,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/znasllc-io/memql/core/airoute"
 )
 
 // WHETHER THIS CLUSTER HAS AN INFERENCE DOOR, decided from rows (design record
@@ -101,32 +103,8 @@ const (
 	attrEmbeddingsKey = "embeddings"
 )
 
-// knownAppIds is the engine's closed runnable set, for the INVENTORY FALLBACK
-// ONLY -- a registration whose labels predate app labels. The label path above
-// needs no such list, which is why this one can afford to be a fallback rather
-// than the authority.
-//
-// It is still a COPY of component/worker's set, and a copy with nothing holding
-// it equal drifts. The authority is component/worker.KnownAppIds(), which this
-// package may not import (the edge is a cycle -- see the parity test that runs
-// the other way). KnownAppIds below is what lets that test compare them.
-var knownAppIds = map[string]bool{"claude-code": true, "codex": true}
-
-// KnownAppIds returns this package's copy of the closed runnable app set,
-// sorted, so component/worker's parity test can hold it equal to the original.
-//
-// Exported FOR THE GATE, and used by nothing else here. A copy nobody can check
-// is the one shape of restatement that fails silently: a third app added to
-// component/worker would be routable, advertised and dispatchable while a
-// registration old enough to need this fallback still reported no app door.
-func KnownAppIds() []string {
-	out := make([]string, 0, len(knownAppIds))
-	for id := range knownAppIds {
-		out = append(out, id)
-	}
-	sort.Strings(out)
-	return out
-}
+// KnownAppIds gives readiness the same closed app set as Fleet registration.
+func KnownAppIds() []string { return airoute.RunnableApps() }
 
 // RegistrationApp is one local app a cockpit reported.
 type RegistrationApp struct {
@@ -249,7 +227,7 @@ func InferenceLanes(in InferenceInput) []LaneReport {
 		// The inventory fallback: a registration written before app labels
 		// existed. The same three conditions the label derivation applies.
 		for _, app := range reg.Apps {
-			if knownAppIds[strings.TrimSpace(app.Id)] && app.Allowed && app.SignedIn {
+			if airoute.IsRunnableApp(app.Id) && app.Allowed && app.SignedIn {
 				appConfigured = true
 				// An app that is not ready is still set up, and nothing can answer
 				// through it: its label is gone for the same reason. No word at all is

@@ -320,6 +320,12 @@ func (r *SessionRunner) Run(ctx context.Context, w *Worker, spec RunSpec, progre
 	if !IsKnownAppId(spec.App) {
 		return RunResult{}, fmt.Errorf("worker: %q is not an app this engine drives", spec.App)
 	}
+	if spec.App == AppIdKimiCode {
+		descriptor, ok := w.AppDescriptor(spec.App)
+		if !ok || !descriptor.Valid() || spec.Kind != AppSessionKindRun || !spec.InferenceOnly || len(spec.Inputs) > 0 || spec.ToolScope == nil || len(spec.ToolScope.Tools) > 0 {
+			return RunResult{}, fmt.Errorf("worker: Kimi Code requires a tool-free inference turn and its registered print harness")
+		}
+	}
 	if !IsValidAppSessionKind(spec.Kind) {
 		return RunResult{}, fmt.Errorf("worker: unknown app session kind %q", spec.Kind)
 	}
@@ -401,7 +407,7 @@ func (r *SessionRunner) Run(ctx context.Context, w *Worker, spec RunSpec, progre
 		Billing:             BillingUnknown,
 		CredentialRef:       cred.IdentityId,
 		CredentialExpiresAt: cred.ExpiresAt,
-		UTCPEndpoint:         r.UTCPEndpoint,
+		UTCPEndpoint:        r.UTCPEndpoint,
 		ResponseSchema:      spec.ResponseSchema,
 		StartedAt:           startedAt,
 	}
@@ -414,7 +420,7 @@ func (r *SessionRunner) Run(ctx context.Context, w *Worker, spec RunSpec, progre
 		"app":                 spec.App,
 		"kind":                spec.Kind,
 		"workspace":           spec.Workspace,
-		"utcpEndpoint":         r.UTCPEndpoint,
+		"utcpEndpoint":        r.UTCPEndpoint,
 		"credentialExpiresAt": cred.ExpiresAt.Format(time.RFC3339),
 		"inputArtifactIds":    spec.Inputs,
 	})
@@ -433,7 +439,7 @@ func (r *SessionRunner) Run(ctx context.Context, w *Worker, spec RunSpec, progre
 		Inputs:         spec.Inputs,
 		Workspace:      spec.Workspace,
 		Credential:     cred.Token,
-		UTCPEndpoint:    r.UTCPEndpoint,
+		UTCPEndpoint:   r.UTCPEndpoint,
 		ResponseSchema: spec.ResponseSchema,
 		// The level the CALL declared (design D8). The cockpit translates it
 		// into this app's own knobs; the engine never names a model here.

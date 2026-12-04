@@ -208,6 +208,9 @@ func appSessionTarget(req planner.ExecutorRequest) (ownerUserId, appId string, e
 			"cockpit-app: %q is not an app this engine drives (known: %s)",
 			appId, strings.Join(workerservice.KnownAppIds(), ", "))
 	}
+	if appId == workerservice.AppIdKimiCode {
+		return "", "", errors.New("cockpit-app: Kimi Code only supports tool-free text and structured inference")
+	}
 	return ownerUserId, appId, nil
 }
 

@@ -284,7 +284,7 @@ func (p *sessionProvider) run(
 		p.registry.mu.RLock()
 		a := p.registry.apps
 		p.registry.mu.RUnlock()
-		request := AppCallRequest{ActingUserId: actingUser, AppId: p.appId, Level: p.req.Level, Effort: p.req.Effort, RunId: p.req.RunId, StepId: p.req.StepId, Schema: schema, PreferRegistrationId: holdingWork}
+		request := AppCallRequest{handover: true, ActingUserId: actingUser, AppId: p.appId, Level: p.req.Level, Effort: p.req.Effort, RunId: p.req.RunId, StepId: p.req.StepId, Schema: schema, PreferRegistrationId: holdingWork}
 		if selector, ok := a.(AppSelector); ok {
 			selected, err = selector.SelectApp(ctx, request, true, excluded)
 			if err != nil {

@@ -41,7 +41,7 @@ work finishes, the owner can review the result, give feedback, or accept it.
 
 In Meli, the first time you open **Settings** or **Apps** on a local calendar day, Your Hive gains a work cell for that directory. You can open it just to look. Later visits that day resume the same session. Opening a cell from an earlier day returns to that session. Browsing the Hive or switching to the calendar only changes what you see.
 
-Your layout default carries across days. Meli uses Fleet to generate a first layout when a directory has none, and when you explicitly request a new one. Opening a saved layout uses no generation allowance. Choose **Set as default** (the bookmark) on any layout you want to open next time. Use **Like** or **Dislike** to give separate feedback.
+Your layout default carries across days. Meli uses Kimi Code on your Fleet with K3.1 Pro to generate a first layout when a directory has none, and when you explicitly request a new one. Opening a saved layout uses no generation allowance. Choose **Set as default** (the bookmark) on any layout you want to open next time. Use **Like** or **Dislike** to give separate feedback.
 
 When optional [pipeline security scans](../operate/pipelines.md#remediation-goals-from-retained-security-reports)
 are enabled, a new finding creates a remediation goal with its repository,
@@ -907,9 +907,9 @@ If a saved reporting retry was recorded but never started, Nexus can offer
 **Resume work** on that same decision. This restores the saved result for review;
 it does not repeat the completed actions or renew expired permissions.
 
-If planning failed before any step ran, Meli offers **Retry planning with Codex**
+If planning failed before any step ran, Meli offers **Retry planning** with each available Fleet app
 on the affected work. The retry starts another planning attempt on the same Hive
-cell, using the original request, inputs and spending limits. Choosing Codex
+cell, using the original request, inputs and spending limits. Choosing an app
 changes the inference source for that attempt. The harness presents the new
 plan for its usual approvals before running it. Opening the work again shows
 the latest attempt, and its original failure remains in the work history.

@@ -11,7 +11,7 @@ it.each(["Settings", "Apps"])("opens the first %s design on Fleet and reuses its
   const call = vi.fn(async (path: string, method = "GET", body?: unknown) => {
     if (method === "GET") return {default:stored, scene:stored, liked:[], rejected:[]};
     if (path.endsWith("/initialize") && method==="POST") {
-      expect(body).toMatchObject({provider:"codex",workGoalId:"day-one",context:{view}});
+      expect(body).toMatchObject({provider:"kimi-code",workGoalId:"day-one",context:{view}});
       expect(JSON.stringify(body)).not.toContain("Private account label");
       stored=generated;
       return {default:generated,scene:generated,liked:[],rejected:[]};

@@ -54,6 +54,7 @@ func serviceAppDirs(home string) []string {
 			filepath.Join(home, ".local", "bin"),
 			// Claude Code's older per-user install.
 			filepath.Join(home, ".claude", "local"),
+			filepath.Join(home, ".kimi-code", "bin"),
 		)
 	}
 	return append(dirs,

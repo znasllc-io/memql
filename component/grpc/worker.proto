@@ -103,7 +103,7 @@ message Register {
   // strings keep their scope-check semantics unchanged.
   string capability_descriptor_json = 9;
   // Local apps the cockpit found on this machine (memql#4359). The
-  // engine's runnable set is closed (claude-code, codex); an app the
+  // engine's runnable set is closed (see core/airoute); an app the
   // engine does not know is stored on the registration and never
   // produces a routing label, so a cockpit may report more than the
   // engine can drive without a coordinated release.
@@ -228,7 +228,7 @@ message SetupStage {
 message AppDescriptor {
   // id matches an AppInfo.id on the same Register.
   string id = 1;
-  // harness is one of "claude-headless", "codex-app-server".
+  // harness is one of "claude-headless", "codex-app-server", "kimi-print".
   // An unrecognised word leaves the descriptor UNUSED rather than
   // refusing the registration -- the same rule the closed app-id set
   // follows, for the same reason.
@@ -263,7 +263,7 @@ message AppDescriptor {
 // machine that has the binary but cannot actually run it is never
 // selected.
 message AppInfo {
-  // id is the app's stable identifier: "claude-code" or "codex".
+  // id is the app's stable identifier, e.g. "kimi-code".
   string id = 1;
   // version is the CLI's own version string, reported verbatim.
   string version = 2;
@@ -606,7 +606,7 @@ message AppSessionStart {
   // session_id correlates every later message. Server-minted; it is
   // the v1:worker:appSession row's short id.
   string session_id = 1;
-  // app is one of the engine's closed ids ("claude-code", "codex").
+  // app is one of the engine's closed ids (see core/airoute).
   string app = 2;
   // kind selects what opening the app means:
   //   run    -- headless and autonomous; the engine reads the output.

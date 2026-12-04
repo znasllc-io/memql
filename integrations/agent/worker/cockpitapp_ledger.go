@@ -13,6 +13,7 @@ import (
 	memqlengine "github.com/znasllc-io/memql/component/memql"
 	"github.com/znasllc-io/memql/component/planner"
 	workerservice "github.com/znasllc-io/memql/component/worker"
+	"github.com/znasllc-io/memql/core/airoute"
 	"github.com/znasllc-io/memql/core/costestimate"
 	"github.com/znasllc-io/memql/core/id"
 )
@@ -51,14 +52,14 @@ func (w *LedgerWriter) RecordAppSession(ctx context.Context, result workerservic
 		"callId":            id.NewShortId(),
 		"servedModel":       result.Model,
 		"servedEffort":      result.Effort,
-		"apiEquivalent":     costestimate.EstimateTokens(appVendor(spec.App), result.Model, costestimate.Usage{Input: result.Usage.InputTokens, Output: result.Usage.OutputTokens, Known: result.Usage.Known, Aggregate: true}, time.Now()),
+		"apiEquivalent":     costestimate.EstimateTokens(airoute.AppVendor(spec.App), result.Model, costestimate.Usage{Input: result.Usage.InputTokens, Output: result.Usage.OutputTokens, Known: result.Usage.Known, Aggregate: true}, time.Now()),
 		"actualBilling":     map[string]any{"status": "unavailable", "reason": "App-reported cost is not a billing receipt."},
 		"requestId":         result.SessionId,
 		"agentId":           "",
 		"userId":            spec.OwnerUserId,
 		"promptName":        "",
 		"policyName":        "",
-		"vendor":            appVendor(spec.App),
+		"vendor":            airoute.AppVendor(spec.App),
 		"model":             spec.App,
 		"providerName":      "cockpit-app",
 		"inputTokens":       int(result.Usage.InputTokens),
@@ -107,18 +108,6 @@ func (w *LedgerWriter) RecordAppSession(ctx context.Context, result workerservic
 		return fmt.Errorf("cockpit-app ledger: record call: %w", err)
 	}
 	return nil
-}
-
-// appVendor names the vendor behind an app id. Recorded so a cost
-// reader can group by vendor across metered and subscription spend.
-func appVendor(appId string) string {
-	switch appId {
-	case workerservice.AppIdClaudeCode:
-		return "anthropic"
-	case workerservice.AppIdCodex:
-		return "openai"
-	}
-	return "unknown"
 }
 
 func ledgerOutcome(status string) string {

@@ -15,9 +15,11 @@ UTCP. Epic [memql#4358](https://github.com/znasllc-io/memql/issues/4358);
 design record
 `docs/superpowers/specs/2026-08-22-local-apps-as-execution-surfaces-design.md`.
 
-The engine drives exactly two apps today — **Claude Code** (`claude-code`) and
-**Codex** (`codex`) — and that set is closed in the engine on purpose. See
-[Why the app set is closed](#why-the-app-set-is-closed).
+**Claude Code** (`claude-code`) and **Codex** (`codex`) can run a delegated
+step. **Kimi Code** (`kimi-code`) handles tool-free text and structured
+inference. To request K3.1 Pro at standard speed, use
+`app:kimi-code:k3.1-pro`. The CLI uses the sign-in on the enrolled machine.
+See [Why the app set is closed](#why-the-app-set-is-closed).
 
 ---
 
@@ -58,16 +60,17 @@ carries native tool calls from Cockpit to the cluster.
 
 ## Why the app set is closed
 
-`claude-code` and `codex` are the only ids the engine will open a session for.
+The engine accepts the app IDs declared in `core/airoute/apps.go`. Kimi Code
+requires a registered `kimi-print` harness with `inferenceOnly` enabled.
+A delegated step, image, or file needs a different harness.
 A cockpit may report others — they are stored on
 `v1:worker:registration.apps` and are never given a routing label, so they are
 visible in the console and unroutable.
 
 This is the direction that fails safe. A cockpit ships on its own cadence; if
-an unknown id could be driven, a newer cockpit reporting a third app would make
+an unknown id could be driven, a newer cockpit reporting another app would make
 the engine attempt a protocol it does not have, at dispatch time, inside
-somebody's plan. Growing the set is a value change in
-`component/worker/apps.go` — not a wire change.
+somebody's plan. A new app needs a recognized ID and harness, and the session schema must accept its ID.
 
 ## Why a machine must be BOTH allowed and signed in
 

@@ -114,7 +114,7 @@ Required:
 
 Options:
     --no-apps                Keep app permissions unchanged. By default, installed
-                              Claude Code and Codex are allowed for this cluster.
+                              Claude Code, Codex and Kimi Code are allowed for this cluster.
     --name <name>             Worker name (default: hostname)
     --computeruse                     Install the computer-use variant (memql-computeruse)
     --workbench               Enable isolated Fleet workbenches (requires Docker).
@@ -396,7 +396,7 @@ function install_launch_agent() {
         <key>HOME</key>
         <string>${HOME}</string>
         <key>PATH</key>
-        <string>/usr/bin:/bin:/usr/sbin:/sbin:${HOME}/.local/bin:${HOME}/.claude/local:/opt/homebrew/bin:/usr/local/bin</string>
+        <string>/usr/bin:/bin:/usr/sbin:/sbin:${HOME}/.local/bin:${HOME}/.claude/local:${HOME}/.kimi-code/bin:/opt/homebrew/bin:/usr/local/bin</string>
 $(ollama_plist_env)    </dict>
 </dict>
 </plist>

@@ -1045,7 +1045,7 @@ func readAppLevels(block yaml.Node) appLevelsRead {
 	}
 	if root.Kind != yaml.MappingNode {
 		read.problems = append(read.problems,
-			"apps.levels: a mapping of apps belongs here (claude-code:, codex:), not "+describeYAML(root)+", so the block is ignored")
+			"apps.levels: a mapping keyed by app ID belongs here, not "+describeYAML(root)+", so the block is ignored")
 		return read
 	}
 	byApp := yamlMapping(root)

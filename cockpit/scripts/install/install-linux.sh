@@ -99,7 +99,7 @@ Required:
 
 Options:
     --no-apps                Keep app permissions unchanged. By default, installed
-                              Claude Code and Codex are allowed for this cluster.
+                              Claude Code, Codex and Kimi Code are allowed for this cluster.
     --name <name>             Worker name (default: hostname -s)
     --computeruse             Install the computer-use variant. Wayland and
                               displayless sessions register HEADLESS; X11 enables COMPUTERUSE.
