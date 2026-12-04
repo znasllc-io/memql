@@ -330,12 +330,14 @@ func TestAReconnectUpdatesTheStoreInPlace(t *testing.T) {
 	h.engine.setRows(namedRowsQuery(conceptGlobalVariable, storeSecretName(connectStoreID, suffixPendingClientID)), nil)
 	webhookName := storeSecretName(connectStoreID, suffixWebhookSecret)
 	h.secrets[webhookName] = "the-current-secret"
-	// The Storefront token the store already has, which the store accepts: a
-	// reconnect asks before keeping it (memql#5638), and keeps it.
+	// The Storefront token the store already has, minted under every scope
+	// Connect asks for, which the store accepts: a reconnect asks before
+	// keeping it (memql#5638), and keeps it.
 	h.secrets["SHOPIFY_ACME-WIDGETS_STOREFRONT_TOKEN"] = connectToken
 	h.store(map[string]any{
 		"appClientId": connectClientID, "webhookSecretRef": webhookName, "ownerUserId": "the-first-owner",
 		"adminTokenRef": storeSecretName(connectStoreID, suffixAdminToken), "storefrontTokenRef": "SHOPIFY_ACME-WIDGETS_STOREFRONT_TOKEN",
+		"health": map[string]any{storefrontKeyScopesKey: toAny(StorefrontScopes)},
 	})
 	h.engine.setRows("siteById", []map[string]any{{
 		"id": connectSiteID, "kind": "shopify_storefront", "status": "draft", "ownerUserId": connectDev,
@@ -505,7 +507,8 @@ func TestReconnectAuditsResealedCredentialsWhenStoreUpdateFails(t *testing.T) {
 
 // reconnectHarness is a reconnect of a store Connect connected before: it has
 // an Admin token, its app, its webhook secret and a Storefront token Connect
-// minted, sealed under the store's own name.
+// minted, sealed under the store's own name and recorded as minted under every
+// Storefront scope Connect asks for.
 func reconnectHarness(t *testing.T, fields map[string]any) *writeHarness {
 	t.Helper()
 	h := newWriteHarness(t)
@@ -517,6 +520,7 @@ func reconnectHarness(t *testing.T, fields map[string]any) *writeHarness {
 		"appClientId": connectClientID, "webhookSecretRef": webhookName, "ownerUserId": connectDev,
 		"adminTokenRef":      storeSecretName(connectStoreID, suffixAdminToken),
 		"storefrontTokenRef": storeSecretName(connectStoreID, suffixStorefrontToken),
+		"health":             map[string]any{storefrontKeyScopesKey: toAny(StorefrontScopes)},
 	}
 	for k, v := range fields {
 		row[k] = v
@@ -597,24 +601,43 @@ func TestAReconnectKeepsAStorefrontTokenUnlessItCannotServe(t *testing.T) {
 	}
 }
 
-// A STORE CONNECTED BEFORE THE SELLING PLANS WERE ASKED FOR. Until its staff
-// approve them, a reconnect keeps the connection and the token as before: the
-// storefront goes on serving, without plans. The Connect whose grant first
-// holds them mints a token that carries them, without asking Shopify about the
-// old one, which accepts every call it accepted before and would be kept.
-func TestAReconnectMintsATokenOnlyForAWiderStorefrontGrant(t *testing.T) {
-	before := toAny(without(ConnectScopes(), sellingPlansScope))
+// A KEY IS REPLACED WHEN IT MAY LACK A STOREFRONT SCOPE THE GRANT HOLDS.
+// Shopify gives a Storefront key the app's Storefront scopes when it is minted
+// and documents nothing that adds a scope approved later, so Connect records
+// the scopes each key it mints was minted under (storefrontKeyScopesKey) and
+// mints another when the grant holds one the record lacks, without asking
+// Shopify about the old key, which accepts every call it accepted before. A
+// key with no record is taken to carry the four Storefront scopes Connect
+// asked for before keys were recorded.
+//
+// The decision reads the KEY'S record, not the recorded grant: step 12 writes
+// the grant before step 13 mints, so a mint that failed, a request that ended
+// between the two, or a store whose grant this release finds already recorded
+// with the old key kept would otherwise compare the grant with itself and
+// keep a key without the selling plans for good.
+func TestAReconnectMintsAKeyWhenItMayLackAGrantedStorefrontScope(t *testing.T) {
+	four := without(StorefrontScopes, sellingPlansScope)
+	older := without(ConnectScopes(), sellingPlansScope)
 	for _, tc := range []struct {
-		name      string
-		granted   []string
-		wantMint  int
-		wantAsked int
+		name          string
+		recordedGrant []string
+		keyScopes     []string // nil: no record
+		granted       []string
+		wantMint      int
+		wantAsked     int
 	}{
-		{"the staff have not approved the selling plans", without(ConnectScopes(), sellingPlansScope), 0, 1},
-		{"the staff approved the selling plans", ConnectScopes(), 1, 0},
+		{"the staff have not approved the selling plans", older, nil, older, 0, 1},
+		{"the staff approve them in this Connect", older, nil, ConnectScopes(), 1, 0},
+		{"the grant was recorded before this release and the old key kept", ConnectScopes(), nil, ConnectScopes(), 1, 0},
+		{"an earlier Connect recorded the grant and minted nothing", ConnectScopes(), four, ConnectScopes(), 1, 0},
+		{"the key was minted with them", ConnectScopes(), StorefrontScopes, ConnectScopes(), 0, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := reconnectHarness(t, map[string]any{"scopesGranted": before})
+			fields := map[string]any{"scopesGranted": toAny(tc.recordedGrant), "health": map[string]any{}}
+			if tc.keyScopes != nil {
+				fields["health"] = map[string]any{storefrontKeyScopesKey: toAny(tc.keyScopes)}
+			}
+			h := reconnectHarness(t, fields)
 			grant := h.grant()
 			grant.Scopes = tc.granted
 			if got, _ := h.integ.connector.WriteShopifyConnect(context.Background(), callbackState(credentialSourceCurrent), grant); got != connectResultReconnected {
@@ -626,53 +649,23 @@ func TestAReconnectMintsATokenOnlyForAWiderStorefrontGrant(t *testing.T) {
 			if n := h.storefront.requests(); n != tc.wantAsked {
 				t.Errorf("asked the store %d times, want %d", n, tc.wantAsked)
 			}
-			if tc.wantMint == 1 && h.sealedValue(t, storeSecretName(connectStoreID, suffixStorefrontToken)) != writeMintedToken {
+			if tc.wantMint == 0 {
+				return
+			}
+			if h.sealedValue(t, storeSecretName(connectStoreID, suffixStorefrontToken)) != writeMintedToken {
 				t.Error("the store's Storefront token is not the minted one")
 			}
+			// The record follows the pointer: recorded first, a pointer that
+			// then failed would leave the old key described as the new one.
+			pointed := h.statementIndex("updateStore", `storefrontTokenRef: "`+storeSecretName(connectStoreID, suffixStorefrontToken)+`"`)
+			recorded := h.statementIndex("recordStoreHealth", q(storefrontKeyScopesKey), q(sellingPlansScope))
+			if recorded < 0 {
+				t.Fatal("the minted key's scopes were not recorded on the store's health")
+			}
+			if pointed < 0 || recorded < pointed {
+				t.Errorf("the key's scopes were recorded at statement %d, before the store was pointed at it (%d)", recorded, pointed)
+			}
 		})
-	}
-}
-
-// A MINT THAT FAILED IS OWED UNTIL ONE SUCCEEDS. Step 12 records the wider
-// grant before step 13 mints, so a mint Shopify refused used to leave nothing
-// that differed next time: a later Connect compared the grant with itself,
-// kept the old token (without the selling plans) and reported success, while
-// MemQL OS had told the person to connect again to retry. The failure is now
-// recorded on the store's health, and the next Connect mints and clears it.
-func TestAFailedStorefrontMintIsRetriedByTheNextConnect(t *testing.T) {
-	const owed = `"storefrontTokenOwedAt"`
-	h := reconnectHarness(t, map[string]any{"scopesGranted": toAny(without(ConnectScopes(), sellingPlansScope))})
-	h.admin.httpStatus("ShopifyStorefrontTokenCreate", http.StatusForbidden)
-	if got := h.write(credentialSourceCurrent); got != connectReasonStorefrontTokenFailed {
-		t.Fatalf("result = %q, want %q", got, connectReasonStorefrontTokenFailed)
-	}
-	if h.statementIndex("recordStoreHealth", owed) < 0 {
-		t.Fatal("the failed mint was not recorded on the store's health")
-	}
-
-	// Connect again: the row now holds the wider grant and what the failure
-	// recorded, and Shopify answers.
-	h = reconnectHarness(t, map[string]any{
-		"scopesGranted": toAny(ConnectScopes()),
-		"health":        map[string]any{"storefrontTokenOwedAt": "2026-12-03T12:00:00Z"},
-	})
-	if got := h.write(credentialSourceCurrent); got != connectResultReconnected {
-		t.Fatalf("result = %q, want reconnected", got)
-	}
-	if n := h.admin.countOp("ShopifyStorefrontTokenCreate"); n != 1 {
-		t.Fatalf("minted %d tokens for a store owed one, want 1", n)
-	}
-	if h.sealedValue(t, storeSecretName(connectStoreID, suffixStorefrontToken)) != writeMintedToken {
-		t.Error("the store's Storefront token is not the minted one")
-	}
-	// Every other health write carries what this test's row holds; only the
-	// clear leaves the key out.
-	cleared := false
-	for _, c := range h.engine.callsNamed("recordStoreHealth") {
-		cleared = cleared || !strings.Contains(c.query, owed)
-	}
-	if !cleared {
-		t.Error("the mint succeeded and the store is still recorded as owed a token")
 	}
 }
 
@@ -905,7 +898,7 @@ func TestOrdersFromIsStampedOnceSixtyDaysBack(t *testing.T) {
 	// A second connect that queues the orders again does not move it.
 	h = reconnectHarness(t, managedRow(map[string]any{
 		"uninstalledAt": "2026-09-01T00:00:00Z", "scopesGranted": commerceScopesAny(),
-		"health": map[string]any{"ordersFrom": "2026-07-25"},
+		"health": map[string]any{"ordersFrom": "2026-07-25", storefrontKeyScopesKey: toAny(StorefrontScopes)},
 	}))
 	h.integ.connector.now = func() time.Time { return time.Date(2026, 10, 30, 12, 0, 0, 0, time.UTC) }
 	h.managedConnect(t, managedConnectScopes())
@@ -989,7 +982,7 @@ func TestAWiderGrantLeavesARunningBackfillAlone(t *testing.T) {
 func TestOrdersFromMovesAfterAPurge(t *testing.T) {
 	h := reconnectHarness(t, managedRow(map[string]any{
 		"redactedAt": "2026-09-01T00:00:00Z", "scopesGranted": commerceScopesAny(),
-		"health": map[string]any{"ordersFrom": "2026-05-01"},
+		"health": map[string]any{"ordersFrom": "2026-05-01", storefrontKeyScopesKey: toAny(StorefrontScopes)},
 	}))
 	h.managedConnect(t, managedConnectScopes())
 	var stamps []string

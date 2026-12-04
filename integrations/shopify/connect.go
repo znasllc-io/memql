@@ -110,8 +110,8 @@ var StorefrontScopes = []string{
 // approved it yet, or whose app's registration does not list it yet, still
 // connects and reconnects, and its storefront simply reads no plans. Nor is
 // the store "needs attention" for it (scopesNotApproved): it is not something
-// MemQL records. The Connect that the staff's approval returns through mints a
-// token that carries it (step 13, storefrontScopesWidened).
+// MemQL records. The first Connect whose grant holds it mints a token that
+// carries it (step 13, storefrontKeyLacks).
 const sellingPlansScope = "unauthenticated_read_selling_plans"
 
 // ConnectScopes is the one scope list Connect requests, Storefront scopes first,
@@ -700,6 +700,13 @@ func (i *Integration) handleStorefrontTokenSet(ctx context.Context, args map[str
 
 	if !c.storefrontTokenWorks(ctx, target, token) {
 		return connectReply(connectReasonStorefrontTokenInvalid, ConnectTarget{})
+	}
+	// The record of the scopes Connect's own key was minted under would
+	// describe this one, which Connect would then keep on the strength of
+	// scopes it may not carry (storefrontKeyLacks). Dropped first, so a drop
+	// that fails changes nothing.
+	if err := c.recordStoreHealthKeys(ctx, target.StoreID, nil, []string{storefrontKeyScopesKey}, nil); err != nil {
+		return nil, err
 	}
 	name := storeSecretName(target.StoreID, suffixStorefrontToken)
 	if _, err := seedSecret(opCtx, c.engine, name, token, storefrontTokenDescription, actor); err != nil {

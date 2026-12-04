@@ -550,6 +550,37 @@ func TestAStorefrontTokenIsCheckedThenSealed(t *testing.T) {
 	assertNoSecretInAnyStatement(t, h, connectToken)
 }
 
+// A PASTED KEY IS NOT THE KEY CONNECT RECORDED. The record of a minted key's
+// scopes would otherwise describe the pasted one, and Connect would keep it on
+// the strength of scopes it may not carry. The record is dropped before the
+// pasted key is sealed, so a drop that fails changes nothing.
+func TestAPastedTokenDropsTheRecordOfTheMintedKey(t *testing.T) {
+	h := newConnectHarness(t)
+	h.store(map[string]any{"adminTokenRef": "A", "apiVersion": "2026-07",
+		"health": map[string]any{storefrontKeyScopesKey: toAny(StorefrontScopes), "subscriptions": map[string]any{"ok": true}}})
+	h.engine.setRows("sitesBoundToStore", []map[string]any{{"id": connectSiteID, "status": "draft", "binding": map[string]any{"storeId": connectStoreID}}})
+
+	out := invoke(t, ownerConnectCtx(), h.integ.handleStorefrontTokenSet, map[string]any{"siteId": "s1", "token": connectToken})
+	if out["reason"] != connectReasonOK {
+		t.Fatalf("token set: %v", out)
+	}
+	drops := h.engine.callsNamed("recordStoreHealth")
+	if len(drops) != 1 || strings.Contains(drops[0].query, storefrontKeyScopesKey) || !strings.Contains(drops[0].query, "subscriptions") {
+		t.Fatalf("the record of the minted key was not dropped, keeping the rest of the health: %+v", drops)
+	}
+	h.engine.mu.Lock()
+	order := map[string]int{}
+	for i, c := range h.engine.log {
+		if _, seen := order[callName(c.query)]; !seen {
+			order[callName(c.query)] = i
+		}
+	}
+	h.engine.mu.Unlock()
+	if order["recordStoreHealth"] > order["setGlobalSecret"] {
+		t.Error("the pasted key was sealed before the record was dropped")
+	}
+}
+
 func TestAnEmptyTokenClearsTheReference(t *testing.T) {
 	h := newConnectHarness(t)
 	h.store(map[string]any{"storefrontTokenRef": "SHOPIFY_ACME-WIDGETS_STOREFRONT_TOKEN"})

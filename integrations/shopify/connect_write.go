@@ -219,37 +219,37 @@ func (c *Connector) writeConnect(ctx context.Context, state *componentIdentity.G
 	// the sealed value cannot be read, or the reference names a secret the edge
 	// will not publish. A check that merely failed keeps it, because each mint
 	// counts toward the shop's limit of 100 and only Shopify can delete one.
-	// It is also replaced, without asking Shopify, when this grant holds a
-	// Storefront scope the store's last recorded grant lacked
-	// (storefrontScopesWidened): the kept token would serve without it. And
-	// when an earlier Connect's mint failed (storefrontTokenOwedKey): step 12
-	// had already recorded the wider grant, so the widening is no longer
-	// visible and only that record says the kept token lacks it.
+	//
+	// It is also replaced, without asking Shopify, when it may lack a
+	// Storefront scope this grant holds (storefrontKeyLacks): Shopify gives a
+	// token the app's Storefront scopes when it is minted, and the kept one
+	// would serve without the new scope. That is judged from the record of the
+	// scopes the key was minted under, never from the recorded grant: step 12
+	// has already written this grant, so a mint that failed, a request that
+	// ended before this step, or a grant recorded by a release that kept the
+	// old key would compare the grant with itself and keep it for good. If that
+	// mint fails the old key still serves, without the scope, and the record
+	// still lacks it, so the next Connect mints again.
 	storefrontRef := prior.StorefrontTokenRef
-	owed := prior.Health[storefrontTokenOwedKey] != nil
-	if storefrontRef != "" && owed {
-		c.logger.Info("shopify: Connect retries the Storefront token an earlier Connect could not mint", "store", storeID)
-		storefrontRef = ""
-	} else if storefrontRef != "" && storefrontScopesWidened(prior.ScopesGranted, scopes) {
-		c.logger.Info("shopify: Connect was granted a Storefront scope the store's token predates and mints another", "store", storeID)
-		storefrontRef = ""
+	lacks := storefrontRef != "" && storefrontKeyLacks(prior, scopes)
+	if lacks {
+		c.logger.Info("shopify: Connect was granted a Storefront scope the store's token may lack and mints another", "store", storeID)
 	} else if storefrontRef != "" && !c.storefrontTokenUsable(opCtx, storeID, state.ShopDomain, prior, storefrontRef) {
 		c.logger.Info("shopify: Connect found the store's Storefront token unusable and mints another", "store", storeID)
 		storefrontRef = ""
 	}
-	if storefrontRef == "" {
+	if storefrontRef == "" || lacks {
 		ref, ok := c.mintStorefrontToken(opCtx, storeID, state.ShopDomain, grant.AccessToken, person)
 		if !ok {
-			if err := c.recordStoreHealthKey(ctx, storeID, storefrontTokenOwedKey, grantAt.UTC().Format(time.RFC3339), nil); err != nil {
-				c.logger.Warn("shopify: Connect could not record the Storefront token it still owes; Connect again keeps the old token", "store", storeID, "class", errorClass(err))
-			}
 			return connectReasonStorefrontTokenFailed, result
 		}
 		storefrontRef = ref
-		if owed {
-			if err := c.recordStoreHealthKeys(ctx, storeID, nil, []string{storefrontTokenOwedKey}, nil); err != nil {
-				c.logger.Warn("shopify: Connect minted the Storefront token it owed and could not clear the record; the next Connect mints once more", "store", storeID, "class", errorClass(err))
-			}
+		// After the pointer, so the record never describes a key the store
+		// does not use; a record that fails leaves the key described as
+		// lacking the scope, and the next Connect mints once more. Detached:
+		// the key already counts toward the shop's limit.
+		if err := c.recordStoreHealthKey(context.WithoutCancel(ctx), storeID, storefrontKeyScopesKey, toAny(storefrontScopesIn(scopes)), nil); err != nil {
+			c.logger.Warn("shopify: Connect minted a Storefront token and could not record its scopes; the next Connect mints another", "store", storeID, "class", errorClass(err))
 		}
 	}
 
@@ -590,38 +590,64 @@ func (c *Connector) storefrontTokenUsable(ctx context.Context, storeID, shop str
 	return !errors.As(storefrontCall(ctx, url, token, `{ shop { name } }`, nil, &out), &refused)
 }
 
-// storefrontScopesWidened is whether a grant holds a Storefront scope the
-// store's last recorded grant lacked -- sellingPlansScope, for a store that
-// connected before it was asked for and whose staff have now approved it.
+// storefrontKeyLacks is whether the store's Storefront key may lack a
+// Storefront scope the grant holds -- sellingPlansScope, for a store whose key
+// was minted before it was asked for and whose staff have now approved it.
 // Shopify documents that a Storefront token "inherits all of the unauthenticated
 // access scopes from the app that creates it" (S19 in
 // shopify-connection-investigation.md) and nothing that says a token minted
-// earlier gains a scope approved later, so step 13 mints rather than relying
-// on the kept token to have changed. A grant recorded with nothing says
-// nothing about what the token lacks (a store connected before grants were
-// recorded, or one an operator seeded), and keeps its token.
+// earlier gains a scope approved later, so step 13 mints rather than relying on
+// the kept key to have changed.
 //
-// The comparison is with the RECORDED grant, which step 12 has already widened
-// by the time a mint can fail, so a failed mint is remembered separately
-// (storefrontTokenOwedKey) for the next Connect to retry.
-func storefrontScopesWidened(prior, granted []string) bool {
-	if len(prior) == 0 {
-		return false
+// What the key carries is the store's record of the scopes it was minted under
+// (storefrontKeyScopesKey). A key with no record -- every key minted before
+// the record existed, a pasted key (handleStorefrontTokenSet drops the record)
+// or one an operator seeded -- is taken to carry unrecordedKeyScopes, so a
+// grant holding the selling plans replaces it once.
+func storefrontKeyLacks(prior Store, granted []string) bool {
+	carried := unrecordedKeyScopes
+	if recorded, ok := prior.Health[storefrontKeyScopesKey].([]any); ok {
+		carried = stringsOf(recorded)
 	}
-	before, after := grantIncludes(prior), grantIncludes(granted)
-	for _, s := range StorefrontScopes {
-		if after[s] && !before[s] {
+	have := grantIncludes(carried)
+	for _, s := range storefrontScopesIn(granted) {
+		if !have[s] {
 			return true
 		}
 	}
 	return false
 }
 
-// storefrontTokenOwedKey is the store health key step 13 writes when its mint
-// fails, holding when the grant was recorded, and removes once a later Connect
-// mints. While it stands, Connect replaces the kept token without asking
-// Shopify: the old token serves, but without what the recorded grant added.
-const storefrontTokenOwedKey = "storefrontTokenOwedAt"
+// storefrontScopesIn is the Storefront scopes a grant holds, in
+// StorefrontScopes' order: what a key minted under it carries.
+func storefrontScopesIn(granted []string) []string {
+	have := grantIncludes(granted)
+	var out []string
+	for _, s := range StorefrontScopes {
+		if have[s] {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// storefrontKeyScopesKey is the store health key that records the Storefront
+// scopes of the key Connect last minted for the store, written once the store
+// points at it. Health, not a field of the store concept: an older engine
+// refuses to update a row carrying a field its schema does not declare, and
+// health is an open object every release reads.
+const storefrontKeyScopesKey = "storefrontTokenScopes"
+
+// unrecordedKeyScopes is what a key with no record is taken to carry: the four
+// Storefront scopes Connect asked for before keys were recorded (December
+// 2026). Never add to it; a scope added to StorefrontScopes is what a key
+// with no record must be minted again to carry.
+var unrecordedKeyScopes = []string{
+	"unauthenticated_read_product_listings",
+	"unauthenticated_read_checkouts",
+	"unauthenticated_write_checkouts",
+	"unauthenticated_read_customers",
+}
 
 // mintStorefrontToken is step 13: mint, seal, and point the store at it
 // straight away. The token is never logged; a failure after the mint is, because

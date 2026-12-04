@@ -226,12 +226,22 @@ later one `unauthenticated_read_selling_plans`. Then:
    so it is not reported as a failed check. Then the store reads
    "Recording". A kind Shopify refuses again reads refused again from that
    check, or from that backfill. A new Storefront scope gets a new Storefront
-   token: the callback mints one, because the store's old token was minted
-   without it, and seals it under the store's own name. If that mint fails
-   the old token keeps serving, without the new scope, the callback answers
-   that catalog access needs attention, and the store's health records the
-   token as owed (`storefrontTokenOwedAt`). Connecting again mints it and
-   clears the record.
+   token: Shopify gives a token the app's Storefront scopes when it is
+   minted, so the callback mints one when the store's token was minted
+   without a Storefront scope the new grant holds, and seals it under the
+   store's own name. What a token was minted with is on the store's health
+   (`storefrontTokenScopes`), recorded for each token Connect mints; a token
+   with no record -- one minted before the record existed, one pasted on a
+   storefront's Store page, or one seeded from the environment -- is taken to
+   carry the four Storefront scopes Connect asked for before, and is replaced
+   once. So a store whose staff approved the selling plans before this was
+   recorded, or whose connect ended before its token was minted, gets the
+   token at its next connect, though its grant already reads approved. If
+   that mint fails the old token keeps serving, without the new scope, the
+   callback answers that catalog access needs attention, and connecting again
+   mints it: the record still says the token lacks the scope. MemQL does not
+   delete a token it replaced, so each replacement counts toward the shop's
+   limit of 100 Storefront tokens.
 
 ---
 
@@ -990,8 +1000,8 @@ store `shop/redact` purged, `redactedAt`, returning the store to `configured`
 with nothing mirrored -- and audits it as `shopify_store_reinstalled`, naming
 what it cleared. It also asks the store whether the Storefront token it kept
 still works, and mints another only when the store refuses it -- or, without
-asking, when the fresh grant holds a Storefront scope the store's last recorded
-grant lacked ([When the list grows](#when-the-list-grows)).
+asking, when the fresh grant holds a Storefront scope the token was not minted
+with ([When the list grows](#when-the-list-grows)).
 
 ### Upgrading from the per-store compliance URL
 
@@ -1799,6 +1809,13 @@ holding `app:cluster/origins`. For Shopify:
   `read_all_orders`, and for a store whose orders no connect or boot pass has
   queued since this was recorded; the Store page then shows no "Orders
   since".
+- **health.storefrontTokenScopes** -- the Storefront scopes the store's
+  Storefront token was minted with, written by the connect that minted it
+  once the store points at it, and removed when a token is pasted on the
+  Store page. Absent for a token minted before this was recorded, pasted or
+  seeded; a connect whose grant holds a Storefront scope beyond the four
+  Connect asked for before then replaces it
+  ([When the list grows](#when-the-list-grows)).
 - **lastError** on a domain reading `not granted: shopify needs read_content`
   -- the store was connected without any scope that domain reads under. The
   sweep does not ask the origin about it (the answer is known here) and

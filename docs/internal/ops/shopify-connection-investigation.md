@@ -566,7 +566,7 @@ scope list.
 | Subscribe only to topics the grant covers | S34 | only the topics the store's grant covers; the rest are reported as `subscriptions.notGranted` | meets (G3 fixed) |
 | Handle `app/uninstalled` | S34, S35 | app-level endpoint, bound by the signed shop domain and the store's `appClientId`; marks the store uninstalled | meets (G1 fixed) |
 | Protected customer data for orders | S10 | not requested | approval pending, or defer `read_orders` |
-| Storefront token without a manual step | S18, S19 | minted on first connect; re-checked on reconnect and re-minted when Shopify refuses it, or when the grant newly holds a Storefront scope (`storefrontScopesWidened`), or when an earlier connect's mint failed (`storefrontTokenOwedAt` on the store's health) | meets (G5 fixed) |
+| Storefront token without a manual step | S18, S19 | minted on first connect; re-checked on reconnect and re-minted when Shopify refuses it, or when the grant holds a Storefront scope the token was not minted with (`storefrontKeyLacks`, from `storefrontTokenScopes` on the store's health; a token with no record is taken to carry the four original Storefront scopes) | meets (G5 fixed) |
 | Products available to the app | S21 to S26 | MemQL cannot publish (no publications scopes) | **open: Q3** |
 
 ---

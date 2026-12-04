@@ -52,7 +52,7 @@ store's staff approve the app in Shopify, and MemQL restores the store, includin
 one Shopify already purged. Websites bound to it reconnect without being bound
 again. MemQL checks the store's Storefront token and obtains a new one only when
 Shopify refuses the old one, or when the staff approved a Storefront scope the
-store's last approval did not include, which the old token does not carry.
+old token was not obtained with, which it does not carry.
 
 ## Sandbox first, client store later
 
@@ -113,8 +113,9 @@ grant without it still connects: the storefront reads no plans until its staff
 approve it, which Shopify asks of them the next time they open the app
 ([When the list grows](shopify-connector.md#when-the-list-grows)). The store does
 not read Needs attention for it, because it changes what the storefront shows,
-not what MemQL records. The connect that approval returns through obtains a new
-Storefront token that carries it.
+not what MemQL records. The first connect whose approval includes it obtains a
+new Storefront token that carries it, also for a store whose staff approved it
+before MemQL recorded what each token carries.
 The complete Shopify mirror has additional optional scope requirements; connecting
 a storefront does not request finance, staff, payment-method, or historical-order
 access for that wider mirror.
