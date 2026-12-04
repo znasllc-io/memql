@@ -52,6 +52,7 @@ const (
 	HarnessClaudeHeadless = "claude-headless"
 	// HarnessCodexAppServer is `codex app-server`, JSON-RPC over stdio.
 	HarnessCodexAppServer = "codex-app-server"
+	HarnessKimiPrint      = "kimi-print"
 )
 
 // Chunk streams a harness emits. The first three are new here; stdout and
@@ -303,6 +304,8 @@ func New(word string) (Harness, error) {
 		return &claudeHeadless{}, nil
 	case HarnessCodexAppServer:
 		return &codexAppServer{}, nil
+	case HarnessKimiPrint:
+		return &kimiPrint{}, nil
 	}
 	return nil, errors.New("harness: no client for harness " + word)
 }

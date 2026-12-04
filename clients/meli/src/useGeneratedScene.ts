@@ -207,7 +207,7 @@ export function useGeneratedScene(
       retryable = false;
       fetchScene(request, scope, schema, model, ctrl.signal, previousDeckScope, workGoalId ? {
         workGoalId, context: generationContext(model, choices, capabilities),
-        generating: () => setOpening({ id: "initial", state:"loading", message:"Codex is designing your layout…" }),
+        generating: () => setOpening({ id: "initial", state:"loading", message:"Kimi Code is designing your layout…" }),
       } : undefined)
         .then((result) => {
           if (!ctrl.signal.aborted) {
@@ -455,7 +455,7 @@ export function useGeneratedScene(
       repaint();
     };
     flushSync(() => {
-      revision.progress = { id: revision.id, state: "loading", message: "Codex is designing your layout…" };
+      revision.progress = { id: revision.id, state: "loading", message: "Kimi Code is designing your layout…" };
       lock(true);
       edit(null);
       explain("");
@@ -469,7 +469,7 @@ export function useGeneratedScene(
         {
           requestId: revision.requestId,
           ...(directory && { directory: { ...directory, group: historyOwner, id: revision.id.slice((historyOwner + "/layout-").length) } }),
-          provider: "codex",
+          provider: "kimi-code",
           confirmed: true,
           scene: source,
           instruction: revision.note,
@@ -520,7 +520,7 @@ export function useGeneratedScene(
     } catch (e) {
       if (!ctrl.signal.aborted) {
         if (directory && record(e) && e.status === 409) refreshHistory();
-        const error = problem(e, "Meli couldn’t reach Codex to generate this layout.");
+        const error = problem(e, "Meli couldn’t reach Kimi Code to generate this layout.");
         revision.recovery = failureRecovery(e);
         if (e instanceof LayoutRequestHint && e.dailyLimit && e.recovery.kind === "retryAfter")
           knownDailyLimit.set(request, e);
@@ -618,7 +618,7 @@ export function useGeneratedScene(
       glyph: action,
       disabled,
       ...(action === "regenerate"
-        ? { description: "Generate a layout with Codex on Fleet" }
+        ? { description: "Generate a layout with Kimi Code on Fleet" }
         : { pressed: action === "like" ? isLiked : isDisliked }),
       invoke: () => begin(action),
     }),

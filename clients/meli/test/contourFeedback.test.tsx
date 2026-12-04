@@ -288,7 +288,7 @@ it("queues feedback, preserves canceled and invalid edits, and saves one atomic 
     expect.stringMatching(/\/regenerate$/),
     "POST",
     expect.objectContaining({
-      provider: "codex",
+      provider: "kimi-code",
       scene: shown,
       instruction: "group by team, compact rows and show dividers",
       context: expect.objectContaining({

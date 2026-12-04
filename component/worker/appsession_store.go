@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/znasllc-io/memql/core/airoute"
 	"github.com/znasllc-io/memql/core/common"
 	"github.com/znasllc-io/memql/core/costestimate"
 
@@ -75,7 +76,7 @@ type AppSessionRow struct {
 	AppSessionRef       string
 	CredentialRef       string
 	CredentialExpiresAt time.Time
-	UTCPEndpoint         string
+	UTCPEndpoint        string
 	// ResponseSchema is the JSON Schema the harness was asked to answer
 	// against, kept on the row so an app reaching back over UTCP can be told
 	// the shape its answer must take -- the wire told the cockpit, and
@@ -164,7 +165,7 @@ func (s *EngineStore) CreateAppSession(ctx context.Context, row AppSessionRow) e
 		"prompt":           row.Prompt,
 		"inputArtifactIds": stringsOrEmpty(row.InputArtifactIds),
 		"responseSchema":   row.ResponseSchema,
-		"utcpEndpoint":      row.UTCPEndpoint,
+		"utcpEndpoint":     row.UTCPEndpoint,
 		"credentialRef":    row.CredentialRef,
 		"startedAt":        row.StartedAt.UTC().Format(time.RFC3339Nano),
 	}
@@ -244,7 +245,7 @@ func (s *EngineStore) EndAppSession(ctx context.Context, row AppSessionRow) erro
 			"outputTokens": row.Usage.OutputTokens,
 			"costUSD":      row.Usage.CostUSD,
 			"servedModel":  row.Model, "servedEffort": row.Effort,
-			"apiEquivalent": costestimate.EstimateTokens(sessionVendor(row.App), row.Model, costestimate.Usage{Input: row.Usage.InputTokens, Output: row.Usage.OutputTokens, Known: row.Usage.Known, Aggregate: true}, time.Now()),
+			"apiEquivalent": costestimate.EstimateTokens(airoute.AppVendor(row.App), row.Model, costestimate.Usage{Input: row.Usage.InputTokens, Output: row.Usage.OutputTokens, Known: row.Usage.Known, Aggregate: true}, time.Now()),
 			"actualBilling": map[string]any{"status": "unavailable", "reason": "No invoice or charge receipt."},
 			"known":         row.Usage.Known,
 		},
@@ -630,14 +631,4 @@ func (s *EngineStore) stampProducedArtifact(ctx context.Context, owner, artifact
 	}
 	args["artifactId"] = artifactId
 	return s.executeMutation(writeCtx, "stampArtifactProvenance", args)
-}
-
-func sessionVendor(app string) string {
-	if app == AppIdClaudeCode {
-		return "anthropic"
-	}
-	if app == AppIdCodex {
-		return "openai"
-	}
-	return "unknown"
 }

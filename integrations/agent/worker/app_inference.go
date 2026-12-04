@@ -317,7 +317,7 @@ func (a *AppInference) ServeForwardedAppCall(ctx context.Context, registrationId
 	}
 	// Judged on THIS replica's live descriptor, never the sender's row: the
 	// machine may have reconnected with another Cockpit since.
-	if toolFreeOnly || meliLayoutRequiresInferenceOnly(req) {
+	if toolFreeOnly || appRequiresInferenceOnly(req) {
 		if d, ok := w.AppDescriptor(req.AppId); appToolFreeRefusal(d, ok, req.AppId) != "" {
 			return memqlengine.AppCallResult{}, true, &memqlengine.AppUnavailable{
 				AppId: req.AppId, Considered: map[string]string{registrationId: appToolFreeRefusal(d, ok, req.AppId)}, Total: 1,
@@ -341,6 +341,9 @@ func (a *AppInference) ServeForwardedAppCall(ctx context.Context, registrationId
 // whether a session was opened on it -- the line after which nothing is
 // re-pickable.
 func (a *AppInference) callOnWorker(ctx context.Context, w *workerservice.Worker, owner string, req memqlengine.AppCallRequest) (res memqlengine.AppCallResult, started bool, err error) {
+	if !req.AllowsAppTurn(req.AppId) {
+		return res, false, &memqlengine.AppUnavailable{AppId: req.AppId, LastError: "its harness only supports tool-free text and structured inference"}
+	}
 	if err := checkMachineAppRouting(ctx, a.store, w.RegistrationId, req.AppId); err != nil {
 		return res, false, err
 	}
@@ -663,7 +666,7 @@ func (a *AppInference) selectMachine(ctx context.Context, owner string, req memq
 				continue
 			}
 		}
-		if toolFreeOnly || meliLayoutRequiresInferenceOnly(req) {
+		if toolFreeOnly || appRequiresInferenceOnly(req) {
 			if d, ok := w.AppDescriptor(req.AppId); appToolFreeRefusal(d, ok, req.AppId) != "" {
 				considered[cand.RegistrationId] = appToolFreeRefusal(d, ok, req.AppId)
 				continue

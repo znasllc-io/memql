@@ -84,6 +84,17 @@ returned descriptors by hash on that group, with a digest of the admitted
 request. Replaying the same stop can return its saved result after the
 short-lived inference receipt expires. Reusing the stop for a different
 request returns HTTP 409 before provider resolution or quota reservation.
+Meli selects the owner's Kimi Code subscription for initial and confirmed
+layout generation. The explicit `app:kimi-code:k3.1-pro` pin selects the
+standard-speed model, and low thinking effort fits the bounded descriptor.
+A missing or unavailable app stops the request. A proposal can be canceled
+before dispatch, and a saved descriptor or matching receipt can be served
+without another generation. Older clients that explicitly request Codex keep
+their route and receipt identity. The routing ledger uses the layout request
+ID to correlate the confirmed attempt with its served model and effort. See
+the [layout routing and quota tests](../../../app/meli_generation_utcp_test.go)
+and [Kimi model settings](https://www.kimi.com/code/docs/en/kimi-code/models.html).
+
 The journal and scope checks are covered by the
 [daily work and rail tests](../../../app/meli_surface_work_utcp_test.go) and
 [Hive history tests](../../../component/memql/meli_history_db_test.go).

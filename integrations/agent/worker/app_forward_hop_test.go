@@ -827,39 +827,46 @@ func TestAToolFreeTurnIsJudgedOnTheHoldersMachine(t *testing.T) {
 }
 
 func TestMeliLayoutsRequireInferenceOnlyAtBothEndsOfTheAppHop(t *testing.T) {
-	h := newAppHop(t)
-	ctx, cancel := plannerCtx(t)
-	defer cancel()
-	row := laptopRow()
-	row.Apps = []workerservice.AppInfo{{Id: workerservice.AppIdCodex, Allowed: true, SignedIn: true}}
-	worker := h.registry.WorkerById(hopMachine)
-	worker.SetApps(row.Apps)
-	schema := triageSchema
-	schema.Name = common.MeliLayoutSchema
-	turn := memqlengine.AppCallRequest{ActingUserId: hopOwner, AppId: workerservice.AppIdCodex, Schema: &schema,
-		Messages: []common.ChatMessage{{Role: "user", Content: "Show the options in a list"}}}
-	declared := workerservice.AppDescriptor{Id: workerservice.AppIdCodex, Harness: workerservice.HarnessCodexAppServer, StructuredResult: true, InferenceOnly: true}
-	refuse := func() {
-		t.Helper()
-		if _, err := h.remote.Call(ctx, turn); err == nil || !strings.Contains(err.Error(), "without tools") {
-			t.Fatalf("unverified inference-only capability: %v", err)
-		}
-		if sessions, _ := h.harness.sessions(); len(sessions) != 0 {
-			t.Fatal("opened a session on an unverified machine")
-		}
-	}
-	h.senderStore.machines = []Candidate{row}
-	refuse()
-	row.AppDescriptors = []workerservice.AppDescriptor{declared}
-	h.senderStore.machines = []Candidate{row}
-	refuse()
-	worker.SetAppDescriptors(row.AppDescriptors)
-	if _, err := h.remote.Call(ctx, turn); err != nil {
-		t.Fatal(err)
-	}
-	sessions, _ := h.harness.sessions()
-	if len(sessions) != 1 || !sessions[0].InferenceOnly {
-		t.Fatal("the layout did not use inference-only mode")
+	for _, tc := range []struct{ app, harness, model string }{
+		{workerservice.AppIdCodex, workerservice.HarnessCodexAppServer, ""},
+		{workerservice.AppIdKimiCode, workerservice.HarnessKimiPrint, "k3.1-pro"},
+	} {
+		t.Run(tc.app, func(t *testing.T) {
+			h := newAppHop(t)
+			ctx, cancel := plannerCtx(t)
+			defer cancel()
+			row := laptopRow()
+			row.Apps = []workerservice.AppInfo{{Id: tc.app, Allowed: true, SignedIn: true}}
+			worker := h.registry.WorkerById(hopMachine)
+			worker.SetApps(row.Apps)
+			schema := triageSchema
+			schema.Name = common.MeliLayoutSchema
+			turn := memqlengine.AppCallRequest{ActingUserId: hopOwner, AppId: tc.app, Schema: &schema, Model: tc.model, Effort: "low",
+				Messages: []common.ChatMessage{{Role: "user", Content: "Show the options in a list"}}}
+			declared := workerservice.AppDescriptor{Id: tc.app, Harness: tc.harness, StructuredResult: true, InferenceOnly: true}
+			refuse := func() {
+				t.Helper()
+				if _, err := h.remote.Call(ctx, turn); err == nil || !strings.Contains(err.Error(), "without tools") {
+					t.Fatalf("unverified inference-only capability: %v", err)
+				}
+				if sessions, _ := h.harness.sessions(); len(sessions) != 0 {
+					t.Fatal("opened a session on an unverified machine")
+				}
+			}
+			h.senderStore.machines = []Candidate{row}
+			refuse()
+			row.AppDescriptors = []workerservice.AppDescriptor{declared}
+			h.senderStore.machines = []Candidate{row}
+			refuse()
+			worker.SetAppDescriptors(row.AppDescriptors)
+			if _, err := h.remote.Call(ctx, turn); err != nil {
+				t.Fatal(err)
+			}
+			sessions, _ := h.harness.sessions()
+			if len(sessions) != 1 || !sessions[0].InferenceOnly || sessions[0].Model != tc.model || sessions[0].Effort != "low" {
+				t.Fatal("the layout turn lost its inference-only, model, or effort binding")
+			}
+		})
 	}
 }
 

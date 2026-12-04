@@ -633,6 +633,12 @@ func (s *session) resolveApp(ctx context.Context) (apps.Spec, error) {
 		// not the operator's shell PATH and that is the usual cause.
 		return apps.Spec{}, fmt.Errorf("app session: %q is allowed here but is not on this worker's PATH", id)
 	}
+	if spec.ID == apps.IDKimiCode && (len(s.start.GetInputs()) != 0 || !s.start.GetInferenceOnly() || (s.start.GetKind() != "" && s.start.GetKind() != KindRun)) {
+		return apps.Spec{}, errors.New("Kimi Code supports single inference-only turns")
+	}
+	if spec.ID == apps.IDKimiCode && spec.Harness == "" {
+		return apps.Spec{}, errors.New("Kimi Code needs the managed provider CLI")
+	}
 	if spec.Harness == "" && s.start.GetKind() != KindOpen {
 		return apps.Spec{}, fmt.Errorf("%s needs a version with the app-server command", id)
 	}
@@ -869,7 +875,9 @@ func (s *session) runTurns(ctx context.Context, spec apps.Spec, workspace, resum
 	// recording (record.go).
 	sink := sessionSink{s: s}
 
-	s.openFollowUps()
+	if spec.FollowUps {
+		s.openFollowUps()
+	}
 	prompt := s.start.GetPrompt()
 	for {
 		res, err := h.Turn(ctx, prompt, sink)

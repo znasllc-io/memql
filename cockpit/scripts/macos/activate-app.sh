@@ -140,7 +140,7 @@ function stage_worker_plist() {
     # launchd's four system directories, then where the app installers put
     # claude and codex -- appended, so nothing the user can write to shadows
     # launchctl. internal/worker/servicepath.go spells the same string.
-    service_path="/usr/bin:/bin:/usr/sbin:/sbin:${HOME}/.local/bin:${HOME}/.claude/local:/opt/homebrew/bin:/usr/local/bin"
+    service_path="/usr/bin:/bin:/usr/sbin:/sbin:${HOME}/.local/bin:${HOME}/.claude/local:${HOME}/.kimi-code/bin:/opt/homebrew/bin:/usr/local/bin"
     if [[ -f "$plist" ]]; then
         [[ "$(/usr/libexec/PlistBuddy -c 'Print :Label' "$plist" 2>/dev/null)" == "$WORKER_LABEL" ]] || fail 3 "worker plist has an unexpected label"
         [[ "$(/usr/libexec/PlistBuddy -c 'Print :ProgramArguments:1' "$plist" 2>/dev/null)" == worker \

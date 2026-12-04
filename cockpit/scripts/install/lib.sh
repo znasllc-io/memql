@@ -1725,7 +1725,7 @@ YAML
 # Match the directories appended by internal/worker/servicepath.go. Resolve
 # executable files only: a shell alias/function is not an installed worker app.
 function installed_worker_app() {
-    local PATH="${PATH:-/usr/bin:/bin:/usr/sbin:/sbin}:${HOME}/.local/bin:${HOME}/.claude/local:/opt/homebrew/bin:/usr/local/bin"
+    local PATH="${PATH:-/usr/bin:/bin:/usr/sbin:/sbin}:${HOME}/.local/bin:${HOME}/.claude/local:${HOME}/.kimi-code/bin:/opt/homebrew/bin:/usr/local/bin"
     type -P "$1" >/dev/null 2>&1
 }
 
@@ -1749,9 +1749,13 @@ function allow_installed_apps() {
         args+=(--allow codex)
         labels="${labels:+${labels}, }Codex"
     fi
+    if installed_worker_app kimi; then
+        args+=(--allow kimi-code)
+        labels="${labels:+${labels}, }Kimi Code"
+    fi
     if [[ ${#args[@]} == 0 ]]; then
         INSTALL_UI_STAGE_STATE=pending
-        INSTALL_UI_RESULT="Claude Code and Codex are not installed"
+        INSTALL_UI_RESULT="No supported coding apps are installed"
         return 0
     fi
     printf -v command '%q worker apps' "$binary"

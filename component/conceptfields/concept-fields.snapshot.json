@@ -11145,7 +11145,8 @@
       "enums": {
         "app": [
           "claude-code",
-          "codex"
+          "codex",
+          "kimi-code"
         ],
         "billing": [
           "metered",
@@ -11195,7 +11196,8 @@
       "enums": {
         "app": [
           "claude-code",
-          "codex"
+          "codex",
+          "kimi-code"
         ],
         "status": [
           "cancelled",

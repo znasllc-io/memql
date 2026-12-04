@@ -825,7 +825,7 @@ mutation appSession createAppSession {
     toolScope object
     sessionId      string!
     workerId       string!
-    app            enum("claude-code", "codex")!
+    app            enum("claude-code", "codex", "kimi-code")!
     kind           enum("run", "open", "attach")!
     runId          string
     stepId         string
@@ -1255,7 +1255,7 @@ mutation appSignIn createAppSignIn {
   args {
     signInId      string!
     workerId      string!
-    app           enum("claude-code", "codex")!
+    app           enum("claude-code", "codex", "kimi-code")!
     targetNodeId  string
     requestedAt   string!
     expiresAt     string!

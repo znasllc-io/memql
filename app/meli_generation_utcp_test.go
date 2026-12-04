@@ -31,7 +31,7 @@ import (
 
 func settingsGenerationRequest() meliGenerationRequest {
 	return meliGenerationRequest{
-		Confirmed: true, RequestID: "7e370bef-0f8a-45fa-8ea9-5020054fa56d", Provider: "codex",
+		Confirmed: true, RequestID: "7e370bef-0f8a-45fa-8ea9-5020054fa56d", Provider: "kimi-code",
 		Instruction: "Give these settings a little more room to breathe, please.",
 		Scene:       contourScene{Version: 1, Kind: "collection", Accent: "fern", Fields: []string{"name", "section"}, Parts: []contourPart{{Type: "records", Fields: []string{"name", "section"}}}},
 		Context:     meliLayoutContext{View: "settings", Many: true, Choices: true, Deck: true, Pagination: true, Controls: true, Fields: []meliLayoutField{{Name: "name", Type: "string"}, {Name: "section", Type: "string", Groupable: true}}},
@@ -40,6 +40,19 @@ func settingsGenerationRequest() meliGenerationRequest {
 
 func settingsLayoutAnswer() meliLayoutAnswer {
 	return meliLayoutAnswer{Status: "apply", FieldOrder: []string{"name", "section"}, Parts: []contourPart{{Type: "summary", Fields: []string{"name", "section"}}}, GroupBy: "section", SectionGap: "wide", RowDensity: "normal", RowDividers: "none", ActionPlacement: "below"}
+}
+
+func TestMeliLayoutProviderPins(t *testing.T) {
+	for app, source := range map[string]string{
+		"kimi-code": "app:kimi-code:k3.1-pro", "codex": "app:codex", "claude-code": "app:claude-code",
+	} {
+		q := settingsGenerationRequest()
+		q.Provider = app
+		route := q.layoutRoute("owner", 4000)
+		if !q.valid() || route.RequestId != q.RequestID || route.ExplicitProvider != source || route.PinnedBy != "owner" || !route.NoPaidProviders {
+			t.Errorf("layout app %q admitted=%v route=%+v", app, q.valid(), route)
+		}
+	}
 }
 
 func TestMeliLayoutRecoveryEnvelope(t *testing.T) {
@@ -212,7 +225,7 @@ type meliLayoutTestProvider struct {
 
 func (p *meliLayoutTestProvider) ResolveFor(ctx context.Context, req airoute.ResolveRequest) (memql.ResolvedProvider, error) {
 	p.resolves++
-	if req.UserId != p.owner || req.PinnedBy != p.owner || req.ExplicitProvider != "app:codex" || !req.NoPaidProviders || req.Modality != airoute.ModalityStructured || req.Level != airoute.LevelFast || !req.Needs.Structured || req.Needs.MinContextTokens <= 0 {
+	if req.UserId != p.owner || req.PinnedBy != p.owner || req.ExplicitProvider != "app:kimi-code:k3.1-pro" || !req.NoPaidProviders || req.Modality != airoute.ModalityStructured || req.Level != airoute.LevelFast || !req.Needs.Structured || req.Needs.MinContextTokens <= 0 {
 		p.t.Fatalf("unexpected inference routing: %+v", req)
 	}
 	if req.Effort != "low" {
@@ -308,6 +321,10 @@ func TestMeliLayoutGenerationRoute(t *testing.T) {
 	}
 	q := settingsGenerationRequest()
 	q.Context.Segmented = true
+	untrusted := q
+	untrusted.Provider = "kimi-code:k3.1-pro-highspeed"
+	post("/regenerate", untrusted, 400)
+	q.Provider = "" // Clients may request the Meli default without naming an app.
 	post("/feedback", map[string]any{"action": "like", "scene": q.Scene, "reason": "Keep sections recognizable"}, 204)
 	post("/feedback", map[string]any{"action": "star", "scene": q.Scene}, 204)
 	p.offline = true
@@ -332,6 +349,7 @@ func TestMeliLayoutGenerationRoute(t *testing.T) {
 		t.Fatal("blank request did not send the effective default instruction to Fleet")
 	}
 	q.Instruction = defaultMeliLayoutInstruction
+	q.Provider = "kimi-code" // Explicit and default Kimi selection share the same receipt.
 	p.offline = true
 	if got := post("/regenerate", q, 200); !bytes.Equal(got, first) || p.calls != 1 || p.resolves != 2 {
 		t.Fatalf("replay issued an inference: calls=%d resolves=%d", p.calls, p.resolves)

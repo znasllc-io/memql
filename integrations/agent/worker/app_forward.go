@@ -662,6 +662,10 @@ func projectAppDoors(machines []Candidate, now time.Time, place func(Candidate) 
 			harness := ""
 			if d, ok := descriptorFor(m.AppDescriptors, app.Id); ok {
 				structured, followUps, harness = d.StructuredResult, d.FollowUps, d.Harness
+			} else if app.Id == workerservice.AppIdKimiCode {
+				// Kimi support postdates descriptors: there is no legacy Kimi
+				// client for which tools or structured output can be assumed.
+				continue
 			}
 			door.Machines = append(door.Machines, memqlengine.AppMachine{
 				RegistrationId:   m.RegistrationId,
@@ -699,8 +703,8 @@ func canForwardTo(c Candidate, forward *ForwardRouter, self string) bool {
 	return strings.TrimSpace(c.ConnectedNodeId) != strings.TrimSpace(self)
 }
 
-func meliLayoutRequiresInferenceOnly(req memqlengine.AppCallRequest) bool {
-	return req.Schema != nil && req.Schema.Name == common.MeliLayoutSchema
+func appRequiresInferenceOnly(req memqlengine.AppCallRequest) bool {
+	return req.AppId == workerservice.AppIdKimiCode || (req.Schema != nil && req.Schema.Name == common.MeliLayoutSchema)
 }
 
 // appCandidateRefusal says why the PERSISTED row c cannot carry owner's call
@@ -714,6 +718,9 @@ func meliLayoutRequiresInferenceOnly(req memqlengine.AppCallRequest) bool {
 func appCandidateRefusal(c Candidate, owner string, req memqlengine.AppCallRequest, now time.Time, toolFreeOnly bool) string {
 	if strings.TrimSpace(c.OwnerUserId) != "" && !sameSubject(c.OwnerUserId, owner) {
 		return "it is not " + strings.TrimSpace(owner) + "'s machine; an app session runs only on its owner's machines"
+	}
+	if !req.AllowsAppTurn(req.AppId) {
+		return "its harness only supports tool-free text and structured inference"
 	}
 	if !workerservice.IsOnline(c.LastSeenAt, c.RevokedAt, now) {
 		return "offline"
@@ -736,7 +743,7 @@ func appCandidateRefusal(c Candidate, owner string, req memqlengine.AppCallReque
 			return "its harness (" + d.Harness + ") cannot return a structured answer"
 		}
 	}
-	if toolFreeOnly || meliLayoutRequiresInferenceOnly(req) {
+	if toolFreeOnly || appRequiresInferenceOnly(req) {
 		d, ok := descriptorFor(c.AppDescriptors, req.AppId)
 		return appToolFreeRefusal(d, ok, req.AppId)
 	}

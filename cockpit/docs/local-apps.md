@@ -12,9 +12,32 @@ where, and what to check when it does not work.
 
 ---
 
+## Kimi Code inference
+
+Kimi Code serves single text-inference turns. Meli requests K3.1 Pro at low thinking
+effort for bounded structured layouts. Cockpit resolves `k3.1-pro` through the
+installed managed model alias `kimi-code/k3.1-pro`. Normal and high-speed models
+have distinct IDs. A missing model or unsupported effort fails before inference.
+
+Allow `kimi-code` for the cluster and sign in locally with `kimi login`. The
+worker checks the managed OAuth plan through the CLI's loopback usage service.
+Each inference turn starts with a fresh working directory and private Kimi home.
+The CLI uses the owner's existing OAuth credential and refresh locks. The projected
+configuration contains only the selected managed provider and model. A private
+agent profile carries the request, with empty tool and subagent lists. The worker
+discards this home after reading the CLI's native completion record. Repeating a
+request starts a new session. Open, attach and remote sign-in are unavailable.
+
+Cockpit validates a structured answer against the supplied JSON Schema before
+emitting it. The native session record must confirm the tool-free profile, bound
+alias and requested effort, and report completion on the selected model.
+`TestKimiInference` covers those gates and the separation from personal settings.
+See the [Kimi Code agent profile](https://moonshotai.github.io/kimi-code/en/customization/agents.html)
+and [CLI reference](https://moonshotai.github.io/kimi-code/en/reference/kimi-command.html).
+
 ## Turning it on
 
-The Linux and macOS Fleet installers detect installed Claude Code and Codex
+The Linux and macOS Fleet installers detect installed Claude Code, Codex and Kimi Code
 executables and allow them for the cluster being added, before starting the
 worker. This also runs when you repeat the installer to repair an enrollment.
 Add `--no-apps` to install or repair without changing app permissions. Detection
@@ -29,7 +52,7 @@ own sign-in before MemQL can use it.
 cluster at a time:
 
 ```sh
-memql worker apps --allow claude-code --allow codex --home https://api.memql.localhost
+memql worker apps --allow claude-code --allow codex --allow kimi-code --home https://api.memql.localhost
 ```
 
 That writes `apps.homes.<cluster>.allow` in `~/.memql/policy.yaml` — a textual
@@ -46,6 +69,7 @@ apps:
       allow:
         - claude-code
         - codex
+        - kimi-code
 ```
 
 **Default-deny, per cluster.** A cluster the block does not name is allowed
