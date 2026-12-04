@@ -360,7 +360,7 @@ describe("generated utility views", () => {
         path.endsWith("/regenerate"),
       )[0]?.[2],
     ).toMatchObject({
-      provider: "codex", confirmed: true,
+      provider: "kimi-code", confirmed: true,
       instruction: note,
       requestId: preview.eventId,
     });

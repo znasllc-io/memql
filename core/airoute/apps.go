@@ -12,21 +12,20 @@ import "strings"
 // routing vocabulary both already require, and `app:<id>` is exactly that: a
 // routing word.
 //
-// GROWING THE SET IS A VALUE CHANGE HERE AND NOWHERE ELSE. component/worker's
-// IsKnownAppId and KnownAppIds derive from this, the registry resolves
-// `app:<id>` against it, and the parser's refusal message is built from it --
-// so a third app is one line, and a restated list cannot drift out of step
-// with the one the engine actually drives.
+// The worker registry, route parser and readiness checks share these IDs.
+// A new app also needs its own session schema entry and a supported harness.
 const (
 	// AppClaudeCode is Claude Code's app id.
 	AppClaudeCode = "claude-code"
 	// AppCodex is Codex's app id.
 	AppCodex = "codex"
+	// AppKimiCode is Kimi Code's text-inference app.
+	AppKimiCode = "kimi-code"
 )
 
 // runnableApps is the set, in sorted order, which is the order every message
 // built from it lists.
-var runnableApps = []string{AppClaudeCode, AppCodex}
+var runnableApps = []string{AppClaudeCode, AppCodex, AppKimiCode}
 
 // RunnableApps returns the closed set, sorted. The slice is a COPY: a caller
 // that sorted or appended to a shared one would be editing the set for every
@@ -50,6 +49,20 @@ func IsRunnableApp(id string) bool {
 		}
 	}
 	return false
+}
+
+// AppVendor names the vendor for attribution of subscription usage.
+func AppVendor(appID string) string {
+	switch appID {
+	case AppClaudeCode:
+		return "anthropic"
+	case AppCodex:
+		return "openai"
+	case AppKimiCode:
+		return "moonshot"
+	default:
+		return "unknown"
+	}
 }
 
 // What a machine measured about an app, the closed set (component/worker's

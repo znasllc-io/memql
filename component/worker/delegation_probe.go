@@ -73,7 +73,7 @@ func NewDelegationProbe(registry *Registry, engine ProbeEngine) *DelegationProbe
 // allowed-AND-signed-in test selection uses, so the triage cannot
 // promise a machine that dispatch would then refuse.
 func (p *DelegationProbe) FindMachineForApp(ctx context.Context, ownerUserId, appId string) string {
-	if p == nil {
+	if p == nil || appId == AppIdKimiCode {
 		return ""
 	}
 	if p.Registry != nil {

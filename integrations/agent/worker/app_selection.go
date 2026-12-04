@@ -61,7 +61,7 @@ func selectAppWithStore(ctx context.Context, store any, req memqlengine.AppCallR
 	}
 	sort.SliceStable(doors, func(i, j int) bool { return rank(doors[i].AppId) < rank(doors[j].AppId) })
 	for _, door := range doors {
-		if req.AppId != "*" && req.AppId != door.AppId {
+		if (req.AppId != "*" && req.AppId != door.AppId) || !req.AllowsAppTurn(door.AppId) {
 			continue
 		}
 		for _, m := range door.Machines {

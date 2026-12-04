@@ -70,7 +70,7 @@ export function api(source: CredentialSource) {
           ? new LayoutRequestHint(text || hint, response.status, readLayoutRecovery(response, data),
               response.status === 429 && record(data) && data.code === "daily_layout_limit")
           : new MeliFailure(
-              text || "Codex could not finish this layout request.",
+              text || "Kimi Code could not finish this layout request.",
               data,
             );
         throw Object.assign(failure, { status: response.status });
@@ -170,7 +170,7 @@ export async function fetchScene(
   let saved: unknown;
   if (firstOpen && !prior) {
     firstOpen.generating();
-    const body = { requestId: crypto.randomUUID(), provider: "codex", scene: spec, instruction: "",
+    const body = { requestId: crypto.randomUUID(), provider: "kimi-code", scene: spec, instruction: "",
       workGoalId: firstOpen.workGoalId, context: firstOpen.context };
     for (;;) {
       try {

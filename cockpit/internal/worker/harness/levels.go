@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/znasllc-io/memql/cockpit/internal/worker/kimi"
 	"github.com/znasllc-io/memql/core/airoute"
 )
 
@@ -43,10 +44,8 @@ import (
 //
 // An embedding has to come from the SAME embedder as the index it is
 // written into, or it lands in a vector space nothing else in the cluster
-// shares -- a failure no reader downstream can see. Neither app exposes an
-// embedder at all, so this is not a level an app is bad at; it is one an app
-// cannot be asked for.
-var ErrEmbeddingsLevel = errors.New(`level "embeddings" never runs through an app: an embedding has to come from the embedder of the index it is written into, and neither Claude Code nor Codex exposes one`)
+// shares. The Fleet apps serve text inference and expose no embedder.
+var ErrEmbeddingsLevel = errors.New(`level "embeddings" never runs through an app: an embedding has to come from the embedder of the index it is written into, and the supported Fleet apps do not expose one`)
 
 // Knobs are one app's own settings for a session, in the app's own words.
 //
@@ -108,6 +107,12 @@ func BuiltinLevels(harnessWord string) Table {
 			string(airoute.LevelFast):      {Model: "haiku"},
 			string(airoute.LevelStrong):    {Model: "sonnet", Effort: "high"},
 			string(airoute.LevelReasoning): {Model: "opus", Effort: "xhigh"},
+		}
+	case HarnessKimiPrint:
+		return Table{
+			string(airoute.LevelFast):      {Model: kimi.ProAlias, Effort: "low"},
+			string(airoute.LevelStrong):    {Model: kimi.ProAlias, Effort: "high"},
+			string(airoute.LevelReasoning): {Model: kimi.ProAlias, Effort: "max"},
 		}
 	case HarnessCodexAppServer:
 		return Table{
@@ -217,6 +222,10 @@ func CheckKnobs(harnessWord string, k Knobs) error {
 			return fmt.Errorf("effort %q is not one Claude Code takes (it takes %s, and ignores any other word rather than refusing it)",
 				k.Effort, strings.Join(claudeEfforts, ", "))
 		}
+	case HarnessKimiPrint:
+		if !slices.Contains([]string{"low", "high", "max"}, k.Effort) {
+			return fmt.Errorf("K3.1 Pro does not offer effort %q", k.Effort)
+		}
 	case HarnessCodexAppServer:
 		if !knobEffortWord.MatchString(k.Effort) {
 			return fmt.Errorf("effort %q is not an effort word (Codex takes the words its models advertise, such as low, medium, high or xhigh)", k.Effort)
@@ -254,6 +263,9 @@ func MergeLevels(base, override Table) Table {
 func DescribeKnobs(harnessWord string, k Knobs) string {
 	if k.Model == "" && k.Effort == "" {
 		return "the app's own defaults"
+	}
+	if harnessWord == HarnessKimiPrint {
+		return strings.TrimSpace(k.Model + " " + k.Effort)
 	}
 	if harnessWord == HarnessClaudeHeadless {
 		var parts []string

@@ -23,7 +23,7 @@
 //     value derived from "well, they have the binary" would be recorded
 //     as measured.
 //
-// The engine's runnable set is closed (claude-code, codex). A cockpit may
+// The engine's runnable set is closed (claude-code, codex, kimi-code). A cockpit may
 // report more -- they are stored and never driven -- but there is no
 // reason for this package to invent any.
 package apps
@@ -40,6 +40,7 @@ import (
 const (
 	IDClaudeCode = "claude-code"
 	IDCodex      = "codex"
+	IDKimiCode   = "kimi-code"
 )
 
 // The closed set of subscription answers. Mirrored from the engine's
@@ -58,6 +59,7 @@ const (
 	HarnessClaudeHeadless = harness.HarnessClaudeHeadless
 	// HarnessCodexAppServer is `codex app-server`, JSON-RPC over stdio.
 	HarnessCodexAppServer = harness.HarnessCodexAppServer
+	HarnessKimiPrint      = harness.HarnessKimiPrint
 )
 
 // MaxFieldLen bounds each reported string. The engine truncates at 200
@@ -186,6 +188,7 @@ func Specs() []Spec {
 			VersionArgs: []string{"--version"},
 			Harness:     HarnessCodexAppServer, StructuredResult: true, FollowUps: true, InferenceOnly: true,
 		},
+		{ID: IDKimiCode, Binary: "kimi", VersionArgs: []string{"--version"}, Harness: HarnessKimiPrint, StructuredResult: true, InferenceOnly: true},
 	}
 }
 
@@ -200,6 +203,9 @@ func Specs() []Spec {
 // failure this entire descriptor exists to prevent.
 func (s Spec) harnessUpgrade() (upgraded Spec, probe []string, ok bool) {
 	switch s.ID {
+	case IDKimiCode:
+		// Distinguish the managed Kimi Code client from the older Python CLI named kimi.
+		return s, []string{"provider", "list", "--help"}, true
 	case IDCodex:
 		// `codex app-server --help` exits non-zero on a Codex that has
 		// no such subcommand, and printing its help is the cheapest

@@ -73,6 +73,11 @@ import { useStageInvestigations } from "./investigations";
 import "./style.css";
 
 document.title = productName + " · MemQL";
+const fleetAppNames = {
+  "kimi-code": "Kimi Code",
+  codex: "Codex",
+  "claude-code": "Claude Code",
+} as const;
 const message = (e: unknown) =>
   problem(e, "Meli couldn’t complete this request.");
 function Boot() {
@@ -177,8 +182,8 @@ function Workspace() {
   const fleetApps =
     facts?.appEligible === true && Array.isArray(facts.runnableApps)
       ? facts.runnableApps.filter(
-          (id): id is "codex" | "claude-code" =>
-            id === "codex" || id === "claude-code",
+          (id): id is keyof typeof fleetAppNames =>
+            typeof id === "string" && Object.hasOwn(fleetAppNames, id),
         )
       : [];
   const [route, setRoute] = useState<{ place: Place; app: string }>();
@@ -876,7 +881,7 @@ function Workspace() {
     menu: [
       ...(place.type === "session"
         ? fleetApps.map((app) => {
-            const name = app === "codex" ? "Codex" : "Claude Code";
+            const name = fleetAppNames[app];
             return {
               label: "Use " + name + " for next request",
               invoke: () => {
@@ -1551,9 +1556,7 @@ function Workspace() {
           actions: [
             ...(retryTurn?.canRetryPlanning
               ? fleetApps.map((app) => ({
-                  label:
-                    "Retry planning with " +
-                    (app === "codex" ? "Codex" : "Claude Code"),
+                  label: "Retry planning with " + fleetAppNames[app],
                   disabled: state.busy,
                   invoke: () =>
                     void session.retryPlanning(retryTurn, "app:" + app),

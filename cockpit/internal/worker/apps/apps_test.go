@@ -17,14 +17,15 @@ func TestHarnessWordsMirrorTheWire(t *testing.T) {
 	cases := map[string]string{
 		HarnessClaudeHeadless: "claude-headless",
 		HarnessCodexAppServer: "codex-app-server",
+		HarnessKimiPrint:      "kimi-print",
 	}
 	for got, want := range cases {
 		if got != want {
 			t.Errorf("harness word = %q, want %q", got, want)
 		}
 	}
-	if len(cases) != 2 {
-		t.Fatalf("two harness words collided into one: %v", cases)
+	if len(cases) != 3 {
+		t.Fatalf("harness words collided into one: %v", cases)
 	}
 }
 
@@ -37,6 +38,7 @@ func TestSpecs_EveryAppDeclaresADrivableHarness(t *testing.T) {
 	known := map[string]bool{
 		HarnessClaudeHeadless: true,
 		HarnessCodexAppServer: true,
+		HarnessKimiPrint:      true,
 	}
 	for _, s := range Specs() {
 		if s.Harness == "" {
