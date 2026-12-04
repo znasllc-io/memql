@@ -2,6 +2,7 @@ import type { ChoiceDeck, ChoiceDeckTrail } from "./choiceDeck";
 import type { Scene } from "./scene";
 
 export interface VisualRevision {
+  requestId: string;
   id: string;
   label: string;
   scene: Scene;
@@ -46,10 +47,6 @@ export class VisualHistory {
   hasRevisions(owner: string) {
     return !!this.groups.get(owner)?.revisions.length;
   }
-  clear(owner: string) {
-    this.groups.delete(owner);
-    this.turn = undefined;
-  }
   selected(owner: string) {
     const group = this.groups.get(owner);
     return group?.revisions.find((r) => r.id === group.selected);
@@ -80,6 +77,7 @@ export class VisualHistory {
     else group.start = start;
     const id = owner + "/layout-" + ++this.serial;
     const revision: VisualRevision = {
+      requestId: crypto.randomUUID(),
       id,
       label:
         "Layout " +
@@ -94,13 +92,6 @@ export class VisualHistory {
     this.recordTurn(group.selected, id, true, searchSerial);
     group.selected = id;
     return revision;
-  }
-  replace(owner: string, scene: Scene) {
-    const group = this.groups.get(owner);
-    if (!group) return;
-    const selected = this.selected(owner);
-    if (selected) selected.scene = scene;
-    else group.original = scene;
   }
   private recordTurn(
     from: string,

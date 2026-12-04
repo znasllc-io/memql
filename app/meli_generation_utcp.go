@@ -1,0 +1,218 @@
+//go:build utcp
+
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"math"
+	"mime"
+	"net/http"
+	"slices"
+	"strconv"
+	"time"
+	"unicode/utf8"
+
+	"github.com/znasllc-io/memql/component/auth"
+	"github.com/znasllc-io/memql/component/identity/verifier"
+	"github.com/znasllc-io/memql/component/memql"
+	"github.com/znasllc-io/memql/component/server"
+	"github.com/znasllc-io/memql/core/airoute"
+	"github.com/znasllc-io/memql/core/common"
+)
+
+type meliLayoutField struct {
+	Name      string `json:"name"`
+	Type      string `json:"type"`
+	Groupable bool   `json:"groupable"`
+}
+
+type meliLayoutContext struct {
+	View         string            `json:"view"`
+	Choices      bool              `json:"choices"`
+	Many         bool              `json:"many"`
+	Deck         bool              `json:"deck"`
+	Pagination   bool              `json:"pagination"`
+	Controls     bool              `json:"controls"`
+	Fields       []meliLayoutField `json:"fields"`
+	Relationship string            `json:"relationship,omitempty"`
+}
+
+type meliGenerationRequest struct {
+	RequestID   string            `json:"requestId"`
+	Provider    string            `json:"provider"`
+	Instruction string            `json:"instruction"`
+	Scene       contourScene      `json:"scene"`
+	Context     meliLayoutContext `json:"context"`
+}
+
+func (q meliGenerationRequest) valid() bool {
+	c := q.Context
+	if !meliDeliveryKey.MatchString(q.RequestID) || q.Provider != "codex" || utf8.RuneCountInString(q.Instruction) > 1000 ||
+		len(c.View) > 256 || len(c.Fields) == 0 || len(c.Fields) > 64 || !q.Scene.valid() {
+		return false
+	}
+	if c.Relationship != "" && !validContourFields([]string{c.Relationship}) {
+		return false
+	}
+	seen := make(map[string]bool, len(c.Fields))
+	for _, f := range c.Fields {
+		if seen[f.Name] || !validContourFields([]string{f.Name}) || !slices.Contains([]string{"string", "number", "integer", "boolean", "array", "object", "unknown", "null"}, f.Type) {
+			return false
+		}
+		seen[f.Name] = true
+	}
+	for _, name := range q.Scene.Fields {
+		if !seen[name] {
+			return false
+		}
+	}
+	return true
+}
+
+func meliGenerationProblem(w http.ResponseWriter, status int, message string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]string{"message": message})
+}
+
+func writeMeliGeneratedScene(w http.ResponseWriter, scene *contourScene) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]*contourScene{"scene": scene})
+}
+
+func (a *App) meliClaimProblem(w http.ResponseWriter, r *http.Request, err error, reset time.Time) {
+	switch {
+	case errors.Is(err, errContourDailyLimit):
+		seconds := max(1, int(math.Ceil(time.Until(reset).Seconds())))
+		w.Header().Set("Retry-After", strconv.Itoa(seconds))
+		meliGenerationProblem(w, 429, "You’ve reached your daily layout generation limit. You can continue using your saved layouts.")
+	case errors.Is(err, errContourGenerationPending):
+		w.Header().Set("Retry-After", "2")
+		meliGenerationProblem(w, 409, "This layout request is already running.")
+	case errors.Is(err, errContourGenerationFailed):
+		meliGenerationProblem(w, 410, "The previous layout request did not finish. Try again to start a new one.")
+	case errors.Is(err, errContourGenerationConflict):
+		meliGenerationProblem(w, 400, "This request ID was already used for a different layout request.")
+	default:
+		a.meliUnavailable(w, r, "Meli couldn’t read your layout request.", err)
+	}
+}
+
+func meliLayoutRoute(owner string, minContext int) airoute.ResolveRequest {
+	// Regenerate explicitly requests Codex on the actor’s own subscribed Fleet.
+	// The installed Cockpit maps fast to its supported Codex model and effort.
+	// There is no work step, tool delegation, or fallback to a metered provider.
+	return airoute.ResolveRequest{UserId: owner, PinnedBy: owner, ExplicitProvider: "app:codex",
+		NoPaidProviders: true, Level: airoute.LevelFast, Modality: airoute.ModalityStructured,
+		Needs: airoute.Needs{Structured: true, MinContextTokens: minContext}, PromptName: "meliSceneRegeneration"}
+}
+
+func (a *App) regenerateMeliScene(w http.ResponseWriter, r *http.Request) {
+	owner, scope, shape, ok := contourIdentity(w, r)
+	if !ok {
+		return
+	}
+	claims, _ := verifier.VerifiedFromContext(r.Context())
+	ac, ok := auth.AccessFromContext(r.Context())
+	if !ok {
+		ac = auth.FallbackFromClaims(claims.ClaimsMap)
+	}
+	if ac == nil || ac.UserId != owner {
+		meliGenerationProblem(w, 403, "Sign in to regenerate this view.")
+		return
+	}
+	media, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if media != "application/json" {
+		meliGenerationProblem(w, 415, "Send a JSON layout request.")
+		return
+	}
+	var q meliGenerationRequest
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<10))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&q) != nil || decoder.Decode(new(any)) != io.EOF || !q.valid() {
+		meliGenerationProblem(w, 400, "Invalid layout request.")
+		return
+	}
+	data, _ := json.Marshal(q)
+	digest := contourDigest(data)
+	store := a.BunDB()
+	if store == nil {
+		a.meliUnavailable(w, r, "The layout store is unavailable.", nil)
+		return
+	}
+	ctx := auth.ContextWithAccess(r.Context(), ac)
+	cached, err := lookupContourGeneration(ctx, store.DB, owner, scope, shape, q.RequestID, digest)
+	if err != nil {
+		a.meliClaimProblem(w, r, err, time.Time{})
+		return
+	}
+	if cached != nil {
+		writeMeliGeneratedScene(w, cached)
+		return
+	}
+	preferences, err := readContourPreferences(ctx, store.DB, owner, scope, shape)
+	if err != nil {
+		a.meliUnavailable(w, r, "Meli couldn’t read your layout preferences.", err)
+		return
+	}
+	messages, schema := meliLayoutPrompt(q, preferences)
+	contextSize := airoute.EstimateMinContextTokens(messages[0].Content+messages[1].Content+string(schema.Schema), 1200)
+	provider, _, err := memql.ResolveAITyped[common.ChatStructuredProvider](ctx, a.engine, meliLayoutRoute(owner, contextSize))
+	if err != nil || provider == nil {
+		a.meliUnavailable(w, r, "Codex is unavailable on your Fleet.", err)
+		return
+	}
+	cached, reset, err := claimContourGeneration(ctx, store.DB, owner, scope, shape, q.RequestID, digest)
+	if err != nil {
+		a.meliClaimProblem(w, r, err, reset)
+		return
+	}
+	if cached != nil {
+		writeMeliGeneratedScene(w, cached)
+		return
+	}
+	var finished bool
+	defer func() {
+		if !finished {
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 4*time.Second)
+			defer cancel()
+			if e := failContourGeneration(cleanup, store.DB, owner, scope, shape, q.RequestID, digest); e != nil && a.Logger != nil {
+				a.Logger.WarnContext(cleanup, "could not finish Meli layout claim", "requestId", q.RequestID, "error", e)
+			}
+		}
+	}()
+	callCtx, cancel := context.WithTimeout(ctx, 100*time.Second)
+	defer cancel()
+	answer, err := provider.CallChatStructured(callCtx, messages, schema)
+	if err != nil {
+		a.meliUnavailable(w, r, "Codex couldn’t complete this layout request on your Fleet.", err)
+		return
+	}
+	scene, explanation, err := meliLayoutFromAnswer(q, answer, preferences)
+	if err != nil {
+		server.WriteSafeError(w, r, a.Logger, 502, "meli_layout_invalid", "Codex returned a layout Meli couldn’t display. You can try again.", err)
+		return
+	}
+	if explanation != "" {
+		meliGenerationProblem(w, 422, explanation)
+		return
+	}
+	// The inference was paid for and validated. Commit its result even when
+	// the browser disconnected so a retry can retrieve the same revision.
+	commit, cancelCommit := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancelCommit()
+	err = finishContourGeneration(commit, store.DB, owner, scope, shape, q.RequestID, digest, q.Scene, scene)
+	if errors.Is(err, errContourRejected) {
+		meliGenerationProblem(w, 422, "That layout was previously disliked. Try another arrangement.")
+		return
+	}
+	if err != nil {
+		a.meliUnavailable(w, r, "Meli couldn’t save the generated layout.", err)
+		return
+	}
+	finished = true
+	writeMeliGeneratedScene(w, &scene)
+}

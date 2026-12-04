@@ -18,7 +18,7 @@ afterEach(() => {
 });
 import { checkedScene, compose, contentOf } from "../src/scene";
 import { groupRows, relationship } from "../src/relationships";
-import { revise, sceneEquals } from "../src/visualFeedback";
+import { InputHint } from "../src/problems";
 import { diagramGeometry } from "../src/diagram";
 
 const people = contentOf({
@@ -75,121 +75,7 @@ describe("composed relationships and submitted visual preferences", () => {
       ["Unassigned", 1],
     ]);
   });
-  it("applies several layout instructions together and validates persisted results by current fields", () => {
-    const next = revise(
-      "regenerate",
-      "Group by team, diagram first, more spacing between the diagram and the list, and compact rows",
-      shown,
-      people,
-      [],
-    ).replacement;
-    expect(next?.layout).toEqual({
-      groupBy: "team",
-      sectionGap: "wide",
-      rowDensity: "compact",
-    });
-    expect(next?.accent).toBe(shown.accent);
-    expect(next?.parts?.[0]?.type).toBe("diagram");
-    expect(checkedScene(next, people.fields)).toEqual(next);
-    expect(
-      checkedScene({ ...next, layout: { groupBy: "foreign" } }, people.fields),
-    ).toBeNull();
-  });
-  it("rejects unsupported instructions and charts that cannot be derived from the content", () => {
-    const single = contentOf({ version: "1.5", size: 100 }),
-      spec = compose(single)!;
-    expect(spec.parts?.some((p) => p.type === "diagram")).toBe(false);
-    for (const note of [
-      "list first",
-      "diagram first",
-      "compact rows",
-      "group by role",
-      "animate the metrics",
-    ]) {
-      expect(revise("regenerate", note, spec, single, []).problem).toBeTruthy();
-    }
-    expect(
-      relationship(
-        contentOf([
-          { name: "A", size: 7 },
-          { name: "B", size: 7 },
-        ]),
-        ["name", "size"],
-      ),
-    ).toBeNull();
-  });
-  it("accepts empty votes and finds new layouts without reusing declined ones", () => {
-    expect(revise("like", "", shown, people, [])).toEqual({});
-    const next = revise("regenerate", "", shown, people, []).replacement!;
-    const another = revise("dislike", "", shown, people, [next]).replacement!;
-    expect(sceneEquals(next, another)).toBe(false);
-    expect(next.accent).toBe(shown.accent);
-    expect(
-      revise("like", "list first", shown, people, [next]).problem,
-    ).toContain("previously disliked");
-    const saved = checkedScene(
-      JSON.parse(JSON.stringify(shown)),
-      people.fields,
-    )!;
-    expect(compose(people, [saved], shown)).not.toEqual(shown);
-  });
-  it.each([
-    "too many horizontal dividers",
-    "use fewer lines",
-    "no horizontal separators",
-    "remove the row rules",
-    "less lines",
-  ])("remembers a preference for whitespace: %s", (note) => {
-    const revised = revise("regenerate", note, shown, people, []);
-    expect(revised.replacement?.layout).toMatchObject({
-      sectionGap: "wide",
-      rowDensity: "normal",
-    });
-    expect(revised.replacement?.parts).toEqual(shown.parts);
-    expect(revised.replacement?.accent).toBe(shown.accent);
-  });
-  it.each(["I don't like dividers", "I dislike the row dividers"])(
-    "removes visible list rules for ordinary feedback: %s",
-    (text) => {
-      const ruled = {
-        ...shown,
-        layout: { ...shown.layout, rowDividers: "line" as const },
-      };
-      for (const action of ["dislike", "regenerate"] as const)
-        for (const choiceList of [true, false])
-          expect(
-            revise(action, text, ruled, people, [], choiceList).replacement
-              ?.layout?.rowDividers,
-          ).toBe("none");
-    },
-  );
-  it("bounds generated preferences and refuses theme overrides and unavailable controls", () => {
-    const page = (
-      raw: string,
-      capabilities: { pagination?: boolean; controls?: boolean } = {
-        pagination: true,
-        controls: true,
-      },
-    ) => revise("regenerate", raw, shown, people, [], true, capabilities);
-    for (const note of [
-      "show 0 per page",
-      "show 25 per page",
-      "show -2 per page",
-      "show 1.5 per page",
-      "use a grid and show dividers",
-      "show red dividers",
-      "use a serif font",
-    ])
-      expect(page(note).problem).toBeTruthy();
-    expect(page("show two items at a time").replacement?.layout?.pageSize).toBe(
-      2,
-    );
-    expect(
-      page("save and cancel above the choices").replacement?.layout
-        ?.actionPlacement,
-    ).toBe("above");
-    expect(page("page size 2", { controls: true }).problem).toContain("paged");
-    expect(page("actions above", {}).problem).toContain("controls");
+  it("rejects theme overrides and out-of-range scene properties", () => {
     for (const field of [
       { color: "red" },
       { font: "sans" },
@@ -288,8 +174,20 @@ it("keeps one collection heading above generated records across page turns", asy
 
 it("queues feedback, preserves canceled and invalid edits, and saves one atomic revision on submit", async () => {
   vi.stubGlobal("crypto", webcrypto);
+  const result = {
+    ...shown,
+    layout: { groupBy: "team", rowDensity: "compact", rowDividers: "line" },
+  };
+  const design = vi
+    .fn()
+    .mockRejectedValueOnce(
+      Object.assign(new InputHint("No groupable field called missing."), {
+        status: 422,
+      }),
+    )
+    .mockResolvedValue({ scene: result });
   const request = vi.fn(async (_path: string, method: string) =>
-    method === "GET" ? { scene: shown, rejected: [] } : null,
+    method === "GET" ? { scene: shown, rejected: [] } : design(),
   );
   render(
     <Result
@@ -318,33 +216,32 @@ it("queues feedback, preserves canceled and invalid edits, and saves one atomic 
   expect(post()).toHaveLength(0);
   act(() => rendered.feedbackActions![2]!.invoke());
   await act(async () => rendered.command!.submit("group by missing"));
-  expect(rendered.deck?.progress?.message).toContain("no groupable");
+  expect(rendered.deck?.progress?.message).toMatch(/no groupable/i);
   expect(rendered.command).toBeUndefined();
   expect(rendered.deck?.notice).toBeUndefined();
   act(() =>
     rendered.deck!.controls.find((a) => a.label === "Revise request")!.invoke(),
   );
-  expect(post()).toHaveLength(0);
+  expect(post()).toHaveLength(1);
   await act(async () =>
     rendered.command!.submit("group by team, compact rows and show dividers"),
   );
-  expect(post()).toHaveLength(1);
-  expect(post()[0]).toEqual([
-    expect.stringMatching(/\/feedback$/),
+  expect(post()).toHaveLength(2);
+  expect(post()[1]).toEqual([
+    expect.stringMatching(/\/regenerate$/),
     "POST",
-    {
-      action: "regenerate",
+    expect.objectContaining({
+      provider: "codex",
       scene: shown,
-      replacement: expect.objectContaining({
-        layout: expect.objectContaining({
-          groupBy: "team",
-          rowDensity: "compact",
-          rowDividers: "line",
-        }),
+      instruction: "group by team, compact rows and show dividers",
+      context: expect.objectContaining({
+        view: "people",
+        relationship: "people",
       }),
-    },
+    }),
     expect.any(AbortSignal),
   ]);
+  expect(JSON.stringify(post())).not.toMatch(/Northwind|Phoenix|Rina|West/);
   expect(rendered.command).toBeUndefined();
   const sections = rendered.deck!.sections!;
   expect(sections[0]?.noun).toContain("Team");

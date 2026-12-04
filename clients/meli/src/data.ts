@@ -50,6 +50,26 @@ export function api(source: CredentialSource) {
           new MeliFailure("You don’t have access to this action.", data),
           { status: response.status },
         );
+      // This route returns a short explanation for a model refusal, quota, or
+      // Fleet availability. Keep it in the pending revision on the canvas.
+      if (/^\/meli\/scenes\/[a-f0-9]{64}\/regenerate$/.test(path)) {
+        const text =
+          record(data) && typeof data.message === "string"
+            ? data.message.slice(0, 360)
+            : "";
+        const hints: Record<number, string> = {
+          409: "This layout request is already running.",
+          422: "This layout request could not be applied to the view.",
+          429: "You’ve reached your daily layout generation limit. Your saved layouts are available.",
+        };
+        const failure = hints[response.status]
+          ? new InputHint(text || hints[response.status])
+          : new MeliFailure(
+              text || "Codex could not finish this layout request.",
+              data,
+            );
+        throw Object.assign(failure, { status: response.status });
+      }
       throw Object.assign(new Error("The request failed."), {
         errorId: supportId(data),
         status: response.status,
@@ -67,7 +87,13 @@ export async function fetchScene(
   content: Content,
   signal: AbortSignal,
   previousDeckScope?: string,
-): Promise<{ key: string; spec: Scene | null; rejected: Scene[] }> {
+): Promise<{
+  key: string;
+  spec: Scene | null;
+  rejected: Scene[];
+  liked: Scene[];
+  starred: Scene | null;
+}> {
   async function read(sceneScope: string) {
     const key = await shapeHash(sceneScope, schema, content);
     signal.throwIfAborted();
@@ -86,7 +112,12 @@ export async function fetchScene(
   const rejected = Array.isArray(data.rejected)
     ? data.rejected.flatMap((s) => checkedScene(s, content.fields) ?? [])
     : [];
-  const cached = checkedScene(data.scene, content.fields);
+  const starred = checkedScene(data.starred, content.fields);
+  const liked = Array.isArray(data.liked)
+    ? data.liked.flatMap((s) => checkedScene(s, content.fields) ?? [])
+    : [];
+  const cached =
+    starred ?? checkedScene(data.scene, content.fields) ?? liked[0];
   let proposal = content.proposed;
   if (legacy) {
     // Old receipts automatically saved 4 for long rows or 6 for short cards.
@@ -120,13 +151,15 @@ export async function fetchScene(
         }
       }
   }
-  if (cached) return { key, spec: cached, rejected };
+  if (cached) return { key, spec: cached, rejected, liked, starred };
   const spec = compose(content, rejected, proposal);
-  if (!spec) return { key, spec: null, rejected };
+  if (!spec) return { key, spec: null, rejected, liked, starred };
   const saved = await request(path, "PUT", { scene: spec }, signal);
   return {
     key,
     spec: (record(saved) && checkedScene(saved.scene, content.fields)) || spec,
     rejected,
+    liked,
+    starred,
   };
 }

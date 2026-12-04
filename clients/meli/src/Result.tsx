@@ -238,7 +238,7 @@ export function Result({
       resetOn: place,
       reportNotice: view.reportNotice,
       position: view.position,
-      capabilities: { viewLabel: place.label },
+      capabilities: { viewLabel: place.tool, deck: true, pagination: true },
     },
   );
   const navigator = useRef(open);

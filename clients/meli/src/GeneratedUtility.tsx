@@ -175,7 +175,7 @@ export function GeneratedUtility({
         pagination: paged,
         deck: paged,
         controls: hasControls,
-        viewLabel: view.heading,
+        viewLabel: scope,
       },
       historyOwner:
         pagination?.trail?.groups[pagination.trail.active]?.id ??

@@ -10,6 +10,7 @@ import {
 import type { CanvasPosition } from "./navigation";
 import { flushSync } from "react-dom";
 import { fetchScene, type Request } from "./data";
+import type { Action } from "./Canvas";
 import type { ChoiceDeck } from "./choiceDeck";
 import { VisualHistory, type VisualRevision } from "./visualHistory";
 import {
@@ -21,6 +22,7 @@ import {
 } from "./problems";
 import {
   compose,
+  record,
   sceneSignature,
   type Content,
   type Data,
@@ -28,7 +30,8 @@ import {
 } from "./scene";
 import {
   feedbackName,
-  revise,
+  generationContext,
+  generatedScene,
   sceneEquals,
   type FeedbackAction,
   type UtilityCapabilities,
@@ -79,6 +82,8 @@ export function useGeneratedScene(
       key: string;
       signature: string;
       rejected: Scene[];
+      liked: Scene[];
+      starred: Scene | null;
     } | null>(null);
   useLayoutEffect(() => {
     if (history.checkShape(historyOwner, signature)) repaint();
@@ -89,6 +94,14 @@ export function useGeneratedScene(
   }, [history, historyOwner, rememberSearch, signature, saved, cached, start]);
   const spec = history.scene(historyOwner, cached);
   const activeRevision = history.selected(historyOwner);
+  const isStarred = !!(
+    spec &&
+    saved?.starred &&
+    sceneEquals(spec, saved.starred)
+  );
+  const isLiked = !!spec && !!saved?.liked.some((s) => sceneEquals(spec, s));
+  const isDisliked =
+    !!spec && !!saved?.rejected.some((s) => sceneEquals(spec, s));
   const [page, updatePage] = useState(position?.resultOffset ?? 0),
     [note, notify] = useState<MeliMessage>(""),
     [failure, explain] = useState<MeliMessage>(""),
@@ -228,36 +241,36 @@ export function useGeneratedScene(
       repaint();
     });
     try {
-      const next = revise(
-        "regenerate",
-        noteText,
-        spec,
-        model,
-        saved.rejected,
-        choices,
-        capabilities,
-      );
-      if (next.problem || !next.replacement) {
-        progress(
-          "error",
-          next.problem ??
-            "Every available layout has been tried. Try a different spacing or grouping.",
-        );
-        return;
-      }
-      progress("loading", "Saving your layout…");
-      await request(
-        "/meli/scenes/" + saved.key + "/feedback",
+      progress("loading", "Codex is designing your layout…");
+      const result = await request(
+        "/meli/scenes/" + saved.key + "/regenerate",
         "POST",
         {
+          requestId: revision.requestId,
+          provider: "codex",
           scene: spec,
-          action: "regenerate",
-          replacement: next.replacement,
+          instruction: noteText,
+          context: generationContext(model, choices, capabilities),
         },
         ctrl.signal,
       );
       if (ctrl.signal.aborted) return;
-      feedbackJob.current!.stored = next.replacement;
+      const next = generatedScene(
+        record(result) && result.scene,
+        spec,
+        model,
+        choices,
+        capabilities,
+        saved.rejected,
+      );
+      if (!next) {
+        progress(
+          "error",
+          "The proposed layout doesn’t fit this view. You can revise your request.",
+        );
+        return;
+      }
+      feedbackJob.current!.stored = next;
       // Persist immediately. Let the entry turn settle before revealing a fast
       // result. Reduced motion has no dwell.
       progress("loading", "Opening your layout…");
@@ -276,14 +289,27 @@ export function useGeneratedScene(
           ctrl.signal.addEventListener("abort", finish, { once: true });
         });
       if (ctrl.signal.aborted) return;
-      revision.scene = next.replacement;
+      revision.scene = next;
       revision.progress = undefined;
-      show(next.replacement);
+      show(saved.starred ?? saved.liked[0] ?? next);
       repaint();
     } catch (e) {
       if (!ctrl.signal.aborted) {
-        const error = problem(e, "Meli couldn’t save this layout.");
-        revision.retryable = true;
+        const status =
+          record(e) && typeof e.status === "number" ? e.status : undefined;
+        const error = problem(
+          e,
+          "Meli couldn’t reach Codex to generate this layout.",
+        );
+        revision.retryable =
+          status === undefined ||
+          status === 409 ||
+          status === 410 ||
+          status === 429 ||
+          status >= 500;
+        // An interrupted response can still have been generated and billed. A
+        // replay with the same ID can recover that result without another call.
+        if (status === 410) revision.requestId = crypto.randomUUID();
         progress("error", messageText(error));
         if (typeof error !== "string") reportNotice?.(error);
       }
@@ -296,23 +322,11 @@ export function useGeneratedScene(
     }
   }
 
-  async function submit(noteText: string) {
-    if (!command || !spec || !saved || pending.current) return;
-    if (command.action === "regenerate") return regenerate(noteText);
-    const { action } = command,
-      revision = revise(
-        action,
-        noteText,
-        spec,
-        model,
-        saved.rejected,
-        choices,
-        capabilities,
-      );
-    if (revision.problem) {
-      explain(revision.problem);
-      return;
-    }
+  async function vote(
+    action: "like" | "dislike" | "star" | "unstar",
+    reason = "",
+  ) {
+    if (!spec || !saved || pending.current) return;
     const ctrl = new AbortController();
     pending.current = ctrl;
     lock(true);
@@ -324,27 +338,30 @@ export function useGeneratedScene(
         {
           scene: spec,
           action,
-          ...(revision.replacement
-            ? { replacement: revision.replacement }
-            : {}),
+          ...(reason.trim() ? { reason: reason.trim() } : {}),
         },
         ctrl.signal,
       );
       if (ctrl.signal.aborted) return;
+      const other = (s: Scene) => !sceneEquals(s, spec);
+      const liked =
+        action === "dislike"
+          ? saved.liked.filter(other)
+          : action === "unstar"
+            ? saved.liked
+            : [spec, ...saved.liked.filter(other)];
       const rejected =
         action === "dislike"
-          ? [...saved.rejected, spec]
-          : action === "like"
-            ? saved.rejected.filter((s) => !sceneEquals(s, spec))
-            : saved.rejected;
-      save({ ...saved, rejected });
-      const next = revision.replacement ?? (action === "dislike" ? null : spec);
-      if (next) history.replace(historyOwner, next);
-      else history.clear(historyOwner);
-      show(next);
-      if (action !== "like") setPage(0);
-      closeCommand();
-      notify(action === "like" ? "Like saved." : "Dislike saved.");
+          ? [spec, ...saved.rejected.filter(other)]
+          : saved.rejected.filter(other);
+      const starred =
+        action === "star"
+          ? spec
+          : action === "unstar" || (action === "dislike" && isStarred)
+            ? null
+            : saved.starred;
+      save({ ...saved, liked, rejected, starred });
+      if (command) closeCommand();
     } catch (e) {
       if (!ctrl.signal.aborted)
         explain(problem(e, "Meli couldn’t save your visual preference."));
@@ -355,15 +372,36 @@ export function useGeneratedScene(
       }
     }
   }
-  const actions = (["like", "dislike", "regenerate"] as const).map(
+  async function submit(noteText: string) {
+    if (!command) return;
+    if (command.action === "regenerate") return regenerate(noteText);
+    return vote(command.action, noteText);
+  }
+  const disabled =
+    !enabled || !saved || !spec || busy || !!activeRevision?.progress;
+  const actions: Action[] = (["like", "dislike", "regenerate"] as const).map(
     (action) => ({
       label: feedbackName[action] + " visual",
       glyph: action,
-      disabled:
-        !enabled || !saved || !spec || busy || !!activeRevision?.progress,
+      disabled,
+      ...(action === "regenerate"
+        ? { description: "Generate a layout with Codex on Fleet" }
+        : { pressed: action === "like" ? isLiked : isDisliked }),
       invoke: () => begin(action),
     }),
   );
+  actions.push({
+    label: "Default layout",
+    glyph: "star",
+    pressed: isStarred,
+    disabled,
+    description: isStarred
+      ? "Remove this layout as your default"
+      : "Star and like this layout to use it by default",
+    invoke: () => {
+      void vote(isStarred ? "unstar" : "star");
+    },
+  });
   return {
     spec,
     cached,
@@ -403,6 +441,12 @@ export function useGeneratedScene(
           id: command.id,
           label: feedbackName[command.action],
           busy,
+          placeholder:
+            command.action === "regenerate"
+              ? "Describe the layout for Codex…"
+              : command.action === "like"
+                ? "What do you like? (optional)"
+                : "What could be better? (optional)",
           submit,
           cancel: closeCommand,
         }

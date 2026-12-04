@@ -1,0 +1,197 @@
+//go:build utcp
+
+package app
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/uptrace/bun"
+	"github.com/uptrace/bun/dialect/pgdialect"
+	"github.com/uptrace/bun/driver/pgdriver"
+	"github.com/znasllc-io/memql/component/auth"
+	"github.com/znasllc-io/memql/component/database/dbtest"
+	"github.com/znasllc-io/memql/component/identity/verifier"
+	"github.com/znasllc-io/memql/component/memql"
+	"github.com/znasllc-io/memql/core/airoute"
+	"github.com/znasllc-io/memql/core/common"
+)
+
+func settingsGenerationRequest() meliGenerationRequest {
+	return meliGenerationRequest{
+		RequestID: "7e370bef-0f8a-45fa-8ea9-5020054fa56d", Provider: "codex",
+		Instruction: "Give these settings a little more room to breathe, please.",
+		Scene:       contourScene{Version: 1, Kind: "collection", Accent: "fern", Fields: []string{"name", "section"}, Parts: []contourPart{{Type: "records", Fields: []string{"name", "section"}}}},
+		Context:     meliLayoutContext{View: "settings", Many: true, Choices: true, Deck: true, Pagination: true, Controls: true, Fields: []meliLayoutField{{Name: "name", Type: "string"}, {Name: "section", Type: "string", Groupable: true}}},
+	}
+}
+
+func settingsLayoutAnswer() meliLayoutAnswer {
+	return meliLayoutAnswer{Status: "apply", FieldOrder: []string{"name", "section"}, Parts: []contourPart{{Type: "summary", Fields: []string{"name", "section"}}}, GroupBy: "section", SectionGap: "wide", RowDensity: "normal", RowDividers: "none", ActionPlacement: "below"}
+}
+
+func TestMeliLayoutValidatesProviderOutput(t *testing.T) {
+	q := settingsGenerationRequest()
+	parse := func(d meliLayoutAnswer, prefs []contourPreference) (contourScene, string, error) {
+		t.Helper()
+		b, err := json.Marshal(d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return meliLayoutFromAnswer(q, string(b), prefs)
+	}
+	scene, reason, err := parse(settingsLayoutAnswer(), nil)
+	if err != nil || reason != "" || scene.Kind != q.Scene.Kind || scene.Accent != "fern" || scene.Parts[0].Type != "summary" {
+		t.Fatalf("valid redesign: %+v %q %v", scene, reason, err)
+	}
+	for label, edit := range map[string]func(*meliLayoutAnswer){
+		"unknown field":        func(d *meliLayoutAnswer) { d.FieldOrder = []string{"arbitrary"} },
+		"misapplied metric":    func(d *meliLayoutAnswer) { d.Parts[0].Type = "metrics" },
+		"moved fitted actions": func(d *meliLayoutAnswer) { d.ActionPlacement = "above" },
+		"made up group":        func(d *meliLayoutAnswer) { d.GroupBy = "name" },
+		"grid dividers":        func(d *meliLayoutAnswer) { d.RowDividers = "line" },
+	} {
+		t.Run(label, func(t *testing.T) {
+			d := settingsLayoutAnswer()
+			edit(&d)
+			if _, _, err := parse(d, nil); err == nil {
+				t.Fatal("inapplicable layout accepted")
+			}
+		})
+	}
+	raw, _ := json.Marshal(settingsLayoutAnswer())
+	withCSS := strings.Replace(string(raw), `"status":"apply"`, `"status":"apply","background":"red"`, 1)
+	if _, _, err := meliLayoutFromAnswer(q, withCSS, nil); err == nil {
+		t.Fatal("theme override accepted")
+	}
+	if _, reason, err := parse(settingsLayoutAnswer(), []contourPreference{{Scene: scene, Preference: -1}}); err != nil || reason == "" {
+		t.Fatal("regeneration repeated a disliked design")
+	}
+	d := settingsLayoutAnswer()
+	d.Parts = q.Scene.Parts
+	d.GroupBy = ""
+	d.SectionGap = "normal"
+	if _, reason, err := parse(d, nil); err != nil || reason == "" {
+		t.Fatal("explicit defaults counted as a new visual")
+	}
+	d.Status = "unsupported"
+	d.Explanation = "This view has no numeric fields for a chart."
+	if _, reason, err := parse(d, nil); err != nil || reason != d.Explanation {
+		t.Fatalf("unsupported reason: %q %v", reason, err)
+	}
+}
+
+func TestMeliLayoutFeedbackBudget(t *testing.T) {
+	prefs := []contourPreference{}
+	current := settingsGenerationRequest().Scene
+	for _, vote := range []int{1, -1} {
+		for i := 0; i < 8; i++ {
+			prefs = append(prefs, contourPreference{Scene: current, Preference: vote, Starred: vote == 1 && i == 0, Reasons: []string{"old", strings.Repeat("✨", 1000), strings.Repeat("✨", 1000)}})
+		}
+	}
+	ex := meliPromptExamples(prefs)
+	out, _ := json.Marshal(ex)
+	if len(out) > 6150 || !ex[0].Starred || ex[len(ex)-1].Preference != -1 || !strings.Contains(string(out), "✨") || strings.Contains(string(out), "old") {
+		t.Fatalf("budget lost recent feedback, star or negative examples, bytes=%d", len(out))
+	}
+}
+
+type meliLayoutTestProvider struct {
+	t        *testing.T
+	calls    int
+	resolves int
+	owner    string
+	offline  bool
+}
+
+func (p *meliLayoutTestProvider) ResolveFor(ctx context.Context, req airoute.ResolveRequest) (memql.ResolvedProvider, error) {
+	p.resolves++
+	if req.UserId != p.owner || req.PinnedBy != p.owner || req.ExplicitProvider != "app:codex" || !req.NoPaidProviders || req.Modality != airoute.ModalityStructured || req.Level != airoute.LevelFast || !req.Needs.Structured || req.Needs.MinContextTokens <= 0 {
+		p.t.Fatalf("unexpected inference routing: %+v", req)
+	}
+	if p.offline {
+		return memql.ResolvedProvider{}, errors.New("test worker offline")
+	}
+	return memql.ResolvedProvider{Client: p}, nil
+}
+func (p *meliLayoutTestProvider) CallChatStructured(ctx context.Context, messages []common.ChatMessage, schema common.StructuredSchema) (string, error) {
+	p.calls++
+	if !schema.Strict || !json.Valid(schema.Schema) || len(messages) != 2 || !strings.Contains(messages[1].Content, "room to breathe") || !strings.Contains(messages[1].Content, "Keep sections recognizable") || strings.Contains(messages[1].Content, p.owner) {
+		p.t.Fatal("request lost structured schema, original instruction, saved feedback, or included identity")
+	}
+	out, _ := json.Marshal(settingsLayoutAnswer())
+	return string(out), nil
+}
+
+func TestMeliLayoutGenerationRoute(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	reachable, err := dbtest.EnsureSchema(ctx)
+	if !reachable {
+		dbtest.Unreachable(t, "Meli layout generation", dbtest.DSN(), err)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool := sql.OpenDB(pgdriver.NewConnector(pgdriver.WithDSN(dbtest.DSN())))
+	defer pool.Close()
+	a := newAppWithDB(bun.NewDB(pool, pgdialect.New()), nil)
+	a.engine = &memql.MemQLEngine{}
+	owner := fmt.Sprintf("layout-test-%d", time.Now().UnixNano())
+	p := &meliLayoutTestProvider{t: t, owner: owner}
+	a.engine.SetAIResolver(p)
+	defer pool.Exec("DELETE FROM memql_contour_scenes WHERE owner_id=$1", owner)
+	defer pool.Exec("DELETE FROM memql_meli_scene_generations WHERE owner_id=$1", owner)
+	mux := http.NewServeMux()
+	a.registerMeliRoutes(mux)
+	key := "/meli/scenes/" + strings.Repeat("a", 64)
+	ctx = verifier.AttachToContext(ctx, &verifier.VerifiedClaims{UserId: owner, SessionId: "interactive", Class: verifier.ClassUser, Source: verifier.SourceJWT})
+	ctx = auth.ContextWithAccess(ctx, &auth.AccessContext{UserId: owner})
+	post := func(path string, input any, status int) []byte {
+		t.Helper()
+		payload, err := json.Marshal(input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := httptest.NewRequest("POST", key+path, bytes.NewReader(payload)).WithContext(ctx)
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		if w.Code != status {
+			t.Fatalf("%s: HTTP %d (want %d), %s", path, w.Code, status, w.Body.String())
+		}
+		return w.Body.Bytes()
+	}
+	q := settingsGenerationRequest()
+	post("/feedback", map[string]any{"action": "like", "scene": q.Scene, "reason": "Keep sections recognizable"}, 204)
+	post("/feedback", map[string]any{"action": "star", "scene": q.Scene}, 204)
+	p.offline = true
+	post("/regenerate", q, 503)
+	var attempts int
+	if err := pool.QueryRow("SELECT count(*) FROM memql_meli_scene_generations WHERE owner_id=$1", owner).Scan(&attempts); err != nil || attempts != 0 {
+		t.Fatalf("a missing provider spent quota: count=%d err=%v", attempts, err)
+	}
+	p.offline = false
+	first := post("/regenerate", q, 200)
+	var result struct {
+		Scene contourScene `json:"scene"`
+	}
+	if err := json.Unmarshal(first, &result); err != nil || len(result.Scene.Parts) != 1 || result.Scene.Parts[0].Type != "summary" {
+		t.Fatalf("wrong result: %s", first)
+	}
+	p.offline = true
+	if got := post("/regenerate", q, 200); !bytes.Equal(got, first) || p.calls != 1 || p.resolves != 2 {
+		t.Fatalf("replay issued an inference: calls=%d resolves=%d", p.calls, p.resolves)
+	}
+	q.Instruction = "reuse id with a different instruction"
+	post("/regenerate", q, 400)
+}

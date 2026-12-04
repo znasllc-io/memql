@@ -59,6 +59,8 @@ export interface Action {
   label: string;
   invoke: () => void;
   glyph?: string;
+  pressed?: boolean;
+  description?: string;
   emphasis?: "primary" | "secondary";
   circle?: boolean;
   currentStep?: boolean;
@@ -138,8 +140,6 @@ type Rect = { x: number; y: number; w: number; h: number };
 type HitAction = Action & {
   hiveGroup?: number;
   identity?: string;
-  description?: string;
-  pressed?: boolean;
   currentPage?: boolean;
   movingChoice?: boolean;
   reveal?: () => void;
@@ -1151,7 +1151,8 @@ function CanvasSurface({
             action.glyph ?? "",
             x + w / 2,
             at + h / 2,
-            action.disabled ? muted : fg,
+            action.disabled ? muted : action.pressed ? blue : fg,
+            action.pressed,
           );
         documentHit(
           {
@@ -2446,7 +2447,7 @@ function CanvasSurface({
       aria-pressed={a.pressed}
       aria-expanded={a.expanded}
       aria-haspopup={a.expanded === undefined ? undefined : "menu"}
-      title={a.controlGroup?.key === "deck-pages" && a.description ? a.label + " · " + a.description : a.label}
+      title={a.description && (a.controlGroup?.key === "deck-pages" || a.controlGroup?.key === "visual-feedback") ? a.label + " · " + a.description : a.label}
       style={{ ...rectStyle(a), ...(a.hiddenTarget || a.inertPointer ? { pointerEvents: "none" } : {}) }}
       disabled={a.disabled}
       onPointerEnter={(e) => {

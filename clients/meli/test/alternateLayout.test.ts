@@ -1,6 +1,6 @@
-import { describe, expect, it } from "vitest";
-import { checkedScene, contentOf, type Scene } from "../src/scene";
-import { choiceLayout, revise } from "../src/visualFeedback";
+import { expect, it } from "vitest";
+import { contentOf, type Scene } from "../src/scene";
+import { generatedScene, generationContext } from "../src/visualFeedback";
 
 const settings = contentOf([
   { name: "Follow device", category: "Appearance" },
@@ -13,51 +13,49 @@ const current: Scene = {
   accent: "blue",
   parts: [{ type: "summary", fields: settings.fields }],
 };
-const regenerate = (note: string, rejected: Scene[] = []) =>
-  revise("regenerate", note, current, settings, rejected, true, {
-    deck: true,
-    viewLabel: "Settings",
-  });
+const list: Scene = {
+  ...current,
+  parts: [{ type: "records", fields: settings.fields }],
+};
+const caps = {
+  deck: true,
+  pagination: true,
+  controls: true,
+  viewLabel: "Settings",
+};
 
-describe("delegating layout choice to Meli", () => {
-  it.each([
-    "just select a different view for settings please",
-    "Can you pick another layout for me?",
-    "Could you show me something different?",
-    "Try something else",
-    "You decide",
-    "Choose for me",
-    "Please",
-  ])("chooses an applicable alternative for %s", (note) => {
-    const { replacement } = regenerate(note);
-    expect(checkedScene(replacement, settings.fields)).toEqual(replacement);
-    expect(choiceLayout(replacement!)).toBe("stack");
-    expect(replacement?.accent).toBe(current.accent);
+it("describes permissible structure to the provider without sending record values", () => {
+  const context = generationContext(settings, true, caps);
+  expect(context).toMatchObject({
+    view: "Settings",
+    many: true,
+    choices: true,
+    fields: [
+      { name: "name", type: "string", groupable: false },
+      { name: "category", type: "string", groupable: true },
+    ],
   });
+  expect(JSON.stringify(context)).not.toMatch(
+    /Workspace|Follow device|Appearance/,
+  );
+});
 
-  it("honors additional instructions and avoids disliked alternatives", () => {
-    const first = regenerate("another view").replacement!;
-    const next = regenerate("another view", [first]).replacement!;
-    expect(next).toBeDefined();
-    expect(next).not.toEqual(first);
-    expect(next).not.toEqual(current);
-    expect(regenerate("another layout with compact rows").replacement?.layout?.rowDensity).toBe("compact");
-    expect(regenerate("another layout with red text").problem).toMatch(/palette/);
-  });
-
-  it("uses an alternative that fits the scene when all eight sections are occupied", () => {
-    const full: Scene = {
-      ...current,
-      parts: Array.from({ length: 8 }, () => ({ type: "status", fields: settings.fields })),
-    };
-    const next = revise("regenerate", "try another view", full, settings, [], true).replacement;
-    expect(next).toBeDefined();
-    expect(checkedScene(next, settings.fields)).toEqual(next);
-  });
-
-  it("keeps a named request in the current view", () => {
-    expect(regenerate("choose another view for the settings").replacement).toBeDefined();
-    expect(regenerate("choose another view for payroll").replacement).toBeUndefined();
-    expect(regenerate("choose a different app").replacement).toBeUndefined();
-  });
+it("accepts structured output and rejects unavailable fields, theme overrides and unfit controls", () => {
+  const accept = (s: unknown) =>
+    generatedScene(s, current, settings, true, caps);
+  expect(accept(list)).toEqual(list);
+  for (const candidate of [
+    current,
+    { ...list, fields: ["salary"] },
+    { ...list, accent: "amber" },
+    { ...list, layout: { groupBy: "name" } },
+    { ...list, layout: { style: "anything" } },
+    { ...list, layout: { actionPlacement: "above" } },
+    { ...list, layout: { pageSize: 36 } },
+    { ...list, parts: [{ type: "metrics", fields: ["name"] }] },
+  ])
+    expect(accept(candidate)).toBeNull();
+  expect(
+    generatedScene(list, current, settings, true, caps, [list]),
+  ).toBeNull();
 });

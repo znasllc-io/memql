@@ -6,10 +6,12 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -40,6 +42,7 @@ func TestContourSceneIsolationAndFeedback(t *testing.T) {
 	app.registerMeliRoutes(mux)
 	owner := fmt.Sprintf("scene-test-%d", time.Now().UnixNano())
 	defer pool.Exec("DELETE FROM memql_contour_scenes WHERE owner_id=$1", owner)
+	defer pool.Exec("DELETE FROM memql_meli_scene_generations WHERE owner_id=$1", owner)
 	key := "/meli/scenes/" + strings.Repeat("a", 64)
 	claims := verifier.VerifiedClaims{UserId: owner, SessionId: "interactive", Class: verifier.ClassUser, Source: verifier.SourceJWT}
 	scene := `"scene":{"version":1,"kind":"collection","fields":["name"],"accent":"fern","parts":[{"type":"records","fields":["name"]}]}`
@@ -81,21 +84,88 @@ func TestContourSceneIsolationAndFeedback(t *testing.T) {
 	if state["scene"] != nil || len(state["rejected"].([]any)) != 1 {
 		t.Fatalf("stale registration replaced feedback: %v", state)
 	}
-	// A previously liked view can be replaced independently of its like.
-	replacement := `{"version":1,"kind":"collection","fields":["name"],"accent":"fern","parts":[{"type":"diagram","fields":["name"]}],"layout":{"groupBy":"name","sectionGap":"wide","rowDensity":"compact","actionPlacement":"above","rowDividers":"line","pageSize":3}}`
-	req("POST", key+"/feedback", "{"+scene+`,"action":"like"}`, claims, 204)
-	req("POST", key+"/feedback", "{"+scene+`,"action":"regenerate","replacement":`+replacement+"}", claims, 204)
-	current := req("GET", key, "", claims, 200)["scene"].(map[string]any)
-	layout := current["layout"].(map[string]any)
-	if layout["sectionGap"] != "wide" || layout["pageSize"] != float64(3) || layout["actionPlacement"] != "above" || layout["rowDividers"] != "line" {
-		t.Fatalf("regeneration did not select layout: %v", current)
+	// Store feedback notes and an explicit default, then generate a different layout.
+	// Revisiting prefers the star even after another design has been generated or liked.
+	replacement := `{"version":1,"kind":"collection","fields":["name"],"accent":"fern","parts":[{"type":"records","fields":["name"]}],"layout":{"sectionGap":"wide","rowDensity":"compact","actionPlacement":"below","rowDividers":"line","pageSize":3}}`
+	req("POST", key+"/feedback", "{"+scene+`,"action":"like","reason":"The short rows are easy to read"}`, claims, 204)
+	req("POST", key+"/feedback", "{"+scene+`,"action":"star"}`, claims, 204)
+	var original, next contourScene
+	if err := json.Unmarshal([]byte(strings.TrimPrefix(scene, `"scene":`)), &original); err != nil {
+		t.Fatal(err)
 	}
-	req("POST", key+"/feedback", `{"scene":`+replacement+`,"action":"dislike","replacement":`+strings.TrimPrefix(scene, `"scene":`)+"}", claims, 204)
-	req("POST", key+"/feedback", "{"+scene+`,"action":"regenerate","replacement":`+replacement+"}", claims, 409)
-	if result := req("GET", key, "", claims, 200); len(result["rejected"].([]any)) != 1 || result["scene"].(map[string]any)["layout"] != nil {
-		t.Fatalf("failed feedback changed saved state: %v", result)
+	if err := json.Unmarshal([]byte(replacement), &next); err != nil {
+		t.Fatal(err)
 	}
-	req("POST", key+"/feedback", "{"+scene+`,"action":"regenerate","replacement":`+strings.Replace(replacement, `"groupBy":"name"`, `"groupBy":"unknown"`, 1)+"}", claims, 400)
+	scope := contourDigest([]byte("{}"))
+	shape := strings.Repeat("a", 64)
+	uuid := "be878b6c-7150-11ed-9195-0800200c9a66"
+	hash := contourDigest([]byte("my instruction"))
+	if got, _, err := claimContourGeneration(ctx, pool, owner, scope, shape, uuid, hash); got != nil || err != nil {
+		t.Fatalf("new claim: %+v %v", got, err)
+	}
+	if _, err := lookupContourGeneration(ctx, pool, owner, scope, shape, uuid, hash); !errors.Is(err, errContourGenerationPending) {
+		t.Fatalf("duplicate pending: %v", err)
+	}
+	if _, err := lookupContourGeneration(ctx, pool, owner, scope, "other-shape", uuid, hash); !errors.Is(err, errContourGenerationConflict) {
+		t.Fatalf("reused key: %v", err)
+	}
+	if err := finishContourGeneration(ctx, pool, owner, scope, shape, uuid, hash, original, next); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, err := claimContourGeneration(ctx, pool, owner, scope, shape, uuid, hash); err != nil || got == nil || got.Layout.RowDensity != "compact" {
+		t.Fatalf("lost result on replay: %+v %v", got, err)
+	}
+	req("POST", key+"/feedback", `{"scene":`+replacement+`,"action":"like","reason":"Better spacing"}`, claims, 204)
+	state = req("GET", key, "", claims, 200)
+	if state["starred"].(map[string]any)["layout"] != nil || state["scene"].(map[string]any)["layout"] != nil || len(state["liked"].([]any)) != 2 {
+		t.Fatalf("generation or vote displaced default: %v", state)
+	}
+	prefs, err := readContourPreferences(ctx, pool, owner, scope, shape)
+	if err != nil || len(prefs) != 2 || !prefs[0].Starred || len(prefs[0].Reasons) != 1 || prefs[0].Reasons[0] != "The short rows are easy to read" {
+		t.Fatalf("missing liked reasoning in model context: %+v %v", prefs, err)
+	}
+	private, err := readContourPreferences(ctx, pool, owner, "different-account", shape)
+	if err != nil || len(private) != 0 {
+		t.Fatalf("scope leaked: %+v %v", private, err)
+	}
+	req("POST", key+"/feedback", `{"scene":`+replacement+`,"action":"star"}`, claims, 204)
+	req("POST", key+"/feedback", "{"+scene+`,"action":"unstar"}`, claims, 204)
+	state = req("GET", key, "", claims, 200)
+	if state["starred"].(map[string]any)["layout"] == nil {
+		t.Fatal("stale unstar cleared new default")
+	}
+	req("POST", key+"/feedback", `{"scene":`+replacement+`,"action":"dislike","reason":"Too crowded"}`, claims, 204)
+	state = req("GET", key, "", claims, 200)
+	if state["starred"] != nil || len(state["liked"].([]any)) != 1 || len(state["rejected"].([]any)) != 1 || state["scene"].(map[string]any)["layout"] != nil {
+		t.Fatalf("dislike failed: %v", state)
+	}
+	prefs, err = readContourPreferences(ctx, pool, owner, scope, shape)
+	if err != nil || prefs[1].Reasons[0] != "Too crowded" || len(prefs[1].Reasons) != 1 {
+		t.Fatalf("obsolete likes: %+v %v", prefs, err)
+	}
+	// Disliking a proposed view while Codex is working must win against the
+	// completion. Its transaction also rolls back the candidate's replay receipt.
+	racedID := "be878b6c-7150-11ed-9195-0800200c9a67"
+	if _, _, err = claimContourGeneration(ctx, pool, owner, scope, shape, racedID, hash); err != nil {
+		t.Fatal(err)
+	}
+	if err = finishContourGeneration(ctx, pool, owner, scope, shape, racedID, hash, original, next); !errors.Is(err, errContourRejected) {
+		t.Fatalf("rejected candidate accepted: %v", err)
+	}
+	if _, err = lookupContourGeneration(ctx, pool, owner, scope, shape, racedID, hash); !errors.Is(err, errContourGenerationPending) {
+		t.Fatalf("rollback leaked a completed receipt: %v", err)
+	}
+	if err = failContourGeneration(ctx, pool, owner, scope, shape, racedID, hash); err != nil {
+		t.Fatal(err)
+	}
+	req("POST", key+"/feedback", `{"scene":`+replacement+`,"action":"star"}`, claims, 204)
+	req("POST", key+"/feedback", `{"scene":`+replacement+`,"action":"unstar"}`, claims, 204)
+	state = req("GET", key, "", claims, 200)
+	if state["starred"] != nil || len(state["liked"].([]any)) != 2 || len(state["rejected"].([]any)) != 0 {
+		t.Fatalf("star did not like: %v", state)
+	}
+	req("POST", key+"/feedback", "{"+scene+`,"action":"regenerate","replacement":`+replacement+"}", claims, 400)
+	req("POST", key+"/feedback", "{"+scene+`,"action":"like","reason":"`+strings.Repeat("a", 1001)+`"}`, claims, 400)
 	req("PUT", key, strings.ReplaceAll("{"+scene+"}", "name", "credential"), claims, 400)
 	other = claims
 	other.Class = verifier.ClassAppSession
@@ -127,5 +197,67 @@ func TestContourGeneratedLayoutBounds(t *testing.T) {
 		if got != tc.want {
 			t.Errorf("layout %s: accepted = %t, want %t", tc.layout, got, tc.want)
 		}
+	}
+}
+
+func TestContourGenerationQuotaAndRetry(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	reachable, err := dbtest.EnsureSchema(ctx)
+	if !reachable {
+		dbtest.Unreachable(t, "canvas regeneration budget", dbtest.DSN(), err)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool := sql.OpenDB(pgdriver.NewConnector(pgdriver.WithDSN(dbtest.DSN())))
+	defer pool.Close()
+	owner := fmt.Sprintf("quota-test-%d", time.Now().UnixNano())
+	defer pool.Exec("DELETE FROM memql_meli_scene_generations WHERE owner_id=$1", owner)
+	defer pool.Exec("DELETE FROM memql_contour_scenes WHERE owner_id=$1", owner)
+	id := func(i int) string { return fmt.Sprintf("48919b1c-76a6-4c40-8742-%012d", i) }
+	// Make one slot fail after dispatch. Replaying it cannot trigger inference
+	// again; an explicit new attempt uses a new UUID and another daily slot.
+	hash := contourDigest([]byte("same input"))
+	_, reset, err := claimContourGeneration(ctx, pool, owner, "one", "shape-a", id(1), hash)
+	if err != nil || reset.UTC().Hour() != 0 {
+		t.Fatalf("first request: %v %v", reset, err)
+	}
+	if err = failContourGeneration(ctx, pool, owner, "one", "shape-a", id(1), hash); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = claimContourGeneration(ctx, pool, owner, "one", "shape-a", id(1), hash); !errors.Is(err, errContourGenerationFailed) {
+		t.Fatalf("failed replay: %v", err)
+	}
+	var wg sync.WaitGroup
+	results := make(chan error, 18)
+	for i := 2; i < 20; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			_, _, err := claimContourGeneration(ctx, pool, owner, fmt.Sprintf("scope-%d", i%3), fmt.Sprintf("shape-%d", i%2), id(i), hash)
+			results <- err
+		}(i)
+	}
+	wg.Wait()
+	close(results)
+	allowed := 1
+	for err := range results {
+		if err == nil {
+			allowed++
+			continue
+		}
+		if !errors.Is(err, errContourDailyLimit) {
+			t.Fatal(err)
+		}
+	}
+	if allowed != contourDailyLimit {
+		t.Fatalf("allowed %d in one UTC day", allowed)
+	}
+	if _, err = pool.ExecContext(ctx, `UPDATE memql_meli_scene_generations SET started_at=started_at-interval '1 day' WHERE owner_id=$1`, owner); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = claimContourGeneration(ctx, pool, owner, "one", "shape-a", id(30), hash); err != nil {
+		t.Fatalf("yesterday's requests blocked today: %v", err)
 	}
 }

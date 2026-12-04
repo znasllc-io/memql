@@ -3,7 +3,8 @@ import { webcrypto } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GeneratedUtility, type UtilityItem } from "../src/GeneratedUtility";
 import type { CanvasView } from "../src/Canvas";
-import { contentOf, shapeHash, type Scene } from "../src/scene";
+import { InputHint } from "../src/problems";
+import { contentOf, sceneKey, shapeHash, type Scene } from "../src/scene";
 
 let surface: CanvasView;
 vi.mock("../src/Canvas", () => ({
@@ -45,29 +46,58 @@ function layout() {
 function scenes() {
   const current = new Map<string, Scene>();
   const rejected = new Map<string, Scene[]>();
+  const liked = new Map<string, Scene[]>();
+  const starred = new Map<string, Scene>();
+  const design = vi.fn(async (scene: Scene): Promise<Scene> => ({
+    ...scene,
+    parts: [
+      {
+        type: scene.parts?.[0]?.type === "records" ? "summary" : "records",
+        fields: scene.fields,
+      },
+    ],
+  }));
   const request = vi.fn(
     async (path: string, method = "GET", body?: unknown) => {
-      const pref = body as {
-          scene: Scene;
-          replacement?: Scene;
-          action?: string;
-        },
-        key = path.replace(/\/feedback$/, "");
+      const pref = body as { scene: Scene; action?: string; reason?: string };
+      const key = path.replace(/\/(feedback|regenerate)$/, "");
       if (method === "GET")
         return {
-          scene: current.get(key) ?? null,
+          scene:
+            starred.get(key) ?? liked.get(key)?.[0] ?? current.get(key) ?? null,
           rejected: rejected.get(key) ?? [],
+          liked: liked.get(key) ?? [],
+          starred: starred.get(key) ?? null,
         };
+      if (path.endsWith("/regenerate")) {
+        const next = await design(pref.scene);
+        current.set(key, next);
+        return { scene: next };
+      }
       if (method === "PUT") current.set(key, pref.scene);
-      else if (method === "POST") {
-        if (pref.action === "dislike")
-          rejected.set(key, [...(rejected.get(key) ?? []), pref.scene]);
-        current.set(key, pref.replacement ?? pref.scene);
+      if (method === "POST") {
+        const others = (s: Scene) => sceneKey(s) !== sceneKey(pref.scene);
+        if (pref.action === "like" || pref.action === "star")
+          liked.set(key, [
+            pref.scene,
+            ...(liked.get(key) ?? []).filter(others),
+          ]);
+        if (pref.action === "star") starred.set(key, pref.scene);
+        if (pref.action === "unstar") starred.delete(key);
+        if (pref.action === "dislike") {
+          liked.set(key, (liked.get(key) ?? []).filter(others));
+          if (starred.has(key) && !others(starred.get(key)!))
+            starred.delete(key);
+          rejected.set(key, [
+            pref.scene,
+            ...(rejected.get(key) ?? []).filter(others),
+          ]);
+        }
       }
       return null;
     },
   );
-  return { request, current, rejected };
+  return { request, current, rejected, liked, starred, design };
 }
 const items = (): UtilityItem[] => [
   {
@@ -188,45 +218,63 @@ describe("generated utility views", () => {
     expect(surface.deck!.trail!.groups).toHaveLength(2);
     expect(layout()).not.toBe(original);
     expect(surface.message).toBeUndefined();
-    expect(JSON.stringify(saved.request.mock.calls)).not.toContain(note);
+    expect(
+      saved.request.mock.calls.filter(([path]) =>
+        path.endsWith("/regenerate"),
+      )[0]?.[2],
+    ).toMatchObject({
+      provider: "codex",
+      instruction: note,
+      requestId: expect.any(String),
+    });
   });
 
-  it("keeps an unsuccessful save in its revision and retries it without adding another stop", async () => {
-    const saved = scenes();
-    let fail = true;
-    const request = async (path: string, method = "GET", body?: unknown) => {
-      if (method === "POST" && fail) throw new TypeError("unavailable");
-      return saved.request(path, method, body);
-    };
-    render(
-      <GeneratedUtility
-        scope="settings"
-        items={items()}
-        schema={schema}
-        view={view}
-        request={request}
-      />,
-    );
-    await waitFor(() =>
-      expect(surface.feedbackActions![2]?.disabled).toBe(false),
-    );
-    act(() => surface.feedbackActions![2]!.invoke());
-    await act(async () => surface.command!.submit("use a vertical list"));
-    expect(surface.deck!.progress).toMatchObject({ state: "error" });
-    const id = surface.deck!.progress!.id;
-    expect(surface.deck!.notice).toBeUndefined();
-    expect(surface.deck!.trail!.groups).toHaveLength(2);
-    fail = false;
-    act(() =>
-      surface
-        .deck!.controls.find((action) => action.label === "Try again")!
-        .invoke(),
-    );
-    expect(surface.deck!.progress).toMatchObject({ state: "loading", id });
-    await waitFor(() => expect(surface.deck!.progress).toBeUndefined());
-    expect(layout()).toBe("stack");
-    expect(surface.deck!.trail!.groups).toHaveLength(2);
-  });
+  it.each([undefined, 409, 503, 410])(
+    "keeps a failed revision and safely retries its request (%s)",
+    async (status) => {
+      const saved = scenes();
+      let fail = true;
+      const ids: string[] = [];
+      const request = async (path: string, method = "GET", body?: unknown) => {
+        if (path.endsWith("/regenerate")) {
+          ids.push((body as { requestId: string }).requestId);
+          if (fail)
+            throw Object.assign(new TypeError("unavailable"), { status });
+        }
+        return saved.request(path, method, body);
+      };
+      render(
+        <GeneratedUtility
+          scope="settings"
+          items={items()}
+          schema={schema}
+          view={view}
+          request={request}
+        />,
+      );
+      await waitFor(() =>
+        expect(surface.feedbackActions![2]?.disabled).toBe(false),
+      );
+      act(() => surface.feedbackActions![2]!.invoke());
+      await act(async () => surface.command!.submit("use a vertical list"));
+      expect(surface.deck!.progress).toMatchObject({ state: "error" });
+      const id = surface.deck!.progress!.id;
+      expect(surface.deck!.notice).toBeUndefined();
+      expect(surface.deck!.trail!.groups).toHaveLength(2);
+      fail = false;
+      act(() =>
+        surface
+          .deck!.controls.find((action) => action.label === "Try again")!
+          .invoke(),
+      );
+      expect(surface.deck!.progress).toMatchObject({ state: "loading", id });
+      await waitFor(() => expect(surface.deck!.progress).toBeUndefined());
+      expect(layout()).toBe("stack");
+      expect(ids).toHaveLength(2);
+      expect(ids[0] === ids[1]).toBe(status !== 410);
+      expect(surface.deck!.trail!.groups).toHaveLength(2);
+    },
+  );
 
   it("completes a layout for one search without replacing a different search the user returned to", async () => {
     const saved = scenes();
@@ -320,108 +368,52 @@ describe("generated utility views", () => {
     });
   });
 
-  it("uses an annotated feedback command to regenerate, persists a rejected choice, and restores the replacement", async () => {
-    const { request } = scenes(),
-      rows = items();
-    const props = { scope: "settings", items: rows, request, schema, view };
-    const { unmount } = render(<GeneratedUtility {...props} />);
-    await waitFor(() =>
-      expect(surface.feedbackActions![2]?.disabled).toBe(false),
-    );
-    const action = (label: string) =>
-      surface.feedbackActions!.find((a) => a.label === label)!.invoke();
-    act(() => action("Dislike visual"));
-    expect(surface.command?.label).toBe("Dislike");
-    expect(request.mock.calls.some(([, method]) => method === "POST")).toBe(
-      false,
-    );
-    await act(async () => surface.command!.submit("group by nonexistent"));
-    expect(surface.message).toMatch(/no groupable field/i);
-    expect(layout()).toBe("grid");
-    await act(async () =>
-      surface.command!.submit("use a vertical list and compact rows"),
-    );
-    expect(
-      request.mock.calls.filter(([, method]) => method === "POST"),
-    ).toHaveLength(1);
-    expect(layout()).toBe("stack");
-    expect(choices().find((c) => c.id === "two")?.selected).toBe(true);
-    expect(surface.deck?.choices.density).toBe("compact");
-    unmount();
-    render(
-      <GeneratedUtility
-        {...props}
-        items={[...rows].reverse()}
-        receiptId="another"
-      />,
-    );
-    await waitFor(() =>
-      expect(surface.feedbackActions![2]?.disabled).toBe(false),
-    );
-    expect(layout()).toBe("stack");
-    const gets = request.mock.calls.filter(([, m]) => m === "GET");
-    expect(
-      gets
-        .slice(0, 2)
-        .map(([key]) => key)
-        .sort(),
-    ).toEqual(
-      gets
-        .slice(2)
-        .map(([key]) => key)
-        .sort(),
-    );
-    act(() => action("Like visual"));
-    act(() => surface.command!.cancel());
-    expect(request.mock.calls.filter(([, m]) => m === "POST")).toHaveLength(1);
+  it("stars a layout with one click, saves a like reason verbatim and reuses the default after further generation", async () => {
+    const { request, design } = scenes();
+    const props = { scope: "settings", items: items(), request, schema, view };
+    const first = render(<GeneratedUtility {...props} />);
+    const button = (label: string) =>
+      surface.feedbackActions!.find((action) => action.label === label)!;
+    await waitFor(() => expect(button("Default layout").disabled).toBe(false));
+    const original = layout();
+    act(() => button("Default layout").invoke());
+    await waitFor(() => expect(button("Default layout").pressed).toBe(true));
+    expect(button("Like visual").pressed).toBe(true);
     expect(surface.command).toBeUndefined();
-  });
-  it("accepts plain vote reasons and applies supported instructions in a vote without persisting the prose", async () => {
-    const { request } = scenes();
-    render(
-      <GeneratedUtility
-        scope="settings"
-        items={items()}
-        request={request}
-        schema={schema}
-        view={view}
-      />,
-    );
-    await waitFor(() =>
-      expect(surface.feedbackActions![0]!.disabled).toBe(false),
-    );
-    const begin = (index: number) =>
-      act(() => surface.feedbackActions![index]!.invoke());
-    const votes = () =>
-      request.mock.calls.filter(([, method]) => method === "POST");
-    begin(0);
-    await act(async () => surface.command!.submit("The grid is easy to scan"));
-    expect(surface.message).toBe("Like saved.");
-    expect(votes()[0]![2]).toMatchObject({ action: "like" });
-    expect(votes()[0]![2]).not.toHaveProperty("replacement");
-    begin(1);
-    await act(async () => surface.command!.submit("use a pie chart"));
-    expect(surface.command?.label).toBe("Dislike");
-    expect(votes()).toHaveLength(1);
-    await act(async () => surface.command!.submit("too crowded"));
-    expect(surface.message).toBe("Dislike saved.");
-    expect(layout()).toBe("stack");
-    begin(0);
-    await act(async () =>
-      surface.command!.submit("nice to read, more spacing"),
-    );
-    expect(votes()[2]![2]).toMatchObject({
+    act(() => button("Like visual").invoke());
+    const reason = "I like seeing my theme choices side by side";
+    await act(async () => surface.command!.submit(reason));
+    expect(request.mock.calls.at(-1)?.[2]).toMatchObject({
       action: "like",
-      replacement: { layout: { sectionGap: "wide" } },
+      reason,
     });
-    expect(JSON.stringify(votes())).not.toMatch(
-      /easy to scan|too crowded|nice to read/,
+    expect(design).not.toHaveBeenCalled();
+    act(() => button("Regenerate visual").invoke());
+    await act(async () =>
+      surface.command!.submit("just come up with something different"),
     );
-    begin(2);
-    await act(async () => surface.command!.submit("easy to scan"));
-    expect(surface.command).toBeUndefined();
-    expect(surface.deck?.progress?.state).toBe("error");
-    expect(votes()).toHaveLength(3);
+    expect(layout()).not.toBe(original);
+    expect(button("Default layout").pressed).toBe(false);
+    expect(design).toHaveBeenCalledOnce();
+    first.unmount();
+    render(<GeneratedUtility {...props} />);
+    await waitFor(() => expect(button("Default layout").pressed).toBe(true));
+    expect(layout()).toBe(original);
+    expect(design).toHaveBeenCalledOnce();
+    act(() => button("Default layout").invoke());
+    await waitFor(() => expect(button("Default layout").pressed).toBe(false));
+    expect(button("Like visual").pressed).toBe(true);
+    act(() => button("Dislike visual").invoke());
+    await act(async () =>
+      surface.command!.submit("the grouping feels cramped to me"),
+    );
+    expect(request.mock.calls.at(-1)?.[2]).toMatchObject({
+      action: "dislike",
+      reason: "the grouping feels cramped to me",
+    });
+    expect(button("Like visual").pressed).toBe(false);
+    expect(button("Dislike visual").pressed).toBe(true);
+    expect(design).toHaveBeenCalledOnce();
   });
   it("keeps declared section labels when only one category is authorized or matched", async () => {
     const { request } = scenes();
@@ -514,6 +506,7 @@ describe("generated utility views", () => {
       ["Like visual", true],
       ["Dislike visual", true],
       ["Regenerate visual", true],
+      ["Default layout", true],
     ]);
     expect(request).not.toHaveBeenCalled();
     rerender(ui(options));
@@ -537,12 +530,12 @@ describe("generated utility views", () => {
       "PUT",
     ]);
     rerender(ui([]));
-    expect(surface.feedbackActions).toHaveLength(3);
+    expect(surface.feedbackActions).toHaveLength(4);
     expect(surface.feedbackActions!.every((a) => a.disabled)).toBe(true);
     expect(choices()).toEqual([]);
   });
   it("uses one choice deck, honors measured offsets for semantic input, and preserves live controls without creating receipt sections", async () => {
-    const { request } = scenes(),
+    const { request, design } = scenes(),
       options = Array.from({ length: 60 }, (_, i) => ({
         id: "opt-" + i,
         data: { name: "Option " + i },
@@ -607,6 +600,16 @@ describe("generated utility views", () => {
     surface.deck!.onPages!([0, 10, 17, 27, 37, 47, 57], 2);
     expect(register.mock.calls.at(-1)![0]!("previous", 4)).toBe(true);
     expect(selectStart).toHaveBeenLastCalledWith(16, { origin: 17, limit: 4 });
+    design.mockRejectedValueOnce(
+      Object.assign(new InputHint("Work controls stay below the choices."), {
+        status: 422,
+      }),
+    );
+    design.mockImplementationOnce(async (s) => ({
+      ...s,
+      parts: [{ type: "records", fields: s.fields }],
+      layout: { ...s.layout, pageSize: 3, rowDividers: "line" },
+    }));
     act(() => surface.feedbackActions![2]!.invoke());
     await act(async () =>
       surface.command!.submit("put actions above the choices"),
@@ -630,9 +633,9 @@ describe("generated utility views", () => {
       surface.deck?.choices.items.find((c) => c.id === "opt-7")?.selected,
     ).toBe(true);
     expect(surface.context).toBe("neutral");
-    const post = request.mock.calls.find(([, m]) => m === "POST")?.[2];
+    const post = request.mock.calls.filter(([, m]) => m === "POST").at(-1)?.[2];
     expect(post).toMatchObject({
-      replacement: { layout: { pageSize: 3, rowDividers: "line" } },
+      instruction: "show 3 per page and show dividers",
     });
     expect(JSON.stringify(post)).not.toMatch(
       /opt-7|Option 7|Save|Cancel|invoke/,
@@ -698,7 +701,7 @@ describe("generated utility views", () => {
     expect(surface.deck!.fitKey).not.toBe(revised);
   });
   it("ignores a previous search's measurements until the current fit arrives and keeps a visible staged choice during reflow", async () => {
-    const { request } = scenes(),
+    const { request, design } = scenes(),
       selectStart = vi.fn(),
       register = vi.fn();
     const items = Array.from({ length: 50 }, (_, i) => ({
@@ -733,11 +736,15 @@ describe("generated utility views", () => {
     expect(register.mock.calls.at(-1)![0]!("next")).toBe(true);
     expect(selectStart).toHaveBeenLastCalledWith(12);
     act(() => surface.feedbackActions![2]!.invoke());
+    design.mockImplementationOnce(async (s) => ({
+      ...s,
+      layout: { ...s.layout, pageSize: 3 },
+    }));
     await act(async () => surface.command!.submit("3 apps per page"));
     expect(selectStart).toHaveBeenLastCalledWith(9, {});
   });
   it("reuses a legacy visual while allowing measured capacity and preserves an explicitly saved six on remount", async () => {
-    const { request, current } = scenes(),
+    const { request, current, design } = scenes(),
       options = items();
     const shape = contentOf(
       options.map((item) => item.data),
@@ -775,6 +782,10 @@ describe("generated utility views", () => {
       dividers: "line",
     });
     act(() => surface.feedbackActions![2]!.invoke());
+    design.mockImplementationOnce(async (s) => ({
+      ...s,
+      layout: { ...s.layout, pageSize: 6 },
+    }));
     await act(async () => surface.command!.submit("show 6 per page"));
     expect(surface.deck?.limit).toBe(6);
     expect(current.get(oldKey)).toEqual(old);
@@ -831,9 +842,9 @@ describe("generated utility views", () => {
     );
     act(() => surface.feedbackActions![2]!.invoke());
     await act(async () => surface.command!.submit("use a list"));
-    expect(surface.deck?.progress?.message).toMatch(/previously disliked/);
+    expect(surface.deck?.progress?.message).toMatch(/doesn’t fit this view/);
     expect(request.mock.calls.some(([, method]) => method === "POST")).toBe(
-      false,
+      true,
     );
     second.unmount();
     // A genuine later selection in the new scope takes precedence.
@@ -845,10 +856,10 @@ describe("generated utility views", () => {
     expect(surface.deck?.choices.layout).toBe("stack");
     act(() => surface.feedbackActions![0]!.invoke());
     await act(async () => surface.command!.submit("list"));
-    expect(surface.message).toBe("Like saved.");
+    expect(surface.feedbackActions![0]?.pressed).toBe(true);
     expect(
       request.mock.calls.filter(([, method]) => method === "POST"),
-    ).toHaveLength(1);
+    ).toHaveLength(2);
   });
   it("preserves the local search command, receipt anchors and the distinct utility schema scopes", async () => {
     const { request } = scenes(),

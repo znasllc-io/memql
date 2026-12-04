@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/znasllc-io/memql/component/identity/verifier"
 )
@@ -91,20 +92,21 @@ func (a *App) registerMeliRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /meli/suggestions/{id}/{action}", a.meliSuggestions)
 	mux.HandleFunc("GET /meli/apps", a.meliApps)
 	mux.HandleFunc("POST /meli/investigations", a.contourInvestigation)
+	mux.HandleFunc("POST /meli/scenes/{shape}/regenerate", a.regenerateMeliScene)
 	mux.HandleFunc("GET /meli/scenes/{shape}", a.contourSceneRequest)
 	mux.HandleFunc("PUT /meli/scenes/{shape}", a.contourSceneRequest)
 	mux.HandleFunc("POST /meli/scenes/{shape}/feedback", a.contourSceneRequest)
 }
 
-func (a *App) contourSceneRequest(w http.ResponseWriter, r *http.Request) {
+func contourIdentity(w http.ResponseWriter, r *http.Request) (owner, scope, shape string, ok bool) {
 	w.Header().Set("Cache-Control", "private, no-store")
 	w.Header().Add("Vary", "Authorization")
-	claims, ok := verifier.VerifiedFromContext(r.Context())
-	if !ok || claims == nil || claims.Source != verifier.SourceJWT || (claims.Class != "" && claims.Class != verifier.ClassUser) || claims.SessionId == "" || claims.UserId == "" {
+	claims, verified := verifier.VerifiedFromContext(r.Context())
+	if !verified || claims == nil || claims.Source != verifier.SourceJWT || (claims.Class != "" && claims.Class != verifier.ClassUser) || claims.SessionId == "" || claims.UserId == "" {
 		http.Error(w, "Sign in to use saved views", http.StatusForbidden)
 		return
 	}
-	shape := r.PathValue("shape")
+	shape = r.PathValue("shape")
 	decoded, err := hex.DecodeString(shape)
 	if err != nil || len(decoded) != sha256.Size || strings.ToLower(shape) != shape {
 		http.Error(w, "Invalid schema hash", http.StatusBadRequest)
@@ -117,7 +119,14 @@ func (a *App) contourSceneRequest(w http.ResponseWriter, r *http.Request) {
 		partitions = map[string]string{}
 	}
 	scopeBytes, _ := json.Marshal(partitions)
-	scope := contourDigest(scopeBytes)
+	return claims.UserId, contourDigest(scopeBytes), shape, true
+}
+
+func (a *App) contourSceneRequest(w http.ResponseWriter, r *http.Request) {
+	owner, scope, shape, ok := contourIdentity(w, r)
+	if !ok {
+		return
+	}
 	var input contourFeedback
 	if r.Method != http.MethodGet {
 		media, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
@@ -140,8 +149,10 @@ func (a *App) contourSceneRequest(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet {
 		var current json.RawMessage
 		rejected := []json.RawMessage{}
-		rows, err := db.DB.QueryContext(r.Context(), `SELECT descriptor,preference FROM memql_contour_scenes
-    WHERE owner_id=$1 AND account_scope=$2 AND schema_hash=$3 ORDER BY selected DESC,preference DESC,updated_at DESC,scene_hash`, claims.UserId, scope, shape)
+		liked := []json.RawMessage{}
+		var starred json.RawMessage
+		rows, err := db.DB.QueryContext(r.Context(), `SELECT descriptor,preference,starred FROM memql_contour_scenes
+    WHERE owner_id=$1 AND account_scope=$2 AND schema_hash=$3 ORDER BY starred DESC,preference DESC,selected DESC,updated_at DESC,scene_hash`, owner, scope, shape)
 		if err != nil {
 			a.meliUnavailable(w, r, "Could not read saved views", err)
 			return
@@ -150,9 +161,16 @@ func (a *App) contourSceneRequest(w http.ResponseWriter, r *http.Request) {
 		for rows.Next() {
 			var raw json.RawMessage
 			var pref int
-			if err := rows.Scan(&raw, &pref); err != nil {
+			var star bool
+			if err := rows.Scan(&raw, &pref, &star); err != nil {
 				a.meliUnavailable(w, r, "Could not read view", err)
 				return
+			}
+			if star {
+				starred = raw
+			}
+			if pref > 0 {
+				liked = append(liked, raw)
 			}
 			if pref < 0 {
 				rejected = append(rejected, raw)
@@ -165,14 +183,10 @@ func (a *App) contourSceneRequest(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"scene": current, "rejected": rejected})
+		_ = json.NewEncoder(w).Encode(map[string]any{"scene": current, "rejected": rejected, "liked": liked, "starred": starred})
 		return
 	}
-	if err := input.persist(r.Context(), db.DB, claims.UserId, scope, shape); err != nil {
-		if errors.Is(err, errContourRejected) {
-			http.Error(w, "That view was previously disliked", http.StatusConflict)
-			return
-		}
+	if err := input.persist(r.Context(), db.DB, owner, scope, shape); err != nil {
 		a.meliUnavailable(w, r, "Could not save view", err)
 		return
 	}
@@ -182,21 +196,25 @@ func (a *App) contourSceneRequest(w http.ResponseWriter, r *http.Request) {
 var errContourRejected = errors.New("rejected view")
 
 type contourFeedback struct {
-	Scene       contourScene  `json:"scene"`
-	Liked       *bool         `json:"liked,omitempty"`
-	Action      string        `json:"action,omitempty"`
-	Replacement *contourScene `json:"replacement,omitempty"`
+	Scene  contourScene `json:"scene"`
+	Liked  *bool        `json:"liked,omitempty"`
+	Action string       `json:"action,omitempty"`
+	Reason string       `json:"reason,omitempty"`
 }
 
 func (f *contourFeedback) valid(method string) bool {
-	if !f.Scene.valid() || f.Replacement != nil && !f.Replacement.valid() {
+	if !f.Scene.valid() {
+		return false
+	}
+	f.Reason = strings.TrimSpace(f.Reason)
+	if utf8.RuneCountInString(f.Reason) > 1000 || strings.ContainsRune(f.Reason, 0) {
 		return false
 	}
 	if method == http.MethodPut {
-		return f.Liked == nil && f.Action == "" && f.Replacement == nil
+		return f.Liked == nil && f.Action == "" && f.Reason == ""
 	}
 	if f.Liked != nil {
-		if f.Action != "" || f.Replacement != nil {
+		if f.Action != "" {
 			return false
 		}
 		f.Action = "dislike"
@@ -204,29 +222,36 @@ func (f *contourFeedback) valid(method string) bool {
 			f.Action = "like"
 		}
 	}
-	if !slices.Contains([]string{"like", "dislike", "regenerate"}, f.Action) {
-		return false
+	switch f.Action {
+	case "like", "dislike":
+		return true
+	case "star", "unstar":
+		return f.Reason == ""
 	}
-	if f.Action == "regenerate" && f.Replacement == nil {
-		return false
-	}
-	if f.Replacement != nil && f.Action != "like" {
-		shown, _ := json.Marshal(f.Scene)
-		next, _ := json.Marshal(f.Replacement)
-		if string(shown) == string(next) {
-			return false
-		}
-	}
-	return true
+	return false
+}
+
+const insertContourScene = `INSERT INTO memql_contour_scenes(owner_id,account_scope,schema_hash,scene_hash,descriptor)
+ VALUES ($1,$2,$3,$4,$5::jsonb) ON CONFLICT DO NOTHING`
+const contourKey = `owner_id=$1 AND account_scope=$2 AND schema_hash=$3`
+const contourRow = contourKey + ` AND scene_hash=$4`
+
+func lockContourScene(ctx context.Context, tx *sql.Tx, owner, scope, shape string) error {
+	// Votes, starring and completed generations share this lock so the unique
+	// defaults and the rejection check survive concurrent requests to replicas.
+	lockID, _ := json.Marshal([]string{owner, scope, shape})
+	_, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, string(lockID))
+	return err
 }
 
 func (f contourFeedback) persist(ctx context.Context, db *sql.DB, owner, scope, shape string) error {
-	raw, _ := json.Marshal(f.Scene)
+	raw, err := json.Marshal(f.Scene)
+	if err != nil {
+		return err
+	}
 	shown := contourDigest(raw)
-	const insert = `INSERT INTO memql_contour_scenes(owner_id,account_scope,schema_hash,scene_hash,descriptor)
- VALUES ($1,$2,$3,$4,$5::jsonb) ON CONFLICT DO NOTHING`
 	if f.Action == "" {
-		_, err := db.ExecContext(ctx, insert, owner, scope, shape, shown, string(raw))
+		_, err := db.ExecContext(ctx, insertContourScene, owner, scope, shape, shown, string(raw))
 		return err
 	}
 	tx, err := db.BeginTx(ctx, nil)
@@ -234,49 +259,54 @@ func (f contourFeedback) persist(ctx context.Context, db *sql.DB, owner, scope, 
 		return err
 	}
 	defer tx.Rollback()
-	// Serialize feedback per actor and result shape. Background registrations
-	// only insert and can never select or restore an already disliked layout.
-	lockID, _ := json.Marshal([]string{owner, scope, shape})
-	if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, string(lockID)); err != nil {
+	if err = lockContourScene(ctx, tx, owner, scope, shape); err != nil {
 		return err
 	}
-	if _, err = tx.ExecContext(ctx, insert, owner, scope, shape, shown, string(raw)); err != nil {
+	if _, err = tx.ExecContext(ctx, insertContourScene, owner, scope, shape, shown, string(raw)); err != nil {
 		return err
 	}
-	const one = `owner_id=$1 AND account_scope=$2 AND schema_hash=$3 AND scene_hash=$4`
-	if f.Action == "like" || f.Action == "dislike" {
+	switch f.Action {
+	case "unstar":
+		_, err = tx.ExecContext(ctx, `UPDATE memql_contour_scenes SET starred=false WHERE `+contourRow+` AND starred`, owner, scope, shape, shown)
+	case "star":
+		if _, err = tx.ExecContext(ctx, `UPDATE memql_contour_scenes SET starred=false WHERE `+contourKey+` AND starred AND scene_hash<>$4`, owner, scope, shape, shown); err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE memql_contour_scenes SET preference=1,starred=true,reasons=CASE WHEN preference=1 THEN reasons ELSE '[]'::jsonb END,updated_at=clock_timestamp() WHERE `+contourRow, owner, scope, shape, shown)
+	case "like", "dislike":
 		pref := 1
 		if f.Action == "dislike" {
 			pref = -1
 		}
-		if _, err = tx.ExecContext(ctx, `UPDATE memql_contour_scenes SET preference=$5,selected=false,updated_at=clock_timestamp() WHERE `+one, owner, scope, shape, shown, pref); err != nil {
+		var reasons []string
+		// Remember distinct notes for the current vote. A bare like (including a
+		// star) retains earlier praise; reversing a vote retires its old reasons.
+		var old int
+		var blob []byte
+		if err = tx.QueryRowContext(ctx, `SELECT preference,reasons FROM memql_contour_scenes WHERE `+contourRow, owner, scope, shape, shown).Scan(&old, &blob); err != nil {
 			return err
 		}
-	}
-	if f.Replacement == nil && f.Action == "dislike" {
-		return tx.Commit()
-	}
-	selected := shown
-	if f.Replacement != nil {
-		data, _ := json.Marshal(f.Replacement)
-		selected = contourDigest(data)
-		if _, err = tx.ExecContext(ctx, insert, owner, scope, shape, selected, string(data)); err != nil {
-			return err
+		if old == pref {
+			if err = json.Unmarshal(blob, &reasons); err != nil {
+				return err
+			}
 		}
+		if f.Reason != "" && !slices.Contains(reasons, f.Reason) {
+			reasons = append(reasons, f.Reason)
+		}
+		if len(reasons) > 4 {
+			reasons = reasons[len(reasons)-4:]
+		}
+		if reasons == nil {
+			reasons = []string{}
+		}
+		notes, _ := json.Marshal(reasons)
+		_, err = tx.ExecContext(ctx, `UPDATE memql_contour_scenes SET preference=$5,starred=starred AND $5=1,selected=selected AND $5=1,reasons=$6::jsonb,updated_at=clock_timestamp() WHERE `+contourRow, owner, scope, shape, shown, pref, string(notes))
+	default:
+		return errors.New("invalid scene feedback action")
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE memql_contour_scenes SET selected=false WHERE owner_id=$1 AND account_scope=$2 AND schema_hash=$3 AND selected`, owner, scope, shape); err != nil {
-		return err
-	}
-	result, err := tx.ExecContext(ctx, `UPDATE memql_contour_scenes SET selected=true,updated_at=clock_timestamp() WHERE `+one+` AND preference >= 0`, owner, scope, shape, selected)
 	if err != nil {
 		return err
-	}
-	n, err := result.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if n == 0 {
-		return errContourRejected
 	}
 	return tx.Commit()
 }
