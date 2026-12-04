@@ -169,23 +169,39 @@ func TestADueOrderEarnsOneMailedLinkPerPaidProduct(t *testing.T) {
 // product after every delivery, and each link could post another verified
 // review. A line bought on a subscription plan is asked once per buyer and
 // product: after the first delivery. A one-time purchase is asked as before.
+// subscribed is a line bought on a subscription plan.
+func subscribed() map[string]any {
+	l := line("gid://shopify/Product/1", "10.80")
+	l["sellingPlan"] = map[string]any{"name": "Delivered every month", "sellingPlanId": "gid://shopify/SellingPlan/1"}
+	return l
+}
+
+// delivery is a copy of the fixture's order with its own gid and name.
+func delivery(r *dueReader, gid, name string) map[string]any {
+	out := map[string]any{}
+	for k, v := range r.orders[0] {
+		out[k] = v
+	}
+	out["gid"], out["name"] = gid, name
+	return out
+}
+
+// mailedOrders is the order of each mail sent, in order.
+func mailedOrders(m *fakeMailer) string {
+	var mailed []string
+	for _, c := range m.calls {
+		mailed = append(mailed, asString(c["orderGid"]))
+	}
+	return strings.Join(mailed, " ")
+}
+
+const subscriberGid = "gid://shopify/Customer/77"
+
 func TestASubscriberIsAskedOnceNotAfterEveryDelivery(t *testing.T) {
 	r, _, m, p := dueFixture(t)
-	subscribed := func() map[string]any {
-		l := line("gid://shopify/Product/1", "10.80")
-		l["sellingPlan"] = map[string]any{"name": "Delivered every month", "sellingPlanId": "gid://shopify/SellingPlan/1"}
-		return l
-	}
-	renewal := map[string]any{}
-	for k, v := range r.orders[0] {
-		renewal[k] = v
-	}
-	renewal["gid"], renewal["name"], renewal["email"] = "gid://shopify/Order/10", "#1010", " Buyer@Example.com"
-	oneTime := map[string]any{}
-	for k, v := range r.orders[0] {
-		oneTime[k] = v
-	}
-	oneTime["gid"], oneTime["name"] = "gid://shopify/Order/11", "#1011"
+	r.orders[0]["customerGid"] = subscriberGid
+	renewal := delivery(r, "gid://shopify/Order/10", "#1010")
+	oneTime := delivery(r, "gid://shopify/Order/11", "#1011")
 	r.orders = append(r.orders, renewal, oneTime)
 	r.lines = map[string][]map[string]any{
 		"gid://shopify/Order/9":  {subscribed()},
@@ -195,12 +211,61 @@ func TestASubscriberIsAskedOnceNotAfterEveryDelivery(t *testing.T) {
 	if _, err := p.sendDueRequests(fromAutomation(), map[string]any{}, 0); err != nil {
 		t.Fatal(err)
 	}
-	var mailed []string
-	for _, c := range m.calls {
-		mailed = append(mailed, asString(c["orderGid"]))
+	if got := mailedOrders(m); got != "gid://shopify/Order/9 gid://shopify/Order/11" {
+		t.Fatalf("mailed for %v, want the first delivery and the one-time purchase only", got)
 	}
-	if strings.Join(mailed, " ") != "gid://shopify/Order/9 gid://shopify/Order/11" {
-		t.Fatalf("mailed for %v, want the first delivery and the one-time purchase only", mailed)
+}
+
+// A SUBSCRIBER'S REQUEST IS KEYED ON THEIR SHOPIFY CUSTOMER, NOT THEIR EMAIL.
+// The review a link writes takes its id from the request's, and reviewPublic
+// serves that id to anyone. The store's id comes from its domain and the
+// handle is the product's, so an id derived from the buyer's email would let
+// anyone holding a guess at an address confirm who wrote a review. A
+// customer's Shopify id is no more public than an order's, which is what the
+// id held before. And it stays the same when the buyer edits their email
+// between deliveries. A subscription line whose order names no customer is
+// asked per order, as any other line.
+func TestASubscribersRequestIsKeyedOnTheirCustomerNotTheirEmail(t *testing.T) {
+	r, _, m, p := dueFixture(t)
+	r.orders[0]["customerGid"] = subscriberGid
+	renewal := delivery(r, "gid://shopify/Order/10", "#1010")
+	renewal["email"] = "new-address@example.com"
+	r.orders = append(r.orders, renewal)
+	r.lines = map[string][]map[string]any{
+		"gid://shopify/Order/9":  {subscribed()},
+		"gid://shopify/Order/10": {subscribed()},
+	}
+	if _, err := p.sendDueRequests(fromAutomation(), map[string]any{}, 0); err != nil {
+		t.Fatal(err)
+	}
+	if got := mailedOrders(m); got != "gid://shopify/Order/9" {
+		t.Errorf("mailed for %v, want the first delivery only: a new address is the same subscriber", got)
+	}
+	if len(m.calls) == 0 {
+		t.Fatal("nothing was mailed")
+	}
+	id := asString(m.calls[0]["requestId"])
+	for _, email := range []string{"buyer@example.com", "new-address@example.com"} {
+		if guessed := requestIDFor("store-live", "subscriber\n"+email, "floss-picks"); id == guessed {
+			t.Errorf("the request id %s is derived from the buyer's email; its review id is public", id)
+		}
+	}
+	if id == requestIDFor("store-live", "gid://shopify/Order/9", "floss-picks") {
+		t.Errorf("the request id %s is the first delivery's own: every renewal would be asked", id)
+	}
+
+	// No customer on the orders: each delivery is asked on its own.
+	r, _, m, p = dueFixture(t)
+	r.orders = append(r.orders, delivery(r, "gid://shopify/Order/10", "#1010"))
+	r.lines = map[string][]map[string]any{
+		"gid://shopify/Order/9":  {subscribed()},
+		"gid://shopify/Order/10": {subscribed()},
+	}
+	if _, err := p.sendDueRequests(fromAutomation(), map[string]any{}, 0); err != nil {
+		t.Fatal(err)
+	}
+	if got := mailedOrders(m); got != "gid://shopify/Order/9 gid://shopify/Order/10" {
+		t.Fatalf("with no customer, mailed for %v, want each delivery on its own", got)
 	}
 }
 

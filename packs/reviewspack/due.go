@@ -153,12 +153,12 @@ func (p *Provider) askOrder(ctx, sys context.Context, site, settings map[string]
 			title = t
 		}
 		id := requestIDFor(storeID, orderGid, l.ProductHandle)
-		if l.Subscription {
+		if customer := strings.TrimSpace(asString(order["customerGid"])); l.Subscription && customer != "" {
 			// A SUBSCRIBER IS ASKED ONCE: every delivery is a new order, and a
 			// link per order mailed the same buyer after every delivery, each
 			// link able to post another verified review. Keyed on the buyer
 			// instead, a later delivery finds the first delivery's request.
-			id = requestIDFor(storeID, "subscriber\n"+strings.ToLower(strings.TrimSpace(asString(order["email"]))), l.ProductHandle)
+			id = subscriberRequestID(storeID, customer, l.ProductHandle)
 		}
 		status := p.askLine(ctx, site, eff, order, id, storeID, accountID, orderGid, l.ProductHandle, title, now)
 		if status != "" {

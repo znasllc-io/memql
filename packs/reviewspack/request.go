@@ -22,9 +22,10 @@ import (
 //
 // One v1:reviews:reviewRequest per product line of a paid order, at an id
 // derived from (store, order, product) so a line is one link however often it
-// is considered. A line bought on a subscription plan is keyed on the buyer
-// instead of the order (due.go's askOrder), so a subscriber is asked once
-// rather than after every delivery. The link is /reviews/write?product=<handle>&t=<token> on the
+// is considered. A line bought on a subscription plan is keyed on the buyer's
+// Shopify customer instead of the order (due.go's askOrder,
+// subscriberRequestID), so a subscriber is asked once rather than after every
+// delivery. The link is /reviews/write?product=<handle>&t=<token> on the
 // store's own site. The token is 32 random bytes; only its SHA-256 is stored,
 // so a database read never yields a working link.
 //
@@ -73,10 +74,26 @@ func tokenHash(token string) string {
 }
 
 // requestIDFor derives one order line's request id: stable, so a line is one
-// link, and a bare slug, because the engine refuses a colon in a row id.
-func requestIDFor(storeID, orderGid, handle string) string {
-	sum := sha256.Sum256([]byte(strings.TrimSpace(storeID) + "\n" + strings.TrimSpace(orderGid) + "\n" + strings.TrimSpace(handle)))
+// link, and a bare slug, because the engine refuses a colon in a row id. key
+// is the order's gid, or for a subscription line the buyer's
+// (subscriberRequestID).
+//
+// THE KEY MUST NOT BE PUBLIC. The review a link writes takes its id from this
+// one (reviewIDForRequest), and reviewPublic serves that id to anyone, while
+// the store's id comes from its domain and the handle is the product's. So
+// whoever can name the key can confirm which review it wrote.
+func requestIDFor(storeID, key, handle string) string {
+	sum := sha256.Sum256([]byte(strings.TrimSpace(storeID) + "\n" + strings.TrimSpace(key) + "\n" + strings.TrimSpace(handle)))
 	return requestIDPrefix + hex.EncodeToString(sum[:])[:24]
+}
+
+// subscriberRequestID is a subscription line's request id, keyed on the
+// buyer's Shopify customer (the order's customerGid) so every delivery of the
+// subscription finds one request. Never on the buyer's email, which anyone
+// may guess (requestIDFor); a customer's id is no more public than an order's.
+// Its gid names its type, so it never equals an order's.
+func subscriberRequestID(storeID, customerGid, handle string) string {
+	return requestIDFor(storeID, customerGid, handle)
 }
 
 // reviewIDForRequest is the one review row a request's link writes, every
@@ -98,7 +115,8 @@ type EligibleLine struct {
 	ProductTitle  string
 	ProductGid    string
 	// Subscription is a line bought on a subscription plan (its sellingPlan):
-	// every delivery is a new order, so the daily ask keys it on the buyer.
+	// every delivery is a new order, so the daily ask keys it on the buyer's
+	// customer.
 	Subscription bool
 }
 
