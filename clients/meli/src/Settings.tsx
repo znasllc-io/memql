@@ -76,6 +76,14 @@ export function Settings({
       schema={schema}
       request={request}
       receiptId={receiptId}
+      controls={{
+        save: {
+          label: "Save",
+          disabled: draft === undefined || draft === current.preference,
+          invoke: () => close(true),
+        },
+        cancel: { label: "Cancel", invoke: () => close(false) },
+      }}
       view={{
         ...view,
         heading: "Settings",
@@ -86,14 +94,6 @@ export function Settings({
           night: preview.night,
           toggle: () => choose(preview.night ? "light" : "dark"),
         },
-        actions: [
-          {
-            label: "Save",
-            disabled: draft === undefined || draft === current.preference,
-            invoke: () => close(true),
-          },
-          { label: "Cancel", invoke: () => close(false) },
-        ],
       }}
     />
   );

@@ -22,37 +22,13 @@ export function stripLayout(
   actions: Action[],
   tools: Action[],
   measure: (text: string) => number,
-  withSwitch = true,
 ) {
-  const toggleW = withSwitch ? (width < 520 ? 119 : 143) : 0;
+  const toggleW = width < 520 ? 119 : 143;
   const toggle: Plot = { x: x + width - toggleW, y, w: toggleW, h: 42 };
-  const pinFeedback =
-    !withSwitch &&
-    width < 600 &&
-    tools.length === 3 &&
-    tools.every(
-      (a) => a.glyph && ["like", "dislike", "regenerate"].includes(a.glyph),
-    );
-  const pinWidth = Math.max(36, Math.min(44, Math.floor(width / 6)));
-  const pinsWidth = pinFeedback ? tools.length * pinWidth : 0;
-  const pinX = actions.length ? x + width - pinsWidth : x;
-  const pins = pinFeedback
-    ? tools.map((action, i) => ({
-        action,
-        x: pinX + i * pinWidth,
-        w: pinWidth,
-      }))
-    : [];
   const clip: Plot = {
     x,
     y,
-    w: Math.max(
-      1,
-      width -
-        toggleW -
-        pinsWidth -
-        (pinsWidth ? 14 : toggleW ? (width < 520 ? 10 : 20) : 0),
-    ),
+    w: Math.max(1, width - toggleW - (width < 520 ? 10 : 20)),
     h: toggle.h,
   };
   const items: StripAction[] = [];
@@ -63,18 +39,10 @@ export function stripLayout(
     end += w + 7;
   }
   actions.forEach((a) => append(a, false));
-  const divider =
-    !pinFeedback && actions.length && tools.length ? end + 5 : null;
+  const divider = actions.length && tools.length ? end + 5 : null;
   if (divider !== null) end += 18;
-  if (!pinFeedback) tools.forEach((a) => append(a, true));
-  return {
-    clip,
-    toggle,
-    items,
-    divider,
-    pins,
-    limit: Math.max(0, end - 7 - clip.w),
-  };
+  tools.forEach((a) => append(a, true));
+  return { clip, toggle, items, divider, limit: Math.max(0, end - 7 - clip.w) };
 }
 export type StripLayout = ReturnType<typeof stripLayout>;
 const modeNames = ["Hive", "Calendar"] as const;
@@ -86,11 +54,6 @@ function segments(toggle: Plot) {
     { ...toggle, x: toggle.x + first, w: toggle.w - first },
   ];
 }
-// The same silhouette rotated around its own center expresses agreement or disagreement.
-const thumb =
-  "M2.5 10h3v10h-3z M7.5 10.5c2.5-2.5 4-5.1 4.4-8 .2-1.1 2-1.1 2.7.1.9 1.7.1 4.2-.3 5.4h4.3c1.6 0 2.5 1.2 2.1 2.8l-1.7 7a2.9 2.9 0 0 1-2.8 2.2h-5.6l-3.1-1z";
-const regenerate = "M20 9a8 8 0 1 0-.7 7 M20 3.7V9h-5.3";
-
 type StripInk = {
   fg: string;
   muted: string;
@@ -104,7 +67,7 @@ export function drawActionStrip(
   c: CanvasRenderingContext2D,
   layout: StripLayout,
   offset: number,
-  mode: HiveMode | undefined,
+  mode: HiveMode,
   focus: string,
   ink: StripInk,
 ) {
@@ -167,41 +130,6 @@ export function drawActionStrip(
   if (offset > 0.5) fade(clip.x, false);
   if (offset + 0.5 < limit) fade(clip.x + clip.w - 14, true);
   c.restore();
-  if (layout.pins.length) {
-    const first = layout.pins[0]!;
-    if (items.length) {
-      c.beginPath();
-      c.arc(first.x - 7, center, 1.8, 0, Math.PI * 2);
-      c.fillStyle = ink.muted;
-      c.fill();
-    }
-    pill(
-      first.x,
-      center - 16,
-      first.w * layout.pins.length,
-      32,
-      ink.tint,
-      ink.line,
-    );
-    for (const pin of layout.pins) {
-      if (focus === pin.action.label)
-        pill(pin.x + 2, center - 15, pin.w - 4, 30, ink.tint, ink.blue, true);
-      c.save();
-      c.translate(pin.x + pin.w / 2, center);
-      c.scale(0.77, 0.77);
-      if (pin.action.glyph === "dislike") c.rotate(Math.PI);
-      c.translate(-12, -12);
-      c.strokeStyle = pin.action.disabled ? ink.muted : ink.blue;
-      c.lineWidth = 1.8;
-      c.lineCap = "round";
-      c.lineJoin = "round";
-      c.stroke(
-        new Path2D(pin.action.glyph === "regenerate" ? regenerate : thumb),
-      );
-      c.restore();
-    }
-  }
-  if (!mode) return;
   c.save();
   c.textAlign = "center";
   c.textBaseline = "middle";
@@ -239,7 +167,7 @@ export function HiveActionStrip({
   focus,
 }: {
   layout: StripLayout;
-  toolbar?: HiveToolbar;
+  toolbar: HiveToolbar;
   offset: number;
   scroll: (offset: number) => void;
   focus: (label: string) => void;
@@ -386,87 +314,49 @@ export function HiveActionStrip({
           }
         }}
       >
-        <div
-          role="group"
-          aria-label={toolbar ? "Period actions" : "Task actions"}
-        >
+        <div role="group" aria-label="Period actions">
           {buttons(false)}
         </div>
-        {!layout.pins.length && (
-          <div
-            role="group"
-            aria-label={toolbar ? "Workspace tools" : "View feedback"}
-          >
-            {buttons(true)}
-          </div>
-        )}
+        <div role="group" aria-label="Workspace tools">
+          {buttons(true)}
+        </div>
       </div>
-      {!!layout.pins.length && (
-        <div
-          className="hive-view-switch"
-          role="group"
-          aria-label="View feedback"
-        >
-          {layout.pins.map((pin) => (
-            <button
-              key={pin.action.label}
-              className="hit"
-              title={pin.action.label}
-              aria-label={pin.action.label}
-              disabled={pin.action.disabled}
-              style={boxStyle({ x: pin.x, y: clip.y, w: pin.w, h: clip.h })}
-              onFocus={(e) => {
-                if (e.currentTarget.matches(":focus-visible"))
-                  focus(pin.action.label);
-              }}
-              onBlur={() => focus("")}
-              onClick={pin.action.invoke}
-            >
-              {pin.action.label}
-            </button>
-          ))}
-        </div>
-      )}
-      {toolbar && (
-        <div
-          className="hive-view-switch"
-          role="group"
-          aria-label="Workspace view"
-          onKeyDown={(e) => {
-            if (e.altKey || e.ctrlKey || e.metaKey) return;
-            const index = { ArrowLeft: 0, Home: 0, ArrowRight: 1, End: 1 }[
-              e.key
-            ];
-            if (index === undefined) return;
-            e.preventDefault();
-            e.stopPropagation();
-            e.currentTarget
-              .querySelectorAll("button")
-              [index]?.focus({ preventScroll: true });
-            if (toolbar.mode !== modes[index]) toolbar.setMode(modes[index]!);
-          }}
-        >
-          {segments(layout.toggle).map((part, i) => (
-            <button
-              key={modes[i]}
-              className="hit"
-              aria-label={modeNames[i] + " view"}
-              aria-pressed={toolbar.mode === modes[i]}
-              style={boxStyle(part)}
-              onClick={() => {
-                if (toolbar.mode !== modes[i]) toolbar.setMode(modes[i]!);
-              }}
-              onFocus={(e) => {
-                if (e.currentTarget.matches(":focus-visible"))
-                  focus(modeNames[i] + " view");
-              }}
-              onBlur={() => focus("")}
-            >
-              {modeNames[i]}
-            </button>
-          ))}
-        </div>
-      )}
+      <div
+        className="hive-view-switch"
+        role="group"
+        aria-label="Workspace view"
+        onKeyDown={(e) => {
+          if (e.altKey || e.ctrlKey || e.metaKey) return;
+          const index = { ArrowLeft: 0, Home: 0, ArrowRight: 1, End: 1 }[e.key];
+          if (index === undefined) return;
+          e.preventDefault();
+          e.stopPropagation();
+          e.currentTarget
+            .querySelectorAll("button")
+            [index]?.focus({ preventScroll: true });
+          if (toolbar.mode !== modes[index]) toolbar.setMode(modes[index]!);
+        }}
+      >
+        {segments(layout.toggle).map((part, i) => (
+          <button
+            key={modes[i]}
+            className="hit"
+            aria-label={modeNames[i] + " view"}
+            aria-pressed={toolbar.mode === modes[i]}
+            style={boxStyle(part)}
+            onClick={() => {
+              if (toolbar.mode !== modes[i]) toolbar.setMode(modes[i]!);
+            }}
+            onFocus={(e) => {
+              if (e.currentTarget.matches(":focus-visible"))
+                focus(modeNames[i] + " view");
+            }}
+            onBlur={() => focus("")}
+          >
+            {modeNames[i]}
+          </button>
+        ))}
+      </div>
     </>
   );
 }

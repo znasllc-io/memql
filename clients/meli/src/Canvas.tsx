@@ -32,6 +32,8 @@ import { drawHiveDepth, HiveDepthControl, type HiveDepth } from "./HiveDepth";
 import { CanvasRange } from "./CanvasRange";
 import { drawActionStrip, HiveActionStrip, stripLayout, type HiveToolbar } from "./HiveActionStrip";
 import { drawPeriodGrid, type PeriodGrid } from "./periodCalendar";
+import { drawWorkControls, layoutWorkControls, type WorkControls, type WorkControlsLayout } from "./workControls";
+import { drawFeedbackGlyph, feedbackButtons, feedbackHeight } from "./workFeedback";
 import { drawChoices, layoutChoices, type WorkChoices, type ChoicesLayout } from "./workChoices";
 import {
   drawWorkPosition,
@@ -52,6 +54,7 @@ export interface Action {
   label: string;
   invoke: () => void;
   glyph?: string;
+  emphasis?: "primary" | "secondary";
   circle?: boolean;
   currentStep?: boolean;
   expanded?: boolean;
@@ -69,6 +72,8 @@ export interface Entry extends Partial<Terrain> {
   calendar?: MonthGrid;
   periodGrid?: PeriodGrid;
   choices?: WorkChoices;
+  controls?: WorkControls;
+  dividerAfter?: boolean;
   gapBefore?: number;
   compact?: boolean;
 }
@@ -127,6 +132,9 @@ type HitAction = Action & {
   pressed?: boolean;
   reveal?: () => void;
   hiddenTarget?: boolean;
+  inertPointer?: boolean;
+  inContent?: boolean;
+  controlGroup?: {key:string; label:string};
 };
 type Hit = HitAction &
   Rect & {
@@ -361,23 +369,38 @@ function CanvasSurface({
         }
       : null;
   const [stripOffset, scrollStrip] = useState(0);
-  const [workStripY, setWorkStripY] = useState(0);
+  const feedbackArea = useRef<Rect | null>(null);
+  const touchDisclosure = useRef(false);
+  const [feedbackHover, setFeedbackHover] = useState(false);
+  const [feedbackFocus, setFeedbackFocus] = useState(false);
+  const [touchMode, setTouchMode] = useState(
+    () => window.matchMedia?.("(hover: none)").matches ?? false,
+  );
+  const [touchFeedback, setTouchFeedback] = useState(false);
+  const feedbackVisible =
+    feedbackHover ||
+    feedbackFocus ||
+    touchFeedback ||
+    (!!view.command && view.command.purpose !== "filter");
+  function inFeedbackArea(x: number, y: number) {
+    const r = feedbackArea.current;
+    return !!r && x >= r.x && x <= r.x + r.w && y >= r.y && y < r.y + r.h;
+  }
   const stripY = Math.max(
     hiveSubtitleY + (short ? 23 : small ? 29 : 35),
     depthBox ? depthBox.y + depthBox.h + (short ? 10 : 16) : 0,
   );
   const measureStrip = useRef<CanvasRenderingContext2D | null>(null);
   const strip = useMemo(() => {
-    if (!view.hiveToolbar && !view.feedbackActions?.length) return null;
+    if (!view.hiveToolbar) return null;
     const ctx = measureStrip.current ??= document.createElement("canvas").getContext("2d");
     if (!ctx) return null;
     ctx.font = "550 12px Inter, system-ui, sans-serif";
     const actions = [...(view.actions ?? [])];
     if (view.actionMenu?.length)
       actions.push({ label: "Actions", expanded: actionsOpen, invoke: () => setActionsOpen(open => !open) });
-    return stripLayout(view.hiveToolbar ? w - 2 * margin : Math.min(w - 2 * margin, 950), margin, stripY, actions,
-      view.hiveToolbar?.utilities ?? view.feedbackActions ?? [], label => ctx.measureText(label).width, !!view.hiveToolbar);
-  }, [w, margin, stripY, view.actions, view.actionMenu, view.hiveToolbar, view.feedbackActions, actionsOpen]);
+    return stripLayout(w - 2 * margin, margin, stripY, actions, view.hiveToolbar.utilities, label => ctx.measureText(label).width);
+  }, [w, margin, stripY, view.actions, view.actionMenu, view.hiveToolbar, actionsOpen]);
   const stripPosition = Math.min(stripOffset, strip?.limit ?? 0);
   function cellAt(point: Point) {
     return pickHiveAt(
@@ -442,6 +465,29 @@ function CanvasSurface({
       if (entry.choices) layouts.set(entry.choices, layoutChoices(ctx, entry, width, wrapped));
     return layouts;
   }, [view.entries, !!view.receipt, w, margin]);
+  const feedbackWidth = useMemo(() => {
+    const entries = view.entries ?? [];
+    for (let i = entries.length - 1; i >= 0; i--) {
+      const entry = entries[i]!;
+      if (entry.diagram) break;
+      if (entry.choices) return choiceLayouts.get(entry.choices)?.width;
+    }
+    return undefined;
+  }, [view.entries, choiceLayouts]);
+  const controlLayouts = useMemo(() => {
+    const layouts = new Map<WorkControls, WorkControlsLayout>();
+    if (!view.entries?.some((entry) => entry.controls)) return layouts;
+    const ctx = document.createElement("canvas").getContext("2d");
+    if (!ctx) return layouts;
+    const width = Math.min(w - 2 * margin - (view.receipt ? 36 : 0), 950);
+    for (const entry of view.entries)
+      if (entry.controls)
+        layouts.set(
+          entry.controls,
+          layoutWorkControls(ctx, entry.controls, width),
+        );
+    return layouts;
+  }, [view.entries, !!view.receipt, w, margin]);
   const receiptIndex = useMemo(() => {
     if (!view.receipt) return null;
     const ctx = document.createElement("canvas").getContext("2d");
@@ -453,13 +499,31 @@ function CanvasSurface({
       ctx
         ? (s) => wrapped(ctx, s, Math.min(w - 2 * margin - 36, 950) - 32)
         : undefined,
-      entry => {
-        const height = entry.choices ? choiceLayouts.get(entry.choices)?.height :
-          entry.diagram ? diagramGeometry(Math.min(w - 2 * margin - 36, 950), entry.diagram.branches.length).height + 8 : undefined;
-        return height === undefined ? undefined : height + (entry.gapBefore ?? 0);
+      (entry) => {
+        const height = entry.controls
+          ? controlLayouts.get(entry.controls)?.height
+          : entry.choices
+            ? choiceLayouts.get(entry.choices)?.height
+            : entry.diagram
+              ? diagramGeometry(
+                  Math.min(w - 2 * margin - 36, 950),
+                  entry.diagram.branches.length,
+                ).height + 8
+              : undefined;
+        return height === undefined
+          ? undefined
+          : height + (entry.gapBefore ?? 0);
       },
     );
-  }, [view.entries, !!view.receipt, w, small, margin, choiceLayouts]);
+  }, [
+    view.entries,
+    !!view.receipt,
+    w,
+    small,
+    margin,
+    choiceLayouts,
+    controlLayouts,
+  ]);
   const previousReceipt = useRef<{
     index: ReturnType<typeof receiptLayout>;
     key: string;
@@ -521,6 +585,9 @@ function CanvasSurface({
     };
   }, []);
   useLayoutEffect(() => {
+    setTouchFeedback(false);
+    setFeedbackHover(false);
+    setFeedbackFocus(false);
     previousReceipt.current = null;
     const saved = view.position?.receipt;
     setScroll(saved?.key === view.key ? saved.offset : 0);
@@ -644,6 +711,7 @@ function CanvasSurface({
         c.stroke();
       }
     }
+    let inBody = false;
     let chromeOffset = 0,
       chromeClip = 0;
     function hit(
@@ -656,13 +724,13 @@ function CanvasSurface({
       const start = Math.max(chromeClip, y - chromeOffset),
         end = y - chromeOffset + bh;
       if (end <= start) return;
-      hits.push({ ...a, x, y: start, w: bw, h: end - start });
+      hits.push({ ...a, inContent: inBody, x, y: start, w: bw, h: end - start });
       if (focused === (a.identity ?? a.label)) {
         c.strokeStyle = accent;
         c.lineWidth = 2;
-        if (a.circle) {
+        if (a.circle || a.controlGroup?.key === "visual-feedback") {
           c.beginPath();
-          c.arc(x + bw / 2, y + bh / 2, 9, 0, Math.PI * 2);
+          c.arc(x + bw / 2, y + bh / 2, a.circle ? 9 : 16, 0, Math.PI * 2);
           c.stroke();
         } else c.strokeRect(x + 1, y + 1, bw - 2, bh - 2);
       }
@@ -844,12 +912,11 @@ function CanvasSurface({
         : []),
     ];
     let actionsAt = { x: margin, y: top };
-    if (strip) {
-      const drawing = view.hiveToolbar ? strip : { ...strip, clip: { ...strip.clip, y: top } };
-      if (!view.hiveToolbar) setWorkStripY(top - headerScroll);
+    if (strip && view.hiveToolbar) {
+      const drawing = strip;
       const menuAction = strip.items.find(item => item.action.label === "Actions");
       if (menuAction) actionsAt = { x: drawing.clip.x + menuAction.x - stripPosition, y: drawing.clip.y + drawing.clip.h - headerScroll };
-      drawActionStrip(c, drawing, stripPosition, view.hiveToolbar?.mode, focused, {
+      drawActionStrip(c, drawing, stripPosition, view.hiveToolbar.mode, focused, {
         fg, muted, panel, line, blue, tint: night ? "#292934" : "#edeef5",
         edge: night ? "#28252b" : "#e5e0d8",
       });
@@ -916,6 +983,132 @@ function CanvasSurface({
       maxScroll.current = Math.max(0, overflow - intro, lastAnchor);
       if (introScroll > intro) setIntroScroll(intro);
     }
+    inBody = true;
+    feedbackArea.current = null;
+    function documentHit(
+      action: HitAction,
+      x: number,
+      y: number,
+      width: number,
+      height: number,
+    ) {
+      const start = Math.max(top, y),
+        end = Math.min(bottom, y + height);
+      const target = {
+        ...action,
+        reveal: () => {
+          const delta =
+            y < top
+              ? y - top
+              : Math.min(y - top, Math.max(0, y + height - bottom));
+          if (delta) moveDocument(scrollPosition.current + delta);
+        },
+      };
+      if (end > start) hit(target, x, start, width, end - start);
+      else
+        hits.push({
+          ...target,
+          inContent: true,
+          hiddenTarget: true,
+          x,
+          y: top,
+          w: 1,
+          h: 1,
+        });
+    }
+    function inlineControls(entry: Entry, i: number, y: number) {
+      const layout = entry.controls && controlLayouts.get(entry.controls);
+      if (!layout || !entry.controls) return 0;
+      drawWorkControls(c, layout, margin, y, top, bottom, {
+        fg,
+        muted,
+        panel,
+        line,
+        accent: fg,
+        onAccent: panel,
+      });
+      const controlGroup = {
+        key: "controls/" + (entry.anchor ?? i),
+        label: entry.controls.label ?? "Work controls",
+      };
+      for (const button of layout.buttons) {
+        documentHit(
+          {
+            ...button.action,
+            identity: controlGroup.key + "/" + button.action.label,
+            controlGroup,
+          },
+          margin + button.x,
+          y + button.y,
+          button.w,
+          button.h,
+        );
+      }
+      return layout.height;
+    }
+    function rowDivider(y: number, width: number, inset = 0) {
+      if (y < top || y >= bottom) return;
+      c.fillStyle = line;
+      c.fillRect(
+        margin + inset + 4,
+        Math.round(y),
+        Math.max(1, width - inset - 12),
+        1,
+      );
+    }
+    function feedbackFooter(y: number, width: number) {
+      const actions = view.feedbackActions;
+      if (!actions?.length) return 0;
+      const right = feedbackWidth ?? width;
+      const areaBottom = Math.min(bottom, y + feedbackHeight);
+      feedbackArea.current = {
+        x: margin,
+        y: top,
+        w: right,
+        h: Math.max(0, areaBottom - top),
+      };
+      const controlGroup = { key: "visual-feedback", label: "View feedback" };
+      const buttons = feedbackButtons(actions, margin, y, right);
+      for (const { action, x, y: at, w, h } of buttons) {
+        if (feedbackVisible && at + h > top && at < bottom)
+          drawFeedbackGlyph(
+            c,
+            action.glyph ?? "",
+            x + w / 2,
+            at + h / 2,
+            action.disabled ? muted : fg,
+          );
+        documentHit(
+          {
+            ...action,
+            controlGroup,
+            identity: "visual-feedback/" + action.label,
+            inertPointer: !feedbackVisible,
+          },
+          x,
+          at,
+          w,
+          h,
+        );
+      }
+      if (touchMode && !feedbackVisible) {
+        const { x, y: at, w, h } = buttons.at(-1)!;
+        if (at + h > top && at < bottom)
+          drawFeedbackGlyph(c, "more", x + w / 2, at + h / 2, muted);
+        documentHit(
+          {
+            label: "Show visual feedback",
+            identity: "show-feedback",
+            invoke: () => setTouchFeedback(true),
+          },
+          x,
+          at,
+          w,
+          h,
+        );
+      }
+      return feedbackHeight;
+    }
     function diagramEntry(diagram: Diagram, y: number, column: number) {
       const height = diagramGeometry(column, diagram.branches.length).height;
       if (y + height <= top || y >= bottom) return height;
@@ -944,18 +1137,11 @@ function CanvasSurface({
       for (const card of layout.cards) {
         if (!card.item.action) continue;
         const at = y + card.y;
-        const start = Math.max(at, top), end = Math.min(at + card.h, bottom);
-        const target: HitAction = {
+        documentHit({
           label: card.item.title, invoke: card.item.action, pressed: card.item.selected,
           identity: "choice/" + (entry.anchor ?? index) + "/" + card.item.id,
           description: [card.item.group, card.item.detail].filter(Boolean).join(". ") || undefined,
-          reveal: () => {
-            const delta = at < top ? at - top : Math.min(at - top, Math.max(0, at + card.h - bottom));
-            if (delta) moveDocument(scrollPosition.current + delta);
-          },
-        };
-        if (end > start) hit(target, margin + card.x, start, card.w, end - start);
-        else hits.push({...target, hiddenTarget: true, x: margin + card.x, y: top, w: 1, h: 1});
+        }, margin + card.x, at, card.w, card.h);
       }
       return layout.height;
     }
@@ -1263,7 +1449,7 @@ function CanvasSurface({
       const height = Math.max(1, bottom - top),
         column = Math.min(w - margin * 2 - 36, 950),
         groups = receiptIndex.groups;
-      fitScroll(receiptIndex.height, groups.at(-1)?.y);
+      fitScroll(receiptIndex.height + (view.feedbackActions?.length ? feedbackHeight : 0), groups.at(-1)?.y);
       const old = previousReceipt.current;
       const changedView = !old || old.key !== view.key;
       const newAnchor =
@@ -1313,12 +1499,24 @@ function CanvasSurface({
       c.beginPath();
       c.rect(margin, top, column, height);
       c.clip();
-      for (let i = visible.from; i < visible.to; i++) {
+      const indices = Array.from(
+        { length: visible.to - visible.from },
+        (_, n) => visible.from + n,
+      );
+      for (const i of receiptIndex.controlRows)
+        if (i < visible.from || i >= visible.to) indices.push(i);
+      indices.sort((a, b) => a - b);
+      for (const i of indices) {
         const row = entries[i]!,
           y = top + receiptIndex.offsets[i]! - offset;
         const rh =
           (receiptIndex.offsets[i + 1] ?? receiptIndex.height) -
           receiptIndex.offsets[i]!;
+        if (row.controls) {
+          inlineControls(row, i, y + (row.gapBefore ?? 0));
+          continue;
+        }
+        if (row.dividerAfter) rowDivider(y + rh - 1, column, row.inset);
         if (row.choices) {
           choices(row, i, y + (row.gapBefore ?? 0));
           continue;
@@ -1412,7 +1610,9 @@ function CanvasSurface({
           }
         }
       }
+      feedbackFooter(top + receiptIndex.height - offset, column);
       c.restore();
+      inBody = false;
       if (groups.length) {
         const centerY = (top + bottom) / 2,
           cx = w - Math.max(16, margin * 0.48),
@@ -1462,6 +1662,10 @@ function CanvasSurface({
       c.clip();
       for (const [i, e] of entries.entries()) {
         yy += e.gapBefore ?? 0;
+        if (e.controls) {
+          yy += inlineControls(e, i, yy);
+          continue;
+        }
         if (e.choices) {
           yy += choices(e, i, yy);
           continue;
@@ -1598,8 +1802,10 @@ function CanvasSurface({
               );
           }
         }
+        if (e.dividerAfter) rowDivider(yy + height - 1, column, inset);
         yy += height;
       }
+      yy += feedbackFooter(yy, column);
       c.restore();
       fitScroll(yy + scroll - top);
       if (scroll > maxScroll.current) setScroll(maxScroll.current);
@@ -1610,6 +1816,7 @@ function CanvasSurface({
         pill(w - 9, pos, 3, len, line);
       }
     }
+    inBody = false;
     if (bounds && cameraTools && !menu && !actionsOpen)
       drawCameraToolbar(c, bounds, panMode, focused, { fg, panel, line });
     if (hasComposer) {
@@ -1780,7 +1987,7 @@ function CanvasSurface({
     view,
     strip,
     stripPosition,
-    choiceLayouts,
+    choiceLayouts, controlLayouts, feedbackWidth, feedbackVisible, touchMode,
     draft,
     annotation,
     offset,
@@ -1877,6 +2084,73 @@ function CanvasSurface({
     window.addEventListener("keydown", move);
     return () => window.removeEventListener("keydown", move);
   }, [h]);
+  const hitSections: { group?: Hit["controlGroup"]; hits: Hit[] }[] = [];
+  for (const action of controls) {
+    const last = hitSections.at(-1);
+    if (action.controlGroup && last?.group?.key === action.controlGroup.key)
+      last.hits.push(action);
+    else hitSections.push({ group: action.controlGroup, hits: [action] });
+  }
+  const renderHit = (a: Hit, i: number) => (
+    <button
+      className={a.firstCell ? "hit first-cell-hit" : "hit"}
+      key={a.identity ?? a.label + i}
+      data-work-content={a.inContent || undefined}
+      data-visual-action={a.controlGroup?.key === "visual-feedback" || undefined}
+      data-feedback-disclosure={a.identity === "show-feedback" || undefined}
+      tabIndex={a.identity === "show-feedback" ? -1 : undefined}
+      aria-label={a.label}
+      aria-current={a.currentStep ? "step" : undefined}
+      aria-description={a.description}
+      aria-pressed={a.pressed}
+      aria-expanded={a.expanded}
+      aria-haspopup={a.expanded === undefined ? undefined : "menu"}
+      title={a.label}
+      style={{ ...rectStyle(a), ...(a.hiddenTarget || a.inertPointer ? { pointerEvents: "none" } : {}) }}
+      disabled={a.disabled}
+      onPointerEnter={(e) => {
+        if (e.pointerType === "touch") return;
+        if (a.firstCell) setOverFirstCell(true);
+        if (a.hiveGroup) engine.current?.highlightHive(a.hiveGroup);
+      }}
+      onPointerLeave={() => {
+        if (a.firstCell) setOverFirstCell(false);
+        if (a.hiveGroup) clearHiveHighlight();
+      }}
+      onFocus={(e) => {
+        if (e.currentTarget.matches(":focus-visible")) {
+          focus(a.identity ?? a.label);
+          a.reveal?.();
+        }
+        if (a.hiveGroup) engine.current?.highlightHive(a.hiveGroup);
+      }}
+      onBlur={() => {
+        focus("");
+        if (a.hiveGroup) clearHiveHighlight();
+      }}
+      onClick={(e) => {
+        if (e.detail === 0 || !drag.current) a.invoke();
+        drag.current = false;
+      }}
+    >
+      {a.firstCell ? (
+        <>
+          <span
+            aria-hidden="true"
+            className="first-cell-shape"
+            style={{ clipPath: a.firstCell.clipPath }}
+          />
+          <span
+            aria-hidden="true"
+            className="first-cell-caption"
+            style={rectStyle(a.firstCell.caption)}
+          />
+        </>
+      ) : (
+        a.label
+      )}
+    </button>
+  );
   return (
     <div
       ref={surface}
@@ -1884,8 +2158,34 @@ function CanvasSurface({
         "contour" + (night ? " night" : "") + (zoomed ? " zoomed" : "")
       }
       style={{ height: h }}
+      onFocusCapture={e => {
+        const target = e.target as Element;
+        setFeedbackFocus(target.matches("[data-work-content]:focus-visible:not([data-feedback-disclosure])"));
+      }}
+      onClickCapture={e => {
+        // Touch browsers can retarget a synthesized click to a button revealed
+        // under the finger. The disclosure gesture only reveals the icons.
+        const justOpened = touchDisclosure.current;
+        touchDisclosure.current = false;
+        if (justOpened && e.detail > 0 && (e.target as Element).closest("[data-visual-action]")) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+      }}
+      onBlurCapture={e => {
+        if (!(e.relatedTarget instanceof Element && e.relatedTarget.closest("[data-work-content]")))
+          setFeedbackFocus(false);
+      }}
+      onPointerLeave={() => setFeedbackHover(false)}
       onPointerDownCapture={(e) => {
         drag.current = false;
+        touchDisclosure.current = false;
+        if (view.feedbackActions?.length && e.pointerType === "touch") {
+          touchDisclosure.current = !feedbackVisible && inFeedbackArea(e.clientX, e.clientY);
+          setTouchMode(true);
+          setFeedbackHover(false);
+          if (!inFeedbackArea(e.clientX, e.clientY)) setTouchFeedback(false);
+        }
         if (
           !e.isPrimary ||
           e.pointerType === "mouse" ||
@@ -1906,6 +2206,14 @@ function CanvasSurface({
         };
       }}
       onPointerMove={(e) => {
+        if (e.pointerType === "mouse" || e.pointerType === "pen") {
+          if (view.feedbackActions?.length)
+            setFeedbackHover(inFeedbackArea(e.clientX, e.clientY));
+          if (touchMode) {
+            setTouchMode(false);
+            setTouchFeedback(false);
+          }
+        }
         const start = swipe.current;
         if (!start || start.id !== e.pointerId) return;
         const dy = start.y - e.clientY;
@@ -1923,6 +2231,10 @@ function CanvasSurface({
         const start = swipe.current;
         if (start?.id !== e.pointerId) return;
         const dy = start.y - e.clientY;
+        if (view.feedbackActions?.length && e.pointerType === "touch" && !drag.current &&
+            !(e.target as Element).closest("[data-feedback-disclosure]") &&
+            Math.hypot(e.clientX - start.x, dy) <= 8 && inFeedbackArea(e.clientX, e.clientY))
+          setTouchFeedback(true);
         if (drag.current && Math.abs(dy) > 25) scrollHive.current?.(dy);
         swipe.current = null;
       }}
@@ -1953,8 +2265,8 @@ function CanvasSurface({
             }
           />
         )}
-      {strip && !failure && !menu && !actionsOpen && (
-        <HiveActionStrip layout={view.hiveToolbar ? strip : { ...strip, clip: { ...strip.clip, y: workStripY } }} toolbar={view.hiveToolbar} offset={stripPosition}
+      {strip && view.hiveToolbar && !failure && !menu && !actionsOpen && (
+        <HiveActionStrip layout={strip} toolbar={view.hiveToolbar} offset={stripPosition}
           scroll={scrollStrip} focus={focus} />
       )}
       {depth && depthBox && !failure && (
@@ -2030,62 +2342,11 @@ function CanvasSurface({
               </p>
             ))}
           </div>
-          {controls.map((a, i) => (
-            <button
-              className={a.firstCell ? "hit first-cell-hit" : "hit"}
-              key={a.identity ?? a.label + i}
-              aria-label={a.label}
-              aria-current={a.currentStep ? "step" : undefined}
-              aria-description={a.description}
-              aria-pressed={a.pressed}
-              aria-expanded={a.expanded}
-              aria-haspopup={a.expanded === undefined ? undefined : "menu"}
-              title={a.label}
-              style={{ ...rectStyle(a), ...(a.hiddenTarget ? { pointerEvents: "none" } : {}) }}
-              disabled={a.disabled}
-              onPointerEnter={(e) => {
-                if (e.pointerType === "touch") return;
-                if (a.firstCell) setOverFirstCell(true);
-                if (a.hiveGroup) engine.current?.highlightHive(a.hiveGroup);
-              }}
-              onPointerLeave={() => {
-                if (a.firstCell) setOverFirstCell(false);
-                if (a.hiveGroup) clearHiveHighlight();
-              }}
-              onFocus={(e) => {
-                if (e.currentTarget.matches(":focus-visible")) {
-                  focus(a.identity ?? a.label);
-                  a.reveal?.();
-                }
-                if (a.hiveGroup) engine.current?.highlightHive(a.hiveGroup);
-              }}
-              onBlur={() => {
-                focus("");
-                if (a.hiveGroup) clearHiveHighlight();
-              }}
-              onClick={(e) => {
-                if (e.detail === 0 || !drag.current) a.invoke();
-                drag.current = false;
-              }}
-            >
-              {a.firstCell ? (
-                <>
-                  <span
-                    aria-hidden="true"
-                    className="first-cell-shape"
-                    style={{ clipPath: a.firstCell.clipPath }}
-                  />
-                  <span
-                    aria-hidden="true"
-                    className="first-cell-caption"
-                    style={rectStyle(a.firstCell.caption)}
-                  />
-                </>
-              ) : (
-                a.label
-              )}
-            </button>
-          ))}
+          {hitSections.map((section, i) => section.group ? (
+            <div key={section.group.key} role="group" aria-label={section.group.label}>
+              {section.hits.map(renderHit)}
+            </div>
+          ) : renderHit(section.hits[0]!, i))}
           {hasComposer && (
             <input
               ref={input}

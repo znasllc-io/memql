@@ -55,7 +55,7 @@ import {
 } from "./receipt";
 import { contentOf, fieldsOf, rowLabel } from "./scene";
 import { Operation } from "./Operation";
-import { buildCatalog } from "./catalog";
+import { buildCatalog, type AppPageStep } from "./catalog";
 import { Result } from "./Result";
 import { record, title, toolsOf, type Data, type Tool } from "./scene";
 import {
@@ -492,6 +492,10 @@ function Workspace() {
       !!match.sort,
     );
   }
+  const appPager = useRef<AppPageStep | null>(null);
+  const registerAppPager = useCallback((step: AppPageStep | null) => {
+    appPager.current = step;
+  }, []);
   const catalog =
     place.type === "apps" || place.type === "context"
       ? buildCatalog(
@@ -505,6 +509,7 @@ function Workspace() {
             if (!browseTool(tool))
               push({ type: "operation", app: tool.app, tool: tool.name });
           },
+          (direction) => appPager.current?.(direction) ?? false,
         )
       : undefined;
   function input(words: string) {
@@ -1099,14 +1104,15 @@ function Workspace() {
     if (journey.canGoBack) journey.back();
     else journey.replace(place, { type: "time", path: [] });
   };
-  if (place.type === "apps" && catalog)
+  if (place.type === "apps" && catalog?.directory)
     return (
       <AppPicker
         key={base.key}
         view={{ ...base, ...catalog.view, message: base.message || manualError }}
         apps={allApps}
         tools={manual}
-        batches={catalog.appBatches ?? []}
+        directory={catalog.directory}
+        register={registerAppPager}
         request={request}
         receiptId={receiptId}
         cancel={dismissUtility}

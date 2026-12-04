@@ -86,6 +86,25 @@ describe("browsing an authorized Meli catalog", () => {
     second.view.actions!.find((a) => a.label.startsWith("Previous"))!.invoke();
     expect(c.render().view.receipt?.anchor).toBe("batch-0");
   });
+  it("keeps Find app available and delegates spoken paging to the displayed layout", () => {
+    const open = vi.fn(),
+      step = vi.fn(() => false);
+    const catalog = buildCatalog(
+      { type: "apps" },
+      new Map([["fleet", "Fleet"]]),
+      [],
+      open,
+      vi.fn(),
+      step,
+    );
+    expect(catalog.view.actions?.map((a) => a.label)).toEqual(["Find app"]);
+    expect(catalog.input("next 3")).toBe(true);
+    expect(catalog.input("previous")).toBe(true);
+    expect(step.mock.calls).toEqual([["next"], ["previous"]]);
+    expect(open).not.toHaveBeenCalled();
+    catalog.view.actions![0]!.invoke();
+    expect(open).toHaveBeenCalledWith({ type: "apps", finding: true });
+  });
   it("filters the full authorized catalog across subjects, supports new apps, and hides removed operations", () => {
     const c = visit({ type: "context", app: "cluster" });
     c.render()
@@ -104,12 +123,14 @@ describe("browsing an authorized Meli catalog", () => {
       Array.from({ length: 17 }, (_, i) => ["new" + i, "New app " + i]),
     );
     const browser = visit({ type: "apps" }, [], registry);
-    expect(browser.render().appBatches?.[0]?.ids).toHaveLength(6);
+    expect(browser.render().directory?.ids).toHaveLength(17);
+    expect(browser.render().view.actions?.map((a) => a.label)).toEqual([
+      "Find app",
+    ]);
     expect(browser.render().view.entries).toEqual([]);
     expect(browser.render().input("find app new app 12")).toBe(true);
-    expect(browser.render().appBatches).toEqual([
-      { title: "Apps 1–1 of 1", anchor: "batch-0", ids: ["new12"] },
-    ]);
+    expect(browser.render().directory?.ids).toEqual(["new12"]);
+    expect(browser.render().directory?.clearFilter?.label).toBe("Clear filter");
     expect(browser.place()).toMatchObject({
       type: "apps",
       search: "new app 12",

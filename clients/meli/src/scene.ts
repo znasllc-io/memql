@@ -89,10 +89,23 @@ const partTypes = [
   "status",
 ] as const;
 export type Part = { type: (typeof partTypes)[number]; fields: string[] };
+export const defaultUtilityPageSize = 6;
+export const maxUtilityPageSize = 24;
+export function validPageSize(value: unknown): value is number {
+  return (
+    typeof value === "number" &&
+    Number.isInteger(value) &&
+    value >= 1 &&
+    value <= maxUtilityPageSize
+  );
+}
 export interface Layout {
   groupBy?: string;
   sectionGap?: "normal" | "wide";
   rowDensity?: "normal" | "compact";
+  actionPlacement?: "above" | "below";
+  pageSize?: number;
+  rowDividers?: "none" | "line";
 }
 export type Scene = {
   layout?: Layout;
@@ -113,6 +126,10 @@ export function checkedScene(value: unknown, keys: string[]): Scene | null {
     new Set(v).size === v.length;
   if (
     !record(value) ||
+    Object.keys(value).some(
+      (k) =>
+        !["version", "kind", "accent", "fields", "parts", "layout"].includes(k),
+    ) ||
     value.version !== 1 ||
     !oneOf(value.kind, kinds) ||
     !oneOf(value.accent, accents) ||
@@ -128,6 +145,7 @@ export function checkedScene(value: unknown, keys: string[]): Scene | null {
       value.parts.every(
         (p) =>
           record(p) &&
+          Object.keys(p).every((k) => k === "type" || k === "fields") &&
           oneOf(p.type, partTypes) &&
           fields(p.fields) &&
           p.fields.every((k) => allowed.includes(k)),
@@ -140,7 +158,15 @@ export function checkedScene(value: unknown, keys: string[]): Scene | null {
     layout !== undefined &&
     (!record(layout) ||
       Object.keys(layout).some(
-        (k) => !["groupBy", "sectionGap", "rowDensity"].includes(k),
+        (k) =>
+          ![
+            "groupBy",
+            "sectionGap",
+            "rowDensity",
+            "actionPlacement",
+            "pageSize",
+            "rowDividers",
+          ].includes(k),
       ) ||
       (layout.groupBy !== undefined &&
         (typeof layout.groupBy !== "string" ||
@@ -148,7 +174,12 @@ export function checkedScene(value: unknown, keys: string[]): Scene | null {
       (layout.sectionGap !== undefined &&
         !oneOf(layout.sectionGap, ["normal", "wide"] as const)) ||
       (layout.rowDensity !== undefined &&
-        !oneOf(layout.rowDensity, ["normal", "compact"] as const)))
+        !oneOf(layout.rowDensity, ["normal", "compact"] as const)) ||
+      (layout.actionPlacement !== undefined &&
+        !oneOf(layout.actionPlacement, ["above", "below"] as const)) ||
+      (layout.rowDividers !== undefined &&
+        !oneOf(layout.rowDividers, ["none", "line"] as const)) ||
+      (layout.pageSize !== undefined && !validPageSize(layout.pageSize)))
   )
     return null;
   return {

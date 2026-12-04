@@ -82,11 +82,12 @@ func TestContourSceneIsolationAndFeedback(t *testing.T) {
 		t.Fatalf("stale registration replaced feedback: %v", state)
 	}
 	// A previously liked view can be replaced independently of its like.
-	replacement := `{"version":1,"kind":"collection","fields":["name"],"accent":"fern","parts":[{"type":"diagram","fields":["name"]}],"layout":{"groupBy":"name","sectionGap":"wide","rowDensity":"compact"}}`
+	replacement := `{"version":1,"kind":"collection","fields":["name"],"accent":"fern","parts":[{"type":"diagram","fields":["name"]}],"layout":{"groupBy":"name","sectionGap":"wide","rowDensity":"compact","actionPlacement":"above","rowDividers":"line","pageSize":3}}`
 	req("POST", key+"/feedback", "{"+scene+`,"action":"like"}`, claims, 204)
 	req("POST", key+"/feedback", "{"+scene+`,"action":"regenerate","replacement":`+replacement+"}", claims, 204)
 	current := req("GET", key, "", claims, 200)["scene"].(map[string]any)
-	if current["layout"].(map[string]any)["sectionGap"] != "wide" {
+	layout := current["layout"].(map[string]any)
+	if layout["sectionGap"] != "wide" || layout["pageSize"] != float64(3) || layout["actionPlacement"] != "above" || layout["rowDividers"] != "line" {
 		t.Fatalf("regeneration did not select layout: %v", current)
 	}
 	req("POST", key+"/feedback", `{"scene":`+replacement+`,"action":"dislike","replacement":`+strings.TrimPrefix(scene, `"scene":`)+"}", claims, 204)
@@ -102,4 +103,29 @@ func TestContourSceneIsolationAndFeedback(t *testing.T) {
 	other = claims
 	other.Source = verifier.SourcePAT
 	req("GET", key, "", other, 403)
+}
+
+// Layout preferences cannot supply executable controls, arbitrary visual styles,
+// or unbounded collection sizes. Legacy v1 layouts still pass without new keys.
+func TestContourGeneratedLayoutBounds(t *testing.T) {
+	base := `{"version":1,"kind":"collection","fields":["name"],"accent":"fern",`
+	for _, tc := range []struct {
+		layout string
+		want   bool
+	}{
+		{`{}`, true}, {`{"pageSize":1,"actionPlacement":"above","rowDividers":"line"}`, true},
+		{`{"pageSize":24,"actionPlacement":"below","rowDividers":"none"}`, true},
+		{`{"pageSize":0}`, false}, {`{"pageSize":25}`, false}, {`{"pageSize":1.5}`, false},
+		{`{"actionPlacement":"overlay"}`, false}, {`{"rowDividers":"dotted-red"}`, false},
+		{`{"actions":[{"label":"Save","path":"/admin"}]}`, false},
+		{`{"color":"red"}`, false}, {`{"font":"serif"}`, false},
+	} {
+		var scene contourScene
+		dec := json.NewDecoder(strings.NewReader(base + `"layout":` + tc.layout + "}"))
+		dec.DisallowUnknownFields()
+		got := dec.Decode(&scene) == nil && scene.valid()
+		if got != tc.want {
+			t.Errorf("layout %s: accepted = %t, want %t", tc.layout, got, tc.want)
+		}
+	}
 }

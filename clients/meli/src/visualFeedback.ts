@@ -1,5 +1,8 @@
 import {
   checkedScene,
+  defaultUtilityPageSize,
+  maxUtilityPageSize,
+  validPageSize,
   title,
   type Scene,
   type Content,
@@ -53,6 +56,9 @@ export function sceneEquals(a: Scene, b: Scene) {
       a.layout?.groupBy ?? "",
       a.layout?.sectionGap ?? "normal",
       a.layout?.rowDensity ?? "normal",
+      a.layout?.actionPlacement ?? "below",
+      a.layout?.rowDividers ?? "none",
+      a.layout?.pageSize ?? defaultUtilityPageSize,
     ]) ===
     JSON.stringify([
       b.version,
@@ -63,6 +69,9 @@ export function sceneEquals(a: Scene, b: Scene) {
       b.layout?.groupBy ?? "",
       b.layout?.sectionGap ?? "normal",
       b.layout?.rowDensity ?? "normal",
+      b.layout?.actionPlacement ?? "below",
+      b.layout?.rowDividers ?? "none",
+      b.layout?.pageSize ?? defaultUtilityPageSize,
     ])
   );
 }
@@ -91,6 +100,7 @@ function alternative(
   model: Content,
   rejected: Scene[],
   choices: boolean,
+  capabilities: UtilityCapabilities,
 ): Scene | undefined {
   const parts = current.parts ?? [
     { type: model.many ? "records" : "summary", fields: current.fields },
@@ -100,11 +110,33 @@ function alternative(
     if (!sceneEquals(current, s) && !rejected.some((r) => sceneEquals(r, s)))
       variants.push(s);
   };
-  if (choices)
+  if (choices) {
+    const grid = choiceLayout(current) !== "grid";
     add({
       ...current,
-      parts: choiceParts(current, choiceLayout(current) !== "grid"),
+      parts: choiceParts(current, grid),
+      ...(grid && current.layout?.rowDividers === "line"
+        ? { layout: { ...current.layout, rowDividers: "none" } }
+        : {}),
     });
+    if (capabilities.controls || capabilities.pagination)
+      add({
+        ...current,
+        layout: {
+          ...current.layout,
+          actionPlacement:
+            current.layout?.actionPlacement === "above" ? "below" : "above",
+        },
+      });
+    if (capabilities.pagination && model.rows.length > 3)
+      add({
+        ...current,
+        layout: {
+          ...current.layout,
+          pageSize: current.layout?.pageSize === 3 ? defaultUtilityPageSize : 3,
+        },
+      });
+  }
   if (
     parts.some((p) => p.type === "diagram") &&
     parts.some((p) => p.type === "records")
@@ -143,6 +175,40 @@ function alternative(
   });
   return variants[0];
 }
+export interface UtilityCapabilities {
+  pagination?: boolean;
+  controls?: boolean;
+}
+const pageWords =
+  "zero one two three four five six seven eight nine ten eleven twelve".split(
+    " ",
+  );
+function requestedPageSize(clause: string): number | undefined {
+  const match =
+    /^(?:(?:show me|show|use|display|give me|paginate|limit to) )?(\w+)(?: (?:items?|apps?|records?|choices?|results?|rows?))? (?:per (?:page|batch)|on (?:each|a) page|at a time)$/.exec(
+      clause,
+    ) ??
+    /^(?:(?:set|use|change) (?:the |a )?)?(?:page|batch) size (?:of |to )?(\w+)$/.exec(
+      clause,
+    ) ??
+    /^(?:paginate |show (?:these |them )?)?(?:in )?(?:batches|pages|groups) of (\w+)$/.exec(
+      clause,
+    );
+  if (!match) return undefined;
+  return /^\d+$/.test(match[1]!)
+    ? Number(match[1]!)
+    : pageWords.indexOf(match[1]!);
+}
+function actionPlacement(clause: string) {
+  const position =
+    /^(?:(?:put|place|move|show|keep|display) )?(?:the )?(?:(?:action|navigation|pagination|work) )?(?:actions?|buttons?|controls?|pager|pagination)(?: (?:to|at|on))? (?:the )?(above|before|top|below|after|bottom|first|last)(?: (?:of )?(?:the )?(?:list|content|choices|results|items|grid|page))?$/.exec(
+      clause,
+    );
+  if (!position) return;
+  return ["above", "before", "top", "first"].includes(position[1]!)
+    ? "above"
+    : "below";
+}
 export function revise(
   action: FeedbackAction,
   raw: string,
@@ -150,11 +216,14 @@ export function revise(
   model: Content,
   rejected: Scene[],
   choices = false,
+  capabilities: UtilityCapabilities = {},
 ): Revision {
   const trimmed = raw.trim();
   if (!trimmed) {
     if (action === "like") return {};
-    return { replacement: alternative(current, model, rejected, choices) };
+    return {
+      replacement: alternative(current, model, rejected, choices, capabilities),
+    };
   }
   let next: Scene = {
     ...current,
@@ -168,6 +237,10 @@ export function revise(
   };
   const clauses = trimmed
     .toLowerCase()
+    .replace(/(?:^|\s)[-−](?=\d)/g, " negative")
+    .replace(/(\d)\.(?=\d)/g, "$1point")
+    .replace(/\bsave and cancel(?: buttons?| actions?)?\b/g, "work controls")
+    .replace(/^i(?: would)? (?:like|want|prefer) (?!to )/, "")
     .replace(
       /(?:between (?:the )?(?:diagram|graph) and (?:the )?(?:list|records)|between (?:the )?(?:list|records) and (?:the )?(?:diagram|graph))/g,
       "between sections",
@@ -181,17 +254,61 @@ export function revise(
     .filter(Boolean);
   let prefersWhitespace = false;
   let remarks = 0;
+  let explicitGrid = false;
+  let requestedLines = false;
   for (const clause of clauses) {
+    if (
+      (/\b(?:colors?|colours?|recolou?r|palette|typography|typefaces?|fonts?|text size|font size|text colour|text color)\b/.test(
+        clause,
+      ) ||
+        /(?:^| )(?:red|green|blue|purple|yellow|pink|orange|black|white|gray|grey|serif|bold|italic|monospace)(?: |$)/.test(
+          clause,
+        ) ||
+        /#[0-9a-f]{3,8}\b/i.test(trimmed)) &&
+      !/^(?:group|cluster|organize) .*?by |^(?:group|cluster|organize) by /.test(
+        clause,
+      ) &&
+      (action === "regenerate" ||
+        asksForLayoutChange(clause) ||
+        /^(?:colou?r|recolou?r|fonts?|typography|typeface|palette)\b/.test(
+          clause,
+        ))
+    ) {
+      return {
+        problem:
+          "Meli keeps its palette and typography. You can change the layout, spacing, or grouping.",
+      };
+    }
     if (choices) {
+      const placement = actionPlacement(clause);
+      if (placement) {
+        if (!capabilities.controls && !capabilities.pagination)
+          return {
+            problem: "There are no work controls to move in this view.",
+          };
+        next.layout!.actionPlacement = placement;
+        continue;
+      }
+      const pageSize = requestedPageSize(clause);
+      if (pageSize !== undefined) {
+        if (!capabilities.pagination)
+          return { problem: "This view has no paged collection." };
+        if (!validPageSize(pageSize))
+          return {
+            problem: "Choose a page size from 1 to " + maxUtilityPageSize + ".",
+          };
+        next.layout!.pageSize = pageSize;
+        continue;
+      }
       const layout =
         /^(?:(?:use|show|make|display|switch to|change to) )?(?:a |the |as a |as )?(?:(?:card|tile) )?(grid|tiles|cards|stack|list|stacked rows|vertical list|vertical stack|single column)(?: layout| view| of (?:cards|choices))?$/.exec(
           clause,
         );
       if (layout) {
-        next.parts = choiceParts(
-          next,
-          ["grid", "tiles", "cards"].includes(layout[1]!),
-        );
+        explicitGrid = ["grid", "tiles", "cards"].includes(layout[1]!);
+        next.parts = choiceParts(next, explicitGrid);
+        if (explicitGrid && next.layout!.rowDividers === "line")
+          next.layout!.rowDividers = "none";
         continue;
       }
     }
@@ -201,15 +318,37 @@ export function revise(
       );
     if (
       separator &&
-      /\b(?:too many|too much|fewer|less|no|without|remove|reduce|hide|get rid of|drop|lose)\b/.test(
+      /\b(?:too many|too much|fewer|less|no|without|remove|reduce|hide|get rid of|drop|lose|dislike|don t like|do not like|don t want|do not want)\b/.test(
         clause,
       )
     ) {
-      // Rows are separated typographically throughout the canvas. Preserve
-      // the preference in the existing constrained grammar for saved scenes.
+      if (!model.many)
+        return { problem: "Row dividers need a list of records." };
+      next.layout!.rowDividers = "none";
+      if (choices || current.layout?.rowDividers === "line") {
+        requestedLines = false;
+        continue;
+      }
       prefersWhitespace = true;
       next.layout!.sectionGap = "wide";
       next.layout!.rowDensity = "normal";
+      continue;
+    }
+    if (
+      separator &&
+      /^(?:(?:show|add|enable|use|include|draw|keep|bring back|restore) )?(?:(?:a|the|some|subtle|thin) )?(?:(?:list|row|horizontal) )?(?:dividers?|separators?|lines?|rules?)(?: (?:between|on|to|in|for) (?:the |each |my )?(?:rows?|items?|list|records?|choices?))?$/.test(
+        clause,
+      )
+    ) {
+      if (!model.many)
+        return { problem: "Row dividers need a list of records." };
+      next.layout!.rowDividers = "line";
+      if (choices) next.parts = choiceParts(next, false);
+      else if (
+        !next.parts!.some((p) => p.type === "records" || p.type === "summary")
+      )
+        next.parts!.push({ type: "records", fields: next.fields });
+      requestedLines = true;
       continue;
     }
     const group =
@@ -317,15 +456,28 @@ export function revise(
     }
     return {
       problem: choices
-        ? "Try a grid, a list, a grouping field, or more spacing."
+        ? "Try a grid, a list with dividers, or a grouping field."
         : "I can apply a grouping field, diagram/list order, section spacing, or compact rows. Try “diagram first, group by role”.",
     };
   }
   if (remarks === clauses.length && action !== "regenerate") {
     return action === "like"
       ? {}
-      : { replacement: alternative(current, model, rejected, choices) };
+      : {
+          replacement: alternative(
+            current,
+            model,
+            rejected,
+            choices,
+            capabilities,
+          ),
+        };
   }
+  if (requestedLines && explicitGrid)
+    return {
+      problem:
+        "Row dividers need a list. Choose a list with dividers or a card grid.",
+    };
   const checked = checkedScene(next, model.fields);
   if (!checked)
     return {

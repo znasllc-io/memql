@@ -93,3 +93,25 @@ it("fits compact and wide regenerated variants without changing the source, even
   expect(single.cards[0]!.w).toBeLessThan(400);
   expect(single.captions.flatMap((c) => c.lines)).toEqual(["Appearance"]);
 });
+
+it("paints one optional hairline between adjacent records in the same list group", () => {
+  for (const layout of ["stack", "grid"] as const) {
+    for (const dividers of ["none", "line"] as const) {
+      const result = layoutChoices(
+        c,
+        { title: "", choices: { layout, dividers, items } },
+        320,
+        words,
+      );
+      if (layout === "grid" || dividers === "none") {
+        expect(result.separators).toEqual([]);
+      } else {
+        expect(result.separators).toHaveLength(1);
+        expect(result.separators[0]!.y).toBeGreaterThan(
+          result.cards[0]!.y + result.cards[0]!.h,
+        );
+        expect(result.separators[0]!.y).toBeLessThan(result.cards[1]!.y);
+      }
+    }
+  }
+});

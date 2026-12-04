@@ -24,9 +24,12 @@ type contourPart struct {
 	Fields []string `json:"fields"`
 }
 type contourLayout struct {
-	GroupBy    string `json:"groupBy,omitempty"`
-	SectionGap string `json:"sectionGap,omitempty"`
-	RowDensity string `json:"rowDensity,omitempty"`
+	GroupBy         string `json:"groupBy,omitempty"`
+	SectionGap      string `json:"sectionGap,omitempty"`
+	RowDensity      string `json:"rowDensity,omitempty"`
+	ActionPlacement string `json:"actionPlacement,omitempty"`
+	PageSize        *int   `json:"pageSize,omitempty"`
+	RowDividers     string `json:"rowDividers,omitempty"`
 }
 type contourScene struct {
 	Version int            `json:"version"`
@@ -58,7 +61,10 @@ func (s contourScene) valid() bool {
 		return false
 	}
 	if layout := s.Layout; layout != nil {
-		if (layout.GroupBy != "" && !slices.Contains(s.Fields, layout.GroupBy)) || !slices.Contains([]string{"", "wide", "normal"}, layout.SectionGap) || !slices.Contains([]string{"", "compact", "normal"}, layout.RowDensity) {
+		if (layout.GroupBy != "" && !slices.Contains(s.Fields, layout.GroupBy)) || !slices.Contains([]string{"", "wide", "normal"}, layout.SectionGap) || !slices.Contains([]string{"", "compact", "normal"}, layout.RowDensity) ||
+			!slices.Contains([]string{"", "above", "below"}, layout.ActionPlacement) ||
+			!slices.Contains([]string{"", "none", "line"}, layout.RowDividers) ||
+			(layout.PageSize != nil && (*layout.PageSize < 1 || *layout.PageSize > 24)) {
 			return false
 		}
 	}

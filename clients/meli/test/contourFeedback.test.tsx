@@ -146,6 +146,75 @@ describe("composed relationships and submitted visual preferences", () => {
     expect(revised.replacement?.parts).toEqual(shown.parts);
     expect(revised.replacement?.accent).toBe(shown.accent);
   });
+  it.each(["I don't like dividers", "I dislike the row dividers"])(
+    "removes visible list rules for ordinary feedback: %s",
+    (text) => {
+      const ruled = {
+        ...shown,
+        layout: { ...shown.layout, rowDividers: "line" as const },
+      };
+      for (const action of ["dislike", "regenerate"] as const)
+        for (const choiceList of [true, false])
+          expect(
+            revise(action, text, ruled, people, [], choiceList).replacement
+              ?.layout?.rowDividers,
+          ).toBe("none");
+    },
+  );
+  it("bounds generated preferences and refuses theme overrides and unavailable controls", () => {
+    const page = (
+      raw: string,
+      capabilities: { pagination?: boolean; controls?: boolean } = {
+        pagination: true,
+        controls: true,
+      },
+    ) => revise("regenerate", raw, shown, people, [], true, capabilities);
+    for (const note of [
+      "show 0 per page",
+      "show 25 per page",
+      "show -2 per page",
+      "show 1.5 per page",
+      "use a grid and show dividers",
+      "show red dividers",
+      "use a serif font",
+    ])
+      expect(page(note).problem).toBeTruthy();
+    expect(page("show two items at a time").replacement?.layout?.pageSize).toBe(
+      2,
+    );
+    expect(
+      page("save and cancel above the choices").replacement?.layout
+        ?.actionPlacement,
+    ).toBe("above");
+    expect(page("page size 2", { controls: true }).problem).toContain("paged");
+    expect(page("actions above", {}).problem).toContain("controls");
+    for (const field of [
+      { color: "red" },
+      { font: "sans" },
+      { callback: "save" },
+      { pageSize: 0 },
+      { pageSize: 25 },
+      { pageSize: 3.5 },
+      { actionPlacement: "header" },
+      { rowDividers: "pink" },
+    ]) {
+      expect(
+        checkedScene({ ...shown, layout: field }, people.fields),
+      ).toBeNull();
+    }
+    expect(
+      checkedScene({ ...shown, style: { color: "red" } }, people.fields),
+    ).toBeNull();
+    expect(
+      checkedScene(
+        {
+          ...shown,
+          parts: [{ type: "records", fields: shown.fields, font: "serif" }],
+        },
+        people.fields,
+      ),
+    ).toBeNull();
+  });
   it.each([275, 350, 520, 720, 950])(
     "keeps six branch targets usable within %i CSS pixels",
     (width) => {
@@ -182,19 +251,21 @@ it("queues feedback, preserves canceled and invalid edits, and saves one atomic 
       view={{ key: "example", heading: "" }}
     />,
   );
-  await waitFor(() => expect(rendered.actions?.[2]?.disabled).toBe(false));
+  await waitFor(() =>
+    expect(rendered.feedbackActions?.[2]?.disabled).toBe(false),
+  );
   const post = () => request.mock.calls.filter((call) => call[1] === "POST");
-  act(() => rendered.actions![2]!.invoke());
+  act(() => rendered.feedbackActions![2]!.invoke());
   expect(rendered.command?.label).toBe("Regenerate");
   expect(post()).toHaveLength(0);
   act(() => rendered.command!.cancel());
   expect(post()).toHaveLength(0);
-  act(() => rendered.actions![2]!.invoke());
+  act(() => rendered.feedbackActions![2]!.invoke());
   act(() => rendered.command!.submit("group by missing"));
   expect(rendered.message).toContain("no groupable");
   expect(post()).toHaveLength(0);
   await act(async () =>
-    rendered.command!.submit("group by team and compact rows"),
+    rendered.command!.submit("group by team, compact rows and show dividers"),
   );
   expect(post()).toHaveLength(1);
   expect(post()[0]).toEqual([
@@ -207,6 +278,7 @@ it("queues feedback, preserves canceled and invalid edits, and saves one atomic 
         layout: expect.objectContaining({
           groupBy: "team",
           rowDensity: "compact",
+          rowDividers: "line",
         }),
       }),
     },
@@ -214,4 +286,6 @@ it("queues feedback, preserves canceled and invalid edits, and saves one atomic 
   ]);
   expect(rendered.command).toBeUndefined();
   expect(rendered.entries?.[0]?.title).toContain("Team");
+  const list = rendered.entries!.filter((e) => e.dividerAfter !== undefined);
+  expect(list.map((e) => e.dividerAfter)).toEqual([true, false, false]);
 });

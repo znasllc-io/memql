@@ -22,7 +22,7 @@ afterEach(() => {
 const request = vi.fn();
 const option = (id: string) => visual.items.find((item) => item.id === id);
 const action = (label: string) =>
-  visual.view.actions!.find((item) => item.label === label)!;
+  Object.values(visual.controls ?? {}).find((item) => item?.label === label)!;
 const view = (): CanvasView => ({
   key: "utility",
   heading: "",
@@ -107,7 +107,8 @@ it("stages authorized app choices across filtering, drops revoked choices, and o
     <AppPicker
       apps={available}
       tools={[]}
-      batches={[{ anchor: "batch-0", title: "Apps", ids }]}
+      directory={{ ids, page: 0, selectPage: vi.fn() }}
+      register={vi.fn()}
       view={base}
       request={request}
       receiptId="hive"

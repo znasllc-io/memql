@@ -14,6 +14,7 @@ import {
   revise,
   sceneEquals,
   type FeedbackAction,
+  type UtilityCapabilities,
 } from "./visualFeedback";
 
 export function useGeneratedScene(
@@ -25,7 +26,13 @@ export function useGeneratedScene(
     choices = false,
     enabled = true,
     resetOn,
-  }: { choices?: boolean; enabled?: boolean; resetOn?: object } = {},
+    capabilities,
+  }: {
+    choices?: boolean;
+    enabled?: boolean;
+    resetOn?: object;
+    capabilities?: UtilityCapabilities;
+  } = {},
 ) {
   const signature = sceneSignature(scope, schema, model);
   const initial = useMemo(() => compose(model, [], model.proposed), [model]);
@@ -109,7 +116,15 @@ export function useGeneratedScene(
   async function submit(noteText: string) {
     if (!command || !spec || !saved || pending.current) return;
     const { action } = command,
-      revision = revise(action, noteText, spec, model, saved.rejected, choices);
+      revision = revise(
+        action,
+        noteText,
+        spec,
+        model,
+        saved.rejected,
+        choices,
+        capabilities,
+      );
     if (revision.problem) {
       explain(revision.problem);
       return;
@@ -175,6 +190,7 @@ export function useGeneratedScene(
   );
   return {
     spec,
+    ready: !!saved,
     page,
     setPage,
     actions,

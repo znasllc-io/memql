@@ -12,6 +12,7 @@ export interface WorkChoices {
   layout: "stack" | "grid";
   density?: "comfortable" | "compact";
   spacing?: "normal" | "wide";
+  dividers?: "none" | "line";
   items: WorkChoice[];
 }
 type Box = { x: number; y: number; w: number; h: number };
@@ -22,9 +23,11 @@ type PlacedChoice = Box & {
 };
 type Caption = { lines: string[]; y: number; size: number; subtitle?: boolean };
 export interface ChoicesLayout {
+  width: number;
   height: number;
   cards: PlacedChoice[];
   captions: Caption[];
+  separators: { x: number; y: number; w: number }[];
   inset: number;
   grid: boolean;
 }
@@ -125,7 +128,28 @@ export function layoutChoices(
   }
   finishRow();
   c.restore();
-  return { cards, captions, height: y + 5, grid, inset };
+  const separators = [];
+  if (!grid && choices.dividers === "line") {
+    for (let i = 1; i < cards.length; i++) {
+      const previous = cards[i - 1]!,
+        next = cards[i]!;
+      if (previous.item.group !== next.item.group) continue;
+      separators.push({
+        x: inset,
+        y: (previous.y + previous.h + next.y) / 2,
+        w: next.w - 2 * inset,
+      });
+    }
+  }
+  return {
+    cards,
+    captions,
+    separators,
+    width: outer,
+    height: y + 5,
+    grid,
+    inset,
+  };
 }
 
 type Ink = {
@@ -156,6 +180,12 @@ export function drawChoices(
       if (lineY >= top - 8 && lineY < bottom + 8)
         c.fillText(line, x + 3, lineY);
     });
+  }
+  c.fillStyle = ink.line;
+  for (const separator of layout.separators) {
+    const at = Math.round(y + separator.y);
+    if (at >= top && at < bottom)
+      c.fillRect(x + separator.x, at, separator.w, 1);
   }
   for (const card of layout.cards) {
     const left = x + card.x,

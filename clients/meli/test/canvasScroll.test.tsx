@@ -427,11 +427,16 @@ describe("Meli canvas scrolling", () => {
               ],
             },
           },
+          {
+            title: "",
+            controls: {
+              actions: [
+                { label: "Save", emphasis: "primary", invoke: vi.fn() },
+                { label: "Cancel", invoke: vi.fn() },
+              ],
+            },
+          },
         ],
-        actions: ["Save", "Cancel"].map((label) => ({
-          label,
-          invoke: vi.fn(),
-        })),
         feedbackActions: ["like", "dislike", "regenerate"].map((glyph) => ({
           glyph,
           label: glyph + " visual",
@@ -440,26 +445,25 @@ describe("Meli canvas scrolling", () => {
       };
       render(<Canvas view={view} />);
       const group = screen.getByRole("group", { name: "View feedback" });
-      const save = screen.getByRole("button", { name: "Save" }),
-        cancel = screen.getByRole("button", { name: "Cancel" });
-      if (width === 320) {
-        const primary = screen.getByRole("toolbar", { name: "Work actions" });
-        expect(
-          parseFloat(cancel.style.left) + parseFloat(cancel.style.width),
-        ).toBeLessThanOrEqual(parseFloat(primary.style.width));
-        const primaryRight =
-          parseFloat(primary.style.left) + parseFloat(primary.style.width);
-        for (const visual of within(group).getAllByRole("button")) {
-          expect(parseFloat(visual.style.left)).toBeGreaterThan(primaryRight);
-          expect(
-            parseFloat(visual.style.left) + parseFloat(visual.style.width),
-          ).toBeLessThanOrEqual(width);
-          expect(parseFloat(visual.style.top)).toBe(
-            parseFloat(primary.style.top),
-          );
-        }
-      }
-      expect(save).toBeTruthy();
+      const controls = screen.getByRole("group", { name: "Work controls" });
+      const save = within(controls).getByRole("button", { name: "Save" });
+      const cancel = within(controls).getByRole("button", { name: "Cancel" });
+      expect(screen.queryByRole("toolbar")).toBeNull();
+      expect(parseFloat(save.style.height)).toBe(44);
+      expect(parseFloat(cancel.style.left)).toBeGreaterThan(
+        parseFloat(save.style.left),
+      );
+      const regen = within(group).getByRole("button", {
+        name: "regenerate visual",
+      });
+      expect(regen.style.pointerEvents).toBe("none");
+      const savedBounds = save.getAttribute("style");
+      act(() => regen.focus());
+      expect(regen.style.pointerEvents).not.toBe("none");
+      expect(parseFloat(regen.style.top)).toBeGreaterThanOrEqual(
+        parseFloat(save.style.top) + 44,
+      );
+      expect(save.getAttribute("style")).toBe(savedBounds);
       fireEvent.click(
         within(group).getByRole("button", { name: "regenerate visual" }),
       );
@@ -477,6 +481,112 @@ describe("Meli canvas scrolling", () => {
       expect(headerToggle).toHaveBeenCalledOnce();
     },
   );
+  it.each([
+    [320, 568],
+    [667, 375],
+  ])(
+    "reveals offscreen batch controls with keyboard and touch on a %i×%i receipt",
+    (width, height) => {
+      vi.stubGlobal("innerWidth", width);
+      vi.stubGlobal("innerHeight", height);
+      vi.stubGlobal("matchMedia", (query: string) => ({
+        matches: query === "(hover: none)",
+      }));
+      const ctx = document.createElement("canvas").getContext("2d")!;
+      ctx.createLinearGradient = () => ({ addColorStop() {} });
+      const next = vi.fn(),
+        feedback = vi.fn();
+      const view = session(0);
+      view.entries = [
+        { title: "Apps 1–10", anchor: "work", kind: "section" },
+        ...Array.from({ length: 10 }, (_, i) => ({
+          title: "First batch " + i,
+          action: vi.fn(),
+        })),
+        { title: "", kind: "divider" },
+        { title: "Apps 11–20", anchor: "late", kind: "section" },
+        ...Array.from({ length: 10 }, (_, i) => ({
+          title: "Second batch " + i,
+          action: vi.fn(),
+        })),
+        {
+          title: "",
+          controls: {
+            actions: [
+              { label: "Previous 10", invoke: vi.fn() },
+              { label: "Next 10", invoke: next },
+            ],
+          },
+        },
+      ];
+      view.feedbackActions = ["like", "dislike", "regenerate"].map((glyph) => ({
+        label: glyph,
+        glyph,
+        invoke: feedback,
+      }));
+      render(<Canvas view={view} />);
+      const pager = screen.getByRole("button", { name: "Next 10" });
+      const group = screen.getByRole("group", { name: "View feedback" });
+      const like = within(group).getByRole("button", { name: "like" });
+      expect(pager.style.width).toBe("1px");
+      act(() => pager.focus());
+      expect(parseFloat(pager.style.width)).toBeGreaterThan(44);
+      expect(offset(view.position!)).toBeGreaterThan(500);
+      fireEvent.click(pager);
+      expect(next).toHaveBeenCalledOnce();
+      act(() => pager.blur());
+      act(() => wheel(document.querySelector(".contour")!, 10000));
+      const expand = screen.getByRole("button", {
+        name: "Show visual feedback",
+      });
+      expect(parseFloat(expand.style.height)).toBe(44);
+      expect(like.style.pointerEvents).toBe("none");
+      const bounds = pager.getAttribute("style");
+      const touchY = parseFloat(expand.style.top) + 22;
+      pointer(expand, "pointerdown", touchY);
+      pointer(expand, "pointerup", touchY);
+      expect(screen.getByRole("button", { name: "Show visual feedback" })).toBe(
+        expand,
+      );
+      fireEvent.click(expand, { detail: 1 });
+      expect(feedback).not.toHaveBeenCalled();
+      expect(like.style.pointerEvents).not.toBe("none");
+      expect(parseFloat(like.style.top)).toBeGreaterThan(
+        parseFloat(pager.style.top),
+      );
+      expect(pager.getAttribute("style")).toBe(bounds);
+      fireEvent.click(like);
+      expect(feedback).toHaveBeenCalledOnce();
+    },
+  );
+  it("consumes a touch disclosure click retargeted by the browser to the newly revealed glyph", () => {
+    vi.stubGlobal("matchMedia", () => ({ matches: false }));
+    const ctx = document.createElement("canvas").getContext("2d")!;
+    ctx.createLinearGradient = () => ({ addColorStop() {} });
+    const action = vi.fn();
+    const view: CanvasView = {
+      key: "results",
+      heading: "Work",
+      entries: [{ title: "Release", action: vi.fn() }],
+      feedbackActions: [
+        { label: "Regenerate visual", glyph: "regenerate", invoke: action },
+      ],
+    };
+    render(<Canvas view={view} />);
+    const surface = document.querySelector(".contour")!;
+    const regen = screen.getByRole("button", { name: "Regenerate visual" });
+    const at = parseFloat(regen.style.top) + 20;
+    expect(regen.style.pointerEvents).toBe("none");
+    pointer(surface, "pointerdown", at);
+    pointer(surface, "pointerup", at);
+    expect(regen.style.pointerEvents).not.toBe("none");
+    fireEvent.click(regen, { detail: 1 });
+    expect(action).not.toHaveBeenCalled();
+    pointer(regen, "pointerdown", at);
+    pointer(regen, "pointerup", at);
+    fireEvent.click(regen, { detail: 1 });
+    expect(action).toHaveBeenCalledOnce();
+  });
   it("keeps a generated relationship diagram interactive and separated from choices on the same receipt", () => {
     const open = vi.fn();
     render(

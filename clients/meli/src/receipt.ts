@@ -44,6 +44,7 @@ export class Receipt {
 }
 export interface ReceiptLayout {
   offsets: number[];
+  controlRows: number[];
   height: number;
   anchors: Map<string, number>;
   groups: { key: string; label: string; y: number }[];
@@ -57,11 +58,13 @@ export function receiptLayout(
 ): ReceiptLayout {
   let height = 0;
   const offsets: number[] = [],
+    controlRows: number[] = [],
     anchors = new Map<string, number>(),
     groups: ReceiptLayout["groups"] = [],
     lines = new Map<number, string[]>();
   for (const [i, row] of entries.entries()) {
     offsets.push(height);
+    if (row.controls) controlRows.push(i);
     if (row.anchor) {
       anchors.set(row.anchor, height);
       groups.push({ key: row.anchor, label: row.title, y: height });
@@ -85,7 +88,7 @@ export function receiptLayout(
                 : 57
               : 44;
   }
-  return { offsets, height, anchors, groups, lines };
+  return { offsets, controlRows, height, anchors, groups, lines };
 }
 export function nearestGroup(groups: ReceiptLayout["groups"], offset: number) {
   let left = 0,

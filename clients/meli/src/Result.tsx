@@ -134,6 +134,10 @@ function sections(
           title: fields.length ? label : "Record " + (current * PAGE + i + 1),
           detail,
           compact,
+          dividerAfter:
+            spec?.layout?.rowDividers === "line" &&
+            i + 1 < slice.length &&
+            slice[i + 1]!.group === group,
           inset: group ? 14 : 0,
           gapBefore: spec?.layout?.sectionGap === "wide" && !compact ? 8 : 0,
           action: () => drill(label, row, "record"),
@@ -252,12 +256,11 @@ export function Result({
       view={{
         ...view,
         key: view.key + "/records/" + page,
-        context: spec?.accent,
         heading: place.label,
         trail: view.trail ?? title(place.app),
         subtitle: model.many ? model.rows.length + " records" : undefined,
         entries,
-        actions: visual.actions,
+        feedbackActions: visual.actions,
         command: visual.command,
         message: visual.message || view.message,
       }}

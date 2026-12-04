@@ -1,10 +1,7 @@
 import { useEffect, useState } from "react";
 import type { CanvasView } from "./Canvas";
-import {
-  GeneratedUtility,
-  type UtilityBatch,
-  type UtilityItem,
-} from "./GeneratedUtility";
+import { GeneratedUtility, type UtilityItem } from "./GeneratedUtility";
+import type { AppDirectory, AppPageStep } from "./catalog";
 import type { Request } from "./data";
 import type { Tool } from "./scene";
 
@@ -22,7 +19,8 @@ const schema = {
 export function AppPicker({
   view,
   apps,
-  batches,
+  directory,
+  register,
   tools,
   request,
   receiptId,
@@ -31,7 +29,8 @@ export function AppPicker({
 }: {
   view: CanvasView;
   apps: Map<string, string>;
-  batches: UtilityBatch[];
+  directory: AppDirectory;
+  register: (step: AppPageStep | null) => void;
   tools: Tool[];
   request: Request;
   receiptId: string;
@@ -51,32 +50,51 @@ export function AppPicker({
   for (const tool of tools)
     counts.set(tool.app, (counts.get(tool.app) ?? 0) + 1);
   const items: UtilityItem[] = [];
-  for (const batch of batches) {
-    for (const id of batch.ids) {
-      const name = apps.get(id);
-      if (!name) continue;
-      const count = counts.get(id);
-      items.push({
-        id,
-        data: {
-          name,
-          ...(count
-            ? {
-                description:
-                  count + (count === 1 ? " operation" : " operations"),
-              }
-            : {}),
-        },
-        selected: selected === id,
-        open: () => choose(id),
-      });
-    }
+  for (const id of directory.ids) {
+    const name = apps.get(id);
+    if (!name) continue;
+    const count = counts.get(id);
+    items.push({
+      id,
+      data: {
+        name,
+        ...(count
+          ? {
+              description: count + (count === 1 ? " operation" : " operations"),
+            }
+          : {}),
+      },
+      selected: selected === id,
+      open: () => choose(id),
+    });
   }
   return (
     <GeneratedUtility
       scope="apps"
       items={items}
-      batches={batches}
+      pagination={{
+        page: directory.page,
+        selectPage: directory.selectPage,
+        noun: "Apps",
+        register,
+      }}
+      controls={{
+        save: {
+          label: "Save",
+          disabled: !selectedName,
+          invoke: () => {
+            if (selected && apps.has(selected)) save(selected);
+          },
+        },
+        cancel: {
+          label: "Cancel",
+          invoke: () => {
+            choose(undefined);
+            cancel();
+          },
+        },
+        clearFilter: directory.clearFilter,
+      }}
       schema={schema}
       request={request}
       receiptId={receiptId}
@@ -94,23 +112,6 @@ export function AppPicker({
         ]
           .filter(Boolean)
           .join(" · "),
-        actions: [
-          {
-            label: "Save",
-            disabled: !selectedName,
-            invoke: () => {
-              if (selected && apps.has(selected)) save(selected);
-            },
-          },
-          {
-            label: "Cancel",
-            invoke: () => {
-              choose(undefined);
-              cancel();
-            },
-          },
-          ...(view.actions ?? []),
-        ],
       }}
     />
   );

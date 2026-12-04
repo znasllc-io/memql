@@ -1,6 +1,5 @@
 import type { Action, CanvasView, Entry } from "./Canvas";
 import type { Place } from "./navigation";
-import type { UtilityBatch } from "./GeneratedUtility";
 import { cleanWords } from "./collection";
 import { title, type Tool } from "./scene";
 
@@ -11,6 +10,13 @@ type Choice = {
   detail?: string;
   action?: () => void;
 };
+export type AppPageStep = (direction: "next" | "previous") => boolean;
+export interface AppDirectory {
+  ids: string[];
+  page: number;
+  selectPage: (page: number) => void;
+  clearFilter?: Action;
+}
 const batchSize = 6;
 const topicsPerMap = 4;
 
@@ -61,9 +67,10 @@ export function buildCatalog(
   manual: Tool[],
   open: (place: Place) => void,
   select: (tool: Tool) => void,
+  stepAppPage?: AppPageStep,
 ): {
   view: Partial<CanvasView>;
-  appBatches?: UtilityBatch[];
+  directory?: AppDirectory;
   input: (text: string) => boolean;
 } {
   const app = place.type === "context" ? place.app : undefined;
@@ -79,60 +86,27 @@ export function buildCatalog(
       },
       input: () => false,
     };
-  const tools = manual.filter((t) => t.app === app);
-  const groups = topics(tools);
-  const topic = place.type === "context" ? place.topic : undefined;
+  const findLabel = place.type === "apps" ? "Find app" : "Find operation";
+  const noun = place.type === "apps" ? "apps" : "operations";
   const filter = (value: string) =>
     open({ ...place, search: value.trim(), page: 0, finding: false });
+  const turn = (page: number) => open({ ...place, finding: false, page });
   const needle = cleanWords(place.search ?? "");
-  const map = app !== undefined && !topic && !needle && groups.length > 1;
-  const topicTools = topic
-    ? (groups.find(([label]) => label === topic)?.[1] ??
-      tools.filter((tool) => title(tool.subject ?? tool.app) === topic))
-    : tools;
-  const choices: Choice[] =
-    app === undefined
-      ? [...apps].map(([id, title]) => ({ id, title }))
-      : topicTools.map((tool) => ({
-          id: tool.name,
-          title: title(tool.name),
-          detail: operationMode(tool),
-          action: () => select(tool),
-        }));
-  const matches = choices
-    .filter((item) => !needle || cleanWords(item.title).includes(needle))
-    .sort((a, b) => a.title.localeCompare(b.title));
-  const total = map ? groups.length : matches.length;
-  const size = map ? topicsPerMap : batchSize;
-  const last = Math.max(0, Math.ceil(total / size) - 1);
-  const page = Math.max(0, Math.min(place.page ?? 0, last));
-  const turn = (next: number) => open({ ...place, finding: false, page: next });
-  const noun = app === undefined ? "apps" : "operations";
-  const actions: Action[] = [];
-  const previous = page > 0 ? () => turn(page - 1) : undefined;
-  const next = page < last ? () => turn(page + 1) : undefined;
-  if (previous)
-    actions.push({
-      label: map ? "Previous topics" : "Previous " + size,
-      invoke: previous,
-    });
-  if (next)
-    actions.push({
-      label: map
-        ? "More topics"
-        : "Next " + Math.min(size, total - (page + 1) * size),
-      invoke: next,
-    });
-  const findLabel = app === undefined ? "Find app" : "Find operation";
-  if (!place.finding && (needle || choices.length > size))
-    actions.push({
-      label: findLabel,
-      invoke: () => open({ ...place, finding: true }),
-    });
-  if (needle) actions.push({ label: "Clear filter", invoke: () => filter("") });
+  const clearFilter = needle
+    ? { label: "Clear filter", invoke: () => filter("") }
+    : undefined;
+  const findAction = {
+    label: findLabel,
+    disabled: place.finding || undefined,
+    invoke: () => open({ ...place, finding: true }),
+  };
+  const matchChoices = (choices: Choice[]) =>
+    choices
+      .filter((item) => !needle || cleanWords(item.title).includes(needle))
+      .sort((a, b) => a.title.localeCompare(b.title));
   const entries: Entry[] = [];
-  const appBatches: UtilityBatch[] | undefined =
-    app === undefined ? [] : undefined;
+  const actions: Action[] = [];
+  const topic = place.type === "context" ? place.topic : undefined;
   const view: Partial<CanvasView> = {
     heading: topic || name,
     subtitle: needle ? "Matches for “" + place.search + "”" : undefined,
@@ -150,12 +124,87 @@ export function buildCatalog(
             cancel: () => open({ ...place, finding: false }),
           },
           draftHint:
-            app === undefined
+            place.type === "apps"
               ? "Enter an app name…"
               : "Enter an operation name…",
         }
       : {}),
   };
+  const emptyText = needle
+    ? "No matches for “" + place.search + "”"
+    : "No " + noun + " available";
+  function input(raw: string, step: AppPageStep) {
+    if (place.finding) {
+      filter(raw);
+      return true;
+    }
+    const words = cleanWords(raw);
+    if (/^(next|more)(?: (?:\d+|topics|apps|operations))?$/.test(words))
+      return step("next");
+    if (/^(previous|prior)(?: (?:\d+|topics|apps|operations))?$/.test(words))
+      return step("previous");
+    const find = /^(?:find (?:an? )?(?:app|operation)|filter by)\s+(.+)$/i.exec(
+      raw.trim(),
+    );
+    if (find) {
+      filter(find[1]!);
+      return true;
+    }
+    return false;
+  }
+  if (place.type === "apps") {
+    const ids = matchChoices(
+      [...apps].map(([id, title]) => ({ id, title })),
+    ).map((item) => item.id);
+    if (!ids.length) view.subtitle = emptyText;
+    actions.push(findAction);
+    return {
+      view,
+      directory: { ids, page: place.page ?? 0, selectPage: turn, clearFilter },
+      input: (raw) =>
+        input(raw, (direction) => {
+          stepAppPage?.(direction);
+          // At either end this is still a directory command, not new agent work.
+          return true;
+        }),
+    };
+  }
+  const tools = manual.filter((t) => t.app === app);
+  const groups = topics(tools);
+  const map = !topic && !needle && groups.length > 1;
+  const topicTools = topic
+    ? (groups.find(([label]) => label === topic)?.[1] ??
+      tools.filter((tool) => title(tool.subject ?? tool.app) === topic))
+    : tools;
+  const matches = matchChoices(
+    topicTools.map((tool) => ({
+      id: tool.name,
+      title: title(tool.name),
+      detail: operationMode(tool),
+      action: () => select(tool),
+    })),
+  );
+  const total = map ? groups.length : matches.length;
+  const size = map ? topicsPerMap : batchSize;
+  const last = Math.max(0, Math.ceil(total / size) - 1);
+  const page = Math.max(0, Math.min(place.page ?? 0, last));
+  const previous = page > 0 ? () => turn(page - 1) : undefined;
+  const next = page < last ? () => turn(page + 1) : undefined;
+  if (previous)
+    actions.push({
+      label: map ? "Previous topics" : "Previous " + size,
+      invoke: previous,
+    });
+  if (next)
+    actions.push({
+      label: map
+        ? "More topics"
+        : "Next " + Math.min(size, total - (page + 1) * size),
+      invoke: next,
+    });
+  if (!place.finding && (needle || topicTools.length > size))
+    actions.push(findAction);
+  if (clearFilter) actions.push(clearFilter);
   if (map) {
     const branches = groups
       .slice(page * size, (page + 1) * size)
@@ -180,9 +229,7 @@ export function buildCatalog(
       diagram: { origin: "Explore by topic", branches, unit: "operation" },
     });
   } else if (!matches.length) {
-    view.subtitle = needle
-      ? "No matches for “" + place.search + "”"
-      : "No " + noun + " available";
+    view.subtitle = emptyText;
   } else {
     // Reveal only batches the person explicitly opened. Earlier groups remain
     // on the same receipt and are reachable through its scroll surface and rail.
@@ -198,47 +245,19 @@ export function buildCatalog(
         " of " +
         total;
       const anchor = "batch-" + i;
-      if (appBatches) {
-        appBatches.push({
-          anchor,
-          title: label,
-          ids: batch.map((row) => row.id),
-        });
-      } else {
-        if (i) entries.push({ title: "", kind: "divider" });
-        entries.push({ title: label, kind: "section", anchor }, ...batch);
-      }
+      if (i) entries.push({ title: "", kind: "divider" });
+      entries.push({ title: label, kind: "section", anchor }, ...batch);
     }
     view.receipt = { anchor: "batch-" + page };
   }
-  function input(raw: string) {
-    if (place.finding) {
-      filter(raw);
-      return true;
-    }
-    const words = cleanWords(raw);
-    if (
-      next &&
-      /^(next|more)(?: (?:\d+|topics|apps|operations))?$/.test(words)
-    ) {
-      next();
-      return true;
-    }
-    if (
-      previous &&
-      /^(previous|prior)(?: (?:\d+|topics|apps|operations))?$/.test(words)
-    ) {
-      previous();
-      return true;
-    }
-    const find = /^(?:find (?:an? )?(?:app|operation)|filter by)\s+(.+)$/i.exec(
-      raw.trim(),
-    );
-    if (find) {
-      filter(find[1]!);
-      return true;
-    }
-    return false;
-  }
-  return { view, appBatches, input };
+  return {
+    view,
+    input: (raw) =>
+      input(raw, (direction) => {
+        const advance = direction === "previous" ? previous : next;
+        if (!advance) return false;
+        advance();
+        return true;
+      }),
+  };
 }
