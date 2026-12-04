@@ -161,9 +161,14 @@ type EligibleLine struct {
 	ProductHandle string
 	ProductTitle  string
 	ProductGid    string
-	// Subscription is a line bought on a subscription plan (its sellingPlan):
-	// every delivery is a new order, so the daily ask keys it on the buyer's
-	// customer.
+	// Subscription is a line bought on a selling plan (its sellingPlan): every
+	// delivery of a subscription is a new order, so the daily ask keys it on
+	// the buyer's customer. Any plan counts, pre-order and try-before-you-buy
+	// included: the line holds only the plan's name and id, and the category
+	// is on the plan's own row. Counting one of those asks a repeat buyer of
+	// the product once rather than once per order, and never skips a first
+	// ask. When an order carries the product on several lines, the first
+	// eligible one decides.
 	Subscription bool
 }
 
