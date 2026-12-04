@@ -87,13 +87,60 @@ func requestIDFor(storeID, key, handle string) string {
 	return requestIDPrefix + hex.EncodeToString(sum[:])[:24]
 }
 
-// subscriberRequestID is a subscription line's request id, keyed on the
-// buyer's Shopify customer (the order's customerGid) so every delivery of the
-// subscription finds one request. Never on the buyer's email, which anyone
-// may guess (requestIDFor); a customer's id is no more public than an order's.
-// Its gid names its type, so it never equals an order's.
-func subscriberRequestID(storeID, customerGid, handle string) string {
+// subscriberRequestID is a subscription line's request id for one attempt,
+// keyed on the buyer's Shopify customer (the order's customerGid) so every
+// delivery of the subscription finds the same requests. Never on the buyer's
+// email, which anyone may guess (requestIDFor); a customer's id is no more
+// public than an order's. Its gid names its type, so it never equals an
+// order's. Attempt 0 is the first; a later one exists only once the attempt
+// before it lapsed (subscriberRequest).
+func subscriberRequestID(storeID, customerGid, handle string, attempt int) string {
+	if attempt > 0 {
+		customerGid = fmt.Sprintf("%s#%d", customerGid, attempt)
+	}
 	return requestIDFor(storeID, customerGid, handle)
+}
+
+// subscriberRequest is the request one delivery of a subscription uses for a
+// product, and whether the daily ask may mail it: the subscriber's newest
+// attempt.
+//
+// A SUBSCRIBER IS ASKED AGAIN ONLY WHEN THE ASK BEFORE NEVER REACHED THEM. A
+// delivery's own attempt is asked as any line is. An earlier delivery's
+// attempt stops the ask while it was sent or suppressed, while its link still
+// runs (its own delivery's catch-up may still mail it), and once it holds a
+// review or was erased. Otherwise it lapsed: it failed or stayed pending past
+// its expiry, and nothing mails it again (RETRY.md). The next attempt is a new
+// request, with a new link and id, because Campaigns replays a receipt by its
+// request id. A pending send Campaigns did hand over may have reached the
+// buyer, who is then asked twice; the alternative was never asking.
+//
+// The walk is bounded by the subscriber's deliveries: each attempt names the
+// one delivery that made it, and a delivery finds its own.
+func (p *Provider) subscriberRequest(sys context.Context, storeID, customerGid, handle, orderGid string) (string, bool, error) {
+	for attempt := 0; ; attempt++ {
+		id := subscriberRequestID(storeID, customerGid, handle, attempt)
+		row, _, err := p.currentRequest(sys, id)
+		if err != nil {
+			return "", false, err
+		}
+		if row == nil || asString(row["orderGid"]) == orderGid {
+			return id, true, nil
+		}
+		switch asString(row["sendState"]) {
+		case "sent", "skipped":
+			return id, false, nil
+		}
+		expires := asTime(row["expiresAt"])
+		if asString(row["erasedAt"]) != "" || expires.IsZero() || p.clock().Before(expires) {
+			return id, false, nil
+		}
+		reviews, err := p.rowsFor(memql.ContextWithFreshRead(sys), "reviewById",
+			map[string]string{"reviewId": canonicalReviewID(reviewIDForRequest(bareID(id, requestConcept+":")))})
+		if err != nil || len(reviews) > 0 {
+			return id, false, err
+		}
+	}
 }
 
 // reviewIDForRequest is the one review row a request's link writes, every

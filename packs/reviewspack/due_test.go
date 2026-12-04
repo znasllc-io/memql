@@ -28,6 +28,7 @@ type dueReader struct {
 	lines    map[string][]map[string]any
 	products map[string]map[string]any
 	requests map[string]map[string]any
+	reviews  map[string]map[string]any // by canonical review id
 	asked    map[string]map[string]string
 }
 
@@ -49,6 +50,10 @@ func (d *dueReader) Rows(_ context.Context, query string, args map[string]string
 		}
 	case "reviewRequestById":
 		if r, ok := d.requests[args["requestId"]]; ok {
+			return []map[string]any{r}, nil
+		}
+	case "reviewById":
+		if r, ok := d.reviews[args["reviewId"]]; ok {
 			return []map[string]any{r}, nil
 		}
 	}
@@ -267,6 +272,83 @@ func TestASubscribersRequestIsKeyedOnTheirCustomerNotTheirEmail(t *testing.T) {
 	if got := mailedOrders(m); got != "gid://shopify/Order/9 gid://shopify/Order/10" {
 		t.Fatalf("with no customer, mailed for %v, want each delivery on its own", got)
 	}
+}
+
+// A SUBSCRIBER WHOSE FIRST ASK NEVER REACHED THEM IS ASKED AT A LATER
+// DELIVERY. The first delivery's request is the subscriber's, and the daily ask
+// retries it only while that order is in its catch-up window. A send that failed
+// or stayed pending past it is mailed by nothing again (RETRY.md), so keyed on
+// the buyer alone, every later delivery found it and asked nobody. Once its link
+// has run out with no review, the next delivery asks with a new request: a new
+// link and id, because Campaigns replays a receipt by its request id. A request
+// whose link still runs, or that holds a review, still stops the ask.
+func TestASubscriberWhoseFirstAskNeverReachedThemIsAskedAtALaterDelivery(t *testing.T) {
+	run := func(t *testing.T, p *Provider, r *dueReader, m *fakeMailer, at time.Time, answer string, order map[string]any) {
+		t.Helper()
+		p.now = func() time.Time { return at }
+		m.answer = answer
+		r.orders = []map[string]any{order}
+		if _, err := p.sendDueRequests(fromAutomation(), map[string]any{}, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setup := func(t *testing.T) (*dueReader, *fakeMailer, *Provider, map[string]any, map[string]any) {
+		r, _, m, p := dueFixture(t)
+		r.orders[0]["customerGid"] = subscriberGid
+		first := r.orders[0]
+		renewal := delivery(r, "gid://shopify/Order/10", "#1010")
+		r.lines = map[string][]map[string]any{
+			"gid://shopify/Order/9":  {subscribed()},
+			"gid://shopify/Order/10": {subscribed()},
+			"gid://shopify/Order/11": {subscribed()},
+		}
+		// The first delivery's send fails, and its catch-up window ends.
+		run(t, p, r, m, dueNow, "failed", first)
+		if got := mailedOrders(m); got != "gid://shopify/Order/9" {
+			t.Fatalf("the first delivery tried %q, want order 9", got)
+		}
+		m.calls = nil
+		return r, m, p, first, renewal
+	}
+	expired := dueNow.Add(30 * 24 * time.Hour)
+
+	t.Run("its link ran out with no review: the renewal asks", func(t *testing.T) {
+		r, m, p, first, renewal := setup(t)
+		run(t, p, r, m, expired, "sent", renewal)
+		if got := mailedOrders(m); got != "gid://shopify/Order/10" {
+			t.Fatalf("after a failed first ask, the renewal mailed %q, want order 10", got)
+		}
+		firstID := requestIDFor("store-live", subscriberGid, "floss-picks")
+		if id := asString(m.calls[0]["requestId"]); id == firstID || id == "" {
+			t.Errorf("the renewal reused the first request's id %q: Campaigns would replay its receipt", id)
+		}
+		if got := asString(r.requests[firstID]["orderGid"]); got != asString(first["gid"]) {
+			t.Errorf("the first request now names %q, want it left as the first delivery's", got)
+		}
+		// Asked once that reached them, a third delivery is not asked.
+		m.calls = nil
+		third := delivery(r, "gid://shopify/Order/11", "#1011")
+		run(t, p, r, m, expired.Add(30*24*time.Hour), "sent", third)
+		if got := mailedOrders(m); got != "" {
+			t.Errorf("the third delivery mailed %q, want nothing: the second ask reached them", got)
+		}
+	})
+	t.Run("its link still runs: the renewal does not ask", func(t *testing.T) {
+		r, m, p, _, renewal := setup(t)
+		run(t, p, r, m, dueNow.Add(10*24*time.Hour), "sent", renewal)
+		if got := mailedOrders(m); got != "" {
+			t.Errorf("the renewal mailed %q while the first link still runs", got)
+		}
+	})
+	t.Run("it holds a review: the renewal does not ask", func(t *testing.T) {
+		r, m, p, _, renewal := setup(t)
+		reviewID := canonicalReviewID(reviewIDForRequest(requestIDFor("store-live", subscriberGid, "floss-picks")))
+		r.reviews = map[string]map[string]any{reviewID: {"id": reviewID, "rating": 5}}
+		run(t, p, r, m, expired, "sent", renewal)
+		if got := mailedOrders(m); got != "" {
+			t.Errorf("the renewal mailed %q though the first link wrote a review", got)
+		}
+	})
 }
 
 func TestSettledAndLegacyUnrecoverableRequestsAreNotMailed(t *testing.T) {

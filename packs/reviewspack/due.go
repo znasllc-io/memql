@@ -27,8 +27,9 @@ import (
 //
 // Every buyer is asked: the job looks at nothing but whether an order was
 // paid. A line already asked (sent, or skipped by the suppression list) is
-// not asked again, and a subscription's later deliveries are not asked at
-// all: its lines are asked once per buyer and product. Unresolved sends reuse the original encrypted bearer and
+// not asked again, and a subscription's later deliveries are not asked: its
+// lines are asked once per buyer and product, and again at a later delivery
+// only when that ask never reached them (subscriberRequest). Unresolved sends reuse the original encrypted bearer and
 // expiry, because Campaigns may replay an already accepted send without mailing.
 // Legacy unresolved rows with no recoverable bearer stop for operator review. The window reaches back a few days
 // past the delay, so a day the job did not run is caught up rather than lost.
@@ -157,8 +158,15 @@ func (p *Provider) askOrder(ctx, sys context.Context, site, settings map[string]
 			// A SUBSCRIBER IS ASKED ONCE: every delivery is a new order, and a
 			// link per order mailed the same buyer after every delivery, each
 			// link able to post another verified review. Keyed on the buyer
-			// instead, a later delivery finds the first delivery's request.
-			id = subscriberRequestID(storeID, customer, l.ProductHandle)
+			// instead, a later delivery finds the first delivery's request,
+			// and asks again only when that ask never reached them.
+			var ask bool
+			if id, ask, err = p.subscriberRequest(sys, storeID, customer, l.ProductHandle, orderGid); err != nil {
+				tally["failed"]++
+				continue
+			} else if !ask {
+				continue
+			}
 		}
 		status := p.askLine(ctx, site, eff, order, id, storeID, accountID, orderGid, l.ProductHandle, title, now)
 		if status != "" {
@@ -194,7 +202,8 @@ func (p *Provider) askLine(ctx context.Context, site map[string]any, eff Setting
 	var envelope retryEnvelope
 	if existing != nil {
 		if asString(existing["orderGid"]) != orderGid {
-			// A subscriber's request (askOrder), made for an earlier delivery.
+			// Another delivery's attempt (subscriberRequest), which a replica
+			// running the same ask made between that walk and this lock.
 			return ""
 		}
 		switch asString(existing["sendState"]) {
