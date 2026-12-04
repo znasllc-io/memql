@@ -669,6 +669,40 @@ func TestAReconnectMintsAKeyWhenItMayLackAGrantedStorefrontScope(t *testing.T) {
 	}
 }
 
+// A RE-MINT THAT FAILS KEEPS THE OLD KEY AND FINISHES THE CONNECT. The old key
+// still serves, without the new scope, so the attach and the webhooks for what
+// the grant newly reaches run as they would, and the Connect reports the
+// failed mint. Nothing records a new key, so the next Connect mints again.
+func TestAFailedRemintKeepsTheOldKeyAndFinishesTheConnect(t *testing.T) {
+	h := reconnectHarness(t, map[string]any{"scopesGranted": toAny(without(ConnectScopes(), sellingPlansScope)), "health": map[string]any{}})
+	h.engine.setRows("siteById", []map[string]any{{
+		"id": connectSiteID, "kind": "shopify_storefront", "status": "draft", "ownerUserId": connectDev,
+		"packageId": "v1:platform:package:p1", "packageDeployableName": "storefront",
+	}})
+	h.admin.httpStatus("ShopifyStorefrontTokenCreate", http.StatusForbidden)
+
+	got, kept := h.writeKept(credentialSourceCurrent)
+	if got != connectReasonStorefrontTokenFailed {
+		t.Fatalf("result = %q, want %q", got, connectReasonStorefrontTokenFailed)
+	}
+	if kept != connectResultReconnected {
+		t.Errorf("kept = %q, want reconnected", kept)
+	}
+	if n := len(h.engine.callsNamed("updateSiteStoreBinding")); n != 1 {
+		t.Errorf("attached %d times, want once: the old key still serves", n)
+	}
+	if h.admin.countOp("ShopifyWebhookSubscriptions") == 0 {
+		t.Error("the webhooks for the wider grant were skipped")
+	}
+	if h.statementIndex("updateStore", `storefrontTokenRef:`) >= 0 || h.statementIndex("recordStoreHealth", q(storefrontKeyScopesKey)) >= 0 {
+		t.Error("a failed mint pointed the store at a key or recorded one")
+	}
+	if h.statementIndex("setGlobalSecret", q(storeSecretName(connectStoreID, suffixStorefrontToken))) >= 0 {
+		t.Error("the old key was not kept")
+	}
+	h.assertNoCredential(t)
+}
+
 // A VERIFIED REINSTALL CLEARS THE DISCONNECTION (memql#5638, G1 and G4). The
 // shop's staff approved the app again and the store holds a fresh grant, so
 // what the uninstall recorded is cleared once that grant is on the row, and

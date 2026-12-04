@@ -237,9 +237,11 @@ later one `unauthenticated_read_selling_plans`. Then:
    once. So a store whose staff approved the selling plans before this was
    recorded, or whose connect ended before its token was minted, gets the
    token at its next connect, though its grant already reads approved. If
-   that mint fails the old token keeps serving, without the new scope, the
-   callback answers that catalog access needs attention, and connecting again
-   mints it: the record still says the token lacks the scope. MemQL does not
+   that mint fails the old token keeps serving, without the new scope, and
+   the rest of the connect still happens: the storefront is attached and the
+   webhooks the new grant allows are registered. The callback answers that
+   catalog access needs attention, and connecting again mints it: the record
+   still says the token lacks the scope. MemQL does not
    delete a token it replaced, so each replacement counts toward the shop's
    limit of 100 Storefront tokens.
 

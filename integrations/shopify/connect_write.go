@@ -228,8 +228,9 @@ func (c *Connector) writeConnect(ctx context.Context, state *componentIdentity.G
 	// has already written this grant, so a mint that failed, a request that
 	// ended before this step, or a grant recorded by a release that kept the
 	// old key would compare the grant with itself and keep it for good. If that
-	// mint fails the old key still serves, without the scope, and the record
-	// still lacks it, so the next Connect mints again.
+	// mint fails, the old key still serves, without the scope, and the connect
+	// finishes (steps 14 and 15) and reports the failed mint; the record still
+	// lacks the scope, so the next Connect mints again.
 	storefrontRef := prior.StorefrontTokenRef
 	lacks := storefrontRef != "" && storefrontKeyLacks(prior, scopes)
 	if lacks {
@@ -238,18 +239,23 @@ func (c *Connector) writeConnect(ctx context.Context, state *componentIdentity.G
 		c.logger.Info("shopify: Connect found the store's Storefront token unusable and mints another", "store", storeID)
 		storefrontRef = ""
 	}
+	remintFailed := false
 	if storefrontRef == "" || lacks {
 		ref, ok := c.mintStorefrontToken(opCtx, storeID, state.ShopDomain, grant.AccessToken, person)
-		if !ok {
+		switch {
+		case ok:
+			storefrontRef = ref
+			// After the pointer, so the record never describes a key the
+			// store does not use; a record that fails leaves the key described
+			// as lacking the scope, and the next Connect mints once more.
+			// Detached: the key already counts toward the shop's limit.
+			if err := c.recordStoreHealthKey(context.WithoutCancel(ctx), storeID, storefrontKeyScopesKey, toAny(storefrontScopesIn(scopes)), nil); err != nil {
+				c.logger.Warn("shopify: Connect minted a Storefront token and could not record its scopes; the next Connect mints another", "store", storeID, "class", errorClass(err))
+			}
+		case storefrontRef == "":
 			return connectReasonStorefrontTokenFailed, result
-		}
-		storefrontRef = ref
-		// After the pointer, so the record never describes a key the store
-		// does not use; a record that fails leaves the key described as
-		// lacking the scope, and the next Connect mints once more. Detached:
-		// the key already counts toward the shop's limit.
-		if err := c.recordStoreHealthKey(context.WithoutCancel(ctx), storeID, storefrontKeyScopesKey, toAny(storefrontScopesIn(scopes)), nil); err != nil {
-			c.logger.Warn("shopify: Connect minted a Storefront token and could not record its scopes; the next Connect mints another", "store", storeID, "class", errorClass(err))
+		default:
+			remintFailed = true
 		}
 	}
 
@@ -285,6 +291,9 @@ func (c *Connector) writeConnect(ctx context.Context, state *componentIdentity.G
 		defer cancel()
 		c.registerConnectWebhooks(ctx, kept)
 	})
+	if remintFailed {
+		return connectReasonStorefrontTokenFailed, result
+	}
 	return result, result
 }
 
