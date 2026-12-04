@@ -530,6 +530,15 @@ func (p *Provider) issueRequest(ctx context.Context, args map[string]any, _ int)
 		return nil, err
 	}
 	requestID := requestIDFor(storeID, orderGid, handle)
+	if customer := strings.TrimSpace(asString(order["customerGid"])); chosen.Subscription && customer != "" {
+		// A SUBSCRIBER'S LINK IS THEIR ONE REQUEST: the daily ask keys a
+		// subscription line on the buyer, so a link keyed on this delivery's
+		// order would be a second request, and a second verified review. It
+		// replaces the link of the subscriber's newest attempt.
+		if requestID, _, err = p.subscriberRequest(auth.ContextWithSystemActor(ctx, dueActor), storeID, customer, handle, orderGid); err != nil {
+			return nil, err
+		}
+	}
 	held, hold, release, err := p.lockRequest(ctx, requestID)
 	if err != nil {
 		return nil, err

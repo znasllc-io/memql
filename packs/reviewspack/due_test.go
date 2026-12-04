@@ -56,6 +56,12 @@ func (d *dueReader) Rows(_ context.Context, query string, args map[string]string
 		if r, ok := d.reviews[args["reviewId"]]; ok {
 			return []map[string]any{r}, nil
 		}
+	case "siteById":
+		for _, site := range d.sites {
+			if site["id"] == args["siteId"] {
+				return []map[string]any{site}, nil
+			}
+		}
 	}
 	return nil, nil
 }
@@ -349,6 +355,37 @@ func TestASubscriberWhoseFirstAskNeverReachedThemIsAskedAtALaterDelivery(t *test
 			t.Errorf("the renewal mailed %q though the first link wrote a review", got)
 		}
 	})
+}
+
+// AN OPERATOR'S LINK FOR A SUBSCRIBER IS THEIR ONE REQUEST. The daily ask
+// keys a subscription line on the buyer; a link an operator issues by hand for
+// a renewal, keyed on that delivery's order, was a second request beside it,
+// and the buyer could post a second verified review. The operator's link takes
+// the subscriber's request instead, replacing its link.
+func TestAnOperatorsLinkForASubscriberIsTheirOneRequest(t *testing.T) {
+	r, w, m, p := dueFixture(t)
+	r.orders[0]["customerGid"] = subscriberGid
+	renewal := delivery(r, "gid://shopify/Order/10", "#1010")
+	r.lines = map[string][]map[string]any{"gid://shopify/Order/9": {subscribed()}}
+	if _, err := p.sendDueRequests(fromAutomation(), map[string]any{}, 0); err != nil {
+		t.Fatal(err)
+	}
+	if len(m.calls) != 1 {
+		t.Fatalf("the first delivery mailed %d asks, want 1", len(m.calls))
+	}
+	asked := asString(m.calls[0]["requestId"])
+	p.orders = func(context.Context, string, string) (map[string]any, []map[string]any, func(string) string, error) {
+		return renewal, []map[string]any{subscribed()}, handles, nil
+	}
+	w.calls = nil
+	args := map[string]any{"storeId": "store-live", "orderGid": "gid://shopify/Order/10", "productHandle": "floss-picks", "siteId": "site-1"}
+	if _, err := p.issueRequest(operatorCtxFor("staff-1"), args, 0); err != nil {
+		t.Fatal(err)
+	}
+	row := w.only(t, "putReviewRequest")
+	if got := asString(row["requestId"]); got != asked {
+		t.Errorf("the operator's link is request %q, want the subscriber's %q: a second request is a second review", got, asked)
+	}
 }
 
 func TestSettledAndLegacyUnrecoverableRequestsAreNotMailed(t *testing.T) {
