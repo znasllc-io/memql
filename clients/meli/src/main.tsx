@@ -153,11 +153,18 @@ function Workspace() {
       inbox.record(new MeliFailure("The cluster connection was interrupted."), "workspace", "connection");
     else inbox.record(failure, area);
   }, [inbox, area, connection]);
-  const inference = useFeed("inference", historyAllowed && place.type === "session");
+  const inference = useFeed(
+    "inference",
+    historyAllowed && place.type === "session",
+  );
   const facts = inference.snapshot.rows[0];
-  const fleetApps = facts?.appEligible === true && Array.isArray(facts.runnableApps)
-    ? facts.runnableApps.filter((id): id is "codex" | "claude-code" => id === "codex" || id === "claude-code")
-    : [];
+  const fleetApps =
+    facts?.appEligible === true && Array.isArray(facts.runnableApps)
+      ? facts.runnableApps.filter(
+          (id): id is "codex" | "claude-code" =>
+            id === "codex" || id === "claude-code",
+        )
+      : [];
   const [route, setRoute] = useState<{ place: Place; app: string }>();
   const selectedApp = route?.place === place ? route.app : "";
   const suggestions = useWorkSuggestions(
@@ -618,7 +625,15 @@ function Workspace() {
       }
       push({ type: "session", id: linked, context, receiptId });
     }
-    if (!session.send(prompt, context ?? null, undefined, undefined, selectedApp ? "app:" + selectedApp : undefined))
+    if (
+      !session.send(
+        prompt,
+        context ?? null,
+        undefined,
+        undefined,
+        selectedApp ? "app:" + selectedApp : undefined,
+      )
+    )
       setNote(new MeliFailure("The agent could not start this request."));
     else {
       activeSubmission.current = session.getSnapshot().turns.at(-1)?.id ?? "";
@@ -816,20 +831,29 @@ function Workspace() {
           }
         : undefined,
     menu: [
-      ...(place.type === "session" ? fleetApps.map((app) => {
-        const name = app === "codex" ? "Codex" : "Claude Code";
-        return {
-          label: "Use " + name + " for next request",
-          invoke: () => {
-            setRoute({ place, app });
-            setNote(name + " will handle your next request through Fleet.");
-          },
-        };
-      }) : []),
-      ...(selectedApp ? [{
-        label: "Use automatic routing",
-        invoke: () => { setRoute(undefined); setNote(""); },
-      }] : []),
+      ...(place.type === "session"
+        ? fleetApps.map((app) => {
+            const name = app === "codex" ? "Codex" : "Claude Code";
+            return {
+              label: "Use " + name + " for next request",
+              invoke: () => {
+                setRoute({ place, app });
+                setNote(name + " will handle your next request through Fleet.");
+              },
+            };
+          })
+        : []),
+      ...(selectedApp
+        ? [
+            {
+              label: "Use automatic routing",
+              invoke: () => {
+                setRoute(undefined);
+                setNote("");
+              },
+            },
+          ]
+        : []),
       {
         label: "Today’s work",
         invoke: () => push({ type: "time", path: today() }),
@@ -1279,10 +1303,7 @@ function Workspace() {
           title: a.question || "Review requested",
           detail: "Needs your feedback",
           status: 2,
-          action: () =>
-            isGoalExecutionApproval(a)
-              ? push({ type: "review", id: a.id })
-              : push({ type: "session", run: a.runId }),
+          action: () => push({ type: "session", run: a.runId, reviewId: a.id }),
         })),
       );
     for (const [n, label] of [
@@ -1325,33 +1346,6 @@ function Workspace() {
       />
     );
   }
-  if (place.type === "review") {
-    const approval = decisions.find((a) => a.id === place.id);
-    return (
-      <>
-        <Canvas
-          view={{
-            ...base,
-            heading: "Review plan",
-            subtitle: approval
-              ? approval.question
-              : "This plan has been resolved.",
-          }}
-        />
-        {approval && (
-          <div className="review-layer">
-            <GoalPlanReview
-              approval={approval}
-              disabled={
-                approvals.snapshot.state !== "live" ||
-                !!approvals.snapshot.error
-              }
-            />
-          </div>
-        )}
-      </>
-    );
-  }
   if (place.type !== "session") return null;
   const entries: Entry[] = [];
   if (subject) {
@@ -1384,19 +1378,77 @@ function Workspace() {
       label: subject?.title || "Work context",
       entries: entries.splice(0),
     });
-  entries.push(...flattenGroups(groups));
-  const ids = [place.run, ...state.turns.map((t) => t.runId)].filter(
-    (s): s is string => !!s,
-  );
+  const workLoaded = place.id
+    ? sameRow(state.selectedId ?? "", place.id)
+    : !place.run || state.turns.some((t) => sameRow(t.runId ?? "", place.run!));
+  const ids = [
+    place.run,
+    ...(workLoaded ? state.turns.map((t) => t.runId) : []),
+  ].filter((s): s is string => !!s);
   const reviews = decisions.filter(
     (a) => ids.some((id) => sameRow(id, a.runId)) && isGoalExecutionApproval(a),
   );
-  const question = activeTurn?.question;
+  for (const approval of reviews) {
+    const key = "review-" + approval.id;
+    groups.push({
+      key,
+      at:
+        Date.parse(approval.requestedAt || approval.createdAt) ||
+        groups.at(-1)?.at ||
+        0,
+      label: "Plan review",
+      entries: [
+        {
+          title: "",
+          inline: {
+            id: key,
+            content: (
+              <GoalPlanReview
+                approval={approval}
+                disabled={
+                  approvals.snapshot.state !== "live" ||
+                  !!approvals.snapshot.error
+                }
+              />
+            ),
+          },
+        },
+      ],
+    });
+  }
+  const question = workLoaded ? activeTurn?.question : undefined;
+  if (question) {
+    const key = "question-" + question.id;
+    groups.push({
+      key,
+      at: groups.at(-1)?.at ?? 0,
+      label: "Your feedback",
+      entries: [
+        {
+          title: "",
+          inline: {
+            id: key,
+            content: (
+              <AskQuestion
+                question={question}
+                reportNotice={reportNotice}
+                onAnswer={(answer) => session.answerQuestion(question, answer)}
+              />
+            ),
+          },
+        },
+      ],
+    });
+  }
+  entries.push(...flattenGroups(groups));
+  const shownReview =
+    reviews.find((a) => a.id === place.reviewId) ?? reviews.at(-1);
   const goalTurn = place.goalId
     ? [...state.turns]
         .reverse()
         .find((turn) => sameRow(turn.goalId || "", place.goalId!))
     : undefined;
+  const retryTurn = goalTurn ?? activeTurn;
   const savedTitle = state.conversations.find(
     (c) => c.id === state.selectedId,
   )?.title;
@@ -1414,7 +1466,11 @@ function Workspace() {
           ...base,
           receipt: groups.length
             ? {
-                anchor: goalTurn ? "turn-" + goalTurn.id : groups.at(-1)!.key,
+                anchor: shownReview
+                  ? "review-" + shownReview.id
+                  : goalTurn
+                    ? "turn-" + goalTurn.id
+                    : groups.at(-1)!.key,
                 passive: true,
               }
             : undefined,
@@ -1435,10 +1491,16 @@ function Workspace() {
                   : "What would you like Meli to do?",
           entries,
           actions: [
-            ...reviews.map((a) => ({
-              label: "Review plan",
-              invoke: () => push({ type: "review", id: a.id }),
-            })),
+            ...(retryTurn?.canRetryPlanning
+              ? fleetApps.map((app) => ({
+                  label:
+                    "Retry planning with " +
+                    (app === "codex" ? "Codex" : "Claude Code"),
+                  disabled: state.busy,
+                  invoke: () =>
+                    void session.retryPlanning(retryTurn, "app:" + app),
+                }))
+              : []),
             ...(context
               ? [
                   {
@@ -1469,15 +1531,6 @@ function Workspace() {
             state.snapshotError,
         }}
       />
-      {question && (
-        <div className="review-layer question">
-          <AskQuestion
-            question={question}
-            reportNotice={reportNotice}
-            onAnswer={(answer) => session.answerQuestion(question, answer)}
-          />
-        </div>
-      )}
     </>
   );
 }

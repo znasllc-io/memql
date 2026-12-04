@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type ReactNode,
 } from "react";
 import {
   dayKey,
@@ -69,6 +70,7 @@ export interface Action {
 }
 export interface Entry extends Partial<Terrain> {
   title: string;
+  inline?: { id: string; content: ReactNode };
   collectionHeading?: CollectionHeading;
   failure?: MeliFailure;
   detail?: string;
@@ -306,6 +308,32 @@ export function Canvas({ view }: { view: CanvasView }) {
   );
 }
 
+function InlineEntry({
+  entry,
+  offset,
+  measure,
+}: {
+  entry: NonNullable<Entry["inline"]>;
+  offset: number;
+  measure: (id: string, height: number) => void;
+}) {
+  const element = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const node = element.current!;
+    const update = () =>
+      measure(entry.id, Math.ceil(node.getBoundingClientRect().height));
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [entry.id, measure]);
+  return (
+    <div ref={element} className="receipt-inline" style={{ top: offset }}>
+      {entry.content}
+    </div>
+  );
+}
+
 function CanvasSurface({
   view,
 }: {
@@ -489,6 +517,17 @@ function CanvasSurface({
     setAnnotation("");
     if (command) input.current?.focus({ preventScroll: true });
   }, [command?.id]);
+  const inlineViewport = useRef<HTMLDivElement>(null);
+  const [inlineHeights, setInlineHeights] = useState<
+    ReadonlyMap<string, number>
+  >(new Map());
+  const measureInline = useCallback((id: string, height: number) => {
+    setInlineHeights((previous) =>
+      previous.get(id) === height
+        ? previous
+        : new Map(previous).set(id, height),
+    );
+  }, []);
   const choiceLayouts = useMemo(() => {
     const layouts = new Map<WorkChoices, ChoicesLayout>();
     if (!view.entries?.some(entry => entry.choices)) return layouts;
@@ -620,6 +659,7 @@ function CanvasSurface({
           ? undefined
           : height + (entry.gapBefore ?? 0);
       },
+      inlineHeights,
     );
   }, [
     view.entries,
@@ -629,6 +669,7 @@ function CanvasSurface({
     margin,
     choiceLayouts,
     controlLayouts,
+    inlineHeights,
   ]);
   const previousReceipt = useRef<{
     index: ReturnType<typeof receiptLayout>;
@@ -1807,6 +1848,15 @@ function CanvasSurface({
             ? saved.intro
             : Math.min(introScroll, introLimit.current),
         };
+      if (inlineViewport.current) {
+        Object.assign(inlineViewport.current.style, {
+          top: top + "px",
+          left: margin + "px",
+          width: column + "px",
+          height: height + "px",
+        });
+        inlineViewport.current.style.setProperty("--receipt-y", -offset + "px");
+      }
       const visible = receiptRange(receiptIndex, offset, height);
       if (visible.from !== visibleRows.from || visible.to !== visibleRows.to)
         showRows(visible);
@@ -1827,6 +1877,7 @@ function CanvasSurface({
         const rh =
           (receiptIndex.offsets[i + 1] ?? receiptIndex.height) -
           receiptIndex.offsets[i]!;
+        if (row.inline) continue;
         if (row.controls) {
           inlineControls(row, i, y + (row.gapBefore ?? 0));
           continue;
@@ -2700,6 +2751,42 @@ function CanvasSurface({
               </p>
             ))}
           </div>
+          {receiptIndex && view.entries?.some((row) => row.inline) && (
+            <div
+              ref={inlineViewport}
+              className="receipt-inline-viewport"
+              style={{ visibility: menu || actionsOpen ? "hidden" : undefined }}
+              onFocusCapture={(event) => {
+                const viewport = event.currentTarget.getBoundingClientRect();
+                const target = event.target.getBoundingClientRect();
+                const delta =
+                  target.top < viewport.top
+                    ? target.top - viewport.top - 6
+                    : target.bottom > viewport.bottom
+                      ? target.bottom - viewport.bottom + 6
+                      : 0;
+                if (delta) moveDocument(scrollPosition.current + delta);
+              }}
+              onClickCapture={(event) => {
+                if (drag.current && event.detail) {
+                  event.preventDefault();
+                  event.stopPropagation();
+                }
+              }}
+            >
+              {view.entries.map(
+                (entry, i) =>
+                  entry.inline && (
+                    <InlineEntry
+                      key={entry.inline.id}
+                      entry={entry.inline}
+                      offset={receiptIndex.offsets[i]!}
+                      measure={measureInline}
+                    />
+                  ),
+              )}
+            </div>
+          )}
           {hitSections.map((section, i) => section.group ? (
             <div key={section.group.key} role="group" aria-label={section.group.label}>
               {section.hits.map(renderHit)}

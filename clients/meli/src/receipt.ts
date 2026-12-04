@@ -55,6 +55,7 @@ export function receiptLayout(
   small: boolean,
   wrap?: (s: string) => string[],
   measureBlock?: (entry: Entry) => number | undefined,
+  inlineHeights?: ReadonlyMap<string, number>,
 ): ReceiptLayout {
   let height = 0;
   const offsets: number[] = [],
@@ -70,7 +71,9 @@ export function receiptLayout(
       groups.push({ key: row.anchor, label: row.title, y: height });
     }
     const measured = measureBlock?.(row);
-    if (measured !== undefined) {
+    if (row.inline) {
+      height += inlineHeights?.get(row.inline.id) ?? 48;
+    } else if (measured !== undefined) {
       height += measured;
     } else if (wrap && (row.kind === "answer" || row.kind === "utterance")) {
       const words = wrap(row.title);

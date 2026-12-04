@@ -6,18 +6,13 @@ import { approvalFromRow } from "../src/runtime/client";
 const fixture = vi.hoisted(() => ({
   runtime: {
     access: { userId: "owner" },
-    config: {},
+    config: { identityUrl: "https://identity.example.test" },
     identity: { bearer: vi.fn(async () => "test-bearer") },
     client: { read: vi.fn() },
   },
-  get: vi.fn(),
-  close: vi.fn(),
 }));
 vi.mock("../src/runtime/Runtime", () => ({
   useRuntime: () => fixture.runtime,
-}));
-vi.mock("../src/runtime/passkey", () => ({
-  assertionPrompt: () => ({ get: fixture.get, close: fixture.close }),
 }));
 afterEach(() => {
   cleanup();
@@ -87,6 +82,7 @@ it("discloses destructive targets, requires first-use consent and submits the bo
         return Response.json({
           ...env,
           acknowledged: true,
+          expiresAt: new Date(Date.now() + 30000).toISOString(),
           challengeId: "ceremony",
           requestOptions: { publicKey: { challenge: "opaque" } },
         });
@@ -98,7 +94,6 @@ it("discloses destructive targets, requires first-use consent and submits the bo
       return Response.json({ proof: "one-use-proof" });
     }),
   );
-  fixture.get.mockResolvedValue({ id: "registered" });
   fixture.runtime.client.read.mockResolvedValue({
     rows: [
       {
@@ -118,13 +113,43 @@ it("discloses destructive targets, requires first-use consent and submits the bo
   fireEvent.click(approve);
   expect(calls).toEqual(["review"]);
   fireEvent.click(screen.getByRole("checkbox"));
-  fireEvent.click(approve);
-  fireEvent.click(approve);
+  const frame = (await screen.findByTitle(
+    "Approve with passkey",
+  )) as HTMLIFrameElement;
+  const origin = fixture.runtime.config.identityUrl;
+  const send = (source: MessageEventSource, sender: string) =>
+    fireEvent(
+      window,
+      new MessageEvent("message", {
+        origin: sender,
+        source,
+        data: {
+          type: "meli:plan-passkey",
+          phase: "credential",
+          credential: { id: "registered" },
+        },
+      }),
+    );
+  const target = frame.contentWindow!;
+  expect(frame.getAttribute("allow")).toBe(
+    "publickey-credentials-get " + origin,
+  );
+  expect(frame.src).toBe(origin + "/passkey/goal-plan");
+  const deliver = vi.spyOn(target, "postMessage");
+  fireEvent.load(frame);
+  expect(deliver).toHaveBeenCalledWith(
+    { type: "meli:prepare-passkey", publicKey: { challenge: "opaque" } },
+    origin,
+  );
+  send(window, origin);
+  send(target, "https://wrong.example.test");
+  expect(calls).toEqual(["review", "begin"]);
+  send(target, origin);
+  send(target, origin);
   expect(
     await screen.findByText("Plan approved. Work is resuming."),
   ).toBeTruthy();
   expect(calls).toEqual(["review", "begin", "finish"]);
-  expect(fixture.get).toHaveBeenCalledOnce();
   expect(fixture.runtime.client.read).toHaveBeenCalledWith(
     "decide",
     {

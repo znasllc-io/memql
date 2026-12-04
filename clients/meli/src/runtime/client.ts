@@ -7,6 +7,7 @@ import {
 import { record, type Data } from "../scene";
 const operations = {
   inference: ["builtin", "inferenceStatus"],
+  retryPlanning: ["builtin", "retryWorkPlanning"],
   history: ["query", "myAskConversationsBrowse"],
   create: ["mutation", "createAskConversation"],
   schedule: ["mutation", "createCalendarEvent"],
@@ -20,6 +21,7 @@ const operations = {
 } as const;
 interface Inputs {
   inference: Record<string, never>;
+  retryPlanning: { runId: string; source: string };
   schedule: {
     eventId: string;
     title: string;
@@ -40,6 +42,7 @@ interface Inputs {
 }
 const keys: Record<keyof Inputs, readonly string[]> = {
   inference: [],
+  retryPlanning: ["runId", "source"],
   schedule: ["eventId", "title", "startsAt", "endsAt", "location", "notes"],
   history: ["search"],
   create: ["requestId", "title"],

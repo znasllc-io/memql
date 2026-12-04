@@ -97,10 +97,20 @@ func PasskeyClientOrigins(identityBaseURL string) []string {
 	if osOrigin == "" {
 		return nil
 	}
+	meli := MeliPasskeyOrigin(identityBaseURL)
+	if meli == "" {
+		return []string{osOrigin}
+	}
+	return []string{osOrigin, meli}
+}
+
+// MeliPasskeyOrigin is the only top-level origin allowed to embed the cluster plan approval button.
+func MeliPasskeyOrigin(identityBaseURL string) string {
+	osOrigin := strings.TrimSuffix(ShellHomeURL("", identityBaseURL), "/")
 	origin, err := url.Parse(osOrigin)
-	if err != nil {
-		return nil
+	if err != nil || origin.Host == "" || origin.User != nil || origin.Scheme != "https" {
+		return ""
 	}
 	origin.Host = frontdoor.RoleHost(frontdoor.RoleMeli, strings.TrimPrefix(origin.Host, frontdoor.OsSite+"."))
-	return []string{osOrigin, origin.String()}
+	return origin.String()
 }

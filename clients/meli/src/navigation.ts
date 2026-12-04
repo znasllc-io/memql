@@ -50,6 +50,7 @@ export type Place = { receiptId?: string } & (
       id?: string;
       run?: string;
       goalId?: string;
+      reviewId?: string;
       draftSeed?: string;
       focusComposer?: boolean;
       context?: string;
@@ -88,7 +89,6 @@ export type Place = { receiptId?: string } & (
       label: string;
       path: string;
     }
-  | { type: "review"; id: string }
 );
 
 export interface CanvasPosition {

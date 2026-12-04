@@ -157,8 +157,10 @@ func (a *softwareAuthenticator) attestationObject(rpID string) []byte {
 // createOptions are the per-ceremony knobs. Zero values mean "use the
 // relying party's real rpID / origin", i.e. the honest case.
 type createOptions struct {
-	rpID   string
-	origin string
+	crossOrigin bool
+	topOrigin   string
+	rpID        string
+	origin      string
 }
 
 type createOption func(*createOptions)
@@ -262,12 +264,16 @@ func (a *softwareAuthenticator) Assert(challenge, rpID, origin, userHandle strin
 		opt(&cfg)
 	}
 
-	clientData, err := json.Marshal(map[string]any{
+	clientFields := map[string]any{
 		"type":        "webauthn.get",
 		"challenge":   challenge,
 		"origin":      cfg.origin,
-		"crossOrigin": false,
-	})
+		"crossOrigin": cfg.crossOrigin,
+	}
+	if cfg.topOrigin != "" {
+		clientFields["topOrigin"] = cfg.topOrigin
+	}
+	clientData, err := json.Marshal(clientFields)
 	if err != nil {
 		a.t.Fatalf("encode clientDataJSON: %v", err)
 	}

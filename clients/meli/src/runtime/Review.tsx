@@ -2,7 +2,11 @@ import { ErrorNotice } from "../ErrorDetails";
 import { InputHint, MeliFailure, problem, type MeliMessage } from "../problems";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRuntime } from "./Runtime";
-import { assertionPrompt, type PasskeyPrompt } from "./passkey";
+import {
+  PlanPasskeyButton,
+  type PreparedAssertion,
+  type PlanAssertion,
+} from "./passkey";
 import { sameRow, type Approval } from "./client";
 interface Effect {
   operation: string;
@@ -67,6 +71,17 @@ function isPlan(value: unknown): value is Plan {
   );
 }
 
+function agentOperation(effect: Effect | undefined) {
+  return (
+    !!effect &&
+    !effect.destructive &&
+    !effect.computerPermission &&
+    (effect.operation === "agents.runAgentTurn" ||
+      (effect.operation === "builtin" &&
+        effect.target === "agents.runAgentTurn"))
+  );
+}
+
 function reviewProblem(error: unknown): MeliMessage {
   if (error instanceof DOMException && error.name === "NotAllowedError")
     return "Passkey approval was cancelled. You can try again.";
@@ -117,7 +132,7 @@ function Review({
   const [attempt, setAttempt] = useState(0);
   const [retryDecision, setRetryDecision] = useState(false);
   const controller = useRef<AbortController | null>(null);
-  const prompt = useRef<PasskeyPrompt | null>(null);
+  const [prompting, setPrompting] = useState(false);
   const inFlight = useRef(false);
   const proof = useRef<{
     value: string;
@@ -189,12 +204,43 @@ function Review({
       });
     return () => {
       lifecycle.abort();
-      prompt.current?.close();
       proof.current = null;
     };
   }, [post, approvalId, artifactHash, reviewedPlan, attempt]);
 
-  async function decide(decision: "approved" | "rejected") {
+  const prepareAssertion = useCallback(
+    async (signal: AbortSignal): Promise<PreparedAssertion> => {
+      const begin = await post(
+        "begin",
+        { approvalId, artifactHash, acknowledged },
+        signal,
+      );
+      reviewedPlan(begin);
+      const expiresAt =
+        typeof begin.expiresAt === "string" ? Date.parse(begin.expiresAt) : NaN;
+      if (
+        typeof begin.challengeId !== "string" ||
+        !begin.challengeId ||
+        begin.acknowledged !== acknowledged ||
+        !object(begin.requestOptions) ||
+        !object(begin.requestOptions.publicKey) ||
+        !Number.isFinite(expiresAt)
+      ) {
+        throw new InputHint("The passkey challenge did not match this plan.");
+      }
+      return {
+        id: begin.challengeId,
+        publicKey: begin.requestOptions.publicKey,
+        expiresAt,
+      };
+    },
+    [post, approvalId, artifactHash, acknowledged, reviewedPlan],
+  );
+
+  async function decide(
+    decision: "approved" | "rejected",
+    assertion?: PlanAssertion,
+  ) {
     const signal = controller.current?.signal;
     if (
       !signal ||
@@ -214,32 +260,8 @@ function Review({
       let answer: { proof: string; acknowledged: boolean } | undefined;
       if (decision === "approved") {
         if (!proof.current) {
-          prompt.current = assertionPrompt(config);
-          const begin = await post(
-            "begin",
-            { approvalId, artifactHash, acknowledged },
-            signal,
-          );
-          reviewedPlan(begin);
-          if (
-            typeof begin.challengeId !== "string" ||
-            !begin.challengeId ||
-            begin.acknowledged !== acknowledged ||
-            !object(begin.requestOptions) ||
-            !object(begin.requestOptions.publicKey)
-          )
-            throw new InputHint(
-              "The passkey challenge did not match this plan.",
-            );
-          signal.throwIfAborted();
-          const credential = await prompt.current.get(
-            begin.requestOptions.publicKey,
-          );
-          const finish = await post(
-            "finish",
-            { challengeId: begin.challengeId, credential },
-            signal,
-          );
+          if (!assertion) return;
+          const finish = await post("finish", assertion, signal);
           if (typeof finish.proof !== "string" || !finish.proof)
             throw new InputHint(
               "The passkey check did not return an approval.",
@@ -296,8 +318,7 @@ function Review({
         setError(reviewProblem(err));
       }
     } finally {
-      prompt.current?.close();
-      prompt.current = null;
+      setPrompting(false);
       inFlight.current = false;
       if (!signal.aborted) setBusy(false);
     }
@@ -311,7 +332,9 @@ function Review({
         )}
         {plan && (
           <>
-            <h3>{plan.statement || plan.automation}</h3>
+            <p>
+              <strong>{plan.statement || plan.automation}</strong>
+            </p>
             {!result && (
               <p>
                 Work is paused for this decision. Approving lets MemQL carry out
@@ -322,7 +345,13 @@ function Review({
             <ol>
               {plan.steps.map((step, index) => (
                 <li key={index}>
-                  <strong>{step.title}</strong>
+                  <strong>
+                    {step.title === "reason" &&
+                    step.effects?.length === 1 &&
+                    agentOperation(step.effects[0])
+                      ? "Have the agent work on this request"
+                      : step.title}
+                  </strong>
                   {step.effects?.length ? (
                     <ul>
                       {step.effects.map((effect, n) => (
@@ -332,10 +361,22 @@ function Review({
                               Destructive change ·{" "}
                             </strong>
                           )}
-                          <span>
-                            {effect.operation} · {effect.target}
-                          </span>
-                          <p>{effect.description}</p>
+                          {agentOperation(effect) ? (
+                            <details>
+                              <summary>Agent operation</summary>
+                              <p>
+                                {effect.operation} · {effect.target}
+                              </p>
+                              <p>{effect.description}</p>
+                            </details>
+                          ) : (
+                            <>
+                              <span>
+                                {effect.operation} · {effect.target}
+                              </span>
+                              <p>{effect.description}</p>
+                            </>
+                          )}
                           {effect.computerPermission && (
                             <MachineScope scope={effect.computerPermission} />
                           )}
@@ -363,7 +404,7 @@ function Review({
                     <input
                       type="checkbox"
                       checked={acknowledged}
-                      disabled={busy || disabled || retryDecision}
+                      disabled={busy || prompting || disabled || retryDecision}
                       onChange={(e) => setAcknowledged(e.target.checked)}
                     />
                     I understand that approving with my passkey lets MemQL carry
@@ -373,25 +414,44 @@ function Review({
                 <div className="meli-plan-actions">
                   {!retryDecision && (
                     <button
-                      disabled={disabled || busy || !connection}
+                      disabled={disabled || busy || prompting || !connection}
                       onClick={() => void decide("rejected")}
                     >
                       Decline plan
                     </button>
                   )}
-                  <button
-                    disabled={
-                      blocked ||
-                      busy ||
-                      !connection ||
-                      (needsAcknowledgement && !acknowledged)
-                    }
-                    onClick={() => void decide("approved")}
-                  >
-                    {retryDecision ? "Retry approval" : "Approve with passkey"}
-                  </button>
+                  {retryDecision ? (
+                    <button
+                      disabled={blocked || busy || !connection}
+                      onClick={() => void decide("approved")}
+                    >
+                      Retry approval
+                    </button>
+                  ) : blocked ||
+                    busy ||
+                    !connection ||
+                    (needsAcknowledgement && !acknowledged) ? (
+                    <button type="button" disabled>
+                      Approve with passkey
+                    </button>
+                  ) : (
+                    <PlanPasskeyButton
+                      origin={new URL(config.identityUrl).origin}
+                      prepare={prepareAssertion}
+                      onPrompting={setPrompting}
+                      onAssertion={(assertion) =>
+                        void decide("approved", assertion)
+                      }
+                    />
+                  )}
                 </div>
-                {busy && <small>Waiting for confirmation…</small>}
+                {(busy || prompting) && (
+                  <small role="status">
+                    {prompting
+                      ? "Confirm with your passkey…"
+                      : "Saving your decision…"}
+                  </small>
+                )}
               </>
             )}
           </>

@@ -17,6 +17,7 @@ function harness() {
   }[] = [];
   const executed: { name: string; text: string }[] = [];
   let turns: Data[] = [],
+    retry: Data = {},
     receipt: Data = { id: "ask-1" },
     decision: Data = { approvalId: "q1", decision: "answered" };
   const dispatcher = {
@@ -36,6 +37,8 @@ function harness() {
         const payload =
           name === "createAskConversation"
             ? [{ id: "ask-1" }]
+            : name === "retryWorkPlanning"
+              ? [retry]
             : name === "askConversationSnapshot"
               ? [{ payload: { transcript: { turns } } }]
               : name === "askWorkConversation"
@@ -67,6 +70,7 @@ function harness() {
   }
   return {
     session,
+    setRetry: (value: Data) => { retry = value; },
     asks,
     executed,
     open,
@@ -93,6 +97,26 @@ describe("Meli's signed-in goal protocol", () => {
     expect(next.request.provider).toBeUndefined();
     next.frame({ aiChatResult: { message: { content: "Done." } } });
     await h.idle();
+  });
+  it("retries an eligible failed plan on its original conversation and validates its lineage", async () => {
+    const h = harness();
+    const original = { id: "turn", state: "error", runId: "old", goalId: "goal", canRetryPlanning: true,
+      prompt: "Count my machines", activity: [] };
+    h.setTurns([original]);
+    await h.session.select("ask-1");
+    h.setRetry({ goalId: "another-goal", sourceRunId: "old", runId: "next" });
+    await h.session.retryPlanning(h.session.getSnapshot().turns[0]!, "app:codex");
+    expect(h.session.getSnapshot().error).toMatchObject({ message: "Meli couldn’t retry planning this work." });
+    h.setRetry({ goalId: "goal", sourceRunId: "old", runId: "next" });
+    h.setTurns([{ ...original, state: "queued", runId: "next", canRetryPlanning: false }]);
+    const turn = h.session.getSnapshot().turns[0]!;
+    await h.session.retryPlanning(turn, "app:codex");
+    expect(h.session.getSnapshot().turns[0]).toMatchObject({ id: "turn", goalId: "goal", runId: "next" });
+    await h.session.retryPlanning(turn, "app:codex");
+    const calls = h.executed.filter((item) => item.name === "retryWorkPlanning");
+    expect(calls).toHaveLength(2);
+    expect(calls[0]!.text).toContain('source: "app:codex"');
+    expect(h.asks).toHaveLength(0);
   });
   it("opens a saved work row returned by id and sends terminal-only replies and follow-ups to that same conversation", async () => {
     const h = harness();

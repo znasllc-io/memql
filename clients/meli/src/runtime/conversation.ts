@@ -44,6 +44,7 @@ export interface Turn {
   error?: MeliMessage;
   question?: Question;
   workStatus?: string;
+  canRetryPlanning?: boolean;
   workTitle?: string;
   acknowledgement?: string;
 }
@@ -157,6 +158,7 @@ function readTurn(raw: unknown): Turn | null {
     runId: str(raw, "runId") || undefined,
     workTitle: str(raw, "workTitle") || undefined,
     workStatus: str(raw, "workStatus") || undefined,
+    canRetryPlanning: raw.canRetryPlanning === true,
     error: interrupted ? interruptedMessage : failure,
     acknowledgement:
       failed || interrupted ? undefined : str(raw, "acknowledgement"),
@@ -556,6 +558,34 @@ export class ConversationSession {
       }
     }
   }
+  retryPlanning = async (turn: Turn, source: string) => {
+    const conversationId = this.v.selectedId;
+    if (!this.live || this.v.busy || this.v.loading || !conversationId ||
+        !turn.canRetryPlanning || !turn.runId || !turn.goalId ||
+        !this.v.turns.some((t) => t.id === turn.id && t.runId === turn.runId && t.canRetryPlanning)) return;
+    const revision = this.generation;
+    const c = new AbortController();
+    this.active = c;
+    this.patch({ busy: true, error: "" });
+    try {
+      const { rows } = await this.client.read("retryPlanning", { runId: turn.runId, source }, { signal: c.signal });
+      const row = rows[0];
+      if (!row || !sameRow(str(row, "goalId"), turn.goalId) ||
+          !sameRow(str(row, "sourceRunId"), turn.runId) || !str(row, "runId") ||
+          sameRow(str(row, "runId"), turn.runId))
+        throw Error("Invalid planning receipt");
+      if (!c.signal.aborted && revision === this.generation)
+        await this.refresh(conversationId);
+    } catch (e) {
+      if (!c.signal.aborted && revision === this.generation)
+        this.patch({ error: problem(e, "Meli couldn’t retry planning this work.") });
+    } finally {
+      if (this.active === c && revision === this.generation) {
+        this.active = undefined;
+        this.patch({ busy: false });
+      }
+    }
+  };
   answerQuestion = async (q: Question, answer: Data) => {
     const { rows } = await this.client.read("decide", {
       approvalId: q.id,

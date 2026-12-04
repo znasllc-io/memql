@@ -195,6 +195,53 @@ describe("Meli canvas scrolling", () => {
     expect(hiveHighlight).toHaveBeenLastCalledWith(0);
   });
 
+  it("keeps review controls on the work receipt while it scrolls and Hive stays reachable", () => {
+    vi.stubGlobal("innerWidth", 320);
+    const observe = vi.fn(),
+      disconnect = vi.fn();
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe = observe;
+        disconnect = disconnect;
+      },
+    );
+    const view = session(30),
+      home = vi.fn(),
+      approve = vi.fn();
+    view.hiveHome = { label: "Hive overview", invoke: home };
+    view.entries!.splice(12, 0, {
+      title: "",
+      inline: {
+        id: "plan-A",
+        content: (
+          <section aria-label="Work execution plan">
+            <button onClick={approve}>Approve with passkey</button>
+          </section>
+        ),
+      },
+    });
+    const { unmount } = render(<Canvas view={view} />);
+    const button = screen.getByRole("button", { name: "Approve with passkey" });
+    const viewport = button.closest(".receipt-inline-viewport") as HTMLElement;
+    expect(viewport).toBeTruthy();
+    expect(button.closest("dialog, .review-layer")).toBeNull();
+    const before = viewport.style.getPropertyValue("--receipt-y");
+    act(() => {
+      wheel(viewport, 660);
+    });
+    expect(viewport.style.getPropertyValue("--receipt-y")).not.toBe(before);
+    expect(screen.getByRole("button", { name: "Approve with passkey" })).toBe(
+      button,
+    );
+    fireEvent.click(button);
+    expect(approve).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByRole("button", { name: "Hive overview" }));
+    expect(home).toHaveBeenCalledOnce();
+    unmount();
+    expect(disconnect).toHaveBeenCalled();
+  });
+
   it("moves between visible Hive work groups without paging the model or the header", () => {
     const count = 127;
     const position: CanvasPosition = {};

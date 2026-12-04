@@ -1,6 +1,7 @@
 package web
 
 import (
+	"html/template"
 	"net/http"
 	"strings"
 
@@ -44,4 +45,35 @@ func (s *Server) passkeyWindowOpeners(r *http.Request) []string {
 		}
 	}
 	return identity.PasskeyClientOrigins(s.Cfg.BaseURL)
+}
+
+// The frame has one purpose: accept a trusted press for a prepared Meli work
+// approval. No account, login, enrollment, credential or challenge is in the URL.
+const PlanPasskeyPath = "/passkey/goal-plan"
+
+var planPasskeyPage = template.Must(template.New("plan-passkey").Parse(`<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Approve with passkey</title>
+<link rel="stylesheet" href="{{.CSS}}"><script defer src="{{.JS}}"></script></head>
+<body data-meli-origin="{{.Parent}}"><button type="button" disabled>Approve with passkey</button></body></html>`))
+
+func (s *Server) handlePlanPasskey(w http.ResponseWriter, r *http.Request) {
+	parent := identity.MeliPasskeyOrigin(s.Cfg.BaseURL)
+	if doors := identity.Doors(); doors != nil {
+		if _, account := doors.ReservedNameFor(r.Context(), r.Host); account {
+			parent = ""
+		}
+	}
+	if parent == "" {
+		http.NotFound(w, r)
+		return
+	}
+	noStoreHTMLHeaders(w)
+	h := w.Header()
+	h.Set("Content-Type", "text/html; charset=utf-8")
+	h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors "+parent)
+	h.Set("Permissions-Policy", "geolocation=(), microphone=(), camera=(), publickey-credentials-create=(), publickey-credentials-get=(self)")
+	h.Del("X-Frame-Options")
+	if err := planPasskeyPage.Execute(w, struct{ Parent, JS, CSS string }{parent, s.assetURL("/static/plan-passkey.js"), s.assetURL("/static/plan-passkey.css")}); err != nil {
+		s.Logger.Warn("render plan passkey button", "error", err)
+	}
 }

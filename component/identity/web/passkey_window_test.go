@@ -82,3 +82,27 @@ func TestThePasskeyWindowIgnoresItsQuery(t *testing.T) {
 		t.Errorf("a query changed who the window trusts:\n%s", asked)
 	}
 }
+
+func TestOnlyGoalPlanButtonMayBeFramedByInstalledMeli(t *testing.T) {
+	s := passkeyWindowServer()
+	rec := getPath(s, PlanPasskeyPath+"?parent=https://evil.example")
+	if rec.Code != 200 || rec.Header().Get("X-Frame-Options") != "" || rec.Header().Get("Location") != "" {
+		t.Fatalf("frame unavailable: %d", rec.Code)
+	}
+	policy := rec.Header().Get("Content-Security-Policy")
+	const parent = "https://meli.lab.example.com"
+	if !strings.HasSuffix(policy, "frame-ancestors "+parent) || !strings.Contains(policy, "default-src 'none'") || strings.Contains(policy, "evil") {
+		t.Fatalf("unsafe policy %q", policy)
+	}
+	if !strings.Contains(rec.Body.String(), `data-meli-origin="`+parent+`"`) || strings.Contains(rec.Body.String(), "evil") {
+		t.Fatal("frame trusted an unexpected parent")
+	}
+	perms := rec.Header().Get("Permissions-Policy")
+	if !strings.Contains(perms, "publickey-credentials-get=(self)") || !strings.Contains(perms, "publickey-credentials-create=()") {
+		t.Errorf("frame permissions %q", perms)
+	}
+	other := getPath(s, PasskeyWindowPath)
+	if other.Header().Get("X-Frame-Options") != "DENY" || !strings.Contains(other.Header().Get("Content-Security-Policy"), "frame-ancestors 'none'") {
+		t.Fatal("other identity page became frameable")
+	}
+}

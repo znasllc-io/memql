@@ -263,7 +263,15 @@ func (c *Ceremony) verifyAssertion(entry *ChallengeEntry, body io.Reader, resolv
 	if bareHandle != "" && !strings.Contains(bareHandle, ":") && bareHandle == strings.TrimPrefix(row.UserId, userPrefix) {
 		user.Id = handle
 	}
-	verified, err := c.rp.ValidateDiscoverableLogin(
+	verifier := c.rp
+	if entry.Ceremony == goalPlanCeremony && entry.GoalPlan != nil && parsed.Response.CollectedClientData.CrossOrigin {
+		client := parsed.Response.CollectedClientData
+		if c.planFrameRP == nil || client.Origin != c.origin || client.TopOrigin != c.planFrameRP.Config.RPTopOrigins[0] {
+			return nil, fmt.Errorf("webauthn: goal-plan assertion came from an unexpected frame")
+		}
+		verifier = c.planFrameRP
+	}
+	verified, err := verifier.ValidateDiscoverableLogin(
 		func(rawID, userHandle []byte) (gowebauthn.User, error) { return user, nil },
 		*entry.Session,
 		parsed,

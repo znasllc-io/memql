@@ -84,6 +84,8 @@ type Config struct {
 	// UIOrigins are trusted first-party origins, supplied by installation
 	// wiring. They never come from request headers or registered OAuth clients.
 	UIOrigins []string
+	// PlanFrameOrigin is the configured Meli parent of the identity-hosted approval button.
+	PlanFrameOrigin string
 
 	// DisplayName is the relying-party name the browser shows. Defaults
 	// to DefaultRPDisplayName.
@@ -103,10 +105,11 @@ type Config struct {
 // Ceremony is the relying party plus its challenge store. Constructed
 // once per identity Server and safe for concurrent use.
 type Ceremony struct {
-	rp         *gowebauthn.WebAuthn
-	rpID       string
-	origin     string
-	challenges *ChallengeStore
+	rp          *gowebauthn.WebAuthn
+	rpID        string
+	origin      string
+	challenges  *ChallengeStore
+	planFrameRP *gowebauthn.WebAuthn
 }
 
 // RelyingParty derives the WebAuthn RP ID and the expected ceremony
@@ -180,6 +183,18 @@ func newCeremony(rpID, origin string, cfg Config) (*Ceremony, error) {
 	if err != nil {
 		return nil, fmt.Errorf("webauthn: relying party config rejected: %w", err)
 	}
+	var planFrameRP *gowebauthn.WebAuthn
+	if cfg.PlanFrameOrigin != "" {
+		frameConfig := *rp.Config
+		frameConfig.RPOrigins = []string{origin}
+		frameConfig.RPTopOrigins = []string{cfg.PlanFrameOrigin}
+		frameConfig.RPAllowCrossOrigin = true
+		frameConfig.RPTopOriginVerificationMode = protocol.TopOriginExplicitVerificationMode
+		planFrameRP, err = gowebauthn.New(&frameConfig)
+		if err != nil {
+			return nil, fmt.Errorf("webauthn: goal-plan frame config: %w", err)
+		}
+	}
 	ttl := cfg.ChallengeTTL
 	if ttl <= 0 {
 		ttl = DefaultChallengeTTL
@@ -190,10 +205,11 @@ func newCeremony(rpID, origin string, cfg Config) (*Ceremony, error) {
 		challenges.backend = cfg.ChallengeBackend
 	}
 	return &Ceremony{
-		rp:         rp,
-		rpID:       rpID,
-		origin:     origin,
-		challenges: challenges,
+		rp:          rp,
+		planFrameRP: planFrameRP,
+		rpID:        rpID,
+		origin:      origin,
+		challenges:  challenges,
 	}, nil
 }
 
