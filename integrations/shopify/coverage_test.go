@@ -24,6 +24,7 @@ var commerceSet = []string{
 	"unauthenticated_read_checkouts",
 	"unauthenticated_write_checkouts",
 	"unauthenticated_read_customers",
+	"unauthenticated_read_selling_plans",
 	"write_products",
 	"read_inventory",
 	"read_locations",
@@ -94,6 +95,8 @@ func TestTheManagedConnectionAsksForTheCommerceSet(t *testing.T) {
 
 func TestAStoreGrantedTheOldListLacksExactlyTheNewScopes(t *testing.T) {
 	got := scopesNotApproved(managedStore(oldManagedList...))
+	// The selling plans scope, also new, is never named: it is not something
+	// MemQL records (TestAStoreWithoutTheSellingPlansScopeDoesNotNeedAttention).
 	want := []string{"read_customers", "read_discounts", "read_returns", "write_customers"}
 	if !slices.Equal(got, want) {
 		t.Errorf("scopesNotApproved = %v, want %v", got, want)

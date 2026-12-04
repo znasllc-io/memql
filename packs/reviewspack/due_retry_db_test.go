@@ -184,7 +184,7 @@ func TestReviewRetryDB(t *testing.T) {
 		return row
 	}
 	ask := func(p *Provider, order map[string]any, gid string) string {
-		return p.askLine(sys, site, eff, order, store, account, gid, "floss", "Floss", now)
+		return p.askLine(sys, site, eff, order, requestIDFor(store, gid, "floss"), store, account, gid, "floss", "Floss", now)
 	}
 	t.Run("AcceptedThenLostRequestWrite", func(t *testing.T) {
 		order, gid := newOrder("accepted")
@@ -350,7 +350,7 @@ func TestReviewRetryDB(t *testing.T) {
 		before := transport.count()
 		cancelled, cancel := context.WithCancel(sys)
 		transport.cancel = cancel
-		status := providers[0].askLine(cancelled, site, eff, order, store, account, gid, "floss", "Floss", now)
+		status := providers[0].askLine(cancelled, site, eff, order, requestIDFor(store, gid, "floss"), store, account, gid, "floss", "Floss", now)
 		transport.cancel = nil
 		cancel()
 		if status != "failed" {

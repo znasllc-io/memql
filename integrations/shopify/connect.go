@@ -90,16 +90,29 @@ func StorefrontTokenSecretName(storeID string) string {
 	return storeSecretName(storeID, suffixStorefrontToken)
 }
 
-// StorefrontScopes are the Storefront API scopes Connect REQUIRES (design 12.8):
-// without them the storefront cannot read its catalog or hold a cart, and
-// storefrontAccessTokenCreate refuses to mint. Derived from the Storefront calls
-// memql-fylo's storefront makes; the runbook prints them.
+// StorefrontScopes are the Storefront API scopes Connect asks for (design
+// 12.8), and all but sellingPlansScope it REQUIRES: without them the storefront
+// cannot read its catalog or hold a cart, and storefrontAccessTokenCreate
+// refuses to mint. Derived from the Storefront calls memql-fylo's storefront
+// makes; the runbook prints them.
 var StorefrontScopes = []string{
 	"unauthenticated_read_product_listings",
 	"unauthenticated_read_checkouts",
 	"unauthenticated_write_checkouts",
 	"unauthenticated_read_customers",
+	sellingPlansScope,
 }
+
+// sellingPlansScope lets the storefront read a product's subscription plans
+// (sellingPlanGroups); without it Shopify answers "Access denied" for them.
+// It is ASKED FOR AND NOT REQUIRED (missingStorefrontScopes), because it
+// joined the list after stores had connected: a store whose staff have not
+// approved it yet, or whose app's registration does not list it yet, still
+// connects and reconnects, and its storefront simply reads no plans. Nor is
+// the store "needs attention" for it (scopesNotApproved): it is not something
+// MemQL records. The first Connect whose grant holds it mints a token that
+// carries it (step 13, storefrontKeyLacks).
+const sellingPlansScope = "unauthenticated_read_selling_plans"
 
 // ConnectScopes is the one scope list Connect requests, Storefront scopes first,
 // then the Admin scopes the mirror, webhooks and product-content delivery need.
@@ -687,6 +700,13 @@ func (i *Integration) handleStorefrontTokenSet(ctx context.Context, args map[str
 
 	if !c.storefrontTokenWorks(ctx, target, token) {
 		return connectReply(connectReasonStorefrontTokenInvalid, ConnectTarget{})
+	}
+	// The record of the scopes Connect's own key was minted under would
+	// describe this one, which Connect would then keep on the strength of
+	// scopes it may not carry (storefrontKeyLacks). Dropped first, so a drop
+	// that fails changes nothing.
+	if err := c.recordStoreHealthKeys(ctx, target.StoreID, nil, []string{storefrontKeyScopesKey}, nil); err != nil {
+		return nil, err
 	}
 	name := storeSecretName(target.StoreID, suffixStorefrontToken)
 	if _, err := seedSecret(opCtx, c.engine, name, token, storefrontTokenDescription, actor); err != nil {

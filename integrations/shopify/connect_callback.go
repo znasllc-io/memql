@@ -177,8 +177,9 @@ func (c *Connector) AuthorizeShopifyConnect(ctx context.Context, state *componen
 		return grant, connectReasonExchangeFailed
 	}
 
-	// 10. Only a missing Storefront scope refuses; a missing Admin read scope
-	// is recorded and shown.
+	// 10. Only a missing required Storefront scope refuses
+	// (missingStorefrontScopes); a missing Admin read scope, or the
+	// not-required sellingPlansScope, is recorded and shown.
 	if missing := missingStorefrontScopes(scopes); len(missing) > 0 {
 		c.logger.Info("shopify: Connect was granted less than the storefront needs", "store", grant.StoreID, "missing", strings.Join(missing, ","))
 		return grant, connectReasonScopesMissing
@@ -388,19 +389,15 @@ func (c *Connector) exchangeConnectCode(ctx context.Context, shop, clientID, cli
 	return out.AccessToken, scopes, nil
 }
 
-// missingStorefrontScopes is the Storefront scopes a grant lacks. A write
-// scope implies its read, as Shopify reports and its own client reads them.
+// missingStorefrontScopes is the REQUIRED Storefront scopes a grant lacks:
+// every one but sellingPlansScope, which is asked for and not required. A
+// write scope implies its read, as Shopify reports and its own client reads
+// them (grantIncludes).
 func missingStorefrontScopes(granted []string) []string {
-	have := map[string]bool{}
-	for _, s := range granted {
-		have[s] = true
-		if i := strings.Index(s, "write_"); i >= 0 {
-			have[s[:i]+"read_"+s[i+len("write_"):]] = true
-		}
-	}
+	have := grantIncludes(granted)
 	var missing []string
 	for _, s := range StorefrontScopes {
-		if !have[s] {
+		if !have[s] && s != sellingPlansScope {
 			missing = append(missing, s)
 		}
 	}

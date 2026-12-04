@@ -335,6 +335,25 @@ func TestOnlyAMissingStorefrontScopeRefuses(t *testing.T) {
 	if got := missingStorefrontScopes(StorefrontScopes); len(got) != 0 {
 		t.Errorf("missing admin scopes refused: %v", got)
 	}
+	// The selling plans are asked for, not required: a grant of the four
+	// Storefront scopes a store connected with before they were asked for
+	// still connects (the shared app's writeManagedConnection asks the same).
+	if got := missingStorefrontScopes(without(StorefrontScopes, sellingPlansScope)); len(got) != 0 {
+		t.Errorf("a grant without the selling plans reads as missing %v", got)
+	}
+}
+
+// A STORE WHOSE STAFF HAVE NOT APPROVED THE SELLING PLANS STILL CONNECTS.
+// The scope joined the list after stores had connected; Shopify grants it only
+// once the staff approve it and the app's registration lists it, so refusing
+// without it would lock every such store out of Connect, a reconnect included.
+func TestAGrantWithoutTheSellingPlansIsNotRefused(t *testing.T) {
+	h := newCallbackHarness(t)
+	h.token.body = `{"access_token":"` + callbackAdminToken + `","scope":"` + strings.Join(without(ConnectScopes(), sellingPlansScope), ",") + `"}`
+	grant, result := h.integ.connector.AuthorizeShopifyConnect(context.Background(), callbackState(credentialSourcePending), callbackCode)
+	if result != "" || grant.AccessToken != callbackAdminToken {
+		t.Fatalf("result %q, token handed over %v; a grant without the selling plans was refused", result, grant.AccessToken != "")
+	}
 }
 
 // ---------------------------------------------------------------------------

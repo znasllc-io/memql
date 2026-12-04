@@ -18,6 +18,12 @@ next scan. Settled current versions discard it; historical ciphertext is
 removed with personal data when the reviewer is erased. Store exports omit
 both token hashes and encrypted retry envelopes.
 
+A subscription line is asked once per buyer and product, under numbered
+attempts keyed on the buyer's Shopify customer: a later delivery makes the next
+attempt only after the one before it lapsed, its link expired with no review.
+A link issued by hand for any delivery of a subscription replaces the newest
+attempt's link, never an older attempt's, so the buyer holds one live link.
+
 Request issuance, retries and erasure use a shared PostgreSQL advisory gate on
 the dedicated gate pool. Fresh reads and mutation row-version fences prevent a
 worker whose gate was lost from overwriting a newer request. Manual issuance
