@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef } from "react";
 import type { CSSProperties } from "react";
 import type { Action } from "./Canvas";
 import type { Plot } from "./hiveCamera";
+import { drawPagingArrow, isPagingGlyph } from "./workControls";
 
 export type HiveMode = "hive" | "calendar";
 export interface HiveToolbar {
@@ -38,7 +39,9 @@ export function stripLayout(
   const items: StripAction[] = [];
   let end = 0;
   function append(action: Action, utility: boolean) {
-    const w = Math.ceil(measure(action.label)) + 24;
+    const w = isPagingGlyph(action.glyph)
+      ? 44
+      : Math.ceil(measure(action.label)) + 24;
     items.push({ action, x: end, width: w, utility });
     end += w + 7;
   }
@@ -114,8 +117,13 @@ export function drawActionStrip(
       focus === action.label ? ink.blue : ink.line,
       focus === action.label,
     );
-    c.fillStyle = action.disabled ? ink.muted : utility ? ink.blue : ink.fg;
-    c.fillText(action.label, left + width / 2, center, width - 14);
+    const color = action.disabled ? ink.muted : utility ? ink.blue : ink.fg;
+    if (isPagingGlyph(action.glyph)) {
+      drawPagingArrow(c, action.glyph, left + width / 2, center, color);
+    } else {
+      c.fillStyle = color;
+      c.fillText(action.label, left + width / 2, center, width - 14);
+    }
   }
   if (divider !== null) {
     c.beginPath();

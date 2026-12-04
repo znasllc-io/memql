@@ -94,6 +94,22 @@ it("fades exactly the overflow edges, leaving a clear divider between actions an
   expect(gradient).not.toHaveBeenCalled();
 });
 
+it("draws compact paging arrows while keeping their descriptive action names", () => {
+  const action = { label: "Next 10 artifacts", glyph: "next" as const, invoke: vi.fn() };
+  const layout = stripLayout(320, 0, 0, [action, actions[1]!], [], (text) => text.length * 7, false);
+  const fillText = vi.fn();
+  const lineTo = vi.fn();
+  const ctx = new Proxy({ fillText, lineTo }, {
+    get: (target, key) => Reflect.get(target, key) ?? (() => {}),
+  }) as unknown as CanvasRenderingContext2D;
+  drawActionStrip(ctx, layout, 0, undefined, "", {
+    fg: "#161616", muted: "#666", line: "#aaa", panel: "#fff", blue: "#369", tint: "#eee",
+  });
+  expect(layout.items[0]).toMatchObject({ width: 44, action });
+  expect(lineTo).toHaveBeenCalled();
+  expect(fillText.mock.calls.map(([label]) => label)).toEqual(["Today"]);
+});
+
 it("pans the single row locally and keeps the view switch fixed while offscreen tools receive keyboard focus", () => {
   const strip = model();
   const first = within(strip).getByRole("button", { name: "Earlier" });

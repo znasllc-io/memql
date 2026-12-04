@@ -132,7 +132,9 @@ describe("fitted directory", () => {
         expect(current.headerY).toBe(complete.headerY);
         expect(current.headerY).toBeLessThan(current.middle.y);
         expect(current.layout.captions).toEqual([]);
-        expect(current.controlsY).toBe(complete.controlsY);
+        if (current.controls.buttons.length === complete.controls.buttons.length)
+          expect(current.controlsY).toBe(complete.controlsY);
+        else expect(current.feedbackY).toBe(complete.feedbackY);
         expect(current.heading.label).toBe(
           deck.filtered ? "Search results" : "Apps",
         );
@@ -184,5 +186,190 @@ describe("fitted directory", () => {
       layoutChoiceDeck(c, { ...deck, start: 22 }, desktop, wrap, 3).layout
         .cards[0]!.item.id,
     ).toBe("22");
+  });
+});
+
+it("keeps ordered diagrams, properties, and complete scalar text reachable in a fixed viewport", () => {
+  const source =
+    "  🐝".repeat(83) + "\r\n\r\n    next     line\n" + "machine-".repeat(22);
+  const open = vi.fn();
+  const deck: ChoiceDeck = {
+    ...directory(0),
+    controls: [],
+    sections: [
+      {
+        noun: "Relationships",
+        diagram: {
+          origin: "Fleet",
+          branches: Array.from({ length: 9 }, (_, i) => ({
+            label: "Team " + i,
+            sample: "Node",
+            count: i + 1,
+            open,
+          })),
+        },
+      },
+      {
+        noun: "Fields",
+        choices: {
+          layout: "stack",
+          items: [{ id: "machine", title: "Machine", action: open }],
+        },
+      },
+      { noun: "Value", text: source },
+    ],
+  };
+  const box = { x: 16, y: 70, w: 292, h: 205 };
+  const first = layoutChoiceDeck(c, deck, box, wrap, 3);
+  const branches: string[] = [],
+    titles: string[] = [],
+    lines: string[] = [];
+  for (const start of first.starts) {
+    const frame = layoutChoiceDeck(c, { ...deck, start }, box, wrap, 3);
+    expect(frame.headerY).toBe(first.headerY);
+    expect(frame.contentY).toBeGreaterThanOrEqual(frame.middle.y);
+    if (frame.graph) {
+      expect(frame.graph.compact).toBe(true);
+      for (const branch of frame.graph.diagram.branches) {
+        branch.open();
+        branches.push(branch.label);
+      }
+    }
+    for (const card of frame.layout.cards) titles.push(card.item.title);
+    if (frame.paragraph) lines.push(...frame.paragraph);
+  }
+  expect(first.starts).toEqual(
+    [...new Set(first.starts)].sort((a, b) => a - b),
+  );
+  expect(branches).toEqual(Array.from({ length: 9 }, (_, i) => "Team " + i));
+  expect(open).toHaveBeenCalledTimes(9);
+  expect(titles).toEqual(["Machine"]);
+  expect(lines.join("")).toBe(source.replace(/[\r\n]/g, ""));
+  expect(lines).toContain("");
+  expect(first.pageLabels![0]).toContain("Relationships");
+  expect(first.pageLabels!.at(-1)).toContain("Value");
+});
+
+it("keeps the group and complete 44px option together when only 51px remains", () => {
+  const deck = { ...directory(1), controls: [] };
+  deck.choices.items[0]!.group = "Appearance";
+  const tall = layoutChoiceDeck(
+    c,
+    deck,
+    { x: 0, y: 0, w: 500, h: 200 },
+    wrap,
+    0,
+  );
+  const probe = layoutChoiceDeck(
+    c,
+    deck,
+    { x: 0, y: 0, w: 500, h: 110 },
+    wrap,
+    0,
+  );
+  const tight = layoutChoiceDeck(
+    c,
+    deck,
+    { x: 0, y: 0, w: 500, h: 110 + 51 - probe.middle.h },
+    wrap,
+    0,
+  );
+  expect(tight.middle.h).toBe(51);
+  expect(tall.layout.captions).toHaveLength(1);
+  expect(tight.layout.inlineGroups).toBe(true);
+  const card = tight.layout.cards[0]!;
+  expect(card.item.group).toBe("Appearance");
+  expect(card.h).toBeGreaterThanOrEqual(44);
+  expect(tight.contentY + card.y).toBeGreaterThanOrEqual(tight.middle.y);
+  expect(tight.contentY + card.y + card.h).toBeLessThanOrEqual(
+    tight.middle.y + tight.middle.h,
+  );
+});
+
+describe("optional generated pager", () => {
+  it.each([false, true])(
+    "omits both directions and the paging divider when a filtered=%s collection fits",
+    (filtered) => {
+      for (const count of [0, 1, 2]) {
+        const deck = directory(count);
+        const source = { ...deck, filtered };
+        const single = layoutChoiceDeck(c, source, desktop, wrap, 3);
+        expect(single.starts).toEqual([0]);
+        expect(single.controls.buttons.map((b) => b.action.label)).toEqual([
+          "Cancel",
+          "Save",
+        ]);
+        expect(single.controls.divider).toBeUndefined();
+        const clear = { label: "Clear filter", invoke: vi.fn() };
+        const withFilter = layoutChoiceDeck(
+          c,
+          { ...source, controls: [clear, ...deck.controls] },
+          desktop,
+          wrap,
+          3,
+        );
+        expect(withFilter.controls.buttons.map((b) => b.action.label)).toEqual([
+          "Clear filter",
+          "Cancel",
+          "Save",
+        ]);
+        expect(withFilter.controls.divider).toBeDefined();
+      }
+    },
+  );
+  it("first fits a small directory in the space saved by omitting the arrows", () => {
+    const box = { x: 0, y: 0, w: 282, h: 247 };
+    const deck = directory(3);
+    const choices = {
+      layout: "stack" as const,
+      items: Array.from({ length: 3 }, (_, i) => ({
+        id: String(i),
+        title: "Option " + i,
+        selected: false,
+      })),
+    };
+    const source = { ...deck, choices };
+    const single = layoutChoiceDeck(c, source, box, wrap, 3);
+    expect(single.starts).toEqual([0]);
+    expect(single.layout.cards.map((card) => card.item.id)).toEqual([
+      "0",
+      "1",
+      "2",
+    ]);
+    expect(single.controls.buttons.some((b) => b.action.glyph)).toBe(false);
+    const multiple = layoutChoiceDeck(
+      c,
+      {
+        ...source,
+        sections: [
+          { noun: "Items", choices },
+          { noun: "Another", text: "value" },
+        ],
+      },
+      box,
+      wrap,
+      3,
+    );
+    expect(multiple.starts).toEqual([0, 2, 3]);
+    expect(
+      multiple.controls.buttons
+        .slice(0, 2)
+        .map((b) => [b.action.glyph, b.w, b.action.disabled]),
+    ).toEqual([
+      ["previous", 44, true],
+      ["next", 44, false],
+    ]);
+    const scalar = layoutChoiceDeck(
+      c,
+      { ...source, sections: [{ noun: "Value", text: "one" }] },
+      box,
+      wrap,
+      3,
+    );
+    expect(scalar.starts).toEqual([0]);
+    expect(scalar.controls.buttons.map((b) => b.action.label)).toEqual([
+      "Cancel",
+      "Save",
+    ]);
   });
 });

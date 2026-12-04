@@ -177,6 +177,49 @@ it("keeps a centered one-page marker and remeasures a replacement source with id
   expect(rect(current())).toEqual(rect(first));
 });
 
+it("fits a section caption and full setting target above the footer on a landscape phone", () => {
+  vi.stubGlobal("innerWidth", 667);
+  vi.stubGlobal("innerHeight", 375);
+  const deck = makeDeck(1);
+  render(<Canvas view={{
+    key: "settings", headingLayout: "overview", heading: "Settings",
+    subtitle: "Choose an appearance for this device.", ask: vi.fn(),
+    actions: [{ label: "Search", invoke: vi.fn() }],
+    hiveHome: { label: "Your Hive", invoke: vi.fn() },
+    secondaryActions: [{ label: "Apps", invoke: vi.fn() }],
+    feedbackActions: ["like", "dislike", "regenerate"].map(glyph => ({ glyph, label: glyph, invoke: vi.fn() })),
+    deck: {
+      ...deck, noun: "Settings", start: 0, selectStart: vi.fn(),
+      choices: { layout: "grid", items: [
+        { id: "device", group: "Appearance", title: "Follow device", selected: true, action: vi.fn() },
+      ] },
+    },
+  }} />);
+  const body = frame().box;
+  const choice = rect(card("Follow device"));
+  expect(choice.h).toBeGreaterThanOrEqual(44);
+  expect(choice.y - body.y).toBeGreaterThanOrEqual(19);
+  expect(choice.y + choice.h).toBeLessThanOrEqual(rect(card("Cancel")).y);
+  const marker = rect(current());
+  expect(marker.y + marker.h / 2).toBeCloseTo(body.y + body.h / 2);
+});
+
+it("places a generated result's return action on the shelf and its context under the title", () => {
+  const back = vi.fn();
+  render(<Canvas view={{
+    key: "result", heading: "List signals", headingLayout: "overview", trail: "Fleet",
+    subtitle: "8 records", back: { label: "Back to previous view", invoke: back },
+    hiveHome: { label: "Your Hive", invoke: vi.fn() },
+    deck: { ...makeDeck(1), start: 0, selectStart: vi.fn() },
+  }} />);
+  expect(screen.getByRole("status").textContent).toContain("Fleet · 8 records");
+  const shelf = screen.getByRole("toolbar", { name: "Work actions" });
+  const returnAction = within(shelf).getByRole("button", { name: "Back to previous view" });
+  expect(screen.getAllByRole("button", { name: "Back to previous view" })).toHaveLength(1);
+  fireEvent.click(returnAction);
+  expect(back).toHaveBeenCalledOnce();
+});
+
 it("clips the body to the space between its header and composer when a software keyboard reduces height", () => {
   vi.stubGlobal("innerWidth", 320);
   vi.stubGlobal("innerHeight", 265);
@@ -290,7 +333,8 @@ it("appends a filtered group, restores a specific previous page, and keeps the l
   expect(card("App 9")).toBeTruthy();
   fireEvent.keyDown(document.body, { key: "PageDown" });
   expect(current().getAttribute("aria-label")).toBe("Current group 5 of 5");
-  expect(card("Previous").hasAttribute("disabled")).toBe(true);
+  expect(screen.queryByRole("button", {name: /^Previous/})).toBeNull();
+  expect(screen.queryByRole("button", {name: /^Next/})).toBeNull();
   const prior = card("Go to group 4 of 5");
   expect(prior.getAttribute("aria-description")).toBe("All apps · Page 4 of 4");
   fireEvent.click(prior);

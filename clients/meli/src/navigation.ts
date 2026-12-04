@@ -92,6 +92,7 @@ export type Place = { receiptId?: string } & (
 );
 
 export interface CanvasPosition {
+  resultOffset?: number;
   schedule?: import("./WorkCalendar").ScheduleEditor;
   draftSeeded?: boolean;
   hiveCamera?: import("./hiveCamera").HivePose;

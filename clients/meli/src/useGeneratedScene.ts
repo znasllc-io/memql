@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { CanvasPosition } from "./navigation";
 import { flushSync } from "react-dom";
 import { fetchScene, type Request } from "./data";
 import { problem, temporaryFailure, type MeliMessage } from "./problems";
@@ -28,22 +29,31 @@ export function useGeneratedScene(
     resetOn,
     capabilities,
     previousDeckScope,
+    position,
   }: {
     choices?: boolean;
     enabled?: boolean;
     resetOn?: object;
     capabilities?: UtilityCapabilities;
     previousDeckScope?: string;
+    position?: Pick<CanvasPosition, "resultOffset">;
   } = {},
 ) {
   const signature = sceneSignature(scope, schema, model);
   const initial = useMemo(() => compose(model, [], model.proposed), [model]);
   const [spec, show] = useState(initial),
     [saved, save] = useState<{ key: string; rejected: Scene[] } | null>(null);
-  const [page, setPage] = useState(0),
+  const [page, updatePage] = useState(position?.resultOffset ?? 0),
     [note, notify] = useState<MeliMessage>(""),
     [failure, explain] = useState<MeliMessage>(""),
     [busy, lock] = useState(false);
+  const setPage = useCallback(
+    (offset: number) => {
+      if (position) position.resultOffset = offset;
+      updatePage(offset);
+    },
+    [position],
+  );
   const [command, edit] = useState<{
     action: FeedbackAction;
     id: number;
@@ -54,7 +64,7 @@ export function useGeneratedScene(
     const ctrl = new AbortController();
     show(initial);
     save(null);
-    setPage(0);
+    setPage(position?.resultOffset ?? 0);
     notify("");
     explain("");
     edit(null);
@@ -94,7 +104,15 @@ export function useGeneratedScene(
     };
     // Only the authorized request and the data-free shape identify a preference.
     // Changing the selected option, its current value or page must keep an open command.
-  }, [request, signature, enabled, resetOn, previousDeckScope]);
+  }, [
+    request,
+    signature,
+    enabled,
+    resetOn,
+    previousDeckScope,
+    position,
+    setPage,
+  ]);
   function begin(action: FeedbackAction) {
     if (!spec || !saved || pending.current) return;
     flushSync(() => {
@@ -163,7 +181,7 @@ export function useGeneratedScene(
             : saved.rejected;
       save({ ...saved, rejected });
       show(revision.replacement ?? (action === "dislike" ? null : spec));
-      setPage(0);
+      if (action !== "like") setPage(0);
       closeCommand();
       notify(
         action === "like"

@@ -30,6 +30,7 @@ export interface ChoicesLayout {
   separators: { x: number; y: number; w: number }[];
   inset: number;
   grid: boolean;
+  inlineGroups?: boolean;
 }
 
 const titleFont = "570 16px Inter, system-ui, sans-serif";
@@ -42,7 +43,7 @@ export function layoutChoices(
   entry: Entry,
   width: number,
   wrap: (c: CanvasRenderingContext2D, text: string, width: number) => string[],
-  frame?: { columns: number; concise?: boolean },
+  frame?: { columns: number; concise?: boolean; inlineGroups?: boolean },
 ): ChoicesLayout {
   const choices = entry.choices!;
   const compact = choices.density === "compact";
@@ -124,7 +125,7 @@ export function layoutChoices(
   for (const item of choices.items) {
     if (item.group !== previousGroup) {
       finishRow();
-      if (item.group) {
+      if (item.group && !frame?.inlineGroups) {
         if (cards.length) y += wide ? 25 : 12;
         caption(item.group, 13);
       }
@@ -186,6 +187,7 @@ export function layoutChoices(
         : y
       : y + 5,
     grid,
+    inlineGroups: frame?.inlineGroups,
     inset,
   };
 }
@@ -246,6 +248,17 @@ export function drawChoices(
       card.title.length * 21 +
       (card.detail.length ? 5 + card.detail.length * 18 : 0);
     let baseline = at + (card.h - contentH) / 2 + 11;
+    if (layout.inlineGroups && item.group) {
+      c.font = captionFont(10);
+      c.fillStyle = ink.muted;
+      c.fillText(
+        item.group,
+        left + layout.inset,
+        at + 10,
+        Math.max(1, card.w - 2 * layout.inset - 22),
+      );
+      baseline += 8;
+    }
     c.font = titleFont;
     c.fillStyle = ink.fg;
     card.title.forEach((line) => {

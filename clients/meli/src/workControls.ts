@@ -7,6 +7,9 @@ export interface WorkControls {
 
 const font = "560 13px Inter, system-ui, sans-serif";
 const targetHeight = 44;
+export const isPagingGlyph = (
+  glyph: Action["glyph"],
+): glyph is "previous" | "next" => glyph === "previous" || glyph === "next";
 
 export function layoutWorkControls(
   c: CanvasRenderingContext2D,
@@ -19,13 +22,15 @@ export function layoutWorkControls(
   const gap = compact ? 4 : 8;
   const groupGap = compact ? 16 : 25;
   const widths = controls.actions.map((action) =>
-    Math.min(
-      width,
-      Math.max(
-        compact ? 44 : 56,
-        Math.ceil(c.measureText(action.label).width) + (compact ? 15 : 30),
-      ),
-    ),
+    isPagingGlyph(action.glyph)
+      ? Math.min(width, targetHeight)
+      : Math.min(
+          width,
+          Math.max(
+            compact ? 44 : 56,
+            Math.ceil(c.measureText(action.label).width) + (compact ? 15 : 30),
+          ),
+        ),
   );
   c.restore();
   let commitStart = widths.length;
@@ -65,6 +70,30 @@ export function layoutWorkControls(
 }
 
 export type WorkControlsLayout = ReturnType<typeof layoutWorkControls>;
+
+export function drawPagingArrow(
+  c: CanvasRenderingContext2D,
+  direction: "previous" | "next",
+  centerX: number,
+  centerY: number,
+  color: string,
+) {
+  const sign = direction === "previous" ? -1 : 1;
+  c.save();
+  c.beginPath();
+  c.strokeStyle = color;
+  c.lineWidth = 1.6;
+  c.lineCap = "round";
+  c.lineJoin = "round";
+  const tip = centerX + 7 * sign;
+  c.moveTo(centerX - 7 * sign, centerY);
+  c.lineTo(tip, centerY);
+  c.moveTo(centerX + 2 * sign, centerY - 5);
+  c.lineTo(tip, centerY);
+  c.lineTo(centerX + 2 * sign, centerY + 5);
+  c.stroke();
+  c.restore();
+}
 
 export function drawWorkControls(
   c: CanvasRenderingContext2D,
@@ -106,8 +135,15 @@ export function drawWorkControls(
     c.strokeStyle = ink.line;
     c.lineWidth = 1;
     c.stroke();
-    c.fillStyle = action.disabled ? ink.muted : primary ? ink.blue : ink.fg;
-    c.fillText(action.label, left + x + w / 2, at + h / 2, w - 16);
+    const color = action.disabled ? ink.muted : primary ? ink.blue : ink.fg;
+    const cx = left + x + w / 2,
+      cy = at + h / 2;
+    if (isPagingGlyph(action.glyph)) {
+      drawPagingArrow(c, action.glyph, cx, cy, color);
+    } else {
+      c.fillStyle = color;
+      c.fillText(action.label, cx, cy, w - 16);
+    }
   }
   c.restore();
 }

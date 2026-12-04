@@ -499,6 +499,7 @@ export function Collection({
     if (b.started && page?.cursor)
       actionsList.push({
         label: "Next 10",
+        glyph: "next",
         disabled: busy,
         invoke: () => command({ type: "next" }),
       });

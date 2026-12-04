@@ -1,4 +1,10 @@
 import type { Action } from "./Canvas";
+import {
+  paragraphLines,
+  paragraphLeading,
+  type TextLine,
+} from "./paragraphPages";
+import { diagramGeometry, type Diagram } from "./diagram";
 import { maxUtilityPageSize, title } from "./scene";
 import { collectionHeading } from "./collectionHeading";
 import {
@@ -25,7 +31,13 @@ export interface ChoiceDeckTrail {
     direction: "forward" | "backward";
   };
 }
+export type DeckSection =
+  | { noun: string; choices: WorkChoices }
+  | { noun: string; diagram: Diagram }
+  | { noun: string; text: string };
+
 export interface ChoiceDeck {
+  sections?: DeckSection[];
   filtered?: boolean;
   trail?: ChoiceDeckTrail;
   noun: string;
@@ -44,27 +56,35 @@ export interface ChoiceDeck {
 type Rect = { x: number; y: number; w: number; h: number };
 type Wrap = Parameters<typeof layoutChoices>[3];
 
-// Reserve the widest paging labels before fitting any cards. Reaching a short
-// final page or disabling Previous must never move Save or change capacity.
+// Reserve both arrow targets before fitting any cards so page turns keep the
+// footer stable even when a direction becomes unavailable.
 function deckFooter(
   c: CanvasRenderingContext2D,
   deck: ChoiceDeck,
   box: Rect,
   feedbackCount: number,
+  paging: boolean,
 ) {
   const compact = box.w < 700;
   const labels: Action[] = [
-    { label: "Previous " + maxUtilityPageSize, invoke: () => {} },
-    { label: "Next " + maxUtilityPageSize, invoke: () => {} },
+    ...(paging
+      ? [
+          { label: "Previous", glyph: "previous", invoke: () => {} },
+          { label: "Next", glyph: "next", invoke: () => {} },
+        ]
+      : []),
     ...deck.controls,
   ];
   const controls = layoutWorkControls(c, { actions: labels }, box.w, compact);
   // A long contextual row above the feedback icons can use the whole width.
   // Only controls at their height can obstruct their touch targets.
   const feedbackH = feedbackCount ? feedbackHeight : 0;
-  const width = Math.max(0, ...controls.buttons
-    .filter((b) => b.y + b.h > controls.height - feedbackH)
-    .map((b) => b.x + b.w));
+  const width = Math.max(
+    0,
+    ...controls.buttons
+      .filter((b) => b.y + b.h > controls.height - feedbackH)
+      .map((b) => b.x + b.w),
+  );
   const stacked = feedbackCount > 0 && width + 12 + feedbackCount * 44 > box.w;
   const bottom = box.y + box.h;
   const footerH = stacked
@@ -78,14 +98,16 @@ function deckFooter(
   };
 }
 
-export function layoutChoiceDeck(
+function layoutChoicePage(
   c: CanvasRenderingContext2D,
   deck: ChoiceDeck,
   box: Rect,
   wrap: Wrap,
   feedbackCount: number,
+  paging: boolean,
+  cache?: DeckMeasureCache,
 ) {
-  const footer = deckFooter(c, deck, box, feedbackCount);
+  const footer = deckFooter(c, deck, box, feedbackCount, paging);
   const rail = box.w < 410 ? 32 : 46;
   const available = footer.controlsY - box.y;
   const tight = available < 116;
@@ -136,40 +158,48 @@ export function layoutChoiceDeck(
     return layoutChoices(c, { title: "", choices }, middle.w, wrap, {
       columns,
       concise,
+      inlineGroups: concise && middle.h < 70,
     });
   }
 
   // Measure outward from the requested boundary in both directions. For
   // “previous 5” this places the five preceding choices together, even when
   // their end is in the middle of a page from the previous layout.
-  const starts: number[] = [];
-  for (let end = origin; end > 0;) {
-    let start = Math.max(0, end - limit);
-    while (start < end - 1 && measure(start, end).height > middle.h) start++;
-    starts.push(start);
-    end = start;
-  }
-  starts.reverse();
-  for (let start = origin; start < count;) {
-    starts.push(start);
-    let end = Math.min(start + limit, count);
-    if (measure(start, end).height > middle.h) {
-      // With a fixed first item and column widths, adding cards can only
-      // increase the number or height of rows.
-      let low = start + 1,
-        high = end - 1;
-      end = low;
-      while (low <= high) {
-        const test = Math.floor((low + high) / 2);
-        if (measure(start, test).height <= middle.h) {
-          end = test;
-          low = test + 1;
-        } else high = test - 1;
-      }
+  const geometry = [middle.w, middle.h, limit, origin].join("/");
+  let fitted = cache?.choices.get(deck.choices);
+  if (fitted?.key !== geometry) {
+    const starts: number[] = [];
+    for (let end = origin; end > 0;) {
+      let start = Math.max(0, end - limit);
+      while (start < end - 1 && measure(start, end).height > middle.h) start++;
+      starts.push(start);
+      end = start;
     }
-    start = end;
+    starts.reverse();
+    for (let start = origin; start < count;) {
+      starts.push(start);
+      let end = Math.min(start + limit, count);
+      if (measure(start, end).height > middle.h) {
+        // With a fixed first item and column widths, adding cards can only
+        // increase the number or height of rows.
+        let low = start + 1,
+          high = end - 1;
+        end = low;
+        while (low <= high) {
+          const test = Math.floor((low + high) / 2);
+          if (measure(start, test).height <= middle.h) {
+            end = test;
+            low = test + 1;
+          } else high = test - 1;
+        }
+      }
+      start = end;
+    }
+    if (!starts.length) starts.push(0);
+    fitted = { key: geometry, starts };
+    cache?.choices.set(deck.choices, fitted);
   }
-  if (!starts.length) starts.push(0);
+  const starts = fitted.starts;
   const nextBoundary = starts.findIndex((start) => start > requested);
   const active = (nextBoundary === -1 ? starts.length : nextBoundary) - 1;
   const from = starts[active]!,
@@ -180,22 +210,24 @@ export function layoutChoiceDeck(
     (starts[index + 1] ?? count) - starts[index]!;
   const previous = active > 0;
   const next = active + 1 < starts.length;
-  footer.controls.buttons[0]!.action = {
-    label: previous ? "Previous " + pageSize(active - 1) : "Previous",
-    glyph: "previous",
-    disabled: !previous,
-    invoke: () => {
-      if (previous) deck.selectStart(starts[active - 1]!);
-    },
-  };
-  footer.controls.buttons[1]!.action = {
-    label: next ? "Next " + pageSize(active + 1) : "Next",
-    glyph: "next",
-    disabled: !next,
-    invoke: () => {
-      if (next) deck.selectStart(starts[active + 1]!);
-    },
-  };
+  if (paging) {
+    footer.controls.buttons[0]!.action = {
+      label: previous ? "Previous " + pageSize(active - 1) : "Previous",
+      glyph: "previous",
+      disabled: !previous,
+      invoke: () => {
+        if (previous) deck.selectStart(starts[active - 1]!);
+      },
+    };
+    footer.controls.buttons[1]!.action = {
+      label: next ? "Next " + pageSize(active + 1) : "Next",
+      glyph: "next",
+      disabled: !next,
+      invoke: () => {
+        if (next) deck.selectStart(starts[active + 1]!);
+      },
+    };
+  }
   const heading = collectionHeading(
     title(deck.noun),
     !!deck.filtered,
@@ -218,4 +250,227 @@ export function layoutChoiceDeck(
     pageTitle: heading.announcement,
     contentY: markerY - layout.height / 2,
   };
+}
+
+type ChoiceFrame = ReturnType<typeof layoutChoicePage>;
+interface SectionFrame extends ChoiceFrame {
+  graph?: { diagram: Diagram; compact: boolean };
+  paragraph?: string[];
+  pageLabels?: string[];
+}
+export class DeckMeasureCache {
+  readonly choices = new WeakMap<
+    WorkChoices,
+    { key: string; starts: number[] }
+  >();
+  readonly paragraphs = new WeakMap<
+    DeckSection,
+    { width: number; lines: TextLine[] }
+  >();
+}
+function pageAt(starts: number[], offset: number) {
+  const next = starts.findIndex((start) => start > offset);
+  return Math.max(0, (next < 0 ? starts.length : next) - 1);
+}
+
+// Sections keep offsets in the underlying records, branches, or text. Resizing
+// a viewport can change page counts without changing which part we are reading.
+function layoutDeckWithFooter(
+  c: CanvasRenderingContext2D,
+  deck: ChoiceDeck,
+  box: Rect,
+  wrap: Wrap,
+  feedbackCount: number,
+  paging: boolean,
+  cache?: DeckMeasureCache,
+): SectionFrame {
+  const sections = deck.sections;
+  if (!sections?.length)
+    return layoutChoicePage(c, deck, box, wrap, feedbackCount, paging, cache);
+  const shell = layoutChoicePage(c, deck, box, wrap, feedbackCount, paging);
+  const { middle } = shell;
+  const starts: number[] = [],
+    labels: string[] = [];
+  let base = 0,
+    active = 0,
+    frame: SectionFrame = shell;
+  for (const section of sections) {
+    const local = Math.max(0, deck.start - base);
+    let extent: number, pages: number[], ranges: string[];
+    let body: SectionFrame;
+    if ("choices" in section) {
+      body = layoutChoicePage(
+        c,
+        {
+          ...deck,
+          noun: section.noun,
+          choices: section.choices,
+          start: local,
+          origin: 0,
+        },
+        box,
+        wrap,
+        feedbackCount,
+        paging,
+        cache,
+      );
+      pages = body.starts;
+      extent = section.choices.items.length;
+      ranges = pages.map(
+        (from, i) =>
+          collectionHeading(
+            section.noun,
+            false,
+            from,
+            pages[i + 1] ?? extent,
+            extent,
+          ).announcement,
+      );
+    } else if ("diagram" in section) {
+      const graph = section.diagram;
+      extent = graph.branches.length;
+      const compact = diagramGeometry(middle.w, 1).height > middle.h;
+      let size = Math.min(6, deck.limit ?? 6, extent) || 1;
+      while (
+        size > 1 &&
+        diagramGeometry(middle.w, size, compact).height > middle.h
+      )
+        size--;
+      pages = Array.from(
+        { length: Math.max(1, Math.ceil(extent / size)) },
+        (_, i) => i * size,
+      );
+      const page = Math.min(pages.length - 1, Math.floor(local / size));
+      const from = pages[page]!,
+        to = Math.min(extent, from + size);
+      const diagram = { ...graph, branches: graph.branches.slice(from, to) };
+      const height = diagramGeometry(
+        middle.w,
+        diagram.branches.length,
+        compact,
+      ).height;
+      const heading = collectionHeading(section.noun, false, from, to, extent);
+      body = {
+        ...shell,
+        graph: { diagram, compact },
+        heading,
+        pageTitle: heading.announcement,
+        contentY: shell.markerY - height / 2,
+      };
+      ranges = pages.map(
+        (start) =>
+          collectionHeading(
+            section.noun,
+            false,
+            start,
+            Math.min(extent, start + size),
+            extent,
+          ).announcement,
+      );
+    } else {
+      // Text has no height limit in a backend result. Wrap the full value and
+      // partition it at line boundaries using the measured space between rails.
+      const width = Math.max(1, middle.w - 20);
+      let measured = cache?.paragraphs.get(section);
+      if (!measured || measured.width !== width) {
+        measured = { width, lines: paragraphLines(c, section.text, width) };
+        cache?.paragraphs.set(section, measured);
+      }
+      const lines = measured.lines;
+      const size = Math.max(1, Math.floor(middle.h / paragraphLeading));
+      pages = [];
+      for (let i = 0; i < lines.length; i += size) pages.push(lines[i]!.offset);
+      extent = section.text.length + 1;
+      const page = pageAt(pages, local);
+      const paragraph = lines
+        .slice(page * size, (page + 1) * size)
+        .map((line) => line.text);
+      const heading = {
+        label: section.noun,
+        detail: pages.length === 1 ? "Text" : page + 1 + " of " + pages.length,
+        announcement:
+          section.noun +
+          (pages.length === 1
+            ? ", Text"
+            : ", " + (page + 1) + " of " + pages.length),
+      };
+      body = {
+        ...shell,
+        paragraph,
+        heading,
+        pageTitle: heading.announcement,
+        contentY: shell.markerY - (paragraph.length * paragraphLeading) / 2,
+      };
+      ranges = pages.map(
+        (_, i) =>
+          section.noun +
+          (pages.length === 1 ? "" : ", " + (i + 1) + " of " + pages.length),
+      );
+    }
+    if (base <= deck.start || !starts.length) {
+      frame = body;
+      active = starts.length + pageAt(pages, local);
+    }
+    for (const page of pages) starts.push(base + page);
+    for (const label of ranges) labels.push(label);
+    base += Math.max(1, extent);
+  }
+  function turn(
+    index: number,
+    label: string,
+    glyph: "previous" | "next",
+  ): Action {
+    return {
+      label,
+      glyph,
+      disabled: index < 0 || index >= starts.length,
+      invoke: () => {
+        if (starts[index] !== undefined) deck.selectStart(starts[index]!);
+      },
+    };
+  }
+  if (paging) {
+    frame.controls.buttons[0]!.action = turn(
+      active - 1,
+      "Previous group",
+      "previous",
+    );
+    frame.controls.buttons[1]!.action = turn(active + 1, "Next group", "next");
+  }
+  return { ...frame, starts, active, pageLabels: labels };
+}
+
+export function layoutChoiceDeck(
+  c: CanvasRenderingContext2D,
+  deck: ChoiceDeck,
+  box: Rect,
+  wrap: Wrap,
+  feedbackCount: number,
+  cache?: DeckMeasureCache,
+): SectionFrame {
+  const first = deck.sections?.[0];
+  let count = deck.choices.items.length;
+  let limit = Math.min(deck.limit || maxUtilityPageSize, maxUtilityPageSize);
+  if (first) {
+    if ("choices" in first) count = first.choices.items.length;
+    else if ("diagram" in first) {
+      count = first.diagram.branches.length;
+      limit = Math.min(limit, 6);
+    } else count = 0;
+  }
+  // Multiple sections and explicit item limits already require pagination.
+  // Otherwise first fit all content using the space a pager-free footer gives it.
+  if ((deck.sections?.length ?? 0) <= 1 && count <= limit) {
+    const single = layoutDeckWithFooter(
+      c,
+      deck,
+      box,
+      wrap,
+      feedbackCount,
+      false,
+      cache,
+    );
+    if (single.starts.length <= 1) return single;
+  }
+  return layoutDeckWithFooter(c, deck, box, wrap, feedbackCount, true, cache);
 }

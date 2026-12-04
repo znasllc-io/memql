@@ -207,9 +207,10 @@ export function WorkCalendar({
         actions: [
           {
             label: day ? "Previous day" : "Previous month",
+            glyph: "previous",
             invoke: () => shift(-1),
           },
-          { label: day ? "Next day" : "Next month", invoke: () => shift(1) },
+          { label: day ? "Next day" : "Next month", glyph: "next", invoke: () => shift(1) },
           ...(day
             ? [
                 {

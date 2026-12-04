@@ -365,6 +365,7 @@ export function buildCatalog(
   if (previous)
     actions.push({
       label: map ? "Previous topics" : "Previous " + size,
+      glyph: "previous",
       invoke: previous,
     });
   if (next)
@@ -372,6 +373,7 @@ export function buildCatalog(
       label: map
         ? "More topics"
         : "Next " + Math.min(size, total - (page + 1) * size),
+      glyph: "next",
       invoke: next,
     });
   if (!place.finding && (needle || topicTools.length > size))

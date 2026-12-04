@@ -9,7 +9,11 @@ const context = () => ({
   restore() {},
   beginPath() {},
   roundRect() {},
-  stroke() {},
+  moveTo: vi.fn(),
+  lineTo: vi.fn(),
+  stroke: vi.fn(function (this: { strokeStyle: string }) {
+    return this.strokeStyle;
+  }),
   measureText: (label: string) => ({ width: label.length * 7 }),
   arc: vi.fn(),
   fill: vi.fn(function (this: { fillStyle: string }) {
@@ -60,6 +64,77 @@ describe("generated work controls", () => {
         ["Cancel", ink.fg],
         ["Save", disabled ? ink.muted : ink.blue],
       ]);
+    },
+  );
+  it.each([true, false])(
+    "paints only mirrored paging arrows and keeps full labels for assistive technology, compact=%s",
+    (compact) => {
+      const paint = context(),
+        c = paint as unknown as CanvasRenderingContext2D;
+      const controls = [
+        {
+          label: "Previous 2",
+          glyph: "previous",
+          disabled: true,
+          invoke: vi.fn(),
+        },
+        { label: "Next 24", glyph: "next", invoke: vi.fn() },
+        { label: "Open work calendar", invoke: vi.fn() },
+        cancel,
+        save,
+      ];
+      const layout = layoutWorkControls(c, { actions: controls }, 670, compact);
+      const [previous, next, wide] = layout.buttons;
+      expect(layout.buttons.map((b) => b.action.label)).toEqual(
+        controls.map((a) => a.label),
+      );
+      expect(previous!.action.disabled).toBe(true);
+      expect(next!.x).toBeGreaterThanOrEqual(previous!.x + 44);
+      for (const button of [previous!, next!])
+        expect([button.w, button.h]).toEqual([44, 44]);
+      expect(wide!.w).toBeGreaterThan(c.measureText(wide!.action.label).width);
+      const changed = layoutWorkControls(
+        c,
+        {
+          actions: controls.map((a) =>
+            a.glyph
+              ? { ...a, label: a.label + " records", disabled: !a.disabled }
+              : a,
+          ),
+        },
+        670,
+        compact,
+      );
+      expect(changed.buttons.map(({ x, y, w, h }) => [x, y, w, h])).toEqual(
+        layout.buttons.map(({ x, y, w, h }) => [x, y, w, h]),
+      );
+      drawWorkControls(c, layout, 10, 12, 0, 500, ink);
+      expect(paint.fillText.mock.calls.map(([label]) => label)).toEqual([
+        "Open work calendar",
+        "Cancel",
+        "Save",
+      ]);
+      const center = (b: typeof previous) =>
+        [10 + b!.x + b!.w / 2, 12 + b!.y + b!.h / 2] as const;
+      const [px, py] = center(previous),
+        [nx, ny] = center(next);
+      expect(paint.moveTo.mock.calls).toEqual([
+        [px + 7, py],
+        [px - 2, py - 5],
+        [nx - 7, ny],
+        [nx + 2, ny - 5],
+      ]);
+      expect(paint.lineTo.mock.calls).toEqual([
+        [px - 7, py],
+        [px - 7, py],
+        [px - 2, py + 5],
+        [nx + 7, ny],
+        [nx + 7, ny],
+        [nx + 2, ny + 5],
+      ]);
+      expect(paint.stroke.mock.results.slice(0, 4).map((v) => v.value)).toEqual(
+        [ink.line, ink.muted, ink.line, ink.fg],
+      );
     },
   );
   it("separates actions only where both groups are present", () => {

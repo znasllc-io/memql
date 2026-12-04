@@ -36,7 +36,8 @@ import { drawWorkControls, layoutWorkControls, type WorkControls, type WorkContr
 import { drawFeedbackGlyph, feedbackButtons, feedbackHeight } from "./workFeedback";
 import { deckRail, type RailMemory } from "./deckRail";
 import { drawCollectionHeading, type CollectionHeading } from "./collectionHeading";
-import { layoutChoiceDeck, type ChoiceDeck } from "./choiceDeck";
+import { paragraphFont, paragraphLeading } from "./paragraphPages";
+import { DeckMeasureCache, layoutChoiceDeck, type ChoiceDeck } from "./choiceDeck";
 import type { DeckFrame } from "./graphics.js";
 import { drawChoices, layoutChoices, type WorkChoices, type ChoicesLayout } from "./workChoices";
 import {
@@ -281,18 +282,25 @@ export function Canvas({ view }: { view: CanvasView }) {
           : [entry];
       })
     : view.entries;
+  // Fitted views reserve the top line for the title. Their context belongs
+  // in the subtitle and their return action belongs on the action shelf.
+  const subtitle = view.deck && view.trail
+    ? [view.trail, view.subtitle].filter(Boolean).join(" · ")
+    : view.subtitle;
   return (
       <CanvasSurface
         view={{
           ...view,
+          back: view.deck ? undefined : view.back,
+          trail: view.deck ? undefined : view.trail,
           entries: blocker?.errorId
             ? [{ title: "Error ID " + blocker.errorId }, ...(entries ?? [])]
             : entries,
           message: guidance,
           subtitle:
-            blocker?.message || (!view.ask && guidance) || view.subtitle,
+            blocker?.message || (!view.ask && guidance) || subtitle,
           draftHint: guidance || view.draftHint,
-          actions: view.actions,
+          actions: view.deck && view.back ? [view.back, ...(view.actions ?? [])] : view.actions,
         }}
       />
   );
@@ -526,6 +534,8 @@ function CanvasSurface({
       current.focus({ preventScroll: true });
     }
   }, [controls]);
+  const [deckMeasures] = useState(() => new DeckMeasureCache());
+  const sectionRevision = useRef({ data: view.deck?.sections, id: 0 });
   const deckLayout = useRef<{
     deck: ChoiceDeck;
     signature: string;
@@ -540,9 +550,13 @@ function CanvasSurface({
     listener: ChoiceDeck["onPages"];
   } | null>(null);
   const [deckAnnouncement, setDeckAnnouncement] = useState("");
+  const [deckReading, setDeckReading] = useState("");
   const deckDataset = useMemo(() => {
     const deck = view.deck;
     if (!deck) return undefined;
+    if (deck.sections !== sectionRevision.current.data) {
+      sectionRevision.current = { data: deck.sections, id: sectionRevision.current.id + 1 };
+    }
     const { items, ...layout } = deck.choices;
     return JSON.stringify([
       view.key,
@@ -551,6 +565,7 @@ function CanvasSurface({
       deck.notice,
       deck.limit,
       deck.origin,
+      sectionRevision.current.id,
       layout,
       items.map((i) => [i.id, i.title, i.detail, i.group, i.selected]),
     ]);
@@ -1234,7 +1249,7 @@ function CanvasSurface({
         deckLayout.current = {
           deck,
           signature,
-          value: layoutChoiceDeck(c, deck, box, wrapped, count),
+          value: layoutChoiceDeck(c, deck, box, wrapped, count, deckMeasures),
         };
       const {
         layout,
@@ -1248,7 +1263,7 @@ function CanvasSurface({
         right,
         markerX,
         markerY,
-        heading, headerY, headingWidth, notice,
+        heading, headerY, headingWidth, notice, graph, paragraph, pageLabels,
       } = deckLayout.current.value;
       const scope = deck.trail?.groups[deck.trail.active];
       const railSignature = JSON.stringify([
@@ -1289,6 +1304,8 @@ function CanvasSurface({
           .filter(Boolean)
           .join(". "),
       );
+      setDeckReading(paragraph?.join("\n") ?? layout.cards.filter(card => !card.item.action)
+        .map(card => [card.item.title, card.item.detail].filter(Boolean).join(". ")).join("\n"));
       introLimit.current = maxScroll.current = 0;
       if (introScroll || scroll) moveDocument(0);
       if (!menu && !actionsOpen) {
@@ -1340,6 +1357,27 @@ function CanvasSurface({
           tint: night ? "#292934" : "#edeef5",
         },
       );
+      if (paragraph) {
+        c.font = paragraphFont;
+        c.fillStyle = fg;
+        c.textAlign = "left";
+        c.textBaseline = "middle";
+        paragraph.forEach((line, i) => c.fillText(line, middle.x + 8, contentY + (i + .5) * paragraphLeading));
+      }
+      if (graph) {
+        c.save();
+        c.translate(middle.x, contentY);
+        drawDiagram(c, graph.diagram, middle.w, {fg, muted, line, panel, accent}, (branch, x, y, w, h) => {
+          const start = Math.max(middle.y, contentY + y), end = Math.min(middle.y + middle.h, contentY + y + h);
+          if (end > start) hit({
+            label: branch.label + " · " + branchCount(graph.diagram, branch),
+            description: [graph.diagram.origin, branch.sample].filter(Boolean).join(". "),
+            identity: "deck-branch/" + starts[active] + "/" + branch.label,
+            invoke: branch.open, movingChoice: true,
+          }, middle.x + x, start, w, end - start);
+        }, graph.compact);
+        c.restore();
+      }
       for (const card of layout.cards) {
         const item = card.item,
           y = contentY + card.y;
@@ -1376,7 +1414,7 @@ function CanvasSurface({
       c.restore();
       top = box.y;
       if (view.feedbackActions?.length) feedbackArea.current = box;
-      if ((deck.choices.items.length > 0 || rail.count > 1 || deck.filtered) && middle.h > 0) {
+      if ((deck.choices.items.length > 0 || deck.sections?.length || rail.count > 1 || deck.filtered) && middle.h > 0) {
         const neighbors = middle.h >= 190 ? 2 : 1;
         const step = Math.min(44, middle.h / (2 * neighbors + 1));
         const width = Math.min(44, 2 * (margin + right - markerX));
@@ -1399,7 +1437,7 @@ function CanvasSurface({
                 (page + 1) +
                 " of " +
                 rail.count,
-              description: stop.description,
+              description: stop.description ?? pageLabels?.[page],
               identity: "deck-page/" + stop.key,
               circle: true,
               currentPage: rel === 0,
@@ -2618,6 +2656,7 @@ function CanvasSurface({
           </div>
           <div className="sr">
             <h1>{view.heading}</h1>
+            {view.deck && deckReading && <p>{deckReading}</p>}
             {!view.hive && <p>{view.trail}</p>}
             {view.hive && (
               <ul aria-label="Work status legend">

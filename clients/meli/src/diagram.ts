@@ -29,10 +29,27 @@ type Geometry = {
   root: { x: number; y: number };
   branches: { x: number; y: number; w: number; h: number }[];
 };
-export function diagramGeometry(width: number, count: number): Geometry {
+export function diagramGeometry(
+  width: number,
+  count: number,
+  compact = false,
+): Geometry {
   const narrow = width < 520,
     n = Math.max(1, count),
     pad = narrow ? 8 : 16;
+  if (compact) {
+    const left = Math.min(130, Math.floor(width * 0.3));
+    return {
+      height: count ? 44 + (count - 1) * 48 : 44,
+      root: { x: left - 9, y: 22 },
+      branches: Array.from({ length: count }, (_, i) => ({
+        x: left + 5,
+        y: i * 48,
+        w: Math.max(1, width - left - 8),
+        h: 44,
+      })),
+    };
+  }
   if (narrow) {
     return {
       height: 72 + n * 50,
@@ -65,9 +82,10 @@ export function drawDiagram(
   width: number,
   ink: Ink,
   onHit: (b: DiagramBranch, x: number, y: number, w: number, h: number) => void,
+  compact = false,
 ) {
-  const g = diagramGeometry(width, diagram.branches.length),
-    narrow = width < 520;
+  const g = diagramGeometry(width, diagram.branches.length, compact),
+    narrow = width < 520 || compact;
   const root = g.root;
   function text(
     s: string,
@@ -138,7 +156,8 @@ export function drawDiagram(
     ctx.arc(root.x, root.y, 4, 0, Math.PI * 2);
     ctx.fillStyle = ink.accent;
     ctx.fill();
-    text(diagram.origin, root.x + 15, root.y, width - 50, 14, 630, ink.fg);
+    if (compact) text(diagram.origin, 0, root.y, root.x - 9, 12, 630, ink.fg);
+    else text(diagram.origin, root.x + 15, root.y, width - 50, 14, 630, ink.fg);
   } else {
     text(diagram.origin, root.x, root.y, width - 60, 16, 610, ink.fg, "center");
   }

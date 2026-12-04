@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import { webcrypto } from "node:crypto";
 import { Result } from "../src/Result";
+import { layoutChoiceDeck } from "../src/choiceDeck";
+import type { CanvasPosition, Place } from "../src/navigation";
 import type { CanvasView } from "../src/Canvas";
 let rendered: CanvasView;
 vi.mock("../src/Canvas", () => ({
@@ -251,19 +253,37 @@ it("keeps one collection heading above generated records across page turns", asy
       view={{ key: "machines", heading: "" }}
     />,
   );
-  const headings = () => rendered.entries!.filter((e) => e.collectionHeading);
   await waitFor(() =>
-    expect(headings().map((e) => e.title)).toEqual(["Records, 1–20 of 21"]),
+    expect(rendered.feedbackActions?.[0]?.disabled).toBe(false),
   );
-  const initialIndex = rendered.entries!.indexOf(headings()[0]!);
-  act(() =>
-    rendered.entries!.find((e) => e.title === "Next records")!.action!(),
-  );
-  expect(headings().map((e) => e.title)).toEqual(["Records, 21 of 21"]);
-  expect(rendered.entries!.indexOf(headings()[0]!)).toBe(initialIndex);
-  expect(rendered.entries!.some((e) => e.title === "Previous records")).toBe(
-    true,
-  );
+  const context = {
+    save() {},
+    restore() {},
+    measureText: (s: string) => ({ width: s.length * 7 }),
+  } as unknown as CanvasRenderingContext2D;
+  const frame = () =>
+    layoutChoiceDeck(
+      context,
+      rendered.deck!,
+      { x: 20, y: 100, w: 350, h: 380 },
+      (_, text) => [text],
+      3,
+    );
+  const first = frame();
+  expect(rendered.entries).toBeUndefined();
+  expect(first.heading.label).toBe("Records");
+  expect(first.heading.detail).toMatch(/^1–\d+ of 21$/);
+  const parts = rendered.deck!.sections;
+  const ids: string[] = [];
+  for (const start of first.starts) {
+    act(() => rendered.deck!.selectStart(start));
+    const page = frame();
+    expect(page.headerY).toBe(first.headerY);
+    expect(page.heading.label).toBe("Records");
+    expect(rendered.deck!.sections).toBe(parts);
+    ids.push(...page.layout.cards.map((card) => card.item.title));
+  }
+  expect(ids).toEqual(rows.map((row) => row.name));
 });
 
 it("queues feedback, preserves canceled and invalid edits, and saves one atomic revision on submit", async () => {
@@ -321,7 +341,63 @@ it("queues feedback, preserves canceled and invalid edits, and saves one atomic 
     expect.any(AbortSignal),
   ]);
   expect(rendered.command).toBeUndefined();
-  expect(rendered.entries?.[0]?.title).toContain("Team");
-  const list = rendered.entries!.filter((e) => e.dividerAfter !== undefined);
-  expect(list.map((e) => e.dividerAfter)).toEqual([true, false, false]);
+  const sections = rendered.deck!.sections!;
+  expect(sections[0]?.noun).toContain("Team");
+  const records = sections.find(
+    (part) => "choices" in part && part.noun === "People",
+  );
+  expect(records && "choices" in records && records.choices.dividers).toBe(
+    "line",
+  );
+  expect(
+    records &&
+      "choices" in records &&
+      records.choices.items.map((item) => item.group),
+  ).toEqual(["West", "West", "East"]);
+});
+
+it("restores only the original result's fitted offset on back, and starts a new drill at its first group", async () => {
+  vi.stubGlobal("crypto", webcrypto);
+  const position: CanvasPosition = {};
+  const place: Extract<Place, { type: "result" }> = {
+    type: "result",
+    app: "fleet",
+    tool: "people",
+    path: "root",
+    label: "People",
+    schema: {},
+    data: Array.from({ length: 50 }, (_, i) => ({ name: "Person " + i })),
+  };
+  const open = vi.fn();
+  const request = async () => ({});
+  const mount = (entry: typeof place, point: CanvasPosition) =>
+    render(
+      <Result
+        request={request}
+        place={entry}
+        open={open}
+        view={{ key: entry.path, heading: "", position: point }}
+      />,
+    );
+  const initial = mount(place, position);
+  await waitFor(() =>
+    expect(rendered.feedbackActions?.[0]?.disabled).toBe(false),
+  );
+  act(() => rendered.deck!.selectStart(17));
+  const section = rendered.deck!.sections![0]!;
+  if (!("choices" in section)) throw new Error("Expected a record collection");
+  act(() => section.choices.items[17]!.action!());
+  expect(position).toEqual({ resultOffset: 17 });
+  initial.unmount();
+  const drill = mount(open.mock.calls[0]![0], {});
+  await waitFor(() =>
+    expect(rendered.feedbackActions?.[0]?.disabled).toBe(false),
+  );
+  expect(rendered.deck!.start).toBe(0);
+  drill.unmount();
+  mount(place, position);
+  await waitFor(() =>
+    expect(rendered.feedbackActions?.[0]?.disabled).toBe(false),
+  );
+  expect(rendered.deck!.start).toBe(17);
 });
