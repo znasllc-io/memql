@@ -19,6 +19,11 @@ import { graphics, type Terrain } from "./graphics.js";
 import { createHiveLayoutCache, pickHiveAt } from "./hiveGeometry.js";
 import { receiptLayout, receiptRange, nearestGroup } from "./receipt";
 import { fitHive, hivePanes } from "./hiveViewport";
+import {
+  drawHiveLegend,
+  drawHiveStatusMark,
+  hiveStatusLabels,
+} from "./hiveStatus";
 import { HiveCamera, type Plot, type Point } from "./hiveCamera";
 import { HivePlot } from "./HivePlot";
 import { drawCameraToolbar } from "./hiveCameraTools";
@@ -340,7 +345,9 @@ function CanvasSurface({
     view.hive && depth && depth.stops.length > 1
       ? {
           x: railBesideHeading ? w - margin - railWidth : margin,
-          y: railBesideHeading ? hiveHeadingY - 7 : hiveSubtitleY + 12,
+          y: railBesideHeading
+            ? hiveHeadingY - 7
+            : hiveSubtitleY + (short ? 12 : 16),
           w: railWidth,
           h: 44,
         }
@@ -783,8 +790,9 @@ function CanvasSurface({
       top =
         (view.subtitle ? hiveSubtitleY : hiveHeadingY) +
         extraHeadingHeight +
-        (short ? 16 : 22);
-      if (depthBox) top = Math.max(top, depthBox.y + depthBox.h + 4);
+        (short ? 23 : small ? 29 : 35);
+      if (depthBox)
+        top = Math.max(top, depthBox.y + depthBox.h + (short ? 10 : 16));
     }
     const introSize = view.hive ? 0 : Math.max(0, top - bodyEdge);
     const actions: Action[] = [
@@ -827,13 +835,33 @@ function CanvasSurface({
         hit(a, x, y, bw, 32);
         x += bw + 7;
       }
-      top = y + 43;
+      top = y + (view.hive ? 30 + (short ? 18 : small ? 23 : 29) : 43);
     }
     c.restore();
     chromeOffset = 0;
     chromeClip = 0;
     top -= headerScroll;
     const bottom = h - (hasComposer ? 91 : 44);
+    const statusColors = [
+      muted,
+      blue,
+      amber,
+      night ? "#a5c8bf" : "#426e64",
+    ] as const;
+    const legendTop = top;
+    let legendWidth = 0;
+    if (view.hive) {
+      font(12, 510);
+      const legend = drawHiveLegend(
+        c,
+        margin,
+        top,
+        w - 2 * margin,
+        statusColors,
+      );
+      legendWidth = legend.width;
+      top += legend.height + (short ? 8 : small ? 12 : 16);
+    }
     // Measure from the expanded header so the end stays put throughout a swipe.
     function fitScroll(contentHeight: number, lastAnchor = 0) {
       const overflow = Math.max(0, top + headerScroll + contentHeight - bottom);
@@ -915,33 +943,11 @@ function CanvasSurface({
         if (next !== from) showHiveRow(next);
       };
       if (paged) scrollHive.current = changePage;
-      const legend = [
-        { status: 0, label: "Finished", color: muted },
-        { status: 1, label: "In progress", color: blue },
-        { status: 2, label: "Needs attention", color: amber },
-        { status: 3, label: "Planned", color: night ? "#a5c8bf" : "#426e64" },
-      ].filter(({ status }) =>
-        terrain.some((cell) => !cell.outline && cell.status === status),
-      );
-      font(11, 510);
-      const lines: {
-        width: number;
-        items: { label: string; color: string; x: number }[];
-      }[] = [];
-      for (const { label, color } of legend) {
-        const labelWidth = c.measureText(label).width;
-        let row = lines.at(-1);
-        if (!row || row.width + 15 + labelWidth > model.w) {
-          row = { width: 0, items: [] };
-          lines.push(row);
-        }
-        const x = row.width + (row.items.length ? 15 : 0);
-        row.items.push({ label, color, x });
-        row.width = x + labelWidth;
-      }
-      const legendHeight = model.h >= 75 ? lines.length * 16 : 0;
-      if (model.h > 5) {
-        const plot = { ...model, h: model.h - legendHeight };
+      // Where the key fits beside the model, keep that space available to the camera.
+      const plotTop =
+        margin + legendWidth + 12 <= model.x ? legendTop : model.y;
+      const plot = { ...model, y: plotTop, h: Math.max(0, bottom - plotTop) };
+      if (plot.h > 5) {
         bounds = plot;
         const insetX = Math.min(36, plot.w * 0.04);
         const insetY = Math.min(24, plot.h * 0.04);
@@ -961,19 +967,6 @@ function CanvasSurface({
           view.position,
         );
         camera = hiveCamera.camera;
-        if (legendHeight)
-          lines.forEach((row, index) => {
-            const origin = model.x + (model.w - row.width) / 2;
-            for (const item of row.items)
-              text(
-                item.label,
-                origin + item.x,
-                plot.y + plot.h + index * 16 + 8,
-                11,
-                item.color,
-                510,
-              );
-          });
       }
       for (let i = from; i < to; i++) {
         const e = view.hiveList ? view.hiveList.entry(i) : entries[i];
@@ -1005,37 +998,13 @@ function CanvasSurface({
             );
           continue;
         }
-        const ink =
-          e.status === 2
-            ? amber
-            : e.status === 1
-              ? blue
-              : e.status === 3
-                ? night
-                  ? "#a5c8bf"
-                  : "#426e64"
-                : muted;
-        c.strokeStyle = ink;
-        c.fillStyle = ink;
-        c.lineWidth = 1.5;
-        c.beginPath();
-        if (e.status === 3) {
-          c.roundRect(left + 1, y + 12, 10, 9, 2);
-          c.moveTo(left + 1, y + 15);
-          c.lineTo(left + 11, y + 15);
-          c.stroke();
-        } else if (e.status === 2) {
-          c.moveTo(left + 6, y + 11);
-          c.lineTo(left + 11, y + 16);
-          c.lineTo(left + 6, y + 21);
-          c.lineTo(left + 1, y + 16);
-          c.closePath();
-          c.stroke();
-        } else {
-          c.arc(left + 6, y + 16, 3.5, e.status === 1 ? 0.6 : 0, Math.PI * 2);
-          if (e.status === 0) c.fill();
-          else c.stroke();
-        }
+        drawHiveStatusMark(
+          c,
+          e.status,
+          left + 6,
+          y + 16,
+          statusColors[e.status ?? -1] ?? muted,
+        );
         const titleSize = small ? 14 : 16;
         const detailSize = small ? 11 : 12;
         const inset = narrowRows ? 16 : 22;
@@ -1952,6 +1921,13 @@ function CanvasSurface({
           <div className="sr">
             <h1>{view.heading}</h1>
             {!view.hive && <p>{view.trail}</p>}
+            {view.hive && (
+              <ul aria-label="Work status legend">
+                {hiveStatusLabels.map((label) => (
+                  <li key={label}>{label}</li>
+                ))}
+              </ul>
+            )}
             {(view.hive && workWindow?.key === view.key
               ? Array.from(
                   { length: workWindow.to - workWindow.from },

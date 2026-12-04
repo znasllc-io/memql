@@ -84,6 +84,66 @@ describe("Meli canvas scrolling", () => {
     vi.unstubAllGlobals();
   });
 
+  it.each([320, 1440])(
+    "paints every status above a single-status Hive list at %ipx",
+    (width) => {
+      vi.stubGlobal("innerWidth", width);
+      vi.stubGlobal("matchMedia", () => ({ matches: false }));
+      const labels = ["Finished", "In progress", "Needs attention", "Planned"];
+      const calls = new Map<string, { x: number; y: number }>();
+      const ctx = document.createElement("canvas").getContext("2d")!;
+      ctx.createLinearGradient = () => ({ addColorStop() {} });
+      ctx.fillText = (label: string, x: number, y: number) => {
+        calls.set(label, { x, y });
+      };
+      const invoke = vi.fn();
+      const view: CanvasView = {
+        key: "december",
+        heading: "December 2026",
+        subtitle: "Four work cells",
+        hive: true,
+        actions: [{ label: "Apps", invoke }],
+        entries: [
+          {
+            key: "w1",
+            title: "Review",
+            status: 2,
+            hiveKind: "cell",
+            action: invoke,
+          },
+        ],
+      };
+      const { rerender } = render(<Canvas view={view} />);
+      const legend = screen.getByRole("list", { name: "Work status legend" });
+      expect([...legend.children].map((item) => item.textContent)).toEqual(
+        labels,
+      );
+      const button = screen.getByRole("button", { name: "Apps" });
+      const buttonTop = parseFloat(button.style.top);
+      const buttonBottom = buttonTop + parseFloat(button.style.height);
+      const rowTop = parseFloat(
+        screen.getByRole("button", { name: "Review · Open" }).style.top,
+      );
+      expect(buttonTop).toBeGreaterThan(calls.get("Four work cells")!.y + 15);
+      for (const label of labels) {
+        const { x, y } = calls.get(label)!;
+        expect(y).toBeGreaterThan(buttonBottom + 10);
+        expect(y).toBeLessThan(rowTop - 8);
+        expect(x + ctx.measureText(label).width).toBeLessThan(width);
+      }
+      fireEvent.click(button);
+      expect(invoke).toHaveBeenCalledOnce();
+      rerender(
+        <Canvas
+          view={{ ...view, entries: [], emptyHive: { start: invoke } }}
+        />,
+      );
+      expect(
+        screen.getByRole("list", { name: "Work status legend" }).children,
+      ).toHaveLength(4);
+    },
+  );
+
   it("focuses a period from its row and overlays hover tools without moving the mesh", () => {
     const open = vi.fn();
     render(
