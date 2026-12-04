@@ -503,6 +503,11 @@ func TestMeliDailyWorkLayoutStop(t *testing.T) {
 		continuation := submit(next, "", reply.ID, "Give the sections more space.", result.Scene, 200)
 		require.Equal(t, next.ID, continuation.SegmentID)
 		require.Equal(t, root.ID, continuation.ThreadID)
+		sibling := stop("8f5e741a-9f02-4892-9cf8-747da9a00010")
+		submit(sibling, "", reply.ID, "Use a list.", result.Scene, 409)
+		replay := submit(next, "", reply.ID, "Give the sections more space.", result.Scene, 200)
+		require.Equal(t, continuation, replay)
+		call(authorized, "POST", key+"/regenerate", base, 200)
 		var rows []meliLayoutRevision
 		require.NoError(t, json.Unmarshal(call(authorized, "GET", path(key, "settings", group), nil, 200), &rows))
 		require.Len(t, rows, 3)
