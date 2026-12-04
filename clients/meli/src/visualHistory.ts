@@ -336,7 +336,6 @@ export class VisualHistory {
         open: (start = deck.start) => deck.selectStart(start),
       },
     ];
-    const current = this.selected(owner);
     const exchange = this.conversation(owner);
     const currentId = exchange?.conversation?.id ?? owner;
     const origin = this.groups.get(owner);
@@ -424,12 +423,11 @@ export class VisualHistory {
     }
     return {
       ...deck,
-      ...(current?.conversation?.confirmed && !progress && current.conversation.reply && !deck.notice
-        ? { notice: current.conversation.reply } : {}),
       ...(exchange?.conversation ? {
         sourceKey: exchange.conversation.id, start: exchange.conversation.start,
         selectStart: (start: number) => { exchange.conversation!.start = start; repaint(); },
         conversation: transcript,
+        description: undefined,
         sections: undefined, choices: { layout: "stack" as const, items: [] }, controls,
         onPages: undefined,
         notice: exchange.conversation.status === "canceled" ? "Canceled"

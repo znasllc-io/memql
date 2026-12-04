@@ -89,6 +89,7 @@ export function AppPicker({
   return (
     <GeneratedUtility
       scope="apps"
+      description="Apps available in your workspace."
       directoryGoal={workGoalId}
       workGoalId={!directory.clearFilter ? workGoalId : undefined}
       items={items}

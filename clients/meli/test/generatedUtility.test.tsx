@@ -6,6 +6,8 @@ import type { CanvasView } from "../src/Canvas";
 import { InputHint } from "../src/problems";
 import { api } from "../src/data";
 import { Result } from "../src/Result";
+import { Settings, workspaceDestinations } from "../src/Settings";
+import { directorySearch } from "../src/catalog";
 import { Journey } from "../src/navigation";
 import { contentOf, sceneKey, shapeHash, type Scene } from "../src/scene";
 
@@ -125,6 +127,32 @@ const items = (): UtilityItem[] => [
   { id: "three", data: { name: "Unavailable", category: "Operators" } },
 ];
 describe("generated utility views", () => {
+  it("describes the available Settings sections before generation and after filtering or a change of access", async () => {
+    const {request, design} = scenes();
+    const go = vi.fn();
+    const ui = (search = "", workspace = true) => (
+      <Settings accessKey={workspace ? "all-settings" : "appearance-only"} view={view}
+        request={request} receiptId="settings" dismiss={vi.fn()} register={vi.fn()}
+        workspace={workspace ? {tools:[], select:vi.fn()} : undefined}
+        search={directorySearch({type:"settings", search}, go, workspaceDestinations)} />
+    );
+    const mounted = render(ui());
+    await waitFor(() => expect(surface.feedbackActions?.[0]?.disabled).toBe(false));
+    expect(surface.deck!.description).toBe("Appearance preferences and workspace configuration.");
+    mounted.rerender(ui("Dark"));
+    expect(choices().map(option => option.title)).toEqual(["Dark"]);
+    expect(surface.deck!.description).toBe("Appearance preferences for this device.");
+    mounted.rerender(ui("Workspace"));
+    expect(choices().map(option => option.title)).toEqual(["Workspace settings"]);
+    expect(surface.deck!.description).toBe("Configuration for your workspace.");
+    mounted.rerender(ui("", false));
+    expect(choices().some(option => option.title === "Workspace settings")).toBe(false);
+    expect(surface.deck!.description).toBe("Appearance preferences for this device.");
+    mounted.rerender(ui("No matching preference"));
+    expect(choices()).toEqual([]);
+    expect(surface.deck!.description).toBeUndefined();
+    expect(design).not.toHaveBeenCalled();
+  });
   it("keeps explicitly ordered operation sections in read-first order, even when more plans exist", async () => {
     const { request } = scenes();
     const options = [
@@ -315,12 +343,14 @@ describe("generated utility views", () => {
       items: items(),
       schema,
       view: { ...view, heading: "Settings" },
+      description: "Appearance preferences for this device.",
     };
     render(<GeneratedUtility {...props} request={request} />);
     await waitFor(() =>
       expect(surface.feedbackActions!.find((a) => a.glyph === "regenerate")?.disabled).toBe(false),
     );
     const original = layout();
+    expect(surface.deck!.description).toBe(props.description);
     act(() => surface.feedbackActions!.find((a) => a.glyph === "regenerate")!.invoke());
     const note = "Just select a different view for Settings please";
     let completion: unknown;
@@ -328,6 +358,7 @@ describe("generated utility views", () => {
     const preview = request.mock.calls.find(([path]) => path.endsWith("/preview"))?.[2] as {eventId:string};
     expect(preview.eventId).toEqual(expect.any(String));
     expect(surface.deck!.conversation).toEqual({ request: note, reply: "" });
+    expect(surface.deck!.description).toBeUndefined();
     expect(surface.deck!.trail!.groups).toHaveLength(2);
     expect(request.mock.calls.filter(([p]) => p.endsWith("/regenerate"))).toHaveLength(0);
     const confirm = surface.deck!.controls.find(a => a.label === "Generate layout")!;
@@ -336,6 +367,7 @@ describe("generated utility views", () => {
     expect(surface.command).toBeUndefined();
     expect(surface.deck!.notice).toBeUndefined();
     expect(surface.deck!.progress).toMatchObject({ state: "loading" });
+    expect(surface.deck!.description).toBeUndefined();
     expect(turn.active).toBe(1);
     expect(request.mock.calls.filter(([p]) => p.endsWith("/regenerate"))).toHaveLength(1);
     act(() => turn.groups[0]!.open());
@@ -350,12 +382,14 @@ describe("generated utility views", () => {
     expect(layout()).not.toBe(original);
     act(() => surface.deck!.trail!.groups[1]!.open());
     expect(surface.deck!.conversation).toEqual({request:note, reply:generatedReply});
+    expect(surface.deck!.description).toBeUndefined();
     expect(surface.deck!.controls.some(action => action.label === "Generate layout")).toBe(false);
     act(() => surface.deck!.trail!.groups[0]!.open());
     expect(surface.deck!.progress).toBeUndefined();
     expect(surface.deck!.trail!.groups).toHaveLength(2);
     expect(layout()).not.toBe(original);
-    expect(surface.deck!.notice).toBe(generatedReply);
+    expect(surface.deck!.notice).toBeUndefined();
+    expect(surface.deck!.description).toBe(props.description);
     expect(surface.message).toBeUndefined();
     expect(
       saved.request.mock.calls.filter(([path]) =>

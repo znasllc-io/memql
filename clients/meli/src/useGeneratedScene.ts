@@ -674,7 +674,7 @@ export function useGeneratedScene(
     conversation: !!conversation,
     hasRevisions: history.hasRevisions(historyOwner),
     withHistory: (deck: ChoiceDeck): ChoiceDeck => opening ? {
-      ...deck, sections: undefined, choices: {layout: "stack", items: []}, progress: opening, start: 0,
+      ...deck, description: undefined, sections: undefined, choices: {layout: "stack", items: []}, progress: opening, start: 0,
       controls: opening.state === "error" && openRecovery?.kind !== "none" ? [{
         label: "Try again", detailLabel: openingWait, description: openingWait ? "Available in " + openingWait : undefined,
         disabled: !!openingWait, invoke: reload,

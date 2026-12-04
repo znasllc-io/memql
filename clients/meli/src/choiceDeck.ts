@@ -65,6 +65,8 @@ export interface ChoiceDeck {
   selectStart: (start: number) => void;
   controls: Action[];
   onPages?: (starts: number[], active: number) => void;
+  /** What this collection contains, derived from its currently available content. */
+  description?: string;
   notice?: string;
 }
 type Rect = { x: number; y: number; w: number; h: number; railRight?: number };
@@ -160,7 +162,7 @@ function layoutChoicePage(
   const contentWidth = Math.max(1, Math.min(box.w, railRight - 44 - 12 - box.x));
   const footer = deckFooter(c, deck, { ...box, w: contentWidth });
   const header = deckContentBounds(c, box, contentWidth, footer.controlsY,
-    footer.controls.buttons.length > 0, feedbackCount, deck.notice, wrap);
+    footer.controls.buttons.length > 0, feedbackCount, deck.notice ?? deck.description, wrap);
   const inset = scrolling ? scrollInset(box.x) : 0;
   const middle = {
     x: box.x + inset,

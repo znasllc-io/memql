@@ -42,6 +42,7 @@ import { drawFeedbackGlyph, feedbackButtons, feedbackHeader } from "./workFeedba
 import { deckRail, railGeometry, type RailGeometry } from "./deckRail";
 import { collectionHeading, collectionSectionGap, drawCollectionHeading, type CollectionHeading } from "./collectionHeading";
 import { paragraphFont, paragraphLeading, paragraphLines } from "./paragraphPages";
+import { inlineScrollMask, paintScrollFade, scrollFadeEdges } from "./scrollFade";
 import { conversationMessages, paintConversation, paintConversationMessage, scrollInset, type SegmentLinks, type Speaker } from "./conversationLayout";
 import { continuationActions, DeckMeasureCache, layoutChoiceDeck, type ChoiceDeck } from "./choiceDeck";
 import type { DeckFrame } from "./graphics.js";
@@ -794,7 +795,7 @@ function CanvasSurface({
       deck.sourceKey,
       // Proposal status and messages can update in the first frame. The
       // segment remains the same destination while its footer is measured.
-      deck.conversation ? undefined : deck.notice,
+      deck.conversation ? undefined : deck.notice ?? deck.description,
       deck.limit,
       deck.origin,
       sectionRevision.current.id,
@@ -1626,10 +1627,17 @@ function CanvasSurface({
           tint: night ? "#292934" : "#edeef5",
         },
       );
+      if (flow && reader) {
+        paintScrollFade(c, middle, scrollFadeEdges(middle.h, middle.y - contentY,
+          contentY + flow.height - middle.y - middle.h));
+      }
       if (conversationPage) {
         const offset = bindReader(view.key + "/" + (scope?.id ?? deck.sourceKey ?? "conversation"), middle, conversationPage.height, deck.conversation?.submission);
-        paintConversation(c, conversationPage, middle.x + conversationPage.inset, contentY - offset,
+        const messageY = contentY - offset;
+        paintConversation(c, conversationPage, middle.x + conversationPage.inset, messageY,
           {fg, muted, accent:blue}, {top:middle.y, bottom:middle.y + middle.h});
+        paintScrollFade(c, middle, scrollFadeEdges(middle.h, middle.y - messageY,
+          messageY + conversationPage.height - middle.y - middle.h));
       }
       if (paragraph) {
         c.font = paragraphFont;
@@ -2043,8 +2051,11 @@ function CanvasSurface({
             ? saved.intro
             : Math.min(introScroll, introLimit.current),
         };
+      const receiptBox = { x: bodyLeft, y: top, w: column, h: height };
+      const fades = scrollFadeEdges(height, offset, receiptIndex.height - offset - height);
       if (inlineViewport.current) {
         Object.assign(inlineViewport.current.style, {
+          maskImage: inlineScrollMask(fades),
           top: top + "px",
           left: bodyLeft + "px",
           width: column + "px",
@@ -2179,6 +2190,7 @@ function CanvasSurface({
           }
         }
       }
+      paintScrollFade(c, receiptBox, fades);
       c.restore();
       inBody = false;
       if (groups.length) {
@@ -2355,6 +2367,9 @@ function CanvasSurface({
         if (e.dividerAfter) rowDivider(yy + height - 1, column, inset);
         yy += height;
       }
+      const bodyHeight = Math.max(0, bottom - top);
+      paintScrollFade(c, { x: margin, y: top, w: column, h: bodyHeight },
+        scrollFadeEdges(bodyHeight, scroll, yy - bottom));
       c.restore();
       fitScroll(yy + scroll - top);
       if (scroll > maxScroll.current) setScroll(maxScroll.current);

@@ -66,6 +66,7 @@ interface Props {
   directoryGoal?: string;
   scope: string;
   items: UtilityItem[];
+  description?: string | ((items: readonly UtilityItem[]) => string | undefined);
   schema?: Data;
   request: Request;
   view: CanvasView;
@@ -122,6 +123,7 @@ export function GeneratedUtility({
   directoryGoal,
   scope,
   items,
+  description,
   schema = noSchema,
   request,
   view,
@@ -296,6 +298,8 @@ export function GeneratedUtility({
     () => [...live.keys()].filter((id) => !chosen || chosen.has(rows.get(id)!)),
     [live, chosen, rows],
   );
+  const collectionDescription = !filteredIds.length ? undefined
+    : typeof description === "function" ? description(filteredIds.map(id => live.get(id)!)) : description;
   type Measured = {
     source: string;
     authority?: string;
@@ -577,6 +581,7 @@ export function GeneratedUtility({
     pagination && deckChoices
       ? {
           noun: explore ? "Groups" : pagination.noun,
+          description: collectionDescription,
           filtered: pagination.filtered,
           choices: deckChoices,
           trail: pagination.trail,
@@ -640,6 +645,7 @@ export function GeneratedUtility({
     }
     deck = {
       noun: view.heading,
+      description: collectionDescription,
       choices: { layout: "stack", items: [] },
       sections,
       controls: [

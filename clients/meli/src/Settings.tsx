@@ -46,6 +46,15 @@ const schema = {
 export const workspaceDestinations = new Map([
   ["workspace", { label: "Workspace settings", noun: "operations" }],
 ]);
+
+function settingsDescription(items: readonly UtilityItem[]) {
+  const categories = new Set(items.map(item => item.data.category));
+  if (categories.has("Workspace") && categories.has("Appearance"))
+    return "Appearance preferences and workspace configuration.";
+  if (categories.has("Appearance")) return "Appearance preferences for this device.";
+  if (categories.has("Workspace")) return "Configuration for your workspace.";
+}
+
 const operationSchema = {
   type: "array",
   items: {
@@ -155,6 +164,7 @@ export function Settings({
   return (
     <GeneratedUtility
       scope="settings"
+      description={inWorkspace ? "Operations available for your workspace." : settingsDescription}
       directoryGoal={workGoalId}
       workGoalId={!inWorkspace && !search.clear ? workGoalId : undefined}
       sectionField="category"
