@@ -4,6 +4,7 @@ package app
 
 import (
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -23,7 +24,7 @@ type meliActionAssessment struct {
 	signals  []string
 }
 
-var meliIntentWords = regexp.MustCompile("[[:alnum:]_]+")
+var meliIntentWords = regexp.MustCompile(`[\pL\pM\pN_]+`)
 var meliRequestLanguage = wordSet(`
 	a an the i me my mine we us our you your meli this that these those it its them some something anything
 	please kindly can could would will may like want prefer need try give make use using used show put keep change
@@ -42,6 +43,10 @@ var meliRequestLanguage = wordSet(`
 	wanting needs makes making giving go organised arranged structured consistent recognize apart tell distinguish
 	pick choose choosing create build generate design render showing displaying easier understand each reading find
 	`)
+
+// Page size is a bounded renderer option. Read the entire quantity before
+// the vocabulary pass so an out-of-range value cannot become an actionable hint.
+var meliPageQuantity = regexp.MustCompile(`(?i)\b([0-9]+)(?: (?:items?|entries|choices?|records?|rows?))? (?:per|on each) page\b`)
 
 var meliNegativePreference = regexp.MustCompile(`(?i)\b(?:without|not|don['’]t|no|avoid|instead of|less like)\b`)
 
@@ -125,16 +130,23 @@ func assessMeliLayoutIntent(instruction string, c meliLayoutContext) meliActionA
 		related = related || f.Type == "object" || f.Type == "array"
 		status = status || strings.EqualFold(f.Name, "status") || strings.EqualFold(f.Name, "state") || strings.EqualFold(f.Name, "phase")
 	}
+	for _, match := range meliPageQuantity.FindAllStringSubmatch(instruction, -1) {
+		n, err := strconv.Atoi(match[1])
+		if err != nil || n < 1 || n > 24 || !c.Pagination {
+			return meliActionAssessment{reply: meliLayoutPolicy.guidance}
+		}
+	}
+	instruction = meliPageQuantity.ReplaceAllString(instruction, "pagination")
 	return meliLayoutPolicy.assess(instruction, nouns, func(signal string) bool {
 		switch signal {
 		case "segmented":
 			return c.Segmented
 		case "metrics":
-			return numeric
+			return numeric && !c.Choices
 		case "relations":
 			return related
 		case "status":
-			return status
+			return status && !c.Choices
 		case "pagination":
 			return c.Pagination
 		case "list", "grid":
